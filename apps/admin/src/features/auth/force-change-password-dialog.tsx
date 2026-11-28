@@ -10,8 +10,10 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedPasswordSchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { performSignOut } from '@/lib/sign-out'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
@@ -21,17 +23,15 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { PasswordSchema } from '@verluma/contract'
-
 const formSchema = z
   .object({
-    currentPassword: z.string().min(1, '请输入当前密码'),
-    newPassword: PasswordSchema,
-    confirmPassword: z.string().min(1, '请再次输入新密码'),
+    currentPassword: z.string().min(1, { error: () => m.login_current_password_prompt() }),
+    newPassword: LocalizedPasswordSchema,
+    confirmPassword: z.string().min(1, { error: () => m.login_confirm_password_prompt() }),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
     path: ['confirmPassword'],
-    message: '两次输入的密码不一致',
+    error: () => m.login_passwords_differ(),
   })
 
 type FormValues = z.infer<typeof formSchema>
@@ -70,7 +70,7 @@ export function ForceChangePasswordDialog() {
       setProfile(me)
       void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
       form.reset()
-      toast.success('密码修改成功')
+      toast.success(m.login_password_updated())
     } catch (error) {
       applyServerError(error, form)
     } finally {
@@ -102,10 +102,8 @@ export function ForceChangePasswordDialog() {
     <Dialog open={open} onOpenChange={() => undefined}>
       <DialogContent showCloseButton={false} className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>请先修改密码</DialogTitle>
-          <DialogDescription>
-            首次登录或管理员已重置您的密码，请先修改密码后再继续使用系统。
-          </DialogDescription>
+          <DialogTitle>{m.login_force_password_change()}</DialogTitle>
+          <DialogDescription>{m.login_force_password_description()}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -119,10 +117,10 @@ export function ForceChangePasswordDialog() {
             name="currentPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>当前密码</FormLabel>
+                <FormLabel>{m.login_current_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请输入当前密码"
+                    placeholder={m.login_current_password_prompt()}
                     autoComplete="current-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -138,10 +136,10 @@ export function ForceChangePasswordDialog() {
             name="newPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>新密码</FormLabel>
+                <FormLabel>{m.login_new_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请输入新密码（至少 8 位）"
+                    placeholder={m.login_new_password_prompt()}
                     autoComplete="new-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -157,10 +155,10 @@ export function ForceChangePasswordDialog() {
             name="confirmPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>确认新密码</FormLabel>
+                <FormLabel>{m.login_confirm_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请再次输入新密码"
+                    placeholder={m.login_confirm_password_prompt()}
                     autoComplete="new-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -184,11 +182,11 @@ export function ForceChangePasswordDialog() {
               ) : (
                 <LogOut className="size-3.5" />
               )}
-              退出登录
+              {m.login_sign_out()}
             </Button>
             <Button type="submit" disabled={isLoading || isSigningOutPending}>
               {isLoading ? <Loader2 className="animate-spin" /> : <KeyRound />}
-              确认修改
+              {m.login_confirm_password_change()}
             </Button>
           </DialogFooter>
         </form>

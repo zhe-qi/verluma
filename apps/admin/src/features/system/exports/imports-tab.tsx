@@ -20,6 +20,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, FileDown, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
@@ -100,7 +101,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       orpcClient.imports.downloadTemplate({ jobType: 'users', format }),
     onSuccess: (res) => {
       triggerBlobDownload(res.filename, res.mimeType, res.contentBase64)
-      toast.success('导入模板已开始下载')
+      toast.success(m.imports_toast_template_downloaded())
     },
     onError: (err) => applyServerError(err),
   })
@@ -120,7 +121,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
         body: file,
       })
       if (!uploadResponse.ok) {
-        throw new Error('文件上传失败，请稍后重试')
+        throw new Error(m.imports_upload_failed())
       }
       return orpcClient.imports.create({
         jobType,
@@ -129,7 +130,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       })
     },
     onSuccess: () => {
-      toast.success('批量导入任务已提交，完成后将通过实时通知提醒您')
+      toast.success(m.imports_toast_submitted())
       setDialogOpen(false)
       setSelectedFile(null)
       setFileError(null)
@@ -155,7 +156,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     }
     if (file.size > IMPORT_MAX_FILE_BYTES) {
       setSelectedFile(null)
-      setFileError('文件大小不能超过 20 MB')
+      setFileError(m.imports_file_too_large())
       return
     }
     setSelectedFile(file)
@@ -171,7 +172,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
 
   function handleSubmit() {
     if (!selectedFile) {
-      setFileError('请先选择需要导入的文件')
+      setFileError(m.imports_file_required())
       return
     }
     createMutation.mutate({ jobType: createJobType, file: selectedFile })
@@ -180,13 +181,13 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
   const columns: ColumnDef<ImportJob>[] = [
     {
       accessorKey: 'jobType',
-      header: '任务类型',
+      header: m.imports_col_job_type(),
       meta: { className: 'w-40' },
-      cell: ({ row }) => IMPORT_JOB_TYPE_LABELS[row.original.jobType],
+      cell: ({ row }) => IMPORT_JOB_TYPE_LABELS[row.original.jobType](),
     },
     {
       accessorKey: 'originalFilename',
-      header: '原始文件名',
+      header: m.imports_col_filename(),
       meta: { className: 'min-w-48' },
       cell: ({ row }) => (
         <span className="block w-full truncate text-xs" title={row.original.originalFilename}>
@@ -196,17 +197,17 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.imports_col_status(),
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={IMPORT_STATUS_TONES[row.original.status]}>
-          {IMPORT_STATUS_LABELS[row.original.status]}
+          {IMPORT_STATUS_LABELS[row.original.status]()}
         </StatusBadge>
       ),
     },
     {
       id: 'stats',
-      header: '总行数 / 成功 / 失败',
+      header: m.imports_col_stats(),
       meta: { className: 'w-48 text-end' },
       cell: ({ row }) => (
         <span className="text-xs tabular-nums">
@@ -217,7 +218,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       accessorKey: 'errorMessage',
-      header: '错误说明',
+      header: m.imports_col_error(),
       meta: { className: 'w-64' },
       cell: ({ row }) => (
         <span className="text-muted-foreground line-clamp-1 max-w-56 text-xs">
@@ -227,7 +228,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       accessorKey: 'createdAt',
-      header: '创建时间',
+      header: m.imports_col_created_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -237,7 +238,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       accessorKey: 'completedAt',
-      header: '完成时间',
+      header: m.imports_col_completed_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -247,13 +248,13 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.imports_col_actions(),
       meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           {row.original.errorResourceId ? (
             <RowAction
-              label="下载错误行报告"
+              label={m.imports_action_error_report()}
               icon={Download}
               disabled={errorReportMutation.isPending}
               onClick={() => errorReportMutation.mutate(row.original.id)}
@@ -281,7 +282,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
                 onClick={() => templateMutation.mutate('xlsx')}
               >
                 <FileDown className="size-4" />
-                下载 .xlsx 模板
+                {m.imports_download_xlsx()}
               </Button>
               <Button
                 variant="outline"
@@ -289,11 +290,11 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
                 onClick={() => templateMutation.mutate('csv')}
               >
                 <FileDown className="size-4" />
-                下载 .csv 模板
+                {m.imports_download_csv()}
               </Button>
               <Button onClick={() => setDialogOpen(true)}>
                 <Upload className="size-4" />
-                发起批量导入
+                {m.imports_create()}
               </Button>
             </Can>
             <Button variant="outline" size="icon" onClick={() => void listQuery.refetch()}>
@@ -312,9 +313,9 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
               }}
               options={IMPORT_JOB_TYPES.map((value) => ({
                 value,
-                label: IMPORT_JOB_TYPE_LABELS[value],
+                label: IMPORT_JOB_TYPE_LABELS[value](),
               }))}
-              allLabel="全部导入类型"
+              allLabel={m.imports_all_job_types()}
             />
             <ListFilterSelect<ImportJobStatus>
               value={filterStatus}
@@ -324,9 +325,9 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
               }}
               options={IMPORT_JOB_STATUSES.map((value) => ({
                 value,
-                label: IMPORT_STATUS_LABELS[value],
+                label: IMPORT_STATUS_LABELS[value](),
               }))}
-              allLabel="全部状态"
+              allLabel={m.imports_all_statuses()}
             />
           </>
         }
@@ -335,8 +336,8 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
         isError={listQuery.isError}
         onRetry={() => void listQuery.refetch()}
         isEmpty={!listQuery.isLoading && items.length === 0}
-        emptyTitle="暂无导入任务"
-        emptyDescription="下载模板并上传填写好的文件即可发起批量导入。"
+        emptyTitle={m.imports_empty_title()}
+        emptyDescription={m.imports_empty_desc()}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
@@ -350,32 +351,33 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>发起批量导入</DialogTitle>
-            <DialogDescription>
-              支持 .xlsx 与 .csv 文件，单个文件不超过 20 MB。导入将在后台逐行处理并生成错误行报告。
-            </DialogDescription>
+            <DialogTitle>{m.imports_dialog_title()}</DialogTitle>
+            <DialogDescription>{m.imports_dialog_desc()}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <p className="text-sm font-medium">导入类型</p>
+              <p className="text-sm font-medium">{m.imports_field_job_type()}</p>
               <Combobox
                 value={createJobType}
                 onValueChange={(value) => setCreateJobType(value as ImportJobType)}
                 options={IMPORT_JOB_TYPES.map((value) => ({
                   value,
-                  label: IMPORT_JOB_TYPE_LABELS[value],
+                  label: IMPORT_JOB_TYPE_LABELS[value](),
                 }))}
-                aria-label="导入类型"
+                aria-label={m.imports_field_job_type()}
                 className="w-full"
               />
             </div>
             <div className="space-y-1.5">
-              <p className="text-sm font-medium">源文件</p>
+              <p className="text-sm font-medium">{m.imports_field_file()}</p>
               <Input type="file" accept=".xlsx,.csv" onChange={handleFileChange} />
               {selectedFile ? (
                 <p className="text-muted-foreground flex items-center gap-1 text-xs">
                   <FileSpreadsheet className="size-3.5" />
-                  {selectedFile.name}（{Math.max(1, Math.round(selectedFile.size / 1024))} KB）
+                  {m.imports_file_selected({
+                    name: selectedFile.name,
+                    size: Math.max(1, Math.round(selectedFile.size / 1024)),
+                  })}
                 </p>
               ) : null}
               {fileError ? <p className="text-destructive text-xs">{fileError}</p> : null}
@@ -383,10 +385,10 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-              取消
+              {m.common_cancel()}
             </Button>
             <Button type="button" disabled={createMutation.isPending} onClick={handleSubmit}>
-              确认导入
+              {m.imports_confirm()}
             </Button>
           </DialogFooter>
         </DialogContent>

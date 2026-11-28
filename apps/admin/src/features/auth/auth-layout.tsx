@@ -1,6 +1,7 @@
 import './auth-layout.css'
 
 import { Logo } from '@/assets/logo'
+import { LocaleSwitch } from '@/components/locale-switch'
 import { GlareHover } from '@/components/ui/glare-hover'
 import { useSiteName } from '@/lib/startup-config'
 
@@ -20,7 +21,10 @@ export function AuthLayout({ children }: AuthLayoutProps) {
             <span className="text-base font-semibold tracking-tight wrap-anywhere">{siteName}</span>
           </div>
         </GlareHover>
-        <div className="flex min-w-0 items-center justify-center px-5 py-8 sm:px-10 md:py-12">
+        <div className="relative flex min-w-0 items-center justify-center px-5 pt-12 pb-8 sm:px-10 md:py-12">
+          <div className="absolute end-3 top-2 md:end-4 md:top-4">
+            <LocaleSwitch />
+          </div>
           <div className="w-full max-w-sm">{children}</div>
         </div>
       </div>

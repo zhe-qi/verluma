@@ -33,9 +33,12 @@ import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useListPagination } from '@/hooks/use-list-pagination'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayDictName, displayDictLabel } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
@@ -55,9 +58,9 @@ import {
 import { useDictWebMcp, type DictDraft } from './use-dict-webmcp'
 
 const dictFormSchema = CreateDictTypeInputSchema.pick({
-  code: true,
   name: true,
 }).extend({
+  code: LocalizedCodeKeySchema,
   description: z.string().trim().max(500).optional(),
   isPublic: z.boolean(),
   status: RecordStatusSchema,
@@ -65,8 +68,9 @@ const dictFormSchema = CreateDictTypeInputSchema.pick({
 })
 
 const dictItemSchema = CreateDictItemInputSchema.pick({
-  value: true,
   label: true,
+}).extend({
+  value: LocalizedCodeKeySchema,
 })
 
 const defaultDictFormValues: z.input<typeof dictFormSchema> = {
@@ -198,7 +202,7 @@ export function DictsPage() {
       })
     },
     onSuccess: (saved) => {
-      toast.success(editingDict ? '字典类型已更新' : '字典类型已创建')
+      toast.success(editingDict ? m.dicts_type_updated() : m.dicts_type_created())
       setDialogOpen(false)
       dictForm.reset()
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
@@ -210,7 +214,7 @@ export function DictsPage() {
   const removeDictMutation = useMutation({
     mutationFn: (dict: DictType) => orpcClient.dicts.remove({ id: dict.id }),
     onSuccess: (_, dict) => {
-      toast.success('字典类型已删除')
+      toast.success(m.dicts_type_deleted())
       setDeletingDict(null)
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
       invalidateDict(dict.code)
@@ -241,7 +245,7 @@ export function DictsPage() {
       })
     },
     onSuccess: (saved, { item }) => {
-      toast.success(item ? '字典项已更新' : '字典项已添加')
+      toast.success(item ? m.dicts_item_updated() : m.dicts_item_added())
       resetItemForm()
       invalidateDictItems(saved.dictTypeId, saved.dictCode)
     },
@@ -251,7 +255,7 @@ export function DictsPage() {
   const removeItemMutation = useMutation({
     mutationFn: (item: DictItem) => orpcClient.dicts.removeItem({ id: item.id }),
     onSuccess: (_, item) => {
-      toast.success('字典项已删除')
+      toast.success(m.dicts_item_deleted())
       setDeletingItem(null)
       if (editingItem?.id === item.id) {
         resetItemForm()
@@ -264,41 +268,46 @@ export function DictsPage() {
   const columns: ColumnDef<DictType>[] = [
     {
       accessorKey: 'code',
-      header: '字典编码',
+      header: m.dicts_col_code(),
       meta: { className: 'w-48' },
       cell: ({ row }) => <CodeValue>{row.original.code}</CodeValue>,
     },
-    { accessorKey: 'name', header: '字典名称', meta: { className: 'min-w-40' } },
+    {
+      accessorKey: 'name',
+      header: m.dicts_col_name(),
+      cell: ({ row }) => displayDictName(row.original),
+      meta: { className: 'min-w-40' },
+    },
     {
       accessorKey: 'isPublic',
-      header: '可见性',
+      header: m.dicts_col_visibility(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => (
         <Badge variant={row.original.isPublic ? 'secondary' : 'outline'}>
-          {row.original.isPublic ? '公开' : '私有'}
+          {row.original.isPublic ? m.dicts_public() : m.dicts_private()}
         </Badge>
       ),
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.dicts_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'sortOrder',
-      header: '排序',
+      header: m.dicts_col_sort(),
       meta: { className: 'w-20 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.sortOrder}</span>,
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.dicts_col_actions(),
       meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction
-            label="字典项"
+            label={m.dicts_items()}
             icon={ListTree}
             onClick={() => {
               resetItemForm()
@@ -306,10 +315,14 @@ export function DictsPage() {
             }}
           />
           <Can permission="dict:write">
-            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <RowAction
+              label={m.dicts_edit()}
+              icon={Pencil}
+              onClick={() => openEditDialog(row.original)}
+            />
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
-              label="删除"
+              label={m.dicts_delete()}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingDict(row.original)}
@@ -327,7 +340,7 @@ export function DictsPage() {
     onFilter: filterDicts,
     onDraft: (draft) => {
       if (dialogOpen || deletingDict || deletingItem || saveDictMutation.isPending) {
-        throw new Error('请先处理当前字典操作，再打开新的草稿')
+        throw new Error(m.dicts_draft_busy())
       }
       openCreateDialog(draft)
     },
@@ -340,7 +353,7 @@ export function DictsPage() {
           <Can permission="dict:write">
             <Button onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
-              新建字典
+              {m.dicts_create()}
             </Button>
           </Can>
         }
@@ -348,7 +361,7 @@ export function DictsPage() {
           <TableSearchInput
             value={keyword}
             onChange={filterDicts}
-            placeholder="搜索字典编码或名称..."
+            placeholder={m.dicts_search_placeholder()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -369,7 +382,7 @@ export function DictsPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingDict ? '编辑数据字典' : '新建数据字典'}</DialogTitle>
+            <DialogTitle>{editingDict ? m.dicts_edit_title() : m.dicts_create_title()}</DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -383,10 +396,10 @@ export function DictsPage() {
               name="code"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>字典编码</FormLabel>
+                  <FormLabel>{m.dicts_col_code()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 payment_channel"
+                      placeholder={m.dicts_code_placeholder()}
                       disabled={Boolean(editingDict)}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
@@ -402,10 +415,10 @@ export function DictsPage() {
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>字典名称</FormLabel>
+                  <FormLabel>{m.dicts_col_name()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 支付渠道"
+                      placeholder={m.dicts_name_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -420,10 +433,10 @@ export function DictsPage() {
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>说明（可选）</FormLabel>
+                  <FormLabel>{m.dicts_description_label()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="描述字典用途"
+                      placeholder={m.dicts_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -439,7 +452,7 @@ export function DictsPage() {
                 name="sortOrder"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>排序</FormLabel>
+                    <FormLabel>{m.dicts_col_sort()}</FormLabel>
                     <FormControl>
                       <Input
                         type="number"
@@ -457,7 +470,7 @@ export function DictsPage() {
                 name="status"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>状态</FormLabel>
+                    <FormLabel>{m.dicts_col_status()}</FormLabel>
                     <FormControl>
                       <Combobox
                         value={field.state.value}
@@ -485,16 +498,18 @@ export function DictsPage() {
                       onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
                     />
                   </FormControl>
-                  <FormLabel className="cursor-pointer font-normal">允许公开接口匿名读取</FormLabel>
+                  <FormLabel className="cursor-pointer font-normal">
+                    {m.dicts_public_read()}
+                  </FormLabel>
                 </FormItem>
               )}
             />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                取消
+                {m.dicts_cancel()}
               </Button>
               <Button type="submit" disabled={saveDictMutation.isPending}>
-                保存
+                {m.dicts_save()}
               </Button>
             </DialogFooter>
           </form>
@@ -505,7 +520,9 @@ export function DictsPage() {
         open={dictDrawer.open}
         onOpenChange={dictDrawer.onOpenChange}
         onOpenChangeComplete={dictDrawer.onOpenChangeComplete}
-        title={activeDict ? `字典项 · ${activeDict.name}` : '字典项'}
+        title={
+          activeDict ? m.dicts_items_title({ name: displayDictName(activeDict) }) : m.dicts_items()
+        }
         description={activeDict?.code}
         isLoading={itemsQuery.isLoading}
         isError={itemsQuery.isError}
@@ -525,10 +542,10 @@ export function DictsPage() {
                 name="value"
                 render={({ field }) => (
                   <FormItem className="gap-1.5">
-                    <FormLabel className="text-xs">值</FormLabel>
+                    <FormLabel className="text-xs">{m.dicts_value_label()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="例如 active"
+                        placeholder={m.dicts_value_placeholder()}
                         disabled={Boolean(editingItem)}
                         value={field.state.value}
                         onChange={(e) => field.handleChange(e.target.value)}
@@ -544,10 +561,10 @@ export function DictsPage() {
                 name="label"
                 render={({ field }) => (
                   <FormItem className="gap-1.5">
-                    <FormLabel className="text-xs">标签</FormLabel>
+                    <FormLabel className="text-xs">{m.dicts_label_label()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="例如 启用"
+                        placeholder={m.dicts_label_placeholder()}
                         value={field.state.value}
                         onChange={(e) => field.handleChange(e.target.value)}
                         onBlur={field.handleBlur}
@@ -565,11 +582,11 @@ export function DictsPage() {
                     disabled={saveItemMutation.isPending}
                     onClick={resetItemForm}
                   >
-                    取消
+                    {m.dicts_cancel()}
                   </Button>
                 )}
                 <Button type="submit" disabled={saveItemMutation.isPending}>
-                  {editingItem ? '保存标签' : '添加'}
+                  {editingItem ? m.dicts_save_label() : m.dicts_add()}
                 </Button>
               </div>
             </form>
@@ -578,30 +595,30 @@ export function DictsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>值</TableHead>
-                <TableHead className="min-w-40">标签</TableHead>
-                <TableHead className="text-end">排序</TableHead>
-                <TableHead className="text-end">操作</TableHead>
+                <TableHead>{m.dicts_value_label()}</TableHead>
+                <TableHead className="min-w-40">{m.dicts_label_label()}</TableHead>
+                <TableHead className="text-end">{m.dicts_col_sort()}</TableHead>
+                <TableHead className="text-end">{m.dicts_col_actions()}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {(itemsQuery.data?.items ?? []).length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={4} className="text-muted-foreground h-24 text-center text-xs">
-                    暂无字典项，先在上方添加一条吧。
+                    {m.dicts_items_empty()}
                   </TableCell>
                 </TableRow>
               ) : (
                 (itemsQuery.data?.items ?? []).map((item) => (
                   <TableRow key={item.id}>
                     <TableCell className="font-mono text-xs">{item.value}</TableCell>
-                    <TableCell>{item.label}</TableCell>
+                    <TableCell>{displayDictLabel(item.dictCode, item.value, item.label)}</TableCell>
                     <TableCell className="text-end tabular-nums">{item.sortOrder}</TableCell>
                     <TableCell className="text-end">
                       <Can permission="dict:write">
                         <RowActions>
                           <RowAction
-                            label="编辑字典项"
+                            label={m.dicts_edit_item()}
                             icon={Pencil}
                             disabled={saveItemMutation.isPending}
                             onClick={() => {
@@ -614,7 +631,7 @@ export function DictsPage() {
                           />
                           <Separator orientation="vertical" className="mx-0.5 h-4" />
                           <RowAction
-                            label="删除字典项"
+                            label={m.dicts_delete_item()}
                             icon={Trash2}
                             tone="destructive"
                             onClick={() => setDeletingItem(item)}
@@ -629,11 +646,7 @@ export function DictsPage() {
           </Table>
 
           <div className="text-muted-foreground flex items-center gap-1 px-4 pt-1 pb-3 text-xs">
-            共
-            <span className="text-foreground font-medium tabular-nums">
-              {itemsQuery.data?.pagination.total ?? 0}
-            </span>
-            项
+            {m.dicts_items_total({ count: itemsQuery.data?.pagination.total ?? 0 })}
           </div>
         </div>
       </DetailDrawerShell>
@@ -646,9 +659,9 @@ export function DictsPage() {
           }
         }}
         destructive
-        title="确认删除数据字典"
-        desc={`删除字典「${deletingDict?.name ?? ''}」将同步软删除其下全部字典项，确认继续吗？`}
-        confirmText="确认删除"
+        title={m.dicts_delete_type_title()}
+        desc={m.dicts_delete_type_desc({ name: deletingDict ? displayDictName(deletingDict) : '' })}
+        confirmText={m.dicts_confirm_delete()}
         isLoading={removeDictMutation.isPending}
         handleConfirm={() => {
           if (deletingDict) {
@@ -665,9 +678,14 @@ export function DictsPage() {
           }
         }}
         destructive
-        title="确认删除字典项"
-        desc={`确定要删除字典项「${deletingItem?.label ?? ''}（${deletingItem?.value ?? ''}）」吗？`}
-        confirmText="确认删除"
+        title={m.dicts_delete_item_title()}
+        desc={m.dicts_delete_item_desc({
+          label: deletingItem
+            ? displayDictLabel(deletingItem.dictCode, deletingItem.value, deletingItem.label)
+            : '',
+          value: deletingItem?.value ?? '',
+        })}
+        confirmText={m.dicts_confirm_delete()}
         isLoading={removeItemMutation.isPending}
         handleConfirm={() => {
           if (deletingItem) {

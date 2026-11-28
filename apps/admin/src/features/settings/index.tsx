@@ -26,6 +26,8 @@ import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
+import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { useQueryClient } from '@tanstack/react-query'
@@ -52,30 +54,30 @@ import { TwoFactorDisableDialog, TwoFactorEnableDialog } from './two-factor-dial
 import { SettingsWorkspace } from './workspace'
 
 const THEME_OPTIONS = [
-  { value: 'light', label: '浅色', icon: Sun },
-  { value: 'dark', label: '深色', icon: Moon },
-  { value: 'system', label: '跟随系统', icon: Monitor },
+  { value: 'light', label: m.settings_light(), icon: Sun },
+  { value: 'dark', label: m.settings_dark(), icon: Moon },
+  { value: 'system', label: m.settings_system_theme(), icon: Monitor },
 ] as const
 
 const LAYOUT_VARIANT_OPTIONS = [
-  { value: 'inset', label: '内嵌' },
-  { value: 'sidebar', label: '标准' },
-  { value: 'floating', label: '悬浮' },
+  { value: 'inset', label: m.settings_inset() },
+  { value: 'sidebar', label: m.settings_standard() },
+  { value: 'floating', label: m.settings_floating() },
 ] as const
 
 const LAYOUT_COLLAPSIBLE_OPTIONS = [
-  { value: 'icon', label: '图标收起' },
-  { value: 'offcanvas', label: '完全隐藏' },
+  { value: 'icon', label: m.settings_collapse_icons() },
+  { value: 'offcanvas', label: m.settings_collapse_hidden() },
 ] as const
 
 const LAYOUT_NAV_MODE_OPTIONS = [
-  { value: 'accordion', label: '手风琴' },
-  { value: 'multiple', label: '多组展开' },
+  { value: 'accordion', label: m.settings_accordion() },
+  { value: 'multiple', label: m.settings_multi_expand() },
 ] as const
 
 const TABLE_SCROLL_MODE_OPTIONS = [
-  { value: 'page', label: '页面滚动' },
-  { value: 'card', label: '卡片滚动' },
+  { value: 'page', label: m.settings_page_scroll() },
+  { value: 'card', label: m.settings_card_scroll() },
 ] as const
 
 interface SegmentedOption<T extends string> {
@@ -208,7 +210,7 @@ export function Settings() {
       setProfile(me)
       void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
       setAvatarDialogOpen(false)
-      toast.success('已恢复默认头像')
+      toast.success(m.settings_avatar_restored())
     } catch (error) {
       applyServerError(error)
     } finally {
@@ -233,13 +235,13 @@ export function Settings() {
       vertical: draftVerticalPadding,
     })
     setPaddingDialogOpen(false)
-    toast.success('内容区内边距已更新')
+    toast.success(m.settings_padding_updated())
   }
 
   function handleResetAll() {
     resetTheme()
     resetLayout()
-    toast.success('已恢复默认控制台偏好')
+    toast.success(m.settings_preferences_restored())
   }
 
   return (
@@ -250,96 +252,98 @@ export function Settings() {
         items={{
           appearance: [
             {
-              title: '色彩模式',
-              description: '跟随系统会随操作系统明暗设置自动切换。',
-              keywords: '浅色 深色 明暗 夜间 跟随系统 主题',
+              title: m.settings_color_mode(),
+              description: m.settings_color_mode_description(),
+              keywords: m.settings_color_mode_keywords(),
               control: (
                 <SegmentedControl
                   value={theme}
                   options={THEME_OPTIONS}
                   onChange={setTheme}
-                  ariaLabel="色彩模式"
+                  ariaLabel={m.settings_color_mode()}
                 />
               ),
             },
             {
-              title: '主题色',
-              description: '默认使用黑白中性色，可自定义强调色。',
-              keywords: '强调色 配色 自定义颜色 主题',
+              title: m.settings_theme_color(),
+              description: m.settings_theme_color_description(),
+              keywords: m.settings_theme_color_keywords(),
               control: <ThemeColorPicker showValue />,
             },
           ],
           layout: [
             {
-              title: '侧边栏风格',
-              description: '影响导航栏与内容区的组合方式。',
-              keywords: '导航栏 内嵌 悬浮 标准',
+              title: m.settings_sidebar_style(),
+              description: m.settings_sidebar_style_description(),
+              keywords: m.settings_sidebar_style_keywords(),
               control: (
                 <SegmentedControl
                   value={variant}
                   options={LAYOUT_VARIANT_OPTIONS}
                   onChange={setVariant}
-                  ariaLabel="侧边栏风格"
+                  ariaLabel={m.settings_sidebar_style()}
                 />
               ),
             },
             {
-              title: '折叠方式',
-              description: '侧边栏收起后的占位形态。',
-              keywords: '侧边栏 导航栏 图标收起 完全隐藏',
+              title: m.settings_collapse(),
+              description: m.settings_collapse_description(),
+              keywords: m.settings_collapse_keywords(),
               control: (
                 <SegmentedControl
                   value={collapsible}
                   options={LAYOUT_COLLAPSIBLE_OPTIONS}
                   onChange={setCollapsible}
-                  ariaLabel="侧边栏折叠方式"
+                  ariaLabel={m.settings_sidebar_collapse()}
                 />
               ),
             },
             {
-              title: '分组展开方式',
-              description: '手风琴同一时刻仅展开一个导航分组，多组展开可同时保留多个。',
-              keywords: '侧边栏 导航栏 手风琴 多组展开',
+              title: m.settings_nav_groups(),
+              description: m.settings_nav_groups_description(),
+              keywords: m.settings_nav_groups_keywords(),
               control: (
                 <SegmentedControl
                   value={navMode}
                   options={LAYOUT_NAV_MODE_OPTIONS}
                   onChange={setNavMode}
-                  ariaLabel="导航分组展开方式"
+                  ariaLabel={m.settings_nav_groups_aria()}
                 />
               ),
             },
             {
-              title: '内容区内边距',
-              description: `左右 ${contentPadding.horizontal}px · 上下 ${contentPadding.vertical}px`,
-              keywords: '页面 间距 留白 内容密度',
+              title: m.settings_content_padding(),
+              description: m.settings_padding_value({
+                horizontal: contentPadding.horizontal,
+                vertical: contentPadding.vertical,
+              }),
+              keywords: m.settings_content_padding_keywords(),
               control: (
                 <Button type="button" variant="outline" size="sm" onClick={openPaddingDialog}>
                   <Pencil className="size-3.5" />
-                  编辑
+                  {m.settings_edit()}
                 </Button>
               ),
             },
           ],
           tables: [
             {
-              title: '滚动方式',
-              description:
-                '页面滚动随整页一起滚动；卡片滚动固定表头工具栏，表格铺满页面并在卡片内滚动。',
-              keywords: '列表 滚动 表头 页面滚动 卡片滚动',
+              title: m.settings_scroll_mode(),
+              description: m.settings_scroll_description(),
+              keywords: m.settings_scroll_keywords(),
               control: (
                 <SegmentedControl
                   value={tableScrollMode}
                   options={TABLE_SCROLL_MODE_OPTIONS}
                   onChange={setTableScrollMode}
-                  ariaLabel="表格滚动方式"
+                  ariaLabel={m.settings_table_scroll_mode()}
                 />
               ),
             },
           ],
           profile: [
             {
-              title: '头像',
+              title: m.settings_avatar(),
               control: (
                 <div className="flex items-center gap-3">
                   <Avatar className="size-10">
@@ -354,15 +358,15 @@ export function Settings() {
                     onClick={() => setAvatarDialogOpen(true)}
                   >
                     <Pencil className="size-3.5" />
-                    编辑头像
+                    {m.settings_edit_avatar()}
                   </Button>
                 </div>
               ),
             },
             {
-              title: '显示名称',
-              description: user?.name ?? '未设置',
-              keywords: '姓名 昵称',
+              title: m.settings_display_name(),
+              description: user?.name ?? m.settings_unset(),
+              keywords: m.settings_display_name_keywords(),
               control: (
                 <Button
                   type="button"
@@ -372,28 +376,32 @@ export function Settings() {
                   onClick={() => setProfileDialogOpen(true)}
                 >
                   <Pencil className="size-3.5" />
-                  编辑
+                  {m.settings_edit()}
                 </Button>
               ),
             },
             {
-              title: '登录账号',
-              description: user?.username ? `@${user.username}` : '未设置用户名',
-              keywords: '用户名',
-              control: <span className="text-muted-foreground text-xs">用户名 + 密码登录</span>,
+              title: m.settings_username(),
+              description: user?.username ? `@${user.username}` : m.settings_username_unset(),
+              keywords: m.settings_username_keywords(),
+              control: (
+                <span className="text-muted-foreground text-xs">
+                  {m.settings_password_sign_in()}
+                </span>
+              ),
             },
           ],
           security: [
             {
-              title: '通行密钥',
-              description: '使用设备解锁或安全密钥登录控制台。',
-              keywords: 'Passkey WebAuthn Windows Hello 指纹 安全密钥',
+              title: m.settings_passkey(),
+              description: m.settings_passkey_description(),
+              keywords: m.settings_passkey_keywords(),
               detail: <PasskeySettings />,
             },
             {
-              title: '修改密码',
-              description: '更新登录密码，可选择同时退出其他设备会话。',
-              keywords: '登录密码 其他设备 会话',
+              title: m.settings_change_password(),
+              description: m.settings_change_password_description(),
+              keywords: m.settings_change_password_keywords(),
               control: (
                 <Button
                   type="button"
@@ -402,20 +410,20 @@ export function Settings() {
                   onClick={() => setPasswordDialogOpen(true)}
                 >
                   <KeyRound className="size-3.5" />
-                  修改密码
+                  {m.settings_change_password()}
                 </Button>
               ),
             },
             {
-              title: '两步验证（2FA / TOTP）',
-              description: '登录时需额外输入动态验证码，建议长期开启。',
-              keywords: '双因素 双重认证 动态验证码 MFA',
+              title: m.settings_two_factor(),
+              description: m.settings_two_factor_description(),
+              keywords: m.settings_two_factor_keywords(),
               control: (
                 <div className="flex items-center gap-2">
                   {user?.twoFactorEnabled ? (
-                    <Badge variant="secondary">已开启</Badge>
+                    <Badge variant="secondary">{m.settings_enabled()}</Badge>
                   ) : (
-                    <Badge variant="outline">未开启</Badge>
+                    <Badge variant="outline">{m.settings_disabled()}</Badge>
                   )}
                   <Button
                     type="button"
@@ -428,7 +436,7 @@ export function Settings() {
                     }
                   >
                     <Smartphone className="size-3.5" />
-                    {user?.twoFactorEnabled ? '关闭两步验证' : '开启两步验证'}
+                    {user?.twoFactorEnabled ? m.settings_disable_2fa() : m.settings_enable_2fa()}
                   </Button>
                 </div>
               ),
@@ -436,20 +444,35 @@ export function Settings() {
           ],
 
           access: [
-            { title: '所属部门', description: user?.departmentName ?? '未分配' },
-            { title: '数据权限', description: dataScopeLabel, keywords: '数据范围' },
             {
-              title: '角色',
-              description: user?.roles.length ? user.roles.join('、') : '未分配',
-              control: user?.isSuperAdmin ? <Badge variant="secondary">超级管理员</Badge> : null,
+              title: m.settings_department(),
+              description: user?.departmentName ?? m.settings_unassigned(),
             },
-            { title: '用户 ID', description: user?.id ?? '—', keywords: '标识 编号' },
             {
-              title: '已授予权限点',
+              title: m.settings_data_access(),
+              description: dataScopeLabel,
+              keywords: m.settings_data_access_keywords(),
+            },
+            {
+              title: m.settings_roles(),
+              description: user?.roles.length
+                ? user.roles.join(getLocale() === 'en' ? ', ' : '、')
+                : m.settings_unassigned(),
+              control: user?.isSuperAdmin ? (
+                <Badge variant="secondary">{m.settings_super_admin()}</Badge>
+              ) : null,
+            },
+            {
+              title: m.settings_user_id(),
+              description: user?.id ?? '—',
+              keywords: m.settings_user_id_keywords(),
+            },
+            {
+              title: m.settings_granted_permissions(),
               detail: (
                 <div className="flex flex-wrap gap-1.5">
                   {user?.isSuperAdmin ? (
-                    <Badge variant="secondary">超级管理员 · 全量通行</Badge>
+                    <Badge variant="secondary">{m.settings_super_admin_access()}</Badge>
                   ) : user?.permissions.length ? (
                     user.permissions.map((permission) => (
                       <Badge
@@ -461,7 +484,9 @@ export function Settings() {
                       </Badge>
                     ))
                   ) : (
-                    <span className="text-muted-foreground text-xs">暂无显式权限点</span>
+                    <span className="text-muted-foreground text-xs">
+                      {m.settings_no_permissions()}
+                    </span>
                   )}
                 </div>
               ),
@@ -474,19 +499,19 @@ export function Settings() {
               render={<Button type="button" variant="outline" size="sm" />}
             >
               <RotateCcw />
-              恢复默认偏好
+              {m.settings_restore_preferences()}
             </AlertDialogPrimitive.Trigger>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>恢复默认偏好？</AlertDialogTitle>
+                <AlertDialogTitle>{m.settings_confirm_restore_preferences()}</AlertDialogTitle>
                 <AlertDialogDescription>
-                  当前浏览器的界面外观、布局与密度和数据表格偏好将一并恢复默认值。
+                  {m.settings_restore_preferences_description()}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>取消</AlertDialogCancel>
+                <AlertDialogCancel>{m.settings_cancel()}</AlertDialogCancel>
                 <AlertDialogCancel variant="default" onClick={handleResetAll}>
-                  恢复默认
+                  {m.settings_restore_defaults()}
                 </AlertDialogCancel>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -497,43 +522,40 @@ export function Settings() {
       <Dialog open={paddingDialogOpen} onOpenChange={setPaddingDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>调整内容区内边距</DialogTitle>
-            <DialogDescription>
-              分别设置左右与上下留白，保存后所有内容页立即生效。
-            </DialogDescription>
+            <DialogTitle>{m.settings_adjust_padding()}</DialogTitle>
+            <DialogDescription>{m.settings_adjust_padding_description()}</DialogDescription>
           </DialogHeader>
 
           <div className="grid gap-4 py-2 sm:grid-cols-2">
             <PaddingNumberInput
               id="content-padding-horizontal"
-              label="左右内边距"
+              label={m.settings_horizontal_padding()}
               value={draftHorizontalPadding}
               onChange={setDraftHorizontalPadding}
             />
             <PaddingNumberInput
               id="content-padding-vertical"
-              label="上下内边距"
+              label={m.settings_vertical_padding()}
               value={draftVerticalPadding}
               onChange={setDraftVerticalPadding}
             />
           </div>
 
           <p className="text-muted-foreground text-xs">
-            默认值：左右 {defaultContentPadding.horizontal}px，上下 {defaultContentPadding.vertical}
-            px。
+            {m.settings_default_padding(defaultContentPadding)}
           </p>
 
           <DialogFooter className="sm:justify-between">
             <Button type="button" variant="outline" onClick={restoreDefaultPaddingDraft}>
               <RotateCcw className="size-3.5" />
-              恢复默认
+              {m.settings_restore_defaults()}
             </Button>
             <div className="flex flex-col-reverse gap-2 sm:flex-row">
               <Button type="button" variant="outline" onClick={() => setPaddingDialogOpen(false)}>
-                取消
+                {m.settings_cancel()}
               </Button>
               <Button type="button" onClick={handleSavePadding}>
-                保存
+                {m.settings_save()}
               </Button>
             </div>
           </DialogFooter>
@@ -543,8 +565,8 @@ export function Settings() {
       <Dialog open={avatarDialogOpen} onOpenChange={setAvatarDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>编辑头像</DialogTitle>
-            <DialogDescription>安全图片转码服务上线前统一使用默认头像。</DialogDescription>
+            <DialogTitle>{m.settings_edit_avatar()}</DialogTitle>
+            <DialogDescription>{m.settings_avatar_description()}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -553,10 +575,10 @@ export function Settings() {
               disabled={savingAvatar}
               onClick={() => setAvatarDialogOpen(false)}
             >
-              关闭
+              {m.settings_close()}
             </Button>
             <Button type="button" disabled={savingAvatar} onClick={() => void handleResetAvatar()}>
-              {savingAvatar ? '恢复中…' : '恢复默认头像'}
+              {savingAvatar ? m.settings_avatar_restoring() : m.settings_restore_default_avatar()}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,4 +1,6 @@
-/** 将秒数格式化为「X 天 X 时 X 分」或「X 时 X 分 X 秒」的中文运行时长。 */
+import { m } from '@/paraglide/messages.js'
+
+/** 将秒数格式化为本地化的运行时长。 */
 export function formatDuration(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds))
   const days = Math.floor(seconds / 86_400)
@@ -7,12 +9,12 @@ export function formatDuration(totalSeconds: number): string {
   const remainSeconds = seconds % 60
 
   if (days > 0) {
-    return `${days} 天 ${hours} 时 ${minutes} 分`
+    return m.ops_duration_days({ days, hours, minutes })
   }
   if (hours > 0) {
-    return `${hours} 时 ${minutes} 分 ${remainSeconds} 秒`
+    return m.ops_duration_hours({ hours, minutes, seconds: remainSeconds })
   }
-  return `${minutes} 分 ${remainSeconds} 秒`
+  return m.ops_duration_minutes({ minutes, seconds: remainSeconds })
 }
 
 /** 将字节数格式化为保留 1 位小数的 MB。 */
@@ -34,10 +36,10 @@ export function formatKeySize(sizeBytes: number | null): string {
 /** 将 TTL 秒数渲染为易读的剩余时间；-1 永不过期，-2 已过期。 */
 export function formatTtl(ttlSeconds: number): string {
   if (ttlSeconds === -1) {
-    return '永不过期'
+    return m.ops_ttl_never()
   }
   if (ttlSeconds === -2) {
-    return '已过期'
+    return m.ops_ttl_expired()
   }
 
   const seconds = Math.max(0, Math.floor(ttlSeconds))
@@ -46,15 +48,15 @@ export function formatTtl(ttlSeconds: number): string {
   const minutes = Math.floor((seconds % 3_600) / 60)
 
   if (days > 0) {
-    return `${days} 天 ${hours} 时`
+    return m.ops_ttl_days({ days, hours })
   }
   if (hours > 0) {
-    return `${hours} 时 ${minutes} 分`
+    return m.ops_ttl_hours({ hours, minutes })
   }
   if (minutes > 0) {
-    return `${minutes} 分 ${seconds % 60} 秒`
+    return m.ops_ttl_minutes({ minutes, seconds: seconds % 60 })
   }
-  return `${seconds} 秒`
+  return m.ops_ttl_seconds({ seconds })
 }
 
 /** 毫秒指标统一保留 2 位小数。 */

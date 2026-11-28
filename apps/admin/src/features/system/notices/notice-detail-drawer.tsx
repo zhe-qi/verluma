@@ -3,6 +3,7 @@ import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatDateTime } from '@/lib/format-date'
+import { m } from '@/paraglide/messages.js'
 import { Pencil, Pin, Send, Undo2 } from 'lucide-react'
 
 import { type Notice } from '@verluma/contract'
@@ -22,19 +23,20 @@ interface NoticeDetailDrawerProps {
 /** 受众范围明细：全员直接展示，定向范围展示数量与已选目标标识。 */
 function NoticeAudience({ notice }: { readonly notice: Notice }) {
   if (notice.targetScope === 'all') {
-    return <span>全员可见</span>
+    return <span>{m.notices_scope_all()}</span>
   }
 
   const ids =
     notice.targetScope === 'departments' ? notice.targetDepartmentIds : notice.targetRoleIds
-  const unit = notice.targetScope === 'departments' ? '部门' : '角色'
-  const scopeLabel = NOTICE_TARGET_SCOPE_META[notice.targetScope].label
+  const unit =
+    notice.targetScope === 'departments'
+      ? m.notices_audience_unit_department()
+      : m.notices_audience_unit_role()
+  const scopeLabel = NOTICE_TARGET_SCOPE_META[notice.targetScope].label()
 
   return (
     <div className="space-y-1.5">
-      <span>
-        {scopeLabel}（共 <span className="tabular-nums">{ids.length}</span> 个{unit}）
-      </span>
+      <span>{m.notices_audience_summary({ scope: scopeLabel, count: ids.length, unit })}</span>
       {ids.length > 0 ? (
         <div className="flex flex-wrap gap-1">
           {ids.map((id) => (
@@ -47,7 +49,7 @@ function NoticeAudience({ notice }: { readonly notice: Notice }) {
           ))}
         </div>
       ) : (
-        <span className="text-muted-foreground">未指定{unit}</span>
+        <span className="text-muted-foreground">{m.notices_audience_unspecified({ unit })}</span>
       )}
     </div>
   )
@@ -76,18 +78,18 @@ export function NoticeDetailDrawer({
           <>
             <Button variant="outline" size="sm" onClick={() => onEdit(notice)}>
               <Pencil className="size-3.5" />
-              编辑草稿
+              {m.notices_detail_edit_draft()}
             </Button>
             <Button size="sm" onClick={() => onPublish(notice)}>
               <Send className="size-3.5" />
-              发布公告
+              {m.notices_detail_publish()}
             </Button>
           </>
         )}
         {notice.status === 'published' && (
           <Button variant="outline" size="sm" onClick={() => onRevoke(notice)}>
             <Undo2 className="size-3.5" />
-            撤回公告
+            {m.notices_detail_revoke()}
           </Button>
         )}
       </Can>
@@ -99,7 +101,7 @@ export function NoticeDetailDrawer({
       open={open}
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}
-      title="公告详情"
+      title={m.notices_detail_title()}
       description={notice?.title}
       footer={footer}
     >
@@ -110,42 +112,44 @@ export function NoticeDetailDrawer({
               {notice.isPinned && (
                 <Badge variant="default">
                   <Pin className="size-3" aria-hidden />
-                  置顶
+                  {m.notices_pin()}
                 </Badge>
               )}
-              <Badge variant={typeMeta.badgeVariant}>{typeMeta.label}</Badge>
-              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label}</Badge>
+              <Badge variant={typeMeta.badgeVariant}>{typeMeta.label()}</Badge>
+              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label()}</Badge>
             </div>
             <h3 className="text-base font-semibold break-words">{notice.title}</h3>
           </div>
 
           <dl className="border-border bg-muted/30 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg border p-3 text-xs">
-            <dt className="text-muted-foreground">已读人数</dt>
-            <dd className="tabular-nums">{notice.readCount} 人</dd>
+            <dt className="text-muted-foreground">{m.notices_detail_read_count_label()}</dt>
+            <dd className="tabular-nums">
+              {m.notices_detail_read_count_value({ count: notice.readCount })}
+            </dd>
 
-            <dt className="text-muted-foreground">发布人</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_publisher()}</dt>
             <dd>{notice.publisherName ?? '—'}</dd>
 
-            <dt className="text-muted-foreground">受众范围</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_audience()}</dt>
             <dd>
               <NoticeAudience notice={notice} />
             </dd>
 
-            <dt className="text-muted-foreground">创建时间</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_created_at()}</dt>
             <dd className="tabular-nums">{formatDateTime(notice.createdAt)}</dd>
 
-            <dt className="text-muted-foreground">更新时间</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_updated_at()}</dt>
             <dd className="tabular-nums">{formatDateTime(notice.updatedAt)}</dd>
 
-            <dt className="text-muted-foreground">发布时间</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_published_at()}</dt>
             <dd className="tabular-nums">{formatDateTime(notice.publishedAt ?? '')}</dd>
 
-            <dt className="text-muted-foreground">撤回时间</dt>
+            <dt className="text-muted-foreground">{m.notices_detail_revoked_at()}</dt>
             <dd className="tabular-nums">{formatDateTime(notice.revokedAt ?? '')}</dd>
           </dl>
 
           <div className="space-y-2">
-            <p className="text-sm font-medium">公告正文</p>
+            <p className="text-sm font-medium">{m.notices_detail_content()}</p>
             <div className="border-border bg-muted/20 rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
               {notice.content}
             </div>

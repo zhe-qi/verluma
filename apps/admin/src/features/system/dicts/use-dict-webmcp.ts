@@ -1,4 +1,5 @@
 import { evaluateUserPermission } from '@/components/can'
+import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
 import { useEffectEvent, useLayoutEffect } from 'react'
 import { flushSync } from 'react-dom'
@@ -76,11 +77,11 @@ export function useDictWebMcp({
               currentUser?.mustChangePassword ||
               !evaluateUserPermission(currentUser, ['dict:read', permission], 'all')
             ) {
-              throw new Error('当前账号无法使用此字典工具')
+              throw new Error(m.dicts_webmcp_not_allowed())
             }
             const parsed = schema.safeParse(input)
             if (!parsed.success) {
-              throw new Error('工具参数不符合字典契约')
+              throw new Error(m.dicts_webmcp_invalid_params())
             }
             // 原生调用完成前提交界面更新，连续调用也能读取已打开的表单状态。
             flushSync(() => execute(parsed.data))
@@ -94,20 +95,20 @@ export function useDictWebMcp({
     try {
       register(
         'filter_dicts',
-        '按编码或名称筛选当前数据字典列表，并回到第一页。省略关键词可清空筛选。',
+        m.dicts_webmcp_filter_desc(),
         filterSchema,
         'dict:read',
         (input) => applyFilter(input),
-        '已更新数据字典筛选条件。',
+        m.dicts_webmcp_filter_success(),
       )
       if (canDraft) {
         register(
           'prepare_dict',
-          '打开新建字典表单并预填草稿。请让用户检查表单并点击保存。',
+          m.dicts_webmcp_prepare_desc(),
           draftSchema,
           'dict:write',
           (input) => openDraft(input),
-          '已打开字典草稿，等待用户保存。',
+          m.dicts_webmcp_prepare_success(),
         )
       }
     } catch (error) {
@@ -115,7 +116,7 @@ export function useDictWebMcp({
       // 浏览器可能因页面权限策略禁用模型上下文。
       if (!(error instanceof DOMException && error.name === 'SecurityError')) {
         // oxlint-disable-next-line eslint/no-console -- 实验性接口注册异常只写开发者控制台。
-        console.warn('WebMCP 字典工具注册失败', error)
+        console.warn(m.dicts_webmcp_register_failed(), error)
       }
     }
 

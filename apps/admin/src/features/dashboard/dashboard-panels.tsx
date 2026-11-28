@@ -6,6 +6,7 @@ import { DeltaBadge } from '@/features/dashboard/dashboard-charts'
 import { formatCount } from '@/features/dashboard/dashboard-format'
 import { formatDateTime } from '@/lib/format-date'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
 import { Megaphone, ScrollText, ShieldAlert, Inbox, type LucideIcon } from 'lucide-react'
 import { useId } from 'react'
@@ -22,14 +23,44 @@ import type { Permission } from '@verluma/contract/permissions'
 
 const MODULE_TONES = [1, 0.74, 0.52, 0.34, 0.2] as const
 
+const KPI_COPY = {
+  activeUsers: { label: m.dashboard_kpi_active_users, hint: m.dashboard_kpi_active_users_hint },
+  operations: { label: m.dashboard_kpi_operations, hint: m.dashboard_kpi_operations_hint },
+  loginSuccessRate: {
+    label: m.dashboard_kpi_sign_in_rate,
+    hint: m.dashboard_kpi_sign_in_rate_hint,
+  },
+  asyncHealthRate: { label: m.dashboard_kpi_async_health, hint: m.dashboard_kpi_async_health_hint },
+} satisfies Record<DashboardKpiKey, { label: () => string; hint: () => string }>
+
+const MODULE_LABELS = new Map<string, () => string>([
+  ['user', m.nav_users],
+  ['role', m.nav_roles],
+  ['department', m.permission_group_department],
+  ['dict', m.exports_job_type_dicts],
+  ['param', m.nav_params],
+  ['notice', m.inbox_tab_notices],
+  ['notification', m.dashboard_module_notifications],
+  ['resource', m.nav_resources],
+  ['export', m.permission_group_export],
+  ['import', m.permission_group_import],
+  ['session', m.dashboard_module_sessions],
+  ['webhook_event', m.dashboard_module_webhook_events],
+  ['ops_cache', m.dashboard_module_cache],
+  ['audit_log', m.nav_audit_logs],
+  ['auth', m.dashboard_module_authentication],
+  ['permission', m.dashboard_module_policies],
+  ['menu', m.dashboard_module_menus],
+])
+
 const SPARK_CONFIG = {
-  value: { label: '走势', color: 'var(--chart-1)' },
+  value: { label: m.dashboard_sparkline(), color: 'var(--chart-1)' },
 } satisfies ChartConfig
 
 /** 计数型 KPI 需要补单位，比率型指标的 `value` 已自带百分号。 */
 const KPI_SUFFIX: Readonly<Record<DashboardKpiKey, string | null>> = {
-  activeUsers: '人',
-  operations: '次',
+  activeUsers: m.dashboard_people_unit(),
+  operations: m.dashboard_operations_unit(),
   loginSuccessRate: null,
   asyncHealthRate: null,
 }
@@ -81,9 +112,13 @@ const SEVERITY_META: Readonly<
     }
   >
 > = {
-  info: { label: '信息', variant: 'secondary' },
-  warning: { label: '警告', variant: 'outline', className: 'border-warning/40 text-warning' },
-  danger: { label: '风险', variant: 'destructive' },
+  info: { label: m.dashboard_severity_info(), variant: 'secondary' },
+  warning: {
+    label: m.dashboard_severity_warning(),
+    variant: 'outline',
+    className: 'border-warning/40 text-warning',
+  },
+  danger: { label: m.dashboard_severity_danger(), variant: 'destructive' },
 }
 
 /**
@@ -145,6 +180,7 @@ function Sparkline({ values }: { readonly values: readonly number[] }) {
 
 /** 带 12 点微图的核心 KPI 卡片。 */
 export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
+  const { label, hint } = KPI_COPY[kpi.key]
   const suffix = KPI_SUFFIX[kpi.key]
   const displayValue = COUNT_KPI_KEYS.has(kpi.key) ? formatCount(kpi.numericValue) : kpi.value
 
@@ -153,7 +189,7 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
       <div className="flex h-full flex-col px-5 py-5">
         <div className="flex items-start justify-between gap-3">
           <span className="text-muted-foreground text-[11px] font-semibold tracking-[0.13em] uppercase">
-            {kpi.label}
+            {label()}
           </span>
           <DeltaBadge delta={kpi.delta} unit={kpi.deltaUnit} />
         </div>
@@ -162,7 +198,7 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
           {displayValue}
           {suffix && <span className="text-muted-foreground text-sm font-medium">{suffix}</span>}
         </p>
-        <p className="text-muted-foreground mt-2 text-[11px]">{kpi.hint}</p>
+        <p className="text-muted-foreground mt-2 text-[11px]">{hint()}</p>
 
         <div className="text-foreground mt-auto pt-3">
           <Sparkline values={kpi.spark} />
@@ -181,12 +217,14 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
       <div className="flex items-start justify-between gap-2 px-5 pt-5">
         <div>
           <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-            热门模块 Top 5
+            {m.dashboard_top_modules()}
           </p>
-          <p className="text-muted-foreground mt-1.5 text-[11.5px]">本期各模块管理操作次数</p>
+          <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+            {m.dashboard_top_modules_description()}
+          </p>
         </div>
         <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums">
-          占比 {activity.topShare.toFixed(1)}%
+          {m.dashboard_top_share({ share: activity.topShare.toFixed(1) })}
         </span>
       </div>
 
@@ -199,7 +237,9 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
               </span>
               <div className="min-w-0 flex-1">
                 <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-medium">{item.label}</span>
+                  <span className="truncate font-medium">
+                    {MODULE_LABELS.get(item.resourceType)?.() ?? item.label}
+                  </span>
                   <span className="text-muted-foreground shrink-0 text-[11px] tabular-nums">
                     {formatCount(item.count)} · {item.share.toFixed(1)}%
                   </span>
@@ -222,8 +262,10 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
           <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-full">
             <Inbox className="size-4" />
           </span>
-          <p className="text-xs font-medium">暂无模块操作数据</p>
-          <p className="text-muted-foreground text-[11px]">所选周期内还没有管理操作记录。</p>
+          <p className="text-xs font-medium">{m.dashboard_modules_empty()}</p>
+          <p className="text-muted-foreground text-[11px]">
+            {m.dashboard_modules_empty_description()}
+          </p>
         </div>
       )}
     </Card>
@@ -241,12 +283,14 @@ export function ActivityFeedCard({
       <div className="flex items-start justify-between gap-2 px-5 pt-5">
         <div>
           <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-            最近关键动态
+            {m.dashboard_recent_activity()}
           </p>
-          <p className="text-muted-foreground mt-1.5 text-[11.5px]">审计操作、异常登录与系统公告</p>
+          <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+            {m.dashboard_recent_activity_description()}
+          </p>
         </div>
         <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums">
-          {activities.length} 条
+          {m.dashboard_activity_count({ count: activities.length })}
         </span>
       </div>
 
@@ -256,8 +300,10 @@ export function ActivityFeedCard({
             <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-full">
               <Inbox className="size-4" />
             </span>
-            <p className="text-xs font-medium">暂无关键动态</p>
-            <p className="text-muted-foreground text-[11px]">近期没有需要关注的系统事件。</p>
+            <p className="text-xs font-medium">{m.dashboard_recent_activity_empty()}</p>
+            <p className="text-muted-foreground text-[11px]">
+              {m.dashboard_recent_activity_empty_description()}
+            </p>
           </div>
         ) : (
           <ol className="before:bg-border relative space-y-4 before:absolute before:top-2 before:bottom-2 before:left-[15px] before:w-px before:content-['']">

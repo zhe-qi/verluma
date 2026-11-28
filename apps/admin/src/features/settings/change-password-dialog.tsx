@@ -11,25 +11,25 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedPasswordSchema } from '@/lib/form-validation'
 import { orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { KeyRound, Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { PasswordSchema } from '@verluma/contract'
-
 const formSchema = z
   .object({
-    currentPassword: z.string().min(1, '请输入当前密码'),
-    newPassword: PasswordSchema,
-    confirmPassword: z.string().min(1, '请再次输入新密码'),
+    currentPassword: z.string().min(1, { error: () => m.login_current_password_prompt() }),
+    newPassword: LocalizedPasswordSchema,
+    confirmPassword: z.string().min(1, { error: () => m.login_confirm_password_prompt() }),
     revokeOtherSessions: z.boolean(),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
     path: ['confirmPassword'],
-    message: '两次输入的密码不一致',
+    error: () => m.login_passwords_differ(),
   })
 
 type FormValues = z.infer<typeof formSchema>
@@ -62,7 +62,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
         newPassword: data.newPassword,
         revokeOtherSessions: data.revokeOtherSessions,
       })
-      toast.success('密码修改成功')
+      toast.success(m.login_password_updated())
       form.reset()
       onOpenChange(false)
     } catch (error) {
@@ -76,10 +76,8 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>修改登录密码</DialogTitle>
-          <DialogDescription>
-            修改后请使用新密码登录，可选择同时退出其他设备上的登录会话。
-          </DialogDescription>
+          <DialogTitle>{m.settings_edit_password()}</DialogTitle>
+          <DialogDescription>{m.settings_edit_password_description()}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -93,10 +91,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
             name="currentPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>当前密码</FormLabel>
+                <FormLabel>{m.login_current_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请输入当前密码"
+                    placeholder={m.login_current_password_prompt()}
                     autoComplete="current-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -112,10 +110,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
             name="newPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>新密码</FormLabel>
+                <FormLabel>{m.login_new_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请输入新密码（至少 8 位）"
+                    placeholder={m.login_new_password_prompt()}
                     autoComplete="new-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -131,10 +129,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
             name="confirmPassword"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>确认新密码</FormLabel>
+                <FormLabel>{m.login_confirm_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请再次输入新密码"
+                    placeholder={m.login_confirm_password_prompt()}
                     autoComplete="new-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -156,7 +154,9 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
                     onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
                   />
                 </FormControl>
-                <FormLabel className="cursor-pointer font-normal">同时退出其他设备会话</FormLabel>
+                <FormLabel className="cursor-pointer font-normal">
+                  {m.settings_revoke_sessions()}
+                </FormLabel>
               </FormItem>
             )}
           />
@@ -168,11 +168,11 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
               disabled={isLoading}
               onClick={() => onOpenChange(false)}
             >
-              取消
+              {m.settings_cancel()}
             </Button>
             <Button type="submit" disabled={isLoading}>
               {isLoading ? <Loader2 className="animate-spin" /> : <KeyRound />}
-              确认修改
+              {m.login_confirm_password_change()}
             </Button>
           </DialogFooter>
         </form>

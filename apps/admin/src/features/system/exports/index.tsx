@@ -1,5 +1,6 @@
 import { evaluateUserPermission } from '@/components/can'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useState } from 'react'
 
@@ -8,9 +9,9 @@ import { ImportsTab } from './imports-tab'
 
 export type CenterTabKey = 'exports' | 'imports'
 
-const TAB_LABELS: Record<CenterTabKey, string> = {
-  exports: '异步导出',
-  imports: '异步导入',
+const TAB_LABELS: Record<CenterTabKey, () => string> = {
+  exports: m.exports_tab_exports,
+  imports: m.exports_tab_imports,
 }
 
 /**
@@ -55,7 +56,7 @@ function CenterTabBar({
   return (
     <div
       role="tablist"
-      aria-label="导入导出中心"
+      aria-label={m.exports_tablist_label()}
       className="border-border bg-muted/40 inline-flex items-center gap-1 rounded-lg border p-0.5"
     >
       {tabs.map((tab) => {
@@ -74,7 +75,7 @@ function CenterTabBar({
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
-            {TAB_LABELS[tab]}
+            {TAB_LABELS[tab]()}
           </button>
         )
       })}

@@ -20,6 +20,7 @@ import {
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, DatabaseZap, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -102,7 +103,12 @@ export function CacheSection() {
   const invalidateMutation = useMutation({
     mutationFn: () => orpcClient.ops.invalidateAuthzCache(),
     onSuccess: (result) => {
-      toast.success(`权限缓存版本已刷新：v${result.previousVersion} → v${result.currentVersion}`)
+      toast.success(
+        m.ops_cache_authz_version_refreshed({
+          previousVersion: result.previousVersion,
+          currentVersion: result.currentVersion,
+        }),
+      )
       setInvalidateOpen(false)
       refreshCacheQueries()
     },
@@ -112,7 +118,7 @@ export function CacheSection() {
   const deleteMutation = useMutation({
     mutationFn: (input: PurgeCacheByPrefixInput) => orpcClient.ops.purgeCacheByPrefix(input),
     onSuccess: (result) => {
-      toast.success(`已删除缓存键，实际清理 ${result.deletedCount} 个键`)
+      toast.success(m.ops_cache_key_deleted({ count: result.deletedCount }))
       setPendingDelete(null)
       refreshCacheQueries()
     },
@@ -129,8 +135,8 @@ export function CacheSection() {
     const info = overview?.namespaces.find((entry) => entry.prefix === prefix)
     return {
       value: prefix,
-      label: info?.label ?? CACHE_NAMESPACE_LABELS[prefix],
-      description: info?.description ?? CACHE_NAMESPACE_DESCRIPTIONS[prefix],
+      label: info?.label ?? CACHE_NAMESPACE_LABELS[prefix](),
+      description: info?.description ?? CACHE_NAMESPACE_DESCRIPTIONS[prefix](),
     }
   })
 
@@ -165,10 +171,8 @@ export function CacheSection() {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-medium">Redis 缓存治理</h2>
-        <span className="text-muted-foreground text-xs">
-          仅在受控白名单命名空间内观测与清理，不回显敏感原始值
-        </span>
+        <h2 className="text-base font-medium">{m.ops_cache_title()}</h2>
+        <span className="text-muted-foreground text-xs">{m.ops_cache_subtitle()}</span>
       </div>
 
       <Card>
@@ -177,19 +181,19 @@ export function CacheSection() {
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-sm">
                 <DatabaseZap className="text-muted-foreground size-4" />
-                缓存总览
+                {m.ops_cache_overview_title()}
               </CardTitle>
-              <CardDescription>Redis 运行模式、内存占用、命中率与全局权限缓存版本</CardDescription>
+              <CardDescription>{m.ops_cache_overview_desc()}</CardDescription>
             </div>
             <Can permission="ops:write">
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setInvalidateOpen(true)}>
                   <RefreshCw />
-                  刷新全站权限缓存
+                  {m.ops_cache_refresh_authz()}
                 </Button>
                 <Button variant="destructive" size="sm" onClick={() => setPurgeOpen(true)}>
                   <Trash2 />
-                  按前缀受控清理
+                  {m.ops_cache_purge()}
                 </Button>
               </div>
             </Can>
@@ -204,50 +208,64 @@ export function CacheSection() {
             </div>
           ) : overviewQuery.isError ? (
             <div className="flex flex-wrap items-center justify-between gap-3 py-2">
-              <p className="text-muted-foreground text-xs">缓存总览加载失败，请稍后重试。</p>
+              <p className="text-muted-foreground text-xs">{m.ops_cache_overview_load_failed()}</p>
               <Button variant="outline" size="sm" onClick={() => void overviewQuery.refetch()}>
-                重新加载
+                {m.ops_cache_reload()}
               </Button>
             </div>
           ) : overview ? (
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <OverviewMetric
-                  label="运行模式"
+                  label={m.ops_cache_mode_label()}
                   value={
                     <span className="flex items-center gap-1.5">
                       <Badge variant={CACHE_MODE_META[overview.mode].variant}>
-                        {CACHE_MODE_META[overview.mode].label}
+                        {CACHE_MODE_META[overview.mode].label()}
                       </Badge>
                       <span className="text-muted-foreground text-xs">
-                        {overview.connected ? '连接可用' : '连接不可用'}
+                        {overview.connected ? m.ops_cache_connected() : m.ops_cache_disconnected()}
                       </span>
                     </span>
                   }
                 />
-                <OverviewMetric label="缓存引擎版本" value={overview.redisVersion ?? '—'} />
-                <OverviewMetric label="Key 总数" value={overview.totalKeys} />
-                <OverviewMetric label="内存占用" value={overview.usedMemoryHuman ?? '—'} />
                 <OverviewMetric
-                  label="命中率"
+                  label={m.ops_cache_engine_version()}
+                  value={overview.redisVersion ?? '—'}
+                />
+                <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
+                <OverviewMetric
+                  label={m.ops_cache_memory_usage()}
+                  value={overview.usedMemoryHuman ?? '—'}
+                />
+                <OverviewMetric
+                  label={m.ops_cache_hit_rate()}
                   value={
                     overview.hitRatePercent === null ? '—' : formatPercent(overview.hitRatePercent)
                   }
                 />
-                <OverviewMetric label="累计命中" value={overview.keyspaceHits ?? '—'} />
-                <OverviewMetric label="累计未命中" value={overview.keyspaceMisses ?? '—'} />
-                <OverviewMetric label="命名空间数" value={overview.namespaces.length} />
+                <OverviewMetric label={m.ops_cache_hits()} value={overview.keyspaceHits ?? '—'} />
+                <OverviewMetric
+                  label={m.ops_cache_misses()}
+                  value={overview.keyspaceMisses ?? '—'}
+                />
+                <OverviewMetric
+                  label={m.ops_cache_namespace_count()}
+                  value={overview.namespaces.length}
+                />
               </div>
 
               <div className="border-border/60 bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2">
                 <div>
-                  <div className="text-muted-foreground text-xs">全局权限缓存版本（authz:ver）</div>
+                  <div className="text-muted-foreground text-xs">
+                    {m.ops_cache_authz_version_label()}
+                  </div>
                   <div className="font-mono text-lg font-semibold tabular-nums">
                     v{overview.authzVersion}
                   </div>
                 </div>
                 <p className="text-muted-foreground max-w-md text-xs">
-                  递增版本号会使全站主体鉴权缓存失效并重新求值，无需逐键删除。
+                  {m.ops_cache_authz_version_desc()}
                 </p>
               </div>
             </div>
@@ -261,25 +279,23 @@ export function CacheSection() {
             <div className="space-y-1">
               <CardTitle className="flex items-center gap-2 text-sm">
                 <KeyRound className="text-muted-foreground size-4" />
-                受控键名浏览
+                {m.ops_cache_browse_title()}
               </CardTitle>
-              <CardDescription>
-                按白名单命名空间使用 SCAN 游标分页扫描，键名与摘要均为脱敏只读信息。
-              </CardDescription>
+              <CardDescription>{m.ops_cache_browse_desc()}</CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Combobox
                 value={namespace}
                 onValueChange={changeNamespace}
                 options={namespaceOptions}
-                aria-label="选择缓存命名空间"
+                aria-label={m.ops_cache_namespace_aria()}
                 className="min-w-40"
               />
               {namespace !== 'captcha:' && (
                 <TableSearchInput
                   value={keywordInput}
                   onChange={changeKeyword}
-                  placeholder="搜索键名关键字..."
+                  placeholder={m.ops_cache_search_placeholder()}
                   className="w-56"
                 />
               )}
@@ -290,7 +306,7 @@ export function CacheSection() {
                 onClick={() => void keysQuery.refetch()}
               >
                 <RefreshCw className={keysQuery.isFetching ? 'animate-spin' : undefined} />
-                刷新
+                {m.ops_cache_refresh()}
               </Button>
             </div>
           </div>
@@ -302,9 +318,9 @@ export function CacheSection() {
             </div>
           ) : keysQuery.isError ? (
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-6">
-              <p className="text-muted-foreground text-xs">缓存键列表加载失败，请稍后重试。</p>
+              <p className="text-muted-foreground text-xs">{m.ops_cache_keys_load_failed()}</p>
               <Button variant="outline" size="sm" onClick={() => void keysQuery.refetch()}>
-                重新加载
+                {m.ops_cache_reload()}
               </Button>
             </div>
           ) : items.length === 0 ? (
@@ -313,22 +329,20 @@ export function CacheSection() {
                 <EmptyMedia variant="icon">
                   <KeyRound />
                 </EmptyMedia>
-                <EmptyTitle>暂无匹配缓存键</EmptyTitle>
-                <EmptyDescription>
-                  当前命名空间与关键字下没有可浏览的缓存键，可尝试切换命名空间或清空关键字。
-                </EmptyDescription>
+                <EmptyTitle>{m.ops_cache_empty_title()}</EmptyTitle>
+                <EmptyDescription>{m.ops_cache_empty_desc()}</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="min-w-56">键名</TableHead>
-                  <TableHead className="w-28">类型</TableHead>
-                  <TableHead className="w-24 text-end">TTL</TableHead>
-                  <TableHead className="w-24 text-end">大小</TableHead>
-                  <TableHead className="w-40">安全语义</TableHead>
-                  <TableHead className="w-24 text-end">操作</TableHead>
+                  <TableHead className="min-w-56">{m.ops_cache_col_key()}</TableHead>
+                  <TableHead className="w-28">{m.ops_cache_col_type()}</TableHead>
+                  <TableHead className="w-24 text-end">{m.ops_cache_col_ttl()}</TableHead>
+                  <TableHead className="w-24 text-end">{m.ops_cache_col_size()}</TableHead>
+                  <TableHead className="w-40">{m.ops_cache_col_semantics()}</TableHead>
+                  <TableHead className="w-24 text-end">{m.ops_cache_col_actions()}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -361,7 +375,7 @@ export function CacheSection() {
                         <Can permission="ops:write">
                           <RowActions>
                             <RowAction
-                              label="删除"
+                              label={m.ops_cache_action_delete()}
                               icon={Trash2}
                               tone="destructive"
                               onClick={() => setPendingDelete(item)}
@@ -370,7 +384,9 @@ export function CacheSection() {
                         </Can>
                       ) : (
                         <span className="text-muted-foreground text-xs">
-                          {item.namespace === 'captcha:' ? '按前缀清理' : '按版本刷新'}
+                          {item.namespace === 'captcha:'
+                            ? m.ops_cache_purge_by_prefix()
+                            : m.ops_cache_refresh_by_version()}
                         </span>
                       )}
                     </TableCell>
@@ -382,7 +398,10 @@ export function CacheSection() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
             <span className="text-muted-foreground text-xs tabular-nums">
-              本次扫描 {keysQuery.data?.scannedCount ?? 0} 个键 · 第 {cursorStack.length + 1} 页
+              {m.ops_cache_scan_summary({
+                count: keysQuery.data?.scannedCount ?? 0,
+                page: cursorStack.length + 1,
+              })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -392,7 +411,7 @@ export function CacheSection() {
                 onClick={() => setCursorStack([])}
               >
                 <ChevronLeft />
-                回到首页
+                {m.ops_cache_first_page()}
               </Button>
               <Button
                 variant="outline"
@@ -400,7 +419,7 @@ export function CacheSection() {
                 disabled={!canNext || keysQuery.isFetching}
                 onClick={goNextPage}
               >
-                下一页
+                {m.ops_cache_next_page()}
                 <ChevronRight />
               </Button>
             </div>
@@ -417,9 +436,9 @@ export function CacheSection() {
       <ConfirmDialog
         open={invalidateOpen}
         onOpenChange={setInvalidateOpen}
-        title="确认刷新全站权限缓存"
-        desc="将递增全局权限缓存版本号（authz:ver），使所有主体鉴权缓存失效并在下次请求时重新求值。确定继续吗？"
-        confirmText="确认刷新"
+        title={m.ops_cache_invalidate_confirm_title()}
+        desc={m.ops_cache_invalidate_confirm_desc()}
+        confirmText={m.ops_cache_invalidate_confirm_action()}
         isLoading={invalidateMutation.isPending}
         handleConfirm={() => invalidateMutation.mutate()}
       />
@@ -432,9 +451,9 @@ export function CacheSection() {
           }
         }}
         destructive
-        title="确认删除缓存键"
-        desc={`将删除缓存键「${pendingDelete?.key ?? ''}」，清理后相关数据需重新回源或重新求值，此操作不可恢复。`}
-        confirmText="确认删除"
+        title={m.ops_cache_delete_confirm_title()}
+        desc={m.ops_cache_delete_confirm_desc({ key: pendingDelete?.key ?? '' })}
+        confirmText={m.ops_cache_delete_confirm_action()}
         isLoading={deleteMutation.isPending}
         handleConfirm={confirmDelete}
       />

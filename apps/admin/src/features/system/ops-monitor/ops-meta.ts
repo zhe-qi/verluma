@@ -1,3 +1,5 @@
+import { m } from '@/paraglide/messages.js'
+
 import {
   type OpsCacheMode,
   type OpsCacheNamespace,
@@ -9,51 +11,51 @@ import {
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost' | 'link'
 
 export interface StatusMeta {
-  readonly label: string
+  readonly label: () => string
   readonly variant: BadgeVariant
 }
 
 export const HEALTH_STATUS_META: Record<OpsHealthStatus, StatusMeta> = {
-  ok: { label: '健康', variant: 'secondary' },
-  degraded: { label: '降级', variant: 'destructive' },
-  draining: { label: '摘流中', variant: 'outline' },
+  ok: { label: m.ops_health_ok, variant: 'secondary' },
+  degraded: { label: m.ops_health_degraded, variant: 'destructive' },
+  draining: { label: m.ops_health_draining, variant: 'outline' },
 }
 
 export const PROBE_STATUS_META: Record<OpsProbeStatus, StatusMeta> = {
-  ok: { label: '健康', variant: 'secondary' },
-  fail: { label: '异常', variant: 'destructive' },
-  timeout: { label: '超时', variant: 'outline' },
+  ok: { label: m.ops_probe_ok, variant: 'secondary' },
+  fail: { label: m.ops_probe_fail, variant: 'destructive' },
+  timeout: { label: m.ops_probe_timeout, variant: 'outline' },
 }
 
 export const CACHE_MODE_META: Record<OpsCacheMode, StatusMeta> = {
-  redis: { label: '实时连接', variant: 'secondary' },
-  stub: { label: '内存桩', variant: 'outline' },
+  redis: { label: m.ops_cache_mode_redis, variant: 'secondary' },
+  stub: { label: m.ops_cache_mode_stub, variant: 'outline' },
 }
 
-export const CACHE_NAMESPACE_LABELS: Record<OpsCacheNamespace, string> = {
-  'authz:': '权限缓存',
-  'ratelimit:': '限流计数',
-  'captcha:': '验证码',
-  'cache:': '业务缓存',
+export const CACHE_NAMESPACE_LABELS: Record<OpsCacheNamespace, () => string> = {
+  'authz:': m.ops_cache_ns_authz,
+  'ratelimit:': m.ops_cache_ns_ratelimit,
+  'captcha:': m.ops_cache_ns_captcha,
+  'cache:': m.ops_cache_ns_cache,
 }
 
-export const CACHE_NAMESPACE_DESCRIPTIONS: Record<OpsCacheNamespace, string> = {
-  'authz:': 'Cedar 鉴权决策与主体权限缓存，清理后需重新求值',
-  'ratelimit:': '接口限流计数窗口，清理后短时间内会重新累计',
-  'captcha:': '图形与短信验证码临时凭证，可安全清理',
-  'cache:': '通用业务只读缓存，清理后按需回源重建',
+export const CACHE_NAMESPACE_DESCRIPTIONS: Record<OpsCacheNamespace, () => string> = {
+  'authz:': m.ops_cache_ns_authz_desc,
+  'ratelimit:': m.ops_cache_ns_ratelimit_desc,
+  'captcha:': m.ops_cache_ns_captcha_desc,
+  'cache:': m.ops_cache_ns_cache_desc,
 }
 
-export const PURGE_PREFIX_LABELS: Record<OpsPurgeablePrefix, string> = {
-  'cache:': '业务缓存',
-  'captcha:': '验证码',
-  'ratelimit:': '限流计数',
+export const PURGE_PREFIX_LABELS: Record<OpsPurgeablePrefix, () => string> = {
+  'cache:': m.ops_purge_prefix_business,
+  'captcha:': m.ops_purge_prefix_captcha,
+  'ratelimit:': m.ops_purge_prefix_ratelimit,
 }
 
-export const PURGE_PREFIX_DESCRIPTIONS: Record<OpsPurgeablePrefix, string> = {
-  'cache:': '清理通用业务缓存前缀',
-  'captcha:': '清理验证码临时凭证前缀',
-  'ratelimit:': '清理限流计数窗口前缀',
+export const PURGE_PREFIX_DESCRIPTIONS: Record<OpsPurgeablePrefix, () => string> = {
+  'cache:': m.ops_purge_prefix_business_desc,
+  'captcha:': m.ops_purge_prefix_captcha_desc,
+  'ratelimit:': m.ops_purge_prefix_ratelimit_desc,
 }
 
 /** 单个缓存键可否直接删除：鉴权命名空间仅允许按前缀整体刷新，不支持单键删除。 */

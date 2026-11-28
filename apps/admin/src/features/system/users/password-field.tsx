@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { generateStrongPassword } from '@/lib/password-generator'
+import { m } from '@/paraglide/messages.js'
 import { Check, Copy, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -19,16 +20,16 @@ export function PasswordActions({ value, onGenerate, disabled = false }: Passwor
 
   async function handleCopy() {
     if (!value) {
-      toast.error('请先生成或输入密码')
+      toast.error(m.users_password_required())
       return
     }
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      toast.success('密码已复制到剪贴板')
+      toast.success(m.users_password_copied())
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
-      toast.error('复制失败，请手动选择并复制')
+      toast.error(m.users_password_copy_failed())
     }
   }
 
@@ -42,7 +43,7 @@ export function PasswordActions({ value, onGenerate, disabled = false }: Passwor
         onClick={() => onGenerate(generateStrongPassword())}
       >
         <RefreshCw className="size-3.5" />
-        随机生成
+        {m.users_generate_password()}
       </Button>
       <Button
         type="button"
@@ -52,7 +53,7 @@ export function PasswordActions({ value, onGenerate, disabled = false }: Passwor
         onClick={() => void handleCopy()}
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        复制密码
+        {m.users_copy_password()}
       </Button>
     </div>
   )

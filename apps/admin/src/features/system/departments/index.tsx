@@ -20,9 +20,12 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayDepartmentName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -43,9 +46,9 @@ const ROOT_PARENT_VALUE = '__root__'
 const NONE_LEADER_VALUE = '__none__'
 
 const deptFormSchema = CreateDepartmentInputSchema.pick({
-  code: true,
   name: true,
 }).extend({
+  code: LocalizedCodeKeySchema,
   parentId: z.string(),
   sortOrder: z.int().min(0).max(10_000),
   status: RecordStatusSchema,
@@ -150,7 +153,11 @@ export function DepartmentsPage() {
     setLeaderFallback('')
     setUserSearch('')
     setParentSearch('')
-    setParentFallback(parent ? `${parent.name}（${parent.code}）` : '')
+    setParentFallback(
+      parent
+        ? m.departments_option_label({ name: displayDepartmentName(parent), code: parent.code })
+        : '',
+    )
     // keepDefaultValues：保留空模板作为默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
     form.reset(
       {
@@ -212,7 +219,7 @@ export function DepartmentsPage() {
       })
     },
     onSuccess: () => {
-      toast.success(editingDept ? '部门信息已更新' : '部门已创建')
+      toast.success(editingDept ? m.departments_updated() : m.departments_created())
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
     },
@@ -222,7 +229,7 @@ export function DepartmentsPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.departments.remove({ id }),
     onSuccess: () => {
-      toast.success('部门已删除')
+      toast.success(m.departments_deleted())
       setDeletingDept(null)
       void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
     },
@@ -232,7 +239,7 @@ export function DepartmentsPage() {
   const columns: ColumnDef<DepartmentNode>[] = [
     {
       accessorKey: 'name',
-      header: '部门名称',
+      header: m.departments_col_name(),
       meta: { className: 'min-w-56' },
       cell: ({ row }) => (
         <div className="flex items-center gap-1" style={{ paddingLeft: `${row.depth * 18}px` }}>
@@ -241,7 +248,7 @@ export function DepartmentsPage() {
               variant="ghost"
               size="icon-xs"
               className="text-muted-foreground"
-              aria-label={row.getIsExpanded() ? '收起子部门' : '展开子部门'}
+              aria-label={row.getIsExpanded() ? m.departments_collapse() : m.departments_expand()}
               onClick={row.getToggleExpandedHandler()}
             >
               {row.getIsExpanded() ? <ChevronDown /> : <ChevronRight />}
@@ -249,31 +256,31 @@ export function DepartmentsPage() {
           ) : (
             <span className="size-6" aria-hidden />
           )}
-          <span className="font-medium">{row.original.name}</span>
+          <span className="font-medium">{displayDepartmentName(row.original)}</span>
         </div>
       ),
     },
     {
       accessorKey: 'code',
-      header: '部门编码',
+      header: m.departments_col_code(),
       meta: { className: 'w-48' },
       cell: ({ row }) => <CodeValue>{row.original.code}</CodeValue>,
     },
     {
       accessorKey: 'sortOrder',
-      header: '排序',
+      header: m.departments_col_sort(),
       meta: { className: 'w-20 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.sortOrder}</span>,
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.departments_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'leaderUserName',
-      header: '部门负责人',
+      header: m.departments_col_leader(),
       meta: { className: 'w-40' },
       cell: ({ row }) =>
         row.original.leaderUserName ? (
@@ -284,20 +291,24 @@ export function DepartmentsPage() {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.departments_col_actions(),
       meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="department:write">
             <RowAction
-              label="新增子部门"
+              label={m.departments_add_child()}
               icon={GitBranchPlus}
               onClick={() => openCreateDialog(row.original)}
             />
-            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <RowAction
+              label={m.departments_edit()}
+              icon={Pencil}
+              onClick={() => openEditDialog(row.original)}
+            />
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
-              label="删除"
+              label={m.departments_delete()}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingDept(row.original)}
@@ -323,11 +334,13 @@ export function DepartmentsPage() {
   })
 
   const parentDepartments = parentDepartmentsQuery.data?.items ?? EMPTY_ARRAY
-  const parentNameById = new Map(parentDepartments.map((dept) => [dept.id, dept.name]))
+  const parentNameById = new Map(
+    parentDepartments.map((dept) => [dept.id, displayDepartmentName(dept)]),
+  )
   // 上级部门选项用「父级路径」作副标题，帮助在同名部门之间辨别归属；
   // 服务端搜索结果可能不含祖先部门，此时路径只展示当前结果内可解析的部分。
   const parentOptions = [
-    { value: ROOT_PARENT_VALUE, label: '无（顶级部门）' },
+    { value: ROOT_PARENT_VALUE, label: m.departments_root_option() },
     ...parentDepartments.map((dept) => {
       const path = dept.ancestors
         .split('/')
@@ -337,7 +350,7 @@ export function DepartmentsPage() {
         .join(' / ')
       return {
         value: dept.id,
-        label: `${dept.name}（${dept.code}）`,
+        label: m.departments_option_label({ name: displayDepartmentName(dept), code: dept.code }),
         description: path || undefined,
       }
     }),
@@ -355,7 +368,7 @@ export function DepartmentsPage() {
           <Can permission="department:write">
             <Button onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
-              新建部门
+              {m.departments_create()}
             </Button>
           </Can>
         }
@@ -363,7 +376,7 @@ export function DepartmentsPage() {
           <TableSearchInput
             value={keyword}
             onChange={(value) => setKeyword(value)}
-            placeholder="搜索部门编码或名称..."
+            placeholder={m.departments_search_placeholder()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -378,7 +391,9 @@ export function DepartmentsPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingDept ? '编辑组织部门' : '新建组织部门'}</DialogTitle>
+            <DialogTitle>
+              {editingDept ? m.departments_edit_title() : m.departments_create_title()}
+            </DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -393,7 +408,7 @@ export function DepartmentsPage() {
                 name="parentId"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>上级部门</FormLabel>
+                    <FormLabel>{m.departments_parent_label()}</FormLabel>
                     <FormControl>
                       <Combobox
                         value={field.state.value}
@@ -416,8 +431,8 @@ export function DepartmentsPage() {
                             ? parentFallback || undefined
                             : undefined
                         }
-                        placeholder="搜索并选择上级部门"
-                        emptyMessage="未找到匹配部门"
+                        placeholder={m.departments_parent_search()}
+                        emptyMessage={m.departments_no_matching()}
                         className="w-full"
                       />
                     </FormControl>
@@ -431,10 +446,10 @@ export function DepartmentsPage() {
               name="code"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>部门编码</FormLabel>
+                  <FormLabel>{m.departments_col_code()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 RD_PLATFORM"
+                      placeholder={m.departments_code_placeholder()}
                       disabled={Boolean(editingDept)}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
@@ -450,10 +465,10 @@ export function DepartmentsPage() {
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>部门名称</FormLabel>
+                  <FormLabel>{m.departments_col_name()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 平台研发部"
+                      placeholder={m.departments_name_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -469,7 +484,7 @@ export function DepartmentsPage() {
                 name="sortOrder"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>排序</FormLabel>
+                    <FormLabel>{m.departments_col_sort()}</FormLabel>
                     <FormControl>
                       <Input
                         type="number"
@@ -487,7 +502,7 @@ export function DepartmentsPage() {
                 name="status"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>状态</FormLabel>
+                    <FormLabel>{m.departments_col_status()}</FormLabel>
                     <FormControl>
                       <Combobox
                         value={field.state.value}
@@ -509,7 +524,7 @@ export function DepartmentsPage() {
               name="leaderUserId"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>部门负责人</FormLabel>
+                  <FormLabel>{m.departments_col_leader()}</FormLabel>
                   <FormControl>
                     <Combobox
                       value={field.state.value ?? NONE_LEADER_VALUE}
@@ -522,13 +537,18 @@ export function DepartmentsPage() {
                             : (userOptions.find((option) => option.value === next)?.label ?? ''),
                         )
                       }}
-                      options={[{ value: NONE_LEADER_VALUE, label: '无负责人' }, ...userOptions]}
+                      options={[
+                        { value: NONE_LEADER_VALUE, label: m.departments_no_leader() },
+                        ...userOptions,
+                      ]}
                       searchable
                       onSearchChange={setUserSearch}
                       loading={usersQuery.isFetching}
                       fallbackLabel={leaderFallback || undefined}
-                      placeholder={canReadUsers ? '搜索并选择部门负责人' : '无负责人'}
-                      emptyMessage="未找到匹配用户"
+                      placeholder={
+                        canReadUsers ? m.departments_leader_search() : m.departments_no_leader()
+                      }
+                      emptyMessage={m.departments_no_matching_user()}
                       disabled={!canReadUsers}
                       className="w-full"
                     />
@@ -539,10 +559,10 @@ export function DepartmentsPage() {
             />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                取消
+                {m.departments_cancel()}
               </Button>
               <Button type="submit" disabled={saveMutation.isPending}>
-                保存
+                {m.departments_save()}
               </Button>
             </DialogFooter>
           </form>
@@ -557,9 +577,11 @@ export function DepartmentsPage() {
           }
         }}
         destructive
-        title="确认删除组织部门"
-        desc={`确定要删除部门「${deletingDept?.name ?? ''}」吗？存在子部门或关联成员时将被拒绝。`}
-        confirmText="确认删除"
+        title={m.departments_delete_title()}
+        desc={m.departments_delete_desc({
+          name: deletingDept ? displayDepartmentName(deletingDept) : '',
+        })}
+        confirmText={m.departments_confirm_delete()}
         isLoading={removeMutation.isPending}
         handleConfirm={() => {
           if (deletingDept) {

@@ -11,6 +11,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { LogOut, RefreshCw } from 'lucide-react'
@@ -34,7 +35,7 @@ export function SessionsPage() {
   const revokeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.sessions.revoke({ id }),
     onSuccess: () => {
-      toast.success('已强制踢出该在线会话')
+      toast.success(m.sessions_toast_revoked())
       setRevokingSession(null)
       void queryClient.invalidateQueries({ queryKey: orpc.sessions.list.key() })
     },
@@ -44,23 +45,23 @@ export function SessionsPage() {
   const columns: ColumnDef<OnlineSession>[] = [
     {
       accessorKey: 'userName',
-      header: '用户',
+      header: m.sessions_col_user(),
       meta: { className: 'min-w-48' },
       cell: ({ row }) => (
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 font-medium">
             <span>{row.original.userName}</span>
-            {row.original.isCurrent && <Badge variant="secondary">当前会话</Badge>}
+            {row.original.isCurrent && <Badge variant="secondary">{m.sessions_current()}</Badge>}
           </div>
           <div className="text-muted-foreground text-xs">
-            {row.original.username ?? '未设置登录账号'}
+            {row.original.username ?? m.sessions_no_username()}
           </div>
         </div>
       ),
     },
     {
       accessorKey: 'ipAddress',
-      header: 'IP 地址',
+      header: m.sessions_col_ip(),
       meta: { className: 'w-36' },
       cell: ({ row }) =>
         row.original.ipAddress ? (
@@ -71,17 +72,17 @@ export function SessionsPage() {
     },
     {
       accessorKey: 'userAgent',
-      header: '客户端设备',
+      header: m.sessions_col_device(),
       meta: { className: 'w-64' },
       cell: ({ row }) => (
         <span className="text-muted-foreground block max-w-xs truncate text-xs">
-          {row.original.userAgent ?? '未知设备'}
+          {row.original.userAgent ?? m.sessions_unknown_device()}
         </span>
       ),
     },
     {
       accessorKey: 'expiresAt',
-      header: '过期时间',
+      header: m.sessions_col_expires_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -91,19 +92,17 @@ export function SessionsPage() {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.sessions_col_actions(),
       meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can
             permission="session:revoke"
             behavior="disable"
-            guard={() =>
-              !row.original.isCurrent || '无法在此踢出当前登录会话，请使用左下角退出登录'
-            }
+            guard={() => !row.original.isCurrent || m.sessions_current_guard()}
           >
             <RowAction
-              label="踢出下线"
+              label={m.sessions_revoke()}
               icon={LogOut}
               tone="destructive"
               disabled={revokeMutation.isPending}
@@ -124,7 +123,7 @@ export function SessionsPage() {
         actions={
           <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
             <RefreshCw className="size-3.5" />
-            刷新列表
+            {m.sessions_refresh()}
           </Button>
         }
         isLoading={listQuery.isLoading}
@@ -150,9 +149,9 @@ export function SessionsPage() {
           }
         }}
         destructive
-        title="确认强制踢出会话"
-        desc={`确定要强制下线用户「${revokingSession?.userName ?? ''}」的登录会话吗？对应浏览器将立即失效。`}
-        confirmText="确认踢出"
+        title={m.sessions_confirm_title()}
+        desc={m.sessions_confirm_desc({ name: revokingSession?.userName ?? '' })}
+        confirmText={m.sessions_confirm_action()}
         isLoading={revokeMutation.isPending}
         handleConfirm={() => {
           if (revokingSession) {

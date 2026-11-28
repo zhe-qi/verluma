@@ -21,9 +21,12 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useListPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayParamName } from '@/lib/preset-labels'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { startupConfigQuery } from '@/lib/startup-config'
+import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
@@ -40,10 +43,10 @@ import {
 } from '@verluma/contract'
 
 const paramFormSchema = CreateParamInputSchema.pick({
-  key: true,
   name: true,
   value: true,
 }).extend({
+  key: LocalizedCodeKeySchema,
   valueType: ParamValueTypeSchema,
   description: z.string().trim().max(500).optional(),
   isPublic: z.boolean(),
@@ -141,7 +144,7 @@ export function ParamsPage() {
       })
     },
     onSuccess: (saved) => {
-      toast.success(editingParam ? '系统参数已更新' : '系统参数已创建')
+      toast.success(editingParam ? m.params_updated() : m.params_created())
       setDialogOpen(false)
       form.reset()
       void queryClient.invalidateQueries({ queryKey: orpc.params.list.key() })
@@ -155,7 +158,7 @@ export function ParamsPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.params.remove({ id }),
     onSuccess: () => {
-      toast.success('系统参数已删除')
+      toast.success(m.params_deleted())
       setDeletingParam(null)
       void queryClient.invalidateQueries({ queryKey: orpc.params.list.key() })
     },
@@ -165,7 +168,7 @@ export function ParamsPage() {
   const columns: ColumnDef<Param>[] = [
     {
       accessorKey: 'key',
-      header: '参数键',
+      header: m.params_col_key(),
       meta: { className: 'w-60' },
       cell: ({ row }) => (
         <CodeValue className="max-w-56" title={row.original.key}>
@@ -175,12 +178,13 @@ export function ParamsPage() {
     },
     {
       accessorKey: 'name',
-      header: '参数名称',
+      header: m.params_col_name(),
+      cell: ({ row }) => displayParamName(row.original),
       meta: { className: 'min-w-48' },
     },
     {
       accessorKey: 'value',
-      header: '参数值',
+      header: m.params_col_value(),
       meta: { className: 'w-64' },
       cell: ({ row }) => (
         <CodeValue className="max-w-full" title={row.original.value}>
@@ -190,49 +194,53 @@ export function ParamsPage() {
     },
     {
       accessorKey: 'valueType',
-      header: '类型',
+      header: m.params_col_type(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <Badge variant="outline">{row.original.valueType}</Badge>,
     },
     {
       accessorKey: 'isReadonly',
-      header: '属性',
+      header: m.params_col_attr(),
       meta: { className: 'w-40 text-center' },
       cell: ({ row }) => (
         <div className="flex items-center justify-center gap-1">
           {row.original.isReadonly ? (
             <Badge variant="secondary" className="gap-1">
               <Lock className="size-3" />
-              只读
+              {m.params_readonly()}
             </Badge>
           ) : (
-            <Badge variant="outline">可编辑</Badge>
+            <Badge variant="outline">{m.params_editable()}</Badge>
           )}
-          {row.original.isPublic && <Badge variant="secondary">公开</Badge>}
+          {row.original.isPublic && <Badge variant="secondary">{m.params_public()}</Badge>}
         </div>
       ),
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.params_col_actions(),
       meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can
             permission="param:write"
             behavior="disable"
-            guard={() => !row.original.isReadonly || '只读系统参数禁止修改'}
+            guard={() => !row.original.isReadonly || m.params_guard_edit_readonly()}
           >
-            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <RowAction
+              label={m.params_edit()}
+              icon={Pencil}
+              onClick={() => openEditDialog(row.original)}
+            />
           </Can>
           <Separator orientation="vertical" className="mx-0.5 h-4" />
           <Can
             permission="param:write"
             behavior="disable"
-            guard={() => !row.original.isReadonly || '只读系统参数禁止删除'}
+            guard={() => !row.original.isReadonly || m.params_guard_delete_readonly()}
           >
             <RowAction
-              label="删除"
+              label={m.params_delete()}
               icon={Trash2}
               tone="destructive"
               disabled={removeMutation.isPending}
@@ -254,7 +262,7 @@ export function ParamsPage() {
           <Can permission="param:write">
             <Button onClick={openCreateDialog}>
               <Plus className="size-4" />
-              新建参数
+              {m.params_create()}
             </Button>
           </Can>
         }
@@ -265,7 +273,7 @@ export function ParamsPage() {
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="搜索参数键或名称..."
+            placeholder={m.params_search_placeholder()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -286,7 +294,9 @@ export function ParamsPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingParam ? '编辑系统参数' : '新建系统参数'}</DialogTitle>
+            <DialogTitle>
+              {editingParam ? m.params_edit_title() : m.params_create_title()}
+            </DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -300,10 +310,10 @@ export function ParamsPage() {
               name="key"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>参数键</FormLabel>
+                  <FormLabel>{m.params_col_key()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 sys.maintenance_mode"
+                      placeholder={m.params_key_placeholder()}
                       disabled={Boolean(editingParam)}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
@@ -319,10 +329,10 @@ export function ParamsPage() {
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>参数名称</FormLabel>
+                  <FormLabel>{m.params_col_name()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 维护模式开关"
+                      placeholder={m.params_name_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -338,7 +348,7 @@ export function ParamsPage() {
                 name="valueType"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>值类型</FormLabel>
+                    <FormLabel>{m.params_value_type_label()}</FormLabel>
                     <FormControl>
                       <Combobox
                         value={field.state.value}
@@ -359,10 +369,10 @@ export function ParamsPage() {
                 name="value"
                 render={({ field }) => (
                   <FormItem className="col-span-2">
-                    <FormLabel>参数值</FormLabel>
+                    <FormLabel>{m.params_col_value()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="例如 false"
+                        placeholder={m.params_value_placeholder()}
                         value={field.state.value}
                         onChange={(e) => field.handleChange(e.target.value)}
                         onBlur={field.handleBlur}
@@ -378,10 +388,10 @@ export function ParamsPage() {
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>说明（可选）</FormLabel>
+                  <FormLabel>{m.params_description_label()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="描述参数用途与生效范围"
+                      placeholder={m.params_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -403,7 +413,9 @@ export function ParamsPage() {
                         onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
                       />
                     </FormControl>
-                    <FormLabel className="cursor-pointer font-normal">公开可读</FormLabel>
+                    <FormLabel className="cursor-pointer font-normal">
+                      {m.params_public_read()}
+                    </FormLabel>
                   </FormItem>
                 )}
               />
@@ -420,7 +432,7 @@ export function ParamsPage() {
                         />
                       </FormControl>
                       <FormLabel className="cursor-pointer font-normal">
-                        设为只读（创建后不可改删）
+                        {m.params_readonly_hint()}
                       </FormLabel>
                     </FormItem>
                   )}
@@ -429,10 +441,10 @@ export function ParamsPage() {
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                取消
+                {m.params_cancel()}
               </Button>
               <Button type="submit" disabled={saveMutation.isPending}>
-                保存
+                {m.params_save()}
               </Button>
             </DialogFooter>
           </form>
@@ -447,9 +459,9 @@ export function ParamsPage() {
           }
         }}
         destructive
-        title="确认删除系统参数"
-        desc={`确定要永久删除系统参数「${deletingParam?.key ?? ''}」吗？`}
-        confirmText="确认删除"
+        title={m.params_delete_title()}
+        desc={m.params_delete_desc({ key: deletingParam?.key ?? '' })}
+        confirmText={m.params_confirm_delete()}
         isLoading={removeMutation.isPending}
         handleConfirm={() => {
           if (deletingParam) {

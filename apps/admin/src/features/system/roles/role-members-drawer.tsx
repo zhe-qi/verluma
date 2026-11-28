@@ -18,7 +18,9 @@ import { useListPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayRoleName } from '@/lib/preset-labels'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { ChevronLeft, ChevronRight, UserMinus, UserPlus } from 'lucide-react'
@@ -49,8 +51,8 @@ export function RoleMembersDrawer({
       open={open}
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}
-      title={role ? `成员管理 · ${role.name}` : '成员管理'}
-      description={role ? `角色编码：${role.code}` : undefined}
+      title={role ? m.roles_members_title({ name: displayRoleName(role) }) : m.roles_members()}
+      description={role ? m.roles_member_code({ code: role.code }) : undefined}
       contentClassName="sm:max-w-2xl"
     >
       {role ? <RoleMembersContent key={role.id} role={role} /> : null}
@@ -88,7 +90,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   const removeMutation = useMutation({
     mutationFn: (userIds: string[]) => orpcClient.roles.removeMembers({ id: role.id, userIds }),
     onSuccess: (data) => {
-      toast.success(`已移出 ${data.removedCount} 名成员`)
+      toast.success(m.roles_members_removed({ count: data.removedCount }))
       setSelectedIds([])
       void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
@@ -114,7 +116,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       id: 'select',
       header: () => (
         <Checkbox
-          aria-label="全选当前页成员"
+          aria-label={m.roles_select_all_members()}
           checked={allSelected}
           onCheckedChange={(value) => toggleAll(Boolean(value))}
         />
@@ -122,7 +124,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       meta: { className: 'w-10 text-center' },
       cell: ({ row }) => (
         <Checkbox
-          aria-label={`选择成员 ${row.original.name}`}
+          aria-label={m.roles_select_member({ name: row.original.name })}
           checked={selectedIds.includes(row.original.id)}
           onCheckedChange={(value) => toggleMember(row.original.id, Boolean(value))}
         />
@@ -130,32 +132,32 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     },
     {
       accessorKey: 'name',
-      header: '成员',
+      header: m.roles_member_col(),
       meta: { className: 'min-w-40' },
       cell: ({ row }) => (
         <div className="space-y-0.5">
           <div className="font-medium">{row.original.name}</div>
           <div className="text-muted-foreground font-mono text-xs">
-            {row.original.username ?? '未设置登录账号'}
+            {row.original.username ?? m.roles_no_username()}
           </div>
         </div>
       ),
     },
     {
       accessorKey: 'departmentName',
-      header: '所属部门',
+      header: m.roles_department_col(),
       meta: { className: 'w-40' },
       cell: ({ row }) => row.original.departmentName ?? '—',
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.roles_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'assignedAt',
-      header: '分配时间',
+      header: m.roles_assigned_col(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -165,13 +167,13 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.roles_col_actions(),
       meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="role:write">
             <RowAction
-              label="移出成员"
+              label={m.roles_remove_member()}
               icon={UserMinus}
               tone="destructive"
               disabled={removeMutation.isPending}
@@ -194,14 +196,14 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
             setKeyword(value)
             listPagination.resetPage()
           }}
-          placeholder="搜索成员姓名、用户名或邮箱..."
+          placeholder={m.roles_members_search()}
           className="sm:w-64"
         />
         <div className="flex flex-wrap items-center gap-2">
           <Can permission="role:write">
             <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
               <UserPlus className="size-3.5" />
-              批量添加成员
+              {m.roles_add_members()}
             </Button>
           </Can>
           <Can permission="role:write">
@@ -212,25 +214,27 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
               onClick={() => removeMutation.mutate(selectedIds)}
             >
               <UserMinus className="size-3.5" />
-              批量移出{selectedIds.length > 0 ? `（${selectedIds.length}）` : ''}
+              {selectedIds.length > 0
+                ? m.roles_batch_remove_members_count({ count: selectedIds.length })
+                : m.roles_batch_remove_members()}
             </Button>
           </Can>
         </div>
       </div>
 
       {listQuery.isLoading ? (
-        <p className="text-muted-foreground py-8 text-center text-sm">正在加载成员...</p>
+        <p className="text-muted-foreground py-8 text-center text-sm">
+          {m.roles_members_loading()}
+        </p>
       ) : listQuery.isError ? (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
-          <p className="text-muted-foreground text-sm">成员列表加载失败</p>
+          <p className="text-muted-foreground text-sm">{m.roles_members_load_failed()}</p>
           <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
-            重新加载
+            {m.roles_reload()}
           </Button>
         </div>
       ) : items.length === 0 ? (
-        <p className="text-muted-foreground py-8 text-center text-sm">
-          该角色暂无成员，可通过「批量添加成员」进行分配。
-        </p>
+        <p className="text-muted-foreground py-8 text-center text-sm">{m.roles_members_empty()}</p>
       ) : (
         <>
           <div className="border-border overflow-hidden rounded-md border">
@@ -238,7 +242,9 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
           </div>
 
           <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground tabular-nums">共 {total} 条</span>
+            <span className="text-muted-foreground tabular-nums">
+              {m.roles_total_rows({ count: total })}
+            </span>
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
@@ -247,10 +253,13 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
                 onClick={() => listPagination.setPage(listPagination.page - 1)}
               >
                 <ChevronLeft className="size-3.5" />
-                上一页
+                {m.roles_prev_page()}
               </Button>
               <span className="text-muted-foreground tabular-nums">
-                第 {listPagination.page} / {Math.max(1, totalPages)} 页
+                {m.roles_page_indicator({
+                  page: listPagination.page,
+                  pages: Math.max(1, totalPages),
+                })}
               </span>
               <Button
                 size="sm"
@@ -258,7 +267,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
                 disabled={listPagination.page >= totalPages}
                 onClick={() => listPagination.setPage(listPagination.page + 1)}
               >
-                下一页
+                {m.roles_next_page()}
                 <ChevronRight className="size-3.5" />
               </Button>
             </div>
@@ -309,7 +318,7 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
   const assignMutation = useMutation({
     mutationFn: (userIds: string[]) => orpcClient.roles.assignMembers({ id: role.id, userIds }),
     onSuccess: (data) => {
-      toast.success(`已添加 ${data.assignedCount} 名成员`)
+      toast.success(m.roles_members_added({ count: data.assignedCount }))
       setSelectedIds([])
       onOpenChange(false)
       void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
@@ -337,7 +346,7 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>批量添加成员 · {role.name}</DialogTitle>
+          <DialogTitle>{m.roles_add_members_title({ name: displayRoleName(role) })}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
           <TableSearchInput
@@ -346,16 +355,22 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="搜索姓名、用户名或邮箱..."
+            placeholder={m.roles_add_search()}
           />
 
           <div className="border-border max-h-72 overflow-y-auto rounded-md border p-1.5">
             {usersQuery.isLoading ? (
-              <p className="text-muted-foreground py-6 text-center text-sm">正在加载用户...</p>
+              <p className="text-muted-foreground py-6 text-center text-sm">
+                {m.roles_users_loading()}
+              </p>
             ) : usersQuery.isError ? (
-              <p className="text-muted-foreground py-6 text-center text-sm">用户列表加载失败</p>
+              <p className="text-muted-foreground py-6 text-center text-sm">
+                {m.roles_users_load_failed()}
+              </p>
             ) : items.length === 0 ? (
-              <p className="text-muted-foreground py-6 text-center text-sm">未找到匹配用户</p>
+              <p className="text-muted-foreground py-6 text-center text-sm">
+                {m.roles_users_empty()}
+              </p>
             ) : (
               items.map((user) => {
                 const alreadyMember = existingIds.has(user.id)
@@ -373,17 +388,17 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                       <div className="min-w-0">
                         <p className="truncate font-medium">{user.name}</p>
                         <p className="text-muted-foreground truncate font-mono text-xs">
-                          {user.username ?? '未设置登录账号'}
+                          {user.username ?? m.roles_no_username()}
                         </p>
                       </div>
                     </div>
                     {alreadyMember ? (
                       <Badge variant="outline" className="shrink-0">
-                        已在角色中
+                        {m.roles_already_member()}
                       </Badge>
                     ) : (
                       <span className="text-muted-foreground shrink-0 text-xs">
-                        {user.departmentName ?? '未分配部门'}
+                        {user.departmentName ?? m.roles_no_department()}
                       </span>
                     )}
                   </label>
@@ -401,10 +416,13 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                 onClick={() => listPagination.setPage(listPagination.page - 1)}
               >
                 <ChevronLeft className="size-3.5" />
-                上一页
+                {m.roles_prev_page()}
               </Button>
               <span className="text-muted-foreground tabular-nums">
-                第 {listPagination.page} / {totalPages} 页
+                {m.roles_page_indicator({
+                  page: listPagination.page,
+                  pages: totalPages,
+                })}
               </span>
               <Button
                 size="sm"
@@ -412,7 +430,7 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                 disabled={listPagination.page >= totalPages}
                 onClick={() => listPagination.setPage(listPagination.page + 1)}
               >
-                下一页
+                {m.roles_next_page()}
                 <ChevronRight className="size-3.5" />
               </Button>
             </div>
@@ -420,14 +438,16 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
-            取消
+            {m.roles_cancel()}
           </Button>
           <Button
             type="button"
             disabled={selectedIds.length === 0 || assignMutation.isPending}
             onClick={() => assignMutation.mutate(selectedIds)}
           >
-            添加{selectedIds.length > 0 ? `（${selectedIds.length}）` : ''}
+            {selectedIds.length > 0
+              ? m.roles_add_count({ count: selectedIds.length })
+              : m.roles_add()}
           </Button>
         </DialogFooter>
       </DialogContent>

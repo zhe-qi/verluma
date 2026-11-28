@@ -12,6 +12,7 @@ import {
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { useNavigate } from '@tanstack/react-router'
@@ -21,12 +22,12 @@ import { toast } from 'sonner'
 import { z } from 'zod'
 
 const credentialsSchema = z.object({
-  username: z.string().min(1, '请输入登录账号'),
-  password: z.string().min(1, '请输入登录密码'),
+  username: z.string().min(1, { error: () => m.login_username_required() }),
+  password: z.string().min(1, { error: () => m.login_password_required() }),
 })
 
 const twoFactorSchema = z.object({
-  code: z.string().min(1, '请输入验证码'),
+  code: z.string().min(1, { error: () => m.login_code_required() }),
 })
 
 type CredentialsValues = z.infer<typeof credentialsSchema>
@@ -87,7 +88,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   async function completeSignIn() {
     const me = await orpcClient.auth.me()
     auth.setProfile(me)
-    toast.success(`欢迎回来，${me.user.name}`)
+    toast.success(m.login_welcome({ name: me.user.name }))
     await navigate({ to: resolveTargetPath(), replace: true })
   }
 
@@ -107,7 +108,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
       })
 
       if (signInResult.error) {
-        toast.error(signInResult.error.message || '账号或密码错误')
+        toast.error(signInResult.error.message || m.login_invalid_credentials())
         return
       }
 
@@ -119,7 +120,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         setTwoFactorMode('totp')
         twoFactorForm.reset({ code: '' })
         setStep('two-factor')
-        toast.info('该账号已开启两步验证，请输入动态验证码')
+        toast.info(m.login_two_factor_notice())
         return
       }
 
@@ -140,7 +141,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
           : await authClient.twoFactor.verifyBackupCode({ code: data.code })
 
       if (verifyResult.error) {
-        toast.error(verifyResult.error.message || '验证码校验失败，请重试')
+        toast.error(verifyResult.error.message || m.login_invalid_code())
         return
       }
 
@@ -158,7 +159,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     try {
       const result = await authClient.signIn.passkey({ autoFill: false })
       if (result.error) {
-        toast.error('通行密钥登录未完成，请重试或使用账号密码登录。')
+        toast.error(m.login_passkey_failed())
         return
       }
       await completeSignIn()
@@ -191,11 +192,9 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         {...props}
       >
         <header className="space-y-2">
-          <h1 className="text-3xl font-semibold tracking-tight">两步验证</h1>
+          <h1 className="text-3xl font-semibold tracking-tight">{m.login_two_factor_title()}</h1>
           <p className="text-muted-foreground text-sm">
-            {twoFactorMode === 'totp'
-              ? '请打开验证器，输入当前的动态验证码。'
-              : '请输入为此账号保存的备用恢复码。'}
+            {twoFactorMode === 'totp' ? m.login_totp_description() : m.login_backup_description()}
           </p>
         </header>
 
@@ -204,11 +203,15 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
           name="code"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>{twoFactorMode === 'totp' ? '动态验证码' : '备用恢复码'}</FormLabel>
+              <FormLabel>
+                {twoFactorMode === 'totp' ? m.login_totp_label() : m.login_backup_label()}
+              </FormLabel>
               <FormControl>
                 <Input
                   placeholder={
-                    twoFactorMode === 'totp' ? '请输入 6 位动态验证码' : '请输入备用恢复码'
+                    twoFactorMode === 'totp'
+                      ? m.login_totp_placeholder()
+                      : m.login_backup_placeholder()
                   }
                   className="h-11 rounded-lg"
                   autoComplete="one-time-code"
@@ -228,11 +231,11 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
           <span aria-live="polite">
             {isLoading ? (
               <PendingLabel
-                idle="验证并登录"
-                pending={phase === 'verify' ? '正在验证' : '正在登录'}
+                idle={m.login_verify_submit()}
+                pending={phase === 'verify' ? m.login_verifying() : m.login_signing_in()}
               />
             ) : (
-              '验证并登录'
+              m.login_verify_submit()
             )}
           </span>
         </Button>
@@ -246,7 +249,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             disabled={isLoading}
             onClick={() => setTwoFactorMode((mode) => (mode === 'totp' ? 'backup' : 'totp'))}
           >
-            {twoFactorMode === 'totp' ? '使用备用恢复码' : '使用动态验证码'}
+            {twoFactorMode === 'totp' ? m.login_use_backup() : m.login_use_totp()}
           </Button>
           <Button
             type="button"
@@ -257,7 +260,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             onClick={backToCredentials}
           >
             <ArrowLeft className="size-3.5" />
-            返回重新登录
+            {m.login_back_to_credentials()}
           </Button>
         </div>
       </form>
@@ -274,19 +277,19 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
       {...props}
     >
       <header className="mb-1 space-y-2">
-        <h1 className="text-3xl font-semibold tracking-tight">登录控制台</h1>
-        <p className="text-muted-foreground text-sm">请输入您的管理账号和密码。</p>
+        <h1 className="text-3xl font-semibold tracking-tight">{m.login_title()}</h1>
+        <p className="text-muted-foreground text-sm">{m.login_description()}</p>
       </header>
       <FormField
         form={credentialsForm}
         name="username"
         render={({ field }) => (
           <FormItem>
-            <FormLabel>账号</FormLabel>
+            <FormLabel>{m.login_username()}</FormLabel>
             <FormControl>
               <Input
                 className="h-11 rounded-lg"
-                placeholder="请输入账号"
+                placeholder={m.login_username_placeholder()}
                 autoComplete="username"
                 value={field.state.value}
                 onChange={(e) => field.handleChange(e.target.value)}
@@ -303,13 +306,13 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         render={({ field }) => (
           <FormItem>
             <div className="flex items-center justify-between">
-              <FormLabel>密码</FormLabel>
-              <span className="text-muted-foreground text-xs">忘记密码请联系管理员</span>
+              <FormLabel>{m.login_password()}</FormLabel>
+              <span className="text-muted-foreground text-xs">{m.login_forgot_password()}</span>
             </div>
             <FormControl>
               <PasswordInput
                 className="[&_input]:h-11 [&_input]:rounded-lg [&_input]:pe-10"
-                placeholder="请输入密码"
+                placeholder={m.login_password_placeholder()}
                 autoComplete="current-password"
                 value={field.state.value}
                 onChange={(e) => field.handleChange(e.target.value)}
@@ -326,11 +329,11 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
           <span aria-live="polite">
             {phase === 'captcha' || phase === 'sign-in' ? (
               <PendingLabel
-                idle="登录"
-                pending={phase === 'captcha' ? '正在安全校验' : '正在登录'}
+                idle={m.login_submit()}
+                pending={phase === 'captcha' ? m.login_checking_captcha() : m.login_signing_in()}
               />
             ) : (
-              '登录'
+              m.login_submit()
             )}
           </span>
           {isLoading && phase !== 'passkey' ? (
@@ -352,18 +355,18 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             ) : (
               <Fingerprint />
             )}
-            {phase === 'passkey' ? '正在验证通行密钥' : '使用通行密钥登录'}
+            {phase === 'passkey' ? m.login_verifying_passkey() : m.login_use_passkey()}
           </Button>
         ) : null}
         <p className="text-muted-foreground flex items-center justify-center gap-1.5 text-xs">
           <ShieldCheck className="size-3.5" />
-          已启用 Cap.js 人机校验保护
+          {m.login_captcha_notice()}
         </p>
       </div>
 
       {!import.meta.env.PROD && (
         <div className="border-border space-y-2.5 border-t pt-4">
-          <p className="text-muted-foreground text-xs font-medium">快速填入测试账号</p>
+          <p className="text-muted-foreground text-xs font-medium">{m.login_quick_accounts()}</p>
           <div className="grid grid-cols-2 gap-2">
             {DEV_QUICK_ACCOUNTS.map((account) => (
               <Button
@@ -376,7 +379,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
                 onClick={() => handleQuickFill(account)}
               >
                 <span className="text-foreground text-xs font-medium">{account.username}</span>
-                <span className="text-muted-foreground text-[11px]">{account.roleDesc}</span>
+                <span className="text-muted-foreground text-[11px]">{account.roleDesc()}</span>
               </Button>
             ))}
           </div>

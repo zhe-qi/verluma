@@ -12,6 +12,8 @@ import { DashboardSkeleton } from '@/features/dashboard/dashboard-skeleton'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
+import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { RotateCw, TriangleAlert } from 'lucide-react'
@@ -20,9 +22,9 @@ import { useState } from 'react'
 import type { DashboardRange } from '@verluma/contract'
 
 const RANGE_OPTIONS: ReadonlyArray<{ readonly value: DashboardRange; readonly label: string }> = [
-  { value: '7d', label: '近 7 天' },
-  { value: '30d', label: '近 30 天' },
-  { value: '90d', label: '近 13 周' },
+  { value: '7d', label: m.dashboard_last_7_days() },
+  { value: '30d', label: m.dashboard_last_30_days() },
+  { value: '90d', label: m.dashboard_last_13_weeks() },
 ]
 
 function DashboardError({ onRetry }: { readonly onRetry: () => void }) {
@@ -33,14 +35,12 @@ function DashboardError({ onRetry }: { readonly onRetry: () => void }) {
           <TriangleAlert className="size-5" />
         </span>
         <div className="space-y-1">
-          <p className="text-sm font-medium">概览数据加载失败</p>
-          <p className="text-muted-foreground text-xs">
-            请检查网络连接后重试，若持续失败请联系系统管理员。
-          </p>
+          <p className="text-sm font-medium">{m.dashboard_load_failed()}</p>
+          <p className="text-muted-foreground text-xs">{m.dashboard_load_failed_description()}</p>
         </div>
         <Button variant="outline" size="sm" onClick={onRetry}>
           <RotateCw className="size-3.5" />
-          重新加载
+          {m.dashboard_retry()}
         </Button>
       </div>
     </Card>
@@ -83,7 +83,7 @@ export function Dashboard() {
   if (ops && audit) {
     healthRadar.unshift({
       key: 'login_security',
-      axis: '范围内登录安全度',
+      axis: m.dashboard_login_security(),
       current: audit.loginSecurity.current,
       baseline: audit.loginSecurity.previous,
     })
@@ -111,8 +111,8 @@ export function Dashboard() {
     (canReadAudit && auditQuery.isFetching) ||
     (canReadOps && opsQuery.isFetching)
   const failedSections = [
-    canReadAudit && auditQuery.isError ? '审计统计' : null,
-    canReadOps && opsQuery.isError ? '运维统计' : null,
+    canReadAudit && auditQuery.isError ? m.dashboard_audit_stats() : null,
+    canReadOps && opsQuery.isError ? m.dashboard_operations_stats() : null,
   ].filter(Boolean)
 
   function refresh() {
@@ -131,18 +131,21 @@ export function Dashboard() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold tracking-tight">概览看板</h1>
+              <h1 className="text-lg font-semibold tracking-tight">{m.dashboard_title()}</h1>
               {isFetching && data && (
                 <span className="text-muted-foreground inline-flex items-center gap-1 text-[11px]">
                   <RotateCw className="size-3 animate-spin" />
-                  正在刷新
+                  {m.dashboard_refreshing()}
                 </span>
               )}
             </div>
             <p className="text-muted-foreground mt-1 text-[11.5px] tabular-nums">
               {data
-                ? `${audit ? '数据范围统计' : '个人统计'} · 更新于 ${formatDateTime(data.generatedAt)}`
-                : '操作与登录统计'}
+                ? m.dashboard_updated({
+                    scope: audit ? m.dashboard_scoped_stats() : m.dashboard_personal_stats(),
+                    time: formatDateTime(data.generatedAt),
+                  })
+                : m.dashboard_activity_stats()}
             </p>
           </div>
 
@@ -168,7 +171,7 @@ export function Dashboard() {
             <Button
               variant="outline"
               size="icon"
-              aria-label="刷新概览数据"
+              aria-label={m.dashboard_refresh()}
               disabled={isFetching}
               onClick={refresh}
             >
@@ -183,7 +186,9 @@ export function Dashboard() {
           <>
             {failedSections.length > 0 && (
               <p role="status" className="text-muted-foreground text-xs">
-                {failedSections.join('、')}加载失败，可刷新重试。
+                {m.dashboard_section_load_failed({
+                  sections: failedSections.join(getLocale() === 'en' ? ', ' : '、'),
+                })}
               </p>
             )}
             <div

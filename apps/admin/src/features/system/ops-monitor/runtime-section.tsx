@@ -6,6 +6,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, Cpu, MemoryStick, RadioTower, RefreshCw, Server } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -31,15 +32,17 @@ function ProbeCard({ probe }: { readonly probe: OpsHealthProbe }) {
       <CardContent className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-xs font-medium">{probe.name}</span>
-          <Badge variant={meta.variant}>{meta.label}</Badge>
+          <Badge variant={meta.variant}>{meta.label()}</Badge>
         </div>
-        <div className="text-muted-foreground text-xs tabular-nums">延迟 {probe.latencyMs} ms</div>
+        <div className="text-muted-foreground text-xs tabular-nums">
+          {m.ops_probe_latency({ latencyMs: probe.latencyMs })}
+        </div>
         {probe.detail ? (
           <p className="text-destructive line-clamp-2 text-xs" title={probe.detail}>
             {probe.detail}
           </p>
         ) : (
-          <p className="text-muted-foreground text-xs">未返回异常信息</p>
+          <p className="text-muted-foreground text-xs">{m.ops_probe_no_detail()}</p>
         )}
       </CardContent>
     </Card>
@@ -63,14 +66,14 @@ export function RuntimeSection() {
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-medium">运行态与健康探针</h2>
+          <h2 className="text-base font-medium">{m.ops_runtime_title()}</h2>
           {runtime ? (
             <>
               <Badge variant={HEALTH_STATUS_META[runtime.status].variant}>
-                {HEALTH_STATUS_META[runtime.status].label}
+                {HEALTH_STATUS_META[runtime.status].label()}
               </Badge>
               <span className="text-muted-foreground text-xs tabular-nums">
-                采集于 {formatDateTime(runtime.timestamp)}
+                {m.ops_runtime_collected_at({ time: formatDateTime(runtime.timestamp) })}
               </span>
             </>
           ) : null}
@@ -81,7 +84,7 @@ export function RuntimeSection() {
               checked={autoRefresh}
               onCheckedChange={(checked) => setAutoRefresh(checked === true)}
             />
-            自动刷新（15 秒）
+            {m.ops_runtime_auto_refresh()}
           </label>
           <Button
             variant="outline"
@@ -90,7 +93,7 @@ export function RuntimeSection() {
             onClick={() => void runtimeQuery.refetch()}
           >
             <RefreshCw className={runtimeQuery.isFetching ? 'animate-spin' : undefined} />
-            刷新
+            {m.ops_runtime_refresh()}
           </Button>
         </div>
       </div>
@@ -105,11 +108,11 @@ export function RuntimeSection() {
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-3 py-6">
             <div className="space-y-1">
-              <p className="font-medium">运行态数据加载失败</p>
-              <p className="text-muted-foreground text-xs">请稍后重试，或检查后端服务可用性。</p>
+              <p className="font-medium">{m.ops_runtime_load_failed()}</p>
+              <p className="text-muted-foreground text-xs">{m.ops_runtime_load_failed_desc()}</p>
             </div>
             <Button variant="outline" size="sm" onClick={() => void runtimeQuery.refetch()}>
-              重新加载
+              {m.ops_runtime_reload()}
             </Button>
           </CardContent>
         </Card>
@@ -119,9 +122,9 @@ export function RuntimeSection() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Activity className="text-muted-foreground size-4" />
-                依赖健康探针
+                {m.ops_probes_title()}
               </CardTitle>
-              <CardDescription>已注册基础设施依赖的实时健康检查结果</CardDescription>
+              <CardDescription>{m.ops_probes_desc()}</CardDescription>
             </CardHeader>
             <CardContent>
               {runtime.probes.length === 0 ? (
@@ -130,8 +133,8 @@ export function RuntimeSection() {
                     <EmptyMedia variant="icon">
                       <Activity />
                     </EmptyMedia>
-                    <EmptyTitle>暂无健康探针</EmptyTitle>
-                    <EmptyDescription>当前进程尚未注册基础设施探针。</EmptyDescription>
+                    <EmptyTitle>{m.ops_probes_empty_title()}</EmptyTitle>
+                    <EmptyDescription>{m.ops_probes_empty_desc()}</EmptyDescription>
                   </EmptyHeader>
                 </Empty>
               ) : (
@@ -149,13 +152,16 @@ export function RuntimeSection() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-sm">
                   <Server className="text-muted-foreground size-4" />
-                  进程信息
+                  {m.ops_process_info()}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                <MetricRow label="Node 版本" value={runtime.nodeVersion} />
-                <MetricRow label="进程 PID" value={runtime.pid} />
-                <MetricRow label="运行时长" value={formatDuration(runtime.uptimeSeconds)} />
+                <MetricRow label={m.ops_metric_node_version()} value={runtime.nodeVersion} />
+                <MetricRow label={m.ops_metric_pid()} value={runtime.pid} />
+                <MetricRow
+                  label={m.ops_metric_uptime()}
+                  value={formatDuration(runtime.uptimeSeconds)}
+                />
               </CardContent>
             </Card>
 
@@ -163,13 +169,16 @@ export function RuntimeSection() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-sm">
                   <MemoryStick className="text-muted-foreground size-4" />
-                  内存占用
+                  {m.ops_memory_title()}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                <MetricRow label="RSS" value={formatBytesMb(runtime.memory.rssBytes)} />
                 <MetricRow
-                  label="Heap Used / Total"
+                  label={m.ops_metric_rss()}
+                  value={formatBytesMb(runtime.memory.rssBytes)}
+                />
+                <MetricRow
+                  label={m.ops_metric_heap_used_total()}
                   value={`${formatBytesMb(runtime.memory.heapUsedBytes)} / ${formatBytesMb(runtime.memory.heapTotalBytes)}`}
                 />
                 <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
@@ -184,7 +193,10 @@ export function RuntimeSection() {
                     }}
                   />
                 </div>
-                <MetricRow label="External" value={formatBytesMb(runtime.memory.externalBytes)} />
+                <MetricRow
+                  label={m.ops_metric_external()}
+                  value={formatBytesMb(runtime.memory.externalBytes)}
+                />
               </CardContent>
             </Card>
 
@@ -192,15 +204,18 @@ export function RuntimeSection() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-sm">
                   <Cpu className="text-muted-foreground size-4" />
-                  Event Loop 与 CPU
+                  {m.ops_event_loop_title()}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
-                <MetricRow label="P50" value={formatMs(runtime.eventLoop.p50Ms)} />
-                <MetricRow label="P99" value={formatMs(runtime.eventLoop.p99Ms)} />
-                <MetricRow label="Mean" value={formatMs(runtime.eventLoop.meanMs)} />
-                <MetricRow label="Max" value={formatMs(runtime.eventLoop.maxMs)} />
-                <MetricRow label="CPU 占用率" value={formatPercent(runtime.cpu.usagePercent)} />
+                <MetricRow label={m.ops_metric_p50()} value={formatMs(runtime.eventLoop.p50Ms)} />
+                <MetricRow label={m.ops_metric_p99()} value={formatMs(runtime.eventLoop.p99Ms)} />
+                <MetricRow label={m.ops_metric_mean()} value={formatMs(runtime.eventLoop.meanMs)} />
+                <MetricRow label={m.ops_metric_max()} value={formatMs(runtime.eventLoop.maxMs)} />
+                <MetricRow
+                  label={m.ops_metric_cpu_usage()}
+                  value={formatPercent(runtime.cpu.usagePercent)}
+                />
               </CardContent>
             </Card>
 
@@ -208,16 +223,16 @@ export function RuntimeSection() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-sm">
                   <RadioTower className="text-muted-foreground size-4" />
-                  SSE 实时连接
+                  {m.ops_sse_title()}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2">
                 <MetricRow
-                  label="活跃连接"
+                  label={m.ops_sse_active()}
                   value={`${runtime.sse.totalConnections} / ${runtime.sse.maxTotal}`}
                 />
-                <MetricRow label="在线用户" value={runtime.sse.onlineUsers} />
-                <MetricRow label="单用户上限" value={runtime.sse.maxPerUser} />
+                <MetricRow label={m.ops_sse_online()} value={runtime.sse.onlineUsers} />
+                <MetricRow label={m.ops_sse_max_per_user()} value={runtime.sse.maxPerUser} />
               </CardContent>
             </Card>
           </div>

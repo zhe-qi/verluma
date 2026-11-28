@@ -11,6 +11,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { type AdminAuthProfile, useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
@@ -54,7 +55,7 @@ export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProp
       const me = await orpcClient.auth.me()
       setProfile(me)
       void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
-      toast.success('个人资料已更新')
+      toast.success(m.settings_profile_updated())
       onOpenChange(false)
     } catch (error) {
       applyServerError(error, form)
@@ -67,8 +68,8 @@ export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProp
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>编辑个人资料</DialogTitle>
-          <DialogDescription>更新显示名称，修改后立即同步到账号投影。</DialogDescription>
+          <DialogTitle>{m.settings_edit_profile()}</DialogTitle>
+          <DialogDescription>{m.settings_edit_profile_description()}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -82,10 +83,10 @@ export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProp
             name="name"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>显示名称</FormLabel>
+                <FormLabel>{m.settings_display_name()}</FormLabel>
                 <FormControl>
                   <Input
-                    placeholder="请输入显示名称"
+                    placeholder={m.settings_display_name_prompt()}
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
                     onBlur={field.handleBlur}
@@ -103,11 +104,11 @@ export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProp
               disabled={isLoading}
               onClick={() => onOpenChange(false)}
             >
-              取消
+              {m.settings_cancel()}
             </Button>
             <Button type="submit" disabled={isLoading}>
               {isLoading ? <Loader2 className="animate-spin" /> : <Save />}
-              保存
+              {m.settings_save()}
             </Button>
           </DialogFooter>
         </form>

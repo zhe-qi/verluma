@@ -15,6 +15,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
@@ -27,10 +28,10 @@ import { NoticeDetailDrawer } from './notice-detail-drawer'
 import { NoticeFormDialog } from './notice-form-dialog'
 import {
   NOTICE_STATUS_META,
-  NOTICE_STATUS_OPTIONS,
   NOTICE_TARGET_SCOPE_META,
   NOTICE_TYPE_META,
-  NOTICE_TYPE_OPTIONS,
+  getNoticeStatusOptions,
+  getNoticeTypeOptions,
 } from './notice-meta'
 
 const ALL_FILTER_VALUE = '__all__'
@@ -51,21 +52,24 @@ interface PendingAction {
 
 const CONFIRM_META: Record<
   PendingActionKind,
-  { readonly title: string; readonly confirmText: string }
+  { readonly title: () => string; readonly confirmText: () => string }
 > = {
-  publish: { title: '确认发布公告', confirmText: '确认发布' },
-  revoke: { title: '确认撤回公告', confirmText: '确认撤回' },
-  delete: { title: '确认删除公告', confirmText: '确认删除' },
+  publish: {
+    title: m.notices_confirm_publish_title,
+    confirmText: m.notices_confirm_publish_action,
+  },
+  revoke: { title: m.notices_confirm_revoke_title, confirmText: m.notices_confirm_revoke_action },
+  delete: { title: m.notices_confirm_delete_title, confirmText: m.notices_confirm_delete_action },
 }
 
 function describeConfirm(action: PendingAction): string {
   if (action.kind === 'publish') {
-    return `发布后公告将对目标受众可见，确定发布「${action.notice.title}」吗？`
+    return m.notices_confirm_publish_desc({ title: action.notice.title })
   }
   if (action.kind === 'revoke') {
-    return `撤回后公告将不再对受众展示，确定撤回「${action.notice.title}」吗？`
+    return m.notices_confirm_revoke_desc({ title: action.notice.title })
   }
-  return `删除后不可恢复，确定删除公告「${action.notice.title}」吗？`
+  return m.notices_confirm_delete_desc({ title: action.notice.title })
 }
 
 /**
@@ -104,7 +108,7 @@ export function NoticesPage() {
   const publishMutation = useMutation({
     mutationFn: (id: string) => orpcClient.notices.publish({ id }),
     onSuccess: () => {
-      toast.success('公告已发布')
+      toast.success(m.notices_toast_published())
       setPendingAction(null)
       refreshAfterMutation()
     },
@@ -114,7 +118,7 @@ export function NoticesPage() {
   const revokeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.notices.revoke({ id }),
     onSuccess: () => {
-      toast.success('公告已撤回')
+      toast.success(m.notices_toast_revoked())
       setPendingAction(null)
       refreshAfterMutation()
     },
@@ -124,7 +128,7 @@ export function NoticesPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.notices.remove({ id }),
     onSuccess: () => {
-      toast.success('公告已删除')
+      toast.success(m.notices_toast_deleted())
       setPendingAction(null)
       refreshAfterMutation()
     },
@@ -163,12 +167,15 @@ export function NoticesPage() {
   const columns: ColumnDef<Notice>[] = [
     {
       accessorKey: 'title',
-      header: '标题',
+      header: m.notices_col_title(),
       meta: { className: 'min-w-56' },
       cell: ({ row }) => (
         <div className="flex min-w-0 items-center gap-1.5">
           {row.original.isPinned && (
-            <Pin className="text-muted-foreground size-3.5 shrink-0" aria-label="置顶公告" />
+            <Pin
+              className="text-muted-foreground size-3.5 shrink-0"
+              aria-label={m.notices_pinned_aria()}
+            />
           )}
           <span className="min-w-0 flex-1 truncate font-medium" title={row.original.title}>
             {row.original.title}
@@ -178,27 +185,27 @@ export function NoticesPage() {
     },
     {
       accessorKey: 'noticeType',
-      header: '公告类型',
+      header: m.notices_col_type(),
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => {
         const meta = NOTICE_TYPE_META[row.original.noticeType]
-        return <Badge variant={meta.badgeVariant}>{meta.label}</Badge>
+        return <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
       },
     },
     {
       accessorKey: 'status',
-      header: '发布状态',
+      header: m.notices_col_status(),
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => {
         const meta = NOTICE_STATUS_META[row.original.status]
         return (
-          <StatusBadge tone={NOTICE_STATUS_TONES[row.original.status]}>{meta.label}</StatusBadge>
+          <StatusBadge tone={NOTICE_STATUS_TONES[row.original.status]}>{meta.label()}</StatusBadge>
         )
       },
     },
     {
       accessorKey: 'targetScope',
-      header: '受众范围',
+      header: m.notices_col_target_scope(),
       meta: { className: 'w-40 text-center' },
       cell: ({ row }) => {
         const meta = NOTICE_TARGET_SCOPE_META[row.original.targetScope]
@@ -210,21 +217,21 @@ export function NoticesPage() {
               : 0
         return (
           <Badge variant="outline">
-            {meta.label}
-            {count > 0 ? `（${count}）` : ''}
+            {meta.label()}
+            {count > 0 ? m.notices_scope_count({ count }) : ''}
           </Badge>
         )
       },
     },
     {
       accessorKey: 'readCount',
-      header: '已读人数',
+      header: m.notices_col_read_count(),
       meta: { className: 'w-24 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.readCount}</span>,
     },
     {
       accessorKey: 'publishedAt',
-      header: '发布时间',
+      header: m.notices_col_published_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) =>
         row.original.publishedAt ? (
@@ -237,27 +244,31 @@ export function NoticesPage() {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.notices_col_actions(),
       meta: { className: 'w-40 text-end' },
       cell: ({ row }) => (
         <RowActions>
-          <RowAction label="查看" icon={Eye} onClick={() => detailDrawer.show(row.original)} />
+          <RowAction
+            label={m.notices_action_view()}
+            icon={Eye}
+            onClick={() => detailDrawer.show(row.original)}
+          />
           <Can permission="notice:write">
             {row.original.status === 'draft' && (
               <>
                 <RowAction
-                  label="编辑"
+                  label={m.notices_action_edit()}
                   icon={Pencil}
                   onClick={() => openEditDialog(row.original)}
                 />
                 <RowAction
-                  label="发布"
+                  label={m.notices_action_publish()}
                   icon={Send}
                   onClick={() => requestAction('publish', row.original)}
                 />
                 <Separator orientation="vertical" className="mx-0.5 h-4" />
                 <RowAction
-                  label="删除"
+                  label={m.notices_action_delete()}
                   icon={Trash2}
                   tone="destructive"
                   onClick={() => requestAction('delete', row.original)}
@@ -266,7 +277,7 @@ export function NoticesPage() {
             )}
             {row.original.status === 'published' && (
               <RowAction
-                label="撤回"
+                label={m.notices_action_revoke()}
                 icon={Undo2}
                 onClick={() => requestAction('revoke', row.original)}
               />
@@ -275,7 +286,7 @@ export function NoticesPage() {
               <>
                 <Separator orientation="vertical" className="mx-0.5 h-4" />
                 <RowAction
-                  label="删除"
+                  label={m.notices_action_delete()}
                   icon={Trash2}
                   tone="destructive"
                   onClick={() => requestAction('delete', row.original)}
@@ -302,7 +313,7 @@ export function NoticesPage() {
           <Can permission="notice:write">
             <Button onClick={openCreateDialog}>
               <Plus className="size-4" />
-              新建公告
+              {m.notices_new()}
             </Button>
           </Can>
         }
@@ -314,7 +325,7 @@ export function NoticesPage() {
                 setKeyword(value)
                 listPagination.resetPage()
               }}
-              placeholder="搜索公告标题或正文..."
+              placeholder={m.notices_search_placeholder()}
             />
             <Combobox
               value={noticeType ?? ALL_FILTER_VALUE}
@@ -323,13 +334,13 @@ export function NoticesPage() {
                 listPagination.resetPage()
               }}
               options={[
-                { value: ALL_FILTER_VALUE, label: '全部类型' },
-                ...NOTICE_TYPE_OPTIONS.map((option) => ({
+                { value: ALL_FILTER_VALUE, label: m.notices_all_types() },
+                ...getNoticeTypeOptions().map((option) => ({
                   value: option.value,
                   label: option.label,
                 })),
               ]}
-              aria-label="按公告类型筛选"
+              aria-label={m.notices_filter_by_type()}
               className="min-w-32"
             />
             <Combobox
@@ -339,13 +350,13 @@ export function NoticesPage() {
                 listPagination.resetPage()
               }}
               options={[
-                { value: ALL_FILTER_VALUE, label: '全部状态' },
-                ...NOTICE_STATUS_OPTIONS.map((option) => ({
+                { value: ALL_FILTER_VALUE, label: m.notices_all_statuses() },
+                ...getNoticeStatusOptions().map((option) => ({
                   value: option.value,
                   label: option.label,
                 })),
               ]}
-              aria-label="按公告状态筛选"
+              aria-label={m.notices_filter_by_status()}
               className="min-w-32"
             />
           </>
@@ -355,8 +366,8 @@ export function NoticesPage() {
         isError={listQuery.isError}
         onRetry={() => void listQuery.refetch()}
         isEmpty={!listQuery.isLoading && items.length === 0}
-        emptyTitle="暂无公告"
-        emptyDescription="当前筛选条件下没有匹配的系统公告，可尝试调整筛选条件或新建公告。"
+        emptyTitle={m.notices_empty_title()}
+        emptyDescription={m.notices_empty_description()}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
@@ -387,9 +398,9 @@ export function NoticesPage() {
           }
         }}
         destructive={pendingAction?.kind === 'delete'}
-        title={confirmMeta?.title ?? '确认操作'}
+        title={confirmMeta ? confirmMeta.title() : m.notices_confirm_fallback_title()}
         desc={pendingAction ? describeConfirm(pendingAction) : ''}
-        confirmText={confirmMeta?.confirmText}
+        confirmText={confirmMeta?.confirmText()}
         isLoading={isActionPending}
         handleConfirm={() => {
           if (!pendingAction) {

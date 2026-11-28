@@ -1,5 +1,7 @@
 import { TableSearchInput } from '@/components/table-search-input'
 import { Checkbox } from '@/components/ui/checkbox'
+import { displayDepartmentName } from '@/lib/preset-labels'
+import { m } from '@/paraglide/messages.js'
 
 import { type Department } from '@verluma/contract'
 
@@ -35,7 +37,11 @@ export function DepartmentScopePicker({
   onSearchChange,
   loading = false,
 }: DepartmentScopePickerProps) {
-  const emptyText = loading ? '正在加载部门...' : searchValue ? '未找到匹配部门' : '暂无可选部门'
+  const emptyText = loading
+    ? m.roles_scope_loading()
+    : searchValue
+      ? m.roles_scope_empty()
+      : m.roles_scope_none()
 
   return (
     <div className="space-y-2">
@@ -43,16 +49,16 @@ export function DepartmentScopePicker({
         <TableSearchInput
           value={searchValue}
           onChange={onSearchChange}
-          placeholder="搜索部门名称或编码..."
+          placeholder={m.roles_scope_search()}
           className="sm:w-full"
         />
       ) : null}
       <div className="text-muted-foreground flex items-center justify-between text-xs">
         <span>
-          已选 {selectedIds.length} 个部门
-          {searchValue ? '（搜索结果外的已选项仍会保留）' : ''}
+          {m.roles_scope_selected({ count: selectedIds.length })}
+          {searchValue ? m.roles_scope_search_hint() : ''}
         </span>
-        {loading ? <span>搜索中…</span> : null}
+        {loading ? <span>{m.roles_scope_searching()}</span> : null}
       </div>
       <div className="border-border max-h-60 overflow-y-auto rounded-md border p-1.5">
         {departments.length === 0 ? (
@@ -72,7 +78,7 @@ export function DepartmentScopePicker({
                   disabled={disabled}
                   onCheckedChange={(value) => onToggle(department.id, Boolean(value))}
                 />
-                <span className="font-medium">{department.name}</span>
+                <span className="font-medium">{displayDepartmentName(department)}</span>
                 <code className="text-muted-foreground font-mono text-[11px]">
                   {department.code}
                 </code>

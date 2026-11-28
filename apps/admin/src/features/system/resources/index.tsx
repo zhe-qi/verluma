@@ -12,6 +12,7 @@ import { useListPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, Trash2, Upload } from 'lucide-react'
@@ -51,7 +52,7 @@ export function ResourcesPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.resources.remove({ id }),
     onSuccess: () => {
-      toast.success('资源记录已删除')
+      toast.success(m.resources_toast_deleted())
       setDeletingResource(null)
       void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
     },
@@ -78,10 +79,10 @@ export function ResourcesPage() {
         body: file,
       })
       if (!uploadRes.ok) {
-        throw new Error(`对象存储直传失败（HTTP ${uploadRes.status}）`)
+        throw new Error(m.resources_upload_failed({ status: uploadRes.status }))
       }
       await orpcClient.resources.confirmUpload({ id: presigned.resourceId })
-      toast.success(`文件「${file.name}」上传并确认完成`)
+      toast.success(m.resources_toast_uploaded({ name: file.name }))
       void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
     } catch (error) {
       applyServerError(error)
@@ -91,10 +92,14 @@ export function ResourcesPage() {
   }
 
   const columns: ColumnDef<Resource>[] = [
-    { accessorKey: 'originalName', header: '文件名', meta: { className: 'min-w-48' } },
+    {
+      accessorKey: 'originalName',
+      header: m.resources_col_filename(),
+      meta: { className: 'min-w-48' },
+    },
     {
       accessorKey: 'mimeType',
-      header: 'MIME 类型',
+      header: m.resources_col_mime(),
       meta: { className: 'w-56' },
       cell: ({ row }) => (
         <CodeValue className="max-w-56" title={row.original.mimeType}>
@@ -104,39 +109,41 @@ export function ResourcesPage() {
     },
     {
       accessorKey: 'sizeBytes',
-      header: '大小 (Bytes)',
+      header: m.resources_col_size(),
       meta: { className: 'w-32 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.sizeBytes}</span>,
     },
     {
       accessorKey: 'status',
-      header: '上传状态',
+      header: m.resources_col_status(),
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={row.original.status === 'uploaded' ? 'success' : 'warning'}>
-          {row.original.status === 'uploaded' ? '已完成' : '待上传'}
+          {row.original.status === 'uploaded'
+            ? m.resources_status_uploaded()
+            : m.resources_status_pending()}
         </StatusBadge>
       ),
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.resources_col_actions(),
       meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction
-            label="下载"
+            label={m.resources_action_download()}
             icon={Download}
             disabled={row.original.status !== 'uploaded' || downloadMutation.isPending}
             disabledReason={
-              row.original.status !== 'uploaded' ? '仅已完成上传的资源可下载' : undefined
+              row.original.status !== 'uploaded' ? m.resources_download_disabled() : undefined
             }
             onClick={() => downloadMutation.mutate(row.original.id)}
           />
           <Can permission="resource:write">
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
-              label="删除"
+              label={m.resources_action_delete()}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingResource(row.original)}
@@ -163,7 +170,7 @@ export function ResourcesPage() {
             />
             <Button disabled={uploading} onClick={() => fileInputRef.current?.click()}>
               <Upload className="size-4" />
-              {uploading ? '上传中...' : '预签名上传'}
+              {uploading ? m.resources_upload_pending() : m.resources_upload()}
             </Button>
           </Can>
         }
@@ -174,7 +181,7 @@ export function ResourcesPage() {
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="按文件名搜索..."
+            placeholder={m.resources_search_placeholder()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -200,9 +207,9 @@ export function ResourcesPage() {
           }
         }}
         destructive
-        title="确认删除资源文件"
-        desc={`删除后文件「${deletingResource?.originalName ?? ''}」将从记录与对象存储清理，且无法恢复。`}
-        confirmText="确认删除"
+        title={m.resources_confirm_title()}
+        desc={m.resources_confirm_desc({ name: deletingResource?.originalName ?? '' })}
+        confirmText={m.resources_confirm_delete()}
         isLoading={removeMutation.isPending}
         handleConfirm={() => {
           if (deletingResource) {

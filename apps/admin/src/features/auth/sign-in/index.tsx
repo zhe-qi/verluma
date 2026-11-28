@@ -1,3 +1,4 @@
+import { m } from '@/paraglide/messages.js'
 import { useSearch } from '@tanstack/react-router'
 
 import { AuthLayout } from '../auth-layout'
@@ -9,9 +10,7 @@ export function SignIn() {
   return (
     <AuthLayout>
       <UserAuthForm redirectTo={redirect} />
-      <p className="text-muted-foreground mt-6 text-xs leading-relaxed">
-        登录即表示您同意遵守平台安全规范与审计追踪要求。
-      </p>
+      <p className="text-muted-foreground mt-6 text-xs leading-relaxed">{m.login_notice()}</p>
     </AuthLayout>
   )
 }

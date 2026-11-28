@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { authClient, supportsPasskeys } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
+import { m } from '@/paraglide/messages.js'
 import { Fingerprint, Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -28,13 +29,13 @@ export function PasskeySettings() {
       if (result.error) {
         toast.error(
           result.error.status === 401 || result.error.status === 403
-            ? '请重新登录后再添加通行密钥。'
-            : '添加通行密钥未完成，请重试。',
+            ? m.settings_passkey_sign_in_again()
+            : m.settings_passkey_add_failed(),
         )
         return
       }
       setName('')
-      toast.success('已添加通行密钥')
+      toast.success(m.settings_passkey_added())
     } catch (cause) {
       applyServerError(cause)
     } finally {
@@ -47,11 +48,11 @@ export function PasskeySettings() {
     try {
       const result = await authClient.passkey.deletePasskey({ id })
       if (result.error) {
-        toast.error('移除通行密钥失败，请重新登录后重试。')
+        toast.error(m.settings_passkey_remove_failed())
         return
       }
       setSelected(null)
-      toast.success('已移除通行密钥')
+      toast.success(m.settings_passkey_removed())
     } catch (cause) {
       applyServerError(cause)
     } finally {
@@ -62,7 +63,7 @@ export function PasskeySettings() {
   if (isPending) {
     return (
       <p role="status" className="text-muted-foreground text-xs">
-        正在加载通行密钥…
+        {m.settings_passkeys_loading()}
       </p>
     )
   }
@@ -70,10 +71,10 @@ export function PasskeySettings() {
     return (
       <div className="flex items-center gap-2">
         <p role="status" className="text-muted-foreground text-xs">
-          通行密钥加载失败。
+          {m.settings_passkeys_load_failed()}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
-          重试
+          {m.settings_retry()}
         </Button>
       </div>
     )
@@ -84,7 +85,7 @@ export function PasskeySettings() {
       {data && data.length > 0 ? (
         <ul className="divide-border divide-y">
           {data.map((passkey) => {
-            const label = passkey.name || '通行密钥'
+            const label = passkey.name || m.settings_passkey()
             return (
               <li key={passkey.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="min-w-0 text-sm wrap-anywhere">{label}</span>
@@ -95,20 +96,20 @@ export function PasskeySettings() {
                   disabled={pending}
                   onClick={() => setSelected({ id: passkey.id, name: label })}
                 >
-                  移除
+                  {m.settings_remove()}
                 </Button>
               </li>
             )
           })}
         </ul>
       ) : (
-        <p className="text-muted-foreground text-xs">尚未添加通行密钥。</p>
+        <p className="text-muted-foreground text-xs">{m.settings_passkeys_empty()}</p>
       )}
       {supportsPasskeys() ? (
         <div className="flex flex-wrap items-center gap-2">
           <Input
-            aria-label="通行密钥名称"
-            placeholder="名称（选填）"
+            aria-label={m.settings_passkey_name()}
+            placeholder={m.settings_passkey_name_placeholder()}
             className="max-w-48"
             maxLength={64}
             value={name}
@@ -127,11 +128,11 @@ export function PasskeySettings() {
             ) : (
               <Fingerprint />
             )}
-            添加通行密钥
+            {m.settings_passkey_add()}
           </Button>
         </div>
       ) : (
-        <p className="text-muted-foreground text-xs">当前浏览器环境无法添加通行密钥。</p>
+        <p className="text-muted-foreground text-xs">{m.settings_passkeys_unsupported()}</p>
       )}
       <AlertDialog
         open={selected !== null}
@@ -143,13 +144,13 @@ export function PasskeySettings() {
       >
         <AlertDialogContent initialFocus={false}>
           <AlertDialogHeader>
-            <AlertDialogTitle>移除通行密钥</AlertDialogTitle>
+            <AlertDialogTitle>{m.settings_passkey_remove()}</AlertDialogTitle>
             <AlertDialogDescription>
-              移除后将无法使用「{selected?.name}」登录。
+              {m.settings_passkey_remove_description({ name: selected?.name ?? '' })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={pending}>{m.settings_cancel()}</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
@@ -160,7 +161,7 @@ export function PasskeySettings() {
                 }
               }}
             >
-              移除
+              {m.settings_remove()}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

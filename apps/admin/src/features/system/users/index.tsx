@@ -42,14 +42,23 @@ import { useListPagination } from '@/hooks/use-list-pagination'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
+import {
+  displayUserDepartment,
+  displayUserName,
+  displayDepartmentName,
+  displayRoleName,
+  displayDictLabel,
+} from '@/lib/preset-labels'
 import {
   RECORD_STATUS_DICT_CODE,
   RECORD_STATUS_LABELS,
   RECORD_STATUS_OPTIONS,
 } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -62,9 +71,7 @@ import { z } from 'zod'
 
 import {
   CreateUserInputSchema,
-  PasswordSchema,
   RecordStatusSchema,
-  UsernameSchema,
   type AdminUser,
   type RecordStatus,
 } from '@verluma/contract'
@@ -80,7 +87,7 @@ const userFormSchema = CreateUserInputSchema.pick({ name: true })
   .extend({
     mode: z.enum(['create', 'edit']),
     email: z.union([z.literal(''), z.email()]),
-    username: UsernameSchema,
+    username: LocalizedUsernameSchema,
     password: z.string(),
     mustChangePassword: z.boolean(),
     departmentId: z.string(),
@@ -90,7 +97,7 @@ const userFormSchema = CreateUserInputSchema.pick({ name: true })
     if (data.mode !== 'create' && data.password.length === 0) {
       return
     }
-    const parsed = PasswordSchema.safeParse(data.password)
+    const parsed = LocalizedPasswordSchema.safeParse(data.password)
     if (parsed.success) {
       return
     }
@@ -188,7 +195,12 @@ export function UsersPage() {
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   // 状态和可选值来自账号契约，字典仅覆盖匹配状态的展示标签。
   const statusItems = statusDictQuery.isError ? undefined : statusDictQuery.data?.items
-  const statusLabels = new Map(statusItems?.map(({ value, label }) => [value, label]))
+  const statusLabels = new Map(
+    statusItems?.map(({ value, label }) => [
+      value,
+      displayDictLabel(RECORD_STATUS_DICT_CODE, value, label),
+    ]),
+  )
   const statusOptions = RECORD_STATUS_OPTIONS.map(({ value, label }) => ({
     value,
     label: statusLabels.get(value) ?? label,
@@ -239,7 +251,7 @@ export function UsersPage() {
   function openEditDialog(user: AdminUser) {
     setEditingUser(user)
     setDepartmentSearch('')
-    setDepartmentFallback(user.departmentName ?? '')
+    setDepartmentFallback(displayUserDepartment(user) ?? '')
     form.reset(
       {
         mode: 'edit',
@@ -289,7 +301,7 @@ export function UsersPage() {
       })
     },
     onSuccess: () => {
-      toast.success(editingUser ? '用户信息已更新' : '用户已创建')
+      toast.success(editingUser ? m.users_updated() : m.users_created())
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
     },
@@ -299,7 +311,7 @@ export function UsersPage() {
   const assignRolesMutation = useMutation({
     mutationFn: () => {
       if (!assigningUser) {
-        throw new Error('未选择目标用户')
+        throw new Error(m.users_target_missing())
       }
       return orpcClient.users.assignRoles({
         id: assigningUser.id,
@@ -307,7 +319,7 @@ export function UsersPage() {
       })
     },
     onSuccess: () => {
-      toast.success('用户角色绑定已更新')
+      toast.success(m.users_roles_updated())
       setAssigningUser(null)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
     },
@@ -320,8 +332,8 @@ export function UsersPage() {
     onSuccess: (data, input) => {
       toast.success(
         input.status === 'active'
-          ? `已启用 ${data.updatedCount} 个用户`
-          : `已禁用 ${data.updatedCount} 个用户`,
+          ? m.users_batch_enabled({ count: data.updatedCount })
+          : m.users_batch_disabled({ count: data.updatedCount }),
       )
       setSelectedIds([])
       setBatchConfirm(null)
@@ -333,7 +345,7 @@ export function UsersPage() {
   const batchRemoveMutation = useMutation({
     mutationFn: (ids: string[]) => orpcClient.users.batchRemove({ ids }),
     onSuccess: (data) => {
-      toast.success(`已删除 ${data.deletedCount} 个用户`)
+      toast.success(m.users_batch_removed({ count: data.deletedCount }))
       setSelectedIds([])
       setBatchConfirm(null)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
@@ -344,7 +356,7 @@ export function UsersPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.users.remove({ id }),
     onSuccess: () => {
-      toast.success('用户已删除并已强制下线')
+      toast.success(m.users_deleted())
       setDeletingUser(null)
       setSelectedIds([])
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
@@ -393,7 +405,7 @@ export function UsersPage() {
             id: 'select',
             header: () => (
               <Checkbox
-                aria-label="全选当前页可操作用户"
+                aria-label={m.users_select_all()}
                 checked={allSelected}
                 onCheckedChange={(value) => toggleAll(Boolean(value))}
               />
@@ -403,7 +415,7 @@ export function UsersPage() {
               const selectable = row.original.id !== currentUser?.id && !row.original.isSuperAdmin
               return (
                 <Checkbox
-                  aria-label={`选择用户 ${row.original.name}`}
+                  aria-label={m.users_select_one({ name: displayUserName(row.original) })}
                   checked={selectedIds.includes(row.original.id)}
                   disabled={!selectable}
                   onCheckedChange={(value) => toggleUser(row.original.id, Boolean(value))}
@@ -415,19 +427,27 @@ export function UsersPage() {
       : []),
     {
       accessorKey: 'name',
-      header: '用户 / 登录账号',
+      header: m.users_col_identity(),
       meta: { className: 'min-w-56' },
       cell: ({ row }) => (
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 font-medium">
-            <span>{row.original.name}</span>
-            {row.original.isSuperAdmin && <Badge variant="secondary">超管</Badge>}
-            {row.original.twoFactorEnabled && <Badge variant="outline">已启用 2FA</Badge>}
-            {row.original.mustChangePassword && <Badge variant="outline">待改密</Badge>}
+            <span>{displayUserName(row.original)}</span>
+            {row.original.isSuperAdmin && (
+              <Badge variant="secondary">{m.users_badge_super_admin()}</Badge>
+            )}
+            {row.original.twoFactorEnabled && (
+              <Badge variant="outline">{m.users_badge_2fa()}</Badge>
+            )}
+            {row.original.mustChangePassword && (
+              <Badge variant="outline">{m.users_badge_must_change()}</Badge>
+            )}
           </div>
           <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 font-mono text-xs">
             <span>
-              {row.original.username ? `账号 ${row.original.username}` : '未设置登录账号'}
+              {row.original.username
+                ? m.users_account({ username: row.original.username })
+                : m.users_no_username()}
             </span>
             <span>{row.original.email}</span>
           </div>
@@ -436,13 +456,13 @@ export function UsersPage() {
     },
     {
       accessorKey: 'departmentName',
-      header: '所属部门',
+      header: m.users_department_label(),
       meta: { className: 'w-40' },
-      cell: ({ row }) => row.original.departmentName ?? '未分配',
+      cell: ({ row }) => displayUserDepartment(row.original) ?? m.users_unassigned(),
     },
     {
       accessorKey: 'roleCodes',
-      header: '角色',
+      header: m.users_col_roles(),
       meta: { className: 'w-44 text-center' },
       cell: ({ row }) => (
         <div className="flex flex-wrap justify-center gap-1">
@@ -453,20 +473,20 @@ export function UsersPage() {
               </Badge>
             ))
           ) : (
-            <span className="text-muted-foreground text-xs">未分配</span>
+            <span className="text-muted-foreground text-xs">{m.users_unassigned()}</span>
           )}
         </div>
       ),
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.users_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <UserStatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'createdAt',
-      header: '创建时间',
+      header: m.users_col_created(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -476,12 +496,16 @@ export function UsersPage() {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.users_col_actions(),
       meta: { className: 'w-44 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="user:write">
-            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <RowAction
+              label={m.users_edit()}
+              icon={Pencil}
+              onClick={() => openEditDialog(row.original)}
+            />
           </Can>
           <Can
             permission="user:write"
@@ -489,18 +513,18 @@ export function UsersPage() {
             guard={() =>
               currentUser?.isSuperAdmin ||
               row.original.id !== currentUser?.id ||
-              '非超级管理员禁止调整自身角色'
+              m.users_guard_self_roles()
             }
           >
             <RowAction
-              label="分配角色"
+              label={m.users_assign_roles()}
               icon={ShieldCheck}
               onClick={() => openAssignRolesDialog(row.original)}
             />
           </Can>
           <Can permission="user:write">
             <RowAction
-              label="重置密码"
+              label={m.users_reset_password()}
               icon={KeyRound}
               onClick={() => setResettingUser(row.original)}
             />
@@ -511,16 +535,16 @@ export function UsersPage() {
             behavior="disable"
             guard={() => {
               if (row.original.isSuperAdmin) {
-                return '超级管理员账号不可删除'
+                return m.users_guard_super_admin_delete()
               }
               if (row.original.id === currentUser?.id) {
-                return '不能删除当前登录账号'
+                return m.users_guard_self_delete()
               }
               return true
             }}
           >
             <RowAction
-              label="删除"
+              label={m.users_delete()}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingUser(row.original)}
@@ -535,11 +559,11 @@ export function UsersPage() {
   const departmentItems = filterDepartmentsQuery.data?.items ?? EMPTY_ARRAY
   const departmentOptions = departmentItems.map((dept) => ({
     value: dept.id,
-    label: `${dept.name}（${dept.code}）`,
+    label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
   }))
   const formDepartmentOptions = (formDepartmentsQuery.data?.items ?? EMPTY_ARRAY).map((dept) => ({
     value: dept.id,
-    label: `${dept.name}（${dept.code}）`,
+    label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
   }))
   const roleOptions = rolesQuery.data?.items ?? EMPTY_ARRAY
   const rolePageMeta = rolesQuery.data?.pagination
@@ -562,13 +586,13 @@ export function UsersPage() {
                 onClick={() => void navigate({ to: '/system/exports', search: { tab: 'imports' } })}
               >
                 <Upload className="size-4" />
-                批量导入
+                {m.users_batch_import()}
               </Button>
             </Can>
             <Can permission="user:write">
               <Button onClick={openCreateDialog}>
                 <Plus className="size-4" />
-                新建用户
+                {m.users_create()}
               </Button>
             </Can>
           </div>
@@ -581,7 +605,7 @@ export function UsersPage() {
                 setKeyword(value)
                 listPagination.resetPage()
               }}
-              placeholder="搜索姓名、邮箱或用户名..."
+              placeholder={m.users_search_placeholder()}
             />
             <ListFilterSelect<RecordStatus>
               value={status}
@@ -590,13 +614,15 @@ export function UsersPage() {
                 listPagination.resetPage()
               }}
               options={statusOptions}
-              allLabel="全部状态"
+              allLabel={m.users_all_status()}
             />
           </>
         }
         filterPanel={
           <div className="space-y-1.5">
-            <p className="text-muted-foreground text-xs font-medium">所属部门</p>
+            <p className="text-muted-foreground text-xs font-medium">
+              {m.users_department_label()}
+            </p>
             <ListFilterSelect
               value={departmentId}
               onValueChange={(value) => {
@@ -608,13 +634,13 @@ export function UsersPage() {
                 listPagination.resetPage()
               }}
               options={departmentOptions}
-              allLabel="全部部门"
+              allLabel={m.users_all_departments()}
               className="w-full"
               searchable
               onSearchChange={setDepartmentFilterSearch}
               loading={filterDepartmentsQuery.isFetching}
               fallbackLabel={departmentFilterFallback || undefined}
-              searchPlaceholder="搜索并选择部门"
+              searchPlaceholder={m.users_search_department()}
             />
           </div>
         }
@@ -624,11 +650,12 @@ export function UsersPage() {
             ? [
                 {
                   key: 'department',
-                  label: `部门：${
-                    departmentFilterFallback ||
-                    departmentItems.find((dept) => dept.id === departmentId)?.name ||
-                    '已选择'
-                  }`,
+                  label: m.users_department_chip({
+                    name:
+                      departmentFilterFallback ||
+                      departmentItems.find((dept) => dept.id === departmentId)?.name ||
+                      m.users_selected(),
+                  }),
                   onRemove: () => {
                     setDepartmentId(undefined)
                     setDepartmentFilterFallback('')
@@ -661,9 +688,11 @@ export function UsersPage() {
           <Can permission="user:write">
             <div className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-sm">
               <div className="flex items-center gap-2">
-                <span className="font-medium">已选 {selectedIds.length} 个用户</span>
+                <span className="font-medium">
+                  {m.users_selected_count({ count: selectedIds.length })}
+                </span>
                 <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
-                  清除选择
+                  {m.users_clear_selection()}
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -674,7 +703,7 @@ export function UsersPage() {
                   onClick={() => batchStatusMutation.mutate({ ids: selectedIds, status: 'active' })}
                 >
                   <Power className="size-3.5" />
-                  批量启用
+                  {m.users_batch_enable()}
                 </Button>
                 <Button
                   size="sm"
@@ -683,7 +712,7 @@ export function UsersPage() {
                   onClick={() => setBatchConfirm('disable')}
                 >
                   <PowerOff className="size-3.5" />
-                  批量禁用
+                  {m.users_batch_disable()}
                 </Button>
                 <Button
                   size="sm"
@@ -692,7 +721,7 @@ export function UsersPage() {
                   onClick={() => setBatchConfirm('remove')}
                 >
                   <Trash2 className="size-3.5" />
-                  批量删除
+                  {m.users_batch_remove()}
                 </Button>
               </div>
             </div>
@@ -707,7 +736,7 @@ export function UsersPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{editingUser ? '编辑用户' : '新建用户'}</DialogTitle>
+            <DialogTitle>{editingUser ? m.users_edit_title() : m.users_create_title()}</DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -721,10 +750,10 @@ export function UsersPage() {
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>姓名</FormLabel>
+                  <FormLabel>{m.users_field_name()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 张三"
+                      placeholder={m.users_name_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -739,10 +768,10 @@ export function UsersPage() {
               name="username"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>登录账号</FormLabel>
+                  <FormLabel>{m.users_field_username()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 zhangsan"
+                      placeholder={m.users_username_placeholder()}
                       autoComplete="off"
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
@@ -758,7 +787,7 @@ export function UsersPage() {
               name="email"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>联系邮箱（选填）</FormLabel>
+                  <FormLabel>{m.users_field_email()}</FormLabel>
                   <FormControl>
                     <Input
                       placeholder="user@verluma.dev"
@@ -778,10 +807,10 @@ export function UsersPage() {
                   name="password"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>初始密码</FormLabel>
+                      <FormLabel>{m.users_field_initial_password()}</FormLabel>
                       <FormControl>
                         <PasswordInput
-                          placeholder="至少 8 位字符"
+                          placeholder={m.users_password_placeholder()}
                           autoComplete="new-password"
                           value={field.state.value}
                           onChange={(e) => field.handleChange(e.target.value)}
@@ -807,7 +836,7 @@ export function UsersPage() {
                           checked={field.state.value}
                           onCheckedChange={(value) => field.handleChange(Boolean(value))}
                         />
-                        首次登录强制修改密码
+                        {m.users_force_change_password()}
                       </label>
                       <FormMessage />
                     </FormItem>
@@ -820,7 +849,7 @@ export function UsersPage() {
               name="departmentId"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>所属部门</FormLabel>
+                  <FormLabel>{m.users_department_label()}</FormLabel>
                   <FormControl>
                     <Combobox
                       value={field.state.value ?? NONE_DEPT_VALUE}
@@ -835,7 +864,7 @@ export function UsersPage() {
                         )
                       }}
                       options={[
-                        { value: NONE_DEPT_VALUE, label: '未分配部门' },
+                        { value: NONE_DEPT_VALUE, label: m.users_no_department() },
                         ...formDepartmentOptions,
                       ]}
                       searchable
@@ -846,8 +875,8 @@ export function UsersPage() {
                           ? departmentFallback || undefined
                           : undefined
                       }
-                      placeholder="搜索并选择所属部门"
-                      emptyMessage="未找到匹配部门"
+                      placeholder={m.users_search_own_department()}
+                      emptyMessage={m.users_no_matching_department()}
                       className="w-full"
                     />
                   </FormControl>
@@ -860,7 +889,7 @@ export function UsersPage() {
               name="status"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>账号状态</FormLabel>
+                  <FormLabel>{m.users_field_status()}</FormLabel>
                   <FormControl>
                     <Combobox
                       value={field.state.value}
@@ -876,10 +905,10 @@ export function UsersPage() {
             />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                取消
+                {m.users_cancel()}
               </Button>
               <Button type="submit" disabled={saveMutation.isPending}>
-                保存
+                {m.users_save()}
               </Button>
             </DialogFooter>
           </form>
@@ -896,19 +925,23 @@ export function UsersPage() {
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>分配角色 · {assigningUser?.name}</DialogTitle>
+            <DialogTitle>
+              {m.users_assign_title({ name: assigningUser ? displayUserName(assigningUser) : '' })}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <TableSearchInput
                 value={roleKeyword}
                 onChange={changeRoleKeyword}
-                placeholder="搜索角色名称或编码..."
+                placeholder={m.users_assign_search()}
                 className="sm:w-64"
               />
               <p className="text-muted-foreground text-xs">
-                已选 {selectedRoleIds.length} 个角色
-                {hiddenSelectedCount > 0 ? `（其中 ${hiddenSelectedCount} 个不在当前列表）` : ''}
+                {m.users_assign_selected({ count: selectedRoleIds.length })}
+                {hiddenSelectedCount > 0
+                  ? m.users_assign_hidden({ count: hiddenSelectedCount })
+                  : ''}
               </p>
             </div>
             <div className="border-border max-h-[22rem] overflow-y-auto rounded-md border">
@@ -920,25 +953,25 @@ export function UsersPage() {
                         checked={allVisibleSelected}
                         indeterminate={someVisibleSelected}
                         onCheckedChange={(val) => toggleVisibleRoles(Boolean(val))}
-                        aria-label="选择当前页全部角色"
+                        aria-label={m.users_assign_select_all()}
                       />
                     </TableHead>
-                    <TableHead className="min-w-40">角色</TableHead>
-                    <TableHead className="text-center">数据范围</TableHead>
-                    <TableHead className="text-end">权限点</TableHead>
+                    <TableHead className="min-w-40">{m.users_col_roles()}</TableHead>
+                    <TableHead className="text-center">{m.users_assign_col_scope()}</TableHead>
+                    <TableHead className="text-end">{m.users_assign_col_permissions()}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rolesQuery.isLoading ? (
                     <TableRow>
                       <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        正在加载角色...
+                        {m.users_roles_loading()}
                       </TableCell>
                     </TableRow>
                   ) : rolesQuery.isError ? (
                     <TableRow>
                       <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        角色加载失败，
+                        {m.users_roles_load_failed()}
                         <Button
                           type="button"
                           variant="link"
@@ -946,14 +979,14 @@ export function UsersPage() {
                           className="h-auto p-0 align-baseline"
                           onClick={() => void rolesQuery.refetch()}
                         >
-                          重试
+                          {m.users_retry()}
                         </Button>
                       </TableCell>
                     </TableRow>
                   ) : roleOptions.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        未找到匹配的角色
+                        {m.users_roles_empty()}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -971,12 +1004,14 @@ export function UsersPage() {
                               checked={checked}
                               onCheckedChange={(val) => toggleRoleSelection(role.id, Boolean(val))}
                               onClick={(event) => event.stopPropagation()}
-                              aria-label={`选择角色 ${role.name}`}
+                              aria-label={m.users_assign_select_role({
+                                name: displayRoleName(role),
+                              })}
                             />
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-col">
-                              <span className="font-medium">{role.name}</span>
+                              <span className="font-medium">{displayRoleName(role)}</span>
                               <span className="text-muted-foreground font-mono text-xs">
                                 {role.code}
                               </span>
@@ -986,7 +1021,7 @@ export function UsersPage() {
                             <Badge variant="outline">{DATA_SCOPE_LABELS[role.dataScope]}</Badge>
                           </TableCell>
                           <TableCell className="text-end tabular-nums">
-                            {role.permissions.length} 项
+                            {m.users_permission_count({ count: role.permissions.length })}
                           </TableCell>
                         </TableRow>
                       )
@@ -996,7 +1031,7 @@ export function UsersPage() {
               </Table>
             </div>
             <div className="text-muted-foreground flex items-center justify-between text-xs">
-              <span>共 {rolePageMeta?.total ?? 0} 个角色</span>
+              <span>{m.users_roles_total({ count: rolePageMeta?.total ?? 0 })}</span>
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
@@ -1005,7 +1040,7 @@ export function UsersPage() {
                   disabled={rolePage <= 1 || rolesQuery.isLoading}
                   onClick={() => setRolePage((current) => Math.max(1, current - 1))}
                 >
-                  上一页
+                  {m.users_prev_page()}
                 </Button>
                 <span className="tabular-nums">
                   {rolePage} / {Math.max(roleTotalPages, 1)}
@@ -1017,20 +1052,20 @@ export function UsersPage() {
                   disabled={rolePage >= roleTotalPages || rolesQuery.isLoading}
                   onClick={() => setRolePage((current) => current + 1)}
                 >
-                  下一页
+                  {m.users_next_page()}
                 </Button>
               </div>
             </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setAssigningUser(null)}>
-              取消
+              {m.users_cancel()}
             </Button>
             <Button
               disabled={assignRolesMutation.isPending}
               onClick={() => assignRolesMutation.mutate()}
             >
-              保存授权
+              {m.users_save_roles()}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1056,19 +1091,21 @@ export function UsersPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {batchConfirm === 'remove' ? '批量删除用户' : '批量禁用用户'}
+              {batchConfirm === 'remove'
+                ? m.users_batch_remove_title()
+                : m.users_batch_disable_title()}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {batchConfirm === 'remove'
-                ? `确认删除选中的 ${selectedIds.length} 个用户？删除后这些账号将被停用并强制下线。`
-                : `确认禁用选中的 ${selectedIds.length} 个用户？禁用后这些账号将无法登录。`}
+                ? m.users_batch_remove_desc({ count: selectedIds.length })
+                : m.users_batch_disable_desc({ count: selectedIds.length })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel
               disabled={batchStatusMutation.isPending || batchRemoveMutation.isPending}
             >
-              取消
+              {m.users_cancel()}
             </AlertDialogCancel>
             <Button
               variant="destructive"
@@ -1081,7 +1118,7 @@ export function UsersPage() {
                 batchStatusMutation.mutate({ ids: selectedIds, status: 'disabled' })
               }}
             >
-              确认
+              {m.users_confirm()}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1097,13 +1134,15 @@ export function UsersPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除用户</AlertDialogTitle>
+            <AlertDialogTitle>{m.users_delete_title()}</AlertDialogTitle>
             <AlertDialogDescription>
-              确认删除用户「{deletingUser?.name}」？删除后该账号将被停用并强制下线。
+              {m.users_delete_desc({ name: deletingUser ? displayUserName(deletingUser) : '' })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={removeMutation.isPending}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={removeMutation.isPending}>
+              {m.users_cancel()}
+            </AlertDialogCancel>
             <Button
               variant="destructive"
               disabled={removeMutation.isPending}
@@ -1113,7 +1152,7 @@ export function UsersPage() {
                 }
               }}
             >
-              确认删除
+              {m.users_confirm_delete()}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -23,6 +23,7 @@ import { orpc } from '@/lib/orpc'
 import { computeSnapshotDiff } from '@/lib/snapshot-diff'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
   getCoreRowModel,
@@ -42,35 +43,39 @@ import {
   type LoginLogStatus,
 } from '@verluma/contract'
 
-const LOGIN_EVENT_LABELS: Record<LoginLogEvent, string> = {
-  login_success: '登录成功',
-  login_failed: '密码错误',
-  account_disabled: '禁用登录拦截',
-  account_locked: '连续失败锁定',
-  session_revoked: '强退下线',
-  logout: '主动退出',
+const LOGIN_EVENT_LABELS: Record<LoginLogEvent, () => string> = {
+  login_success: m.audit_logs_event_login_success,
+  login_failed: m.audit_logs_event_login_failed,
+  account_disabled: m.audit_logs_event_account_disabled,
+  account_locked: m.audit_logs_event_account_locked,
+  session_revoked: m.audit_logs_event_session_revoked,
+  logout: m.audit_logs_event_logout,
 }
 
-const LOGIN_EVENT_OPTIONS = LOGIN_LOG_EVENTS.map((value) => ({
-  value,
-  label: LOGIN_EVENT_LABELS[value],
-}))
-
-const LOGIN_STATUS_LABELS: Record<LoginLogStatus, string> = {
-  success: '成功',
-  failed: '失败',
+function getLoginEventOptions() {
+  return LOGIN_LOG_EVENTS.map((value) => ({
+    value,
+    label: LOGIN_EVENT_LABELS[value](),
+  }))
 }
 
-const LOGIN_STATUS_OPTIONS = LOGIN_LOG_STATUSES.map((value) => ({
-  value,
-  label: LOGIN_STATUS_LABELS[value],
-}))
+const LOGIN_STATUS_LABELS: Record<LoginLogStatus, () => string> = {
+  success: m.audit_logs_status_success,
+  failed: m.audit_logs_status_failed,
+}
+
+function getLoginStatusOptions() {
+  return LOGIN_LOG_STATUSES.map((value) => ({
+    value,
+    label: LOGIN_STATUS_LABELS[value](),
+  }))
+}
 
 type AuditTab = 'operations' | 'login'
 
-const AUDIT_TABS: ReadonlyArray<{ readonly value: AuditTab; readonly label: string }> = [
-  { value: 'operations', label: '操作日志' },
-  { value: 'login', label: '登录日志' },
+const AUDIT_TABS: ReadonlyArray<{ readonly value: AuditTab; readonly label: () => string }> = [
+  { value: 'operations', label: m.audit_logs_tab_operations },
+  { value: 'login', label: m.audit_logs_tab_login },
 ]
 
 interface AuditTabsProps {
@@ -83,7 +88,7 @@ function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
   return (
     <div
       role="tablist"
-      aria-label="审计日志分类"
+      aria-label={m.audit_logs_tab_aria()}
       className="border-border bg-muted/40 inline-flex items-center gap-0.5 rounded-lg border p-0.5"
     >
       {AUDIT_TABS.map((tab) => (
@@ -100,7 +105,7 @@ function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
               : 'text-muted-foreground hover:text-foreground',
           )}
         >
-          {tab.label}
+          {tab.label()}
         </button>
       ))}
     </div>
@@ -143,7 +148,7 @@ function AuditDiffCell({ row }: CellContext<AuditLog, unknown>) {
   return (
     <RowActions>
       <RowAction
-        label="查看 Diff"
+        label={m.audit_logs_view_diff()}
         icon={FileDiff}
         onClick={() => startTransition(() => drawer?.show(row.original))}
       />
@@ -175,7 +180,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   const columns: ColumnDef<AuditLog>[] = [
     {
       accessorKey: 'createdAt',
-      header: '操作时间',
+      header: m.audit_logs_col_operated_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -183,28 +188,28 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         </time>
       ),
     },
-    { accessorKey: 'actorName', header: '操作人', meta: { className: 'w-40' } },
+    { accessorKey: 'actorName', header: m.audit_logs_col_actor(), meta: { className: 'w-40' } },
     {
       accessorKey: 'action',
-      header: '动作',
+      header: m.audit_logs_col_action(),
       meta: { className: 'w-32 text-center' },
       cell: ({ row }) => <Badge variant="outline">{row.original.action}</Badge>,
     },
     {
       accessorKey: 'resourceType',
-      header: '资源类型',
+      header: m.audit_logs_col_resource_type(),
       meta: { className: 'w-40' },
       cell: ({ row }) => <CodeValue>{row.original.resourceType}</CodeValue>,
     },
     {
       accessorKey: 'traceId',
-      header: 'TraceId',
+      header: m.audit_logs_col_trace_id(),
       meta: { className: 'min-w-56' },
       cell: AuditTraceCell,
     },
     {
       id: 'actions',
-      header: '变更快照',
+      header: m.audit_logs_col_snapshot(),
       meta: { className: 'w-28 text-end' },
       cell: AuditDiffCell,
     },
@@ -230,7 +235,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
                 setKeyword(value)
                 listPagination.resetPage()
               }}
-              placeholder="按动作、资源或 TraceId 搜索..."
+              placeholder={m.audit_logs_search_placeholder()}
             />
           </>
         }
@@ -256,12 +261,12 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         onOpenChange={(open) => startTransition(() => logDrawer.onOpenChange(open))}
         onOpenChangeComplete={logDrawer.onOpenChangeComplete}
         contentClassName="sm:max-w-5xl"
-        title="审计变更快照 Diff"
+        title={m.audit_logs_drawer_title()}
         keepMounted
         description={
           selectedLog && (
             <>
-              TraceId：
+              {m.audit_logs_trace_id_label()}
               {sharedLogId ? (
                 <ViewTransition
                   name={`audit-log-${sharedLogId}`}
@@ -280,28 +285,31 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         {selectedLog && snapshotDiff && (
           <div className="space-y-5">
             <dl className="border-border bg-muted/30 grid grid-cols-2 gap-y-2 rounded-lg border p-3 text-xs">
-              <dt className="text-muted-foreground">操作人</dt>
+              <dt className="text-muted-foreground">{m.audit_logs_detail_actor()}</dt>
               <dd className="font-medium">{selectedLog.actorName}</dd>
-              <dt className="text-muted-foreground">动作 / 资源</dt>
+              <dt className="text-muted-foreground">{m.audit_logs_detail_action_resource()}</dt>
               <dd className="font-mono">
                 {selectedLog.action} · {selectedLog.resourceType}
               </dd>
-              <dt className="text-muted-foreground">资源标识</dt>
+              <dt className="text-muted-foreground">{m.audit_logs_detail_resource_id()}</dt>
               <dd className="font-mono tabular-nums">{selectedLog.resourceId ?? '—'}</dd>
-              <dt className="text-muted-foreground">来源 IP</dt>
+              <dt className="text-muted-foreground">{m.audit_logs_detail_source_ip()}</dt>
               <dd className="font-mono tabular-nums">{selectedLog.ipAddress ?? '—'}</dd>
             </dl>
 
             <div className="text-muted-foreground text-xs">
               {snapshotDiff.removedCount === 0 && snapshotDiff.addedCount === 0
-                ? '变更前后内容一致'
-                : `高亮差异：${snapshotDiff.removedCount} 行删除，${snapshotDiff.addedCount} 行新增`}
+                ? m.audit_logs_diff_identical()
+                : m.audit_logs_diff_summary({
+                    removed: snapshotDiff.removedCount,
+                    added: snapshotDiff.addedCount,
+                  })}
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
               <CodeBlock>
                 <CodeBlockHeader>
-                  <CodeBlockTitle>变更前（Before）</CodeBlockTitle>
+                  <CodeBlockTitle>{m.audit_logs_before()}</CodeBlockTitle>
                   <CodeBlockActions>
                     <CodeBlockCopyButton value={snapshotDiff.beforeText} />
                   </CodeBlockActions>
@@ -316,7 +324,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
               </CodeBlock>
               <CodeBlock>
                 <CodeBlockHeader>
-                  <CodeBlockTitle>变更后（After）</CodeBlockTitle>
+                  <CodeBlockTitle>{m.audit_logs_after()}</CodeBlockTitle>
                   <CodeBlockActions>
                     <CodeBlockCopyButton value={snapshotDiff.afterText} />
                   </CodeBlockActions>
@@ -359,7 +367,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   const columns: ColumnDef<LoginLog>[] = [
     {
       accessorKey: 'username',
-      header: '登录账号',
+      header: m.audit_logs_login_col_account(),
       meta: { className: 'w-40' },
       cell: ({ row }) =>
         row.original.username ? (
@@ -370,33 +378,33 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
     {
       accessorKey: 'userName',
-      header: '用户姓名',
+      header: m.audit_logs_login_col_user_name(),
       meta: { className: 'w-32' },
       cell: ({ row }) => row.original.userName ?? '—',
     },
     {
       accessorKey: 'eventType',
-      header: '事件类型',
+      header: m.audit_logs_login_col_event(),
       meta: { className: 'w-32 text-center' },
       cell: ({ row }) => (
         <Badge variant={row.original.eventType === 'login_success' ? 'secondary' : 'outline'}>
-          {LOGIN_EVENT_LABELS[row.original.eventType]}
+          {LOGIN_EVENT_LABELS[row.original.eventType]()}
         </Badge>
       ),
     },
     {
       accessorKey: 'status',
-      header: '结果',
+      header: m.audit_logs_login_col_result(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={row.original.status === 'success' ? 'success' : 'danger'}>
-          {LOGIN_STATUS_LABELS[row.original.status]}
+          {LOGIN_STATUS_LABELS[row.original.status]()}
         </StatusBadge>
       ),
     },
     {
       accessorKey: 'failureReason',
-      header: '失败原因',
+      header: m.audit_logs_login_col_failure_reason(),
       cell: ({ row }) =>
         row.original.failureReason ? (
           <span className="block w-full truncate" title={row.original.failureReason}>
@@ -408,7 +416,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
     {
       accessorKey: 'ipAddress',
-      header: 'IP 地址',
+      header: m.audit_logs_login_col_ip(),
       meta: { className: 'w-36' },
       cell: ({ row }) =>
         row.original.ipAddress ? (
@@ -419,7 +427,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
     {
       accessorKey: 'userAgent',
-      header: 'User-Agent',
+      header: m.audit_logs_login_col_user_agent(),
       meta: { className: 'w-64' },
       cell: ({ row }) =>
         row.original.userAgent ? (
@@ -435,7 +443,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
     {
       accessorKey: 'traceId',
-      header: '追踪 ID',
+      header: m.audit_logs_login_col_trace_id(),
       meta: { className: 'w-56' },
       cell: ({ row }) => (
         <code className="text-muted-foreground text-xs tabular-nums">{row.original.traceId}</code>
@@ -443,7 +451,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
     {
       accessorKey: 'createdAt',
-      header: '时间',
+      header: m.audit_logs_login_col_time(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -467,7 +475,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="搜索账号、姓名或 IP..."
+            placeholder={m.audit_logs_login_search_placeholder()}
           />
           <ListFilterSelect<LoginLogEvent>
             value={eventType}
@@ -475,8 +483,8 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
               setEventType(value)
               listPagination.resetPage()
             }}
-            options={LOGIN_EVENT_OPTIONS}
-            allLabel="全部事件类型"
+            options={getLoginEventOptions()}
+            allLabel={m.audit_logs_login_all_events()}
           />
           <ListFilterSelect<LoginLogStatus>
             value={status}
@@ -484,8 +492,8 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
               setStatus(value)
               listPagination.resetPage()
             }}
-            options={LOGIN_STATUS_OPTIONS}
-            allLabel="全部结果"
+            options={getLoginStatusOptions()}
+            allLabel={m.audit_logs_login_all_results()}
           />
         </>
       }
@@ -494,8 +502,8 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
       isError={listQuery.isError}
       onRetry={() => void listQuery.refetch()}
       isEmpty={!listQuery.isLoading && items.length === 0}
-      emptyTitle="暂无登录日志"
-      emptyDescription="当前筛选条件下没有匹配的登录安全事件。"
+      emptyTitle={m.audit_logs_login_empty_title()}
+      emptyDescription={m.audit_logs_login_empty_description()}
       pagination={toPaginationState(
         listQuery.data?.pagination,
         listPagination.page,

@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/code-block'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, RotateCcw } from 'lucide-react'
 
@@ -56,7 +57,7 @@ export function WebhookDetailDrawer({
           {isReplayable(detail.status) && (
             <Button size="sm" onClick={() => onRequestReplay(detail)}>
               <RotateCcw className="size-3.5" />
-              手工重放
+              {m.webhooks_detail_replay()}
             </Button>
           )}
         </Can>
@@ -69,44 +70,50 @@ export function WebhookDetailDrawer({
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}
       contentClassName="sm:max-w-2xl"
-      title="Webhook 事件详情"
-      description={detail ? `渠道 ${detail.provider} · 事件 ${detail.eventId}` : undefined}
+      title={m.webhooks_detail_title()}
+      description={
+        detail
+          ? m.webhooks_detail_desc({ provider: detail.provider, eventId: detail.eventId })
+          : undefined
+      }
       isLoading={Boolean(eventId) && detailQuery.isLoading}
       isError={detailQuery.isError}
-      errorMessage="Webhook 事件详情加载失败"
+      errorMessage={m.webhooks_detail_load_failed()}
       onRetry={() => void detailQuery.refetch()}
       footer={footer}
     >
       {detail && statusMeta && (
         <div className="space-y-5">
           <dl className="border-border bg-muted/30 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg border p-3 text-xs">
-            <dt className="text-muted-foreground">记录 ID</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_record_id()}</dt>
             <dd className="font-mono break-all tabular-nums">{detail.id}</dd>
 
-            <dt className="text-muted-foreground">渠道</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_provider()}</dt>
             <dd className="flex flex-wrap items-center gap-1.5">
               <Badge variant="outline">{describeProvider(detail.provider)}</Badge>
               <code className="text-muted-foreground text-[11px]">{detail.provider}</code>
             </dd>
 
-            <dt className="text-muted-foreground">商户账号</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_merchant()}</dt>
             <dd className="font-mono break-all">{detail.merchantAccount}</dd>
 
-            <dt className="text-muted-foreground">事件 ID</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_event_id()}</dt>
             <dd className="font-mono break-all tabular-nums">{detail.eventId}</dd>
 
-            <dt className="text-muted-foreground">状态</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_status()}</dt>
             <dd>
-              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label}</Badge>
+              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label()}</Badge>
             </dd>
 
-            <dt className="text-muted-foreground">重试次数</dt>
-            <dd className="tabular-nums">{detail.attempts} 次</dd>
+            <dt className="text-muted-foreground">{m.webhooks_detail_attempts()}</dt>
+            <dd className="tabular-nums">
+              {m.webhooks_detail_attempts_value({ count: detail.attempts })}
+            </dd>
 
-            <dt className="text-muted-foreground">接收时间</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_received_at()}</dt>
             <dd className="tabular-nums">{formatDateTime(detail.receivedAt)}</dd>
 
-            <dt className="text-muted-foreground">完成时间</dt>
+            <dt className="text-muted-foreground">{m.webhooks_detail_processed_at()}</dt>
             <dd className="tabular-nums">
               {detail.processedAt ? formatDateTime(detail.processedAt) : '—'}
             </dd>
@@ -116,7 +123,7 @@ export function WebhookDetailDrawer({
             <div className="border-destructive/30 bg-destructive/10 space-y-1.5 rounded-lg border p-3">
               <p className="text-destructive flex items-center gap-1.5 text-xs font-medium">
                 <AlertTriangle className="size-3.5" />
-                最近一次失败原因
+                {m.webhooks_detail_last_error()}
               </p>
               <pre className="text-destructive font-mono text-xs break-words whitespace-pre-wrap">
                 {detail.lastError}
@@ -126,7 +133,7 @@ export function WebhookDetailDrawer({
 
           <CodeBlock>
             <CodeBlockHeader>
-              <CodeBlockTitle>原始 Payload（已验签落库 JSON）</CodeBlockTitle>
+              <CodeBlockTitle>{m.webhooks_detail_payload_title()}</CodeBlockTitle>
               <CodeBlockActions>
                 <CodeBlockCopyButton value={payloadText} />
               </CodeBlockActions>

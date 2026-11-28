@@ -20,6 +20,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, FileSpreadsheet, RefreshCw } from 'lucide-react'
@@ -72,7 +73,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     mutationFn: (input: { jobType: ExportJobType; format: ExportFileFormat }) =>
       orpcClient.exports.create(input),
     onSuccess: () => {
-      toast.success('异步导出任务已提交，完成后将通过实时通知提醒您')
+      toast.success(m.exports_toast_submitted())
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
     },
@@ -90,37 +91,37 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   const columns: ColumnDef<ExportJob>[] = [
     {
       accessorKey: 'jobType',
-      header: '导出类型',
+      header: m.exports_col_job_type(),
       meta: { className: 'min-w-24' },
-      cell: ({ row }) => JOB_TYPE_LABELS[row.original.jobType],
+      cell: ({ row }) => JOB_TYPE_LABELS[row.original.jobType](),
     },
     {
       accessorKey: 'format',
-      header: '格式',
+      header: m.exports_col_format(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => (
-        <Badge variant="outline">{EXPORT_FORMAT_BADGES[row.original.format]}</Badge>
+        <Badge variant="outline">{EXPORT_FORMAT_BADGES[row.original.format]()}</Badge>
       ),
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.exports_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={EXPORT_STATUS_TONES[row.original.status]}>
-          {EXPORT_STATUS_LABELS[row.original.status]}
+          {EXPORT_STATUS_LABELS[row.original.status]()}
         </StatusBadge>
       ),
     },
     {
       accessorKey: 'rowCount',
-      header: '导出行数',
+      header: m.exports_col_row_count(),
       meta: { className: 'w-32 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.rowCount ?? '—'}</span>,
     },
     {
       accessorKey: 'createdAt',
-      header: '创建时间',
+      header: m.exports_col_created_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -130,7 +131,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       accessorKey: 'completedAt',
-      header: '完成时间',
+      header: m.exports_col_completed_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -140,16 +141,16 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.exports_col_actions(),
       meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction
-            label="下载"
+            label={m.exports_action_download()}
             icon={Download}
             disabled={row.original.status !== 'succeeded' || downloadMutation.isPending}
             disabledReason={
-              row.original.status !== 'succeeded' ? '仅导出成功的任务可下载' : undefined
+              row.original.status !== 'succeeded' ? m.exports_download_disabled() : undefined
             }
             onClick={() => downloadMutation.mutate(row.original.id)}
           />
@@ -169,7 +170,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
             <Can permission="export:create">
               <Button onClick={() => setDialogOpen(true)}>
                 <FileSpreadsheet className="size-4" />
-                发起导出
+                {m.exports_create()}
               </Button>
             </Can>
             <Button variant="outline" size="icon" onClick={() => void listQuery.refetch()}>
@@ -188,9 +189,9 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
               }}
               options={EXPORT_JOB_TYPES.map((value) => ({
                 value,
-                label: JOB_TYPE_LABELS[value],
+                label: JOB_TYPE_LABELS[value](),
               }))}
-              allLabel="全部导出类型"
+              allLabel={m.exports_all_job_types()}
             />
             <ListFilterSelect<ExportJobStatus>
               value={filterStatus}
@@ -200,9 +201,9 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
               }}
               options={EXPORT_JOB_STATUSES.map((value) => ({
                 value,
-                label: EXPORT_STATUS_LABELS[value],
+                label: EXPORT_STATUS_LABELS[value](),
               }))}
-              allLabel="全部状态"
+              allLabel={m.exports_all_statuses()}
             />
           </>
         }
@@ -224,45 +225,41 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>发起异步导出</DialogTitle>
-            <DialogDescription>
-              任务将在后台生成文件，完成后通过实时通知提醒您下载。
-            </DialogDescription>
+            <DialogTitle>{m.exports_dialog_title()}</DialogTitle>
+            <DialogDescription>{m.exports_dialog_desc()}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <p className="text-sm font-medium">导出类型</p>
+              <p className="text-sm font-medium">{m.exports_field_job_type()}</p>
               <Combobox
                 value={createJobType}
                 onValueChange={(value) => setCreateJobType(value as ExportJobType)}
                 options={EXPORT_JOB_TYPES.map((value) => ({
                   value,
-                  label: JOB_TYPE_LABELS[value],
+                  label: JOB_TYPE_LABELS[value](),
                 }))}
-                aria-label="导出类型"
+                aria-label={m.exports_field_job_type()}
                 className="w-full"
               />
             </div>
             <div className="space-y-1.5">
-              <p className="text-sm font-medium">导出格式</p>
+              <p className="text-sm font-medium">{m.exports_field_format()}</p>
               <Combobox
                 value={createFormat}
                 onValueChange={(value) => setCreateFormat(value as ExportFileFormat)}
                 options={EXPORT_FILE_FORMATS.map((value) => ({
                   value,
-                  label: EXPORT_FORMAT_LABELS[value],
+                  label: EXPORT_FORMAT_LABELS[value](),
                 }))}
-                aria-label="导出格式"
+                aria-label={m.exports_field_format()}
                 className="w-full"
               />
-              <p className="text-muted-foreground text-xs">
-                Excel 含表头样式并对长数字防科学计数法；CSV 以 UTF-8 BOM 编码便于 Excel 打开。
-              </p>
+              <p className="text-muted-foreground text-xs">{m.exports_format_hint()}</p>
             </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-              取消
+              {m.common_cancel()}
             </Button>
             <Button
               type="button"
@@ -271,7 +268,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
                 createMutation.mutate({ jobType: createJobType, format: createFormat })
               }
             >
-              确认发起
+              {m.exports_confirm_create()}
             </Button>
           </DialogFooter>
         </DialogContent>

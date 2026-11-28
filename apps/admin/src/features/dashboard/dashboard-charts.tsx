@@ -12,6 +12,7 @@ import {
   resolveDeltaTone,
 } from '@/features/dashboard/dashboard-format'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { ArrowDownRight, ArrowUpRight, Inbox, Minus } from 'lucide-react'
 import {
   Area,
@@ -30,6 +31,7 @@ import {
 } from 'recharts'
 
 import type {
+  DashboardClientChannelKey,
   DashboardClientDistribution,
   DashboardHealthDimension,
   DashboardTrend,
@@ -46,14 +48,30 @@ const CHANNEL_TONES = [
 ] as const
 
 const TREND_CONFIG = {
-  operations: { label: '系统操作', color: PRIMARY_TONE },
-  logins: { label: '登录次数', color: SECONDARY_TONE },
+  operations: { label: m.dashboard_operations(), color: PRIMARY_TONE },
+  logins: { label: m.dashboard_logins(), color: SECONDARY_TONE },
 } satisfies ChartConfig
 
 const RADAR_CONFIG = {
-  current: { label: '当前值', color: PRIMARY_TONE },
-  baseline: { label: '健康基线', color: SECONDARY_TONE },
+  current: { label: m.dashboard_current(), color: PRIMARY_TONE },
+  baseline: { label: m.dashboard_baseline(), color: SECONDARY_TONE },
 } satisfies ChartConfig
+
+const CHANNEL_LABELS = {
+  desktop_web: m.dashboard_channel_desktop,
+  mobile: m.dashboard_channel_mobile,
+  open_api: m.dashboard_channel_api,
+  other: m.dashboard_channel_other,
+} satisfies Record<DashboardClientChannelKey, () => string>
+
+const RADAR_AXIS_LABELS = new Map<string, () => string>([
+  ['login_security', m.dashboard_login_security],
+  ['webhook_reliability', m.dashboard_axis_webhook],
+  ['export_stability', m.dashboard_axis_export],
+  ['import_pass_rate', m.dashboard_axis_import],
+  ['account_activation', m.dashboard_axis_account_activation],
+  ['notice_reach', m.dashboard_axis_notice_reach],
+])
 
 function channelColor(index: number): string {
   return CHANNEL_TONES[index] ?? CHANNEL_TONES[0]
@@ -122,7 +140,7 @@ export function TrendCard({
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="px-5 pt-5">
         <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-          {scoped ? '数据范围内操作趋势' : '个人操作趋势'}
+          {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
         </p>
         <div className="mt-3 flex flex-wrap items-end gap-3">
           <p className="text-[34px] leading-none font-bold tracking-tight tabular-nums">
@@ -131,7 +149,7 @@ export function TrendCard({
           <DeltaBadge delta={trend.delta} unit="percent" />
         </div>
         <p className="text-muted-foreground mt-2 text-[11.5px]">
-          本期累计管理操作量 · 同期登录 {formatCount(trend.totalLogins)} 次
+          {m.dashboard_trend_description({ count: formatCount(trend.totalLogins) })}
         </p>
       </div>
 
@@ -180,8 +198,8 @@ export function TrendCard({
         ) : (
           <ChartEmpty
             className="h-[248px]"
-            title="暂无操作与登录数据"
-            description="所选周期内还没有可展示的趋势记录。"
+            title={m.dashboard_trend_empty()}
+            description={m.dashboard_trend_empty_description()}
           />
         )}
 
@@ -189,14 +207,18 @@ export function TrendCard({
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1.5">
               <span className="bg-chart-1 size-2 rounded-full" />
-              系统操作
+              {m.dashboard_operations()}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="bg-chart-4 size-2 rounded-full" />
-              登录次数
+              {m.dashboard_logins()}
             </span>
           </div>
-          <span className="tabular-nums">{trend.footnote}</span>
+          <span className="tabular-nums">
+            {trend.granularity === 'week'
+              ? m.dashboard_trend_weekly_buckets({ count: trend.points.length })
+              : m.dashboard_trend_daily_buckets({ count: trend.points.length })}
+          </span>
         </div>
       </div>
     </Card>
@@ -211,7 +233,7 @@ export function ClientDistributionCard({
 }) {
   const hasData = distribution.total > 0
   const channelConfig = distribution.items.reduce<ChartConfig>((acc, item, index) => {
-    acc[item.key] = { label: item.label, color: channelColor(index) }
+    acc[item.key] = { label: CHANNEL_LABELS[item.key](), color: channelColor(index) }
     return acc
   }, {})
 
@@ -219,9 +241,11 @@ export function ClientDistributionCard({
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="px-5 pt-5">
         <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-          登录终端分布
+          {m.dashboard_client_distribution()}
         </p>
-        <p className="text-muted-foreground mt-1.5 text-[11.5px]">按客户端渠道拆分的登录占比</p>
+        <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+          {m.dashboard_client_description()}
+        </p>
       </div>
 
       <div className="flex flex-1 flex-col px-5 pt-4 pb-5">
@@ -254,7 +278,9 @@ export function ClientDistributionCard({
                 <span className="text-[26px] leading-none font-bold tracking-tight tabular-nums">
                   {formatCount(distribution.total)}
                 </span>
-                <span className="text-muted-foreground text-[10.5px]">登录总量</span>
+                <span className="text-muted-foreground text-[10.5px]">
+                  {m.dashboard_total_logins()}
+                </span>
               </div>
             </div>
 
@@ -265,7 +291,9 @@ export function ClientDistributionCard({
                     className="size-2 shrink-0 rounded-full"
                     style={{ backgroundColor: channelColor(index) }}
                   />
-                  <span className="text-muted-foreground w-16 shrink-0">{item.label}</span>
+                  <span className="text-muted-foreground w-16 shrink-0">
+                    {channelConfig[item.key]?.label}
+                  </span>
                   <span className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
                     <span
                       className="block h-full rounded-full"
@@ -288,8 +316,8 @@ export function ClientDistributionCard({
         ) : (
           <ChartEmpty
             className="min-h-[280px] flex-1"
-            title="暂无登录终端数据"
-            description="所选周期内还没有终端登录记录。"
+            title={m.dashboard_client_empty()}
+            description={m.dashboard_client_empty_description()}
           />
         )}
       </div>
@@ -303,14 +331,19 @@ export function HealthRadarCard({
 }: {
   readonly dimensions: readonly DashboardHealthDimension[]
 }) {
+  const chartData = dimensions.map((dimension) => ({
+    ...dimension,
+    axis: RADAR_AXIS_LABELS.get(dimension.key)?.() ?? dimension.axis,
+  }))
+
   return (
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none">
       <div className="px-5 pt-5">
         <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-          系统健康雷达
+          {m.dashboard_health_radar()}
         </p>
         <p className="text-muted-foreground mt-1.5 text-[11.5px]">
-          账号启用与通知触达对比治理目标，其余指标对比上期
+          {m.dashboard_health_radar_description()}
         </p>
       </div>
 
@@ -319,7 +352,7 @@ export function HealthRadarCard({
           config={RADAR_CONFIG}
           className="mx-auto aspect-square w-full max-w-[230px]"
         >
-          <RadarChart data={[...dimensions]}>
+          <RadarChart data={chartData}>
             <PolarGrid stroke="var(--border)" />
             <PolarAngleAxis
               dataKey="axis"
@@ -347,11 +380,11 @@ export function HealthRadarCard({
         <div className="text-muted-foreground mt-auto flex items-center justify-center gap-4 pt-2 text-[11px]">
           <span className="flex items-center gap-1.5">
             <span className="bg-chart-1 size-2 rounded-full" />
-            当前值
+            {m.dashboard_current()}
           </span>
           <span className="flex items-center gap-1.5">
             <span className="bg-chart-4 size-2 rounded-full" />
-            健康基线
+            {m.dashboard_baseline()}
           </span>
         </div>
       </div>

@@ -9,12 +9,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedPasswordSchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayUserName } from '@/lib/preset-labels'
+import { m } from '@/paraglide/messages.js'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 
-import { PasswordSchema, type AdminUser } from '@verluma/contract'
+import type { AdminUser } from '@verluma/contract'
 
 import { PasswordActions } from './password-field'
 
@@ -49,7 +52,7 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
     mutationFn: () =>
       orpcClient.users.resetPassword({ id: user.id, newPassword, mustChangePassword }),
     onSuccess: () => {
-      toast.success('密码已重置并强制该用户下线')
+      toast.success(m.users_reset_success())
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
       onOpenChange(false)
     },
@@ -58,9 +61,9 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const parsed = PasswordSchema.safeParse(newPassword)
+    const parsed = LocalizedPasswordSchema.safeParse(newPassword)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? '密码格式不正确')
+      setError(parsed.error.issues[0]?.message ?? m.users_password_invalid())
       return
     }
     setError(null)
@@ -70,22 +73,22 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
   return (
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
-        <DialogTitle>重置密码 · {user.name}</DialogTitle>
+        <DialogTitle>{m.users_reset_title({ name: displayUserName(user) })}</DialogTitle>
       </DialogHeader>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="border-border bg-muted/50 text-muted-foreground rounded-md border px-3 py-2 text-xs">
-          登录账号：
+          {m.users_reset_account_label()}
           <span className="text-foreground font-mono">{user.username ?? user.name}</span>
         </div>
         <div className="space-y-2">
           <label htmlFor="reset-new-password" className="text-sm font-medium">
-            新密码
+            {m.users_reset_new_password()}
           </label>
           <PasswordInput
             id="reset-new-password"
             value={newPassword}
             onChange={(event) => setNewPassword(event.target.value)}
-            placeholder="至少 8 位字符"
+            placeholder={m.users_password_placeholder()}
             autoComplete="new-password"
           />
           <PasswordActions
@@ -100,14 +103,14 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
             checked={mustChangePassword}
             onCheckedChange={(value) => setMustChangePassword(Boolean(value))}
           />
-          下次登录强制修改密码
+          {m.users_reset_force_change()}
         </label>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            取消
+            {m.users_cancel()}
           </Button>
           <Button type="submit" disabled={resetMutation.isPending}>
-            确认重置
+            {m.users_reset_confirm()}
           </Button>
         </DialogFooter>
       </form>

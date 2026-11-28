@@ -7,6 +7,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
@@ -87,8 +88,8 @@ export function NotificationBell() {
     readonly label: string
     readonly count: number
   }> = [
-    { key: 'messages', label: '站内消息', count: personalUnreadCount },
-    { key: 'notices', label: '系统公告', count: noticeUnreadCount },
+    { key: 'messages', label: m.inbox_tab_messages(), count: personalUnreadCount },
+    { key: 'notices', label: m.inbox_tab_notices(), count: noticeUnreadCount },
   ]
 
   function invalidatePersonalQueries() {
@@ -106,7 +107,7 @@ export function NotificationBell() {
     try {
       await orpcClient.notifications.markAllRead()
       invalidatePersonalQueries()
-      toast.success('已将站内消息全部标记为已读')
+      toast.success(m.inbox_mark_all_read_toast())
     } catch (error) {
       applyServerError(error)
     }
@@ -146,10 +147,10 @@ export function NotificationBell() {
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           render={<Button type="button" variant="ghost" size="icon" className="relative" />}
-          title="消息中心"
+          title={m.inbox_center()}
         >
           <Bell />
-          <span className="sr-only">消息中心</span>
+          <span className="sr-only">{m.inbox_center()}</span>
           {totalUnreadCount > 0 ? (
             <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
               {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
@@ -159,13 +160,13 @@ export function NotificationBell() {
 
         <PopoverContent align="end" className="w-[min(92vw,24rem)] gap-0 p-0">
           <div className="border-border border-b px-3 py-2.5">
-            <p className="text-sm font-medium">消息中心</p>
+            <p className="text-sm font-medium">{m.inbox_center()}</p>
           </div>
 
           <div className="border-border border-b p-2">
             <div
               role="tablist"
-              aria-label="消息分类"
+              aria-label={m.inbox_tabs_aria()}
               className="bg-muted/40 flex items-center gap-0.5 rounded-lg p-0.5"
             >
               {tabs.map((tab) => {
@@ -204,7 +205,7 @@ export function NotificationBell() {
                     checked={unreadOnly}
                     onCheckedChange={(checked) => setUnreadOnly(checked)}
                   />
-                  仅看未读
+                  {m.inbox_unread_only()}
                 </label>
                 <Button
                   type="button"
@@ -213,7 +214,7 @@ export function NotificationBell() {
                   disabled={personalUnreadCount === 0}
                   onClick={() => void handleMarkAllRead()}
                 >
-                  全部已读
+                  {m.inbox_mark_all_read()}
                 </Button>
               </div>
 
@@ -227,7 +228,9 @@ export function NotificationBell() {
                 ) : messages.length === 0 ? (
                   <div className="text-muted-foreground flex flex-col items-center gap-1 px-4 py-10 text-center">
                     <Bell className="size-6 opacity-40" />
-                    <p className="text-sm">{unreadOnly ? '暂无未读站内消息' : '暂无站内消息'}</p>
+                    <p className="text-sm">
+                      {unreadOnly ? m.inbox_empty_unread() : m.inbox_empty_messages()}
+                    </p>
                   </div>
                 ) : (
                   messages.map((item) => {
@@ -252,7 +255,7 @@ export function NotificationBell() {
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <Badge variant={meta.badgeVariant}>{meta.label}</Badge>
+                              <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
                               <span className="truncate text-sm font-medium">{item.title}</span>
                             </div>
                             <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
@@ -280,7 +283,7 @@ export function NotificationBell() {
               ) : notices.length === 0 ? (
                 <div className="text-muted-foreground flex flex-col items-center gap-1 px-4 py-10 text-center">
                   <Bell className="size-6 opacity-40" />
-                  <p className="text-sm">暂无系统公告</p>
+                  <p className="text-sm">{m.inbox_empty_notices()}</p>
                 </div>
               ) : (
                 notices.map((item) => {
@@ -308,10 +311,10 @@ export function NotificationBell() {
                             {item.isPinned ? (
                               <Pin
                                 className="text-muted-foreground size-3.5 shrink-0"
-                                aria-label="置顶"
+                                aria-label={m.inbox_pinned_aria()}
                               />
                             ) : null}
-                            <Badge variant={meta.badgeVariant}>{meta.label}</Badge>
+                            <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
                             <span className="truncate text-sm font-medium">{item.title}</span>
                           </div>
                           <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">

@@ -33,9 +33,12 @@ import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useListPagination } from '@/hooks/use-list-pagination'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayRoleName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -59,9 +62,9 @@ import { RoleMembersDrawer } from './role-members-drawer'
 
 // Zod v4 不允许在含 refinement 的 Schema 上 `.pick()`，表单指纹从无 refine 的基础 Schema 派生
 const roleFormFields = CreateRoleBaseSchema.pick({
-  code: true,
   name: true,
 }).extend({
+  code: LocalizedCodeKeySchema,
   description: z.string().trim().max(500).optional(),
   dataScope: DataScopeTypeSchema,
   status: RecordStatusSchema,
@@ -71,19 +74,50 @@ const roleFormFields = CreateRoleBaseSchema.pick({
 const roleFormSchema = roleFormFields.refine(
   (data) => data.dataScope !== 'CUSTOM' || data.customDepartmentIds.length > 0,
   {
-    message: '自定义数据权限至少需要选择一个部门',
+    error: () => m.roles_custom_scope_required(),
     path: ['customDepartmentIds'],
   },
 )
 
 type RoleFormValues = z.infer<typeof roleFormSchema>
 
+// 新切片可先使用契约提供的文案，已翻译权限按稳定权限码选择消息。
+const permissionMessages: Readonly<
+  Record<string, readonly [() => string, () => string] | undefined>
+> = {
+  'dict:read': [m.permission_group_dict, m.permission_dict_read],
+  'dict:write': [m.permission_group_dict, m.permission_dict_write],
+  'param:read': [m.permission_group_param, m.permission_param_read],
+  'param:write': [m.permission_group_param, m.permission_param_write],
+  'resource:read': [m.permission_group_resource, m.permission_resource_read],
+  'resource:write': [m.permission_group_resource, m.permission_resource_write],
+  'department:read': [m.permission_group_department, m.permission_department_read],
+  'department:write': [m.permission_group_department, m.permission_department_write],
+  'role:read': [m.permission_group_role, m.permission_role_read],
+  'role:write': [m.permission_group_role, m.permission_role_write],
+  'user:read': [m.permission_group_user, m.permission_user_read],
+  'user:write': [m.permission_group_user, m.permission_user_write],
+  'session:read': [m.permission_group_session, m.permission_session_read],
+  'session:revoke': [m.permission_group_session, m.permission_session_revoke],
+  'audit:read': [m.permission_group_session, m.permission_audit_read],
+  'export:read': [m.permission_group_export, m.permission_export_read],
+  'export:create': [m.permission_group_export, m.permission_export_create],
+  'import:read': [m.permission_group_import, m.permission_import_read],
+  'import:create': [m.permission_group_import, m.permission_import_create],
+  'notice:read': [m.permission_group_notice, m.permission_notice_read],
+  'notice:write': [m.permission_group_notice, m.permission_notice_write],
+  'ops:read': [m.permission_group_ops, m.permission_ops_read],
+  'ops:write': [m.permission_group_ops, m.permission_ops_write],
+}
+
 const PERMISSION_GROUPS = Object.entries(ACTIONS).reduce<
   Record<string, Array<{ readonly key: Permission; readonly label: string }>>
 >((acc, [key, meta]) => {
-  const list = acc[meta.group] ?? []
-  list.push({ key: key as Permission, label: meta.label })
-  acc[meta.group] = list
+  const messages = permissionMessages[key]
+  const group = messages?.[0]() ?? meta.group
+  const list = acc[group] ?? []
+  list.push({ key: key as Permission, label: messages?.[1]() ?? meta.label })
+  acc[group] = list
   return acc
 }, {})
 
@@ -202,7 +236,7 @@ export function RolesPage() {
       })
     },
     onSuccess: () => {
-      toast.success(editingRole ? '角色配置已更新' : '角色已创建')
+      toast.success(editingRole ? m.roles_updated() : m.roles_created())
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.roles.list.key() })
     },
@@ -212,7 +246,7 @@ export function RolesPage() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.roles.remove({ id }),
     onSuccess: () => {
-      toast.success('角色已删除')
+      toast.success(m.roles_deleted())
       setDeletingRole(null)
       void queryClient.invalidateQueries({ queryKey: orpc.roles.list.key() })
     },
@@ -230,26 +264,31 @@ export function RolesPage() {
   const columns: ColumnDef<Role>[] = [
     {
       accessorKey: 'code',
-      header: '角色编码',
+      header: m.roles_col_code(),
       meta: { className: 'w-44' },
       cell: ({ row }) => (
         <div className="flex items-center gap-1.5">
           <CodeValue>{row.original.code}</CodeValue>
-          {row.original.isSystem && <Badge variant="secondary">内置</Badge>}
+          {row.original.isSystem && <Badge variant="secondary">{m.roles_badge_system()}</Badge>}
         </div>
       ),
     },
-    { accessorKey: 'name', header: '角色名称', meta: { className: 'min-w-32' } },
+    {
+      accessorKey: 'name',
+      header: m.roles_col_name(),
+      cell: ({ row }) => displayRoleName(row.original),
+      meta: { className: 'min-w-32' },
+    },
     {
       accessorKey: 'dataScope',
-      header: '数据权限范围',
+      header: m.roles_col_scope(),
       meta: { className: 'w-64 text-center' },
       cell: ({ row }) => (
         <div className="flex flex-wrap items-center justify-center gap-1">
           <Badge variant="outline">{DATA_SCOPE_LABELS[row.original.dataScope]}</Badge>
           {row.original.dataScope === 'CUSTOM' && (
             <Badge variant="secondary">
-              自定义部门（{row.original.customDepartmentIds.length}个）
+              {m.roles_custom_dept_count({ count: row.original.customDepartmentIds.length })}
             </Badge>
           )}
         </div>
@@ -257,25 +296,29 @@ export function RolesPage() {
     },
     {
       accessorKey: 'permissions',
-      header: '权限点数',
+      header: m.roles_col_permission_count(),
       meta: { className: 'w-24 text-end' },
-      cell: ({ row }) => <span className="tabular-nums">{row.original.permissions.length} 项</span>,
+      cell: ({ row }) => (
+        <span className="tabular-nums">
+          {m.roles_permission_count({ count: row.original.permissions.length })}
+        </span>
+      ),
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.roles_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.roles_col_actions(),
       meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="role:read">
             <RowAction
-              label="成员管理"
+              label={m.roles_members()}
               icon={Users}
               onClick={() => memberDrawer.show(row.original)}
             />
@@ -284,21 +327,23 @@ export function RolesPage() {
             permission="role:write"
             behavior="disable"
             guard={() =>
-              !row.original.isSystem ||
-              currentUser?.isSuperAdmin ||
-              '仅超级管理员可修改系统内置角色'
+              !row.original.isSystem || currentUser?.isSuperAdmin || m.roles_guard_edit_system()
             }
           >
-            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <RowAction
+              label={m.roles_edit()}
+              icon={Pencil}
+              onClick={() => openEditDialog(row.original)}
+            />
           </Can>
           <Separator orientation="vertical" className="mx-0.5 h-4" />
           <Can
             permission="role:write"
             behavior="disable"
-            guard={() => !row.original.isSystem || '系统内置角色禁止删除'}
+            guard={() => !row.original.isSystem || m.roles_guard_delete_system()}
           >
             <RowAction
-              label="删除"
+              label={m.roles_delete()}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingRole(row.original)}
@@ -358,7 +403,7 @@ export function RolesPage() {
           <Can permission="role:write">
             <Button onClick={openCreateDialog}>
               <Plus className="size-4" />
-              新建角色
+              {m.roles_create()}
             </Button>
           </Can>
         }
@@ -369,7 +414,7 @@ export function RolesPage() {
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="搜索角色编码或名称..."
+            placeholder={m.roles_search_placeholder()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -390,7 +435,7 @@ export function RolesPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>{editingRole ? '编辑角色' : '新建角色'}</DialogTitle>
+            <DialogTitle>{editingRole ? m.roles_edit_title() : m.roles_create_title()}</DialogTitle>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -400,9 +445,7 @@ export function RolesPage() {
             className="space-y-4"
           >
             {isEditingSystemRole && (
-              <p className="bg-muted rounded-md p-3 text-sm">
-                系统内置角色已锁定权限、数据范围与启停状态，仅可修改角色名称与描述说明；如需不同授权请新建自定义角色。
-              </p>
+              <p className="bg-muted rounded-md p-3 text-sm">{m.roles_system_locked_note()}</p>
             )}
             <div className="grid grid-cols-2 gap-3">
               <FormField
@@ -410,10 +453,10 @@ export function RolesPage() {
                 name="code"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>角色编码</FormLabel>
+                    <FormLabel>{m.roles_col_code()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="例如 auditor"
+                        placeholder={m.roles_code_placeholder()}
                         disabled={Boolean(editingRole)}
                         value={field.state.value}
                         onChange={(e) => field.handleChange(e.target.value)}
@@ -429,10 +472,10 @@ export function RolesPage() {
                 name="name"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>角色名称</FormLabel>
+                    <FormLabel>{m.roles_col_name()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="例如 安全审计员"
+                        placeholder={m.roles_name_placeholder()}
                         value={field.state.value}
                         onChange={(e) => field.handleChange(e.target.value)}
                         onBlur={field.handleBlur}
@@ -450,7 +493,7 @@ export function RolesPage() {
                 name="dataScope"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>数据权限范围</FormLabel>
+                    <FormLabel>{m.roles_col_scope()}</FormLabel>
                     <FormControl>
                       <Combobox
                         disabled={isEditingSystemRole}
@@ -472,7 +515,7 @@ export function RolesPage() {
                 name="status"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>状态</FormLabel>
+                    <FormLabel>{m.roles_col_status()}</FormLabel>
                     <FormControl>
                       <Combobox
                         disabled={isEditingSystemRole}
@@ -497,10 +540,10 @@ export function RolesPage() {
                 name="customDepartmentIds"
                 render={() => (
                   <FormItem>
-                    <FormLabel>自定义部门范围</FormLabel>
+                    <FormLabel>{m.roles_custom_scope_label()}</FormLabel>
                     {!canReadDepartments ? (
                       <p className="text-muted-foreground text-xs">
-                        当前账号缺少「查询组织部门树」权限，无法选择部门。
+                        {m.roles_no_department_permission()}
                       </p>
                     ) : (
                       <DepartmentScopePicker
@@ -524,10 +567,10 @@ export function RolesPage() {
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>描述说明</FormLabel>
+                  <FormLabel>{m.roles_description_label()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="简述该角色的职责范围（可选）"
+                      placeholder={m.roles_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -543,10 +586,12 @@ export function RolesPage() {
                 <TableSearchInput
                   value={permissionKeyword}
                   onChange={setPermissionKeyword}
-                  placeholder="搜索权限点编码或说明..."
+                  placeholder={m.roles_permissions_search()}
                   className="sm:w-64"
                 />
-                <p className="text-muted-foreground text-xs">已选 {watchedPermissions.length} 项</p>
+                <p className="text-muted-foreground text-xs">
+                  {m.roles_selected_permissions({ count: watchedPermissions.length })}
+                </p>
               </div>
               <div className="border-border max-h-72 overflow-y-auto rounded-md border">
                 <Table>
@@ -560,18 +605,18 @@ export function RolesPage() {
                           onCheckedChange={(val) =>
                             setPermissionsSelection(visiblePermissions, Boolean(val))
                           }
-                          aria-label="选择当前筛选结果的全部权限点"
+                          aria-label={m.roles_select_all_permissions()}
                         />
                       </TableHead>
-                      <TableHead className="min-w-48">权限点</TableHead>
-                      <TableHead className="min-w-48">说明</TableHead>
+                      <TableHead className="min-w-48">{m.roles_permissions_header()}</TableHead>
+                      <TableHead className="min-w-48">{m.roles_description_header()}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {filteredPermissionGroups.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={3} className="text-muted-foreground h-20 text-center">
-                          未找到匹配的权限点
+                          {m.roles_permissions_empty()}
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -599,7 +644,9 @@ export function RolesPage() {
                                       setPermissionsSelection(groupKeys, !allGroupSelected)
                                     }
                                   >
-                                    {allGroupSelected ? '取消本组' : '全选本组'}
+                                    {allGroupSelected
+                                      ? m.roles_deselect_group()
+                                      : m.roles_select_group()}
                                   </Button>
                                 </div>
                               </TableCell>
@@ -625,7 +672,7 @@ export function RolesPage() {
                                         togglePermission(perm.key, Boolean(val))
                                       }
                                       onClick={(event) => event.stopPropagation()}
-                                      aria-label={`选择权限点 ${perm.key}`}
+                                      aria-label={m.roles_select_permission({ key: perm.key })}
                                     />
                                   </TableCell>
                                   <TableCell>
@@ -646,10 +693,10 @@ export function RolesPage() {
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                取消
+                {m.roles_cancel()}
               </Button>
               <Button type="submit" disabled={saveMutation.isPending}>
-                保存
+                {m.roles_save()}
               </Button>
             </DialogFooter>
           </form>
@@ -671,9 +718,9 @@ export function RolesPage() {
           }
         }}
         destructive
-        title="确认删除角色"
-        desc={`确定要删除角色「${deletingRole?.name ?? ''}」吗？若仍有用户绑定该角色，后端将拒绝删除。`}
-        confirmText="确认删除"
+        title={m.roles_delete_title()}
+        desc={m.roles_delete_desc({ name: deletingRole ? displayRoleName(deletingRole) : '' })}
+        confirmText={m.roles_confirm_delete()}
         isLoading={removeMutation.isPending}
         handleConfirm={() => {
           if (deletingRole) {

@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
 import { Search, X } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
@@ -67,7 +68,7 @@ export function SettingsWorkspace({
     <Main fluid className="min-w-0 flex-1">
       <div className="@container/settings mx-auto w-full max-w-6xl">
         <header className="border-border flex flex-wrap items-center justify-between gap-x-8 gap-y-4 border-b pb-5">
-          <h1 className="text-2xl font-semibold tracking-tight">设置</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{m.settings_title()}</h1>
           <div className="relative w-full @xl/settings:w-80">
             <Search
               aria-hidden="true"
@@ -75,8 +76,8 @@ export function SettingsWorkspace({
             />
             <Input
               ref={searchInput}
-              aria-label="搜索设置"
-              placeholder="搜索设置，如主题、密码"
+              aria-label={m.settings_search()}
+              placeholder={m.settings_search_placeholder()}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -92,7 +93,7 @@ export function SettingsWorkspace({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="清除搜索"
+                aria-label={m.settings_clear_search()}
                 className="absolute end-1 top-1/2 size-8 -translate-y-1/2"
                 onClick={clearSearch}
               >
@@ -104,7 +105,7 @@ export function SettingsWorkspace({
 
         <div className="grid min-w-0 items-start gap-5 pt-5 @3xl/settings:grid-cols-[11.5rem_minmax(0,1fr)] @3xl/settings:gap-8">
           <nav
-            aria-label="设置分类"
+            aria-label={m.settings_categories()}
             className="hidden space-y-5 @3xl/settings:sticky @3xl/settings:top-4 @3xl/settings:block"
           >
             {GROUPS.map((group) => (
@@ -138,7 +139,7 @@ export function SettingsWorkspace({
           </nav>
 
           <select
-            aria-label="设置分类"
+            aria-label={m.settings_categories()}
             className="border-input bg-card text-foreground focus-visible:ring-ring h-10 w-full min-w-0 rounded-lg border px-2.5 text-base outline-none focus-visible:ring-2 @3xl/settings:hidden"
             value={searching ? '' : section}
             onChange={(event) => {
@@ -148,7 +149,7 @@ export function SettingsWorkspace({
           >
             {searching ? (
               <option value="" disabled>
-                搜索结果
+                {m.settings_search_results()}
               </option>
             ) : null}
             {GROUPS.map((group) => (
@@ -165,11 +166,18 @@ export function SettingsWorkspace({
           <div className="min-w-0 space-y-5">
             {searching ? (
               <div className="space-y-1">
-                <h2 className="text-xl font-semibold tracking-tight">搜索结果</h2>
+                <h2 className="text-xl font-semibold tracking-tight">
+                  {m.settings_search_results()}
+                </h2>
                 <p role="status" className="text-muted-foreground text-sm">
                   {visibleSections.length
-                    ? `找到 ${visibleSections.reduce((count, result) => count + result.items.length, 0)} 项设置`
-                    : '未找到相关设置，试试「主题」「侧边栏」或「密码」。'}
+                    ? m.settings_search_count({
+                        count: visibleSections.reduce(
+                          (count, result) => count + result.items.length,
+                          0,
+                        ),
+                      })
+                    : m.settings_search_empty()}
                 </p>
               </div>
             ) : null}
@@ -230,7 +238,7 @@ export function SettingsWorkspace({
 
             {!searching && preferences ? (
               <footer className="border-border flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-                <p className="text-muted-foreground text-xs">偏好修改后保存在当前浏览器。</p>
+                <p className="text-muted-foreground text-xs">{m.settings_local_preferences()}</p>
                 {resetControl}
               </footer>
             ) : null}

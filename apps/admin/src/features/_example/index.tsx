@@ -21,9 +21,12 @@ import { Separator } from '@/components/ui/separator'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useListPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
+import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayDictName } from '@/lib/preset-labels'
 import { RECORD_STATUS_LABELS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
@@ -35,9 +38,9 @@ import { z } from 'zod'
 import { CreateDictTypeInputSchema, type DictType } from '@verluma/contract'
 
 const createExampleSchema = CreateDictTypeInputSchema.pick({
-  code: true,
   name: true,
 }).extend({
+  code: LocalizedCodeKeySchema,
   description: z.string().max(500).optional(),
   sortOrder: z.int().min(0).max(10_000),
 })
@@ -90,7 +93,7 @@ export function ExampleCrudPage() {
         status: 'active',
       }),
     onSuccess: () => {
-      toast.success('创建成功')
+      toast.success(m.example_created())
       setCreateOpen(false)
       form.reset()
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
@@ -103,7 +106,7 @@ export function ExampleCrudPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => orpcClient.dicts.remove({ id }),
     onSuccess: () => {
-      toast.success('已删除记录')
+      toast.success(m.example_deleted())
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
     },
     onError: (err) => {
@@ -114,38 +117,43 @@ export function ExampleCrudPage() {
   const columns: ColumnDef<DictType>[] = [
     {
       accessorKey: 'code',
-      header: '编码',
+      header: m.example_code(),
       meta: { className: 'w-48' },
       cell: ({ row }) => <CodeValue>{row.original.code}</CodeValue>,
     },
     {
       accessorKey: 'name',
-      header: '名称',
+      header: m.example_name(),
+      cell: ({ row }) => displayDictName(row.original),
       meta: { className: 'min-w-40' },
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.example_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'sortOrder',
-      header: '排序',
+      header: m.example_sort(),
       meta: { className: 'w-20 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.sortOrder}</span>,
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.example_actions(),
       meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
-          <RowAction label="查看详情" icon={Eye} onClick={() => rowDrawer.show(row.original)} />
+          <RowAction
+            label={m.example_view_details()}
+            icon={Eye}
+            onClick={() => rowDrawer.show(row.original)}
+          />
           <Can permission="dict:write">
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
-              label="删除"
+              label={m.example_delete()}
               icon={Trash2}
               tone="destructive"
               disabled={deleteMutation.isPending}
@@ -171,7 +179,7 @@ export function ExampleCrudPage() {
           <Can permission="dict:write">
             <Button onClick={() => setCreateOpen(true)} data-testid="example-create-btn">
               <Plus className="size-4" />
-              新建记录
+              {m.example_create()}
             </Button>
           </Can>
         }
@@ -182,7 +190,7 @@ export function ExampleCrudPage() {
               setKeyword(value)
               listPagination.resetPage()
             }}
-            placeholder="按编码或名称搜索..."
+            placeholder={m.example_search()}
           />
         }
         isLoading={listQuery.isLoading}
@@ -203,10 +211,8 @@ export function ExampleCrudPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>新建样板记录</DialogTitle>
-            <DialogDescription>
-              提交后若服务端返回 400 字段校验错误，将自动回填至对应输入框下方。
-            </DialogDescription>
+            <DialogTitle>{m.example_create_title()}</DialogTitle>
+            <DialogDescription>{m.example_create_description()}</DialogDescription>
           </DialogHeader>
           <form
             onSubmit={(e) => {
@@ -220,10 +226,10 @@ export function ExampleCrudPage() {
               name="code"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>编码</FormLabel>
+                  <FormLabel>{m.example_code()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 order_status"
+                      placeholder={m.example_code_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -238,10 +244,10 @@ export function ExampleCrudPage() {
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>名称</FormLabel>
+                  <FormLabel>{m.example_name()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="例如 订单状态"
+                      placeholder={m.example_name_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -256,10 +262,10 @@ export function ExampleCrudPage() {
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>描述</FormLabel>
+                  <FormLabel>{m.example_description()}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder="可选说明"
+                      placeholder={m.example_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       onBlur={field.handleBlur}
@@ -274,7 +280,7 @@ export function ExampleCrudPage() {
               name="sortOrder"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>排序值</FormLabel>
+                  <FormLabel>{m.example_sort_order()}</FormLabel>
                   <FormControl>
                     <Input
                       type="number"
@@ -289,10 +295,10 @@ export function ExampleCrudPage() {
             />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-                取消
+                {m.example_cancel()}
               </Button>
               <Button type="submit" disabled={createMutation.isPending}>
-                提交创建
+                {m.example_submit()}
               </Button>
             </DialogFooter>
           </form>
@@ -303,22 +309,26 @@ export function ExampleCrudPage() {
         open={rowDrawer.open}
         onOpenChange={rowDrawer.onOpenChange}
         onOpenChangeComplete={rowDrawer.onOpenChangeComplete}
-        title={selectedRow ? `记录详情 · ${selectedRow.name}` : '记录详情'}
+        title={
+          selectedRow
+            ? m.example_details_with_name({ name: selectedRow.name })
+            : m.example_details()
+        }
         description={selectedRow?.code}
       >
         {selectedRow && (
           <dl className="grid grid-cols-2 gap-y-3 text-sm">
             <dt className="text-muted-foreground">ID</dt>
             <dd className="font-mono text-xs tabular-nums">{selectedRow.id}</dd>
-            <dt className="text-muted-foreground">编码</dt>
+            <dt className="text-muted-foreground">{m.example_code()}</dt>
             <dd className="font-mono text-xs">{selectedRow.code}</dd>
-            <dt className="text-muted-foreground">名称</dt>
+            <dt className="text-muted-foreground">{m.example_name()}</dt>
             <dd>{selectedRow.name}</dd>
-            <dt className="text-muted-foreground">状态</dt>
+            <dt className="text-muted-foreground">{m.example_status()}</dt>
             <dd>{RECORD_STATUS_LABELS[selectedRow.status]}</dd>
-            <dt className="text-muted-foreground">创建时间</dt>
+            <dt className="text-muted-foreground">{m.example_created_at()}</dt>
             <dd className="text-xs tabular-nums">{selectedRow.createdAt}</dd>
-            <dt className="text-muted-foreground">描述</dt>
+            <dt className="text-muted-foreground">{m.example_description()}</dt>
             <dd className="text-muted-foreground">{selectedRow.description ?? '—'}</dd>
           </dl>
         )}

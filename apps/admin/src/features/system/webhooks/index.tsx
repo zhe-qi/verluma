@@ -14,6 +14,7 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Eye, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
@@ -25,10 +26,10 @@ import { type WebhookEventStatus, type WebhookEventSummary } from '@verluma/cont
 import { WebhookDetailDrawer } from './webhook-detail-drawer'
 import {
   describeProvider,
+  getWebhookProviderOptions,
+  getWebhookStatusOptions,
   isReplayable,
-  WEBHOOK_PROVIDER_OPTIONS,
   WEBHOOK_STATUS_META,
-  WEBHOOK_STATUS_OPTIONS,
 } from './webhook-meta'
 
 /**
@@ -68,7 +69,7 @@ export function WebhooksPage() {
   const replayMutation = useMutation({
     mutationFn: (id: string) => orpcClient.ops.replayWebhookEvent({ id }),
     onSuccess: () => {
-      toast.success('已触发手工重放')
+      toast.success(m.webhooks_toast_replayed())
       setPendingReplay(null)
       void queryClient.invalidateQueries({ queryKey: orpc.ops.listWebhookEvents.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.ops.getWebhookEventById.key() })
@@ -79,7 +80,7 @@ export function WebhooksPage() {
   const reconcileMutation = useMutation({
     mutationFn: () => orpcClient.ops.reconcileWebhooks({}),
     onSuccess: (result) => {
-      toast.success(`兜底巡检完成，共重新入队 ${result.requeued} 条滞留/失败事件`)
+      toast.success(m.webhooks_toast_reconciled({ count: result.requeued }))
       setReconcileOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.ops.listWebhookEvents.key() })
     },
@@ -89,13 +90,13 @@ export function WebhooksPage() {
   const columns: ColumnDef<WebhookEventSummary>[] = [
     {
       accessorKey: 'provider',
-      header: '渠道',
+      header: m.webhooks_col_provider(),
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => <Badge variant="outline">{describeProvider(row.original.provider)}</Badge>,
     },
     {
       accessorKey: 'merchantAccount',
-      header: '商户账号',
+      header: m.webhooks_col_merchant(),
       meta: { className: 'w-44' },
       cell: ({ row }) => (
         <span
@@ -108,7 +109,7 @@ export function WebhooksPage() {
     },
     {
       accessorKey: 'eventId',
-      header: '事件 ID',
+      header: m.webhooks_col_event_id(),
       meta: { className: 'w-56' },
       cell: ({ row }) => (
         <span
@@ -121,24 +122,24 @@ export function WebhooksPage() {
     },
     {
       accessorKey: 'status',
-      header: '状态',
+      header: m.webhooks_col_status(),
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => {
         const meta = WEBHOOK_STATUS_META[row.original.status]
         return (
-          <StatusBadge tone={WEBHOOK_STATUS_TONES[row.original.status]}>{meta.label}</StatusBadge>
+          <StatusBadge tone={WEBHOOK_STATUS_TONES[row.original.status]}>{meta.label()}</StatusBadge>
         )
       },
     },
     {
       accessorKey: 'attempts',
-      header: '重试次数',
+      header: m.webhooks_col_attempts(),
       meta: { className: 'w-24 text-end' },
       cell: ({ row }) => <span className="tabular-nums">{row.original.attempts}</span>,
     },
     {
       accessorKey: 'lastError',
-      header: '失败摘要',
+      header: m.webhooks_col_last_error(),
       cell: ({ row }) =>
         row.original.lastError ? (
           <span className="block w-full truncate text-xs" title={row.original.lastError}>
@@ -150,7 +151,7 @@ export function WebhooksPage() {
     },
     {
       accessorKey: 'receivedAt',
-      header: '接收时间',
+      header: m.webhooks_col_received_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) => (
         <time className="text-muted-foreground text-xs tabular-nums">
@@ -160,7 +161,7 @@ export function WebhooksPage() {
     },
     {
       accessorKey: 'processedAt',
-      header: '完成时间',
+      header: m.webhooks_col_processed_at(),
       meta: { className: 'w-[168px] text-center' },
       cell: ({ row }) =>
         row.original.processedAt ? (
@@ -173,23 +174,23 @@ export function WebhooksPage() {
     },
     {
       id: 'actions',
-      header: '操作',
+      header: m.webhooks_col_actions(),
       meta: { className: 'w-28 text-end' },
       cell: ({ row }) => {
         const replayable = isReplayable(row.original.status)
         return (
           <RowActions>
             <RowAction
-              label="查看详情"
+              label={m.webhooks_action_detail()}
               icon={Eye}
               onClick={() => detailDrawer.show(row.original)}
             />
             <Can permission="ops:write">
               <RowAction
-                label="手工重放"
+                label={m.webhooks_action_replay()}
                 icon={RotateCcw}
                 disabled={!replayable}
-                disabledReason="仅失败或滞留待处理事件允许重放"
+                disabledReason={m.webhooks_replay_disabled()}
                 onClick={() => setPendingReplay(row.original)}
               />
             </Can>
@@ -209,12 +210,12 @@ export function WebhooksPage() {
           <>
             <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
               <RefreshCw className="size-3.5" />
-              刷新列表
+              {m.webhooks_refresh()}
             </Button>
             <Can permission="ops:write">
               <Button size="sm" onClick={() => setReconcileOpen(true)}>
                 <ShieldCheck className="size-3.5" />
-                执行兜底巡检
+                {m.webhooks_reconcile()}
               </Button>
             </Can>
           </>
@@ -227,7 +228,7 @@ export function WebhooksPage() {
                 setKeyword(value)
                 listPagination.resetPage()
               }}
-              placeholder="按事件 ID、渠道、商户或错误摘要搜索..."
+              placeholder={m.webhooks_search_placeholder()}
               className="sm:w-96"
             />
             <ListFilterSelect<WebhookEventStatus>
@@ -236,8 +237,8 @@ export function WebhooksPage() {
                 setStatus(value)
                 listPagination.resetPage()
               }}
-              options={WEBHOOK_STATUS_OPTIONS}
-              allLabel="全部状态"
+              options={getWebhookStatusOptions()}
+              allLabel={m.webhooks_all_statuses()}
             />
             <ListFilterSelect<string>
               value={provider}
@@ -245,8 +246,8 @@ export function WebhooksPage() {
                 setProvider(value)
                 listPagination.resetPage()
               }}
-              options={WEBHOOK_PROVIDER_OPTIONS}
-              allLabel="全部渠道"
+              options={getWebhookProviderOptions()}
+              allLabel={m.webhooks_all_providers()}
             />
           </>
         }
@@ -255,8 +256,8 @@ export function WebhooksPage() {
         isError={listQuery.isError}
         onRetry={() => void listQuery.refetch()}
         isEmpty={!listQuery.isLoading && items.length === 0}
-        emptyTitle="暂无 Webhook 事件"
-        emptyDescription="当前筛选条件下没有匹配的回调事件，可尝试调整筛选条件或执行兜底巡检。"
+        emptyTitle={m.webhooks_empty_title()}
+        emptyDescription={m.webhooks_empty_desc()}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
@@ -282,13 +283,11 @@ export function WebhooksPage() {
             setPendingReplay(null)
           }
         }}
-        title="确认手工重放"
+        title={m.webhooks_replay_confirm_title()}
         desc={
-          pendingReplay
-            ? `确定要对事件「${pendingReplay.eventId}」执行手工重放吗？该事件将重新入队并触发下游处理。`
-            : ''
+          pendingReplay ? m.webhooks_replay_confirm_desc({ eventId: pendingReplay.eventId }) : ''
         }
-        confirmText="确认重放"
+        confirmText={m.webhooks_replay_confirm_action()}
         isLoading={replayMutation.isPending}
         handleConfirm={() => {
           if (pendingReplay) {
@@ -300,9 +299,9 @@ export function WebhooksPage() {
       <ConfirmDialog
         open={reconcileOpen}
         onOpenChange={setReconcileOpen}
-        title="确认执行兜底巡检"
-        desc="将按 FOR UPDATE SKIP LOCKED 捞取滞留或可重试的失败事件并重新入队，确认执行本次巡检吗？"
-        confirmText="确认执行"
+        title={m.webhooks_reconcile_confirm_title()}
+        desc={m.webhooks_reconcile_confirm_desc()}
+        confirmText={m.webhooks_reconcile_confirm_action()}
         isLoading={reconcileMutation.isPending}
         handleConfirm={() => reconcileMutation.mutate()}
       />

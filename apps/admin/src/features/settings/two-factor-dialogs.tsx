@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { authClient } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
@@ -23,11 +24,14 @@ import { toast } from 'sonner'
 import { z } from 'zod'
 
 const passwordSchema = z.object({
-  password: z.string().min(1, '请输入当前密码'),
+  password: z.string().min(1, { error: () => m.login_current_password_prompt() }),
 })
 
 const verifySchema = z.object({
-  code: z.string().min(6, '请输入 6 位动态验证码').max(6, '动态验证码为 6 位'),
+  code: z
+    .string()
+    .min(6, { error: () => m.login_totp_placeholder() })
+    .max(6, { error: () => m.settings_totp_code_length() }),
 })
 
 type PasswordValues = z.infer<typeof passwordSchema>
@@ -96,11 +100,11 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
     try {
       const result = await authClient.twoFactor.enable({ password: data.password })
       if (result.error) {
-        toast.error(result.error.message || '开启两步验证失败，请重试')
+        toast.error(result.error.message || m.settings_enable_2fa_failed())
         return
       }
       if (result.data.method !== 'totp') {
-        toast.error('当前仅支持基于 TOTP 的两步验证')
+        toast.error(m.settings_totp_only())
         return
       }
       setTotpURI(result.data.totpURI)
@@ -118,11 +122,11 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
     try {
       const result = await authClient.twoFactor.verifyTotp({ code: data.code })
       if (result.error) {
-        toast.error(result.error.message || '验证码校验失败，请重试')
+        toast.error(result.error.message || m.login_invalid_code())
         return
       }
       await refreshProfile()
-      toast.success('两步验证已开启')
+      toast.success(m.settings_enabled_2fa())
       handleOpenChange(false)
     } catch (error) {
       applyServerError(error, verifyForm)
@@ -134,9 +138,9 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
   async function copyText(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text)
-      toast.success(`已复制${label}`)
+      toast.success(m.settings_copied({ label }))
     } catch {
-      toast.error('复制失败，请手动选择复制')
+      toast.error(m.settings_copy_failed())
     }
   }
 
@@ -144,11 +148,9 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>开启两步验证</DialogTitle>
+          <DialogTitle>{m.settings_enable_2fa()}</DialogTitle>
           <DialogDescription>
-            {step === 'password'
-              ? '请输入当前密码以确认身份，随后使用两步验证器完成绑定。'
-              : '使用两步验证器（如 Google Authenticator）扫描二维码，并输入生成的 6 位动态验证码完成绑定。'}
+            {step === 'password' ? m.settings_enable_2fa_identity() : m.settings_enable_2fa_scan()}
           </DialogDescription>
         </DialogHeader>
 
@@ -165,10 +167,10 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
               name="password"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>当前密码</FormLabel>
+                  <FormLabel>{m.login_current_password()}</FormLabel>
                   <FormControl>
                     <PasswordInput
-                      placeholder="请输入当前密码"
+                      placeholder={m.login_current_password_prompt()}
                       autoComplete="current-password"
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
@@ -186,11 +188,11 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                 disabled={isLoading}
                 onClick={() => handleOpenChange(false)}
               >
-                取消
+                {m.settings_cancel()}
               </Button>
               <Button type="submit" disabled={isLoading}>
                 {isLoading ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
-                下一步
+                {m.settings_next()}
               </Button>
             </DialogFooter>
           </form>
@@ -203,7 +205,9 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
             </div>
 
             <div className="space-y-1">
-              <p className="text-muted-foreground text-xs font-medium">无法扫描？手动输入密钥</p>
+              <p className="text-muted-foreground text-xs font-medium">
+                {m.settings_secret_manual_entry()}
+              </p>
               <div className="flex items-center gap-2">
                 <code className="border-border bg-muted/50 flex-1 truncate rounded-md border px-2 py-1.5 font-mono text-xs">
                   {secret || '—'}
@@ -212,8 +216,8 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                   type="button"
                   variant="outline"
                   size="icon-sm"
-                  aria-label="复制密钥"
-                  onClick={() => void copyText(secret, '密钥')}
+                  aria-label={m.settings_copy_secret()}
+                  onClick={() => void copyText(secret, m.settings_secret())}
                 >
                   <Copy />
                 </Button>
@@ -222,15 +226,17 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
 
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <p className="text-muted-foreground text-xs font-medium">备用恢复码</p>
+                <p className="text-muted-foreground text-xs font-medium">
+                  {m.settings_recovery_codes()}
+                </p>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => void copyText(backupCodes.join('\n'), '备用恢复码')}
+                  onClick={() => void copyText(backupCodes.join('\n'), m.settings_recovery_codes())}
                 >
                   <Copy className="size-3.5" />
-                  复制
+                  {m.settings_copy()}
                 </Button>
               </div>
               <div className="border-border grid max-h-24 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-2 font-mono text-[11px]">
@@ -238,9 +244,7 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                   <span key={code}>{code}</span>
                 ))}
               </div>
-              <p className="text-muted-foreground text-[11px]">
-                请妥善保存备用恢复码，且在完成验证前不要关闭此窗口。
-              </p>
+              <p className="text-muted-foreground text-[11px]">{m.settings_recovery_save()}</p>
             </div>
             <form
               onSubmit={(e) => {
@@ -254,10 +258,10 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                 name="code"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>动态验证码</FormLabel>
+                    <FormLabel>{m.login_totp_label()}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="请输入 6 位动态验证码"
+                        placeholder={m.login_totp_placeholder()}
                         inputMode="numeric"
                         autoComplete="one-time-code"
                         maxLength={6}
@@ -277,11 +281,11 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                   disabled={isLoading}
                   onClick={() => handleOpenChange(false)}
                 >
-                  取消
+                  {m.settings_cancel()}
                 </Button>
                 <Button type="submit" disabled={isLoading}>
                   {isLoading ? <Loader2 className="animate-spin" /> : <Check />}
-                  完成绑定
+                  {m.settings_finish_2fa()}
                 </Button>
               </DialogFooter>
             </form>
@@ -314,13 +318,13 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
     try {
       const result = await authClient.twoFactor.disable({ password: data.password })
       if (result.error) {
-        toast.error(result.error.message || '关闭两步验证失败，请重试')
+        toast.error(result.error.message || m.settings_disable_2fa_failed())
         return
       }
       const me = await orpcClient.auth.me()
       setProfile(me)
       void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
-      toast.success('两步验证已关闭')
+      toast.success(m.settings_disabled_2fa())
       form.reset({ password: '' })
       onOpenChange(false)
     } catch (error) {
@@ -334,10 +338,8 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>关闭两步验证</DialogTitle>
-          <DialogDescription>
-            关闭后登录将仅需账号与密码，账号安全性会降低。请输入当前密码以确认操作。
-          </DialogDescription>
+          <DialogTitle>{m.settings_disable_2fa()}</DialogTitle>
+          <DialogDescription>{m.settings_disable_2fa_description()}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -351,10 +353,10 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
             name="password"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>当前密码</FormLabel>
+                <FormLabel>{m.login_current_password()}</FormLabel>
                 <FormControl>
                   <PasswordInput
-                    placeholder="请输入当前密码"
+                    placeholder={m.login_current_password_prompt()}
                     autoComplete="current-password"
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
@@ -372,11 +374,11 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
               disabled={isLoading}
               onClick={() => onOpenChange(false)}
             >
-              取消
+              {m.settings_cancel()}
             </Button>
             <Button type="submit" variant="destructive" disabled={isLoading}>
               {isLoading ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
-              确认关闭
+              {m.settings_confirm_disable()}
             </Button>
           </DialogFooter>
         </form>

@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -31,11 +32,17 @@ interface PurgeCacheDialogProps {
   readonly onPurged: () => void
 }
 
-const PURGE_PREFIX_OPTIONS = OPS_PURGEABLE_PREFIXES.map((prefix) => ({
-  value: prefix,
-  label: `${PURGE_PREFIX_LABELS[prefix]}（${prefix}）`,
-  description: PURGE_PREFIX_DESCRIPTIONS[prefix],
-}))
+function getPurgePrefixOptions(): readonly {
+  value: OpsPurgeablePrefix
+  label: string
+  description: string
+}[] {
+  return OPS_PURGEABLE_PREFIXES.map((prefix) => ({
+    value: prefix,
+    label: m.ops_purge_option({ label: PURGE_PREFIX_LABELS[prefix](), prefix }),
+    description: PURGE_PREFIX_DESCRIPTIONS[prefix](),
+  }))
+}
 
 /**
  * 按受控前缀清理缓存弹窗：仅允许白名单前缀，可选精确单键与单次上限，并要求二次确认。
@@ -52,8 +59,8 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
     onSuccess: (result) => {
       toast.success(
         result.truncated
-          ? `已清理 ${result.deletedCount} 个缓存键（已达单次上限，存在截断）`
-          : `已清理 ${result.deletedCount} 个缓存键`,
+          ? m.ops_purge_toast_truncated({ count: result.deletedCount })
+          : m.ops_purge_toast_done({ count: result.deletedCount }),
       )
       resetForm()
       onOpenChange(false)
@@ -72,15 +79,20 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
   const maxKeysError =
     Number.isInteger(maxKeysNumber) && maxKeysNumber >= 1 && maxKeysNumber <= 5000
       ? null
-      : '单次最大清理上限需为 1~5000 的整数'
+      : m.ops_purge_max_error()
   const exactKeyError =
     trimmedExactKey.length > 0 && !trimmedExactKey.startsWith(prefix)
-      ? '精确键名必须以所选前缀开头'
+      ? m.ops_purge_exact_error()
       : null
+  const issue = parsed.success ? undefined : parsed.error.issues[0]
   const issueMessage =
     maxKeysError ??
     exactKeyError ??
-    (parsed.success ? null : (parsed.error.issues[0]?.message ?? '清理参数不合法'))
+    (parsed.success
+      ? null
+      : ((issue?.code === 'invalid_format' && issue.path[0] === 'exactKey'
+          ? m.validation_purge_exact_key_format()
+          : issue?.message) ?? m.ops_purge_invalid()))
   const canSubmit = confirmed && parsed.success && maxKeysError === null && exactKeyError === null
 
   function resetForm() {
@@ -111,40 +123,36 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent initialFocus={false} className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>按前缀受控清理缓存</DialogTitle>
-          <DialogDescription>
-            仅允许清理受控白名单前缀，严禁清理全局权限版本号 authz:ver；操作可重复执行，请谨慎确认。
-          </DialogDescription>
+          <DialogTitle>{m.ops_purge_title()}</DialogTitle>
+          <DialogDescription>{m.ops_purge_desc()}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label>清理前缀</Label>
+            <Label>{m.ops_purge_prefix_label()}</Label>
             <Combobox
               value={prefix}
               onValueChange={(value) => setPrefix(value as OpsPurgeablePrefix)}
-              options={PURGE_PREFIX_OPTIONS}
-              aria-label="选择清理前缀"
+              options={getPurgePrefixOptions()}
+              aria-label={m.ops_purge_prefix_aria()}
               className="w-full"
             />
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="ops-purge-exact-key">精确键名（可选）</Label>
+            <Label htmlFor="ops-purge-exact-key">{m.ops_purge_exact_label()}</Label>
             <Input
               id="ops-purge-exact-key"
               value={exactKey}
               onChange={(event) => setExactKey(event.target.value)}
-              placeholder={`留空则按前缀清理，例如 ${prefix}some-key`}
+              placeholder={m.ops_purge_exact_placeholder({ prefix })}
               className="font-mono text-xs"
             />
-            <p className="text-muted-foreground text-xs">
-              填写后仅清理该单个键，必须以所选前缀「{prefix}」开头。
-            </p>
+            <p className="text-muted-foreground text-xs">{m.ops_purge_exact_hint({ prefix })}</p>
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="ops-purge-max-keys">单次最大清理上限</Label>
+            <Label htmlFor="ops-purge-max-keys">{m.ops_purge_max_label()}</Label>
             <Input
               id="ops-purge-max-keys"
               type="number"
@@ -154,9 +162,7 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
               onChange={(event) => setMaxKeys(event.target.value)}
               className="tabular-nums"
             />
-            <p className="text-muted-foreground text-xs">
-              范围 1~5000，默认 500；超出上限时会标记截断。
-            </p>
+            <p className="text-muted-foreground text-xs">{m.ops_purge_max_hint()}</p>
           </div>
 
           {issueMessage ? <p className="text-destructive text-xs">{issueMessage}</p> : null}
@@ -167,7 +173,7 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
               checked={confirmed}
               onCheckedChange={(checked) => setConfirmed(checked === true)}
             />
-            <span>我已确认仅清理受控白名单前缀，理解清理后相关缓存需要重新回源或重新求值。</span>
+            <span>{m.ops_purge_confirm_checkbox()}</span>
           </label>
         </div>
 
@@ -177,14 +183,14 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
             disabled={purgeMutation.isPending}
             onClick={() => handleOpenChange(false)}
           >
-            取消
+            {m.common_cancel()}
           </Button>
           <Button
             variant="destructive"
             disabled={!canSubmit || purgeMutation.isPending}
             onClick={handleSubmit}
           >
-            {purgeMutation.isPending ? '清理中…' : '确认清理'}
+            {purgeMutation.isPending ? m.ops_purge_pending() : m.ops_purge_submit()}
           </Button>
         </DialogFooter>
       </DialogContent>

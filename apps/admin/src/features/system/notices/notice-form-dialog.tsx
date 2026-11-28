@@ -17,7 +17,9 @@ import { Label } from '@/components/ui/label'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { displayRoleName } from '@/lib/preset-labels'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -28,7 +30,7 @@ import type { z } from 'zod'
 import { CreateNoticeBaseSchema, type Notice } from '@verluma/contract'
 
 import { DepartmentScopePicker } from '../roles/department-scope-picker'
-import { NOTICE_TARGET_SCOPE_OPTIONS, NOTICE_TYPE_OPTIONS } from './notice-meta'
+import { getNoticeTargetScopeOptions, getNoticeTypeOptions } from './notice-meta'
 
 // Zod v4 不允许在含 refinement 的 Schema 上 `.pick()`，表单指纹从无 refine 的基础 Schema 派生；
 // 通过 `.unwrap()` 去掉契约的默认值包装，使表单输入为必填，避免 resolver 输入/输出类型错位。
@@ -45,11 +47,11 @@ const noticeFormSchema = CreateNoticeBaseSchema.pick({
     publishNow: CreateNoticeBaseSchema.shape.publishNow.unwrap(),
   })
   .refine((data) => data.targetScope !== 'departments' || data.targetDepartmentIds.length > 0, {
-    message: '按部门定向发布时至少需要选择一个目标部门',
+    message: m.notices_form_validation_departments(),
     path: ['targetDepartmentIds'],
   })
   .refine((data) => data.targetScope !== 'roles' || data.targetRoleIds.length > 0, {
-    message: '按角色定向发布时至少需要选择一个目标角色',
+    message: m.notices_form_validation_roles(),
     path: ['targetRoleIds'],
   })
 
@@ -175,7 +177,11 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
     },
     onSuccess: (result) => {
       toast.success(
-        notice ? '公告草稿已更新' : result.status === 'published' ? '公告已发布' : '公告草稿已创建',
+        notice
+          ? m.notices_toast_draft_updated()
+          : result.status === 'published'
+            ? m.notices_toast_published()
+            : m.notices_toast_draft_created(),
       )
       void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
@@ -210,10 +216,10 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{isEditing ? '编辑公告草稿' : '新建公告'}</DialogTitle>
-          <DialogDescription>
-            草稿保存后可在列表中选择发布；勾选「创建后立即发布」将直接对目标受众可见。
-          </DialogDescription>
+          <DialogTitle>
+            {isEditing ? m.notices_form_title_edit() : m.notices_form_title_create()}
+          </DialogTitle>
+          <DialogDescription>{m.notices_form_description()}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -227,10 +233,10 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
             name="title"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>公告标题</FormLabel>
+                <FormLabel>{m.notices_form_title_label()}</FormLabel>
                 <FormControl>
                   <Input
-                    placeholder="例如 系统维护通知"
+                    placeholder={m.notices_form_title_placeholder()}
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
                     onBlur={field.handleBlur}
@@ -247,17 +253,17 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               name="noticeType"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>公告类型</FormLabel>
+                  <FormLabel>{m.notices_form_type_label()}</FormLabel>
                   <FormControl>
                     <Combobox
                       value={field.state.value}
                       onValueChange={field.handleChange}
-                      options={NOTICE_TYPE_OPTIONS.map((option) => ({
+                      options={getNoticeTypeOptions().map((option) => ({
                         value: option.value,
                         label: option.label,
                       }))}
                       className="w-full"
-                      aria-label="公告类型"
+                      aria-label={m.notices_form_type_label()}
                     />
                   </FormControl>
                   <FormMessage />
@@ -269,17 +275,17 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               name="targetScope"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>可见范围</FormLabel>
+                  <FormLabel>{m.notices_form_scope_label()}</FormLabel>
                   <FormControl>
                     <Combobox
                       value={field.state.value}
                       onValueChange={field.handleChange}
-                      options={NOTICE_TARGET_SCOPE_OPTIONS.map((option) => ({
+                      options={getNoticeTargetScopeOptions().map((option) => ({
                         value: option.value,
                         label: option.label,
                       }))}
                       className="w-full"
-                      aria-label="可见范围"
+                      aria-label={m.notices_form_scope_label()}
                     />
                   </FormControl>
                   <FormMessage />
@@ -293,14 +299,14 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
             name="content"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>公告正文</FormLabel>
+                <FormLabel>{m.notices_form_content_label()}</FormLabel>
                 <FormControl>
                   <textarea
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
                     onBlur={field.handleBlur}
                     rows={8}
-                    placeholder="输入公告正文，换行将在展示时保留..."
+                    placeholder={m.notices_form_content_placeholder()}
                     className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:bg-input/30 min-h-40 w-full rounded-lg border bg-transparent px-2.5 py-2 text-sm transition-colors outline-none focus-visible:ring-3 focus-visible:ring-inset aria-invalid:ring-3 aria-invalid:ring-inset"
                   />
                 </FormControl>
@@ -319,7 +325,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
                     checked={field.state.value}
                     onCheckedChange={(value) => field.handleChange(Boolean(value))}
                   />
-                  置顶展示
+                  {m.notices_form_pinned()}
                 </Label>
                 <FormMessage />
               </FormItem>
@@ -332,10 +338,10 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               name="targetDepartmentIds"
               render={() => (
                 <FormItem>
-                  <FormLabel>目标部门</FormLabel>
+                  <FormLabel>{m.notices_form_department_label()}</FormLabel>
                   {!canReadDepartments ? (
                     <p className="text-muted-foreground text-xs">
-                      当前账号缺少「查询组织部门树」权限，无法选择指定部门。
+                      {m.notices_form_department_no_permission()}
                     </p>
                   ) : (
                     <DepartmentScopePicker
@@ -359,34 +365,36 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               name="targetRoleIds"
               render={() => (
                 <FormItem>
-                  <FormLabel>目标角色</FormLabel>
+                  <FormLabel>{m.notices_form_role_label()}</FormLabel>
                   {!canReadRoles ? (
                     <p className="text-muted-foreground text-xs">
-                      当前账号缺少「查询角色」权限，无法选择指定角色。
+                      {m.notices_form_role_no_permission()}
                     </p>
                   ) : (
                     <div className="space-y-2">
                       <TableSearchInput
                         value={roleSearch}
                         onChange={setRoleSearch}
-                        placeholder="搜索角色名称或编码..."
+                        placeholder={m.notices_form_role_search_placeholder()}
                         className="sm:w-full"
                       />
                       <div className="text-muted-foreground flex items-center justify-between text-xs">
                         <span>
-                          已选 {selectedRoleIds.length} 个角色
-                          {roleSearch ? '（搜索结果外的已选项仍会保留）' : ''}
+                          {m.notices_form_role_selected({ count: selectedRoleIds.length })}
+                          {roleSearch ? m.notices_form_role_selection_hint() : ''}
                         </span>
-                        {roleQuery.isFetching ? <span>搜索中…</span> : null}
+                        {roleQuery.isFetching ? <span>{m.notices_form_searching()}</span> : null}
                       </div>
                       <div className="border-border max-h-60 overflow-y-auto rounded-md border p-1.5">
                         {roleQuery.isLoading ? (
                           <p className="text-muted-foreground p-3 text-center text-xs">
-                            正在加载角色...
+                            {m.notices_form_roles_loading()}
                           </p>
                         ) : roleItems.length === 0 ? (
                           <p className="text-muted-foreground p-3 text-center text-xs">
-                            {roleSearch ? '未找到匹配角色' : '暂无可选角色'}
+                            {roleSearch
+                              ? m.notices_form_roles_no_match()
+                              : m.notices_form_roles_empty()}
                           </p>
                         ) : (
                           roleItems.map((role) => (
@@ -398,7 +406,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
                                 checked={selectedRoleIds.includes(role.id)}
                                 onCheckedChange={(value) => toggleRole(role.id, Boolean(value))}
                               />
-                              <span className="font-medium">{role.name}</span>
+                              <span className="font-medium">{displayRoleName(role)}</span>
                               <code className="text-muted-foreground font-mono text-[11px]">
                                 {role.code}
                               </code>
@@ -425,7 +433,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
                       checked={field.state.value}
                       onCheckedChange={(value) => field.handleChange(Boolean(value))}
                     />
-                    创建后立即发布
+                    {m.notices_form_publish_now()}
                   </Label>
                   <FormMessage />
                 </FormItem>
@@ -435,10 +443,10 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              取消
+              {m.notices_form_cancel()}
             </Button>
             <Button type="submit" disabled={saveMutation.isPending}>
-              {isEditing ? '保存草稿' : '创建公告'}
+              {isEditing ? m.notices_form_save_draft() : m.notices_form_create()}
             </Button>
           </DialogFooter>
         </form>

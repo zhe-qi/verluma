@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatDateTime } from '@/lib/format-date'
+import { m } from '@/paraglide/messages.js'
 import { Pin } from 'lucide-react'
 
 import { type InboxNoticeItem } from '@verluma/contract'
@@ -37,14 +38,14 @@ export function NoticeReaderDialog({ notice, open, onOpenChange }: NoticeReaderD
                 {notice.isPinned ? (
                   <Badge variant="secondary">
                     <Pin />
-                    置顶
+                    {m.inbox_pinned()}
                   </Badge>
                 ) : null}
-                <Badge variant={typeMeta.badgeVariant}>{typeMeta.label}</Badge>
+                <Badge variant={typeMeta.badgeVariant}>{typeMeta.label()}</Badge>
               </div>
               <DialogTitle>{notice.title}</DialogTitle>
               <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>{notice.publisherName ?? '系统'}</span>
+                <span>{notice.publisherName ?? m.inbox_publisher_system()}</span>
                 <span aria-hidden="true">·</span>
                 <time className="tabular-nums">
                   {notice.publishedAt ? formatDateTime(notice.publishedAt) : '—'}
@@ -56,7 +57,7 @@ export function NoticeReaderDialog({ notice, open, onOpenChange }: NoticeReaderD
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                关闭
+                {m.inbox_close()}
               </Button>
             </DialogFooter>
           </>
