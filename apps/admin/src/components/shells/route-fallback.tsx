@@ -1,5 +1,6 @@
 import { Main } from '@/components/layout/main'
 import { Skeleton } from '@/components/ui/skeleton'
+import { m } from '@/paraglide/messages.js'
 
 const SKELETON_ROWS = 10
 
@@ -11,7 +12,7 @@ const SKELETON_ROWS = 10
 export function RouteFallbackSkeleton() {
   return (
     <Main fluid className="flex flex-1 flex-col gap-4">
-      <div role="status" aria-label="正在加载页面" className="route-skeleton-in">
+      <div role="status" aria-label={m.route_loading()} className="route-skeleton-in">
         <div className="border-border bg-card overflow-hidden rounded-xl border">
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
             <Skeleton className="h-8 w-full max-w-56" />

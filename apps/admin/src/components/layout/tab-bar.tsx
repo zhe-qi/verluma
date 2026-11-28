@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { resolveTabMeta } from '@/lib/route-tabs'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { useTabsStore } from '@/stores/tabs-store'
 import { useNavigate } from '@tanstack/react-router'
 import {
@@ -173,8 +174,8 @@ export function TabBar() {
             size="icon-xs"
             className="shrink-0"
             disabled={!scrollState.canLeft}
-            title="向左滚动标签"
-            aria-label="向左滚动标签"
+            title={m.tab_scroll_left()}
+            aria-label={m.tab_scroll_left()}
             onClick={() => handleScrollBy(-1)}
           >
             <ChevronLeft className="size-3.5" />
@@ -197,7 +198,7 @@ export function TabBar() {
           <div
             ref={listRef}
             role="tablist"
-            aria-label="已打开页面标签"
+            aria-label={m.tab_list_label()}
             onScroll={syncScrollState}
             className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1"
           >
@@ -231,7 +232,7 @@ export function TabBar() {
                     tab.key !== '/' && (
                       <button
                         type="button"
-                        aria-label={`取消固定${tab.title}`}
+                        aria-label={m.tab_unpin_named({ title: tab.title })}
                         onClick={(event) => {
                           event.stopPropagation()
                           togglePinTab(tab.key)
@@ -244,7 +245,7 @@ export function TabBar() {
                   ) : (
                     <button
                       type="button"
-                      aria-label={`关闭${tab.title}标签`}
+                      aria-label={m.tab_close_named({ title: tab.title })}
                       onClick={(event) => {
                         event.stopPropagation()
                         handleCloseTab(tab.key)
@@ -275,8 +276,8 @@ export function TabBar() {
             size="icon-xs"
             className="shrink-0"
             disabled={!scrollState.canRight}
-            title="向右滚动标签"
-            aria-label="向右滚动标签"
+            title={m.tab_scroll_right()}
+            aria-label={m.tab_scroll_right()}
             onClick={() => handleScrollBy(1)}
           >
             <ChevronRight className="size-3.5" />
@@ -290,8 +291,8 @@ export function TabBar() {
           variant="ghost"
           size="icon"
           className="size-7"
-          title="刷新当前标签页"
-          aria-label="刷新当前标签页"
+          title={m.tab_refresh()}
+          aria-label={m.tab_refresh()}
           onClick={() => refreshTab(activeKey)}
         >
           <RefreshCw className="size-3.5" />
@@ -305,8 +306,8 @@ export function TabBar() {
                 variant="ghost"
                 size="icon"
                 className="size-7"
-                title="标签页操作"
-                aria-label="标签页操作"
+                title={m.tab_actions()}
+                aria-label={m.tab_actions()}
               />
             }
           >
@@ -315,36 +316,36 @@ export function TabBar() {
           <DropdownMenuContent align="end" className="w-44">
             <DropdownMenuItem onClick={() => refreshTab(activeKey)}>
               <RefreshCw />
-              刷新当前页
+              {m.tab_refresh_current()}
             </DropdownMenuItem>
             {activeTab && activeTab.key !== '/' && (
               <DropdownMenuItem onClick={() => togglePinTab(activeTab.key)}>
                 {activeTab.pinned ? <PinOff /> : <Pin />}
-                {activeTab.pinned ? '取消固定标签' : '固定当前标签'}
+                {activeTab.pinned ? m.tab_unpin() : m.tab_pin()}
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!hasClosableLeft} onClick={() => closeLeftTabs(activeKey)}>
               <ArrowLeftToLine />
-              关闭左侧标签
+              {m.tab_close_left()}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!hasClosableRight}
               onClick={() => closeRightTabs(activeKey)}
             >
               <ArrowRightToLine />
-              关闭右侧标签
+              {m.tab_close_right()}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!hasClosableOther}
               onClick={() => closeOtherTabs(activeKey)}
             >
               <X />
-              关闭其他标签
+              {m.tab_close_others()}
             </DropdownMenuItem>
             <DropdownMenuItem disabled={!hasAnyClosable} onClick={handleCloseAll}>
               <XCircle />
-              关闭全部标签
+              {m.tab_close_all()}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

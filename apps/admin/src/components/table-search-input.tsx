@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Search, X } from 'lucide-react'
 
 interface TableSearchInputProps {
@@ -16,7 +17,7 @@ interface TableSearchInputProps {
 export function TableSearchInput({
   value,
   onChange,
-  placeholder = '搜索...',
+  placeholder = m.table_search_placeholder(),
   className,
 }: TableSearchInputProps) {
   return (
@@ -35,7 +36,7 @@ export function TableSearchInput({
           variant="ghost"
           size="icon-xs"
           className="text-muted-foreground hover:text-foreground absolute end-1 top-1/2 -translate-y-1/2"
-          aria-label="清空搜索"
+          aria-label={m.search_clear()}
           onClick={() => onChange('')}
         >
           <X />

@@ -9,6 +9,7 @@ export default defineConfig({
     },
   },
   test: {
+    globalSetup: './apps/admin/vitest.setup.ts',
     exclude: [...configDefaults.exclude, 'apps/admin/src/**/*.browser.test.{ts,tsx}'],
     include: [
       'libs/*/src/**/*.test.ts',

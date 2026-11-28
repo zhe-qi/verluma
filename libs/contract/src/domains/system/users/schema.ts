@@ -30,6 +30,7 @@ export const AdminUserSchema = z.object({
   email: userFields.email,
   username: nullableField(userFields.username),
   departmentId: nullableField(userFields.departmentId),
+  departmentCode: CodeKeySchema.nullable().meta({ description: '所属部门编码' }),
   departmentName: z.string().max(100).nullable().meta({ description: '所属部门名称' }),
   status: userFields.status,
   isSuperAdmin: z.boolean().meta({ description: '是否为超级管理员' }),

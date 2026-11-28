@@ -1,3 +1,4 @@
+import { m } from '@/paraglide/messages.js'
 import type { ReactElement } from 'react'
 
 /** 纠错等级 M 的格式信息取值（二进制 00）。 */
@@ -618,7 +619,7 @@ export function QrCodeSvg({
   value,
   size = 180,
   className,
-  title = '两步验证二维码',
+  title = m.qr_code_title(),
 }: QrCodeSvgProps): ReactElement {
   const matrix = encodeQrMatrix(value)
   const modules = matrix.length

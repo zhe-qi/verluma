@@ -60,6 +60,7 @@ export const listUsersRepo = Effect.fnUntraced(function* (
     d
       .select({
         user: users,
+        departmentCode: departments.code,
         departmentName: departments.name,
         totalCount: windowTotalCountSql(),
       })
@@ -76,7 +77,11 @@ export const listUsersRepo = Effect.fnUntraced(function* (
 
   const { rows, total } = yield* resolveWindowPage(
     rawEntries.map((entry) => ({
-      row: { user: toDomainUser(entry.user), departmentName: entry.departmentName },
+      row: {
+        user: toDomainUser(entry.user),
+        departmentCode: entry.departmentCode,
+        departmentName: entry.departmentName,
+      },
       totalCount: entry.totalCount,
     })),
     input.page,
@@ -178,6 +183,7 @@ export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
     d
       .select({
         user: users,
+        departmentCode: departments.code,
         departmentName: departments.name,
       })
       .from(users)
@@ -207,6 +213,7 @@ export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readon
     d
       .select({
         user: users,
+        departmentCode: departments.code,
         departmentName: departments.name,
       })
       .from(users)

@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Loader2 } from 'lucide-react'
 
 type ConfirmDialogProps = {
@@ -49,7 +50,9 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         </AlertDialogHeader>
         {children}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={isLoading}>{cancelBtnText ?? '取消'}</AlertDialogCancel>
+          <AlertDialogCancel disabled={isLoading}>
+            {cancelBtnText ?? m.common_cancel()}
+          </AlertDialogCancel>
           <Button
             type={form ? 'submit' : 'button'}
             form={form}
@@ -58,7 +61,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
             disabled={disabled || isLoading}
           >
             {isLoading ? <Loader2 className="motion-safe:animate-spin" /> : null}
-            {confirmText ?? '确认'}
+            {confirmText ?? m.common_confirm()}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

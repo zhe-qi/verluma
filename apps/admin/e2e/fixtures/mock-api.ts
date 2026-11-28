@@ -1,5 +1,11 @@
 import { type Page } from '@playwright/test'
 
+import type {
+  DashboardAuditStatsOutput,
+  DashboardOpsStatsOutput,
+  DashboardOverviewOutput,
+} from '@verluma/contract'
+
 export type MockRole = 'admin' | 'member'
 
 const ADMIN_PROFILE = {
@@ -51,6 +57,88 @@ const MEMBER_PROFILE = {
   isSuperAdmin: false,
 }
 
+const dashboardOverview = {
+  range: '30d',
+  generatedAt: '2026-11-25T12:00:00Z',
+  kpis: [
+    {
+      key: 'operations',
+      label: '管理操作',
+      value: '5',
+      numericValue: 5,
+      delta: 0,
+      deltaUnit: 'percent',
+      hint: '审计日志记录的管理操作总量',
+      spark: [2, 3],
+    },
+    {
+      key: 'loginSuccessRate',
+      label: '登录成功率',
+      value: '100%',
+      numericValue: 100,
+      delta: 0,
+      deltaUnit: 'points',
+      hint: '登录成功次数占登录尝试的比例',
+      spark: [100, 100],
+    },
+  ],
+  trend: {
+    totalOperations: 5,
+    totalLogins: 2,
+    delta: 0,
+    granularity: 'day',
+    footnote: '按日统计',
+    points: [],
+  },
+  clientDistribution: { total: 2, items: [] },
+  moduleActivity: { total: 5, topShare: 0, items: [] },
+  recentActivities: [],
+} satisfies DashboardOverviewOutput
+
+const dashboardAudit = {
+  ...dashboardOverview,
+  kpis: [
+    {
+      key: 'activeUsers',
+      label: '活跃用户',
+      value: '124',
+      numericValue: 124,
+      delta: 0,
+      deltaUnit: 'percent',
+      hint: '当前周期去重登录用户与在线会话',
+      spark: [60, 64],
+    },
+    { ...dashboardOverview.kpis[0], value: '76', numericValue: 76, spark: [35, 41] },
+    { ...dashboardOverview.kpis[1], value: '96.5%', numericValue: 96.5, spark: [96, 97] },
+  ],
+  trend: { ...dashboardOverview.trend, totalOperations: 76, totalLogins: 200 },
+  clientDistribution: { ...dashboardOverview.clientDistribution, total: 200 },
+  moduleActivity: { ...dashboardOverview.moduleActivity, total: 76 },
+  loginSecurity: { current: 96.5, previous: 96.5 },
+} satisfies DashboardAuditStatsOutput
+
+const dashboardOps = {
+  range: dashboardOverview.range,
+  generatedAt: dashboardOverview.generatedAt,
+  asyncHealthKpi: {
+    key: 'asyncHealthRate',
+    label: '异步任务健康度',
+    value: '98.7%',
+    numericValue: 98.7,
+    delta: 0,
+    deltaUnit: 'points',
+    hint: '回调、导出与导入任务的成功占比',
+    spark: [98, 99.4],
+  },
+  healthRadar: [
+    { key: 'webhook_reliability', axis: '回调成功率', current: 100, baseline: 100 },
+    { key: 'export_stability', axis: '导出稳定性', current: 98, baseline: 98 },
+    { key: 'import_pass_rate', axis: '导入通过率', current: 98.1, baseline: 98.1 },
+    { key: 'account_activation', axis: '账号启用率', current: 100, baseline: 95 },
+    { key: 'notice_reach', axis: '通知触达率', current: 100, baseline: 85 },
+  ],
+} satisfies DashboardOpsStatsOutput
+
 /**
  * 为 Smoke E2E 挂载可控的 Better Auth + oRPC + SSE 响应桩（当未设置 `E2E_BASE_URL` 时启用）。
  */
@@ -68,6 +156,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       description: '系统内通用的启用/禁用状态字典',
       status: 'active',
       sortOrder: 1,
+      isPublic: false,
       createdAt: '2026-11-25T00:00:00Z',
       updatedAt: '2026-11-25T00:00:00Z',
     },
@@ -214,6 +303,21 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
+    if (path === 'dashboard/overview') {
+      await ok(dashboardOverview)
+      return
+    }
+
+    if (path === 'dashboard/auditStats') {
+      await ok(dashboardAudit)
+      return
+    }
+
+    if (path === 'dashboard/opsStats') {
+      await ok(dashboardOps)
+      return
+    }
+
     if (path === 'dicts/list') {
       await ok({
         items: dictItems,
@@ -256,6 +360,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
         description: null,
         status: 'active',
         sortOrder: 10,
+        isPublic: false,
         createdAt: '2026-11-25T00:00:00Z',
         updatedAt: '2026-11-25T00:00:00Z',
       }
@@ -344,6 +449,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
             email: ADMIN_PROFILE.user.email,
             username: ADMIN_PROFILE.user.username,
             departmentId: ADMIN_PROFILE.department.id,
+            departmentCode: ADMIN_PROFILE.department.code,
             departmentName: ADMIN_PROFILE.department.name,
             status: 'active',
             isSuperAdmin: true,

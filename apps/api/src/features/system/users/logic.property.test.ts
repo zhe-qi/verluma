@@ -38,6 +38,7 @@ const adminUserSourceArbitrary = fc.record({
     createdAt: instantArbitrary,
     updatedAt: instantArbitrary,
   }),
+  departmentCode: fc.option(fc.string(), { nil: null }),
   departmentName: fc.option(fc.string(), { nil: null }),
   roleBindings: fc.array(fc.record({ roleId: fc.uuid(), roleCode: fc.string() }), {
     maxLength: 10,
@@ -61,6 +62,7 @@ describe('users logic（property-based）', () => {
           email: source.user.email,
           username: source.user.username,
           departmentId: source.user.departmentId,
+          departmentCode: source.departmentCode,
           departmentName: source.departmentName,
           status: source.user.status,
           isSuperAdmin: source.user.isSuperAdmin,

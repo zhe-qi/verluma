@@ -3,9 +3,8 @@ import { defineConfig, mergeConfig } from 'vitest/config'
 
 import viteConfig from './vite.config.ts'
 
-export default mergeConfig(
-  viteConfig,
-  defineConfig({
+export default defineConfig((env) =>
+  mergeConfig(viteConfig(env), {
     test: {
       update: 'none',
       reporters: ['default', ['@vitest/ui/reporter', { singleFile: true }]],

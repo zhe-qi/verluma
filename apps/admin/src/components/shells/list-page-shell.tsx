@@ -17,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import { useLayout } from '@/context/layout-provider'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { AlertCircle, Inbox, ListFilter, RefreshCw, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
@@ -88,7 +89,7 @@ const SKELETON_ROWS = 10
 
 function TableSkeleton() {
   return (
-    <div data-testid="list-skeleton" role="status" aria-label="正在加载列表">
+    <div data-testid="list-skeleton" role="status" aria-label={m.list_loading()}>
       <div className="bg-muted/40 flex h-10 items-center gap-6 border-b px-4">
         <Skeleton className="h-3 w-24" />
         <Skeleton className="hidden h-3 w-32 sm:block" />
@@ -145,11 +146,11 @@ export function ListPageShell({
   isLoading = false,
   isRefreshing = false,
   isError = false,
-  errorMessage = '数据加载失败，请稍后重试',
+  errorMessage = m.list_error_message(),
   onRetry,
   isEmpty = false,
-  emptyTitle = '暂无数据',
-  emptyDescription = '当前条件下没有匹配的记录，可尝试调整筛选条件或新建记录。',
+  emptyTitle = m.list_empty_title(),
+  emptyDescription = m.list_empty_description(),
   pagination,
   children,
 }: ListPageShellProps) {
@@ -193,10 +194,10 @@ export function ListPageShell({
                     <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>
                       <PopoverTrigger
                         render={<Button type="button" variant="outline" />}
-                        title="展开进阶筛选"
+                        title={m.filter_open_advanced()}
                       >
                         <ListFilter className="size-4" />
-                        筛选
+                        {m.filter_label()}
                         {filterCount > 0 ? (
                           <span className="bg-foreground text-background inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
                             {filterCount}
@@ -205,8 +206,10 @@ export function ListPageShell({
                       </PopoverTrigger>
                       <PopoverContent align="start" className="w-[min(90vw,20rem)]">
                         <div className="border-border flex items-center justify-between border-b pb-2.5">
-                          <p className="text-sm font-medium">筛选条件</p>
-                          <span className="text-muted-foreground text-xs">立即生效</span>
+                          <p className="text-sm font-medium">{m.filter_conditions()}</p>
+                          <span className="text-muted-foreground text-xs">
+                            {m.filter_applies_immediately()}
+                          </span>
                         </div>
                         <div className="space-y-3">{filterPanel}</div>
                         <div className="border-border flex items-center justify-between border-t pt-2.5">
@@ -217,10 +220,10 @@ export function ListPageShell({
                             disabled={!onResetFilters || filterCount === 0}
                             onClick={onResetFilters}
                           >
-                            清空
+                            {m.filter_clear()}
                           </Button>
                           <Button type="button" size="sm" onClick={() => setFilterPanelOpen(false)}>
-                            完成
+                            {m.filter_done()}
                           </Button>
                         </div>
                       </PopoverContent>
@@ -234,13 +237,13 @@ export function ListPageShell({
 
               {hasChips ? (
                 <div className="border-border flex flex-wrap items-center gap-1.5 border-t pt-2.5">
-                  <span className="text-muted-foreground me-1 text-xs">已选</span>
+                  <span className="text-muted-foreground me-1 text-xs">{m.filter_selected()}</span>
                   {filterChips?.map((chip) => (
                     <button
                       key={chip.key}
                       type="button"
                       onClick={chip.onRemove}
-                      aria-label={`移除筛选：${chip.label}`}
+                      aria-label={m.filter_remove_named({ label: chip.label })}
                       className="border-border bg-muted/50 text-foreground hover:bg-muted focus-visible:border-ring focus-visible:ring-ring/50 inline-flex h-6 items-center gap-1 rounded-full border ps-2.5 pe-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3"
                     >
                       {chip.label}
@@ -255,7 +258,7 @@ export function ListPageShell({
                       className="text-muted-foreground h-6 px-1"
                       onClick={onResetFilters}
                     >
-                      清空筛选
+                      {m.filter_clear_all()}
                     </Button>
                   ) : null}
                 </div>
@@ -278,13 +281,13 @@ export function ListPageShell({
                   <AlertCircle className="size-5" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-foreground text-sm font-medium">加载失败</p>
+                  <p className="text-foreground text-sm font-medium">{m.list_load_failed()}</p>
                   <p className="text-muted-foreground text-xs">{errorMessage}</p>
                 </div>
                 {onRetry && (
                   <Button variant="outline" size="sm" onClick={onRetry}>
                     <RefreshCw className="size-3.5" />
-                    重新加载
+                    {m.list_reload()}
                   </Button>
                 )}
               </div>
@@ -320,22 +323,18 @@ export function ListPageShell({
               )}
             >
               <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-                <span>
-                  共{' '}
-                  <span className="text-foreground font-medium tabular-nums">
-                    {pagination.total}
-                  </span>{' '}
-                  条
+                <span className="tabular-nums">
+                  {m.list_pagination_total({ total: pagination.total })}
                 </span>
                 <span className="tabular-nums">
-                  第 {rangeStart}-{rangeEnd} 条
+                  {m.list_pagination_range({ start: rangeStart, end: rangeEnd })}
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 sm:justify-end">
                 {pagination.onPageSizeChange ? (
                   <div className="text-muted-foreground flex items-center gap-2 text-xs">
-                    <span>每页</span>
+                    <span>{m.list_pagination_per_page()}</span>
                     <Combobox
                       value={String(pagination.pageSize)}
                       onValueChange={(nextValue) => {
@@ -347,10 +346,10 @@ export function ListPageShell({
                       }))}
                       size="sm"
                       className="w-[4.25rem]"
-                      aria-label="每页条数"
-                      emptyMessage="无匹配条数"
+                      aria-label={m.list_pagination_page_size()}
+                      emptyMessage={m.list_pagination_page_size_empty()}
                     />
-                    <span>条</span>
+                    <span>{m.list_pagination_rows_unit()}</span>
                   </div>
                 ) : null}
 
@@ -374,7 +373,7 @@ export function ListPageShell({
                         <PaginationItem key={`page-${item}`}>
                           <PaginationLink
                             isActive={item === pagination.page}
-                            aria-label={`第 ${item} 页`}
+                            aria-label={m.list_pagination_page_named({ page: item })}
                             onClick={() => pagination.onPageChange(item)}
                           >
                             {item}

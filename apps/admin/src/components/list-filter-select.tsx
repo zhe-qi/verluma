@@ -1,5 +1,6 @@
 import { Combobox } from '@/components/ui/combobox'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 
 interface ListFilterOption<TValue extends string> {
   readonly value: TValue
@@ -30,7 +31,7 @@ export function ListFilterSelect<TValue extends string>({
   value,
   onValueChange,
   options,
-  allLabel = '全部',
+  allLabel = m.filter_all(),
   className,
   searchable = false,
   onSearchChange,

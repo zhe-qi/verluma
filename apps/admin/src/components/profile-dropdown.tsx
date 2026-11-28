@@ -12,13 +12,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import useDialogState from '@/hooks/use-dialog-state'
+import { displayUserName } from '@/lib/preset-labels'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { Link } from '@tanstack/react-router'
 
 export function ProfileDropdown() {
   const [open, setOpen] = useDialogState()
   const user = useAuthStore((state) => state.auth.user)
-  const displayName = user?.name ?? '未登录'
+  const displayName = user ? displayUserName(user) : m.user_signed_out()
   const displayAccount = user?.username ? `@${user.username}` : ''
   const initials = displayName.slice(0, 2).toUpperCase()
 
@@ -47,13 +49,13 @@ export function ProfileDropdown() {
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuItem render={<Link to="/settings" />}>
-              偏好设置与账号信息
+              {m.user_menu_account()}
               <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onClick={() => setOpen(true)}>
-            退出登录
+            {m.user_menu_sign_out()}
             <DropdownMenuShortcut className="text-current">⇧⌘Q</DropdownMenuShortcut>
           </DropdownMenuItem>
         </DropdownMenuContent>

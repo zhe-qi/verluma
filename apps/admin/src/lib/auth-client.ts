@@ -1,4 +1,5 @@
 import { API_BASE_URL, buildApiUrl } from '@/lib/api-base'
+import { m } from '@/paraglide/messages.js'
 import { passkeyClient } from '@better-auth/passkey/client'
 import capWasmUrl from '@cap.js/wasm/browser/cap_wasm_bg.wasm?url'
 import hashwxWasmUrl from '@cap.js/wasm/browser/hashwx.wasm?url'
@@ -63,7 +64,7 @@ export async function solveLoginCaptcha(): Promise<CaptchaSolveResult> {
     credentials: 'include',
   })
   if (!res.ok) {
-    throw new Error(`获取人机验证配置失败（HTTP ${res.status}）`)
+    throw new Error(m.login_captcha_config_failed({ status: res.status }))
   }
   const probe = (await res.json()) as CaptchaProviderProbe
   if (probe.provider !== 'cap') {
@@ -72,20 +73,19 @@ export async function solveLoginCaptcha(): Promise<CaptchaSolveResult> {
 
   await ensureCapWidgetReady()
   if (typeof window.Cap !== 'function') {
-    throw new Error('人机验证组件加载失败，请刷新重试')
+    throw new Error(m.login_captcha_load_failed())
   }
 
   const solver = new window.Cap({ apiEndpoint: buildApiUrl('/api/auth/captcha/') })
   const result = await solver.solve()
   if (!result.success || result.token.length === 0) {
-    throw new Error('人机验证未通过，请重试')
+    throw new Error(m.login_captcha_failed())
   }
   return { token: result.token, provider: 'cap' }
 }
 
 export interface DevQuickAccount {
-  readonly label: string
-  readonly roleDesc: string
+  readonly roleDesc: () => string
   readonly username: string
   readonly password: string
 }
@@ -93,14 +93,12 @@ export interface DevQuickAccount {
 /** 仅在非生产环境展示的快速填入测试账号（对应 `libs/db/src/seed.ts` 演示账号） */
 export const DEV_QUICK_ACCOUNTS: readonly DevQuickAccount[] = [
   {
-    label: '系统超管',
-    roleDesc: '全部权限 · 全量数据',
+    roleDesc: m.login_admin_access,
     username: 'admin',
     password: 'VerlumaAdmin!2026',
   },
   {
-    label: '普通成员',
-    roleDesc: '只读基础配置 · 仅本人数据',
+    roleDesc: m.login_member_access,
     username: 'member',
     password: 'VerlumaMember!2026',
   },

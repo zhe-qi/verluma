@@ -162,7 +162,8 @@ export const listUsers = Effect.fn('users.list')(function* (input: ListUsersInpu
     items: rows.map((entry) =>
       toAdminUser({
         user: entry.user,
-        departmentName: entry.departmentName ?? null,
+        departmentCode: entry.departmentCode,
+        departmentName: entry.departmentName,
         roleBindings: bindingsByUser.get(entry.user.id) ?? [],
       }),
     ),

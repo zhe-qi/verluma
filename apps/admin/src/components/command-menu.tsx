@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/command'
 import { useSearch } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
+import { m } from '@/paraglide/messages.js'
 import { useNavigate } from '@tanstack/react-router'
 import { Laptop, Moon, Sun } from 'lucide-react'
 import { useState } from 'react'
@@ -41,13 +42,13 @@ export function CommandMenu() {
       modal
       open={open}
       onOpenChange={handleOpenChange}
-      title="快捷搜索"
-      description="搜索页面或执行操作指令"
+      title={m.command_title()}
+      description={m.command_description()}
     >
       <Command value={selectedValue} onValueChange={setSelectedValue}>
-        <CommandInput placeholder="搜索页面或输入指令..." />
+        <CommandInput placeholder={m.command_input_placeholder()} />
         <CommandList onMouseLeave={() => setSelectedValue(EMPTY_SELECTION)}>
-          <CommandEmpty>未找到匹配的页面或命令。</CommandEmpty>
+          <CommandEmpty>{m.command_empty()}</CommandEmpty>
           {sidebarData.navGroups.map((group) => (
             <CommandGroup key={group.title} heading={group.title}>
               {group.items.map((navItem) => {
@@ -86,24 +87,27 @@ export function CommandMenu() {
             </CommandGroup>
           ))}
           <CommandSeparator />
-          <CommandGroup heading="外观主题">
+          <CommandGroup heading={m.command_group_appearance()}>
             <CommandItem
-              value="浅色模式 light"
+              value={`${m.theme_light()} light`}
               onSelect={() => runCommand(() => setTheme('light'))}
             >
               <Sun />
-              <span>浅色模式</span>
-            </CommandItem>
-            <CommandItem value="深色模式 dark" onSelect={() => runCommand(() => setTheme('dark'))}>
-              <Moon />
-              <span>深色模式</span>
+              <span>{m.theme_light()}</span>
             </CommandItem>
             <CommandItem
-              value="跟随系统 system"
+              value={`${m.theme_dark()} dark`}
+              onSelect={() => runCommand(() => setTheme('dark'))}
+            >
+              <Moon />
+              <span>{m.theme_dark()}</span>
+            </CommandItem>
+            <CommandItem
+              value={`${m.theme_system()} system`}
               onSelect={() => runCommand(() => setTheme('system'))}
             >
               <Laptop />
-              <span>跟随系统</span>
+              <span>{m.theme_system()}</span>
             </CommandItem>
           </CommandGroup>
         </CommandList>

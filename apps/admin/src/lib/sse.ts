@@ -1,5 +1,6 @@
 import { buildApiUrl } from '@/lib/api-base'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { useQueryClient } from '@tanstack/react-query'
@@ -62,11 +63,14 @@ export function useAdminSseStream(): void {
         const payload = JSON.parse(event.data) as ExportCompletedPayload
         void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
         const label = payload.filename ?? payload.jobType ?? payload.jobId
-        const rowInfo = typeof payload.rowCount === 'number' ? `（共 ${payload.rowCount} 条）` : ''
-        toast.success(`导出任务已完成：${label}${rowInfo}`, {
-          description: `任务编号：${payload.jobId}`,
+        const rowInfo =
+          typeof payload.rowCount === 'number'
+            ? m.export_row_count({ count: payload.rowCount })
+            : ''
+        toast.success(m.export_finished({ label, rowInfo }), {
+          description: m.task_number({ id: payload.jobId }),
           action: {
-            label: '立即下载',
+            label: m.download_now(),
             onClick: () => {
               void orpcClient.exports
                 .presignDownload({ id: payload.jobId })
@@ -74,7 +78,7 @@ export function useAdminSseStream(): void {
                   window.open(res.downloadUrl, '_blank', 'noopener,noreferrer')
                 })
                 .catch(() => {
-                  toast.error('获取下载链接失败，请前往导出中心重试')
+                  toast.error(m.download_url_failed())
                 })
             },
           },
@@ -86,7 +90,7 @@ export function useAdminSseStream(): void {
 
     const onExportFailed = () => {
       void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
-      toast.error('异步导出任务执行失败，请前往导出中心查看原因')
+      toast.error(m.export_async_failed())
     }
 
     const invalidateImportQueries = (jobType?: string) => {
@@ -102,14 +106,16 @@ export function useAdminSseStream(): void {
         invalidateImportQueries(payload.jobType)
         const failedRows = typeof payload.failedRows === 'number' ? payload.failedRows : 0
         const totalInfo =
-          typeof payload.totalRows === 'number' ? `（共 ${payload.totalRows} 行）` : ''
+          typeof payload.totalRows === 'number'
+            ? m.import_row_count({ count: payload.totalRows })
+            : ''
         if (failedRows > 0) {
-          toast.warning(`批量导入任务已完成${totalInfo}，其中 ${failedRows} 行导入失败`, {
-            description: '可前往导入中心下载错误行报告并修正后重新导入。',
+          toast.warning(m.import_partial({ totalInfo, failedRows }), {
+            description: m.import_report_hint(),
           })
         } else {
-          toast.success(`批量导入任务已完成${totalInfo}`, {
-            description: `任务编号：${payload.jobId}`,
+          toast.success(m.import_finished({ totalInfo }), {
+            description: m.task_number({ id: payload.jobId }),
           })
         }
       } catch {
@@ -127,7 +133,7 @@ export function useAdminSseStream(): void {
         jobType = undefined
       }
       invalidateImportQueries(jobType)
-      toast.error('批量导入任务执行失败，请前往导入中心查看原因')
+      toast.error(m.import_failed_hint())
     }
     // #endregion template:import-export
 
@@ -153,9 +159,9 @@ export function useAdminSseStream(): void {
       void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
       try {
         const payload = JSON.parse(event.data) as NoticePublishedPayload
-        toast.info(payload.title ? `新系统公告：${payload.title}` : '收到新的系统公告')
+        toast.info(payload.title ? m.notice_named({ title: payload.title }) : m.notice_received())
       } catch {
-        toast.info('收到新的系统公告')
+        toast.info(m.notice_received())
       }
     }
 
@@ -168,7 +174,7 @@ export function useAdminSseStream(): void {
       useAuthStore.getState().auth.reset()
       useTabsStore.getState().reset()
       queryClient.clear()
-      toast.error('当前会话已被下线，请重新登录')
+      toast.error(m.session_revoked())
     }
 
     const onError = () => {

@@ -1,6 +1,7 @@
 import { Label } from '@/components/ui/label'
 import { Slot } from '@/components/ui/slot'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import type { AnyFieldApi } from '@tanstack/react-form'
 import * as React from 'react'
 
@@ -66,7 +67,7 @@ function readErrorMessage(errors: readonly unknown[]): string | undefined {
   ) {
     return first.message
   }
-  return first === null || first === undefined ? undefined : '字段校验失败'
+  return first === null || first === undefined ? undefined : m.form_validation_failed()
 }
 
 function useClearServerError(field: AnyFieldApi): void {

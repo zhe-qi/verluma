@@ -6,6 +6,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { useSiteName } from '@/lib/startup-config'
+import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
 
 export function AppTitle() {
@@ -24,7 +25,7 @@ export function AppTitle() {
           <Logo className="size-9" />
           <div className="grid flex-1 text-start text-sm leading-tight">
             <span className="truncate font-semibold">{siteName}</span>
-            <span className="text-muted-foreground truncate text-xs">企业级全栈底座</span>
+            <span className="text-muted-foreground truncate text-xs">{m.app_tagline()}</span>
           </div>
         </SidebarMenuButton>
       </SidebarMenuItem>

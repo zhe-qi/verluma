@@ -110,13 +110,13 @@ index e42c9ff..2db4bd9 100644
            permission: 'audit:read',
          },
 -        {
--          title: '导入导出',
+-          title: m.nav_exports(),
 -          url: '/system/exports',
 -          icon: Download,
 -          permission: 'export:read',
 -        },
          {
-           title: '通知公告',
+           title: m.nav_notices(),
            url: '/system/notices',
 diff --git a/apps/admin/src/features/dashboard/dashboard-panels.tsx b/apps/admin/src/features/dashboard/dashboard-panels.tsx
 index 3d4311d..9e1ed08 100644
@@ -203,7 +203,7 @@ index f17e26d..5babf96 100644
 -                onClick={() => void navigate({ to: '/system/exports', search: { tab: 'imports' } })}
 -              >
 -                <Upload className="size-4" />
--                批量导入
+-                {m.users_batch_import()}
 -              </Button>
 -            </Can>
              <Can permission="user:write">
@@ -228,10 +228,11 @@ diff --git a/apps/admin/src/lib/sse.ts b/apps/admin/src/lib/sse.ts
 index 79484eb..931ad34 100644
 --- a/apps/admin/src/lib/sse.ts
 +++ b/apps/admin/src/lib/sse.ts
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,6 @@
  import { buildApiUrl } from '@/lib/api-base'
 -import { orpc, orpcClient } from '@/lib/orpc'
 +import { orpc } from '@/lib/orpc'
+ import { m } from '@/paraglide/messages.js'
  import { isSigningOut, useAuthStore } from '@/stores/auth-store'
  import { useTabsStore } from '@/stores/tabs-store'
  import { useQueryClient } from '@tanstack/react-query'
@@ -1526,7 +1527,7 @@ index e2ef279..e5e9da5 100644
 -        version: 6.9.0
        drizzle-orm:
          specifier: 'catalog:'
-         version: 1.0.0-rc.6(@effect/sql-pg@4.1.5(effect@4.1.5))(@electric-sql/pglite@0.6.0)(@opentelemetry/api@1.9.1)(effect@4.1.5)(postgres@4.1.1)(zod@4.6.7)
+         version: 1.0.0-rc.6(@effect/sql-pg@4.1.5(effect@4.1.5))(@electric-sql/pglite@0.6.0)(@opentelemetry/api@1.9.1)(effect@4.1.5)(postgres@4.1.1)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
        effect:
          specifier: 'catalog:'
          version: 4.1.5
@@ -1701,12 +1702,53 @@ diff --git a/libs/db/src/schema/enums.comments.ts b/libs/db/src/schema/enums.com
 diff --git a/apps/admin/e2e/smoke.spec.ts b/apps/admin/e2e/smoke.spec.ts
 --- a/apps/admin/e2e/smoke.spec.ts
 +++ b/apps/admin/e2e/smoke.spec.ts
-@@ -11,7 +11,7 @@
-     await expect(page.getByText('数据字典总数')).toBeVisible()
-     await expect(page.getByText('系统参数配置')).toBeVisible()
-     await expect(page.getByText('活跃在线会话')).toBeVisible()
--    await expect(page.getByText('异步导出任务')).toBeVisible()
+@@ -80,6 +80,7 @@
+         return expect(displayedValue).toBeVisible()
+       }),
+     )
 +    await expect(page.getByRole('link', { name: '导入导出' })).toHaveCount(0)
    })
  
    test('2. 黄金 CRUD 创建与 400 表单字段精准回填', async ({ page }) => {
+diff --git a/apps/admin/messages/en.json b/apps/admin/messages/en.json
+--- a/apps/admin/messages/en.json
++++ b/apps/admin/messages/en.json
+@@ -84,7 +84,7 @@
+   "dashboard_kpi_active_users": "Active users",
+   "dashboard_kpi_active_users_hint": "Unique signed-in users and online sessions this period",
+   "dashboard_kpi_async_health": "Background task health",
+-  "dashboard_kpi_async_health_hint": "Share of successful callbacks, exports, and imports",
++  "dashboard_kpi_async_health_hint": "Share of successful callbacks",
+   "dashboard_kpi_operations": "Admin operations",
+   "dashboard_kpi_operations_hint": "Total admin operations recorded in the audit log",
+   "dashboard_kpi_sign_in_rate": "Sign-in success rate",
+diff --git a/apps/admin/messages/zh-CN.json b/apps/admin/messages/zh-CN.json
+--- a/apps/admin/messages/zh-CN.json
++++ b/apps/admin/messages/zh-CN.json
+@@ -84,7 +84,7 @@
+   "dashboard_kpi_active_users": "活跃用户",
+   "dashboard_kpi_active_users_hint": "当前周期去重登录用户与在线会话",
+   "dashboard_kpi_async_health": "异步任务健康度",
+-  "dashboard_kpi_async_health_hint": "回调、导出与导入任务的成功占比",
++  "dashboard_kpi_async_health_hint": "回调任务的成功占比",
+   "dashboard_kpi_operations": "管理操作",
+   "dashboard_kpi_operations_hint": "审计日志记录的管理操作总量",
+   "dashboard_kpi_sign_in_rate": "登录成功率",
+diff --git a/apps/admin/e2e/fixtures/mock-api.ts b/apps/admin/e2e/fixtures/mock-api.ts
+--- a/apps/admin/e2e/fixtures/mock-api.ts
++++ b/apps/admin/e2e/fixtures/mock-api.ts
+@@ -127,13 +127,11 @@
+     numericValue: 98.7,
+     delta: 0,
+     deltaUnit: 'points',
+-    hint: '回调、导出与导入任务的成功占比',
++    hint: '回调任务的成功占比',
+     spark: [98, 99.4],
+   },
+   healthRadar: [
+     { key: 'webhook_reliability', axis: '回调成功率', current: 100, baseline: 100 },
+-    { key: 'export_stability', axis: '导出稳定性', current: 98, baseline: 98 },
+-    { key: 'import_pass_rate', axis: '导入通过率', current: 98.1, baseline: 98.1 },
+     { key: 'account_activation', axis: '账号启用率', current: 100, baseline: 95 },
+     { key: 'notice_reach', axis: '通知触达率', current: 100, baseline: 85 },
+   ],

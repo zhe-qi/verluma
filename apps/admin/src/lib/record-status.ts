@@ -1,3 +1,5 @@
+import { m } from '@/paraglide/messages.js'
+
 import { RECORD_STATUSES, type RecordStatus } from '@verluma/contract'
 
 export const RECORD_STATUS_DICT_CODE = 'record_status'
@@ -7,8 +9,8 @@ export const RECORD_STATUS_DICT_CODE = 'record_status'
  * 供列表徽标与表单下拉共用，避免各页手抄「启用 / 停用 / 禁用」。
  */
 export const RECORD_STATUS_LABELS: Record<RecordStatus, string> = {
-  active: '启用',
-  disabled: '停用',
+  active: m.status_active(),
+  disabled: m.status_disabled(),
 }
 
 /** 表单下拉选项：直接由契约枚举投影，新增状态仅需扩展 `RECORD_STATUSES` 与标签映射。 */

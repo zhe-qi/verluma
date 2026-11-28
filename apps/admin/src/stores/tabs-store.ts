@@ -1,3 +1,4 @@
+import { m } from '@/paraglide/messages.js'
 import { create } from 'zustand'
 
 interface TabItem {
@@ -34,7 +35,7 @@ interface TabsState {
 const HOME_TAB: TabItem = {
   key: '/',
   href: '/',
-  title: '概览看板',
+  title: m.nav_overview(),
   routeId: '/_authenticated/',
   pinned: true,
   refreshVersion: 0,

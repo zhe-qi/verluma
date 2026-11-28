@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { CheckIcon, CopyIcon } from 'lucide-react'
 import * as React from 'react'
@@ -111,7 +112,7 @@ function CodeBlockCopyButton({
         data-copied={copied || undefined}
         variant={variant}
         size={size}
-        aria-label={copied ? '已复制' : '复制'}
+        aria-label={copied ? m.ui_copied() : m.ui_copy()}
         className={cn(className)}
         onClick={(event) => {
           onClick?.(event)
@@ -125,7 +126,7 @@ function CodeBlockCopyButton({
         {copied ? <CheckIcon /> : <CopyIcon />}
       </Button>
       <span aria-live="polite" className="sr-only">
-        {copied ? '已复制' : ''}
+        {copied ? m.ui_copied() : ''}
       </span>
     </>
   )

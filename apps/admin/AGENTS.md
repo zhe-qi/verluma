@@ -16,6 +16,6 @@
   - 优先复用 3 套透明骨架：`ListPageShell`、`DetailDrawerShell`、`DashboardShell`。
   - 严禁硬编码 `#hex` 颜色，统一使用 [theme.css](src/styles/theme.css) 的 OKLCH 语义令牌。
   - 数字、金额、ID 与时间统一使用 `tabular-nums` 与 [formatDateTime](src/lib/format-date.ts)。
-  - 全部界面文案、表单校验提示、空状态与错误提示一律使用**简体中文**。
+  - 管理台通过 Paraglide JS v2 输出静态界面文案。在 `messages/zh-CN.json` 维护简体中文原文，在 `messages/en.json` 同步英文与同名参数。接口返回的预置名称和契约默认错误按稳定键与原文匹配翻译，编辑表单、用户自定义内容和原始诊断保留原值。
   - 浮层（Dialog / Sheet / AlertDialog）一律 `initialFocus={false}`，禁止 `autoFocus`，不得在打开时默认聚焦输入框；由 `verluma/no-default-focus` 机械拦截。
 - **黄金样板**：新增业务模块优先参考 [src/features/_example/index.tsx](src/features/_example/index.tsx) 与 [src/features/system/audit-logs/index.tsx](src/features/system/audit-logs/index.tsx)。

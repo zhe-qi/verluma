@@ -21,6 +21,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { m } from '@/paraglide/messages.js'
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
 
@@ -75,7 +76,7 @@ export function NavGroup({ title, items, open, onOpenChange }: NavGroupViewProps
         <SidebarGroupLabel
           render={<CollapsibleTrigger />}
           className="group/label text-sidebar-foreground/60 h-9 w-full cursor-pointer justify-between text-xs font-medium tracking-wide"
-          aria-label={`折叠或展开${title}分组`}
+          aria-label={m.nav_group_toggle_named({ title })}
         >
           <span className="truncate">{title}</span>
           <ChevronRight className="size-3 shrink-0 opacity-40 transition-transform duration-200 group-data-panel-open/label:rotate-90 rtl:rotate-180" />

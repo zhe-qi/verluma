@@ -1,4 +1,6 @@
 import { orpcPublic } from '@/lib/orpc'
+import { displaySiteName } from '@/lib/preset-labels'
+import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 
 export const startupConfigQuery = orpcPublic.params.startup.queryOptions({
@@ -7,5 +9,5 @@ export const startupConfigQuery = orpcPublic.params.startup.queryOptions({
 
 export function useSiteName() {
   const { data } = useQuery(startupConfigQuery)
-  return data?.siteName ?? 'Verluma 管理控制台'
+  return displaySiteName(data?.siteName ?? m.app_title())
 }

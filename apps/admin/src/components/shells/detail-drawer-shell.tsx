@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { type ReactNode } from 'react'
 
@@ -41,7 +42,7 @@ export function DetailDrawerShell({
   contentClassName,
   isLoading = false,
   isError = false,
-  errorMessage = '详情加载失败',
+  errorMessage = m.detail_load_failed(),
   onRetry,
   footer,
   children,
@@ -76,7 +77,7 @@ export function DetailDrawerShell({
               {onRetry && (
                 <Button variant="outline" size="sm" onClick={onRetry}>
                   <RefreshCw className="size-3.5" />
-                  重试
+                  {m.common_retry()}
                 </Button>
               )}
             </div>

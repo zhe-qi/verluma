@@ -1,3 +1,5 @@
+import { m } from '@/paraglide/messages.js'
+
 import type { DataScopeType } from '@verluma/contract'
 
 /**
@@ -5,9 +7,9 @@ import type { DataScopeType } from '@verluma/contract'
  * 供角色配置与用户角色分配等页面复用，避免同一枚举在多个页面手抄漂移。
  */
 export const DATA_SCOPE_LABELS: Record<DataScopeType, string> = {
-  ALL: '全部数据',
-  DEPT_AND_CHILDREN: '本部门及下级部门',
-  DEPT_ONLY: '仅本部门',
-  CUSTOM: '自定义部门',
-  SELF_ONLY: '仅本人',
+  ALL: m.scope_all(),
+  DEPT_AND_CHILDREN: m.scope_department_tree(),
+  DEPT_ONLY: m.scope_department(),
+  CUSTOM: m.scope_custom(),
+  SELF_ONLY: m.scope_self(),
 }

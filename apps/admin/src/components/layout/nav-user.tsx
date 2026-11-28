@@ -16,6 +16,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import useDialogState from '@/hooks/use-dialog-state'
+import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
 import { ChevronsUpDown, LogOut, Settings } from 'lucide-react'
 
@@ -83,13 +84,13 @@ export function NavUser({ user }: NavUserProps) {
               <DropdownMenuGroup>
                 <DropdownMenuItem render={<Link to="/settings" preload={false} />}>
                   <Settings />
-                  偏好设置与账号信息
+                  {m.user_menu_account()}
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={() => setOpen(true)}>
                 <LogOut />
-                退出登录
+                {m.user_menu_sign_out()}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

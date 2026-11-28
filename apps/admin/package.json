@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "pnpm i18n:compile && tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b --noEmit",
+    "i18n:compile": "paraglide-js compile --project ./project.inlang --output-structure locale-modules",
+    "typecheck": "pnpm i18n:compile && tsc -b --noEmit",
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "test:browser:install": "playwright install --no-shell chromium",
     "test:e2e": "playwright test"
@@ -45,6 +46,7 @@
   },
   "devDependencies": {
     "@babel/core": "catalog:",
+    "@inlang/paraglide-js": "catalog:",
     "@playwright/test": "catalog:",
     "@rolldown/plugin-babel": "catalog:",
     "@tanstack/react-router-devtools": "catalog:",

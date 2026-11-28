@@ -64,13 +64,20 @@ const exclusivePaths = [
   'libs/contract/src/domains/system/exports/',
   'libs/contract/src/domains/system/imports/',
 ]
+const adminLocaleFiles = new Set([
+  'apps/admin/messages/en.json',
+  'apps/admin/messages/zh-CN.json',
+  'apps/admin/project.inlang/paraglide.config.ts',
+  'apps/admin/project.inlang/settings.json',
+  'apps/admin/vitest.setup.ts',
+])
 
 function isExclusive(file) {
   return exclusivePaths.some((path) => (path.endsWith('/') ? file.startsWith(path) : file === path))
 }
 
 function isProjectFile(file) {
-  if (rootFiles.has(file)) {
+  if (rootFiles.has(file) || adminLocaleFiles.has(file)) {
     return true
   }
   if (file === 'apps/admin/.env.example' || file === 'apps/admin/.gitignore') {
@@ -125,12 +132,13 @@ function gitFiles(args) {
 }
 
 async function sourceFiles() {
-  // 允许在工作树试生成新切片和 Turbo 任务配置，其他未跟踪配置、图片和数据文件不进入模板。
+  // 允许在工作树试生成新切片、Turbo 任务配置和管理台翻译，其他未跟踪配置、图片和数据文件不进入模板。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       file === 'turbo.json' ||
       file === '.github/workflows/ci.yml' ||
       file === 'docs/third-party-notices.md' ||
+      adminLocaleFiles.has(file) ||
       /^(?:(?:apps|libs)\/[^/]+\/src\/.+\.(?:ts|tsx)|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
         file,
       ),

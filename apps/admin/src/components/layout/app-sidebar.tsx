@@ -8,6 +8,8 @@ import {
   SidebarSeparator,
 } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
+import { displayUserName } from '@/lib/preset-labels'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useLocation } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
@@ -23,7 +25,7 @@ export function AppSidebar() {
   const currentUser = useAuthStore((state) => state.auth.user)
 
   const navUser: User = {
-    name: currentUser?.name ?? '加载中...',
+    name: currentUser ? displayUserName(currentUser) : m.common_loading(),
     username: currentUser?.username ?? null,
     avatarUrl: currentUser?.avatarUrl ?? '',
   }

@@ -1,3 +1,4 @@
+import { getLocale, overwriteGetLocale } from '@/paraglide/runtime.js'
 import { ORPCError } from '@orpc/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -65,5 +66,28 @@ describe('applyServerError', () => {
 
     handleServerError(new ORPCError('GATEWAY_TIMEOUT', { message: 'raw' }))
     expect(toastError).toHaveBeenLastCalledWith(INFRA_ERROR_CATALOG.GATEWAY_TIMEOUT.message)
+  })
+
+  it('英文界面翻译契约默认错误，并保留同码的业务详情', () => {
+    const original = getLocale
+    overwriteGetLocale(() => 'en')
+    try {
+      const result = applyServerError(
+        new ORPCError('ACCOUNT_DISABLED', {
+          message: '当前账号已被禁用',
+          data: { traceId: 'account-trace' },
+        }),
+      )
+      expect(result.message).toBe('This account has been disabled.')
+      expect(result.traceId).toBe('account-trace')
+      expect(
+        applyServerError({ code: 'VALIDATION_ERROR', message: '请求参数校验失败' }).message,
+      ).toBe('Request validation failed')
+      expect(
+        applyServerError({ code: 'VALIDATION_ERROR', message: '该编码已经绑定到审批流程' }).message,
+      ).toBe('该编码已经绑定到审批流程')
+    } finally {
+      overwriteGetLocale(original)
+    }
   })
 })

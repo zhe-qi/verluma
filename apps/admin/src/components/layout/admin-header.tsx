@@ -1,6 +1,7 @@
 import { Header } from '@/components/layout/header'
 import { HeaderBreadcrumb } from '@/components/layout/header-breadcrumb'
 import { TabBar } from '@/components/layout/tab-bar'
+import { LocaleSwitch } from '@/components/locale-switch'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
@@ -18,9 +19,10 @@ export function AdminHeader({ fixed = true, children }: AdminHeaderProps) {
       <Header fixed={false} className="border-border/70 bg-background/95 border-b backdrop-blur-xs">
         <HeaderBreadcrumb />
         {children}
-        <div className="ms-auto flex items-center gap-3">
+        <div className="ms-auto flex items-center gap-1.5 sm:gap-3">
           <Search />
           <NotificationBell />
+          <LocaleSwitch />
           <ThemeSwitch />
           <ProfileDropdown />
         </div>

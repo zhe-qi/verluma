@@ -1,4 +1,5 @@
 import { sidebarData } from '@/components/layout/data/sidebar-data'
+import { m } from '@/paraglide/messages.js'
 import { type ElementType } from 'react'
 
 export interface RouteTabMeta {
@@ -22,8 +23,8 @@ for (const group of sidebarData.navGroups) {
 }
 
 const FALLBACK_TITLES: Record<string, string> = {
-  '/': '概览看板',
-  '/settings': '偏好设置',
+  '/': m.nav_overview(),
+  '/settings': m.nav_preferences(),
 }
 
 export function normalizeTabKey(pathname: string): string {
@@ -40,6 +41,6 @@ export function resolveTabMeta(pathname: string): RouteTabMeta {
     return matched
   }
   return {
-    title: FALLBACK_TITLES[key] ?? (key.split('/').filter(Boolean).pop() || '未命名页面'),
+    title: FALLBACK_TITLES[key] ?? (key.split('/').filter(Boolean).pop() || m.nav_untitled()),
   }
 }

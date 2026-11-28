@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 
 import { installMockApi } from './fixtures/mock-api'
 
@@ -6,10 +6,27 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
   test('启动时读取站名，用户页按需读取字典，保存后刷新消费页面', async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '仅在本地接口模拟下修改配置')
     await installMockApi(page, 'admin')
+    const dictRequestPath = '/api/rpc/public/dicts/getByCode'
+    function isRecordStatusRequest(request: Request) {
+      if (
+        request.method() !== 'POST' ||
+        !new URL(request.url()).pathname.endsWith(dictRequestPath)
+      ) {
+        return false
+      }
+      const body = request.postDataJSON() as { json?: { code?: string } } | null
+      return body?.json?.code === 'record_status'
+    }
     let dictRequests = 0
+    let successfulStatusRequests = 0
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname.endsWith('/api/rpc/public/dicts/getByCode')) {
+      if (new URL(request.url()).pathname.endsWith(dictRequestPath)) {
         dictRequests += 1
+      }
+    })
+    page.on('requestfinished', (request) => {
+      if (isRecordStatusRequest(request) && request.existingResponse()?.ok()) {
+        successfulStatusRequests += 1
       }
     })
 
@@ -43,18 +60,30 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
       .getByRole('row', { name: /record_status/ })
       .getByRole('button', { name: '字典项' })
       .click()
-    await page.getByRole('button', { name: '编辑字典项 正常使用' }).click()
-    await expect(page.getByRole('textbox', { name: '值', exact: true })).toBeDisabled()
-    await page.getByRole('textbox', { name: '标签' }).fill('允许登录')
-    await page.getByRole('button', { name: '保存标签' }).click()
-    await expect(page.getByRole('cell', { name: '允许登录', exact: true })).toBeVisible()
-    await page
-      .getByRole('dialog', { name: /字典项/ })
-      .getByRole('button', { name: 'Close', exact: true })
-      .click()
+    const dictDrawer = page.getByRole('dialog', { name: '字典项 · 通用启停状态' })
+    const statusRow = dictDrawer.getByRole('row').filter({
+      has: page.getByRole('cell', { name: 'active', exact: true }),
+    })
+    await expect(statusRow.getByRole('cell', { name: '正常使用', exact: true })).toBeVisible()
+    await statusRow.getByRole('button', { name: '编辑字典项' }).click()
+    await expect(dictDrawer.getByRole('textbox', { name: '值', exact: true })).toBeDisabled()
+    await dictDrawer.getByRole('textbox', { name: '标签' }).fill('允许登录')
+    expect(dictRequests).toBe(1)
+    const refreshedDict = page.waitForEvent(
+      'requestfinished',
+      (request) => isRecordStatusRequest(request) && request.existingResponse()?.ok() === true,
+    )
+    await dictDrawer.getByRole('button', { name: '保存标签' }).click()
+    await expect(statusRow.getByRole('cell', { name: '允许登录', exact: true })).toBeVisible()
+    await dictDrawer.getByRole('button', { name: '关闭', exact: true }).click()
     await usersLink.click()
-    await expect.poll(() => dictRequests).toBe(2)
+    const response = (await refreshedDict).existingResponse()
+    expect(await response?.json()).toMatchObject({
+      json: { code: 'record_status', items: [{ value: 'active', label: '允许登录' }] },
+    })
     await expect(page.getByRole('cell', { name: '允许登录', exact: true })).toBeVisible()
+    // 路由切回时可能取消一次预取，只统计完整且成功的同一字典请求。
+    await expect.poll(() => successfulStatusRequests).toBe(2)
   })
 
   test('1. 看板指标与中文界面正常渲染', async ({ page }) => {
@@ -62,34 +91,55 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await page.goto('/')
 
     await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
-    await expect(page.getByText('数据字典总数')).toBeVisible()
-    await expect(page.getByText('系统参数配置')).toBeVisible()
-    await expect(page.getByText('活跃在线会话')).toBeVisible()
-    await expect(page.getByText('异步导出任务')).toBeVisible()
+    const metrics = [
+      { label: '活跃用户', mockValue: /124\s*人/, realValue: /[\d,]+\s*人/ },
+      { label: '管理操作', mockValue: /76\s*次/, realValue: /[\d,]+\s*次/ },
+      { label: '登录成功率', mockValue: /96\.5%/, realValue: /\d+(\.\d+)?%/ },
+      { label: '异步任务健康度', mockValue: /98\.7%/, realValue: /\d+(\.\d+)?%/ },
+    ]
+    await Promise.all(
+      metrics.map(({ label, mockValue, realValue }) => {
+        const card = page.locator('[data-slot="card"]').filter({
+          has: page.getByText(label, { exact: true }),
+        })
+        const value = process.env.E2E_BASE_URL ? realValue : mockValue
+        const displayedValue = card.locator('p').filter({ hasText: value })
+        return expect(displayedValue).toBeVisible()
+      }),
+    )
   })
 
   test('2. 黄金 CRUD 创建与 400 表单字段精准回填', async ({ page }) => {
     await installMockApi(page, 'admin')
     await page.goto('/example')
 
-    await expect(page.getByRole('heading', { name: '黄金 CRUD 样板' })).toBeVisible()
-    await page.getByTestId('example-create-btn').click()
+    await expect(page.getByRole('columnheader', { name: '编码' })).toBeVisible()
+    await page.getByRole('button', { name: '新建记录' }).click()
 
-    await page.getByPlaceholder('例如 order_status').fill('bad_code')
-    await page.getByPlaceholder('例如 订单状态').fill('非法编码测试')
-    await page.getByRole('button', { name: '提交创建' }).click()
+    const createDialog = page.getByRole('dialog', { name: '新建样板记录' })
+    const codeInput = createDialog.getByRole('textbox', { name: '编码' })
+    const nameInput = createDialog.getByRole('textbox', { name: '名称' })
+    const submit = createDialog.getByRole('button', { name: '提交创建' })
+    await codeInput.fill('bad_code')
+    await nameInput.fill('非法编码测试')
+    await submit.click()
 
     // 验证 400 issues 自动回填至编码输入框下方，且 toast 显示 traceId
-    await expect(page.getByText('编码已被占用或格式不合法')).toBeVisible()
+    await expect(codeInput).toHaveAttribute('aria-invalid', 'true')
+    await expect(codeInput).toHaveAccessibleDescription('编码已被占用或格式不合法')
     await expect(page.getByText(/trace-e2e-400/)).toBeVisible()
 
     // 修正后重新提交成功
-    await page.getByPlaceholder('例如 order_status').fill('order_status')
-    await page.getByPlaceholder('例如 订单状态').fill('订单状态')
-    await page.getByRole('button', { name: '提交创建' }).click()
+    await codeInput.fill('order_status')
+    await nameInput.fill('订单状态')
+    await submit.click()
 
+    await expect(createDialog).toBeHidden()
     await expect(page.getByText('创建成功')).toBeVisible()
-    await expect(page.getByText('订单状态')).toBeVisible()
+    const createdRow = page.getByRole('row').filter({
+      has: page.getByRole('cell', { name: 'order_status', exact: true }),
+    })
+    await expect(createdRow.getByRole('cell', { name: '订单状态', exact: true })).toBeVisible()
   })
 
   test('3. 审计日志 Diff 抽屉展示前后值 JSON 快照', async ({ page }) => {
@@ -156,7 +206,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(diffButton).toBeFocused()
   })
 
-  test('4. 低权限成员隐藏 <Can /> 写入按钮并拦截 403 接口', async ({ browser }) => {
+  test('4. 低权限成员隐藏写入按钮并拒绝直达在线会话页', async ({ browser }) => {
     const context = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     const page = await context.newPage()
     await installMockApi(page, 'member')
@@ -168,12 +218,22 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
 
     // 访问样板页：普通成员没有 dict:write，新建记录按钮必须被 <Can /> 隐藏
     await page.goto('/example')
-    await expect(page.getByRole('heading', { name: '黄金 CRUD 样板' })).toBeVisible()
-    await expect(page.getByTestId('example-create-btn')).toHaveCount(0)
+    await expect(page.getByRole('columnheader', { name: '编码' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '新建记录' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '删除' })).toHaveCount(0)
 
-    // 访问无权限的在线会话页：后端返回 403 并触发错误提示拦截
+    // 路由守卫在无权用户触发会话请求前跳转到 403。
+    let sessionRequests = 0
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.endsWith('/api/rpc/admin/sessions/list')) {
+        sessionRequests += 1
+      }
+    })
     await page.goto('/system/sessions')
-    await expect(page.getByText('无权执行操作：session:read').first()).toBeVisible()
+    await expect(page).toHaveURL(/\/403$/)
+    await expect(page.getByRole('heading', { name: '403' })).toBeVisible()
+    await expect(page.getByText('无权访问当前页面')).toBeVisible()
+    expect(sessionRequests).toBe(0)
 
     await context.close()
   })
@@ -206,7 +266,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     const dialogContent = page.locator('[data-slot="dialog-content"]')
     await expect(dialogOverlay).toBeVisible()
     await expect(dialogContent).toBeVisible()
-    await dialogContent.getByRole('button', { name: 'Close', exact: true }).click()
+    await dialogContent.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(dialogContent).toHaveCount(0)
     await expect(dialogOverlay).toHaveCount(0)
 
@@ -217,7 +277,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     const sheetContent = page.locator('[data-slot="sheet-content"]')
     await expect(sheetOverlay).toBeVisible()
     await expect(sheetContent).toBeVisible()
-    await sheetContent.getByRole('button', { name: 'Close', exact: true }).click()
+    await sheetContent.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(sheetContent).toBeHidden()
     await expect(sheetOverlay).toBeHidden()
   })

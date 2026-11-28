@@ -1,12 +1,13 @@
 import { useSearch } from '@/context/search-provider'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { SearchIcon } from 'lucide-react'
 
 import { Button } from './ui/button'
 
 export function Search({
   className = '',
-  placeholder = '快捷搜索...',
+  placeholder = m.search_placeholder(),
   ...props
 }: React.ComponentProps<'button'> & { placeholder?: string }) {
   const { setOpen } = useSearch()

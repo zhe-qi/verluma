@@ -9,6 +9,11 @@ reports
 **/.turbo
 scripts/temp
 **/dist
+apps/admin/src/paraglide
+apps/admin/.paraglide-build
+apps/admin/project.inlang/*
+!apps/admin/project.inlang/paraglide.config.ts
+!apps/admin/project.inlang/settings.json
 coverage
 test-results
 playwright-report

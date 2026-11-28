@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { CheckIcon, ChevronDownIcon } from 'lucide-react'
 
@@ -44,8 +45,8 @@ export function Combobox({
   value,
   onValueChange,
   options,
-  placeholder = '请选择',
-  emptyMessage = '未找到匹配项',
+  placeholder = m.ui_select_placeholder(),
+  emptyMessage = m.ui_select_empty(),
   className,
   popupClassName,
   size = 'default',
@@ -64,7 +65,7 @@ export function Combobox({
   const resolvedOption =
     selectedOption ?? (value && fallbackLabel ? { value, label: fallbackLabel } : null)
 
-  const emptyText = loading ? '搜索中…' : emptyMessage
+  const emptyText = loading ? m.ui_select_searching() : emptyMessage
 
   return (
     <ComboboxPrimitive.Root

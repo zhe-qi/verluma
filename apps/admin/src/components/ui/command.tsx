@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/dialog'
 import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Command as CommandPrimitive } from 'cmdk'
 import { SearchIcon, CheckIcon } from 'lucide-react'
 import * as React from 'react'
@@ -25,8 +26,8 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
 }
 
 function CommandDialog({
-  title = 'Command Palette',
-  description = 'Search for a command to run...',
+  title = m.ui_command_palette(),
+  description = m.ui_command_palette_description(),
   children,
   className,
   showCloseButton = false,

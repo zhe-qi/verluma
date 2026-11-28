@@ -1,11 +1,13 @@
+import { m } from '@/paraglide/messages.js'
 import { ORPCError } from '@orpc/client'
 import { toast } from 'sonner'
 
 import {
   ALL_ERROR_STATUS_MAP,
+  ERROR_CATALOG,
+  type ErrorCode,
   type ErrorData,
   type ErrorIssue,
-  INFRA_ERROR_CATALOG,
 } from '@verluma/contract/errors'
 
 type ServerErrorPayload = Partial<ErrorData> & {
@@ -14,11 +16,35 @@ type ServerErrorPayload = Partial<ErrorData> & {
   readonly message: string
 }
 
-const INFRA_STATUS_MAP: Readonly<Record<number, string>> = {
-  413: INFRA_ERROR_CATALOG.PAYLOAD_TOO_LARGE.message,
-  502: INFRA_ERROR_CATALOG.BAD_GATEWAY.message,
-  503: INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE.message,
-  504: INFRA_ERROR_CATALOG.GATEWAY_TIMEOUT.message,
+const INFRA_STATUS_MAP: Readonly<Partial<Record<number, () => string>>> = {
+  413: m.error_payload,
+  502: m.error_gateway,
+  503: m.error_unavailable,
+  504: m.error_timeout,
+}
+
+const businessMessages = new Map<ErrorCode, () => string>([
+  ['BAD_REQUEST', m.api_bad_request],
+  ['VALIDATION_ERROR', m.api_validation],
+  ['INVALID_CURSOR', m.api_cursor],
+  ['EMPTY_PATCH', m.api_empty_patch],
+  ['UNAUTHORIZED', m.api_unauthorized],
+  ['SESSION_EXPIRED', m.auth_session_expired],
+  ['INVALID_CREDENTIALS', m.login_invalid_credentials],
+  ['ACCOUNT_DISABLED', m.api_account_disabled],
+  ['PASSWORD_CHANGE_REQUIRED', m.api_change_password],
+  ['INTERNAL_SERVER_ERROR', m.api_internal],
+])
+
+function businessMessage(code: unknown, message: string): string {
+  if (typeof code === 'string' && Object.hasOwn(ERROR_CATALOG, code)) {
+    const key = code as ErrorCode
+    // 同一错误码可以携带更具体的诊断，只对契约默认提示应用译文。
+    if (message === ERROR_CATALOG[key].message) {
+      return businessMessages.get(key)?.() ?? message
+    }
+  }
+  return message
 }
 
 export function getKnownErrorStatus(code: string): number | undefined {
@@ -47,7 +73,7 @@ function extractServerError(error: unknown): ServerErrorPayload {
     return {
       status,
       code: error.code,
-      message: infraMessage ?? (error.message || '请求处理失败，请稍后重试'),
+      message: infraMessage?.() ?? businessMessage(error.code, error.message || m.error_request()),
       traceId,
       issues,
     }
@@ -57,12 +83,12 @@ function extractServerError(error: unknown): ServerErrorPayload {
     const record = error as Record<string, unknown>
     const status = typeof record.status === 'number' ? record.status : undefined
     if (status === 204) {
-      return { status, message: '暂无更新内容' }
+      return { status, message: m.error_no_updates() }
     }
     if (status && INFRA_STATUS_MAP[status]) {
       return {
         status,
-        message: INFRA_STATUS_MAP[status],
+        message: INFRA_STATUS_MAP[status](),
         traceId: typeof record.traceId === 'string' ? record.traceId : undefined,
       }
     }
@@ -70,7 +96,7 @@ function extractServerError(error: unknown): ServerErrorPayload {
       return {
         status,
         code: typeof record.code === 'string' ? record.code : undefined,
-        message: record.message,
+        message: businessMessage(record.code, record.message),
         traceId: typeof record.traceId === 'string' ? record.traceId : undefined,
         issues: Array.isArray(record.issues) ? (record.issues as ErrorIssue[]) : undefined,
       }
@@ -81,7 +107,7 @@ function extractServerError(error: unknown): ServerErrorPayload {
     return { message: error.message }
   }
 
-  return { message: '操作失败，请稍后重试' }
+  return { message: m.error_action() }
 }
 
 function showErrorToast(message: string, traceId?: string): void {
@@ -91,16 +117,16 @@ function showErrorToast(message: string, traceId?: string): void {
   }
 
   toast.error(message, {
-    description: `追踪标识：${traceId}`,
+    description: m.error_trace({ traceId }),
     action: {
-      label: '复制 TraceId',
+      label: m.trace_copy(),
       onClick: () => {
         // 浏览器可能未提供剪贴板，访问或写入失败都由同一个错误提示处理。
         void Promise.resolve()
           .then(() => navigator.clipboard.writeText(traceId))
           .then(
-            () => toast.success('已复制 TraceId'),
-            () => toast.error('复制失败，请手动复制追踪标识'),
+            () => toast.success(m.trace_copied()),
+            () => toast.error(m.trace_copy_failed()),
           )
       },
     },

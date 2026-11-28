@@ -1,4 +1,5 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { type ReactNode } from 'react'
 
@@ -56,12 +57,12 @@ function useCan({ permission, mode = 'any', guard }: UseCanInput): CanResult {
   const user = useAuthStore((state) => state.auth.user)
   const hasPerm = evaluateUserPermission(user, permission, mode)
   if (!hasPerm) {
-    return { allowed: false, reason: '当前账号缺少该操作权限' }
+    return { allowed: false, reason: m.auth_missing_permission() }
   }
   if (guard) {
     const guardResult = guard()
     if (guardResult === false) {
-      return { allowed: false, reason: '当前记录状态不允许执行此操作' }
+      return { allowed: false, reason: m.auth_record_state_denied() }
     }
     if (typeof guardResult === 'string') {
       return { allowed: false, reason: guardResult }
@@ -100,7 +101,7 @@ export function Can({
         <TooltipTrigger render={<span className="inline-flex cursor-not-allowed opacity-50" />}>
           <span className="pointer-events-none inline-flex">{children}</span>
         </TooltipTrigger>
-        <TooltipContent>{reason ?? '无权执行此操作'}</TooltipContent>
+        <TooltipContent>{reason ?? m.auth_action_denied()}</TooltipContent>
       </Tooltip>
     )
   }

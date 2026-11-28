@@ -3,6 +3,8 @@ import './styles/index.css'
 import { applyServerError, getKnownErrorStatus } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
 import { startupConfigQuery } from '@/lib/startup-config'
+import { m } from '@/paraglide/messages.js'
+import { getLocale } from '@/paraglide/runtime.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { ORPCError } from '@orpc/client'
@@ -19,8 +21,8 @@ import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 
-// Zod 全局校验错误默认输出中文，供表单侧即时校验提示使用。
-z.config(z.locales.zhCN())
+// 默认 Zod 校验提示与当前界面语言一致。
+z.config(getLocale() === 'en' ? z.locales.en() : z.locales.zhCN())
 
 let handlingUnauthorized = false
 
@@ -71,7 +73,7 @@ const queryClient = new QueryClient({
           queryClient.clear()
           const currentPath = router.history.location.pathname
           if (currentPath !== '/sign-in') {
-            toast.error('登录会话已过期，请重新登录')
+            toast.error(m.auth_session_expired())
             const redirect = `${router.history.location.href}`
             void router.navigate({ to: '/sign-in', search: { redirect } }).finally(() => {
               handlingUnauthorized = false

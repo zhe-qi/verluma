@@ -1,5 +1,6 @@
 import { buttonVariants, type Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import {
@@ -14,7 +15,7 @@ import type * as React from 'react'
 function Pagination({ className, ...props }: React.ComponentProps<'nav'>) {
   return (
     <nav
-      aria-label="分页"
+      aria-label={m.ui_pagination()}
       data-slot="pagination"
       className={cn('mx-auto flex w-full justify-center', className)}
       {...props}
@@ -71,7 +72,12 @@ function PaginationLink({
 
 function PaginationFirst({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
-    <PaginationLink aria-label="首页" title="首页" className={className} {...props}>
+    <PaginationLink
+      aria-label={m.ui_pagination_first()}
+      title={m.ui_pagination_first()}
+      className={className}
+      {...props}
+    >
       <ChevronsLeftIcon />
     </PaginationLink>
   )
@@ -80,14 +86,14 @@ function PaginationFirst({ className, ...props }: React.ComponentProps<typeof Pa
 function PaginationPrevious({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
     <PaginationLink
-      aria-label="上一页"
-      title="上一页"
+      aria-label={m.ui_pagination_previous()}
+      title={m.ui_pagination_previous()}
       size="default"
       className={className}
       {...props}
     >
       <ChevronLeftIcon data-icon="inline-start" />
-      <span>上一页</span>
+      <span>{m.ui_pagination_previous()}</span>
     </PaginationLink>
   )
 }
@@ -95,13 +101,13 @@ function PaginationPrevious({ className, ...props }: React.ComponentProps<typeof
 function PaginationNext({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
     <PaginationLink
-      aria-label="下一页"
-      title="下一页"
+      aria-label={m.ui_pagination_next()}
+      title={m.ui_pagination_next()}
       size="default"
       className={className}
       {...props}
     >
-      <span>下一页</span>
+      <span>{m.ui_pagination_next()}</span>
       <ChevronRightIcon data-icon="inline-end" />
     </PaginationLink>
   )
@@ -109,7 +115,12 @@ function PaginationNext({ className, ...props }: React.ComponentProps<typeof Pag
 
 function PaginationLast({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
-    <PaginationLink aria-label="末页" title="末页" className={className} {...props}>
+    <PaginationLink
+      aria-label={m.ui_pagination_last()}
+      title={m.ui_pagination_last()}
+      className={className}
+      {...props}
+    >
       <ChevronsRightIcon />
     </PaginationLink>
   )
@@ -124,7 +135,7 @@ function PaginationEllipsis({ className, ...props }: React.ComponentProps<'span'
       {...props}
     >
       <MoreHorizontalIcon className="size-4" />
-      <span className="sr-only">更多页码</span>
+      <span className="sr-only">{m.ui_pagination_more()}</span>
     </span>
   )
 }

@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Eye, EyeOff } from 'lucide-react'
 import * as React from 'react'
 
@@ -29,7 +30,9 @@ export function PasswordInput({ className, disabled, ref, ...props }: PasswordIn
         onClick={() => setShowPassword((prev) => !prev)}
       >
         {showPassword ? <Eye size={18} /> : <EyeOff size={18} />}
-        <span className="sr-only">{showPassword ? 'Hide password' : 'Show password'}</span>
+        <span className="sr-only">
+          {showPassword ? m.login_hide_password() : m.login_show_password()}
+        </span>
       </Button>
     </div>
   )

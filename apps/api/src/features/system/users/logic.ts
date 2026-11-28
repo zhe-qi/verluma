@@ -14,7 +14,12 @@ import {
  * 时间列转 ISO 8601 字符串，避免逐字段手抄契约 DTO 造成漂移。
  */
 const mapAdminUserBase = createRowMapper(
-  AdminUserSchema.omit({ departmentName: true, roleIds: true, roleCodes: true }),
+  AdminUserSchema.omit({
+    departmentCode: true,
+    departmentName: true,
+    roleIds: true,
+    roleCodes: true,
+  }),
   ['createdAt', 'updatedAt'],
 )
 
@@ -30,6 +35,7 @@ export interface UserRoleBinding {
  */
 export interface AdminUserSource {
   readonly user: Parameters<typeof mapAdminUserBase>[0]
+  readonly departmentCode: AdminUser['departmentCode']
   readonly departmentName: AdminUser['departmentName']
   readonly roleBindings: readonly UserRoleBinding[]
 }
@@ -41,6 +47,7 @@ export interface AdminUserSource {
 export function toAdminUser(source: AdminUserSource): AdminUser {
   return {
     ...mapAdminUserBase(source.user),
+    departmentCode: source.departmentCode,
     departmentName: source.departmentName,
     roleIds: source.roleBindings.map((binding) => binding.roleId),
     roleCodes: source.roleBindings.map((binding) => binding.roleCode),

@@ -1,5 +1,6 @@
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { performSignOut } from '@/lib/sign-out'
+import { m } from '@/paraglide/messages.js'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
@@ -39,10 +40,10 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
           onOpenChange(next)
         }
       }}
-      title="退出登录"
-      desc="确定要退出当前账号吗？退出后需要重新登录才能继续访问控制台。"
-      confirmText={isLoading ? '正在退出' : '确认退出'}
-      cancelBtnText="取消"
+      title={m.sign_out_title()}
+      desc={m.sign_out_description()}
+      confirmText={isLoading ? m.sign_out_pending() : m.sign_out_confirm()}
+      cancelBtnText={m.common_cancel()}
       isLoading={isLoading}
       destructive
       handleConfirm={() => void handleSignOut()}

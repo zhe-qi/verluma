@@ -32,6 +32,7 @@ const BASE_USER: AdminUserSource['user'] = {
 function source(overrides: Partial<AdminUserSource> = {}): AdminUserSource {
   return {
     user: BASE_USER,
+    departmentCode: 'RD',
     departmentName: '研发中心',
     roleBindings: [
       { roleId: MEMBER_ROLE_ID, roleCode: 'member' },
@@ -49,6 +50,7 @@ describe('users 纯函数核心', () => {
       email: 'member@verluma.dev',
       username: 'member',
       departmentId: BASE_USER.departmentId,
+      departmentCode: 'RD',
       departmentName: '研发中心',
       status: 'active',
       isSuperAdmin: false,
@@ -65,6 +67,7 @@ describe('users 纯函数核心', () => {
     const dto = toAdminUser(
       source({
         user: { ...BASE_USER, username: null, departmentId: null },
+        departmentCode: null,
         departmentName: null,
         roleBindings: [],
       }),
@@ -72,6 +75,7 @@ describe('users 纯函数核心', () => {
 
     expect(dto.username).toBeNull()
     expect(dto.departmentId).toBeNull()
+    expect(dto.departmentCode).toBeNull()
     expect(dto.departmentName).toBeNull()
     expect(dto.roleIds).toEqual([])
     expect(dto.roleCodes).toEqual([])

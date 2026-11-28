@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button'
 import { useTheme } from '@/context/theme-provider'
 import { handleServerError } from '@/lib/error-handler'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Pipette, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 
@@ -46,8 +47,8 @@ export function ThemeColorPicker({ className, showValue = false }: ThemeColorPic
         type="color"
         value={value}
         onChange={(event) => setThemeColor(event.target.value)}
-        aria-label="主题色"
-        title="主题色"
+        aria-label={m.theme_color()}
+        title={m.theme_color()}
         className="border-border size-9 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5 [&::-moz-color-swatch]:rounded [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-0"
       />
       {showValue ? <span className="font-mono text-xs uppercase tabular-nums">{value}</span> : null}
@@ -64,7 +65,7 @@ export function ThemeColorPicker({ className, showValue = false }: ThemeColorPic
               }
             })
           }}
-          title="屏幕吸管"
+          title={m.theme_color_eyedropper()}
         >
           <Pipette className="size-4" />
         </Button>
@@ -76,7 +77,7 @@ export function ThemeColorPicker({ className, showValue = false }: ThemeColorPic
         className="size-9 shrink-0"
         onClick={resetThemeColor}
         disabled={!themeColor}
-        title="恢复黑白默认主题色"
+        title={m.theme_color_reset()}
       >
         <RotateCcw className="size-4" />
       </Button>
