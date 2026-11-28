@@ -1,0 +1,36 @@
+{
+  "name": "@verluma/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema/index.ts",
+    "./columns": "./src/columns.ts",
+    "./comments": "./src/comments.ts",
+    "./migrate": "./src/migrate.ts",
+    "./ddl-gate": "./src/ddl-gate.ts",
+    "./seed": "./src/seed.ts"
+  },
+  "scripts": {
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "node --env-file-if-exists=../../.env ./src/migrate.ts",
+    "db:seed": "node --env-file-if-exists=../../.env ./src/seed.ts",
+    "db:comments:diff": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts diff --module ./src/comments.ts",
+    "db:comments:check": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts check --module ./src/comments.ts",
+    "db:comments:apply": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts apply --module ./src/comments.ts",
+    "db:check-ddl": "node ./src/ddl-gate.ts"
+  },
+  "dependencies": {
+    "@verluma/contract": "workspace:*",
+    "@verluma/db-comments": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "libpg-query": "catalog:",
+    "postgres": "catalog:"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "catalog:",
+    "drizzle-kit": "catalog:"
+  }
+}

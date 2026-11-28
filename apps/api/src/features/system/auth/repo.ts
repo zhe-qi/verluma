@@ -1,0 +1,162 @@
+import { and, eq, isNull, ne, sql } from 'drizzle-orm'
+import { Clock, Effect } from 'effect'
+
+import { DbService } from '#infra/db.layer'
+import { instantToDate } from '@verluma/db/columns'
+import { accounts, departments, sessions, users, toDomainUser } from '@verluma/db/schema'
+
+/** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
+const CREDENTIAL_PROVIDER_ID = 'credential'
+
+/**
+ * 读取登录主体档案与所属部门（六边形出站适配器）：
+ * 壳层只依赖本函数的返回结构，不再直接拼 Drizzle 查询。
+ * 软删除账号一律视为不存在，避免已删除用户继续通过会话访问。
+ */
+export const findAuthProfileRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .select({
+        user: users,
+        department: departments,
+      })
+      .from(users)
+      .leftJoin(
+        departments,
+        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
+      )
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .limit(1),
+  )
+  const row = rows[0]
+  return row ? { ...row, user: toDomainUser(row.user) } : null
+})
+
+/** 回写当前用户头像入库值（对象键或 null），返回是否命中用户行 */
+export const updateAuthAvatarRepo = Effect.fnUntraced(function* (
+  userId: string,
+  image: string | null,
+  updatedAt: Temporal.Instant,
+) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .update(users)
+      .set({ image, updatedAt: instantToDate(updatedAt) })
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .returning({ id: users.id }),
+  )
+  return rows.length > 0
+})
+
+/** 更新当前用户资料（姓名 / 邮箱），返回是否命中用户行 */
+export const updateAuthProfileRepo = Effect.fnUntraced(function* (
+  userId: string,
+  patch: { readonly name?: string; readonly email?: string | null },
+  updatedAt: Temporal.Instant,
+) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .update(users)
+      .set({
+        ...patch,
+        emailVerified:
+          patch.email === undefined
+            ? undefined
+            : sql`case when ${users.email} is distinct from ${patch.email}
+                   then false else ${users.emailVerified} end`,
+        updatedAt: instantToDate(updatedAt),
+      })
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .returning({ id: users.id }),
+  )
+  return rows.length > 0
+})
+
+/** 读取用户凭据登录账号（`providerId = 'credential'`），用于修改密码前校验当前密码 */
+export const findCredentialAccountRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .select({ id: accounts.id, password: accounts.password })
+      .from(accounts)
+      .where(and(eq(accounts.userId, userId), eq(accounts.providerId, CREDENTIAL_PROVIDER_ID)))
+      .limit(1),
+  )
+  return rows[0] ?? null
+})
+
+/**
+ * 仅当凭据密码仍等于事务外校验时读到的旧哈希时才原子更新新哈希。
+ * 使用单条条件 `UPDATE ... WHERE user_id = $1 AND provider_id = 'credential' AND password = $old RETURNING`，
+ * 若期间管理员 `resetUserPassword` 或其他改密已改写密码则命中 0 行，由壳层拒绝覆盖。
+ */
+export const updateCredentialPasswordIfUnchangedRepo = Effect.fnUntraced(function* (
+  userId: string,
+  expectedPasswordHash: string,
+  nextPasswordHash: string,
+) {
+  const db = yield* DbService
+  const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+  const rows = yield* db.use((d) =>
+    d
+      .update(accounts)
+      .set({ password: nextPasswordHash, updatedAt: instantToDate(now) })
+      .where(
+        and(
+          eq(accounts.userId, userId),
+          eq(accounts.providerId, CREDENTIAL_PROVIDER_ID),
+          eq(accounts.password, expectedPasswordHash),
+        ),
+      )
+      .returning({ id: accounts.id }),
+  )
+  return rows.length > 0
+})
+
+export const updateUserMustChangePasswordRepo = Effect.fnUntraced(function* (
+  userId: string,
+  mustChangePassword: boolean,
+) {
+  const db = yield* DbService
+  const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+  const rows = yield* db.use((d) =>
+    d
+      .update(users)
+      .set({ mustChangePassword, updatedAt: instantToDate(now) })
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .returning({ id: users.id }),
+  )
+  return rows.length > 0
+})
+
+/**
+ * 删除指定用户的登录会话；传入 `keepSessionId` 时保留该会话（当前登录会话不强制下线）。
+ * 返回被删除的会话 ID，供壳层在事务提交后精准关闭对应 SSE 连接。
+ */
+export const deleteUserSessionsRepo = Effect.fnUntraced(function* (
+  userId: string,
+  keepSessionId?: string | null,
+) {
+  const db = yield* DbService
+  const whereClause =
+    keepSessionId === undefined || keepSessionId === null
+      ? eq(sessions.userId, userId)
+      : and(eq(sessions.userId, userId), ne(sessions.id, keepSessionId))
+  return yield* db.use((d) => d.delete(sessions).where(whereClause).returning({ id: sessions.id }))
+})
+
+export const lockActiveUserByIdRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
+      .for('update')
+      .limit(1),
+  )
+  return rows[0] ?? null
+})

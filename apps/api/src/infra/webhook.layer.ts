@@ -1,0 +1,558 @@
+import { and, eq, sql } from 'drizzle-orm'
+import { Cause, Clock, Context, Effect, Exit, Layer } from 'effect'
+import { z } from 'zod'
+
+import { appError, type AppError } from '#shared/errors'
+import { INFRA_ERROR_CATALOG } from '@verluma/contract/errors'
+import { webhookEvents, type WebhookEventStatus } from '@verluma/db/schema'
+import { CurrentWideEvent } from '@verluma/runtime'
+
+import { WEBHOOK_REPLAY_ALLOWED_STATUSES } from '../features/system/ops/logic.ts'
+import { DbService } from './db.layer.ts'
+import { HatchetService, defineEffectTask, defineTaskDescriptor } from './hatchet.layer.ts'
+import {
+  type WebhookHttpReply,
+  type WebhookInbound,
+  type WebhookProviderAdapter,
+} from './webhook-adapters.ts'
+
+export {
+  createHmacWebhookAdapter,
+  type HmacWebhookAdapterOptions,
+  type VerifiedWebhookEvent,
+  type WebhookHttpReply,
+  type WebhookInbound,
+  type WebhookProviderAdapter,
+} from './webhook-adapters.ts'
+
+/** Webhook 事件生命周期状态（从 PG 枚举派生），集中管理防止 SQL 与 Drizzle 写入处散落字符串漂移 */
+const WEBHOOK_EVENT_STATUS = {
+  received: 'received',
+  processing: 'processing',
+  processed: 'processed',
+  failed: 'failed',
+} as const satisfies Record<WebhookEventStatus, WebhookEventStatus>
+
+const DEFAULT_MAX_ATTEMPTS = 5
+const DISPATCH_LEASE_MS = 30_000
+const PROCESSING_TIMEOUT_ERROR = 'Webhook 处理超时，已达到自动重试上限'
+const REPLAY_SOURCE_SQL = sql.join(
+  WEBHOOK_REPLAY_ALLOWED_STATUSES.map((status) => sql`${status}::webhook_event_status`),
+  sql`, `,
+)
+
+export const WEBHOOK_PROCESS_TASK = 'webhook.process-event'
+export const WEBHOOK_RECONCILE_TASK = 'webhook.reconcile'
+
+/** 消费单条 Webhook 事件的任务描述符：锁定任务名与载荷结构，供派发侧 `runNoWait` 强类型校验 */
+export const WEBHOOK_PROCESS_TASK_DESC = defineTaskDescriptor(
+  WEBHOOK_PROCESS_TASK,
+  z.object({
+    webhookEventId: z.string().min(1),
+    provider: z.string().min(1),
+    maxAttempts: z.int().min(1).max(20).optional(),
+    replay: z.object({ reservedAt: z.iso.datetime(), attempts: z.int().nonnegative() }).optional(),
+  }),
+)
+/** 兜底巡检任务描述符：巡检仅依赖时间窗参数，输入载荷保持为空对象即可 */
+export const WEBHOOK_RECONCILE_TASK_DESC = defineTaskDescriptor(
+  WEBHOOK_RECONCILE_TASK,
+  z.record(z.string(), z.json()),
+)
+
+export interface StoredWebhookEvent {
+  readonly id: string
+  readonly provider: string
+  readonly merchantAccount: string
+  readonly eventId: string
+  readonly payload: Record<string, unknown>
+  readonly attempts: number
+}
+
+export type WebhookEventProcessor = (
+  event: StoredWebhookEvent,
+) => Effect.Effect<void, AppError | Error>
+
+export interface WebhookServiceShape {
+  /**
+   * 入口收单：先验签再落 `webhook_events`（唯一键防重）→ 尽力即时 `runNoWait` → 返回渠道合规应答。
+   */
+  readonly handleIncoming: (params: WebhookInbound) => Effect.Effect<WebhookHttpReply, AppError>
+
+  /**
+   * 消费单条 `webhook_events` 记录：
+   * 通过条件原子 `UPDATE ... WHERE id = $1 AND status IN ('received', 'failed') RETURNING *` 抢占执行权，
+   * 避免并发重复消费。
+   */
+  readonly processEvent: (
+    webhookEventId: string,
+    replay?: { readonly reservedAt: string; readonly attempts: number },
+    maxAttempts?: number,
+  ) => Effect.Effect<{ readonly outcome: 'processed' | 'skipped' }, AppError | Error>
+
+  readonly replayEvent: (id: string) => Effect.Effect<
+    {
+      readonly id: string
+      readonly provider: string
+      readonly eventId: string
+      readonly previousStatus: WebhookEventStatus
+      readonly status: WebhookEventStatus
+      readonly replayedAt: string
+    },
+    AppError
+  >
+
+  /**
+   * 每分钟兜底补漏巡检：
+   * 使用 `FOR UPDATE SKIP LOCKED` 捞取超时滞留（`received`）或可重试失败（`failed`）事件并重新 `runNoWait`。
+   */
+  readonly reconcileStaleEvents: (options?: {
+    readonly limit?: number
+    readonly staleAfterMs?: number
+    readonly processingTimeoutMs?: number
+    readonly maxAttempts?: number
+    readonly traceId?: string
+  }) => Effect.Effect<{ readonly requeued: number; readonly eventIds: readonly string[] }, AppError>
+}
+
+/**
+ * Webhook 幂等收单与兜底补偿服务（对接 Fastify Raw Body 作用域与 Hatchet v1 异步消费）。
+ */
+export class WebhookService extends Context.Service<WebhookService, WebhookServiceShape>()(
+  '@verluma/api/WebhookService',
+) {
+  static layer(options?: {
+    readonly adapters?: readonly WebhookProviderAdapter[]
+    readonly onProcess?: WebhookEventProcessor
+  }) {
+    const adapterMap = new Map<string, WebhookProviderAdapter>()
+    for (const adapter of options?.adapters ?? []) {
+      adapterMap.set(adapter.provider, adapter)
+    }
+    const processor: WebhookEventProcessor =
+      options?.onProcess ??
+      (() => appError('INTERNAL_SERVER_ERROR', undefined, { message: '未配置 Webhook 业务处理器' }))
+
+    return Layer.effect(
+      WebhookService,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const hatchet = yield* HatchetService
+
+        const handleIncoming: WebhookServiceShape['handleIncoming'] = (params) =>
+          Effect.gen(function* () {
+            const adapter = adapterMap.get(params.provider)
+            if (!adapter) {
+              return {
+                status: 404,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                  code: 'NOT_FOUND',
+                  message: `未注册的回调渠道：${params.provider}`,
+                  traceId: params.traceId,
+                }),
+              }
+            }
+
+            if (!options?.onProcess) {
+              const unavailable = INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE
+              return {
+                status: unavailable.status,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message: unavailable.message,
+                  traceId: params.traceId,
+                }),
+              }
+            }
+
+            const nowMs = yield* Clock.currentTimeMillis
+            const nowInstant = Temporal.Instant.fromEpochMilliseconds(nowMs)
+
+            // 红线：先验签与时间窗校验再落表，失败直接拒掉绝不入库防刷表
+            const verified = adapter.verifyAndParse({
+              rawBody: params.rawBody,
+              headers: params.headers,
+              nowMs,
+            })
+            if (!verified.ok) {
+              return verified.reply
+            }
+
+            const inserted = yield* db.use((d) =>
+              d
+                .insert(webhookEvents)
+                .values({
+                  provider: params.provider,
+                  merchantAccount: verified.event.merchantAccount,
+                  eventId: verified.event.eventId,
+                  payload: verified.event.payload,
+                  status: WEBHOOK_EVENT_STATUS.received,
+                  attempts: 0,
+                  receivedAt: nowInstant,
+                })
+                .onConflictDoNothing({
+                  target: [
+                    webhookEvents.provider,
+                    webhookEvents.merchantAccount,
+                    webhookEvents.eventId,
+                  ],
+                })
+                .returning({ id: webhookEvents.id }),
+            )
+
+            const created = inserted[0]
+            if (created) {
+              // 尽力即时投递到 Hatchet；若引擎临时抖动也不影响向渠道返回成功应答，后续由每分钟 reconcile 补漏
+              yield* hatchet
+                .runNoWait(
+                  WEBHOOK_PROCESS_TASK_DESC,
+                  { webhookEventId: created.id, provider: params.provider },
+                  { traceId: params.traceId },
+                )
+                .pipe(Effect.ignore)
+            }
+
+            return adapter.acceptedReply()
+          })
+
+        const processEvent: WebhookServiceShape['processEvent'] = (
+          webhookEventId,
+          replay,
+          maxAttempts = DEFAULT_MAX_ATTEMPTS,
+        ) =>
+          Effect.gen(function* () {
+            const claimedAtMs = yield* Clock.currentTimeMillis
+            const claimedAtIso = Temporal.Instant.fromEpochMilliseconds(claimedAtMs).toString()
+
+            // 条件原子 SQL 抢占执行权并记录 processing_started_at，防止并发双消费与巡检误判刚抢占的重试任务
+            const claimedRows = yield* db.executeRows<{
+              readonly id: string
+              readonly provider: string
+              readonly merchant_account: string
+              readonly event_id: string
+              readonly payload: Record<string, unknown>
+              readonly attempts: number
+            }>(
+              sql`UPDATE webhook_events
+                  SET status = ${WEBHOOK_EVENT_STATUS.processing}::webhook_event_status,
+                      attempts = attempts + 1,
+                      processing_started_at = ${claimedAtIso}::timestamptz,
+                      last_error = NULL
+                  WHERE id = ${webhookEventId}::uuid
+                    AND status IN (${REPLAY_SOURCE_SQL})
+                    AND (
+                      (attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR})
+                      OR ${
+                        replay === undefined
+                          ? sql`FALSE`
+                          : sql`(
+                        attempts = ${replay.attempts}
+                        AND processing_started_at = ${replay.reservedAt}::timestamptz
+                      )`
+                      }
+                    )
+                  RETURNING id, provider, merchant_account, event_id, payload, attempts`,
+            )
+
+            const row = claimedRows[0]
+            if (!row) {
+              return { outcome: 'skipped' as const }
+            }
+
+            const event: StoredWebhookEvent = {
+              id: row.id,
+              provider: row.provider,
+              merchantAccount: row.merchant_account,
+              eventId: row.event_id,
+              payload: row.payload,
+              attempts: row.attempts,
+            }
+
+            const casFence = and(
+              eq(webhookEvents.id, event.id),
+              eq(webhookEvents.status, WEBHOOK_EVENT_STATUS.processing),
+              eq(webhookEvents.attempts, event.attempts),
+            )
+
+            // 使用 uninterruptibleMask 衔接业务消费与终态回写，杜绝消费完成与回写之间的中断空窗，
+            // 同时通过 (id, status='processing', attempts) 严格 CAS 围栏防止旧 worker 覆写已被回收的新尝试
+            return yield* Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                const processExit = yield* Effect.exit(restore(processor(event)))
+                const finishedMs = yield* Clock.currentTimeMillis
+                const finishedInstant = Temporal.Instant.fromEpochMilliseconds(finishedMs)
+
+                if (Exit.isSuccess(processExit)) {
+                  const updated = yield* Effect.uninterruptible(
+                    db.use((d) =>
+                      d
+                        .update(webhookEvents)
+                        .set({
+                          status: WEBHOOK_EVENT_STATUS.processed,
+                          lastError: null,
+                          processingStartedAt: null,
+                          processedAt: finishedInstant,
+                        })
+                        .where(casFence)
+                        .returning({ id: webhookEvents.id }),
+                    ),
+                  )
+                  if (updated.length === 0) {
+                    const wideEvent = yield* CurrentWideEvent
+                    wideEvent?.addField('webhookTerminalWriteSkipped', true)
+                    yield* Effect.logWarning(
+                      `Webhook 完成终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
+                    )
+                    return { outcome: 'skipped' as const }
+                  }
+                  return { outcome: 'processed' as const }
+                }
+
+                const errorMessage = Cause.pretty(processExit.cause)
+                // 在不可中断区带严格 CAS 围栏回写 failed，防止 Fiber 中断卡死 processing 且不覆写新尝试
+                const failedUpdateExit = yield* Effect.uninterruptible(
+                  db
+                    .use((d) =>
+                      d
+                        .update(webhookEvents)
+                        .set({
+                          status: WEBHOOK_EVENT_STATUS.failed,
+                          processingStartedAt: null,
+                          lastError: errorMessage.slice(0, 1_000),
+                        })
+                        .where(casFence)
+                        .returning({ id: webhookEvents.id }),
+                    )
+                    .pipe(Effect.exit),
+                )
+                if (Exit.isFailure(failedUpdateExit)) {
+                  yield* Effect.logWarning(
+                    `Webhook 失败终态回写异常（id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）：${Cause.pretty(failedUpdateExit.cause)}`,
+                  )
+                } else if (failedUpdateExit.value.length === 0) {
+                  const wideEvent = yield* CurrentWideEvent
+                  wideEvent?.addField('webhookTerminalWriteSkipped', true)
+                  yield* Effect.logWarning(
+                    `Webhook 失败终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
+                  )
+                }
+
+                return yield* Effect.failCause(processExit.cause)
+              }),
+            )
+          })
+
+        // 未消费事件借用 processing_started_at 持有短派发租约；租约到期后允许再次补投。
+        // processing 状态下同一字段表示 Worker 实际开始时间，按独立的执行超时阈值回收。
+        const reserveEvents = Effect.fnUntraced(function* (request: {
+          readonly id?: string
+          readonly limit: number
+          readonly nowIso: string
+          readonly leaseCutoffIso: string
+          readonly processingCutoffIso?: string
+          readonly eligible: ReturnType<typeof sql>
+          readonly maxAttempts: number
+        }) {
+          return yield* db.executeRows<{
+            readonly id: string
+            readonly provider: string
+            readonly event_id: string
+            readonly previous_status: WebhookEventStatus
+            readonly attempts: number
+            readonly dispatch: boolean
+          }>(
+            sql`WITH picked AS (
+                  SELECT id, status, attempts
+                  FROM webhook_events
+                  WHERE (
+                    (status IN (${REPLAY_SOURCE_SQL})
+                      AND (processing_started_at IS NULL OR processing_started_at <= ${request.leaseCutoffIso}::timestamptz)
+                      AND (${request.eligible}))
+                    OR ${
+                      request.processingCutoffIso !== undefined
+                        ? sql`(
+                      status = 'processing' AND COALESCE(processing_started_at, received_at) <= ${request.processingCutoffIso}::timestamptz
+                    )`
+                        : sql`FALSE`
+                    }
+                  )
+                  AND ${request.id === undefined ? sql`TRUE` : sql`id = ${request.id}::uuid`}
+                  ORDER BY (status = 'processing') DESC, received_at ASC, id ASC
+                  LIMIT ${request.limit}
+                  FOR UPDATE SKIP LOCKED
+                )
+                UPDATE webhook_events AS w
+                SET status = CASE WHEN picked.status = 'processing' THEN 'failed'::webhook_event_status ELSE w.status END,
+                    processing_started_at = CASE
+                      WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN NULL
+                      ELSE ${request.nowIso}::timestamptz
+                    END,
+                    last_error = CASE
+                      WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN ${PROCESSING_TIMEOUT_ERROR}
+                      WHEN picked.status = 'processing' THEN 'Webhook 处理超时，等待重试'
+                      ELSE w.last_error
+                    END
+                FROM picked
+                WHERE w.id = picked.id
+                RETURNING w.id, w.provider, w.event_id, picked.status AS previous_status, picked.attempts,
+                  (picked.status != 'processing' OR picked.attempts < ${request.maxAttempts}) AS dispatch`,
+          )
+        })
+
+        const replayEvent: WebhookServiceShape['replayEvent'] = Effect.fnUntraced(function* (id) {
+          const nowMs = yield* Clock.currentTimeMillis
+          const nowIso = Temporal.Instant.fromEpochMilliseconds(nowMs).toString()
+          const [reserved] = yield* reserveEvents({
+            id,
+            limit: 1,
+            nowIso,
+            leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
+              nowMs - DISPATCH_LEASE_MS,
+            ).toString(),
+            eligible: sql`TRUE`,
+            maxAttempts: DEFAULT_MAX_ATTEMPTS,
+          })
+          if (!reserved) {
+            const [current] = yield* db.use((d) =>
+              d
+                .select({ status: webhookEvents.status })
+                .from(webhookEvents)
+                .where(eq(webhookEvents.id, id)),
+            )
+            if (!current) {
+              return yield* appError('NOT_FOUND', { resource: 'Webhook 事件' })
+            }
+            return yield* appError('STATE_TRANSITION_CONFLICT', {
+              resource: 'Webhook 事件',
+              from: current.status,
+              to: 'processing',
+            })
+          }
+          yield* hatchet.runNoWait(WEBHOOK_PROCESS_TASK_DESC, {
+            webhookEventId: id,
+            provider: reserved.provider,
+            replay: { reservedAt: nowIso, attempts: reserved.attempts },
+          })
+          const [current] = yield* db.use((d) =>
+            d
+              .select({ status: webhookEvents.status })
+              .from(webhookEvents)
+              .where(eq(webhookEvents.id, id)),
+          )
+          if (!current) {
+            return yield* appError('NOT_FOUND', { resource: 'Webhook 事件' })
+          }
+          return {
+            id,
+            provider: reserved.provider,
+            eventId: reserved.event_id,
+            previousStatus: reserved.previous_status,
+            status: current.status,
+            replayedAt: nowIso,
+          }
+        })
+
+        const reconcileStaleEvents: WebhookServiceShape['reconcileStaleEvents'] = (
+          reconcileOptions,
+        ) =>
+          Effect.gen(function* () {
+            const limit = reconcileOptions?.limit ?? 50
+            const staleAfterMs = reconcileOptions?.staleAfterMs ?? 30_000
+            const maxAttempts = reconcileOptions?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+            const processingTimeoutMs = reconcileOptions?.processingTimeoutMs ?? 5 * 60 * 1_000
+            const nowMs = yield* Clock.currentTimeMillis
+            const nowIso = Temporal.Instant.fromEpochMilliseconds(nowMs).toString()
+            const cutoffIso = Temporal.Instant.fromEpochMilliseconds(
+              nowMs - staleAfterMs,
+            ).toString()
+            const processingCutoffIso = Temporal.Instant.fromEpochMilliseconds(
+              nowMs - processingTimeoutMs,
+            ).toString()
+
+            const candidates = yield* reserveEvents({
+              limit,
+              nowIso,
+              leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
+                nowMs - DISPATCH_LEASE_MS,
+              ).toString(),
+              eligible: sql`received_at <= ${cutoffIso}::timestamptz AND attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR}`,
+              processingCutoffIso,
+              maxAttempts,
+            })
+
+            const dispatchResults = yield* Effect.forEach(
+              candidates.filter((item) => item.dispatch),
+              (item) =>
+                hatchet
+                  .runNoWait(
+                    WEBHOOK_PROCESS_TASK_DESC,
+                    { webhookEventId: item.id, provider: item.provider, maxAttempts },
+                    reconcileOptions?.traceId !== undefined
+                      ? { traceId: reconcileOptions.traceId }
+                      : undefined,
+                  )
+                  .pipe(
+                    Effect.as<string | null>(item.id),
+                    Effect.catch(() => Effect.succeed(null)),
+                  ),
+              { concurrency: 5 },
+            )
+            const dispatchedIds = dispatchResults.filter((id): id is string => id !== null)
+
+            return {
+              requeued: dispatchedIds.length,
+              eventIds: dispatchedIds,
+            }
+          })
+
+        return WebhookService.of({
+          handleIncoming,
+          processEvent,
+          replayEvent,
+          reconcileStaleEvents,
+        })
+      }),
+    )
+  }
+}
+
+/**
+ * 构造 Webhook 域标准 Hatchet v1 任务集：
+ * - `webhook.process-event`：异步消费单条验签落库事件；
+ * - `webhook.reconcile`：每分钟巡检滞留事件（`FOR UPDATE SKIP LOCKED`）兜底补漏。
+ */
+export function createWebhookHatchetTasks() {
+  const processWebhookTask = defineEffectTask<
+    z.infer<typeof WEBHOOK_PROCESS_TASK_DESC.inputSchema>,
+    { readonly outcome: 'processed' | 'skipped' },
+    AppError | Error,
+    WebhookService
+  >({
+    ...WEBHOOK_PROCESS_TASK_DESC,
+    description: '异步幂等消费已验签落库的第三方 Webhook 事件',
+    retries: 5,
+    executionTimeout: '60s',
+    run: (input) =>
+      Effect.gen(function* () {
+        const webhook = yield* WebhookService
+        return yield* webhook.processEvent(input.webhookEventId, input.replay, input.maxAttempts)
+      }),
+  })
+
+  const reconcileWebhookTask = defineEffectTask({
+    ...WEBHOOK_RECONCILE_TASK_DESC,
+    description: '每分钟通过 FOR UPDATE SKIP LOCKED 捞取滞留 Webhook 事件并补投递',
+    retries: 1,
+    executionTimeout: '60s',
+    onCrons: ['* * * * *'],
+    run: (_input, ctx) =>
+      Effect.gen(function* () {
+        const webhook = yield* WebhookService
+        return yield* webhook.reconcileStaleEvents({ traceId: ctx.traceId })
+      }),
+  })
+
+  return [processWebhookTask, reconcileWebhookTask] as const
+}

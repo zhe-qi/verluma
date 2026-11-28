@@ -1,0 +1,1712 @@
+diff --git a/README.en.md b/README.en.md
+index e7082c0..479c04e 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -33,7 +33,7 @@
+ 
+ - **Contract as Single Source of Truth**: `@verluma/contract` defines domain-scoped procedures and permissions once in Zod v4. From that single source, Verluma derives oRPC RPC handlers, OpenAPI 3.1 + Scalar docs, MCP tools (`/api/mcp`), typed frontend clients, and `<Can />` UI guards.
+ - **Architecture checks (Harness-Engineered)**: Importing `drizzle-orm` in a `service.ts` file or importing another feature slice’s `repo.ts` triggers a lint error. CI also checks destructive DDL and Cedar policies. Property tests and incremental mutation testing cover the functional core.
+-- **Production-Ready Out of the Box**: Ships with 15 complete system domains, dual-role PostgreSQL isolation, structured Wide Events observability, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
++- **Production-Ready Out of the Box**: Ships with 13 complete system domains, dual-role PostgreSQL isolation, structured Wide Events observability, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
+ 
+ ## Architecture
+ 
+@@ -62,7 +62,7 @@ Every backend feature slice is split into four files with strict dependency boun
+ - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
+ - **Four Migration Safety Gates**: Strict `drizzle-kit generate` + custom `pg_advisory_lock` per-file migrator (`drizzle-kit push` is banned); static destructive DDL scanning (`db:check-ddl` + `squawk-cli`); per-transaction `lock_timeout` / `statement_timeout`; and `@verluma/db-comments` for zero-AST incremental PostgreSQL `COMMENT ON` syncing.
+ 
+-### 3. 15 Built-in System Domains (End-to-End)
++### 3. 13 Built-in System Domains (End-to-End)
+ 
+ The system slices cover account security, organizational permissions, data governance, notifications, and operations.
+ 
+@@ -75,8 +75,6 @@ The system slices cover account security, organizational permissions, data gover
+ | `dicts`         | Dictionary types & items with public vs. admin visibility separation                                              |
+ | `params`        | System parameters demonstrating both Offset and Cursor (`(sortByVal, id)`) pagination                             |
+ | `resources`     | Private S3 / MinIO presigned direct uploads, `confirmUpload`, and presigned downloads                             |
+-| `exports`       | Asynchronous CSV export jobs via Hatchet v1 with progress tracking, completion notifications, and signed download |
+-| `imports`       | Asynchronous batch import jobs via Hatchet v1 with template downloads, presigned uploads, and error reports       |
+ | `notices`       | System announcements (`draft`/`published`/`revoked` atomic transitions), pinning, targeted scopes, & read counts  |
+ | `notifications` | Unified user inbox (personal notifications + visible notices), unread counters, mark-read, and real-time SSE push |
+ | `sessions`      | Active session inspection and forced revocation (`session:revoke`)                                                |
+diff --git a/README.md b/README.md
+index 01025a4..33751a1 100644
+--- a/README.md
++++ b/README.md
+@@ -33,7 +33,7 @@
+ 
+ - **契约即唯一真理源（Contract-First）**：`@verluma/contract` 基于 Zod v4 统一定义各分域接口与权限点，一份定义同步驱动 oRPC RPC、OpenAPI 3.1 + Scalar 文档、MCP 工具（`/api/mcp`）、前端强类型调用与 `<Can />` 权限组件。
+ - **架构检查（Harness-Engineered）**：在 `service.ts` 中直接导入 `drizzle-orm`，或在一个切片中导入另一个切片的 `repo.ts`，都会触发 lint 错误。CI 还会检查破坏性 DDL 和 Cedar 权限策略，纯逻辑则通过属性测试与增量变异测试验证。
+-- **开箱即用的生产底座（Production-Ready）**：内置 15 大系统业务域、双角色数据库隔离、Wide Events 可观测性、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
++- **开箱即用的生产底座（Production-Ready）**：内置 13 大系统业务域、双角色数据库隔离、Wide Events 可观测性、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
+ 
+ ## 架构全景
+ 
+@@ -62,7 +62,7 @@
+ - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
+ - **4 道迁移安全门禁**：统一走 `drizzle-kit generate` + 自定义 `pg_advisory_lock` 按文件迁移器（禁用 `drizzle-kit push`）；内置 `db:check-ddl` + `squawk-cli` 静态拦截破坏性 DDL 与非并发建索引；事务内强制 `lock_timeout` / `statement_timeout`；配套 `@verluma/db-comments` 实现零 AST PostgreSQL 表/列中文注释增量同步。
+ 
+-### 3. 内置 15 大系统模块（前后端完整闭环）
++### 3. 内置 13 大系统模块（前后端完整闭环）
+ 
+ 系统切片覆盖账号安全、组织权限、数据治理、消息通知与运维排障。
+ 
+@@ -75,8 +75,6 @@
+ | `dicts`         | 字典类型与字典项管理，支持公开字典与管理端字典分域查询                                            |
+ | `params`        | 系统参数配置，同时示范 Offset 分页与 Cursor 游标分页（`(sortByVal, id)`）                         |
+ | `resources`     | S3 / MinIO 私有桶预签名直传、上传确认（`confirmUpload`）与签名下载                                |
+-| `exports`       | 基于 Hatchet v1 的异步 CSV 导出任务、状态追踪、完成消息通知与结果预签名下载                       |
+-| `imports`       | 基于 Hatchet v1 的异步批量导入任务、模板下载、预签名上传与错误行报告下载                          |
+ | `notices`       | 系统公告管理（草稿/发布/撤回原子状态机）、置顶、按全员/部门/角色定向可见与已读回执统计            |
+ | `notifications` | 个人统一收件箱（站内信 + 可见公告）、未读数汇总、单条/全部已读与 SSE 实时推送                     |
+ | `sessions`      | 在线会话查看与强制吊销（`session:revoke`）                                                        |
+diff --git a/apps/admin/e2e/fixtures/mock-api.ts b/apps/admin/e2e/fixtures/mock-api.ts
+index 524414e..a72a6c8 100644
+--- a/apps/admin/e2e/fixtures/mock-api.ts
++++ b/apps/admin/e2e/fixtures/mock-api.ts
+@@ -338,14 +338,6 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
+       return
+     }
+ 
+-    if (path === 'exports/list') {
+-      await ok({
+-        items: [],
+-        pagination: { page: 1, pageSize: 10, total: 0, totalPages: 1 },
+-      })
+-      return
+-    }
+-
+     await fail(404, 'NOT_FOUND', `未在 Mock API 注册的测试接口：${path}`, {
+       resource: path,
+       traceId: 'trace-e2e-404',
+diff --git a/apps/admin/src/components/layout/authenticated-layout.tsx b/apps/admin/src/components/layout/authenticated-layout.tsx
+index e728f07..78eb978 100644
+--- a/apps/admin/src/components/layout/authenticated-layout.tsx
++++ b/apps/admin/src/components/layout/authenticated-layout.tsx
+@@ -39,9 +39,6 @@ const ROUTE_COMPONENTS: Record<string, ComponentType> = {
+   '/_authenticated/system/dicts': lazy(() =>
+     import('@/features/system/dicts').then((m) => ({ default: m.DictsPage })),
+   ),
+-  '/_authenticated/system/exports': lazy(() =>
+-    import('@/features/system/exports').then((m) => ({ default: m.ExportsPage })),
+-  ),
+   '/_authenticated/system/params': lazy(() =>
+     import('@/features/system/params').then((m) => ({ default: m.ParamsPage })),
+   ),
+diff --git a/apps/admin/src/components/layout/data/sidebar-data.ts b/apps/admin/src/components/layout/data/sidebar-data.ts
+index e42c9ff..2db4bd9 100644
+--- a/apps/admin/src/components/layout/data/sidebar-data.ts
++++ b/apps/admin/src/components/layout/data/sidebar-data.ts
+@@ -2,7 +2,6 @@ import {
+   Activity,
+   BookOpen,
+   Building2,
+-  Download,
+   FileCheck,
+   FolderOpen,
+   LayoutDashboard,
+@@ -98,12 +97,6 @@ export const sidebarData: SidebarData = {
+           icon: FileCheck,
+           permission: 'audit:read',
+         },
+-        {
+-          title: '导入导出',
+-          url: '/system/exports',
+-          icon: Download,
+-          permission: 'export:read',
+-        },
+         {
+           title: '通知公告',
+           url: '/system/notices',
+diff --git a/apps/admin/src/features/dashboard/dashboard-panels.tsx b/apps/admin/src/features/dashboard/dashboard-panels.tsx
+index 3d4311d..9e1ed08 100644
+--- a/apps/admin/src/features/dashboard/dashboard-panels.tsx
++++ b/apps/admin/src/features/dashboard/dashboard-panels.tsx
+@@ -46,7 +46,6 @@ type ActivityRoute =
+   | '/system/departments'
+   | '/system/dicts'
+   | '/system/params'
+-  | '/system/exports'
+ 
+ const ACTIVITY_ROUTE_PERMISSIONS = {
+   '/system/audit-logs': 'audit:read',
+@@ -56,7 +55,6 @@ const ACTIVITY_ROUTE_PERMISSIONS = {
+   '/system/departments': 'department:read',
+   '/system/dicts': 'dict:read',
+   '/system/params': 'param:read',
+-  '/system/exports': 'export:read',
+ } satisfies Record<ActivityRoute, Permission>
+ 
+ const ACTIVITY_SEVERITY: Readonly<Record<DashboardActivityKind, ActivitySeverity>> = {
+@@ -107,9 +105,6 @@ function resolveActivityRoute(path: string | null): ActivityRoute | null {
+       return '/system/dicts'
+     case '/system/params':
+       return '/system/params'
+-    case '/system/exports':
+-    case '/system/imports':
+-      return '/system/exports'
+     default:
+       return null
+   }
+diff --git a/apps/admin/src/features/system/notifications/notification-bell.tsx b/apps/admin/src/features/system/notifications/notification-bell.tsx
+index be6f499..995398d 100644
+--- a/apps/admin/src/features/system/notifications/notification-bell.tsx
++++ b/apps/admin/src/features/system/notifications/notification-bell.tsx
+@@ -23,14 +23,14 @@ type InboxTab = 'messages' | 'notices'
+ 
+ /**
+  * 将后端下发的跳转路径规整为管理台实际路由：
+- * 导入中心已合并到导出中心页签（`/system/exports?tab=imports`），其余站内路径原样直达。
++ * 历史消息仍可标记为已读，已裁剪的任务页面没有跳转目标。
+  */
+ function resolveActionUrl(actionUrl: string | null): string | null {
+   if (!actionUrl || !actionUrl.startsWith('/')) {
+     return null
+   }
+-  if (actionUrl === '/system/imports') {
+-    return '/system/exports?tab=imports'
++  if (/^\/system\/(?:imports|exports)(?:[/?#]|$)/.test(actionUrl)) {
++    return null
+   }
+   return actionUrl
+ }
+diff --git a/apps/admin/src/features/system/users/index.tsx b/apps/admin/src/features/system/users/index.tsx
+index f17e26d..5babf96 100644
+--- a/apps/admin/src/features/system/users/index.tsx
++++ b/apps/admin/src/features/system/users/index.tsx
+@@ -50,9 +50,8 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
+ import { useAuthStore } from '@/stores/auth-store'
+ import { revalidateLogic, useForm } from '@tanstack/react-form'
+ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+-import { useNavigate } from '@tanstack/react-router'
+ import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
+-import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2, Upload } from 'lucide-react'
++import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2 } from 'lucide-react'
+ import { createContext, useContext, useEffect, useState } from 'react'
+ import { toast } from 'sonner'
+ import { z } from 'zod'
+@@ -113,7 +112,6 @@ function UserStatusBadge({ status }: { readonly status: RecordStatus }) {
+ 
+ export function UsersPage() {
+   const queryClient = useQueryClient()
+-  const navigate = useNavigate()
+   const currentUser = useAuthStore((state) => state.auth.user)
+   const canWrite = evaluateUserPermission(currentUser, 'user:write')
+   const listPagination = useListPagination()
+@@ -556,15 +554,6 @@ export function UsersPage() {
+       <ListPageShell
+         actions={
+           <div className="flex flex-wrap items-center gap-2">
+-            <Can permission="import:create">
+-              <Button
+-                variant="outline"
+-                onClick={() => void navigate({ to: '/system/exports', search: { tab: 'imports' } })}
+-              >
+-                <Upload className="size-4" />
+-                批量导入
+-              </Button>
+-            </Can>
+             <Can permission="user:write">
+               <Button onClick={openCreateDialog}>
+                 <Plus className="size-4" />
+diff --git a/apps/admin/src/lib/route-prefetch.ts b/apps/admin/src/lib/route-prefetch.ts
+index e369b80..07e5420 100644
+--- a/apps/admin/src/lib/route-prefetch.ts
++++ b/apps/admin/src/lib/route-prefetch.ts
+@@ -42,10 +42,6 @@ export function prefetchSessionsPage(queryClient: QueryClient) {
+   return queryClient.prefetchQuery(orpc.sessions.list.queryOptions({ input: FIRST_PAGE }))
+ }
+ 
+-export function prefetchExportsPage(queryClient: QueryClient) {
+-  return queryClient.prefetchQuery(orpc.exports.list.queryOptions({ input: FIRST_PAGE }))
+-}
+-
+ export function prefetchNoticesPage(queryClient: QueryClient) {
+   return queryClient.prefetchQuery(orpc.notices.list.queryOptions({ input: FIRST_PAGE }))
+ }
+diff --git a/apps/admin/src/lib/sse.ts b/apps/admin/src/lib/sse.ts
+index 79484eb..931ad34 100644
+--- a/apps/admin/src/lib/sse.ts
++++ b/apps/admin/src/lib/sse.ts
+@@ -1,5 +1,5 @@
+ import { buildApiUrl } from '@/lib/api-base'
+-import { orpc, orpcClient } from '@/lib/orpc'
++import { orpc } from '@/lib/orpc'
+ import { isSigningOut, useAuthStore } from '@/stores/auth-store'
+ import { useTabsStore } from '@/stores/tabs-store'
+ import { useQueryClient } from '@tanstack/react-query'
+@@ -8,23 +8,6 @@ import { toast } from 'sonner'
+ 
+ import { type NotificationCategory } from '@verluma/contract'
+ 
+-interface ExportCompletedPayload {
+-  readonly jobId: string
+-  readonly jobType?: string
+-  readonly resourceId?: string
+-  readonly filename?: string
+-  readonly rowCount?: number
+-}
+-
+-interface ImportJobPayload {
+-  readonly jobId: string
+-  readonly jobType?: string
+-  readonly totalRows?: number
+-  readonly successRows?: number
+-  readonly failedRows?: number
+-  readonly errorMessage?: string
+-}
+-
+ interface NotificationCreatedPayload {
+   readonly id?: string
+   readonly category?: NotificationCategory
+@@ -38,7 +21,7 @@ interface NoticePublishedPayload {
+ }
+ 
+ /**
+- * 订阅后端 `/api/events/stream` SSE 实时通知（异步导出完成时弹窗提示并自动刷新导出列表）。
++ * 订阅后端 `/api/events/stream` SSE 实时通知。
+  */
+ export function useAdminSseStream(): void {
+   const userId = useAuthStore((state) => state.auth.user?.id)
+@@ -56,14 +39,12 @@ export function useAdminSseStream(): void {
+       consecutiveErrors = 0
+     }
+ 
+-
+     const onNotificationCreated = (event: MessageEvent<string>) => {
+       // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
+       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
+       void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
+       try {
+         const payload = JSON.parse(event.data) as NotificationCreatedPayload
+-        // 导出 / 导入已由独立任务事件弹出完成或失败提示，这里仅对系统与安全类消息轻提示
+         if ((payload.category === 'system' || payload.category === 'security') && payload.title) {
+           toast.info(payload.title, { description: payload.content })
+         }
+@@ -102,10 +83,6 @@ export function useAdminSseStream(): void {
+     }
+ 
+     source.addEventListener('open', onOpen)
+-    source.addEventListener('export.completed', onExportCompleted as EventListener)
+-    source.addEventListener('export.failed', onExportFailed as EventListener)
+-    source.addEventListener('import.completed', onImportCompleted as EventListener)
+-    source.addEventListener('import.failed', onImportFailed as EventListener)
+     source.addEventListener('notification.created', onNotificationCreated as EventListener)
+     source.addEventListener('notice.published', onNoticePublished as EventListener)
+     source.addEventListener('revoked', onRevoked as EventListener)
+@@ -113,10 +90,6 @@ export function useAdminSseStream(): void {
+ 
+     return () => {
+       source.removeEventListener('open', onOpen)
+-      source.removeEventListener('export.completed', onExportCompleted as EventListener)
+-      source.removeEventListener('export.failed', onExportFailed as EventListener)
+-      source.removeEventListener('import.completed', onImportCompleted as EventListener)
+-      source.removeEventListener('import.failed', onImportFailed as EventListener)
+       source.removeEventListener('notification.created', onNotificationCreated as EventListener)
+       source.removeEventListener('notice.published', onNoticePublished as EventListener)
+       source.removeEventListener('revoked', onRevoked as EventListener)
+diff --git a/apps/admin/src/routeTree.gen.ts b/apps/admin/src/routeTree.gen.ts
+index 83010b5..63c957e 100644
+--- a/apps/admin/src/routeTree.gen.ts
++++ b/apps/admin/src/routeTree.gen.ts
+@@ -24,7 +24,6 @@ import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authen
+ import { Route as AuthenticatedSystemAuditLogsRouteImport } from './routes/_authenticated/system/audit-logs'
+ import { Route as AuthenticatedSystemDepartmentsRouteImport } from './routes/_authenticated/system/departments'
+ import { Route as AuthenticatedSystemDictsRouteImport } from './routes/_authenticated/system/dicts'
+-import { Route as AuthenticatedSystemExportsRouteImport } from './routes/_authenticated/system/exports'
+ import { Route as AuthenticatedSystemNoticesRouteImport } from './routes/_authenticated/system/notices'
+ import { Route as AuthenticatedSystemOpsMonitorRouteImport } from './routes/_authenticated/system/ops-monitor'
+ import { Route as AuthenticatedSystemParamsRouteImport } from './routes/_authenticated/system/params'
+@@ -112,12 +111,6 @@ const AuthenticatedSystemDictsRoute =
+     path: '/system/dicts',
+     getParentRoute: () => AuthenticatedRouteRoute,
+   } as any)
+-const AuthenticatedSystemExportsRoute =
+-  AuthenticatedSystemExportsRouteImport.update({
+-    id: '/system/exports',
+-    path: '/system/exports',
+-    getParentRoute: () => AuthenticatedRouteRoute,
+-  } as any)
+ const AuthenticatedSystemNoticesRoute =
+   AuthenticatedSystemNoticesRouteImport.update({
+     id: '/system/notices',
+@@ -181,7 +174,6 @@ export interface FileRoutesByFullPath {
+   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
+   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
+   '/system/dicts': typeof AuthenticatedSystemDictsRoute
+-  '/system/exports': typeof AuthenticatedSystemExportsRoute
+   '/system/notices': typeof AuthenticatedSystemNoticesRoute
+   '/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
+   '/system/params': typeof AuthenticatedSystemParamsRoute
+@@ -206,7 +198,6 @@ export interface FileRoutesByTo {
+   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
+   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
+   '/system/dicts': typeof AuthenticatedSystemDictsRoute
+-  '/system/exports': typeof AuthenticatedSystemExportsRoute
+   '/system/notices': typeof AuthenticatedSystemNoticesRoute
+   '/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
+   '/system/params': typeof AuthenticatedSystemParamsRoute
+@@ -233,7 +224,6 @@ export interface FileRoutesById {
+   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
+   '/_authenticated/system/departments': typeof AuthenticatedSystemDepartmentsRoute
+   '/_authenticated/system/dicts': typeof AuthenticatedSystemDictsRoute
+-  '/_authenticated/system/exports': typeof AuthenticatedSystemExportsRoute
+   '/_authenticated/system/notices': typeof AuthenticatedSystemNoticesRoute
+   '/_authenticated/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
+   '/_authenticated/system/params': typeof AuthenticatedSystemParamsRoute
+@@ -260,7 +250,6 @@ export interface FileRouteTypes {
+     | '/system/audit-logs'
+     | '/system/departments'
+     | '/system/dicts'
+-    | '/system/exports'
+     | '/system/notices'
+     | '/system/ops-monitor'
+     | '/system/params'
+@@ -285,7 +274,6 @@ export interface FileRouteTypes {
+     | '/system/audit-logs'
+     | '/system/departments'
+     | '/system/dicts'
+-    | '/system/exports'
+     | '/system/notices'
+     | '/system/ops-monitor'
+     | '/system/params'
+@@ -311,7 +299,6 @@ export interface FileRouteTypes {
+     | '/_authenticated/system/audit-logs'
+     | '/_authenticated/system/departments'
+     | '/_authenticated/system/dicts'
+-    | '/_authenticated/system/exports'
+     | '/_authenticated/system/notices'
+     | '/_authenticated/system/ops-monitor'
+     | '/_authenticated/system/params'
+@@ -442,13 +429,6 @@ declare module '@tanstack/react-router' {
+       preLoaderRoute: typeof AuthenticatedSystemDictsRouteImport
+       parentRoute: typeof AuthenticatedRouteRoute
+     }
+-    '/_authenticated/system/exports': {
+-      id: '/_authenticated/system/exports'
+-      path: '/system/exports'
+-      fullPath: '/system/exports'
+-      preLoaderRoute: typeof AuthenticatedSystemExportsRouteImport
+-      parentRoute: typeof AuthenticatedRouteRoute
+-    }
+     '/_authenticated/system/notices': {
+       id: '/_authenticated/system/notices'
+       path: '/system/notices'
+@@ -514,7 +494,6 @@ interface AuthenticatedRouteRouteChildren {
+   AuthenticatedSystemAuditLogsRoute: typeof AuthenticatedSystemAuditLogsRoute
+   AuthenticatedSystemDepartmentsRoute: typeof AuthenticatedSystemDepartmentsRoute
+   AuthenticatedSystemDictsRoute: typeof AuthenticatedSystemDictsRoute
+-  AuthenticatedSystemExportsRoute: typeof AuthenticatedSystemExportsRoute
+   AuthenticatedSystemNoticesRoute: typeof AuthenticatedSystemNoticesRoute
+   AuthenticatedSystemOpsMonitorRoute: typeof AuthenticatedSystemOpsMonitorRoute
+   AuthenticatedSystemParamsRoute: typeof AuthenticatedSystemParamsRoute
+@@ -532,7 +511,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+   AuthenticatedSystemAuditLogsRoute: AuthenticatedSystemAuditLogsRoute,
+   AuthenticatedSystemDepartmentsRoute: AuthenticatedSystemDepartmentsRoute,
+   AuthenticatedSystemDictsRoute: AuthenticatedSystemDictsRoute,
+-  AuthenticatedSystemExportsRoute: AuthenticatedSystemExportsRoute,
+   AuthenticatedSystemNoticesRoute: AuthenticatedSystemNoticesRoute,
+   AuthenticatedSystemOpsMonitorRoute: AuthenticatedSystemOpsMonitorRoute,
+   AuthenticatedSystemParamsRoute: AuthenticatedSystemParamsRoute,
+diff --git a/apps/api/package.json b/apps/api/package.json
+index f452782..70c1d96 100644
+--- a/apps/api/package.json
++++ b/apps/api/package.json
+@@ -66,13 +66,9 @@
+     "@verluma/runtime": "workspace:*",
+     "better-auth": "catalog:",
+     "content-disposition": "catalog:",
+-    "csv-parse": "catalog:",
+-    "csv-stringify": "catalog:",
+     "drizzle-orm": "catalog:",
+     "effect": "catalog:",
+-    "excelize-wasm": "catalog:",
+     "fastify": "catalog:",
+-    "fflate": "catalog:",
+     "ioredis": "catalog:",
+     "postgres": "catalog:",
+     "redlock-universal": "catalog:",
+diff --git a/apps/api/src/composition/routers.ts b/apps/api/src/composition/routers.ts
+index c641ee8..7a761b3 100644
+--- a/apps/api/src/composition/routers.ts
++++ b/apps/api/src/composition/routers.ts
+@@ -9,8 +9,6 @@ import {
+   dictsClientRouter,
+   dictsPublicRouter,
+ } from '#features/system/dicts/index'
+-import { exportsAdminRouter } from '#features/system/exports/index'
+-import { importsAdminRouter } from '#features/system/imports/index'
+ import { noticesAdminRouter } from '#features/system/notices/index'
+ import { notificationsAdminRouter } from '#features/system/notifications/index'
+ import { opsAdminRouter } from '#features/system/ops/index'
+@@ -54,8 +52,6 @@ export function createAppRouters() {
+       users: usersAdminRouter,
+       sessions: sessionsAdminRouter,
+       auditLogs: auditLogsAdminRouter,
+-      exports: exportsAdminRouter,
+-      imports: importsAdminRouter,
+       notices: noticesAdminRouter,
+       notifications: notificationsAdminRouter,
+       dashboard: dashboardAdminRouter,
+diff --git a/apps/api/src/composition/tasks.ts b/apps/api/src/composition/tasks.ts
+index 834b021..945917a 100644
+--- a/apps/api/src/composition/tasks.ts
++++ b/apps/api/src/composition/tasks.ts
+@@ -1,14 +1,7 @@
+ import { createAuditHatchetTasks } from '../features/system/audit-logs/index.ts'
+-import { createExportHatchetTasks } from '../features/system/exports/index.ts'
+-import { createImportHatchetTasks } from '../features/system/imports/index.ts'
+ import { createWebhookHatchetTasks } from '../infra/webhook.layer.ts'
+ 
+ /** 汇总所有注册到 Hatchet Worker 的 Effect 任务 */
+ export function createAppHatchetTasks() {
+-  return [
+-    ...createWebhookHatchetTasks(),
+-    ...createExportHatchetTasks(),
+-    ...createAuditHatchetTasks(),
+-    ...createImportHatchetTasks(),
+-  ] as const
++  return [...createWebhookHatchetTasks(), ...createAuditHatchetTasks()] as const
+ }
+diff --git a/apps/api/src/features/slices.test.ts b/apps/api/src/features/slices.test.ts
+index a8af4b9..7df8f45 100644
+--- a/apps/api/src/features/slices.test.ts
++++ b/apps/api/src/features/slices.test.ts
+@@ -12,26 +12,19 @@ import { HatchetService } from '#infra/hatchet.layer'
+ import { RedisService } from '#infra/redis.layer'
+ import { StorageService } from '#infra/storage.layer'
+ import { createAppRouters } from '#router'
+-import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
++import { SseHubService } from '#shared/sse-hub'
+ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+ import { instantToDate } from '@verluma/db/columns'
+-import { exportJobs, sessions, users } from '@verluma/db/schema'
++import { sessions, users } from '@verluma/db/schema'
+ import { seedDatabase } from '@verluma/db/seed'
+ import { HealthRegistry, WideEventSink } from '@verluma/runtime'
+ 
+-import {
+-  EXPORT_GENERATE_CSV_TASK,
+-  EXPORT_RECONCILE_TASK,
+-  buildUtf8BomCsv,
+-  createExportHatchetTasks,
+-} from './system/exports/index.ts'
+-
+ const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
+ const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
+ const DEPT_ROOT_ID = '0195b4e2-0000-7000-8000-000000000001'
+ const DEPT_ENG_ID = '0195b4e2-0000-7000-8000-000000000002'
+ 
+-describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/sessions/audit/exports）', () => {
++describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/sessions/audit）', () => {
+   let harness: PgliteTestHarness
+ 
+   const env = parseEnv({
+@@ -331,7 +324,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
+     }
+   })
+ 
+-  it('departments / roles / users（resolveDataScope）/ sessions（强制踢人）/ auditLogs（前后快照）/ exports（CSV + Hatchet + SSE）全链路打通', async () => {
++  it('departments / roles / users（resolveDataScope）/ sessions（强制踢人）/ auditLogs（前后快照）全链路打通', async () => {
+     const ctx = await buildFullSliceApp()
+     const pgDb = drizzle({ client: harness.pg })
+ 
+@@ -363,7 +356,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
+         code: 'dept_lead',
+         name: '部门主管',
+         dataScope: 'DEPT_AND_CHILDREN',
+-        permissions: ['user:read', 'session:read', 'audit:read', 'export:read', 'export:create'],
++        permissions: ['user:read', 'session:read', 'audit:read'],
+       })
+       expect(createdRole.statusCode).toBe(200)
+ 
+@@ -490,7 +483,6 @@
+       expect(audits.statusCode).toBe(200)
+       expect(audits.data!.items.length).toBeGreaterThanOrEqual(1)
+       expect(audits.data!.items[0]?.beforeSnapshot).toMatchObject({ ipAddress: '10.0.0.88' })
+-
+     } finally {
+       await ctx.close()
+     }
+diff --git a/apps/api/src/features/system-closed-loop.test.ts b/apps/api/src/features/system-closed-loop.test.ts
+index 52bd314..dc66915 100644
+--- a/apps/api/src/features/system-closed-loop.test.ts
++++ b/apps/api/src/features/system-closed-loop.test.ts
+@@ -1,7 +1,7 @@
+ import { randomUUID } from 'node:crypto'
+ 
+ import { verifyPassword } from 'better-auth/crypto'
+-import { and, eq, sql } from 'drizzle-orm'
++import { and, eq } from 'drizzle-orm'
+ import { drizzle } from 'drizzle-orm/pglite'
+ import { Clock, Effect, Layer } from 'effect'
+ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+@@ -11,7 +11,6 @@ import { AuthService } from '#infra/auth.layer'
+ import { AuthzService } from '#infra/authz.layer'
+ import { HatchetService } from '#infra/hatchet.layer'
+ import { RedisService } from '#infra/redis.layer'
+-import { parseSpreadsheetBuffer } from '#infra/spreadsheet'
+ import { StorageService } from '#infra/storage.layer'
+ import {
+   CurrentActor,
+@@ -26,32 +25,15 @@ import {
+   auditLogs,
+   departments,
+   loginLogs,
+-  resources,
+   roleDepartments,
+-  roles,
+   sessions,
+-  userRoles,
+   users,
+ } from '@verluma/db/schema'
+-import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
++import { seedDatabase } from '@verluma/db/seed'
+ 
+ import { cleanupExpiredLogs, listLoginLogs } from './system/audit-logs/service.ts'
+ import { changePassword, updateProfile } from './system/auth/service.ts'
+ import { listDepartments, updateDepartment } from './system/departments/service.ts'
+-import { createExportJob, executeExportCsvJob } from './system/exports/service.ts'
+-import { USER_IMPORT_HEADERS } from './system/imports/logic.ts'
+-import { createImportSourceTicketRepo } from './system/imports/repo.ts'
+-import {
+-  createImportJob,
+-  downloadImportTemplate,
+-  executeImportJob,
+-  presignImportErrorReportDownload,
+-} from './system/imports/service.ts'
+-import {
+-  listResources,
+-  presignResourceDownload,
+-  removeResource,
+-} from './system/resources/service.ts'
+ import {
+   assignRoleMembers,
+   createRole,
+@@ -85,21 +67,14 @@ const adminActor: AuthenticatedUser = {
+   roles: [],
+ }
+ 
+-const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+-const CROSS_DEPT_CUSTOM_ROLE_CODE = 'cross_dept_custom_role'
+-const IMPORT_PASSWORD = 'ImportPass#123'
+-
+ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实种子 + Cedar WASM）', () => {
+   let harness: PgliteTestHarness
+-  let rdImportManagerId = ''
+-  let rdImportManagerActor: AuthenticatedUser
+   const storageLayer = StorageService.layerStub()
+ 
+   beforeAll(async () => {
+     harness = await createPgliteTestHarness()
+     const pgDb = drizzle({ client: harness.pg })
+     await seedDatabase(pgDb)
+-
+   })
+ 
+   afterAll(async () => {
+@@ -137,7 +112,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实
+     )
+   }
+ 
+-
+   it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料与软删释放', async () => {
+     const pgDb = drizzle({ client: harness.pg })
+ 
+@@ -508,7 +482,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实
+     expect(remainingRecentLogin).toHaveLength(1)
+   })
+ 
+-
+   it('登录日志半开区间 [startAt, endAt)：结束边界排除、起始边界包含', async () => {
+     const pgDb = drizzle({ client: harness.pg })
+     const boundaryInstant = Temporal.Instant.fromEpochMilliseconds(
+diff --git a/apps/api/src/features/system/dashboard/logic.property.test.ts b/apps/api/src/features/system/dashboard/logic.property.test.ts
+index 64d596f..7d2f3ee 100644
+--- a/apps/api/src/features/system/dashboard/logic.property.test.ts
++++ b/apps/api/src/features/system/dashboard/logic.property.test.ts
+@@ -51,7 +51,7 @@ const resourceTypeArb = fc.constantFrom(
+   'ops_cache',
+   'custom_module',
+ )
+-const asyncSourceArb = fc.constantFrom<AsyncTaskSource>('webhook', 'export', 'import')
++const asyncSourceArb = fc.constant<AsyncTaskSource>('webhook')
+ const channelArb = fc.constantFrom<DashboardClientChannelKey>(...DASHBOARD_CLIENT_CHANNEL_KEYS)
+ 
+ function toInstant(window: DashboardWindow, fraction: number): Temporal.Instant {
+diff --git a/apps/api/src/features/system/dashboard/logic.test.ts b/apps/api/src/features/system/dashboard/logic.test.ts
+index 7449f50..0d1b4b5 100644
+--- a/apps/api/src/features/system/dashboard/logic.test.ts
++++ b/apps/api/src/features/system/dashboard/logic.test.ts
+@@ -175,7 +175,7 @@ describe('dashboard 窗口解析与分桶', () => {
+     expect(ops.asyncHealthKpi.numericValue).toBe(100)
+     expect(output.kpis.every((kpi) => kpi.spark.length === 12)).toBe(true)
+ 
+-    expect(ops.healthRadar).toHaveLength(5)
++    expect(ops.healthRadar).toHaveLength(3)
+     expect(ops.healthRadar.every((dimension) => dimension.current === 100)).toBe(true)
+ 
+     expect(output.clientDistribution.total).toBe(0)
+@@ -321,8 +321,6 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
+       asyncTaskRows: [
+         { source: 'webhook', bucketIndex: -1, successCount: 2, failureCount: 2 },
+         { source: 'webhook', bucketIndex: 2, successCount: 3, failureCount: 1 },
+-        { source: 'export', bucketIndex: 3, successCount: 4, failureCount: 0 },
+-        { source: 'import', bucketIndex: 3, successCount: 1, failureCount: 1 },
+       ],
+       userCounts: { total: 10, active: 8 },
+       noticeReach: { publishedCount: 2, readCount: 6 },
+@@ -347,14 +345,12 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
+     expect(kpiByKey.get('operations')?.delta).toBe(100)
+     expect(kpiByKey.get('loginSuccessRate')?.numericValue).toBe(75)
+     expect(kpiByKey.get('loginSuccessRate')?.delta).toBe(25)
+-    expect(ops.asyncHealthKpi.numericValue).toBe(80)
+-    expect(ops.asyncHealthKpi.delta).toBe(30)
++    expect(ops.asyncHealthKpi.numericValue).toBe(75)
++    expect(ops.asyncHealthKpi.delta).toBe(25)
+ 
+     const radarByKey = new Map(ops.healthRadar.map((item) => [item.key, item]))
+     expect(output.loginSecurity).toEqual({ current: 75, previous: 50 })
+     expect(radarByKey.get('webhook_reliability')).toMatchObject({ current: 75, baseline: 50 })
+-    expect(radarByKey.get('export_stability')?.current).toBe(100)
+-    expect(radarByKey.get('import_pass_rate')?.current).toBe(50)
+     expect(radarByKey.get('account_activation')?.current).toBe(80)
+     expect(radarByKey.get('notice_reach')?.current).toBe(30)
+   })
+@@ -364,16 +360,12 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
+     const ops = buildDashboardOpsStats(
+       makeSource('30d', {
+         window,
+-        asyncTaskRows: [
+-          { source: 'webhook', bucketIndex: 10, successCount: 1, failureCount: 1 },
+-          { source: 'export', bucketIndex: 10, successCount: 0, failureCount: 1 },
+-          { source: 'import', bucketIndex: 10, successCount: 0, failureCount: 1 },
+-        ],
++        asyncTaskRows: [{ source: 'webhook', bucketIndex: 10, successCount: 1, failureCount: 1 }],
+         userCounts: { total: 0, active: 0 },
+         noticeReach: { publishedCount: 0, readCount: 0 },
+       }),
+     )
+-    expect(ops.healthRadar).toHaveLength(5)
++    expect(ops.healthRadar).toHaveLength(3)
+     for (const dimension of ops.healthRadar) {
+       expect(Number.isInteger(dimension.current)).toBe(true)
+       expect(Number.isInteger(dimension.baseline)).toBe(true)
+@@ -433,11 +425,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
+           previousActiveUsers: 1,
+           currentBucketUsers: [{ bucketIndex: 6, count: 2 }],
+         },
+-        asyncTaskRows: [
+-          { source: 'webhook', bucketIndex: 7, successCount: 1, failureCount: 0 },
+-          { source: 'export', bucketIndex: 7, successCount: 1, failureCount: 0 },
+-          { source: 'import', bucketIndex: 7, successCount: 1, failureCount: 0 },
+-        ],
++        asyncTaskRows: [{ source: 'webhook', bucketIndex: 7, successCount: 1, failureCount: 0 }],
+         recentAuditRows: [makeAuditRow('a1', instantAt(window, 0.6), 'user')],
+         recentFailedLoginRows: [
+           makeLoginRow('l2', instantAt(window, 0.63), {
+diff --git a/apps/api/src/features/system/dashboard/logic.ts b/apps/api/src/features/system/dashboard/logic.ts
+index 66f72f2..3355cf7 100644
+--- a/apps/api/src/features/system/dashboard/logic.ts
++++ b/apps/api/src/features/system/dashboard/logic.ts
+@@ -42,7 +42,7 @@ const KPI_HINTS = {
+   activeUsers: '当前周期去重登录用户与在线会话',
+   operations: '审计日志记录的管理操作总量',
+   loginSuccessRate: '登录成功次数占登录尝试的比例',
+-  asyncHealthRate: '回调、导出与导入任务的成功占比',
++  asyncHealthRate: '回调任务的成功占比',
+ } as const
+ 
+ /** 终端渠道中文名映射，顺序与契约枚举保持一致。 */
+@@ -79,8 +79,6 @@ const MODULE_LABELS: Readonly<Record<string, string>> = {
+   notice: '系统公告',
+   notification: '站内信',
+   resource: '资源文件',
+-  export: '数据导出',
+-  import: '数据导入',
+   session: '会话管理',
+   webhook_event: '回调事件',
+   ops_cache: '缓存运维',
+@@ -150,7 +148,7 @@ interface ActiveUsersAggregate {
+ }
+ 
+ /** 异步任务来源标签。 */
+-export type AsyncTaskSource = 'webhook' | 'export' | 'import'
++export type AsyncTaskSource = 'webhook'
+ 
+ /** 异步任务按来源与时间桶聚合行（`-1` 表示上期窗口，`0..bucketCount-1` 表示本期时间桶）。 */
+ export interface AsyncTaskBucketStatRow {
+@@ -563,13 +561,11 @@ function foldActiveUserBucketRows(
+   return counts
+ }
+ 
+-const ASYNC_TASK_SOURCES = ['webhook', 'export', 'import'] as const
++const ASYNC_TASK_SOURCES = ['webhook'] as const
+ 
+ function emptyAsyncTaskTotals() {
+   return {
+     webhook: { success: 0, failure: 0 },
+-    export: { success: 0, failure: 0 },
+-    import: { success: 0, failure: 0 },
+   }
+ }
+ 
+@@ -664,8 +660,6 @@ function buildKpi<Key extends DashboardKpi['key']>(
+ 
+ const ASYNC_HEALTH_DIMENSIONS = {
+   webhook: { key: 'webhook_reliability', axis: '回调成功率' },
+-  export: { key: 'export_stability', axis: '导出稳定性' },
+-  import: { key: 'import_pass_rate', axis: '导入通过率' },
+ } as const
+ 
+ /** 异步任务用真实上期得分，账号启用和公告触达使用治理目标。 */
+diff --git a/apps/api/src/features/system/dashboard/repo.ts b/apps/api/src/features/system/dashboard/repo.ts
+index cc9eff7..d6e3df2 100644
+--- a/apps/api/src/features/system/dashboard/repo.ts
++++ b/apps/api/src/features/system/dashboard/repo.ts
+@@ -1,5 +1,5 @@
+ import { and, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+-import { type AnyPgColumn, unionAll } from 'drizzle-orm/pg-core'
++import { type AnyPgColumn } from 'drizzle-orm/pg-core'
+ import { Effect } from 'effect'
+ 
+ import { DbService } from '#infra/db.layer'
+@@ -9,8 +9,6 @@ import { type DashboardClientChannelKey } from '@verluma/contract'
+ import { instantToDate } from '@verluma/db/columns'
+ import {
+   auditLogs,
+-  exportJobs,
+-  importJobs,
+   loginLogs,
+   noticeReads,
+   notices,
+@@ -417,70 +415,31 @@ export const countDashboardUsersRepo = Effect.fnUntraced(function* () {
+   } satisfies UserCountSnapshot
+ })
+ 
+-/**
+- * 在 SQL 侧按来源（webhook / export / import）与时间桶（`-1` 上期 / `0..N-1` 本期）
+- * 聚合成功与失败任务数，通过 `UNION ALL` 合并为单次数据库往返。
+- */
++/** 按时间桶统计回调处理结果。 */
+ export const getAsyncTaskBucketStatsRepo = Effect.fnUntraced(function* (window: DashboardWindow) {
+   const db = yield* DbService
+   const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
+   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
+ 
+   const webhookBucketExpr = windowBucketIndexSql(webhookEvents.receivedAt, window)
+-  const exportBucketExpr = windowBucketIndexSql(exportJobs.createdAt, window)
+-  const importBucketExpr = windowBucketIndexSql(importJobs.createdAt, window)
+ 
+   const rows = yield* db.use((d) =>
+-    unionAll(
+-      d
+-        .select({
+-          source: sql<AsyncTaskSource>`'webhook'`.as('source'),
+-          bucketIndex: webhookBucketExpr.as('bucket_index'),
+-          successCount:
+-            sql<number>`(count(*) filter (where ${webhookEvents.status} = 'processed'))::int`.as(
+-              'success_count',
+-            ),
+-          failureCount:
+-            sql<number>`(count(*) filter (where ${webhookEvents.status} = 'failed'))::int`.as(
+-              'failure_count',
+-            ),
+-        })
+-        .from(webhookEvents)
+-        .where(and(gte(webhookEvents.receivedAt, previousStart), lt(webhookEvents.receivedAt, end)))
+-        .groupBy(sql.raw('1, 2')),
+-      d
+-        .select({
+-          source: sql<AsyncTaskSource>`'export'`.as('source'),
+-          bucketIndex: exportBucketExpr.as('bucket_index'),
+-          successCount:
+-            sql<number>`(count(*) filter (where ${exportJobs.status} = 'succeeded'))::int`.as(
+-              'success_count',
+-            ),
+-          failureCount:
+-            sql<number>`(count(*) filter (where ${exportJobs.status} = 'failed'))::int`.as(
+-              'failure_count',
+-            ),
+-        })
+-        .from(exportJobs)
+-        .where(and(gte(exportJobs.createdAt, previousStart), lt(exportJobs.createdAt, end)))
+-        .groupBy(sql.raw('1, 2')),
+-      d
+-        .select({
+-          source: sql<AsyncTaskSource>`'import'`.as('source'),
+-          bucketIndex: importBucketExpr.as('bucket_index'),
+-          successCount:
+-            sql<number>`(count(*) filter (where ${importJobs.status} = 'succeeded'))::int`.as(
+-              'success_count',
+-            ),
+-          failureCount:
+-            sql<number>`(count(*) filter (where ${importJobs.status} in ('failed', 'partial_failed')))::int`.as(
+-              'failure_count',
+-            ),
+-        })
+-        .from(importJobs)
+-        .where(and(gte(importJobs.createdAt, previousStart), lt(importJobs.createdAt, end)))
+-        .groupBy(sql.raw('1, 2')),
+-    ),
++    d
++      .select({
++        source: sql<AsyncTaskSource>`'webhook'`.as('source'),
++        bucketIndex: webhookBucketExpr.as('bucket_index'),
++        successCount:
++          sql<number>`(count(*) filter (where ${webhookEvents.status} = 'processed'))::int`.as(
++            'success_count',
++          ),
++        failureCount:
++          sql<number>`(count(*) filter (where ${webhookEvents.status} = 'failed'))::int`.as(
++            'failure_count',
++          ),
++      })
++      .from(webhookEvents)
++      .where(and(gte(webhookEvents.receivedAt, previousStart), lt(webhookEvents.receivedAt, end)))
++      .groupBy(sql.raw('1, 2')),
+   )
+ 
+   return rows.map((row): AsyncTaskBucketStatRow => ({
+diff --git a/apps/api/src/features/system/dashboard/service.test.ts b/apps/api/src/features/system/dashboard/service.test.ts
+index 38cc0c1..7e75baa 100644
+--- a/apps/api/src/features/system/dashboard/service.test.ts
++++ b/apps/api/src/features/system/dashboard/service.test.ts
+@@ -17,8 +17,6 @@ import { instantToDate } from '@verluma/db/columns'
+ import {
+   auditLogs,
+   departments,
+-  exportJobs,
+-  importJobs,
+   loginLogs,
+   noticeReads,
+   notices,
+@@ -404,11 +402,11 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', ()
+     // 本期登录尝试 3 次（2 成功 1 失败，logout 不计入）=> 66.7%；上期 2 次（1 成功 1 失败）=> 50.0% => +16.7pt
+     expect(kpiByKey.get('loginSuccessRate')?.numericValue).toBe(66.7)
+     expect(kpiByKey.get('loginSuccessRate')?.delta).toBe(16.7)
+-    // 本期异步任务：webhook 1/0 + export 1/1 + import 1/1 => 3/5 = 60.0%；上期 1/4 = 25.0% => +35pt
++    // 本期回调成功率为 100%，上期为 0%。
+     expect(ops.asyncHealthKpi).toMatchObject({
+       key: 'asyncHealthRate',
+-      numericValue: 60,
+-      delta: 35,
++      numericValue: 100,
++      delta: 100,
+     })
+     expect(output.loginSecurity).toEqual({ current: 67, previous: 50 })
+ 
+@@ -417,8 +415,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', ()
+     expect(radarByKey.get('account_activation')?.current).toBe(67)
+     expect(radarByKey.get('notice_reach')?.current).toBe(33)
+     expect(radarByKey.get('webhook_reliability')).toMatchObject({ current: 100, baseline: 0 })
+-    expect(radarByKey.get('export_stability')).toMatchObject({ current: 50, baseline: 50 })
+-    expect(radarByKey.get('import_pass_rate')).toMatchObject({ current: 50, baseline: 0 })
+   })
+ 
+   it.effect('看板与收件箱对全员、部门、角色公告使用同一受众范围', () =>
+@@ -538,12 +534,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', ()
+           traceId: randomUUID(),
+         })
+         await pgDb.insert(sessions).values(sessionFor(USER_B, NOW_MS - MS_PER_DAY))
+-        await pgDb.insert(exportJobs).values({
+-          ownerId: USER_B,
+-          jobType: 'users',
+-          status: 'failed',
+-          createdAt,
+-        })
+       })
+       assert.deepStrictEqual(yield* overview, before)
+     }),
+diff --git a/apps/api/src/features/system/notices/notices-inbox.test.ts b/apps/api/src/features/system/notices/notices-inbox.test.ts
+index 98221e2..bece70b 100644
+--- a/apps/api/src/features/system/notices/notices-inbox.test.ts
++++ b/apps/api/src/features/system/notices/notices-inbox.test.ts
+@@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/pglite'
+ import { Cause, Clock, Effect, Exit, Layer } from 'effect'
+ import { afterAll, beforeAll } from 'vitest'
+ 
+-import { createExportJob, executeExportCsvJob } from '#features/system/exports/service'
+ import {
+   getUnreadSummary,
+   listMyNotifications,
+@@ -68,7 +67,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+         {
+           id: SEED_IDS.roleSuperAdmin,
+           code: 'super_admin',
+-          permissions: ['notice:read', 'notice:write', 'user:write', 'export:create', 'dict:read'],
++          permissions: ['notice:read', 'notice:write', 'user:write', 'dict:read'],
+         },
+       ],
+     }
+@@ -481,7 +480,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+     }),
+   )
+ 
+-  it.effect('个人站内信严格按 recipientId 隔离，并验证密码重置与异步导出联动落库与 SSE', () =>
++  it.effect('个人站内信严格按 recipientId 隔离，并验证密码重置联动落库与 SSE', () =>
+     Effect.gen(function* () {
+       const admin = makeSuperAdmin()
+       const member = makeMember()
+@@ -525,13 +524,6 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+                 content: '仅超管本人可见',
+               })
+ 
+-              // 3. 发起并执行一次异步字典导出 -> 自动给超管（ownerId）写入 export 站内信
+-              const job = yield* withAdmin(
+-                createExportJob({ jobType: 'dicts', format: 'csv', filters: {} }),
+-              )
+-              const exportOutcome = yield* executeExportCsvJob(job.id)
+-              assert.strictEqual(exportOutcome.outcome, 'succeeded')
+-
+               yield* flushAfterCommit
+ 
+               // 校验研发成员仅看到密码重置安全消息，看不到超管消息
+@@ -553,7 +545,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+                 'NOT_FOUND',
+               )
+ 
+-              // 校验超管收到 system + export 两条站内信与 notification.created SSE 事件
++              // 校验超管收到 system 一条站内信与 notification.created SSE 事件
+               const adminInbox = yield* withAdmin(
+                 listMyNotifications({
+                   page: 1,
+@@ -562,13 +554,10 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+                   sortOrder: 'desc',
+                 }),
+               )
+-              assert.strictEqual(adminInbox.pagination.total, 2)
+-              const exportNotice = adminInbox.items.find((item) => item.category === 'export')
+-              assert.isDefined(exportNotice)
+-              assert.strictEqual(exportNotice.actionUrl, '/system/exports')
++              assert.strictEqual(adminInbox.pagination.total, 1)
+ 
+               const createdEvents = adminEvents.filter((e) => e.event === 'notification.created')
+-              assert.strictEqual(createdEvents.length, 2)
++              assert.strictEqual(createdEvents.length, 1)
+ 
+               // 幂等单条已读 + 一键全部已读仅影响当前用户
+               const read1 = yield* withAdmin(markMyNotificationRead(adminMsg.id))
+@@ -576,7 +565,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联
+               assert.strictEqual(read2.readAt, read1.readAt)
+ 
+               const markAllResult = yield* withAdmin(markAllMyNotificationsRead())
+-              assert.strictEqual(markAllResult.updatedCount, 1)
++              assert.strictEqual(markAllResult.updatedCount, 0)
+               const repeated = yield* withAdmin(markAllMyNotificationsRead())
+               assert.strictEqual(repeated.updatedCount, 0)
+ 
+diff --git a/apps/api/src/features/system/ops-dashboard.test.ts b/apps/api/src/features/system/ops-dashboard.test.ts
+index ace51ca..a4f9a2d 100644
+--- a/apps/api/src/features/system/ops-dashboard.test.ts
++++ b/apps/api/src/features/system/ops-dashboard.test.ts
+@@ -28,8 +28,6 @@ import {
+ } from '@verluma/contract'
+ import {
+   auditLogs,
+-  exportJobs,
+-  importJobs,
+   loginLogs,
+   noticeReads,
+   notices,
+@@ -166,34 +164,21 @@ describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环
+   it('seedDatabase({ includeDemoData: true }) 重复执行严格幂等且生成丰满演示轨迹', async () => {
+     const pgDb = drizzle({ client: harness.pg })
+     const countRows = async () => {
+-      const [
+-        userCount,
+-        auditCount,
+-        loginCount,
+-        webhookCount,
+-        exportCount,
+-        importCount,
+-        noticeCount,
+-        readCount,
+-        notifCount,
+-      ] = await Promise.all([
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(users),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(auditLogs),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(loginLogs),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(webhookEvents),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(exportJobs),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(importJobs),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(notices),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(noticeReads),
+-        pgDb.select({ n: sql<number>`count(*)::int` }).from(userNotifications),
+-      ])
++      const [userCount, auditCount, loginCount, webhookCount, noticeCount, readCount, notifCount] =
++        await Promise.all([
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(users),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(auditLogs),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(loginLogs),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(webhookEvents),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(notices),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(noticeReads),
++          pgDb.select({ n: sql<number>`count(*)::int` }).from(userNotifications),
++        ])
+       return {
+         users: Number(userCount[0]?.n ?? 0),
+         auditLogs: Number(auditCount[0]?.n ?? 0),
+         loginLogs: Number(loginCount[0]?.n ?? 0),
+         webhookEvents: Number(webhookCount[0]?.n ?? 0),
+-        exportJobs: Number(exportCount[0]?.n ?? 0),
+-        importJobs: Number(importCount[0]?.n ?? 0),
+         notices: Number(noticeCount[0]?.n ?? 0),
+         noticeReads: Number(readCount[0]?.n ?? 0),
+         userNotifications: Number(notifCount[0]?.n ?? 0),
+@@ -205,11 +190,9 @@ describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环
+     expect(before.auditLogs).toBeGreaterThanOrEqual(180)
+     expect(before.loginLogs).toBeGreaterThanOrEqual(140)
+     expect(before.webhookEvents).toBeGreaterThanOrEqual(24)
+-    expect(before.exportJobs).toBeGreaterThanOrEqual(8)
+-    expect(before.importJobs).toBeGreaterThanOrEqual(8)
+     expect(before.notices).toBeGreaterThanOrEqual(4)
+     expect(before.noticeReads).toBeGreaterThan(0)
+-    expect(before.userNotifications).toBeGreaterThanOrEqual(6)
++    expect(before.userNotifications).toBe(5)
+ 
+     // 二次执行必须零重复插入
+     await seedDatabase(pgDb, { includeDemoData: true })
+@@ -236,7 +219,7 @@ describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环
+     expect(() => DashboardOpsStatsOutputSchema.parse(ops)).not.toThrow()
+     expect(overview.trend).toEqual(member30.trend)
+     expect(overview.kpis).toEqual(member30.kpis.slice(1))
+-    expect(ops.healthRadar).toHaveLength(5)
++    expect(ops.healthRadar).toHaveLength(3)
+ 
+     expect(d7.trend.points).toHaveLength(7)
+     expect(d30.trend.points).toHaveLength(30)
+diff --git a/apps/api/src/features/system/resources/service.ts b/apps/api/src/features/system/resources/service.ts
+index 81d69ae..f6b1506 100644
+--- a/apps/api/src/features/system/resources/service.ts
++++ b/apps/api/src/features/system/resources/service.ts
+@@ -18,7 +18,6 @@ import {
+ } from '@verluma/contract'
+ import { CurrentWideEvent } from '@verluma/runtime'
+ 
+-import { presignExportResourceDownload } from '../exports/service.ts'
+ import {
+   canConfirmResourceUpload,
+   evaluateClientResourceAccess,
+@@ -190,8 +189,8 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
+   }
+   yield* assertResourceAccess(user, row, surface, 'download')
+   if (row.objectKey.startsWith('exports/')) {
+-    const { resourceId, downloadUrl, expiresAt } = yield* presignExportResourceDownload(row.id)
+-    return { resourceId, downloadUrl, expiresAt }
++    // 裁剪后无法复核历史任务的业务读取权限，禁止重新签名。
++    return yield* appError('FORBIDDEN', { action: '下载历史导出文件' })
+   }
+   const safeDisposition = yield* match(evaluateResourceDownload(row, input.disposition))
+     .with({ kind: 'allow' }, ({ disposition }) => Effect.succeed(disposition))
+diff --git a/apps/api/src/features/system/users/authz-escalation.test.ts b/apps/api/src/features/system/users/authz-escalation.test.ts
+index 7010214..1c471cb 100644
+--- a/apps/api/src/features/system/users/authz-escalation.test.ts
++++ b/apps/api/src/features/system/users/authz-escalation.test.ts
+@@ -10,7 +10,6 @@ import {
+   removeDepartment,
+   updateDepartment,
+ } from '#features/system/departments/service'
+-import { createExportJob } from '#features/system/exports/service'
+ import {
+   assignRoleMembers,
+   createRole,
+@@ -534,7 +533,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () =>
+     }),
+   )
+ 
+-  it.effect('禁止禁用自己、禁止删除超自身范围自定义角色、禁止缺读权限发起越权导出', () =>
++  it.effect('禁止禁用自己、禁止删除超自身范围自定义角色', () =>
+     Effect.gen(function* () {
+       const exit = yield* runAsDeptAdmin(
+         Effect.gen(function* () {
+@@ -556,15 +555,10 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () =>
+             updateUser({ id: MEMBER_ID, status: 'disabled' }),
+           )
+           const deleteHigherRoleExit = yield* Effect.exit(removeRole(higherRoleId))
+-          // 部门管理员仅持有 user/role/session 权限，不含 param:read，发起 params 导出必须被拒
+-          const exportParamsExit = yield* Effect.exit(
+-            createExportJob({ jobType: 'params', format: 'csv' }),
+-          )
+ 
+           return {
+             selfDisableCode: extractErrorCode(selfDisableExit),
+             deleteHigherRoleCode: extractErrorCode(deleteHigherRoleExit),
+-            exportParamsCode: extractErrorCode(exportParamsExit),
+           }
+         }),
+       )
+@@ -573,7 +567,6 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () =>
+       assert.deepStrictEqual(value, {
+         selfDisableCode: 'FORBIDDEN',
+         deleteHigherRoleCode: 'FORBIDDEN',
+-        exportParamsCode: 'FORBIDDEN',
+       })
+     }),
+   )
+diff --git a/apps/api/src/infra/storage.layer.ts b/apps/api/src/infra/storage.layer.ts
+index 4050363..3f96132 100644
+--- a/apps/api/src/infra/storage.layer.ts
++++ b/apps/api/src/infra/storage.layer.ts
+@@ -118,7 +118,7 @@ function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads
+   return `${prefix}/${datePart}/${randomUUID()}`
+ }
+ 
+-export const createStorageObjectKey = Effect.fnUntraced(function* (prefix: StorageKeyPrefix) {
++const createStorageObjectKey = Effect.fnUntraced(function* (prefix: StorageKeyPrefix) {
+   return buildRandomObjectKey(yield* Clock.currentTimeMillis, prefix)
+ })
+ 
+diff --git a/libs/authz/cedar.schema.json b/libs/authz/cedar.schema.json
+index b5ad2e1..542912b 100644
+--- a/libs/authz/cedar.schema.json
++++ b/libs/authz/cedar.schema.json
+@@ -322,74 +322,6 @@
+           }
+         }
+       },
+-      "export:read": {
+-        "appliesTo": {
+-          "principalTypes": ["User"],
+-          "resourceTypes": ["Resource"],
+-          "context": {
+-            "type": "Record",
+-            "attributes": {
+-              "actionKey": {
+-                "type": "String"
+-              },
+-              "principalId": {
+-                "type": "String"
+-              }
+-            }
+-          }
+-        }
+-      },
+-      "export:create": {
+-        "appliesTo": {
+-          "principalTypes": ["User"],
+-          "resourceTypes": ["Resource"],
+-          "context": {
+-            "type": "Record",
+-            "attributes": {
+-              "actionKey": {
+-                "type": "String"
+-              },
+-              "principalId": {
+-                "type": "String"
+-              }
+-            }
+-          }
+-        }
+-      },
+-      "import:read": {
+-        "appliesTo": {
+-          "principalTypes": ["User"],
+-          "resourceTypes": ["Resource"],
+-          "context": {
+-            "type": "Record",
+-            "attributes": {
+-              "actionKey": {
+-                "type": "String"
+-              },
+-              "principalId": {
+-                "type": "String"
+-              }
+-            }
+-          }
+-        }
+-      },
+-      "import:create": {
+-        "appliesTo": {
+-          "principalTypes": ["User"],
+-          "resourceTypes": ["Resource"],
+-          "context": {
+-            "type": "Record",
+-            "attributes": {
+-              "actionKey": {
+-                "type": "String"
+-              },
+-              "principalId": {
+-                "type": "String"
+-              }
+-            }
+-          }
+-        }
+-      },
+       "notice:read": {
+         "appliesTo": {
+           "principalTypes": ["User"],
+diff --git a/libs/contract/src/admin.ts b/libs/contract/src/admin.ts
+index 806e6ca..5e2ff4a 100644
+--- a/libs/contract/src/admin.ts
++++ b/libs/contract/src/admin.ts
+@@ -3,8 +3,6 @@ import { authContracts } from './domains/system/auth/index.ts'
+ import { dashboardContracts } from './domains/system/dashboard/index.ts'
+ import { departmentsContracts } from './domains/system/departments/index.ts'
+ import { dictsContracts } from './domains/system/dicts/index.ts'
+-import { exportsContracts } from './domains/system/exports/index.ts'
+-import { importsContracts } from './domains/system/imports/index.ts'
+ import { noticesContracts } from './domains/system/notices/index.ts'
+ import { notificationsContracts } from './domains/system/notifications/index.ts'
+ import { opsContracts } from './domains/system/ops/index.ts'
+@@ -29,8 +27,6 @@ export const adminContract = {
+   users: usersContracts.admin,
+   sessions: sessionsContracts.admin,
+   auditLogs: auditLogsContracts.admin,
+-  exports: exportsContracts.admin,
+-  imports: importsContracts.admin,
+   notices: noticesContracts.admin,
+   notifications: notificationsContracts.admin,
+   ops: opsContracts.admin,
+diff --git a/libs/contract/src/domains/system/dashboard/schema.ts b/libs/contract/src/domains/system/dashboard/schema.ts
+index 309a2f1..265aab9 100644
+--- a/libs/contract/src/domains/system/dashboard/schema.ts
++++ b/libs/contract/src/domains/system/dashboard/schema.ts
+@@ -170,7 +170,7 @@ export const DashboardOpsStatsOutputSchema = z.object({
+   asyncHealthKpi: DashboardKpiSchema.extend({ key: z.literal('asyncHealthRate') }),
+   healthRadar: z
+     .array(DashboardHealthDimensionSchema)
+-    .length(5)
++    .length(3)
+     .meta({ description: '平台治理健康雷达维度（0~100 分）' }),
+ })
+ export type DashboardOpsStatsOutput = z.infer<typeof DashboardOpsStatsOutputSchema>
+diff --git a/libs/contract/src/index.ts b/libs/contract/src/index.ts
+index c22cc31..1ac84b6 100644
+--- a/libs/contract/src/index.ts
++++ b/libs/contract/src/index.ts
+@@ -16,8 +16,6 @@ export * from './domains/system/roles/schema.ts'
+ export * from './domains/system/users/schema.ts'
+ export * from './domains/system/sessions/schema.ts'
+ export * from './domains/system/audit-logs/schema.ts'
+-export * from './domains/system/exports/schema.ts'
+-export * from './domains/system/imports/schema.ts'
+ export * from './domains/system/notices/schema.ts'
+ export * from './domains/system/notifications/schema.ts'
+ export * from './domains/system/ops/schema.ts'
+diff --git a/libs/contract/src/permissions.ts b/libs/contract/src/permissions.ts
+index 1a765a9..f1ac618 100644
+--- a/libs/contract/src/permissions.ts
++++ b/libs/contract/src/permissions.ts
+@@ -28,10 +28,6 @@ export const ACTIONS = {
+   'session:read': { label: '查看在线登录会话', group: '安全治理', mutating: false },
+   'session:revoke': { label: '强制踢出在线会话', group: '安全治理', mutating: true },
+   'audit:read': { label: '查询审计日志与前后快照', group: '安全治理', mutating: false },
+-  'export:read': { label: '查询异步导出任务', group: '数据导出', mutating: false },
+-  'export:create': { label: '发起异步数据导出任务', group: '数据导出', mutating: true },
+-  'import:read': { label: '查询异步导入任务与错误报告', group: '数据导入', mutating: false },
+-  'import:create': { label: '下载导入模板并发起异步批量导入', group: '数据导入', mutating: true },
+   'notice:read': { label: '查询系统公告与已读统计', group: '通知公告', mutating: false },
+   'notice:write': {
+     label: '创建、编辑、发布、撤回与删除系统公告',
+diff --git a/libs/db/src/schema/ops.comments.ts b/libs/db/src/schema/ops.comments.ts
+index 313cecd..c51a677 100644
+--- a/libs/db/src/schema/ops.comments.ts
++++ b/libs/db/src/schema/ops.comments.ts
+@@ -1,4 +1,4 @@
+-import { AuditLogSchema, ExportJobSchema, ImportJobSchema, LoginLogSchema } from '@verluma/contract'
++import { AuditLogSchema, LoginLogSchema } from '@verluma/contract'
+ import { describeTable, extractSchemaComments } from '@verluma/db-comments'
+ 
+ import { baseColumnComments } from '../columns.ts'
+@@ -58,7 +58,16 @@ export const opsComments = [
+     table: '异步数据导出任务表',
+     columns: {
+       ...baseColumnComments,
+-      ...extractSchemaComments(ExportJobSchema),
++      ownerId: '任务发起人用户 ID',
++      departmentId: '归属部门 ID',
++      jobType: '导出业务类型',
++      status: '任务执行状态',
++      format: '导出文件格式（csv / xlsx）',
++      filters: '导出筛选条件快照',
++      resourceId: '生成的私有 S3 文件资源 ID',
++      rowCount: '导出总行数',
++      errorMessage: '失败原因说明',
++      completedAt: '完成时间（UTC）',
+     },
+   }),
+ 
+@@ -73,7 +82,18 @@ export const opsComments = [
+     table: '异步数据导入任务表',
+     columns: {
+       ...baseColumnComments,
+-      ...extractSchemaComments(ImportJobSchema),
++      ownerId: '任务发起人用户 ID',
++      departmentId: '归属部门 ID',
++      jobType: '导入业务类型',
++      status: '任务执行状态',
++      originalFilename: '原始上传文件名',
++      sourceObjectKey: '导入源文件 S3 对象键',
++      totalRows: '导入总行数',
++      successRows: '成功导入行数',
++      failedRows: '导入失败行数',
++      errorResourceId: '错误报告文件资源 ID',
++      errorMessage: '失败原因说明',
++      completedAt: '完成时间（UTC）',
+     },
+   }),
+ ] as const
+diff --git a/libs/db/src/schema/ops.ts b/libs/db/src/schema/ops.ts
+index 9199de8..889e133 100644
+--- a/libs/db/src/schema/ops.ts
++++ b/libs/db/src/schema/ops.ts
+@@ -1,7 +1,5 @@
+ import { index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+ 
+-import { type ExportJobType, type ImportJobType } from '@verluma/contract'
+-
+ import { baseColumns, pgInstant, pgInstantNow, uuidV7PrimaryKey } from '../columns.ts'
+ import { users } from './auth.ts'
+ import {
+@@ -131,7 +129,9 @@ export const exportJobs = pgTable(
+     departmentId: uuid('department_id').references(() => departments.id, {
+       onDelete: 'set null',
+     }),
+-    jobType: text('job_type').$type<ExportJobType>().notNull(),
++    jobType: text('job_type')
++      .$type<'dicts' | 'params' | 'audit_logs' | 'login_logs' | 'users'>()
++      .notNull(),
+     status: exportJobStatusEnum('status').notNull().default('pending'),
+     format: exportFileFormatEnum('format').notNull().default('csv'),
+     filters: jsonb('filters').$type<Record<string, unknown> | null>(),
+@@ -159,7 +159,7 @@ export const importJobs = pgTable(
+     departmentId: uuid('department_id').references(() => departments.id, {
+       onDelete: 'set null',
+     }),
+-    jobType: text('job_type').$type<ImportJobType>().notNull(),
++    jobType: text('job_type').$type<'users'>().notNull(),
+     status: importJobStatusEnum('status').notNull().default('pending'),
+     originalFilename: text('original_filename').notNull(),
+     sourceObjectKey: text('source_object_key').notNull(),
+diff --git a/libs/db/src/seed-demo.ts b/libs/db/src/seed-demo.ts
+index e7d5745..1c23987 100644
+--- a/libs/db/src/seed-demo.ts
++++ b/libs/db/src/seed-demo.ts
+@@ -2,7 +2,6 @@ import { and, eq, isNull, sql, type AnyRelations, type EmptyRelations } from 'dr
+ import { type PgAsyncDatabase, type PgQueryResultHKT } from 'drizzle-orm/pg-core'
+ 
+ import {
+-  type ExportJobType,
+   type LoginLogEvent,
+   type LoginLogStatus,
+   type NoticeStatus,
+@@ -200,18 +199,6 @@ const AUDIT_TEMPLATES = [
+     before: null,
+     after: { visibility: 'private', sizeKb: 384 },
+   },
+-  {
+-    resourceType: 'export',
+-    action: 'export:create',
+-    before: null,
+-    after: { format: 'csv', jobType: 'audit_logs' },
+-  },
+-  {
+-    resourceType: 'import',
+-    action: 'import:create',
+-    before: null,
+-    after: { jobType: 'users', rows: 45 },
+-  },
+   {
+     resourceType: 'session',
+     action: 'session:revoke',
+@@ -248,13 +235,10 @@ const WEIGHTED_AUDIT_INDICES = [
+   6, // notice
+   7,
+   7, // resource
+-  8,
+-  8, // export
+-  9, // import
+   3,
+   3, // department
+-  10, // session
+-  11, // ops
++  8, // session
++  9, // ops
+ ] as const
+ 
+ const USER_AGENT_POOL = [
+@@ -652,7 +636,6 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
+     }
+     await tx.insert(schema.webhookEvents).values(webhookRows).onConflictDoNothing()
+ 
+-
+     // 9. 系统公告（5 条：置顶已发布、维护公告、安全公告、草稿、已撤回）+ 已读回执
+     const demoNotices: Array<{
+       readonly id: string
+@@ -794,26 +777,6 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
+         read: false,
+         hoursAgo: 5,
+       },
+-      {
+-        idx: 3,
+-        recipientId: BASE_IDS.userSuperAdmin,
+-        category: 'export',
+-        title: '审计日志导出任务已完成',
+-        content: '共导出 3,075 行审计记录（CSV UTF-8 BOM），可前往导出中心下载。',
+-        actionUrl: '/system/exports',
+-        read: true,
+-        hoursAgo: 18,
+-      },
+-      {
+-        idx: 4,
+-        recipientId: BASE_IDS.userSuperAdmin,
+-        category: 'import',
+-        title: '成员批量导入存在 3 条校验失败',
+-        content: '成员批量导入_第9批.xlsx 已完成解析，其中 3 行因邮箱格式问题跳过。',
+-        actionUrl: '/system/exports',
+-        read: true,
+-        hoursAgo: 32,
+-      },
+       {
+         idx: 5,
+         recipientId: DEMO_SEED_IDS.userRdLead,
+@@ -824,16 +787,6 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
+         read: true,
+         hoursAgo: 46,
+       },
+-      {
+-        idx: 6,
+-        recipientId: DEMO_SEED_IDS.userOpsLead,
+-        category: 'export',
+-        title: '用户清单导出已完成',
+-        content: '已生成最新部门成员导出报表，请及时下载保存。',
+-        actionUrl: '/system/exports',
+-        read: true,
+-        hoursAgo: 60,
+-      },
+       {
+         idx: 7,
+         recipientId: DEMO_SEED_IDS.userSecAuditor,
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index e2ef279..e5e9da5 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -382,12 +382,6 @@ catalogs:
+     content-disposition:
+       specifier: 3.1.0
+       version: 3.1.0
+-    csv-parse:
+-      specifier: 7.0.3
+-      version: 7.0.3
+-    csv-stringify:
+-      specifier: 6.9.0
+-      version: 6.9.0
+     date-fns:
+       specifier: ^4.1.0
+       version: 4.4.0
+@@ -400,18 +394,12 @@ catalogs:
+     effect:
+       specifier: 4.1.5
+       version: 4.1.5
+-    excelize-wasm:
+-      specifier: 0.1.4
+-      version: 0.1.4
+     fast-check:
+       specifier: 4.11.0
+       version: 4.11.0
+     fastify:
+       specifier: 5.12.8
+       version: 5.12.8
+-    fflate:
+-      specifier: 0.8.3
+-      version: 0.8.3
+     ioredis:
+       specifier: 6.1.0
+       version: 6.1.0
+@@ -805,27 +793,15 @@ importers:
+       content-disposition:
+         specifier: 'catalog:'
+         version: 3.1.0
+-      csv-parse:
+-        specifier: 'catalog:'
+-        version: 7.0.3
+-      csv-stringify:
+-        specifier: 'catalog:'
+-        version: 6.9.0
+       drizzle-orm:
+         specifier: 'catalog:'
+         version: 1.0.0-rc.6(@effect/sql-pg@4.1.5(effect@4.1.5))(@electric-sql/pglite@0.6.0)(@opentelemetry/api@1.9.1)(effect@4.1.5)(postgres@4.1.1)(zod@4.6.7)
+       effect:
+         specifier: 'catalog:'
+         version: 4.1.5
+-      excelize-wasm:
+-        specifier: 'catalog:'
+-        version: 0.1.4
+       fastify:
+         specifier: 'catalog:'
+         version: 5.12.8
+-      fflate:
+-        specifier: 'catalog:'
+-        version: 0.8.3
+       ioredis:
+         specifier: 'catalog:'
+         version: 6.1.0
+@@ -3831,12 +3807,6 @@ packages:
+   csstype@3.2.4:
+     resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
+ 
+-  csv-parse@7.0.3:
+-    resolution: {integrity: sha512-YFd3QM/yo17vH91L1IOZuvl09zM0zEEtdfTcOCKWcMdM++MNaQSyp09slXyFCLaPXvHstQFx/xC8myiFHSMUvw==}
+-
+-  csv-stringify@6.9.0:
+-    resolution: {integrity: sha512-6b3e29CILFfSQ2nDRuZMRROzQOpPuJ+s8zPB5H7eK5ncXBbFOyVuRLU5Sx/zAUmVri3Ly49GyC8NEme4SVSAbA==}
+-
+   d3-array@3.2.5:
+     resolution: {integrity: sha512-Th8qGXoBalmWsstpkuhmBuTsBQIFqYOJtjlBvNVvBfJ8E3uYusBUwUR8HU20U0qKKQkgCvKyR1YjiozWadk5QA==}
+     engines: {node: '>=12'}
+@@ -4182,9 +4152,6 @@ packages:
+     resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
+     engines: {node: '>=18.0.0'}
+ 
+-  excelize-wasm@0.1.4:
+-    resolution: {integrity: sha512-0tWXPiWkG/jFgFJ8k1rG7oXyYXeaqKEqOAFOg7EnN0QiYkkQ5jnOU8pJ3sZOXQBqxCgq6ad3G8kFMakTqfyvNg==}
+-
+   execa@9.6.1:
+     resolution: {integrity: sha512-9Be3ZoN4LmYR90tUoVu2te2BsbzHfhJyfEiAVfz7N5/zv+jduIfLrV2xdQXOHbaD6KgpGdO9PRPM1Y4Q9QkPkA==}
+     engines: {node: ^18.19.0 || >=20.5.0}
+@@ -8187,10 +8151,6 @@ snapshots:
+ 
+   csstype@3.2.4: {}
+ 
+-  csv-parse@7.0.3: {}
+-
+-  csv-stringify@6.9.0: {}
+-
+   d3-array@3.2.5:
+     dependencies:
+       internmap: 2.0.3
+@@ -8339,8 +8299,6 @@ snapshots:
+     dependencies:
+       eventsource-parser: 3.1.1
+ 
+-  excelize-wasm@0.1.4: {}
+-
+   execa@9.6.1:
+     dependencies:
+       '@sindresorhus/merge-streams': 4.0.0
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 9602f67..f4748e4 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -151,9 +151,5 @@ catalog:
+   # 轻量工具替换项（content-disposition 3.x 自带 ESM 类型，无需 @types）
+   safe-stable-stringify: 3.0.1
+   content-disposition: 3.1.0
+-  csv-parse: 7.0.3
+-  csv-stringify: 6.9.0
+   # Excel OpenXML WASM 引擎与流式 ZIP 解压（0.x 强制单文件封装于 apps/api/src/infra/spreadsheet.ts）
+-  excelize-wasm: 0.1.4
+-  fflate: 0.8.3
+   pino: 10.4.0
+diff --git a/libs/contract/src/enums.ts b/libs/contract/src/enums.ts
+--- a/libs/contract/src/enums.ts
++++ b/libs/contract/src/enums.ts
+@@ -56,33 +56,6 @@
+   .enum(RESOURCE_DOWNLOAD_DISPOSITIONS)
+   .meta({ description: '对象存储资源预签名下载处置方式枚举（inline / attachment）' })
+ export type ResourceDownloadDisposition = z.infer<typeof ResourceDownloadDispositionSchema>
+-
+-/** 异步导出任务状态枚举 */
+-export const EXPORT_JOB_STATUSES = ['pending', 'running', 'succeeded', 'failed'] as const
+-export const ExportJobStatusSchema = z
+-  .enum(EXPORT_JOB_STATUSES)
+-  .meta({ description: '异步导出任务状态枚举' })
+-export type ExportJobStatus = z.infer<typeof ExportJobStatusSchema>
+-
+-/** 数据导出文件格式枚举 */
+-export const EXPORT_FILE_FORMATS = ['csv', 'xlsx'] as const
+-export const ExportFileFormatSchema = z
+-  .enum(EXPORT_FILE_FORMATS)
+-  .meta({ description: '数据导出文件格式枚举（csv / xlsx）' })
+-export type ExportFileFormat = z.infer<typeof ExportFileFormatSchema>
+-
+-/** 异步导入任务状态枚举 */
+-export const IMPORT_JOB_STATUSES = [
+-  'pending',
+-  'running',
+-  'succeeded',
+-  'partial_failed',
+-  'failed',
+-] as const
+-export const ImportJobStatusSchema = z
+-  .enum(IMPORT_JOB_STATUSES)
+-  .meta({ description: '异步导入任务状态枚举' })
+-export type ImportJobStatus = z.infer<typeof ImportJobStatusSchema>
+ 
+ /** 登录日志事件类型枚举 */
+ export const LOGIN_LOG_EVENTS = [
+diff --git a/libs/db/src/schema/enums.ts b/libs/db/src/schema/enums.ts
+--- a/libs/db/src/schema/enums.ts
++++ b/libs/db/src/schema/enums.ts
+@@ -2,9 +2,6 @@
+ 
+ import {
+   DATA_SCOPE_TYPES,
+-  EXPORT_FILE_FORMATS,
+-  EXPORT_JOB_STATUSES,
+-  IMPORT_JOB_STATUSES,
+   LOGIN_LOG_EVENTS,
+   LOGIN_LOG_STATUSES,
+   NOTICE_STATUSES,
+@@ -24,9 +21,20 @@
+ export const dataScopeTypeEnum = pgEnum('data_scope_type', DATA_SCOPE_TYPES)
+ export const resourceVisibilityEnum = pgEnum('resource_visibility', RESOURCE_VISIBILITIES)
+ export const resourceUploadStatusEnum = pgEnum('resource_upload_status', RESOURCE_UPLOAD_STATUSES)
+-export const exportJobStatusEnum = pgEnum('export_job_status', EXPORT_JOB_STATUSES)
+-export const exportFileFormatEnum = pgEnum('export_file_format', EXPORT_FILE_FORMATS)
+-export const importJobStatusEnum = pgEnum('import_job_status', IMPORT_JOB_STATUSES)
++export const exportJobStatusEnum = pgEnum('export_job_status', [
++  'pending',
++  'running',
++  'succeeded',
++  'failed',
++])
++export const exportFileFormatEnum = pgEnum('export_file_format', ['csv', 'xlsx'])
++export const importJobStatusEnum = pgEnum('import_job_status', [
++  'pending',
++  'running',
++  'succeeded',
++  'partial_failed',
++  'failed',
++])
+ export const loginLogEventEnum = pgEnum('login_log_event', LOGIN_LOG_EVENTS)
+ export const loginLogStatusEnum = pgEnum('login_log_status', LOGIN_LOG_STATUSES)
+ export const noticeTypeEnum = pgEnum('notice_type', NOTICE_TYPES)
+diff --git a/libs/db/src/schema/enums.comments.ts b/libs/db/src/schema/enums.comments.ts
+--- a/libs/db/src/schema/enums.comments.ts
++++ b/libs/db/src/schema/enums.comments.ts
+@@ -1,8 +1,5 @@
+ import {
+   DataScopeTypeSchema,
+-  ExportFileFormatSchema,
+-  ExportJobStatusSchema,
+-  ImportJobStatusSchema,
+   LoginLogEventSchema,
+   LoginLogStatusSchema,
+   NoticeStatusSchema,
+@@ -44,9 +41,9 @@
+   describeEnum(resourceUploadStatusEnum, extractSchemaComment(ResourceUploadStatusSchema)),
+   describeEnum(webhookEventStatusEnum, extractSchemaComment(WebhookEventStatusSchema)),
+   describeEnum(idempotencyStatusEnum, '写操作幂等键三态枚举（in_flight / succeeded / failed）'),
+-  describeEnum(exportJobStatusEnum, extractSchemaComment(ExportJobStatusSchema)),
+-  describeEnum(exportFileFormatEnum, extractSchemaComment(ExportFileFormatSchema)),
+-  describeEnum(importJobStatusEnum, extractSchemaComment(ImportJobStatusSchema)),
++  describeEnum(exportJobStatusEnum, '异步导出任务状态枚举'),
++  describeEnum(exportFileFormatEnum, '数据导出文件格式枚举（csv / xlsx）'),
++  describeEnum(importJobStatusEnum, '异步导入任务状态枚举'),
+   describeEnum(loginLogEventEnum, extractSchemaComment(LoginLogEventSchema)),
+   describeEnum(loginLogStatusEnum, extractSchemaComment(LoginLogStatusSchema)),
+   describeEnum(noticeTypeEnum, extractSchemaComment(NoticeTypeSchema)),
+diff --git a/apps/admin/e2e/smoke.spec.ts b/apps/admin/e2e/smoke.spec.ts
+--- a/apps/admin/e2e/smoke.spec.ts
++++ b/apps/admin/e2e/smoke.spec.ts
+@@ -11,7 +11,7 @@
+     await expect(page.getByText('数据字典总数')).toBeVisible()
+     await expect(page.getByText('系统参数配置')).toBeVisible()
+     await expect(page.getByText('活跃在线会话')).toBeVisible()
+-    await expect(page.getByText('异步导出任务')).toBeVisible()
++    await expect(page.getByRole('link', { name: '导入导出' })).toHaveCount(0)
+   })
+ 
+   test('2. 黄金 CRUD 创建与 400 表单字段精准回填', async ({ page }) => {

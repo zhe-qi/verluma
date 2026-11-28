@@ -1,0 +1,95 @@
+name: verluma-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: verluma-postgres
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:5432:5432'
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: verluma
+      TZ: UTC
+    volumes:
+      # PostgreSQL 18 官方镜像将默认 PGDATA 迁至 /var/lib/postgresql/18/docker，挂载卷必须指向 /var/lib/postgresql
+      - pgdata:/var/lib/postgresql
+      - ./scripts/docker/postgres/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d verluma']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    # 选用开源分支 Valkey 8.1（100% 兼容 Redis 协议与 ioredis），规避商业许可证限制并与阿里云 Tair 托管版 Valkey 8.1 对齐
+    # 使用独立卷 valkeydata：Redis 7.4 的 RDB v12 与 Valkey 8.1 的 RDB v11 不兼容，分卷可避免旧开发环境切换时 AOF 加载失败
+    image: valkey/valkey:8.1-alpine
+    container_name: verluma-redis
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:6379:6379'
+    command: ['valkey-server', '--appendonly', 'yes']
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ['CMD', 'valkey-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    # 上游 MinIO 已下架 Docker Hub 公开仓库，改用兼容 S3 协议与 MINIO_* 环境变量的活跃开源分支 pgsty/silo
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    container_name: verluma-minio
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:9000:9000'
+      - '127.0.0.1:9001:9001'
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ['CMD', 'silo', 'healthcheck', 'ready']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:9.2
+    container_name: verluma-aspire
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:18888:18888' # Web UI
+      - '127.0.0.1:4317:18889' # OTLP gRPC
+      - '127.0.0.1:4318:18890' # OTLP HTTP
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true'
+
+  # Hatchet v1 Lite (all-in-one engine with isolated database on local PG; enable with --profile workflows)
+  hatchet-lite:
+    image: ghcr.io/hatchet-dev/hatchet/hatchet-lite:v1.58.0
+    container_name: verluma-hatchet
+    profiles: ['workflows']
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:8888:8888' # Hatchet Web UI
+      - '127.0.0.1:7077:7077' # Hatchet gRPC
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/hatchet?sslmode=disable
+      SERVER_AUTH_COOKIE_INSECURE: 't'
+      SERVER_GRPC_BIND_ADDRESS: 0.0.0.0
+      SERVER_GRPC_INSECURE: 't'
+      SERVER_GRPC_BROADCAST_ADDRESS: 127.0.0.1:7077
+
+volumes:
+  pgdata:
+  valkeydata:
+  miniodata:

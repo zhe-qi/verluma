@@ -1,0 +1,14 @@
+{
+  "recommendations": [
+    "oxc.oxc-vscode",
+    "vitest.explorer",
+    "bradlc.vscode-tailwindcss",
+    "ms-playwright.playwright",
+    "ms-ossdata.vscode-pgsql",
+    "ms-azuretools.vscode-docker",
+    "redhat.vscode-yaml",
+    "EditorConfig.EditorConfig",
+    "yoavbls.pretty-ts-errors",
+    "dotenv.dotenv-vscode"
+  ]
+}

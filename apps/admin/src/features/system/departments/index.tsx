@@ -1,0 +1,572 @@
+import { Can, evaluateUserPermission } from '@/components/can'
+import { CodeValue } from '@/components/code-value'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DataTable } from '@/components/data-table'
+import { RowAction, RowActions } from '@/components/row-actions'
+import { ListPageShell } from '@/components/shells/list-page-shell'
+import { RecordStatusBadge } from '@/components/status-badge'
+import { TableSearchInput } from '@/components/table-search-input'
+import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
+import { Separator } from '@/components/ui/separator'
+import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { applyServerError } from '@/lib/error-handler'
+import { orpc, orpcClient } from '@/lib/orpc'
+import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
+import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { useAuthStore } from '@/stores/auth-store'
+import { revalidateLogic, useForm } from '@tanstack/react-form'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  getCoreRowModel,
+  getExpandedRowModel,
+  useReactTable,
+  type ColumnDef,
+} from '@tanstack/react-table'
+import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { toast } from 'sonner'
+import { z } from 'zod'
+
+import { CreateDepartmentInputSchema, RecordStatusSchema, type Department } from '@verluma/contract'
+
+const ROOT_PARENT_VALUE = '__root__'
+const NONE_LEADER_VALUE = '__none__'
+
+const deptFormSchema = CreateDepartmentInputSchema.pick({
+  code: true,
+  name: true,
+}).extend({
+  parentId: z.string(),
+  sortOrder: z.int().min(0).max(10_000),
+  status: RecordStatusSchema,
+  leaderUserId: z.string(),
+})
+
+type DeptFormValues = z.infer<typeof deptFormSchema>
+
+/** 树节点：在原部门数据上挂 `subRows` 供 TanStack 折叠使用。 */
+type DepartmentNode = Department & { subRows?: DepartmentNode[] }
+
+/**
+ * 将平铺部门列表按 `parentId` 归组成树。
+ * 搜索过滤导致父部门缺失时，孤立节点降级为根节点，避免子部门丢行。
+ */
+function buildDepartmentTree(items: Department[]): DepartmentNode[] {
+  const nodeById = new Map<string, DepartmentNode>()
+  for (const item of items) {
+    nodeById.set(item.id, { ...item })
+  }
+  const roots: DepartmentNode[] = []
+  for (const item of items) {
+    const node = nodeById.get(item.id)
+    if (!node) {
+      continue
+    }
+    const parent = item.parentId ? nodeById.get(item.parentId) : undefined
+    if (parent) {
+      parent.subRows ??= []
+      parent.subRows.push(node)
+    } else {
+      roots.push(node)
+    }
+  }
+  return roots
+}
+
+export function DepartmentsPage() {
+  const queryClient = useQueryClient()
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canReadUsers = evaluateUserPermission(currentUser, 'user:read')
+  const [keyword, setKeyword] = useState('')
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editingDept, setEditingDept] = useState<Department | null>(null)
+  const [deletingDept, setDeletingDept] = useState<Department | null>(null)
+  const [userSearch, setUserSearch] = useState('')
+  // 负责人与上级部门都采用服务端搜索：对输入做防抖，避免每次按键都查询。
+  const debouncedUserSearch = useDebouncedValue(userSearch.trim(), 250)
+  const [leaderFallback, setLeaderFallback] = useState('')
+  const [parentSearch, setParentSearch] = useState('')
+  const debouncedParentSearch = useDebouncedValue(parentSearch.trim(), 250)
+  const [parentFallback, setParentFallback] = useState('')
+
+  const listQuery = useQuery({
+    ...orpc.departments.list.queryOptions({
+      input: { keyword: keyword || undefined },
+    }),
+    placeholderData: keepPreviousData,
+  })
+
+  // 上级部门候选必须独立于列表页搜索词，否则会被列表筛选污染；限制首屏条数并支持服务端搜索。
+  const parentDepartmentsQuery = useQuery({
+    ...orpc.departments.list.queryOptions({
+      input: {
+        keyword: debouncedParentSearch || undefined,
+        limit: 50,
+      },
+    }),
+    enabled: dialogOpen && !editingDept,
+    placeholderData: keepPreviousData,
+  })
+
+  const usersQuery = useQuery({
+    ...orpc.users.list.queryOptions({
+      input: {
+        page: 1,
+        pageSize: 20,
+        status: 'active',
+        keyword: debouncedUserSearch || undefined,
+      },
+    }),
+    enabled: dialogOpen && canReadUsers,
+    placeholderData: keepPreviousData,
+  })
+
+  const form = useForm({
+    onSubmit: ({ value }) => saveMutation.mutate(value),
+    validationLogic: revalidateLogic(),
+    validators: { onDynamic: deptFormSchema },
+    defaultValues: {
+      parentId: ROOT_PARENT_VALUE,
+      code: '',
+      name: '',
+      sortOrder: 0,
+      status: 'active',
+      leaderUserId: NONE_LEADER_VALUE,
+    } as z.input<typeof deptFormSchema>,
+  })
+
+  function openCreateDialog(parent?: Department) {
+    setEditingDept(null)
+    setLeaderFallback('')
+    setUserSearch('')
+    setParentSearch('')
+    setParentFallback(parent ? `${parent.name}（${parent.code}）` : '')
+    // keepDefaultValues：保留空模板作为默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
+    form.reset(
+      {
+        parentId: parent?.id ?? ROOT_PARENT_VALUE,
+        code: '',
+        name: '',
+        sortOrder: 0,
+        status: 'active',
+        leaderUserId: NONE_LEADER_VALUE,
+      },
+      { keepDefaultValues: true },
+    )
+    setDialogOpen(true)
+  }
+
+  function openEditDialog(dept: Department) {
+    setEditingDept(dept)
+    setLeaderFallback(dept.leaderUserName ?? '')
+    setUserSearch('')
+    setParentSearch('')
+    setParentFallback('')
+    // keepDefaultValues：编辑回填不改写默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
+    form.reset(
+      {
+        parentId: dept.parentId ?? ROOT_PARENT_VALUE,
+        code: dept.code,
+        name: dept.name,
+        sortOrder: dept.sortOrder,
+        status: dept.status,
+        leaderUserId: dept.leaderUserId ?? NONE_LEADER_VALUE,
+      },
+      { keepDefaultValues: true },
+    )
+    setDialogOpen(true)
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: (values: DeptFormValues) => {
+      const leaderUserId =
+        values.leaderUserId && values.leaderUserId !== NONE_LEADER_VALUE
+          ? values.leaderUserId
+          : null
+      if (editingDept) {
+        return orpcClient.departments.update({
+          id: editingDept.id,
+          name: values.name,
+          sortOrder: values.sortOrder,
+          status: values.status,
+          leaderUserId,
+        })
+      }
+      return orpcClient.departments.create({
+        parentId: values.parentId === ROOT_PARENT_VALUE ? null : values.parentId,
+        code: values.code,
+        name: values.name,
+        sortOrder: values.sortOrder,
+        status: values.status,
+        leaderUserId,
+      })
+    },
+    onSuccess: () => {
+      toast.success(editingDept ? '部门信息已更新' : '部门已创建')
+      setDialogOpen(false)
+      void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
+    },
+    onError: (err) => applyServerError(err, form),
+  })
+
+  const removeMutation = useMutation({
+    mutationFn: (id: string) => orpcClient.departments.remove({ id }),
+    onSuccess: () => {
+      toast.success('部门已删除')
+      setDeletingDept(null)
+      void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
+    },
+    onError: (err) => applyServerError(err),
+  })
+
+  const columns: ColumnDef<DepartmentNode>[] = [
+    {
+      accessorKey: 'name',
+      header: '部门名称',
+      meta: { className: 'min-w-56' },
+      cell: ({ row }) => (
+        <div className="flex items-center gap-1" style={{ paddingLeft: `${row.depth * 18}px` }}>
+          {row.getCanExpand() ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground"
+              aria-label={row.getIsExpanded() ? '收起子部门' : '展开子部门'}
+              onClick={row.getToggleExpandedHandler()}
+            >
+              {row.getIsExpanded() ? <ChevronDown /> : <ChevronRight />}
+            </Button>
+          ) : (
+            <span className="size-6" aria-hidden />
+          )}
+          <span className="font-medium">{row.original.name}</span>
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'code',
+      header: '部门编码',
+      meta: { className: 'w-48' },
+      cell: ({ row }) => <CodeValue>{row.original.code}</CodeValue>,
+    },
+    {
+      accessorKey: 'sortOrder',
+      header: '排序',
+      meta: { className: 'w-20 text-end' },
+      cell: ({ row }) => <span className="tabular-nums">{row.original.sortOrder}</span>,
+    },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      meta: { className: 'w-24 text-center' },
+      cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
+    },
+    {
+      accessorKey: 'leaderUserName',
+      header: '部门负责人',
+      meta: { className: 'w-40' },
+      cell: ({ row }) =>
+        row.original.leaderUserName ? (
+          row.original.leaderUserName
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      meta: { className: 'w-36 text-end' },
+      cell: ({ row }) => (
+        <RowActions>
+          <Can permission="department:write">
+            <RowAction
+              label="新增子部门"
+              icon={GitBranchPlus}
+              onClick={() => openCreateDialog(row.original)}
+            />
+            <RowAction label="编辑" icon={Pencil} onClick={() => openEditDialog(row.original)} />
+            <Separator orientation="vertical" className="mx-0.5 h-4" />
+            <RowAction
+              label="删除"
+              icon={Trash2}
+              tone="destructive"
+              onClick={() => setDeletingDept(row.original)}
+            />
+          </Can>
+        </RowActions>
+      ),
+    },
+  ]
+
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  // TanStack Table 依赖 `data` 引用判断行模型是否失效；若每次 render 都新建树数组会触发
+  // autoResetPageIndex 的 setState → 重渲染死循环，故此处显式缓存稳定引用。
+  const treeData = useMemo(() => buildDepartmentTree(items), [items])
+  const table = useReactTable({
+    data: treeData,
+    columns,
+    getSubRows: (row) => row.subRows,
+    getRowId: (row) => row.id,
+    getCoreRowModel: getCoreRowModel(),
+    getExpandedRowModel: getExpandedRowModel(),
+    initialState: { expanded: true },
+  })
+
+  const parentDepartments = parentDepartmentsQuery.data?.items ?? EMPTY_ARRAY
+  const parentNameById = new Map(parentDepartments.map((dept) => [dept.id, dept.name]))
+  // 上级部门选项用「父级路径」作副标题，帮助在同名部门之间辨别归属；
+  // 服务端搜索结果可能不含祖先部门，此时路径只展示当前结果内可解析的部分。
+  const parentOptions = [
+    { value: ROOT_PARENT_VALUE, label: '无（顶级部门）' },
+    ...parentDepartments.map((dept) => {
+      const path = dept.ancestors
+        .split('/')
+        .filter(Boolean)
+        .map((id) => parentNameById.get(id))
+        .filter((name): name is string => Boolean(name))
+        .join(' / ')
+      return {
+        value: dept.id,
+        label: `${dept.name}（${dept.code}）`,
+        description: path || undefined,
+      }
+    }),
+  ]
+  const userOptions = (usersQuery.data?.items ?? EMPTY_ARRAY).map((user) => ({
+    value: user.id,
+    label: user.name,
+    description: [user.username, user.departmentName].filter(Boolean).join(' · ') || undefined,
+  }))
+
+  return (
+    <>
+      <ListPageShell
+        actions={
+          <Can permission="department:write">
+            <Button onClick={() => openCreateDialog()}>
+              <Plus className="size-4" />
+              新建部门
+            </Button>
+          </Can>
+        }
+        filters={
+          <TableSearchInput
+            value={keyword}
+            onChange={(value) => setKeyword(value)}
+            placeholder="搜索部门编码或名称..."
+          />
+        }
+        isLoading={listQuery.isLoading}
+        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
+        isError={listQuery.isError}
+        onRetry={() => void listQuery.refetch()}
+        isEmpty={!listQuery.isLoading && items.length === 0}
+      >
+        <DataTable table={table} />
+      </ListPageShell>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{editingDept ? '编辑组织部门' : '新建组织部门'}</DialogTitle>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void form.handleSubmit()
+            }}
+            className="space-y-4"
+          >
+            {!editingDept && (
+              <FormField
+                form={form}
+                name="parentId"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>上级部门</FormLabel>
+                    <FormControl>
+                      <Combobox
+                        value={field.state.value}
+                        onValueChange={(next) => {
+                          field.handleChange(next)
+                          setParentSearch('')
+                          setParentFallback(
+                            next === ROOT_PARENT_VALUE
+                              ? ''
+                              : (parentOptions.find((option) => option.value === next)?.label ??
+                                  ''),
+                          )
+                        }}
+                        options={parentOptions}
+                        searchable
+                        onSearchChange={setParentSearch}
+                        loading={parentDepartmentsQuery.isFetching}
+                        fallbackLabel={
+                          field.state.value !== ROOT_PARENT_VALUE
+                            ? parentFallback || undefined
+                            : undefined
+                        }
+                        placeholder="搜索并选择上级部门"
+                        emptyMessage="未找到匹配部门"
+                        className="w-full"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
+            <FormField
+              form={form}
+              name="code"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>部门编码</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder="例如 RD_PLATFORM"
+                      disabled={Boolean(editingDept)}
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      onBlur={field.handleBlur}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              form={form}
+              name="name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>部门名称</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder="例如 平台研发部"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      onBlur={field.handleBlur}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <FormField
+                form={form}
+                name="sortOrder"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>排序</FormLabel>
+                    <FormControl>
+                      <Input
+                        type="number"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(Number(e.target.value) || 0)}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                form={form}
+                name="status"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>状态</FormLabel>
+                    <FormControl>
+                      <Combobox
+                        value={field.state.value}
+                        onValueChange={field.handleChange}
+                        options={RECORD_STATUS_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                        }))}
+                        className="w-full"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+            <FormField
+              form={form}
+              name="leaderUserId"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>部门负责人</FormLabel>
+                  <FormControl>
+                    <Combobox
+                      value={field.state.value ?? NONE_LEADER_VALUE}
+                      onValueChange={(next) => {
+                        field.handleChange(next)
+                        setUserSearch('')
+                        setLeaderFallback(
+                          next === NONE_LEADER_VALUE
+                            ? ''
+                            : (userOptions.find((option) => option.value === next)?.label ?? ''),
+                        )
+                      }}
+                      options={[{ value: NONE_LEADER_VALUE, label: '无负责人' }, ...userOptions]}
+                      searchable
+                      onSearchChange={setUserSearch}
+                      loading={usersQuery.isFetching}
+                      fallbackLabel={leaderFallback || undefined}
+                      placeholder={canReadUsers ? '搜索并选择部门负责人' : '无负责人'}
+                      emptyMessage="未找到匹配用户"
+                      disabled={!canReadUsers}
+                      className="w-full"
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" disabled={saveMutation.isPending}>
+                保存
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deletingDept)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingDept(null)
+          }
+        }}
+        destructive
+        title="确认删除组织部门"
+        desc={`确定要删除部门「${deletingDept?.name ?? ''}」吗？存在子部门或关联成员时将被拒绝。`}
+        confirmText="确认删除"
+        isLoading={removeMutation.isPending}
+        handleConfirm={() => {
+          if (deletingDept) {
+            removeMutation.mutate(deletingDept.id)
+          }
+        }}
+      />
+    </>
+  )
+}

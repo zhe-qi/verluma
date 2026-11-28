@@ -1,0 +1,133 @@
+import { execSync, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import process from 'node:process'
+import { parseEnv } from 'node:util'
+
+const rootDir = process.cwd()
+const envPath = resolve(rootDir, '.env')
+const envExamplePath = resolve(rootDir, '.env.example')
+const skipDocker = process.argv.includes('--no-docker')
+const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url))
+
+async function ensureS3Bucket(env) {
+  const endpoint = env.S3_ENDPOINT
+  const bucket = env.S3_BUCKET
+  const accessKeyId = env.S3_ACCESS_KEY_ID
+  const secretAccessKey = env.S3_SECRET_ACCESS_KEY
+  if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+    console.log('! 跳过 S3 桶检查：.env 中缺少 S3 配置')
+    return
+  }
+
+  // 通过 apps/api 上下文解析 @aws-sdk/client-s3，避免 pnpm 严格依赖隔离下根目录 import 失败
+  const { CreateBucketCommand, HeadBucketCommand, PutBucketCorsCommand, S3Client } =
+    apiRequire('@aws-sdk/client-s3')
+  const client = new S3Client({
+    endpoint,
+    region: env.S3_REGION || 'us-east-1',
+    forcePathStyle: env.S3_FORCE_PATH_STYLE !== 'false',
+    credentials: { accessKeyId, secretAccessKey },
+  })
+
+  try {
+    await client.send(new HeadBucketCommand({ Bucket: bucket }))
+    console.log(`✓ 对象存储桶已存在：${bucket}`)
+  } catch {
+    await client.send(new CreateBucketCommand({ Bucket: bucket }))
+    console.log(`✓ 已自动创建对象存储桶：${bucket}`)
+  }
+
+  const allowedOrigins = [env.ADMIN_ORIGIN, env.APP_PUBLIC_URL].filter(Boolean)
+  if (allowedOrigins.length > 0) {
+    try {
+      await client.send(
+        new PutBucketCorsCommand({
+          Bucket: bucket,
+          CORSConfiguration: {
+            CORSRules: [
+              {
+                AllowedOrigins: allowedOrigins,
+                AllowedMethods: ['GET', 'PUT', 'HEAD'],
+                AllowedHeaders: ['*'],
+                ExposeHeaders: ['ETag'],
+                MaxAgeSeconds: 3000,
+              },
+            ],
+          },
+        }),
+      )
+      console.log(`✓ 已配置对象存储桶直传 CORS 白名单：${allowedOrigins.join(', ')}`)
+    } catch (corsErr) {
+      console.log(
+        `! 跳过对象存储桶 CORS 配置（部分兼容端点不支持）：${corsErr instanceof Error ? corsErr.message : String(corsErr)}`,
+      )
+    }
+  }
+}
+
+async function main() {
+  console.log('==> [1/4] 检查并生成 .env 配置文件...')
+  const existing = existsSync(envPath)
+  const content = readFileSync(existing ? envPath : envExamplePath, 'utf8')
+  const generated = existing
+    ? content
+    : content.replace(
+        /^BETTER_AUTH_SECRET=.*$/m,
+        () => 'BETTER_AUTH_SECRET=' + randomBytes(32).toString('hex'),
+      )
+  const fileEnv = parseEnv(generated)
+  const mode = process.env.NODE_ENV ?? fileEnv.NODE_ENV
+  if (fileEnv.NODE_ENV === 'production' || !['development', 'test'].includes(mode)) {
+    throw new Error('setup 仅用于开发和测试库。生产部署请单独运行迁移入口。')
+  }
+  if (!existing) {
+    writeFileSync(envPath, generated, { flag: 'wx', mode: 0o600 })
+    console.log('✓ 已从 .env.example 生成 .env')
+  } else {
+    console.log('✓ 已存在 .env，跳过复制')
+  }
+
+  const mergedEnv = { ...fileEnv, ...process.env }
+
+  if (!skipDocker) {
+    console.log('==> [2/4] 启动本地 Docker 基础服务（postgres / redis / minio）...')
+    const res = spawnSync(
+      'docker',
+      ['compose', 'up', '-d', '--wait', 'postgres', 'redis', 'minio'],
+      {
+        cwd: rootDir,
+        stdio: 'inherit',
+      },
+    )
+    if (res.status !== 0) {
+      throw new Error(
+        'Docker Compose 启动失败，请确认 Docker Desktop / Daemon 已运行（或使用 --no-docker 跳过）',
+      )
+    }
+  } else {
+    console.log('==> [2/4] 已跳过 Docker 启动（--no-docker）')
+  }
+
+  console.log('==> [3/4] 执行数据库迁移与中文演示种子初始化...')
+  execSync('pnpm --filter @verluma/db db:migrate', {
+    cwd: rootDir,
+    env: mergedEnv,
+    stdio: 'inherit',
+  })
+  execSync('pnpm --filter @verluma/db db:seed', { cwd: rootDir, env: mergedEnv, stdio: 'inherit' })
+
+  console.log('==> [4/4] 检查并创建 S3/MinIO 私有桶与直传 CORS...')
+  await ensureS3Bucket(mergedEnv)
+
+  console.log(
+    '\n✓ 初始化完成！可运行 `pnpm --filter @verluma/api dev` 与 `pnpm --filter @verluma/admin dev` 启动前后端。',
+  )
+}
+
+main().catch((error) => {
+  console.error(`\n✗ setup 失败：${error instanceof Error ? error.message : String(error)}`)
+  process.exitCode = 1
+})

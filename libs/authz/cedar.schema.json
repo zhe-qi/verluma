@@ -1,0 +1,463 @@
+{
+  "Verluma": {
+    "entityTypes": {
+      "Role": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "code": {
+              "type": "String"
+            },
+            "permissions": {
+              "type": "Set",
+              "element": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "User": {
+        "memberOfTypes": ["Role"],
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "isSuperAdmin": {
+              "type": "Boolean"
+            },
+            "isDisabled": {
+              "type": "Boolean"
+            },
+            "departmentId": {
+              "type": "String"
+            },
+            "dataScope": {
+              "type": "String"
+            },
+            "visibleDepartmentIds": {
+              "type": "Set",
+              "element": {
+                "type": "String"
+              }
+            },
+            "permissions": {
+              "type": "Set",
+              "element": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "Resource": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "resourceType": {
+              "type": "String"
+            },
+            "ownerId": {
+              "type": "String"
+            },
+            "departmentId": {
+              "type": "String"
+            }
+          }
+        }
+      }
+    },
+    "actions": {
+      "dict:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "dict:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "param:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "param:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "resource:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "resource:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "department:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "department:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "role:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "role:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "user:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "user:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "session:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "session:revoke": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "audit:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "export:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "export:create": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "import:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "import:create": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "notice:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "notice:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "ops:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "ops:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,157 @@
+import { Can } from '@/components/can'
+import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { formatDateTime } from '@/lib/format-date'
+import { Pencil, Pin, Send, Undo2 } from 'lucide-react'
+
+import { type Notice } from '@verluma/contract'
+
+import { NOTICE_STATUS_META, NOTICE_TARGET_SCOPE_META, NOTICE_TYPE_META } from './notice-meta'
+
+interface NoticeDetailDrawerProps {
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+  readonly onOpenChangeComplete: (open: boolean) => void
+  readonly notice: Notice | null
+  readonly onEdit: (notice: Notice) => void
+  readonly onPublish: (notice: Notice) => void
+  readonly onRevoke: (notice: Notice) => void
+}
+
+/** 受众范围明细：全员直接展示，定向范围展示数量与已选目标标识。 */
+function NoticeAudience({ notice }: { readonly notice: Notice }) {
+  if (notice.targetScope === 'all') {
+    return <span>全员可见</span>
+  }
+
+  const ids =
+    notice.targetScope === 'departments' ? notice.targetDepartmentIds : notice.targetRoleIds
+  const unit = notice.targetScope === 'departments' ? '部门' : '角色'
+  const scopeLabel = NOTICE_TARGET_SCOPE_META[notice.targetScope].label
+
+  return (
+    <div className="space-y-1.5">
+      <span>
+        {scopeLabel}（共 <span className="tabular-nums">{ids.length}</span> 个{unit}）
+      </span>
+      {ids.length > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          {ids.map((id) => (
+            <code
+              key={id}
+              className="border-border bg-muted text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums"
+            >
+              {id}
+            </code>
+          ))}
+        </div>
+      ) : (
+        <span className="text-muted-foreground">未指定{unit}</span>
+      )}
+    </div>
+  )
+}
+
+/**
+ * 公告详情抽屉：展示置顶 / 类型 / 状态徽章、已读统计、受众范围与关键时间线，
+ * 并在底部按当前状态提供受权限保护的快捷操作。
+ */
+export function NoticeDetailDrawer({
+  open,
+  onOpenChange,
+  onOpenChangeComplete,
+  notice,
+  onEdit,
+  onPublish,
+  onRevoke,
+}: NoticeDetailDrawerProps) {
+  const typeMeta = notice ? NOTICE_TYPE_META[notice.noticeType] : null
+  const statusMeta = notice ? NOTICE_STATUS_META[notice.status] : null
+
+  const footer = notice ? (
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      <Can permission="notice:write">
+        {notice.status === 'draft' && (
+          <>
+            <Button variant="outline" size="sm" onClick={() => onEdit(notice)}>
+              <Pencil className="size-3.5" />
+              编辑草稿
+            </Button>
+            <Button size="sm" onClick={() => onPublish(notice)}>
+              <Send className="size-3.5" />
+              发布公告
+            </Button>
+          </>
+        )}
+        {notice.status === 'published' && (
+          <Button variant="outline" size="sm" onClick={() => onRevoke(notice)}>
+            <Undo2 className="size-3.5" />
+            撤回公告
+          </Button>
+        )}
+      </Can>
+    </div>
+  ) : undefined
+
+  return (
+    <DetailDrawerShell
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
+      title="公告详情"
+      description={notice?.title}
+      footer={footer}
+    >
+      {notice && typeMeta && statusMeta && (
+        <div className="space-y-5">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {notice.isPinned && (
+                <Badge variant="default">
+                  <Pin className="size-3" aria-hidden />
+                  置顶
+                </Badge>
+              )}
+              <Badge variant={typeMeta.badgeVariant}>{typeMeta.label}</Badge>
+              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label}</Badge>
+            </div>
+            <h3 className="text-base font-semibold break-words">{notice.title}</h3>
+          </div>
+
+          <dl className="border-border bg-muted/30 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg border p-3 text-xs">
+            <dt className="text-muted-foreground">已读人数</dt>
+            <dd className="tabular-nums">{notice.readCount} 人</dd>
+
+            <dt className="text-muted-foreground">发布人</dt>
+            <dd>{notice.publisherName ?? '—'}</dd>
+
+            <dt className="text-muted-foreground">受众范围</dt>
+            <dd>
+              <NoticeAudience notice={notice} />
+            </dd>
+
+            <dt className="text-muted-foreground">创建时间</dt>
+            <dd className="tabular-nums">{formatDateTime(notice.createdAt)}</dd>
+
+            <dt className="text-muted-foreground">更新时间</dt>
+            <dd className="tabular-nums">{formatDateTime(notice.updatedAt)}</dd>
+
+            <dt className="text-muted-foreground">发布时间</dt>
+            <dd className="tabular-nums">{formatDateTime(notice.publishedAt ?? '')}</dd>
+
+            <dt className="text-muted-foreground">撤回时间</dt>
+            <dd className="tabular-nums">{formatDateTime(notice.revokedAt ?? '')}</dd>
+          </dl>
+
+          <div className="space-y-2">
+            <p className="text-sm font-medium">公告正文</p>
+            <div className="border-border bg-muted/20 rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
+              {notice.content}
+            </div>
+          </div>
+        </div>
+      )}
+    </DetailDrawerShell>
+  )
+}

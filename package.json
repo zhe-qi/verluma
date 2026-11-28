@@ -1,0 +1,88 @@
+{
+  "name": "verluma",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-native Node 26 + Effect v4 + oRPC + Cedar + shadcn-admin fullstack monorepo template",
+  "license": "MIT",
+  "workspaces": [
+    "libs/*",
+    "apps/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev/start.mjs menu",
+    "dev:api": "node scripts/dev/start.mjs api",
+    "dev:admin": "node scripts/dev/start.mjs admin",
+    "dev:all": "node scripts/dev/start.mjs all",
+    "tunnel": "node scripts/dev/tunnel.mjs",
+    "typecheck": "tsc --noEmit && pnpm --filter @verluma/admin typecheck",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "test": "vitest run",
+    "mutation": "node scripts/codegen/mutation.mjs",
+    "mutation:all": "node scripts/codegen/mutation.mjs --all",
+    "knip": "knip",
+    "logs": "node scripts/dev/logs.mjs",
+    "slice": "node scripts/dev/scaffold-slice.mjs",
+    "codemod": "node scripts/codegen/ast-codemod.mjs",
+    "mcp:ts": "node scripts/mcp/ts-lsp-mcp.mjs",
+    "mcp:smoke": "node scripts/mcp/smoke.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "setup": "node scripts/setup.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "template": "node scripts/template/create.mjs",
+    "template:check": "vitest run --config scripts/template/vitest.config.mjs",
+    "rename": "node scripts/codegen/rename.mjs",
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm knip",
+    "check:ci": "pnpm check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
+    "prepare": "simple-git-hooks"
+  },
+  "devDependencies": {
+    "@0xdeafcafe/tslsp-mcp": "catalog:",
+    "@ast-grep/cli": "catalog:",
+    "@stryker-mutator/core": "catalog:",
+    "@stryker-mutator/vitest-runner": "catalog:",
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "knip": "catalog:",
+    "nano-staged": "catalog:",
+    "oxfmt": "catalog:",
+    "oxlint": "catalog:",
+    "oxlint-plugin-boundaries": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "simple-git-hooks": "catalog:",
+    "squawk-cli": "catalog:",
+    "tsdown": "catalog:",
+    "turbo": "catalog:",
+    "type-fest": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "pnpm exec nano-staged && pnpm typecheck && pnpm check:secrets"
+  },
+  "nano-staged": {
+    "*.{ts,tsx,mts,cts,js,mjs}": [
+      "pnpm exec oxlint",
+      "pnpm exec oxfmt --check"
+    ]
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.22.0",
+      "onFail": "error"
+    },
+    "runtime": {
+      "name": "node",
+      "version": ">=26.0.0",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "packageManager": "pnpm@11.22.0"
+}

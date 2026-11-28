@@ -1,0 +1,76 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+body {
+  margin: 0;
+}
+main {
+  padding: 14px;
+  border: 1px solid color-mix(in oklab, CanvasText 18%, transparent);
+  border-radius: 12px;
+}
+h1 {
+  margin: 0 0 10px;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+label {
+  display: block;
+  margin-bottom: 4px;
+}
+.controls {
+  display: flex;
+  gap: 8px;
+}
+input,
+button {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, CanvasText 30%, transparent);
+  border-radius: 6px;
+}
+input {
+  flex: 1;
+  min-width: 0;
+}
+button {
+  flex: none;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+p {
+  margin: 10px 0 0;
+}
+.items {
+  max-height: 24rem;
+  overflow: auto;
+  margin-top: 8px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 6px 4px;
+  border-bottom: 1px solid color-mix(in oklab, CanvasText 15%, transparent);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+td:nth-child(2) {
+  font-family: ui-monospace, monospace;
+}
+th:last-child {
+  white-space: nowrap;
+}

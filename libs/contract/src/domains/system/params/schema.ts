@@ -1,0 +1,122 @@
+import { z } from 'zod'
+
+import {
+  createCursorPageSchema,
+  createCursorQuerySchema,
+  createOffsetPageSchema,
+  createOffsetQuerySchema,
+} from '#core/pagination'
+import {
+  CodeKeySchema,
+  NonEmptyStringSchema,
+  UuidSchema,
+  entityBaseFields,
+  hasProvidedField,
+  nullableField,
+  nullablePatchField,
+  patchField,
+} from '#core/primitives'
+import { ParamValueTypeSchema } from '#enums'
+
+const paramFields = {
+  key: CodeKeySchema.meta({ description: '参数唯一键' }),
+  name: NonEmptyStringSchema.max(100).meta({ description: '参数中文名称' }),
+  value: z.string().meta({ description: '参数序列化字符串值' }),
+  valueType: ParamValueTypeSchema.meta({ description: '参数声明类型' }),
+  description: z.string().trim().max(500).meta({ description: '参数说明' }),
+  isPublic: z.boolean().meta({ description: '是否对前台公开暴露' }),
+  isReadonly: z.boolean().meta({ description: '是否为系统只读参数' }),
+} as const
+
+/** 参数值写入长度约束单点定义：Detail 读取沿用无限长旧值，仅 Create/Update 施加上限 */
+const valueInput = paramFields.value.max(10_000)
+
+export const ParamSchema = z.object({
+  ...entityBaseFields,
+  ...paramFields,
+  description: nullableField(paramFields.description),
+})
+export type Param = z.infer<typeof ParamSchema>
+
+export const PublicParamSchema = ParamSchema.pick({
+  key: true,
+  value: true,
+  valueType: true,
+})
+export type PublicParam = z.infer<typeof PublicParamSchema>
+
+export const SITE_NAME_PARAM_KEY = 'sys.site_name'
+export const SiteNameSchema = NonEmptyStringSchema.meta({ description: '平台名称' })
+
+export const PublicStartupParamsSchema = z.object({
+  siteName: SiteNameSchema.nullable(),
+})
+
+export const PARAM_SORT_BY = ['createdAt', 'updatedAt', 'key', 'name'] as const
+export const PARAM_CURSOR_SORT_BY = ['createdAt', 'key'] as const
+
+export const ListParamsInputSchema = createOffsetQuerySchema(PARAM_SORT_BY, {
+  sortBy: 'key',
+  sortOrder: 'asc',
+}).extend({
+  valueType: ParamValueTypeSchema.optional().meta({ description: '按参数类型筛选' }),
+  isPublic: z.boolean().optional().meta({ description: '按是否公开筛选' }),
+})
+export type ListParamsInput = z.infer<typeof ListParamsInputSchema>
+
+export const ListParamsOutputSchema = createOffsetPageSchema(ParamSchema)
+export type ListParamsOutput = z.infer<typeof ListParamsOutputSchema>
+
+export const ListParamsCursorInputSchema = createCursorQuerySchema(PARAM_CURSOR_SORT_BY, {
+  sortBy: 'createdAt',
+  sortOrder: 'desc',
+}).extend({
+  valueType: ParamValueTypeSchema.optional().meta({ description: '按参数类型筛选' }),
+})
+export type ListParamsCursorInput = z.infer<typeof ListParamsCursorInputSchema>
+
+export const ListParamsCursorOutputSchema = createCursorPageSchema(ParamSchema)
+export type ListParamsCursorOutput = z.infer<typeof ListParamsCursorOutputSchema>
+
+export const ParamKeyInputSchema = z.object({
+  key: paramFields.key,
+})
+
+export const ParamIdInputSchema = z.object({
+  id: UuidSchema.meta({ description: '参数 ID' }),
+})
+
+export const CreateParamInputSchema = z.object({
+  key: paramFields.key,
+  name: paramFields.name,
+  value: valueInput,
+  valueType: paramFields.valueType.default('string'),
+  description: nullableField(paramFields.description).optional(),
+  isPublic: paramFields.isPublic.default(false),
+  isReadonly: paramFields.isReadonly.default(false),
+})
+export type CreateParamInput = z.infer<typeof CreateParamInputSchema>
+
+/**
+ * 系统参数 PATCH 可更新字段白名单（唯一真理源）：契约的“至少一个有效字段”校验与 repo 的局部更新载荷共用。
+ */
+export const PARAM_PATCH_FIELDS = ['name', 'value', 'valueType', 'description', 'isPublic'] as const
+
+export const UpdateParamInputSchema = z
+  .object({
+    id: UuidSchema.meta({ description: '参数 ID' }),
+    name: patchField(paramFields.name),
+    value: patchField(valueInput),
+    valueType: patchField(paramFields.valueType),
+    description: nullablePatchField(paramFields.description),
+    isPublic: patchField(paramFields.isPublic),
+  })
+  .refine((data) => hasProvidedField(data, PARAM_PATCH_FIELDS), {
+    message: '更新请求至少需要提供一个有效字段',
+  })
+export type UpdateParamInput = z.infer<typeof UpdateParamInputSchema>
+
+export const PublicParamsOutputSchema = z.object({
+  items: z.array(PublicParamSchema).meta({ description: '公开参数列表' }),
+})
+export type PublicParamsOutput = z.infer<typeof PublicParamsOutputSchema>

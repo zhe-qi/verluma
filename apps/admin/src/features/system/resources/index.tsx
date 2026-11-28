@@ -1,0 +1,215 @@
+import { Can } from '@/components/can'
+import { CodeValue } from '@/components/code-value'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DataTable } from '@/components/data-table'
+import { RowAction, RowActions } from '@/components/row-actions'
+import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import { StatusBadge } from '@/components/status-badge'
+import { TableSearchInput } from '@/components/table-search-input'
+import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
+import { useListPagination } from '@/hooks/use-list-pagination'
+import { applyServerError } from '@/lib/error-handler'
+import { orpc, orpcClient } from '@/lib/orpc'
+import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
+import { Download, Trash2, Upload } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { toast } from 'sonner'
+
+import { type Resource } from '@verluma/contract'
+
+export function ResourcesPage() {
+  const queryClient = useQueryClient()
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const listPagination = useListPagination()
+  const [keyword, setKeyword] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [deletingResource, setDeletingResource] = useState<Resource | null>(null)
+
+  const listQuery = useQuery({
+    ...orpc.resources.list.queryOptions({
+      input: {
+        page: listPagination.page,
+        pageSize: listPagination.pageSize,
+        keyword: keyword || undefined,
+      },
+    }),
+    placeholderData: keepPreviousData,
+  })
+
+  const downloadMutation = useMutation({
+    mutationFn: (id: string) =>
+      orpcClient.resources.presignDownload({ id, disposition: 'attachment' }),
+    onSuccess: (res) => {
+      window.open(res.downloadUrl, '_blank', 'noopener,noreferrer')
+    },
+    onError: (err) => applyServerError(err),
+  })
+
+  const removeMutation = useMutation({
+    mutationFn: (id: string) => orpcClient.resources.remove({ id }),
+    onSuccess: () => {
+      toast.success('资源记录已删除')
+      setDeletingResource(null)
+      void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
+    },
+    onError: (err) => applyServerError(err),
+  })
+
+  async function handleFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) {
+      return
+    }
+    setUploading(true)
+    try {
+      const presigned = await orpcClient.resources.presignUpload({
+        originalName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: Math.max(1, file.size),
+        visibility: 'private',
+      })
+      const uploadRes = await fetch(presigned.uploadUrl, {
+        method: presigned.method,
+        headers: presigned.headers,
+        body: file,
+      })
+      if (!uploadRes.ok) {
+        throw new Error(`对象存储直传失败（HTTP ${uploadRes.status}）`)
+      }
+      await orpcClient.resources.confirmUpload({ id: presigned.resourceId })
+      toast.success(`文件「${file.name}」上传并确认完成`)
+      void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
+    } catch (error) {
+      applyServerError(error)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const columns: ColumnDef<Resource>[] = [
+    { accessorKey: 'originalName', header: '文件名', meta: { className: 'min-w-48' } },
+    {
+      accessorKey: 'mimeType',
+      header: 'MIME 类型',
+      meta: { className: 'w-56' },
+      cell: ({ row }) => (
+        <CodeValue className="max-w-56" title={row.original.mimeType}>
+          {row.original.mimeType}
+        </CodeValue>
+      ),
+    },
+    {
+      accessorKey: 'sizeBytes',
+      header: '大小 (Bytes)',
+      meta: { className: 'w-32 text-end' },
+      cell: ({ row }) => <span className="tabular-nums">{row.original.sizeBytes}</span>,
+    },
+    {
+      accessorKey: 'status',
+      header: '上传状态',
+      meta: { className: 'w-28 text-center' },
+      cell: ({ row }) => (
+        <StatusBadge tone={row.original.status === 'uploaded' ? 'success' : 'warning'}>
+          {row.original.status === 'uploaded' ? '已完成' : '待上传'}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      meta: { className: 'w-28 text-end' },
+      cell: ({ row }) => (
+        <RowActions>
+          <RowAction
+            label="下载"
+            icon={Download}
+            disabled={row.original.status !== 'uploaded' || downloadMutation.isPending}
+            disabledReason={
+              row.original.status !== 'uploaded' ? '仅已完成上传的资源可下载' : undefined
+            }
+            onClick={() => downloadMutation.mutate(row.original.id)}
+          />
+          <Can permission="resource:write">
+            <Separator orientation="vertical" className="mx-0.5 h-4" />
+            <RowAction
+              label="删除"
+              icon={Trash2}
+              tone="destructive"
+              onClick={() => setDeletingResource(row.original)}
+            />
+          </Can>
+        </RowActions>
+      ),
+    },
+  ]
+
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+
+  return (
+    <>
+      <ListPageShell
+        actions={
+          <Can permission="resource:write">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => void handleFileSelected(e)}
+            />
+            <Button disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+              <Upload className="size-4" />
+              {uploading ? '上传中...' : '预签名上传'}
+            </Button>
+          </Can>
+        }
+        filters={
+          <TableSearchInput
+            value={keyword}
+            onChange={(value) => {
+              setKeyword(value)
+              listPagination.resetPage()
+            }}
+            placeholder="按文件名搜索..."
+          />
+        }
+        isLoading={listQuery.isLoading}
+        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
+        isError={listQuery.isError}
+        onRetry={() => void listQuery.refetch()}
+        isEmpty={!listQuery.isLoading && items.length === 0}
+        pagination={toPaginationState(
+          listQuery.data?.pagination,
+          listPagination.page,
+          listPagination.setPage,
+          listPagination.handlePageSizeChange,
+        )}
+      >
+        <DataTable table={table} />
+      </ListPageShell>
+
+      <ConfirmDialog
+        open={Boolean(deletingResource)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingResource(null)
+          }
+        }}
+        destructive
+        title="确认删除资源文件"
+        desc={`删除后文件「${deletingResource?.originalName ?? ''}」将从记录与对象存储清理，且无法恢复。`}
+        confirmText="确认删除"
+        isLoading={removeMutation.isPending}
+        handleConfirm={() => {
+          if (deletingResource) {
+            removeMutation.mutate(deletingResource.id)
+          }
+        }}
+      />
+    </>
+  )
+}

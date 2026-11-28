@@ -1,0 +1,449 @@
+import { Effect } from 'effect'
+import { match } from 'ts-pattern'
+
+import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
+import { DbService } from '#infra/db.layer'
+import {
+  assertCanGrantRole,
+  assertCanManageTargetUser,
+  assertDataScopeAccess,
+  type AuthenticatedUser,
+} from '#shared/data-scope'
+import { appError } from '#shared/errors'
+import { CurrentActor } from '#shared/request-context'
+import { resolveDataScope } from '#shared/scope-plan'
+import {
+  buildOffsetPage,
+  hasProvidedField,
+  ROLE_SYSTEM_LOCKED_FIELDS,
+  type CreateRoleInput,
+  type ListRoleMembersInput,
+  type ListRolesInput,
+  type RoleMemberIdsInput,
+  type UpdateRoleInput,
+} from '@verluma/contract'
+
+import {
+  evaluateSystemRoleUpdate,
+  findUnknownPermissions,
+  normalizeCustomDepartmentIds,
+  toRole,
+  toRoleMember,
+} from './logic.ts'
+import {
+  assignRoleMembersRepo,
+  createRoleRepo,
+  findActiveDepartmentsByIdsRepo,
+  findRoleMemberIdsRepo,
+  lockMemberTargetsRepo,
+  findRoleByIdRepo,
+  findTargetUsersForRoleRepo,
+  listRoleMembersRepo,
+  listRolesRepo,
+  removeRoleMembersRepo,
+  softDeleteRoleRepo,
+  updateRoleRepo,
+} from './repo.ts'
+
+function validatePermissions(permissions: readonly string[]) {
+  const unknown = findUnknownPermissions(permissions)
+  if (unknown.length > 0) {
+    return appError('UNPROCESSABLE_ENTITY', {
+      reason: `包含未登记的权限点：${unknown.join(', ')}`,
+    })
+  }
+  return Effect.void
+}
+
+/** 把归一化决策映射为最终部门 ID 列表，`empty` 决策统一转 422 */
+const resolveCustomDepartments = Effect.fnUntraced(function* (
+  dataScope: CreateRoleInput['dataScope'],
+  raw: readonly string[] | undefined,
+) {
+  return yield* match(normalizeCustomDepartmentIds(dataScope, raw))
+    .with({ kind: 'ok' }, ({ departmentIds }) => Effect.succeed(departmentIds))
+    .with({ kind: 'empty' }, () =>
+      appError('UNPROCESSABLE_ENTITY', { reason: '自定义数据权限至少需要选择一个部门' }),
+    )
+    .exhaustive()
+})
+
+/** 校验自定义数据范围部门均存在且未软删除 */
+const assertActiveCustomDepartments = Effect.fnUntraced(function* (
+  departmentIds: readonly string[],
+) {
+  if (departmentIds.length === 0) {
+    return
+  }
+  const found = yield* findActiveDepartmentsByIdsRepo(departmentIds)
+  if (found.length !== departmentIds.length) {
+    return yield* appError('NOT_FOUND', { resource: '自定义数据范围部门' })
+  }
+})
+
+export const listRoles = Effect.fn('roles.list')(function* (input: ListRolesInput) {
+  const { rows, total } = yield* listRolesRepo(input)
+  return buildOffsetPage({
+    items: rows.map(toRole),
+    total,
+    page: input.page,
+    pageSize: input.pageSize,
+  })
+})
+
+export const getRoleById = Effect.fn('roles.getById')(function* (id: string) {
+  const row = yield* findRoleByIdRepo(id)
+  if (!row) {
+    return yield* appError('NOT_FOUND', { resource: '角色' })
+  }
+  return toRole(row)
+})
+
+export const createRole = Effect.fn('roles.create')(function* (input: CreateRoleInput) {
+  const user = yield* CurrentActor
+  const db = yield* DbService
+  const audit = yield* AuditService
+
+  yield* validatePermissions(input.permissions)
+  const customDepartmentIds = yield* resolveCustomDepartments(
+    input.dataScope,
+    input.customDepartmentIds,
+  )
+  yield* assertCanGrantRole(
+    user,
+    { dataScope: input.dataScope, permissions: input.permissions, customDepartmentIds },
+    'role:write',
+  )
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      // 部门有效性校验移入事务并使用 FOR SHARE，防止并发软删部门后写入悬空 role_departments
+      yield* assertActiveCustomDepartments(customDepartmentIds)
+      const created = yield* createRoleRepo(input, customDepartmentIds, user.id)
+      const dto = toRole(created)
+      yield* audit.record({
+        action: 'role:create',
+        resourceType: 'role',
+        resourceId: dto.id,
+        afterSnapshot: dto,
+      })
+      return dto
+    }),
+  )
+})
+
+const immutableRoleAuthorization = () =>
+  appError('IMMUTABLE_RESOURCE', { resource: '系统内置角色授权配置', operation: '修改' })
+
+export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRoleInput) {
+  const user = yield* CurrentActor
+  const db = yield* DbService
+  const authz = yield* AuthzService
+  const audit = yield* AuditService
+
+  // 查询、双向防越级校验、更新与审计收口到同一事务，提交后再通过 onAfterCommit 递增 authz:ver
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const touchesAuthorization = hasProvidedField(input, ROLE_SYSTEM_LOCKED_FIELDS)
+      const lockedMembers = touchesAuthorization
+        ? new Set(yield* findRoleMemberIdsRepo(input.id, true))
+        : undefined
+      const before = yield* findRoleByIdRepo(input.id, 'update')
+      if (!before) {
+        return yield* appError('NOT_FOUND', { resource: '角色' })
+      }
+      if (before.role.isSystem && !user.isSuperAdmin) {
+        return yield* appError(
+          'FORBIDDEN',
+          { action: 'role:write' },
+          { why: '非超级管理员禁止修改系统内置角色' },
+        )
+      }
+      yield* match(evaluateSystemRoleUpdate(before.role.isSystem, input))
+        .with({ kind: 'allow' }, () => Effect.void)
+        .with({ kind: 'immutable_authz_fields' }, immutableRoleAuthorization)
+        .exhaustive()
+      if (!before.role.isSystem) {
+        if (input.permissions) {
+          yield* validatePermissions(input.permissions)
+        }
+        const previousGrant = {
+          dataScope: before.role.dataScope,
+          permissions: before.role.permissions,
+          customDepartmentIds: before.customDepartmentIds,
+        }
+        yield* assertCanGrantRole(user, previousGrant, 'role:write')
+        const nextDataScope = input.dataScope ?? before.role.dataScope
+        const nextCustomDepartmentIds = yield* resolveCustomDepartments(
+          nextDataScope,
+          input.customDepartmentIds ?? before.customDepartmentIds,
+        )
+        yield* assertActiveCustomDepartments(nextCustomDepartmentIds)
+        const nextGrant = {
+          dataScope: nextDataScope,
+          permissions: input.permissions ?? before.role.permissions,
+          customDepartmentIds: nextCustomDepartmentIds,
+        }
+        yield* assertCanGrantRole(user, nextGrant, 'role:write')
+        // 同时保留原有约束：受限管理员修改子树角色的展示信息时也要核对成员归属。
+        const checkTreeMembers =
+          !user.isSuperAdmin &&
+          user.dataScope !== 'ALL' &&
+          before.role.dataScope === 'DEPT_AND_CHILDREN'
+        if (lockedMembers || checkTreeMembers) {
+          const memberIds = yield* findRoleMemberIdsRepo(input.id)
+          if (lockedMembers && memberIds.some((id) => !lockedMembers.has(id))) {
+            return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '角色成员' })
+          }
+          const members = lockedMembers
+            ? yield* loadManageableUsers(user, memberIds)
+            : yield* findTargetUsersForRoleRepo(memberIds)
+          for (const { departmentId: targetDepartmentId } of members) {
+            yield* assertCanGrantRole(user, { ...previousGrant, targetDepartmentId }, 'role:write')
+            yield* assertCanGrantRole(user, { ...nextGrant, targetDepartmentId }, 'role:write')
+          }
+        }
+      }
+      const updated = yield* updateRoleRepo(input, user.id)
+      const dto = yield* match(updated)
+        .with({ status: 'missing' }, () => appError('NOT_FOUND', { resource: '角色' }))
+        .with({ status: 'immutable' }, immutableRoleAuthorization)
+        .with({ status: 'updated' }, (row) => Effect.succeed(toRole(row)))
+        .exhaustive()
+      yield* audit.record({
+        action: 'role:update',
+        resourceType: 'role',
+        resourceId: dto.id,
+        beforeSnapshot: toRole(before),
+        afterSnapshot: dto,
+      })
+      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
+      return dto
+    }),
+  )
+})
+
+export const removeRole = Effect.fn('roles.remove')(function* (id: string) {
+  const user = yield* CurrentActor
+  const db = yield* DbService
+  const authz = yield* AuthzService
+  const audit = yield* AuditService
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const before = yield* findRoleByIdRepo(id, 'update')
+      if (!before) {
+        return yield* appError('NOT_FOUND', { resource: '角色' })
+      }
+      // 双向防越级：低权管理员严禁删除权限或数据范围高于自身的自定义角色
+      yield* assertCanGrantRole(
+        user,
+        {
+          dataScope: before.role.dataScope,
+          permissions: before.role.permissions,
+          customDepartmentIds: before.customDepartmentIds,
+        },
+        'role:write',
+      )
+      // 内置角色与关联用户不变量由原子 SQL 保证，消除先查后删 TOCTOU 窗口
+      const result = yield* softDeleteRoleRepo(id, user.id)
+      yield* match(result)
+        .with({ status: 'deleted' }, () => Effect.void)
+        .with({ status: 'missing' }, () => appError('NOT_FOUND', { resource: '角色' }))
+        .with({ status: 'builtin' }, () =>
+          appError('IMMUTABLE_RESOURCE', {
+            resource: '系统内置角色',
+            operation: '删除',
+          }),
+        )
+        .with({ status: 'in_use' }, () =>
+          appError('DEPENDENCY_IN_USE', { resource: '角色', dependent: '关联用户' }),
+        )
+        .exhaustive()
+      yield* audit.record({
+        action: 'role:delete',
+        resourceType: 'role',
+        resourceId: id,
+        beforeSnapshot: toRole(before),
+      })
+      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
+      return { id, deleted: true as const }
+    }),
+  )
+})
+
+/** 统一装载目标用户并完成 404、双向防越级与行级数据范围校验 */
+const loadManageableUsers = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  userIds: readonly string[],
+) {
+  const users = yield* findTargetUsersForRoleRepo(userIds)
+  if (users.length !== userIds.length) {
+    return yield* appError('NOT_FOUND', { resource: '用户' })
+  }
+  for (const target of users) {
+    yield* assertCanManageTargetUser(
+      actor,
+      {
+        id: target.id,
+        isSuperAdmin: target.isSuperAdmin,
+        departmentId: target.departmentId,
+        roles: target.roles,
+      },
+      'role:write',
+    )
+    yield* assertDataScopeAccess(actor, {
+      resourceLabel: '用户',
+      departmentId: target.departmentId,
+      ownerId: target.id,
+    })
+  }
+  return users
+})
+
+/** 事务提交后逐用户失效权限主体缓存（并发上限 5，避让外部 Redis 抖动） */
+const invalidateUsersCache = (
+  invalidate: (userId: string) => Effect.Effect<unknown, unknown>,
+  userIds: readonly string[],
+) =>
+  Effect.forEach(userIds, (userId) => invalidate(userId).pipe(Effect.ignore), {
+    concurrency: 5,
+  }).pipe(Effect.asVoid)
+
+export const listRoleMembers = Effect.fn('roles.listMembers')(function* (
+  input: ListRoleMembersInput,
+) {
+  const actor = yield* CurrentActor
+  const existing = yield* findRoleByIdRepo(input.id)
+  if (!existing) {
+    return yield* appError('NOT_FOUND', { resource: '角色' })
+  }
+  const { rows, total } = yield* listRoleMembersRepo(input, resolveDataScope(actor))
+  return buildOffsetPage({
+    items: rows.map(toRoleMember),
+    total,
+    page: input.page,
+    pageSize: input.pageSize,
+  })
+})
+
+export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
+  input: RoleMemberIdsInput,
+) {
+  const actor = yield* CurrentActor
+  const db = yield* DbService
+  const authz = yield* AuthzService
+  const audit = yield* AuditService
+  const userIds = [...new Set(input.userIds.map((id) => id.toLowerCase()))]
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* lockMemberTargetsRepo(userIds)
+      const role = yield* findRoleByIdRepo(input.id, 'update')
+      if (!role) {
+        return yield* appError('NOT_FOUND', { resource: '角色' })
+      }
+      yield* match(role.role.status)
+        .with('active', () => Effect.void)
+        .with('disabled', () =>
+          appError('UNPROCESSABLE_ENTITY', { reason: '目标角色已停用，无法分配成员' }),
+        )
+        .exhaustive()
+      yield* assertCanGrantRole(
+        actor,
+        {
+          dataScope: role.role.dataScope,
+          permissions: role.role.permissions,
+          customDepartmentIds: role.customDepartmentIds,
+        },
+        'role:write',
+      )
+      if (userIds.includes(actor.id.toLowerCase())) {
+        return yield* appError(
+          'FORBIDDEN',
+          { action: 'role:write' },
+          { why: '禁止将成员分配给当前操作者自身' },
+        )
+      }
+      const targets = yield* loadManageableUsers(actor, userIds)
+      for (const target of targets) {
+        yield* assertCanGrantRole(
+          actor,
+          {
+            dataScope: role.role.dataScope,
+            permissions: role.role.permissions,
+            customDepartmentIds: role.customDepartmentIds,
+            targetDepartmentId: target.departmentId,
+          },
+          'role:write',
+        )
+      }
+      const assignedCount = yield* assignRoleMembersRepo(input.id, userIds)
+      yield* audit.record({
+        action: 'role:assign-members',
+        resourceType: 'role',
+        resourceId: role.role.id,
+        afterSnapshot: { userIds },
+      })
+      yield* db.onAfterCommit(
+        invalidateUsersCache(
+          (uid) => authz.invalidateUserCache(uid),
+          targets.map((target) => target.id),
+        ),
+      )
+      return { assignedCount }
+    }),
+  )
+})
+
+export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
+  input: RoleMemberIdsInput,
+) {
+  const actor = yield* CurrentActor
+  const db = yield* DbService
+  const authz = yield* AuthzService
+  const audit = yield* AuditService
+  const userIds = [...new Set(input.userIds.map((id) => id.toLowerCase()))]
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* lockMemberTargetsRepo(userIds)
+      const role = yield* findRoleByIdRepo(input.id, 'update')
+      if (!role) {
+        return yield* appError('NOT_FOUND', { resource: '角色' })
+      }
+      yield* assertCanGrantRole(
+        actor,
+        {
+          dataScope: role.role.dataScope,
+          permissions: role.role.permissions,
+          customDepartmentIds: role.customDepartmentIds,
+        },
+        'role:write',
+      )
+      if (userIds.includes(actor.id.toLowerCase())) {
+        return yield* appError(
+          'FORBIDDEN',
+          { action: 'role:write' },
+          { why: '禁止移除当前操作者自身所属角色' },
+        )
+      }
+      const targets = yield* loadManageableUsers(actor, userIds)
+      const removedCount = yield* removeRoleMembersRepo(input.id, userIds)
+      yield* audit.record({
+        action: 'role:remove-members',
+        resourceType: 'role',
+        resourceId: role.role.id,
+        beforeSnapshot: { userIds },
+      })
+      yield* db.onAfterCommit(
+        invalidateUsersCache(
+          (uid) => authz.invalidateUserCache(uid),
+          targets.map((target) => target.id),
+        ),
+      )
+      return { removedCount }
+    }),
+  )
+})

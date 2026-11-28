@@ -1,0 +1,415 @@
+import { randomUUID } from 'node:crypto'
+
+import { Cause, Context, Effect, Layer, Option } from 'effect'
+import { match } from 'ts-pattern'
+import { z } from 'zod'
+
+import { RedisService } from '#infra/redis.layer'
+import { NoticeSchema } from '@verluma/contract'
+
+export interface SseEventMessage {
+  readonly event: string
+  readonly data: Record<string, unknown>
+}
+
+type SseSubscriber = (message: SseEventMessage) => void
+
+interface SseSubscribeOptions {
+  readonly sessionId?: string | null
+  readonly onRecheck?: () => void
+  readonly onDisconnect?: () => void
+}
+
+interface SseHubStats {
+  readonly totalConnections: number
+  readonly onlineUsers: number
+  readonly maxTotal: number
+  readonly maxPerUser: number
+}
+
+const NoticeAudienceSchema = NoticeSchema.pick({
+  targetDepartmentIds: true,
+  targetRoleIds: true,
+}).extend({
+  targetScope: NoticeSchema.shape.targetScope.exclude(['all']),
+})
+type NoticeAudience = z.infer<typeof NoticeAudienceSchema>
+
+export interface SseHubServiceShape {
+  /**
+   * 订阅指定用户的实时通知通道（返回取消订阅函数；超单用户或全局连接上限时返回 `null`）。
+   */
+  readonly subscribe: (
+    userId: string,
+    listener: SseSubscriber,
+    options?: SseSubscribeOptions,
+  ) => (() => void) | null
+  /** 向指定用户推送结构化 SSE 通知事件（如异步 CSV 导出完成），接入 Redis 时自动跨实例扇出 */
+  readonly publish: (userId: string, message: SseEventMessage) => Effect.Effect<void>
+  /** 向全部在线 SSE 连接广播结构化通知事件（如全员公告发布），接入 Redis 时自动跨实例扇出 */
+  readonly publishAll: (message: SseEventMessage) => Effect.Effect<void>
+  /** 各实例只在自身在线用户中查询定向公告的接收者。 */
+  readonly publishNotice: (
+    audience: NoticeAudience,
+    message: SseEventMessage,
+  ) => Effect.Effect<void>
+  /** 主动断开指定用户的全部在线 SSE 连接（用于禁用账号即时踢出），接入 Redis 时自动跨实例扇出 */
+  readonly disconnectUser: (userId: string) => Effect.Effect<void>
+  /** 主动断开指定会话的在线 SSE 连接（用于强制踢出单条会话），接入 Redis 时自动跨实例扇出 */
+  readonly disconnectSession: (sessionId: string) => Effect.Effect<void>
+  /** 读取当前进程实时 SSE 在线连接与上限统计（供系统运维监控台只读展示） */
+  readonly getStats: () => SseHubStats
+}
+
+interface SseConnectionEntry {
+  readonly userId: string
+  readonly sessionId: string | null
+  readonly listener: SseSubscriber
+  readonly onRecheck?: () => void
+  readonly onDisconnect?: () => void
+}
+
+export interface SseHubLayerOptions<R = never> {
+  readonly filterNoticeRecipients?: (
+    audience: NoticeAudience,
+    onlineUserIds: readonly string[],
+  ) => Effect.Effect<readonly string[], unknown, R>
+  readonly maxPerUser?: number
+  readonly maxTotal?: number
+  /**
+   * 是否在存在 `RedisService` 时订阅跨实例广播频道（默认 `true`）。
+   * 独立 `APP_ROLE=worker` 进程不持有浏览器 SSE 长连接，可置为 `false` 仅保留发布能力。
+   */
+  readonly subscribeBroadcast?: boolean
+}
+
+const SSE_BROADCAST_CHANNEL = 'verluma:sse:broadcast'
+const DEFAULT_MAX_CONNECTIONS_PER_USER = 5
+const DEFAULT_MAX_TOTAL_CONNECTIONS = 5_000
+const SAFE_SSE_EVENT_NAME = /^[a-zA-Z0-9._:-]{1,64}$/
+
+const SseBroadcastPayloadSchema = z.discriminatedUnion('kind', [
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('publish'),
+    userId: z.string().min(1),
+    message: z.object({
+      event: z.string().regex(SAFE_SSE_EVENT_NAME),
+      data: z.record(z.string(), z.unknown()),
+    }),
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('publish_all'),
+    message: z.object({
+      event: z.string().regex(SAFE_SSE_EVENT_NAME),
+      data: z.record(z.string(), z.unknown()),
+    }),
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('publish_notice'),
+    audience: NoticeAudienceSchema,
+    message: z.object({
+      event: z.literal('notice.published'),
+      data: z.record(z.string(), z.unknown()),
+    }),
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('disconnect_user'),
+    userId: z.string().min(1),
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('disconnect_session'),
+    sessionId: z.string().min(1),
+  }),
+])
+
+type SseBroadcastPayload = z.infer<typeof SseBroadcastPayloadSchema>
+
+/**
+ * 实时 SSE 通知中心：
+ * - 单实例态纯内存分发，带连接数上限、单连接异常隔离、防事件名注入及按用户/会话强制断开；
+ * - 注入 `RedisService` 后自动通过 Redis Pub/Sub 跨实例扇出，支撑 `APP_ROLE=api|worker` 分离与多副本水平扩展；
+ * - Redis 不可用时平滑降级为本地分发，不阻断主业务流程。
+ */
+export class SseHubService extends Context.Service<SseHubService, SseHubServiceShape>()(
+  '@verluma/api/SseHubService',
+) {
+  static layer<R = never>(options?: SseHubLayerOptions<R>) {
+    const maxPerUser = options?.maxPerUser ?? DEFAULT_MAX_CONNECTIONS_PER_USER
+    const maxTotal = options?.maxTotal ?? DEFAULT_MAX_TOTAL_CONNECTIONS
+    const shouldSubscribeBroadcast = options?.subscribeBroadcast ?? true
+
+    return Layer.effect(
+      SseHubService,
+      Effect.gen(function* () {
+        const instanceId = randomUUID()
+        const maybeRedis = yield* Effect.serviceOption(RedisService)
+        const context = yield* Effect.context<R>()
+        const scope = yield* Effect.scope
+        const channels = new Map<string, Set<SseConnectionEntry>>()
+        const sessions = new Map<string, Set<SseConnectionEntry>>()
+        let totalConnections = 0
+
+        const removeEntry = (entry: SseConnectionEntry) => {
+          const current = channels.get(entry.userId)
+          if (!current || !current.delete(entry)) {
+            return false
+          }
+          totalConnections = Math.max(0, totalConnections - 1)
+          if (current.size === 0) {
+            channels.delete(entry.userId)
+          }
+          if (entry.sessionId !== null) {
+            const entries = sessions.get(entry.sessionId)
+            entries?.delete(entry)
+            if (entries?.size === 0) {
+              sessions.delete(entry.sessionId)
+            }
+          }
+          return true
+        }
+
+        const deliverLocalPublish = (userId: string, message: SseEventMessage) => {
+          if (!SAFE_SSE_EVENT_NAME.test(message.event)) {
+            return
+          }
+          const entries = channels.get(userId)
+          if (!entries) {
+            return
+          }
+          for (const entry of Array.from(entries)) {
+            try {
+              entry.listener(message)
+            } catch {
+              // 单个连接写入异常不得中断同用户其余连接的事件广播
+            }
+          }
+        }
+
+        const deliverLocalPublishAll = (message: SseEventMessage) => {
+          if (!SAFE_SSE_EVENT_NAME.test(message.event)) {
+            return
+          }
+          for (const entries of Array.from(channels.values())) {
+            for (const entry of Array.from(entries)) {
+              try {
+                entry.listener(message)
+              } catch {
+                // 单个连接写入异常不得中断其余在线连接的广播
+              }
+            }
+          }
+        }
+
+        const disconnectEntries = (entries: Set<SseConnectionEntry> | undefined) => {
+          if (!entries) {
+            return
+          }
+          for (const entry of Array.from(entries)) {
+            if (!removeEntry(entry)) {
+              continue
+            }
+            try {
+              entry.onDisconnect?.()
+            } catch {
+              // 忽略已销毁连接的回调异常。
+            }
+          }
+        }
+
+        const deliverLocalNotice = Effect.fnUntraced(
+          function* (audience: NoticeAudience, message: SseEventMessage) {
+            if (channels.size === 0) {
+              return
+            }
+            if (!options?.filterNoticeRecipients) {
+              yield* Effect.logWarning('SSE 定向公告缺少受众筛选器，已跳过本机投递')
+              return
+            }
+            const recipients = yield* options.filterNoticeRecipients(audience, [...channels.keys()])
+            for (const userId of recipients) {
+              deliverLocalPublish(userId, message)
+            }
+          },
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(`SSE 定向公告筛选失败：${Cause.pretty(cause)}`),
+          ),
+        )
+
+        const runRemote = Effect.runForkWith(context)
+        if (Option.isSome(maybeRedis) && shouldSubscribeBroadcast) {
+          yield* maybeRedis.value
+            .subscribeScoped(
+              SSE_BROADCAST_CHANNEL,
+              (raw) => {
+                let parsedJson: unknown
+                try {
+                  parsedJson = JSON.parse(raw)
+                } catch {
+                  return
+                }
+                const parsed = SseBroadcastPayloadSchema.safeParse(parsedJson)
+                if (!parsed.success || parsed.data.originId === instanceId) {
+                  return
+                }
+                match(parsed.data)
+                  .with({ kind: 'publish' }, ({ userId, message }) => {
+                    deliverLocalPublish(userId, message)
+                  })
+                  .with({ kind: 'publish_all' }, ({ message }) => {
+                    deliverLocalPublishAll(message)
+                  })
+                  .with({ kind: 'publish_notice' }, ({ audience, message }) => {
+                    runRemote(Effect.forkIn(deliverLocalNotice(audience, message), scope))
+                  })
+                  .with({ kind: 'disconnect_user' }, ({ userId }) => {
+                    disconnectEntries(channels.get(userId))
+                  })
+                  .with({ kind: 'disconnect_session' }, ({ sessionId }) => {
+                    disconnectEntries(sessions.get(sessionId))
+                  })
+                  .exhaustive()
+              },
+              () => {
+                // Pub/Sub 不会重放断线期间的撤权消息，所有存量连接同步进入复核状态。
+                for (const entries of channels.values()) {
+                  for (const entry of entries) {
+                    try {
+                      entry.onRecheck?.()
+                    } catch {
+                      // 一个连接的复核回调失败时将其摘除，其余连接仍需逐一复核。
+                      removeEntry(entry)
+                      try {
+                        entry.onDisconnect?.()
+                      } catch {
+                        // 连接已从本地投递集合摘除。
+                      }
+                    }
+                  }
+                }
+              },
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning(
+                      `SseHubService 订阅 Redis 广播频道失败，降级为本地分发：${Cause.pretty(cause)}`,
+                    ),
+              ),
+            )
+        }
+
+        const broadcast = (payload: SseBroadcastPayload) =>
+          Option.isSome(maybeRedis)
+            ? maybeRedis.value.publish(SSE_BROADCAST_CHANNEL, JSON.stringify(payload)).pipe(
+                Effect.asVoid,
+                Effect.catchCause((cause) =>
+                  Cause.hasInterrupts(cause)
+                    ? Effect.interrupt
+                    : Effect.logWarning(`SSE Redis 广播发布失败：${Cause.pretty(cause)}`),
+                ),
+              )
+            : Effect.void
+
+        const subscribe: SseHubServiceShape['subscribe'] = (userId, listener, subOptions) => {
+          const existing = channels.get(userId)
+          if (totalConnections >= maxTotal || (existing && existing.size >= maxPerUser)) {
+            return null
+          }
+
+          const entry: SseConnectionEntry = {
+            userId,
+            sessionId: subOptions?.sessionId ?? null,
+            listener,
+            ...(subOptions?.onRecheck ? { onRecheck: subOptions.onRecheck } : {}),
+            ...(subOptions?.onDisconnect !== undefined
+              ? { onDisconnect: subOptions.onDisconnect }
+              : {}),
+          }
+
+          const listeners = existing ?? new Set<SseConnectionEntry>()
+          if (!existing) {
+            channels.set(userId, listeners)
+          }
+          listeners.add(entry)
+          if (entry.sessionId !== null) {
+            const entries = sessions.get(entry.sessionId) ?? new Set<SseConnectionEntry>()
+            entries.add(entry)
+            sessions.set(entry.sessionId, entries)
+          }
+          totalConnections += 1
+
+          return () => {
+            removeEntry(entry)
+          }
+        }
+
+        const publish = Effect.fnUntraced(function* (userId: string, message: SseEventMessage) {
+          if (!SAFE_SSE_EVENT_NAME.test(message.event)) {
+            return
+          }
+          deliverLocalPublish(userId, message)
+          yield* broadcast({ originId: instanceId, kind: 'publish', userId, message })
+        })
+
+        const publishAll = Effect.fnUntraced(function* (message: SseEventMessage) {
+          if (!SAFE_SSE_EVENT_NAME.test(message.event)) {
+            return
+          }
+          deliverLocalPublishAll(message)
+          yield* broadcast({ originId: instanceId, kind: 'publish_all', message })
+        })
+
+        const publishNotice = Effect.fnUntraced(function* (
+          audience: NoticeAudience,
+          message: SseEventMessage,
+        ) {
+          if (message.event !== 'notice.published') {
+            return
+          }
+          yield* broadcast({
+            originId: instanceId,
+            kind: 'publish_notice',
+            audience,
+            message: { event: 'notice.published', data: message.data },
+          })
+          yield* Effect.provideContext(deliverLocalNotice(audience, message), context)
+        })
+
+        const disconnectUser = Effect.fnUntraced(function* (userId: string) {
+          disconnectEntries(channels.get(userId))
+          yield* broadcast({ originId: instanceId, kind: 'disconnect_user', userId })
+        })
+
+        const disconnectSession = Effect.fnUntraced(function* (sessionId: string) {
+          disconnectEntries(sessions.get(sessionId))
+          yield* broadcast({ originId: instanceId, kind: 'disconnect_session', sessionId })
+        })
+
+        const getStats: SseHubServiceShape['getStats'] = () => ({
+          totalConnections,
+          onlineUsers: channels.size,
+          maxTotal,
+          maxPerUser,
+        })
+
+        return SseHubService.of({
+          subscribe,
+          publish,
+          publishAll,
+          publishNotice,
+          disconnectUser,
+          disconnectSession,
+          getStats,
+        })
+      }),
+    )
+  }
+}

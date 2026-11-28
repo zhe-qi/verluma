@@ -1,0 +1,21 @@
+{
+  "name": "@verluma/authz",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./actions": "./src/actions.ts",
+    "./evaluator": "./src/evaluator.ts",
+    "./validate": "./src/validate.ts"
+  },
+  "scripts": {
+    "authz:validate": "node ./src/validate.ts",
+    "authz:sync": "node ./src/validate.ts --write && oxfmt --write cedar.schema.json"
+  },
+  "dependencies": {
+    "@cedar-policy/cedar-wasm": "catalog:",
+    "@verluma/contract": "workspace:*"
+  }
+}

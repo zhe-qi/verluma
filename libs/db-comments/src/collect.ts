@@ -1,0 +1,119 @@
+import { type CommentDescriptor } from './define.ts'
+
+export interface DesiredTableEntry {
+  readonly schema: string
+  readonly tableName: string
+  readonly comment?: string
+}
+
+export interface DesiredColumnEntry {
+  readonly schema: string
+  readonly tableName: string
+  readonly columnName: string
+  readonly comment: string
+}
+
+export interface DesiredEnumEntry {
+  readonly schema: string
+  readonly enumName: string
+  readonly comment: string
+}
+
+export interface DesiredComments {
+  readonly schemas: readonly string[]
+  readonly tables: ReadonlyMap<string, DesiredTableEntry>
+  readonly columns: ReadonlyMap<string, DesiredColumnEntry>
+  readonly enums: ReadonlyMap<string, DesiredEnumEntry>
+}
+
+export function tableKey(schema: string, tableName: string): string {
+  return `${schema}.${tableName}`
+}
+
+export function columnKey(schema: string, tableName: string, columnName: string): string {
+  return `${schema}.${tableName}.${columnName}`
+}
+
+export function enumKey(schema: string, enumName: string): string {
+  return `${schema}.${enumName}`
+}
+
+/**
+ * 汇总并去重表/列/枚举注释声明；若同一对象存在冲突定义则快速失败，避免静默覆盖。
+ */
+export function collectComments(descriptors: readonly CommentDescriptor[]): DesiredComments {
+  const schemas = new Set<string>()
+  const tables = new Map<string, DesiredTableEntry>()
+  const columns = new Map<string, DesiredColumnEntry>()
+  const enums = new Map<string, DesiredEnumEntry>()
+
+  for (const descriptor of descriptors) {
+    schemas.add(descriptor.schema)
+
+    if (descriptor.kind === 'enum') {
+      const key = enumKey(descriptor.schema, descriptor.enumName)
+      const normalized = descriptor.comment.trim()
+      if (normalized.length === 0) {
+        throw new Error(`枚举 "${key}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+      }
+      const existing = enums.get(key)
+      if (existing && existing.comment !== normalized) {
+        throw new Error(`枚举 "${key}" 存在冲突的注释声明`)
+      }
+      enums.set(key, {
+        schema: descriptor.schema,
+        enumName: descriptor.enumName,
+        comment: normalized,
+      })
+      continue
+    }
+
+    const tKey = tableKey(descriptor.schema, descriptor.tableName)
+    const normalizedTableComment = descriptor.comment?.trim()
+    if (normalizedTableComment !== undefined && normalizedTableComment.length === 0) {
+      throw new Error(`表 "${tKey}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+    }
+    const existingTable = tables.get(tKey)
+    if (
+      existingTable?.comment !== undefined &&
+      normalizedTableComment !== undefined &&
+      existingTable.comment !== normalizedTableComment
+    ) {
+      throw new Error(`表 "${tKey}" 存在冲突的注释声明`)
+    }
+    tables.set(tKey, {
+      schema: descriptor.schema,
+      tableName: descriptor.tableName,
+      ...(normalizedTableComment !== undefined
+        ? { comment: normalizedTableComment }
+        : existingTable?.comment !== undefined
+          ? { comment: existingTable.comment }
+          : {}),
+    })
+
+    for (const [columnName, rawComment] of Object.entries(descriptor.columns)) {
+      const normalizedColComment = rawComment.trim()
+      if (normalizedColComment.length === 0) {
+        throw new Error(`列 "${tKey}.${columnName}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+      }
+      const cKey = columnKey(descriptor.schema, descriptor.tableName, columnName)
+      const existingCol = columns.get(cKey)
+      if (existingCol && existingCol.comment !== normalizedColComment) {
+        throw new Error(`列 "${cKey}" 存在冲突的注释声明`)
+      }
+      columns.set(cKey, {
+        schema: descriptor.schema,
+        tableName: descriptor.tableName,
+        columnName,
+        comment: normalizedColComment,
+      })
+    }
+  }
+
+  return {
+    schemas: [...schemas].toSorted(),
+    tables,
+    columns,
+    enums,
+  }
+}

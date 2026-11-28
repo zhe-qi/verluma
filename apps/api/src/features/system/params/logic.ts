@@ -1,0 +1,107 @@
+import { match } from 'ts-pattern'
+
+import { createRowMapper } from '#shared/row-types'
+import {
+  decodeCursor,
+  ParamSchema,
+  PublicParamSchema,
+  SITE_NAME_PARAM_KEY,
+  SiteNameSchema,
+  type ParamValueType,
+} from '@verluma/contract'
+
+/** 纯函数核心：系统参数行 → 契约 DTO（时间统一转 ISO 8601 字符串） */
+export const toParam = createRowMapper(ParamSchema, ['createdAt', 'updatedAt'])
+
+/**
+ * 公开参数读模型：前端只允许看到 `key` / `value` / `valueType`，其余字段不下发。
+ */
+export const toClientParam = createRowMapper(PublicParamSchema)
+
+/**
+ * 纯函数校验系统参数值是否符合声明的 `valueType`（`string | number | boolean | json`）。
+ * 使用 `.exhaustive()` 确保未来新增参数类型时由编译器强制补齐校验分支。
+ */
+export function isValidParamValueForType(value: string, valueType: ParamValueType): boolean {
+  return match(valueType)
+    .with('string', () => true)
+    .with('number', () => value.trim().length > 0 && Number.isFinite(Number(value)))
+    .with('boolean', () => value === 'true' || value === 'false')
+    .with('json', () => {
+      try {
+        JSON.parse(value)
+        return true
+      } catch {
+        return false
+      }
+    })
+    .exhaustive()
+}
+
+export function parseSiteName(value: string, valueType: ParamValueType): string | null {
+  if (valueType !== 'string') {
+    return null
+  }
+  return SiteNameSchema.safeParse(value).data ?? null
+}
+
+export function isValidParamValue(key: string, value: string, valueType: ParamValueType): boolean {
+  if (key === SITE_NAME_PARAM_KEY) {
+    return parseSiteName(value, valueType) !== null
+  }
+  return isValidParamValueForType(value, valueType)
+}
+
+/**
+ * 纯函数核心：私有系统参数值脱敏后再落入审计日志，
+ * 防止同部门持有 `audit:read` 的成员跨权限窥探内部凭据 / 配置。
+ */
+export function sanitizeParamSnapshot(param: ReturnType<typeof toParam>): Record<string, unknown> {
+  return {
+    ...param,
+    value: param.isPublic ? param.value : '[REDACTED_PRIVATE_PARAM]',
+  }
+}
+
+/**
+ * 已解码的系统参数 keyset 游标：按排序键区分为字符串键（`key`）与时间键（`createdAt`），
+ * 时间已在纯核心解析为 `Temporal.Instant`，repo 侧无需再做兜底解析。
+ */
+export type DecodedParamCursor =
+  | { readonly sortBy: 'key'; readonly value: string; readonly id: string }
+  | { readonly sortBy: 'createdAt'; readonly value: Temporal.Instant; readonly id: string }
+
+/** 游标解析结果：首页（无游标）/ 有效游标 / 非法游标，由壳层映射为 `INVALID_CURSOR` */
+export type ParamCursorParseResult =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'decoded'; readonly cursor: DecodedParamCursor }
+  | { readonly kind: 'invalid' }
+
+/**
+ * 纯函数核心：解码并校验 keyset 游标。
+ * 按 `key` 排序保留字符串游标值；按 `createdAt` 排序严格解析为 `Temporal.Instant`，非法时间归为 `invalid`。
+ */
+export function parseParamCursor(
+  cursor: string | undefined,
+  sortBy: 'createdAt' | 'key',
+): ParamCursorParseResult {
+  if (!cursor) {
+    return { kind: 'none' }
+  }
+  const parsed = decodeCursor(cursor)
+  if (!parsed || (typeof parsed.sortByVal !== 'string' && typeof parsed.sortByVal !== 'number')) {
+    return { kind: 'invalid' }
+  }
+  if (sortBy === 'key') {
+    return {
+      kind: 'decoded',
+      cursor: { sortBy: 'key', value: String(parsed.sortByVal), id: parsed.id },
+    }
+  }
+  try {
+    const instant = Temporal.Instant.from(String(parsed.sortByVal))
+    return { kind: 'decoded', cursor: { sortBy: 'createdAt', value: instant, id: parsed.id } }
+  } catch {
+    return { kind: 'invalid' }
+  }
+}

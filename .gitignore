@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.tsbuildinfo
+*.tsbuildinfo
+
+# Local dev & observability logs
+.logs/
+*.log
+
+# 本地工具缓存（cloudflared 等下载的二进制）
+.cache/
+.turbo/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Testing & coverage
+coverage/
+.vitest/
+reports/
+.stryker-tmp/
+
+# Scratch files (keep folder, ignore contents)
+scripts/temp/*
+!scripts/temp/.gitkeep
+
+# Databases & local volumes
+*.db
+*.sqlite
+.pgdata/
+.docker-data/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

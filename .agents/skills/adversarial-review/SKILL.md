@@ -1,0 +1,56 @@
+---
+name: adversarial-review
+description: 合并前对 Verluma diff/PR 做只读对抗式审查时使用。重点抓状态机原子性、数据范围、事务外部 IO、PII、权限、契约漂移与 AI 水测试。
+---
+
+# 对抗式审查（只读）
+
+## 角色
+
+- 用全新上下文、只读视角审查；不要先看作者解释再找理由，先假设 diff 会出错。
+- 只输出问题和验证建议，不直接改代码（除非用户明确要求修复）。
+- 有子 Agent 能力时，优先起无历史包袱的只读 reviewer；否则按下面清单自查。
+
+## 必查清单
+
+1. **状态机与并发**
+   - 状态/金额/库存跃迁是否条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`），0 行是否 409？
+   - SQL 谓词与 `*_TRANSITIONS` 是否共用同一真理源？是否存在先查后改？
+2. **数据权限**
+   - 列表是否 `resolveDataScope()` → `toScopeSql()`？单条读改删是否 `assertDataScopeAccess()`？
+   - 无归属部门/跨部门/超管边界是否有测试？
+3. **事务边界**
+   - `db.withTransaction` 内是否混入 HTTP/SMS/S3/队列/Redis？外部副作用是否 `db.onAfterCommit`？
+   - 失败补偿是否 `Effect.uninterruptible`？并发 Fiber 是否共享 `CurrentTx`？
+4. **Effect 语义**
+   - `Effect.promise` 是否被当成可捕获错误？`Effect.ignore` 是否吞不掉 Defect？
+   - `Effect.gen` 内是否用 JS `try/catch/finally` 包裹 `yield*`？`Cause` 是否 `Cause.pretty`？
+5. **契约与漂移**
+   - 路由路径是否相对？Schema 是否纯 JSON？PATCH 白名单是否契约与 repo 共用？
+   - 契约一致性测试是否通过？Scalar 文档中的接口路径和权限点是否与契约一致？
+   - 类型推导与防重复：
+     - 是否存在手抄与契约 DTO/上游类型高度重叠的 `interface`（未用 `WithInstant<Omit<...>>` / `Pick` / `Parameters<>`）？
+     - 前端表单是否另起炉灶手写 `z.object` 而未基于 `Create*InputSchema` 派生？
+     - 是否存在手写枚举字面量联合、用 `z.array(z.string())` 替代 `PermissionSchema`、或未标 `Record<EnumType, ...>` 的状态映射？
+6. **安全与 PII**
+   - 日志/审计/错误是否可能泄漏 token、Cookie、密码、手机号、身份证？
+   - 新字段是否触发 PII 人工闸门而未询问用户？
+7. **迁移**
+   - 是否误用 `drizzle-kit push`？破坏性 DDL 是否显式声明？索引是否 CONCURRENTLY？
+8. **测试质量（Goodhart）**
+   - 测试是否只是重复实现？删掉分支/改边界是否仍绿？
+   - `logic.ts` 是否补 property test？关键状态跃迁是否有拒绝路径？
+   - 必要时建议 `pnpm mutation -- --dry-run` 后只跑变更文件。
+
+## 输出格式
+
+按严重度排序：
+
+```text
+[BLOCKER|MAJOR|MINOR] <file:line> — <问题>
+Why: <为什么会出错/被利用>
+Fix: <最小修复方向>
+Verify: <应补的测试或命令>
+```
+
+最后给一句结论：可以合并 / 修复后合并 / 需要设计讨论。不要用「看起来没问题」代替具体验证。

@@ -1,0 +1,142 @@
+import { Can } from '@/components/can'
+import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from '@/components/ui/code-block'
+import { formatDateTime } from '@/lib/format-date'
+import { orpc } from '@/lib/orpc'
+import { useQuery } from '@tanstack/react-query'
+import { AlertTriangle, RotateCcw } from 'lucide-react'
+
+import { type WebhookEventSummary } from '@verluma/contract'
+
+import { describeProvider, isReplayable, WEBHOOK_STATUS_META } from './webhook-meta'
+
+interface WebhookDetailDrawerProps {
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+  readonly onOpenChangeComplete: (open: boolean) => void
+  readonly eventId: string | null
+  readonly onRequestReplay: (event: WebhookEventSummary) => void
+}
+
+/**
+ * Webhook 事件详情抽屉：按选中事件 ID 拉取完整载荷，展示基础元数据、失败原因堆栈与原始 JSON，
+ * 并在底部按当前状态提供受权限保护的手工重放快捷入口。
+ */
+export function WebhookDetailDrawer({
+  open,
+  onOpenChange,
+  onOpenChangeComplete,
+  eventId,
+  onRequestReplay,
+}: WebhookDetailDrawerProps) {
+  const detailQuery = useQuery({
+    ...orpc.ops.getWebhookEventById.queryOptions({
+      input: { id: eventId ?? '' },
+    }),
+    enabled: Boolean(eventId),
+  })
+
+  const detail = detailQuery.data
+  const payloadText = detail ? JSON.stringify(detail.payload, null, 2) : ''
+  const statusMeta = detail ? WEBHOOK_STATUS_META[detail.status] : null
+
+  const footer =
+    detail && statusMeta ? (
+      <div className="flex w-full flex-wrap items-center justify-end gap-2">
+        <Can permission="ops:write">
+          {isReplayable(detail.status) && (
+            <Button size="sm" onClick={() => onRequestReplay(detail)}>
+              <RotateCcw className="size-3.5" />
+              手工重放
+            </Button>
+          )}
+        </Can>
+      </div>
+    ) : undefined
+
+  return (
+    <DetailDrawerShell
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={onOpenChangeComplete}
+      contentClassName="sm:max-w-2xl"
+      title="Webhook 事件详情"
+      description={detail ? `渠道 ${detail.provider} · 事件 ${detail.eventId}` : undefined}
+      isLoading={Boolean(eventId) && detailQuery.isLoading}
+      isError={detailQuery.isError}
+      errorMessage="Webhook 事件详情加载失败"
+      onRetry={() => void detailQuery.refetch()}
+      footer={footer}
+    >
+      {detail && statusMeta && (
+        <div className="space-y-5">
+          <dl className="border-border bg-muted/30 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg border p-3 text-xs">
+            <dt className="text-muted-foreground">记录 ID</dt>
+            <dd className="font-mono break-all tabular-nums">{detail.id}</dd>
+
+            <dt className="text-muted-foreground">渠道</dt>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline">{describeProvider(detail.provider)}</Badge>
+              <code className="text-muted-foreground text-[11px]">{detail.provider}</code>
+            </dd>
+
+            <dt className="text-muted-foreground">商户账号</dt>
+            <dd className="font-mono break-all">{detail.merchantAccount}</dd>
+
+            <dt className="text-muted-foreground">事件 ID</dt>
+            <dd className="font-mono break-all tabular-nums">{detail.eventId}</dd>
+
+            <dt className="text-muted-foreground">状态</dt>
+            <dd>
+              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label}</Badge>
+            </dd>
+
+            <dt className="text-muted-foreground">重试次数</dt>
+            <dd className="tabular-nums">{detail.attempts} 次</dd>
+
+            <dt className="text-muted-foreground">接收时间</dt>
+            <dd className="tabular-nums">{formatDateTime(detail.receivedAt)}</dd>
+
+            <dt className="text-muted-foreground">完成时间</dt>
+            <dd className="tabular-nums">
+              {detail.processedAt ? formatDateTime(detail.processedAt) : '—'}
+            </dd>
+          </dl>
+
+          {detail.lastError && (
+            <div className="border-destructive/30 bg-destructive/10 space-y-1.5 rounded-lg border p-3">
+              <p className="text-destructive flex items-center gap-1.5 text-xs font-medium">
+                <AlertTriangle className="size-3.5" />
+                最近一次失败原因
+              </p>
+              <pre className="text-destructive font-mono text-xs break-words whitespace-pre-wrap">
+                {detail.lastError}
+              </pre>
+            </div>
+          )}
+
+          <CodeBlock>
+            <CodeBlockHeader>
+              <CodeBlockTitle>原始 Payload（已验签落库 JSON）</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={payloadText} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent lineNumbers wrap className="max-h-96">
+              {payloadText}
+            </CodeBlockContent>
+          </CodeBlock>
+        </div>
+      )}
+    </DetailDrawerShell>
+  )
+}

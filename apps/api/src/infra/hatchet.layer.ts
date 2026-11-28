@@ -1,0 +1,778 @@
+import { randomUUID } from 'node:crypto'
+
+import { Hatchet } from '@hatchet-dev/typescript-sdk'
+import {
+  NonRetryableError,
+  RetryAfterError,
+  type BaseWorkflowDeclaration,
+  type Concurrency,
+  type Duration,
+  type JsonObject,
+} from '@hatchet-dev/typescript-sdk/v1'
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schedule, type Scope } from 'effect'
+import { type z } from 'zod'
+
+import { appError, compactDefined, isAppErrorLike, type AppError } from '#shared/errors'
+import { CurrentRequestContext } from '#shared/request-context'
+import { ERROR_CATALOG } from '@verluma/contract/errors'
+import {
+  CurrentWideEvent,
+  HealthRegistry,
+  createWideEventCollector,
+  type EffectRuntimeLike,
+  type HealthRegistryShape,
+  type WideEventSinkShape,
+} from '@verluma/runtime'
+
+export interface EffectTaskContext {
+  readonly runId: string
+  readonly taskName: string
+  readonly attempt: number
+  readonly traceId: string
+  readonly signal: AbortSignal
+}
+
+/**
+ * 强类型任务描述符：同时约束派发侧 `hatchet.runNoWait(task, input)` 的载荷类型与 Worker 执行期的 Zod 运行时校验。
+ */
+export interface EffectTaskDescriptor<TInput extends JsonObject = JsonObject> {
+  readonly name: string
+  readonly inputSchema: z.ZodType<TInput>
+}
+
+export function defineTaskDescriptor<TInput extends JsonObject>(
+  name: string,
+  inputSchema: z.ZodType<TInput>,
+): EffectTaskDescriptor<TInput> {
+  return { name, inputSchema }
+}
+
+export interface EffectTaskDefinition<
+  TInput extends JsonObject = JsonObject,
+  TOutput extends Record<string, unknown> = Record<string, unknown>,
+  E = unknown,
+  R = never,
+> extends EffectTaskDescriptor<TInput> {
+  readonly description?: string
+  readonly retries?: number
+  readonly executionTimeout?: Duration
+  readonly onCrons?: readonly string[]
+  readonly concurrency?: Concurrency
+  readonly run: (input: TInput, ctx: EffectTaskContext) => Effect.Effect<TOutput, E, R>
+}
+
+/**
+ * 类型擦除后的任务注册句柄（保留 `EffectTaskDescriptor<TInput>` 以支持直接强类型派发），
+ * 允许不同输入/输出类型的 Effect 任务统一注册到同一个 Worker。
+ */
+export interface RegisteredEffectTask<
+  R = never,
+  TInput extends JsonObject = JsonObject,
+> extends EffectTaskDescriptor<TInput> {
+  readonly description?: string
+  readonly retries: number
+  readonly executionTimeout: Duration
+  readonly onCrons?: readonly string[]
+  readonly concurrency?: Concurrency
+  readonly execute: (
+    input: Record<string, unknown>,
+    ctx: EffectTaskContext,
+  ) => Effect.Effect<Record<string, unknown>, unknown, R>
+}
+
+/**
+ * 定义基于 Effect v4 的 Hatchet v1 任务：
+ * - 通过 `inputSchema`（Zod v4）自动推导 `input` 类型并在执行前做运行时校验（非法输入映射为不可重试的 `VALIDATION_ERROR`）；
+ * - 执行期自动接管 `WideEvent` 按 Step 落盘、`AbortSignal` 中断透传与基于 `ERROR_CATALOG.retryable` 的重试分类。
+ */
+export function defineEffectTask<
+  TInput extends JsonObject,
+  TOutput extends Record<string, unknown>,
+  E = unknown,
+  R = never,
+>(spec: EffectTaskDefinition<TInput, TOutput, E, R>): RegisteredEffectTask<R, TInput> {
+  return {
+    name: spec.name,
+    inputSchema: spec.inputSchema,
+    ...compactDefined({
+      description: spec.description,
+      onCrons: spec.onCrons,
+      concurrency: spec.concurrency,
+    }),
+    retries: spec.retries ?? 3,
+    executionTimeout: spec.executionTimeout ?? '60s',
+    execute: (rawInput, ctx) =>
+      Effect.gen(function* () {
+        const parsed = spec.inputSchema.safeParse(rawInput)
+        if (!parsed.success) {
+          return yield* appError('VALIDATION_ERROR', undefined, {
+            why: `Hatchet 任务 ${spec.name} 输入载荷校验失败：${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
+          })
+        }
+        return yield* spec.run(parsed.data, ctx)
+      }),
+  }
+}
+
+/**
+ * 将 Effect 失败原因分类为 Hatchet 重试语义（严格以 `ERROR_CATALOG[code].retryable` 为唯一真理源）：
+ * - 限流错误（`RATE_LIMITED`） -> `RetryAfterError`（退避 30s 后重试）
+ * - 确定性业务错误（`retryable === false`） -> `NonRetryableError`（禁止无意义重试）
+ * - 瞬时故障（`retryable === true`，如 5xx / `OPTIMISTIC_LOCK_CONFLICT` / `IDEMPOTENCY_IN_FLIGHT` / 网络抖动） -> 普通 `Error`（交由 Hatchet 重试）
+ */
+export function classifyTaskFailure(failure: unknown): Error {
+  if (failure instanceof NonRetryableError || failure instanceof RetryAfterError) {
+    return failure
+  }
+
+  if (isAppErrorLike(failure)) {
+    if (failure.code === 'RATE_LIMITED') {
+      return new RetryAfterError(failure.message, { after: '30s' })
+    }
+    if (!ERROR_CATALOG[failure.code].retryable) {
+      return new NonRetryableError(`[${failure.code}] ${failure.message}`)
+    }
+    return new Error(`[${failure.code}] ${failure.message}`, { cause: failure })
+  }
+
+  if (failure instanceof Error) {
+    return failure
+  }
+
+  return new Error(String(failure))
+}
+
+/**
+ * 按 Step 执行单个 Effect 任务并保证 1 条独立宽事件落地（防止长任务中途崩溃丢失日志），同时透传 `AbortSignal` 中断 Fiber。
+ */
+export async function executeEffectTaskStep<R, TInput extends JsonObject = JsonObject>(params: {
+  readonly task: RegisteredEffectTask<R, TInput>
+  readonly input: Record<string, unknown>
+  readonly ctx: EffectTaskContext
+  readonly runtime: EffectRuntimeLike<R>
+  readonly wideEventSink: WideEventSinkShape
+}): Promise<Record<string, unknown>> {
+  const baseContext = await params.runtime.context()
+  const runWithBase = Effect.runPromiseWith(baseContext)
+  const clock = Context.get(baseContext, Clock.Clock)
+  const wideEvent = createWideEventCollector({
+    kind: 'job',
+    traceId: params.ctx.traceId,
+    startedAtMs: clock.currentTimeMillisUnsafe(),
+    startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
+    jobName: params.task.name,
+  })
+  wideEvent.set({
+    stepName: `attempt-${params.ctx.attempt}`,
+  })
+
+  try {
+    // 同时注入 CurrentWideEvent 与 CurrentRequestContext，确保后台任务审计日志保留原始 traceId
+    const stepContext = Context.add(
+      Context.add(baseContext, CurrentWideEvent, wideEvent),
+      CurrentRequestContext,
+      {
+        traceId: params.ctx.traceId,
+        ipAddress: null,
+        userAgent: `hatchet-worker/${params.task.name}`,
+        authMode: 'public',
+        sessionId: null,
+        user: null,
+      },
+    )
+    const exit = await Effect.runPromiseExitWith(stepContext)(
+      params.task.execute(params.input, params.ctx),
+      { signal: params.ctx.signal },
+    )
+
+    if (Exit.isSuccess(exit)) {
+      wideEvent.set({ statusCode: 200 })
+      return exit.value
+    }
+
+    if (Cause.hasInterruptsOnly(exit.cause)) {
+      wideEvent.recordError({
+        errorTag: 'TaskInterrupted',
+        why: 'Hatchet 任务收到取消或超时信号，Effect Fiber 已安全中断',
+      })
+      throw new Error(`任务 ${params.task.name} 已被取消或超时中断`)
+    }
+
+    const failure = Cause.squash(exit.cause)
+    const classified = classifyTaskFailure(failure)
+    if (isAppErrorLike(failure)) {
+      wideEvent.recordError({
+        errorTag: failure._tag,
+        errorCode: failure.code,
+        why: failure.why ?? failure.message,
+        ...(failure.fix !== undefined ? { fix: failure.fix } : {}),
+      })
+    } else {
+      wideEvent.recordError({
+        errorTag: classified.name || 'Error',
+        why: classified.message,
+      })
+    }
+    throw classified
+  } finally {
+    try {
+      const event = wideEvent.finalize(
+        clock.currentTimeMillisUnsafe(),
+        clock.monotonicTimeNanosUnsafe(),
+      )
+      if (params.wideEventSink.emitSync) {
+        params.wideEventSink.emitSync(event)
+      } else {
+        await runWithBase(params.wideEventSink.emit(event))
+      }
+    } catch {
+      // 宽事件上报失败不得覆盖原始任务业务异常
+    }
+  }
+}
+
+export interface EnqueuedJobRecord {
+  readonly runId: string
+  readonly taskName: string
+  readonly input: Record<string, unknown>
+  readonly traceId: string
+  readonly metadata?: Readonly<Record<string, string>>
+}
+
+export const HATCHET_WORKER_HEALTH_PROBE_NAME = 'hatchet-worker'
+
+export type HatchetWorkerHealthState = 'starting' | 'running' | 'stopped' | 'failed'
+
+export interface HatchetWorkerExitInfo {
+  readonly workerName: string
+  readonly reason: 'error' | 'unexpected_exit'
+  readonly error: Error
+}
+
+export interface HatchetLiveWorkerLike {
+  readonly registerWorkflows: (
+    workflows: BaseWorkflowDeclaration<JsonObject, JsonObject>[],
+  ) => Promise<void>
+  readonly start: () => Promise<void>
+  readonly stop: () => Promise<void>
+  readonly isListenerReady: () => Promise<boolean>
+}
+
+export interface HatchetLiveClientLike {
+  readonly runNoWait: (
+    workflowName: string,
+    input: JsonObject,
+    options?: { readonly additionalMetadata?: Record<string, string> },
+  ) => Promise<{
+    readonly workflowRunId:
+      | Promise<string | { readonly workflowRunId: string }>
+      | string
+      | { readonly workflowRunId: string }
+  }>
+  readonly task: (
+    options: Parameters<Hatchet['task']>[0],
+  ) => BaseWorkflowDeclaration<JsonObject, JsonObject>
+  readonly worker: (
+    name: string,
+    options: { readonly slots: number; readonly handleKill: boolean },
+  ) => Promise<HatchetLiveWorkerLike>
+}
+
+interface HatchetWorkerLifecycleState {
+  status: HatchetWorkerHealthState
+  stopping: boolean
+  failureMessage?: string
+}
+
+function createHatchetLiveClient(token: string): HatchetLiveClientLike {
+  const client = Hatchet.init({ token })
+  return {
+    runNoWait: (name, input, options) => client.runNoWait(name, input, options),
+    task: client.task.bind(client),
+    worker: async (name, options) => {
+      const worker = await client.worker(name, options)
+      return {
+        registerWorkflows: (workflows) => worker.registerWorkflows(workflows),
+        start: () => worker.start(),
+        stop: () => worker.stop(),
+        isListenerReady: async () => {
+          // SDK 的 waitUntilReady 只等待 workerId；引擎登记监听流后才允许宣布就绪。
+          const workerId = worker._internal.workerId
+          if (!workerId) {
+            return false
+          }
+          const registered = await client.workers.get(workerId)
+          return registered.status === 'ACTIVE' && Boolean(registered.lastListenerEstablished)
+        },
+      }
+    },
+  }
+}
+
+const registerWorkerHealthProbe = (
+  workerName: string,
+  state: HatchetWorkerLifecycleState,
+  explicitHealth?: HealthRegistryShape,
+) =>
+  Effect.gen(function* () {
+    const maybeHealth =
+      explicitHealth !== undefined
+        ? Option.some(explicitHealth)
+        : yield* Effect.serviceOption(HealthRegistry)
+    if (Option.isSome(maybeHealth)) {
+      yield* maybeHealth.value.registerScoped({
+        name: HATCHET_WORKER_HEALTH_PROBE_NAME,
+        timeoutMs: 1_000,
+        check: Effect.suspend(() => {
+          if (state.status === 'running') {
+            return Effect.void
+          }
+          return Effect.fail(
+            new Error(
+              state.failureMessage ??
+                `Hatchet Worker(${workerName}) 当前未处于运行态（status=${state.status}）`,
+            ),
+          )
+        }),
+      })
+    }
+  })
+
+const emitWorkerLoopError = (
+  workerName: string,
+  errorTag: 'HatchetWorkerLoopError' | 'HatchetWorkerUnexpectedExit',
+  why: string,
+  wideEventSink: WideEventSinkShape,
+) =>
+  Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis
+    const errorEvent = createWideEventCollector({
+      kind: 'job',
+      traceId: `worker-${workerName}`,
+      startedAtMs: nowMs,
+      jobName: workerName,
+    })
+    errorEvent.recordError({
+      errorTag,
+      why,
+    })
+    yield* wideEventSink.emit(errorEvent.finalize(nowMs))
+  }).pipe(Effect.ignore)
+
+export interface HatchetServiceShape {
+  /** 强类型异步派发任务（通过 `EffectTaskDescriptor` 在编译期锁定任务名与载荷结构） */
+  readonly runNoWait: <TInput extends JsonObject>(
+    task: EffectTaskDescriptor<TInput>,
+    input: TInput,
+    options?: {
+      readonly traceId?: string
+      readonly metadata?: Readonly<Record<string, string>>
+    },
+  ) => Effect.Effect<{ readonly runId: string }, AppError>
+  /** 启动绑定 `Scope` 的 Worker：自动注册健康探针，监控非主动停机的异常退出，并在停机释放 `Scope` 时自动调用 `worker.stop()` 逆序收口 */
+  readonly startWorker: <R>(params: {
+    readonly workerName: string
+    readonly slots?: number
+    // oxlint-disable-next-line typescript/no-explicit-any -- 同一 Worker 需注册不同 TInput 的任务列表
+    readonly tasks: readonly RegisteredEffectTask<R, any>[]
+    readonly runtime: EffectRuntimeLike<R>
+    readonly wideEventSink: WideEventSinkShape
+    /** 可选健康检查注册中心；未传入时自动尝试从当前 Effect Context 解析 `HealthRegistry` */
+    readonly health?: HealthRegistryShape
+    /** 非主动停机引起的 `worker.start()` 异常或提前退出回调（供独立 Worker 桥接非零退出） */
+    readonly onUnexpectedExit?: (info: HatchetWorkerExitInfo) => void
+  }) => Effect.Effect<void, AppError, Scope.Scope>
+}
+
+export interface HatchetStubController {
+  readonly enqueued: EnqueuedJobRecord[]
+  readonly failNextEnqueue: (errorMessage?: string) => void
+  /** 模拟运行中 Worker 发生不可恢复故障或意外退出，用于单测验证探针降级与进程退出联动 */
+  readonly simulateUnexpectedExit: (error?: Error) => void
+  readonly executeRegisteredTask: (
+    taskName: string,
+    input: Record<string, unknown>,
+    options?: {
+      readonly runId?: string
+      readonly attempt?: number
+      readonly traceId?: string
+      readonly signal?: AbortSignal
+    },
+  ) => Promise<Record<string, unknown>>
+}
+
+/**
+ * Hatchet v1 异步任务与工作流底座服务：
+ * - 生产走 `layerLive` 对接真实 Hatchet v1 引擎（`handleKill: false`，停机由 Effect `bootstrap` 统一编排）；
+ * - 98% 单测与无引擎本地开发走对称 `layerStub`，支持记录派发队列并确定性在进程内触发 Step 执行。
+ */
+export class HatchetService extends Context.Service<HatchetService, HatchetServiceShape>()(
+  '@verluma/api/HatchetService',
+) {
+  static layerLive(params: {
+    readonly token: string
+    readonly createClient?: (token: string) => HatchetLiveClientLike
+  }) {
+    return Layer.effect(
+      HatchetService,
+      Effect.gen(function* () {
+        if (params.token.trim().length === 0) {
+          return yield* Effect.fail(
+            new Error('HATCHET_PROVIDER=real 时必须配置 HATCHET_CLIENT_TOKEN'),
+          )
+        }
+        const client: HatchetLiveClientLike = params.createClient
+          ? params.createClient(params.token)
+          : createHatchetLiveClient(params.token)
+
+        return HatchetService.of({
+          runNoWait: (task, input, options) =>
+            Effect.tryPromise({
+              try: async () => {
+                const additionalMetadata: Record<string, string> = {
+                  ...options?.metadata,
+                  ...(options?.traceId !== undefined ? { traceId: options.traceId } : {}),
+                }
+                const runRef = await client.runNoWait(task.name, input, {
+                  additionalMetadata,
+                })
+                const rawRunId = await runRef.workflowRunId
+                const runId = typeof rawRunId === 'string' ? rawRunId : rawRunId.workflowRunId
+                return { runId }
+              },
+              catch: (cause) =>
+                appError('INTERNAL_SERVER_ERROR', undefined, {
+                  cause,
+                  why: `Hatchet 任务投递失败：${task.name}`,
+                }),
+            }),
+
+          startWorker: ({
+            workerName,
+            slots = 16,
+            tasks,
+            runtime,
+            wideEventSink,
+            health,
+            onUnexpectedExit,
+          }) =>
+            Effect.gen(function* () {
+              const state: HatchetWorkerLifecycleState = {
+                status: 'starting',
+                stopping: false,
+              }
+
+              yield* registerWorkerHealthProbe(workerName, state, health)
+
+              const { worker, workflows } = yield* Effect.acquireRelease(
+                Effect.tryPromise({
+                  try: async () => {
+                    const workflows: BaseWorkflowDeclaration<JsonObject, JsonObject>[] = tasks.map(
+                      (task) =>
+                        client.task({
+                          name: task.name,
+                          ...(task.description !== undefined
+                            ? { description: task.description }
+                            : {}),
+                          retries: task.retries,
+                          executionTimeout: task.executionTimeout,
+                          ...(task.onCrons !== undefined ? { onCrons: [...task.onCrons] } : {}),
+                          ...(task.concurrency !== undefined
+                            ? { concurrency: task.concurrency }
+                            : {}),
+                          fn: async (input, ctx) => {
+                            const metadata = ctx.additionalMetadata() as Record<string, unknown>
+                            const traceId =
+                              typeof metadata.traceId === 'string' && metadata.traceId.length > 0
+                                ? metadata.traceId
+                                : ctx.workflowRunId()
+                            const output = await executeEffectTaskStep({
+                              task,
+                              input: input as Record<string, unknown>,
+                              ctx: {
+                                runId: ctx.workflowRunId(),
+                                taskName: task.name,
+                                attempt: ctx.retryCount() + 1,
+                                traceId,
+                                signal: ctx.abortController.signal,
+                              },
+                              runtime,
+                              wideEventSink,
+                            })
+                            return output as JsonObject
+                          },
+                        }),
+                    )
+
+                    // 交由 Effect bootstrap(Scope) 统一处理 SIGTERM，避免 Hatchet 抢占信号导致停机失序
+                    const created = await client.worker(workerName, {
+                      slots,
+                      handleKill: false,
+                    })
+                    return { worker: created, workflows }
+                  },
+                  catch: (cause) => {
+                    state.status = 'failed'
+                    state.failureMessage =
+                      cause instanceof Error
+                        ? cause.message
+                        : `Hatchet Worker 启动失败：${workerName}`
+                    return appError('INTERNAL_SERVER_ERROR', undefined, {
+                      cause,
+                      why: `Hatchet Worker 启动失败：${workerName}`,
+                    })
+                  },
+                }),
+                ({ worker: acquiredWorker }) =>
+                  Effect.uninterruptible(
+                    Effect.gen(function* () {
+                      state.stopping = true
+                      if (state.status !== 'failed') {
+                        state.status = 'stopped'
+                      }
+                      yield* Effect.tryPromise(() => acquiredWorker.stop()).pipe(Effect.ignore)
+                    }),
+                  ),
+              )
+
+              yield* Effect.tryPromise({
+                try: () => worker.registerWorkflows(workflows),
+                catch: (cause) =>
+                  appError('INTERNAL_SERVER_ERROR', undefined, {
+                    cause,
+                    why: `Hatchet Worker 注册工作流失败：${workerName}`,
+                  }),
+              })
+              const startPromise = worker.start()
+              // 兜底挂载 rejection 处理器，避免监控 Fiber 尚未启动或被中断时触发 UnhandledPromiseRejection
+              void startPromise.catch(() => undefined)
+              const waitForLoop = Effect.tryPromise({
+                try: () => startPromise,
+                catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+              })
+              const waitForListener = Effect.tryPromise(() => worker.isListenerReady()).pipe(
+                Effect.catch(() => Effect.succeed(false)),
+                Effect.repeat({ schedule: Schedule.spaced(200), until: (ready) => ready }),
+                Effect.timeoutOption(15_000),
+              )
+              yield* Effect.raceFirst(
+                waitForListener.pipe(
+                  Effect.flatMap((ready) =>
+                    Option.isSome(ready)
+                      ? Effect.void
+                      : appError('INTERNAL_SERVER_ERROR', undefined, {
+                          why: `Hatchet Worker(${workerName}) 等待监听流就绪超时`,
+                        }),
+                  ),
+                ),
+                waitForLoop.pipe(
+                  Effect.mapError((cause) =>
+                    appError('INTERNAL_SERVER_ERROR', undefined, {
+                      cause,
+                      why: `Hatchet Worker(${workerName}) 在监听流就绪前失败`,
+                    }),
+                  ),
+                  Effect.andThen(
+                    appError('INTERNAL_SERVER_ERROR', undefined, {
+                      why: `Hatchet Worker(${workerName}) 在监听流就绪前退出`,
+                    }),
+                  ),
+                ),
+              )
+              state.status = 'running'
+
+              yield* Effect.forkScoped(
+                Effect.gen(function* () {
+                  const exit = yield* Effect.exit(waitForLoop)
+
+                  // 主动停机（Scope 关闭触发 release -> state.stopping = true）时，start() 退出属预期行为
+                  if (state.stopping) {
+                    return
+                  }
+
+                  if (Exit.isFailure(exit)) {
+                    if (Cause.hasInterruptsOnly(exit.cause)) {
+                      return
+                    }
+                    const failure = Cause.squash(exit.cause)
+                    const error =
+                      failure instanceof Error ? failure : new Error(Cause.pretty(exit.cause))
+                    state.status = 'failed'
+                    state.failureMessage = error.message
+                    yield* emitWorkerLoopError(
+                      workerName,
+                      'HatchetWorkerLoopError',
+                      error.message,
+                      wideEventSink,
+                    )
+                    yield* Effect.try(() => {
+                      onUnexpectedExit?.({ workerName, reason: 'error', error })
+                    }).pipe(Effect.ignore)
+                    return
+                  }
+
+                  const unexpectedErr = new Error(
+                    `Hatchet Worker(${workerName}) 在未收到停机指令的情况下意外退出`,
+                  )
+                  state.status = 'failed'
+                  state.failureMessage = unexpectedErr.message
+                  yield* emitWorkerLoopError(
+                    workerName,
+                    'HatchetWorkerUnexpectedExit',
+                    unexpectedErr.message,
+                    wideEventSink,
+                  )
+                  yield* Effect.try(() => {
+                    onUnexpectedExit?.({
+                      workerName,
+                      reason: 'unexpected_exit',
+                      error: unexpectedErr,
+                    })
+                  }).pipe(Effect.ignore)
+                }),
+                { startImmediately: true },
+              )
+
+              // LIFO 顺序最先执行：Scope 关闭时先标记 stopping=true，杜绝与后台监控 Fiber 竞态误报异常退出
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  state.stopping = true
+                  if (state.status !== 'failed') {
+                    state.status = 'stopped'
+                  }
+                }),
+              )
+            }),
+        })
+      }),
+    )
+  }
+
+  /**
+   * 对称测试 / 本地开发 Stub Layer：
+   * 返回 `{ layer, controller }`（若只需 Layer 可直接取 `.layer`），可记录所有 `runNoWait` 并原地触发任务执行。
+   */
+  static createStub() {
+    const enqueued: EnqueuedJobRecord[] = []
+    let nextEnqueueFailure: string | null = null
+    let registeredRuntime: {
+      readonly workerName: string
+      readonly state: HatchetWorkerLifecycleState
+      readonly onUnexpectedExit?: (info: HatchetWorkerExitInfo) => void
+      readonly tasks: ReadonlyMap<string, RegisteredEffectTask<never>>
+      readonly runtime: EffectRuntimeLike<never>
+      readonly wideEventSink: WideEventSinkShape
+    } | null = null
+
+    const controller: HatchetStubController = {
+      enqueued,
+      failNextEnqueue: (message = '模拟 Hatchet 引擎短暂不可用') => {
+        nextEnqueueFailure = message
+      },
+      simulateUnexpectedExit: (error) => {
+        if (!registeredRuntime || registeredRuntime.state.stopping) {
+          return
+        }
+        const resolvedError =
+          error ??
+          new Error(
+            `Hatchet Worker(${registeredRuntime.workerName}) 在未收到停机指令的情况下意外退出`,
+          )
+        registeredRuntime.state.status = 'failed'
+        registeredRuntime.state.failureMessage = resolvedError.message
+        registeredRuntime.onUnexpectedExit?.({
+          workerName: registeredRuntime.workerName,
+          reason: error !== undefined ? 'error' : 'unexpected_exit',
+          error: resolvedError,
+        })
+      },
+      executeRegisteredTask: async (taskName, input, options) => {
+        if (!registeredRuntime) {
+          throw new Error('Stub Worker 尚未启动，请先调用 startWorker 注册任务')
+        }
+        const task = registeredRuntime.tasks.get(taskName)
+        if (!task) {
+          throw new Error(`未注册的 Hatchet 任务：${taskName}`)
+        }
+        return executeEffectTaskStep({
+          task,
+          input,
+          ctx: {
+            runId: options?.runId ?? `stub-run-${randomUUID()}`,
+            taskName,
+            attempt: options?.attempt ?? 1,
+            traceId: options?.traceId ?? `stub-trace-${randomUUID()}`,
+            signal: options?.signal ?? new AbortController().signal,
+          },
+          runtime: registeredRuntime.runtime,
+          wideEventSink: registeredRuntime.wideEventSink,
+        })
+      },
+    }
+
+    const layer = Layer.succeed(
+      HatchetService,
+      HatchetService.of({
+        runNoWait: (task, input, options) =>
+          Effect.gen(function* () {
+            if (nextEnqueueFailure !== null) {
+              const msg = nextEnqueueFailure
+              nextEnqueueFailure = null
+              return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+                why: msg,
+              })
+            }
+            const runId = `stub-run-${enqueued.length + 1}`
+            enqueued.push({
+              runId,
+              taskName: task.name,
+              input: { ...input },
+              traceId: options?.traceId ?? runId,
+              ...(options?.metadata !== undefined ? { metadata: options.metadata } : {}),
+            })
+            return { runId }
+          }),
+
+        startWorker: ({ workerName, tasks, runtime, wideEventSink, health, onUnexpectedExit }) =>
+          Effect.gen(function* () {
+            const state: HatchetWorkerLifecycleState = {
+              status: 'running',
+              stopping: false,
+            }
+            yield* registerWorkerHealthProbe(workerName, state, health)
+            yield* Effect.acquireRelease(
+              Effect.sync(() => {
+                const taskMap = new Map<string, RegisteredEffectTask<never>>()
+                for (const task of tasks) {
+                  taskMap.set(task.name, task as RegisteredEffectTask<never>)
+                }
+                registeredRuntime = {
+                  workerName,
+                  state,
+                  ...(onUnexpectedExit !== undefined ? { onUnexpectedExit } : {}),
+                  tasks: taskMap,
+                  runtime: runtime as EffectRuntimeLike<never>,
+                  wideEventSink,
+                }
+                return taskMap
+              }),
+              () =>
+                Effect.sync(() => {
+                  state.stopping = true
+                  if (state.status !== 'failed') {
+                    state.status = 'stopped'
+                  }
+                  registeredRuntime = null
+                }),
+            )
+          }),
+      }),
+    )
+
+    return { layer, controller }
+  }
+
+  static layerStub() {
+    return HatchetService.createStub().layer
+  }
+}

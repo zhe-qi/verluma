@@ -1,0 +1,434 @@
+import { assert, it as effectIt } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pglite'
+import { Cause, Deferred, Effect, Exit, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
+import { DbService } from '#infra/db.layer'
+import { HatchetService } from '#infra/hatchet.layer'
+import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
+import { buildStyledXlsx } from '#infra/spreadsheet'
+import { StorageService } from '#infra/storage.layer'
+import {
+  CurrentActor,
+  CurrentRequestContext,
+  type AuthenticatedUser,
+  type RequestContext,
+} from '#shared/request-context'
+import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { importJobs, roles, users } from '@verluma/db/schema'
+import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
+
+import { USER_IMPORT_HEADERS } from './logic.ts'
+import { createImportSourceTicketRepo } from './repo.ts'
+import { createImportJob, executeImportJob, presignImportUpload } from './service.ts'
+
+const IMPORT_PASSWORD = 'ImportPass#123'
+
+interface SseHarness {
+  readonly events: SseEventMessage[]
+  readonly layer: Layer.Layer<SseHubService>
+}
+
+/** 自定义 SSE 桩：记录事件，并可让指定事件在发布时抛出 Defect，模拟终态提交后推送中断 */
+function makeSseHarness(options?: { readonly failEvents?: readonly string[] }): SseHarness {
+  const events: SseEventMessage[] = []
+  const layer = Layer.succeed(
+    SseHubService,
+    SseHubService.of({
+      subscribe: () => () => {},
+      publish: (_userId, message) => {
+        events.push(message)
+        if (options?.failEvents?.includes(message.event)) {
+          return Effect.die(new Error(`模拟 SSE 发布失败：${message.event}`))
+        }
+        return Effect.void
+      },
+      publishAll: () => Effect.void,
+      publishNotice: () => Effect.void,
+      disconnectUser: () => Effect.void,
+      disconnectSession: () => Effect.void,
+      getStats: () => ({ totalConnections: 0, onlineUsers: 0, maxTotal: 5, maxPerUser: 5 }),
+    }),
+  )
+  return { events, layer }
+}
+
+const adminActor: AuthenticatedUser = {
+  id: SEED_IDS.userSuperAdmin,
+  email: 'admin@verluma.dev',
+  name: '系统超管',
+  departmentId: SEED_IDS.deptHq,
+  isSuperAdmin: true,
+  isDisabled: false,
+  dataScope: 'ALL',
+  visibleDepartmentIds: [],
+  roles: [],
+}
+
+const requestContext: RequestContext = {
+  traceId: 'trace-imports-service-test',
+  sessionId: 'sess-imports-service-test',
+  ipAddress: '127.0.0.1',
+  userAgent: 'vitest',
+  authMode: 'cookie',
+  user: adminActor,
+}
+
+const otherActor: AuthenticatedUser = {
+  ...adminActor,
+  id: SEED_IDS.userMember,
+  isSuperAdmin: false,
+  roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['user:write'] }],
+}
+
+/** 断言 Exit 为失败并返回脱敏后的错误，避免在 Effect.gen 内写条件 expect */
+function squashFailure<A, E>(exit: Exit.Exit<A, E>): unknown {
+  expect(Exit.isFailure(exit)).toBe(true)
+  return Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+}
+
+function buildValidCsv(username: string): Uint8Array {
+  const content = [
+    USER_IMPORT_HEADERS.join(','),
+    `${username},集成测试用户,${username}@verluma.dev,${IMPORT_PASSWORD},RD,,active`,
+  ].join('\n')
+  return new Uint8Array(Buffer.from(`\uFEFF${content}`, 'utf8'))
+}
+
+describe('imports 服务失败路径与内容校验回归', () => {
+  let harness: PgliteTestHarness
+
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+    await seedDatabase(drizzle({ client: harness.pg }))
+  })
+
+  afterAll(async () => {
+    await harness.close()
+  })
+
+  function buildTestLayer(inbox: DeliveredUserNotification[], sse: SseHarness) {
+    return Layer.mergeAll(
+      harness.dbLayer,
+      AuditService.layerStub(),
+      AuthzService.layer,
+      StorageService.layerStub(),
+      InboxService.layerStub(inbox),
+      HatchetService.layerStub(),
+      sse.layer,
+      Layer.succeed(CurrentActor, adminActor),
+      Layer.succeed(CurrentRequestContext, requestContext),
+    )
+  }
+
+  async function runScenario<E, R>(
+    options: { readonly failEvents?: readonly string[] } | undefined,
+    build: (context: {
+      readonly inbox: DeliveredUserNotification[]
+      readonly sse: SseHarness
+    }) => Effect.Effect<void, E, R>,
+  ): Promise<{ inbox: DeliveredUserNotification[]; sse: SseHarness }> {
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness(options)
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() => build({ inbox, sse }))
+        .pipe(Effect.provide(buildTestLayer(inbox, sse))) as Effect.Effect<void, E, never>,
+    )
+    return { inbox, sse }
+  }
+
+  function uploadAndCreateJob(filename: string, body: Uint8Array, mimeType: string) {
+    return Effect.gen(function* () {
+      const storage = yield* StorageService
+      const uploaded = yield* storage.putObject({ prefix: 'imports/sources', mimeType, body })
+      yield* createImportSourceTicketRepo({
+        objectKey: uploaded.objectKey,
+        originalName: filename,
+        mimeType,
+        sizeBytes: uploaded.sizeBytes,
+        ownerId: adminActor.id,
+        departmentId: adminActor.departmentId,
+      })
+      const job = yield* createImportJob({
+        jobType: 'users',
+        originalFilename: filename,
+        sourceObjectKey: uploaded.objectKey,
+      })
+      return { job, objectKey: uploaded.objectKey }
+    })
+  }
+
+  effectIt.effect('拒绝其他有导入权限的用户使用源文件凭证，且不访问或删除对象', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const signed = yield* presignImportUpload({
+        jobType: 'users',
+        filename: 'users.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 10,
+      })
+      assert.match(signed.objectKey, /^imports\/sources\//)
+      const head = vi.fn<typeof storage.headObject>(storage.headObject)
+      const rejected = yield* createImportJob({
+        jobType: 'users',
+        originalFilename: 'users.csv',
+        sourceObjectKey: signed.objectKey,
+      }).pipe(
+        Effect.provideService(CurrentActor, otherActor),
+        Effect.provideService(CurrentRequestContext, { ...requestContext, user: otherActor }),
+        Effect.provideService(StorageService, StorageService.of({ ...storage, headObject: head })),
+        Effect.flip,
+      )
+      assert.strictEqual(rejected.code, 'DATA_SCOPE_DENIED')
+      assert.lengthOf(head.mock.calls, 0)
+      assert.isNotNull(yield* storage.headObject(signed.objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('拒绝将导入错误报告作为源文件，且不访问或删除报告对象', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const report = yield* storage.putObject({
+        prefix: 'imports/reports',
+        mimeType: 'text/csv',
+        body: buildValidCsv('report_fixture'),
+      })
+      const head = vi.fn<typeof storage.headObject>(storage.headObject)
+      const rejected = yield* createImportJob({
+        jobType: 'users',
+        originalFilename: 'report.csv',
+        sourceObjectKey: report.objectKey,
+      }).pipe(
+        Effect.provideService(StorageService, StorageService.of({ ...storage, headObject: head })),
+        Effect.flip,
+      )
+      assert.strictEqual(rejected.code, 'UNPROCESSABLE_ENTITY')
+      assert.lengthOf(head.mock.calls, 0)
+      assert.isNotNull(yield* storage.headObject(report.objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('过期的源文件凭证拒绝认领并保留源对象', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const signed = yield* presignImportUpload({
+        jobType: 'users',
+        filename: 'users.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 10,
+      })
+      yield* TestClock.adjust('16 minutes')
+      const head = vi.fn<typeof storage.headObject>(storage.headObject)
+      const rejected = yield* createImportJob({
+        jobType: 'users',
+        originalFilename: 'users.csv',
+        sourceObjectKey: signed.objectKey,
+      }).pipe(
+        Effect.provideService(StorageService, StorageService.of({ ...storage, headObject: head })),
+        Effect.flip,
+      )
+      assert.strictEqual(rejected.code, 'UNPROCESSABLE_ENTITY')
+      assert.include(rejected.message, '凭证已过期')
+      assert.lengthOf(head.mock.calls, 0)
+      assert.isNotNull(yield* storage.headObject(signed.objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('两个请求同时通过凭证预检时仅一个可认领，源文件仍可供任务读取', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const signed = yield* presignImportUpload({
+        jobType: 'users',
+        filename: 'users.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 10,
+      })
+      const ready = yield* Deferred.make<void>()
+      const head = vi.fn<typeof storage.headObject>((key) =>
+        Effect.gen(function* () {
+          const saved = yield* storage.headObject(key)
+          if (head.mock.calls.length === 2) {
+            yield* Deferred.succeed(ready, undefined)
+          }
+          yield* Deferred.await(ready)
+          return saved
+        }),
+      )
+      const create = createImportJob({
+        jobType: 'users',
+        originalFilename: 'users.csv',
+        sourceObjectKey: signed.objectKey,
+      })
+      const exits = yield* Effect.all([Effect.exit(create), Effect.exit(create)], {
+        concurrency: 2,
+      }).pipe(
+        Effect.provideService(StorageService, StorageService.of({ ...storage, headObject: head })),
+      )
+
+      assert.lengthOf(head.mock.calls, 2)
+      const succeeded = exits.filter(Exit.isSuccess)
+      assert.lengthOf(succeeded, 1)
+      const failed = exits.filter(Exit.isFailure)
+      assert.lengthOf(failed, 1)
+      assert.propertyVal(Cause.squash(failed[0]!.cause), 'code', 'CONFLICT')
+      const db = yield* DbService
+      const jobs = yield* db.use((d) =>
+        d
+          .select({ id: importJobs.id })
+          .from(importJobs)
+          .where(eq(importJobs.sourceObjectKey, signed.objectKey)),
+      )
+      assert.deepEqual(
+        jobs,
+        succeeded.map(({ value }) => ({ id: value.id })),
+      )
+      assert.isNotNull(yield* storage.headObject(signed.objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  it('伪造 .csv 后缀的二进制内容被拒绝，失败路径清理源对象并发送失败通知', async () => {
+    const binary = new Uint8Array([0x61, 0x2c, 0x62, 0x0a, 0x00, 0x01, 0x02, 0x03])
+    const { inbox, sse } = await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const { job, objectKey } = yield* uploadAndCreateJob('forged.csv', binary, 'text/csv')
+        const exit = yield* Effect.exit(executeImportJob(job.id))
+        expect(squashFailure(exit)).toMatchObject({ code: 'UNPROCESSABLE_ENTITY' })
+
+        const storage = yield* StorageService
+        const head = yield* storage.headObject(objectKey)
+        expect(head).toBeNull()
+
+        const db = yield* DbService
+        const [row] = yield* db.use((d) =>
+          d.select({ status: importJobs.status }).from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(row?.status).toBe('failed')
+      }),
+    )
+
+    expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
+    expect(sse.events.some((event) => event.event === 'import.failed')).toBe(true)
+  })
+
+  it('合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入', async () => {
+    const xlsxUsername = 'xlsx_service_ok'
+    const xlsxBuffer = await buildStyledXlsx({
+      sheetName: 'users',
+      headers: [...USER_IMPORT_HEADERS],
+      rows: [
+        [
+          xlsxUsername,
+          '表格集成用户',
+          `${xlsxUsername}@verluma.dev`,
+          IMPORT_PASSWORD,
+          'RD',
+          '',
+          'active',
+        ],
+      ],
+    })
+
+    const { inbox, sse } = await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const csvCase = yield* uploadAndCreateJob(
+          'users.csv',
+          buildValidCsv('csv_service_ok'),
+          'text/csv',
+        )
+        const csvOutcome = yield* executeImportJob(csvCase.job.id)
+        expect(csvOutcome.outcome).toBe('succeeded')
+        expect(csvOutcome.successRows).toBe(1)
+
+        const xlsxCase = yield* uploadAndCreateJob(
+          'users.xlsx',
+          new Uint8Array(xlsxBuffer),
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        const xlsxOutcome = yield* executeImportJob(xlsxCase.job.id)
+        expect(xlsxOutcome.outcome).toBe('succeeded')
+        expect(xlsxOutcome.successRows).toBe(1)
+      }),
+    )
+
+    expect(inbox.filter((item) => item.title === '异步导入已完成').length).toBe(2)
+    expect(sse.events.filter((event) => event.event === 'import.completed').length).toBe(2)
+  })
+
+  effectIt.effect('成功行在报告处理失败前已持久化，停用角色对应行不写入', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, SEED_IDS.roleMember)),
+          )
+          const csv = new TextEncoder().encode(
+            [
+              USER_IMPORT_HEADERS.join(','),
+              `progress_ok,导入测试用户,progress_ok@verluma.dev,${IMPORT_PASSWORD},RD,,active`,
+              `progress_reject,导入测试用户,progress_reject@verluma.dev,${IMPORT_PASSWORD},RD,member,active`,
+            ].join('\n'),
+          )
+          const { job } = yield* uploadAndCreateJob('progress.csv', csv, 'text/csv')
+          const storage = yield* StorageService
+          const uploaded = vi.fn<typeof storage.putObject>(() =>
+            Effect.die(new Error('模拟错误报告处理失败')),
+          )
+          const exit = yield* Effect.exit(executeImportJob(job.id)).pipe(
+            Effect.provideService(
+              StorageService,
+              StorageService.of({ ...storage, putObject: uploaded }),
+            ),
+          )
+          assert.isTrue(Exit.isFailure(exit))
+          assert.lengthOf(uploaded.mock.calls, 1)
+
+          const [state] = yield* db.use((d) =>
+            d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+          )
+          assert.strictEqual(state?.status, 'failed')
+          assert.strictEqual(state?.successRows, 1)
+          const [created] = yield* db.use((d) =>
+            d.select().from(users).where(eq(users.username, 'progress_ok')),
+          )
+          assert.isDefined(created)
+          const [rejected] = yield* db.use((d) =>
+            d.select().from(users).where(eq(users.username, 'progress_reject')),
+          )
+          assert.isUndefined(rejected)
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  it('终态提交后 SSE 中断时不再补发失败站内信与 import.failed', async () => {
+    const { inbox, sse } = await runScenario({ failEvents: ['import.completed'] }, () =>
+      Effect.gen(function* () {
+        const { job } = yield* uploadAndCreateJob(
+          'users.csv',
+          buildValidCsv('terminal_service_ok'),
+          'text/csv',
+        )
+        const exit = yield* Effect.exit(executeImportJob(job.id))
+        // 成功通知已落库发送，但推送 Defect 使 Worker 以失败退出
+        expect(Exit.isFailure(exit)).toBe(true)
+
+        const db = yield* DbService
+        const [row] = yield* db.use((d) =>
+          d.select({ status: importJobs.status }).from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(row?.status).toBe('succeeded')
+      }),
+    )
+
+    expect(inbox.some((item) => item.title === '异步导入失败')).toBe(false)
+    expect(inbox.some((item) => item.title === '异步导入已完成')).toBe(true)
+    expect(sse.events.some((event) => event.event === 'import.failed')).toBe(false)
+  })
+})

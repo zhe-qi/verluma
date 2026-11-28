@@ -1,0 +1,31 @@
+import { Header } from '@/components/layout/header'
+import { HeaderBreadcrumb } from '@/components/layout/header-breadcrumb'
+import { TabBar } from '@/components/layout/tab-bar'
+import { ProfileDropdown } from '@/components/profile-dropdown'
+import { Search } from '@/components/search'
+import { ThemeSwitch } from '@/components/theme-switch'
+import { NotificationBell } from '@/features/system/notifications/notification-bell'
+import { cn } from '@/lib/utils'
+
+interface AdminHeaderProps {
+  readonly fixed?: boolean
+  readonly children?: React.ReactNode
+}
+
+export function AdminHeader({ fixed = true, children }: AdminHeaderProps) {
+  return (
+    <div className={cn(fixed && 'sticky top-0 z-40 w-[inherit]')}>
+      <Header fixed={false} className="border-border/70 bg-background/95 border-b backdrop-blur-xs">
+        <HeaderBreadcrumb />
+        {children}
+        <div className="ms-auto flex items-center gap-3">
+          <Search />
+          <NotificationBell />
+          <ThemeSwitch />
+          <ProfileDropdown />
+        </div>
+      </Header>
+      <TabBar />
+    </div>
+  )
+}

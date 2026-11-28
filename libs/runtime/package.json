@@ -1,0 +1,20 @@
+{
+  "name": "@verluma/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./bootstrap": "./src/bootstrap.ts",
+    "./health": "./src/health.ts",
+    "./wide-event": "./src/wide-event.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:",
+    "pino": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:"
+  }
+}

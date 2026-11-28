@@ -1,0 +1,61 @@
+---
+name: new-vertical-slice
+description: 在 Verluma 新增后端垂直切片或业务域时使用：契约先行、FCIS logic/service/repo/router 定责、权限点、聚合接线、脚手架命令与验收清单。
+---
+
+# 新增 Verluma 垂直切片
+
+## 先读
+
+1. `AGENTS.md` 的「不可妥协的规则」与「FCIS + 六边形边界」。
+2. `docs/adr/0003-fcis-hexagonal.md`。
+3. `apps/api/src/features/_template/README.md` 与 `template.test.ts`。
+4. 非生产 API 的 `/doc` 提供 Scalar 接口文档，按作用域查看已有过程。
+5. 真实黄金切片：
+   - 基础单表 + 分页：`domains/system/params` + `features/system/params`
+   - 软删除 + 依赖检查：`domains/system/roles` + `features/system/roles`
+   - 行级数据范围 + 薄事务审计：`domains/system/users` + `features/system/users`
+
+## 路线 A：纯规则切片（先跑脚手架）
+
+```bash
+pnpm slice <name> --group <group> --label "<中文名>" --wire
+```
+
+- 生成 contract schema/admin/index、features logic/service/router/index、property test 与切片 README。
+- `--wire` 会新增权限点、契约聚合与 API 路由；先看 `pnpm slice ... --dry-run` 的修改清单。
+- 生成后只改三处：`schema.ts` 的真实字段、`logic.ts` 的状态跃迁真理表、`logic.test.ts` 的边界断言。
+- 在非生产 API 的 `/doc` 选择「管理端（admin）」，确认新增过程的路径与权限点。
+
+## 路线 B：DB-backed CRUD
+
+1. **契约先行**：在 `libs/contract/src/domains/<group>/<name>/` 写 `schema.ts`、`admin.ts`、`index.ts`。
+   - 路径必须相对（禁止 `/api`、`/v1`）；Schema 只输出纯 JSON。
+   - 列表用 `createOffsetQuerySchema` / `createCursorQuerySchema`；删除复用 `DeleteResultSchema`。
+   - PATCH 白名单单点声明 `*_PATCH_FIELDS`，契约 `.refine(hasProvidedField)` 与 repo 共用。
+   - 路由 `.errors()` 只挂该路由实际会抛的错误码。
+   - 权限字段：涉及权限点数组一律用 `PermissionSchema`（禁止退化为 `z.array(z.string())` 或 `NonEmptyStringSchema`）；DB 表对应列只加类型 `.$type<Permission[]>()`。
+2. **权限点**：`libs/contract/src/permissions.ts` 的 `ACTIONS` 增加 `<resource>:<action>`，再跑 `pnpm --filter @verluma/authz authz:validate`。
+3. **数据库**：按 `safe-db-migration` Skill 新增表，先 `drizzle-kit generate`，不要 `push`。
+4. **logic.ts**：纯函数核心（禁 `effect` / `#infra/*` / `@verluma/db*` / `node:*`）。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, ['createdAt', ...])`（零校验开销白名单投影）；仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口），严禁 `{ ...row }` 展开透传（已由 `verluma/prefer-row-mapper` 机械拦截）。
+   - 枚举与状态字面量：禁止手写与 `@verluma/contract/enums` 或 `@verluma/db` 枚举重合的字符串字面量联合类型，必须直接导入对应枚举类型（DB-only 枚举从 `pgEnum.enumValues` 导出 TS union）。
+   - 端口类型派生：禁止手抄与契约 DTO 大面积重叠的 `interface`——复杂/JOIN 行端口统一基于 `WithInstant<Omit<Dto, ...>, ...>` 派生（参考 `dicts/logic.ts` / `users/logic.ts`），子集参数用 `Pick`，适配器包装优先 `Parameters<>`/`ReturnType<>`。
+   - 壳层拼装字段：当读模型仅需额外拼装 1~3 个联表/壳层字段（如 `dictCode`、`departmentName`、`isCurrent`）时，同样优先用 `createRowMapper(XxxSchema.omit({ ... }), [...])` 投影本体字段，再用 `Parameters<typeof mapBase>[0]` 派生入站端口——严禁因多 1 个拼装字段就整段手抄其余字段；纯判定函数的局部实体入参优先 `Pick<Dto, ...>`（参考 `dicts/logic.ts` 的 `toDictItem`、`users/logic.ts` 的 `toAdminUser`、`sessions/logic.ts` 的 `toOnlineSession`）。
+5. **repo.ts**：只依赖 `DbService`；过滤条件内联给 `and()/or()`，禁止 `if + conditions.push`；状态跃迁用条件原子 SQL `UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`；枚举/状态字面量同样直接导入枚举类型，禁止手写重合的字符串联合。
+6. **service.ts**：`Effect.fn("domain.action")` 线性编排；禁 `drizzle-orm` / `@verluma/db/schema`；需要认证主体时 `yield* CurrentActor`（勿再手写 `requireAuthenticatedUser`）；预期错误用 `appError`；审计与多步写收进 `db.withTransaction`，外部副作用挂 `db.onAfterCommit`；端口类型同样优先基于契约 DTO 派生，禁止手抄同构 `interface`。
+7. **router.ts**：`implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，不写业务逻辑；`public` 路由不挂认证中间件。
+8. **聚合接线**：`libs/contract/src/index.ts`、`admin.ts`、`apps/api/src/composition/routers.ts`（`--wire` 会自动做，手动路线见生成 README）。
+9. **前后端**：管理台页面用 `admin-crud-page` Skill；`<Can permission="...">` 只能消费强类型 `Permission`。
+
+## 验收
+
+```bash
+pnpm typecheck
+pnpm test -- <新切片测试路径>
+pnpm lint
+pnpm knip
+pnpm --filter @verluma/authz authz:validate
+```
+
+- 新增 `logic.ts` 后补 property test，并确认 `pnpm mutation` 能覆盖到该文件。
+- 不要新增 npm 依赖；需要时先问用户。

@@ -1,0 +1,109 @@
+import { assert, describe, it } from '@effect/vitest'
+import { Clock, Effect, Layer } from 'effect'
+import { afterAll, beforeAll } from 'vitest'
+
+import { AuditService } from '#infra/audit.layer'
+import { DbService } from '#infra/db.layer'
+import { RedisService } from '#infra/redis.layer'
+import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { webhookEvents } from '@verluma/db/schema'
+import { SEED_IDS } from '@verluma/db/seed'
+
+import { invalidateAuthzCache, listCacheKeys, listWebhookEvents } from './service.ts'
+
+describe('管理运维服务', () => {
+  const actor: AuthenticatedUser = {
+    id: SEED_IDS.userSuperAdmin,
+    email: 'admin@verluma.dev',
+    name: '测试管理员',
+    departmentId: null,
+    isSuperAdmin: true,
+    isDisabled: false,
+    dataScope: 'ALL',
+    visibleDepartmentIds: [],
+    roles: [],
+  }
+
+  it.effect('验证码键名对列表与关键词查询均不可见，并发失效返回相邻版本', () =>
+    Effect.gen(function* () {
+      const redis = yield* RedisService
+      yield* redis.set('captcha:cap:challenge:private-challenge-id', 'challenge', 60)
+      yield* redis.set('captcha:cap:token:private-token-id', 'token', 60)
+      const page = yield* listCacheKeys({
+        namespace: 'captcha:',
+        keyword: 'private-token-id',
+        cursor: '0',
+        limit: 10,
+      })
+      assert.deepStrictEqual(
+        page.items.map((item) => item.key),
+        ['captcha:[REDACTED:1]', 'captcha:[REDACTED:2]'],
+      )
+      assert.notInclude(JSON.stringify(page), 'private-')
+
+      const versions = yield* Effect.all([invalidateAuthzCache(), invalidateAuthzCache()], {
+        concurrency: 2,
+      })
+      assert.deepStrictEqual(
+        versions
+          .toSorted((a, b) => a.currentVersion - b.currentVersion)
+          .map(({ previousVersion, currentVersion }) => [previousVersion, currentVersion]),
+        [
+          [0, 1],
+          [1, 2],
+        ],
+      )
+    }).pipe(
+      Effect.provideService(CurrentActor, actor),
+      Effect.provide(Layer.merge(RedisService.layerStub(), AuditService.layerStub())),
+    ),
+  )
+
+  describe('Webhook 查询', () => {
+    let harness: PgliteTestHarness
+    beforeAll(async () => {
+      harness = await createPgliteTestHarness()
+    })
+    afterAll(async () => {
+      await harness.close()
+    })
+
+    it.effect('按契约排序字段和方向分页', () =>
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const receivedAt = Temporal.Instant.fromEpochMilliseconds(
+              yield* Clock.currentTimeMillis,
+            )
+            const event = { provider: 'ordering', merchantAccount: 'test', payload: {}, receivedAt }
+            yield* db.use((d) =>
+              d.insert(webhookEvents).values([
+                { ...event, eventId: 'multiple', attempts: 2 },
+                { ...event, eventId: 'first', attempts: 0 },
+                { ...event, eventId: 'single', attempts: 1 },
+              ]),
+            )
+            const input = {
+              provider: 'ordering',
+              page: 1,
+              pageSize: 2,
+              sortBy: 'attempts',
+            } as const
+            const asc = yield* listWebhookEvents({ ...input, sortOrder: 'asc' })
+            const desc = yield* listWebhookEvents({ ...input, sortOrder: 'desc' })
+            assert.deepStrictEqual(
+              asc.items.map(({ attempts }) => attempts),
+              [0, 1],
+            )
+            assert.deepStrictEqual(
+              desc.items.map(({ attempts }) => attempts),
+              [2, 1],
+            )
+          }),
+        )
+        .pipe(Effect.provide(harness.dbLayer)),
+    )
+  })
+})

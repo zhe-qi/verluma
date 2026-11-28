@@ -1,0 +1,30 @@
+{
+  "name": "@verluma/contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "imports": {
+    "#core/*": "./src/core/*.ts",
+    "#enums": "./src/enums.ts",
+    "#scopes": "./src/scopes.ts",
+    "#permissions": "./src/permissions.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./scopes": "./src/scopes.ts",
+    "./primitives": "./src/core/primitives.ts",
+    "./permissions": "./src/permissions.ts",
+    "./pagination": "./src/core/pagination.ts",
+    "./enums": "./src/enums.ts",
+    "./errors": "./src/core/errors.ts",
+    "./admin": "./src/admin.ts",
+    "./client": "./src/client.ts",
+    "./public": "./src/public.ts"
+  },
+  "dependencies": {
+    "@orpc/contract": "catalog:",
+    "@orpc/openapi": "catalog:",
+    "zod": "catalog:"
+  }
+}

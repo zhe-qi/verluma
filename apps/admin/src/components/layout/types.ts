@@ -1,0 +1,51 @@
+import { type AdminAuthProfile } from '@/stores/auth-store'
+import { type LinkProps } from '@tanstack/react-router'
+
+import { type Permission } from '@verluma/contract/permissions'
+
+/**
+ * 侧边栏 / 用户菜单展示模型：从登录态 `AdminAuthProfile` 派生，
+ * 避免布局层与 store 各自手抄用户展示字段。
+ */
+type User = Pick<AdminAuthProfile, 'name' | 'username' | 'avatarUrl'>
+
+type Team = {
+  name: string
+  logo: React.ElementType
+  plan: string
+}
+
+type BaseNavItem = {
+  title: string
+  badge?: string
+  icon?: React.ElementType
+  /** 导航项所需权限点（未配置表示所有登录用户可见） */
+  permission?: Permission | readonly Permission[]
+  /** 仅在非生产环境展示（如开发演示样板页） */
+  devOnly?: boolean
+}
+
+type NavLink = BaseNavItem & {
+  url: LinkProps['to'] | (string & {})
+  items?: never
+}
+
+type NavCollapsible = BaseNavItem & {
+  items: (BaseNavItem & { url: LinkProps['to'] | (string & {}) })[]
+  url?: never
+}
+
+type NavItem = NavCollapsible | NavLink
+
+type NavGroup = {
+  title: string
+  items: NavItem[]
+}
+
+type SidebarData = {
+  user: User
+  teams: Team[]
+  navGroups: NavGroup[]
+}
+
+export type { SidebarData, NavGroup, NavItem, NavCollapsible, NavLink, User }

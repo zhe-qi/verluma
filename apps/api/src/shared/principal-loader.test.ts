@@ -1,0 +1,400 @@
+import { assert, describe, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pglite'
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from 'effect'
+import { afterAll, beforeAll } from 'vitest'
+
+import { AuthzService } from '#infra/authz.layer'
+import { DbService } from '#infra/db.layer'
+import { buildPrincipalCacheKey, RedisService } from '#infra/redis.layer'
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { GLOBAL_RESOURCE } from '@verluma/authz'
+import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
+import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
+
+import { authorizeAction } from './data-scope.ts'
+import { appError, type AppError } from './errors.ts'
+import { loadPrincipalFromDb } from './principal-loader.ts'
+import { CurrentRequestContext, type RequestContext } from './request-context.ts'
+
+const MEMBER_USER_ID = SEED_IDS.userMember
+
+function extractErrorCode<A>(exit: Exit.Exit<A, AppError>): string | null {
+  if (Exit.isSuccess(exit)) {
+    return null
+  }
+  return (Cause.squash(exit.cause) as AppError).code
+}
+
+describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
+  let harness: PgliteTestHarness
+
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+    await seedDatabase(drizzle({ client: harness.pg }))
+  })
+
+  afterAll(async () => {
+    await harness.close()
+  })
+
+  it.effect('已预热的主体在撤权事务提交且 Redis 递增失败一次后，仍按 PG 当前状态返回 403', () =>
+    Effect.gen(function* () {
+      const redis = yield* RedisService
+      const db = yield* DbService
+      let attempts = 0
+      const faultyRedis = RedisService.of({
+        ...redis,
+        bumpUserAuthzVersion: (userId) =>
+          Effect.suspend(() => {
+            attempts += 1
+            return attempts === 1
+              ? Effect.fail(appError('INTERNAL_SERVER_ERROR'))
+              : redis.bumpUserAuthzVersion(userId)
+          }),
+      })
+      return yield* Effect.gen(function* () {
+        const authz = yield* AuthzService
+        const warm = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.isNotNull(warm)
+        yield* authz.authorize({
+          principal: warm!,
+          action: 'dict:read',
+          resource: GLOBAL_RESOURCE,
+        })
+        const raw = JSON.stringify(warm)
+        yield* redis.set(buildPrincipalCacheKey(0, MEMBER_USER_ID), raw, 300)
+
+        yield* db.withTransaction(
+          Effect.gen(function* () {
+            yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, MEMBER_USER_ID)))
+            yield* db.onAfterCommit(authz.invalidateUserCache(MEMBER_USER_ID))
+          }),
+        )
+        assert.strictEqual(attempts, 1)
+        assert.strictEqual((yield* redis.getPrincipalCache(MEMBER_USER_ID)).raw, raw)
+        const principal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.isNotNull(principal)
+        const result = yield* Effect.flip(
+          authz.authorize({
+            principal: principal!,
+            action: 'dict:read',
+            resource: GLOBAL_RESOURCE,
+          }),
+        )
+        assert.strictEqual(result.code, 'FORBIDDEN')
+        assert.strictEqual(result.status, 403)
+        assert.strictEqual(yield* authz.invalidateUserCache(MEMBER_USER_ID), 1)
+      }).pipe(
+        Effect.ensuring(
+          db
+            .use((d) =>
+              d
+                .insert(userRoles)
+                .values({ userId: MEMBER_USER_ID, roleId: SEED_IDS.roleMember })
+                .onConflictDoNothing(),
+            )
+            .pipe(Effect.orDie),
+        ),
+        Effect.provide(AuthzService.layer),
+        Effect.provideService(RedisService, faultyRedis),
+      )
+    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, RedisService.layerStub()))),
+  )
+
+  it.effect('同用户的每次请求独立回源，首个调用者被中断不影响其余请求', () =>
+    Effect.gen(function* () {
+      const realDb = yield* DbService
+      let dbUseCalls = 0
+      const firstQueryEntered = yield* Deferred.make<void>()
+      const releaseFirstQuery = yield* Deferred.make<void>()
+
+      const gatedDb = DbService.of({
+        ...realDb,
+        use: (fn) =>
+          Effect.gen(function* () {
+            dbUseCalls += 1
+            const callNo = dbUseCalls
+            if (callNo === 1) {
+              yield* Deferred.succeed(firstQueryEntered, undefined)
+              yield* Deferred.await(releaseFirstQuery)
+            }
+            return yield* realDb.use(fn)
+          }),
+      })
+
+      const scopedLayer = Layer.mergeAll(
+        Layer.succeed(DbService, gatedDb),
+        RedisService.layerStub(),
+      )
+
+      return yield* Effect.gen(function* () {
+        // 并发发起 3 个同用户冷加载：首请求作为 leader 进入 PG 后被门控暂停
+        const leaderFiber = yield* Effect.forkChild(loadPrincipalFromDb(MEMBER_USER_ID))
+        yield* Deferred.await(firstQueryEntered)
+
+        const follower1 = yield* Effect.forkChild(loadPrincipalFromDb(MEMBER_USER_ID), {
+          startImmediately: true,
+        })
+        const follower2 = yield* Effect.forkChild(loadPrincipalFromDb(MEMBER_USER_ID), {
+          startImmediately: true,
+        })
+
+        // 模拟首个 HTTP 请求提前断开（中断 leader），后台回源不应被连带取消
+        yield* Fiber.interrupt(leaderFiber)
+        yield* Deferred.succeed(releaseFirstQuery, undefined)
+
+        const [p1, p2] = yield* Effect.all([Fiber.join(follower1), Fiber.join(follower2)], {
+          concurrency: 2,
+        })
+        assert.strictEqual(p1?.email, 'member@verluma.dev')
+        assert.strictEqual(p2?.email, 'member@verluma.dev')
+        assert.isAtLeast(dbUseCalls, 5)
+      }).pipe(Effect.provide(scopedLayer))
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('顺序两次加载各自回源一次', () =>
+    Effect.gen(function* () {
+      const realDb = yield* DbService
+      let dbUseCalls = 0
+      const countingDb = DbService.of({
+        ...realDb,
+        use: (fn) =>
+          Effect.gen(function* () {
+            dbUseCalls += 1
+            return yield* realDb.use(fn)
+          }),
+      })
+
+      return yield* Effect.gen(function* () {
+        const first = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        const second = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.strictEqual(first?.email, 'member@verluma.dev')
+        assert.strictEqual(second?.email, 'member@verluma.dev')
+        assert.strictEqual(dbUseCalls, 4)
+      }).pipe(Effect.provide(Layer.succeed(DbService, countingDb)))
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('无 RedisService 时仍可加载完整 PG 权限主体', () =>
+    Effect.gen(function* () {
+      const principal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+      assert.strictEqual(principal?.email, 'member@verluma.dev')
+      assert.strictEqual(principal?.dataScope, 'SELF_ONLY')
+      assert.include(principal?.roles.map((r) => r.code) ?? [], 'member')
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('authorizeAction 保留为可拓展能力，非 oRPC 场景可显式调用校验动作权限', () => {
+    const makeCtx = (
+      permissions: readonly ('dict:read' | 'user:write')[],
+      isDisabled = false,
+    ): RequestContext => ({
+      traceId: 'trace-ext-authz',
+      ipAddress: '127.0.0.1',
+      userAgent: 'vitest',
+      authMode: 'cookie',
+      sessionId: 'sess-ext',
+      user: {
+        id: MEMBER_USER_ID,
+        email: 'member@verluma.dev',
+        name: '研发成员',
+        departmentId: null,
+        isSuperAdmin: false,
+        isDisabled,
+        dataScope: 'SELF_ONLY',
+        visibleDepartmentIds: [],
+        roles: [{ id: '0195b4e2-0000-7000-8000-000000000102', code: 'member', permissions }],
+      },
+    })
+
+    return Effect.gen(function* () {
+      const allowedUser = yield* authorizeAction('dict:read').pipe(
+        Effect.provideService(CurrentRequestContext, makeCtx(['dict:read'])),
+      )
+      assert.strictEqual(allowedUser.id, MEMBER_USER_ID)
+
+      const deniedExit = yield* Effect.exit(
+        authorizeAction('user:write').pipe(
+          Effect.provideService(CurrentRequestContext, makeCtx(['dict:read'])),
+        ),
+      )
+      assert.strictEqual(extractErrorCode(deniedExit), 'FORBIDDEN')
+
+      const disabledExit = yield* Effect.exit(
+        authorizeAction('dict:read').pipe(
+          Effect.provideService(CurrentRequestContext, makeCtx(['dict:read'], true)),
+        ),
+      )
+      assert.strictEqual(extractErrorCode(disabledExit), 'ACCOUNT_DISABLED')
+    }).pipe(Effect.provide(AuthzService.layer))
+  })
+
+  it.effect(
+    'DEPT_AND_CHILDREN + CUSTOM 合并时严格区分 visibleDepartmentIds 与 subtreeDepartmentIds，忽略缺字段的旧缓存',
+    () => {
+      const redisLayer = RedisService.layerStub()
+      const testLayer = Layer.mergeAll(harness.dbLayer, redisLayer)
+
+      const ROOT_DEPT_ID = '0195b4e2-0000-7000-8000-000000000001'
+      const DEPT_A_ID = '0195b4e2-0000-7000-8000-000000000701'
+      const DEPT_A1_ID = '0195b4e2-0000-7000-8000-000000000702'
+      const DEPT_X_ID = '0195b4e2-0000-7000-8000-000000000703'
+      const DEPT_X1_ID = '0195b4e2-0000-7000-8000-000000000704'
+      const ROLE_TREE_ID = '0195b4e2-0000-7000-8000-000000000711'
+      const ROLE_CUSTOM_ID = '0195b4e2-0000-7000-8000-000000000712'
+      const MIXED_USER_ID = '0195b4e2-0000-7000-8000-000000000721'
+      const UNASSIGNED_MIXED_USER_ID = '0195b4e2-0000-7000-8000-000000000722'
+
+      return harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const redis = yield* RedisService
+
+            yield* db.use((d) =>
+              d.insert(departments).values([
+                {
+                  id: DEPT_A_ID,
+                  parentId: ROOT_DEPT_ID,
+                  code: 'PL_DEPT_A',
+                  name: '测试事业部A',
+                  ancestors: `/${ROOT_DEPT_ID}`,
+                  sortOrder: 1,
+                  status: 'active',
+                },
+                {
+                  id: DEPT_A1_ID,
+                  parentId: DEPT_A_ID,
+                  code: 'PL_DEPT_A1',
+                  name: '测试事业部A子组',
+                  ancestors: `/${ROOT_DEPT_ID}/${DEPT_A_ID}`,
+                  sortOrder: 2,
+                  status: 'active',
+                },
+                {
+                  id: DEPT_X_ID,
+                  parentId: ROOT_DEPT_ID,
+                  code: 'PL_DEPT_X',
+                  name: '测试平级事业部X',
+                  ancestors: `/${ROOT_DEPT_ID}`,
+                  sortOrder: 3,
+                  status: 'active',
+                },
+                {
+                  id: DEPT_X1_ID,
+                  parentId: DEPT_X_ID,
+                  code: 'PL_DEPT_X1',
+                  name: '测试平级事业部X子组',
+                  ancestors: `/${ROOT_DEPT_ID}/${DEPT_X_ID}`,
+                  sortOrder: 4,
+                  status: 'active',
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(roles).values([
+                {
+                  id: ROLE_TREE_ID,
+                  code: 'pl_dept_tree_role',
+                  name: '子树主管角色',
+                  dataScope: 'DEPT_AND_CHILDREN',
+                  permissions: ['user:read', 'user:write'],
+                  isSystem: false,
+                  status: 'active',
+                },
+                {
+                  id: ROLE_CUSTOM_ID,
+                  code: 'pl_custom_dx_role',
+                  name: '跨部门X自定义角色',
+                  dataScope: 'CUSTOM',
+                  permissions: ['user:read'],
+                  isSystem: false,
+                  status: 'active',
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(roleDepartments).values({
+                roleId: ROLE_CUSTOM_ID,
+                departmentId: DEPT_X_ID,
+              }),
+            )
+
+            yield* db.use((d) =>
+              d.insert(users).values([
+                {
+                  id: MIXED_USER_ID,
+                  name: '复合范围主管',
+                  email: 'mixed-scope@verluma.dev',
+                  departmentId: DEPT_A_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: UNASSIGNED_MIXED_USER_ID,
+                  name: '无部门复合范围用户',
+                  email: 'unassigned-mixed@verluma.dev',
+                  departmentId: null,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(userRoles).values([
+                { userId: MIXED_USER_ID, roleId: ROLE_TREE_ID },
+                { userId: MIXED_USER_ID, roleId: ROLE_CUSTOM_ID },
+                { userId: UNASSIGNED_MIXED_USER_ID, roleId: ROLE_TREE_ID },
+                { userId: UNASSIGNED_MIXED_USER_ID, roleId: ROLE_CUSTOM_ID },
+              ]),
+            )
+
+            // 模拟升级前缺少 subtreeDepartmentIds 字段的旧缓存：必须从 PG 读取最新状态
+            const staleKey = buildPrincipalCacheKey(0, MIXED_USER_ID)
+            yield* redis.set(
+              staleKey,
+              JSON.stringify({
+                id: MIXED_USER_ID,
+                email: 'mixed-scope@verluma.dev',
+                name: '旧缓存脏名',
+                departmentId: DEPT_A_ID,
+                isSuperAdmin: false,
+                isDisabled: false,
+                dataScope: 'DEPT_AND_CHILDREN',
+                visibleDepartmentIds: [DEPT_A_ID, DEPT_A1_ID, DEPT_X_ID],
+                roles: [],
+              }),
+              300,
+            )
+
+            const mixed = yield* loadPrincipalFromDb(MIXED_USER_ID)
+            assert.isNotNull(mixed)
+            assert.strictEqual(mixed.name, '复合范围主管')
+            assert.strictEqual(mixed.dataScope, 'DEPT_AND_CHILDREN')
+            assert.deepStrictEqual(
+              [...mixed.visibleDepartmentIds].sort(),
+              [DEPT_A_ID, DEPT_A1_ID, DEPT_X_ID].sort(),
+            )
+            // subtreeDepartmentIds 绝不得混入 CUSTOM 扁平部门 DEPT_X_ID，也不包含 DEPT_X1_ID
+            assert.deepStrictEqual(
+              [...(mixed.subtreeDepartmentIds ?? [])].sort(),
+              [DEPT_A_ID, DEPT_A1_ID].sort(),
+            )
+
+            // 无归属部门但持有 DEPT_AND_CHILDREN + CUSTOM 时：subtreeDepartmentIds 为空且 dataScope 降级为 CUSTOM
+            const unassigned = yield* loadPrincipalFromDb(UNASSIGNED_MIXED_USER_ID)
+            assert.isNotNull(unassigned)
+            assert.strictEqual(unassigned.dataScope, 'CUSTOM')
+            assert.deepStrictEqual(unassigned.visibleDepartmentIds, [DEPT_X_ID])
+            assert.deepStrictEqual(unassigned.subtreeDepartmentIds, [])
+          }),
+        )
+        .pipe(Effect.provide(testLayer))
+    },
+  )
+})

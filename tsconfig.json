@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "vitest.config.ts",
+    "libs/*/drizzle.config.ts",
+    "apps/*/tsdown.config.ts",
+    "libs/*/src/**/*.ts",
+    "apps/api/src/**/*.ts"
+  ],
+  "exclude": ["**/node_modules/**", "**/dist/**"]
+}

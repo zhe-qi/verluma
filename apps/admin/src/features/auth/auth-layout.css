@@ -1,0 +1,29 @@
+/* 品牌区沿用标志的制图网格，亮暗主题下都保留深色衬底。 */
+.auth-brand {
+  --brand-ink: oklch(from var(--foreground) 0.24 0.045 244);
+  --brand-light: oklch(from var(--background) 0.97 0.01 210);
+  --brand-line: color-mix(in oklch, var(--brand-light) 10%, transparent);
+  --glare-color: color-mix(in oklch, var(--brand-light) 23%, transparent);
+  color: var(--brand-light);
+  background-color: var(--brand-ink);
+  background-image:
+    linear-gradient(to right, var(--brand-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--brand-line) 1px, transparent 1px),
+    radial-gradient(
+      ellipse 72% 44% at 50% 54%,
+      oklch(from var(--brand-ink) 0.43 0.079 218),
+      transparent 88%
+    );
+  background-size:
+    3rem 3rem,
+    3rem 3rem,
+    cover;
+  background-position: center;
+}
+
+@media (min-width: 48rem) {
+  .auth-brand {
+    background-image: url('/images/login-glass.webp');
+    background-size: cover;
+  }
+}

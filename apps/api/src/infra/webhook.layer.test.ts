@@ -1,0 +1,400 @@
+import { assert, describe, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
+import { afterAll, beforeAll } from 'vitest'
+
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { webhookEvents } from '@verluma/db/schema'
+
+import { DbService } from './db.layer.ts'
+import { HatchetService } from './hatchet.layer.ts'
+import { WebhookService, type StoredWebhookEvent } from './webhook.layer.ts'
+
+describe('infra/webhook.layer（processing_started_at 防误回收与终态严格 CAS 围栏回归）', () => {
+  let harness: PgliteTestHarness
+
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+  })
+
+  afterAll(async () => {
+    await harness.close()
+  })
+
+  it.effect('缺少业务处理器时收单返回 503，既有事件消费失败并保留诊断', () => {
+    const hatchet = HatchetService.createStub()
+    const layer = WebhookService.layer({
+      adapters: [
+        {
+          provider: '未配置处理器',
+          verifyAndParse: () => ({
+            ok: true,
+            event: { merchantAccount: 'm', eventId: 'incoming', payload: {} },
+          }),
+          acceptedReply: () => ({ status: 204, body: '' }),
+        },
+      ],
+    }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
+
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const reply = yield* webhook.handleIncoming({
+        provider: '未配置处理器',
+        rawBody: Buffer.from('{}'),
+        headers: {},
+        traceId: 'missing-processor',
+      })
+      assert.strictEqual(reply.status, 503)
+      const rows = yield* db.use((d) => d.select().from(webhookEvents))
+      assert.isEmpty(rows)
+      assert.isEmpty(hatchet.controller.enqueued)
+
+      const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      const [row] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values({
+            provider: '未配置处理器',
+            merchantAccount: 'm',
+            eventId: 'existing',
+            payload: {},
+            receivedAt: now,
+          })
+          .returning(),
+      )
+      assert.isDefined(row)
+      const failed = yield* Effect.exit(webhook.processEvent(row!.id))
+      assert.isTrue(Exit.isFailure(failed))
+      const [updated] = yield* db.use((d) =>
+        d.select().from(webhookEvents).where(eq(webhookEvents.id, row!.id)),
+      )
+      assert.strictEqual(updated?.status, 'failed')
+      assert.include(updated?.lastError, '未配置 Webhook 业务处理器')
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect('回收末次尝试崩溃的历史行与有开始时间的行，自动投递停止且可单独手工重放', () => {
+    const hatchet = HatchetService.createStub()
+    const layer = WebhookService.layer({ onProcess: () => Effect.void }).pipe(
+      Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)),
+    )
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      const [first, second] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values([
+            {
+              provider: 'provider-a',
+              merchantAccount: 'm',
+              eventId: 'old',
+              payload: {},
+              receivedAt: now,
+              status: 'processing',
+              attempts: 5,
+            },
+            {
+              provider: 'provider-a',
+              merchantAccount: 'm',
+              eventId: 'new',
+              payload: {},
+              receivedAt: now,
+              processingStartedAt: now,
+              status: 'processing',
+              attempts: 6,
+            },
+          ])
+          .returning(),
+      )
+      assert.isDefined(first)
+      assert.isDefined(second)
+      yield* TestClock.adjust(6 * 60 * 1000)
+
+      assert.strictEqual((yield* webhook.reconcileStaleEvents()).requeued, 0)
+      const rows = yield* db.use((d) => d.select().from(webhookEvents))
+      assert.strictEqual(rows.length, 2)
+      for (const row of rows) {
+        assert.strictEqual(row.status, 'failed')
+        assert.isNull(row.processingStartedAt)
+        assert.include(row.lastError, '达到自动重试上限')
+      }
+      assert.deepStrictEqual(yield* webhook.processEvent(first!.id), { outcome: 'skipped' })
+      assert.strictEqual((yield* webhook.reconcileStaleEvents({ maxAttempts: 20 })).requeued, 0)
+      assert.isEmpty(hatchet.controller.enqueued)
+
+      const replay = yield* webhook.replayEvent(first!.id)
+      assert.strictEqual(replay.previousStatus, 'failed')
+      assert.strictEqual(replay.status, 'failed')
+      const blocked = yield* Effect.exit(webhook.replayEvent(first!.id))
+      if (Exit.isFailure(blocked)) {
+        assert.propertyVal(Cause.squash(blocked.cause), 'code', 'STATE_TRANSITION_CONFLICT')
+      } else {
+        assert.fail('并发或重复重放应被租约拒绝')
+      }
+      assert.strictEqual(hatchet.controller.enqueued.length, 1)
+      assert.deepStrictEqual(
+        yield* webhook.processEvent(first!.id, { reservedAt: replay.replayedAt, attempts: 5 }),
+        { outcome: 'processed' },
+      )
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect(
+    '入库超 5 分钟但刚抢占进入 processing 的重试任务不被 reconcile 误回收，超时后才回收',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const started = yield* Deferred.make<StoredWebhookEvent>()
+        const release = yield* Deferred.make<void>()
+
+        const stubHatchet = HatchetService.createStub()
+        const webhookLayer = WebhookService.layer({
+          onProcess: (event) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, event)
+              yield* Deferred.await(release)
+            }),
+        }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)))
+
+        yield* Effect.gen(function* () {
+          const webhook = yield* WebhookService
+          const receivedAtMs = yield* Clock.currentTimeMillis
+          const receivedAt = Temporal.Instant.fromEpochMilliseconds(receivedAtMs)
+
+          // 预置一条 6 分钟前入库且上次失败待重试的事件
+          const [inserted] = yield* db.use((d) =>
+            d
+              .insert(webhookEvents)
+              .values({
+                provider: 'provider-a',
+                merchantAccount: 'mch-001',
+                eventId: 'evt-retry-fresh-claim',
+                payload: { orderId: 'o-1' },
+                status: 'failed',
+                attempts: 1,
+                receivedAt,
+              })
+              .returning({ id: webhookEvents.id }),
+          )
+          const eventRowId = inserted!.id
+
+          // 推进时钟 6 分钟：此时距 received_at 已超 5 分钟
+          yield* TestClock.adjust(6 * 60 * 1_000)
+
+          // Worker 刚刚抢占开始重试消费，processing_started_at 记为当前时间
+          const workerFiber = yield* Effect.forkChild(webhook.processEvent(eventRowId))
+          const claimed = yield* Deferred.await(started)
+          assert.strictEqual(claimed.attempts, 2)
+
+          // 消费进行了 30 秒时触发巡检：虽然 received_at 已超 6 分钟，但 processing_started_at 仅 30 秒，严禁误回收
+          yield* TestClock.adjust(30 * 1_000)
+          const earlyReconcile = yield* webhook.reconcileStaleEvents({ staleAfterMs: 30_000 })
+          assert.strictEqual(earlyReconcile.requeued, 0)
+
+          const [rowMidFlight] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventRowId)),
+          )
+          assert.strictEqual(rowMidFlight?.status, 'processing')
+          assert.strictEqual(rowMidFlight?.attempts, 2)
+          assert.isNotNull(rowMidFlight?.processingStartedAt)
+
+          // 再推进 5 分钟使 processing_started_at 超过 5 分钟僵尸阈值 -> 此时应被准确回收并复位为 failed
+          yield* TestClock.adjust(5 * 60 * 1_000)
+          const lateReconcile = yield* webhook.reconcileStaleEvents({ staleAfterMs: 30_000 })
+          assert.strictEqual(lateReconcile.requeued, 1)
+          assert.deepStrictEqual(lateReconcile.eventIds, [eventRowId])
+
+          const [rowReclaimed] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventRowId)),
+          )
+          assert.strictEqual(rowReclaimed?.status, 'failed')
+          assert.isNotNull(rowReclaimed?.processingStartedAt)
+          const secondReconcile = yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })
+          assert.strictEqual(secondReconcile.requeued, 0)
+          const replay = yield* Effect.exit(webhook.replayEvent(eventRowId))
+          assert.isTrue(Exit.isFailure(replay))
+
+          // 放行已失去执行权的旧 worker：其 processed 回写必须被 CAS 拒绝并返回 skipped，不得覆写已回收记录
+          yield* Deferred.succeed(release, undefined)
+          const staleOutcome = yield* Fiber.join(workerFiber)
+          assert.deepStrictEqual(staleOutcome, { outcome: 'skipped' })
+
+          const [rowAfterStale] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventRowId)),
+          )
+          assert.strictEqual(rowAfterStale?.status, 'failed')
+          assert.isNull(rowAfterStale?.processedAt)
+        }).pipe(
+          Effect.provide(webhookLayer),
+          Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+        )
+      }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect(
+    '已被回收并由新 worker 递增 attempts 抢占后，旧 worker 回写 processed 与 failed 均被 CAS 拒绝',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const stubHatchet = HatchetService.createStub()
+
+        // 场景 1：旧 worker 成功返回时，新 worker（attempts=2）正在处理中，旧 worker 不得把记录写成 processed
+        const w1Started = yield* Deferred.make<void>()
+        const w1Release = yield* Deferred.make<void>()
+        const w2Started = yield* Deferred.make<void>()
+        const w2Release = yield* Deferred.make<void>()
+
+        const successRaceLayer = WebhookService.layer({
+          onProcess: (event) =>
+            Effect.gen(function* () {
+              if (event.attempts === 1) {
+                yield* Deferred.succeed(w1Started, undefined)
+                yield* Deferred.await(w1Release)
+                return
+              }
+              yield* Deferred.succeed(w2Started, undefined)
+              yield* Deferred.await(w2Release)
+            }),
+        }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)))
+
+        yield* Effect.gen(function* () {
+          const webhook = yield* WebhookService
+          const nowMs = yield* Clock.currentTimeMillis
+          const [inserted] = yield* db.use((d) =>
+            d
+              .insert(webhookEvents)
+              .values({
+                provider: 'provider-a',
+                merchantAccount: 'mch-002',
+                eventId: 'evt-cas-processed',
+                payload: { step: 'success-race' },
+                status: 'received',
+                attempts: 0,
+                receivedAt: Temporal.Instant.fromEpochMilliseconds(nowMs),
+              })
+              .returning({ id: webhookEvents.id }),
+          )
+          const eventId = inserted!.id
+
+          const fiber1 = yield* Effect.forkChild(webhook.processEvent(eventId))
+          yield* Deferred.await(w1Started)
+
+          // 超过 5 分钟后巡检回收，新 worker 抢占（attempts 递增为 2）
+          yield* TestClock.adjust(6 * 60 * 1_000)
+          const reclaimed = yield* webhook.reconcileStaleEvents({ staleAfterMs: 30_000 })
+          assert.strictEqual(reclaimed.requeued, 1)
+
+          const fiber2 = yield* Effect.forkChild(webhook.processEvent(eventId))
+          yield* Deferred.await(w2Started)
+
+          // 放行旧 worker（attempts=1）成功返回 -> CAS 拒绝，返回 skipped，新 worker 的 processing 状态完好无损
+          yield* Deferred.succeed(w1Release, undefined)
+          const oldRes = yield* Fiber.join(fiber1)
+          assert.deepStrictEqual(oldRes, { outcome: 'skipped' })
+
+          const [midRow] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventId)),
+          )
+          assert.strictEqual(midRow?.status, 'processing')
+          assert.strictEqual(midRow?.attempts, 2)
+          assert.isNull(midRow?.processedAt)
+
+          // 放行新 worker（attempts=2）正常完成 -> CAS 命中并落为 processed
+          yield* Deferred.succeed(w2Release, undefined)
+          const newRes = yield* Fiber.join(fiber2)
+          assert.deepStrictEqual(newRes, { outcome: 'processed' })
+
+          const [finalRow] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventId)),
+          )
+          assert.strictEqual(finalRow?.status, 'processed')
+          assert.strictEqual(finalRow?.attempts, 2)
+          assert.isNotNull(finalRow?.processedAt)
+        }).pipe(
+          Effect.provide(successRaceLayer),
+          Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+        )
+
+        // 场景 2：旧 worker 失败返回时，新 worker（attempts=2）正在处理中，旧 worker 不得把记录覆写为 failed / lastError
+        const f1Started = yield* Deferred.make<void>()
+        const f1Release = yield* Deferred.make<void>()
+        const f2Started = yield* Deferred.make<void>()
+        const f2Release = yield* Deferred.make<void>()
+
+        const failureRaceLayer = WebhookService.layer({
+          onProcess: (event) =>
+            Effect.gen(function* () {
+              if (event.attempts === 1) {
+                yield* Deferred.succeed(f1Started, undefined)
+                yield* Deferred.await(f1Release)
+                return yield* Effect.fail(new Error('stale-worker-failure'))
+              }
+              yield* Deferred.succeed(f2Started, undefined)
+              yield* Deferred.await(f2Release)
+            }),
+        }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)))
+
+        yield* Effect.gen(function* () {
+          const webhook = yield* WebhookService
+          const nowMs = yield* Clock.currentTimeMillis
+          const [inserted] = yield* db.use((d) =>
+            d
+              .insert(webhookEvents)
+              .values({
+                provider: 'provider-a',
+                merchantAccount: 'mch-003',
+                eventId: 'evt-cas-failed',
+                payload: { step: 'failure-race' },
+                status: 'received',
+                attempts: 0,
+                receivedAt: Temporal.Instant.fromEpochMilliseconds(nowMs),
+              })
+              .returning({ id: webhookEvents.id }),
+          )
+          const eventId = inserted!.id
+
+          const fiber1 = yield* Effect.forkChild(webhook.processEvent(eventId))
+          yield* Deferred.await(f1Started)
+
+          yield* TestClock.adjust(6 * 60 * 1_000)
+          const reclaimed = yield* webhook.reconcileStaleEvents({ staleAfterMs: 30_000 })
+          assert.strictEqual(reclaimed.requeued, 1)
+
+          const fiber2 = yield* Effect.forkChild(webhook.processEvent(eventId))
+          yield* Deferred.await(f2Started)
+
+          // 放行旧 worker（attempts=1）抛出失败 -> 错误照常传播，但 DB 状态仍由新 worker 持有，严禁被覆写为 failed
+          yield* Deferred.succeed(f1Release, undefined)
+          const oldExit = yield* Fiber.await(fiber1)
+          assert.isTrue(Exit.isFailure(oldExit))
+
+          const [midRow] = yield* db.use((d) =>
+            d.select().from(webhookEvents).where(eq(webhookEvents.id, eventId)),
+          )
+          assert.strictEqual(midRow?.status, 'processing')
+          assert.strictEqual(midRow?.attempts, 2)
+          assert.isNull(midRow?.lastError)
+
+          // 新 worker 顺利完成
+          yield* Deferred.succeed(f2Release, undefined)
+          const newRes = yield* Fiber.join(fiber2)
+          assert.deepStrictEqual(newRes, { outcome: 'processed' })
+        }).pipe(
+          Effect.provide(failureRaceLayer),
+          Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+        )
+      }).pipe(Effect.provide(harness.dbLayer)),
+  )
+})

@@ -1,0 +1,185 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "options": { "typeAware": true },
+  "plugins": ["typescript", "unicorn", "import", "promise", "vitest"],
+  "jsPlugins": ["oxlint-plugin-boundaries", "./scripts/oxlint-verluma-plugin.mjs"],
+  "settings": {
+    "boundaries": {
+      "workspaceScope": "@verluma/",
+      "elements": [
+        { "type": "contract", "pattern": "libs/contract/**" },
+        { "type": "runtime", "pattern": "libs/runtime/**" },
+        { "type": "authz", "pattern": "libs/authz/**" },
+        { "type": "db", "pattern": "libs/db/**" },
+        { "type": "db-comments", "pattern": "libs/db-comments/**" },
+        { "type": "api", "pattern": "apps/api/**" },
+        { "type": "admin", "pattern": "apps/admin/**" }
+      ],
+      "rules": [
+        { "from": "contract", "allow": ["contract"] },
+        { "from": "runtime", "allow": ["runtime"] },
+        { "from": "authz", "allow": ["authz", "contract"] },
+        { "from": "db", "allow": ["db", "contract", "db-comments"] },
+        { "from": "db-comments", "allow": ["db-comments"] },
+        { "from": "api", "allow": ["api", "contract", "runtime", "authz", "db"] },
+        { "from": "admin", "allow": ["admin", "contract"] }
+      ],
+      "default": "disallow",
+      "ignore": ["**/*.test.ts", "**/*.spec.ts", "scripts/**", "vitest.config.ts"]
+    }
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/.logs/**",
+    "**/coverage/**",
+    "libs/db/migrations/**",
+    "apps/admin/src/routeTree.gen.ts",
+    ".agents/skills/**"
+  ],
+  "rules": {
+    "no-console": "warn",
+    "no-await-in-loop": "error",
+    "no-unused-vars": "error",
+    "no-var": "error",
+    "prefer-const": "error",
+    "eqeqeq": ["error", "always"],
+    "curly": ["error", "all"],
+    "object-shorthand": "error",
+    "no-else-return": "error",
+    "no-useless-return": "error",
+    "import/no-duplicates": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "prefer": "type-imports",
+        "fixStyle": "inline-type-imports"
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-unnecessary-condition": "warn",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-ignore": true,
+        "ts-nocheck": true,
+        "ts-expect-error": "allow-with-description"
+      }
+    ],
+    "vitest/no-disabled-tests": "error",
+    "vitest/no-focused-tests": "error",
+    "boundaries/element-types": "error",
+    "verluma/no-unbounded-concurrency": "error",
+    "verluma/no-bare-date": "error",
+    "verluma/no-temporal-now": "error",
+    "verluma/no-hardcoded-timestamp": "error",
+    "verluma/no-sync-io": "error",
+    "verluma/no-cross-feature-repo": "error",
+    "verluma/no-condition-push": "error",
+    "verluma/no-io-in-logic": "error",
+    "verluma/no-sql-in-service": "error",
+    "verluma/no-side-effects-in-repo": "error",
+    "verluma/no-double-assertion": "error",
+    "verluma/no-promise-ignore": "error",
+    "verluma/no-try-in-effect-gen": "error",
+    "verluma/no-string-cause": "error",
+    "verluma/no-nested-run-promise": "error",
+    "verluma/no-require-auth-in-feature": "error",
+    "verluma/require-auth-middleware-on-router": "error",
+    "verluma/no-discriminant-if-chain": "error",
+    "verluma/prefer-row-mapper": "error",
+    "verluma/no-default-focus": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "fastify",
+            "message": "Only server.ts, http/**, libs/runtime, and *.test.ts may import fastify."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "apps/api/src/server.ts",
+        "apps/api/src/http/**/*.ts",
+        "libs/runtime/**/*.ts",
+        "**/*.test.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["apps/admin/**/*.ts", "apps/admin/**/*.tsx"],
+      "rules": {
+        "verluma/no-bare-date": "off",
+        "verluma/no-temporal-now": "off",
+        "verluma/no-sync-io": "off",
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "fastify",
+                "message": "前端 apps/admin 严禁引入后端服务端依赖 fastify。"
+              },
+              {
+                "name": "effect",
+                "message": "前端 apps/admin 严禁引入后端 Effect 运行时。"
+              },
+              {
+                "name": "drizzle-orm",
+                "message": "前端 apps/admin 严禁直接引入数据库 ORM。"
+              },
+              {
+                "name": "@verluma/db",
+                "message": "前端 apps/admin 严禁引入数据库包 @verluma/db。"
+              },
+              {
+                "name": "@verluma/authz",
+                "message": "前端 apps/admin 严禁引入 WASM 鉴权包 @verluma/authz，请使用 @verluma/contract/permissions。"
+              },
+              {
+                "name": "@verluma/runtime",
+                "message": "前端 apps/admin 严禁引入后端运行时包 @verluma/runtime。"
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["@verluma/db/*", "drizzle-orm/*"],
+                "message": "前端 apps/admin 严禁直接引入数据库 Schema 或 ORM 子路径。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["scripts/**/*.{js,mjs,ts}"],
+      "rules": {
+        "no-console": "off",
+        "verluma/no-sync-io": "off",
+        "verluma/no-hardcoded-timestamp": "off"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/e2e/**/*.ts",
+        "**/testing/**/*.ts"
+      ],
+      "rules": {
+        "verluma/no-hardcoded-timestamp": "off"
+      }
+    }
+  ]
+}

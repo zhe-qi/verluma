@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "verluma-ts-symbols": {
+      "command": "node",
+      "args": ["scripts/mcp/ts-lsp-mcp.mjs"]
+    }
+  }
+}

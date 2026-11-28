@@ -1,0 +1,150 @@
+import { assert, describe, it } from '@effect/vitest'
+import { drizzle } from 'drizzle-orm/pglite'
+import { Effect, Layer } from 'effect'
+import { afterAll, beforeAll } from 'vitest'
+
+import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
+import { type DbService } from '#infra/db.layer'
+import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { type UpdateRoleInput } from '@verluma/contract'
+import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
+
+import { updateRoleRepo } from './repo.ts'
+import {
+  assignRoleMembers,
+  createRole,
+  getRoleById,
+  removeRoleMembers,
+  updateRole,
+} from './service.ts'
+
+const superAdmin: AuthenticatedUser = {
+  id: SEED_IDS.userSuperAdmin,
+  name: '超级管理员',
+  email: 'admin@verluma.dev',
+  isSuperAdmin: true,
+  isDisabled: false,
+  departmentId: SEED_IDS.deptHq,
+  dataScope: 'ALL',
+  visibleDepartmentIds: [],
+  roles: [],
+}
+const builtinIds = [SEED_IDS.roleSuperAdmin, SEED_IDS.roleDeptManager, SEED_IDS.roleMember]
+const lockedPatches = [
+  { permissions: [] },
+  { dataScope: 'CUSTOM' },
+  { customDepartmentIds: [SEED_IDS.deptRd] },
+  { status: 'disabled' },
+] satisfies Omit<UpdateRoleInput, 'id'>[]
+
+describe('内置角色的授权配置保护（PGlite）', () => {
+  let harness: PgliteTestHarness
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+    await seedDatabase(drizzle({ client: harness.pg }))
+  })
+  afterAll(async () => {
+    await harness.close()
+  })
+
+  function runAs<A, E>(
+    actor: AuthenticatedUser,
+    program: Effect.Effect<A, E, CurrentActor | DbService | AuthzService | AuditService>,
+  ) {
+    return harness
+      .runInRollbackTx(() => program)
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(
+          Layer.mergeAll(harness.dbLayer, AuthzService.layer, AuditService.layerStub()),
+        ),
+      )
+  }
+
+  it.effect('超管可修改每个内置角色的名称和说明', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        for (const id of builtinIds) {
+          const before = yield* getRoleById(id)
+          const patch = { name: before.name + '新版', description: null }
+          const updated = yield* updateRole({ id, ...patch })
+          assert.deepStrictEqual(updated, { ...before, ...patch, updatedAt: updated.updatedAt })
+          assert.deepStrictEqual(yield* getRoleById(id), updated)
+        }
+      }),
+    ),
+  )
+
+  it.effect('逐项更新任何内置角色授权字段均返回 409，直接调用仓储也保留原值', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        for (const id of builtinIds) {
+          const before = yield* getRoleById(id)
+          for (const patch of lockedPatches) {
+            const input = { id, name: '应当回滚', ...patch }
+            const error = yield* Effect.flip(updateRole(input))
+            assert.include(error, { code: 'IMMUTABLE_RESOURCE', status: 409 })
+            assert.deepStrictEqual(yield* updateRoleRepo(input, superAdmin.id), {
+              status: 'immutable',
+            })
+            assert.deepStrictEqual(yield* getRoleById(id), before)
+          }
+        }
+      }),
+    ),
+  )
+
+  it.effect('角色成员增删也拒绝大小写不同的本人 ID', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const input = { id: SEED_IDS.roleMember, userIds: [superAdmin.id.toUpperCase()] }
+        assert.equal((yield* Effect.flip(assignRoleMembers(input))).code, 'FORBIDDEN')
+        assert.equal((yield* Effect.flip(removeRoleMembers(input))).code, 'FORBIDDEN')
+      }),
+    ),
+  )
+
+  it.effect('非超管无法修改内置角色名称', () =>
+    runAs(
+      { ...superAdmin, id: SEED_IDS.userMember, isSuperAdmin: false },
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(updateRole({ id: SEED_IDS.roleMember, name: '成员改名' }))
+        assert.include(error, { code: 'FORBIDDEN', status: 403 })
+      }),
+    ),
+  )
+
+  it.effect('自定义角色仍可更新权限、部门范围与启停状态', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const role = yield* createRole({
+          code: 'local_role',
+          name: '测试角色',
+          permissions: [],
+          dataScope: 'SELF_ONLY',
+          customDepartmentIds: [],
+          status: 'active',
+        })
+        const patch = {
+          permissions: ['dict:read'],
+          dataScope: 'CUSTOM',
+          customDepartmentIds: [SEED_IDS.deptRd],
+          status: 'disabled',
+        } satisfies Omit<UpdateRoleInput, 'id'>
+        yield* updateRole({ id: role.id, ...patch })
+        const stored = yield* getRoleById(role.id)
+        assert.deepStrictEqual(stored, { ...role, ...patch, updatedAt: stored.updatedAt })
+        assert.deepStrictEqual(
+          yield* updateRoleRepo({ id: SEED_IDS.userMember, status: 'disabled' }, superAdmin.id),
+          { status: 'missing' },
+        )
+      }),
+    ),
+  )
+})

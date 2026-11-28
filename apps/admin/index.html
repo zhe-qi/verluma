@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" href="/images/favicon.png" sizes="64x64" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Verluma 管理控制台</title>
+    <meta name="title" content="Verluma 管理控制台" />
+    <meta
+      name="description"
+      content="Verluma 全栈管理控制台 — 基于 Effect v4、oRPC、Cedar 与 shadcn/ui 构建。"
+    />
+    <style>
+      /* 首屏静态加载骨架，JS 加载与路由解析期间避免白屏 */
+      #app-loading {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: var(--background, #fafafa);
+        color: var(--muted-foreground, #52525b);
+        font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        transition: opacity 0.24s ease;
+      }
+      #app-loading[data-hidden='true'] {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #app-loading .app-loading__spinner {
+        width: 26px;
+        height: 26px;
+        border-radius: 9999px;
+        border: 3px solid var(--border, rgba(0, 0, 0, 0.12));
+        border-top-color: var(--foreground, #18181b);
+        animation: app-loading-spin 0.8s linear infinite;
+      }
+      #app-loading .app-loading__text {
+        font-size: 13px;
+        letter-spacing: 0.02em;
+        opacity: 0.7;
+      }
+      .dark #app-loading {
+        background: var(--background, #0b0b0d);
+        color: var(--muted-foreground, #d4d4d8);
+      }
+      .dark #app-loading .app-loading__spinner {
+        border-color: var(--border, rgba(255, 255, 255, 0.16));
+        border-top-color: var(--foreground, #f4f4f5);
+      }
+      @keyframes app-loading-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+    <script>
+      // 首帧前同步应用主题 / 字体 / 方向，避免 React 挂载后二次切换造成闪烁
+      ;(function () {
+        var root = document.documentElement
+        function readStorage(name) {
+          try {
+            return window.localStorage.getItem(name) || undefined
+          } catch {
+            return undefined
+          }
+        }
+        var theme = readStorage('vite-ui-theme') || 'system'
+        var resolved =
+          theme === 'system'
+            ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : theme
+        if (resolved === 'dark' || resolved === 'light') {
+          root.classList.add(resolved)
+        }
+        var font = readStorage('font')
+        if (['inter', 'manrope', 'system'].indexOf(font) === -1) {
+          font = 'inter'
+        }
+        root.classList.add('font-' + font)
+        var dir = readStorage('dir')
+        root.setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app-loading" role="status" aria-live="polite">
+      <div class="app-loading__spinner"></div>
+      <div class="app-loading__text">正在加载 Verluma 控制台…</div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

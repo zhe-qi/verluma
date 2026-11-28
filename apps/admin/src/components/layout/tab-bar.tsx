@@ -1,0 +1,354 @@
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { resolveTabMeta } from '@/lib/route-tabs'
+import { cn } from '@/lib/utils'
+import { useTabsStore } from '@/stores/tabs-store'
+import { useNavigate } from '@tanstack/react-router'
+import {
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Pin,
+  PinOff,
+  RefreshCw,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+
+interface ScrollState {
+  readonly hasOverflow: boolean
+  readonly canLeft: boolean
+  readonly canRight: boolean
+}
+
+const INITIAL_SCROLL_STATE: ScrollState = { hasOverflow: false, canLeft: false, canRight: false }
+
+// 与左右渐隐层等宽：激活标签必须滚到渐隐层之外，否则右缘会一直显得被裁掉、像没滚。
+const EDGE_FADE_PX = 32
+
+export function TabBar() {
+  const navigate = useNavigate()
+  const tabs = useTabsStore((state) => state.tabs)
+  const activeKey = useTabsStore((state) => state.activeKey)
+  const closeTab = useTabsStore((state) => state.closeTab)
+  const closeOtherTabs = useTabsStore((state) => state.closeOtherTabs)
+  const closeLeftTabs = useTabsStore((state) => state.closeLeftTabs)
+  const closeRightTabs = useTabsStore((state) => state.closeRightTabs)
+  const closeAllTabs = useTabsStore((state) => state.closeAllTabs)
+  const togglePinTab = useTabsStore((state) => state.togglePinTab)
+  const refreshTab = useTabsStore((state) => state.refreshTab)
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const [scrollState, setScrollState] = useState<ScrollState>(INITIAL_SCROLL_STATE)
+
+  const activeTab = tabs.find((item) => item.key === activeKey)
+  const activeIndex = tabs.findIndex((item) => item.key === activeKey)
+  const hasClosableLeft = tabs.some((item, index) => index < activeIndex && !item.pinned)
+  const hasClosableRight = tabs.some((item, index) => index > activeIndex && !item.pinned)
+  const hasClosableOther = tabs.some((item) => item.key !== activeKey && !item.pinned)
+  const hasAnyClosable = tabs.some((item) => !item.pinned)
+
+  const onResize = useEffectEvent(() => {
+    syncScrollState()
+    revealActiveTab(activeKey)
+  })
+
+  // 观测滚动容器的尺寸与位置：只有真正溢出时才展示左右滚动按钮与边缘渐隐，
+  // 并在可视宽度变化（如滚动按钮出现挤压）后重新校正激活标签位置。
+  useLayoutEffect(() => {
+    syncScrollState()
+    const el = listRef.current
+    if (!el) {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      onResize()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // 新建、切换或重排标签（固定/取消固定会改变顺序）时把当前标签滚入可视区，
+  // 并预留与边缘渐隐等宽的留白，避免激活标签压在渐隐层下看起来「没有滚动」。
+  useLayoutEffect(() => {
+    syncScrollState()
+    revealActiveTab(activeKey)
+  }, [activeKey, tabs])
+
+  function revealActiveTab(key: string) {
+    const el = listRef.current
+    if (!el) {
+      return
+    }
+    const target = Array.from(el.querySelectorAll<HTMLElement>('[data-tab-key]')).find(
+      (node) => node.dataset.tabKey === key,
+    )
+    if (!target) {
+      return
+    }
+    const container = el.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
+    // 左右都把触发范围放宽到可视区三分之一（至少一个渐隐层宽度），
+    // 这样点击「偏后/偏前」但仍完整可见的标签也会自动滚动，顺带露出相邻的标签，
+    // 而不是只有贴边被裁到的那个标签才触发滚动。
+    const gutter = Math.max(EDGE_FADE_PX, el.clientWidth / 3)
+    const visibleStart = container.left + gutter
+    const visibleEnd = container.left + el.clientWidth - gutter
+    let delta = 0
+    if (rect.left < visibleStart) {
+      delta = rect.left - visibleStart
+    } else if (rect.right > visibleEnd) {
+      delta = rect.right - visibleEnd
+    }
+    if (Math.abs(delta) < 1) {
+      return
+    }
+    el.scrollTo({ left: el.scrollLeft + delta, behavior: 'smooth' })
+  }
+
+  function syncScrollState() {
+    const el = listRef.current
+    if (!el) {
+      setScrollState(INITIAL_SCROLL_STATE)
+      return
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth
+    const next: ScrollState = {
+      hasOverflow: maxScroll > 1,
+      canLeft: el.scrollLeft > 1,
+      canRight: el.scrollLeft < maxScroll - 1,
+    }
+    setScrollState((prev) =>
+      prev.hasOverflow === next.hasOverflow &&
+      prev.canLeft === next.canLeft &&
+      prev.canRight === next.canRight
+        ? prev
+        : next,
+    )
+  }
+
+  function handleScrollBy(direction: -1 | 1) {
+    const el = listRef.current
+    if (!el) {
+      return
+    }
+    el.scrollBy({ left: direction * Math.max(el.clientWidth * 0.6, 160), behavior: 'smooth' })
+  }
+
+  function handleSelectTab(href: string) {
+    void navigate({ to: href })
+  }
+
+  function handleCloseTab(key: string) {
+    const nextHref = closeTab(key)
+    if (nextHref) {
+      void navigate({ to: nextHref })
+    }
+  }
+
+  function handleCloseAll() {
+    const nextHref = closeAllTabs()
+    void navigate({ to: nextHref })
+  }
+
+  return (
+    <div
+      data-slot="tab-bar"
+      className="border-border/70 bg-background/95 flex h-10 items-center justify-between gap-2 border-b px-3 backdrop-blur-xs"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        {scrollState.hasOverflow && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="shrink-0"
+            disabled={!scrollState.canLeft}
+            title="向左滚动标签"
+            aria-label="向左滚动标签"
+            onClick={() => handleScrollBy(-1)}
+          >
+            <ChevronLeft className="size-3.5" />
+          </Button>
+        )}
+
+        <div className="relative min-w-0 flex-1">
+          {scrollState.canLeft && (
+            <div
+              aria-hidden="true"
+              className="from-background pointer-events-none absolute inset-y-0 start-0 z-10 w-8 bg-linear-to-r to-transparent"
+            />
+          )}
+          {scrollState.canRight && (
+            <div
+              aria-hidden="true"
+              className="from-background pointer-events-none absolute inset-y-0 end-0 z-10 w-8 bg-linear-to-l to-transparent"
+            />
+          )}
+          <div
+            ref={listRef}
+            role="tablist"
+            aria-label="已打开页面标签"
+            onScroll={syncScrollState}
+            className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1"
+          >
+            {tabs.map((tab) => {
+              const isActive = tab.key === activeKey
+              const { icon: Icon } = resolveTabMeta(tab.key)
+              return (
+                <div
+                  key={tab.key}
+                  data-tab-key={tab.key}
+                  role="tab"
+                  aria-selected={isActive}
+                  data-active={isActive}
+                  onClick={() => handleSelectTab(tab.href)}
+                  onMouseDown={(event) => {
+                    if (event.button === 1 && !tab.pinned) {
+                      event.preventDefault()
+                      handleCloseTab(tab.key)
+                    }
+                  }}
+                  className={cn(
+                    'group relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors select-none',
+                    isActive
+                      ? 'border-border bg-muted/80 text-foreground font-medium'
+                      : 'text-muted-foreground hover:border-border/60 hover:bg-muted/40 hover:text-foreground border-transparent',
+                  )}
+                >
+                  {Icon && <Icon className="size-3.5 shrink-0 opacity-80" />}
+                  <span className="max-w-36 truncate">{tab.title}</span>
+                  {tab.pinned ? (
+                    tab.key !== '/' && (
+                      <button
+                        type="button"
+                        aria-label={`取消固定${tab.title}`}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          togglePinTab(tab.key)
+                        }}
+                        className="text-muted-foreground hover:text-foreground ms-0.5 rounded-xs p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                      >
+                        <Pin className="size-3" />
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`关闭${tab.title}标签`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        handleCloseTab(tab.key)
+                      }}
+                      className={cn(
+                        'text-muted-foreground hover:bg-accent hover:text-foreground ms-0.5 rounded-xs p-0.5 transition-opacity',
+                        isActive
+                          ? 'opacity-80 hover:opacity-100'
+                          : 'opacity-0 group-hover:opacity-80',
+                      )}
+                    >
+                      <X className="size-3" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+            {scrollState.hasOverflow && (
+              <div aria-hidden="true" role="presentation" className="w-8 shrink-0" />
+            )}
+          </div>
+        </div>
+
+        {scrollState.hasOverflow && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="shrink-0"
+            disabled={!scrollState.canRight}
+            title="向右滚动标签"
+            aria-label="向右滚动标签"
+            onClick={() => handleScrollBy(1)}
+          >
+            <ChevronRight className="size-3.5" />
+          </Button>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7"
+          title="刷新当前标签页"
+          aria-label="刷新当前标签页"
+          onClick={() => refreshTab(activeKey)}
+        >
+          <RefreshCw className="size-3.5" />
+        </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                title="标签页操作"
+                aria-label="标签页操作"
+              />
+            }
+          >
+            <ChevronDown className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuItem onClick={() => refreshTab(activeKey)}>
+              <RefreshCw />
+              刷新当前页
+            </DropdownMenuItem>
+            {activeTab && activeTab.key !== '/' && (
+              <DropdownMenuItem onClick={() => togglePinTab(activeTab.key)}>
+                {activeTab.pinned ? <PinOff /> : <Pin />}
+                {activeTab.pinned ? '取消固定标签' : '固定当前标签'}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={!hasClosableLeft} onClick={() => closeLeftTabs(activeKey)}>
+              <ArrowLeftToLine />
+              关闭左侧标签
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!hasClosableRight}
+              onClick={() => closeRightTabs(activeKey)}
+            >
+              <ArrowRightToLine />
+              关闭右侧标签
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!hasClosableOther}
+              onClick={() => closeOtherTabs(activeKey)}
+            >
+              <X />
+              关闭其他标签
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!hasAnyClosable} onClick={handleCloseAll}>
+              <XCircle />
+              关闭全部标签
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </div>
+  )
+}

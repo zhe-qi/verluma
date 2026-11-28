@@ -1,0 +1,90 @@
+import { handlerGen } from '@orpc/effect'
+import { implement } from '@orpc/server'
+
+import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
+import { adminContract, clientContract, publicContract } from '@verluma/contract'
+
+import {
+  createDictItem,
+  createDictType,
+  getDictTypeById,
+  getPublicDictByCode,
+  listDictItems,
+  listDictTypes,
+  removeDictItem,
+  removeDictType,
+  updateDictItem,
+  updateDictType,
+} from './service.ts'
+
+const pubDicts = implement(publicContract.dicts).$context<AppRouterContext>()
+const cliDicts = implement(clientContract.dicts)
+  .$context<AppRouterContext>()
+  .use(requireAuthMiddleware)
+const admDicts = implement(adminContract.dicts)
+  .$context<AppRouterContext>()
+  .use(requireAuthMiddleware)
+
+export const dictsPublicRouter = pubDicts.router({
+  getByCode: pubDicts.getByCode.handler(
+    handlerGen(function* ({ input }) {
+      return yield* getPublicDictByCode(input.code)
+    }),
+  ),
+})
+
+export const dictsClientRouter = cliDicts.router({
+  getByCode: cliDicts.getByCode.handler(
+    handlerGen(function* ({ input }) {
+      return yield* getPublicDictByCode(input.code)
+    }),
+  ),
+})
+
+export const dictsAdminRouter = admDicts.router({
+  list: admDicts.list.handler(
+    handlerGen(function* ({ input }) {
+      return yield* listDictTypes(input)
+    }),
+  ),
+  getById: admDicts.getById.handler(
+    handlerGen(function* ({ input }) {
+      return yield* getDictTypeById(input.id)
+    }),
+  ),
+  create: admDicts.create.handler(
+    handlerGen(function* ({ input }) {
+      return yield* createDictType(input)
+    }),
+  ),
+  update: admDicts.update.handler(
+    handlerGen(function* ({ input }) {
+      return yield* updateDictType(input)
+    }),
+  ),
+  remove: admDicts.remove.handler(
+    handlerGen(function* ({ input }) {
+      return yield* removeDictType(input.id)
+    }),
+  ),
+  listItems: admDicts.listItems.handler(
+    handlerGen(function* ({ input }) {
+      return yield* listDictItems(input)
+    }),
+  ),
+  createItem: admDicts.createItem.handler(
+    handlerGen(function* ({ input }) {
+      return yield* createDictItem(input)
+    }),
+  ),
+  updateItem: admDicts.updateItem.handler(
+    handlerGen(function* ({ input }) {
+      return yield* updateDictItem(input)
+    }),
+  ),
+  removeItem: admDicts.removeItem.handler(
+    handlerGen(function* ({ input }) {
+      return yield* removeDictItem(input.id)
+    }),
+  ),
+})
