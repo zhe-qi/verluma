@@ -485,7 +485,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
-    if (path === 'departments/list') {
+    if (path === 'departments/list' || path === 'departments/listLevel') {
       await ok({
         items: [
           {
@@ -496,6 +496,9 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
             ancestors: '/',
             sortOrder: 0,
             status: 'active',
+            ...(path === 'departments/listLevel' && { hasChildren: false }),
+            leaderUserId: null,
+            leaderUserName: null,
             createdAt: '2026-11-25T00:00:00Z',
             updatedAt: '2026-11-25T00:00:00Z',
           },

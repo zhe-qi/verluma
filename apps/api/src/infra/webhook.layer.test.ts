@@ -9,7 +9,12 @@ import { webhookEvents } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
 import { HatchetService } from './hatchet.layer.ts'
-import { WebhookService, type StoredWebhookEvent } from './webhook.layer.ts'
+import {
+  WEBHOOK_PROCESS_TASK,
+  WEBHOOK_PROCESS_TASK_DESC,
+  WebhookService,
+  type StoredWebhookEvent,
+} from './webhook.layer.ts'
 
 describe('infra/webhook.layer（processing_started_at 防误回收与终态严格 CAS 围栏回归）', () => {
   let harness: PgliteTestHarness
@@ -20,6 +25,79 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
 
   afterAll(async () => {
     await harness.close()
+  })
+
+  it.effect('业务处理首次失败后补投递，下一次成功且重复消费不再执行业务处理', () => {
+    const hatchet = HatchetService.createStub()
+    const processedAttempts: number[] = []
+    const layer = WebhookService.layer({
+      onProcess: (event) =>
+        Effect.gen(function* () {
+          processedAttempts.push(event.attempts)
+          if (event.attempts === 1) {
+            return yield* Effect.fail(new Error('模拟业务处理失败'))
+          }
+        }),
+    }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
+
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      const [created] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values({
+            provider: 'provider-a',
+            merchantAccount: 'm',
+            eventId: 'retry-after-business-failure',
+            payload: {},
+            receivedAt: now,
+          })
+          .returning({ id: webhookEvents.id }),
+      )
+      assert.isDefined(created)
+
+      const first = yield* Effect.exit(webhook.processEvent(created!.id))
+      assert.isTrue(Exit.isFailure(first))
+      const [failed] = yield* db.use((d) =>
+        d.select().from(webhookEvents).where(eq(webhookEvents.id, created!.id)),
+      )
+      assert.strictEqual(failed?.status, 'failed')
+      assert.strictEqual(failed?.attempts, 1)
+      assert.include(failed?.lastError, '模拟业务处理失败')
+      assert.isNull(failed?.processedAt)
+
+      const dispatch = yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })
+      assert.deepStrictEqual(dispatch.eventIds, [created!.id])
+      assert.strictEqual(hatchet.controller.enqueued.length, 1)
+      const queued = hatchet.controller.enqueued[0]
+      assert.isDefined(queued)
+      assert.strictEqual(queued.taskName, WEBHOOK_PROCESS_TASK)
+      const payload = WEBHOOK_PROCESS_TASK_DESC.inputSchema.parse(queued.input)
+      assert.strictEqual(payload.webhookEventId, created!.id)
+      assert.strictEqual(payload.provider, 'provider-a')
+      assert.strictEqual((yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })).requeued, 0)
+      assert.deepStrictEqual(hatchet.controller.enqueued, [queued])
+
+      assert.deepStrictEqual(
+        yield* webhook.processEvent(payload.webhookEventId, payload.replay, payload.maxAttempts),
+        { outcome: 'processed' },
+      )
+      const [processed] = yield* db.use((d) =>
+        d.select().from(webhookEvents).where(eq(webhookEvents.id, created!.id)),
+      )
+      assert.strictEqual(processed?.status, 'processed')
+      assert.strictEqual(processed?.attempts, 2)
+      assert.isNotNull(processed?.processedAt)
+      assert.isNull(processed?.lastError)
+      assert.deepStrictEqual(yield* webhook.processEvent(created!.id), { outcome: 'skipped' })
+      assert.deepStrictEqual(processedAttempts, [1, 2])
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
   })
 
   it.effect('缺少业务处理器时收单返回 503，既有事件消费失败并保留诊断', () => {

@@ -52,6 +52,21 @@ export const ListDepartmentsOutputSchema = z.object({
 })
 export type ListDepartmentsOutput = z.infer<typeof ListDepartmentsOutputSchema>
 
+export const ListDepartmentLevelInputSchema = z.object({
+  parentId: UuidSchema.optional().meta({ description: '父部门 ID，省略时查询顶级部门' }),
+})
+export type ListDepartmentLevelInput = z.infer<typeof ListDepartmentLevelInputSchema>
+
+const DepartmentTreeItemSchema = DepartmentSchema.extend({
+  hasChildren: z.boolean().meta({ description: '是否存在未删除的直属子部门' }),
+})
+export type DepartmentTreeItem = z.infer<typeof DepartmentTreeItemSchema>
+
+export const ListDepartmentLevelOutputSchema = z.object({
+  items: z.array(DepartmentTreeItemSchema).meta({ description: '同一父部门下的直属部门' }),
+})
+export type ListDepartmentLevelOutput = z.infer<typeof ListDepartmentLevelOutputSchema>
+
 export const DepartmentIdInputSchema = z.object({
   id: UuidSchema.meta({ description: '部门 ID' }),
 })

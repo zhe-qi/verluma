@@ -91,3 +91,23 @@ pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts -
 
 - 同类模式出现第 3 次再抽象；不要抽万能 `BaseCrudService`。
 - 任何 PII 字段先暂停询问用户；不要擅自加密/脱敏。
+
+## 可选工作流：用 OpenSpec 约定业务行为
+
+常规增删改查和局部修复可以直接沿用上面的开发流程。当一条业务规则同时影响管理台、API 和后台任务，需要多人或多个开发会话共同实现时，可以在自己的项目中启用 OpenSpec。例如，设计按部门导出用户的功能时，先约定「提交导出后、生成文件前，管理员失去该部门的访问权限」时任务应如何处理，再把约定写成验收场景，用集成测试验证。规格记录业务行为，接口字段和校验规则以 `libs/contract` 为准。接入步骤见 [OpenSpec 官方指南](https://github.com/Fission-AI/OpenSpec#quick-start)。
+
+## Superpowers 借鉴清单
+
+以下复选框供每次任务按场景使用。审查 Skill 的维护入口在其 `SKILL.md`，可复现 Bug 的验收和连续修复无效时的排障要求见根目录 [AGENTS.md](../AGENTS.md) 第 7 条。
+
+- [ ] **修改审查 Skill 前，用历史 diff 做一次盲测。** 选一份已知修复结果的改动，只给审查者看缺陷版本的 diff 和必要上下文，另存预期发现。例如，列表查询按部门过滤，分页总数却统计了全表。先用当前版本的 `adversarial-review` 审查，看它能否指出遗漏过滤的查询、受影响的 `total` 字段及可见影响。若漏报，再调整 Skill，用新会话在相同输入上复测，同时核对新增发现有无误报。保留两次输出，作为此次修订的依据。[项目审查 Skill](../.agents/skills/adversarial-review/SKILL.md) · [上游做法](https://github.com/obra/superpowers/blob/main/skills/writing-skills/SKILL.md)
+
+- [ ] **修复可复现的 Bug 时，让同一条行为断言先失败、再通过。** 例如，部门树要求展开时才加载子级，可在浏览器测试中记录子级请求：等待根节点呈现，断言尚未请求子级；展开一个有子级的节点，再断言只请求了该节点的子级。先在旧实现上确认失败原因是提前发起了请求，再修复并重跑同一用例。验收时记录用例名、原先失败的断言及修复后的结果。[项目测试指南](./testing.md) · [上游做法](https://github.com/obra/superpowers/blob/main/skills/test-driven-development/SKILL.md)
+
+- [ ] **跨层故障或连续修复无效时，找出行为第一次偏离预期的位置。** 例如，管理台保存失败时，先在浏览器确认请求是否发出、响应是什么；若响应带有 `traceId`，用 `pnpm logs -- --trace <traceId> --verbose` 查同一次请求。对照请求参数、业务错误码和已有数据库操作记录，选一个能解释现象的原因，并写下什么观察结果能排除它。用最小复现验证，再决定修改哪一层。排障记录应能回答“哪一步开始出错，哪条证据支持这个判断”。[上游做法](https://github.com/obra/superpowers/blob/main/skills/systematic-debugging/SKILL.md)
+
+### 首次验证记录
+
+- **审查。** 两次独立盲审使用同一份构造的分页改动，唯一区别是 `total` 的取值。有缺陷的版本对全部记录计数，审查指出了泄露的字段和影响，并给出跨范围测试建议。改为对可见记录计数后，另一场审查给出可以合并的结论。
+- **回归。** 在 Vite 测试进程内临时启用折叠分支预取。Chromium 中子行仍然隐藏，但首次展示的请求记录多出了根部门 ID，部门树用例在该断言失败。移除变异后，登录准备与同一部门树用例均通过。测试使用模拟 API。
+- **日志。** 用已有开发日志中一条 HTTP 401 的完整 `traceId` 查询，精确核对 JSON 输出只命中该请求，并验证 `--verbose` 输出。此次验证覆盖日志检索；具体故障仍需结合请求和服务端证据判断原因。

@@ -24,7 +24,7 @@ export function prefetchAuditLogsPage(queryClient: QueryClient) {
 }
 
 export function prefetchDepartmentsPage(queryClient: QueryClient) {
-  return queryClient.prefetchQuery(orpc.departments.list.queryOptions({ input: {} }))
+  return queryClient.prefetchQuery(orpc.departments.listLevel.queryOptions({ input: {} }))
 }
 
 export function prefetchDictsPage(queryClient: QueryClient) {

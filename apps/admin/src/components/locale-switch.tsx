@@ -23,7 +23,7 @@ export function LocaleSwitch() {
       <DropdownMenuTrigger
         aria-label={label}
         title={label}
-        render={<Button variant="ghost" size="icon" className="scale-95 rounded-full" />}
+        render={<Button variant="ghost" size="icon" className="rounded-full" />}
       >
         <Languages aria-hidden="true" className="size-[1.2rem]" />
       </DropdownMenuTrigger>

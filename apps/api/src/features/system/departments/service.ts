@@ -10,16 +10,23 @@ import { CurrentActor } from '#shared/request-context'
 import { createRowAccessCheck } from '#shared/scope-plan'
 import {
   type CreateDepartmentInput,
+  type ListDepartmentLevelInput,
   type ListDepartmentsInput,
   type UpdateDepartmentInput,
 } from '@verluma/contract'
 
-import { buildChildAncestors, evaluateDepartmentCreationScope, toDepartment } from './logic.ts'
+import {
+  buildChildAncestors,
+  evaluateDepartmentCreationScope,
+  toDepartment,
+  type DepartmentWithLeader,
+} from './logic.ts'
 import {
   createDepartmentRepo,
   findActiveUserByIdRepo,
   findDepartmentByIdRepo,
   findDepartmentForShareRepo,
+  listDepartmentLevelRepo,
   listDepartmentsRepo,
   softDeleteDepartmentRepo,
   updateDepartmentRepo,
@@ -60,22 +67,32 @@ const assertLeaderUserExists = Effect.fnUntraced(function* (
   })
 })
 
+function createDepartmentListMapper(actor: AuthenticatedUser) {
+  const canView = createRowAccessCheck(actor)
+  return (entry: DepartmentWithLeader) => {
+    const dto = toDepartment(entry)
+    // 组织树可跨数据范围浏览，范围外的负责人信息仍不可见。
+    return canView({ departmentId: dto.id })
+      ? dto
+      : { ...dto, leaderUserId: null, leaderUserName: null }
+  }
+}
+
 export const listDepartments = Effect.fn('departments.list')(function* (
   input: ListDepartmentsInput,
 ) {
   const actor = yield* CurrentActor
   const rows = yield* listDepartmentsRepo(input)
-  const canView = createRowAccessCheck(actor)
-  // 保留完整部门树骨架供 UI 树/选择器使用，但数据范围外的负责人 ID 与姓名必须脱敏，
-  // 防止受限账号通过部门列表批量收集全公司负责人信息。
-  return {
-    items: rows.map((entry) => {
-      const dto = toDepartment(entry)
-      return canView({ departmentId: dto.id })
-        ? dto
-        : { ...dto, leaderUserId: null, leaderUserName: null }
-    }),
-  }
+  return { items: rows.map(createDepartmentListMapper(actor)) }
+})
+
+export const listDepartmentLevel = Effect.fn('departments.listLevel')(function* (
+  input: ListDepartmentLevelInput,
+) {
+  const actor = yield* CurrentActor
+  const rows = yield* listDepartmentLevelRepo(input.parentId)
+  const mapDepartment = createDepartmentListMapper(actor)
+  return { items: rows.map((row) => ({ ...mapDepartment(row), hasChildren: row.hasChildren })) }
 })
 
 export const createDepartment = Effect.fn('departments.create')(function* (

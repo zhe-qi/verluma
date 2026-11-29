@@ -9,7 +9,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { Bell, Pin } from 'lucide-react'
 import { useState } from 'react'
@@ -58,20 +58,30 @@ export function NotificationBell() {
     enabled: isAuthenticated,
   })
 
-  const listQuery = useQuery({
-    ...orpc.notifications.list.queryOptions({
-      input: {
-        page: 1,
+  const listQuery = useInfiniteQuery({
+    ...orpc.notifications.list.infiniteOptions({
+      input: (page: number) => ({
+        page,
         pageSize: 20,
         unreadOnly: unreadOnly ? true : undefined,
-      },
+      }),
+      initialPageParam: 1,
+      getNextPageParam: (lastPage) =>
+        lastPage.pagination.page < lastPage.pagination.totalPages
+          ? lastPage.pagination.page + 1
+          : undefined,
     }),
     enabled: isAuthenticated && open && activeTab === 'messages',
   })
 
-  const noticesQuery = useQuery({
-    ...orpc.notifications.listNotices.queryOptions({
-      input: { page: 1, pageSize: 20 },
+  const noticesQuery = useInfiniteQuery({
+    ...orpc.notifications.listNotices.infiniteOptions({
+      input: (page: number) => ({ page, pageSize: 20 }),
+      initialPageParam: 1,
+      getNextPageParam: (lastPage) =>
+        lastPage.pagination.page < lastPage.pagination.totalPages
+          ? lastPage.pagination.page + 1
+          : undefined,
     }),
     enabled: isAuthenticated && open && activeTab === 'notices',
   })
@@ -80,8 +90,8 @@ export function NotificationBell() {
   const personalUnreadCount = summaryQuery.data?.personalUnreadCount ?? 0
   const noticeUnreadCount = summaryQuery.data?.noticeUnreadCount ?? 0
 
-  const messages = listQuery.data?.items ?? []
-  const notices = noticesQuery.data?.items ?? []
+  const messages = listQuery.data?.pages.flatMap((page) => page.items) ?? []
+  const notices = noticesQuery.data?.pages.flatMap((page) => page.items) ?? []
 
   const tabs: ReadonlyArray<{
     readonly key: InboxTab
@@ -149,7 +159,7 @@ export function NotificationBell() {
           render={<Button type="button" variant="ghost" size="icon" className="relative" />}
           title={m.inbox_center()}
         >
-          <Bell />
+          <Bell className="size-[1.2rem]" />
           <span className="sr-only">{m.inbox_center()}</span>
           {totalUnreadCount > 0 ? (
             <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
@@ -218,7 +228,7 @@ export function NotificationBell() {
                 </Button>
               </div>
 
-              <div className="max-h-96 overflow-y-auto p-1">
+              <div className="flex max-h-96 flex-col gap-1 overflow-y-auto p-1">
                 {listQuery.isLoading ? (
                   <div className="space-y-2 p-1">
                     <Skeleton className="h-16 w-full" />
@@ -270,10 +280,22 @@ export function NotificationBell() {
                     )
                   })
                 )}
+                {listQuery.hasNextPage ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="w-full"
+                    disabled={listQuery.isFetchingNextPage}
+                    onClick={() => void listQuery.fetchNextPage()}
+                  >
+                    {listQuery.isFetchingNextPage ? m.inbox_loading_more() : m.inbox_load_more()}
+                  </Button>
+                ) : null}
               </div>
             </>
           ) : (
-            <div className="max-h-96 overflow-y-auto p-1">
+            <div className="flex max-h-96 flex-col gap-1 overflow-y-auto p-1">
               {noticesQuery.isLoading ? (
                 <div className="space-y-2 p-1">
                   <Skeleton className="h-14 w-full" />
@@ -326,6 +348,18 @@ export function NotificationBell() {
                   )
                 })
               )}
+              {noticesQuery.hasNextPage ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="w-full"
+                  disabled={noticesQuery.isFetchingNextPage}
+                  onClick={() => void noticesQuery.fetchNextPage()}
+                >
+                  {noticesQuery.isFetchingNextPage ? m.inbox_loading_more() : m.inbox_load_more()}
+                </Button>
+              ) : null}
             </div>
           )}
         </PopoverContent>

@@ -80,11 +80,16 @@ function CachedRouteOutlet() {
   const currentKey = matchedPathname ? normalizeTabKey(matchedPathname) : ''
   const currentTitle = currentKey ? resolveTabMeta(currentKey).title : ''
   const currentRouteId = activeChildMatch?.routeId ?? ''
-  const currentHref =
-    normalizeTabKey(location.pathname) === currentKey ? location.href : (matchedPathname ?? '')
+  const locationKey = normalizeTabKey(location.pathname)
+  const currentHref = locationKey === currentKey ? location.href : (matchedPathname ?? '')
 
   useEffect(() => {
     if (!isAuthenticated || !currentRouteId || !currentKey) {
+      return
+    }
+    // 导航提交前 location 可能已先行切换，而 matches 仍停留在旧路由；
+    // 此时若继续把旧路由写回 store，会把用户刚关闭的标签重新加回来。
+    if (locationKey !== currentKey) {
       return
     }
     openTab({
@@ -94,7 +99,7 @@ function CachedRouteOutlet() {
       routeId: currentRouteId,
       pinned: currentKey === '/',
     })
-  }, [isAuthenticated, currentKey, currentRouteId, currentTitle, currentHref, openTab])
+  }, [isAuthenticated, currentKey, currentRouteId, currentTitle, currentHref, locationKey, openTab])
 
   // 首帧导航尚未写入 Zustand 时同步补入渲染列表，避免切换路由出现一帧闪烁；
   // 即使过渡期 currentRouteId 暂为空，也保持已缓存的 <Activity> 树不卸载

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
+import process from 'node:process'
 
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, Context, Effect, Exit, Layer } from 'effect'
@@ -273,6 +274,32 @@ async function createFakeCapRedisServer(): Promise<FakeCapRedisServer> {
 }
 
 describe('infra/captcha.layer（一次性票据原子核销与并发重放拦截）', () => {
+  it.effect('Cap.js 不抢占 SIGTERM/SIGINT，Scope 释放后清除自身进程监听', () =>
+    Effect.gen(function* () {
+      const events = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGQUIT'] as const
+      const original = new Map(events.map((event) => [event, process.listeners(event)] as const))
+      const originalQuitCount = process.listeners('SIGQUIT').length
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Layer.build(
+            CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(
+              Layer.provide(RedisService.layerStub()),
+            ),
+          )
+          for (const event of ['SIGINT', 'SIGTERM'] as const) {
+            assert.deepStrictEqual(process.listeners(event), original.get(event))
+          }
+          assert.strictEqual(process.listeners('SIGQUIT').length, originalQuitCount + 1)
+        }),
+      )
+
+      events.forEach((event) => {
+        assert.deepStrictEqual(process.listeners(event), original.get(event))
+      })
+    }),
+  )
+
   it.effect('内存后端：同一挑战/同一验证 token 并发重放仅各 1 次成功', () =>
     Effect.gen(function* () {
       const captcha = yield* CaptchaService

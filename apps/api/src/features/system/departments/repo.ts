@@ -1,4 +1,5 @@
-import { and, asc, count, eq, isNull, notExists } from 'drizzle-orm'
+import { and, asc, count, eq, exists, isNull, notExists } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { Clock, Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -15,6 +16,7 @@ import {
 import { departments, roleDepartments, roles, users } from '@verluma/db/schema'
 
 const LEADER_JOIN = and(eq(departments.leaderUserId, users.id), isNull(users.deletedAt))
+const childDepartment = alias(departments, 'child_department')
 
 export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepartmentsInput) {
   const db = yield* DbService
@@ -33,6 +35,32 @@ export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepar
       .orderBy(asc(departments.ancestors), asc(departments.sortOrder), asc(departments.id))
     return input.limit ? query.limit(input.limit) : query
   })
+})
+
+export const listDepartmentLevelRepo = Effect.fnUntraced(function* (parentId: string | undefined) {
+  const db = yield* DbService
+  const parentFilter =
+    parentId === undefined ? isNull(departments.parentId) : eq(departments.parentId, parentId)
+
+  return yield* db.use((d) =>
+    d
+      .select({
+        department: departments,
+        leaderUserName: users.name,
+        hasChildren: exists(
+          d
+            .select({ id: childDepartment.id })
+            .from(childDepartment)
+            .where(
+              and(eq(childDepartment.parentId, departments.id), isNull(childDepartment.deletedAt)),
+            ),
+        ).mapWith(Boolean),
+      })
+      .from(departments)
+      .leftJoin(users, LEADER_JOIN)
+      .where(and(isNull(departments.deletedAt), parentFilter))
+      .orderBy(asc(departments.sortOrder), asc(departments.id)),
+  )
 })
 
 export const findDepartmentByIdRepo = Effect.fnUntraced(function* (id: string) {

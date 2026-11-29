@@ -1,3 +1,5 @@
+import process from 'node:process'
+
 import Cap from '@cap.js/server'
 import { Context, Effect, Layer } from 'effect'
 
@@ -206,11 +208,36 @@ export class CaptchaService extends Context.Service<CaptchaService, CaptchaServi
           redis.rawClient === undefined
             ? createMemoryCapBacking()
             : createRedisCapBacking(redis.rawClient)
+        const events = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGQUIT'] as const
+        const originalListeners = events.map((event) => ({
+          event,
+          listeners: new Set(process.listeners(event)),
+        }))
         const cap = new Cap({
           noFSState: true,
           disableAutoCleanup: true,
           storage: createCapStorage(backing),
         })
+        const capListeners = originalListeners.flatMap(({ event, listeners }) =>
+          process
+            .listeners(event)
+            .filter((listener) => !listeners.has(listener))
+            .map((listener) => ({ event, listener })),
+        )
+        // Cap.js 的 SIGINT/SIGTERM 会主动调用 process.exit()，抢先结束 bootstrap 的摘流；
+        // 保留其 SIGQUIT 语义，但在 Scope 释放时移除所有剩余监听，避免持有 Redis 闭包。
+        for (const { event, listener } of capListeners) {
+          if (event === 'SIGINT' || event === 'SIGTERM') {
+            process.removeListener(event, listener)
+          }
+        }
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const { event, listener } of capListeners) {
+              process.removeListener(event, listener)
+            }
+          }),
+        )
 
         const createChallenge = Effect.fnUntraced(function* (_scene?: string) {
           const result = yield* Effect.tryPromise({

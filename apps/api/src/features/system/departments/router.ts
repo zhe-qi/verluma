@@ -4,7 +4,13 @@ import { implement } from '@orpc/server'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
-import { createDepartment, listDepartments, removeDepartment, updateDepartment } from './service.ts'
+import {
+  createDepartment,
+  listDepartmentLevel,
+  listDepartments,
+  removeDepartment,
+  updateDepartment,
+} from './service.ts'
 
 const admDepartments = implement(adminContract.departments)
   .$context<AppRouterContext>()
@@ -14,6 +20,11 @@ export const departmentsAdminRouter = admDepartments.router({
   list: admDepartments.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listDepartments(input)
+    }),
+  ),
+  listLevel: admDepartments.listLevel.handler(
+    handlerGen(function* ({ input }) {
+      return yield* listDepartmentLevel(input)
     }),
   ),
   create: admDepartments.create.handler(

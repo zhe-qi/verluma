@@ -6,6 +6,8 @@ import {
   CreateDepartmentInputSchema,
   DepartmentIdInputSchema,
   DepartmentSchema,
+  ListDepartmentLevelInputSchema,
+  ListDepartmentLevelOutputSchema,
   ListDepartmentsInputSchema,
   ListDepartmentsOutputSchema,
   UpdateDepartmentInputSchema,
@@ -26,6 +28,18 @@ export const adminDepartmentsContract = {
     )
     .input(ListDepartmentsInputSchema)
     .output(ListDepartmentsOutputSchema),
+
+  listLevel: adminProcedure('department:read')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/departments/level',
+        summary: '查询顶级部门或指定部门的直属子部门',
+        tags: ['组织架构'],
+      }),
+    )
+    .input(ListDepartmentLevelInputSchema)
+    .output(ListDepartmentLevelOutputSchema),
 
   create: adminProcedure('department:write')
     .errors(departmentWriteErrors)

@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 
+import { assert, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -12,10 +13,10 @@ import { type AppError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { departments } from '@verluma/db/schema'
-import { seedDatabase } from '@verluma/db/seed'
+import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { findDepartmentForShareRepo } from './repo.ts'
-import { createDepartment } from './service.ts'
+import { createDepartment, listDepartmentLevel } from './service.ts'
 
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 
@@ -59,7 +60,7 @@ async function runCreateDepartment(harness: PgliteTestHarness, parentId: string)
   )
 }
 
-describe('departments.create 父部门行锁与软删除竞态', () => {
+describe('组织部门服务', () => {
   let harness: PgliteTestHarness
 
   beforeAll(async () => {
@@ -70,6 +71,64 @@ describe('departments.create 父部门行锁与软删除竞态', () => {
   afterAll(async () => {
     await harness.close()
   })
+
+  it.effect('按层查询直属部门，忽略已删除子部门并遵守负责人信息的数据范围', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const { deptHq, deptRd, deptRdBackend, deptRdFrontend, deptRdQa } = SEED_IDS
+      const deletedAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      yield* db.use((d) =>
+        d.insert(departments).values({
+          parentId: deptRdBackend,
+          code: 'DELETED_CHILD',
+          name: '已删除的子部门',
+          ancestors: `/${deptHq}/${deptRd}/${deptRdBackend}`,
+          status: 'active',
+          deletedAt,
+        }),
+      )
+
+      const roots = yield* listDepartmentLevel({})
+      assert.deepEqual(
+        roots.items.map(({ id, hasChildren, leaderUserId }) => [id, hasChildren, leaderUserId]),
+        [[deptHq, true, SEED_IDS.userSuperAdmin]],
+      )
+
+      const level = yield* listDepartmentLevel({ parentId: deptHq })
+      assert.isTrue(level.items.every((item) => item.parentId === deptHq))
+      assert.isTrue(level.items.find((item) => item.id === deptRd)?.hasChildren)
+
+      const groups = yield* listDepartmentLevel({ parentId: deptRd })
+      assert.deepEqual(
+        groups.items.map(({ id, hasChildren }) => [id, hasChildren]),
+        [
+          [deptRdBackend, false],
+          [deptRdFrontend, false],
+          [deptRdQa, false],
+        ],
+      )
+      const deletedChildren = yield* listDepartmentLevel({ parentId: deptRdBackend })
+      assert.isEmpty(deletedChildren.items)
+
+      const restrictedRoots = yield* listDepartmentLevel({}).pipe(
+        Effect.provideService(CurrentActor, {
+          ...makeActor(),
+          isSuperAdmin: false,
+          dataScope: 'DEPT_ONLY',
+          departmentId: deptRd,
+        }),
+      )
+      assert.deepEqual(
+        restrictedRoots.items.map(({ id, hasChildren, leaderUserId, leaderUserName }) => [
+          id,
+          hasChildren,
+          leaderUserId,
+          leaderUserName,
+        ]),
+        [[deptHq, true, null, null]],
+      )
+    }).pipe(Effect.provide(harness.dbLayer), Effect.provideService(CurrentActor, makeActor())),
+  )
 
   it('父部门不存在时在事务内显式返回 NOT_FOUND', async () => {
     const exit = await runCreateDepartment(harness, randomUUID())

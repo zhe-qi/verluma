@@ -123,10 +123,10 @@ export function SettingsWorkspace({
                       aria-current={active ? 'page' : undefined}
                       onClick={() => setQuery('')}
                       className={cn(
-                        'hover:bg-accent focus-visible:ring-ring flex min-h-9 items-center gap-2.5 rounded-lg px-3 py-2 text-sm outline-none focus-visible:ring-2',
+                        'focus-visible:ring-ring flex min-h-9 items-center gap-2.5 rounded-lg px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2',
                         active
-                          ? 'bg-accent text-accent-foreground font-semibold'
-                          : 'text-muted-foreground',
+                          ? 'bg-sidebar-active text-sidebar-active-foreground hover:bg-sidebar-active font-semibold'
+                          : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
                       )}
                     >
                       <Icon aria-hidden="true" className="size-4 shrink-0" />

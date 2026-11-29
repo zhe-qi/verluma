@@ -21,10 +21,14 @@ export function AdminHeader({ fixed = true, children }: AdminHeaderProps) {
         {children}
         <div className="ms-auto flex items-center gap-1.5 sm:gap-3">
           <Search />
-          <NotificationBell />
+          <div className="ms-1.5">
+            <NotificationBell />
+          </div>
           <LocaleSwitch />
           <ThemeSwitch />
-          <ProfileDropdown />
+          <div className="ms-1.5">
+            <ProfileDropdown />
+          </div>
         </div>
       </Header>
       <TabBar />

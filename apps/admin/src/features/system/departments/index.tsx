@@ -28,19 +28,34 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query'
 import {
   getCoreRowModel,
   getExpandedRowModel,
   useReactTable,
   type ColumnDef,
+  type ExpandedState,
+  type Row,
 } from '@tanstack/react-table'
 import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { CreateDepartmentInputSchema, RecordStatusSchema, type Department } from '@verluma/contract'
+import {
+  CreateDepartmentInputSchema,
+  RecordStatusSchema,
+  type Department,
+  type DepartmentTreeItem,
+  type ListDepartmentLevelOutput,
+} from '@verluma/contract'
 
 const ROOT_PARENT_VALUE = '__root__'
 const NONE_LEADER_VALUE = '__none__'
@@ -58,7 +73,27 @@ const deptFormSchema = CreateDepartmentInputSchema.pick({
 type DeptFormValues = z.infer<typeof deptFormSchema>
 
 /** 树节点：在原部门数据上挂 `subRows` 供 TanStack 折叠使用。 */
-type DepartmentNode = Department & { subRows?: DepartmentNode[] }
+type DepartmentNode = Department & { hasChildren?: boolean; subRows?: DepartmentNode[] }
+
+function combineDepartmentBranches(results: UseQueryResult<ListDepartmentLevelOutput>[]) {
+  return results.map(({ data, isError, isFetching, isPending, refetch }) => ({
+    items: data?.items ?? EMPTY_ARRAY,
+    isError,
+    isFetching,
+    isPending,
+    refetch,
+  }))
+}
+
+function buildLoadedDepartmentTree(
+  items: DepartmentTreeItem[],
+  branches: ReadonlyMap<string, ReturnType<typeof combineDepartmentBranches>[number]>,
+): DepartmentNode[] {
+  return items.map((item) => {
+    const branch = item.hasChildren ? branches.get(item.id) : undefined
+    return branch ? { ...item, subRows: buildLoadedDepartmentTree(branch.items, branches) } : item
+  })
+}
 
 /**
  * 将平铺部门列表按 `parentId` 归组成树。
@@ -91,6 +126,10 @@ export function DepartmentsPage() {
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadUsers = evaluateUserPermission(currentUser, 'user:read')
   const [keyword, setKeyword] = useState('')
+  const searchKeyword = keyword.trim()
+  const isSearching = searchKeyword.length > 0
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [searchExpanded, setSearchExpanded] = useState<ExpandedState>(true)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDept, setEditingDept] = useState<Department | null>(null)
   const [deletingDept, setDeletingDept] = useState<Department | null>(null)
@@ -102,12 +141,55 @@ export function DepartmentsPage() {
   const debouncedParentSearch = useDebouncedValue(parentSearch.trim(), 250)
   const [parentFallback, setParentFallback] = useState('')
 
-  const listQuery = useQuery({
-    ...orpc.departments.list.queryOptions({
-      input: { keyword: keyword || undefined },
-    }),
+  const rootsQuery = useQuery({
+    ...orpc.departments.listLevel.queryOptions({ input: {} }),
+    enabled: !isSearching,
+  })
+  const searchQuery = useQuery({
+    ...orpc.departments.list.queryOptions({ input: { keyword: searchKeyword } }),
+    enabled: isSearching,
     placeholderData: keepPreviousData,
   })
+  const listQuery = isSearching ? searchQuery : rootsQuery
+  // 折叠时解除子部门查询订阅，缓存仍可供下次展开复用。
+  const parentIds = useMemo(() => Object.keys(expanded), [expanded])
+  const branches = useQueries({
+    queries: parentIds.map((parentId) =>
+      orpc.departments.listLevel.queryOptions({ input: { parentId } }),
+    ),
+    combine: combineDepartmentBranches,
+  })
+  const branchesByParent = useMemo(
+    () => new Map(parentIds.map((parentId, index) => [parentId, branches[index]])),
+    [branches, parentIds],
+  )
+
+  function changeKeyword(value: string) {
+    setKeyword(value)
+    if (Boolean(value.trim()) !== isSearching) {
+      setExpanded({})
+      setSearchExpanded(true)
+    }
+  }
+
+  function toggleBranch(row: Row<DepartmentNode>) {
+    setExpanded((current) => {
+      if (!current[row.id]) {
+        return { ...current, [row.id]: true }
+      }
+      const next = { ...current }
+      delete next[row.id]
+      for (const descendant of row.getLeafRows()) {
+        delete next[descendant.id]
+      }
+      return next
+    })
+  }
+
+  function invalidateDepartmentLists() {
+    void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
+    void queryClient.invalidateQueries({ queryKey: orpc.departments.listLevel.key() })
+  }
 
   // 上级部门候选必须独立于列表页搜索词，否则会被列表筛选污染；限制首屏条数并支持服务端搜索。
   const parentDepartmentsQuery = useQuery({
@@ -221,7 +303,7 @@ export function DepartmentsPage() {
     onSuccess: () => {
       toast.success(editingDept ? m.departments_updated() : m.departments_created())
       setDialogOpen(false)
-      void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
+      invalidateDepartmentLists()
     },
     onError: (err) => applyServerError(err, form),
   })
@@ -231,7 +313,7 @@ export function DepartmentsPage() {
     onSuccess: () => {
       toast.success(m.departments_deleted())
       setDeletingDept(null)
-      void queryClient.invalidateQueries({ queryKey: orpc.departments.list.key() })
+      invalidateDepartmentLists()
     },
     onError: (err) => applyServerError(err),
   })
@@ -241,24 +323,47 @@ export function DepartmentsPage() {
       accessorKey: 'name',
       header: m.departments_col_name(),
       meta: { className: 'min-w-56' },
-      cell: ({ row }) => (
-        <div className="flex items-center gap-1" style={{ paddingLeft: `${row.depth * 18}px` }}>
-          {row.getCanExpand() ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground"
-              aria-label={row.getIsExpanded() ? m.departments_collapse() : m.departments_expand()}
-              onClick={row.getToggleExpandedHandler()}
-            >
-              {row.getIsExpanded() ? <ChevronDown /> : <ChevronRight />}
-            </Button>
-          ) : (
-            <span className="size-6" aria-hidden />
-          )}
-          <span className="font-medium">{displayDepartmentName(row.original)}</span>
-        </div>
-      ),
+      cell: ({ row }) => {
+        const branch =
+          !isSearching && row.getIsExpanded() && row.original.hasChildren
+            ? branchesByParent.get(row.id)
+            : undefined
+        return (
+          <div className="flex items-center gap-1" style={{ paddingLeft: `${row.depth * 18}px` }}>
+            {row.getCanExpand() ? (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="text-muted-foreground"
+                aria-label={row.getIsExpanded() ? m.departments_collapse() : m.departments_expand()}
+                aria-expanded={row.getIsExpanded()}
+                onClick={isSearching ? row.getToggleExpandedHandler() : () => toggleBranch(row)}
+              >
+                {row.getIsExpanded() ? <ChevronDown /> : <ChevronRight />}
+              </Button>
+            ) : (
+              <span className="size-6" aria-hidden />
+            )}
+            <span className="font-medium">{displayDepartmentName(row.original)}</span>
+            {branch?.isPending && (
+              <span role="status" className="text-muted-foreground text-xs">
+                {m.common_loading()}
+              </span>
+            )}
+            {branch?.isError && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={branch.isFetching}
+                onClick={() => void branch.refetch()}
+              >
+                {m.departments_retry_children()}
+              </Button>
+            )}
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'code',
@@ -319,18 +424,27 @@ export function DepartmentsPage() {
     },
   ]
 
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const rootItems = rootsQuery.data?.items ?? EMPTY_ARRAY
+  const searchItems = searchQuery.data?.items ?? EMPTY_ARRAY
   // TanStack Table 依赖 `data` 引用判断行模型是否失效；若每次 render 都新建树数组会触发
   // autoResetPageIndex 的 setState → 重渲染死循环，故此处显式缓存稳定引用。
-  const treeData = useMemo(() => buildDepartmentTree(items), [items])
+  const treeData = useMemo(
+    () =>
+      isSearching
+        ? buildDepartmentTree(searchItems)
+        : buildLoadedDepartmentTree(rootItems, branchesByParent),
+    [isSearching, searchItems, rootItems, branchesByParent],
+  )
   const table = useReactTable({
     data: treeData,
     columns,
     getSubRows: (row) => row.subRows,
+    getRowCanExpand: (row) => row.original.hasChildren ?? Boolean(row.subRows.length),
     getRowId: (row) => row.id,
     getCoreRowModel: getCoreRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
-    initialState: { expanded: true },
+    state: { expanded: isSearching ? searchExpanded : expanded },
+    onExpandedChange: setSearchExpanded,
   })
 
   const parentDepartments = parentDepartmentsQuery.data?.items ?? EMPTY_ARRAY
@@ -375,7 +489,7 @@ export function DepartmentsPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={(value) => setKeyword(value)}
+            onChange={changeKeyword}
             placeholder={m.departments_search_placeholder()}
           />
         }
@@ -383,7 +497,7 @@ export function DepartmentsPage() {
         isRefreshing={listQuery.isFetching && !listQuery.isLoading}
         isError={listQuery.isError}
         onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        isEmpty={!listQuery.isLoading && treeData.length === 0}
       >
         <DataTable table={table} />
       </ListPageShell>
