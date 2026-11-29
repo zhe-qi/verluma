@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, lt, notInArray, or, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, lt, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { Clock, Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -15,6 +15,7 @@ import {
   type CreateParamInput,
   type ListParamsCursorInput,
   type ListParamsInput,
+  type PublicParamsInput,
   type UpdateParamInput,
 } from '@verluma/contract'
 import { params } from '@verluma/db/schema'
@@ -43,19 +44,25 @@ const PARAM_CURSOR_SORT_COLUMNS = {
   createdAt: params.createdAt,
 } as const
 
-export const listPublicParamsRepo = Effect.fnUntraced(function* () {
+export const listPublicParamsRepo = Effect.fnUntraced(function* (input: PublicParamsInput) {
   const db = yield* DbService
-  return yield* db.use((d) =>
-    d
+  return yield* db.use((d) => {
+    const query = d
       .select({
         key: params.key,
         value: params.value,
         valueType: params.valueType,
       })
       .from(params)
-      .where(eq(params.isPublic, true))
-      .orderBy(asc(params.key)),
-  )
+      .where(
+        and(
+          sql`${params.isPublic}`,
+          input.cursor === undefined ? undefined : gt(params.key, input.cursor),
+        ),
+      )
+      .orderBy(asc(params.key))
+    return input.limit === undefined ? query : query.limit(input.limit + 1)
+  })
 })
 
 export const listParamsOffsetRepo = Effect.fnUntraced(function* (input: ListParamsInput) {

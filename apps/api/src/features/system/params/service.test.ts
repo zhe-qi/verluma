@@ -9,7 +9,7 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { params } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
-import { getPublicStartupParams, removeParam, updateParam } from './service.ts'
+import { getPublicStartupParams, listPublicParams, removeParam, updateParam } from './service.ts'
 
 const actor: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
@@ -55,9 +55,33 @@ describe('系统参数 PATCH 行锁回归', () => {
           assert.deepEqual(yield* getPublicStartupParams(), { siteName: null })
           yield* updateParam({ id: param!.id, isPublic: true, value: ' 新站名 ' })
           assert.deepEqual(yield* getPublicStartupParams(), { siteName: '新站名' })
+          assert.include(
+            (yield* listPublicParams()).items.map((item) => item.key),
+            'sys.site_name',
+          )
+          yield* db.use((d) =>
+            d.insert(params).values({
+              key: 'app.title',
+              name: '应用标题',
+              value: '首页',
+              isPublic: true,
+            }),
+          )
+          const first = yield* listPublicParams({ limit: 1 })
+          assert.equal(first.nextCursor, 'app.title')
+          const next = yield* listPublicParams({ limit: 1, cursor: first.nextCursor })
+          assert.deepEqual(
+            next.items.map((item) => item.key),
+            ['sys.site_name'],
+          )
+          assert.isUndefined(next.nextCursor)
           const error = yield* Effect.flip(updateParam({ id: param!.id, value: '   ' }))
           assert.propertyVal(error, 'code', 'INVALID_PARAM_VALUE')
           yield* updateParam({ id: param!.id, isPublic: false })
+          assert.notInclude(
+            (yield* listPublicParams()).items.map((item) => item.key),
+            'sys.site_name',
+          )
           assert.deepEqual(yield* getPublicStartupParams(), { siteName: null })
         }),
       )

@@ -116,7 +116,24 @@ export const UpdateParamInputSchema = z
   })
 export type UpdateParamInput = z.infer<typeof UpdateParamInputSchema>
 
+export const PublicParamsInputSchema = z
+  .object({
+    limit: z
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .meta({ description: '每页条数，省略时返回全部公开参数' }),
+    cursor: paramFields.key.optional().meta({ description: '上页返回的参数键，配合 limit 续查' }),
+  })
+  .refine((input) => input.cursor === undefined || input.limit !== undefined, {
+    message: '使用游标时必须指定每页条数',
+    path: ['limit'],
+  })
+export type PublicParamsInput = z.infer<typeof PublicParamsInputSchema>
+
 export const PublicParamsOutputSchema = z.object({
   items: z.array(PublicParamSchema).meta({ description: '公开参数列表' }),
+  nextCursor: paramFields.key.optional().meta({ description: '还有更多公开参数时返回下一页游标' }),
 })
 export type PublicParamsOutput = z.infer<typeof PublicParamsOutputSchema>

@@ -54,7 +54,11 @@ export const listAuditLogsRepo = Effect.fnUntraced(function* (
     d
       .select({
         row: auditLogs,
-        totalCount: windowTotalCountSql(),
+        // 全站按时间翻页时可分别走计数索引和时间索引，避免窗口函数先缓存全部日志快照。
+        totalCount:
+          whereClause === undefined && orderCol === auditLogs.createdAt
+            ? d.$count(auditLogs)
+            : windowTotalCountSql(),
       })
       .from(auditLogs)
       .where(whereClause)
@@ -103,7 +107,11 @@ export const listLoginLogsRepo = Effect.fnUntraced(function* (
     d
       .select({
         row: loginLogs,
-        totalCount: windowTotalCountSql(),
+        // 存在筛选或数据范围时只求值一次谓词，保留同一快照中的精确总数。
+        totalCount:
+          whereClause === undefined && orderCol === loginLogs.createdAt
+            ? d.$count(loginLogs)
+            : windowTotalCountSql(),
       })
       .from(loginLogs)
       .where(whereClause)

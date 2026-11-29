@@ -1,4 +1,4 @@
-import { and, asc, count, eq, exists, isNull, notExists } from 'drizzle-orm'
+import { and, asc, count, eq, exists, isNull, notExists, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { Clock, Effect } from 'effect'
 
@@ -25,6 +25,10 @@ export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepar
     isNull(departments.deletedAt),
     input.status ? eq(departments.status, input.status) : undefined,
     keywordFilter(input.keyword, [departments.code, departments.name]),
+    input.cursor
+      ? sql`(${departments.ancestors}, ${departments.sortOrder}, ${departments.id})
+          > (${input.cursor.ancestors}, ${input.cursor.sortOrder}, ${input.cursor.id}::uuid)`
+      : undefined,
   )
   return yield* db.use((d) => {
     const query = d
@@ -33,7 +37,7 @@ export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepar
       .leftJoin(users, LEADER_JOIN)
       .where(whereClause)
       .orderBy(asc(departments.ancestors), asc(departments.sortOrder), asc(departments.id))
-    return input.limit ? query.limit(input.limit) : query
+    return input.limit === undefined ? query : query.limit(input.limit + 1)
   })
 })
 

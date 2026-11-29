@@ -83,7 +83,13 @@ export const listDepartments = Effect.fn('departments.list')(function* (
 ) {
   const actor = yield* CurrentActor
   const rows = yield* listDepartmentsRepo(input)
-  return { items: rows.map(createDepartmentListMapper(actor)) }
+  const mapDepartment = createDepartmentListMapper(actor)
+  if (input.limit !== undefined && rows.length > input.limit) {
+    const items = rows.slice(0, input.limit).map(mapDepartment)
+    const { ancestors, sortOrder, id } = items[items.length - 1]!
+    return { items, nextCursor: { ancestors, sortOrder, id } }
+  }
+  return { items: rows.map(mapDepartment) }
 })
 
 export const listDepartmentLevel = Effect.fn('departments.listLevel')(function* (

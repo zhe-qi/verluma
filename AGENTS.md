@@ -32,6 +32,10 @@ apps/admin           # React 19 + Vite 8 + Base UI (@base-ui/react) + @orpc/tans
 
 11. **语义化 DU 消费端**：当 `repo.ts` / `logic.ts` 返回有限状态集（如 `deleted | missing | has_children | has_members`）时，`service.ts` 一律用 `match(x).with(...).exhaustive()` 映射 `ERROR_CATALOG`；严禁对同一判别字段（`status` / `kind` / `state`）写连续 `if` 瀑布——`if` 缺省会静默落到成功分支，已由 `verluma/no-discriminant-if-chain` 机械拦截。
 
+12. **关联与查询**：跨表引用需要保证目标存在时，默认使用物理外键并明确删除行为。按用例显式校验软删除状态、启停状态和数据权限。嵌套读取或适配器需要关系元数据时，优先复用已有的 `defineRelations` 声明，按需新增。分页或聚合涉及一对多、多对多关联时，先明确分页和统计单位，并验证同一主记录关联多条记录时的结果。
+
+13. **查询成本**：沿一次用户操作从页面预取追到实际 SQL。列表按页取，树按层取，逐行加载关联时优先批量查询。写后回读或重复聚合前，核对能否在相同权限、事务和时效要求下复用已有结果。修复多余请求时验证请求范围，修复重复 SQL 时验证查询次数，优化大表扫描时对比代表性数据上的执行计划。示例见[查询成本回归](docs/ai-workflow.md#查询成本回归)。
+
 ## 上游 Skill 冲突覆盖（项目规则优先）
 
 上游官方 Skill 位于 `.agents/skills/`（引入 `drizzle-kit` 与 `hatchet` 后按步骤同步安装对应 Skill）：

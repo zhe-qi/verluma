@@ -12,6 +12,7 @@ import {
   type CreateParamInput,
   type ListParamsCursorInput,
   type ListParamsInput,
+  type PublicParamsInput,
   type UpdateParamInput,
 } from '@verluma/contract'
 
@@ -34,8 +35,14 @@ import {
   updateParamRepo,
 } from './repo.ts'
 
-export const listPublicParams = Effect.fn('params.listPublic')(function* () {
-  const rows = yield* listPublicParamsRepo()
+export const listPublicParams = Effect.fn('params.listPublic')(function* (
+  input: PublicParamsInput = {},
+) {
+  const rows = yield* listPublicParamsRepo(input)
+  if (input.limit !== undefined && rows.length > input.limit) {
+    const items = rows.slice(0, input.limit).map(toClientParam)
+    return { items, nextCursor: items[items.length - 1]!.key }
+  }
   return { items: rows.map(toClientParam) }
 })
 

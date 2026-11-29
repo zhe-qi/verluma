@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getColumns, inArray, isNull, or, sql } from 'drizzle-orm'
 import { Clock, Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -323,10 +323,40 @@ export const updateUserRepo = Effect.fnUntraced(function* (
   const whereClause = options?.allowSuperAdminTarget
     ? and(eq(users.id, input.id), isNull(users.deletedAt))
     : and(eq(users.id, input.id), eq(users.isSuperAdmin, false), isNull(users.deletedAt))
-  const rows = yield* db.use((d) =>
-    d.update(users).set(patch).where(whereClause).returning({ id: users.id }),
-  )
-  return rows[0] ?? null
+  // 直接使用写入后的用户行，部门和启用角色在同一条语句内组成返回值与审计快照。
+  const rows = yield* db.use((d) => {
+    const updated = d
+      .$with('updated_user')
+      .as(d.update(users).set(patch).where(whereClause).returning())
+    return d
+      .with(updated)
+      .select({
+        user: getColumns(updated),
+        departmentCode: departments.code,
+        departmentName: departments.name,
+        binding: { roleId: roles.id, roleCode: roles.code },
+      })
+      .from(updated)
+      .leftJoin(
+        departments,
+        and(eq(updated.departmentId, departments.id), isNull(departments.deletedAt)),
+      )
+      .leftJoin(userRoles, eq(userRoles.userId, updated.id))
+      .leftJoin(
+        roles,
+        and(eq(roles.id, userRoles.roleId), eq(roles.status, 'active'), isNull(roles.deletedAt)),
+      )
+  })
+  const first = rows[0]
+  if (!first) {
+    return null
+  }
+  return {
+    user: toDomainUser(first.user),
+    departmentCode: first.departmentCode,
+    departmentName: first.departmentName,
+    roleBindings: rows.flatMap(({ binding }) => (binding ? [binding] : [])),
+  }
 })
 
 export const deleteUserSessionsRepo = Effect.fnUntraced(function* (userId: string) {

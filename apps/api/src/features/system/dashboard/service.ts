@@ -1,8 +1,9 @@
 import { Clock, Effect } from 'effect'
 
+import { RedisService } from '#infra/redis.layer'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
-import { type DashboardOverviewInput } from '@verluma/contract'
+import { DashboardOpsStatsOutputSchema, type DashboardOverviewInput } from '@verluma/contract'
 
 import {
   buildDashboardAuditStats,
@@ -27,19 +28,16 @@ import {
   listRecentPublishedNoticesRepo,
 } from './repo.ts'
 
-const getLogStats = Effect.fnUntraced(function* (scope: DataScopePlan, window: DashboardWindow) {
-  return yield* Effect.all(
-    {
-      auditBucketRows: getAuditBucketCountsRepo(scope, window),
-      auditTopModules: getAuditTopModulesRepo(scope, window),
-      loginBucketRows: getLoginBucketStatsRepo(scope, window),
-      clientChannelRows: getLoginClientDistributionRepo(scope, window),
-      recentAuditRows: listRecentAuditRowsRepo(scope, RECENT_ACTIVITY_LIMIT),
-      recentFailedLoginRows: listRecentFailedLoginRowsRepo(scope, RECENT_ACTIVITY_LIMIT),
-    },
-    { concurrency: 5 },
-  )
-})
+function logStatQueries(scope: DataScopePlan, window: DashboardWindow) {
+  return {
+    auditBucketRows: getAuditBucketCountsRepo(scope, window),
+    auditTopModules: getAuditTopModulesRepo(scope, window),
+    loginBucketRows: getLoginBucketStatsRepo(scope, window),
+    clientChannelRows: getLoginClientDistributionRepo(scope, window),
+    recentAuditRows: listRecentAuditRowsRepo(scope, RECENT_ACTIVITY_LIMIT),
+    recentFailedLoginRows: listRecentFailedLoginRowsRepo(scope, RECENT_ACTIVITY_LIMIT),
+  }
+}
 
 export const getDashboardOverview = Effect.fn('dashboard.overview')(function* (
   input: DashboardOverviewInput,
@@ -47,16 +45,21 @@ export const getDashboardOverview = Effect.fn('dashboard.overview')(function* (
   const actor = yield* CurrentActor
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)
-  const stats = yield* getLogStats({ kind: 'SELF', ownerId: actor.id }, window)
-  const recentNotices = yield* listRecentPublishedNoticesRepo(
+  const stats = yield* Effect.all(
     {
-      userId: actor.id,
-      departmentId: actor.departmentId,
-      roleIds: actor.roles.map((role) => role.id),
+      ...logStatQueries({ kind: 'SELF', ownerId: actor.id }, window),
+      recentNotices: listRecentPublishedNoticesRepo(
+        {
+          userId: actor.id,
+          departmentId: actor.departmentId,
+          roleIds: actor.roles.map((role) => role.id),
+        },
+        RECENT_ACTIVITY_LIMIT,
+      ),
     },
-    RECENT_ACTIVITY_LIMIT,
+    { concurrency: 5 },
   )
-  return buildDashboardOverview({ window, ...stats, recentNotices })
+  return buildDashboardOverview({ window, ...stats })
 })
 
 export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function* (
@@ -66,9 +69,12 @@ export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function
   const scope = resolveDataScope(actor)
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)
-  const stats = yield* getLogStats(scope, window)
-  const [activeUserCounts, currentBucketUsers] = yield* Effect.all(
-    [getActiveUserCountsRepo(scope, window), getActiveUserBucketCountsRepo(scope, window)],
+  const { activeUserCounts, currentBucketUsers, ...stats } = yield* Effect.all(
+    {
+      ...logStatQueries(scope, window),
+      activeUserCounts: getActiveUserCountsRepo(scope, window),
+      currentBucketUsers: getActiveUserBucketCountsRepo(scope, window),
+    },
     { concurrency: 5 },
   )
   return buildDashboardAuditStats({
@@ -78,9 +84,7 @@ export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function
   })
 })
 
-export const getDashboardOpsStats = Effect.fn('dashboard.opsStats')(function* (
-  input: DashboardOverviewInput,
-) {
+const loadDashboardOpsStats = Effect.fnUntraced(function* (input: DashboardOverviewInput) {
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)
   const stats = yield* Effect.all(
@@ -92,4 +96,21 @@ export const getDashboardOpsStats = Effect.fn('dashboard.opsStats')(function* (
     { concurrency: 5 },
   )
   return buildDashboardOpsStats({ window, ...stats })
+})
+
+export const getDashboardOpsStats = Effect.fn('dashboard.opsStats')(function* (
+  input: DashboardOverviewInput,
+) {
+  const redis = yield* RedisService
+  // 只有全站运维指标共享缓存。Redis 写入失败时复用本次已完成的查询，避免重复聚合。
+  const load = yield* Effect.cached(loadDashboardOpsStats(input))
+  const snapshot = yield* redis
+    .getOrSetJson(
+      `dashboard:ops:v1:${input.range}`,
+      DashboardOpsStatsOutputSchema,
+      { ttlSeconds: 15 },
+      load,
+    )
+    .pipe(Effect.catch(() => load))
+  return snapshot ?? (yield* load)
 })

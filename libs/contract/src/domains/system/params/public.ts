@@ -1,6 +1,10 @@
 import { contractRoute, publicProcedure } from '#core/meta'
 
-import { PublicParamsOutputSchema, PublicStartupParamsSchema } from './schema.ts'
+import {
+  PublicParamsInputSchema,
+  PublicParamsOutputSchema,
+  PublicStartupParamsSchema,
+} from './schema.ts'
 
 export const publicParamsContract = {
   startup: publicProcedure
@@ -22,5 +26,6 @@ export const publicParamsContract = {
         tags: ['公开参数'],
       }),
     )
+    .input(PublicParamsInputSchema.optional())
     .output(PublicParamsOutputSchema),
 }

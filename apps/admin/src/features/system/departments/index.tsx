@@ -30,6 +30,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import {
   keepPreviousData,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -55,6 +56,7 @@ import {
   type Department,
   type DepartmentTreeItem,
   type ListDepartmentLevelOutput,
+  type ListDepartmentsInput,
 } from '@verluma/contract'
 
 const ROOT_PARENT_VALUE = '__root__'
@@ -105,12 +107,8 @@ function buildDepartmentTree(items: Department[]): DepartmentNode[] {
     nodeById.set(item.id, { ...item })
   }
   const roots: DepartmentNode[] = []
-  for (const item of items) {
-    const node = nodeById.get(item.id)
-    if (!node) {
-      continue
-    }
-    const parent = item.parentId ? nodeById.get(item.parentId) : undefined
+  for (const node of nodeById.values()) {
+    const parent = node.parentId ? nodeById.get(node.parentId) : undefined
     if (parent) {
       parent.subRows ??= []
       parent.subRows.push(node)
@@ -145,10 +143,17 @@ export function DepartmentsPage() {
     ...orpc.departments.listLevel.queryOptions({ input: {} }),
     enabled: !isSearching,
   })
-  const searchQuery = useQuery({
-    ...orpc.departments.list.queryOptions({ input: { keyword: searchKeyword } }),
+  const searchQuery = useInfiniteQuery({
+    ...orpc.departments.list.infiniteOptions({
+      input: (cursor: ListDepartmentsInput['cursor'] | null) => ({
+        keyword: searchKeyword,
+        limit: 50,
+        cursor: cursor ?? undefined,
+      }),
+      initialPageParam: null,
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+    }),
     enabled: isSearching,
-    placeholderData: keepPreviousData,
   })
   const listQuery = isSearching ? searchQuery : rootsQuery
   // 折叠时解除子部门查询订阅，缓存仍可供下次展开复用。
@@ -425,15 +430,15 @@ export function DepartmentsPage() {
   ]
 
   const rootItems = rootsQuery.data?.items ?? EMPTY_ARRAY
-  const searchItems = searchQuery.data?.items ?? EMPTY_ARRAY
+  const searchPages = searchQuery.data?.pages
   // TanStack Table 依赖 `data` 引用判断行模型是否失效；若每次 render 都新建树数组会触发
   // autoResetPageIndex 的 setState → 重渲染死循环，故此处显式缓存稳定引用。
   const treeData = useMemo(
     () =>
       isSearching
-        ? buildDepartmentTree(searchItems)
+        ? buildDepartmentTree(searchPages?.flatMap((page) => page.items) ?? [])
         : buildLoadedDepartmentTree(rootItems, branchesByParent),
-    [isSearching, searchItems, rootItems, branchesByParent],
+    [isSearching, searchPages, rootItems, branchesByParent],
   )
   const table = useReactTable({
     data: treeData,
@@ -495,11 +500,20 @@ export function DepartmentsPage() {
         }
         isLoading={listQuery.isLoading}
         isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
+        isError={listQuery.isError && !(isSearching && searchQuery.isFetchNextPageError)}
         onRetry={() => void listQuery.refetch()}
         isEmpty={!listQuery.isLoading && treeData.length === 0}
       >
         <DataTable table={table} />
+        {isSearching && searchQuery.hasNextPage && (
+          <Button
+            variant="outline"
+            disabled={searchQuery.isFetching}
+            onClick={() => void searchQuery.fetchNextPage()}
+          >
+            {searchQuery.isFetchNextPageError ? m.common_retry() : m.inbox_load_more()}
+          </Button>
+        )}
       </ListPageShell>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

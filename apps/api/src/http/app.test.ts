@@ -497,6 +497,12 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(publicParamsRes.json()).toEqual({
         items: [{ key: 'sys.site_name', value: 'Verluma 管理平台', valueType: 'string' }],
       })
+      const publicPage = await app.inject({
+        method: 'GET',
+        url: '/api/v1/public/params?limit=1&cursor=sys.site_name',
+      })
+      expect(publicPage.statusCode).toBe(200)
+      expect(publicPage.json()).toEqual({ items: [] })
       const startupParamsRes = await app.inject({
         method: 'POST',
         url: '/api/rpc/public/params/startup',

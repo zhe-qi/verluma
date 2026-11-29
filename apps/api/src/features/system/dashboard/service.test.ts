@@ -6,6 +6,7 @@ import { Clock, Duration, Effect, Layer } from 'effect'
 import { afterAll, beforeAll, beforeEach, describe, expect } from 'vitest'
 
 import { type DbService } from '#infra/db.layer'
+import { RedisService } from '#infra/redis.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
@@ -110,13 +111,14 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
   })
 
   const asActor = <A, E>(
-    effect: Effect.Effect<A, E, DbService | CurrentActor>,
+    effect: Effect.Effect<A, E, DbService | CurrentActor | RedisService>,
     actor: AuthenticatedUser = adminActor,
   ) =>
     effect.pipe(
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
+          RedisService.layerStub(),
           Layer.succeed(CurrentActor, actor),
           Layer.succeed(Clock.Clock, makeFixedClock(NOW_MS)),
         ),
@@ -125,6 +127,23 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
 
   const runOverview = (range: '7d' | '30d' | '90d', actor: AuthenticatedUser = adminActor) =>
     Effect.runPromise(asActor(getDashboardOverview({ range }), actor))
+
+  it.effect('全站运维统计按周期复用快照，过期后按新时间重新统计', () =>
+    asActor(
+      Effect.gen(function* () {
+        const read = (range: '7d' | '30d', atMs: number) =>
+          getDashboardOpsStats({ range }).pipe(
+            Effect.provideService(Clock.Clock, makeFixedClock(atMs)),
+          )
+        const first = yield* read('7d', NOW_MS)
+        assert.deepEqual(yield* read('7d', NOW_MS + 5_000), first)
+        const other = yield* read('30d', NOW_MS + 5_000)
+        assert.equal(other.generatedAt, instantAt(NOW_MS + 5_000).toString())
+        const fresh = yield* read('7d', NOW_MS + 16_000)
+        assert.equal(fresh.generatedAt, instantAt(NOW_MS + 16_000).toString())
+      }),
+    ),
+  )
 
   it('空库在 7d / 30d / 90d 周期下均返回完整零桶与 100% 安全兜底', async () => {
     const cases = [

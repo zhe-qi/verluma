@@ -189,6 +189,50 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     }
   })
 
+  it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async () => {
+    const pg = new PGlite()
+    try {
+      await runMigrations({
+        migrationsDir: realMigrationsDir,
+        client: createPgliteMigrationClient(pg),
+        write: () => undefined,
+      })
+      const db = drizzle({ client: pg })
+
+      const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
+      const [created] = await db
+        .insert(schema.params)
+        .values({
+          key: 'test.updated_at_trigger',
+          name: '触发器前',
+          value: 'v1',
+          createdAt: fixed,
+          updatedAt: fixed,
+        })
+        .returning()
+
+      // UPDATE 未显式改写 updated_at 时，应由触发器推进为当前时间
+      await db
+        .update(schema.params)
+        .set({ name: '触发器后' })
+        .where(eq(schema.params.id, created!.id))
+      const [reloaded] = await db
+        .select()
+        .from(schema.params)
+        .where(eq(schema.params.id, created!.id))
+      expect(reloaded?.updatedAt.equals(fixed)).toBe(false)
+
+      // CHECK 约束拒绝负的 size_bytes（原生 SQL 以校验具体约束名）
+      await expect(
+        pg.query(
+          `INSERT INTO "resources" ("object_key", "original_name", "mime_type", "size_bytes") VALUES ('uploads/negative.bin', 'negative.bin', 'application/octet-stream', -1)`,
+        ),
+      ).rejects.toThrow(/resources_size_bytes_non_negative/)
+    } finally {
+      await pg.close()
+    }
+  })
+
   it('迁移链落地导入导出、登录日志与通知公告索引，且种子幂等纠正 SELF_ONLY 排序', async () => {
     const pg = new PGlite()
     try {

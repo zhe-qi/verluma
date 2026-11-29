@@ -17,7 +17,7 @@ export const authComments = [
     table: 'Better Auth 全局用户表（永不启用租户 RLS）',
     columns: {
       ...extractSchemaComments(AdminUserSchema, {
-        omit: ['departmentName', 'roleIds', 'roleCodes'],
+        omit: ['departmentCode', 'departmentName', 'roleIds', 'roleCodes'],
       }),
       emailVerified: '邮箱是否已验证',
       image: '头像地址',

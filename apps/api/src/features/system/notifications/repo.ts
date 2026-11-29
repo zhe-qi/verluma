@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, isNull } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm'
 import { Clock, Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -7,31 +7,28 @@ import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/s
 import { type ListInboxNoticesInput, type ListNotificationsInput } from '@verluma/contract'
 import { noticeReads, notices, userNotifications, users } from '@verluma/db/schema'
 
-/** 顺序查询个人未读站内信与可见未读公告计数（严禁并发，避免跨 Fiber 事务缺陷） */
+/** 两类未读数使用同一条语句的快照，各自按接收人或公告受众过滤。 */
 export const getUnreadCountsRepo = Effect.fnUntraced(function* (ctx: NoticeVisibilityContext) {
   const db = yield* DbService
 
-  const personalRows = yield* db.use((d) =>
-    d
-      .select({ total: count() })
-      .from(userNotifications)
-      .where(and(eq(userNotifications.recipientId, ctx.userId), isNull(userNotifications.readAt))),
-  )
-
-  const noticeRows = yield* db.use((d) =>
-    d
-      .select({ total: count() })
-      .from(notices)
-      .leftJoin(
-        noticeReads,
-        and(eq(noticeReads.noticeId, notices.id), eq(noticeReads.userId, ctx.userId)),
-      )
-      .where(and(buildVisibleNoticeWhere(ctx), isNull(noticeReads.noticeId))),
-  )
-
+  const [counts] = yield* db.executeRows<{
+    personalUnreadCount: string
+    noticeUnreadCount: string
+  }>(sql`
+    select
+      (select count(*) from ${userNotifications}
+       where ${userNotifications.recipientId} = ${ctx.userId}
+         and ${userNotifications.readAt} is null) as "personalUnreadCount",
+      (select count(*) from ${notices}
+       where ${buildVisibleNoticeWhere(ctx)}
+         and not exists (
+           select 1 from ${noticeReads}
+           where ${noticeReads.noticeId} = ${notices.id} and ${noticeReads.userId} = ${ctx.userId}
+         )) as "noticeUnreadCount"
+  `)
   return {
-    personalUnreadCount: Number(personalRows[0]?.total ?? 0),
-    noticeUnreadCount: Number(noticeRows[0]?.total ?? 0),
+    personalUnreadCount: Number(counts!.personalUnreadCount),
+    noticeUnreadCount: Number(counts!.noticeUnreadCount),
   }
 })
 

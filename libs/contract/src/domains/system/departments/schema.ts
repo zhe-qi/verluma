@@ -35,20 +35,38 @@ export const DepartmentSchema = z.object({
 })
 export type Department = z.infer<typeof DepartmentSchema>
 
-export const ListDepartmentsInputSchema = z.object({
-  keyword: z.string().trim().max(100).optional().meta({ description: '按部门名称或编码模糊搜索' }),
-  status: RecordStatusSchema.optional().meta({ description: '按启停状态筛选' }),
-  limit: z
-    .int()
-    .min(1)
-    .max(100)
-    .optional()
-    .meta({ description: '最多返回条数（供下拉选项等场景使用，不传返回全部）' }),
-})
+const DepartmentCursorSchema = DepartmentSchema.pick({ ancestors: true, sortOrder: true, id: true })
+
+export const ListDepartmentsInputSchema = z
+  .object({
+    keyword: z
+      .string()
+      .trim()
+      .max(100)
+      .optional()
+      .meta({ description: '按部门名称或编码模糊搜索' }),
+    status: RecordStatusSchema.optional().meta({ description: '按启停状态筛选' }),
+    limit: z
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .meta({ description: '最多返回条数（供下拉选项等场景使用，不传返回全部）' }),
+    cursor: DepartmentCursorSchema.optional().meta({
+      description: '上页返回的续查位置，配合 limit 使用',
+    }),
+  })
+  .refine((input) => input.cursor === undefined || input.limit !== undefined, {
+    message: '使用游标时必须指定每页条数',
+    path: ['limit'],
+  })
 export type ListDepartmentsInput = z.infer<typeof ListDepartmentsInputSchema>
 
 export const ListDepartmentsOutputSchema = z.object({
   items: z.array(DepartmentSchema).meta({ description: '部门列表' }),
+  nextCursor: DepartmentCursorSchema.optional().meta({
+    description: '还有更多匹配部门时返回下一页游标',
+  }),
 })
 export type ListDepartmentsOutput = z.infer<typeof ListDepartmentsOutputSchema>
 

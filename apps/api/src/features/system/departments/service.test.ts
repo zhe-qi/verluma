@@ -16,7 +16,7 @@ import { departments } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { findDepartmentForShareRepo } from './repo.ts'
-import { createDepartment, listDepartmentLevel } from './service.ts'
+import { createDepartment, listDepartmentLevel, listDepartments } from './service.ts'
 
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 
@@ -71,6 +71,35 @@ describe('组织部门服务', () => {
   afterAll(async () => {
     await harness.close()
   })
+
+  it.effect('同路径同排序号的搜索结果能逐页取全，末页没有续查游标', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.insert(departments).values(
+              ['A', 'B', 'C', 'D'].map((suffix) => ({
+                code: `PAGE_${suffix}`,
+                name: '分页样本',
+                ancestors: '/',
+                sortOrder: 7,
+              })),
+            ),
+          )
+          const keyword = '分页样本'
+          const first = yield* listDepartments({ keyword, limit: 2 })
+          assert.lengthOf(first.items, 2)
+          assert.isDefined(first.nextCursor)
+          const last = yield* listDepartments({ keyword, limit: 2, cursor: first.nextCursor })
+          assert.lengthOf(last.items, 2)
+          assert.isUndefined(last.nextCursor)
+          const all = yield* listDepartments({ keyword })
+          assert.deepEqual([...first.items, ...last.items], all.items)
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer), Effect.provideService(CurrentActor, makeActor())),
+  )
 
   it.effect('按层查询直属部门，忽略已删除子部门并遵守负责人信息的数据范围', () =>
     Effect.gen(function* () {

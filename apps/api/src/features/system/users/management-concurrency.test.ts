@@ -160,7 +160,12 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               d.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)),
             )
             assert.deepStrictEqual(remaining, [{ id: sessionId }])
-            yield* updateUser({ id: userId, departmentId: deptId })
+            const moved = yield* updateUser({ id: userId, departmentId: deptId })
+            assert.equal(moved.departmentId, deptId)
+            assert.equal(moved.departmentCode, deptId)
+            assert.equal(moved.departmentName, '测试部门')
+            assert.deepStrictEqual(moved.roleIds, [roleB])
+            assert.deepStrictEqual(moved.roleCodes, [roleB])
             yield* updateRole({ id: roleB, permissions: ['audit:read'] })
             const guardedWrites = [
               updateUser({ id: userId, name: '受保护用户' }).pipe(Effect.asVoid),

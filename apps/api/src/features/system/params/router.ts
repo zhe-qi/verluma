@@ -31,8 +31,8 @@ export const paramsPublicRouter = pubParams.router({
     }),
   ),
   list: pubParams.list.handler(
-    handlerGen(function* () {
-      return yield* listPublicParams()
+    handlerGen(function* ({ input }) {
+      return yield* listPublicParams(input)
     }),
   ),
 })

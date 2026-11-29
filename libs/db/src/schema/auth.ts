@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm'
 import {
   boolean,
+  check,
   index,
   integer,
   pgTable,
@@ -78,6 +80,7 @@ export const twoFactors = pgTable(
     lockedUntil: pgDateTimestamp('locked_until'),
   },
   (table) => [
+    check('two_factor_failed_count_non_negative', sql`${table.failedVerificationCount} >= 0`),
     index('two_factor_secret_idx').on(table.secret),
     index('two_factor_user_id_idx').on(table.userId),
   ],
@@ -127,6 +130,7 @@ export const passkeys = pgTable(
     aaguid: text('aaguid'),
   },
   (table) => [
+    check('passkey_counter_non_negative', sql`${table.counter} >= 0`),
     index('passkey_user_id_idx').on(table.userId),
     uniqueIndex('passkey_credential_id_uq').on(table.credentialID),
   ],

@@ -65,11 +65,33 @@ test('部门树只请求已展开的分支，支持全局搜索、分支重试�
     await route.fulfill({ json: { json: { items } } })
   })
   await page.route('**/api/rpc/admin/departments/list', async (route) => {
-    const { json } = route.request().postDataJSON() as { json: { keyword?: string } }
+    const { json } = route.request().postDataJSON() as {
+      json: { keyword?: string; limit?: number; cursor?: { id: string } }
+    }
     searchTerms.push(json.keyword)
     const { hasChildren: _hasChildren, ...hit } = leaf
+    expect(json.limit).toBe(50)
+    const found = json.keyword === leaf.name && !leafDeleted
+    if (json.cursor) {
+      expect(json.cursor.id).toBe(leaf.id)
+      await route.fulfill({
+        json: {
+          json: {
+            items: [{ ...hit, id: '0195b4e2-0000-7000-8000-000000003004', name: '第二页结果' }],
+          },
+        },
+      })
+      return
+    }
     await route.fulfill({
-      json: { json: { items: json.keyword === leaf.name && !leafDeleted ? [hit] : [] } },
+      json: {
+        json: {
+          items: found ? [hit] : [],
+          nextCursor: found
+            ? { id: hit.id, ancestors: hit.ancestors, sortOrder: hit.sortOrder }
+            : undefined,
+        },
+      },
     })
   })
   await page.route('**/api/rpc/admin/departments/remove', async (route) => {
@@ -95,6 +117,10 @@ test('部门树只请求已展开的分支，支持全局搜索、分支重试�
   await page.getByRole('textbox', { name: '搜索部门编码或名称...' }).fill(leaf.name)
   await expect(leafRow).toBeVisible()
   expect(searchTerms).toEqual([leaf.name])
+  await page.getByRole('button', { name: '加载更多' }).click()
+  await expect(page.getByRole('row').filter({ hasText: '第二页结果' })).toBeVisible()
+  await expect(leafRow).toBeVisible()
+  await expect(page.getByRole('button', { name: '加载更多' })).toHaveCount(0)
   expect(requestedParents).toEqual([undefined])
   await page.getByRole('button', { name: '清空搜索' }).click()
   await expect(rootRow).toBeVisible()

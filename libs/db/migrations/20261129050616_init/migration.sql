@@ -5,6 +5,10 @@ CREATE TYPE "idempotency_status" AS ENUM('in_flight', 'succeeded', 'failed');-->
 CREATE TYPE "import_job_status" AS ENUM('pending', 'running', 'succeeded', 'partial_failed', 'failed');--> statement-breakpoint
 CREATE TYPE "login_log_event" AS ENUM('login_success', 'login_failed', 'account_disabled', 'account_locked', 'session_revoked', 'logout');--> statement-breakpoint
 CREATE TYPE "login_log_status" AS ENUM('success', 'failed');--> statement-breakpoint
+CREATE TYPE "notice_status" AS ENUM('draft', 'published', 'revoked');--> statement-breakpoint
+CREATE TYPE "notice_target_scope" AS ENUM('all', 'departments', 'roles');--> statement-breakpoint
+CREATE TYPE "notice_type" AS ENUM('announcement', 'maintenance', 'security');--> statement-breakpoint
+CREATE TYPE "notification_category" AS ENUM('system', 'export', 'import', 'security');--> statement-breakpoint
 CREATE TYPE "param_value_type" AS ENUM('string', 'number', 'boolean', 'json');--> statement-breakpoint
 CREATE TYPE "record_status" AS ENUM('active', 'disabled');--> statement-breakpoint
 CREATE TYPE "resource_upload_status" AS ENUM('pending', 'uploaded');--> statement-breakpoint
@@ -18,12 +22,12 @@ CREATE TABLE "account" (
 	"access_token" text,
 	"refresh_token" text,
 	"id_token" text,
-	"access_token_expires_at" timestamptz,
-	"refresh_token_expires_at" timestamptz,
+	"access_token_expires_at" timestamp with time zone,
+	"refresh_token_expires_at" timestamp with time zone,
 	"scope" text,
 	"password" text,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "passkey" (
@@ -37,12 +41,13 @@ CREATE TABLE "passkey" (
 	"backed_up" boolean NOT NULL,
 	"transports" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"aaguid" text
+	"aaguid" text,
+	CONSTRAINT "passkey_counter_non_negative" CHECK ("counter" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "session" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"expires_at" timestamptz NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
 	"token" text NOT NULL,
 	"ip_address" text,
 	"user_agent" text,
@@ -50,8 +55,8 @@ CREATE TABLE "session" (
 	"device_bound" boolean DEFAULT false NOT NULL,
 	"device_public_key" text,
 	"device_refresh_slot" integer,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "two_factor" (
@@ -61,7 +66,8 @@ CREATE TABLE "two_factor" (
 	"user_id" uuid NOT NULL,
 	"verified" boolean DEFAULT true NOT NULL,
 	"failed_verification_count" integer DEFAULT 0 NOT NULL,
-	"locked_until" timestamptz
+	"locked_until" timestamp with time zone,
+	CONSTRAINT "two_factor_failed_count_non_negative" CHECK ("failed_verification_count" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "user_roles" (
@@ -84,19 +90,58 @@ CREATE TABLE "user" (
 	"is_super_admin" boolean DEFAULT false NOT NULL,
 	"two_factor_enabled" boolean DEFAULT false NOT NULL,
 	"must_change_password" boolean DEFAULT false NOT NULL,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"deleted_by" uuid,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "verification" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"identifier" text NOT NULL,
 	"value" text NOT NULL,
-	"expires_at" timestamptz NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "notice_reads" (
+	"notice_id" uuid,
+	"user_id" uuid,
+	"read_at" timestamptz DEFAULT now() NOT NULL,
+	CONSTRAINT "notice_reads_pk" PRIMARY KEY("notice_id","user_id")
+);
+--> statement-breakpoint
+CREATE TABLE "notices" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL
+	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"deleted_at" timestamptz,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"notice_type" "notice_type" DEFAULT 'announcement'::"notice_type" NOT NULL,
+	"status" "notice_status" DEFAULT 'draft'::"notice_status" NOT NULL,
+	"target_scope" "notice_target_scope" DEFAULT 'all'::"notice_target_scope" NOT NULL,
+	"target_department_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+	"target_role_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+	"is_pinned" boolean DEFAULT false NOT NULL,
+	"published_at" timestamptz,
+	"revoked_at" timestamptz,
+	"publisher_id" uuid
+);
+--> statement-breakpoint
+CREATE TABLE "user_notifications" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamptz DEFAULT now() NOT NULL,
+	"recipient_id" uuid NOT NULL,
+	"category" "notification_category" DEFAULT 'system'::"notification_category" NOT NULL,
+	"title" text NOT NULL,
+	"content" text NOT NULL,
+	"action_url" text,
+	"meta" jsonb,
+	"read_at" timestamptz
 );
 --> statement-breakpoint
 CREATE TABLE "audit_logs" (
@@ -130,7 +175,8 @@ CREATE TABLE "export_jobs" (
 	"resource_id" uuid,
 	"row_count" integer,
 	"error_message" text,
-	"completed_at" timestamptz
+	"completed_at" timestamptz,
+	CONSTRAINT "export_jobs_row_count_non_negative" CHECK ("row_count" IS NULL OR "row_count" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "idempotency_keys" (
@@ -165,7 +211,12 @@ CREATE TABLE "import_jobs" (
 	"failed_rows" integer,
 	"error_resource_id" uuid,
 	"error_message" text,
-	"completed_at" timestamptz
+	"completed_at" timestamptz,
+	CONSTRAINT "import_jobs_rows_non_negative" CHECK (("total_rows" IS NULL OR "total_rows" >= 0)
+        AND ("success_rows" IS NULL OR "success_rows" >= 0)
+        AND ("failed_rows" IS NULL OR "failed_rows" >= 0)),
+	CONSTRAINT "import_jobs_rows_within_total" CHECK ("total_rows" IS NULL
+        OR COALESCE("success_rows", 0) + COALESCE("failed_rows", 0) <= "total_rows")
 );
 --> statement-breakpoint
 CREATE TABLE "login_logs" (
@@ -194,7 +245,8 @@ CREATE TABLE "webhook_events" (
 	"last_error" text,
 	"received_at" timestamptz DEFAULT now() NOT NULL,
 	"processing_started_at" timestamptz,
-	"processed_at" timestamptz
+	"processed_at" timestamptz,
+	CONSTRAINT "webhook_events_attempts_non_negative" CHECK ("attempts" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "departments" (
@@ -299,7 +351,8 @@ CREATE TABLE "resources" (
 	"checksum_sha256" text,
 	"etag" text,
 	"owner_id" uuid,
-	"department_id" uuid
+	"department_id" uuid,
+	CONSTRAINT "resources_size_bytes_non_negative" CHECK ("size_bytes" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "rls_opt_in_records" (
@@ -327,6 +380,11 @@ CREATE INDEX "user_department_id_idx" ON "user" ("department_id");--> statement-
 CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
+CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statement-breakpoint
+CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
+CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("deleted_at" is null);--> statement-breakpoint
+CREATE INDEX "notices_publisher_id_idx" ON "notices" ("publisher_id");--> statement-breakpoint
+CREATE INDEX "user_notifications_recipient_read_created_idx" ON "user_notifications" ("recipient_id","read_at","created_at");--> statement-breakpoint
 CREATE INDEX "audit_logs_actor_id_idx" ON "audit_logs" ("actor_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_department_id_idx" ON "audit_logs" ("department_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_resource_idx" ON "audit_logs" ("resource_type","resource_id");--> statement-breakpoint
@@ -354,6 +412,7 @@ CREATE INDEX "webhook_events_reconcile_idx" ON "webhook_events" ("status","recei
 CREATE UNIQUE INDEX "departments_code_active_uq" ON "departments" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "departments_parent_id_idx" ON "departments" ("parent_id");--> statement-breakpoint
 CREATE INDEX "departments_ancestors_idx" ON "departments" ("ancestors");--> statement-breakpoint
+CREATE INDEX "departments_list_order_idx" ON "departments" ("ancestors","sort_order","id") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "departments_ancestors_pattern_idx" ON "departments" ("ancestors" text_pattern_ops);--> statement-breakpoint
 CREATE INDEX "departments_status_sort_idx" ON "departments" ("status","sort_order");--> statement-breakpoint
 CREATE INDEX "role_departments_department_id_idx" ON "role_departments" ("department_id");--> statement-breakpoint
@@ -365,6 +424,7 @@ CREATE UNIQUE INDEX "dict_types_code_active_uq" ON "dict_types" ("code") WHERE (
 CREATE INDEX "dict_types_status_sort_idx" ON "dict_types" ("status","sort_order");--> statement-breakpoint
 CREATE UNIQUE INDEX "params_key_uq" ON "params" ("key");--> statement-breakpoint
 CREATE INDEX "params_public_idx" ON "params" ("is_public");--> statement-breakpoint
+CREATE INDEX "params_public_key_idx" ON "params" ("key") WHERE "is_public";--> statement-breakpoint
 CREATE INDEX "params_created_at_id_idx" ON "params" ("created_at","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "resources_object_key_uq" ON "resources" ("object_key");--> statement-breakpoint
 CREATE INDEX "resources_owner_id_idx" ON "resources" ("owner_id");--> statement-breakpoint
@@ -378,6 +438,10 @@ ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIG
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user" ADD CONSTRAINT "user_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_notice_id_notices_id_fkey" FOREIGN KEY ("notice_id") REFERENCES "notices"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "notices" ADD CONSTRAINT "notices_publisher_id_user_id_fkey" FOREIGN KEY ("publisher_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "user_notifications" ADD CONSTRAINT "user_notifications_recipient_id_user_id_fkey" FOREIGN KEY ("recipient_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -394,56 +458,28 @@ ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_department_id_de
 ALTER TABLE "dict_items" ADD CONSTRAINT "dict_items_dict_type_id_dict_types_id_fkey" FOREIGN KEY ("dict_type_id") REFERENCES "dict_types"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "resources" ADD CONSTRAINT "resources_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "resources" ADD CONSTRAINT "resources_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
-CREATE POLICY "rls_opt_in_tenant_isolation" ON "rls_opt_in_records" AS PERMISSIVE FOR ALL TO public USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-CREATE TYPE "notice_status" AS ENUM('draft', 'published', 'revoked');--> statement-breakpoint
-CREATE TYPE "notice_target_scope" AS ENUM('all', 'departments', 'roles');--> statement-breakpoint
-CREATE TYPE "notice_type" AS ENUM('announcement', 'maintenance', 'security');--> statement-breakpoint
-CREATE TYPE "notification_category" AS ENUM('system', 'export', 'import', 'security');--> statement-breakpoint
-CREATE TABLE "notice_reads" (
-	"notice_id" uuid,
-	"user_id" uuid,
-	"read_at" timestamptz DEFAULT now() NOT NULL,
-	CONSTRAINT "notice_reads_pk" PRIMARY KEY("notice_id","user_id")
-);
---> statement-breakpoint
-CREATE TABLE "notices" (
-	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
-	"created_by" uuid,
-	"updated_by" uuid,
-	"deleted_at" timestamptz,
-	"title" text NOT NULL,
-	"content" text NOT NULL,
-	"notice_type" "notice_type" DEFAULT 'announcement'::"notice_type" NOT NULL,
-	"status" "notice_status" DEFAULT 'draft'::"notice_status" NOT NULL,
-	"target_scope" "notice_target_scope" DEFAULT 'all'::"notice_target_scope" NOT NULL,
-	"target_department_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
-	"target_role_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
-	"is_pinned" boolean DEFAULT false NOT NULL,
-	"published_at" timestamptz,
-	"revoked_at" timestamptz,
-	"publisher_id" uuid
-);
---> statement-breakpoint
-CREATE TABLE "user_notifications" (
-	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"recipient_id" uuid NOT NULL,
-	"category" "notification_category" DEFAULT 'system'::"notification_category" NOT NULL,
-	"title" text NOT NULL,
-	"content" text NOT NULL,
-	"action_url" text,
-	"meta" jsonb,
-	"read_at" timestamptz
-);
---> statement-breakpoint
-CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statement-breakpoint
-CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
-CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("deleted_at" is null);--> statement-breakpoint
-CREATE INDEX "notices_publisher_id_idx" ON "notices" ("publisher_id");--> statement-breakpoint
-CREATE INDEX "user_notifications_recipient_read_created_idx" ON "user_notifications" ("recipient_id","read_at","created_at");--> statement-breakpoint
-ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_notice_id_notices_id_fkey" FOREIGN KEY ("notice_id") REFERENCES "notices"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "notices" ADD CONSTRAINT "notices_publisher_id_user_id_fkey" FOREIGN KEY ("publisher_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
-ALTER TABLE "user_notifications" ADD CONSTRAINT "user_notifications_recipient_id_user_id_fkey" FOREIGN KEY ("recipient_id") REFERENCES "user"("id") ON DELETE CASCADE;
+CREATE POLICY "rls_opt_in_tenant_isolation" ON "rls_opt_in_records" AS PERMISSIVE FOR ALL TO public USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);--> statement-breakpoint
+CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  -- 仅当本次 UPDATE 未显式改写 updated_at 时补 now()，保留应用层与种子显式赋值的确定性。
+  IF NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at THEN
+    NEW.updated_at = now();
+  END IF;
+  RETURN NEW;
+END;
+$$;--> statement-breakpoint
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOR t IN
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND column_name = 'updated_at'
+  LOOP
+    EXECUTE format(
+      'CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION set_updated_at()',
+      t || '_set_updated_at', t
+    );
+  END LOOP;
+END $$;

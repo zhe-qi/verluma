@@ -1,7 +1,8 @@
-import { isNull } from 'drizzle-orm'
+import { isNull, sql } from 'drizzle-orm'
 import {
   bigint,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -81,6 +82,9 @@ export const params = pgTable(
   (table) => [
     uniqueIndex('params_key_uq').on(table.key),
     index('params_public_idx').on(table.isPublic),
+    index('params_public_key_idx')
+      .on(table.key)
+      .where(sql`${table.isPublic}`),
     index('params_created_at_id_idx').on(table.createdAt, table.id),
   ],
 )
@@ -105,6 +109,7 @@ export const resources = pgTable(
     }),
   },
   (table) => [
+    check('resources_size_bytes_non_negative', sql`${table.sizeBytes} >= 0`),
     uniqueIndex('resources_object_key_uq').on(table.objectKey),
     index('resources_owner_id_idx').on(table.ownerId),
     index('resources_department_id_idx').on(table.departmentId),

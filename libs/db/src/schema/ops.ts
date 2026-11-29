@@ -1,4 +1,5 @@
-import { index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 import { type ExportJobType, type ImportJobType } from '@verluma/contract'
 
@@ -33,6 +34,7 @@ export const webhookEvents = pgTable(
     processedAt: pgInstant('processed_at'),
   },
   (table) => [
+    check('webhook_events_attempts_non_negative', sql`${table.attempts} >= 0`),
     uniqueIndex('webhook_events_dedup_uq').on(table.provider, table.merchantAccount, table.eventId),
     index('webhook_events_reconcile_idx').on(table.status, table.receivedAt),
   ],
@@ -141,6 +143,10 @@ export const exportJobs = pgTable(
     completedAt: pgInstant('completed_at'),
   },
   (table) => [
+    check(
+      'export_jobs_row_count_non_negative',
+      sql`${table.rowCount} IS NULL OR ${table.rowCount} >= 0`,
+    ),
     index('export_jobs_owner_id_idx').on(table.ownerId),
     index('export_jobs_department_id_idx').on(table.departmentId),
     index('export_jobs_resource_id_idx').on(table.resourceId),
@@ -173,6 +179,17 @@ export const importJobs = pgTable(
     completedAt: pgInstant('completed_at'),
   },
   (table) => [
+    check(
+      'import_jobs_rows_non_negative',
+      sql`(${table.totalRows} IS NULL OR ${table.totalRows} >= 0)
+        AND (${table.successRows} IS NULL OR ${table.successRows} >= 0)
+        AND (${table.failedRows} IS NULL OR ${table.failedRows} >= 0)`,
+    ),
+    check(
+      'import_jobs_rows_within_total',
+      sql`${table.totalRows} IS NULL
+        OR COALESCE(${table.successRows}, 0) + COALESCE(${table.failedRows}, 0) <= ${table.totalRows}`,
+    ),
     index('import_jobs_owner_id_idx').on(table.ownerId),
     index('import_jobs_department_id_idx').on(table.departmentId),
     index('import_jobs_error_resource_id_idx').on(table.errorResourceId),

@@ -263,10 +263,10 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         yield* assertSuperAdminSurvivorGuard([beforeDetail.user.id], activeSuperAdminIds)
       }
 
-      const updated = yield* updateUserRepo(input, {
+      const afterDetail = yield* updateUserRepo(input, {
         allowSuperAdminTarget: actor.isSuperAdmin,
       })
-      if (!updated) {
+      if (!afterDetail) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
 
@@ -274,8 +274,6 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
       if (input.status === 'disabled') {
         yield* deleteUserSessionsRepo(input.id)
       }
-
-      const afterDetail = yield* requireUserDetailById(input.id)
 
       yield* audit.record({
         action: 'user:update',
