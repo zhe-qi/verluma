@@ -52,6 +52,7 @@ const rootFiles = new Set([
   'vitest.config.ts',
 ])
 const exclusivePaths = [
+  'scripts/dev/smoke-export.mjs',
   'apps/admin/src/features/system/exports/',
   'apps/admin/src/features/system/imports/',
   'apps/admin/src/routes/_authenticated/system/exports.tsx',

@@ -1114,7 +1114,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       )
       expect(banner).toContain('Verluma API')
       expect(banner).toContain('/doc')
-      expect(banner).toContain('stub · 进程内')
+      expect(banner).toContain('stub · 仅记录派发，任务不会自动执行')
       expect(banner).toContain('APP_ROLE=all')
       expect(banner).toContain('─'.repeat(48))
       expect(banner).not.toContain('\x1b[')

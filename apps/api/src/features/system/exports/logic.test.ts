@@ -19,10 +19,10 @@ describe('exports 纯函数核心', () => {
     expect(decodeCsv(csv)).toContain("'=SUM(A1:A2)")
   })
 
-  it('跃迁表允许 pending/failed 进入 running（支持 Hatchet 重试）、succeeded 只能由 running 进入', () => {
-    expect(exportJobSourcesFor('running')).toEqual(['pending', 'failed'])
+  it('仅等待中的导出可以领取，重试必须由运行态退回等待', () => {
+    expect(exportJobSourcesFor('running')).toEqual(['pending'])
     expect(exportJobSourcesFor('succeeded')).toEqual(['running'])
-    expect(exportJobSourcesFor('pending')).toEqual([])
+    expect(exportJobSourcesFor('pending')).toEqual(['running'])
   })
 
   it('仅 succeeded 且已登记产物资源时返回 ready 决策，否则返回 not_ready 冲突上下文', () => {

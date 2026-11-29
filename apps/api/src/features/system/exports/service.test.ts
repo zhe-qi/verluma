@@ -11,6 +11,7 @@ import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { StorageService } from '#infra/storage.layer'
+import { appError } from '#shared/errors'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -24,10 +25,11 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import {
   claimExportJobAtomicRepo,
-  failExportJobRepo,
+  finishFailedExportAttemptRepo,
   failStuckRunningExportJobsRepo,
 } from './repo.ts'
 import { createExportJob, executeExportCsvJob, presignExportDownload } from './service.ts'
+import { createExportHatchetTasks } from './tasks.ts'
 
 interface SseHarness {
   readonly events: SseEventMessage[]
@@ -188,9 +190,9 @@ describe('exports 服务失败路径回归', () => {
                     scanned = true
                     yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1000)
                     assert.isTrue(
-                      yield* failExportJobRepo(job.id, first!.updatedAt, '首次执行失败').pipe(
-                        Effect.provideService(DbService, db),
-                      ),
+                      yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, {
+                        status: 'pending',
+                      }).pipe(Effect.provideService(DbService, db)),
                     )
                     const second = yield* claimExportJobAtomicRepo(job.id).pipe(
                       Effect.provideService(DbService, db),
@@ -209,7 +211,12 @@ describe('exports 服务失败路径回归', () => {
             Effect.provideService(DbService, raceDb),
           )
           assert.isEmpty(swept)
-          assert.isFalse(yield* failExportJobRepo(job.id, first!.updatedAt, '旧 Worker 结束'))
+          assert.isFalse(
+            yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, {
+              status: 'failed',
+              errorMessage: '旧 Worker 结束',
+            }),
+          )
           const [current] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
           )
@@ -244,6 +251,65 @@ describe('exports 服务失败路径回归', () => {
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
+  for (const recover of [true, false]) {
+    effectIt.effect(recover ? '上传重试成功只发成功通知' : '上传重试耗尽只发一次失败通知', () => {
+      const inbox: DeliveredUserNotification[] = []
+      const sse = makeSseHarness()
+      return harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const [task] = createExportHatchetTasks()
+            const storage = yield* StorageService
+            const db = yield* DbService
+            const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+            for (let attempt = 1; attempt <= task.retries + 1; attempt++) {
+              const success = recover && attempt === 2
+              const ctx = {
+                attempt,
+                taskName: task.name,
+                runId: 'retry-test',
+                traceId: 'retry-test',
+                signal: new AbortController().signal,
+              }
+              const result = yield* Effect.exit(
+                task.execute({ exportJobId: job.id }, ctx).pipe(
+                  Effect.provideService(
+                    StorageService,
+                    success
+                      ? storage
+                      : {
+                          ...storage,
+                          putObject: () => appError('INTERNAL_SERVER_ERROR'),
+                        },
+                  ),
+                ),
+              )
+              const [row] = yield* db.use((d) =>
+                d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+              )
+              assert.strictEqual(Exit.isSuccess(result), success)
+              if (success || attempt > task.retries) {
+                assert.strictEqual(row?.status, success ? 'succeeded' : 'failed')
+                assert.deepEqual(
+                  inbox.map((item) => item.title),
+                  [success ? '异步导出已完成' : '异步导出失败'],
+                )
+                assert.deepEqual(
+                  sse.events.map((event) => event.event),
+                  [success ? 'export.completed' : 'export.failed'],
+                )
+                return
+              }
+              assert.strictEqual(row?.status, 'pending')
+              assert.isEmpty(inbox)
+              assert.isEmpty(sse.events)
+            }
+          }),
+        )
+        .pipe(Effect.provide(buildTestLayer(inbox, sse)))
+    })
+  }
+
   it('正常失败跃迁（running -> failed）时发送失败站内信与 export.failed', async () => {
     const { inbox, sse } = await runScenario(undefined, () =>
       Effect.gen(function* () {
@@ -254,7 +320,19 @@ describe('exports 服务失败路径回归', () => {
           d.update(users).set({ status: 'disabled' }).where(eq(users.id, adminActor.id)),
         )
 
-        const exit = yield* Effect.exit(executeExportCsvJob(job.id))
+        const [task] = createExportHatchetTasks()
+        const exit = yield* Effect.exit(
+          task.execute(
+            { exportJobId: job.id },
+            {
+              attempt: 1,
+              taskName: task.name,
+              runId: 'disabled-test',
+              traceId: 'disabled-test',
+              signal: new AbortController().signal,
+            },
+          ),
+        )
         expect(squashFailure(exit)).toMatchObject({ code: 'ACCOUNT_DISABLED' })
 
         const [row] = yield* db.use((d) =>

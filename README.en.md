@@ -61,7 +61,7 @@ The generator copies working-tree contents from the Git file list and includes n
 pnpm install --frozen-lockfile
 
 # 2. One-shot setup (.env generation -> Docker infra -> migrate & seed -> S3 bucket & CORS)
-pnpm run setup
+pnpm run setup --workflows
 
 # 3. Verify environment and non-privileged DB role setup
 pnpm doctor

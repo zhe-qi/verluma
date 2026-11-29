@@ -86,3 +86,7 @@ pnpm mutation:all        # 忽略变更集，全量跑
   → 存活变异体 → 补断言 → 重跑
   → pnpm check
 ```
+
+## 本地真实导出验收（完整预设）
+
+运行 `pnpm run setup --workflows` 并启动 API 和 Worker。在使用开发验证码桩的环境中，通过 `SMOKE_ADMIN_PASSWORD` 提供测试账号密码，再运行 `node --env-file=.env scripts/dev/smoke-export.mjs`。账号默认使用 `admin`，可用 `SMOKE_ADMIN_USERNAME` 指定具有字典读取和导出权限的账号。脚本会创建一条字典导出并保留验收记录，等待终态后下载私有文件，检查资源 ID、UTF-8 BOM 与 CSV 表头。

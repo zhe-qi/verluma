@@ -309,12 +309,12 @@ export function canDownloadExport(
   return departmentIds(recorded.data).every((id) => currentDepartments.has(id))
 }
 
-/** 导出任务状态机：`pending|failed -> running -> succeeded | failed`，允许 Hatchet 重试失败任务，`succeeded` 为不可变终态 */
+/** 导出任务状态机：尚可重试时退回 pending，成功与最终失败均不可再领取 */
 const EXPORT_JOB_TRANSITIONS = {
   pending: ['running'],
-  running: ['succeeded', 'failed'],
+  running: ['pending', 'succeeded', 'failed'],
   succeeded: [],
-  failed: ['running'],
+  failed: [],
 } as const satisfies Record<ExportJobStatus, readonly ExportJobStatus[]>
 
 /**

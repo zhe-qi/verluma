@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService, defineTaskDescriptor } from '#infra/hatchet.layer'
+import { HatchetService, defineTaskDescriptor, isRetryableTaskFailure } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
@@ -44,7 +44,7 @@ import {
   claimExportJobAtomicRepo,
   completeExportJobWithResourceRepo,
   createExportJobRepo,
-  failExportJobRepo,
+  finishFailedExportAttemptRepo,
   failStuckRunningExportJobsRepo,
   findExportJobByIdRepo,
   findExportJobByResourceIdRepo,
@@ -214,16 +214,16 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
 
 /**
  * Hatchet Worker 执行异步 CSV 导出一条龙：
- * 1. 条件原子抢占 `pending|failed -> running`；
+ * 1. 条件原子抢占 `pending -> running`；
  * 2. 复核触发者当前账号状态、目标业务读权限与行级 DataScope（严禁导出超范围数据），并按 `filters` 白名单过滤；
  * 3. 通过 `StorageService.putObject` 写入私有桶 `exports/` 前缀 → 原子登记 `resources` 并置 `succeeded`（DB 失败时补偿删对象）；
  * 4. 通过 `SseHubService` 向任务发起人推送 `export.completed` 实时通知。
  */
 export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* (
   exportJobId: string,
-  retryFailed = true,
+  hasRetryRemaining = false,
 ) {
-  const claimed = yield* claimExportJobAtomicRepo(exportJobId, retryFailed)
+  const claimed = yield* claimExportJobAtomicRepo(exportJobId)
   if (!claimed) {
     return { outcome: 'skipped' as const, rowCount: 0, resourceId: null }
   }
@@ -375,17 +375,26 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
 
   // 脱敏失败摘要：仅预期 AppError 落库业务提示语，内部堆栈/连接信息绝不透传给前端
   const failure = Cause.squash(runResult.cause)
+  if (
+    hasRetryRemaining &&
+    isRetryableTaskFailure(failure) &&
+    !Cause.hasInterruptsOnly(runResult.cause)
+  ) {
+    yield* Effect.uninterruptible(
+      finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, { status: 'pending' }),
+    )
+    return yield* Effect.failCause(runResult.cause)
+  }
   const safeErrorMessage = isAppErrorLike(failure)
     ? failure.message
     : '导出任务执行失败，请稍后重试或联系管理员'
   // 在不可中断区回写 failed 与推送通知，防止超时取消导致任务永久卡死在 running
   yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      const transitioned = yield* failExportJobRepo(
-        claimed.id,
-        claimed.updatedAt,
-        safeErrorMessage,
-      ).pipe(Effect.catch(() => Effect.succeed(false)))
+      const transitioned = yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, {
+        status: 'failed',
+        errorMessage: safeErrorMessage,
+      }).pipe(Effect.catch(() => Effect.succeed(false)))
       // 仅当真正从 running 跃迁为 failed 时才补发失败通知；已终态（0 行命中）说明
       // 事务内已发出成功通知，此时不得再发失败站内信/SSE 造成前后矛盾
       if (!transitioned) {

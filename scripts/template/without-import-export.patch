@@ -1352,8 +1352,9 @@ diff --git a/libs/db/src/schema/ops.ts b/libs/db/src/schema/ops.ts
 index 9199de8..889e133 100644
 --- a/libs/db/src/schema/ops.ts
 +++ b/libs/db/src/schema/ops.ts
-@@ -1,7 +1,5 @@
- import { index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+@@ -1,8 +1,6 @@
+ import { sql } from 'drizzle-orm'
+ import { check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
  
 -import { type ExportJobType, type ImportJobType } from '@verluma/contract'
 -

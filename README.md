@@ -61,7 +61,7 @@ cd ../my-app
 pnpm install --frozen-lockfile
 
 # 2. 一键初始化（生成 .env → 拉起 Docker 基础服务 → 执行迁移与演示种子 → 创建 S3 桶与 CORS）
-pnpm run setup
+pnpm run setup --workflows
 
 # 3. 环境与非特权数据库角色体检
 pnpm doctor
@@ -75,6 +75,8 @@ pnpm dev
 开发菜单默认选中两个应用。启动后用方向键切换 Turbo 的任务日志，按 `Ctrl+C` 退出。无交互终端时，`pnpm dev` 直接启动 API 并输出日志流。
 
 > 若已自建数据库与 Redis，可运行 `pnpm run setup --no-docker` 跳过本地容器启动。
+
+`--workflows` 会启动 Hatchet Lite，并在缺少令牌时将本地连接配置写入 `.env`。默认的 `APP_ROLE=all` 会同时启动 API 和 Worker。Hatchet 控制台位于 `http://localhost:8888`。已初始化的项目也可以再次运行此命令。需要轻量开发环境时，普通 `pnpm run setup` 配合 `HATCHET_PROVIDER=stub` 仅记录任务派发。
 
 ## 为什么选择 Verluma
 

@@ -173,11 +173,8 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
   return yield* requireReturningRow(rows, '导出任务')
 })
 
-/** 条件原子抢占导出任务（`pending|failed -> running`），防止并发重复生成 */
-export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (
-  jobId: string,
-  retryFailed = true,
-) {
+/** 条件原子抢占导出任务（`pending -> running`），防止并发重复生成 */
+export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (jobId: string) {
   const db = yield* DbService
   const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
   const rows = yield* db.use((d) =>
@@ -187,10 +184,7 @@ export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (
       .where(
         and(
           eq(exportJobs.id, jobId),
-          inArray(
-            exportJobs.status,
-            exportJobSourcesFor('running').filter((status) => retryFailed || status !== 'failed'),
-          ),
+          inArray(exportJobs.status, [...exportJobSourcesFor('running')]),
         ),
       )
       .returning(),
@@ -452,14 +446,14 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
 })
 
 /**
- * 条件原子回写导出任务失败态（仅 `running -> failed`）。
+ * 仅当前领取者可释放任务，暂时失败退回等待，最终失败记录原因。
  * 返回是否真正发生状态跃迁：已进入终态（0 行命中）返回 `false`，
  * 调用方据此避免重复补发失败站内信与 SSE，防止与事务内已发出的成功通知自相矛盾。
  */
-export const failExportJobRepo = Effect.fnUntraced(function* (
+export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
   jobId: string,
   claimedAt: Temporal.Instant,
-  errorMessage: string,
+  result: { status: 'pending' } | { status: 'failed'; errorMessage: string },
 ) {
   const db = yield* DbService
   const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
@@ -467,15 +461,15 @@ export const failExportJobRepo = Effect.fnUntraced(function* (
     d
       .update(exportJobs)
       .set({
-        status: 'failed',
-        errorMessage: errorMessage.slice(0, 1_000),
+        status: result.status,
+        errorMessage: result.status === 'failed' ? result.errorMessage.slice(0, 1_000) : null,
         updatedAt: nextExportUpdatedAt(now),
       })
       .where(
         and(
           eq(exportJobs.id, jobId),
           eq(exportJobs.updatedAt, claimedAt),
-          inArray(exportJobs.status, [...exportJobSourcesFor('failed')]),
+          inArray(exportJobs.status, [...exportJobSourcesFor(result.status)]),
         ),
       )
       .returning({ id: exportJobs.id }),

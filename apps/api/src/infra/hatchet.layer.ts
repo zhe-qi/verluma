@@ -129,7 +129,7 @@ export function classifyTaskFailure(failure: unknown): Error {
     if (failure.code === 'RATE_LIMITED') {
       return new RetryAfterError(failure.message, { after: '30s' })
     }
-    if (!ERROR_CATALOG[failure.code].retryable) {
+    if (!isRetryableTaskFailure(failure)) {
       return new NonRetryableError(`[${failure.code}] ${failure.message}`)
     }
     return new Error(`[${failure.code}] ${failure.message}`, { cause: failure })
@@ -140,6 +140,13 @@ export function classifyTaskFailure(failure: unknown): Error {
   }
 
   return new Error(String(failure))
+}
+
+export function isRetryableTaskFailure(failure: unknown): boolean {
+  if (isAppErrorLike(failure)) {
+    return ERROR_CATALOG[failure.code].retryable
+  }
+  return !(failure instanceof NonRetryableError)
 }
 
 /**
@@ -296,13 +303,13 @@ function createHatchetLiveClient(token: string): HatchetLiveClientLike {
         start: () => worker.start(),
         stop: () => worker.stop(),
         isListenerReady: async () => {
-          // SDK 的 waitUntilReady 只等待 workerId；引擎登记监听流后才允许宣布就绪。
+          // Lite 的详情接口返回心跳但不返回监听时间；只取得 workerId 时还不能接单。
           const workerId = worker._internal.workerId
           if (!workerId) {
             return false
           }
           const registered = await client.workers.get(workerId)
-          return registered.status === 'ACTIVE' && Boolean(registered.lastListenerEstablished)
+          return registered.status === 'ACTIVE' && Boolean(registered.lastHeartbeatAt)
         },
       }
     },

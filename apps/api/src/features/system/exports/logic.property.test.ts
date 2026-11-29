@@ -29,9 +29,9 @@ const JOB_FORMATS = EXPORT_FILE_FORMATS
 
 const JOB_TRANSITIONS: Record<ExportJobStatus, readonly ExportJobStatus[]> = {
   pending: ['running'],
-  running: ['succeeded', 'failed'],
+  running: ['pending', 'succeeded', 'failed'],
   succeeded: [],
-  failed: ['running'],
+  failed: [],
 }
 
 const ALLOWED_FILTER_KEYS: Record<ExportJobType, readonly string[]> = {

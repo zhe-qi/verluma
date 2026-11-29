@@ -8,6 +8,8 @@ import {
   reconcileStaleExportJobs,
 } from './service.ts'
 
+const EXPORT_RETRIES = 2
+
 /**
  * 异步 CSV 导出 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
  */
@@ -15,9 +17,9 @@ export function createExportHatchetTasks() {
   const generateCsvTask = defineEffectTask({
     ...EXPORT_GENERATE_CSV_TASK_DESC,
     description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
-    retries: 2,
+    retries: EXPORT_RETRIES,
     executionTimeout: '120s',
-    run: (input) => executeExportCsvJob(input.exportJobId),
+    run: (input, ctx) => executeExportCsvJob(input.exportJobId, ctx.attempt <= EXPORT_RETRIES),
   })
 
   const reconcileTask = defineEffectTask({
@@ -34,7 +36,7 @@ export function createExportHatchetTasks() {
     description: '为 A2A 生成 CSV，任务失败后保留终态',
     retries: 0,
     executionTimeout: '120s',
-    run: (input) => executeExportCsvJob(input.exportJobId, false),
+    run: (input) => executeExportCsvJob(input.exportJobId),
   })
   return [generateCsvTask, reconcileTask, generateA2aCsvTask] as const
 }

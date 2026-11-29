@@ -84,7 +84,7 @@ export function formatStartupBanner(
     [
       'hatchet',
       info.hatchet.provider === 'stub'
-        ? dim('stub · 进程内')
+        ? dim('stub · 仅记录派发，任务不会自动执行')
         : info.hatchet.dashboardUrl !== undefined && info.hatchet.dashboardUrl.length > 0
           ? `${paint(GREEN, 'real')}${separator}${href(info.hatchet.dashboardUrl, info.hatchet.dashboardUrl)}`
           : `${paint(GREEN, 'real')}${dim(' · 控制台地址未配置')}`,

@@ -10,6 +10,7 @@ const rootDir = process.cwd()
 const envPath = resolve(rootDir, '.env')
 const envExamplePath = resolve(rootDir, '.env.example')
 const skipDocker = process.argv.includes('--no-docker')
+const workflows = process.argv.includes('--workflows')
 const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url))
 
 async function ensureS3Bucket(env) {
@@ -69,6 +70,9 @@ async function ensureS3Bucket(env) {
 }
 
 async function main() {
+  if (workflows && skipDocker) {
+    throw new Error('--workflows 需要启动本地 Docker 引擎')
+  }
   console.log('==> [1/4] 检查并生成 .env 配置文件...')
   const existing = existsSync(envPath)
   const content = readFileSync(existing ? envPath : envExamplePath, 'utf8')
@@ -93,18 +97,60 @@ async function main() {
   const mergedEnv = { ...fileEnv, ...process.env }
 
   if (!skipDocker) {
-    console.log('==> [2/4] 启动本地 Docker 基础服务（postgres / redis / minio）...')
-    const res = spawnSync(
-      'docker',
-      ['compose', 'up', '-d', '--wait', 'postgres', 'redis', 'minio'],
-      {
-        cwd: rootDir,
-        stdio: 'inherit',
-      },
-    )
+    const services = ['postgres', 'redis', 'minio']
+    if (workflows) {
+      services.push('hatchet-lite')
+    }
+    console.log(`==> [2/4] 启动本地 Docker 服务（${services.join(' / ')}）...`)
+    const res = spawnSync('docker', ['compose', 'up', '-d', '--wait', ...services], {
+      cwd: rootDir,
+      stdio: 'inherit',
+    })
     if (res.status !== 0) {
       throw new Error(
         'Docker Compose 启动失败，请确认 Docker Desktop / Daemon 已运行（或使用 --no-docker 跳过）',
+      )
+    }
+    if (workflows && !mergedEnv.HATCHET_CLIENT_TOKEN) {
+      const result = spawnSync(
+        'docker',
+        [
+          'compose',
+          'exec',
+          '-T',
+          'hatchet-lite',
+          '/hatchet-admin',
+          'token',
+          'create',
+          '--config',
+          '/config',
+          '--name',
+          'verluma-local',
+        ],
+        { cwd: rootDir, encoding: 'utf8' },
+      )
+      const token = result.status === 0 ? result.stdout.trim() : ''
+      if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
+        throw new Error('本地 Hatchet 未能签发 Worker 令牌，请检查 hatchet-lite 容器日志')
+      }
+      const settings = {
+        HATCHET_PROVIDER: 'real',
+        HATCHET_CLIENT_TOKEN: token,
+        HATCHET_CLIENT_TLS_STRATEGY: 'none',
+        HATCHET_DASHBOARD_URL: 'http://localhost:8888',
+      }
+      let localEnv = readFileSync(envPath, 'utf8')
+      for (const [key, value] of Object.entries(settings)) {
+        const line = new RegExp(`^${key}=.*$`, 'm')
+        localEnv = line.test(localEnv)
+          ? localEnv.replace(line, () => `${key}=${value}`)
+          : `${localEnv.trimEnd()}\n${key}=${value}\n`
+      }
+      writeFileSync(envPath, localEnv)
+      console.log('✓ 已将本地 Hatchet 连接配置写入 .env')
+    } else if (workflows && mergedEnv.HATCHET_PROVIDER !== 'real') {
+      throw new Error(
+        '已配置 Hatchet 令牌，请在 .env 将 HATCHET_PROVIDER 设为 real 并核对该令牌的引擎地址',
       )
     }
   } else {

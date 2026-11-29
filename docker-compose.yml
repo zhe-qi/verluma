@@ -70,9 +70,9 @@ services:
     environment:
       DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true'
 
-  # Hatchet v1 Lite (all-in-one engine with isolated database on local PG; enable with --profile workflows)
+  # 本地工作流引擎使用独立的 hatchet 数据库，通过 workflows profile 启用。
   hatchet-lite:
-    image: ghcr.io/hatchet-dev/hatchet/hatchet-lite:v1.58.0
+    image: ghcr.io/hatchet-dev/hatchet/hatchet-lite:v0.120.24
     container_name: verluma-hatchet
     profiles: ['workflows']
     restart: unless-stopped
@@ -85,11 +85,23 @@ services:
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/hatchet?sslmode=disable
       SERVER_AUTH_COOKIE_INSECURE: 't'
+      SERVER_AUTH_COOKIE_DOMAIN: localhost
+      SERVER_URL: http://localhost:8888
       SERVER_GRPC_BIND_ADDRESS: 0.0.0.0
       SERVER_GRPC_INSECURE: 't'
       SERVER_GRPC_BROADCAST_ADDRESS: 127.0.0.1:7077
+      SERVER_GRPC_PORT: '7077'
+      SERVER_INTERNAL_CLIENT_INTERNAL_GRPC_BROADCAST_ADDRESS: 127.0.0.1:7077
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8888/api/ready']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - hatchetconfig:/config
 
 volumes:
   pgdata:
   valkeydata:
   miniodata:
+  hatchetconfig:
