@@ -1,18 +1,16 @@
-import { basename } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
-import type { Resource } from '@effect/opentelemetry/Resource'
 import { Layer } from 'effect'
 
 import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verluma/runtime'
 
-import { findNoticeTargetUserIdsRepo } from '../features/system/notices/repo.ts'
+import { findNoticeTargetUserIdsRepo } from '../features/notices/repo.ts'
 import { AuditService } from '../infra/audit.layer.ts'
 import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
 import { CaptchaService } from '../infra/captcha.layer.ts'
 import { DbService } from '../infra/db.layer.ts'
-import { EnvService, type AppEnv } from '../infra/env.ts'
+import { EnvService, isProduction, isTest, type AppEnv } from '../infra/env.ts'
 import { HatchetService } from '../infra/hatchet.layer.ts'
 import { IdempotencyService } from '../infra/idempotency.layer.ts'
 import { InboxService } from '../infra/inbox.layer.ts'
@@ -21,24 +19,9 @@ import { RedisService } from '../infra/redis.layer.ts'
 import { StorageService } from '../infra/storage.layer.ts'
 import { WebhookService, createHmacWebhookAdapter } from '../infra/webhook.layer.ts'
 import { SseHubService } from '../shared/sse-hub.ts'
+import { findWorkspaceRoot } from '../shared/workspace-path.ts'
 
-export type CoreAppServices =
-  | EnvService
-  | HealthRegistry
-  | DbService
-  | RedisService
-  | WideEventSink
-  | HatchetService
-  | WebhookService
-  | AuthService
-  | AuditService
-  | IdempotencyService
-  | AuthzService
-  | CaptchaService
-  | StorageService
-  | InboxService
-  | SseHubService
-  | Resource
+export type CoreAppServices = Layer.Success<ReturnType<typeof buildCoreAppLayer>>
 
 /** 默认 HMAC Webhook 适配器的防重放时间戳请求头名称与最大允许时钟偏差（300 秒） */
 export const DEFAULT_WEBHOOK_TIMESTAMP_HEADER = 'x-webhook-timestamp'
@@ -52,7 +35,7 @@ export const DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS = 300
 export function createDefaultWebhookAdapters(
   env: Pick<AppEnv, 'WEBHOOK_PROVIDER_NAME' | 'WEBHOOK_HMAC_SECRET'>,
 ) {
-  if (env.WEBHOOK_HMAC_SECRET.length === 0) {
+  if (env.WEBHOOK_HMAC_SECRET === '') {
     return []
   }
   return [
@@ -75,10 +58,7 @@ export interface CoreAppLayerOptions {
  * - 数据库、Redis、Hatchet、Webhook、鉴权、幂等、人机验证、对象存储与审计服务全量绑定到同一 Effect `Scope`；
  * - 优雅停机时按依赖拓扑自动逆序释放资源。
  */
-export function buildCoreAppLayer(
-  env: AppEnv,
-  options?: CoreAppLayerOptions,
-): Layer.Layer<CoreAppServices, Error> {
+export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   const resolvedHealthLayer = options?.health
     ? Layer.succeed(HealthRegistry, options.health)
     : HealthRegistry.layer
@@ -86,19 +66,8 @@ export function buildCoreAppLayer(
   const dbLayer = DbService.layerPostgres(env.DATABASE_URL).pipe(Layer.provide(resolvedHealthLayer))
   const redisLayer = RedisService.layerLive(env.REDIS_URL).pipe(Layer.provide(resolvedHealthLayer))
   const wideEventSinkLayer = WideEventSink.layer({
-    mode: env.NODE_ENV === 'production' ? 'production' : 'development',
-    // 锚定到仓库根目录：无论从 `apps/api` 还是仓库根启动，`pnpm logs` 都读取同一份开发态宽事件。
-    ndjsonPath:
-      env.NODE_ENV === 'production'
-        ? null
-        : fileURLToPath(
-            new URL(
-              basename(import.meta.dirname) === 'dist'
-                ? '../../../.logs/dev.ndjson'
-                : '../../../../.logs/dev.ndjson',
-              import.meta.url,
-            ),
-          ),
+    mode: isProduction(env) ? 'production' : 'development',
+    ndjsonPath: isProduction(env) ? null : join(findWorkspaceRoot() ?? '.', '.logs/dev.ndjson'),
   })
 
   const hatchetLayer =
@@ -111,8 +80,7 @@ export function buildCoreAppLayer(
       ? CaptchaService.layerCap().pipe(Layer.provide(redisLayer))
       : CaptchaService.layerStub()
 
-  const storageLayer =
-    env.NODE_ENV === 'test' ? StorageService.layerStub() : StorageService.layerS3(env)
+  const storageLayer = isTest(env) ? StorageService.layerStub() : StorageService.layerS3(env)
 
   const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
   const auditLayer = AuditService.layerLive.pipe(Layer.provide(dbLayer))

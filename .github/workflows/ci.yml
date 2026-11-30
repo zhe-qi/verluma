@@ -36,7 +36,13 @@ jobs:
           pnpm typecheck
           pnpm lint
           pnpm format:check
-          pnpm exec vitest run apps/api/src/infra/redis.layer.test.ts apps/api/src/infra/env.test.ts
+          pnpm exec vitest run \
+            scripts/oxlint-verluma-plugin.test.mjs \
+            apps/api/src/infra/redis.layer.test.ts \
+            apps/api/src/infra/env.test.ts \
+            apps/api/src/features/crud-query-cost.test.ts \
+            apps/api/src/features/users/query-cost.test.ts \
+            apps/api/src/features/roles/service.test.ts
           pnpm --filter @verluma/db db:check-ddl
           pnpm --filter @verluma/authz authz:validate
       - name: 完整发布检查

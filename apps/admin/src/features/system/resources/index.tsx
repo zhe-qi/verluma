@@ -3,14 +3,19 @@ import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -24,8 +29,7 @@ import { type Resource } from '@verluma/contract'
 export function ResourcesPage() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [uploading, setUploading] = useState(false)
   const [deletingResource, setDeletingResource] = useState<Resource | null>(null)
 
@@ -65,22 +69,19 @@ export function ResourcesPage() {
     if (!file) {
       return
     }
+    if (file.size === 0) {
+      toast.error(m.common_file_empty())
+      return
+    }
     setUploading(true)
     try {
       const presigned = await orpcClient.resources.presignUpload({
         originalName: file.name,
         mimeType: file.type || 'application/octet-stream',
-        sizeBytes: Math.max(1, file.size),
+        sizeBytes: file.size,
         visibility: 'private',
       })
-      const uploadRes = await fetch(presigned.uploadUrl, {
-        method: presigned.method,
-        headers: presigned.headers,
-        body: file,
-      })
-      if (!uploadRes.ok) {
-        throw new Error(m.resources_upload_failed({ status: uploadRes.status }))
-      }
+      await uploadPresignedFile(file, presigned, (status) => m.resources_upload_failed({ status }))
       await orpcClient.resources.confirmUpload({ id: presigned.resourceId })
       toast.success(m.resources_toast_uploaded({ name: file.name }))
       void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
@@ -177,18 +178,11 @@ export function ResourcesPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={(value) => {
-              setKeyword(value)
-              listPagination.resetPage()
-            }}
+            onChange={changeKeyword}
             placeholder={m.resources_search_placeholder()}
           />
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

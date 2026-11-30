@@ -393,6 +393,7 @@ function emitLine(line) {
   try {
     parsed = JSON.parse(trimmed)
   } catch {
+    // oxlint-disable-next-line verluma/no-empty-catch -- 跟随日志时跳过这一行损坏的 NDJSON，继续读取后续事件。
     return
   }
   if (!isWideEvent(parsed) || !matchesEvent(parsed)) {
@@ -441,8 +442,11 @@ async function drainNewBytes() {
   reading = true
   try {
     await readOnce()
-  } catch {
-    // 跟随期间文件暂时不可读（例如被编辑器原子替换）时静默重试。
+  } catch (error) {
+    // 文件轮转时允许短暂消失，其余读取错误给出诊断，后续轮询仍会重试。
+    if (error.code !== 'ENOENT') {
+      console.error(`读取日志失败：${error.message}`)
+    }
   } finally {
     reading = false
     if (pendingRead) {

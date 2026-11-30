@@ -3,7 +3,11 @@ import { CodeValue } from '@/components/code-value'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
@@ -19,7 +23,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -53,8 +57,7 @@ type CreateExampleForm = z.infer<typeof createExampleSchema>
  */
 export function ExampleCrudPage() {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [createOpen, setCreateOpen] = useState(false)
   const rowDrawer = useDetailDrawer<DictType>()
   const selectedRow = rowDrawer.selected
@@ -186,18 +189,11 @@ export function ExampleCrudPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={(value) => {
-              setKeyword(value)
-              listPagination.resetPage()
-            }}
+            onChange={changeKeyword}
             placeholder={m.example_search()}
           />
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

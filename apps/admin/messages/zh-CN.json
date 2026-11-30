@@ -66,6 +66,7 @@
   "common_cancel": "取消",
   "common_close": "关闭",
   "common_confirm": "确认",
+  "common_file_empty": "所选文件为空，请选择有内容的文件。",
   "common_loading": "加载中…",
   "common_retry": "重试",
   "dashboard_activity_count": "{count} 条",

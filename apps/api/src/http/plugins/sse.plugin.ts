@@ -6,7 +6,6 @@ import { type AuthServiceShape } from '#infra/auth.layer'
 import { DbService } from '#infra/db.layer'
 import { loadSseAccountState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
-import { ERROR_CATALOG } from '@verluma/contract/errors'
 import {
   CurrentWideEvent,
   type EffectRuntimeLike,
@@ -75,12 +74,7 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
   app.get('/api/events/stream', { sse: 'dual' }, async (request, reply) => {
     const traceId = getReplyTraceId(reply)
     if (options.auth.hasCredential && !options.auth.hasCredential(request.headers, 'cookie')) {
-      return sendHttpError(reply, {
-        status: 401,
-        code: 'UNAUTHORIZED',
-        message: ERROR_CATALOG.UNAUTHORIZED.message,
-        traceId,
-      })
+      return sendHttpError(reply, { code: 'UNAUTHORIZED', traceId })
     }
 
     const wideEvent = options.getWideEvent?.(request)
@@ -98,8 +92,8 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         | 'SERVICE_UNAVAILABLE',
     ) =>
       code === 'SERVICE_UNAVAILABLE'
-        ? sendHttpError(reply, { code, status: 503, message: '身份校验服务暂不可用', traceId })
-        : sendHttpError(reply, { code, ...ERROR_CATALOG[code], traceId })
+        ? sendHttpError(reply, { code, message: '身份校验服务暂不可用', traceId })
+        : sendHttpError(reply, { code, traceId })
     const session = await run(options.auth.getSession(headers), { signal: request.signal })
     if (!session) {
       return reject('UNAUTHORIZED')
@@ -152,7 +146,6 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
     const maybeSseHub = Context.getOption(baseContext, SseHubService)
     if (Option.isNone(maybeSseHub)) {
       return sendHttpError(reply, {
-        status: 503,
         code: 'SERVICE_UNAVAILABLE',
         message: '实时通知中心尚未启用',
         traceId,
@@ -163,7 +156,6 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
     const sse = reply.sse as FastifyReply['sse'] | null | undefined
     if (!sse) {
       return sendHttpError(reply, {
-        status: 400,
         code: 'BAD_REQUEST',
         message: '该端点仅支持 text/event-stream 长连接',
         traceId,
@@ -206,7 +198,9 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       lifetime.abort()
       clearTimeout(recheckTimer)
       clearExpirationTimer()
-      void Effect.runPromise(Scope.close(connScope, Exit.void)).catch(() => undefined)
+      void run(Scope.close(connScope, Exit.void)).catch(() => {
+        request.log.warn({ traceId }, '关闭 SSE 连接作用域失败')
+      })
     }
 
     const closeConnection = () => {
@@ -240,13 +234,13 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         dropSlowConnection()
         return
       }
+      const closeExpiredConnection = () => {
+        cleanup()
+        closeConnection()
+      }
       void sse
         .send({ event: 'revoked', data: { reason: 'session_expired' } })
-        .catch(() => undefined)
-        .finally(() => {
-          cleanup()
-          closeConnection()
-        })
+        .then(closeExpiredConnection, closeExpiredConnection)
     }
 
     const scheduleExpirationCheck = () => {
@@ -370,7 +364,6 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
     if (!unsubscribe) {
       cleanup()
       return sendHttpError(reply, {
-        status: 429,
         code: 'RATE_LIMITED',
         message: '实时通知连接数已达上限，请关闭多余标签页后重试',
         traceId,

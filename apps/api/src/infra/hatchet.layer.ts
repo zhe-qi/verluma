@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import process from 'node:process'
 
 import { Hatchet } from '@hatchet-dev/typescript-sdk'
 import {
@@ -233,7 +234,7 @@ export async function executeEffectTaskStep<R, TInput extends JsonObject = JsonO
         await runWithBase(params.wideEventSink.emit(event))
       }
     } catch {
-      // 宽事件上报失败不得覆盖原始任务业务异常
+      process.emitWarning(`Hatchet 任务宽事件上报失败（traceId=${params.ctx.traceId}）`)
     }
   }
 }
@@ -551,7 +552,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                   }),
               })
               const startPromise = worker.start()
-              // 兜底挂载 rejection 处理器，避免监控 Fiber 尚未启动或被中断时触发 UnhandledPromiseRejection
+              // oxlint-disable-next-line verluma/no-empty-catch -- 先接住启动拒绝，waitForLoop 会从同一个 Promise 取得原始错误。
               void startPromise.catch(() => undefined)
               const waitForLoop = Effect.tryPromise({
                 try: () => startPromise,

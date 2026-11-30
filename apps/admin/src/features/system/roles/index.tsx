@@ -3,7 +3,11 @@ import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
@@ -30,13 +34,14 @@ import {
 } from '@/components/ui/table'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
+import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -135,8 +140,7 @@ export function RolesPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = evaluateUserPermission(currentUser, 'department:read')
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingRole, setEditingRole] = useState<Role | null>(null)
   const isEditingSystemRole = Boolean(editingRole?.isSystem)
@@ -254,9 +258,7 @@ export function RolesPage() {
   })
 
   function toggleCustomDepartment(departmentId: string, checked: boolean) {
-    const next = checked
-      ? [...new Set([...watchedCustomDepartmentIds, departmentId])]
-      : watchedCustomDepartmentIds.filter((id) => id !== departmentId)
+    const next = updateSelectedIds(watchedCustomDepartmentIds, [departmentId], checked)
     form.setFieldValue('customDepartmentIds', next)
     void form.validateField('customDepartmentIds', 'change')
   }
@@ -359,17 +361,13 @@ export function RolesPage() {
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
   function togglePermission(perm: Permission, checked: boolean) {
-    const next = checked
-      ? [...new Set([...watchedPermissions, perm])]
-      : watchedPermissions.filter((item) => item !== perm)
+    const next = updateSelectedIds(watchedPermissions, [perm], checked)
     form.setFieldValue('permissions', next)
   }
 
   function setPermissionsSelection(keys: readonly Permission[], checked: boolean) {
     const current = form.getFieldValue('permissions')
-    const next = checked
-      ? [...new Set([...current, ...keys])]
-      : current.filter((item) => !keys.includes(item))
+    const next = updateSelectedIds(current, keys, checked)
     form.setFieldValue('permissions', next)
   }
 
@@ -410,18 +408,11 @@ export function RolesPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={(value) => {
-              setKeyword(value)
-              listPagination.resetPage()
-            }}
+            onChange={changeKeyword}
             placeholder={m.roles_search_placeholder()}
           />
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

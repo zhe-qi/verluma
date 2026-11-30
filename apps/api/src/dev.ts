@@ -6,10 +6,12 @@ import process from 'node:process'
 
 import type * as serverModule from './composition/server.ts'
 import type * as devAppModule from './http/dev-app.ts'
+import { resolveWorkspacePath } from './shared/workspace-path.ts'
 
 const restart = 'restart'
 const stop = 'stop'
 const serveFlag = '--serve'
+const envFile = resolveWorkspacePath('.env')
 
 async function supervise() {
   let child: ReturnType<typeof fork>
@@ -26,7 +28,7 @@ async function supervise() {
     for (;;) {
       const childState = { reload: false }
       child = fork(import.meta.filename, [serveFlag], {
-        execArgv: [...process.execArgv, '--env-file-if-exists=../../.env'],
+        execArgv: [...process.execArgv, `--env-file-if-exists=${envFile}`],
       })
       child.on('message', (message) => {
         if (message === restart) {
@@ -84,7 +86,6 @@ async function serve() {
       process.send?.(restart, () => {})
       shutdown()
     }
-    const envFile = resolve(vite.config.root, '../../.env')
     vite.watcher.add(envFile)
     vite.watcher.on('all', (_, file) => {
       if (resolve(file) === envFile) {

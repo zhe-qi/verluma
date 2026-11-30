@@ -16,7 +16,7 @@ import {
 import { type CreateHttpAppOptions } from '../http/app.ts'
 import { formatStartupBanner } from '../http/banner.ts'
 import { AuthService } from '../infra/auth.layer.ts'
-import { parseEnv } from '../infra/env.ts'
+import { isProduction, parseEnv } from '../infra/env.ts'
 import { RedisService } from '../infra/redis.layer.ts'
 import { WebhookService } from '../infra/webhook.layer.ts'
 import { acquireCoreAppRuntime, startAppWorker } from '../runtime.ts'
@@ -90,14 +90,13 @@ function buildServerLayer(startHttp: HttpStarter): Layer.Layer<never, Error, Run
         yield* startAppWorker({ env, runtime, wideEventSink, health })
       }
 
-      const listenUrl = `http://${env.APP_HOST === '0.0.0.0' ? 'localhost' : env.APP_HOST}:${env.APP_PORT}`
       yield* Effect.sync(() => {
         process.stdout.write(
           formatStartupBanner({
             env: env.NODE_ENV,
             role: env.APP_ROLE,
-            listenUrl,
-            docsEnabled: env.NODE_ENV !== 'production',
+            baseUrl: env.APP_PUBLIC_URL,
+            docsEnabled: !isProduction(env),
             startupMs: Math.round(performance.now() - startedAtMs),
             hatchet: {
               provider: env.HATCHET_PROVIDER,

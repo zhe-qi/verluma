@@ -4,6 +4,7 @@ import { m } from '@/paraglide/messages.js'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { CheckIcon, CopyIcon } from 'lucide-react'
 import * as React from 'react'
+import { toast } from 'sonner'
 
 // 移植自 shadcn/ui 的 base-nova `code-block` 组件，替换为仓库内 Button 与 lucide 图标，
 // 保留纯文本 / 行号 / 增删行差异 / 复制能力，不引入 shiki 语法高亮依赖。
@@ -116,10 +117,12 @@ function CodeBlockCopyButton({
         className={cn(className)}
         onClick={(event) => {
           onClick?.(event)
-          navigator.clipboard
-            .writeText(value)
-            .then(() => setCopied(true))
-            .catch(() => {})
+          void Promise.resolve()
+            .then(() => navigator.clipboard.writeText(value))
+            .then(
+              () => setCopied(true),
+              () => toast.error(m.settings_copy_failed()),
+            )
         }}
         {...props}
       >

@@ -368,9 +368,7 @@ async function main() {
 
   const finish = async (code) => {
     stopAll()
-    if (readyPromise) {
-      await readyPromise.catch(() => {})
-    }
+    const readySucceeded = await readyPromise
     const result = await restoreAdminOrigin()
     if (result.status === 'restored') {
       const suffix = result.value ? ` 为 ${result.value}` : '（已移除该行）'
@@ -379,7 +377,7 @@ async function main() {
     } else if (result.status === 'skipped') {
       console.warn('.env 的 ADMIN_ORIGIN 已被手动修改，未自动还原。')
     }
-    process.exit(code)
+    process.exit(readySucceeded === false ? 1 : code)
   }
 
   // 上次进程被强杀（未走退出钩子）时，这里兜底还原残留的隧道地址
@@ -467,7 +465,14 @@ async function main() {
       if (match) {
         ready = true
         buffer = ''
-        readyPromise = handleReady(match[0])
+        readyPromise = handleReady(match[0]).then(
+          () => true,
+          (error) => {
+            console.error(`准备隧道地址失败：${error.message}`)
+            stopAll()
+            return false
+          },
+        )
         return
       }
     }
@@ -508,10 +513,10 @@ async function main() {
   }
 
   process.on('SIGINT', () => {
-    shutdown('SIGINT').catch(() => {})
+    shutdown('SIGINT').catch(reportFailure)
   })
   process.on('SIGTERM', () => {
-    shutdown('SIGTERM').catch(() => {})
+    shutdown('SIGTERM').catch(reportFailure)
   })
 
   child.on('exit', (code) => {
@@ -532,7 +537,9 @@ async function main() {
 
 async function reportFailure(error) {
   console.error(error instanceof Error ? error.message : String(error))
-  await restoreAdminOrigin().catch(() => {})
+  await restoreAdminOrigin().catch((restoreError) => {
+    console.error(`还原 ADMIN_ORIGIN 失败：${restoreError.message}`)
+  })
   process.exit(1)
 }
 

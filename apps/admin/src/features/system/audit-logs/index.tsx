@@ -3,7 +3,11 @@ import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
@@ -17,7 +21,7 @@ import {
   CodeBlockTitle,
 } from '@/components/ui/code-block'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { computeSnapshotDiff } from '@/lib/snapshot-diff'
@@ -157,8 +161,7 @@ function AuditDiffCell({ row }: CellContext<AuditLog, unknown>) {
 }
 
 function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const logDrawer = useDetailDrawer<AuditLog>()
   const selectedLog = logDrawer.selected
   const sharedLogId = logDrawer.open ? selectedLog?.id : undefined
@@ -231,19 +234,12 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
             <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />
             <TableSearchInput
               value={keyword}
-              onChange={(value) => {
-                setKeyword(value)
-                listPagination.resetPage()
-              }}
+              onChange={changeKeyword}
               placeholder={m.audit_logs_search_placeholder()}
             />
           </>
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
@@ -346,8 +342,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
 }
 
 function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [eventType, setEventType] = useState<LoginLogEvent | undefined>(undefined)
   const [status, setStatus] = useState<LoginLogStatus | undefined>(undefined)
 
@@ -471,10 +466,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
           <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />
           <TableSearchInput
             value={keyword}
-            onChange={(value) => {
-              setKeyword(value)
-              listPagination.resetPage()
-            }}
+            onChange={changeKeyword}
             placeholder={m.audit_logs_login_search_placeholder()}
           />
           <ListFilterSelect<LoginLogEvent>
@@ -497,11 +489,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
           />
         </>
       }
-      isLoading={listQuery.isLoading}
-      isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-      isError={listQuery.isError}
-      onRetry={() => void listQuery.refetch()}
-      isEmpty={!listQuery.isLoading && items.length === 0}
+      {...getListQueryState(listQuery, items.length)}
       emptyTitle={m.audit_logs_login_empty_title()}
       emptyDescription={m.audit_logs_login_empty_description()}
       pagination={toPaginationState(

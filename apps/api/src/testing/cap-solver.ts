@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { type CapChallenge } from '#infra/captcha.layer'
 
-/** 与官方 `@cap.js/server` 完全一致的 FNV-1a + xorshift32 PRNG（测试侧独立求解，生产代码不再手写） */
+/** 测试侧独立求解，生产代码不手写 */
 function capPrng(seed: string, length: number): string {
   let state = 2166136261
   for (let i = 0; i < seed.length; i += 1) {

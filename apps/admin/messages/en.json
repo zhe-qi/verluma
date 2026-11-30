@@ -66,6 +66,7 @@
   "common_cancel": "Cancel",
   "common_close": "Close",
   "common_confirm": "Confirm",
+  "common_file_empty": "The selected file is empty. Choose a file with content.",
   "common_loading": "Loading…",
   "common_retry": "Retry",
   "dashboard_activity_count": "{count} total",

@@ -15,7 +15,7 @@ import {
   type OrpcHandlerContext,
 } from '#shared/orpc'
 import { SCOPE_DEFINITIONS, isContractScope, type ContractScope } from '@verluma/contract'
-import { ERROR_CATALOG } from '@verluma/contract/errors'
+import { formatErrorMessage } from '@verluma/contract/errors'
 import { type EffectRuntimeLike, type WideEventCollector } from '@verluma/runtime'
 
 import {
@@ -150,7 +150,6 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
 
     if (authMode === 'cookie' && !isCookieCsrfAllowed(request, trustedOrigins)) {
       return sendHttpError(reply, {
-        status: 403,
         code: 'FORBIDDEN',
         message: '跨站请求被 CSRF 安全策略拒绝',
         traceId,
@@ -168,9 +167,8 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
 
     if (!matched) {
       return sendHttpError(reply, {
-        status: 404,
         code: 'NOT_FOUND',
-        message: ERROR_CATALOG.NOT_FOUND.message.replace('{{resource}}', '接口'),
+        message: formatErrorMessage('NOT_FOUND', { resource: '接口' }),
         traceId,
       })
     }

@@ -40,7 +40,11 @@
 | `safe-stable-stringify`                                      | `3.0.1`                       | 确定性/安全序列化（ESM 默认导出，`configure` 命名导出）                                                                                                  |
 | `content-disposition`                                        | `3.1.0`                       | ESM 版（Node >=22），自带类型；API 为 `create` / `parse` / `format`（**非**旧版可调用默认导出，故不装 `@types/content-disposition`）                     |
 | `csv-parse` / `csv-stringify`                                | `7.0.3` / `6.9.0`             | CSV 流式解析与序列化（零依赖纯 JS，分别收口于表格导入/导出适配）                                                                                         |
+| `saxes` / `string-width`                                     | `6.0.0` / `4.2.3`             | XLSX 导入分块解析 XML，导出时估算文本列宽                                                                                                                |
+| `qrcode.react`                                               | `4.2.0`                       | 管理台在浏览器中生成双因素认证绑定二维码                                                                                                                 |
+| `@modelcontextprotocol/ext-apps`                             | `2.0.4`                       | 公开字典通过 MCP Apps 宿主接收结果和调用工具                                                                                                             |
 | `pino`                                                       | `10.4.0`                      | `libs/runtime` 开发态 NDJSON 异步缓冲落盘（`pino.destination` / `sonic-boom`），与 Fastify 5 内置版本同源                                                |
+| `empathic`                                                   | `2.1.0`                       | API 从模块目录向上查找 pnpm 工作区，定位开发日志                                                                                                         |
 | `recharts`                                                   | `3.11.1`                      | shadcn `chart` 组件底座；3.11.x 依赖的 `reselect@5.2.0` 带 provenance 证明，可通过 `trustPolicy` 供应链门禁                                              |
 
 ## 显式采纳的预发布版本线

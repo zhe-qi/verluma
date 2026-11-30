@@ -2,7 +2,11 @@ import { Can } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -207,11 +211,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
             />
           </>
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

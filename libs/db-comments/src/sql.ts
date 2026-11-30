@@ -9,7 +9,12 @@ export function quoteLiteral(value: string | null): string {
   if (value === null) {
     return 'NULL'
   }
-  return `'${value.replaceAll("'", "''")}'`
+  const escaped = value.replaceAll("'", "''")
+  // 显式转义反斜杠，使导出的 SQL 在不同会话设置下都保留注释原文。
+  if (escaped.includes('\\')) {
+    return `E'${escaped.replaceAll('\\', '\\\\')}'`
+  }
+  return `'${escaped}'`
 }
 
 /**
@@ -63,6 +68,7 @@ export async function applyCommentChanges(
     await executor.query('COMMIT')
     return changes.length
   } catch (error) {
+    // oxlint-disable-next-line verluma/no-empty-catch -- 回滚失败时仍需向调用方报告原始注释同步错误。
     await executor.query('ROLLBACK').catch(() => undefined)
     throw error
   }

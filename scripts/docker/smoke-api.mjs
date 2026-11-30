@@ -241,8 +241,8 @@ try {
     process.stderr.write(
       `API 容器状态：${await inspect(api, '{{.State.Status}} {{.State.ExitCode}}')}\n`,
     )
-  } catch {
-    // API 容器可能尚未创建。
+  } catch (inspectError) {
+    process.stderr.write(`无法读取 API 容器状态：${inspectError.message}\n`)
   }
   const logs = await Promise.allSettled(
     containers.map((name) => docker(['logs', '--tail', '100', name], 5_000)),

@@ -54,7 +54,7 @@ pnpm logs -- --min-duration 500 --json       # 机器可读
 
 回归用例沿用同一条行为断言核对修复前后。查询次数按具体用例比较；例如，按用户分页后批量取角色，两次查询可保持清晰的分页语义。[GitLab 查询次数测试](https://docs.gitlab.com/development/database/query_recorder/) · [PostgreSQL 18 执行计划](https://www.postgresql.org/docs/18/using-explain.html)
 
-**已验证的样例。** 在独立上下文审查用户更新片段时，原清单接受了写后回读；加入查询成本项后，审查指出了可复用的写入结果，并接受了复用结果的对照片段。用 PGlite 运行同一条测试，旧实现写后发出 3 条详情 SQL，修复版为 0 条。另一个逐用户查角色的对照实现，在一页从 1 人增至 20 人时由 2 条增长到 21 条，批量实现的查询次数保持一致。[用户查询回归用例](../apps/api/src/features/system/users/query-cost.test.ts)
+**已验证的样例。** 在独立上下文审查用户更新片段时，原清单接受了写后回读；加入查询成本项后，审查指出了可复用的写入结果，并接受了复用结果的对照片段。用 PGlite 运行同一条测试，旧实现写后发出 3 条详情 SQL，修复版为 0 条。另一个逐用户查角色的对照实现，在一页从 1 人增至 20 人时由 2 条增长到 21 条，批量实现的查询次数保持一致。[用户查询回归用例](../apps/api/src/features/users/query-cost.test.ts)
 
 ## 符号级代码智能：`.mcp.json` + TypeScript 7 API
 

@@ -349,7 +349,7 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
       // 发起 6 次超过 maxPerUser(5) 的并发请求，在异步 authCheck 仍未完成时全部主动断连
-      const pendingRequests = Array.from({ length: 6 }, async () => {
+      const pendingRequests = Array.from({ length: 6 }, () => {
         const controller = new AbortController()
         const responsePromise = fetch(`http://127.0.0.1:${server.port}/api/events/stream`, {
           headers: {
@@ -357,21 +357,23 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
             cookie: 'better-auth.session_token=pending-abort',
           },
           signal: controller.signal,
-        }).catch(() => undefined)
+        })
         return { controller, responsePromise }
       })
 
-      const started = await Promise.all(pendingRequests)
+      const responses = Promise.allSettled(pendingRequests.map((item) => item.responsePromise))
       await waitUntil(() => authStartedCount === 6)
 
-      for (const item of started) {
+      for (const item of pendingRequests) {
         item.controller.abort()
       }
       // 留出微小窗口确保服务端 socket 已收到客户端断连事件，再放行 authCheck
       await new Promise((resolve) => setTimeout(resolve, 40))
       releaseAuthGate?.()
 
-      await Promise.all(started.map((item) => item.responsePromise))
+      for (const response of await responses) {
+        expect(response).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+      }
       await waitUntil(() => authFinishedCount === 6)
       await new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -399,6 +401,7 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
       expect(server.hub.getStats().totalConnections).toBe(1)
     } finally {
       if (reader) {
+        // oxlint-disable-next-line verluma/no-empty-catch -- 即使读取器已断开，也要继续关闭测试服务器。
         await reader.cancel().catch(() => undefined)
       }
       await server.close()
@@ -519,6 +522,7 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
       expect(server.hub.getStats().totalConnections).toBe(1)
     } finally {
       if (longReader) {
+        // oxlint-disable-next-line verluma/no-empty-catch -- 即使读取器已断开，也要继续关闭测试服务器。
         await longReader.cancel().catch(() => undefined)
       }
       await server.close()
@@ -610,11 +614,11 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
   })
 
   it('首帧 sse.send 失败或期间断连时主动 cleanup 并关闭连接，不泄漏 Hub 配额', async () => {
+    let injectedFailure = false
     const server = await buildSseTestServer({
       getNowMs: () => BASE_NOW_MS,
       onRawReply: (raw) => {
         const originalWrite = raw.write.bind(raw)
-        let injectedFailure = false
         raw.write = ((chunk: unknown, ...rest: unknown[]) => {
           if (!injectedFailure && typeof chunk === 'string' && chunk.includes('event: connected')) {
             injectedFailure = true
@@ -640,8 +644,14 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
           accept: 'text/event-stream',
           cookie: 'better-auth.session_token=first-frame-fail',
         },
-      }).catch(() => undefined)
+      }).catch((error: unknown) => {
+        // 各平台可能先交付响应头，也可能直接报告 socket 断开。
+        if (!injectedFailure || !(error instanceof TypeError)) {
+          throw error
+        }
+      })
 
+      expect(injectedFailure).toBe(true)
       await waitUntil(() => server.hub.getStats().totalConnections === 0)
       expect(server.hub.getStats().totalConnections).toBe(0)
     } finally {

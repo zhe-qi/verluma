@@ -60,7 +60,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   it('列宽自适应包含 CJK 字符且被限制在 12-48 之间', async () => {
     const buffer = await buildStyledXlsx({
       headers: ['短', '数据', '很长'.repeat(15)],
-      rows: [['a', '中文'.repeat(4), '']],
+      rows: [['a', '中𠮷'.repeat(4), '']],
     })
     const sheet = strFromU8(unzipSync(buffer)['xl/worksheets/sheet1.xml']!)
     const widths = Array.from(sheet.matchAll(/<col\b[^>]*\bwidth="([^"]+)"/g), (match) =>

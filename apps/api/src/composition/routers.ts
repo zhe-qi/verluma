@@ -1,28 +1,20 @@
 import { implement, type AnyRouter } from '@orpc/server'
 
-import { auditLogsAdminRouter } from '#features/system/audit-logs/index'
-import { authAdminRouter, authClientRouter } from '#features/system/auth/index'
-import { dashboardAdminRouter } from '#features/system/dashboard/index'
-import { departmentsAdminRouter } from '#features/system/departments/index'
-import {
-  dictsAdminRouter,
-  dictsClientRouter,
-  dictsPublicRouter,
-} from '#features/system/dicts/index'
-import { exportsAdminRouter } from '#features/system/exports/index'
-import { importsAdminRouter } from '#features/system/imports/index'
-import { noticesAdminRouter } from '#features/system/notices/index'
-import { notificationsAdminRouter } from '#features/system/notifications/index'
-import { opsAdminRouter } from '#features/system/ops/index'
-import {
-  paramsAdminRouter,
-  paramsClientRouter,
-  paramsPublicRouter,
-} from '#features/system/params/index'
-import { resourcesAdminRouter, resourcesClientRouter } from '#features/system/resources/index'
-import { rolesAdminRouter } from '#features/system/roles/index'
-import { sessionsAdminRouter } from '#features/system/sessions/index'
-import { usersAdminRouter } from '#features/system/users/index'
+import { auditLogsAdminRouter } from '#features/audit-logs/index'
+import { authAdminRouter, authClientRouter } from '#features/auth/index'
+import { dashboardAdminRouter } from '#features/dashboard/index'
+import { departmentsAdminRouter } from '#features/departments/index'
+import { dictsAdminRouter, dictsClientRouter, dictsPublicRouter } from '#features/dicts/index'
+import { exportsAdminRouter } from '#features/exports/index'
+import { importsAdminRouter } from '#features/imports/index'
+import { noticesAdminRouter } from '#features/notices/index'
+import { notificationsAdminRouter } from '#features/notifications/index'
+import { opsAdminRouter } from '#features/ops/index'
+import { paramsAdminRouter, paramsClientRouter, paramsPublicRouter } from '#features/params/index'
+import { resourcesAdminRouter, resourcesClientRouter } from '#features/resources/index'
+import { rolesAdminRouter } from '#features/roles/index'
+import { sessionsAdminRouter } from '#features/sessions/index'
+import { usersAdminRouter } from '#features/users/index'
 import { type AppRouterContext } from '#shared/router-context'
 import {
   adminContract,

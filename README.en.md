@@ -1,10 +1,12 @@
-# Verluma — A Contract-First Full-Stack TypeScript Template
+# Verluma — A Full-Stack TypeScript Template Designed for AI-Assisted Development
 
 English | [简体中文](./README.md)
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26-green.svg)](https://nodejs.org)
 [![typescript](https://img.shields.io/badge/typescript-7.0%2B-blue.svg)](https://www.typescriptlang.org)
+[![Fastify 5](https://img.shields.io/badge/Fastify-5-202020.svg)](https://fastify.dev/)
+[![Effect 4](https://img.shields.io/badge/Effect-4-6741D9.svg)](https://effect.website/)
 
 ---
 
@@ -28,7 +30,7 @@ Verluma pairs a Fastify API with a React admin console in a TypeScript monorepo.
 
 - **Node.js** `>= 26.0.0`
 - **pnpm** `11.22.0` (install with `npm install --global pnpm@11.22.0`)
-- **Docker** (for local PostgreSQL 18, Valkey 8.1 (Redis-compatible), and S3-compatible object storage)
+- **Docker** (for local PostgreSQL 18, Valkey 8.1 (Redis-compatible), S3-compatible object storage, and the Hatchet Lite workflow engine)
 
 <!-- template:start -->
 

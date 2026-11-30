@@ -76,7 +76,6 @@ export function registerErrorHandlers(
 ): void {
   app.setNotFoundHandler(async (_request, reply) =>
     sendHttpError(reply, {
-      status: 404,
       code: 'NOT_FOUND',
       message: renderFallback('NOT_FOUND'),
     }),

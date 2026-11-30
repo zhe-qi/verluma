@@ -35,37 +35,33 @@ import {
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { cleanupExpiredLogs, listLoginLogs } from './system/audit-logs/service.ts'
-import { changePassword, updateProfile } from './system/auth/service.ts'
-import { listDepartments, updateDepartment } from './system/departments/service.ts'
-import { createExportJob, executeExportCsvJob } from './system/exports/service.ts'
-import { USER_IMPORT_HEADERS } from './system/imports/logic.ts'
-import { createImportSourceTicketRepo } from './system/imports/repo.ts'
+import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
+import { changePassword, updateProfile } from './auth/service.ts'
+import { listDepartments, updateDepartment } from './departments/service.ts'
+import { createExportJob, executeExportCsvJob } from './exports/service.ts'
+import { USER_IMPORT_HEADERS } from './imports/logic.ts'
+import { createImportSourceTicketRepo } from './imports/repo.ts'
 import {
   createImportJob,
   downloadImportTemplate,
   executeImportJob,
   presignImportErrorReportDownload,
-} from './system/imports/service.ts'
-import {
-  listResources,
-  presignResourceDownload,
-  removeResource,
-} from './system/resources/service.ts'
+} from './imports/service.ts'
+import { listResources, presignResourceDownload, removeResource } from './resources/service.ts'
 import {
   assignRoleMembers,
   createRole,
   listRoleMembers,
   removeRoleMembers,
-} from './system/roles/service.ts'
-import { revokeOnlineSession } from './system/sessions/service.ts'
+} from './roles/service.ts'
+import { revokeOnlineSession } from './sessions/service.ts'
 import {
   batchRemoveUsers,
   batchUpdateUserStatus,
   createUser,
   removeUser,
   resetUserPassword,
-} from './system/users/service.ts'
+} from './users/service.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'

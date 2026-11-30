@@ -42,9 +42,7 @@ index 01025a4..33751a1 100644
  
  ## 架构全景
  
-@@ -62,7 +62,7 @@
- - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
- - **4 道迁移安全门禁**：统一走 `drizzle-kit generate` + 自定义 `pg_advisory_lock` 按文件迁移器（禁用 `drizzle-kit push`）；内置 `db:check-ddl` + `squawk-cli` 静态拦截破坏性 DDL 与非并发建索引；事务内强制 `lock_timeout` / `statement_timeout`；配套 `@verluma/db-comments` 实现零 AST PostgreSQL 表/列中文注释增量同步。
+@@ -64,5 +64,5 @@
  
 -### 3. 内置 15 大系统模块（前后端完整闭环）
 +### 3. 内置 13 大系统模块（前后端完整闭环）
@@ -192,7 +190,7 @@ index f17e26d..5babf96 100644
 -  const navigate = useNavigate()
    const currentUser = useAuthStore((state) => state.auth.user)
    const canWrite = evaluateUserPermission(currentUser, 'user:write')
-   const listPagination = useListPagination()
+   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
 @@ -556,15 +554,6 @@ export function UsersPage() {
        <ListPageShell
          actions={
@@ -225,68 +223,43 @@ index e369b80..07e5420 100644
    return queryClient.prefetchQuery(orpc.notices.list.queryOptions({ input: FIRST_PAGE }))
  }
 diff --git a/apps/admin/src/lib/sse.ts b/apps/admin/src/lib/sse.ts
-index 79484eb..931ad34 100644
 --- a/apps/admin/src/lib/sse.ts
 +++ b/apps/admin/src/lib/sse.ts
-@@ -1,6 +1,6 @@
+@@ -1,5 +1,5 @@
  import { buildApiUrl } from '@/lib/api-base'
 -import { orpc, orpcClient } from '@/lib/orpc'
 +import { orpc } from '@/lib/orpc'
  import { m } from '@/paraglide/messages.js'
  import { isSigningOut, useAuthStore } from '@/stores/auth-store'
  import { useTabsStore } from '@/stores/tabs-store'
- import { useQueryClient } from '@tanstack/react-query'
-@@ -8,23 +8,6 @@ import { toast } from 'sonner'
- 
- import { type NotificationCategory } from '@verluma/contract'
- 
--interface ExportCompletedPayload {
--  readonly jobId: string
--  readonly jobType?: string
--  readonly resourceId?: string
--  readonly filename?: string
--  readonly rowCount?: number
--}
+@@ -7,7 +7,6 @@
+ import { useEffect } from 'react'
+ import { toast } from 'sonner'
+ import { z } from 'zod'
 -
--interface ImportJobPayload {
--  readonly jobId: string
--  readonly jobType?: string
--  readonly totalRows?: number
--  readonly successRows?: number
--  readonly failedRows?: number
--  readonly errorMessage?: string
--}
--
- interface NotificationCreatedPayload {
-   readonly id?: string
-   readonly category?: NotificationCategory
-@@ -38,7 +21,7 @@ interface NoticePublishedPayload {
+
+ const NotificationPayload = z.object({
+   category: z.enum(['system', 'security']),
+@@ -27,7 +26,7 @@
  }
- 
+
  /**
 - * 订阅后端 `/api/events/stream` SSE 实时通知（异步导出完成时弹窗提示并自动刷新导出列表）。
 + * 订阅后端 `/api/events/stream` SSE 实时通知。
   */
  export function useAdminSseStream(): void {
    const userId = useAuthStore((state) => state.auth.user?.id)
-@@ -56,14 +39,12 @@ export function useAdminSseStream(): void {
+@@ -44,7 +43,6 @@
+     const onOpen = () => {
        consecutiveErrors = 0
      }
- 
 -
+
      const onNotificationCreated = (event: MessageEvent<string>) => {
        // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
-       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-       void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
-       try {
-         const payload = JSON.parse(event.data) as NotificationCreatedPayload
--        // 导出 / 导入已由独立任务事件弹出完成或失败提示，这里仅对系统与安全类消息轻提示
-         if ((payload.category === 'system' || payload.category === 'security') && payload.title) {
-           toast.info(payload.title, { description: payload.content })
-         }
-@@ -102,10 +83,6 @@ export function useAdminSseStream(): void {
+@@ -86,10 +84,6 @@
      }
- 
+
      source.addEventListener('open', onOpen)
 -    source.addEventListener('export.completed', onExportCompleted as EventListener)
 -    source.addEventListener('export.failed', onExportFailed as EventListener)
@@ -295,8 +268,8 @@ index 79484eb..931ad34 100644
      source.addEventListener('notification.created', onNotificationCreated as EventListener)
      source.addEventListener('notice.published', onNoticePublished as EventListener)
      source.addEventListener('revoked', onRevoked as EventListener)
-@@ -113,10 +90,6 @@ export function useAdminSseStream(): void {
- 
+@@ -97,10 +91,6 @@
+
      return () => {
        source.removeEventListener('open', onOpen)
 -      source.removeEventListener('export.completed', onExportCompleted as EventListener)
@@ -413,7 +386,7 @@ diff --git a/apps/api/package.json b/apps/api/package.json
 index f452782..70c1d96 100644
 --- a/apps/api/package.json
 +++ b/apps/api/package.json
-@@ -66,13 +66,9 @@
+@@ -67,20 +67,14 @@
      "@verluma/runtime": "workspace:*",
      "better-auth": "catalog:",
      "content-disposition": "catalog:",
@@ -421,12 +394,19 @@ index f452782..70c1d96 100644
 -    "csv-stringify": "catalog:",
      "drizzle-orm": "catalog:",
      "effect": "catalog:",
+     "empathic": "catalog:",
 -    "excelize-wasm": "catalog:",
      "fastify": "catalog:",
 -    "fflate": "catalog:",
      "ioredis": "catalog:",
      "postgres": "catalog:",
      "redlock-universal": "catalog:",
+     "safe-stable-stringify": "catalog:",
+-    "saxes": "catalog:",
+-    "string-width": "catalog:",
+     "ts-pattern": "catalog:",
+     "zod": "catalog:"
+   },
 diff --git a/apps/api/src/composition/routers.ts b/apps/api/src/composition/routers.ts
 index c641ee8..7a761b3 100644
 --- a/apps/api/src/composition/routers.ts
@@ -434,12 +414,12 @@ index c641ee8..7a761b3 100644
 @@ -9,8 +9,6 @@ import {
    dictsClientRouter,
    dictsPublicRouter,
- } from '#features/system/dicts/index'
--import { exportsAdminRouter } from '#features/system/exports/index'
--import { importsAdminRouter } from '#features/system/imports/index'
- import { noticesAdminRouter } from '#features/system/notices/index'
- import { notificationsAdminRouter } from '#features/system/notifications/index'
- import { opsAdminRouter } from '#features/system/ops/index'
+ } from '#features/dicts/index'
+-import { exportsAdminRouter } from '#features/exports/index'
+-import { importsAdminRouter } from '#features/imports/index'
+ import { noticesAdminRouter } from '#features/notices/index'
+ import { notificationsAdminRouter } from '#features/notifications/index'
+ import { opsAdminRouter } from '#features/ops/index'
 @@ -54,8 +52,6 @@ export function createAppRouters() {
        users: usersAdminRouter,
        sessions: sessionsAdminRouter,
@@ -454,9 +434,9 @@ index 834b021..945917a 100644
 --- a/apps/api/src/composition/tasks.ts
 +++ b/apps/api/src/composition/tasks.ts
 @@ -1,14 +1,7 @@
- import { createAuditHatchetTasks } from '../features/system/audit-logs/index.ts'
--import { createExportHatchetTasks } from '../features/system/exports/index.ts'
--import { createImportHatchetTasks } from '../features/system/imports/index.ts'
+ import { createAuditHatchetTasks } from '../features/audit-logs/index.ts'
+-import { createExportHatchetTasks } from '../features/exports/index.ts'
+-import { createImportHatchetTasks } from '../features/imports/index.ts'
  import { createWebhookHatchetTasks } from '../infra/webhook.layer.ts'
  
  /** 汇总所有注册到 Hatchet Worker 的 Effect 任务 */
@@ -622,10 +602,10 @@ index 52bd314..dc66915 100644
    it('登录日志半开区间 [startAt, endAt)：结束边界排除、起始边界包含', async () => {
      const pgDb = drizzle({ client: harness.pg })
      const boundaryInstant = Temporal.Instant.fromEpochMilliseconds(
-diff --git a/apps/api/src/features/system/dashboard/logic.property.test.ts b/apps/api/src/features/system/dashboard/logic.property.test.ts
+diff --git a/apps/api/src/features/dashboard/logic.property.test.ts b/apps/api/src/features/dashboard/logic.property.test.ts
 index 64d596f..7d2f3ee 100644
---- a/apps/api/src/features/system/dashboard/logic.property.test.ts
-+++ b/apps/api/src/features/system/dashboard/logic.property.test.ts
+--- a/apps/api/src/features/dashboard/logic.property.test.ts
++++ b/apps/api/src/features/dashboard/logic.property.test.ts
 @@ -51,7 +51,7 @@ const resourceTypeArb = fc.constantFrom(
    'ops_cache',
    'custom_module',
@@ -635,10 +615,10 @@ index 64d596f..7d2f3ee 100644
  const channelArb = fc.constantFrom<DashboardClientChannelKey>(...DASHBOARD_CLIENT_CHANNEL_KEYS)
  
  function toInstant(window: DashboardWindow, fraction: number): Temporal.Instant {
-diff --git a/apps/api/src/features/system/dashboard/logic.test.ts b/apps/api/src/features/system/dashboard/logic.test.ts
+diff --git a/apps/api/src/features/dashboard/logic.test.ts b/apps/api/src/features/dashboard/logic.test.ts
 index 7449f50..0d1b4b5 100644
---- a/apps/api/src/features/system/dashboard/logic.test.ts
-+++ b/apps/api/src/features/system/dashboard/logic.test.ts
+--- a/apps/api/src/features/dashboard/logic.test.ts
++++ b/apps/api/src/features/dashboard/logic.test.ts
 @@ -175,7 +175,7 @@ describe('dashboard 窗口解析与分桶', () => {
      expect(ops.asyncHealthKpi.numericValue).toBe(100)
      expect(output.kpis.every((kpi) => kpi.spark.length === 12)).toBe(true)
@@ -706,10 +686,10 @@ index 7449f50..0d1b4b5 100644
          recentAuditRows: [makeAuditRow('a1', instantAt(window, 0.6), 'user')],
          recentFailedLoginRows: [
            makeLoginRow('l2', instantAt(window, 0.63), {
-diff --git a/apps/api/src/features/system/dashboard/logic.ts b/apps/api/src/features/system/dashboard/logic.ts
+diff --git a/apps/api/src/features/dashboard/logic.ts b/apps/api/src/features/dashboard/logic.ts
 index 66f72f2..3355cf7 100644
---- a/apps/api/src/features/system/dashboard/logic.ts
-+++ b/apps/api/src/features/system/dashboard/logic.ts
+--- a/apps/api/src/features/dashboard/logic.ts
++++ b/apps/api/src/features/dashboard/logic.ts
 @@ -42,7 +42,7 @@ const KPI_HINTS = {
    activeUsers: '当前周期去重登录用户与在线会话',
    operations: '审计日志记录的管理操作总量',
@@ -761,10 +741,10 @@ index 66f72f2..3355cf7 100644
  } as const
  
  /** 异步任务用真实上期得分，账号启用和公告触达使用治理目标。 */
-diff --git a/apps/api/src/features/system/dashboard/repo.ts b/apps/api/src/features/system/dashboard/repo.ts
+diff --git a/apps/api/src/features/dashboard/repo.ts b/apps/api/src/features/dashboard/repo.ts
 index cc9eff7..d6e3df2 100644
---- a/apps/api/src/features/system/dashboard/repo.ts
-+++ b/apps/api/src/features/system/dashboard/repo.ts
+--- a/apps/api/src/features/dashboard/repo.ts
++++ b/apps/api/src/features/dashboard/repo.ts
 @@ -1,5 +1,5 @@
  import { and, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 -import { type AnyPgColumn, unionAll } from 'drizzle-orm/pg-core'
@@ -869,10 +849,10 @@ index cc9eff7..d6e3df2 100644
    )
  
    return rows.map((row): AsyncTaskBucketStatRow => ({
-diff --git a/apps/api/src/features/system/dashboard/service.test.ts b/apps/api/src/features/system/dashboard/service.test.ts
+diff --git a/apps/api/src/features/dashboard/service.test.ts b/apps/api/src/features/dashboard/service.test.ts
 index 38cc0c1..7e75baa 100644
---- a/apps/api/src/features/system/dashboard/service.test.ts
-+++ b/apps/api/src/features/system/dashboard/service.test.ts
+--- a/apps/api/src/features/dashboard/service.test.ts
++++ b/apps/api/src/features/dashboard/service.test.ts
 @@ -17,8 +17,6 @@ import { instantToDate } from '@verluma/db/columns'
  import {
    auditLogs,
@@ -919,15 +899,15 @@ index 38cc0c1..7e75baa 100644
        })
        assert.deepStrictEqual(yield* overview, before)
      }),
-diff --git a/apps/api/src/features/system/notices/notices-inbox.test.ts b/apps/api/src/features/system/notices/notices-inbox.test.ts
+diff --git a/apps/api/src/features/notices/notices-inbox.test.ts b/apps/api/src/features/notices/notices-inbox.test.ts
 index 98221e2..bece70b 100644
---- a/apps/api/src/features/system/notices/notices-inbox.test.ts
-+++ b/apps/api/src/features/system/notices/notices-inbox.test.ts
+--- a/apps/api/src/features/notices/notices-inbox.test.ts
++++ b/apps/api/src/features/notices/notices-inbox.test.ts
 @@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/pglite'
  import { Cause, Clock, Effect, Exit, Layer } from 'effect'
  import { afterAll, beforeAll } from 'vitest'
  
--import { createExportJob, executeExportCsvJob } from '#features/system/exports/service'
+-import { createExportJob, executeExportCsvJob } from '#features/exports/service'
  import {
    getUnreadSummary,
    listMyNotifications,
@@ -997,10 +977,10 @@ index 98221e2..bece70b 100644
                const repeated = yield* withAdmin(markAllMyNotificationsRead())
                assert.strictEqual(repeated.updatedCount, 0)
  
-diff --git a/apps/api/src/features/system/ops-dashboard.test.ts b/apps/api/src/features/system/ops-dashboard.test.ts
+diff --git a/apps/api/src/features/ops-dashboard.test.ts b/apps/api/src/features/ops-dashboard.test.ts
 index ace51ca..a4f9a2d 100644
---- a/apps/api/src/features/system/ops-dashboard.test.ts
-+++ b/apps/api/src/features/system/ops-dashboard.test.ts
+--- a/apps/api/src/features/ops-dashboard.test.ts
++++ b/apps/api/src/features/ops-dashboard.test.ts
 @@ -28,8 +28,6 @@ import {
  } from '@verluma/contract'
  import {
@@ -1077,10 +1057,10 @@ index ace51ca..a4f9a2d 100644
  
      expect(d7.trend.points).toHaveLength(7)
      expect(d30.trend.points).toHaveLength(30)
-diff --git a/apps/api/src/features/system/resources/service.ts b/apps/api/src/features/system/resources/service.ts
+diff --git a/apps/api/src/features/resources/service.ts b/apps/api/src/features/resources/service.ts
 index 81d69ae..f6b1506 100644
---- a/apps/api/src/features/system/resources/service.ts
-+++ b/apps/api/src/features/system/resources/service.ts
+--- a/apps/api/src/features/resources/service.ts
++++ b/apps/api/src/features/resources/service.ts
 @@ -18,7 +18,6 @@ import {
  } from '@verluma/contract'
  import { CurrentWideEvent } from '@verluma/runtime'
@@ -1100,15 +1080,15 @@ index 81d69ae..f6b1506 100644
    }
    const safeDisposition = yield* match(evaluateResourceDownload(row, input.disposition))
      .with({ kind: 'allow' }, ({ disposition }) => Effect.succeed(disposition))
-diff --git a/apps/api/src/features/system/users/authz-escalation.test.ts b/apps/api/src/features/system/users/authz-escalation.test.ts
+diff --git a/apps/api/src/features/users/authz-escalation.test.ts b/apps/api/src/features/users/authz-escalation.test.ts
 index 7010214..1c471cb 100644
---- a/apps/api/src/features/system/users/authz-escalation.test.ts
-+++ b/apps/api/src/features/system/users/authz-escalation.test.ts
+--- a/apps/api/src/features/users/authz-escalation.test.ts
++++ b/apps/api/src/features/users/authz-escalation.test.ts
 @@ -10,7 +10,6 @@ import {
    removeDepartment,
    updateDepartment,
- } from '#features/system/departments/service'
--import { createExportJob } from '#features/system/exports/service'
+ } from '#features/departments/service'
+-import { createExportJob } from '#features/exports/service'
  import {
    assignRoleMembers,
    createRole,
@@ -1497,10 +1477,13 @@ index e2ef279..e5e9da5 100644
      date-fns:
        specifier: ^4.1.0
        version: 4.4.0
-@@ -400,18 +394,12 @@ catalogs:
+@@ -400,21 +394,15 @@ catalogs:
      effect:
        specifier: 4.1.5
        version: 4.1.5
+     empathic:
+       specifier: 2.1.0
+       version: 2.1.0
 -    excelize-wasm:
 -      specifier: 0.1.4
 -      version: 0.1.4
@@ -1516,7 +1499,27 @@ index e2ef279..e5e9da5 100644
      ioredis:
        specifier: 6.1.0
        version: 6.1.0
-@@ -805,27 +793,15 @@ importers:
+@@ -478,9 +466,6 @@ catalogs:
+     safe-stable-stringify:
+       specifier: 3.0.1
+       version: 3.0.1
+-    saxes:
+-      specifier: 6.0.0
+-      version: 6.0.0
+     simple-git-hooks:
+       specifier: 2.14.0
+       version: 2.14.0
+@@ -481,9 +469,6 @@
+     squawk-cli:
+       specifier: 2.74.0
+       version: 2.74.0
+-    string-width:
+-      specifier: 4.2.3
+-      version: 4.2.3
+     tailwind-merge:
+       specifier: ^3.5.0
+       version: 3.7.1
+@@ -805,30 +793,18 @@ importers:
        content-disposition:
          specifier: 'catalog:'
          version: 3.1.0
@@ -1532,6 +1535,9 @@ index e2ef279..e5e9da5 100644
        effect:
          specifier: 'catalog:'
          version: 4.1.5
+       empathic:
+         specifier: 'catalog:'
+         version: 2.1.0
 -      excelize-wasm:
 -        specifier: 'catalog:'
 -        version: 0.1.4
@@ -1544,6 +1550,19 @@ index e2ef279..e5e9da5 100644
        ioredis:
          specifier: 'catalog:'
          version: 6.1.0
+@@ -877,12 +847,6 @@ importers:
+       safe-stable-stringify:
+         specifier: 'catalog:'
+         version: 3.0.1
+-      saxes:
+-        specifier: 'catalog:'
+-        version: 6.0.0
+-      string-width:
+-        specifier: 'catalog:'
+-        version: 4.2.3
+       ts-pattern:
+         specifier: 'catalog:'
+         version: 5.9.2
 @@ -3831,12 +3807,6 @@ packages:
    csstype@3.2.4:
      resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
@@ -1567,6 +1586,27 @@ index e2ef279..e5e9da5 100644
    execa@9.6.1:
      resolution: {integrity: sha512-9Be3ZoN4LmYR90tUoVu2te2BsbzHfhJyfEiAVfz7N5/zv+jduIfLrV2xdQXOHbaD6KgpGdO9PRPM1Y4Q9QkPkA==}
      engines: {node: ^18.19.0 || >=20.5.0}
+@@ -5489,10 +5444,6 @@ packages:
+   safer-buffer@2.1.2:
+     resolution: {integrity: sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==}
+
+-  saxes@6.0.0:
+-    resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
+-    engines: {node: '>=v12.22.7'}
+-
+   scheduler@0.28.0:
+     resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
+
+@@ -6017,9 +5968,6 @@ packages:
+       utf-8-validate:
+         optional: true
+
+-  xmlchars@2.2.0:
+-    resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
+-
+   y18n@5.0.8:
+     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
+     engines: {node: '>=10'}
 @@ -8187,10 +8151,6 @@ snapshots:
  
    csstype@3.2.4: {}
@@ -1587,11 +1627,31 @@ index e2ef279..e5e9da5 100644
    execa@9.6.1:
      dependencies:
        '@sindresorhus/merge-streams': 4.0.0
+@@ -10131,10 +10073,6 @@ snapshots:
+
+   safer-buffer@2.1.2: {}
+
+-  saxes@6.0.0:
+-    dependencies:
+-      xmlchars: 2.2.0
+-
+   scheduler@0.28.0: {}
+
+   secure-json-parse@4.1.1: {}
+@@ -10554,8 +10492,6 @@ snapshots:
+
+   ws@8.23.0: {}
+
+-  xmlchars@2.2.0: {}
+-
+   y18n@5.0.8: {}
+
+   yallist@3.1.1: {}
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
 index 9602f67..f4748e4 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
-@@ -151,9 +151,5 @@ catalog:
+@@ -158,11 +158,5 @@ catalog:
    # 轻量工具替换项（content-disposition 3.x 自带 ESM 类型，无需 @types）
    safe-stable-stringify: 3.0.1
    content-disposition: 3.1.0
@@ -1600,6 +1660,8 @@ index 9602f67..f4748e4 100644
    # Excel OpenXML WASM 引擎与流式 ZIP 解压（0.x 强制单文件封装于 apps/api/src/infra/spreadsheet.ts）
 -  excelize-wasm: 0.1.4
 -  fflate: 0.8.3
+-  saxes: 6.0.0
+-  string-width: 4.2.3
    pino: 10.4.0
 diff --git a/libs/contract/src/enums.ts b/libs/contract/src/enums.ts
 --- a/libs/contract/src/enums.ts

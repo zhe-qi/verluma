@@ -71,6 +71,7 @@
     "csv-stringify": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
+    "empathic": "catalog:",
     "excelize-wasm": "catalog:",
     "fastify": "catalog:",
     "fflate": "catalog:",
@@ -78,6 +79,8 @@
     "postgres": "catalog:",
     "redlock-universal": "catalog:",
     "safe-stable-stringify": "catalog:",
+    "saxes": "catalog:",
+    "string-width": "catalog:",
     "ts-pattern": "catalog:",
     "zod": "catalog:"
   },

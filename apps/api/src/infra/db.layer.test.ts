@@ -36,6 +36,18 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     await harness.close()
   })
 
+  it('清理 public 表时支持名称中的双引号', async () => {
+    await harness.pg.exec('CREATE TABLE "quoted""table" (id integer)')
+    try {
+      await harness.pg.exec('INSERT INTO "quoted""table" VALUES (1)')
+      await harness.truncateAllTables()
+      const result = await harness.pg.query('SELECT id FROM "quoted""table"')
+      assert.deepStrictEqual(result.rows, [])
+    } finally {
+      await harness.pg.exec('DROP TABLE "quoted""table"')
+    }
+  })
+
   it('从 Drizzle Cause 与 SqlError.reason.cause 还原 SQLSTATE 和约束', () => {
     const error = new SqlError({
       reason: new UniqueViolation({

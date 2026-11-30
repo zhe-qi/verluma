@@ -14,11 +14,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
+import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -66,8 +67,7 @@ interface RoleMembersContentProps {
 
 function RoleMembersContent({ role }: RoleMembersContentProps) {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [addOpen, setAddOpen] = useState(false)
 
@@ -99,16 +99,12 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   })
 
   function toggleMember(userId: string, checked: boolean) {
-    setSelectedIds((prev) =>
-      checked ? [...new Set([...prev, userId])] : prev.filter((id) => id !== userId),
-    )
+    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
   }
 
   function toggleAll(checked: boolean) {
     const pageIds = items.map((member) => member.id)
-    setSelectedIds((prev) =>
-      checked ? [...new Set([...prev, ...pageIds])] : prev.filter((id) => !pageIds.includes(id)),
-    )
+    setSelectedIds((prev) => updateSelectedIds(prev, pageIds, checked))
   }
 
   const columns: ColumnDef<RoleMember>[] = [
@@ -192,10 +188,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TableSearchInput
           value={keyword}
-          onChange={(value) => {
-            setKeyword(value)
-            listPagination.resetPage()
-          }}
+          onChange={changeKeyword}
           placeholder={m.roles_members_search()}
           className="sm:w-64"
         />
@@ -288,8 +281,7 @@ interface RoleAddMembersDialogProps {
 
 function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialogProps) {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [selectedIds, setSelectedIds] = useState<string[]>([])
 
   const usersQuery = useQuery({
@@ -328,16 +320,13 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
   })
 
   function toggleUser(userId: string, checked: boolean) {
-    setSelectedIds((prev) =>
-      checked ? [...new Set([...prev, userId])] : prev.filter((id) => id !== userId),
-    )
+    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
   }
 
   function handleOpenChange(next: boolean) {
     if (!next) {
       setSelectedIds([])
-      setKeyword('')
-      listPagination.resetPage()
+      changeKeyword('')
     }
     onOpenChange(next)
   }
@@ -351,10 +340,7 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
         <div className="space-y-3">
           <TableSearchInput
             value={keyword}
-            onChange={(value) => {
-              setKeyword(value)
-              listPagination.resetPage()
-            }}
+            onChange={changeKeyword}
             placeholder={m.roles_add_search()}
           />
 

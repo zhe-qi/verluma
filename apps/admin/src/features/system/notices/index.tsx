@@ -2,7 +2,11 @@ import { Can } from '@/components/can'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge, type StatusTone } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
@@ -10,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -77,8 +81,7 @@ function describeConfirm(action: PendingAction): string {
  */
 export function NoticesPage() {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [noticeType, setNoticeType] = useState<NoticeType | undefined>(undefined)
   const [status, setStatus] = useState<NoticeStatus | undefined>(undefined)
   const [formOpen, setFormOpen] = useState(false)
@@ -321,10 +324,7 @@ export function NoticesPage() {
           <>
             <TableSearchInput
               value={keyword}
-              onChange={(value) => {
-                setKeyword(value)
-                listPagination.resetPage()
-              }}
+              onChange={changeKeyword}
               placeholder={m.notices_search_placeholder()}
             />
             <Combobox
@@ -361,11 +361,7 @@ export function NoticesPage() {
             />
           </>
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.notices_empty_title()}
         emptyDescription={m.notices_empty_description()}
         pagination={toPaginationState(

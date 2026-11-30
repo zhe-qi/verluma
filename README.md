@@ -1,10 +1,12 @@
-# Verluma — 契约先行的全栈 TypeScript 模板
+# Verluma — 为 AI 辅助开发而设计的 TypeScript 全栈模板
 
 [English](./README.en.md) | 简体中文
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26-green.svg)](https://nodejs.org)
 [![typescript](https://img.shields.io/badge/typescript-7.0%2B-blue.svg)](https://www.typescriptlang.org)
+[![Fastify 5](https://img.shields.io/badge/Fastify-5-202020.svg)](https://fastify.dev/)
+[![Effect 4](https://img.shields.io/badge/Effect-4-6741D9.svg)](https://effect.website/)
 
 ---
 
@@ -28,11 +30,11 @@ Verluma 在同一个 TypeScript 仓库中提供 Fastify 后端和 React 管理�
 
 - **Node.js** `>= 26.0.0`
 - **pnpm** `11.22.0`（通过 `npm install --global pnpm@11.22.0` 安装）
-- **Docker**（用于本地 PostgreSQL 18、Valkey 8.1（兼容 Redis）与 S3 兼容对象存储）
+- **Docker**（用于本地 PostgreSQL 18、Valkey 8.1（兼容 Redis）、S3 兼容对象存储与 Hatchet Lite 工作流引擎）
 
 <!-- template:start -->
 
-### 创建派生项目
+### 从模板生成新项目
 
 在克隆到本地的 Verluma 仓库中生成完整项目，然后进入新目录。
 
@@ -44,7 +46,7 @@ cd ../my-app
 精简版可在生成命令中加上 `--preset without-import-export`，省去业务导入导出模块。加上 `--dry-run` 可预览所选预设和输出路径。输出目录须位于模板仓库之外，且为新目录或空目录。若只想在本地体验 Verluma，可以直接在克隆的仓库中执行下面的启动步骤。
 
 <details>
-<summary>预设差异与生成规则</summary>
+<summary>两个预设有什么区别？</summary>
 
 两个预设都保留账号、权限、文件上传下载、审计和 Webhook。精简版移除业务导入导出的契约、任务、页面、依赖和演示数据，沿用已有数据库迁移，禁止为历史导出文件重新签名。
 
@@ -70,13 +72,9 @@ pnpm doctor
 pnpm dev
 ```
 
-两个应用启动后，打开[管理台](http://localhost:5173)，在登录页的「快速填入测试账号」中选择一个账号，然后登录。API 启动后也可以打开[接口文档](http://localhost:3000/doc)。
+打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录；API 启动后还可访问[接口文档](http://localhost:3000/doc)。开发菜单中方向键切换 Turbo 日志，`Ctrl+C` 退出；无交互终端时 `pnpm dev` 直接启动 API。
 
-开发菜单默认选中两个应用。启动后用方向键切换 Turbo 的任务日志，按 `Ctrl+C` 退出。无交互终端时，`pnpm dev` 直接启动 API 并输出日志流。
-
-> 若已自建数据库与 Redis，可运行 `pnpm run setup --no-docker` 跳过本地容器启动。
-
-`--workflows` 会启动 Hatchet Lite，并在缺少令牌时将本地连接配置写入 `.env`。默认的 `APP_ROLE=all` 会同时启动 API 和 Worker。Hatchet 控制台位于 `http://localhost:8888`。已初始化的项目也可以再次运行此命令。需要轻量开发环境时，普通 `pnpm run setup` 配合 `HATCHET_PROVIDER=stub` 仅记录任务派发。
+> 自建数据库与 Redis 可加 `--no-docker` 跳过本地容器。`--workflows` 会启动 Hatchet Lite（控制台 `http://localhost:8888`）并写入连接配置；轻量场景可用 `HATCHET_PROVIDER=stub` 仅记录任务派发。
 
 ## 为什么选择 Verluma
 
@@ -90,7 +88,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 ## 架构全景
 
-### FCIS + 六边形垂直切片定责
+### FCIS + 六边形架构分层定责
 
 业务代码按域放在 `apps/api/src/features/<分组>/<切片>/`。应用在 `apps/api/src/composition/` 统一组装这些切片：`routers.ts` 挂载对外路由，`layers.ts` 连接服务与基础设施，`tasks.ts` 注册 Worker 任务。新增切片时，`pnpm slice <名称> --wire` 会接入契约、权限和路由；需要后台任务时，再在 `tasks.ts` 登记。
 
@@ -107,17 +105,17 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 ### 1. 契约先行与分域安全边界
 
-后台账号由管理员创建，使用用户名和密码登录。联系邮箱选填。忘记密码时由管理员重置，可要求下次登录改密。升级既有部署前，先为仍需登录且缺少用户名的账号补齐唯一用户名，再切换认证入口。
+后台账号由管理员创建，用户名 + 密码登录；忘记密码由管理员重置，可要求下次登录改密。
 
-- **多协议同源派生**：契约按动态分域组织（模板默认提供 `admin` / `client` / `public`，可按需新增自定义域），各域可独立配置协议暴露策略——默认配置下 `admin` 域仅走 `/api/rpc/admin/*`（不导出至开放 REST），`client` 与 `public` 域同步暴露 `/api/rpc/*` 与 OpenAPI 3.1 REST `/api/v1/*`，声明 `mcp: true` 的过程自动挂载至 `/api/mcp`。
-- **认证与防穿透隔离**：基于 Better Auth（`scrypt` + `bearer` + `username` + `twoFactor` TOTP 两步验证 + `relations-v2` `joins: true` 单 SQL 会话查询）；浏览器 Cookie 域强制 `Origin` / `Sec-Fetch-Site` 与 GET CSRF 防护，非浏览器 Bearer REST 域显式剥离 `Cookie` 头避免 CSRF 穿透。
-- **AWS Cedar 细粒度鉴权与数据权限**：`ACTIONS` 作为唯一权限点真理源同时约束后端 `authorize()` 与前端 `<Can permission="..." />`。主干采用**单租户 + 部门树行级数据权限**（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`），并保留按需 Opt-in 的 PostgreSQL 多租户 RLS 能力。
+- **多协议同源派生**：契约按域组织（默认 `admin` / `client` / `public`），各域独立配置协议暴露：`admin` 仅走 `/api/rpc/admin/*`，`client` 与 `public` 同时提供 `/api/rpc/*` 与 OpenAPI 3.1 `/api/v1/*`，声明 `mcp: true` 的过程自动挂载到 `/api/mcp`。
+- **认证与防穿透隔离**：Better Auth（`scrypt` + `bearer` + `username` + TOTP 两步验证 + 单 SQL 会话查询）；浏览器 Cookie 域强制 `Origin` / `Sec-Fetch-Site` 与 GET CSRF 防护，Bearer REST 域剥离 `Cookie` 头避免穿透。
+- **AWS Cedar 鉴权与数据权限**：`ACTIONS` 作为唯一权限点真理源，同时约束后端 `authorize()` 与前端 `<Can />`。主干为单租户 + 部门树行级数据权限（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`），并可按需开启 PostgreSQL 多租户 RLS。
 
 ### 2. PostgreSQL 18 数据底座与迁移护栏
 
 - **现代 PG 18 原语**：原生 `DEFAULT uuidv7()` 主键、自定义 `pgInstant` 映射原生 `Temporal.Instant`，所有状态跃迁与资金/库存更新采用条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`），消除先查后改竞态。
 - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
-- **4 道迁移安全门禁**：统一走 `drizzle-kit generate` + 自定义 `pg_advisory_lock` 按文件迁移器（禁用 `drizzle-kit push`）；内置 `db:check-ddl` + `squawk-cli` 静态拦截破坏性 DDL 与非并发建索引；事务内强制 `lock_timeout` / `statement_timeout`；配套 `@verluma/db-comments` 实现零 AST PostgreSQL 表/列中文注释增量同步。
+- **4 道迁移安全检查**：统一走 `drizzle-kit generate` + 自定义 `pg_advisory_lock` 按文件迁移器（禁用 `drizzle-kit push`）；内置 `db:check-ddl` + `squawk-cli` 静态拦截破坏性 DDL 与非并发建索引；事务内强制 `lock_timeout` / `statement_timeout`；配套 `@verluma/db-comments` 实现零 AST PostgreSQL 表/列中文注释增量同步。
 
 ### 3. 内置 15 大系统模块（前后端完整闭环）
 
@@ -160,7 +158,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 ### 5. 反黑箱可观测性与生产运行态
 
 - **Wide Events 单一日志出口**：关闭 Fastify 默认请求日志，由 Effect `WideEventCollector` 为每个请求/任务输出一条结构化宽事件（自动脱敏凭证）。开发态同时输出终端彩色摘要与 `.logs/dev.ndjson`（内置 `suspected N+1` 与慢事务告警），生产态对接标准 OTLP（本地 Docker 已预配 Aspire Dashboard）。
-- **稳健运行态基础设施**：`/healthz`（零外部依赖存活探针）与 `/readyz`（感知优雅停机 `draining -> 503`）、Effect `bootstrap(Layer)` 拓扑逆序优雅停机、通用 HMAC Webhook 验签落库与 `SKIP LOCKED` 兜底消费、SSE 实时通知以及 Cap.js PoW 人机验证集成。
+- **稳健运行态基础设施**：`/healthz`（零外部依赖存活探针）与 `/readyz`（感知停机状态 `draining -> 503`）、Effect `bootstrap(Layer)` 拓扑逆序平滑停机、通用 HMAC Webhook 验签落库与 `SKIP LOCKED` 兜底消费、SSE 实时通知以及 Cap.js PoW 人机验证集成。
 
 ## 仓库结构
 
@@ -175,9 +173,9 @@ verluma/
 ├── libs/
 │   ├── contract/            # 契约唯一真理源（Zod v4、ERROR_CATALOG、分页、ACTIONS 权限点）
 │   ├── authz/               # AWS Cedar WASM 求值引擎与静态 .cedar 策略
-│   ├── db/                  # PostgreSQL 18 + Drizzle 1.0 RC 表结构、迁移器、DDL 门禁与种子
+│   ├── db/                  # PostgreSQL 18 + Drizzle 1.0 RC 表结构、迁移器、DDL 检查与种子
 │   ├── db-comments/         # 零 AST PostgreSQL COMMENT ON 增量同步 CLI
-│   └── runtime/             # Effect v4 bootstrap 优雅停机、HealthRegistry、WideEventCollector
+│   └── runtime/             # Effect v4 bootstrap 平滑停机、HealthRegistry、WideEventCollector
 ├── scripts/                 # 脚手架、日志检索、TS 7 LSP MCP、ast-grep 包装、Oxlint 插件与体检脚本
 ├── docs/                    # ADR 架构决策、测试策略、AI 工作流与版本基线
 └── .agents/skills/          # 项目自有与上游依赖 Agent Skills
@@ -197,8 +195,8 @@ verluma/
 |                 | `pnpm dev:api` / `pnpm dev:admin`       | 跳过菜单，单独启动 API 或管理台                                         |
 |                 | `pnpm dev:all`                          | 跳过菜单，同时启动 API 和管理台                                         |
 |                 | `pnpm --filter @verluma/api dev:worker` | 启动独立 Hatchet 异步任务 Worker                                        |
-| **门禁**        | `pnpm check`                            | 本地全量检查（`typecheck` + `lint` + `format:check` + `test` + `knip`） |
-|                 | `pnpm check:ci`                         | CI 等价全量门禁（含 `db:check-ddl` 与 `authz:validate`）                |
+| **检查**        | `pnpm check`                            | 本地全量检查（`typecheck` + `lint` + `format:check` + `test` + `knip`） |
+|                 | `pnpm check:ci`                         | CI 等价全量检查（含 `db:check-ddl` 与 `authz:validate`）                |
 |                 | `pnpm mutation` / `pnpm mutation:all`   | 增量变异相对 `HEAD` 变更的纯函数 / 全量变异测试                         |
 |                 | `pnpm --filter @verluma/admin test:e2e` | 运行管理后台 Playwright Smoke E2E                                       |
 | **脚手架与 AI** | `pnpm slice <name> --group <g> --wire`  | 生成纯规则 FCIS 垂直切片并自动接线（支持 `--dry-run`）                  |
@@ -234,7 +232,7 @@ verluma/
 
 推送和 PR 自动运行密钥扫描、静态检查、环境配置与 Redis 回归测试、DDL 和权限校验。手动运行 CI 或推送 `v*` 标签会执行完整测试、派生模板验收和生产镜像构建。
 
-欢迎提交 Issue 与 Pull Request。在提交变更前，请确保本地通过全量门禁：
+欢迎提交 Issue 与 Pull Request。在提交变更前，请确保本地通过全量检查：
 
 ```bash
 pnpm check:ci

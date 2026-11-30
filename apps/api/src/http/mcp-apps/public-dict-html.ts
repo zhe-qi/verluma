@@ -1,7 +1,9 @@
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-const uiRoot = resolve(import.meta.dirname, '../../../../admin/src/mcp-apps/public-dict')
+import { resolveWorkspacePath } from '#shared/workspace-path'
+
+const uiRoot = resolveWorkspacePath('apps/admin/src/mcp-apps/public-dict')
 const entry = resolve(uiRoot, 'public-dict.tsx')
 const template = resolve(uiRoot, 'public-dict.html')
 const sources = [entry, template, resolve(uiRoot, 'public-dict.css'), resolve(uiRoot, 'host.ts')]

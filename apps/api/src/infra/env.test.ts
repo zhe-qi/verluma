@@ -1,18 +1,12 @@
 import { readFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { resolveWorkspacePath } from '#shared/workspace-path'
+
 import { ENV_SCHEMA_KEYS, parseEnv } from './env.ts'
 
-const ENV_EXAMPLE_PATH = resolve(
-  dirname(import.meta.filename),
-  '..',
-  '..',
-  '..',
-  '..',
-  '.env.example',
-)
+const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
 
 function parseDotEnvFile(content: string): Record<string, string> {
   const result: Record<string, string> = {}

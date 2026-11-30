@@ -18,6 +18,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
+import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -193,18 +194,14 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
 
   function toggleDepartment(departmentId: string, checked: boolean) {
     const current = form.getFieldValue('targetDepartmentIds')
-    const next = checked
-      ? [...new Set([...current, departmentId])]
-      : current.filter((id) => id !== departmentId)
+    const next = updateSelectedIds(current, [departmentId], checked)
     form.setFieldValue('targetDepartmentIds', next)
     void form.validateField('targetDepartmentIds', 'change')
   }
 
   function toggleRole(roleId: string, checked: boolean) {
     const current = form.getFieldValue('targetRoleIds')
-    const next = checked
-      ? [...new Set([...current, roleId])]
-      : current.filter((id) => id !== roleId)
+    const next = updateSelectedIds(current, [roleId], checked)
     form.setFieldValue('targetRoleIds', next)
     void form.validateField('targetRoleIds', 'change')
   }

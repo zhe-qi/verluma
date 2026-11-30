@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import type { DictWithItems } from '@verluma/contract'
+import { DictWithItemsSchema, type DictWithItems } from '@verluma/contract'
 
 import { connectDictHost } from './host.ts'
 
@@ -24,12 +24,13 @@ function PublicDict() {
 
   const showResult = useCallback(
     (result?: QueryResult) => {
-      const data = result?.structuredContent
-      if (result?.isError || !Array.isArray(data?.items)) {
+      const parsed = DictWithItemsSchema.safeParse(result?.structuredContent)
+      if (result?.isError || !parsed.success) {
         clearResult('查询失败。请确认字典已启用且公开后重试。')
         return
       }
 
+      const data = parsed.data
       setDict(data)
       setCode(data.code)
       setStatus(data.items.length === 0 ? '暂无启用的字典项' : `共 ${data.items.length} 项`)

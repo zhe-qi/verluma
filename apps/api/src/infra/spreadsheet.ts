@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { CsvError, parse as parseCsvStream } from 'csv-parse'
 import { init, type Border, type Style } from 'excelize-wasm'
 import { Unzip, UnzipInflate } from 'fflate'
+import { SaxesParser } from 'saxes'
+import stringWidth from 'string-width'
 
 import { appError, isAppErrorLike } from '#shared/errors'
 
@@ -118,42 +120,6 @@ function assertNoExcelizeError(error: string | null | undefined, operation: stri
   }
 }
 
-function isWideCodePoint(code: number): boolean {
-  return (
-    code >= 0x1100 &&
-    (code <= 0x115f ||
-      code === 0x2329 ||
-      code === 0x232a ||
-      (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe30 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6))
-  )
-}
-
-/** 估算显示宽度：CJK 等宽字符按 2 计 */
-function displayWidth(value: string): number {
-  let width = 0
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0
-    width += isWideCodePoint(code) ? 2 : 1
-  }
-  return width
-}
-
-function columnName(index: number): string {
-  let remaining = index + 1
-  let name = ''
-  while (remaining > 0) {
-    const offset = (remaining - 1) % 26
-    name = String.fromCharCode(65 + offset) + name
-    remaining = Math.floor((remaining - 1) / 26)
-  }
-  return name
-}
-
 /** 中和电子表格公式注入：公式前缀字符前补单引号，强制按文本处理 */
 function neutralizeFormula(value: string): string {
   return /^\s*[=+\-@]/.test(value) ? `'${value}` : value
@@ -217,7 +183,7 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
 
   const maxColumnWidth = 48
   const columnPadding = 2
-  const columnWidths = headers.map(displayWidth)
+  const columnWidths = headers.map(stringWidth)
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex] ?? []
     assertNoExcelizeError(
@@ -227,7 +193,7 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
         row.map((cell, index) => {
           const previous = columnWidths[index]
           if (previous !== undefined && previous < maxColumnWidth - columnPadding) {
-            columnWidths[index] = Math.max(previous, displayWidth(String(cell ?? '')))
+            columnWidths[index] = Math.max(previous, stringWidth(String(cell ?? '')))
           }
           return formatCellText(cell)
         }),
@@ -237,7 +203,12 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
   }
 
   if (headers.length > 0) {
-    const lastColumn = columnName(headers.length - 1)
+    const columnNames = headers.map((_, index) => {
+      const { col, error } = excelize.ColumnNumberToName(index + 1)
+      assertNoExcelizeError(error, '转换 Excel 列名')
+      return col
+    })
+    const lastColumn = columnNames[columnNames.length - 1]!
     assertNoExcelizeError(
       file.SetCellStyle(sheetName, 'A1', `${lastColumn}1`, headerStyle.style).error,
       '设置表头样式',
@@ -252,7 +223,7 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
     }
 
     for (let columnIndex = 0; columnIndex < headers.length; columnIndex += 1) {
-      const col = columnName(columnIndex)
+      const col = columnNames[columnIndex]!
       const width = Math.min(
         maxColumnWidth,
         Math.max(12, columnWidths[columnIndex]! + columnPadding),
@@ -323,38 +294,10 @@ function decodeUtf8(bytes: Uint8Array): string {
 /** 流式 ZIP 解压每次推入的字节数，覆盖跨块条目并验证分块解压路径 */
 const ZIP_PUSH_CHUNK_BYTES = 1024
 
-const XML_NAME = /[^\s/<>="'?]+/y
-const XML_ATTRIBUTE = /\s+([^\s/<>="'?]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y
 const CELL_REFERENCE = /^([A-Za-z]+)([1-9]\d*)$/
 
 function invalidWorksheetXml(): never {
   throw appError('UNPROCESSABLE_ENTITY', { reason: 'Excel 工作表 XML 结构无效或已损坏' })
-}
-
-function decodeXmlAttribute(value: string): string {
-  return value.replace(/&([^;&\s]+);|&/g, (_match, entity: string | undefined) => {
-    switch (entity) {
-      case 'amp':
-        return '&'
-      case 'lt':
-        return '<'
-      case 'gt':
-        return '>'
-      case 'apos':
-        return "'"
-      case 'quot':
-        return '"'
-    }
-    if (entity !== undefined && /^#(?:x[\da-f]+|\d+)$/i.test(entity)) {
-      const codePoint = entity.startsWith('#x')
-        ? Number.parseInt(entity.slice(2), 16)
-        : Number(entity.slice(1))
-      if (codePoint > 0 && codePoint <= 0x10ffff) {
-        return String.fromCodePoint(codePoint)
-      }
-    }
-    return invalidWorksheetXml()
-  })
 }
 
 /** 流式读取标记，支持命名空间、单引号和隐式行列。 */
@@ -364,8 +307,7 @@ function worksheetBudget(
   onRelationship: (target: string) => void,
 ) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
-  const stack: string[] = []
-  let pending = ''
+  const parser = new SaxesParser({ xmlns: true })
   let worksheet = false
   let rootSeen = false
   let relationships = false
@@ -373,9 +315,6 @@ function worksheetBudget(
   let column = 0
   let maxRow = 0
   let maxColumn = 0
-  let token = ''
-  let offset = 0
-  let quote: string | undefined
 
   let physicalRows = 0
   let physicalColumns = 0
@@ -422,58 +361,11 @@ function worksheetBudget(
     assertSpreadsheetBounds(maxColumn, Math.max(0, maxRow - 1), maxColumn, limits)
   }
 
-  function readTag(tag: string) {
-    const closing = tag.startsWith('/')
-    XML_NAME.lastIndex = closing ? 1 : 0
-    const qualified = XML_NAME.exec(tag)?.[0]
-    if (!qualified) {
-      invalidWorksheetXml()
-    }
-    let cursor = XML_NAME.lastIndex
-    if (closing) {
-      if (stack.pop() !== qualified || tag.slice(cursor).trim() !== '') {
-        invalidWorksheetXml()
-      }
-      return
-    }
-    const name = qualified.slice(qualified.lastIndexOf(':') + 1)
-    const relationship = relationships && name === 'Relationship'
-    const relationshipAttrs = relationship ? new Map<string, string>() : undefined
-    let reference: string | undefined
-    while (cursor < tag.length) {
-      XML_ATTRIBUTE.lastIndex = cursor
-      const attr = XML_ATTRIBUTE.exec(tag)
-      if (!attr) {
-        break
-      }
-      cursor = XML_ATTRIBUTE.lastIndex
-      const attrName = attr[1] ?? ''
-      if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
-        continue
-      }
-      const localName = attrName.slice(attrName.lastIndexOf(':') + 1)
-      const value = attr[2] ?? attr[3] ?? ''
-      if (relationshipAttrs) {
-        if (relationshipAttrs.has(localName)) {
-          invalidWorksheetXml()
-        }
-        relationshipAttrs.set(localName, decodeXmlAttribute(value))
-      }
-      if (worksheet && localName === (name === 'dimension' ? 'ref' : 'r')) {
-        if (reference !== undefined) {
-          invalidWorksheetXml()
-        }
-        reference = decodeXmlAttribute(value)
-      }
-    }
-    const suffix = tag.slice(cursor).trim()
-    if (suffix !== '' && suffix !== '/') {
-      invalidWorksheetXml()
-    }
-    if (stack.length === 0) {
-      if (rootSeen) {
-        invalidWorksheetXml()
-      }
+  parser.on('error', invalidWorksheetXml)
+  parser.on('doctype', invalidWorksheetXml)
+  parser.on('opentag', (tag) => {
+    const name = tag.local
+    if (!rootSeen) {
       rootSeen = true
       worksheet = name === 'worksheet'
       relationships = name === 'Relationships'
@@ -481,86 +373,46 @@ function worksheetBudget(
         onWorksheet()
       }
     }
-    if (relationshipAttrs?.get('Type')?.endsWith('/worksheet')) {
-      const target = relationshipAttrs.get('Target')
-      if (!target || relationshipAttrs.get('TargetMode') === 'External') {
-        invalidWorksheetXml()
-      }
-      onRelationship(target)
+    const relationship = relationships && name === 'Relationship'
+    if (!relationship && !(worksheet && (name === 'row' || name === 'c' || name === 'dimension'))) {
+      return
     }
-    if (worksheet && (name === 'row' || name === 'c' || name === 'dimension')) {
-      countPosition(name, reference)
-    }
-    if (suffix !== '/') {
-      stack.push(qualified)
-    }
-  }
 
-  return (chunk: Uint8Array, final: boolean) => {
-    pending += decoder.decode(chunk, { stream: !final })
-    while (pending.length > 0) {
-      if (token === '') {
-        const start = pending.indexOf('<')
-        if (start < 0) {
-          pending = ''
-          break
-        }
-        pending = pending.slice(start)
-        if (['<!--', '<![CDATA[', '<?', '</'].some((prefix) => prefix.startsWith(pending))) {
-          break
-        }
-        if (pending.startsWith('<!--')) {
-          token = '-->'
-          offset = 4
-        } else if (pending.startsWith('<![CDATA[')) {
-          token = ']]>'
-          offset = 9
-        } else if (pending.startsWith('<?')) {
-          token = '?>'
-          offset = 2
-        } else if (pending.startsWith('<!')) {
-          invalidWorksheetXml()
-        } else {
-          token = '>'
-          offset = 1
-        }
-      }
-
-      if (token !== '>') {
-        const end = pending.indexOf(token, offset)
-        if (end < 0) {
-          pending = pending.slice(Math.max(offset, pending.length - token.length + 1))
-          offset = 0
-          break
-        }
-        pending = pending.slice(end + token.length)
-        token = ''
+    const coordinateKey = name === 'dimension' ? 'ref' : 'r'
+    let coordinate: string | undefined
+    const attrs = relationship ? new Map<string, string>() : undefined
+    for (const { local, uri, value } of Object.values(tag.attributes)) {
+      if (uri === 'http://www.w3.org/2000/xmlns/') {
         continue
       }
-
-      for (; offset < pending.length; offset += 1) {
-        const char = pending[offset]
-        if (quote !== undefined) {
-          if (char === quote) {
-            quote = undefined
-          }
-        } else if (char === '"' || char === "'") {
-          quote = char
-        } else if (char === '>') {
-          readTag(pending.slice(1, offset))
-          pending = pending.slice(offset + 1)
-          token = ''
-          break
-        } else if (char === '<') {
+      if (attrs) {
+        if (attrs.has(local)) {
           invalidWorksheetXml()
         }
-      }
-      if (token !== '') {
-        break
+        attrs.set(local, value)
+      } else if (local === coordinateKey) {
+        if (coordinate !== undefined) {
+          invalidWorksheetXml()
+        }
+        coordinate = value
       }
     }
-    if (final && (pending.length !== 0 || token !== '' || stack.length !== 0 || !rootSeen)) {
-      invalidWorksheetXml()
+    if (attrs) {
+      if (attrs.get('Type')?.endsWith('/worksheet')) {
+        const target = attrs.get('Target')
+        if (!target || attrs.get('TargetMode') === 'External') {
+          invalidWorksheetXml()
+        }
+        onRelationship(target)
+      }
+    } else {
+      countPosition(name, coordinate)
+    }
+  })
+  return (chunk: Uint8Array, final: boolean) => {
+    parser.write(decoder.decode(chunk, { stream: !final }))
+    if (final) {
+      parser.close()
     }
   }
 }

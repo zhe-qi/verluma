@@ -125,6 +125,16 @@ const EnvObjectSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 })
 
+type RuntimeModeEnv = Pick<z.infer<typeof EnvObjectSchema>, 'NODE_ENV'>
+
+export function isProduction(env: RuntimeModeEnv): boolean {
+  return env.NODE_ENV === 'production'
+}
+
+export function isTest(env: RuntimeModeEnv): boolean {
+  return env.NODE_ENV === 'test'
+}
+
 /**
  * 应用环境变量 Fail-Fast 校验 Schema（与根目录 `.env.example` 严格一一对应，由单测守卫）。
  */
@@ -140,7 +150,7 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       message: '设备绑定要求管理台使用 HTTPS，并通过同源 /api 反向代理 Better Auth',
     })
   }
-  if (env.NODE_ENV === 'production') {
+  if (isProduction(env)) {
     for (const key of ['BETTER_AUTH_SECRET', 'WEBHOOK_HMAC_SECRET'] as const) {
       if (env[key].trimStart().startsWith('dev-only-')) {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })

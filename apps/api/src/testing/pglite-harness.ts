@@ -1,13 +1,11 @@
-import { dirname, resolve } from 'node:path'
-
 import { PGlite } from '@electric-sql/pglite'
 import { Effect, Exit } from 'effect'
 
 import { CurrentTx, DbService, type TransactionOptions } from '#infra/db.layer'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteMigrationClient, runMigrations } from '@verluma/db/migrate'
 
-const REPO_ROOT = resolve(dirname(import.meta.filename), '..', '..', '..', '..')
-const MIGRATIONS_DIR = resolve(REPO_ROOT, 'libs', 'db', 'migrations')
+const MIGRATIONS_DIR = resolveWorkspacePath('libs/db/migrations')
 
 /** 非特权测试角色名称（NOSUPERUSER / NOBYPASSRLS，杜绝本地假绿） */
 const TEST_APP_ROLE = 'app_user'
@@ -114,8 +112,8 @@ export async function createPgliteTestHarness(options?: {
     })
 
   const truncateAllTables = async () => {
-    const result = await pg.query<{ tablename: string }>(`
-      SELECT tablename
+    const result = await pg.query<{ target: string }>(`
+      SELECT format('%I.%I', schemaname, tablename) AS target
       FROM pg_tables
       WHERE schemaname = 'public'
         AND tablename <> '__drizzle_migrations'
@@ -123,7 +121,7 @@ export async function createPgliteTestHarness(options?: {
     if (result.rows.length === 0) {
       return
     }
-    const tableList = result.rows.map((r) => `"public"."${r.tablename}"`).join(', ')
+    const tableList = result.rows.map((row) => row.target).join(', ')
     await pg.exec(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`)
   }
 

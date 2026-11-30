@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import { Clock, Context, Effect, Layer, Option } from 'effect'
+import { Context, Effect, Layer, Option } from 'effect'
 
+import { currentInstant } from '#shared/current-instant'
 import { type AppError } from '#shared/errors'
 import { requireReturningRow } from '#shared/sql-filters'
 import { SseHubService } from '#shared/sse-hub'
@@ -55,7 +56,7 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
       const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
       const deliver = Effect.fnUntraced(function* (input: DeliverUserNotificationInput) {
-        const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+        const now = yield* currentInstant
         const rows = yield* db.use((d) =>
           d
             .insert(userNotifications)
@@ -116,7 +117,7 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
       InboxService.of({
         deliver: (input) =>
           Effect.gen(function* () {
-            const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+            const now = yield* currentInstant
             const delivered: DeliveredUserNotification = {
               id: randomUUID(),
               recipientId: input.recipientId,

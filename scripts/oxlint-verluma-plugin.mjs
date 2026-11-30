@@ -464,6 +464,74 @@ const plugin = {
      * `Effect.promise` 会把 Promise rejection 转为 Defect（Die），而 `Effect.ignore` 只吞类型错误 E，
      * 对 Defect 完全无效，极易在资源释放 finalizer 中引发未捕获崩溃。
      */
+    'no-empty-catch': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          ignored: '捕获异常后应恢复、隔离故障或提供诊断；确需忽略时用单行豁免说明原因。',
+        },
+      },
+      create(context) {
+        function isUndefinedValue(node) {
+          if (node?.type === 'Identifier' && node.name === 'undefined') {
+            return context.sourceCode.isGlobalReference(node)
+          }
+          return (
+            node?.type === 'UnaryExpression' &&
+            node.operator === 'void' &&
+            node.argument.type === 'Literal' &&
+            node.argument.value === 0
+          )
+        }
+
+        function checkBody(body, promiseHandler) {
+          if (body.type !== 'BlockStatement') {
+            if (isUndefinedValue(body)) {
+              context.report({ node: body, messageId: 'ignored' })
+            }
+            return
+          }
+          const statements = body.body.filter((statement) => statement.type !== 'EmptyStatement')
+          if (statements.length === 0) {
+            context.report({ node: body, messageId: 'ignored' })
+            return
+          }
+          const [first] = statements
+          if (
+            statements.length === 1 &&
+            first.type === 'ReturnStatement' &&
+            (!first.argument || (promiseHandler && isUndefinedValue(first.argument)))
+          ) {
+            context.report({ node: first, messageId: 'ignored' })
+          }
+        }
+
+        return {
+          CatchClause(node) {
+            checkBody(node.body, false)
+          },
+          CallExpression(node) {
+            const {
+              callee,
+              arguments: [handler],
+            } = node
+            if (
+              callee.type !== 'MemberExpression' ||
+              (callee.computed ? callee.property.value : callee.property.name) !== 'catch'
+            ) {
+              return
+            }
+            if (
+              handler?.type === 'ArrowFunctionExpression' ||
+              handler?.type === 'FunctionExpression'
+            ) {
+              checkBody(handler.body, true)
+            }
+          },
+        }
+      },
+    },
     'no-promise-ignore': {
       meta: {
         type: 'problem',

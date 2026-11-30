@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { access, readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import * as cedar from '@cedar-policy/cedar-wasm/nodejs'
@@ -137,21 +137,9 @@ function parseTemplateMap(templatesText: string): Readonly<Record<string, string
 }
 
 async function resolveExistingPolicyPath(filename: string): Promise<string> {
-  const candidates = [
-    resolve(dirname(import.meta.filename), 'policies', filename),
-    resolve(PACKAGE_ROOT, 'policies', filename),
-  ]
-  for (const candidate of candidates) {
-    try {
-      // 兼容源码开发态（../policies）与 tsdown 打包态（dist/policies）
-      // oxlint-disable-next-line no-await-in-loop
-      await access(candidate)
-      return candidate
-    } catch {
-      // 继续尝试下一个候选路径
-    }
-  }
-  return resolve(PACKAGE_ROOT, 'policies', filename)
+  const bundled = resolve(dirname(import.meta.filename), 'policies', filename)
+  const info = await stat(bundled, { throwIfNoEntry: false })
+  return info?.isFile() ? bundled : resolve(PACKAGE_ROOT, 'policies', filename)
 }
 
 /** 异步加载静态 `.cedar` 底线策略与 Policy Templates（零 `*Sync` 阻塞 IO，保留 `@id` 作为可读策略 ID） */

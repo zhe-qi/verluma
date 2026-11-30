@@ -6,36 +6,40 @@ import { useTabsStore } from '@/stores/tabs-store'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
+import { z } from 'zod'
 
-import { type NotificationCategory } from '@verluma/contract'
+// #region template:import-export
+const ExportCompletedPayload = z.object({
+  jobId: z.string(),
+  jobType: z.string().optional(),
+  filename: z.string().optional(),
+  rowCount: z.number().optional(),
+})
 
-interface ExportCompletedPayload {
-  readonly jobId: string
-  readonly jobType?: string
-  readonly resourceId?: string
-  readonly filename?: string
-  readonly rowCount?: number
-}
+const ImportCompletedPayload = z.object({
+  jobId: z.string(),
+  jobType: z.string().optional(),
+  totalRows: z.number().optional(),
+  failedRows: z.number().optional(),
+})
+const ImportFailedPayload = ImportCompletedPayload.pick({ jobType: true })
+// #endregion template:import-export
 
-interface ImportJobPayload {
-  readonly jobId: string
-  readonly jobType?: string
-  readonly totalRows?: number
-  readonly successRows?: number
-  readonly failedRows?: number
-  readonly errorMessage?: string
-}
+const NotificationPayload = z.object({
+  category: z.enum(['system', 'security']),
+  title: z.string().min(1),
+  content: z.string().optional(),
+})
+const NoticePayload = z.object({ title: z.string().optional() })
 
-interface NotificationCreatedPayload {
-  readonly id?: string
-  readonly category?: NotificationCategory
-  readonly title?: string
-  readonly content?: string
-}
-
-interface NoticePublishedPayload {
-  readonly noticeId?: string
-  readonly title?: string
+function parseEventData<T>(data: string, schema: z.ZodType<T>): T | undefined {
+  let json: unknown
+  try {
+    json = JSON.parse(data)
+  } catch {
+    return undefined
+  }
+  return schema.safeParse(json).data
 }
 
 /**
@@ -59,33 +63,30 @@ export function useAdminSseStream(): void {
 
     // #region template:import-export
     const onExportCompleted = (event: MessageEvent<string>) => {
-      try {
-        const payload = JSON.parse(event.data) as ExportCompletedPayload
-        void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
-        const label = payload.filename ?? payload.jobType ?? payload.jobId
-        const rowInfo =
-          typeof payload.rowCount === 'number'
-            ? m.export_row_count({ count: payload.rowCount })
-            : ''
-        toast.success(m.export_finished({ label, rowInfo }), {
-          description: m.task_number({ id: payload.jobId }),
-          action: {
-            label: m.download_now(),
-            onClick: () => {
-              void orpcClient.exports
-                .presignDownload({ id: payload.jobId })
-                .then((res) => {
-                  window.open(res.downloadUrl, '_blank', 'noopener,noreferrer')
-                })
-                .catch(() => {
-                  toast.error(m.download_url_failed())
-                })
-            },
-          },
-        })
-      } catch {
-        // 忽略非标准事件载荷
+      const payload = parseEventData(event.data, ExportCompletedPayload)
+      if (!payload) {
+        return
       }
+      void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
+      const label = payload.filename ?? payload.jobType ?? payload.jobId
+      const rowInfo =
+        typeof payload.rowCount === 'number' ? m.export_row_count({ count: payload.rowCount }) : ''
+      toast.success(m.export_finished({ label, rowInfo }), {
+        description: m.task_number({ id: payload.jobId }),
+        action: {
+          label: m.download_now(),
+          onClick: () => {
+            void orpcClient.exports
+              .presignDownload({ id: payload.jobId })
+              .then((res) => {
+                window.open(res.downloadUrl, '_blank', 'noopener,noreferrer')
+              })
+              .catch(() => {
+                toast.error(m.download_url_failed())
+              })
+          },
+        },
+      })
     }
 
     const onExportFailed = () => {
@@ -101,38 +102,29 @@ export function useAdminSseStream(): void {
     }
 
     const onImportCompleted = (event: MessageEvent<string>) => {
-      try {
-        const payload = JSON.parse(event.data) as ImportJobPayload
-        invalidateImportQueries(payload.jobType)
-        const failedRows = typeof payload.failedRows === 'number' ? payload.failedRows : 0
-        const totalInfo =
-          typeof payload.totalRows === 'number'
-            ? m.import_row_count({ count: payload.totalRows })
-            : ''
-        if (failedRows > 0) {
-          toast.warning(m.import_partial({ totalInfo, failedRows }), {
-            description: m.import_report_hint(),
-          })
-        } else {
-          toast.success(m.import_finished({ totalInfo }), {
-            description: m.task_number({ id: payload.jobId }),
-          })
-        }
-      } catch {
-        // 忽略非标准事件载荷，仍触发列表刷新以拉取最新进度
-        invalidateImportQueries()
+      const payload = parseEventData(event.data, ImportCompletedPayload)
+      invalidateImportQueries(payload?.jobType)
+      if (!payload) {
+        return
+      }
+      const failedRows = typeof payload.failedRows === 'number' ? payload.failedRows : 0
+      const totalInfo =
+        typeof payload.totalRows === 'number'
+          ? m.import_row_count({ count: payload.totalRows })
+          : ''
+      if (failedRows > 0) {
+        toast.warning(m.import_partial({ totalInfo, failedRows }), {
+          description: m.import_report_hint(),
+        })
+      } else {
+        toast.success(m.import_finished({ totalInfo }), {
+          description: m.task_number({ id: payload.jobId }),
+        })
       }
     }
 
     const onImportFailed = (event: MessageEvent<string>) => {
-      let jobType: string | undefined
-      try {
-        const payload = JSON.parse(event.data) as ImportJobPayload
-        jobType = payload.jobType
-      } catch {
-        jobType = undefined
-      }
-      invalidateImportQueries(jobType)
+      invalidateImportQueries(parseEventData(event.data, ImportFailedPayload)?.jobType)
       toast.error(m.import_failed_hint())
     }
     // #endregion template:import-export
@@ -141,14 +133,9 @@ export function useAdminSseStream(): void {
       // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
-      try {
-        const payload = JSON.parse(event.data) as NotificationCreatedPayload
-        // 导出 / 导入已由独立任务事件弹出完成或失败提示，这里仅对系统与安全类消息轻提示
-        if ((payload.category === 'system' || payload.category === 'security') && payload.title) {
-          toast.info(payload.title, { description: payload.content })
-        }
-      } catch {
-        // 忽略非标准事件载荷，刷新缓存已在前面完成
+      const payload = parseEventData(event.data, NotificationPayload)
+      if (payload) {
+        toast.info(payload.title, { description: payload.content })
       }
     }
 
@@ -157,12 +144,8 @@ export function useAdminSseStream(): void {
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.listNotices.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
-      try {
-        const payload = JSON.parse(event.data) as NoticePublishedPayload
-        toast.info(payload.title ? m.notice_named({ title: payload.title }) : m.notice_received())
-      } catch {
-        toast.info(m.notice_received())
-      }
+      const title = parseEventData(event.data, NoticePayload)?.title
+      toast.info(title ? m.notice_named({ title }) : m.notice_received())
     }
 
     const onRevoked = () => {

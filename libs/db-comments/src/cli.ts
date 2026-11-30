@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
 
 import postgres from 'postgres'
 
@@ -91,39 +92,38 @@ function parseCliArgs(argv: readonly string[]): {
   readonly outPath?: string
   readonly prune: boolean
 } {
-  const command = argv[0] as CliCommand | undefined
+  const command = argv[0]
   if (command !== 'check' && command !== 'diff' && command !== 'apply' && command !== 'emit') {
     throw new Error(
       '用法：verluma-db-comments <check|diff|apply|emit> --module <路径> [--url <连接串>] [--out <文件>] [--prune]',
     )
   }
 
-  let modulePath = ''
-  let url = process.env.DATABASE_MIGRATE_URL ?? process.env.DATABASE_URL
-  let outPath: string | undefined
-  let prune = false
-
-  for (let i = 1; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--module') {
-      modulePath = argv[i + 1] ?? ''
-      i += 1
-    } else if (arg === '--url') {
-      url = argv[i + 1]
-      i += 1
-    } else if (arg === '--out') {
-      outPath = argv[i + 1]
-      i += 1
-    } else if (arg === '--prune') {
-      prune = true
-    }
-  }
-
-  if (!modulePath) {
+  const { values } = parseArgs({
+    args: argv.slice(1),
+    strict: false,
+    options: {
+      module: { type: 'string' },
+      url: { type: 'string' },
+      out: { type: 'string' },
+      prune: { type: 'boolean' },
+    },
+  })
+  const modulePath = values.module
+  if (typeof modulePath !== 'string' || !modulePath) {
     throw new Error('请通过 --module 指定导出注释描述数组的 TS/JS 模块路径')
   }
 
-  return { command, modulePath, url, outPath, prune }
+  return {
+    command,
+    modulePath,
+    url:
+      typeof values.url === 'string'
+        ? values.url
+        : (process.env.DATABASE_MIGRATE_URL ?? process.env.DATABASE_URL),
+    outPath: typeof values.out === 'string' ? values.out : undefined,
+    prune: values.prune === true,
+  }
 }
 
 async function runFromCli(): Promise<void> {

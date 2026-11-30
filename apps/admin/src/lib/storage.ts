@@ -3,37 +3,25 @@
  * 统一使用 localStorage：不随请求发送、无需 path/sameSite/secure 等 Cookie 属性；隐私模式或配额受限时静默降级为不持久化。
  */
 
-function getStorage(): Storage | undefined {
+function withStorage<T>(operation: (storage: Storage) => T): T | undefined {
   if (typeof window === 'undefined') {
     return undefined
   }
   try {
-    return window.localStorage
+    return operation(window.localStorage)
   } catch {
     return undefined
   }
 }
 
 export function getStoredValue(name: string): string | undefined {
-  try {
-    return getStorage()?.getItem(name) ?? undefined
-  } catch {
-    return undefined
-  }
+  return withStorage((storage) => storage.getItem(name)) ?? undefined
 }
 
 export function setStoredValue(name: string, value: string): void {
-  try {
-    getStorage()?.setItem(name, value)
-  } catch {
-    // 隐私模式或配额受限时放弃持久化，UI 仍以内存状态正常工作
-  }
+  withStorage((storage) => storage.setItem(name, value))
 }
 
 export function removeStoredValue(name: string): void {
-  try {
-    getStorage()?.removeItem(name)
-  } catch {
-    // 同上：删除失败时静默忽略
-  }
+  withStorage((storage) => storage.removeItem(name))
 }

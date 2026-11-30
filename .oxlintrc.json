@@ -48,6 +48,7 @@
     "object-shorthand": "error",
     "no-else-return": "error",
     "no-useless-return": "error",
+    "no-useless-catch": "error",
     "import/no-duplicates": "error",
     "unicorn/prefer-node-protocol": "error",
     "typescript/consistent-type-imports": [
@@ -84,6 +85,7 @@
     "verluma/no-side-effects-in-repo": "error",
     "verluma/no-double-assertion": "error",
     "verluma/no-promise-ignore": "error",
+    "verluma/no-empty-catch": "error",
     "verluma/no-try-in-effect-gen": "error",
     "verluma/no-string-cause": "error",
     "verluma/no-nested-run-promise": "error",

@@ -4,7 +4,11 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
@@ -30,7 +34,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -84,8 +88,7 @@ const defaultDictFormValues: z.input<typeof dictFormSchema> = {
 
 export function DictsPage() {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDict, setEditingDict] = useState<DictType | null>(null)
   const [deletingDict, setDeletingDict] = useState<DictType | null>(null)
@@ -157,11 +160,6 @@ export function DictsPage() {
       { keepDefaultValues: true },
     )
     setDialogOpen(true)
-  }
-
-  function filterDicts(value: string) {
-    setKeyword(value)
-    listPagination.resetPage()
   }
 
   function openEditDialog(dict: DictType) {
@@ -337,7 +335,7 @@ export function DictsPage() {
   const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
 
   useDictWebMcp({
-    onFilter: filterDicts,
+    onFilter: changeKeyword,
     onDraft: (draft) => {
       if (dialogOpen || deletingDict || deletingItem || saveDictMutation.isPending) {
         throw new Error(m.dicts_draft_busy())
@@ -360,15 +358,11 @@ export function DictsPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={filterDicts}
+            onChange={changeKeyword}
             placeholder={m.dicts_search_placeholder()}
           />
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

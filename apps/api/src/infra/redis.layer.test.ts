@@ -649,9 +649,21 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
       const hub = Context.get(ctx, SseHubService)
       const received: SseEventMessage[] = []
-      const unsub = hub.subscribe('u-reconnect', (msg) => {
-        received.push(msg)
+      const failCallback = vi.fn<() => void>(() => {
+        throw new Error('模拟连接回调失败')
       })
+      const recheck = vi.fn<() => void>()
+      hub.subscribe('u-reconnect', failCallback, {
+        onRecheck: failCallback,
+        onDisconnect: failCallback,
+      })
+      const unsub = hub.subscribe(
+        'u-reconnect',
+        (msg) => {
+          received.push(msg)
+        },
+        { onRecheck: recheck },
+      )
       assert.isNotNull(unsub)
 
       // 等待后台重连至少经历一次失败尝试后再恢复服务
@@ -672,6 +684,9 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         }),
       )
       await waitUntil(() => received.length === 1)
+      assert.strictEqual(failCallback.mock.calls.length, 2)
+      assert.strictEqual(recheck.mock.calls.length, 1)
+      assert.strictEqual(hub.getStats().totalConnections, 1)
       assert.deepStrictEqual(received[0], { event: 'notice.new', data: { id: 'n-1' } })
 
       // 3. 模拟运行中 Redis 断线后恢复，必须自动重连并重新 SUBSCRIBE 频道
@@ -702,6 +717,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
       assert.isAtLeast(fakeServer.getUnsubscribeCount(), 1)
     } finally {
       if (layerBuilt) {
+        // oxlint-disable-next-line verluma/no-empty-catch -- Scope 清理失败时仍需关闭测试用 Redis 服务器。
         await Effect.runPromise(Scope.close(appScope, Exit.void)).catch(() => undefined)
       }
       await fakeServer.close()
@@ -712,6 +728,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
     const server = await createFakeRespPubSubServer(true, 'notice')
     const scope = Scope.makeUnsafe('sequential')
     const events: string[] = []
+    let rejectConfirmation = false
     try {
       const context = await Effect.runPromise(
         Layer.buildWithScope(RedisService.layerLive(`redis://127.0.0.1:${server.port}`), scope),
@@ -722,7 +739,13 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
           .subscribeScoped(
             'sessions',
             (message) => events.push(message),
-            () => events.push('ack'),
+            () => {
+              if (rejectConfirmation) {
+                events.push('rejected')
+                throw new Error('模拟订阅确认失败')
+              }
+              events.push('ack')
+            },
           )
           .pipe(Effect.provideService(Scope.Scope, scope)),
       )
@@ -732,6 +755,16 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
       await waitUntil(() => events.length >= 4)
       assert.deepStrictEqual(events, ['ack', 'notice', 'ack', 'notice'])
       assert.strictEqual(server.getSubscribeCount(), 2)
+      rejectConfirmation = true
+      server.dropSubscribers()
+      await waitUntil(() => events.includes('rejected'))
+      rejectConfirmation = false
+      server.publishToSubscribers('sessions', 'next')
+      await waitUntil(() => events.includes('next'))
+      assert.deepStrictEqual(
+        events.filter((event) => event !== 'rejected'),
+        ['ack', 'notice', 'ack', 'notice', 'ack', 'next'],
+      )
     } finally {
       await Effect.runPromise(Scope.close(scope, Exit.void))
       await server.close()
@@ -853,6 +886,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
       assert.strictEqual(err.status, 500)
     } finally {
       if (built) {
+        // oxlint-disable-next-line verluma/no-empty-catch -- Scope 清理失败时仍需关闭测试用 Redis 服务器。
         await Effect.runPromise(Scope.close(appScope, Exit.void)).catch(() => undefined)
       }
       await fakeServer.close()

@@ -2,7 +2,11 @@ import { Can } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
@@ -19,6 +23,7 @@ import { useListPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -113,16 +118,9 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
         jobType,
         filename: file.name,
         mimeType: resolveMimeType(file),
-        sizeBytes: Math.max(1, file.size),
+        sizeBytes: file.size,
       })
-      const uploadResponse = await fetch(presigned.uploadUrl, {
-        method: presigned.method,
-        headers: presigned.headers,
-        body: file,
-      })
-      if (!uploadResponse.ok) {
-        throw new Error(m.imports_upload_failed())
-      }
+      await uploadPresignedFile(file, presigned, () => m.imports_upload_failed())
       return orpcClient.imports.create({
         jobType,
         sourceObjectKey: presigned.objectKey,
@@ -152,6 +150,11 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     setFileError(null)
     if (!file) {
       setSelectedFile(null)
+      return
+    }
+    if (file.size === 0) {
+      setSelectedFile(null)
+      setFileError(m.common_file_empty())
       return
     }
     if (file.size > IMPORT_MAX_FILE_BYTES) {
@@ -331,11 +334,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
             />
           </>
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.imports_empty_title()}
         emptyDescription={m.imports_empty_desc()}
         pagination={toPaginationState(

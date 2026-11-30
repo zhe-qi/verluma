@@ -963,9 +963,14 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                   let generation = 0
                   const confirmSubscription = () => {
                     if (!subscribed) {
-                      onSubscribed?.()
-                      subscribed = true
+                      try {
+                        onSubscribed?.()
+                        subscribed = true
+                      } catch {
+                        runFork(Effect.logWarning('Redis Pub/Sub 订阅确认回调失败，等待再次确认'))
+                      }
                     }
+                    return subscribed
                   }
                   dup.on('close', () => {
                     subscribed = false
@@ -1005,14 +1010,14 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                       !stopped &&
                       !layerClosed &&
                       dup.status === 'ready' &&
-                      receivedChannel === channel
+                      receivedChannel === channel &&
+                      // 同一次 TCP 读取可包含订阅回执和首条消息，必须同步确认后再投递。
+                      confirmSubscription()
                     ) {
                       try {
-                        // 同一次 TCP 读取可包含订阅回执和首条消息，ioredis 会在 Promise 回调前同步投递消息。
-                        confirmSubscription()
                         onMessage(message)
                       } catch {
-                        // 隔离单条广播消费异常，避免破坏订阅连接
+                        runFork(Effect.logWarning('Redis Pub/Sub 消息回调失败，已跳过本条消息'))
                       }
                     }
                   })
@@ -1226,21 +1231,20 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
               }
             }),
           publish: (channel, message) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               const listeners = pubsubChannels.get(channel)
               if (!listeners || listeners.size === 0) {
                 return 0
               }
-              let delivered = 0
-              for (const listener of Array.from(listeners)) {
-                delivered += 1
-                try {
-                  listener(message)
-                } catch {
-                  // 隔离单订阅者回调异常
-                }
+              const subscribers = Array.from(listeners)
+              for (const listener of subscribers) {
+                yield* Effect.try(() => listener(message)).pipe(
+                  Effect.catch(() =>
+                    Effect.logWarning('Redis Pub/Sub 消息回调失败，已跳过本条消息'),
+                  ),
+                )
               }
-              return delivered
+              return subscribers.length
             }),
           subscribeScoped: (channel, onMessage, onSubscribed) =>
             Effect.acquireRelease(

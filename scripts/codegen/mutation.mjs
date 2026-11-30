@@ -5,7 +5,7 @@
  * 用法：
  *   pnpm mutation                # 仅变异相对 HEAD 变更的 logic.ts / contract core
  *   pnpm mutation -- --since origin/main
- *   pnpm mutation -- --files apps/api/src/features/system/users/logic.ts
+ *   pnpm mutation -- --files apps/api/src/features/users/logic.ts
  *   pnpm mutation:all            # 忽略变更集，按 stryker.config.mjs 全量跑
  *   pnpm mutation -- --dry-run   # 只打印本次将变异的文件
  */

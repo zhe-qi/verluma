@@ -47,14 +47,14 @@ pnpm --filter @verluma/admin test:browser
   - `libs/contract/src/core/*.property.test.ts`
   - `apps/api/src/features/_template/template.property.test.ts`
   - `apps/api/src/shared/scope-sql.property.test.ts`（行级数据范围 / 防提权）
-  - `apps/api/src/features/system/{departments,users,params,roles,exports,resources}/logic.property.test.ts`
+  - `apps/api/src/features/{departments,users,params,roles,exports,resources}/logic.property.test.ts`
 
 ## 变异测试
 
 ```bash
 pnpm mutation            # 只变异相对 HEAD 变更的 logic.ts / contract core
 pnpm mutation -- --since origin/main
-pnpm mutation -- --files apps/api/src/features/system/users/logic.ts
+pnpm mutation -- --files apps/api/src/features/users/logic.ts
 pnpm mutation -- --dry-run
 pnpm mutation:all        # 忽略变更集，全量跑
 ```

@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { applyServerError } from '@/lib/error-handler'
-import { LocalizedPasswordSchema } from '@/lib/form-validation'
+import { ChangePasswordFormSchema } from '@/lib/form-validation'
 import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -20,17 +20,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-const formSchema = z
-  .object({
-    currentPassword: z.string().min(1, { error: () => m.login_current_password_prompt() }),
-    newPassword: LocalizedPasswordSchema,
-    confirmPassword: z.string().min(1, { error: () => m.login_confirm_password_prompt() }),
-    revokeOtherSessions: z.boolean(),
-  })
-  .refine((data) => data.newPassword === data.confirmPassword, {
-    path: ['confirmPassword'],
-    error: () => m.login_passwords_differ(),
-  })
+const formSchema = ChangePasswordFormSchema.safeExtend({ revokeOtherSessions: z.boolean() })
 
 type FormValues = z.infer<typeof formSchema>
 

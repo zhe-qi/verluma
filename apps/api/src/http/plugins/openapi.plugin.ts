@@ -15,7 +15,7 @@ import {
   type OrpcHandlerContext,
 } from '#shared/orpc'
 import { SCOPE_DEFINITIONS, isContractScope, type ContractScope } from '@verluma/contract'
-import { ERROR_CATALOG } from '@verluma/contract/errors'
+import { formatErrorMessage } from '@verluma/contract/errors'
 import { type EffectRuntimeLike, type WideEventCollector } from '@verluma/runtime'
 
 import {
@@ -83,7 +83,6 @@ export async function openApiPlugin(
     // 动态拦死未开启 OpenAPI 的作用域（当前含 /api/v1/admin/*），绝不通过 OpenAPI 暴露管理后台端点
     if (scope !== undefined && !SCOPE_DEFINITIONS[scope].openApi) {
       return sendHttpError(reply, {
-        status: 404,
         code: 'NOT_FOUND',
         message: `${SCOPE_DEFINITIONS[scope].label}接口不通过 OpenAPI /api/v1 暴露`,
         traceId,
@@ -109,9 +108,8 @@ export async function openApiPlugin(
 
     if (!matched) {
       return sendHttpError(reply, {
-        status: 404,
         code: 'NOT_FOUND',
-        message: ERROR_CATALOG.NOT_FOUND.message.replace('{{resource}}', '接口'),
+        message: formatErrorMessage('NOT_FOUND', { resource: '接口' }),
         traceId,
       })
     }

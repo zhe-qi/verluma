@@ -3,7 +3,7 @@ import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell } from '@/components/shells/list-page-shell'
+import { getListQueryState, ListPageShell } from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
@@ -498,11 +498,8 @@ export function DepartmentsPage() {
             placeholder={m.departments_search_placeholder()}
           />
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
+        {...getListQueryState(listQuery, treeData.length)}
         isError={listQuery.isError && !(isSearching && searchQuery.isFetchNextPageError)}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && treeData.length === 0}
       >
         <DataTable table={table} />
         {isSearching && searchQuery.hasNextPage && (

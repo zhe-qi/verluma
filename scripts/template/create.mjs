@@ -56,8 +56,8 @@ const exclusivePaths = [
   'apps/admin/src/features/system/exports/',
   'apps/admin/src/features/system/imports/',
   'apps/admin/src/routes/_authenticated/system/exports.tsx',
-  'apps/api/src/features/system/exports/',
-  'apps/api/src/features/system/imports/',
+  'apps/api/src/features/exports/',
+  'apps/api/src/features/imports/',
   'apps/api/src/http/plugins/a2a.plugin.ts',
   'docs/agent-interop.md',
   'apps/api/src/infra/spreadsheet.ts',
@@ -138,6 +138,7 @@ async function sourceFiles() {
     (file) =>
       file === 'turbo.json' ||
       file === '.github/workflows/ci.yml' ||
+      file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
       /^(?:(?:apps|libs)\/[^/]+\/src\/.+\.(?:ts|tsx)|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(

@@ -41,6 +41,7 @@ catalog:
   simple-git-hooks: 2.14.0
   nano-staged: 1.0.2
   type-fest: 6.0.3
+  empathic: 2.1.0
 
   # Contract & validation
   zod: 4.6.7
@@ -57,6 +58,7 @@ catalog:
 
   # MCP 官方 Server SDK（@orpc/mcp 的 peer，提供 createMcpHandler 与 Streamable HTTP transport）
   '@modelcontextprotocol/server': 2.4.0
+  '@modelcontextprotocol/ext-apps': 2.0.4
 
   # Effect v4 runtime & testing
   effect: 4.1.5
@@ -113,6 +115,7 @@ catalog:
   date-fns: ^4.1.0
   '@date-fns/tz': ^1.2.0
   lucide-react: ^1.8.0
+  qrcode.react: 4.2.0
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
   tailwind-merge: ^3.5.0
@@ -161,4 +164,6 @@ catalog:
   # Excel OpenXML WASM 引擎与流式 ZIP 解压（0.x 强制单文件封装于 apps/api/src/infra/spreadsheet.ts）
   excelize-wasm: 0.1.4
   fflate: 0.8.3
+  saxes: 6.0.0
+  string-width: 4.2.3
   pino: 10.4.0

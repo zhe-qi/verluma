@@ -1,4 +1,5 @@
 import { authClient } from '@/lib/auth-client'
+import { applyServerError } from '@/lib/error-handler'
 import { beginSignOut, endSignOut, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { type QueryClient } from '@tanstack/react-query'
@@ -23,9 +24,12 @@ export async function performSignOut({
   try {
     await queryClient.cancelQueries()
     try {
-      await authClient.signOut()
-    } catch {
-      // 服务端注销失败仍需完成本地登出，避免用户卡在已认证界面
+      const result = await authClient.signOut()
+      if (result.error) {
+        applyServerError(result.error)
+      }
+    } catch (error) {
+      applyServerError(error)
     }
     // 先清空本地身份：登录页 beforeLoad 才会放行，SSE 也会随之断开
     useAuthStore.getState().auth.reset()

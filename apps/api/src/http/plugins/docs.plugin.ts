@@ -12,7 +12,7 @@ import {
   type OrpcHandlerContext,
 } from '#shared/orpc'
 import { OPENAPI_CONTRACT_SCOPES, SCOPE_DEFINITIONS, type ContractScope } from '@verluma/contract'
-import { ERROR_CATALOG } from '@verluma/contract/errors'
+import { formatErrorMessage } from '@verluma/contract/errors'
 import { type EffectRuntimeLike } from '@verluma/runtime'
 
 import { generateAdminRpcSpec } from '../admin-rpc-spec.ts'
@@ -22,6 +22,7 @@ import {
   createSingleScopeOpenApiRouter,
   generateOpenApiSpec,
 } from '../openapi.ts'
+import { getReplyTraceId, sendHttpError } from '../utils.ts'
 
 export interface DocsPluginOptions {
   readonly env: AppEnv
@@ -103,14 +104,14 @@ export async function docsPlugin(app: FastifyInstance, options: DocsPluginOption
 
   for (const path of DOCS_PATHS) {
     app.get(path, async (request, reply) => {
-      const traceId = String(reply.getHeader('x-trace-id') ?? '')
+      const traceId = getReplyTraceId(reply)
       const context = createPublicContextFromBase(baseContext, traceId)
       const { matched } = await handler.handle(request, reply, { context })
 
       if (!matched) {
-        return reply.code(404).send({
+        return sendHttpError(reply, {
           code: 'NOT_FOUND',
-          message: ERROR_CATALOG.NOT_FOUND.message.replace('{{resource}}', '文档路由'),
+          message: formatErrorMessage('NOT_FOUND', { resource: '文档路由' }),
           traceId,
         })
       }

@@ -3,7 +3,11 @@ import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { PasswordInput } from '@/components/password-input'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import {
@@ -38,7 +42,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
@@ -57,6 +61,7 @@ import {
   RECORD_STATUS_LABELS,
   RECORD_STATUS_OPTIONS,
 } from '@/lib/record-status'
+import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -126,8 +131,7 @@ export function UsersPage() {
   const navigate = useNavigate()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canWrite = evaluateUserPermission(currentUser, 'user:write')
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [status, setStatus] = useState<RecordStatus | undefined>(undefined)
   const [departmentId, setDepartmentId] = useState<string | undefined>(undefined)
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
@@ -365,9 +369,7 @@ export function UsersPage() {
   })
 
   function toggleRoleSelection(roleId: string, checked: boolean) {
-    setSelectedRoleIds((prev) =>
-      checked ? [...new Set([...prev, roleId])] : prev.filter((id) => id !== roleId),
-    )
+    setSelectedRoleIds((prev) => updateSelectedIds(prev, [roleId], checked))
   }
 
   function changeRoleKeyword(value: string) {
@@ -377,25 +379,15 @@ export function UsersPage() {
 
   function toggleVisibleRoles(checked: boolean) {
     const visibleIds = roleOptions.map((role) => role.id)
-    setSelectedRoleIds((prev) =>
-      checked
-        ? [...new Set([...prev, ...visibleIds])]
-        : prev.filter((id) => !visibleIds.includes(id)),
-    )
+    setSelectedRoleIds((prev) => updateSelectedIds(prev, visibleIds, checked))
   }
 
   function toggleUser(userId: string, checked: boolean) {
-    setSelectedIds((prev) =>
-      checked ? [...new Set([...prev, userId])] : prev.filter((id) => id !== userId),
-    )
+    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
   }
 
   function toggleAll(checked: boolean) {
-    setSelectedIds((prev) =>
-      checked
-        ? [...new Set([...prev, ...selectableIds])]
-        : prev.filter((id) => !selectableIds.includes(id)),
-    )
+    setSelectedIds((prev) => updateSelectedIds(prev, selectableIds, checked))
   }
 
   const columns: ColumnDef<AdminUser>[] = [
@@ -601,10 +593,7 @@ export function UsersPage() {
           <>
             <TableSearchInput
               value={keyword}
-              onChange={(value) => {
-                setKeyword(value)
-                listPagination.resetPage()
-              }}
+              onChange={changeKeyword}
               placeholder={m.users_search_placeholder()}
             />
             <ListFilterSelect<RecordStatus>
@@ -672,11 +661,7 @@ export function UsersPage() {
           setDepartmentFilterSearch('')
           listPagination.resetPage()
         }}
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,

@@ -12,7 +12,7 @@ const YELLOW = '\x1b[33m'
 export interface StartupBannerInfo {
   readonly env: string
   readonly role: string
-  readonly listenUrl: string
+  readonly baseUrl: string
   readonly docsEnabled: boolean
   readonly startupMs?: number
   readonly hatchet: {
@@ -55,7 +55,7 @@ export function formatStartupBanner(
   const href = (url: string, text: string): string =>
     color ? `\x1b]8;;${url}\x1b\\${paint(CYAN, text)}\x1b]8;;\x1b\\` : text
 
-  const base = info.listenUrl.replace(/\/$/, '')
+  const base = info.baseUrl.replace(/\/$/, '')
   const absolute = (path: string): string => `${base}${path}`
   const separator = dim(' · ')
 

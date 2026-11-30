@@ -140,6 +140,7 @@ async function withCleanup<T>(run: () => Promise<T>, cleanup: () => Promise<unkn
   try {
     result = await run()
   } catch (error) {
+    // oxlint-disable-next-line verluma/no-empty-catch -- 调用方需要拿到导致此次迁移失败的原始错误。
     await cleanup().catch(() => undefined)
     throw error
   }
@@ -191,6 +192,7 @@ async function applySingleMigration(
     await executeAndRecord()
     await client.exec('COMMIT')
   } catch (error) {
+    // oxlint-disable-next-line verluma/no-empty-catch -- 保留最先失败的迁移 SQL 错误，随后交给调用方报告。
     await client.exec('ROLLBACK').catch(() => undefined)
     throw error
   }

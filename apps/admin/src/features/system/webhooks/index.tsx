@@ -3,13 +3,17 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { StatusBadge, type StatusTone } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useListPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -45,8 +49,7 @@ const WEBHOOK_STATUS_TONES: Record<WebhookEventStatus, StatusTone> = {
 
 export function WebhooksPage() {
   const queryClient = useQueryClient()
-  const listPagination = useListPagination()
-  const [keyword, setKeyword] = useState('')
+  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [provider, setProvider] = useState<string | undefined>(undefined)
   const [status, setStatus] = useState<WebhookEventStatus | undefined>(undefined)
   const [pendingReplay, setPendingReplay] = useState<WebhookEventSummary | null>(null)
@@ -224,10 +227,7 @@ export function WebhooksPage() {
           <>
             <TableSearchInput
               value={keyword}
-              onChange={(value) => {
-                setKeyword(value)
-                listPagination.resetPage()
-              }}
+              onChange={changeKeyword}
               placeholder={m.webhooks_search_placeholder()}
               className="sm:w-96"
             />
@@ -251,11 +251,7 @@ export function WebhooksPage() {
             />
           </>
         }
-        isLoading={listQuery.isLoading}
-        isRefreshing={listQuery.isFetching && !listQuery.isLoading}
-        isError={listQuery.isError}
-        onRetry={() => void listQuery.refetch()}
-        isEmpty={!listQuery.isLoading && items.length === 0}
+        {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.webhooks_empty_title()}
         emptyDescription={m.webhooks_empty_desc()}
         pagination={toPaginationState(

@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useLayout } from '@/context/layout-provider'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { type UseQueryResult } from '@tanstack/react-query'
 import { AlertCircle, Inbox, ListFilter, RefreshCw, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
@@ -35,6 +36,20 @@ interface ListFilterChip {
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
+
+/** 后台刷新时继续展示已有行，空态由页面实际显示的行数决定。 */
+export function getListQueryState(
+  query: Pick<UseQueryResult, 'isLoading' | 'isFetching' | 'isError' | 'refetch'>,
+  itemCount: number,
+) {
+  return {
+    isLoading: query.isLoading,
+    isRefreshing: query.isFetching && !query.isLoading,
+    isError: query.isError,
+    onRetry: () => void query.refetch(),
+    isEmpty: !query.isLoading && itemCount === 0,
+  }
+}
 
 /**
  * 将 oRPC 列表响应的 `pagination` 元数据收敛为 `ListPageShell` 分页入参：

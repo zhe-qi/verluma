@@ -149,6 +149,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
         const instanceId = randomUUID()
         const maybeRedis = yield* Effect.serviceOption(RedisService)
         const context = yield* Effect.context<R>()
+        const runFork = Effect.runForkWith(context)
         const scope = yield* Effect.scope
         const channels = new Map<string, Set<SseConnectionEntry>>()
         const sessions = new Map<string, Set<SseConnectionEntry>>()
@@ -173,20 +174,20 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           return true
         }
 
-        const deliverLocalPublish = (userId: string, message: SseEventMessage) => {
-          if (!SAFE_SSE_EVENT_NAME.test(message.event)) {
-            return
-          }
-          const entries = channels.get(userId)
-          if (!entries) {
-            return
-          }
+        const deliverToEntries = (entries: Set<SseConnectionEntry>, message: SseEventMessage) => {
           for (const entry of Array.from(entries)) {
             try {
               entry.listener(message)
             } catch {
-              // 单个连接写入异常不得中断同用户其余连接的事件广播
+              runFork(Effect.logWarning('SSE 连接投递回调失败，已跳过本次投递'))
             }
+          }
+        }
+
+        const deliverLocalPublish = (userId: string, message: SseEventMessage) => {
+          const entries = channels.get(userId)
+          if (entries && SAFE_SSE_EVENT_NAME.test(message.event)) {
+            deliverToEntries(entries, message)
           }
         }
 
@@ -195,13 +196,15 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
             return
           }
           for (const entries of Array.from(channels.values())) {
-            for (const entry of Array.from(entries)) {
-              try {
-                entry.listener(message)
-              } catch {
-                // 单个连接写入异常不得中断其余在线连接的广播
-              }
-            }
+            deliverToEntries(entries, message)
+          }
+        }
+
+        const notifyDisconnect = (entry: SseConnectionEntry) => {
+          try {
+            entry.onDisconnect?.()
+          } catch {
+            runFork(Effect.logWarning('SSE 连接已摘除，断开回调失败'))
           }
         }
 
@@ -210,13 +213,8 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
             return
           }
           for (const entry of Array.from(entries)) {
-            if (!removeEntry(entry)) {
-              continue
-            }
-            try {
-              entry.onDisconnect?.()
-            } catch {
-              // 忽略已销毁连接的回调异常。
+            if (removeEntry(entry)) {
+              notifyDisconnect(entry)
             }
           }
         }
@@ -242,7 +240,6 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           ),
         )
 
-        const runRemote = Effect.runForkWith(context)
         if (Option.isSome(maybeRedis) && shouldSubscribeBroadcast) {
           yield* maybeRedis.value
             .subscribeScoped(
@@ -252,6 +249,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
                 try {
                   parsedJson = JSON.parse(raw)
                 } catch {
+                  // oxlint-disable-next-line verluma/no-empty-catch -- 丢弃当前非法广播，订阅仍需接收后续消息。
                   return
                 }
                 const parsed = SseBroadcastPayloadSchema.safeParse(parsedJson)
@@ -266,7 +264,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
                     deliverLocalPublishAll(message)
                   })
                   .with({ kind: 'publish_notice' }, ({ audience, message }) => {
-                    runRemote(Effect.forkIn(deliverLocalNotice(audience, message), scope))
+                    runFork(Effect.forkIn(deliverLocalNotice(audience, message), scope))
                   })
                   .with({ kind: 'disconnect_user' }, ({ userId }) => {
                     disconnectEntries(channels.get(userId))
@@ -283,13 +281,9 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
                     try {
                       entry.onRecheck?.()
                     } catch {
-                      // 一个连接的复核回调失败时将其摘除，其余连接仍需逐一复核。
                       removeEntry(entry)
-                      try {
-                        entry.onDisconnect?.()
-                      } catch {
-                        // 连接已从本地投递集合摘除。
-                      }
+                      runFork(Effect.logWarning('SSE 连接复核回调失败，已摘除连接'))
+                      notifyDisconnect(entry)
                     }
                   }
                 }

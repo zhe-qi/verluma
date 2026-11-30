@@ -1,7 +1,12 @@
 import { m } from '@/paraglide/messages.js'
 import { z } from 'zod'
 
-import { CodeKeySchema, PasswordSchema, UsernameSchema } from '@verluma/contract'
+import {
+  ChangePasswordInputSchema,
+  CodeKeySchema,
+  PasswordSchema,
+  UsernameSchema,
+} from '@verluma/contract'
 
 function localizeStringSchema(
   schema: z.ZodType<string, string>,
@@ -34,6 +39,23 @@ export const LocalizedPasswordSchema = localizeStringSchema(PasswordSchema, (iss
 export const LocalizedUsernameSchema = localizeStringSchema(UsernameSchema, (issue) =>
   issue.code === 'invalid_format' ? m.validation_username_format() : issue.message,
 )
+
+export const ChangePasswordFormSchema = z
+  .object({
+    currentPassword: localizeStringSchema(
+      ChangePasswordInputSchema.shape.currentPassword,
+      (issue) =>
+        issue.code === 'too_big'
+          ? m.login_password_max({ length: issue.maximum })
+          : m.login_current_password_prompt(),
+    ),
+    newPassword: LocalizedPasswordSchema,
+    confirmPassword: z.string().min(1, { error: () => m.login_confirm_password_prompt() }),
+  })
+  .refine((value) => value.newPassword === value.confirmPassword, {
+    path: ['confirmPassword'],
+    error: () => m.login_passwords_differ(),
+  })
 
 export const LocalizedCodeKeySchema = localizeStringSchema(CodeKeySchema, (issue) =>
   issue.code === 'invalid_format' ? m.validation_code_key_format() : issue.message,

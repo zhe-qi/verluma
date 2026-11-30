@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -22,13 +22,10 @@ async function resolveMigrationsDir(): Promise<string> {
   ]
 
   for (const candidate of candidates) {
-    try {
-      // 逐项检查候选目录，优先命中容器内打包目录或工作区默认迁移目录
-      // oxlint-disable-next-line no-await-in-loop
-      await access(candidate)
+    // oxlint-disable-next-line no-await-in-loop
+    const info = await stat(candidate, { throwIfNoEntry: false })
+    if (info?.isDirectory()) {
       return candidate
-    } catch {
-      // 继续尝试下一个候选路径
     }
   }
 

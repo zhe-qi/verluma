@@ -12,7 +12,7 @@ import {
   A2A_EXPORT_GENERATE_CSV_TASK,
   createExportHatchetTasks,
   executeExportCsvJob,
-} from '#features/system/exports/index'
+} from '#features/exports/index'
 import { AuditService } from '#infra/audit.layer'
 // #endregion template:import-export
 import { AuthService } from '#infra/auth.layer'
@@ -59,8 +59,10 @@ function parseMcpJsonRpc(body: string): Record<string, unknown> {
     }
     try {
       return JSON.parse(data) as Record<string, unknown>
-    } catch {
-      // 忽略心跳注释与非 JSON 帧，继续向前找
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        throw error
+      }
     }
   }
   throw new Error(`未找到可解析的 MCP 响应帧：${body.slice(0, 200)}`)
@@ -1106,7 +1108,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         {
           env: 'development',
           role: 'all',
-          listenUrl: 'http://localhost:3000',
+          baseUrl: 'http://localhost:3000',
           docsEnabled: true,
           hatchet: { provider: 'stub' },
         },
@@ -1123,7 +1125,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         {
           env: 'production',
           role: 'all',
-          listenUrl: 'http://localhost:3000',
+          baseUrl: 'https://api.example.com:8443/',
           docsEnabled: false,
           hatchet: { provider: 'real', dashboardUrl: 'http://localhost:8080' },
         },
@@ -1131,7 +1133,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       )
       expect(realBanner).toContain('http://localhost:8080')
       expect(realBanner).toContain('\x1b[32mreal')
-      expect(realBanner).toContain('\x1b]8;;http://localhost:3000/healthz\x1b\\')
+      expect(realBanner).toContain('\x1b]8;;https://api.example.com:8443/healthz\x1b\\')
     } finally {
       await close()
     }
@@ -1230,6 +1232,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       await Effect.runPromise(hub.disconnectUser('0195b4e2-0000-7000-8000-000000000201'))
     } finally {
       if (reader) {
+        // oxlint-disable-next-line verluma/no-empty-catch -- 流可能已随强踢断开，仍须执行后续服务清理。
         await reader.cancel().catch(() => undefined)
       }
       await close()

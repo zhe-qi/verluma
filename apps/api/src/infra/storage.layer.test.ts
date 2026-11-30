@@ -6,6 +6,8 @@ import { parseEnv as parseDotEnv } from 'node:util'
 import { assert, it } from '@effect/vitest'
 import { Effect, Fiber } from 'effect'
 
+import { resolveWorkspacePath } from '#shared/workspace-path'
+
 import { parseEnv } from './env.ts'
 import { StorageService } from './storage.layer.ts'
 
@@ -42,7 +44,7 @@ it.effect('S3 上传中断及下载长度超限时在适配器释放前关闭各
       return yield* Effect.die('缺少测试端口')
     }
     const example = yield* Effect.promise(() =>
-      readFile(new URL('../../../../.env.example', import.meta.url), 'utf8'),
+      readFile(resolveWorkspacePath('.env.example'), 'utf8'),
     )
     const env = parseEnv({
       ...parseDotEnv(example),

@@ -31,17 +31,26 @@ test('公开字典接收宿主结果，并通过宿主执行界面发起的查�
   }
 
   await vi.waitFor(() => expect(request('ui/initialize')).toBeDefined())
-  receive({ id: request('ui/initialize').id, result: { hostContext: { theme: 'dark' } } })
+  receive({
+    id: request('ui/initialize').id,
+    result: {
+      protocolVersion: '2026-01-26',
+      hostInfo: { name: '测试宿主', version: '1' },
+      hostCapabilities: { serverTools: {} },
+      hostContext: { theme: 'dark' },
+    },
+  })
   await expect.element(page.getByRole('button', { name: '查询' })).toBeEnabled()
   expect(document.documentElement.dataset.theme).toBe('dark')
 
   receive({
     method: 'ui/notifications/tool-result',
     params: {
+      content: [],
       structuredContent: {
         code: 'record_status',
         name: '通用启停状态',
-        items: [{ label: '启用', value: 'active', isDefault: true }],
+        items: [{ label: '启用', value: 'active', isDefault: true, sortOrder: 0, extra: null }],
       },
     },
   })
@@ -51,7 +60,7 @@ test('公开字典接收宿主结果，并通过宿主执行界面发起的查�
   await code.fill(' empty_dict ')
   await userEvent.keyboard('{Enter}')
   await vi.waitFor(() =>
-    expect(request('tools/call')?.params).toEqual({
+    expect(request('tools/call')?.params).toMatchObject({
       name: 'dicts_getByCode',
       arguments: { code: 'empty_dict' },
     }),
@@ -59,8 +68,17 @@ test('公开字典接收宿主结果，并通过宿主执行界面发起的查�
   await expect.element(page.getByRole('status')).toHaveTextContent('查询中…')
   receive({
     id: request('tools/call').id,
-    result: { structuredContent: { code: 'empty_dict', name: '空字典', items: [] } },
+    result: { content: [], structuredContent: { code: 'empty_dict', name: '空字典', items: [] } },
   })
   await expect.element(page.getByRole('heading', { name: '空字典' })).toBeVisible()
   await expect.element(page.getByRole('status')).toHaveTextContent('暂无启用的字典项')
+
+  receive({ id: 'teardown', method: 'ui/resource-teardown', params: {} })
+  await vi.waitFor(() =>
+    expect(postMessage.mock.calls.map(([message]) => message)).toContainEqual({
+      jsonrpc: '2.0',
+      id: 'teardown',
+      result: {},
+    }),
+  )
 })

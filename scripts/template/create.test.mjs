@@ -111,7 +111,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
     full.tasks.filter((name) => !slim || !/^system\.(import|export)\./.test(name)),
   )
   for (const name of ['imports', 'exports']) {
-    expect(existsSync(join(cwd, 'apps/api/src/features/system', name))).toBe(!slim)
+    expect(existsSync(join(cwd, 'apps/api/src/features', name))).toBe(!slim)
   }
   if (slim) {
     execSync('pnpm slice template-probe --group acceptance --label 验收示例 --wire', {

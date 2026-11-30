@@ -33,7 +33,6 @@ export async function webhookPlugin(
 
     if (!options.onWebhook) {
       return sendHttpError(reply, {
-        status: 404,
         code: 'NOT_FOUND',
         message: `未注册的回调渠道：${request.params.provider}`,
         traceId,

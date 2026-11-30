@@ -3,11 +3,11 @@ import { Cause, Clock, Context, Effect, Exit, Layer } from 'effect'
 import { z } from 'zod'
 
 import { appError, type AppError } from '#shared/errors'
-import { INFRA_ERROR_CATALOG } from '@verluma/contract/errors'
+import { buildHttpErrorResponse, type HttpErrorInput } from '#shared/http-error-response'
 import { webhookEvents, type WebhookEventStatus } from '@verluma/db/schema'
 import { CurrentWideEvent } from '@verluma/runtime'
 
-import { WEBHOOK_REPLAY_ALLOWED_STATUSES } from '../features/system/ops/logic.ts'
+import { WEBHOOK_REPLAY_ALLOWED_STATUSES } from '../features/ops/logic.ts'
 import { DbService } from './db.layer.ts'
 import { HatchetService, defineEffectTask, defineTaskDescriptor } from './hatchet.layer.ts'
 import {
@@ -72,6 +72,11 @@ export interface StoredWebhookEvent {
 export type WebhookEventProcessor = (
   event: StoredWebhookEvent,
 ) => Effect.Effect<void, AppError | Error>
+
+function webhookErrorReply(error: HttpErrorInput, traceId: string): WebhookHttpReply {
+  const { status, body } = buildHttpErrorResponse(error, traceId)
+  return { status, contentType: 'application/json', body: JSON.stringify(body) }
+}
 
 export interface WebhookServiceShape {
   /**
@@ -143,28 +148,14 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           Effect.gen(function* () {
             const adapter = adapterMap.get(params.provider)
             if (!adapter) {
-              return {
-                status: 404,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                  code: 'NOT_FOUND',
-                  message: `未注册的回调渠道：${params.provider}`,
-                  traceId: params.traceId,
-                }),
-              }
+              return webhookErrorReply(
+                { code: 'NOT_FOUND', message: `未注册的回调渠道：${params.provider}` },
+                params.traceId,
+              )
             }
 
             if (!options?.onProcess) {
-              const unavailable = INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE
-              return {
-                status: unavailable.status,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                  code: 'SERVICE_UNAVAILABLE',
-                  message: unavailable.message,
-                  traceId: params.traceId,
-                }),
-              }
+              return webhookErrorReply({ code: 'SERVICE_UNAVAILABLE' }, params.traceId)
             }
 
             const nowMs = yield* Clock.currentTimeMillis

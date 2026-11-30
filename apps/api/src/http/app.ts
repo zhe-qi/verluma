@@ -6,7 +6,7 @@ import Fastify, { LogController, type FastifyInstance } from 'fastify'
 import { type Redis } from 'ioredis'
 
 import { type AuthServiceShape } from '#infra/auth.layer'
-import { type AppEnv } from '#infra/env'
+import { isProduction, type AppEnv } from '#infra/env'
 import { type ContractScope } from '@verluma/contract'
 import {
   type EffectRuntimeLike,
@@ -67,7 +67,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
 
   await app.register(fastifyHelmet, {
     // 非生产环境 Scalar /doc 需要加载 CDN 脚本与内联样式
-    contentSecurityPolicy: options.env.NODE_ENV === 'production',
+    contentSecurityPolicy: isProduction(options.env),
   })
 
   await app.register(fastifyCors, {
@@ -147,7 +147,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
   })
 
-  if (options.env.NODE_ENV !== 'production') {
+  if (!isProduction(options.env)) {
     await app.register(docsPlugin, shared)
   }
 

@@ -1,6 +1,6 @@
 import { type FastifyReply } from 'fastify'
 
-import { type ErrorCode, type InfraErrorCode } from '@verluma/contract/errors'
+import { buildHttpErrorResponse, type HttpErrorInput } from '#shared/http-error-response'
 
 /**
  * 规范化 Origin / Referer URL 为小写 `scheme://host[:port]` 形式，供 CSRF 与 SSE 跨域白名单复用。
@@ -23,16 +23,8 @@ export function getReplyTraceId(reply: FastifyReply): string {
  */
 export function sendHttpError(
   reply: FastifyReply,
-  params: {
-    readonly status: number
-    readonly code: ErrorCode | InfraErrorCode
-    readonly message: string
-    readonly traceId?: string
-  },
+  params: HttpErrorInput & { readonly traceId?: string },
 ) {
-  return reply.code(params.status).send({
-    code: params.code,
-    message: params.message,
-    traceId: params.traceId ?? getReplyTraceId(reply),
-  })
+  const { status, body } = buildHttpErrorResponse(params, params.traceId ?? getReplyTraceId(reply))
+  return reply.code(status).send(body)
 }

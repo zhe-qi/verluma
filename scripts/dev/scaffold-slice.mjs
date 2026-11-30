@@ -445,9 +445,9 @@ ${wiring.routerKeyLine}
 
 | 场景 | 契约 | 后端 |
 | :--- | :--- | :--- |
-| 基础单表 + Offset / Cursor 分页 | \`libs/contract/src/domains/system/params/\` | \`apps/api/src/features/system/params/\` |
-| 软删除 + 依赖检查 + 缓存失效 | \`libs/contract/src/domains/system/roles/\` | \`apps/api/src/features/system/roles/\` |
-| 行级数据范围 + 薄事务审计 | \`libs/contract/src/domains/system/users/\` | \`apps/api/src/features/system/users/\` |
+| 基础单表 + Offset / Cursor 分页 | \`libs/contract/src/domains/system/params/\` | \`apps/api/src/features/params/\` |
+| 软删除 + 依赖检查 + 缓存失效 | \`libs/contract/src/domains/system/roles/\` | \`apps/api/src/features/roles/\` |
+| 行级数据范围 + 薄事务审计 | \`libs/contract/src/domains/system/users/\` | \`apps/api/src/features/users/\` |
 
 新增表时：
 

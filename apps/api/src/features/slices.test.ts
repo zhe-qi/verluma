@@ -24,7 +24,7 @@ import {
   EXPORT_RECONCILE_TASK,
   buildUtf8BomCsv,
   createExportHatchetTasks,
-} from './system/exports/index.ts'
+} from './exports/index.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'

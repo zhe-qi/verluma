@@ -12,9 +12,9 @@ import {
   useReactTable,
   type ColumnDef,
 } from '@tanstack/react-table'
-import { useState, type ReactNode } from 'react'
+import { useState, type ReactNode, type Ref } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
 function render(ui: ReactNode) {
@@ -28,7 +28,13 @@ function render(ui: ReactNode) {
   root.render(ui)
 }
 
-function DrawerForm() {
+function DrawerForm({
+  controlRef,
+  inputRef,
+}: {
+  controlRef: Ref<HTMLElement>
+  inputRef: Ref<HTMLInputElement>
+}) {
   const [open, setOpen] = useState(false)
   const form = useForm({
     defaultValues: { name: '' },
@@ -66,8 +72,9 @@ function DrawerForm() {
             render={({ field }) => (
               <FormItem>
                 <FormLabel>部门名称</FormLabel>
-                <FormControl>
+                <FormControl ref={controlRef}>
                   <Input
+                    ref={inputRef}
                     value={field.state.value}
                     onChange={(event) => field.handleChange(event.target.value)}
                     onBlur={field.handleBlur}
@@ -84,7 +91,9 @@ function DrawerForm() {
 }
 
 test('详情抽屉展示表单，提交空名称时关联字段错误，并可按 Esc 关闭', async () => {
-  render(<DrawerForm />)
+  const cleanControl = vi.fn<() => void>()
+  const cleanInput = vi.fn<() => void>()
+  render(<DrawerForm controlRef={() => cleanControl} inputRef={() => cleanInput} />)
   await page.getByRole('button', { name: '编辑部门' }).click()
 
   const drawer = page.getByRole('dialog', { name: '部门设置' })
@@ -102,6 +111,8 @@ test('详情抽屉展示表单，提交空名称时关联字段错误，并可�
 
   await userEvent.keyboard('{Escape}')
   await expect.element(drawer).not.toBeInTheDocument()
+  expect(cleanControl).toHaveBeenCalled()
+  expect(cleanInput).toHaveBeenCalled()
 })
 
 const departments = [

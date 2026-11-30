@@ -27,3 +27,15 @@ export function useListPagination(initialPageSize = 10): ListPaginationControl {
 
   return { page, pageSize, setPage, resetPage, handlePageSizeChange }
 }
+
+export function useKeywordPagination(initialPageSize = 10) {
+  const listPagination = useListPagination(initialPageSize)
+  const [keyword, setKeyword] = useState('')
+
+  function changeKeyword(value: string) {
+    setKeyword(value)
+    listPagination.resetPage()
+  }
+
+  return { listPagination, keyword, changeKeyword }
+}

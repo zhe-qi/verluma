@@ -36,8 +36,8 @@ LspClient.prototype.syncOpen = async function syncOpenWithPullDiagnostics(filePa
     const pulled = await this.request('textDocument/diagnostic', { textDocument: { uri } }, 30_000)
     this.diagnostics.set(uri, pulled?.items ?? [])
     this.pulledMtime.set(uri, opened.mtimeMs)
-  } catch {
-    // 拉取失败时保留原空诊断，避免阻塞其它工具调用
+  } catch (error) {
+    this.log(`拉取 TypeScript 诊断失败，下次打开时重试：${error.message}`)
   }
   return uri
 }

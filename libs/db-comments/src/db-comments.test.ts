@@ -12,7 +12,7 @@ import {
 } from './define.ts'
 import { diffComments } from './diff.ts'
 import { introspectPgComments } from './introspect.ts'
-import { renderCommentSql } from './sql.ts'
+import { quoteLiteral, renderCommentSql } from './sql.ts'
 
 describe('@verluma/db-comments（PGlite 闭环幂等测试）', () => {
   const demoStatusEnum = pgEnum('demo_status', ['active', 'disabled'])
@@ -146,6 +146,20 @@ describe('@verluma/db-comments（PGlite 闭环幂等测试）', () => {
       })
       expect(finalCheck.exitCode).toBe(0)
       expect(finalCheck.changeCount).toBe(0)
+    } finally {
+      await pg.close()
+    }
+  })
+
+  it('含反斜杠和单引号的注释与 PostgreSQL 原生字面量编码一致', async () => {
+    const pg = new PGlite()
+    try {
+      const comment = "O'Brien 的目录 C:\\new\\test\\"
+      const result = await pg.query<{ literal: string }>(
+        'SELECT quote_literal($1::text) AS literal',
+        [comment],
+      )
+      expect(quoteLiteral(comment)).toBe(result.rows[0]?.literal)
     } finally {
       await pg.close()
     }

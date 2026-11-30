@@ -16,7 +16,7 @@ import { users, sessions, accounts, passkeys, twoFactors, verifications } from '
 import { makeAuthHooks, authRequestContext, BETTER_AUTH_CLIENT_IP_HEADER } from './auth-hooks.ts'
 import { DbService } from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
-import { type AppEnv } from './env.ts'
+import { isProduction, type AppEnv } from './env.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
@@ -246,7 +246,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           advanced: {
             ipAddress: { ipAddressHeaders: [BETTER_AUTH_CLIENT_IP_HEADER], ipv6Subnet: 128 },
             useSecureCookies:
-              env.NODE_ENV === 'production' || new URL(env.BETTER_AUTH_URL).protocol === 'https:',
+              isProduction(env) || new URL(env.BETTER_AUTH_URL).protocol === 'https:',
             database: {
               // 交由 PostgreSQL 18 DEFAULT uuidv7() 生成主键；
               // 配合 `@better-auth/drizzle-adapter/relations-v2` 与 `BETTER_AUTH_RELATIONS` 启用单 SQL JOIN
@@ -311,7 +311,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                   } satisfies BetterAuthPlugin,
                 ]
               : []),
-            ...(env.NODE_ENV === 'production' ? [] : [openAPI({ disableDefaultReference: true })]),
+            ...(isProduction(env) ? [] : [openAPI({ disableDefaultReference: true })]),
           ],
         })
 

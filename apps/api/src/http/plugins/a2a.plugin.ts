@@ -10,7 +10,7 @@ import {
   exportsAdminRouter,
   getA2aExportJob,
   listA2aExportJobs,
-} from '#features/system/exports/index'
+} from '#features/exports/index'
 import { appError } from '#shared/errors'
 import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
