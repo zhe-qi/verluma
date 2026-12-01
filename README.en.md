@@ -74,9 +74,20 @@ pnpm dev
 
 Once both apps are running, open the [admin console](http://localhost:5173). Choose a test account under **快速填入测试账号** on the sign-in page to fill in its credentials, then sign in. The API serves the [interactive API reference](http://localhost:3000/doc).
 
+<details>
+<summary>Local development and schema iteration</summary>
+
 The dev menu defaults to both apps. Use the arrow keys to switch task logs in Turborepo and `Ctrl+C` to exit. In a non-interactive terminal, `pnpm dev` starts the API with streamed logs.
 
 > Using external Postgres/Redis instances? Run `pnpm run setup --no-docker` to skip local containers.
+
+### Iterating on the local schema
+
+After `pnpm run setup`, set `DATABASE_PUSH_URL` in the root `.env` to the owner connection for your disposable development database. Run `pnpm --filter @verluma/db db:push` as you edit the Drizzle schema. Repeated pushes create no migration files.
+
+When the feature is ready, run `pnpm --filter @verluma/db db:generate`, review the SQL, add any data backfill, and run `pnpm --filter @verluma/db db:check-ddl`. Point `DATABASE_MIGRATE_URL` at a separate database on the previous version and run `pnpm --filter @verluma/db db:migrate` to verify the upgrade. A pushed database has no journal entry for the new migration, so replaying it there can encounter existing tables or columns.
+
+</details>
 
 ## Why Verluma
 
@@ -113,7 +124,7 @@ Every backend feature slice is split into four files with strict dependency boun
 
 - **Modern PG 18 Primitives**: Native `DEFAULT uuidv7()` primary keys, `pgInstant` mapping to native `Temporal.Instant`, and conditional atomic SQL (`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`) for state transitions to eliminate read-then-write races.
 - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
-- **Four Migration Safety Gates**: Strict `drizzle-kit generate` + custom `pg_advisory_lock` per-file migrator (`drizzle-kit push` is banned); static destructive DDL scanning (`db:check-ddl` + `squawk-cli`); per-transaction `lock_timeout` / `statement_timeout`; and `@verluma/db-comments` for zero-AST incremental PostgreSQL `COMMENT ON` syncing.
+- **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by `db:check-ddl` and Squawk. A session lock serializes deployments, and the per-file runner sets lock and statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
 
 ### 3. 15 Built-in System Domains (End-to-End)
 

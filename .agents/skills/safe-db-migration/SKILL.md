@@ -1,6 +1,6 @@
 ---
 name: safe-db-migration
-description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查迁移时使用。强制 drizzle-kit generate + 自定义 migrate.ts，禁 push，含破坏性 DDL 门禁与中文注释同步。
+description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查迁移时使用。个人开发库支持 push，共享环境使用版本化迁移、DDL 门禁与中文注释同步。
 ---
 
 # 安全数据库迁移
@@ -17,7 +17,7 @@ description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查
 1. 在 `libs/db/src/schema/*.ts` 用 `baseColumns`（PG 18 `DEFAULT uuidv7()` + `pgInstant`）定义表/列。
    - 表名、列名、枚举与索引按现有 `org.ts` / `platform.ts` 风格使用 snake_case。
    - 每个表和列补中文注释；同步维护 `*.comments.ts`。
-2. 只生成迁移：
+2. 需要反复试表结构时，在根目录 `.env` 设置 `DATABASE_PUSH_URL`，指向已用现有迁移初始化的个人可重建库，运行 `pnpm --filter @verluma/db db:push`。功能定稿后生成迁移：
 
 ```bash
 pnpm --filter @verluma/db db:generate
@@ -34,7 +34,7 @@ pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```
 
-5. 本地应用与种子：
+5. 将 `DATABASE_MIGRATE_URL` 指向另一份处于上一版的验证库，执行迁移并核对数据回填。`push` 过的库没有此次迁移的账本记录，重放可能遇到列已存在。
 
 ```bash
 pnpm --filter @verluma/db db:migrate
@@ -55,7 +55,7 @@ pnpm exec verluma-db-comments apply --module libs/db/src/comments.ts
 
 ## 红线
 
-- 严禁 `drizzle-kit push`；严禁在 `server.ts` 启动时自动迁移。
+- 共享开发、测试、生产库使用已提交的迁移。严禁在 `server.ts` 启动时自动迁移。
 - 迁移使用 `DATABASE_MIGRATE_URL`（Owner），运行使用 `DATABASE_URL`（非 SUPERUSER / 非 BYPASSRLS）。
 - 金额/库存/状态字段变更必须同步检查条件原子 SQL 与 `*_TRANSITIONS` 真理表。
 - 不要手改已应用迁移；失败就新增修复迁移。

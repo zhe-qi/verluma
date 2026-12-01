@@ -13,7 +13,7 @@ index e7082c0..479c04e 100644
  
 @@ -62,7 +62,7 @@ Every backend feature slice is split into four files with strict dependency boun
  - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
- - **Four Migration Safety Gates**: Strict `drizzle-kit generate` + custom `pg_advisory_lock` per-file migrator (`drizzle-kit push` is banned); static destructive DDL scanning (`db:check-ddl` + `squawk-cli`); per-transaction `lock_timeout` / `statement_timeout`; and `@verluma/db-comments` for zero-AST incremental PostgreSQL `COMMENT ON` syncing.
+ - **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by `db:check-ddl` and Squawk. A session lock serializes deployments, and the per-file runner sets lock and statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
  
 -### 3. 15 Built-in System Domains (End-to-End)
 +### 3. 13 Built-in System Domains (End-to-End)

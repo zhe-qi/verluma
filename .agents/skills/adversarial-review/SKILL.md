@@ -36,7 +36,7 @@ description: 合并前对 Verluma diff/PR 做只读对抗式审查时使用。�
    - 日志/审计/错误是否可能泄漏 token、Cookie、密码、手机号、身份证？
    - 新字段是否触发 PII 人工闸门而未询问用户？
 7. **迁移**
-   - 是否误用 `drizzle-kit push`？破坏性 DDL 是否显式声明？索引是否 CONCURRENTLY？
+   - 共享环境是否只执行已提交的迁移？破坏性 DDL 是否显式声明？索引是否 CONCURRENTLY？
 8. **测试质量（Goodhart）**
    - 测试是否只是重复实现？删掉分支/改边界是否仍绿？
    - `logic.ts` 是否补 property test？关键状态跃迁是否有拒绝路径？

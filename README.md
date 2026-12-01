@@ -74,7 +74,18 @@ pnpm dev
 
 打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录；API 启动后还可访问[接口文档](http://localhost:3000/doc)。开发菜单中方向键切换 Turbo 日志，`Ctrl+C` 退出；无交互终端时 `pnpm dev` 直接启动 API。
 
+<details>
+<summary>本地开发与迭代表结构</summary>
+
 > 自建数据库与 Redis 可加 `--no-docker` 跳过本地容器。`--workflows` 会启动 Hatchet Lite（控制台 `http://localhost:8888`）并写入连接配置；轻量场景可用 `HATCHET_PROVIDER=stub` 仅记录任务派发。
+
+### 本地迭代表结构
+
+完成 `pnpm run setup` 后，在根目录 `.env` 中设置 `DATABASE_PUSH_URL`，指向个人可重建库的拥有者连接。修改 Drizzle schema 后运行 `pnpm --filter @verluma/db db:push`，可以反复试字段，不产生迁移文件。
+
+功能定稿后运行 `pnpm --filter @verluma/db db:generate`，审查 SQL，按需补充数据回填，再运行 `pnpm --filter @verluma/db db:check-ddl`。将 `DATABASE_MIGRATE_URL` 指向另一份处于上一版的数据库，用 `pnpm --filter @verluma/db db:migrate` 验证升级。已经 `push` 的库没有这次迁移的执行记录，直接重放可能遇到表或列已存在。
+
+</details>
 
 ## 为什么选择 Verluma
 
@@ -115,7 +126,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 - **现代 PG 18 原语**：原生 `DEFAULT uuidv7()` 主键、自定义 `pgInstant` 映射原生 `Temporal.Instant`，所有状态跃迁与资金/库存更新采用条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`），消除先查后改竞态。
 - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
-- **4 道迁移安全检查**：统一走 `drizzle-kit generate` + 自定义 `pg_advisory_lock` 按文件迁移器（禁用 `drizzle-kit push`）；内置 `db:check-ddl` + `squawk-cli` 静态拦截破坏性 DDL 与非并发建索引；事务内强制 `lock_timeout` / `statement_timeout`；配套 `@verluma/db-comments` 实现零 AST PostgreSQL 表/列中文注释增量同步。
+- **数据库迁移**：个人开发库支持 Drizzle `push`。共享环境使用 Drizzle 生成的 SQL，由 `db:check-ddl` 和 Squawk 检查，再在会话锁和超时约束下按文件执行。`@verluma/db-comments` 增量同步 PostgreSQL 中文注释。
 
 ### 3. 内置 15 大系统模块（前后端完整闭环）
 

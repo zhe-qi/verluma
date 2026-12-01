@@ -26,7 +26,8 @@ export const pgInstant = customType<{
   driverData: string | Date
 }>({
   dataType() {
-    return 'timestamptz'
+    // 与 PostgreSQL 内省返回的类型名一致，避免 push 把等价别名识别为类型变更。
+    return 'timestamp with time zone'
   },
   toDriver(value: Temporal.Instant): string {
     return value.toString()

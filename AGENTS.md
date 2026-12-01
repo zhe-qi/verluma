@@ -44,7 +44,7 @@ apps/admin           # React 19 + Vite 8 + Base UI (@base-ui/react) + @orpc/tans
 
 - **校验库**：全仓统一 **Zod v4**（覆盖 Effect Schema / Fastify JSON Schema / TypeBox）。
 - **测试框架**：全仓统一 **Vitest + `@effect/vitest`**（覆盖 `node:test`）。
-- **数据库迁移**：只走 `drizzle-kit generate` + 自定义 `migrate.ts`（严禁 `drizzle-kit push`）。
+- **数据库迁移**：个人可重建库可用 `db:push` 迭代表结构。定稿后用 `db:generate` 生成迁移，在上一版数据库上验证。共享环境用自定义 `migrate.ts` 执行已提交的迁移。
 - **请求日志**：`Fastify({ logController: new LogController({ disableRequestLogging: true }) })` + Effect Wide Events 单一出口（覆盖 Pino 默认请求日志）。
 - **认证主键与查询**：`advanced.database.generateId: false` 交由 PG 18 `DEFAULT uuidv7()` 生成；通过 `@better-auth/drizzle-adapter/relations-v2` + `defineRelations(authSchema, ...)` 启用 `joins: true`，使 `getSession` 合并为单条 `LEFT JOIN LATERAL` SQL。
 - **大体积上游 Skill 按需检索**：上游大体积 Skill（如 `fastify` ~198KB、`vitest` ~115KB、`node` ~85KB）请按需检索章节，避免一次性全量注入上下文。

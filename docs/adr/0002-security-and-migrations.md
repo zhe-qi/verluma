@@ -17,7 +17,8 @@
    - 迁移使用 `DATABASE_MIGRATE_URL`（Owner）；应用运行使用 `DATABASE_URL`（`verluma_app`：`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限）。
    - **默认单租户 + 部门数据权限**：主干核心表（`dicts`、`params`、`resources`、`departments`、`roles`、`audit_logs`、`export_jobs`）不强塞无意义的 `tenant_id`。行级数据范围统一走 `applyDataScope()`（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `SELF_ONLY`）配合 Cedar 动作与 ABAC 终审。
    - **按需 Opt-in 多租户 RLS**：`DbService` 保留 `SET LOCAL` 会话变量注入能力与非特权 PGlite `app_user`（`SET LOCAL ROLE app_user`）测试基建，并配 1 条独立 RLS 回归单测（`tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`），需要做 SaaS 多租户时零重构即可开启。Better Auth 全局认证表（`user` / `session` / `account` / `verification`）永不开租户 RLS。
-3. **生产数据库迁移 4 道硬护栏**：
+3. **数据库开发与生产迁移**：
+   - 个人可重建库允许用 `db:push` 迭代。定稿后运行 `db:generate`，在另一份处于上一版的数据库上验证升级。共享环境只执行已提交的迁移。
    - CI / Hook 静态 SQL 门禁以 `squawk-cli` 原生规则为主（拦截 `DROP TABLE`、`DROP COLUMN`、`ALTER COLUMN ... TYPE`、非并发索引等），豁免走官方行内注释 `-- squawk-ignore <rule>`；`libs/db/src/ddl-gate.ts` 仅保留 Squawk 尚未覆盖的项目特有规则（普通 `TRUNCATE` 与 `CONCURRENTLY` 必须声明 `-- migrate:no-transaction`）。
    - 遵循 Expand → Contract 零停机演进策略（代码可随时回滚，库不回滚）。
    - 发布前独立前置执行 `node dist/migrate.js`（严禁在 `server.ts` 启动时自动迁移），使用自定义按文件 Runner、会话级 `pg_advisory_lock`、事务内 `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s'`，并发索引独立成单文件并声明 `-- migrate:no-transaction` 与 `-- migrate:statement-timeout=0`。

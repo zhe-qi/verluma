@@ -14,6 +14,7 @@
     "./seed": "./src/seed.ts"
   },
   "scripts": {
+    "db:push": "node --env-file-if-exists=../../.env ./node_modules/drizzle-kit/bin.js push",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=../../.env ./src/migrate.ts",
     "db:seed": "node --env-file-if-exists=../../.env ./src/seed.ts",
