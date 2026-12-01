@@ -111,6 +111,26 @@ pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts -
 
 常规增删改查和局部修复可以直接沿用上面的开发流程。当一条业务规则同时影响管理台、API 和后台任务，需要多人或多个开发会话共同实现时，可以在自己的项目中启用 OpenSpec。例如，设计按部门导出用户的功能时，先约定「提交导出后、生成文件前，管理员失去该部门的访问权限」时任务应如何处理，再把约定写成验收场景，用集成测试验证。规格记录业务行为，接口字段和校验规则以 `libs/contract` 为准。接入步骤见 [OpenSpec 官方指南](https://github.com/Fission-AI/OpenSpec#quick-start)。
 
+## 可选工作流：发版前用 Cloudflare `security-audit-skill` 做全仓安全审计
+
+日常 PR / diff 审查继续走项目自有的 [adversarial-review](../.agents/skills/adversarial-review/SKILL.md)（快、贴合 Verluma 架构红线）。当临近发版、跨阶段里程碑，或对认证、鉴权、Webhook、MCP/A2A 等核心安全边界做大改后，可用 Cloudflare 开源的 [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) 做一次全仓或重点子域的深度审计。
+
+- **核心机制**：六阶段文件落盘流水线（侦察建图与 `coverage-ledger.json` 覆盖账本 → 按单元分派隔离子 Agent 狩猎 → **全新独立验证 Agent 尝试证伪** → JSON Schema 校验输出 `confirmed` / `needs_validation` / `rejected` → 独立复核 → 输出报告），支持跨多次运行增量补扫。
+- **Verluma 重点审计面**：`apps/api/src/http/`（Fastify 插件链、Better Auth 会话与 Bearer 透传、SSE、MCP、A2A、Webhook 验签）、`libs/authz/`（Cedar 策略求值与边界）、`apps/api/src/shared/`（`resolveDataScope()` 部门范围隔离、事务边界）以及异步任务权限失效窗口。
+- **运行要求**：按上游要求在隔离容器或受限沙箱内执行；审计产出的 `architecture.md`、`coverage-ledger.json`、`findings.json` 与报告放在工作区外或临时忽略目录，不直接混入业务提交。
+
+```bash
+npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit
+```
+
+## 可选外部 Skills：按需选用 `mattpocock/skills`
+
+不建议整仓安装 [mattpocock/skills](https://github.com/mattpocock/skills)，也不要在 Verluma 中执行其 `setup-matt-pocock-skills`（会生成独立 `docs/agents/` 规范，与现有 `AGENTS.md` 和 `.agents/skills/` 冲突）。日常开发中可按需单独选用以下 3 项（推荐装在个人全局目录）：
+
+- **`grill-me` / `grill-with-docs`（需求与边界拷问）**：开启新业务域或设计复杂状态机前，顺着决策树把边界条件、异常流与取舍问清再写代码；`grill-with-docs` 会结合仓库现有文档反问，适合跨端需求。
+- **`handoff`（跨会话交接）**：大需求拆分多个会话推进时，将现状、关键决策、踩坑与下一步压缩为结构化交接稿，减少新会话重新摸底成本。
+- **`improve-codebase-architecture`（架构体检）**：偶尔作为只读顾问检查模块耦合与“浅模块”问题；实际重构仍以 Verluma 的 FCIS 四文件边界与 Rule of Three 为准。
+
 ## Superpowers 借鉴清单
 
 以下复选框供每次任务按场景使用。审查 Skill 的维护入口在其 `SKILL.md`，可复现 Bug 的验收和连续修复无效时的排障要求见根目录 [AGENTS.md](../AGENTS.md) 第 7 条。

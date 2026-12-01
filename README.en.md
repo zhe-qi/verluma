@@ -112,6 +112,48 @@ Every backend feature slice is split into four files with strict dependency boun
 | `repo.ts`                | Driven Adapter               | `drizzle-orm`, `@verluma/db/schema`, `#shared/scope-sql`, `DbService` | Cross-slice `repo.ts` imports, non-DB side-effect ports |
 | `router.ts` / `tasks.ts` | Driving Adapter              | `@orpc/*`, `@verluma/contract`, local `service.ts`                    | Direct `repo.ts` SQL access, domain rule orchestration  |
 
+<details>
+<summary>Why TypeScript Instead of Another Backend Language?</summary>
+
+- **Unified full stack and maximum AI leverage**: TypeScript unifies the frontend and backend language and type system, letting contracts and data models be reused directly and sharply reducing the context-switching cost of full-stack work. More importantly, in the age of AI-assisted coding, TypeScript not only has the largest ecosystem and training corpus, but its strong static type system also acts as a built-in error guardrail, catching the vast majority of structural mistakes in AI-generated code at compile time.
+- **Taking the "single-threaded" critique in stride**: Most business systems are bottlenecked by I/O-bound work (database queries, cache reads/writes, network requests), not pure CPU computation. Node.js's event-loop-based, non-blocking async I/O model handles high-concurrency I/O with ease; in production, multi-process or multi-instance containers readily saturate multi-core CPUs, while native Worker Threads isolate routine background computation.
+- **A smooth performance escape hatch (Rust + napi-rs / WASM)**: Choosing TypeScript does not mean giving up low-level performance. When a genuinely CPU-heavy hot spot appears (complex file parsing, encryption, image processing, and so on), there is no need to rewrite the whole backend stack for a local bottleneck — with mature napi-rs or WebAssembly, AI can cheaply write standalone Rust modules to take over the core computation, keeping TypeScript's high development velocity while approaching native execution limits.
+
+</details>
+
+<details>
+<summary>Why a Modular Monolith Instead of Microservices?</summary>
+
+A monolith is not the sin. Premature microservices are.
+
+- **Lower cognitive overhead for development and operations**: Until team size and business boundaries actually demand independent delivery from multiple teams, a monolith skips distributed transactions, cross-service tracing, and complex deployment orchestration. Local debugging, repo-wide refactors, and incident triage are far faster. Strict module boundaries keep the code clean without splitting services.
+- **Microservices solve an organizational problem, not a silver bullet**: Splitting too early usually lands you in a "distributed monolith" — all the complexity of a distributed system with none of the independent-evolution payoff.
+- **A smooth scaling path**: Keep the application layer stateless, scale horizontally across instances, and add caching, message queues, and read replicas; that covers the vast majority of high-concurrency workloads. If one module ever needs extreme resources or independent scaling, peel it off along the existing clear boundaries — far cheaper than going all-in on microservices from day one.
+
+</details>
+
+<details>
+<summary>Why PostgreSQL 18, and Why We Hold Off on Sharding?</summary>
+
+- **Feature-complete, fewer moving parts**: PostgreSQL has a mature query optimizer, rigorous SQL standard support, and rich native and extension capabilities such as JSONB, arrays, full-text search, and even pgvector. In many cases you can avoid bolting on MongoDB or Elasticsearch, which meaningfully reduces architectural complexity. PostgreSQL 18 adds asynchronous I/O (AIO), native UUIDv7, and index skip scan, making single-node performance very strong on modern hardware.
+- **No dogmatic early sharding**: Many teams introduce sharding early out of habit from an era of weaker hardware. Shard too soon and you immediately give up cross-table JOINs, foreign-key constraints, and local ACID transactions, while development and operations costs multiply. In reality, database bottlenecks depend on hot-data volume and read/write concurrency, not raw row counts. On modern NVMe SSDs and large memory, a well-modeled and well-indexed single PostgreSQL node can comfortably handle tens of millions to hundreds of millions of rows.
+- **A gradual capacity path**: When a single table truly reaches the billion-row scale (especially time-series workloads such as logs and orders), reach first for PostgreSQL's native declarative partitioning, which addresses index bloat, declining hot-data cache hit rates, VACUUM maintenance cost, and cold-data archiving. Only when business growth pushes single-node physical I/O or write throughput to its real ceiling should you move to read replicas, vertical database splitting, or a distributed cluster — the pragmatic engineering choice.
+
+</details>
+
+<details>
+<summary>Can You Run on PostgreSQL Alone?</summary>
+
+For small teams, splitting PostgreSQL, Redis, object storage, and a workflow engine into four separately operated components adds real operational and billing overhead. Verluma agrees with the direction of “collapsing onto PostgreSQL where possible”, but the current boundary needs to be stated plainly: the default runtime is still PostgreSQL + Redis + S3-compatible storage + Hatchet + OTLP, and there is no out-of-the-box “PG-only” preset yet.
+
+- **Already inside PostgreSQL**: sessions, auditing, idempotency, business data, and Hatchet task state all live in PostgreSQL (Hatchet Lite reuses the same instance with a separate database). In development, `HATCHET_PROVIDER=stub` skips the workflow container, but the stub only records dispatches and does not execute tasks; production still requires `real`.
+- **Not yet collapsed**: Redis handles authorization caching, version `INCR`, cross-instance SSE Pub/Sub, and distributed locks; object storage uses the S3 protocol; observability requires an OTLP endpoint. All three are bound to production implementations by the composition root today; the in-memory/`layerStub` variants serve tests only.
+- **The switchable boundary is already in place**: `RedisService`, `StorageService`, and `HatchetService` are isolated as Effect services under `apps/api/src/infra/`, and business slices depend only on the interfaces. To actually build a “PG-only lite” profile, you can add PG table caching, `LISTEN/NOTIFY`, advisory locks, large objects/local disk, and `SKIP LOCKED` or pgmq for queues, then switch the composition root through a lightweight preset without touching business code.
+
+In other words: PG-only is a **low-cost evolution direction** in the current architecture, not a shipped default. Teams optimizing for the smallest operational surface can use this to weigh cutting Redis / S3 / workflow components against what they give up.
+
+</details>
+
 ## Key Capabilities
 
 ### 1. Contract-First Protocols & Scoped Security Boundaries
@@ -169,29 +211,6 @@ The system slices cover account security, organizational permissions, data gover
 - **Single Wide-Event Outlet**: Fastify's default request logger is disabled in favor of Effect's `WideEventCollector`, emitting one structured, credential-redacted wide event per request/job. In development, events render as colorized terminal summaries plus `.logs/dev.ndjson` (with automatic `suspected N+1` and slow-transaction warnings); in production, standard OTLP integrates cleanly (local Aspire Dashboard included).
 - **Production Runtime Primitives**: Zero-dependency `/healthz` and drain-aware `/readyz` (`503` on shutdown), topology-reverse graceful shutdown via Effect `bootstrap(Layer)`, HMAC-verified Webhook ingestion with `SKIP LOCKED` fallback, SSE real-time notifications, and Cap.js PoW captcha support.
 
-## Monorepo Layout
-
-<details>
-<summary>View the directory tree</summary>
-
-```text
-verluma/
-├── apps/
-│   ├── api/                 # Fastify 5 + Effect v4 vertical slices + Better Auth + Hatchet worker
-│   └── admin/               # React 19 + Vite 8 + Base UI admin console + Playwright smoke E2E
-├── libs/
-│   ├── contract/            # Contract SSOT (Zod v4 schemas, ERROR_CATALOG, pagination, ACTIONS)
-│   ├── authz/               # AWS Cedar WASM evaluator and static .cedar policies
-│   ├── db/                  # PostgreSQL 18 + Drizzle 1.0 RC schema, migrator, DDL gate, seeds
-│   ├── db-comments/         # Zero-AST incremental PostgreSQL COMMENT ON sync CLI
-│   └── runtime/             # Effect v4 bootstrap shutdown, HealthRegistry, WideEventCollector
-├── scripts/                 # Scaffolds, log CLI, TS 7 LSP MCP, ast-grep wrapper, Oxlint plugin
-├── docs/                    # ADRs, testing strategy, AI workflow, version baseline
-└── .agents/skills/          # Project-owned and upstream agent skills
-```
-
-</details>
-
 ## Scripts Reference
 
 <details>
@@ -236,6 +255,19 @@ Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters fo
   - [ADR 0002: Security Boundaries, Data Scope / Opt-in RLS, Supply Chain & Migration Gates](./docs/adr/0002-security-and-migrations.md)
   - [ADR 0003: FCIS + Hexagonal Boundaries](./docs/adr/0003-fcis-hexagonal.md)
   - [ADR 0004: Admin Frontend Authorization & UX Conventions](./docs/adr/0004-admin-frontend-authz.md)
+
+<details>
+<summary>Optional external Agent Skills</summary>
+
+Daily development relies on the bundled `.agents/skills/`; the following external skills can be added selectively when needed (see [AI workflow](./docs/ai-workflow.md) for details):
+
+- **Pre-release repository security audit ([cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill))**: Keep daily PR reviews on the bundled `adversarial-review`. Before releases or after major changes to auth, Cedar policies, department data scopes, webhooks, or MCP/A2A endpoints, run Cloudflare's six-phase coverage-ledger and independent verifier pipeline inside an isolated sandbox, keeping generated audit artifacts out of the main branch.
+- **Selective workflow helpers ([mattpocock/skills](https://github.com/mattpocock/skills))**: Avoid installing the full repo or running its `setup` script; pick individual skills in your personal global directory as needed:
+  - **`grill-me` / `grill-with-docs`**: Interrogate edge cases, failure flows, and trade-offs down the design tree before starting a new domain or complex state machine.
+  - **`handoff`**: Compress current state, decisions, pitfalls, and next steps into a structured handoff when spanning multiple sessions.
+  - **`improve-codebase-architecture`**: Use occasionally as a read-only advisor to spot tight coupling or shallow modules while keeping refactors aligned with Verluma's FCIS boundaries and Rule of Three.
+
+</details>
 
 ## Contributing
 
