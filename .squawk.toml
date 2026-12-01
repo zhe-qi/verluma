@@ -1,13 +1,13 @@
-# Squawk 迁移 SQL 静态检查配置（跨平台由 scripts 收集 `.sql` 文件后调用）
-# 说明：破坏性 DDL / 类型变更 / 对已有表非并发建索引等均由 Squawk 2.74 原生规则负责；
-# 项目特有规则（普通 TRUNCATE、CONCURRENTLY 必须声明 no-transaction）由 libs/db/src/ddl-gate.ts 兜底。
+# Squawk 迁移 SQL 静态检查配置
+# 说明：破坏性 DDL / 类型变更 / 对已有表非并发建索引等均由 Squawk 原生规则负责。
 
 # 目标 PostgreSQL 版本（与 libs/db schema 对齐）
 pg_version = "18.0"
 
+# Drizzle 官方迁移器在事务内执行全部迁移
+assume_in_transaction = true
+
 # 仅保留两类全局豁免：
-# 1. migrate.ts 在事务迁移中通过参数化 set_config 注入超时，静态检查无法感知；
+# 1. migrate.ts 在会话连接上通过参数化 set_config 注入超时，静态检查无法感知；
 # 2. Drizzle 初始建模选择的 int 列不属于单次迁移的安全语义。
-# 初始迁移的同事务建表 + 内联索引/外键由 ddl-gate.ts 以 --assume-in-transaction 调用 Squawk，
-# 因此无需在此全局关闭 require-concurrent-index-creation / constraint-missing-not-valid 等原生规则。
 excluded_rules = ["require-lock-timeout", "require-statement-timeout", "prefer-bigint-over-int"]

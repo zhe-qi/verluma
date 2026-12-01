@@ -124,7 +124,7 @@ Every backend feature slice is split into four files with strict dependency boun
 
 - **Modern PG 18 Primitives**: Native `DEFAULT uuidv7()` primary keys, `pgInstant` mapping to native `Temporal.Instant`, and conditional atomic SQL (`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`) for state transitions to eliminate read-then-write races.
 - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
-- **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by `db:check-ddl` and Squawk. A session lock serializes deployments, and the per-file runner sets lock and statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
+- **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by Squawk (`db:check-ddl`), using Drizzle's official migrator wrapped with a session advisory lock and lock/statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
 
 ### 3. 15 Built-in System Domains (End-to-End)
 

@@ -19,9 +19,9 @@
    - **按需 Opt-in 多租户 RLS**：`DbService` 保留 `SET LOCAL` 会话变量注入能力与非特权 PGlite `app_user`（`SET LOCAL ROLE app_user`）测试基建，并配 1 条独立 RLS 回归单测（`tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`），需要做 SaaS 多租户时零重构即可开启。Better Auth 全局认证表（`user` / `session` / `account` / `verification`）永不开租户 RLS。
 3. **数据库开发与生产迁移**：
    - 个人可重建库允许用 `db:push` 迭代。定稿后运行 `db:generate`，在另一份处于上一版的数据库上验证升级。共享环境只执行已提交的迁移。
-   - CI / Hook 静态 SQL 门禁以 `squawk-cli` 原生规则为主（拦截 `DROP TABLE`、`DROP COLUMN`、`ALTER COLUMN ... TYPE`、非并发索引等），豁免走官方行内注释 `-- squawk-ignore <rule>`；`libs/db/src/ddl-gate.ts` 仅保留 Squawk 尚未覆盖的项目特有规则（普通 `TRUNCATE` 与 `CONCURRENTLY` 必须声明 `-- migrate:no-transaction`）。
+   - CI / Hook 静态 SQL 门禁直接使用 `squawk-cli` 原生规则与 `.squawk.toml`（拦截 `DROP TABLE`、`DROP COLUMN`、`ALTER COLUMN ... TYPE`、非并发索引等），豁免走官方行内注释 `-- squawk-ignore <rule>`。
    - 遵循 Expand → Contract 零停机演进策略（代码可随时回滚，库不回滚）。
-   - 发布前独立前置执行 `node dist/migrate.js`（严禁在 `server.ts` 启动时自动迁移），使用自定义按文件 Runner、会话级 `pg_advisory_lock`、事务内 `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s'`，并发索引独立成单文件并声明 `-- migrate:no-transaction` 与 `-- migrate:statement-timeout=0`。
+   - 发布前独立前置执行 `node dist/migrate.js`（严禁在 `server.ts` 启动时自动迁移），底层直接调用 Drizzle 官方 `migrate()`，并在单连接会话上附加 `pg_advisory_lock` 与 `lock_timeout = '5s'` / `statement_timeout = '30s'` 护栏。若未来大表确需 `CREATE INDEX CONCURRENTLY`，由运维在窗口期独立于事务外执行并配合 `-- squawk-ignore require-concurrent-index-creation`。
    - 生产强制 PITR + 迁移前自动快照（快照失败 Fail-Closed 中止发布）。
 4. **供应链安全与密钥扫描**：
    - `pnpm-workspace.yaml` 统一启用 `catalog:`、`trustPolicy: no-downgrade`、`minimumReleaseAge: 1440`、`blockExoticSubdeps: true` 与显式 `allowBuilds` 白名单。

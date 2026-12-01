@@ -16,7 +16,5 @@ export default defineConfig({
   dialect: 'postgresql',
   schema: './src/schema/index.ts',
   out: './migrations',
-  // 迁移账本由按文件执行器维护，开发时比较表结构应跳过它。
-  ...(isPush && { tablesFilter: ['!__drizzle_migrations'] }),
   dbCredentials: { url },
 })

@@ -433,9 +433,6 @@ catalogs:
     knip:
       specifier: 6.48.0
       version: 6.48.0
-    libpg-query:
-      specifier: 18.2.6
-      version: 18.2.6
     lucide-react:
       specifier: ^1.8.0
       version: 1.79.0
@@ -938,9 +935,6 @@ importers:
       drizzle-orm:
         specifier: 'catalog:'
         version: 1.0.0-rc.6(@effect/sql-pg@4.1.5(effect@4.1.5))(@electric-sql/pglite@0.6.0)(@opentelemetry/api@1.9.1)(effect@4.1.5)(postgres@4.1.1)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
-      libpg-query:
-        specifier: 'catalog:'
-        version: 18.2.6
       postgres:
         specifier: 'catalog:'
         version: 4.1.1
@@ -2877,9 +2871,6 @@ packages:
   '@peculiar/x509@1.14.3':
     resolution: {integrity: sha512-C2Xj8FZ0uHWeCXXqX5B4/gVFQmtSkiuOolzAgutjTfseNOHT3pUjljDZsTSxXFGgio54bCzVFqmEOUrIVk8RDA==}
     engines: {node: '>=20.0.0'}
-
-  '@pgsql/types@18.0.0':
-    resolution: {integrity: sha512-jtAY4JU7jdVYZ/Vv3zlZqVP+FRWZokyCLKPPCnAApiaJAElpyyiMC3HRiquBu29kSrVs+rkqZD50SUIb/zyEGw==}
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
@@ -4901,9 +4892,6 @@ packages:
   kysely@0.29.9:
     resolution: {integrity: sha512-K48ErswC3MlIcBqR0pYIIEl+n9rIgwxgzaM1FxKHMXn7egxr1NHj7bCeF98mXl9A3/QoL5I7mo5S/mLXgeDgGA==}
     engines: {node: '>=22.0.0'}
-
-  libpg-query@18.2.6:
-    resolution: {integrity: sha512-t31TpUFX72YVyDkYxkGouC49vDAjUGqtQhabWYrOO95oLBxYd64S/8Hi3/srV9ciNlPxDiyA7ytLDu1fxmVjVA==}
 
   light-my-request@6.8.1:
     resolution: {integrity: sha512-20biUK0HAIPG9BZOK3/4s8uVAkAoi1+qW55lciHZCR0puTWipBgyMPEUjqXDWLjsZeqfO6DGsuwW5eyfsTGtyg==}
@@ -7903,8 +7891,6 @@ snapshots:
       tslib: 2.9.1
       tsyringe: 4.10.0
 
-  '@pgsql/types@18.0.0': {}
-
   '@pinojs/redact@0.4.0': {}
 
   '@playwright/test@1.59.1':
@@ -9550,10 +9536,6 @@ snapshots:
   kysely@0.28.20: {}
 
   kysely@0.29.9: {}
-
-  libpg-query@18.2.6:
-    dependencies:
-      '@pgsql/types': 18.0.0
 
   light-my-request@6.8.1:
     dependencies:

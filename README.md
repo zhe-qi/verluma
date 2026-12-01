@@ -126,7 +126,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 - **现代 PG 18 原语**：原生 `DEFAULT uuidv7()` 主键、自定义 `pgInstant` 映射原生 `Temporal.Instant`，所有状态跃迁与资金/库存更新采用条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`），消除先查后改竞态。
 - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
-- **数据库迁移**：个人开发库支持 Drizzle `push`。共享环境使用 Drizzle 生成的 SQL，由 `db:check-ddl` 和 Squawk 检查，再在会话锁和超时约束下按文件执行。`@verluma/db-comments` 增量同步 PostgreSQL 中文注释。
+- **数据库迁移**：个人开发库支持 Drizzle `push`。共享环境使用 Drizzle 生成的 SQL，由 Squawk（`db:check-ddl`）检查，再在会话锁和超时约束下通过 Drizzle 官方迁移器执行。`@verluma/db-comments` 增量同步 PostgreSQL 中文注释。
 
 ### 3. 内置 15 大系统模块（前后端完整闭环）
 

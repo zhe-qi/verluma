@@ -1,18 +1,16 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
 import { and, eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
 import { isPgEnum } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pglite'
+import { migrate } from 'drizzle-orm/pglite/migrator'
 import { describe, expect, it } from 'vitest'
 
 import { runCommentsCommand } from '@verluma/db-comments'
 
 import { dateToInstant, instantToDate } from './columns.ts'
 import { commentDescriptors } from './comments.ts'
-import { createPgliteMigrationClient, loadMigrationFiles, runMigrations } from './migrate.ts'
 import * as schema from './schema/index.ts'
 import { assertDemoSeedCliAllowed, seedDatabase, SEED_IDS } from './seed.ts'
 
@@ -47,29 +45,19 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     ).toEqual(enumNames.toSorted())
   })
 
-  it('migrate.ts 幂等执行真实迁移、pgInstant 严禁返回 Date，且 seedDatabase 重复执行严格幂等', async () => {
+  it('Drizzle 官方迁移幂等执行真实迁移、pgInstant 严禁返回 Date，且 seedDatabase 重复执行严格幂等', async () => {
     const pg = new PGlite()
     try {
-      const client = createPgliteMigrationClient(pg)
-
-      // 1. 首次迁移应执行全部文件，二次迁移严格跳过
-      const firstRun = await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client,
-        write: () => undefined,
-      })
-      expect(firstRun.applied.length).toBeGreaterThanOrEqual(1)
-      expect(firstRun.skipped).toEqual([])
-
-      const secondRun = await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client,
-        write: () => undefined,
-      })
-      expect(secondRun.applied).toEqual([])
-      expect(secondRun.skipped).toEqual(firstRun.applied)
-
       const db = drizzle({ client: pg })
+
+      // 1. 首次迁移应执行全部文件，二次迁移严格幂等跳过
+      await migrate(db, { migrationsFolder: realMigrationsDir })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
+
+      const appliedRows = await pg.query<{ name: string }>(
+        `SELECT "name" FROM "drizzle"."__drizzle_migrations" ORDER BY "id" ASC`,
+      )
+      expect(appliedRows.rows.length).toBeGreaterThanOrEqual(1)
 
       // 2. 验证 pgInstant() 写入与读出严格返回 Temporal.Instant 且绝非 instanceof Date
       const expectedInstant = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
@@ -192,12 +180,8 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async () => {
     const pg = new PGlite()
     try {
-      await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client: createPgliteMigrationClient(pg),
-        write: () => undefined,
-      })
       const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
 
       const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
       const [created] = await db
@@ -236,18 +220,8 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   it('迁移链落地导入导出、登录日志与通知公告索引，且种子幂等纠正 SELF_ONLY 排序', async () => {
     const pg = new PGlite()
     try {
-      const tags = (await readdir(realMigrationsDir, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-      expect(tags.length).toBeGreaterThanOrEqual(1)
-
-      const client = createPgliteMigrationClient(pg)
-      const initRun = await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client,
-        write: () => undefined,
-      })
-      expect(initRun.applied).toEqual(tags)
+      const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
 
       const newIndexes = await pg.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes WHERE indexname IN ('import_jobs_error_resource_id_idx', 'login_logs_username_created_idx', 'login_logs_ip_address_created_idx', 'notices_status_pinned_published_idx', 'user_notifications_recipient_read_created_idx')`,
@@ -261,7 +235,6 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       ])
 
       // 种子幂等纠正：旧库 SELF_ONLY sortOrder=4 会与 CUSTOM 冲突，重跑种子后应回到 5
-      const db = drizzle({ client: pg })
       await seedDatabase(db)
       await db
         .update(schema.dictItems)
@@ -285,213 +258,10 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     }
   })
 
-  it('迁移子目录缺失 migration.sql 时报告文件路径', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'verluma-incomplete-'))
-    try {
-      await mkdir(join(dir, '0001'))
-      await expect(loadMigrationFiles(dir)).rejects.toMatchObject({
-        code: 'ENOENT',
-        path: join(dir, '0001', 'migration.sql'),
-      })
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('账本中间有缺口、已执行文件缺失或摘要漂移时不执行待迁移 SQL', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'verluma-prefix-'))
-    const pg = new PGlite()
-    try {
-      const options = {
-        migrationsDir: dir,
-        client: createPgliteMigrationClient(pg),
-        write: () => undefined,
-      }
-      const last = join(dir, '003.sql')
-      await writeFile(join(dir, '001.sql'), 'SELECT 1;')
-      await writeFile(last, 'SELECT 3;')
-      await runMigrations(options)
-      const gap = join(dir, '002.sql')
-      await writeFile(gap, 'CREATE TABLE unexpected (id integer);')
-      await expect(runMigrations(options)).rejects.toThrow(/前缀/)
-      await rm(gap)
-      await rm(last)
-      await expect(runMigrations(options)).rejects.toThrow(/前缀/)
-      await writeFile(last, 'SELECT 33;')
-      await writeFile(join(dir, '004.sql'), 'CREATE TABLE unexpected (id integer);')
-      await expect(runMigrations(options)).rejects.toThrow(/003.*被篡改/)
-      expect((await pg.query("SELECT to_regclass('unexpected') AS relation")).rows).toEqual([
-        { relation: null },
-      ])
-    } finally {
-      await pg.close()
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('全局锁等待有界，非事务 SQL 成功或失败均恢复原会话超时', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'verluma-timeouts-'))
-    const pg = new PGlite()
-    try {
-      const base = createPgliteMigrationClient(pg)
-      const settings = async () =>
-        (
-          await pg.query(
-            "SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS stmt",
-          )
-        ).rows[0]
-      const observed: unknown[] = []
-      const options = {
-        migrationsDir: dir,
-        lockTimeout: '123ms',
-        statementTimeout: '2s',
-        write: () => undefined,
-        client: {
-          ...base,
-          async query<T extends Record<string, unknown>>(
-            text: string,
-            params?: readonly unknown[],
-          ) {
-            if (text.includes('pg_advisory_lock(')) {
-              observed.push(await settings())
-            }
-            return base.query<T>(text, params)
-          },
-        },
-      }
-      await pg.exec("SET lock_timeout = '7s'; SET statement_timeout = '9s'")
-      await expect(runMigrations({ ...options, lockTimeout: '0ms' })).rejects.toThrow(/大于零/)
-      expect(observed).toEqual([])
-      const original = { lock: '7s', stmt: '9s' }
-      expect(await settings()).toEqual(original)
-      await writeFile(
-        join(dir, '001.sql'),
-        "-- migrate:no-transaction\nCREATE TABLE seen AS SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS stmt;",
-      )
-      await runMigrations(options)
-      expect(observed).toEqual([{ lock: '123ms', stmt: '9s' }])
-      expect((await pg.query('SELECT * FROM seen')).rows).toEqual([{ lock: '123ms', stmt: '2s' }])
-      expect(await settings()).toEqual(original)
-      await writeFile(
-        join(dir, '002.sql'),
-        "-- migrate:no-transaction\n-- migrate:statement-timeout=0\nINSERT INTO seen SELECT current_setting('lock_timeout'), current_setting('statement_timeout'); SELECT 1/0;",
-      )
-      await expect(runMigrations(options)).rejects.toThrow(/division by zero/)
-      expect((await pg.query("SELECT * FROM seen WHERE stmt = '0'")).rows).toEqual([
-        { lock: '123ms', stmt: '0' },
-      ])
-      expect(await settings()).toEqual(original)
-    } finally {
-      await pg.close()
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('migrate.ts 支持 -- migrate:no-transaction + -- migrate:statement-timeout=0，并拦截历史迁移篡改', async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), 'verluma-migrate-'))
-    const pg = new PGlite()
-    try {
-      const client = createPgliteMigrationClient(pg)
-      const file1 = join(tempDir, '0001_create.sql')
-      const file2 = join(tempDir, '0002_no_tx_idx.sql')
-
-      await writeFile(
-        file1,
-        'CREATE TABLE "sample_items" ("id" uuid PRIMARY KEY DEFAULT uuidv7(), "code" text NOT NULL);',
-        'utf8',
-      )
-      await writeFile(
-        file2,
-        [
-          '-- migrate:no-transaction',
-          '-- migrate:statement-timeout=0',
-          'CREATE INDEX "sample_items_code_idx" ON "sample_items" ("code");',
-          'CREATE INDEX "sample_items_id_idx" ON "sample_items" ("id");',
-        ].join('\n'),
-        'utf8',
-      )
-
-      const res = await runMigrations({
-        migrationsDir: tempDir,
-        client,
-        write: () => undefined,
-      })
-      expect(res.applied).toEqual(['0001_create', '0002_no_tx_idx'])
-
-      // CRLF 与 LF 换行符应算出一致摘要，不误报历史迁移篡改
-      await writeFile(
-        file2,
-        [
-          '-- migrate:no-transaction',
-          '-- migrate:statement-timeout=0',
-          'CREATE INDEX "sample_items_code_idx" ON "sample_items" ("code");',
-          'CREATE INDEX "sample_items_id_idx" ON "sample_items" ("id");',
-        ].join('\r\n'),
-        'utf8',
-      )
-      const crlfReRun = await runMigrations({
-        migrationsDir: tempDir,
-        client,
-        write: () => undefined,
-      })
-      expect(crlfReRun.applied).toEqual([])
-      expect(crlfReRun.skipped).toEqual(['0001_create', '0002_no_tx_idx'])
-
-      // 清理阶段抛错不得掩盖主迁移异常
-      const brokenFile = join(tempDir, '0003_fail.sql')
-      await writeFile(brokenFile, 'SELECT 1;', 'utf8')
-      const failingClient = {
-        query: async <TRow extends Record<string, unknown>>(
-          text: string,
-          params?: readonly unknown[],
-        ) => {
-          if (text.includes('pg_advisory_unlock')) {
-            throw new Error('清理阶段解锁失败')
-          }
-          return client.query<TRow>(text, params)
-        },
-        exec: async (sqlText: string) => {
-          if (sqlText === 'SELECT 1') {
-            throw new Error('主迁移执行失败')
-          }
-          if (sqlText === 'ROLLBACK') {
-            throw new Error('回滚阶段连接已断开')
-          }
-          return client.exec(sqlText)
-        },
-      }
-      await expect(
-        runMigrations({
-          migrationsDir: tempDir,
-          client: failingClient,
-          write: () => undefined,
-        }),
-      ).rejects.toThrow('主迁移执行失败')
-      await rm(brokenFile)
-
-      // 篡改已执行的 0001 文件应快速失败报错
-      await writeFile(file1, '-- tampered\nSELECT 1;', 'utf8')
-      await expect(
-        runMigrations({
-          migrationsDir: tempDir,
-          client,
-          write: () => undefined,
-        }),
-      ).rejects.toThrow(/被篡改/)
-    } finally {
-      await pg.close()
-      await rm(tempDir, { recursive: true, force: true })
-    }
-  })
-
   it('Opt-in RLS 表在非特权角色 app_user 下严格 Fail-Closed 且按 app.tenant_id 隔离', async () => {
     const pg = new PGlite()
     try {
-      await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client: createPgliteMigrationClient(pg),
-        write: () => undefined,
-      })
+      await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
 
       const tenantA = '0195b4e2-0000-7000-8000-aaaaaaaaaaaa'
       const tenantB = '0195b4e2-0000-7000-8000-bbbbbbbbbbbb'
@@ -546,12 +316,8 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   it('演示种子不预置可认证会话，且重复执行不覆写既有内置角色权限', async () => {
     const pg = new PGlite()
     try {
-      await runMigrations({
-        migrationsDir: realMigrationsDir,
-        client: createPgliteMigrationClient(pg),
-        write: () => undefined,
-      })
       const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
 
       await seedDatabase(db, { includeDemoData: true })
 

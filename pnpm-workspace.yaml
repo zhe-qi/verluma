@@ -139,8 +139,7 @@ catalog:
   # TypeScript 7 原生语言服务 MCP（由 scripts/mcp/ts-lsp-mcp.mjs 封装跨平台启动）
   '@0xdeafcafe/tslsp-mcp': 0.1.0
 
-  # PG 18 SQL 解析（纯 WASM）与迁移 DDL 静态门禁 CLI
-  libpg-query: 18.2.6
+  # 迁移 DDL 静态门禁 CLI
   squawk-cli: 2.74.0
 
   # Fastify SSE

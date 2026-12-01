@@ -1,9 +1,10 @@
 import { PGlite } from '@electric-sql/pglite'
+import { drizzle } from 'drizzle-orm/pglite'
+import { migrate } from 'drizzle-orm/pglite/migrator'
 import { Effect, Exit } from 'effect'
 
 import { CurrentTx, DbService, type TransactionOptions } from '#infra/db.layer'
 import { resolveWorkspacePath } from '#shared/workspace-path'
-import { createPgliteMigrationClient, runMigrations } from '@verluma/db/migrate'
 
 const MIGRATIONS_DIR = resolveWorkspacePath('libs/db/migrations')
 
@@ -23,11 +24,7 @@ function getPgliteTemplateSnapshot(): Promise<File | Blob> {
     templateSnapshotPromise = (async () => {
       const pg = new PGlite()
       try {
-        await runMigrations({
-          migrationsDir: MIGRATIONS_DIR,
-          client: createPgliteMigrationClient(pg),
-          write: () => undefined,
-        })
+        await migrate(drizzle({ client: pg }), { migrationsFolder: MIGRATIONS_DIR })
 
         await pg.exec(`
           CREATE ROLE "${TEST_APP_ROLE}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOLOGIN;
@@ -116,7 +113,6 @@ export async function createPgliteTestHarness(options?: {
       SELECT format('%I.%I', schemaname, tablename) AS target
       FROM pg_tables
       WHERE schemaname = 'public'
-        AND tablename <> '__drizzle_migrations'
     `)
     if (result.rows.length === 0) {
       return

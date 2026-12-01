@@ -10,7 +10,6 @@
     "./columns": "./src/columns.ts",
     "./comments": "./src/comments.ts",
     "./migrate": "./src/migrate.ts",
-    "./ddl-gate": "./src/ddl-gate.ts",
     "./seed": "./src/seed.ts"
   },
   "scripts": {
@@ -21,13 +20,12 @@
     "db:comments:diff": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts diff --module ./src/comments.ts",
     "db:comments:check": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts check --module ./src/comments.ts",
     "db:comments:apply": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts apply --module ./src/comments.ts",
-    "db:check-ddl": "node ./src/ddl-gate.ts"
+    "db:check-ddl": "squawk check --config ../../.squawk.toml migrations"
   },
   "dependencies": {
     "@verluma/contract": "workspace:*",
     "@verluma/db-comments": "workspace:*",
     "drizzle-orm": "catalog:",
-    "libpg-query": "catalog:",
     "postgres": "catalog:"
   },
   "devDependencies": {
