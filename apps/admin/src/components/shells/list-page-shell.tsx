@@ -35,7 +35,7 @@ interface ListFilterChip {
   readonly onRemove: () => void
 }
 
-const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 
 /** 后台刷新时继续展示已有行，空态由页面实际显示的行数决定。 */
 export function getListQueryState(

@@ -113,6 +113,43 @@
   animation-duration: 220ms;
 }
 
+/* 贴底标签栏的背景色 */
+.tab-bar-fused {
+  --tab-bar-track: color-mix(in srgb, var(--muted) 65%, var(--background));
+}
+/* 底线分段绘制，选中标签下方直接留空，避免缩放时遮盖层边缘漏色。 */
+.tab-bar-list {
+  background: linear-gradient(
+      to right,
+      var(--border) 0 var(--tab-start, 0px),
+      transparent var(--tab-start, 0px) var(--tab-end, 0px),
+      var(--border) var(--tab-end, 0px) 100%
+    )
+    left bottom / 100% 1px no-repeat local;
+}
+/* 极简圆角风格保留完整底线，不挖空选中标签下方的线段；
+   用 inset 阴影绘制，避免 1px 背景图落在 overflow-clip 边界时被裁掉。 */
+[data-tab-bar-style='classic'] .tab-bar-list {
+  background: none;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.tab-bar-viewport::before,
+.tab-bar-viewport::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 100vw;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+.tab-bar-viewport::before {
+  right: 100%;
+}
+.tab-bar-viewport::after {
+  left: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),

@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
@@ -560,7 +561,8 @@ export function RolesPage() {
                 <FormItem>
                   <FormLabel>{m.roles_description_label()}</FormLabel>
                   <FormControl>
-                    <Input
+                    <Textarea
+                      rows={3}
                       placeholder={m.roles_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}

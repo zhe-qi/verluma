@@ -23,9 +23,6 @@ interface Crumb {
  */
 function resolveCrumbs(pathname: string): readonly Crumb[] {
   const key = pathname === '/' ? '/' : pathname.replace(/\/$/, '')
-  if (key === '/') {
-    return [{ title: resolveTabMeta('/').title }]
-  }
 
   for (const group of sidebarData.navGroups) {
     for (const item of group.items) {

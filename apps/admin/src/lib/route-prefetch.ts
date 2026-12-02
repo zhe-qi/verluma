@@ -4,7 +4,7 @@ import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
 import type { QueryClient } from '@tanstack/react-query'
 
 // 与 useListPagination 的默认值保持一致：路由预热只需要覆盖首屏默认查询
-const FIRST_PAGE = { page: 1, pageSize: 10 } as const
+const FIRST_PAGE = { page: 1, pageSize: 20 } as const
 
 /**
  * 路由级数据预热：供 `/_authenticated/*` 的 `loader` 调用。

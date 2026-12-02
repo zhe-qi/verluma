@@ -143,9 +143,10 @@ export function WebhooksPage() {
     {
       accessorKey: 'lastError',
       header: m.webhooks_col_last_error(),
+      meta: { className: 'w-64' },
       cell: ({ row }) =>
         row.original.lastError ? (
-          <span className="block w-full truncate text-xs" title={row.original.lastError}>
+          <span className="block max-w-64 truncate text-xs" title={row.original.lastError}>
             {row.original.lastError}
           </span>
         ) : (

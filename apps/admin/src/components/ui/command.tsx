@@ -65,19 +65,19 @@ function CommandInput({
   return (
     <div
       data-slot="command-input-wrapper"
-      className="border-border shrink-0 border-b px-4 py-4 sm:px-5 sm:py-5"
+      className="border-border shrink-0 border-b px-4 py-3 sm:px-5 sm:py-3"
     >
-      <InputGroup className="border-border bg-muted/50 focus-within:border-ring/40 focus-within:bg-popover focus-within:ring-ring/15 h-14 rounded-xl focus-within:ring-2 sm:h-16">
+      <InputGroup className="border-border bg-muted/50 focus-within:border-ring/40 focus-within:bg-popover focus-within:ring-ring/15 h-11 rounded-xl focus-within:ring-2 sm:h-12">
         <CommandPrimitive.Input
           data-slot="command-input"
           className={cn(
-            'min-w-0 flex-1 self-stretch pe-4 text-lg outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:text-xl',
+            'min-w-0 flex-1 self-stretch pe-4 text-base outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
             className,
           )}
           {...props}
         />
         <InputGroupAddon className="ps-4 pe-2">
-          <SearchIcon aria-hidden="true" className="size-5 shrink-0 sm:size-6" />
+          <SearchIcon aria-hidden="true" className="size-4 shrink-0 sm:size-5" />
         </InputGroupAddon>
       </InputGroup>
     </div>

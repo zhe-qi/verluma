@@ -14,6 +14,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -298,13 +299,13 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               <FormItem>
                 <FormLabel>{m.notices_form_content_label()}</FormLabel>
                 <FormControl>
-                  <textarea
+                  <Textarea
                     value={field.state.value}
                     onChange={(e) => field.handleChange(e.target.value)}
                     onBlur={field.handleBlur}
                     rows={8}
                     placeholder={m.notices_form_content_placeholder()}
-                    className="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:bg-input/30 min-h-40 w-full rounded-lg border bg-transparent px-2.5 py-2 text-sm transition-colors outline-none focus-visible:ring-3 focus-visible:ring-inset aria-invalid:ring-3 aria-invalid:ring-inset"
+                    className="min-h-40"
                   />
                 </FormControl>
                 <FormMessage />

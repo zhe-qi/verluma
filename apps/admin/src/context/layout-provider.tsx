@@ -7,6 +7,8 @@ export type NavExpandMode = 'accordion' | 'multiple'
 
 export type TableScrollMode = 'page' | 'card'
 
+export type TabBarStyle = 'fused' | 'classic'
+
 export interface ContentPadding {
   readonly horizontal: number
   readonly vertical: number
@@ -20,12 +22,14 @@ const LAYOUT_VARIANT_STORAGE_KEY = 'layout_variant'
 const LAYOUT_CONTENT_PADDING_STORAGE_KEY = 'layout_content_padding'
 const LAYOUT_NAV_MODE_STORAGE_KEY = 'layout_nav_mode'
 const LAYOUT_TABLE_SCROLL_STORAGE_KEY = 'layout_table_scroll'
+const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
 
 // Default values
 const DEFAULT_VARIANT = 'inset'
 const DEFAULT_COLLAPSIBLE = 'icon'
 const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
 const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
+const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
 const DEFAULT_CONTENT_PADDING: ContentPadding = { horizontal: 18, vertical: 18 }
 const MIN_CONTENT_PADDING = 0
 const MAX_CONTENT_PADDING = 64
@@ -77,6 +81,10 @@ type LayoutContextType = {
   defaultTableScrollMode: TableScrollMode
   tableScrollMode: TableScrollMode
   setTableScrollMode: (tableScrollMode: TableScrollMode) => void
+
+  defaultTabBarStyle: TabBarStyle
+  tabBarStyle: TabBarStyle
+  setTabBarStyle: (tabBarStyle: TabBarStyle) => void
 }
 
 const LayoutContext = createContext<LayoutContextType | null>(null)
@@ -114,6 +122,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     return saved === 'card' || saved === 'page' ? saved : DEFAULT_TABLE_SCROLL_MODE
   })
 
+  const [tabBarStyle, _setTabBarStyle] = useState<TabBarStyle>(() => {
+    const saved = getStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY)
+    return saved === 'fused' || saved === 'classic' ? saved : DEFAULT_TAB_BAR_STYLE
+  })
+
   const setCollapsible = (newCollapsible: Collapsible) => {
     _setCollapsible(newCollapsible)
     setStoredValue(LAYOUT_COLLAPSIBLE_STORAGE_KEY, newCollapsible)
@@ -143,12 +156,18 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TABLE_SCROLL_STORAGE_KEY, newTableScrollMode)
   }
 
+  const setTabBarStyle = (newTabBarStyle: TabBarStyle) => {
+    _setTabBarStyle(newTabBarStyle)
+    setStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY, newTabBarStyle)
+  }
+
   const resetLayout = () => {
     setCollapsible(DEFAULT_COLLAPSIBLE)
     setVariant(DEFAULT_VARIANT)
     setNavMode(DEFAULT_NAV_MODE)
     setContentPadding(DEFAULT_CONTENT_PADDING)
     setTableScrollMode(DEFAULT_TABLE_SCROLL_MODE)
+    setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
   }
 
   const contextValue: LayoutContextType = {
@@ -168,6 +187,9 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     defaultTableScrollMode: DEFAULT_TABLE_SCROLL_MODE,
     tableScrollMode,
     setTableScrollMode,
+    defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,
+    tabBarStyle,
+    setTabBarStyle,
   }
 
   return <LayoutContext value={contextValue}>{children}</LayoutContext>

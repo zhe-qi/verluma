@@ -80,6 +80,11 @@ const TABLE_SCROLL_MODE_OPTIONS = [
   { value: 'card', label: m.settings_card_scroll() },
 ] as const
 
+const TAB_BAR_STYLE_OPTIONS = [
+  { value: 'fused', label: m.settings_tab_bar_style_fused() },
+  { value: 'classic', label: m.settings_tab_bar_style_classic() },
+] as const
+
 interface SegmentedOption<T extends string> {
   readonly value: T
   readonly label: string
@@ -187,6 +192,8 @@ export function Settings() {
     defaultContentPadding,
     tableScrollMode,
     setTableScrollMode,
+    tabBarStyle,
+    setTabBarStyle,
     resetLayout,
   } = useLayout()
   const [paddingDialogOpen, setPaddingDialogOpen] = useState(false)
@@ -282,6 +289,19 @@ export function Settings() {
                   options={LAYOUT_VARIANT_OPTIONS}
                   onChange={setVariant}
                   ariaLabel={m.settings_sidebar_style()}
+                />
+              ),
+            },
+            {
+              title: m.settings_tab_bar_style(),
+              description: m.settings_tab_bar_style_description(),
+              keywords: m.settings_tab_bar_style_keywords(),
+              control: (
+                <SegmentedControl
+                  value={tabBarStyle}
+                  options={TAB_BAR_STYLE_OPTIONS}
+                  onChange={setTabBarStyle}
+                  ariaLabel={m.settings_tab_bar_style()}
                 />
               ),
             },

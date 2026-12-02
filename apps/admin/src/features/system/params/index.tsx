@@ -23,6 +23,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { Textarea } from '@/components/ui/textarea'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -386,7 +387,8 @@ export function ParamsPage() {
                 <FormItem>
                   <FormLabel>{m.params_description_label()}</FormLabel>
                   <FormControl>
-                    <Input
+                    <Textarea
+                      rows={3}
                       placeholder={m.params_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}

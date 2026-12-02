@@ -33,6 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { dictQueryOptions } from '@/lib/dict-query'
@@ -429,7 +430,8 @@ export function DictsPage() {
                 <FormItem>
                   <FormLabel>{m.dicts_description_label()}</FormLabel>
                   <FormControl>
-                    <Input
+                    <Textarea
+                      rows={3}
                       placeholder={m.dicts_description_placeholder()}
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}

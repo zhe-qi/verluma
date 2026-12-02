@@ -6,6 +6,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useLayout } from '@/context/layout-provider'
 import { resolveTabMeta } from '@/lib/route-tabs'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -25,6 +26,8 @@ import {
 } from 'lucide-react'
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
+import { TabOutline } from './tab-outline'
+
 interface ScrollState {
   readonly hasOverflow: boolean
   readonly canLeft: boolean
@@ -38,6 +41,8 @@ const EDGE_FADE_PX = 32
 
 export function TabBar() {
   const navigate = useNavigate()
+  const { tabBarStyle } = useLayout()
+  const isFused = tabBarStyle === 'fused'
   const tabs = useTabsStore((state) => state.tabs)
   const activeKey = useTabsStore((state) => state.activeKey)
   const closeTab = useTabsStore((state) => state.closeTab)
@@ -83,7 +88,7 @@ export function TabBar() {
   useLayoutEffect(() => {
     syncScrollState()
     revealActiveTab(activeKey)
-  }, [activeKey, tabs])
+  }, [activeKey, tabs, isFused])
 
   function revealActiveTab(key: string) {
     const el = listRef.current
@@ -164,15 +169,19 @@ export function TabBar() {
   return (
     <div
       data-slot="tab-bar"
-      className="border-border/70 bg-background/95 flex h-10 items-center justify-between gap-2 border-b px-3 backdrop-blur-xs"
+      data-tab-bar-style={tabBarStyle}
+      className={cn(
+        'relative flex h-10 items-center justify-between gap-2 overflow-clip px-3',
+        isFused ? 'tab-bar-fused' : undefined,
+      )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1">
         {scrollState.hasOverflow && (
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="shrink-0"
+            className="relative z-3 shrink-0"
             disabled={!scrollState.canLeft}
             title={m.tab_scroll_left()}
             aria-label={m.tab_scroll_left()}
@@ -182,17 +191,17 @@ export function TabBar() {
           </Button>
         )}
 
-        <div className="relative min-w-0 flex-1">
+        <div className="tab-bar-viewport relative h-full min-w-0 flex-1">
           {scrollState.canLeft && (
             <div
               aria-hidden="true"
-              className="from-background pointer-events-none absolute inset-y-0 start-0 z-10 w-8 bg-linear-to-r to-transparent"
+              className="from-background pointer-events-none absolute start-0 top-0 bottom-0 z-10 w-8 bg-linear-to-r to-transparent"
             />
           )}
           {scrollState.canRight && (
             <div
               aria-hidden="true"
-              className="from-background pointer-events-none absolute inset-y-0 end-0 z-10 w-8 bg-linear-to-l to-transparent"
+              className="from-background pointer-events-none absolute end-0 top-0 bottom-0 z-10 w-8 bg-linear-to-l to-transparent"
             />
           )}
           <div
@@ -200,8 +209,12 @@ export function TabBar() {
             role="tablist"
             aria-label={m.tab_list_label()}
             onScroll={syncScrollState}
-            className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1"
+            className={cn(
+              'tab-bar-list no-scrollbar relative flex h-full overflow-x-auto overflow-y-hidden',
+              isFused ? 'items-end gap-0 pe-3 pt-1' : 'items-center gap-1 py-1',
+            )}
           >
+            <TabOutline key={tabBarStyle} activeKey={activeKey} fused={isFused} tabs={tabs} />
             {tabs.map((tab) => {
               const isActive = tab.key === activeKey
               const { icon: Icon } = resolveTabMeta(tab.key)
@@ -220,16 +233,44 @@ export function TabBar() {
                     }
                   }}
                   className={cn(
-                    'group relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors select-none',
-                    isActive
-                      ? 'border-border bg-muted/80 text-foreground font-medium'
-                      : 'text-muted-foreground hover:border-border/60 hover:bg-muted/40 hover:text-foreground border-transparent',
+                    'group relative flex shrink-0 cursor-pointer items-center text-[13px] transition-colors select-none',
+                    isFused
+                      ? cn(
+                          'z-3 h-full gap-1 rounded-t-[10px] px-2',
+                          isActive
+                            ? 'text-foreground font-medium'
+                            : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-1 before:top-0.5 before:bottom-1 before:-z-1 before:rounded-md before:transition-colors',
+                        )
+                      : cn(
+                          'z-3 h-[26px] gap-1.5 rounded-md border px-3',
+                          isActive
+                            ? 'text-foreground border-transparent font-medium'
+                            : 'text-muted-foreground hover:border-border/60 hover:bg-muted/40 hover:text-foreground border-transparent',
+                        ),
                   )}
                 >
-                  {Icon && <Icon className="size-3.5 shrink-0 opacity-80" />}
+                  {Icon && (
+                    <Icon
+                      className={cn(
+                        'size-3.5 shrink-0',
+                        isFused
+                          ? cn(
+                              'transition-[color,opacity] duration-200',
+                              isActive
+                                ? 'text-primary opacity-100'
+                                : 'opacity-65 group-hover:opacity-90',
+                            )
+                          : 'opacity-80',
+                      )}
+                    />
+                  )}
                   <span className="max-w-36 truncate">{tab.title}</span>
                   {tab.pinned ? (
-                    tab.key !== '/' && (
+                    tab.key === '/' ? (
+                      <span aria-hidden="true" className="text-muted-foreground ms-0.5 p-0.5">
+                        <Pin className="size-3" />
+                      </span>
+                    ) : (
                       <button
                         type="button"
                         aria-label={m.tab_unpin_named({ title: tab.title })}
@@ -251,7 +292,10 @@ export function TabBar() {
                         handleCloseTab(tab.key)
                       }}
                       className={cn(
-                        'text-muted-foreground hover:bg-accent hover:text-foreground ms-0.5 rounded-xs p-0.5 transition-opacity',
+                        'text-muted-foreground hover:text-foreground ms-0.5 p-0.5 transition-[opacity,background-color]',
+                        isFused
+                          ? 'hover:bg-foreground/10 rounded-full'
+                          : 'hover:bg-accent rounded-xs',
                         isActive
                           ? 'opacity-80 hover:opacity-100'
                           : 'opacity-0 group-hover:opacity-80',
@@ -274,7 +318,7 @@ export function TabBar() {
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="shrink-0"
+            className="relative z-3 shrink-0"
             disabled={!scrollState.canRight}
             title={m.tab_scroll_right()}
             aria-label={m.tab_scroll_right()}
@@ -285,7 +329,7 @@ export function TabBar() {
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="relative z-3 flex shrink-0 items-center gap-1">
         <Button
           type="button"
           variant="ghost"

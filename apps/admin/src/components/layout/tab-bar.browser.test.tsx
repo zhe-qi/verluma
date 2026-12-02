@@ -1,0 +1,113 @@
+import '@/styles/index.css'
+
+import { useTabsStore } from '@/stores/tabs-store'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { expect, test, vi } from 'vitest'
+import { page } from 'vitest/browser'
+
+import { TabBar } from './tab-bar'
+vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => () => {},
+}))
+const layout = vi.hoisted(() => ({ tabBarStyle: 'fused' }))
+vi.mock('@/context/layout-provider', () => ({ useLayout: () => layout }))
+test.each([
+  { style: 'fused', zoom: 1, activeKey: '/' },
+  { style: 'fused', zoom: 1, activeKey: '/b' },
+  { style: 'fused', zoom: 1.25, activeKey: '/b' },
+  { style: 'fused', zoom: 1.5, activeKey: '/b' },
+  { style: 'classic', zoom: 1, activeKey: '/b' },
+])('$style 标签 $activeKey 在 $zoom 倍缩放下正确绘制边线', async ({ style, zoom, activeKey }) => {
+  layout.tabBarStyle = style
+  const host = document.createElement('div')
+  host.style.cssText = `zoom:${zoom}; background:var(--background); padding-top:5px; padding-bottom:12px`
+  document.body.append(host)
+  const previousTabs = useTabsStore.getState()
+  const root = createRoot(host)
+  try {
+    useTabsStore.setState({
+      activeKey,
+      tabs: ['', 'b', 'c'].map((k) => ({
+        key: '/' + k,
+        href: '/' + k,
+        routeId: k,
+        title: '组织部门',
+        pinned: k === '',
+        refreshVersion: 0,
+      })),
+    })
+    flushSync(() => root.render(<TabBar />))
+    const trailingSpace = (key: string) => {
+      const tab = host.querySelector<HTMLElement>(`[data-tab-key="${key}"]`)!
+      return (
+        tab.getBoundingClientRect().right - tab.querySelector('span')!.getBoundingClientRect().right
+      )
+    }
+    expect(trailingSpace('/')).toBeCloseTo(trailingSpace('/c'), 1)
+    if (zoom === 1.25) {
+      host.style.width = '335px'
+      const list = host.querySelector<HTMLElement>('[role=tablist]')!
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      )
+      list.scrollTo({ left: 35, behavior: 'instant' })
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    }
+    const bar = host.querySelector('[data-slot=tab-bar]')!
+    await vi.waitFor(() => {
+      const list = host.querySelector<HTMLElement>('[role=tablist]')!
+      expect(list.scrollLeft > 0).toBe(zoom === 1.25)
+    })
+    const raw = await page.screenshot({ base64: true, save: false })
+    const img = new Image()
+    img.src = 'data:image/png;base64,' + raw
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = img.width
+    canvas.height = img.height
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    const selected = host.querySelector('[aria-selected=true]')!.getBoundingClientRect()
+    const x = Math.floor((selected.left + selected.right) / 2)
+    const y = Math.floor(bar.getBoundingClientRect().bottom)
+    const sample = (col: number, row: number) => Array.from(ctx.getImageData(col, row, 1, 1).data)
+    const bg = sample(x, y + 4)
+    if (style === 'classic') {
+      const border = sample(x, Math.floor(selected.top))
+      expect(border).not.toEqual(sample(x, Math.floor(selected.top) + 3))
+      expect(sample(x, Math.floor(selected.bottom) - 1)).toEqual(border)
+      expect(sample(x, y - 1)).not.toEqual(bg)
+      return
+    }
+    for (let row = y - 3; row <= y + 1; row++) {
+      expect(sample(x, row)).toEqual(bg)
+    }
+    if (activeKey === '/') {
+      const edge = Math.floor(selected.left)
+      const border = sample(edge, Math.floor(selected.top + selected.height / 2))
+      expect(border).not.toEqual(bg)
+      expect(sample(edge, Math.ceil(selected.top))).toEqual(bg)
+      const rightEdge = edge + Math.round(selected.width) - 1
+      for (let row = Math.ceil(selected.top); row < selected.top + 10; row++) {
+        expect(sample(edge, row).join() === border.join()).toBe(
+          sample(rightEdge, row).join() === border.join(),
+        )
+      }
+      for (let row = Math.ceil(selected.top) + 10; row < y - 1; row++) {
+        expect(sample(edge, row)).toEqual(border)
+      }
+    }
+    const left = Math.max(
+      Math.floor(bar.getBoundingClientRect().left),
+      Math.floor(selected.left - 18 * zoom),
+    )
+    expect(sample(left, y - 1)).not.toEqual(bg)
+    expect(bar.getBoundingClientRect().height / zoom).toBeCloseTo(40)
+    expect((selected.top - bar.getBoundingClientRect().top) / zoom).toBeCloseTo(4)
+  } finally {
+    root.unmount()
+    host.remove()
+    useTabsStore.setState(previousTabs)
+  }
+})
