@@ -62,8 +62,8 @@ const exclusivePaths = [
   'docs/agent-interop.md',
   'apps/api/src/infra/spreadsheet.ts',
   'apps/api/src/infra/spreadsheet.test.ts',
-  'libs/contract/src/domains/system/exports/',
-  'libs/contract/src/domains/system/imports/',
+  'libs/contract/src/domains/exports/',
+  'libs/contract/src/domains/imports/',
 ]
 const adminLocaleFiles = new Set([
   'apps/admin/messages/en.json',

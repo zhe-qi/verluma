@@ -6,7 +6,7 @@
  *   contract schema/admin/index + features logic/service/router/index + property test + README。
  *
  * 用法：
- *   pnpm slice order-note --group system --label "订单备注"
+ *   pnpm slice order-note --label "订单备注"
  *   pnpm slice order-note --wire          # 自动接权限点、契约聚合与 API 路由
  *   pnpm slice order-note --dry-run       # 只打印将创建/修改的文件
  *
@@ -23,7 +23,7 @@ const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
   allowPositionals: true,
   options: {
-    group: { type: 'string', default: 'system' },
+    group: { type: 'string' },
     label: { type: 'string' },
     permission: { type: 'string' },
     'group-label': { type: 'string' },
@@ -43,10 +43,10 @@ if (values.help || positionals.length === 0) {
 
 用法：pnpm slice <name> [选项]
 
-  --group <name>        契约/切片分组（默认 system，也可用业务域如 sales）
+  --group <name>        可选业务分组（默认平铺，如 sales 生成 domains/sales/<name>）
   --label <text>        中文业务名称（默认使用 name）
   --permission <key>    权限点（默认 <name>:transition）
-  --group-label <text>  权限分组中文名（默认 system -> 系统，其余 <label>管理）
+  --group-label <text>  权限分组中文名（默认无分组 -> 系统，有分组 -> <label>管理）
   --wire                自动写入 permissions.ts / contract 聚合 / API 路由
   --dry-run             只打印将创建或修改的文件
   --force               覆盖已存在的生成文件
@@ -68,13 +68,13 @@ if (positionals.length > 1) {
 }
 
 const group = values.group
-if (!GROUP_PATTERN.test(group)) {
+if (group !== undefined && !GROUP_PATTERN.test(group)) {
   console.error('✗ --group 必须是 1~32 位小写 kebab-case。')
   process.exit(1)
 }
 
 const label = values.label ?? name
-const groupLabel = values['group-label'] ?? (group === 'system' ? '系统' : `${label}管理`)
+const groupLabel = values['group-label'] ?? (group ? `${label}管理` : '系统')
 const permission = values.permission ?? `${name}:transition`
 if (!PERMISSION_PATTERN.test(permission)) {
   console.error('✗ --permission 必须形如 <resource>:<action>（小写 kebab-case）。')
@@ -104,8 +104,12 @@ function quote(text) {
 const Pascal = pascalCase(name)
 const camel = camelCase(name)
 const upper = upperSnakeCase(name)
-const contractDir = resolve('libs', 'contract', 'src', 'domains', group, name)
-const featureDir = resolve('apps', 'api', 'src', 'features', group, name)
+const groupSegments = group ? [group] : []
+const contractDir = resolve('libs', 'contract', 'src', 'domains', ...groupSegments, name)
+const featureDir = resolve('apps', 'api', 'src', 'features', ...groupSegments, name)
+const domainSubpath = group ? `${group}/${name}` : name
+const featureSubpath = group ? `${group}/${name}` : name
+const sliceCommand = `pnpm slice ${name}${group ? ` --group ${group}` : ''} --label "${label}"`
 const actionLabel = `执行${label}状态跃迁`
 const permissionEntry = `  ${quote(permission)}: { label: ${quote(actionLabel)}, group: ${quote(groupLabel)}, mutating: true },`
 
@@ -393,10 +397,10 @@ describe('${name} logic（property-based）', () => {
 
 const wiring = {
   permissionLine: permissionEntry,
-  contractExportLine: `export * from './domains/${group}/${name}/schema.ts'`,
-  contractAdminImportLine: `import { ${camel}Contracts } from './domains/${group}/${name}/index.ts'`,
+  contractExportLine: `export * from './domains/${domainSubpath}/schema.ts'`,
+  contractAdminImportLine: `import { ${camel}Contracts } from './domains/${domainSubpath}/index.ts'`,
   contractAdminKeyLine: `  ${camel}: ${camel}Contracts.admin,`,
-  routerImportLine: `import { ${camel}AdminRouter } from '#features/${group}/${name}/index'`,
+  routerImportLine: `import { ${camel}AdminRouter } from '#features/${featureSubpath}/index'`,
   routerKeyLine: `      ${camel}: ${camel}AdminRouter,`,
 }
 
@@ -404,12 +408,12 @@ generatedFiles.set(
   readmeFileName,
   `# \`${name}\` — ${label}垂直切片
 
-由 \`pnpm slice ${name} --group ${group} --label "${label}"\` 生成。当前是**纯规则切片**；使用 \`--wire\` 后可直接编译、测试与挂路由，未接线时按下方清单完成聚合。
+由 \`${sliceCommand}\` 生成。当前是**纯规则切片**；使用 \`--wire\` 后可直接编译、测试与挂路由，未接线时按下方清单完成聚合。
 
 ## 已生成
 
-- \`libs/contract/src/domains/${group}/${name}/\`：状态跃迁契约与 admin 路由
-- \`apps/api/src/features/${group}/${name}/\`：FCIS 纯核心 / Effect 壳 / 薄路由 / property test
+- \`libs/contract/src/domains/${domainSubpath}/\`：状态跃迁契约与 admin 路由
+- \`apps/api/src/features/${featureSubpath}/\`：FCIS 纯核心 / Effect 壳 / 薄路由 / property test
 - 认证主体：\`router.ts\` 已挂 \`requireAuthMiddleware\` 注入 \`CurrentActor\`；\`service.ts\` 需要主体时用 \`yield* CurrentActor\`（\`public\` 路由不挂中间件）
 
 ## 手动接线清单（未使用 \`--wire\` 时）
@@ -456,9 +460,9 @@ ${wiring.routerKeyLine}
 
 | 场景 | 契约 | 后端 |
 | :--- | :--- | :--- |
-| 基础单表 + Offset / Cursor 分页 | \`libs/contract/src/domains/system/params/\` | \`apps/api/src/features/params/\` |
-| 软删除 + 依赖检查 + 缓存失效 | \`libs/contract/src/domains/system/roles/\` | \`apps/api/src/features/roles/\` |
-| 行级数据范围 + 薄事务审计 | \`libs/contract/src/domains/system/users/\` | \`apps/api/src/features/users/\` |
+| 基础单表 + Offset / Cursor 分页 | \`libs/contract/src/domains/params/\` | \`apps/api/src/features/params/\` |
+| 软删除 + 依赖检查 + 缓存失效 | \`libs/contract/src/domains/roles/\` | \`apps/api/src/features/roles/\` |
+| 行级数据范围 + 薄事务审计 | \`libs/contract/src/domains/users/\` | \`apps/api/src/features/users/\` |
 
 新增表时：
 

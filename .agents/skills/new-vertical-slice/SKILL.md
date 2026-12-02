@@ -12,14 +12,14 @@ description: 在 Verluma 新增后端垂直切片或业务域时使用：契约�
 3. `apps/api/src/features/_template/README.md` 与 `template.test.ts`。
 4. 非生产 API 的 `/doc` 提供 Scalar 接口文档，按作用域查看已有过程。
 5. 真实黄金切片：
-   - 基础单表 + 分页：`domains/system/params` + `features/params`
-   - 软删除 + 依赖检查：`domains/system/roles` + `features/roles`
-   - 行级数据范围 + 薄事务审计：`domains/system/users` + `features/users`
+   - 基础单表 + 分页：`domains/params` + `features/params`
+   - 软删除 + 依赖检查：`domains/roles` + `features/roles`
+   - 行级数据范围 + 薄事务审计：`domains/users` + `features/users`
 
 ## 路线 A：纯规则切片（先跑脚手架）
 
 ```bash
-pnpm slice <name> --group <group> --label "<中文名>" --wire
+pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 --group <group>
 ```
 
 - 生成 contract schema/admin/index、features logic/service/router/index、property test 与切片 README。
@@ -29,7 +29,7 @@ pnpm slice <name> --group <group> --label "<中文名>" --wire
 
 ## 路线 B：DB-backed CRUD
 
-1. **契约先行**：在 `libs/contract/src/domains/<group>/<name>/` 写 `schema.ts`、`admin.ts`、`index.ts`。
+1. **契约先行**：在 `libs/contract/src/domains/<name>/` 写 `schema.ts`、`admin.ts`、`index.ts`（需要业务分组时用 `domains/<group>/<name>/`）。
    - 路径必须相对（禁止 `/api`、`/v1`）；Schema 只输出纯 JSON。
    - 列表用 `createOffsetQuerySchema` / `createCursorQuerySchema`；删除复用 `DeleteResultSchema`。
    - PATCH 白名单单点声明 `*_PATCH_FIELDS`，契约 `.refine(hasProvidedField)` 与 repo 共用。

@@ -1,7 +1,7 @@
-import { authContracts } from './domains/system/auth/index.ts'
-import { dictsContracts } from './domains/system/dicts/index.ts'
-import { paramsContracts } from './domains/system/params/index.ts'
-import { resourcesContracts } from './domains/system/resources/index.ts'
+import { authContracts } from './domains/auth/index.ts'
+import { dictsContracts } from './domains/dicts/index.ts'
+import { paramsContracts } from './domains/params/index.ts'
+import { resourcesContracts } from './domains/resources/index.ts'
 
 /**
  * 前台契约聚合：从各业务域的 `client` 子契约按路由 key 组装。

@@ -1,5 +1,5 @@
-import { dictsContracts } from './domains/system/dicts/index.ts'
-import { paramsContracts } from './domains/system/params/index.ts'
+import { dictsContracts } from './domains/dicts/index.ts'
+import { paramsContracts } from './domains/params/index.ts'
 
 export const publicContract = {
   dicts: dictsContracts.public,

@@ -1264,15 +1264,15 @@ diff --git a/libs/contract/src/admin.ts b/libs/contract/src/admin.ts
 index 806e6ca..5e2ff4a 100644
 --- a/libs/contract/src/admin.ts
 +++ b/libs/contract/src/admin.ts
-@@ -3,8 +3,6 @@ import { authContracts } from './domains/system/auth/index.ts'
- import { dashboardContracts } from './domains/system/dashboard/index.ts'
- import { departmentsContracts } from './domains/system/departments/index.ts'
- import { dictsContracts } from './domains/system/dicts/index.ts'
--import { exportsContracts } from './domains/system/exports/index.ts'
--import { importsContracts } from './domains/system/imports/index.ts'
- import { noticesContracts } from './domains/system/notices/index.ts'
- import { notificationsContracts } from './domains/system/notifications/index.ts'
- import { opsContracts } from './domains/system/ops/index.ts'
+@@ -3,8 +3,6 @@ import { authContracts } from './domains/auth/index.ts'
+ import { dashboardContracts } from './domains/dashboard/index.ts'
+ import { departmentsContracts } from './domains/departments/index.ts'
+ import { dictsContracts } from './domains/dicts/index.ts'
+-import { exportsContracts } from './domains/exports/index.ts'
+-import { importsContracts } from './domains/imports/index.ts'
+ import { noticesContracts } from './domains/notices/index.ts'
+ import { notificationsContracts } from './domains/notifications/index.ts'
+ import { opsContracts } from './domains/ops/index.ts'
 @@ -29,8 +27,6 @@ export const adminContract = {
    users: usersContracts.admin,
    sessions: sessionsContracts.admin,
@@ -1282,10 +1282,10 @@ index 806e6ca..5e2ff4a 100644
    notices: noticesContracts.admin,
    notifications: notificationsContracts.admin,
    ops: opsContracts.admin,
-diff --git a/libs/contract/src/domains/system/dashboard/schema.ts b/libs/contract/src/domains/system/dashboard/schema.ts
+diff --git a/libs/contract/src/domains/dashboard/schema.ts b/libs/contract/src/domains/dashboard/schema.ts
 index 309a2f1..265aab9 100644
---- a/libs/contract/src/domains/system/dashboard/schema.ts
-+++ b/libs/contract/src/domains/system/dashboard/schema.ts
+--- a/libs/contract/src/domains/dashboard/schema.ts
++++ b/libs/contract/src/domains/dashboard/schema.ts
 @@ -170,7 +170,7 @@ export const DashboardOpsStatsOutputSchema = z.object({
    asyncHealthKpi: DashboardKpiSchema.extend({ key: z.literal('asyncHealthRate') }),
    healthRadar: z
@@ -1337,15 +1337,15 @@ diff --git a/libs/contract/src/index.ts b/libs/contract/src/index.ts
 index b2e1bac..c5d5946 100644
 --- a/libs/contract/src/index.ts
 +++ b/libs/contract/src/index.ts
-@@ -17,8 +17,6 @@ export * from './domains/system/roles/schema.ts'
- export * from './domains/system/users/schema.ts'
- export * from './domains/system/sessions/schema.ts'
- export * from './domains/system/audit-logs/schema.ts'
--export * from './domains/system/exports/schema.ts'
--export * from './domains/system/imports/schema.ts'
- export * from './domains/system/notices/schema.ts'
- export * from './domains/system/notifications/schema.ts'
- export * from './domains/system/ops/schema.ts'
+@@ -17,8 +17,6 @@ export * from './domains/roles/schema.ts'
+ export * from './domains/users/schema.ts'
+ export * from './domains/sessions/schema.ts'
+ export * from './domains/audit-logs/schema.ts'
+-export * from './domains/exports/schema.ts'
+-export * from './domains/imports/schema.ts'
+ export * from './domains/notices/schema.ts'
+ export * from './domains/notifications/schema.ts'
+ export * from './domains/ops/schema.ts'
 diff --git a/libs/contract/src/permissions.ts b/libs/contract/src/permissions.ts
 index 70c4d56..38e4a80 100644
 --- a/libs/contract/src/permissions.ts

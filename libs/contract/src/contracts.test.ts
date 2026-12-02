@@ -16,25 +16,18 @@ import {
   type DeriveAuditedRouteEvent,
 } from './core/audit.ts'
 import { contractRoute, getAccessMeta, getOpenAPIMeta, scopedProcedure } from './core/meta.ts'
-import { LoginLogSchema, ListLoginLogsInputSchema } from './domains/system/audit-logs/schema.ts'
+import { LoginLogSchema, ListLoginLogsInputSchema } from './domains/audit-logs/schema.ts'
 import {
   type CreateDictItemInputSchema,
   type DictItem,
   UpdateDictItemInputSchema,
   UpdateDictTypeInputSchema,
-} from './domains/system/dicts/schema.ts'
-import type { InvalidateAuthzCacheOutput } from './domains/system/ops/schema.ts'
-import { UpdateParamInputSchema } from './domains/system/params/schema.ts'
-import {
-  PresignDownloadInputSchema,
-  PresignUploadInputSchema,
-} from './domains/system/resources/schema.ts'
-import {
-  CreateRoleInputSchema,
-  type Role,
-  UpdateRoleInputSchema,
-} from './domains/system/roles/schema.ts'
-import { AssignUserRolesInputSchema, CreateUserInputSchema } from './domains/system/users/schema.ts'
+} from './domains/dicts/schema.ts'
+import type { InvalidateAuthzCacheOutput } from './domains/ops/schema.ts'
+import { UpdateParamInputSchema } from './domains/params/schema.ts'
+import { PresignDownloadInputSchema, PresignUploadInputSchema } from './domains/resources/schema.ts'
+import { CreateRoleInputSchema, type Role, UpdateRoleInputSchema } from './domains/roles/schema.ts'
+import { AssignUserRolesInputSchema, CreateUserInputSchema } from './domains/users/schema.ts'
 import { CONTRACT_SCOPE_ENTRIES } from './registry.ts'
 
 function collectProcedures(

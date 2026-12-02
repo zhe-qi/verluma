@@ -18,11 +18,11 @@ features/<domain>/
 
 本目录的 `logic.ts` / `service.ts` 演示纯函数核心 + 状态跃迁穷尽收口；真实 CRUD 请直接参照以下 3 个黄金参考切片：
 
-| 场景                         | 契约参考                                   | 后端参考                        | 覆盖能力                                                                                                    |
-| :--------------------------- | :----------------------------------------- | :------------------------------ | :---------------------------------------------------------------------------------------------------------- |
-| 基础单表 + 游标分页          | `libs/contract/src/domains/system/params/` | `apps/api/src/features/params/` | Offset + Cursor 分页、`*_PATCH_FIELDS` + `pickProvidedPatch`、只读原子保护                                  |
-| 软删除 + 依赖检查 + 缓存失效 | `libs/contract/src/domains/system/roles/`  | `apps/api/src/features/roles/`  | `NOT EXISTS` 原子软删三态、`DeleteResultSchema`、防提权守卫、`invalidatePolicyCache()`                      |
-| 行级数据范围 + 薄事务审计    | `libs/contract/src/domains/system/users/`  | `apps/api/src/features/users/`  | `resolveDataScope()` → `toScopeSql()`、`assertDataScopeAccess()`、`db.withTransaction` + `db.onAfterCommit` |
+| 场景                         | 契约参考                            | 后端参考                        | 覆盖能力                                                                                                    |
+| :--------------------------- | :---------------------------------- | :------------------------------ | :---------------------------------------------------------------------------------------------------------- |
+| 基础单表 + 游标分页          | `libs/contract/src/domains/params/` | `apps/api/src/features/params/` | Offset + Cursor 分页、`*_PATCH_FIELDS` + `pickProvidedPatch`、只读原子保护                                  |
+| 软删除 + 依赖检查 + 缓存失效 | `libs/contract/src/domains/roles/`  | `apps/api/src/features/roles/`  | `NOT EXISTS` 原子软删三态、`DeleteResultSchema`、防提权守卫、`invalidatePolicyCache()`                      |
+| 行级数据范围 + 薄事务审计    | `libs/contract/src/domains/users/`  | `apps/api/src/features/users/`  | `resolveDataScope()` → `toScopeSql()`、`assertDataScopeAccess()`、`db.withTransaction` + `db.onAfterCommit` |
 
 ## 契约与实现统一红线（防幻觉自查清单）
 

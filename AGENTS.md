@@ -5,7 +5,7 @@
 ## 架构地图
 
 ```text
-libs/contract    # 契约唯一真理源：core/（底座）、permissions.ts、enums.ts、domains/{system/,<domain>/}、admin|client|public.ts
+libs/contract    # 契约唯一真理源：core/（底座）、permissions.ts、enums.ts、domains/<domain>/、admin|client|public.ts
 libs/authz       # @verluma/contract/permissions -> cedar.schema.json、静态 .cedar 策略、WASM 求值
 libs/db          # PG 18 + Drizzle 1.0 RC、baseColumns（uuidv7 + pgInstant）、migrate.ts
 libs/runtime     # Effect v4 bootstrap(Layer) 优雅停机、HealthRegistry、WideEventCollector
