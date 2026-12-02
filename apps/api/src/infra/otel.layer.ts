@@ -3,7 +3,7 @@ import type { Resource } from '@effect/opentelemetry/Resource'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-node'
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace'
 import { type Layer } from 'effect'
 
 import { isTest, type AppEnv } from './env.ts'
@@ -39,7 +39,7 @@ export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
       serviceName: env.OTEL_SERVICE_NAME,
       attributes: { 'deployment.environment': env.NODE_ENV },
     },
-    spanProcessor: new BatchSpanProcessor(traceExporter),
+    spanProcessor: new BatchSpanProcessor({ exporter: traceExporter }),
     logRecordProcessor: new BatchLogRecordProcessor({ exporter: logExporter }),
   }))
 }

@@ -2,12 +2,10 @@ import { expect, test } from '@playwright/test'
 
 import { installMockApi } from './fixtures/mock-api'
 
-const pages = [
-  { path: '/system/resources', slice: 'resources' },
-  // #region template:import-export
-  { path: '/system/exports?tab=imports', slice: 'imports' },
-  // #endregion template:import-export
-]
+const pages = [{ path: '/system/resources', slice: 'resources' }]
+// #region template:import-export
+pages.push({ path: '/system/exports?tab=imports', slice: 'imports' })
+// #endregion template:import-export
 
 for (const { path, slice } of pages) {
   test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {

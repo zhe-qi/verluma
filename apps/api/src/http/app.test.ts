@@ -183,7 +183,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
                   userId: '0195b4e2-0000-7000-8000-000000000201',
                   email: 'admin@verluma.dev',
                   name: '系统超管',
-                  expiresAt: '2026-12-01T00:00:00Z',
+                  expiresAt: '2099-12-31T23:59:59Z',
                 },
               },
               sessionsByBearer: {
@@ -193,7 +193,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
                   userId: '0195b4e2-0000-7000-8000-000000000201',
                   email: 'admin@verluma.dev',
                   name: '系统超管',
-                  expiresAt: '2026-12-01T00:00:00Z',
+                  expiresAt: '2099-12-31T23:59:59Z',
                 },
                 // #endregion template:import-export
                 'bearer-token-ok': {
@@ -201,7 +201,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
                   userId: '0195b4e2-0000-7000-8000-000000000202',
                   email: 'member@verluma.dev',
                   name: '研发成员',
-                  expiresAt: '2026-12-01T00:00:00Z',
+                  expiresAt: '2099-12-31T23:59:59Z',
                 },
               },
             }),
@@ -1296,7 +1296,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
               userId: '0195b4e2-0000-7000-8000-000000000201',
               email: 'admin@verluma.dev',
               name: '系统超管',
-              expiresAt: '2026-12-01T00:00:00Z',
+              expiresAt: '2099-12-31T23:59:59Z',
             },
           },
           sessionsByBearer: {
@@ -1305,7 +1305,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
               userId: '0195b4e2-0000-7000-8000-000000000202',
               email: 'member@verluma.dev',
               name: '研发成员',
-              expiresAt: '2026-12-01T00:00:00Z',
+              expiresAt: '2099-12-31T23:59:59Z',
             },
           },
         }),

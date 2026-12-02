@@ -24,6 +24,6 @@
    - 发布前独立前置执行 `node dist/migrate.js`（严禁在 `server.ts` 启动时自动迁移），底层直接调用 Drizzle 官方 `migrate()`，并在单连接会话上附加 `pg_advisory_lock` 与 `lock_timeout = '5s'` / `statement_timeout = '30s'` 护栏。若未来大表确需 `CREATE INDEX CONCURRENTLY`，由运维在窗口期独立于事务外执行并配合 `-- squawk-ignore require-concurrent-index-creation`。
    - 生产强制 PITR + 迁移前自动快照（快照失败 Fail-Closed 中止发布）。
 4. **供应链安全与密钥扫描**：
-   - `pnpm-workspace.yaml` 统一启用 `catalog:`、`trustPolicy: no-downgrade`、`minimumReleaseAge: 1440`、`blockExoticSubdeps: true` 与显式 `allowBuilds` 白名单。
+   - `pnpm-workspace.yaml` 统一启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true` 与显式 `allowBuilds` 白名单；模板默认 `minimumReleaseAge: 0`（不限制发布时间），使用方可自行调高以启用供应链冷却期。
    - `package.json` 用 `packageManager` + `devEngines.packageManager` 零远程下载锁死 pnpm 11（禁用 `npx only-allow`）。
    - 提交前执行 `oxlint`、`oxfmt`、`tsc --noEmit`，本机已安装 Gitleaks 时扫描暂存区。GitHub Actions 在推送和 PR 时扫描 Git 历史，手动运行或推送版本标签时执行完整门禁 `pnpm check:ci`；依赖漏洞可用 `osv-scanner` 手动检查。

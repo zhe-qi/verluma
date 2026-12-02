@@ -4,13 +4,15 @@ packages:
 
 # Supply-chain security guardrails (pnpm 11)
 trustPolicy: no-downgrade
-minimumReleaseAge: 1440
-minimumReleaseAgeExclude: []
+# 模板默认不限制新版本的发布时间（0 = 关闭），便于直接跟进上游最新发布。
+# 需要供应链冷却期时，使用方自行改为 1440（分钟）等值，按发布后经过时间过滤。
+minimumReleaseAge: 0
 blockExoticSubdeps: true
-# Force a single @opentelemetry/api instance: 1.10.x falls outside the
-# <1.10.0 peer range required by the 2.12.1 / 0.223.2 OTel line.
-overrides:
-  '@opentelemetry/api': 1.9.1
+# Hatchet 的可选 OTel peer 仍声明 @opentelemetry/api <1.10.0；全仓已统一到 1.10.0，
+# 这里显式放行 2.x 传输层，避免 pnpm 误报未满足 peer。
+peerDependencyRules:
+  allowedVersions:
+    '@opentelemetry/api': '1.10.0'
 allowBuilds:
   '@ast-grep/cli': true
   esbuild: true
@@ -61,9 +63,9 @@ catalog:
   '@modelcontextprotocol/ext-apps': 2.0.4
 
   # Effect v4 runtime & testing
-  effect: 4.1.5
-  '@effect/vitest': 4.1.5
-  '@effect/sql-pg': 4.1.5
+  effect: 4.2.0
+  '@effect/vitest': 4.2.0
+  '@effect/sql-pg': 4.2.0
 
   # Database & migrations
   drizzle-orm: 1.0.0-rc.6
@@ -145,15 +147,16 @@ catalog:
   # Fastify SSE
   '@fastify/sse': 0.6.2
 
-  # 可观测性（OpenTelemetry 223 线 + Effect v4 适配）
-  '@effect/opentelemetry': 4.1.5
-  '@opentelemetry/api': 1.9.1
-  '@opentelemetry/sdk-trace-node': 2.12.1
-  '@opentelemetry/sdk-logs': 0.223.2
-  '@opentelemetry/resources': 2.12.1
+  # 可观测性（OpenTelemetry SDK 3.x 线 + Effect v4 适配）
+  '@effect/opentelemetry': 4.2.0
+  '@opentelemetry/api': 1.10.0
+  # SDK 3.x 已将 sdk-trace-base/node/web 合并进 sdk-trace
+  '@opentelemetry/sdk-trace': 3.1.1
+  '@opentelemetry/sdk-logs': 3.1.1
+  '@opentelemetry/resources': 3.1.1
   '@opentelemetry/semantic-conventions': 1.45.0
-  '@opentelemetry/exporter-trace-otlp-http': 0.223.2
-  '@opentelemetry/exporter-logs-otlp-http': 0.223.2
+  '@opentelemetry/exporter-trace-otlp-http': 0.301.2
+  '@opentelemetry/exporter-logs-otlp-http': 0.301.2
 
   # 轻量工具替换项（content-disposition 3.x 自带 ESM 类型，无需 @types）
   safe-stable-stringify: 3.0.1

@@ -1,5 +1,5 @@
 import * as NodeSdk from '@effect/opentelemetry/NodeSdk'
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-node'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
 import { Effect, ManagedRuntime } from 'effect'
 import { describe, expect, it } from 'vitest'
 
@@ -9,7 +9,7 @@ describe('otel.layer：@effect/opentelemetry NodeSdk 真实导出 Effect Span', 
     const runtime = ManagedRuntime.make(
       NodeSdk.layer(() => ({
         resource: { serviceName: 'verluma-otel-test' },
-        spanProcessor: new SimpleSpanProcessor(exporter),
+        spanProcessor: new SimpleSpanProcessor({ exporter }),
       })),
     )
 
