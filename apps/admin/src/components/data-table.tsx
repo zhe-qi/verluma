@@ -6,11 +6,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { flexRender, type AdminTable } from '@/lib/table'
 import { cn } from '@/lib/utils'
-import { flexRender, type Table as TanStackTable } from '@tanstack/react-table'
+import { type RowData } from '@tanstack/react-table'
 
-interface DataTableProps<TData> {
-  readonly table: TanStackTable<TData>
+interface DataTableProps<TData extends RowData> {
+  readonly table: AdminTable<TData>
 }
 
 /**
@@ -22,7 +23,7 @@ interface DataTableProps<TData> {
  * - 复选框等单值选择列居中；
  * - 长文本列用 `max-w-* + truncate`（必要时附 `title`）收口，避免撑破表格。
  */
-export function DataTable<TData>({ table }: DataTableProps<TData>) {
+export function DataTable<TData extends RowData>({ table }: DataTableProps<TData>) {
   // TanStack Table 内部状态可变（展开/排序/筛选），但 `table` 实例引用始终不变；
   // React Compiler 会以 `table` 为依赖缓存行模型，导致状态变更后行不刷新，故禁用本组件记忆化。
   'use no memo'

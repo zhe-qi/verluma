@@ -51,7 +51,7 @@ export async function openApiPlugin(
   const openApiRouter = createOpenApiRouter(options.routers)
 
   const handler = new OpenAPIHandler<OrpcHandlerContext<never>>(openApiRouter, {
-    errorStatusMap: ORPC_ERROR_STATUS_MAP,
+    errorStatuses: ORPC_ERROR_STATUS_MAP,
     errorResponseBodyEncoder: encodeOpenApiErrorBody,
     clientInterceptors: [createAccessMetaInterceptor()],
     plugins: [

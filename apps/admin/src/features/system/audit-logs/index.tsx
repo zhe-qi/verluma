@@ -26,15 +26,15 @@ import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { computeSnapshotDiff } from '@/lib/snapshot-diff'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import {
+  adminTableFeatures,
+  useTable,
+  type AdminCellContext,
+  type AdminColumnDef,
+} from '@/lib/table'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import {
-  getCoreRowModel,
-  useReactTable,
-  type CellContext,
-  type ColumnDef,
-} from '@tanstack/react-table'
 import { FileDiff } from 'lucide-react'
 import { createContext, startTransition, useContext, useState, ViewTransition } from 'react'
 
@@ -132,7 +132,7 @@ const AuditDrawerContext = createContext<{
 } | null>(null)
 
 // flexRender 按组件引用识别单元格，抽屉开关时保留同一行的 DOM 与按钮焦点。
-function AuditTraceCell({ row }: CellContext<AuditLog, unknown>) {
+function AuditTraceCell({ row }: AdminCellContext<AuditLog, unknown>) {
   const drawer = useContext(AuditDrawerContext)
   const { id, traceId } = row.original
   const label = (
@@ -147,7 +147,7 @@ function AuditTraceCell({ row }: CellContext<AuditLog, unknown>) {
   )
 }
 
-function AuditDiffCell({ row }: CellContext<AuditLog, unknown>) {
+function AuditDiffCell({ row }: AdminCellContext<AuditLog, unknown>) {
   const drawer = useContext(AuditDrawerContext)
   return (
     <RowActions>
@@ -180,7 +180,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     placeholderData: keepPreviousData,
   })
 
-  const columns: ColumnDef<AuditLog>[] = [
+  const columns: AdminColumnDef<AuditLog>[] = [
     {
       accessorKey: 'createdAt',
       header: m.audit_logs_col_operated_at(),
@@ -219,11 +219,11 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: items,
     columns,
     getRowId: (row) => row.id,
-    getCoreRowModel: getCoreRowModel(),
   })
 
   return (
@@ -359,7 +359,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     placeholderData: keepPreviousData,
   })
 
-  const columns: ColumnDef<LoginLog>[] = [
+  const columns: AdminColumnDef<LoginLog>[] = [
     {
       accessorKey: 'username',
       header: m.audit_logs_login_col_account(),
@@ -457,7 +457,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <ListPageShell

@@ -30,10 +30,10 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { displayParamName } from '@/lib/preset-labels'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { startupConfigQuery } from '@/lib/startup-config'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -168,7 +168,7 @@ export function ParamsPage() {
     onError: (err) => applyServerError(err),
   })
 
-  const columns: ColumnDef<Param>[] = [
+  const columns: AdminColumnDef<Param>[] = [
     {
       accessorKey: 'key',
       header: m.params_col_key(),
@@ -256,7 +256,7 @@ export function ParamsPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <>

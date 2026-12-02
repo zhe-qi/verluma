@@ -18,9 +18,9 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Eye, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -90,7 +90,7 @@ export function WebhooksPage() {
     onError: (err) => applyServerError(err),
   })
 
-  const columns: ColumnDef<WebhookEventSummary>[] = [
+  const columns: AdminColumnDef<WebhookEventSummary>[] = [
     {
       accessorKey: 'provider',
       header: m.webhooks_col_provider(),
@@ -204,7 +204,7 @@ export function WebhooksPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <>

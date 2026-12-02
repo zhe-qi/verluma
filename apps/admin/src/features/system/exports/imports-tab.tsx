@@ -25,9 +25,9 @@ import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, FileDown, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
 import { useState, type ChangeEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -181,7 +181,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     createMutation.mutate({ jobType: createJobType, file: selectedFile })
   }
 
-  const columns: ColumnDef<ImportJob>[] = [
+  const columns: AdminColumnDef<ImportJob>[] = [
     {
       accessorKey: 'jobType',
       header: m.imports_col_job_type(),
@@ -271,7 +271,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <>

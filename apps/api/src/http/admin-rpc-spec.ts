@@ -68,7 +68,7 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
     procedures,
     {
       version: '3.1.0',
-      errorStatusMap: ORPC_ERROR_STATUS_MAP,
+      errorStatuses: ORPC_ERROR_STATUS_MAP,
       errorResponseBodySchema: (_errors, _status, defaultSchema) => rpcEnvelope(defaultSchema()),
       base: {
         info: {

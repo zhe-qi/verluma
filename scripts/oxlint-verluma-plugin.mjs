@@ -158,12 +158,157 @@ function createImportGuardRule(filePattern, forbiddenImports) {
   }
 }
 
+function calledMember(node) {
+  return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression'
+    ? node.callee
+    : undefined
+}
+
+function memberName(member) {
+  return member?.computed ? member.property.value : member?.property.name
+}
+
+const DRIZZLE_WRITE_CHAIN_METHODS = new Set([
+  'set',
+  'from',
+  'innerJoin',
+  'leftJoin',
+  'rightJoin',
+  'fullJoin',
+  'returning',
+  '$dynamic',
+  'where',
+])
+
+function hasDrizzleWriteWhere(node) {
+  let call = node
+  let condition
+  while (call.parent?.type === 'MemberExpression' && call.parent.object === call) {
+    const member = call.parent
+    const next = member.parent
+    const method = memberName(member)
+    if (calledMember(next) !== member || !DRIZZLE_WRITE_CHAIN_METHODS.has(method)) {
+      break
+    }
+    if (method === 'where') {
+      condition = next.arguments[0]
+    }
+    call = next
+  }
+  // 动态查询允许重复调用 where，Drizzle 以最后一次调用为准。
+  return (
+    condition &&
+    !(condition.type === 'Identifier' && condition.name === 'undefined') &&
+    !(condition.type === 'UnaryExpression' && condition.operator === 'void') &&
+    !(condition.type === 'Literal' && condition.value === null)
+  )
+}
+
 /** @type {import('oxlint').Plugin} */
 const plugin = {
   meta: {
     name: 'verluma',
   },
   rules: {
+    'require-drizzle-write-where': {
+      meta: {
+        type: 'problem',
+        docs: { description: 'Drizzle 的更新和删除必须在调用链内显式限定写入范围。' },
+        schema: [],
+      },
+      create(context) {
+        const databaseTypes = new Set([
+          'DrizzleDb',
+          'SeedDb',
+          'PgAsyncDatabase',
+          'PgAsyncTransaction',
+        ])
+
+        const definition = (identifier) => {
+          if (identifier?.type !== 'Identifier') {
+            return undefined
+          }
+          let scope = context.sourceCode.getScope(identifier)
+          while (scope) {
+            const binding = scope.set.get(identifier.name)
+            if (binding) {
+              return binding.defs[0]
+            }
+            scope = scope.upper
+          }
+          return undefined
+        }
+
+        const importedFrom = (identifier, name, source) => {
+          const binding = definition(identifier)
+          return (
+            binding?.node.type === 'ImportSpecifier' &&
+            binding.node.imported.name === name &&
+            source.test(binding.parent.source.value)
+          )
+        }
+
+        const isDbService = (receiver) => {
+          const binding = definition(receiver)
+          const init = binding?.node.init
+          return (
+            binding?.name.typeAnnotation?.typeAnnotation.typeName?.name === 'DbServiceShape' ||
+            (init?.type === 'YieldExpression' &&
+              init.delegate &&
+              importedFrom(init.argument, 'DbService', /(?:^|\/)db\.layer(?:\.ts)?$/))
+          )
+        }
+
+        const isDrizzle = (receiver) => {
+          const chain = calledMember(receiver)
+          if (memberName(chain) === 'with') {
+            return isDrizzle(chain.object)
+          }
+
+          const binding = definition(receiver)
+          if (databaseTypes.has(binding?.name.typeAnnotation?.typeAnnotation.typeName?.name)) {
+            return true
+          }
+          const init = binding?.node.init
+          if (init?.type === 'CallExpression') {
+            return importedFrom(init.callee, 'drizzle', /^drizzle-orm\//)
+          }
+          if (binding?.type !== 'Parameter' || binding.node.params[0] !== binding.name) {
+            return false
+          }
+
+          // DbService.use 和 Drizzle.transaction 的第一个回调参数是实际的数据库对象。
+          const callback = binding.node
+          const call = callback.parent
+          const member = calledMember(call)
+          if (!member || call.arguments[0] !== callback) {
+            return false
+          }
+          const method = memberName(member)
+          return (
+            (method === 'use' && isDbService(member.object)) ||
+            (method === 'transaction' && isDrizzle(member.object))
+          )
+        }
+
+        return {
+          CallExpression(node) {
+            const member = calledMember(node)
+            const method = memberName(member)
+            if (
+              (method === 'update' || method === 'delete') &&
+              isDrizzle(member.object) &&
+              !hasDrizzleWriteWhere(node)
+            ) {
+              context.report({
+                node: member.property,
+                message: `Drizzle 的 .${method}() 调用链必须包含带查询条件的 .where()，以免误改或误删全表。`,
+              })
+            }
+          },
+        }
+      },
+    },
     'no-unbounded-concurrency': {
       meta: {
         type: 'problem',

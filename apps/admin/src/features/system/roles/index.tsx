@@ -43,11 +43,11 @@ import { displayRoleName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Pencil, Plus, Trash2, Users } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
@@ -263,7 +263,7 @@ export function RolesPage() {
     void form.validateField('customDepartmentIds', 'change')
   }
 
-  const columns: ColumnDef<Role>[] = [
+  const columns: AdminColumnDef<Role>[] = [
     {
       accessorKey: 'code',
       header: m.roles_col_code(),
@@ -357,7 +357,7 @@ export function RolesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
   function togglePermission(perm: Permission, checked: boolean) {

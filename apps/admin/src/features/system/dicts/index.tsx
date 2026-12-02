@@ -42,10 +42,10 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDictName, displayDictLabel } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -263,7 +263,7 @@ export function DictsPage() {
     onError: (err) => applyServerError(err),
   })
 
-  const columns: ColumnDef<DictType>[] = [
+  const columns: AdminColumnDef<DictType>[] = [
     {
       accessorKey: 'code',
       header: m.dicts_col_code(),
@@ -332,7 +332,7 @@ export function DictsPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   useDictWebMcp({
     onFilter: changeKeyword,

@@ -17,9 +17,9 @@ import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, Trash2, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -92,7 +92,7 @@ export function ResourcesPage() {
     }
   }
 
-  const columns: ColumnDef<Resource>[] = [
+  const columns: AdminColumnDef<Resource>[] = [
     {
       accessorKey: 'originalName',
       header: m.resources_col_filename(),
@@ -156,7 +156,7 @@ export function ResourcesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <>

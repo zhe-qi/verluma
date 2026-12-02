@@ -183,7 +183,7 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
 
   const maxColumnWidth = 48
   const columnPadding = 2
-  const columnWidths = headers.map(stringWidth)
+  const columnWidths = headers.map((header) => stringWidth(header))
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex] ?? []
     assertNoExcelizeError(

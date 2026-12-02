@@ -21,9 +21,9 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { ChevronLeft, ChevronRight, UserMinus, UserPlus } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -107,7 +107,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     setSelectedIds((prev) => updateSelectedIds(prev, pageIds, checked))
   }
 
-  const columns: ColumnDef<RoleMember>[] = [
+  const columns: AdminColumnDef<RoleMember>[] = [
     {
       id: 'select',
       header: () => (
@@ -181,7 +181,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     },
   ]
 
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <div className="space-y-3">

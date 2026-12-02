@@ -19,9 +19,9 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -167,7 +167,7 @@ export function NoticesPage() {
     requestAction('revoke', notice)
   }
 
-  const columns: ColumnDef<Notice>[] = [
+  const columns: AdminColumnDef<Notice>[] = [
     {
       accessorKey: 'title',
       header: m.notices_col_title(),
@@ -303,7 +303,7 @@ export function NoticesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   const isActionPending =
     publishMutation.isPending || revokeMutation.isPending || removeMutation.isPending

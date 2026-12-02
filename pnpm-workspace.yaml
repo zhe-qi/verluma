@@ -26,17 +26,17 @@ catalog:
   # Core toolchain & sensors
   typescript: 7.0.2
   '@ast-grep/cli': 0.51.3
-  '@types/node': 26.6.6
-  oxlint: 1.95.0
+  '@types/node': 26.6.11
+  oxlint: 1.96.0
   oxlint-tsgolint: 7.0.2009
-  oxfmt: 0.80.0
+  oxfmt: 0.81.0
   oxlint-plugin-boundaries: 0.1.0
-  knip: 6.48.0
+  knip: 6.50.0
   tsdown: 0.23.7
   turbo: 2.11.13
-  vitest: 5.1.1
-  '@vitest/browser-playwright': 5.1.1
-  '@vitest/ui': 5.1.1
+  vitest: 5.1.2
+  '@vitest/browser-playwright': 5.1.2
+  '@vitest/ui': 5.1.2
   fast-check: 4.11.0
   '@stryker-mutator/core': 10.1.1
   '@stryker-mutator/vitest-runner': 10.1.1
@@ -48,15 +48,15 @@ catalog:
   # Contract & validation
   zod: 4.6.7
   ts-pattern: 5.9.2
-  '@orpc/client': 2.0.0-beta.53
-  '@orpc/contract': 2.0.0-beta.53
-  '@orpc/effect': 2.0.0-beta.53
-  '@orpc/json-schema': 2.0.0-beta.53
-  '@orpc/mcp': 2.0.0-beta.53
-  '@orpc/openapi': 2.0.0-beta.53
-  '@orpc/server': 2.0.0-beta.53
-  '@orpc/tanstack-query': 2.0.0-beta.53
-  '@orpc/zod': 2.0.0-beta.53
+  '@orpc/client': 2.0.0-beta.54
+  '@orpc/contract': 2.0.0-beta.54
+  '@orpc/effect': 2.0.0-beta.54
+  '@orpc/json-schema': 2.0.0-beta.54
+  '@orpc/mcp': 2.0.0-beta.54
+  '@orpc/openapi': 2.0.0-beta.54
+  '@orpc/server': 2.0.0-beta.54
+  '@orpc/tanstack-query': 2.0.0-beta.54
+  '@orpc/zod': 2.0.0-beta.54
 
   # MCP 官方 Server SDK（@orpc/mcp 的 peer，提供 createMcpHandler 与 Streamable HTTP transport）
   '@modelcontextprotocol/server': 2.4.0
@@ -70,8 +70,8 @@ catalog:
   # Database & migrations
   drizzle-orm: 1.0.0-rc.6
   drizzle-kit: 1.0.0-rc.6
-  postgres: 4.1.1
-  '@electric-sql/pglite': 0.6.0
+  postgres: 4.2.0
+  '@electric-sql/pglite': 0.6.1
 
   # Authorization (AWS Cedar)
   '@cedar-policy/cedar-wasm': 4.15.0
@@ -85,58 +85,58 @@ catalog:
   '@fastify/cors': 11.4.3
   '@fastify/helmet': 13.2.0
   '@fastify/rate-limit': 11.3.0
-  better-auth: 1.7.27
-  '@better-auth/drizzle-adapter': 1.7.27
-  '@better-auth/passkey': 1.7.27
-  '@aws-sdk/client-s3': 3.1176.0
-  '@aws-sdk/s3-request-presigner': 3.1176.0
+  better-auth: 1.7.29
+  '@better-auth/drizzle-adapter': 1.7.29
+  '@better-auth/passkey': 1.7.29
+  '@aws-sdk/client-s3': 3.1183.0
+  '@aws-sdk/s3-request-presigner': 3.1183.0
 
   # Async jobs & workflows
-  '@hatchet-dev/typescript-sdk': 1.49.0
+  '@hatchet-dev/typescript-sdk': 1.49.2
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   react: ^19.3.1
   react-dom: ^19.3.1
-  '@types/react': ^19.3.0
+  '@types/react': ^19.3.3
   '@types/react-dom': ^19.3.0
-  '@inlang/paraglide-js': 2.29.3
-  vite: ^8.4.0
-  '@vitejs/plugin-react': ^6.0.1
-  '@tailwindcss/vite': ^4.2.2
-  tailwindcss: ^4.2.2
+  '@inlang/paraglide-js': 3.2.2
+  vite: ^8.4.1
+  '@vitejs/plugin-react': ^6.3.0
+  '@tailwindcss/vite': ^4.3.5
+  tailwindcss: ^4.3.5
   tw-animate-css: ^1.4.0
-  '@tanstack/react-query': ^5.99.0
-  '@tanstack/react-router': ^1.168.22
-  '@tanstack/react-router-devtools': ^1.166.13
-  '@tanstack/router-plugin': ^1.167.22
-  '@tanstack/react-table': ^8.21.3
-  '@tanstack/react-form': ^1.33.5
-  sonner: ^2.0.7
-  zustand: ^5.0.12
+  '@tanstack/react-query': ^5.108.4
+  '@tanstack/react-router': ^1.170.46
+  '@tanstack/react-router-devtools': ^1.167.4
+  '@tanstack/router-plugin': ^1.170.0
+  '@tanstack/react-table': ^9.3.1
+  '@tanstack/react-form': ^1.33.6
+  sonner: ^2.0.8
+  zustand: ^5.1.0
   cmdk: 1.1.1
-  date-fns: ^4.1.0
-  '@date-fns/tz': ^1.2.0
-  lucide-react: ^1.8.0
+  date-fns: ^4.4.0
+  '@date-fns/tz': ^1.5.0
+  lucide-react: ^1.86.0
   qrcode.react: 4.2.0
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
-  tailwind-merge: ^3.5.0
+  tailwind-merge: ^3.7.3
   # shadcn Chart 依赖的图表渲染底层（3.11.x 的 reselect 依赖带 provenance）
-  recharts: 3.11.1
+  recharts: 3.11.3
   '@base-ui/react': ^1.9.0
   # Cap.js 官方预编译 SHA-256 PoW 求解器（wasm，仅导出 solve_pow，前端不附带可读 JS 解法）
   '@cap.js/wasm': 0.0.8
-  '@playwright/test': 1.59.1
-  playwright: 1.59.1
+  '@playwright/test': 1.65.2
+  playwright: 1.65.2
 
   # React Compiler（构建期 Babel 预设，非运行时依赖；React 19 用内置 react/compiler-runtime）
-  '@babel/core': 7.29.13
-  '@rolldown/plugin-babel': 0.3.1
+  '@babel/core': 8.1.4
+  '@rolldown/plugin-babel': 0.3.2
   babel-plugin-react-compiler: 1.0.0
 
   # Cap.js 人机校验（后端服务端 + 前端 widget）
   '@cap.js/server': 4.0.5
-  '@cap.js/widget': 0.1.64
+  '@cap.js/widget': 0.1.65
 
   # TypeScript 7 原生语言服务 MCP（由 scripts/mcp/ts-lsp-mcp.mjs 封装跨平台启动）
   '@0xdeafcafe/tslsp-mcp': 0.1.0
@@ -167,5 +167,5 @@ catalog:
   excelize-wasm: 0.1.4
   fflate: 0.8.3
   saxes: 6.0.0
-  string-width: 4.2.3
+  string-width: 9.0.0
   pino: 10.4.0

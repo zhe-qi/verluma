@@ -24,9 +24,9 @@ import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { Download, FileSpreadsheet, RefreshCw } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -92,7 +92,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     onError: (err) => applyServerError(err),
   })
 
-  const columns: ColumnDef<ExportJob>[] = [
+  const columns: AdminColumnDef<ExportJob>[] = [
     {
       accessorKey: 'jobType',
       header: m.exports_col_job_type(),
@@ -164,7 +164,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
     <>

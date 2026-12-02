@@ -121,7 +121,7 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
   const handler = new RPCHandler<OrpcHandlerContext<never>>(
     { ...options.routers },
     {
-      errorStatusMap: ORPC_ERROR_STATUS_MAP,
+      errorStatuses: ORPC_ERROR_STATUS_MAP,
       clientInterceptors: [createAccessMetaInterceptor()],
       plugins: [
         new RequestLimitHandlerPlugin({

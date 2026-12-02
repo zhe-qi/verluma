@@ -73,6 +73,7 @@
     "vitest/no-disabled-tests": "error",
     "vitest/no-focused-tests": "error",
     "boundaries/element-types": "error",
+    "verluma/require-drizzle-write-where": "error",
     "verluma/no-unbounded-concurrency": "error",
     "verluma/no-bare-date": "error",
     "verluma/no-temporal-now": "error",

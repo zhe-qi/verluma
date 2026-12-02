@@ -25,6 +25,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDepartmentName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef, type AdminRow } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -37,14 +38,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from '@tanstack/react-query'
-import {
-  getCoreRowModel,
-  getExpandedRowModel,
-  useReactTable,
-  type ColumnDef,
-  type ExpandedState,
-  type Row,
-} from '@tanstack/react-table'
+import { type ExpandedState } from '@tanstack/react-table'
 import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -177,7 +171,7 @@ export function DepartmentsPage() {
     }
   }
 
-  function toggleBranch(row: Row<DepartmentNode>) {
+  function toggleBranch(row: AdminRow<DepartmentNode>) {
     setExpanded((current) => {
       if (!current[row.id]) {
         return { ...current, [row.id]: true }
@@ -323,7 +317,7 @@ export function DepartmentsPage() {
     onError: (err) => applyServerError(err),
   })
 
-  const columns: ColumnDef<DepartmentNode>[] = [
+  const columns: AdminColumnDef<DepartmentNode>[] = [
     {
       accessorKey: 'name',
       header: m.departments_col_name(),
@@ -440,14 +434,13 @@ export function DepartmentsPage() {
         : buildLoadedDepartmentTree(rootItems, branchesByParent),
     [isSearching, searchPages, rootItems, branchesByParent],
   )
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: treeData,
     columns,
     getSubRows: (row) => row.subRows,
     getRowCanExpand: (row) => row.original.hasChildren ?? Boolean(row.subRows.length),
     getRowId: (row) => row.id,
-    getCoreRowModel: getCoreRowModel(),
-    getExpandedRowModel: getExpandedRowModel(),
     state: { expanded: isSearching ? searchExpanded : expanded },
     onExpandedChange: setSearchExpanded,
   })

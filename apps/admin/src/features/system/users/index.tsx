@@ -63,12 +63,12 @@ import {
 } from '@/lib/record-status'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
 import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -390,7 +390,7 @@ export function UsersPage() {
     setSelectedIds((prev) => updateSelectedIds(prev, selectableIds, checked))
   }
 
-  const columns: ColumnDef<AdminUser>[] = [
+  const columns: AdminColumnDef<AdminUser>[] = [
     ...(canWrite
       ? [
           {
@@ -414,7 +414,7 @@ export function UsersPage() {
                 />
               )
             },
-          } satisfies ColumnDef<AdminUser>,
+          } satisfies AdminColumnDef<AdminUser>,
         ]
       : []),
     {
@@ -547,7 +547,7 @@ export function UsersPage() {
     },
   ]
 
-  const table = useReactTable({ data: items, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ features: adminTableFeatures, data: items, columns })
   const departmentItems = filterDepartmentsQuery.data?.items ?? EMPTY_ARRAY
   const departmentOptions = departmentItems.map((dept) => ({
     value: dept.id,

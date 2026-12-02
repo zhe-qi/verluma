@@ -325,7 +325,7 @@ export const INFRA_ERROR_STATUS_MAP = Object.fromEntries(
 ) as { readonly [K in InfraErrorCode]: (typeof INFRA_ERROR_CATALOG)[K]['status'] }
 
 /**
- * 合并后的完整状态码映射表，可直接传入 oRPC `errorStatusMap`。
+ * 合并后的完整状态码映射表，可直接传入 oRPC `errorStatuses`。
  */
 export const ALL_ERROR_STATUS_MAP = {
   ...ERROR_STATUS_MAP,

@@ -7,11 +7,39 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, it } from 'vitest'
 
+async function lintDiagnostics(filename, examples) {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-lint-'))
+  const file = join(dir, filename)
+  try {
+    await writeFile(file, examples.map(([code]) => code).join('\n'))
+    const cli = fileURLToPath(new URL('./bin/oxlint', import.meta.resolve('oxlint/package.json')))
+    const result = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '-f', 'json', file], {
+      cwd: dirname(import.meta.dirname),
+      encoding: 'utf8',
+    })
+    const { diagnostics } = JSON.parse(result.stdout)
+    const actual = diagnostics.map(({ labels, code, severity }) => [
+      labels[0].span.line,
+      code,
+      severity,
+    ])
+    return { status: result.status, diagnostics: actual.sort(([a], [b]) => a - b) }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+function expectedLintErrors(examples) {
+  return {
+    status: 1,
+    diagnostics: examples.flatMap(([, rule], index) => (rule ? [[index + 1, rule, 'error']] : [])),
+  }
+}
+
 it('项目 lint 拦截静默吞错和原样重抛，允许恢复、诊断和有理由的单行例外', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'verluma-catch-'))
-  const file = join(dir, 'callbacks.mjs')
   const emptyCatch = 'verluma(no-empty-catch)'
   const examples = [
+    ['export function probe(run, report, promise, fallback, method) {'],
     ['try { run() } catch {}', emptyCatch],
     ['try { run() } catch { /* 忽略 */ }', emptyCatch],
     ['try { run() } catch { return }', emptyCatch],
@@ -27,32 +55,48 @@ it('项目 lint 拦截静默吞错和原样重抛，允许恢复、诊断和有�
     ['promise[method](() => undefined)'],
     ['// oxlint-disable-next-line verluma/no-empty-catch -- 上层另行观察同一个 Promise。'],
     ['promise.catch(() => undefined)'],
+    ['}'],
   ]
-  try {
-    await writeFile(
-      file,
-      [
-        'export function probe(run, report, promise, fallback, method) {',
-        ...examples.map(([code]) => code),
-        '}',
-      ].join('\n'),
-    )
-    const cli = fileURLToPath(new URL('./bin/oxlint', import.meta.resolve('oxlint/package.json')))
-    const result = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '-f', 'json', file], {
-      cwd: dirname(import.meta.dirname),
-      encoding: 'utf8',
-    })
-    expect(result.status).toBe(1)
-    const { diagnostics } = JSON.parse(result.stdout)
-    const actual = diagnostics.map(({ labels, code, severity }) => [
-      labels[0].span.line,
-      code,
-      severity,
-    ])
-    expect(actual.sort(([a], [b]) => a - b)).toEqual(
-      examples.flatMap(([, rule], index) => (rule ? [[index + 2, rule, 'error']] : [])),
-    )
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  expect(await lintDiagnostics('callbacks.mjs', examples)).toEqual(expectedLintErrors(examples))
+})
+
+it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', async () => {
+  const missingWhere = 'verluma(require-drizzle-write-where)'
+  const examples = [
+    ['import { drizzle as connect } from "drizzle-orm/postgres-js"'],
+    ['import { users } from "@verluma/db/schema"'],
+    ['import { DbService, type DbServiceShape } from "#infra/db.layer"'],
+    ['import type { PgAsyncDatabase as SeedDb } from "drizzle-orm/pg-core"'],
+    ['export function* probe(client, predicate, patch, subquery) {'],
+    ['const db = connect({ client })'],
+    ['const service = yield* DbService'],
+    ['yield* service.use((d) => d.update(users).set(patch).returning())', missingWhere],
+    ['yield* service.use((d) => d.delete(users).returning())', missingWhere],
+    ['yield* service.use((d) => d.update(users).set(patch).where(predicate).returning())'],
+    ['yield* service.use((d) => d.delete(users).where(predicate).returning())'],
+    ['yield db.transaction((tx) => tx.update(users).set(patch))', missingWhere],
+    ['yield db.with(subquery).delete(users)', missingWhere],
+    ['yield db.delete(users).where()', missingWhere],
+    ['yield db.delete(users).where(undefined)', missingWhere],
+    [
+      'yield db.update(users).set(patch).$dynamic().where(predicate).where(undefined)',
+      missingWhere,
+    ],
+    ['yield db.update(users).set(patch).from(subquery).where(predicate).returning()'],
+    ['{ const db = new Map(); db.delete(users) }'],
+    ['const items = new Set([users])'],
+    ['items.delete(users)'],
+    ['// oxlint-disable-next-line verluma/require-drizzle-write-where -- 清空一次性测试表。'],
+    ['yield db.delete(users)'],
+    ['}'],
+    [
+      'export const deleteWithoutFilter = (service: DbServiceShape) => service.use((rows) => rows.delete(users))',
+      missingWhere,
+    ],
+    [
+      'export const updateWithoutFilter = (db: SeedDb, patch) => db.transaction((tx) => tx.update(users).set(patch))',
+      missingWhere,
+    ],
+  ]
+  expect(await lintDiagnostics('queries.ts', examples)).toEqual(expectedLintErrors(examples))
 })

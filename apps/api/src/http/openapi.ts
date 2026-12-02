@@ -54,7 +54,7 @@ export function generateOpenApiSpec(
 
   return generator.generate(router, {
     version: '3.1.0',
-    errorStatusMap: ORPC_ERROR_STATUS_MAP,
+    errorStatuses: ORPC_ERROR_STATUS_MAP,
     base: {
       info: {
         title: overrides?.title ?? 'Verluma 开放 API（v1）',

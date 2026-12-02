@@ -68,7 +68,7 @@ export interface RegisterErrorHandlersOptions {
  * 全局兜底错误处理（Fastify 官方约定的 `setErrorHandler` / `setNotFoundHandler`）：
  * - 未命中任何作用域路由时返回统一的 `ERROR_CATALOG` 信封，而不是 Fastify 默认结构；
  * - 框架层抛出（如 413 超大请求体、429 限流、插件内部异常）统一收敛并写入 WideEvent，5xx 绝不泄漏内部堆栈；
- * - oRPC 作用域自身已通过 `errorStatusMap` + `errorResponseBodyEncoder` 输出错误，不会走到这里。
+ * - oRPC 作用域自身已通过 `errorStatuses` + `errorResponseBodyEncoder` 输出错误，不会走到这里。
  */
 export function registerErrorHandlers(
   app: FastifyInstance,

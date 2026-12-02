@@ -1587,7 +1587,7 @@ index a94ee9f..706378d 100644
          idx: 7,
          recipientId: DEMO_SEED_IDS.userSecAuditor,
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0b14407..425182e 100644
+index 951532c..eea06a4 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -397,12 +397,6 @@ catalogs:
@@ -1601,7 +1601,7 @@ index 0b14407..425182e 100644
 -      specifier: 6.9.0
 -      version: 6.9.0
      date-fns:
-       specifier: ^4.1.0
+       specifier: ^4.4.0
        version: 4.4.0
 @@ -418,18 +412,12 @@ catalogs:
      empathic:
@@ -1637,11 +1637,11 @@ index 0b14407..425182e 100644
        specifier: 2.74.0
        version: 2.74.0
 -    string-width:
--      specifier: 4.2.3
--      version: 4.2.3
+-      specifier: 9.0.0
+-      version: 9.0.0
      tailwind-merge:
-       specifier: ^3.5.0
-       version: 3.7.1
+       specifier: ^3.7.3
+       version: 3.7.3
 @@ -844,12 +826,6 @@ importers:
        content-disposition:
          specifier: 'catalog:'
@@ -1654,7 +1654,7 @@ index 0b14407..425182e 100644
 -        version: 6.9.0
        drizzle-orm:
          specifier: 'catalog:'
-         version: 1.0.0-rc.6(@effect/sql-pg@4.2.0(effect@4.2.0))(@electric-sql/pglite@0.6.0)(@opentelemetry/api@1.10.0)(effect@4.2.0)(postgres@4.1.1)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
+         version: 1.0.0-rc.6(@effect/sql-pg@4.2.0(effect@4.2.0))(@electric-sql/pglite@0.6.1)(@opentelemetry/api@1.10.0)(effect@4.2.0)(postgres@4.2.0)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
 @@ -859,15 +835,9 @@ importers:
        empathic:
          specifier: 'catalog:'
@@ -1680,11 +1680,22 @@ index 0b14407..425182e 100644
 -        version: 6.0.0
 -      string-width:
 -        specifier: 'catalog:'
--        version: 4.2.3
+-        version: 9.0.0
        ts-pattern:
          specifier: 'catalog:'
          version: 5.9.2
-@@ -4206,12 +4170,6 @@ packages:
+@@ -4055,10 +4019,6 @@ packages:
+     resolution: {integrity: sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==}
+     engines: {node: '>=8'}
+ 
+-  ansi-regex@6.6.0:
+-    resolution: {integrity: sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9/xY0A9/diMewmHbEKz+FIraWaEWjlN5g==}
+-    engines: {node: '>=12'}
+-
+   ansi-styles@4.3.0:
+     resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
+     engines: {node: '>=8'}
+@@ -4328,12 +4288,6 @@ packages:
    csstype@3.2.4:
      resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
  
@@ -1697,7 +1708,7 @@ index 0b14407..425182e 100644
    d3-array@3.2.5:
      resolution: {integrity: sha512-Th8qGXoBalmWsstpkuhmBuTsBQIFqYOJtjlBvNVvBfJ8E3uYusBUwUR8HU20U0qKKQkgCvKyR1YjiozWadk5QA==}
      engines: {node: '>=12'}
-@@ -4562,9 +4520,6 @@ packages:
+@@ -4684,9 +4638,6 @@ packages:
      resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
      engines: {node: '>=18.0.0'}
  
@@ -1707,7 +1718,18 @@ index 0b14407..425182e 100644
    execa@9.6.1:
      resolution: {integrity: sha512-9Be3ZoN4LmYR90tUoVu2te2BsbzHfhJyfEiAVfz7N5/zv+jduIfLrV2xdQXOHbaD6KgpGdO9PRPM1Y4Q9QkPkA==}
      engines: {node: ^18.19.0 || >=20.5.0}
-@@ -5476,10 +5431,6 @@ packages:
+@@ -4821,10 +4772,6 @@ packages:
+     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
+     engines: {node: 6.* || 8.* || >= 10.*}
+ 
+-  get-east-asian-width@1.7.0:
+-    resolution: {integrity: sha512-XjH1AECxf0giL2V1aU8vKyRR2ppRUb5c0EvT7zuJTokQ74bNo52zOtghqdWIqrhUD79fo3x0WfKZdOqxF6LG1Q==}
+-    engines: {node: '>=18'}
+-
+   get-intrinsic@1.3.0:
+     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
+     engines: {node: '>= 0.4'}
+@@ -5612,10 +5559,6 @@ packages:
    safer-buffer@2.1.2:
      resolution: {integrity: sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==}
  
@@ -1718,7 +1740,26 @@ index 0b14407..425182e 100644
    scheduler@0.28.0:
      resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
  
-@@ -6004,9 +5955,6 @@ packages:
+@@ -5738,18 +5681,10 @@ packages:
+     resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
+     engines: {node: '>=8'}
+ 
+-  string-width@9.0.0:
+-    resolution: {integrity: sha512-2MOboAIRIszVGZVPA2Zqwj0ujd0o+xAZ5y2ft4OcD4kuVQ4phZxq0Sv7YTY8yaDA2CSMXch1EWTkJw+tTJZTzA==}
+-    engines: {node: '>=22'}
+-
+   strip-ansi@6.0.1:
+     resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
+     engines: {node: '>=8'}
+ 
+-  strip-ansi@7.2.0:
+-    resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
+-    engines: {node: '>=12'}
+-
+   strip-final-newline@4.0.0:
+     resolution: {integrity: sha512-aulFJcD6YK8V1G7iRB5tigAP4TsHBZZrOV8pjV++zdUwmeV8uzbY7yn6h9MswN62adStNZFuCIx4haBnRuMDaw==}
+     engines: {node: '>=18'}
+@@ -6148,9 +6083,6 @@ packages:
        utf-8-validate:
          optional: true
  
@@ -1728,7 +1769,16 @@ index 0b14407..425182e 100644
    y18n@5.0.8:
      resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
      engines: {node: '>=10'}
-@@ -9033,10 +8981,6 @@ snapshots:
+@@ -9054,8 +8986,6 @@ snapshots:
+ 
+   ansi-regex@5.0.1: {}
+ 
+-  ansi-regex@6.6.0: {}
+-
+   ansi-styles@4.3.0:
+     dependencies:
+       color-convert: 2.0.1
+@@ -9285,10 +9215,6 @@ snapshots:
  
    csstype@3.2.4: {}
  
@@ -1739,7 +1789,7 @@ index 0b14407..425182e 100644
    d3-array@3.2.5:
      dependencies:
        internmap: 2.0.3
-@@ -9188,8 +9132,6 @@ snapshots:
+@@ -9440,8 +9366,6 @@ snapshots:
      dependencies:
        eventsource-parser: 3.1.1
  
@@ -1748,7 +1798,16 @@ index 0b14407..425182e 100644
    execa@9.6.1:
      dependencies:
        '@sindresorhus/merge-streams': 4.0.0
-@@ -10115,10 +10057,6 @@ snapshots:
+@@ -9629,8 +9553,6 @@ snapshots:
+ 
+   get-caller-file@2.0.5: {}
+ 
+-  get-east-asian-width@1.7.0: {}
+-
+   get-intrinsic@1.3.0:
+     dependencies:
+       call-bind-apply-helpers: 1.0.2
+@@ -10398,10 +10320,6 @@ snapshots:
  
    safer-buffer@2.1.2: {}
  
@@ -1759,7 +1818,27 @@ index 0b14407..425182e 100644
    scheduler@0.28.0: {}
  
    secure-json-parse@4.1.1: {}
-@@ -10538,8 +10476,6 @@ snapshots:
+@@ -10530,19 +10448,10 @@ snapshots:
+       is-fullwidth-code-point: 3.0.0
+       strip-ansi: 6.0.1
+ 
+-  string-width@9.0.0:
+-    dependencies:
+-      get-east-asian-width: 1.7.0
+-      strip-ansi: 7.2.0
+-
+   strip-ansi@6.0.1:
+     dependencies:
+       ansi-regex: 5.0.1
+ 
+-  strip-ansi@7.2.0:
+-    dependencies:
+-      ansi-regex: 6.6.0
+-
+   strip-final-newline@4.0.0: {}
+ 
+   strip-json-comments@5.0.3: {}
+@@ -10830,8 +10739,6 @@ snapshots:
  
    ws@8.23.0: {}
  
@@ -1769,7 +1848,7 @@ index 0b14407..425182e 100644
  
    yallist@3.1.1: {}
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 47c725e..8bef00d 100644
+index f5959b4..dbe86dc 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -161,11 +161,5 @@ catalog:
@@ -1782,5 +1861,5 @@ index 47c725e..8bef00d 100644
 -  excelize-wasm: 0.1.4
 -  fflate: 0.8.3
 -  saxes: 6.0.0
--  string-width: 4.2.3
+-  string-width: 9.0.0
    pino: 10.4.0

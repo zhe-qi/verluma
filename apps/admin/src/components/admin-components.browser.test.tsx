@@ -5,13 +5,8 @@ import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { useForm } from '@tanstack/react-form'
-import {
-  getCoreRowModel,
-  getSortedRowModel,
-  useReactTable,
-  type ColumnDef,
-} from '@tanstack/react-table'
 import { useState, type ReactNode, type Ref } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -121,7 +116,7 @@ const departments = [
   { name: '财务部', members: 7 },
 ]
 
-const columns: ColumnDef<(typeof departments)[number]>[] = [
+const columns: AdminColumnDef<(typeof departments)[number]>[] = [
   { accessorKey: 'name', header: '部门', meta: { className: 'min-w-40' } },
   {
     accessorKey: 'members',
@@ -135,11 +130,10 @@ const columns: ColumnDef<(typeof departments)[number]>[] = [
 ]
 
 function DepartmentTable() {
-  const table = useReactTable({
+  const table = useTable({
+    features: adminTableFeatures,
     data: departments,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
   })
 
   return (

@@ -1,4 +1,4 @@
-import { COMMON_ERROR_STATUS_MAP, ORPCError, type AnyORPCError } from '@orpc/client'
+import { COMMON_ERROR_STATUSES, ORPCError, type AnyORPCError } from '@orpc/client'
 import { type WithEffectContext } from '@orpc/effect'
 import { ValidationError, type ProcedureClientInterceptor } from '@orpc/server'
 import { Cause, Context, Effect, Exit, Option } from 'effect'
@@ -21,8 +21,10 @@ import { appError, compactDefined, isAppErrorLike, type AppError } from './error
 import { CurrentActor, CurrentRequestContext, type RequestContext } from './request-context.ts'
 
 /** 传给 oRPC `RPCHandler` / `OpenAPIHandler` 的完整状态码映射表（8 业务码 + 5 设施码） */
-export const ORPC_ERROR_STATUS_MAP: Record<string, number> = { ...ALL_ERROR_STATUS_MAP }
-const COMMON_ORPC_STATUSES: Readonly<Record<string, number>> = COMMON_ERROR_STATUS_MAP
+export const ORPC_ERROR_STATUS_MAP: Record<string, number> = {
+  ...COMMON_ERROR_STATUSES,
+  ...ALL_ERROR_STATUS_MAP,
+}
 
 /** 显式标记已由 `recordAndNormalizeOrpcError` 规范化并记录宽事件的 `ORPCError`，避免拦截器重复记账 */
 const NORMALIZED_WIDE_EVENT_ERRORS = new WeakSet<ORPCError<string, ErrorData>>()
@@ -81,7 +83,7 @@ function resolveOrpcValidation(error: AnyORPCError): {
   readonly isOutputValidation: boolean
   readonly causeIssues: ErrorIssue[] | undefined
 } {
-  const status = ORPC_ERROR_STATUS_MAP[error.code] ?? COMMON_ORPC_STATUSES[error.code] ?? 500
+  const status = ORPC_ERROR_STATUS_MAP[error.code] ?? 500
   const isClientError = status >= 400 && status < 500
   const isOutputValidation = status >= 500 && error.cause instanceof ValidationError
   const causeIssues =
