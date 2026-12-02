@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
@@ -53,29 +54,35 @@ export const adminOpsContract = {
     .input(ListOpsCacheKeysInputSchema)
     .output(ListOpsCacheKeysOutputSchema),
 
-  invalidateAuthzCache: adminProcedure('ops:write')
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/ops/cache/invalidate-authz',
-        summary: '递增全局权限缓存版本号（authz:ver）一键刷新全站权限缓存',
-        tags: ['系统运维'],
-      }),
-    )
-    .output(InvalidateAuthzCacheOutputSchema),
+  invalidateAuthzCache: audited(
+    adminProcedure('ops:write')
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ops/cache/invalidate-authz',
+          summary: '递增全局权限缓存版本号（authz:ver）一键刷新全站权限缓存',
+          tags: ['系统运维'],
+        }),
+      )
+      .output(InvalidateAuthzCacheOutputSchema),
+    { resource: 'ops_cache', action: 'ops:cache_invalidate' },
+  ),
 
-  purgeCacheByPrefix: adminProcedure('ops:write')
-    .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/ops/cache/purge',
-        summary: '在受控白名单命名空间内按单键或前缀分批 UNLINK 清理缓存',
-        tags: ['系统运维'],
-      }),
-    )
-    .input(PurgeCacheByPrefixInputSchema)
-    .output(PurgeCacheByPrefixOutputSchema),
+  purgeCacheByPrefix: audited(
+    adminProcedure('ops:write')
+      .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ops/cache/purge',
+          summary: '在受控白名单命名空间内按单键或前缀分批 UNLINK 清理缓存',
+          tags: ['系统运维'],
+        }),
+      )
+      .input(PurgeCacheByPrefixInputSchema)
+      .output(PurgeCacheByPrefixOutputSchema),
+    { resource: 'ops_cache', action: 'ops:cache_purge' },
+  ),
 
   listWebhookEvents: adminProcedure('ops:read')
     .meta(
@@ -101,28 +108,34 @@ export const adminOpsContract = {
     .input(WebhookEventIdInputSchema)
     .output(WebhookEventDetailSchema),
 
-  replayWebhookEvent: adminProcedure('ops:write')
-    .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/ops/webhooks/{id}/replay',
-        summary: '对失败（failed）或滞留（received）状态的 Webhook 事件执行手工重放',
-        tags: ['系统运维'],
-      }),
-    )
-    .input(WebhookEventIdInputSchema)
-    .output(ReplayWebhookEventOutputSchema),
+  replayWebhookEvent: audited(
+    adminProcedure('ops:write')
+      .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ops/webhooks/{id}/replay',
+          summary: '对失败（failed）或滞留（received）状态的 Webhook 事件执行手工重放',
+          tags: ['系统运维'],
+        }),
+      )
+      .input(WebhookEventIdInputSchema)
+      .output(ReplayWebhookEventOutputSchema),
+    { resource: 'webhook_event', action: 'ops:webhook_replay' },
+  ),
 
-  reconcileWebhooks: adminProcedure('ops:write')
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/ops/webhooks/reconcile',
-        summary: '手工触发 Webhook 滞留与可重试失败事件的兜底补漏巡检',
-        tags: ['系统运维'],
-      }),
-    )
-    .input(ReconcileWebhooksInputSchema)
-    .output(ReconcileWebhooksOutputSchema),
+  reconcileWebhooks: audited(
+    adminProcedure('ops:write')
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ops/webhooks/reconcile',
+          summary: '手工触发 Webhook 滞留与可重试失败事件的兜底补漏巡检',
+          tags: ['系统运维'],
+        }),
+      )
+      .input(ReconcileWebhooksInputSchema)
+      .output(ReconcileWebhooksOutputSchema),
+    { resource: 'webhook_event', action: 'ops:webhook_reconcile' },
+  ),
 }

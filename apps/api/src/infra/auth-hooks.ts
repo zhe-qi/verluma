@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import type { passkey } from '@better-auth/passkey'
 import { type BetterAuthOptions, type BetterAuthPlugin } from 'better-auth'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
 import { eq, inArray, sql } from 'drizzle-orm'
@@ -9,6 +10,7 @@ import { appError } from '#shared/errors'
 import { SseHubService } from '#shared/sse-hub'
 import { UsernameSchema } from '@verluma/contract'
 import { type LoginLogEvent } from '@verluma/contract/enums'
+import type { AuditEvent } from '@verluma/db'
 import { auditLogs, loginLogs, params, users } from '@verluma/db/schema'
 
 import { AuthzService } from './authz.layer.ts'
@@ -44,7 +46,7 @@ const LOGIN_LOG_MAX_TRACE_ID = 128
 
 /** 按列上限截断可选文本，空值原样返回 */
 function truncateNullableText(value: string | null | undefined, maxLength: number): string | null {
-  if (value === null || value === undefined) {
+  if (value == null) {
     return null
   }
   return value.length > maxLength ? value.slice(0, maxLength) : value
@@ -70,11 +72,15 @@ interface LoginAuditUser {
   readonly mustChangePassword: boolean
 }
 
-const passkeyWriteActions = new Map([
+type PasskeyEndpoints = ReturnType<typeof passkey>['endpoints']
+type PasskeyPath = PasskeyEndpoints[keyof PasskeyEndpoints]['path']
+type PasskeyAction = AuditEvent<'passkey'>['action']
+
+const passkeyWriteActions = new Map<string, PasskeyAction>([
   ['/passkey/verify-registration', 'passkey:register'],
   ['/passkey/delete-passkey', 'passkey:delete'],
   ['/passkey/update-passkey', 'passkey:update'],
-])
+] satisfies [PasskeyPath, PasskeyAction][])
 const PASSKEY_MANAGEMENT_FRESH_MS = 5 * 60 * 1000
 
 const DEFAULT_LOCKOUT_SETTINGS: LockoutSettings = {
@@ -421,7 +427,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* () {
                   ctx.headers?.get('user-agent'),
                   LOGIN_LOG_MAX_USER_AGENT,
                 ),
-              }),
+              } satisfies typeof auditLogs.$inferInsert & AuditEvent<'passkey'>),
             )
             .pipe(Effect.ignore),
         )

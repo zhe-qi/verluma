@@ -138,9 +138,8 @@ export const createExportJob = Effect.fn('exports.create')(function* (
       })
 
       const dto = toExportJob(created)
-      yield* audit.record({
+      yield* audit.record('export_job', {
         action: 'export:create',
-        resourceType: 'export_job',
         resourceId: dto.id,
         afterSnapshot: dto,
       })

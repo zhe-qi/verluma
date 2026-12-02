@@ -237,9 +237,8 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
       if (!deleted) {
         return yield* appError('NOT_FOUND', { resource: '文件资源' })
       }
-      yield* audit.record({
+      yield* audit.record('resource', {
         action: 'resource:delete',
-        resourceType: 'resource',
         resourceId: id,
         beforeSnapshot: toResource(existing),
       })

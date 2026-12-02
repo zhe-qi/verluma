@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
@@ -20,15 +21,17 @@ export const adminSessionsContract = {
     .input(ListSessionsInputSchema)
     .output(ListSessionsOutputSchema),
 
-  revoke: adminProcedure('session:revoke')
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/sessions/{id}',
-        summary: '强制踢出指定在线会话并记录审计日志',
-        tags: ['安全治理'],
-      }),
-    )
-    .input(RevokeSessionInputSchema)
-    .output(RevokeSessionOutputSchema),
+  revoke: audited(
+    adminProcedure('session:revoke')
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/sessions/{id}',
+          summary: '强制踢出指定在线会话并记录审计日志',
+          tags: ['安全治理'],
+        }),
+      )
+      .input(RevokeSessionInputSchema)
+      .output(RevokeSessionOutputSchema),
+  ),
 }

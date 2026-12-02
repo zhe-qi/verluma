@@ -63,9 +63,8 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
       if (!deleted) {
         return yield* appError('NOT_FOUND', { resource: '在线会话' })
       }
-      yield* audit.record({
+      yield* audit.record('session', {
         action: 'session:revoke',
-        resourceType: 'session',
         resourceId: existing.session.id,
         beforeSnapshot: {
           userId: existing.session.userId,

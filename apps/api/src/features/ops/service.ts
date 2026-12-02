@@ -173,9 +173,8 @@ export const invalidateAuthzCache = Effect.fn('ops.invalidateAuthzCache')(functi
   const newVersion = yield* redis.bumpAuthzVersion()
   const previousVersion = newVersion - 1
 
-  yield* audit.record({
+  yield* audit.record('ops_cache', {
     action: 'ops:cache_invalidate',
-    resourceType: 'ops_cache',
     afterSnapshot: { previousVersion, newVersion },
   })
 
@@ -219,9 +218,8 @@ export const purgeCacheByPrefix = Effect.fn('ops.purgeCacheByPrefix')(function* 
     )
     .exhaustive()
 
-  yield* audit.record({
+  yield* audit.record('ops_cache', {
     action: 'ops:cache_purge',
-    resourceType: 'ops_cache',
     afterSnapshot: {
       targetPrefix: result.targetPrefix,
       deletedCount: result.deletedCount,
@@ -264,9 +262,8 @@ export const replayWebhookEvent = Effect.fn('ops.replayWebhookEvent')(function* 
   const audit = yield* AuditService
   const row = yield* webhook.replayEvent(id)
 
-  yield* audit.record({
+  yield* audit.record('webhook_event', {
     action: 'ops:webhook_replay',
-    resourceType: 'webhook_event',
     resourceId: row.id,
     afterSnapshot: {
       provider: row.provider,
@@ -307,9 +304,8 @@ export const reconcileWebhooks = Effect.fn('ops.reconcileWebhooks')(function* (
     maxAttempts: input.maxAttempts,
   })
 
-  yield* audit.record({
+  yield* audit.record('webhook_event', {
     action: 'ops:webhook_reconcile',
-    resourceType: 'webhook_event',
     afterSnapshot: {
       requeued: result.requeued,
       eventIds: [...result.eventIds],

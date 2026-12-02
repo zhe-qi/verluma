@@ -202,12 +202,7 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
       const createdId = yield* createUserRepo(input, passwordHash)
       const detail = yield* requireUserDetailById(createdId)
       const dto = toAdminUser(detail)
-      yield* audit.record({
-        action: 'user:create',
-        resourceType: 'user',
-        resourceId: dto.id,
-        afterSnapshot: dto,
-      })
+      yield* audit.record('user', { action: 'user:create', resourceId: dto.id, afterSnapshot: dto })
       return dto
     }),
   )
@@ -275,9 +270,8 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         yield* deleteUserSessionsRepo(input.id)
       }
 
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:update',
-        resourceType: 'user',
         resourceId: afterDetail.user.id,
         beforeSnapshot: toAdminUser(beforeDetail),
         afterSnapshot: toAdminUser(afterDetail),
@@ -319,9 +313,8 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
       yield* replaceUserRolesRepo(input.id, input.roleIds)
       const after = yield* requireUserDetailById(input.id)
       const nextDto = toAdminUser(after)
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:assign-roles',
-        resourceType: 'user',
         resourceId: nextDto.id,
         beforeSnapshot: { roleIds: before.roleBindings.map((r) => r.roleId) },
         afterSnapshot: { roleIds: nextDto.roleIds },
@@ -378,9 +371,8 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
           },
         })
       }
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:reset-password',
-        resourceType: 'user',
         resourceId: detail.user.id,
         afterSnapshot: { mustChangePassword: input.mustChangePassword },
       })
@@ -437,9 +429,8 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
       yield* deleteUserSessionsRepo(detail.user.id)
       // 同步解除角色引用，避免软删除用户继续阻塞角色删除
       yield* deleteUserRolesRepo(detail.user.id)
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:delete',
-        resourceType: 'user',
         resourceId: detail.user.id,
         beforeSnapshot: toAdminUser(detail),
       })
@@ -518,9 +509,8 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
       if (input.status === 'disabled') {
         yield* deleteUsersSessionsRepo(updatedIds)
       }
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:batch-status',
-        resourceType: 'user',
         afterSnapshot: { ids: updatedIds, status: input.status },
       })
       yield* db.onAfterCommit(
@@ -608,9 +598,8 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
       yield* deleteUsersSessionsRepo(deletedIds)
       yield* deleteUsersRolesRepo(deletedIds)
 
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'user:batch-delete',
-        resourceType: 'user',
         afterSnapshot: { ids: deletedIds },
       })
       yield* db.onAfterCommit(

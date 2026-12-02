@@ -158,6 +158,17 @@ import { ${Pascal}TransitionInputSchema, ${Pascal}TransitionOutputSchema } from 
 
 const ${camel}TransitionErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 
+/**
+ * ${label}管理端契约。
+ *
+ * 骨架示例尚未落库，这里刻意不包裹 audited(...)：libs/db/src/audit-event.ts 会对全部声明的审计资源
+ * 做 Drizzle 表名编译断言，无表骨架直接加 audited 会让 --wire 编译失败。
+ *
+ * 建表并接入审计后，再把会产生审计的写路由用 #core/audit 的 audited(...) 包裹：
+ * - 规则复数资源可省略 resource；多表/不规则复数主资源显式传 resource，例如 { resource: 'dict_type' }；
+ * - 已发布路由改名时显式固定旧 action，保持历史审计记录可筛选，例如 { action: 'user:assign-roles' }。
+ * 随后在 service.ts 调用 AuditService.record(...)，无需再手工登记 DB 层审计动作表。
+ */
 export const admin${Pascal}Contract = {
   transition: adminProcedure(${quote(permission)})
     .errors(${camel}TransitionErrors)
@@ -454,7 +465,7 @@ ${wiring.routerKeyLine}
 1. 在 \`libs/db/src/schema/\` 用 \`baseColumns\` 定义表并导出；
 2. 执行 \`pnpm --filter @verluma/db db:generate\` 生成迁移；
 3. 为 \`repo.ts\` 补充 Drizzle 查询；状态跃迁用条件原子 SQL；
-4. 在 \`service.ts\` 接入 \`AuditService\` 与 \`db.withTransaction\`；
+4. 建表并接入审计后：在契约 \`admin.ts\` 用 \`#core/audit\` 的 \`audited(...)\` 包裹会产生审计的写路由（不规则复数或跨表主资源显式传 \`resource\`，已发布路由改名时显式固定旧 \`action\`），再在 \`service.ts\` 调用 \`AuditService.record(...)\`，无需再手工登记 DB 层审计动作表；
 5. 运行 \`pnpm check\` 与 \`pnpm --filter @verluma/db db:check-ddl\`。
 `,
 )

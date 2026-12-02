@@ -148,9 +148,8 @@ export const createNotice = Effect.fn('notices.create')(function* (input: Create
       yield* assertTargetsExist(input.targetScope, targets)
       const created = yield* createNoticeRepo(input, targets, user.id)
       const dto = toNotice(created)
-      yield* audit.record({
+      yield* audit.record('notice', {
         action: 'notice:create',
-        resourceType: 'notice',
         resourceId: dto.id,
         afterSnapshot: dto,
       })
@@ -212,9 +211,8 @@ export const updateNotice = Effect.fn('notices.update')(function* (input: Update
         publisherName: before.publisherName,
         readCount: before.readCount,
       })
-      yield* audit.record({
+      yield* audit.record('notice', {
         action: 'notice:update',
-        resourceType: 'notice',
         resourceId: dto.id,
         beforeSnapshot: toNotice(before),
         afterSnapshot: dto,
@@ -243,9 +241,8 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
           }),
         )
         .exhaustive()
-      yield* audit.record({
+      yield* audit.record('notice', {
         action: 'notice:publish',
-        resourceType: 'notice',
         resourceId: dto.id,
         afterSnapshot: dto,
       })
@@ -274,9 +271,8 @@ export const revokeNotice = Effect.fn('notices.revoke')(function* (id: string) {
           }),
         )
         .exhaustive()
-      yield* audit.record({
+      yield* audit.record('notice', {
         action: 'notice:revoke',
-        resourceType: 'notice',
         resourceId: dto.id,
         afterSnapshot: dto,
       })
@@ -308,9 +304,8 @@ export const removeNotice = Effect.fn('notices.remove')(function* (id: string) {
           }),
         )
         .exhaustive()
-      yield* audit.record({
+      yield* audit.record('notice', {
         action: 'notice:delete',
-        resourceType: 'notice',
         resourceId: id,
         beforeSnapshot: toNotice(before),
       })

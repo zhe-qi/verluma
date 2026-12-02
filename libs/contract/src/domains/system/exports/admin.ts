@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
@@ -35,19 +36,22 @@ export const adminExportsContract = {
     .input(ExportJobIdInputSchema)
     .output(ExportJobSchema),
 
-  create: adminProcedure('export:create')
-    .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/exports',
-        summary: '发起异步 UTF-8 BOM CSV 导出任务（由 Hatchet 后台生成并写入私有 S3）',
-        tags: ['数据导出'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateExportJobInputSchema)
-    .output(ExportJobSchema),
+  create: audited(
+    adminProcedure('export:create')
+      .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/exports',
+          summary: '发起异步 UTF-8 BOM CSV 导出任务（由 Hatchet 后台生成并写入私有 S3）',
+          tags: ['数据导出'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateExportJobInputSchema)
+      .output(ExportJobSchema),
+    { resource: 'export_job' },
+  ),
 
   presignDownload: adminProcedure('export:read')
     .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))

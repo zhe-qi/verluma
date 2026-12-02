@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
@@ -44,45 +45,54 @@ export const adminDictsContract = {
     .input(DictTypeIdInputSchema)
     .output(DictTypeSchema),
 
-  create: adminProcedure('dict:write')
-    .errors(dictWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/dicts',
-        summary: '新增字典类型',
-        tags: ['字典管理'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateDictTypeInputSchema)
-    .output(DictTypeSchema),
+  create: audited(
+    adminProcedure('dict:write')
+      .errors(dictWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/dicts',
+          summary: '新增字典类型',
+          tags: ['字典管理'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateDictTypeInputSchema)
+      .output(DictTypeSchema),
+    { resource: 'dict_type' },
+  ),
 
-  update: adminProcedure('dict:write')
-    .errors(dictWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/dicts/{id}',
-        summary: '局部更新字典类型',
-        tags: ['字典管理'],
-      }),
-    )
-    .input(UpdateDictTypeInputSchema)
-    .output(DictTypeSchema),
+  update: audited(
+    adminProcedure('dict:write')
+      .errors(dictWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'PATCH',
+          path: '/dicts/{id}',
+          summary: '局部更新字典类型',
+          tags: ['字典管理'],
+        }),
+      )
+      .input(UpdateDictTypeInputSchema)
+      .output(DictTypeSchema),
+    { resource: 'dict_type' },
+  ),
 
-  remove: adminProcedure('dict:write')
-    .errors(dictRemoveErrors)
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/dicts/{id}',
-        summary: '删除字典类型',
-        tags: ['字典管理'],
-      }),
-    )
-    .input(DictTypeIdInputSchema)
-    .output(DeleteResultSchema),
+  remove: audited(
+    adminProcedure('dict:write')
+      .errors(dictRemoveErrors)
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/dicts/{id}',
+          summary: '删除字典类型',
+          tags: ['字典管理'],
+        }),
+      )
+      .input(DictTypeIdInputSchema)
+      .output(DeleteResultSchema),
+    { resource: 'dict_type' },
+  ),
 
   listItems: adminProcedure('dict:read')
     .meta(
@@ -96,43 +106,52 @@ export const adminDictsContract = {
     .input(ListDictItemsInputSchema)
     .output(ListDictItemsOutputSchema),
 
-  createItem: adminProcedure('dict:write')
-    .errors(dictWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/dicts/{dictTypeId}/items',
-        summary: '新增字典项',
-        tags: ['字典管理'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateDictItemInputSchema)
-    .output(DictItemSchema),
+  createItem: audited(
+    adminProcedure('dict:write')
+      .errors(dictWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/dicts/{dictTypeId}/items',
+          summary: '新增字典项',
+          tags: ['字典管理'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateDictItemInputSchema)
+      .output(DictItemSchema),
+    { resource: 'dict_item' },
+  ),
 
-  updateItem: adminProcedure('dict:write')
-    .errors(dictWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/dicts/items/{id}',
-        summary: '局部更新字典项',
-        tags: ['字典管理'],
-      }),
-    )
-    .input(UpdateDictItemInputSchema)
-    .output(DictItemSchema),
+  updateItem: audited(
+    adminProcedure('dict:write')
+      .errors(dictWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'PATCH',
+          path: '/dicts/items/{id}',
+          summary: '局部更新字典项',
+          tags: ['字典管理'],
+        }),
+      )
+      .input(UpdateDictItemInputSchema)
+      .output(DictItemSchema),
+    { resource: 'dict_item' },
+  ),
 
-  removeItem: adminProcedure('dict:write')
-    .errors(dictRemoveErrors)
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/dicts/items/{id}',
-        summary: '删除字典项',
-        tags: ['字典管理'],
-      }),
-    )
-    .input(DictTypeIdInputSchema)
-    .output(DeleteResultSchema),
+  removeItem: audited(
+    adminProcedure('dict:write')
+      .errors(dictRemoveErrors)
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/dicts/items/{id}',
+          summary: '删除字典项',
+          tags: ['字典管理'],
+        }),
+      )
+      .input(DictTypeIdInputSchema)
+      .output(DeleteResultSchema),
+    { resource: 'dict_item' },
+  ),
 }

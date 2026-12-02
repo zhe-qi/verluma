@@ -31,6 +31,8 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import {
   ALL_PERMISSIONS,
   OPENAPI_CONTRACT_SCOPES,
+  adminContract,
+  collectAuditedRoutes,
   contractRoute,
   createOffsetQuerySchema,
   publicProcedure,
@@ -587,7 +589,11 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       // 6. 管理端文档使用实际 RPC 路径、请求格式和响应格式
       const adminSpecRes = await app.inject({ method: 'GET', url: '/spec/admin.json' })
       expect(adminSpecRes.statusCode).toBe(200)
-      expect(adminSpecRes.json()).toMatchObject({
+      const adminSpec = adminSpecRes.json()
+      for (const { route } of collectAuditedRoutes(adminContract)) {
+        expect(adminSpec.paths).toHaveProperty([`/admin/${route.replace('.', '/')}`, 'post'])
+      }
+      expect(adminSpec).toMatchObject({
         openapi: '3.1.0',
         servers: [{ url: '/api/rpc' }],
         components: {

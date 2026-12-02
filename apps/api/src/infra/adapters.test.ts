@@ -1,13 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { afterAll, beforeAll, expectTypeOf } from 'vitest'
 
 import { CurrentRequestContext } from '#shared/request-context'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
 
-import { AuditService } from './audit.layer.ts'
+import { AuditService, type AuditLogInput } from './audit.layer.ts'
 import { AuthService } from './auth.layer.ts'
 import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
@@ -18,6 +18,27 @@ import { StorageService } from './storage.layer.ts'
 
 describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
   let harness: PgliteTestHarness
+
+  it.effect('审计按首参限定动作，测试桩记录完整资源和动作', () =>
+    Effect.gen(function* () {
+      const entries: AuditLogInput[] = []
+      const audit = yield* AuditService.pipe(Effect.provide(AuditService.layerStub(entries)))
+      yield* audit.record('user', { action: 'auth:change-password' })
+      yield* audit.record('user', { action: 'user:reset-password' })
+      assert.deepStrictEqual(entries, [
+        { resourceType: 'user', action: 'auth:change-password' },
+        { resourceType: 'user', action: 'user:reset-password' },
+      ])
+      type RoleArgs = Parameters<typeof audit.record<'role'>>
+      expectTypeOf<['role', { action: 'role:list' }]>().not.toExtend<RoleArgs>()
+      expectTypeOf<['role', { action: 'role:updaet' }]>().not.toExtend<RoleArgs>()
+      expectTypeOf<['role', { action: 'user:reset-password' }]>().not.toExtend<RoleArgs>()
+      expectTypeOf<['role', 'user']>().not.toExtend<Parameters<typeof audit.record>[0]>()
+      expectTypeOf(audit.record<'role' | 'user'>)
+        .parameter(1)
+        .toBeNever()
+    }),
+  )
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
@@ -188,9 +209,8 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
       yield* harness.runInRollbackTx(() =>
         Effect.gen(function* () {
           yield* Effect.provideService(
-            audit.record({
-              action: 'dict:write',
-              resourceType: 'dict',
+            audit.record('dict_type', {
+              action: 'dict:create',
               resourceId: 'd1',
               afterSnapshot: { code: 'order_status' },
             }),

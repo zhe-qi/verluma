@@ -108,7 +108,7 @@ type CsvCell = string | number | boolean | bigint | null | undefined
  * RFC 4180 的引号包裹与换行拼接交由 `csv-stringify/sync` 完成。
  */
 function neutralizeCsvFormula(raw: CsvCell): string {
-  const str = raw === null || raw === undefined ? '' : String(raw)
+  const str = raw == null ? '' : String(raw)
   return /^[\t\r\n ]*[=+\-@]/.test(str) ? `'${str}` : str
 }
 

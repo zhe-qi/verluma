@@ -13,7 +13,7 @@ index e7082c0..479c04e 100644
  
 @@ -62,7 +62,7 @@ Every backend feature slice is split into four files with strict dependency boun
  - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
- - **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by `db:check-ddl` and Squawk. A session lock serializes deployments, and the per-file runner sets lock and statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
+ - **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by Squawk (`db:check-ddl`), using Drizzle's official migrator wrapped with a session advisory lock and lock/statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
  
 -### 3. 15 Built-in System Domains (End-to-End)
 +### 3. 13 Built-in System Domains (End-to-End)
@@ -411,10 +411,10 @@ diff --git a/apps/api/src/composition/routers.ts b/apps/api/src/composition/rout
 index c641ee8..7a761b3 100644
 --- a/apps/api/src/composition/routers.ts
 +++ b/apps/api/src/composition/routers.ts
-@@ -9,8 +9,6 @@ import {
-   dictsClientRouter,
-   dictsPublicRouter,
- } from '#features/dicts/index'
+@@ -5,8 +5,6 @@
+ import { dashboardAdminRouter } from '#features/dashboard/index'
+ import { departmentsAdminRouter } from '#features/departments/index'
+ import { dictsAdminRouter, dictsClientRouter, dictsPublicRouter } from '#features/dicts/index'
 -import { exportsAdminRouter } from '#features/exports/index'
 -import { importsAdminRouter } from '#features/imports/index'
  import { noticesAdminRouter } from '#features/notices/index'
@@ -471,7 +471,7 @@ index a8af4b9..7df8f45 100644
 -  EXPORT_RECONCILE_TASK,
 -  buildUtf8BomCsv,
 -  createExportHatchetTasks,
--} from './system/exports/index.ts'
+-} from './exports/index.ts'
 -
  const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
  const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
@@ -530,7 +530,7 @@ index 52bd314..dc66915 100644
  import { StorageService } from '#infra/storage.layer'
  import {
    CurrentActor,
-@@ -26,32 +25,15 @@ import {
+@@ -26,28 +25,15 @@ import {
    auditLogs,
    departments,
    loginLogs,
@@ -544,23 +544,19 @@ index 52bd314..dc66915 100644
 -import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 +import { seedDatabase } from '@verluma/db/seed'
  
- import { cleanupExpiredLogs, listLoginLogs } from './system/audit-logs/service.ts'
- import { changePassword, updateProfile } from './system/auth/service.ts'
- import { listDepartments, updateDepartment } from './system/departments/service.ts'
--import { createExportJob, executeExportCsvJob } from './system/exports/service.ts'
--import { USER_IMPORT_HEADERS } from './system/imports/logic.ts'
--import { createImportSourceTicketRepo } from './system/imports/repo.ts'
+ import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
+ import { changePassword, updateProfile } from './auth/service.ts'
+ import { listDepartments, updateDepartment } from './departments/service.ts'
+-import { createExportJob, executeExportCsvJob } from './exports/service.ts'
+-import { USER_IMPORT_HEADERS } from './imports/logic.ts'
+-import { createImportSourceTicketRepo } from './imports/repo.ts'
 -import {
 -  createImportJob,
 -  downloadImportTemplate,
 -  executeImportJob,
 -  presignImportErrorReportDownload,
--} from './system/imports/service.ts'
--import {
--  listResources,
--  presignResourceDownload,
--  removeResource,
--} from './system/resources/service.ts'
+-} from './imports/service.ts'
+-import { listResources, presignResourceDownload, removeResource } from './resources/service.ts'
  import {
    assignRoleMembers,
    createRole,
@@ -699,15 +695,6 @@ index 66f72f2..3355cf7 100644
  } as const
  
  /** 终端渠道中文名映射，顺序与契约枚举保持一致。 */
-@@ -79,8 +79,6 @@ const MODULE_LABELS: Readonly<Record<string, string>> = {
-   notice: '系统公告',
-   notification: '站内信',
-   resource: '资源文件',
--  export: '数据导出',
--  import: '数据导入',
-   session: '会话管理',
-   webhook_event: '回调事件',
-   ops_cache: '缓存运维',
 @@ -150,7 +148,7 @@ interface ActiveUsersAggregate {
  }
  
@@ -1373,25 +1360,6 @@ index e7d5745..1c23987 100644
    type LoginLogEvent,
    type LoginLogStatus,
    type NoticeStatus,
-@@ -200,18 +199,6 @@ const AUDIT_TEMPLATES = [
-     before: null,
-     after: { visibility: 'private', sizeKb: 384 },
-   },
--  {
--    resourceType: 'export',
--    action: 'export:create',
--    before: null,
--    after: { format: 'csv', jobType: 'audit_logs' },
--  },
--  {
--    resourceType: 'import',
--    action: 'import:create',
--    before: null,
--    after: { jobType: 'users', rows: 45 },
--  },
-   {
-     resourceType: 'session',
-     action: 'session:revoke',
 @@ -248,13 +235,10 @@ const WEIGHTED_AUDIT_INDICES = [
    6, // notice
    7,

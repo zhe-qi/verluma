@@ -67,7 +67,7 @@ function readErrorMessage(errors: readonly unknown[]): string | undefined {
   ) {
     return first.message
   }
-  return first === null || first === undefined ? undefined : m.form_validation_failed()
+  return first == null ? undefined : m.form_validation_failed()
 }
 
 function useClearServerError(field: AnyFieldApi): void {

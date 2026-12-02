@@ -354,9 +354,8 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
       })
 
       const dto = toImportJob(created)
-      yield* audit.record({
+      yield* audit.record('import_job', {
         action: 'import:create',
-        resourceType: 'import_job',
         resourceId: dto.id,
         afterSnapshot: dto,
       })

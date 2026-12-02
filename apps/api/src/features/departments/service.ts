@@ -135,9 +135,8 @@ export const createDepartment = Effect.fn('departments.create')(function* (
       const ancestors = buildChildAncestors(parentDepartment)
       const created = yield* createDepartmentRepo(input, ancestors, user.id)
       const dto = toDepartment(created)
-      yield* audit.record({
+      yield* audit.record('department', {
         action: 'department:create',
-        resourceType: 'department',
         resourceId: dto.id,
         afterSnapshot: dto,
       })
@@ -165,9 +164,8 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
         return yield* appError('NOT_FOUND', { resource: '组织部门' })
       }
       const dto = toDepartment(updated)
-      yield* audit.record({
+      yield* audit.record('department', {
         action: 'department:update',
-        resourceType: 'department',
         resourceId: dto.id,
         beforeSnapshot: toDepartment(before),
         afterSnapshot: dto,
@@ -204,9 +202,8 @@ export const removeDepartment = Effect.fn('departments.remove')(function* (id: s
         )
         .exhaustive()
 
-      yield* audit.record({
+      yield* audit.record('department', {
         action: 'department:delete',
-        resourceType: 'department',
         resourceId: id,
         beforeSnapshot: toDepartment(before),
       })

@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
@@ -84,16 +85,18 @@ export const adminResourcesContract = {
     .input(PresignDownloadInputSchema)
     .output(PresignDownloadOutputSchema),
 
-  remove: adminProcedure('resource:write')
-    .errors(resourceRemoveErrors)
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/resources/{id}',
-        summary: '删除文件资源记录及对应存储对象',
-        tags: ['文件资源'],
-      }),
-    )
-    .input(ResourceIdInputSchema)
-    .output(DeleteResultSchema),
+  remove: audited(
+    adminProcedure('resource:write')
+      .errors(resourceRemoveErrors)
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/resources/{id}',
+          summary: '删除文件资源记录及对应存储对象',
+          tags: ['文件资源'],
+        }),
+      )
+      .input(ResourceIdInputSchema)
+      .output(DeleteResultSchema),
+  ),
 }

@@ -116,7 +116,11 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
         const db = yield* DbService
         const events = yield* db.use((d) =>
           d
-            .select({ action: auditLogs.action, resourceId: auditLogs.resourceId })
+            .select({
+              action: auditLogs.action,
+              resourceType: auditLogs.resourceType,
+              resourceId: auditLogs.resourceId,
+            })
             .from(auditLogs)
             .where(
               inArray(auditLogs.resourceId, [actor.id, department.id, draft.id, removable.id]),
@@ -124,12 +128,12 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
         )
         assert.isNotEmpty(query.mock.calls, '计数器应捕获审计验证查询')
         assert.includeDeepMembers(events, [
-          { action: 'auth:update-profile', resourceId: actor.id },
-          { action: 'department:create', resourceId: department.id },
-          { action: 'department:update', resourceId: department.id },
-          { action: 'notice:create', resourceId: draft.id },
-          { action: 'notice:update', resourceId: draft.id },
-          { action: 'param:delete', resourceId: removable.id },
+          { action: 'auth:update-profile', resourceType: 'user', resourceId: actor.id },
+          { action: 'department:create', resourceType: 'department', resourceId: department.id },
+          { action: 'department:update', resourceType: 'department', resourceId: department.id },
+          { action: 'notice:create', resourceType: 'notice', resourceId: draft.id },
+          { action: 'notice:update', resourceType: 'notice', resourceId: draft.id },
+          { action: 'param:delete', resourceType: 'param', resourceId: removable.id },
         ])
       }).pipe(Effect.scoped),
     )

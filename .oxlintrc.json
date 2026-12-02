@@ -43,7 +43,7 @@
     "no-unused-vars": "error",
     "no-var": "error",
     "prefer-const": "error",
-    "eqeqeq": ["error", "always"],
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
     "curly": ["error", "all"],
     "object-shorthand": "error",
     "no-else-return": "error",

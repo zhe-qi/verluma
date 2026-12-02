@@ -109,9 +109,8 @@ export const createParam = Effect.fn('params.create')(function* (input: CreatePa
     Effect.gen(function* () {
       const created = yield* createParamRepo(input, user.id)
       const dto = toParam(created)
-      yield* audit.record({
+      yield* audit.record('param', {
         action: 'param:create',
-        resourceType: 'param',
         resourceId: dto.id,
         afterSnapshot: sanitizeParamSnapshot(dto),
       })
@@ -147,9 +146,8 @@ export const updateParam = Effect.fn('params.update')(function* (input: UpdatePa
         })
       }
       const afterDto = toParam(yield* updateParamRepo(input, user.id))
-      yield* audit.record({
+      yield* audit.record('param', {
         action: 'param:update',
-        resourceType: 'param',
         resourceId: afterDto.id,
         beforeSnapshot: sanitizeParamSnapshot(toParam(before)),
         afterSnapshot: sanitizeParamSnapshot(afterDto),
@@ -176,9 +174,8 @@ export const removeParam = Effect.fn('params.remove')(function* (id: string) {
           }),
         )
         .exhaustive()
-      yield* audit.record({
+      yield* audit.record('param', {
         action: 'param:delete',
-        resourceType: 'param',
         resourceId: id,
         beforeSnapshot: sanitizeParamSnapshot(toParam(before)),
       })

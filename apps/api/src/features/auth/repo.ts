@@ -156,7 +156,7 @@ export const deleteUserSessionsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const whereClause =
-    keepSessionId === undefined || keepSessionId === null
+    keepSessionId == null
       ? eq(sessions.userId, userId)
       : and(eq(sessions.userId, userId), ne(sessions.id, keepSessionId))
   return yield* db.use((d) => d.delete(sessions).where(whereClause).returning({ id: sessions.id }))

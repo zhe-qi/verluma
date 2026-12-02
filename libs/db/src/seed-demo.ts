@@ -11,6 +11,7 @@ import {
   type WebhookEventStatus,
 } from '@verluma/contract'
 
+import type { AuditEvent } from './audit-event.ts'
 import { instantToDate } from './columns.ts'
 import * as schema from './schema/index.ts'
 
@@ -177,8 +178,8 @@ const AUDIT_TEMPLATES = [
     after: { sortOrder: 1 },
   },
   {
-    resourceType: 'dict',
-    action: 'dict:write',
+    resourceType: 'dict_item',
+    action: 'dict:item-update',
     before: { label: '待启用' },
     after: { label: '已启用' },
   },
@@ -196,22 +197,24 @@ const AUDIT_TEMPLATES = [
   },
   {
     resourceType: 'resource',
-    action: 'resource:upload',
-    before: null,
-    after: { visibility: 'private', sizeKb: 384 },
+    action: 'resource:delete',
+    before: { visibility: 'private', sizeKb: 384 },
+    after: null,
   },
+  // #region template:import-export
   {
-    resourceType: 'export',
+    resourceType: 'export_job',
     action: 'export:create',
     before: null,
     after: { format: 'csv', jobType: 'audit_logs' },
   },
   {
-    resourceType: 'import',
+    resourceType: 'import_job',
     action: 'import:create',
     before: null,
     after: { jobType: 'users', rows: 45 },
   },
+  // #endregion template:import-export
   {
     resourceType: 'session',
     action: 'session:revoke',
@@ -219,12 +222,15 @@ const AUDIT_TEMPLATES = [
     after: { active: false },
   },
   {
-    resourceType: 'ops',
+    resourceType: 'ops_cache',
     action: 'ops:cache_invalidate',
     before: { authzVer: 3 },
     after: { authzVer: 4 },
   },
-] as const
+] as const satisfies readonly (AuditEvent & {
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+})[]
 
 /** 按业务真实权重选择审计模块，确保热门模块 Top 5 呈现清晰的阶梯分布 */
 const WEIGHTED_AUDIT_INDICES = [
@@ -505,7 +511,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
           ipAddress: pick(OFFICE_IPS, rng),
           userAgent: pick(USER_AGENT_POOL, rng),
           beforeSnapshot: tpl.before,
-          afterSnapshot: { ...tpl.after, seq: auditSeq },
+          afterSnapshot: tpl.after && { ...tpl.after, seq: auditSeq },
           createdAt: Temporal.Instant.fromEpochMilliseconds(eventMs),
         })
       }

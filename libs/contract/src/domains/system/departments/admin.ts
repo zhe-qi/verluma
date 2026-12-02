@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
@@ -41,43 +42,49 @@ export const adminDepartmentsContract = {
     .input(ListDepartmentLevelInputSchema)
     .output(ListDepartmentLevelOutputSchema),
 
-  create: adminProcedure('department:write')
-    .errors(departmentWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/departments',
-        summary: '新增组织部门',
-        tags: ['组织架构'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateDepartmentInputSchema)
-    .output(DepartmentSchema),
+  create: audited(
+    adminProcedure('department:write')
+      .errors(departmentWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/departments',
+          summary: '新增组织部门',
+          tags: ['组织架构'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateDepartmentInputSchema)
+      .output(DepartmentSchema),
+  ),
 
-  update: adminProcedure('department:write')
-    .errors(departmentWriteErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/departments/{id}',
-        summary: '局部更新组织部门信息',
-        tags: ['组织架构'],
-      }),
-    )
-    .input(UpdateDepartmentInputSchema)
-    .output(DepartmentSchema),
+  update: audited(
+    adminProcedure('department:write')
+      .errors(departmentWriteErrors)
+      .meta(
+        contractRoute({
+          method: 'PATCH',
+          path: '/departments/{id}',
+          summary: '局部更新组织部门信息',
+          tags: ['组织架构'],
+        }),
+      )
+      .input(UpdateDepartmentInputSchema)
+      .output(DepartmentSchema),
+  ),
 
-  remove: adminProcedure('department:write')
-    .errors(departmentRemoveErrors)
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/departments/{id}',
-        summary: '软删除组织部门（存在子部门或成员时拒绝删除）',
-        tags: ['组织架构'],
-      }),
-    )
-    .input(DepartmentIdInputSchema)
-    .output(DeleteResultSchema),
+  remove: audited(
+    adminProcedure('department:write')
+      .errors(departmentRemoveErrors)
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/departments/{id}',
+          summary: '软删除组织部门（存在子部门或成员时拒绝删除）',
+          tags: ['组织架构'],
+        }),
+      )
+      .input(DepartmentIdInputSchema)
+      .output(DeleteResultSchema),
+  ),
 }

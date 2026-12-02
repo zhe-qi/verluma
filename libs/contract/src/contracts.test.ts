@@ -1,19 +1,39 @@
-import { ProcedureContract, type AnyProcedureContract } from '@orpc/contract'
-import { describe, expect, it } from 'vitest'
+import {
+  ProcedureContract,
+  type AnyProcedureContract,
+  type ContractRouterClient,
+} from '@orpc/contract'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 
+import { adminContract } from './admin.ts'
+import {
+  audited,
+  collectAuditedRoutes,
+  getAuditMeta,
+  NON_ROUTE_AUDIT_EVENTS,
+  type AuditedRouteEvent,
+  type DeriveAuditedRouteEvent,
+} from './core/audit.ts'
 import { contractRoute, getAccessMeta, getOpenAPIMeta, scopedProcedure } from './core/meta.ts'
 import { LoginLogSchema, ListLoginLogsInputSchema } from './domains/system/audit-logs/schema.ts'
 import {
+  type CreateDictItemInputSchema,
+  type DictItem,
   UpdateDictItemInputSchema,
   UpdateDictTypeInputSchema,
 } from './domains/system/dicts/schema.ts'
+import type { InvalidateAuthzCacheOutput } from './domains/system/ops/schema.ts'
 import { UpdateParamInputSchema } from './domains/system/params/schema.ts'
 import {
   PresignDownloadInputSchema,
   PresignUploadInputSchema,
 } from './domains/system/resources/schema.ts'
-import { CreateRoleInputSchema, UpdateRoleInputSchema } from './domains/system/roles/schema.ts'
+import {
+  CreateRoleInputSchema,
+  type Role,
+  UpdateRoleInputSchema,
+} from './domains/system/roles/schema.ts'
 import { AssignUserRolesInputSchema, CreateUserInputSchema } from './domains/system/users/schema.ts'
 import { CONTRACT_SCOPE_ENTRIES } from './registry.ts'
 
@@ -175,6 +195,196 @@ describe('contract routers & purity invariants', () => {
       id,
       disposition: 'attachment',
     })
+  })
+})
+
+describe('管理端契约审计', () => {
+  it('管理端审计路由和非路由事件保留历史键与资源归属', () => {
+    const expected = [
+      { route: 'auth.changePassword', resourceType: 'user', action: 'auth:change-password' },
+      { route: 'auth.updateProfile', resourceType: 'user', action: 'auth:update-profile' },
+      { route: 'departments.create', resourceType: 'department', action: 'department:create' },
+      { route: 'departments.remove', resourceType: 'department', action: 'department:delete' },
+      { route: 'departments.update', resourceType: 'department', action: 'department:update' },
+      { route: 'dicts.create', resourceType: 'dict_type', action: 'dict:create' },
+      { route: 'dicts.createItem', resourceType: 'dict_item', action: 'dict:item-create' },
+      { route: 'dicts.remove', resourceType: 'dict_type', action: 'dict:delete' },
+      { route: 'dicts.removeItem', resourceType: 'dict_item', action: 'dict:item-delete' },
+      { route: 'dicts.update', resourceType: 'dict_type', action: 'dict:update' },
+      { route: 'dicts.updateItem', resourceType: 'dict_item', action: 'dict:item-update' },
+      // #region template:import-export
+      { route: 'exports.create', resourceType: 'export_job', action: 'export:create' },
+      { route: 'imports.create', resourceType: 'import_job', action: 'import:create' },
+      // #endregion template:import-export
+      { route: 'notices.create', resourceType: 'notice', action: 'notice:create' },
+      { route: 'notices.publish', resourceType: 'notice', action: 'notice:publish' },
+      { route: 'notices.remove', resourceType: 'notice', action: 'notice:delete' },
+      { route: 'notices.revoke', resourceType: 'notice', action: 'notice:revoke' },
+      { route: 'notices.update', resourceType: 'notice', action: 'notice:update' },
+      {
+        route: 'ops.invalidateAuthzCache',
+        resourceType: 'ops_cache',
+        action: 'ops:cache_invalidate',
+      },
+      { route: 'ops.purgeCacheByPrefix', resourceType: 'ops_cache', action: 'ops:cache_purge' },
+      {
+        route: 'ops.reconcileWebhooks',
+        resourceType: 'webhook_event',
+        action: 'ops:webhook_reconcile',
+      },
+      {
+        route: 'ops.replayWebhookEvent',
+        resourceType: 'webhook_event',
+        action: 'ops:webhook_replay',
+      },
+      { route: 'params.create', resourceType: 'param', action: 'param:create' },
+      { route: 'params.remove', resourceType: 'param', action: 'param:delete' },
+      { route: 'params.update', resourceType: 'param', action: 'param:update' },
+      { route: 'resources.remove', resourceType: 'resource', action: 'resource:delete' },
+      { route: 'roles.assignMembers', resourceType: 'role', action: 'role:assign-members' },
+      { route: 'roles.create', resourceType: 'role', action: 'role:create' },
+      { route: 'roles.remove', resourceType: 'role', action: 'role:delete' },
+      { route: 'roles.removeMembers', resourceType: 'role', action: 'role:remove-members' },
+      { route: 'roles.update', resourceType: 'role', action: 'role:update' },
+      { route: 'sessions.revoke', resourceType: 'session', action: 'session:revoke' },
+      { route: 'users.assignRoles', resourceType: 'user', action: 'user:assign-roles' },
+      { route: 'users.batchRemove', resourceType: 'user', action: 'user:batch-delete' },
+      { route: 'users.batchStatus', resourceType: 'user', action: 'user:batch-status' },
+      { route: 'users.create', resourceType: 'user', action: 'user:create' },
+      { route: 'users.remove', resourceType: 'user', action: 'user:delete' },
+      { route: 'users.resetPassword', resourceType: 'user', action: 'user:reset-password' },
+      { route: 'users.update', resourceType: 'user', action: 'user:update' },
+    ] as const
+    const nonRoute = [
+      { resourceType: 'audit_log', action: 'audit:cleanup' },
+      { resourceType: 'passkey', action: 'passkey:delete' },
+      { resourceType: 'passkey', action: 'passkey:register' },
+      { resourceType: 'passkey', action: 'passkey:update' },
+    ] as const
+    expectTypeOf<AuditedRouteEvent>().toEqualTypeOf<(typeof expected)[number]>()
+    expectTypeOf<(typeof NON_ROUTE_AUDIT_EVENTS)[number]>().toEqualTypeOf<
+      (typeof nonRoute)[number]
+    >()
+    const routes = collectAuditedRoutes(adminContract).sort((a, b) =>
+      a.route.localeCompare(b.route),
+    )
+    expect(
+      routes.map(({ route, resourceType, action }) => ({ route, resourceType, action })),
+    ).toEqual(expected)
+    for (const { method } of routes) {
+      expect(method).toBeDefined()
+      expect(method).not.toBe('GET')
+    }
+    expect(
+      NON_ROUTE_AUDIT_EVENTS.toSorted(
+        (a, b) => a.resourceType.localeCompare(b.resourceType) || a.action.localeCompare(b.action),
+      ),
+    ).toEqual(nonRoute)
+    for (const procedure of [
+      adminContract.roles.list,
+      adminContract.dicts.list,
+      adminContract.auth.me,
+    ]) {
+      expect(getAuditMeta(procedure)).toBeUndefined()
+    }
+  })
+
+  it('标记派生新实例，保留契约并在类型层封闭构造链', () => {
+    const original = scopedProcedure('admin', 'role:write').input(z.string()).output(z.boolean())
+    const marked = audited(original)
+    expect(marked).not.toBe(original)
+    expect(getAuditMeta(original)).toBeUndefined()
+    expect(getAuditMeta(marked)).toEqual({})
+    expectTypeOf<Extract<keyof typeof marked, 'meta' | 'errors' | 'input' | 'output'>>().toBeNever()
+
+    type Client = ContractRouterClient<typeof adminContract>
+    expectTypeOf<Client['roles']['create']>()
+      .parameter(0)
+      .toEqualTypeOf<z.input<typeof CreateRoleInputSchema>>()
+    expectTypeOf<Client['roles']['create']>().returns.resolves.toEqualTypeOf<Role>()
+    expectTypeOf<Client['dicts']['createItem']>()
+      .parameter(0)
+      .toEqualTypeOf<z.input<typeof CreateDictItemInputSchema>>()
+    expectTypeOf<Client['dicts']['createItem']>().returns.resolves.toEqualTypeOf<DictItem>()
+    expectTypeOf<Client['ops']['invalidateAuthzCache']>()
+      .parameter(0)
+      .toEqualTypeOf<void | undefined>()
+    expectTypeOf<
+      Client['ops']['invalidateAuthzCache']
+    >().returns.resolves.toEqualTypeOf<InvalidateAuthzCacheOutput>()
+  })
+
+  it('拒绝宽 string、空串、联合选项，冻结选项防变异并统一分词边界', () => {
+    const base = scopedProcedure('admin', 'role:write')
+      .meta(contractRoute({ method: 'POST', path: '/roles/test' }))
+      .input(z.object({}))
+      .output(z.object({}))
+
+    // 1. 选项浅拷贝并冻结：修改原对象不得污染已标记路由的元数据
+    const mutableOpts = { resource: 'role', action: 'role:historic' } as {
+      resource: 'role'
+      action: 'role:historic'
+    }
+    const frozenMarked = audited(base, mutableOpts)
+    ;(mutableOpts as { action: string }).action = 'role:mutated'
+    expect(getAuditMeta(frozenMarked)).toEqual({ resource: 'role', action: 'role:historic' })
+    expect(Object.isFrozen(getAuditMeta(frozenMarked))).toBe(true)
+
+    // 2. 运行时拒绝空串、纯空白、带首尾空白及超长覆盖键
+    expect(() => audited(base, { action: '' } as never)).toThrow(/审计选项/)
+    expect(() => audited(base, { resource: '   ' } as never)).toThrow(/审计选项/)
+    expect(() => audited(base, { action: ' role:create ' } as never)).toThrow(/审计选项/)
+    expect(() => audited(base, { action: 'a'.repeat(101) } as never)).toThrow(/审计选项/)
+
+    // 3. 编译期拒绝宽 string、空串与联合选项，同时允许显式 undefined 回退默认
+    const wideOpts = { action: 'role:historic' }
+    const unionOpts = {} as { readonly resource: 'user' } | { readonly action: 'role:historic' }
+    const rejectedCalls = [
+      // @ts-expect-error 宽 string 不得放宽整个资源的动作联合
+      () => audited(base, wideOpts),
+      // @ts-expect-error 空字符串覆盖键不得通过类型检查
+      () => audited(base, { action: '' }),
+      // @ts-expect-error 联合选项会导致静态与运行时分支漂移
+      () => audited(base, unionOpts),
+    ]
+    expect(rejectedCalls).toHaveLength(3)
+
+    const fallbackProc = audited(base, { resource: undefined })
+    type FallbackEvent = DeriveAuditedRouteEvent<'roles', 'create', typeof fallbackProc>
+    expectTypeOf<FallbackEvent>().toEqualTypeOf<{
+      readonly route: 'roles.create'
+      readonly resourceType: 'role'
+      readonly action: 'role:create'
+    }>()
+
+    // 4. 下划线与连续大写+数字边界在类型层与运行时保持一致
+    const syncProc = audited(base)
+    const xmlProc = audited(base)
+    type SyncEvent = DeriveAuditedRouteEvent<'roles', 'sync_Version', typeof syncProc>
+    type XmlEvent = DeriveAuditedRouteEvent<'dicts', 'fetchXML2ValueItem', typeof xmlProc>
+    expectTypeOf<SyncEvent>().toEqualTypeOf<{
+      readonly route: 'roles.sync_Version'
+      readonly resourceType: 'role'
+      readonly action: 'role:sync-version'
+    }>()
+    expectTypeOf<XmlEvent>().toEqualTypeOf<{
+      readonly route: 'dicts.fetchXML2ValueItem'
+      readonly resourceType: 'dict'
+      readonly action: 'dict:item-fetch-xml2-value'
+    }>()
+    expect(
+      collectAuditedRoutes({
+        roles: { sync_Version: syncProc },
+        dicts: { fetchXML2ValueItem: xmlProc },
+      }).map(({ route, resourceType, action }) => ({ route, resourceType, action })),
+    ).toEqual([
+      { route: 'roles.sync_Version', resourceType: 'role', action: 'role:sync-version' },
+      {
+        route: 'dicts.fetchXML2ValueItem',
+        resourceType: 'dict',
+        action: 'dict:item-fetch-xml2-value',
+      },
+    ])
   })
 })
 

@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
@@ -55,29 +56,35 @@ export const adminAuthContract = {
     .input(UpdateAvatarInputSchema)
     .output(UpdateAvatarOutputSchema),
 
-  updateProfile: adminProcedure('self')
-    .errors(profileUpdateErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/auth/profile',
-        summary: '更新当前登录用户的基础资料（姓名与邮箱）',
-        tags: ['认证'],
-      }),
-    )
-    .input(UpdateProfileInputSchema)
-    .output(AuthUserSchema),
+  updateProfile: audited(
+    adminProcedure('self')
+      .errors(profileUpdateErrors)
+      .meta(
+        contractRoute({
+          method: 'PATCH',
+          path: '/auth/profile',
+          summary: '更新当前登录用户的基础资料（姓名与邮箱）',
+          tags: ['认证'],
+        }),
+      )
+      .input(UpdateProfileInputSchema)
+      .output(AuthUserSchema),
+    { resource: 'user' },
+  ),
 
-  changePassword: adminProcedure('self')
-    .errors(pickOrpcErrors(['INVALID_CREDENTIALS', 'CONFLICT']))
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/auth/change-password',
-        summary: '修改当前登录用户密码并按需强制下线其他会话',
-        tags: ['认证'],
-      }),
-    )
-    .input(ChangePasswordInputSchema)
-    .output(ChangePasswordOutputSchema),
+  changePassword: audited(
+    adminProcedure('self')
+      .errors(pickOrpcErrors(['INVALID_CREDENTIALS', 'CONFLICT']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/auth/change-password',
+          summary: '修改当前登录用户密码并按需强制下线其他会话',
+          tags: ['认证'],
+        }),
+      )
+      .input(ChangePasswordInputSchema)
+      .output(ChangePasswordOutputSchema),
+    { resource: 'user' },
+  ),
 }

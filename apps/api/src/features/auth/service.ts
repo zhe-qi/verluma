@@ -98,9 +98,8 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
       if (!updated) {
         return yield* appError('UNAUTHORIZED')
       }
-      yield* audit.record({
+      yield* audit.record('user', {
         action: 'auth:update-profile',
-        resourceType: 'user',
         resourceId: actor.id,
         beforeSnapshot: before,
         afterSnapshot: { name: updated.name, email: updated.email },
@@ -180,11 +179,7 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
           )
         }
       }
-      yield* audit.record({
-        action: 'auth:change-password',
-        resourceType: 'user',
-        resourceId: actor.id,
-      })
+      yield* audit.record('user', { action: 'auth:change-password', resourceId: actor.id })
       if (Option.isSome(maybeAuthz)) {
         yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id).pipe(Effect.ignore))
       }

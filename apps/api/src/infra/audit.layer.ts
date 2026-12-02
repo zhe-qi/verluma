@@ -1,22 +1,28 @@
 import { Context, Effect, Layer } from 'effect'
+import type { IsUnion } from 'type-fest'
 
 import { type AppError } from '#shared/errors'
 import { CurrentRequestContext } from '#shared/request-context'
+import type { AuditEvent, AuditResource } from '@verluma/db'
 import { auditLogs } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
 
-export interface AuditLogInput {
-  readonly action: string
-  readonly resourceType: string
+type AuditDetails<Resource extends AuditResource> = {
+  readonly action: AuditEvent<Resource>['action']
   readonly resourceId?: string | null
   readonly beforeSnapshot?: Record<string, unknown> | null
   readonly afterSnapshot?: Record<string, unknown> | null
 }
 
+export type AuditLogInput = AuditDetails<AuditResource> & { readonly resourceType: AuditResource }
+
 export interface AuditServiceShape {
-  /** 记录关键管理操作审计日志（自动从 `CurrentRequestContext` 提取操作人、部门、IP、UA 与 traceId） */
-  readonly record: (entry: AuditLogInput) => Effect.Effect<void, AppError>
+  /** 从首参推导可选动作；动态资源先收窄，以免将其他资源的动作写入日志。 */
+  readonly record: <Resource extends AuditResource>(
+    resourceType: Resource,
+    details: IsUnion<Resource> extends true ? never : AuditDetails<NoInfer<Resource>>,
+  ) => Effect.Effect<void, AppError>
 }
 
 export class AuditService extends Context.Service<AuditService, AuditServiceShape>()(
@@ -27,7 +33,10 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
     Effect.gen(function* () {
       const db = yield* DbService
 
-      const record = Effect.fnUntraced(function* (entry: AuditLogInput) {
+      const record = Effect.fnUntraced(function* <Resource extends AuditResource>(
+        resourceType: Resource,
+        entry: AuditDetails<Resource>,
+      ) {
         const reqCtx = yield* CurrentRequestContext
         yield* db.use((d) =>
           d.insert(auditLogs).values({
@@ -35,7 +44,7 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
             actorName: reqCtx?.user?.name ?? 'system',
             departmentId: reqCtx?.user?.departmentId ?? null,
             action: entry.action,
-            resourceType: entry.resourceType,
+            resourceType,
             resourceId: entry.resourceId ?? null,
             traceId: reqCtx?.traceId ?? 'system',
             ipAddress: reqCtx?.ipAddress ?? null,
@@ -54,9 +63,9 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
     return Layer.succeed(
       AuditService,
       AuditService.of({
-        record: (entry) =>
+        record: (resourceType, entry) =>
           Effect.sync(() => {
-            sink?.push(entry)
+            sink?.push({ ...entry, resourceType })
           }),
       }),
     )

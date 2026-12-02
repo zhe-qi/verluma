@@ -123,12 +123,7 @@ export const createRole = Effect.fn('roles.create')(function* (input: CreateRole
       yield* assertActiveCustomDepartments(customDepartmentIds)
       const created = yield* createRoleRepo(input, customDepartmentIds, user.id)
       const dto = toRole(created)
-      yield* audit.record({
-        action: 'role:create',
-        resourceType: 'role',
-        resourceId: dto.id,
-        afterSnapshot: dto,
-      })
+      yield* audit.record('role', { action: 'role:create', resourceId: dto.id, afterSnapshot: dto })
       return dto
     }),
   )
@@ -212,9 +207,8 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         .with({ status: 'immutable' }, immutableRoleAuthorization)
         .with({ status: 'updated' }, (row) => Effect.succeed(toRole(row)))
         .exhaustive()
-      yield* audit.record({
+      yield* audit.record('role', {
         action: 'role:update',
-        resourceType: 'role',
         resourceId: dto.id,
         beforeSnapshot: toRole(before),
         afterSnapshot: dto,
@@ -256,9 +250,8 @@ export const removeRole = Effect.fn('roles.remove')(function* (id: string) {
       if (!(yield* softDeleteRoleRepo(id, user.id))) {
         return yield* appError('DEPENDENCY_IN_USE', { resource: '角色', dependent: '关联用户' })
       }
-      yield* audit.record({
+      yield* audit.record('role', {
         action: 'role:delete',
-        resourceType: 'role',
         resourceId: id,
         beforeSnapshot: toRole(before),
       })
@@ -375,9 +368,8 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
         )
       }
       const changedIds = yield* assignRoleMembersRepo(input.id, userIds)
-      yield* audit.record({
+      yield* audit.record('role', {
         action: 'role:assign-members',
-        resourceType: 'role',
         resourceId: role.role.id,
         afterSnapshot: { userIds },
       })
@@ -423,9 +415,8 @@ export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
       }
       yield* loadManageableUsers(actor, userIds)
       const changedIds = yield* removeRoleMembersRepo(input.id, userIds)
-      yield* audit.record({
+      yield* audit.record('role', {
         action: 'role:remove-members',
-        resourceType: 'role',
         resourceId: role.role.id,
         beforeSnapshot: { userIds },
       })

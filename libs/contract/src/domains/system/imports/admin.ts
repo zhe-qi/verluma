@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
@@ -67,19 +68,22 @@ export const adminImportsContract = {
     .input(PresignImportUploadInputSchema)
     .output(PresignImportUploadOutputSchema),
 
-  create: adminProcedure('import:create')
-    .errors(importCreateErrors)
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/imports',
-        summary: '发起异步批量导入任务（由 Hatchet 后台解析并逐行写入）',
-        tags: ['数据导入'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateImportJobInputSchema)
-    .output(ImportJobSchema),
+  create: audited(
+    adminProcedure('import:create')
+      .errors(importCreateErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/imports',
+          summary: '发起异步批量导入任务（由 Hatchet 后台解析并逐行写入）',
+          tags: ['数据导入'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateImportJobInputSchema)
+      .output(ImportJobSchema),
+    { resource: 'import_job' },
+  ),
 
   presignErrorReportDownload: adminProcedure('import:read')
     .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))

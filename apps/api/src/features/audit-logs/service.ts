@@ -115,9 +115,8 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
     const maybeAudit = yield* Effect.serviceOption(AuditService)
     if (Option.isSome(maybeAudit)) {
       yield* maybeAudit.value
-        .record({
+        .record('audit_log', {
           action: 'audit:cleanup',
-          resourceType: 'audit_log',
           afterSnapshot: {
             auditDeletedCount,
             loginDeletedCount,

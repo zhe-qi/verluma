@@ -126,7 +126,7 @@ function neutralizeFormula(value: string): string {
 }
 
 function formatCellText(value: CellValue): string {
-  if (value === null || value === undefined) {
+  if (value == null) {
     return ''
   }
   if (typeof value === 'string') {

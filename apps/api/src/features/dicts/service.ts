@@ -66,9 +66,8 @@ export const createDictType = Effect.fn('dicts.createType')(function* (input: Cr
     Effect.gen(function* () {
       const created = yield* createDictTypeRepo(input, user.id)
       const dto = toDictType(created)
-      yield* audit.record({
+      yield* audit.record('dict_type', {
         action: 'dict:create',
-        resourceType: 'dict_type',
         resourceId: dto.id,
         afterSnapshot: dto,
       })
@@ -93,9 +92,8 @@ export const updateDictType = Effect.fn('dicts.updateType')(function* (input: Up
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }
       const afterDto = toDictType(updated)
-      yield* audit.record({
+      yield* audit.record('dict_type', {
         action: 'dict:update',
-        resourceType: 'dict_type',
         resourceId: afterDto.id,
         beforeSnapshot: toDictType(before),
         afterSnapshot: afterDto,
@@ -120,9 +118,8 @@ export const removeDictType = Effect.fn('dicts.removeType')(function* (id: strin
       if (!deleted) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }
-      yield* audit.record({
+      yield* audit.record('dict_type', {
         action: 'dict:delete',
-        resourceType: 'dict_type',
         resourceId: id,
         beforeSnapshot: toDictType(before),
       })
@@ -158,9 +155,8 @@ export const createDictItem = Effect.fn('dicts.createItem')(function* (input: Cr
       }
       const created = yield* createDictItemRepo(input, user.id)
       const dto = toDictItem(created, parent.code)
-      yield* audit.record({
+      yield* audit.record('dict_item', {
         action: 'dict:item-create',
-        resourceType: 'dict_item',
         resourceId: dto.id,
         afterSnapshot: toDictItemAuditSnapshot(dto),
       })
@@ -185,9 +181,8 @@ export const updateDictItem = Effect.fn('dicts.updateItem')(function* (input: Up
         return yield* appError('NOT_FOUND', { resource: '字典项' })
       }
       const afterDto = toDictItem(updated, existing.dictCode)
-      yield* audit.record({
+      yield* audit.record('dict_item', {
         action: 'dict:item-update',
-        resourceType: 'dict_item',
         resourceId: afterDto.id,
         beforeSnapshot: toDictItemAuditSnapshot(toDictItem(existing.item, existing.dictCode)),
         afterSnapshot: toDictItemAuditSnapshot(afterDto),
@@ -212,9 +207,8 @@ export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: strin
       if (!deleted) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
       }
-      yield* audit.record({
+      yield* audit.record('dict_item', {
         action: 'dict:item-delete',
-        resourceType: 'dict_item',
         resourceId: id,
         beforeSnapshot: toDictItemAuditSnapshot(toDictItem(existing.item, existing.dictCode)),
       })

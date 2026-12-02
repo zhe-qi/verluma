@@ -1,3 +1,4 @@
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
@@ -70,43 +71,49 @@ export const adminParamsContract = {
     .input(ParamKeyInputSchema)
     .output(ParamSchema),
 
-  create: adminProcedure('param:write')
-    .errors(paramCreateErrors)
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/params',
-        summary: '新增系统参数',
-        tags: ['系统参数'],
-        successStatus: 201,
-      }),
-    )
-    .input(CreateParamInputSchema)
-    .output(ParamSchema),
+  create: audited(
+    adminProcedure('param:write')
+      .errors(paramCreateErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/params',
+          summary: '新增系统参数',
+          tags: ['系统参数'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateParamInputSchema)
+      .output(ParamSchema),
+  ),
 
-  update: adminProcedure('param:write')
-    .errors(paramUpdateErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/params/{id}',
-        summary: '局部更新系统参数',
-        tags: ['系统参数'],
-      }),
-    )
-    .input(UpdateParamInputSchema)
-    .output(ParamSchema),
+  update: audited(
+    adminProcedure('param:write')
+      .errors(paramUpdateErrors)
+      .meta(
+        contractRoute({
+          method: 'PATCH',
+          path: '/params/{id}',
+          summary: '局部更新系统参数',
+          tags: ['系统参数'],
+        }),
+      )
+      .input(UpdateParamInputSchema)
+      .output(ParamSchema),
+  ),
 
-  remove: adminProcedure('param:write')
-    .errors(paramRemoveErrors)
-    .meta(
-      contractRoute({
-        method: 'DELETE',
-        path: '/params/{id}',
-        summary: '删除系统参数',
-        tags: ['系统参数'],
-      }),
-    )
-    .input(ParamIdInputSchema)
-    .output(DeleteResultSchema),
+  remove: audited(
+    adminProcedure('param:write')
+      .errors(paramRemoveErrors)
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/params/{id}',
+          summary: '删除系统参数',
+          tags: ['系统参数'],
+        }),
+      )
+      .input(ParamIdInputSchema)
+      .output(DeleteResultSchema),
+  ),
 }
