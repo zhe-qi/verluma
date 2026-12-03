@@ -269,6 +269,123 @@ Daily development relies on the bundled `.agents/skills/`; the following externa
 
 </details>
 
+## FAQ
+
+> The answers below reflect strong personal opinions and engineering trade-offs drawn from real production experience, not the one true answer. Feel free to disagree or swap pieces out for your own use case.
+
+<details>
+<summary>Expand full Q&A (17 questions: stack choices, architecture trade-offs, AI guardrails & positioning)</summary>
+
+### Why Fastify instead of Hono?
+
+My previous template, [clhoria-template](https://github.com/zhe-qi/clhoria-template), used Hono. At the time I kept the door open for running on Bun, Deno, or edge runtimes; after a full cycle in production, I no longer care about cross-runtime portability—committing straight to the Node.js ecosystem is far more pragmatic and has a higher ceiling.
+
+On the framework itself, Hono still had friction around full Zod contract integration and server-side ergonomics, and its production plugin ecosystem is nowhere near Fastify's. Once you commit to Node.js, Fastify 5's encapsulated plugin scopes (isolating `health`, `auth`, `rpc`, and `webhook`), mature security baseline, and throughput are simply a better fit.
+
+### Why "reinvent the wheel" when Yudao, RuoYi, and Cool-Admin already exist?
+
+I'm a pragmatist too—if an existing open-source template matched what I needed and someone else maintained it for me, I would gladly use it instead of building my own.
+
+Verluma exists precisely because those mature frameworks don't match my current needs: most of them were shaped around manual CRUD workflows and database-driven configuration, whereas in an AI-assisted workflow I want a **single full-stack TypeScript contract source of truth, machine-enforced architectural guardrails, and a lean modern infrastructure stack**. Tools aren't universally good or bad—they're either a fit or they aren't. If existing frameworks work for you, keep using them; Verluma is for teams that share these constraints.
+
+### Why Effect? Is the learning curve worth it?
+
+For pure hand-written code, Effect does carry an upfront learning curve. In the **AI-assisted coding era, though, the trade-off clearly tilts in its favor**:
+
+- **Errors and dependencies live in the type system**: `Effect<A, E, R>` makes expected domain errors (`E`) and external ports (`R`) explicit at compile time, drastically reducing the chance that an AI drops a dependency or silently swallows a failure.
+- **Native hexagonal ports and testability**: `Context.Service` + `Layer` act directly as ports and adapters—real Postgres/Redis/S3 in production, `layerStub()` in tests—without bolted-on DI containers or brittle global mocks.
+- **Production runtime primitives out of the box**: topology-reverse graceful shutdown (`bootstrap(Layer)`), fiber-scoped request context (`CurrentTx`, `CurrentWideEvent`), structured concurrency, and `AbortSignal` interruption come built in.
+
+We also keep a strict **cognitive boundary**: Effect stays inside backend `service.ts` and `infra/` shells, never leaks into pure `logic.ts` functions or the React admin console, and is backed by repo-local Effect v4 rules and custom `verluma/*` lint checks to catch common AI mistakes automatically.
+
+### Why AWS Cedar instead of Casbin?
+
+`clhoria-template` used Casbin, and in practice I didn't see a good reason to carry it forward. Moving to AWS Cedar (written in Rust and evaluated locally in Node.js via `@cedar-policy/cedar-wasm`) comes down to two things:
+
+- **Contract-derived schema + static validation**: `ACTIONS` in `@verluma/contract` generates `cedar.schema.json` from a single source of truth, and CI runs `cedar validate` so policy typos or permission drift are caught before release.
+- **Room for fine-grained and row-level authorization**: beyond action-level RBAC, Cedar leaves a clean path for ABAC attribute checks, policy templates (ReBAC), and department-tree row-level data scoping without rewriting authorization later.
+
+That said, you don't have to adopt everything blindly: if you only need straightforward admin RBAC, `clhoria-template`'s authorization setup already works great for that scope—you can easily have an AI adapt or port that lighter setup instead.
+
+### What is Cap.js for? Can I use it for public C-end traffic or SMS anti-abuse?
+
+- **What Cap.js does**: it is a lightweight, self-hosted **Proof-of-Work (PoW) captcha**. The browser solves a batch of SHA-256 challenges in WASM to obtain a one-time token, which the backend consumes atomically via Redis `GETDEL` to prevent replay. It requires no third-party account, does no user tracking, adds minimal UX friction, and raises the compute cost of credential-stuffing scripts.
+- **Where to stop (important)**: **use Cap.js for low-frequency internal flows like admin sign-in only**. For public consumer-facing entry points—**especially SMS verification anti-abuse**—do not rely on PoW alone. Distributed bot farms can chew through PoW challenges cheaply and cause real financial loss; use a managed behavioral captcha and risk-control service (such as Alibaba Cloud Captcha) for those endpoints.
+
+### Why FCIS + Hexagonal Architecture instead of DDD?
+
+Classic heavyweight DDD—deep directory hierarchies, aggregates, value objects, and domain services—was largely designed **for humans to read and align mental models across large teams**. With AI coding agents, deep folder nesting and abstract indirection inflate context overhead and make it easier for the agent to produce boilerplate or drift across layers.
+
+**FCIS (Functional Core, Imperative Shell) + Hexagonal Architecture** stays clear for human readers while fitting how AI writes reliable code: every slice has the same four flat files (`logic.ts`, `service.ts`, `repo.ts`, `router.ts`); the pure functional core runs millisecond unit, property, and incremental mutation tests without a database; and every dependency boundary is enforced mechanically by `oxlint` rather than relying on code review memory.
+
+### Isn't Node.js 26 too aggressive?
+
+**Node.js 26 is already the current LTS release.**
+
+More broadly, I always recommend staying on the latest maintained release line rather than clinging to old majors—Node.js continues to disclose and patch high-severity security vulnerabilities, and staying behind often means running known CVEs in production. Node 26 LTS also gives you native `Temporal` and stable TypeScript type-stripping out of the box, cutting out polyfills and build glue.
+
+### With so many templates out there, why choose Verluma?
+
+To be upfront: I focus heavily on **AI Agent engineering**, so this template has a real technical bar and **is not aimed at complete beginners**.
+
+It was not whipped up on a whim by prompting an AI once—it is distilled from years of full-stack engineering and real production lessons carried over from my previous template. Every dependency, architectural boundary, and safety guardrail reflects real pitfalls encountered in production. Up front it saves you weeks of scaffolding and trial-and-error; later, as the codebase grows under heavy human + AI iteration, having a reliable architecture with hard boundaries pays for itself many times over.
+
+### Why are the dependencies so new (including beta / rc)? Is this production-ready?
+
+First, the facts: the vast majority of Verluma's baseline (Node 26 LTS, TypeScript 7, Effect 4, Fastify 5, Zod 4, Better Auth, Cedar WASM, React 19, etc.) is **stable GA**. Only two lines—`@orpc/*` (`2.0.0-beta.x`) and `drizzle-orm` / `drizzle-kit` (`1.0.0-rc.x`)—are explicitly tracked pre-releases documented in the [version baseline](./docs/versions.md), and every active dependency is pinned to an exact version in `pnpm-workspace.yaml`'s `catalog:`.
+
+Beta and RC releases are far past early alpha; their core APIs and runtime behavior are solid, and the repo backs them with full typechecking, unit/integration suites, and Playwright E2E checks. Conversely, assuming "older means safer" often traps teams on known bugs, security issues, and poor typing—starting on a healthy modern baseline under automated test guardrails is far less painful than a forced generational rewrite later.
+
+### Why no `sys_menu` database-driven dynamic menus?
+
+Database-driven dynamic menus aren't a best practice in the first place—declaring resources and routes in code like **Refine** does, then gating visibility and actions by permissions, is a much cleaner pattern.
+
+Page components already live in frontend code. Pushing route trees into a `sys_menu` table creates code-vs-database drift, throws away route type safety, and forces manual menu SQL migrations on every release. Keeping routes in code while the database owns roles and `Permission` actions is far simpler.
+
+### Why oRPC instead of tRPC or plain REST?
+
+I tried tRPC before—once routers and types grow complex, IDE type inference slows to a crawl, sometimes to the point where types barely load at all.
+
+Beyond that, tRPC only covers internal RPC, leaving OpenAPI and MCP to third-party plugins. With oRPC, a single Zod v4 contract natively derives `/api/rpc/*`, standard OpenAPI 3.1 REST `/api/v1/*`, and `/api/mcp` tools while keeping `admin`, `client`, and `public` exposure boundaries cleanly separated.
+
+### Why Drizzle instead of Prisma?
+
+Putting it plainly: **Prisma just doesn't feel good to use—that's it.**
+
+Drizzle stays close to real SQL without extra black-box abstractions, making conditional atomic updates, dynamic department-scope filters, and custom `pgInstant` columns straightforward.
+
+### Why Hatchet instead of BullMQ or Temporal?
+
+BullMQ lives on top of Redis with weaker persistence and workflow visibility, often forcing you to build your own dashboard; Temporal is powerful, but its operational and mental overhead is too heavy for most business apps.
+
+Hatchet stores task state directly in PostgreSQL, ships with a built-in UI, retries, and workflow orchestration, and hits the sweet spot in complexity. In local development, `HATCHET_PROVIDER=stub` lets you skip running the container altogether.
+
+### Why Better Auth instead of hand-rolled JWT, Clerk, or Auth.js?
+
+Authentication is a security minefield—password hashing, session fixation, CSRF, TOTP 2FA, Passkeys, and DBSC device binding are all easy to get subtly wrong when hand-rolling JWTs. Compared to hosted SaaS auth like Clerk, all data stays in your own database with no per-MAU billing or vendor lock-in. Paired with Drizzle `relations-v2` and `joins: true`, session lookups run in a single SQL query while supporting both browser Cookie scopes and pure Bearer API scopes.
+
+### Why so many lint rules, DDL gates, and mutation tests? Doesn't it slow down feature work?
+
+These guardrails are primarily built for **AI agents** (Harness Engineering), not to punish humans.
+
+AI writes code fast, but it also quietly leaks layers, introduces risky DDL, or writes shallow tests that always pass. Shifting those checks into `oxlint`, Squawk, `cedar validate`, and incremental mutation testing is far more reliable than relying on manual review. For day-to-day feature work, `pnpm slice --wire` handles the scaffolding so you focus on business rules rather than boilerplate.
+
+### Can this be used for consumer apps (mobile / mini-programs) or multi-tenant SaaS?
+
+Yes. Contracts are split into `admin`, `client`, and `public` scopes out of the box—`client` and `public` expose standard OpenAPI 3.1 REST (`/api/v1/*`) with Bearer authentication, ready for mobile apps, mini-programs, consumer web frontends, and third-party integrations.
+
+For multi-tenancy, the default stays clean and single-tenant instead of forcing `tenant_id` onto every table, while `DbService` already retains opt-in `SET LOCAL` and PostgreSQL RLS test infrastructure so you can turn on SaaS multi-tenancy without a rewrite.
+
+### Why Base UI instead of Ant Design or Radix UI?
+
+Ant Design is heavy and tightly coupled to its own styling system, making deep customization with AI awkward. Base UI paired with Tailwind CSS v4 and the local-source shadcn pattern keeps every component right inside the repo, highly customizable, actively maintained, and virtually black-box-free for AI edits.
+
+---
+
+> Most of the pitfalls you can think of in a typical production app have already been accounted for in the architecture and guardrails here—and for any edge cases I missed, issues and PRs from the community are always welcome.
+
+</details>
+
 ## Contributing
 
 Pushes and pull requests run secret scanning, static checks, environment and Redis regression tests, and DDL and authorization validation. A manual CI run or a `v*` tag runs the full suite, template checks, and production image builds.
