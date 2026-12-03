@@ -112,48 +112,6 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 | `repo.ts`                | 出站适配器（Driven Adapter）      | `drizzle-orm`、`@verluma/db/schema`、`#shared/scope-sql`、`DbService` | 跨切片导入其他 `repo.ts`、除 `DbService` 外的副作用端口 |
 | `router.ts` / `tasks.ts` | 入站适配器（Driving Adapter）     | `@orpc/*`、`@verluma/contract`、本切片 `service.ts`                   | 绕过 Service 访问 `repo.ts`、编排领域规则               |
 
-<details>
-<summary>为什么选择 TypeScript，而不是其他后端语言？</summary>
-
-- **全栈统一与极致的 AI 协同效率**：TypeScript 实现了前后端语言与类型系统的彻底统一，接口契约与数据模型可以直接复用，大幅降低了全栈开发的上下文切换成本。更重要的是，在 AI 辅助编程时代，TypeScript 不仅拥有最庞大的生态与语料支持，其强大的静态类型系统还能作为天然的“纠错护栏”，在编译期直接拦截 AI 生成代码中的绝大多数结构性错误，研发人效极高。
-- **客观看待“单线程”争议**：绝大多数业务系统的瓶颈在于 I/O 密集型操作（数据库查询、缓存读写、网络请求），而非纯 CPU 运算。Node.js 基于事件循环的异步非阻塞 I/O 模型，处理高并发 I/O 场景本就游刃有余；在生产环境中，通过多进程或容器多实例即可轻松吃满多核 CPU，配合原生 Worker Threads 也能妥善隔离常规的后台计算任务。
-- **平滑的性能逃生舱（Rust + napi-rs / WASM）**：选择 TypeScript 并不意味着放弃底层性能。当系统真正出现极端的 CPU 密集型热点（如复杂文件解析、加解密、图像处理等）时，完全无需为了局部瓶颈去重构整个后端技术栈——借助成熟的 napi-rs 或 WebAssembly，配合 AI 极低成本地编写独立的 Rust 模块来接管核心计算，既保留了 TypeScript 的高开发效率，又拥有接近原生的执行性能上限。
-
-</details>
-
-<details>
-<summary>为什么是模块化单体，而不是微服务？</summary>
-
-单体不是原罪，过早微服务才是。
-
-- **研发与运维心智负担更低**：在团队规模和业务边界还没逼着你多团队独立交付之前，单体天然省掉分布式事务、跨服务链路追踪和复杂的部署编排，本地调试、全局重构、线上排障都快得多。边界不靠多拆服务去守，而是靠严格的模块化约束，同样能保持清晰。
-- **微服务解决的是组织问题，不是银弹**：过早拆分，多半落进“分布式单体”的坑——分布式系统的复杂度一个没少，独立演进的红利一点没吃到。
-- **扩展路径足够平滑**：应用层保持无状态，多实例水平扩容（Horizontal Scaling），再配上缓存、消息队列和数据库读写分离，绝大多数高并发场景就够用了。哪天某个模块真的出现极端资源倾斜或独立扩缩容需求，再顺着现有清晰边界按需拆成独立服务，成本也远低于一上来就全盘微服务化。
-
-</details>
-
-<details>
-<summary>为什么选择 PostgreSQL 18，且坚持不过早分库分表？</summary>
-
-- **功能完备，减少组件拼装**：PostgreSQL 拥有极其扎实的查询优化器、严谨的 SQL 标准支持，以及 JSONB、数组、全文检索乃至 pgvector 等丰富的原生与扩展能力。很多场景下无需额外引入 MongoDB 或 Elasticsearch，就能显著降低系统架构的复杂度。再加上 PostgreSQL 18 引入的异步 I/O（AIO）、原生 UUIDv7、联合索引跳跃扫描（Skip Scan）等底层优化，现代硬件下的单机性能已经非常强悍。
-- **拒绝“教条式”过早分库分表**：许多团队习惯在项目初期就引入分库分表，这往往源于早期硬件条件下的历史惯性。一旦过早分片，系统将直接失去跨表 JOIN、外键约束和本地 ACID 事务的便利，研发与运维成本会成倍飙升。实际上，数据库的瓶颈取决于热点数据体积与读写并发，而非单纯的“行数”。在现代 NVMe SSD 与大内存环境下，合理建模和索引优化后的单机 PostgreSQL 足以稳定承载数千万乃至亿级数据。
-- **渐进式的容量演进路线**：当单表数据量真正增长到亿级（尤其是日志、订单等时序类业务）时，优先使用 PostgreSQL 原生的声明式分区表（Partitioning），即可有效解决索引膨胀、热数据缓存命中率下降、VACUUM 维护耗时以及历史冷数据归档清理等核心问题。只有当业务增长到单机物理 I/O 或写入吞吐真正触及天花板时，再按需演进至读写分离、垂直拆库或分布式集群，才是更务实的工程选择。
-
-</details>
-
-<details>
-<summary>能不能只维护一个 PostgreSQL？</summary>
-
-对中小团队来说，把 PostgreSQL、Redis、对象存储、工作流引擎拆成四套独立组件，运维面和账单都会明显变重。Verluma 在方向上认可“尽可能收敛到 PostgreSQL”，但需要说清楚当前边界：默认运行态仍是 PostgreSQL + Redis + S3 兼容存储 + Hatchet + OTLP，暂未提供开箱即用的“单 PG”preset。
-
-- **已经在 PostgreSQL 里的部分**：会话、审计、幂等、业务数据以及 Hatchet 的任务状态都落在 PostgreSQL（Hatchet Lite 复用同一实例的独立库）。开发态可用 `HATCHET_PROVIDER=stub` 跳过工作流容器，但 stub 只记录派发、不执行任务，生产环境仍要求 `real`。
-- **尚未收敛的部分**：Redis 承担鉴权缓存、版本号 `INCR`、SSE 跨实例 Pub/Sub 与分布式锁；对象存储走 S3 协议；可观测性要求 OTLP 端点。三者当前都由组合根绑定为生产实现，内存/`layerStub` 只服务于测试。
-- **可切换的边界已经留好**：`RedisService`、`StorageService`、`HatchetService` 都以 Effect Service 隔离在 `apps/api/src/infra/`，业务切片只依赖接口。真要落“单 PG 精简档”，可以在此基础上用 PG 表缓存、`LISTEN/NOTIFY`、advisory lock、大对象/本地磁盘，以及 `SKIP LOCKED` 或 pgmq 承接队列，再通过一个轻量 preset 切换组合根，而无需改动业务代码。
-
-换句话说：单 PG 在现有架构里是**成本可控的演进方向**，而非已经交付的默认形态。追求最小运维面的团队可以据此评估削减 Redis / S3 / 工作流组件的收益与代价。
-
-</details>
-
 ## 核心能力
 
 ### 1. 契约先行与分域安全边界
@@ -245,42 +203,50 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
   - 异步 Worker：`docker build --target worker -t verluma-worker .`，该镜像默认运行 Worker，仅 API 镜像使用 HTTP 健康探针
 - **管理台镜像（[apps/admin/Dockerfile](./apps/admin/Dockerfile)）**：Nginx 静态托管 SPA，可通过 `--build-arg VITE_API_BASE_URL=...` 指定独立 API 域名，或同域反代 `/api/*`。
 
-## 文档索引
-
-- **架构与规范**：[AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
-- 从 API 启动输出的 `docs` 地址打开 Scalar，在下拉菜单选择「管理端（admin）」，查看 RPC 路径、请求、响应和权限点。Scalar 仅在非生产环境开放。
-- **工程手册** [AI 工作流](./docs/ai-workflow.md) · [测试策略](./docs/testing.md) · [版本基线](./docs/versions.md)
-- **架构决策记录（ADR）**：
-  - [ADR 0001：核心架构选型基线](./docs/adr/0001-architecture-baseline.md)
-  - [ADR 0002：安全边界、数据权限 / Opt-in RLS、供应链与迁移护栏](./docs/adr/0002-security-and-migrations.md)
-  - [ADR 0003：FCIS + 六边形边界](./docs/adr/0003-fcis-hexagonal.md)
-  - [ADR 0004：管理后台前端权限体系与体验规范](./docs/adr/0004-admin-frontend-authz.md)
-
-<details>
-<summary>可选外部 Agent Skills</summary>
-
-日常开发以仓库自有 `.agents/skills/` 为主；以下外部技能适合按场景补充（详细用法见[AI 工作流](./docs/ai-workflow.md)）：
-
-- **发版前全仓安全审计（[cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)）**：日常 PR 继续走自有 `adversarial-review`；临近发版或大改认证、Cedar 鉴权、部门数据范围、Webhook、MCP/A2A 后，可在隔离沙箱内跑其六阶段覆盖账本 + 独立验证 Agent 证伪流水线，审计产物不直接提交主分支。
-- **按需单选工程辅助（[mattpocock/skills](https://github.com/mattpocock/skills)）**：不建议整仓安装或运行其 `setup` 脚本，可按需在个人全局目录单选：
-  - **`grill-me` / `grill-with-docs`**：开新业务域或复杂状态机前，顺着决策树拷问边界条件与取舍。
-  - **`handoff`**：长任务跨会话推进时，生成结构化交接上下文。
-  - **`improve-codebase-architecture`**：偶尔作为只读顾问排查模块耦合与“浅模块”（落地仍遵循 Verluma FCIS 与 Rule of Three）。
-
-</details>
-
 ## 常见问题（Q&A）
 
 > 以下内容包含较强的个人主观看法与工程取舍，源自作者在真实生产环境中的实践与判断，不代表唯一标准答案。如果你的团队或业务场景有不同诉求，按需取舍即可。
 
 <details>
-<summary>展开查看完整 Q&A（共 17 问：技术选型、架构取舍、AI 门禁与定位）</summary>
+<summary>展开查看完整 Q&A（共 21 问：语言与架构选型、框架对比、AI 门禁与定位）</summary>
 
-### 为什么选择 Fastify，而不是 Hono？
+### 为什么选择 Fastify，而不是 Hono、Elysia 或 NestJS？
 
-上一个模板 [clhoria-template](https://github.com/zhe-qi/clhoria-template) 用的就是 Hono。当时选它还留着一份“以后说不定要适配 Bun / Deno 或其他运行时”的念想；但一轮实践下来，现在已经不考虑跨运行时兼容了——服务端直接坚定押注 Node.js 生态最务实，省心且上限够高。
+- **为什么不是 Hono**：上一个模板 [clhoria-template](https://github.com/zhe-qi/clhoria-template) 用的就是 Hono。当时选它还留着一份“以后说不定要适配 Bun / Deno 或其他运行时”的念想；但一轮实践下来，现在已经不考虑跨运行时兼容了——服务端直接坚定押注 Node.js 生态最务实，省心且上限够高。回到框架本身，Hono 在接入 Zod 做完整契约校验与服务端扩展时仍有不少细节摩擦，整体生产级插件生态也不如 Fastify 成熟。上个模板还是可以用的，如果比较喜欢用hono可以接着用的。
+- **为什么不是 Elysia**：Elysia 与 Bun 原则上相对绑定，既然已经决定不押注 Bun、全面回归 Node.js，自然也就没必要选它。
+- **为什么不是 NestJS**：如果是 10 人以上团队协作的大型项目，NestJS 确实是比较稳妥的规范选择；但 Verluma 的定位本来就是服务**中小型团队（后端 10 人以下）**——说句实话，日常业务里并没有那么多真正称得上“大型”的项目。在这个体量下，NestJS 的装饰器、模块样板和 IoC 容器不仅偏重，多套一层框架抽象也会带来额外的性能损耗，而且实测下来 AI 写 NestJS 的效果并没有预想中好。更何况，NestJS 的价值很大程度上在于“缺乏架构约束时兜底一套规范”，而 Verluma 已经通过 FCIS + 六边形边界和机械门禁搭好了相对完善的架构，没必要再叠一层重型框架。
 
-回到框架本身，Hono 在接入 Zod 做完整契约校验与服务端扩展时仍有不少细节摩擦，整体生产级插件生态也不如 Fastify 成熟。既然明确跑在 Node.js 上，Fastify 5 的插件封装作用域（隔离 `health` / `auth` / `rpc` / `webhook`）、成熟的安全基线和吞吐性能，显然更契合工程需求。
+明确跑在 Node.js 上之后，Fastify 5 的插件封装作用域（隔离 `health` / `auth` / `rpc` / `webhook`）、成熟的安全基线和吞吐性能，显然更契合当前需求。
+
+### 为什么选择 TypeScript，而不是其他后端语言？
+
+- **全栈统一与极致的 AI 协同效率**：TypeScript 实现了前后端语言与类型系统的彻底统一，接口契约与数据模型可以直接复用，大幅降低了全栈开发的上下文切换成本。更重要的是，在 AI 辅助编程时代，TypeScript 不仅拥有最庞大的生态与语料支持，其强大的静态类型系统还能作为天然的“纠错护栏”，在编译期直接拦截 AI 生成代码中的绝大多数结构性错误，研发人效极高。
+- **客观看待“单线程”争议**：绝大多数业务系统的瓶颈在于 I/O 密集型操作（数据库查询、缓存读写、网络请求），而非纯 CPU 运算。Node.js 基于事件循环的异步非阻塞 I/O 模型，处理高并发 I/O 场景本就游刃有余；在生产环境中，通过多进程或容器多实例即可轻松吃满多核 CPU，配合原生 Worker Threads 也能妥善隔离常规的后台计算任务。
+- **平滑的性能逃生舱（Rust + napi-rs / WASM）**：选择 TypeScript 并不意味着放弃底层性能。当系统真正出现极端的 CPU 密集型热点（如复杂文件解析、加解密、图像处理等）时，完全无需为了局部瓶颈去重构整个后端技术栈——借助成熟的 napi-rs 或 WebAssembly，配合 AI 极低成本地编写独立的 Rust 模块来接管核心计算，既保留了 TypeScript 的高开发效率，又拥有接近原生的执行性能上限。
+
+### 为什么是模块化单体，而不是微服务？
+
+单体不是原罪，过早微服务才是。
+
+- **研发与运维心智负担更低**：在团队规模和业务边界还没逼着你多团队独立交付之前，单体天然省掉分布式事务、跨服务链路追踪和复杂的部署编排，本地调试、全局重构、线上排障都快得多。边界不靠多拆服务去守，而是靠严格的模块化约束，同样能保持清晰。
+- **微服务解决的是组织问题，不是银弹**：过早拆分，多半落进“分布式单体”的坑——分布式系统的复杂度一个没少，独立演进的红利一点没吃到。
+- **扩展路径足够平滑**：应用层保持无状态，多实例水平扩容（Horizontal Scaling），再配上缓存、消息队列和数据库读写分离，绝大多数高并发场景就够用了。哪天某个模块真的出现极端资源倾斜或独立扩缩容需求，再顺着现有清晰边界按需拆成独立服务，成本也远低于一上来就全盘微服务化。
+
+### 为什么选择 PostgreSQL 18，且坚持不过早分库分表？
+
+- **功能完备，减少组件拼装**：PostgreSQL 拥有极其扎实的查询优化器、严谨的 SQL 标准支持，以及 JSONB、数组、全文检索乃至 pgvector 等丰富的原生与扩展能力。很多场景下无需额外引入 MongoDB 或 Elasticsearch，就能显著降低系统架构的复杂度。再加上 PostgreSQL 18 引入的异步 I/O（AIO）、原生 UUIDv7、联合索引跳跃扫描（Skip Scan）等底层优化，现代硬件下的单机性能已经非常强悍。
+- **拒绝“教条式”过早分库分表**：许多团队习惯在项目初期就引入分库分表，这往往源于早期硬件条件下的历史惯性。一旦过早分片，系统将直接失去跨表 JOIN、外键约束和本地 ACID 事务的便利，研发与运维成本会成倍飙升。实际上，数据库的瓶颈取决于热点数据体积与读写并发，而非单纯的“行数”。在现代 NVMe SSD 与大内存环境下，合理建模和索引优化后的单机 PostgreSQL 足以稳定承载数千万乃至亿级数据。
+- **渐进式的容量演进路线**：当单表数据量真正增长到亿级（尤其是日志、订单等时序类业务）时，优先使用 PostgreSQL 原生的声明式分区表（Partitioning），即可有效解决索引膨胀、热数据缓存命中率下降、VACUUM 维护耗时以及历史冷数据归档清理等核心问题。只有当业务增长到单机物理 I/O 或写入吞吐真正触及天花板时，再按需演进至读写分离、垂直拆库或分布式集群，才是更务实的工程选择。
+
+### 能不能只维护一个 PostgreSQL？
+
+对中小团队来说，把 PostgreSQL、Redis、对象存储、工作流引擎拆成四套独立组件，运维面和账单都会明显变重。Verluma 在方向上认可“尽可能收敛到 PostgreSQL”，但需要说清楚当前边界：默认运行态仍是 PostgreSQL + Redis + S3 兼容存储 + Hatchet + OTLP，暂未提供开箱即用的“单 PG”preset。
+
+- **已经在 PostgreSQL 里的部分**：会话、审计、幂等、业务数据以及 Hatchet 的任务状态都落在 PostgreSQL（Hatchet Lite 复用同一实例的独立库）。开发态可用 `HATCHET_PROVIDER=stub` 跳过工作流容器，但 stub 只记录派发、不执行任务，生产环境仍要求 `real`。
+- **尚未收敛的部分**：Redis 承担鉴权缓存、版本号 `INCR`、SSE 跨实例 Pub/Sub 与分布式锁；对象存储走 S3 协议；可观测性要求 OTLP 端点。三者当前都由组合根绑定为生产实现，内存/`layerStub` 只服务于测试。
+- **可切换的边界已经留好**：`RedisService`、`StorageService`、`HatchetService` 都以 Effect Service 隔离在 `apps/api/src/infra/`，业务切片只依赖接口。真要落“单 PG 精简档”，可以在此基础上用 PG 表缓存、`LISTEN/NOTIFY`、advisory lock、大对象/本地磁盘，以及 `SKIP LOCKED` 或 pgmq 承接队列，再通过一个轻量 preset 切换组合根，而无需改动业务代码。
+
+换句话说：单 PG 在现有架构里是**成本可控的演进方向**，而非已经交付的默认形态。追求最小运维面的团队可以据此评估削减 Redis / S3 / 工作流组件的收益与代价。
 
 ### 为什么要“重复造轮子”？市面上不是已经有 Yudao、RuoYi、Cool-Admin 了吗？
 
@@ -383,6 +349,30 @@ Ant Design 偏重且强绑定自身样式与交互体系，AI 二次魔改成本
 ---
 
 > 常规生产项目里你能想到的坑，这里基本都已经提前考虑并落成了架构规范或自动门禁；真有没覆盖到的边缘场景，也欢迎社区通过 Issue / PR 提醒和补充。
+
+</details>
+
+## 文档索引
+
+- **架构与规范**：[AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
+- 从 API 启动输出的 `docs` 地址打开 Scalar，在下拉菜单选择「管理端（admin）」，查看 RPC 路径、请求、响应和权限点。Scalar 仅在非生产环境开放。
+- **工程手册** [AI 工作流](./docs/ai-workflow.md) · [测试策略](./docs/testing.md) · [版本基线](./docs/versions.md)
+- **架构决策记录（ADR）**：
+  - [ADR 0001：核心架构选型基线](./docs/adr/0001-architecture-baseline.md)
+  - [ADR 0002：安全边界、数据权限 / Opt-in RLS、供应链与迁移护栏](./docs/adr/0002-security-and-migrations.md)
+  - [ADR 0003：FCIS + 六边形边界](./docs/adr/0003-fcis-hexagonal.md)
+  - [ADR 0004：管理后台前端权限体系与体验规范](./docs/adr/0004-admin-frontend-authz.md)
+
+<details>
+<summary>可选外部 Agent Skills</summary>
+
+日常开发以仓库自有 `.agents/skills/` 为主；以下外部技能适合按场景补充（详细用法见[AI 工作流](./docs/ai-workflow.md)）：
+
+- **发版前全仓安全审计（[cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)）**：日常 PR 继续走自有 `adversarial-review`；临近发版或大改认证、Cedar 鉴权、部门数据范围、Webhook、MCP/A2A 后，可在隔离沙箱内跑其六阶段覆盖账本 + 独立验证 Agent 证伪流水线，审计产物不直接提交主分支。
+- **按需单选工程辅助（[mattpocock/skills](https://github.com/mattpocock/skills)）**：不建议整仓安装或运行其 `setup` 脚本，可按需在个人全局目录单选：
+  - **`grill-me` / `grill-with-docs`**：开新业务域或复杂状态机前，顺着决策树拷问边界条件与取舍。
+  - **`handoff`**：长任务跨会话推进时，生成结构化交接上下文。
+  - **`improve-codebase-architecture`**：偶尔作为只读顾问排查模块耦合与“浅模块”（落地仍遵循 Verluma FCIS 与 Rule of Three）。
 
 </details>
 
