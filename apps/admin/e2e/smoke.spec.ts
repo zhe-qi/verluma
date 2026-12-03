@@ -107,6 +107,11 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
         return expect(displayedValue).toBeVisible()
       }),
     )
+    if (!process.env.E2E_BASE_URL) {
+      const activities = page.getByRole('listitem').filter({ hasText: /更新字典|发布字典/ })
+      await expect(activities).toHaveCount(2)
+      await expect(activities.first()).toContainText('发布字典')
+    }
   })
 
   test('2. 黄金 CRUD 创建与 400 表单字段精准回填', async ({ page }) => {

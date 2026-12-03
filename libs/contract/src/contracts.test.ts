@@ -410,6 +410,12 @@ describe('输入边界与时间区间校验', () => {
   it('ListLoginLogsInputSchema 拒绝 startAt >= endAt，仅接受严格左闭右开区间', () => {
     expect(
       ListLoginLogsInputSchema.safeParse({
+        startAt: '2026-11-25T06:30:00.123456Z',
+        endAt: '2026-11-25T14:30:00.123457+08:00',
+      }).success,
+    ).toBe(true)
+    expect(
+      ListLoginLogsInputSchema.safeParse({
         startAt: '2026-11-25T06:30:00.000Z',
         endAt: '2026-11-25T06:30:00.000Z',
       }).success,

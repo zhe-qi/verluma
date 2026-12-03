@@ -5,6 +5,7 @@ import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
@@ -15,6 +16,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
 import { accounts, users } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
@@ -73,12 +75,25 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
     await harness.close()
   })
 
-  it('数据库中存在该用户时返回真实的数据库档案与 createdAt', async () => {
+  it('数据库中存在该用户时返回真实的数据库档案与 createdAt，并由 Cedar 统一求值权限清单', async () => {
+    const actor: AuthenticatedUser = {
+      ...makeActor(MEMBER_USER_ID),
+      roles: [
+        {
+          id: '0195b4e2-0000-7000-8000-000000000103',
+          code: 'member',
+          permissions: ['dict:read', 'resource:read'],
+        },
+      ],
+    }
     const result = await Effect.runPromise(
       getAuthMe().pipe(
-        Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
-        Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-        Effect.provide(harness.dbLayer),
+        Effect.provideService(CurrentRequestContext, {
+          ...makeRequestContext(MEMBER_USER_ID),
+          user: actor,
+        }),
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
       ),
     )
 
@@ -86,7 +101,57 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
     expect(result.user.email).toBe('member@verluma.dev')
     expect(result.user.name).toBe('研发成员')
     expect(result.user.status).toBe('active')
+    expect(result.permissions).toEqual(['dict:read', 'resource:read'])
     expect(Temporal.Instant.from(result.user.createdAt)).toBeDefined()
+  })
+
+  it('auth.me 经 Cedar 求值：超管自动获得全量权限点，且受 forbid 策略拦截的动作会同步从权限清单剔除', async () => {
+    const superAdminActor: AuthenticatedUser = {
+      ...makeActor(MEMBER_USER_ID),
+      isSuperAdmin: true,
+      dataScope: 'ALL',
+      roles: [],
+    }
+
+    const fullResult = await Effect.runPromise(
+      getAuthMe().pipe(
+        Effect.provideService(CurrentActor, superAdminActor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
+    )
+    expect(fullResult.permissions).toEqual([...ALL_PERMISSIONS])
+
+    const defaultBundle = await loadDefaultAuthzBundle()
+    const restrictedEvaluator = createAuthzEvaluator({
+      ...defaultBundle,
+      staticPolicies: {
+        ...defaultBundle.staticPolicies,
+        forbid_param_write:
+          'forbid (principal, action == Verluma::Action::"param:write", resource);',
+      },
+    })
+    const restrictedAuthzLayer = Layer.succeed(
+      AuthzService,
+      AuthzService.of({
+        evaluate: (input) => Effect.sync(() => restrictedEvaluator.isAuthorized(input)),
+        authorize: () => Effect.void,
+        evaluateAllowedActions: (...args) =>
+          Effect.sync(() => restrictedEvaluator.evaluateAllowedActions(...args)),
+        validateTemplateLinks: restrictedEvaluator.validateTemplateLinks,
+        invalidatePolicyCache: () => Effect.succeed(0),
+        invalidateUserCache: () => Effect.succeed(0),
+      }),
+    )
+
+    const restrictedResult = await Effect.runPromise(
+      getAuthMe().pipe(
+        Effect.provideService(CurrentActor, superAdminActor),
+        Effect.provide(Layer.merge(harness.dbLayer, restrictedAuthzLayer)),
+      ),
+    )
+    expect(restrictedResult.permissions).not.toContain('param:write')
+    expect(restrictedResult.permissions).toContain('param:read')
+    expect(restrictedResult.permissions.length).toBe(ALL_PERMISSIONS.length - 1)
   })
 
   it.each([

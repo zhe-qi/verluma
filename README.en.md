@@ -72,7 +72,7 @@ pnpm doctor
 pnpm dev
 ```
 
-Once both apps are running, open the [admin console](http://localhost:5173). Choose a test account under **快速填入测试账号** on the sign-in page to fill in its credentials, then sign in. The API serves the [interactive API reference](http://localhost:3000/doc).
+Once both apps are running, open the [admin console](http://localhost:5173). Choose a test account under **快速填入测试账号** on the sign-in page to fill in its credentials, then sign in. The development API starts at `APP_PORT` (default `3000`) and tries the next port if it is occupied. The admin proxy follows the selected port. The API startup banner shows the interactive API reference on its `docs` line.
 
 <details>
 <summary>Local development and schema iteration</summary>
@@ -248,7 +248,7 @@ Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters fo
 ## Documentation
 
 - **Architecture & Conventions**: [AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
-- Start the API and select **管理端（admin）** in the [Scalar API reference](http://localhost:3000/doc) to see RPC routes, request and response schemas, and permissions. Scalar is available in non-production environments.
+- Open the Scalar API reference at the `docs` URL in the API startup banner and select **管理端（admin）** to see RPC routes, request and response schemas, and permissions. Scalar is available in non-production environments.
 - **Playbooks** [AI workflow](./docs/ai-workflow.md) · [Testing](./docs/testing.md) · [Version baseline](./docs/versions.md)
 - **Architecture Decision Records (ADRs)**:
   - [ADR 0001: Core Architecture Baseline](./docs/adr/0001-architecture-baseline.md)

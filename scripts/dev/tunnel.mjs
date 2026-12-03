@@ -434,9 +434,8 @@ async function main() {
 
   const targetUrl = `http://${adminHost ?? 'localhost'}:${port}`
 
-  if (!(await probeAny(3000, '/healthz'))) {
-    console.warn('警告：未检测到后端 API（http://localhost:3000/healthz），登录与数据接口会失败。')
-    console.warn('      如 API 端口不是 3000，请确认管理台 Vite proxy 的目标地址。')
+  if (!(await probe(`${targetUrl}/api/auth/ok`))) {
+    console.warn('警告：管理台代理尚未连接到后端 API，登录与数据接口会失败。')
   }
 
   const binary = await ensureCloudflared()

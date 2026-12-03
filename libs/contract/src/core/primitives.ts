@@ -141,10 +141,29 @@ export function decimalToCents(decimal: string): Cents {
 
 /**
  * 带显式时区偏移（`Z` 或 `±HH:MM`）的 ISO-8601 时间戳字符串。
- * 传输层严格保持纯字符串，仅在后端服务与数据库适配层转换为 `Temporal.Instant`。
+ * 传输层保持纯字符串，小数秒最多 9 位，与 `Temporal.Instant` 精度一致。
  */
-export const IsoDateTimeSchema = z.iso.datetime({ offset: true })
+export const IsoDateTimeSchema = z.iso
+  .datetime({ offset: true, abort: true })
+  .regex(/^(?!.*\.\d{10})/, { error: '时间戳的小数秒最多支持 9 位', abort: true })
+  .meta({ format: 'date-time' })
 export type IsoDateTime = z.infer<typeof IsoDateTimeSchema>
+
+// 旧浏览器的 Date 只保留毫秒。让它换算整秒的时区，再加回契约中的小数秒。
+function browserEpochNanoseconds(iso: IsoDateTime): bigint {
+  const offset = iso.endsWith('Z') ? 'Z' : iso.slice(-6)
+  const wholeSecondMs = Date.parse(iso.slice(0, 19) + offset)
+  const fraction = iso.slice(20, -offset.length)
+  return BigInt(wholeSecondMs) * 1_000_000n + BigInt(fraction.padEnd(9, '0'))
+}
+
+/** 按实际时刻比较已通过 ISO 时间戳契约的字符串，保留纳秒精度。 */
+export function compareIsoDateTimes(left: IsoDateTime, right: IsoDateTime): number {
+  if (typeof Temporal !== 'undefined') {
+    return Temporal.Instant.compare(left, right)
+  }
+  return Math.sign(Number(browserEpochNanoseconds(left) - browserEpochNanoseconds(right)))
+}
 
 /**
  * ISO-8601 日历日期字符串（`YYYY-MM-DD`）。
@@ -165,9 +184,7 @@ export const IsoDateTimeRangeSchema = z
       if (range.start === undefined || range.end === undefined) {
         return true
       }
-      const startMs = Date.parse(range.start)
-      const endMs = Date.parse(range.end)
-      return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs < endMs
+      return compareIsoDateTimes(range.start, range.end) < 0
     },
     { message: '时间区间必须满足左闭右开 [start, end) 且 start 严格早于 end' },
   )

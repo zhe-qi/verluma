@@ -45,6 +45,22 @@ export const requireAuthenticatedUser: Effect.Effect<AuthenticatedUser, AppError
  *   3. 强合规场景下需要开启 service 级纵深防御。
  * - 单一职责边界：本函数只回答“该主体是否被授予该动作”，行级可见性统一由 `resolveDataScope()` 与 `assertDataScopeAccess()` 承担。
  */
+/**
+ * 将已认证主体裁剪为进入 Cedar WASM 求值器的最小切片：
+ * 行级部门可见性统一由 `resolveDataScope()` / `assertDataScopeAccess()` 承担，
+ * 避免每次动作鉴权把可见部门列表跨 JS↔WASM 边界序列化。
+ */
+export function toAuthzPrincipalSlice(user: AuthenticatedUser): AuthzPrincipalSlice {
+  return {
+    id: user.id,
+    isSuperAdmin: user.isSuperAdmin,
+    isDisabled: user.isDisabled,
+    departmentId: user.departmentId,
+    dataScope: user.dataScope,
+    roles: user.roles,
+  }
+}
+
 export function authorizeAction(
   action: Permission,
 ): Effect.Effect<AuthenticatedUser, AppError, AuthzService> {
@@ -52,18 +68,8 @@ export function authorizeAction(
     const user = yield* requireAuthenticatedUser
     const authz = yield* AuthzService
 
-    const principalSlice: AuthzPrincipalSlice = {
-      id: user.id,
-      isSuperAdmin: user.isSuperAdmin,
-      isDisabled: user.isDisabled,
-      departmentId: user.departmentId,
-      dataScope: user.dataScope,
-      visibleDepartmentIds: user.visibleDepartmentIds,
-      roles: user.roles,
-    }
-
     yield* authz.authorize({
-      principal: principalSlice,
+      principal: toAuthzPrincipalSlice(user),
       action,
       resource: GLOBAL_RESOURCE,
     })

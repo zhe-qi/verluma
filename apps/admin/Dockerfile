@@ -24,6 +24,7 @@ RUN pnpm install --frozen-lockfile
 
 COPY libs/contract libs/contract
 COPY apps/admin apps/admin
+COPY scripts/dev/api-endpoint.ts scripts/dev/api-endpoint.ts
 
 ARG VITE_API_BASE_URL=""
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL

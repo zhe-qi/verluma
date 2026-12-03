@@ -5,10 +5,12 @@ import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { hashPasswordEffect, verifyPasswordEffect } from '#shared/password'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
+import { ALL_PERMISSIONS, GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   AUTH_PROFILE_PATCH_FIELDS,
   pickProvidedPatch,
@@ -41,9 +43,13 @@ const resolveAvatarUrl = (image: string | null) =>
     .with({ kind: 'external_url' }, ({ url }) => url)
     .exhaustive()
 
-/** 获取当前登录主体档案（部门、数据范围、角色权限集合），供 `admin/client` `auth.me` 调用 */
+/**
+ * 获取当前登录主体档案（部门、数据范围、由 Cedar 统一求值的最终生效权限集合），供 `admin/client` `auth.me` 调用。
+ * 未注入 `AuthzService` 的最小测试壳按 fail-closed 返回空权限集合，避免绕过 Cedar 策略。
+ */
 export const getAuthMe = Effect.fn('auth.me')(function* () {
   const actor = yield* CurrentActor
+  const maybeAuthz = yield* Effect.serviceOption(AuthzService)
   const found = yield* findAuthProfileRepo(actor.id)
   if (!found) {
     return yield* appError('UNAUTHORIZED')
@@ -52,8 +58,15 @@ export const getAuthMe = Effect.fn('auth.me')(function* () {
     return yield* appError('ACCOUNT_DISABLED')
   }
 
+  const permissions = Option.isSome(maybeAuthz)
+    ? yield* maybeAuthz.value.evaluateAllowedActions(
+        toAuthzPrincipalSlice(actor),
+        GLOBAL_RESOURCE,
+        ALL_PERMISSIONS,
+      )
+    : []
   const avatarUrl = resolveAvatarUrl(found.user.image)
-  return toAuthMe(found, actor, avatarUrl)
+  return toAuthMe(found, actor, avatarUrl, permissions)
 })
 
 export const presignAvatarUpload = Effect.fn('auth.presignAvatarUpload')(function* (

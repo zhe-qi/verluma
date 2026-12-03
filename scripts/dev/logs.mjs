@@ -244,7 +244,7 @@ function matchesEvent(event) {
   }
   if (since) {
     try {
-      if (Temporal.Instant.from(event.timestamp).epochMilliseconds < since.epochMilliseconds) {
+      if (Temporal.Instant.compare(event.timestamp, since) < 0) {
         return false
       }
     } catch {

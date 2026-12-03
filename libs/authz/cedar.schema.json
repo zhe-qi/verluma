@@ -34,12 +34,6 @@
             "dataScope": {
               "type": "String"
             },
-            "visibleDepartmentIds": {
-              "type": "Set",
-              "element": {
-                "type": "String"
-              }
-            },
             "permissions": {
               "type": "Set",
               "element": {

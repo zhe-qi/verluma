@@ -6,8 +6,8 @@ import { type ReactNode } from 'react'
 import { type Permission } from '@verluma/contract/permissions'
 
 export interface AuthzSubject {
-  readonly isSuperAdmin: boolean
-  /** 权限动作键列表：与 `auth.me` 契约 `AuthMeOutput.permissions` 同源，统一收窄为强类型 `Permission[]`。 */
+  readonly isSuperAdmin?: boolean
+  /** 权限动作键列表：由后端 Cedar 在 `auth.me` 统一求值产出，作为前端功能权限唯一真理源。 */
   readonly permissions: readonly Permission[]
 }
 
@@ -24,7 +24,11 @@ export interface CanResult {
   readonly reason?: string
 }
 
-/** 纯函数权限判定（供路由 `beforeLoad`、侧边栏投影与组件共同复用） */
+/**
+ * 纯函数权限判定（供路由 `beforeLoad`、侧边栏投影与组件共同复用）。
+ * 严格信任后端 `auth.me` 经 Cedar 求值返回的 `permissions` 列表，不对 `isSuperAdmin` 额外开前端旁路，
+ * 确保后端全局 `forbid` 底线策略能无漂移同步到前端展示。
+ */
 export function evaluateUserPermission(
   user: AuthzSubject | null,
   permission?: Permission | readonly Permission[],
@@ -34,9 +38,6 @@ export function evaluateUserPermission(
     return false
   }
   if (!permission) {
-    return true
-  }
-  if (user.isSuperAdmin) {
     return true
   }
   const required = Array.isArray(permission) ? permission : [permission]

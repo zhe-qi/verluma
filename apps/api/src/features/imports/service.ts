@@ -12,7 +12,7 @@ import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
-import { authorizeAction, type AuthenticatedUser } from '#shared/data-scope'
+import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -415,13 +415,14 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         })
       }
 
+      const cedarPrincipal = toAuthzPrincipalSlice(principal)
       yield* authz.authorize({
-        principal,
+        principal: cedarPrincipal,
         action: 'import:create',
         resource: GLOBAL_RESOURCE,
       })
       yield* authz.authorize({
-        principal,
+        principal: cedarPrincipal,
         action: IMPORT_JOB_WRITE_PERMISSION[claimed.jobType],
         resource: GLOBAL_RESOURCE,
       })

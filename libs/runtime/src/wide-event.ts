@@ -194,6 +194,7 @@ export interface WideEventCollector {
   readonly set: (patch: WideEventPatch) => void
   readonly addField: (key: string, value: unknown) => void
   readonly addFields: (fields: Record<string, unknown>) => void
+  readonly recordCedarPolicy: (policy: string) => void
   readonly recordDbQuery: () => void
   readonly recordTxDuration: (durationMs: number) => void
   readonly recordError: (info: WideEventErrorInfo) => void
@@ -262,6 +263,19 @@ export function createWideEventCollector(seed: WideEventSeed): WideEventCollecto
     addFields(record) {
       for (const [key, value] of Object.entries(record)) {
         putField(key, value)
+      }
+    },
+    recordCedarPolicy(policy) {
+      const labels = new Set(
+        [observed.cedarPolicy, policy]
+          .filter(Boolean)
+          .join(',')
+          .split(',')
+          .map((label) => label.trim())
+          .filter(Boolean),
+      )
+      if (labels.size > 0) {
+        observed.cedarPolicy = [...labels].join(',')
       }
     },
     recordDbQuery() {
@@ -335,6 +349,10 @@ export const annotateWideEvent = Effect.fnUntraced(function* (
   if (extraFields) {
     collector.addFields(extraFields)
   }
+})
+
+export const recordWideEventCedarPolicy = Effect.fnUntraced(function* (policy: string) {
+  ;(yield* CurrentWideEvent)?.recordCedarPolicy(policy)
 })
 
 export const recordWideEventDbQuery = Effect.fnUntraced(function* () {

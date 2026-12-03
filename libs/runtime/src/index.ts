@@ -38,6 +38,7 @@ export {
   createWideEventCollector,
   formatDevWideEvent,
   formatProdWideEventJson,
+  recordWideEventCedarPolicy,
   recordWideEventDbQuery,
   recordWideEventError,
   recordWideEventTx,

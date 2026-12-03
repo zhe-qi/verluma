@@ -12,7 +12,7 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
-import { authorizeAction, type AuthenticatedUser } from '#shared/data-scope'
+import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
@@ -248,10 +248,15 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
         })
       }
 
-      yield* authz.authorize({ principal, action: 'export:create', resource: GLOBAL_RESOURCE })
+      const cedarPrincipal = toAuthzPrincipalSlice(principal)
+      yield* authz.authorize({
+        principal: cedarPrincipal,
+        action: 'export:create',
+        resource: GLOBAL_RESOURCE,
+      })
       const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[claimed.jobType]
       yield* authz.authorize({
-        principal,
+        principal: cedarPrincipal,
         action: requiredReadPerm,
         resource: GLOBAL_RESOURCE,
       })
@@ -531,10 +536,15 @@ const presignExportJobs = Effect.fnUntraced(function* (
     return yield* appError('ACCOUNT_DISABLED')
   }
   const authz = yield* AuthzService
-  yield* authz.authorize({ principal, action: 'export:read', resource: GLOBAL_RESOURCE })
+  const cedarPrincipal = toAuthzPrincipalSlice(principal)
+  yield* authz.authorize({
+    principal: cedarPrincipal,
+    action: 'export:read',
+    resource: GLOBAL_RESOURCE,
+  })
   const actions = new Set(jobs.map((job) => EXPORT_JOB_READ_PERMISSION[job.jobType]))
   for (const action of actions) {
-    yield* authz.authorize({ principal, action, resource: GLOBAL_RESOURCE })
+    yield* authz.authorize({ principal: cedarPrincipal, action, resource: GLOBAL_RESOURCE })
   }
   const scope = resolveDataScope(principal)
   for (const { job, resource } of files) {

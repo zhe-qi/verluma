@@ -11,6 +11,7 @@ import {
   createWideEventCollector,
   formatDevWideEvent,
   formatProdWideEventJson,
+  recordWideEventCedarPolicy,
   recordWideEventDbQuery,
   recordWideEventError,
   recordWideEventTx,
@@ -134,6 +135,19 @@ describe('WideEventCollector & WideEventSink', () => {
     assert.strictEqual(parsed.attributes['enduser.id'], 'u-trusted')
     assert.strictEqual(parsed.attributes.amountFen, '9007199254740993')
   })
+
+  it.effect('策略标签按首次出现的顺序记录', () =>
+    Effect.gen(function* () {
+      const event = createWideEventCollector({ kind: 'http', traceId: 'policies', startedAtMs: 0 })
+      event.recordCedarPolicy(' permit_action_global ')
+      assert.strictEqual(event.finalize(1).cedarPolicy, 'permit_action_global')
+      yield* withWideEvent(
+        event,
+        recordWideEventCedarPolicy('permit_action_global, , default_deny, default_deny'),
+      )
+      assert.strictEqual(event.finalize(2).cedarPolicy, 'permit_action_global,default_deny')
+    }),
+  )
 
   it('set 只合并显式观测到的字段，undefined 不清空种子值或先前记录', () => {
     const collector = createWideEventCollector({

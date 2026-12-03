@@ -7,6 +7,7 @@ import {
   IsoDateTimeSchema,
   NonEmptyStringSchema,
   UuidSchema,
+  compareIsoDateTimes,
 } from '#core/primitives'
 import { LoginLogEventSchema, LoginLogStatusSchema } from '#enums'
 
@@ -88,7 +89,7 @@ export const ListLoginLogsInputSchema = createOffsetQuerySchema(LOGIN_LOG_SORT_B
       if (query.startAt === undefined || query.endAt === undefined) {
         return true
       }
-      return Date.parse(query.startAt) < Date.parse(query.endAt)
+      return compareIsoDateTimes(query.startAt, query.endAt) < 0
     },
     { message: '登录日志时间区间必须满足 startAt 严格早于 endAt', path: ['startAt'] },
   )

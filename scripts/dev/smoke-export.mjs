@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
 import { setInterval } from 'node:timers/promises'
 
-const origin = new URL(process.env.APP_PUBLIC_URL ?? 'http://localhost:3000').origin
+import { resolveDevApi } from './api-endpoint.ts'
+
 const password = process.env.SMOKE_ADMIN_PASSWORD
 assert.ok(password, '请通过 SMOKE_ADMIN_PASSWORD 提供测试账号密码')
+const publicUrl = new URL(process.env.APP_PUBLIC_URL ?? 'http://localhost:3000')
+const target = ['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname)
+  ? (await resolveDevApi(publicUrl.origin)).origin
+  : publicUrl.origin
+const origin = process.env.ADMIN_ORIGIN ?? publicUrl.origin
 
-const login = await fetch(origin + '/api/auth/sign-in/username', {
+const login = await fetch(target + '/api/auth/sign-in/username', {
   method: 'POST',
   headers: { 'content-type': 'application/json', origin, 'x-captcha-token': 'stub-captcha-token' },
   body: JSON.stringify({ username: process.env.SMOKE_ADMIN_USERNAME ?? 'admin', password }),
@@ -19,7 +25,7 @@ const cookie = login.headers
 assert.ok(cookie, '登录响应缺少会话 Cookie')
 
 async function rpc(method, input) {
-  const res = await fetch(`${origin}/api/rpc/admin/exports/${method}`, {
+  const res = await fetch(`${target}/api/rpc/admin/exports/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin, cookie },
     body: JSON.stringify({ json: input }),

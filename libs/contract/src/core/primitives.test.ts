@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import {
@@ -129,6 +129,29 @@ describe('primitives', () => {
       expect(IsoDateSchema.parse('2026-11-25')).toBe('2026-11-25')
       expect(IsoDateSchema.safeParse('2026-02-30').success).toBe(false)
       expect(IsoDateSchema.safeParse('2026/11/25').success).toBe(false)
+    })
+
+    it.each([true, false])('按实际时刻比较不同偏移的纳秒边界（原生 Temporal：%s）', (native) => {
+      if (!native) {
+        vi.stubGlobal('Temporal', undefined)
+      }
+      try {
+        const start = '1969-12-31T23:59:59.999999998Z'
+        const end = '1970-01-01T07:59:59.999999999+08:00'
+        expect(IsoDateTimeRangeSchema.safeParse({ start, end }).success).toBe(true)
+        expect(IsoDateTimeRangeSchema.safeParse({ start: end, end: start }).success).toBe(false)
+        expect(
+          IsoDateTimeRangeSchema.safeParse({ start: end, end: '1970-01-01T00:00:00Z' }).success,
+        ).toBe(true)
+        expect(
+          IsoDateTimeRangeSchema.safeParse({ start: '2026-11-25T00:00:00.1234567891Z' }).success,
+        ).toBe(false)
+        expect(IsoDateTimeRangeSchema.safeParse({ start: '无效', end }).success).toBe(false)
+      } finally {
+        if (!native) {
+          vi.unstubAllGlobals()
+        }
+      }
     })
 
     it('enforces half-open [start, end) ordering on datetime and date ranges', () => {

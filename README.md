@@ -72,7 +72,7 @@ pnpm doctor
 pnpm dev
 ```
 
-打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录；API 启动后还可访问[接口文档](http://localhost:3000/doc)。开发菜单中方向键切换 Turbo 日志，`Ctrl+C` 退出；无交互终端时 `pnpm dev` 直接启动 API。
+打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录。开发 API 从 `APP_PORT`（默认 `3000`）开始尝试，端口被占用时自动递增。管理台代理会跟随实际端口，接口文档地址见 API 启动输出的 `docs` 行。开发菜单中方向键切换 Turbo 日志，`Ctrl+C` 退出；无交互终端时 `pnpm dev` 直接启动 API。
 
 <details>
 <summary>本地开发与迭代表结构</summary>
@@ -248,7 +248,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 ## 文档索引
 
 - **架构与规范**：[AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
-- API 启动后，在 [Scalar 接口文档](http://localhost:3000/doc) 的下拉菜单选择「管理端（admin）」，查看 RPC 路径、请求、响应和权限点。Scalar 仅在非生产环境开放。
+- 从 API 启动输出的 `docs` 地址打开 Scalar，在下拉菜单选择「管理端（admin）」，查看 RPC 路径、请求、响应和权限点。Scalar 仅在非生产环境开放。
 - **工程手册** [AI 工作流](./docs/ai-workflow.md) · [测试策略](./docs/testing.md) · [版本基线](./docs/versions.md)
 - **架构决策记录（ADR）**：
   - [ADR 0001：核心架构选型基线](./docs/adr/0001-architecture-baseline.md)

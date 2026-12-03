@@ -17,6 +17,16 @@ import { assertDemoSeedCliAllowed, seedDatabase, SEED_IDS } from './seed.ts'
 describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS 测试）', () => {
   const realMigrationsDir = resolve(dirname(import.meta.filename), '..', 'migrations')
 
+  it('pgInstant 读取 PostgreSQL 文本时保留微秒及历史时区偏移秒', () => {
+    const column = schema.params.createdAt
+    expect(column.mapFromDriverValue(' 1900-01-01 12:00:00.123456+00:09:21 ').toString()).toBe(
+      '1900-01-01T11:50:39.123456Z',
+    )
+    expect(column.mapFromDriverValue('2026-11-25 06:30:00.123456+08').toString()).toBe(
+      '2026-11-24T22:30:00.123456Z',
+    )
+  })
+
   it('全库每张表的物理列和所有枚举均登记到注释描述中', () => {
     const columnsByTable: Record<string, string[]> = {}
     const enumNames: string[] = []

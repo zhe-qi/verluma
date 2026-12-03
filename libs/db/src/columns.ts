@@ -4,22 +4,10 @@ import { customType, timestamp, uuid } from 'drizzle-orm/pg-core'
 import { EntityCreatedAtSchema, EntityIdSchema, EntityUpdatedAtSchema } from '@verluma/contract'
 import { extractSchemaComment } from '@verluma/db-comments'
 
-function normalizePgTimestamptz(raw: string): string {
-  // 兼容 PostgreSQL 文本输出格式（如 "2026-11-25 06:30:00.123456+00" 或 "+08"）
-  let text = raw.trim().replace(' ', 'T')
-  if (/[+-]\d{2}$/.test(text)) {
-    text = `${text}:00`
-  } else if (/[+-]\d{2}:\d{2}:\d{2}$/.test(text)) {
-    text = text.slice(0, -3)
-  }
-  return text
-}
-
 /**
  * 统一封装 PostgreSQL `timestamptz` 列：
  * - 写入时序列化为标准 ISO UTC 字符串；
- * - 读取时无论底层驱动（`postgres-js` / `PGlite`）返回文本还是被 OID 1184 转成的 `Date`，
- *   一律收口返回原生 `Temporal.Instant`，彻底堵死裸 `Date` 漏网口。
+ * - 读取文本时保留 PostgreSQL 的微秒精度，驱动返回 `Date` 时保留其毫秒精度。
  */
 export const pgInstant = customType<{
   data: Temporal.Instant
@@ -34,9 +22,9 @@ export const pgInstant = customType<{
   },
   fromDriver(value: string | Date): Temporal.Instant {
     if (value instanceof Date) {
-      return Temporal.Instant.fromEpochMilliseconds(value.getTime())
+      return value.toTemporalInstant()
     }
-    return Temporal.Instant.from(normalizePgTimestamptz(value))
+    return Temporal.Instant.from(value.trim())
   },
 })
 
@@ -64,7 +52,7 @@ export function instantToDate(instant: Temporal.Instant): Date {
 }
 
 export function dateToInstant(date: Date): Temporal.Instant {
-  return Temporal.Instant.fromEpochMilliseconds(date.getTime())
+  return date.toTemporalInstant()
 }
 
 /** PG 18 原生时间有序主键 `uuid DEFAULT uuidv7()` */

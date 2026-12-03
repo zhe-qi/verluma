@@ -141,7 +141,7 @@ async function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
-      /^(?:(?:apps|libs)\/[^/]+\/src\/.+\.(?:ts|tsx)|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
+      /^(?:(?:apps|libs)\/[^/]+\/src\/.+\.(?:ts|tsx)|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
         file,
       ),
   )

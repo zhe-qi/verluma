@@ -60,10 +60,6 @@ export function buildCedarSchemaJson(): CedarSchemaJson {
               isDisabled: { type: 'Boolean' },
               departmentId: { type: 'String' },
               dataScope: { type: 'String' },
-              visibleDepartmentIds: {
-                type: 'Set',
-                element: { type: 'String' },
-              },
               permissions: {
                 type: 'Set',
                 element: { type: 'String' },

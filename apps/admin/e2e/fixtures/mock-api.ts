@@ -32,6 +32,7 @@ const ADMIN_PROFILE = {
     'param:write',
     'session:read',
     'audit:read',
+    'ops:read',
   ],
   isSuperAdmin: true,
 }
@@ -92,7 +93,17 @@ const dashboardOverview = {
   },
   clientDistribution: { total: 2, items: [] },
   moduleActivity: { total: 5, topShare: 0, items: [] },
-  recentActivities: [],
+  recentActivities: [
+    {
+      id: 'activity-earlier',
+      kind: 'audit',
+      title: '更新字典',
+      description: '',
+      actorName: '系统超管',
+      createdAt: '2026-11-25T14:30:00.123456+08:00',
+      actionPath: null,
+    },
+  ],
 } satisfies DashboardOverviewOutput
 
 const dashboardAudit = {
@@ -115,6 +126,14 @@ const dashboardAudit = {
   clientDistribution: { ...dashboardOverview.clientDistribution, total: 200 },
   moduleActivity: { ...dashboardOverview.moduleActivity, total: 76 },
   loginSecurity: { current: 96.5, previous: 96.5 },
+  recentActivities: [
+    {
+      ...dashboardOverview.recentActivities[0],
+      id: 'activity-later',
+      title: '发布字典',
+      createdAt: '2026-11-25T06:30:00.123457Z',
+    },
+  ],
 } satisfies DashboardAuditStatsOutput
 
 const dashboardOps = {

@@ -4,8 +4,11 @@ import { createServer, type RequestListener } from 'node:http'
 import { resolve } from 'node:path'
 import process from 'node:process'
 
+import { publishDevApi } from '../../../scripts/dev/api-endpoint.ts'
 import type * as serverModule from './composition/server.ts'
+import { closeDevListeners, listenDevApi, localDevUrl } from './dev-listener.ts'
 import type * as devAppModule from './http/dev-app.ts'
+import type * as envModule from './infra/env.ts'
 import { resolveWorkspacePath } from './shared/workspace-path.ts'
 
 const restart = 'restart'
@@ -94,6 +97,7 @@ async function serve() {
     })
 
     const { runServer } = await runner.import<typeof serverModule>('/src/composition/server.ts')
+    const { parseEnv } = await runner.import<typeof envModule>('/src/infra/env.ts')
     const { createDevApp, watchDevApp } =
       await runner.import<typeof devAppModule>('/src/http/dev-app.ts')
     if (shutdownState.stopping) {
@@ -107,6 +111,29 @@ async function serve() {
       applyUpdate?.(createApp)
     }, requestRestart)
 
+    const env = parseEnv()
+    let routeRequest: RequestListener = (_req, res) => {
+      res.writeHead(503).end()
+    }
+    const createListener = () =>
+      createServer({ requestTimeout: 30_000 }, (req, res) => routeRequest(req, res)).setTimeout(
+        60_000,
+      )
+    const listener = createListener()
+    const loopback = createListener()
+    await using listeners = new AsyncDisposableStack()
+    listeners.defer(() => closeDevListeners(listener, loopback))
+    const endpoint =
+      env.APP_ROLE === 'worker'
+        ? undefined
+        : await listenDevApi(listener, loopback, env.APP_HOST, env.APP_PORT)
+    if (endpoint && endpoint.port !== env.APP_PORT) {
+      vite.config.logger.info(`[API] 端口 ${env.APP_PORT} 已占用，使用 ${endpoint.origin}`)
+      process.env.APP_PORT = String(endpoint.port)
+      for (const key of ['APP_PUBLIC_URL', 'BETTER_AUTH_URL'] as const) {
+        process.env[key] = localDevUrl(env[key], env.APP_PORT, endpoint.port, env.APP_HOST)
+      }
+    }
     await runServer(
       async (options) => {
         const openApp = async (createApp: typeof createDevApp) => {
@@ -138,13 +165,12 @@ async function serve() {
 
         const initialApp = latestApp
         let current = await openApp(initialApp)
-        const listener = createServer({ requestTimeout: 30_000 }, (req, res) =>
-          current.route(req, res),
-        )
-        listener.setTimeout(60_000)
         try {
-          listener.listen(options.env.APP_PORT, options.env.APP_HOST)
-          await once(listener, 'listening')
+          routeRequest = (req, res) => current.route(req, res)
+          if (endpoint) {
+            // 先撤下代理地址，再关闭监听器，避免停机期间凭证被转发给接手端口的程序。
+            listeners.defer(await publishDevApi(endpoint.origin))
+          }
         } catch (error) {
           await current.close()
           throw error
@@ -181,9 +207,7 @@ async function serve() {
 
         return async () => {
           shutdownState.stopping = true
-          const closed = new Promise<void>((resolve, reject) => {
-            listener.close((error) => (error ? reject(error) : resolve()))
-          })
+          const closed = listeners.disposeAsync()
           await updates
           await Promise.all([closed, current.close(), ...retiring])
         }

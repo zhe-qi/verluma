@@ -20,6 +20,7 @@ import { makeAuthHooks, authRequestContext, BETTER_AUTH_CLIENT_IP_HEADER } from 
 import { DbService } from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
 import { isProduction, type AppEnv } from './env.ts'
+import { parseSessionExpiry } from './session-expiry.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
@@ -106,9 +107,7 @@ function stripCookieHeader(headers: Headers): Headers {
  * 严格规范化 Better Auth 会话响应：关键字段（`sessionId`、`userId`、`expiresAt`）任一缺失或非法
  * 一律判定为无效会话返回 `null`，严禁用空字符串占位导致后续按会话踢人或审计记录失真。
  */
-function normalizeSessionResult(
-  raw: unknown,
-): (AuthSessionRecord & { deviceBound: boolean }) | null {
+function normalizeSessionResult(raw: unknown) {
   if (!raw || typeof raw !== 'object') {
     return null
   }
@@ -135,16 +134,7 @@ function normalizeSessionResult(
     return null
   }
 
-  let expiresAt: string | null = null
-  if (obj.session.expiresAt instanceof Date) {
-    const ms = obj.session.expiresAt.getTime()
-    if (Number.isFinite(ms)) {
-      expiresAt = Temporal.Instant.fromEpochMilliseconds(ms).toString()
-    }
-  } else if (typeof obj.session.expiresAt === 'string' && obj.session.expiresAt.trim().length > 0) {
-    expiresAt = obj.session.expiresAt
-  }
-
+  const expiresAt = parseSessionExpiry(obj.session.expiresAt)
   if (expiresAt === null) {
     return null
   }
@@ -415,19 +405,22 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             return null
           }
           // 先验设备凭证，再沿用 Better Auth 的滑动续期，避免单凭旧主 Cookie 延长会话。
-          const expiresAt = Temporal.Instant.from(session.expiresAt)
           const refreshAfter = (SESSION_LIFETIME_SECONDS - SESSION_UPDATE_AGE_SECONDS) * 1000
           const current =
             (onCookies || headers.has('authorization')) &&
-            expiresAt.epochMilliseconds - refreshAfter <= clock.currentTimeMillisUnsafe()
+            session.expiresAt.epochMilliseconds - refreshAfter <= clock.currentTimeMillisUnsafe()
               ? yield* loadSession(headers, false, onCookies)
               : session
           if (!current || current.sessionId !== session.sessionId) {
             return null
           }
-          return access.grantExpiresAt !== undefined
-            ? { ...current, deviceGrantExpiresAt: access.grantExpiresAt }
-            : current
+          return {
+            ...current,
+            expiresAt: current.expiresAt.toString(),
+            ...(access.grantExpiresAt !== undefined && {
+              deviceGrantExpiresAt: access.grantExpiresAt,
+            }),
+          }
         })
 
         async function handleAuth(

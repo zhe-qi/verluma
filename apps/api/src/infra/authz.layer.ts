@@ -8,7 +8,7 @@ import {
   type AuthzEvaluationInput,
   type AuthzEvaluator,
 } from '@verluma/authz'
-import { annotateWideEvent } from '@verluma/runtime'
+import { annotateWideEvent, recordWideEventCedarPolicy } from '@verluma/runtime'
 
 import { RedisService } from './redis.layer.ts'
 
@@ -57,10 +57,10 @@ export class AuthzService extends Context.Service<AuthzService, AuthzServiceShap
       const authorize = Effect.fnUntraced(function* (input: AuthzEvaluationInput) {
         const decision = yield* evaluate(input)
         const policyLabel = decision.reason.length > 0 ? decision.reason.join(',') : 'default_deny'
-        yield* annotateWideEvent(
-          { cedarPolicy: policyLabel },
-          decision.errors.length > 0 ? { cedarErrors: decision.errors } : undefined,
-        )
+        yield* recordWideEventCedarPolicy(policyLabel)
+        if (decision.errors.length > 0) {
+          yield* annotateWideEvent({}, { cedarErrors: decision.errors })
+        }
 
         if (!decision.allowed) {
           return yield* appError(

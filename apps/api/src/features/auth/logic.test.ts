@@ -85,4 +85,32 @@ describe('auth toAuthMe 纯函数核心', () => {
     expect(result.permissions).toEqual([])
     expect(result.isSuperAdmin).toBe(true)
   })
+
+  it('显式传入 Cedar 求值后的权限清单时，覆盖原始角色权限拼接结果', () => {
+    const result = toAuthMe(
+      {
+        user: {
+          id: 'user-3',
+          email: 'admin@verluma.dev',
+          username: 'admin',
+          name: '超管',
+          image: null,
+          status: 'active',
+          mustChangePassword: false,
+          twoFactorEnabled: false,
+          createdAt: AT,
+        },
+        department: null,
+      },
+      {
+        dataScope: 'ALL',
+        isSuperAdmin: true,
+        roles: [{ code: 'member', permissions: ['dict:read'] }],
+      },
+      null,
+      ['dict:read', 'param:read'],
+    )
+
+    expect(result.permissions).toEqual(['dict:read', 'param:read'])
+  })
 })

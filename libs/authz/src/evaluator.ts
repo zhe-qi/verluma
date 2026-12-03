@@ -20,8 +20,6 @@ export interface AuthzPrincipalSlice {
   readonly isDisabled?: boolean
   readonly departmentId?: string | null
   readonly dataScope: DataScopeType
-  /** 由部门树预先展开的可见部门 ID 列表（仅 DEPT_ONLY / DEPT_AND_CHILDREN 使用） */
-  readonly visibleDepartmentIds?: readonly string[]
   /**
    * 角色切片：实体 uid 必须用不可变主键 `id`（UUIDv7），
    * `code` 仅作为可读属性，严禁进策略作用域（Cedar 安全要求：禁止可变标识符）。
@@ -264,7 +262,6 @@ function buildSliceEntities(
       isDisabled: principal.isDisabled ?? false,
       departmentId: principal.departmentId ?? '',
       dataScope: principal.dataScope,
-      visibleDepartmentIds: [...(principal.visibleDepartmentIds ?? [])],
       permissions: [...effectivePermissions],
     },
     parents: [...uniqueRoleIds].map((roleId) => ({

@@ -4,6 +4,7 @@ import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fa
 
 import { type AuthServiceShape } from '#infra/auth.layer'
 import { DbService } from '#infra/db.layer'
+import { parseSessionExpiry } from '#infra/session-expiry'
 import { loadSseAccountState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import {
@@ -34,15 +35,6 @@ const HEARTBEAT_INTERVAL_MS = 15_000
 export const MAX_SSE_WRITABLE_LENGTH_BYTES = 256 * 1024
 /** JS 32 位有符号整数定时器上限（2^31 - 1 ms，约 24.85 天），超限需分段接力定时避免立即触发 */
 const MAX_SET_TIMEOUT_MS = 2_147_483_647
-
-function parseExpiresAtMs(expiresAt: string): number | null {
-  try {
-    return Temporal.Instant.from(expiresAt).epochMilliseconds
-  } catch {
-    const parsed = Date.parse(expiresAt)
-    return Number.isFinite(parsed) ? parsed : null
-  }
-}
 
 function isClientDisconnected(
   sse: NonNullable<FastifyReply['sse']>,
@@ -100,10 +92,10 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
     }
     wideEvent?.set({ userId: session.userId })
     const clock = Context.get(baseContext, Clock.Clock)
-    const initialExpiry = parseExpiresAtMs(session.expiresAt)
+    const initialExpiry = parseSessionExpiry(session.expiresAt)?.epochMilliseconds
     const deviceGrantExpiresAt = session.deviceGrantExpiresAt ?? Number.POSITIVE_INFINITY
     if (
-      initialExpiry === null ||
+      initialExpiry === undefined ||
       Math.min(initialExpiry, deviceGrantExpiresAt) <= clock.currentTimeMillisUnsafe()
     ) {
       return reject('UNAUTHORIZED')
@@ -123,8 +115,8 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       ) {
         return 'UNAUTHORIZED' as const
       }
-      const expiry = parseExpiresAtMs(current.expiresAt)
-      if (expiry === null) {
+      const expiry = parseSessionExpiry(current.expiresAt)?.epochMilliseconds
+      if (expiry === undefined) {
         return 'UNAUTHORIZED' as const
       }
       expiresAtMs = expiry

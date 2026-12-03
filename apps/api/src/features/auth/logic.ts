@@ -73,12 +73,14 @@ export function toAuthUser(
 
 /**
  * 纯函数核心：跨表聚合读模型 + 已认证主体 → `auth.me` 契约 DTO。
- * 统一处理 `image → avatarUrl`、`createdAt` 时间序列化、部门摘要、角色编码与权限点去重。
+ * 统一处理 `image → avatarUrl`、`createdAt` 时间序列化、部门摘要、角色编码与最终生效权限点；
+ * 当壳层传入 Cedar 求值结果 `evaluatedPermissions` 时直接以其为单一真理源。
  */
 export function toAuthMe(
   profile: AuthMeProfileSource,
   actor: AuthMeActorSource,
   avatarUrl: string | null = profile.user.image ?? null,
+  evaluatedPermissions?: readonly AuthMeOutput['permissions'][number][],
 ): AuthMeOutput {
   return {
     user: toAuthUser(profile.user, avatarUrl),
@@ -91,7 +93,10 @@ export function toAuthMe(
       : null,
     dataScope: actor.dataScope,
     roles: actor.roles.map((role) => role.code),
-    permissions: [...new Set(actor.roles.flatMap((role) => [...role.permissions]))],
+    permissions:
+      evaluatedPermissions !== undefined
+        ? [...evaluatedPermissions]
+        : [...new Set(actor.roles.flatMap((role) => [...role.permissions]))],
     isSuperAdmin: actor.isSuperAdmin,
   }
 }

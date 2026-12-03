@@ -19,7 +19,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { RotateCw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 
-import type { DashboardRange } from '@verluma/contract'
+import { compareIsoDateTimes, type DashboardRange } from '@verluma/contract'
 
 const RANGE_OPTIONS: ReadonlyArray<{ readonly value: DashboardRange; readonly label: string }> = [
   { value: '7d', label: m.dashboard_last_7_days() },
@@ -97,9 +97,7 @@ export function Dashboard() {
   const recentActivities = [...activitiesById.values()]
     .sort(
       (left, right) =>
-        // 时间戳均为 UTC，去掉末尾 Z 后可比较不同长度的小数秒。
-        right.createdAt.slice(0, -1).localeCompare(left.createdAt.slice(0, -1)) ||
-        left.id.localeCompare(right.id),
+        compareIsoDateTimes(right.createdAt, left.createdAt) || left.id.localeCompare(right.id),
     )
     .slice(0, 10)
   const isLoading =

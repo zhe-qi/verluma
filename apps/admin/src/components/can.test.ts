@@ -17,10 +17,13 @@ describe('evaluateUserPermission', () => {
     expect(evaluateUserPermission(subject)).toBe(true)
   })
 
-  it('超级管理员直通任意权限点', () => {
-    const superAdmin: AuthzSubject = { isSuperAdmin: true, permissions: [] }
-    expect(evaluateUserPermission(superAdmin, 'role:write')).toBe(true)
-    expect(evaluateUserPermission(superAdmin, ['dict:read', 'role:write'], 'all')).toBe(true)
+  it('严格消费后端 Cedar 求值返回的 permissions，即使超管标记为 true 也不在前端绕过缺失权限', () => {
+    const restrictedSuperAdmin: AuthzSubject = { isSuperAdmin: true, permissions: ['dict:read'] }
+    expect(evaluateUserPermission(restrictedSuperAdmin, 'dict:read')).toBe(true)
+    expect(evaluateUserPermission(restrictedSuperAdmin, 'role:write')).toBe(false)
+    expect(evaluateUserPermission(restrictedSuperAdmin, ['dict:read', 'role:write'], 'all')).toBe(
+      false,
+    )
   })
 
   it('空权限数组按无条件放行', () => {

@@ -138,7 +138,18 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
           resource: { id: 'd1', resourceType: 'dict' },
         }),
       )
-      assert.strictEqual(wideEvent.finalize(1_010).cedarPolicy, 'permit_super_admin')
+      const denial = yield* withWideEvent(
+        wideEvent,
+        Effect.flip(
+          authz.authorize({
+            principal: { id: 'u1', isSuperAdmin: false, dataScope: 'ALL', roles: [] },
+            action: 'dict:write',
+            resource: { id: 'd1', resourceType: 'dict' },
+          }),
+        ),
+      )
+      assert.strictEqual(denial.code, 'FORBIDDEN')
+      assert.strictEqual(wideEvent.finalize(1_010).cedarPolicy, 'permit_super_admin,default_deny')
       assert.strictEqual(yield* authz.invalidatePolicyCache(), 1)
 
       // 2. Cap.js 官方 PoW 闭环：签发 -> 求解 -> 兑换一次性 token -> 核销 -> 二次重放拦截
