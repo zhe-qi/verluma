@@ -12,6 +12,7 @@ import { DbService } from '#infra/db.layer'
 import { type AppError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { ListDepartmentsInputSchema, ListDepartmentsOutputSchema } from '@verluma/contract'
 import { departments } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -72,26 +73,33 @@ describe('组织部门服务', () => {
     await harness.close()
   })
 
-  it.effect('同路径同排序号的搜索结果能逐页取全，末页没有续查游标', () =>
+  it.effect('相同历史长路径和排序号的部门可逐页取全，末页没有续查游标', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
+          const legacyPath = Array.from({ length: 28 }, () => '/' + randomUUID()).join('')
           yield* db.use((d) =>
             d.insert(departments).values(
               ['A', 'B', 'C', 'D'].map((suffix) => ({
                 code: `PAGE_${suffix}`,
                 name: '分页样本',
-                ancestors: '/',
+                ancestors: legacyPath,
                 sortOrder: 7,
               })),
             ),
           )
           const keyword = '分页样本'
           const first = yield* listDepartments({ keyword, limit: 2 })
+          assert.isTrue(ListDepartmentsOutputSchema.safeParse(first).success)
           assert.lengthOf(first.items, 2)
           assert.isDefined(first.nextCursor)
-          const last = yield* listDepartments({ keyword, limit: 2, cursor: first.nextCursor })
+          const nextPage = ListDepartmentsInputSchema.parse({
+            keyword,
+            limit: 2,
+            cursor: first.nextCursor,
+          })
+          const last = yield* listDepartments(nextPage)
           assert.lengthOf(last.items, 2)
           assert.isUndefined(last.nextCursor)
           const all = yield* listDepartments({ keyword })
@@ -188,6 +196,23 @@ describe('组织部门服务', () => {
       .from(departments)
       .where(eq(departments.parentId, parentId))
     expect(children).toHaveLength(0)
+  })
+
+  it('第 28 个祖先使路径超出契约时，创建失败且不会留下子部门', async () => {
+    const db = drizzle({ client: harness.pg })
+    const [parent] = await db
+      .insert(departments)
+      .values({
+        code: 'PATH_LIMIT',
+        name: '边界部门',
+        ancestors: Array.from({ length: 27 }, () => '/' + randomUUID()).join(''),
+      })
+      .returning()
+    const exit = await runCreateDepartment(harness, parent!.id)
+    expect(extractErrorCode(exit)).toBe('UNPROCESSABLE_ENTITY')
+    expect(
+      await db.select().from(departments).where(eq(departments.parentId, parent!.id)),
+    ).toHaveLength(0)
   })
 
   it('事务内父部门查询实际使用 FOR SHARE 行锁', async () => {

@@ -17,7 +17,11 @@ import { InboxService } from '../infra/inbox.layer.ts'
 import { buildOtelLayer } from '../infra/otel.layer.ts'
 import { RedisService } from '../infra/redis.layer.ts'
 import { StorageService } from '../infra/storage.layer.ts'
-import { WebhookService, createHmacWebhookAdapter } from '../infra/webhook.layer.ts'
+import {
+  WebhookService,
+  createHmacWebhookAdapter,
+  type WebhookEventProcessor,
+} from '../infra/webhook.layer.ts'
 import { SseHubService } from '../shared/sse-hub.ts'
 import { findWorkspaceRoot } from '../shared/workspace-path.ts'
 
@@ -48,7 +52,20 @@ export function createDefaultWebhookAdapters(
   ]
 }
 
+export function buildWebhookLayer(
+  env: Pick<AppEnv, 'WEBHOOK_PROVIDER_NAME' | 'WEBHOOK_HMAC_SECRET'>,
+  processor?: WebhookEventProcessor,
+) {
+  const adapters = createDefaultWebhookAdapters(env)
+  if (adapters.length > 0 && !processor) {
+    throw new Error('启用 Webhook 前，请为 API 和 Worker 装配 webhookProcessor')
+  }
+  return WebhookService.layer({ adapters, ...(processor && { onProcess: processor }) })
+}
+
 export interface CoreAppLayerOptions {
+  /** API 和 Worker 必须装配同一业务处理器，才可启用回调渠道。 */
+  readonly webhookProcessor?: WebhookEventProcessor
   /** 透传外层 `bootstrap` 创建的 `HealthRegistry`，使 DB 与 Redis 探针自动注册到 `/readyz` */
   readonly health?: HealthRegistryShape
 }
@@ -86,10 +103,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   const auditLayer = AuditService.layerLive.pipe(Layer.provide(dbLayer))
   const idempotencyLayer = IdempotencyService.layer.pipe(Layer.provide(dbLayer))
 
-  // 模板仅内置渠道无关的 HMAC 示例：未配置密钥时不注册任何回调渠道，启用后强制开启时间戳防重放时间窗校验
-  const webhookAdapters = createDefaultWebhookAdapters(env)
-
-  const webhookLayer = WebhookService.layer({ adapters: webhookAdapters }).pipe(
+  const webhookLayer = buildWebhookLayer(env, options?.webhookProcessor).pipe(
     Layer.provide(Layer.mergeAll(dbLayer, hatchetLayer)),
   )
 

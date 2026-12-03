@@ -112,6 +112,7 @@ export const createDepartment = Effect.fn('departments.create')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      yield* assertLeaderUserExists(user, input.leaderUserId)
       // 父部门校验必须在事务内加 `FOR SHARE` 行锁，与并发软删除父部门串行化，杜绝孤儿部门
       const parent = input.parentId ? yield* findDepartmentForShareRepo(input.parentId) : null
       if (input.parentId && !parent) {
@@ -130,9 +131,10 @@ export const createDepartment = Effect.fn('departments.create')(function* (
         .with({ kind: 'deny' }, ({ resource }) => appError('DATA_SCOPE_DENIED', { resource }))
         .exhaustive()
 
-      yield* assertLeaderUserExists(user, input.leaderUserId)
-
       const ancestors = buildChildAncestors(parentDepartment)
+      if (ancestors.length > 1000) {
+        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '部门层级超过路径长度上限' })
+      }
       const created = yield* createDepartmentRepo(input, ancestors, user.id)
       const dto = toDepartment(created)
       yield* audit.record('department', {

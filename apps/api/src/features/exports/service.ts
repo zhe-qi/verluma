@@ -200,7 +200,8 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
   const downloads = includeArtifacts
     ? yield* presignExportJobs(
         actor,
-        page.items.filter((job) => job.status === 'succeeded'),
+        page.items.filter((job) => job.status === 'succeeded' && job.resourceId !== null),
+        { skipMissing: true },
       )
     : []
   const downloadsByJob = new Map(downloads.map((download) => [download.jobId, download]))
@@ -490,6 +491,7 @@ type DownloadJob = Pick<
 const presignExportJobs = Effect.fnUntraced(function* (
   actor: AuthenticatedUser,
   jobs: readonly DownloadJob[],
+  options?: { readonly skipMissing: boolean },
 ) {
   if (jobs.length === 0) {
     return []
@@ -513,6 +515,9 @@ const presignExportJobs = Effect.fnUntraced(function* (
   for (const { job, resourceId } of ready) {
     const resource = byId.get(resourceId)
     if (!resource) {
+      if (options?.skipMissing) {
+        continue
+      }
       return yield* appError('NOT_FOUND', { resource: '导出文件资源' })
     }
     files.push({ job, resource })

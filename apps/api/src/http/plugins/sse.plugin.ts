@@ -127,7 +127,7 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       if (expiry === null) {
         return 'UNAUTHORIZED' as const
       }
-      expiresAtMs = Math.min(expiresAtMs, expiry)
+      expiresAtMs = expiry
       const account = yield* loadSseAccountState(session.userId).pipe(
         Effect.provideService(DbService, maybeDb.value),
       )
@@ -342,6 +342,9 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         void recheck().then((failure) => {
           if (clock.currentTimeMillisUnsafe() >= effectiveExpiry()) {
             expireConnection()
+          } else if (failure === 'SERVICE_UNAVAILABLE') {
+            cleanup()
+            closeConnection()
           } else if (failure) {
             revoke()
           } else if (!connection.cleanedUp) {

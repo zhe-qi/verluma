@@ -288,12 +288,16 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
     gte(loginLogs.createdAt, currentStart),
     lt(loginLogs.createdAt, end),
     isNotNull(loginLogs.userId),
+    eq(loginLogs.eventType, 'login_success'),
+    eq(loginLogs.status, 'success'),
   )
   const previousLoginWhere = and(
     scopeFilter,
     gte(loginLogs.createdAt, previousStart),
     lt(loginLogs.createdAt, currentStart),
     isNotNull(loginLogs.userId),
+    eq(loginLogs.eventType, 'login_success'),
+    eq(loginLogs.status, 'success'),
   )
   const currentSessionWhere = and(
     sessionScopeFilter,
@@ -364,6 +368,8 @@ export const getActiveUserBucketCountsRepo = Effect.fnUntraced(function* (
     gte(loginLogs.createdAt, currentStart),
     lt(loginLogs.createdAt, end),
     isNotNull(loginLogs.userId),
+    eq(loginLogs.eventType, 'login_success'),
+    eq(loginLogs.status, 'success'),
   )
   const sessionWhere = and(
     sessionScopeSql(scope),

@@ -12,6 +12,7 @@ import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { appError } from '#shared/errors'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -24,8 +25,13 @@ import { importJobs, roles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { USER_IMPORT_HEADERS } from './logic.ts'
-import { createImportSourceTicketRepo } from './repo.ts'
-import { createImportJob, executeImportJob, presignImportUpload } from './service.ts'
+import { claimImportJobAtomicRepo, createImportSourceTicketRepo } from './repo.ts'
+import {
+  createImportJob,
+  executeImportJob,
+  presignImportUpload,
+  reconcileStaleImportJobs,
+} from './service.ts'
 
 const IMPORT_PASSWORD = 'ImportPass#123'
 
@@ -214,7 +220,21 @@ describe('imports 服务失败路径与内容校验回归', () => {
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  effectIt.effect('过期的源文件凭证拒绝认领并保留源对象', () =>
+  effectIt.effect('巡检保留仍在排队的源文件，回收已超时终结的任务源文件', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const pending = yield* uploadAndCreateJob('pending.csv', buildValidCsv('pending'), 'text/csv')
+      const stuck = yield* uploadAndCreateJob('stuck.csv', buildValidCsv('stuck'), 'text/csv')
+      yield* TestClock.adjust('1 second')
+      assert.isNotNull(yield* claimImportJobAtomicRepo(stuck.job.id))
+      yield* TestClock.adjust('16 minutes')
+      yield* reconcileStaleImportJobs()
+      assert.isNotNull(yield* storage.headObject(pending.objectKey))
+      assert.isNull(yield* storage.headObject(stuck.objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('过期凭证拒绝认领，巡检在对象删除失败后重试', () =>
     Effect.gen(function* () {
       const storage = yield* StorageService
       const signed = yield* presignImportUpload({
@@ -236,7 +256,18 @@ describe('imports 服务失败路径与内容校验回归', () => {
       assert.strictEqual(rejected.code, 'UNPROCESSABLE_ENTITY')
       assert.include(rejected.message, '凭证已过期')
       assert.lengthOf(head.mock.calls, 0)
+      yield* reconcileStaleImportJobs().pipe(
+        Effect.provideService(
+          StorageService,
+          StorageService.of({
+            ...storage,
+            deleteObject: () => appError('INTERNAL_SERVER_ERROR'),
+          }),
+        ),
+      )
       assert.isNotNull(yield* storage.headObject(signed.objectKey))
+      yield* reconcileStaleImportJobs()
+      assert.isNull(yield* storage.headObject(signed.objectKey))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 

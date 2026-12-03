@@ -237,7 +237,7 @@ The system slices cover account security, organizational permissions, data gover
 
 ## Deployment
 
-Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters for production. When enabling webhooks, generate a separate `WEBHOOK_HMAC_SECRET`. Run `pnpm run setup` only against development or test databases because it writes demo data.
+Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters for production. To enable webhooks, supply the same idempotent business processor to `acquireCoreAppRuntime(env, { health, webhookProcessor })` in the API and worker, then set a separate `WEBHOOK_HMAC_SECRET`. Configuring the secret alone causes startup to fail with a missing-processor error. Run `pnpm run setup` only against development or test databases because it writes demo data.
 
 - **API / Worker Image ([Dockerfile](./Dockerfile))**: Built with `tsdown` into standalone `dist/{server,worker,migrate}.js` entrypoints for independent scaling:
   - Pre-deploy migrations: `node apps/api/dist/migrate.js` (never auto-migrated on server boot)

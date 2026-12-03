@@ -67,6 +67,7 @@ export function createOrpcRequestContextFromBase(
   authMode: AuthMode,
   traceId: string,
   deps: HttpContextDeps,
+  onCookies?: (cookies: string[]) => void,
 ): OrpcHandlerContext<never> {
   const wideEvent = deps.getWideEvent?.(request)
   // 公开域直接跳过；受保护域委托给认证适配器的可选 `hasCredential` 快判（未实现时保守回退为 true 交由 getSession* 决定）
@@ -80,7 +81,7 @@ export function createOrpcRequestContextFromBase(
             const session =
               authMode === 'bearer'
                 ? yield* deps.auth.getSessionBearerOnly(webHeaders)
-                : yield* deps.auth.getSession(webHeaders)
+                : yield* deps.auth.getSession(webHeaders, onCookies)
 
             if (!session) {
               return { sessionId: null, user: null }

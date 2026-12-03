@@ -53,6 +53,9 @@ import {
   failImportJobRepo,
   failStuckRunningImportJobsRepo,
   findImportJobByIdRepo,
+  findImportJobByReportIdRepo,
+  reserveImportSourceCleanupRepo,
+  finishImportSourceCleanupRepo,
   findImportResourceRepo,
   findStalePendingImportJobsRepo,
   incrementImportSuccessRepo,
@@ -783,6 +786,23 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(func
     limit,
   )
 
+  const storage = yield* StorageService
+  const expiredBefore = Temporal.Instant.fromEpochMilliseconds(nowMs).subtract({
+    minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES,
+  })
+  const tickets = yield* reserveImportSourceCleanupRepo(expiredBefore, limit)
+  yield* Effect.forEach(
+    tickets,
+    (ticket) =>
+      storage.deleteObject(ticket.objectKey).pipe(
+        Effect.andThen(finishImportSourceCleanupRepo(ticket.id)),
+        Effect.catch(() =>
+          Effect.logWarning('导入源文件清理失败，将在下轮巡检重试', { ticketId: ticket.id }),
+        ),
+      ),
+    { concurrency: 5, discard: true },
+  )
+
   return {
     redispatchedCount,
     failedStuckCount: failedStuck.length,
@@ -792,8 +812,19 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(func
 export const presignImportErrorReportDownload = Effect.fn('imports.presignErrorReport')(function* (
   jobId: string,
 ) {
-  const actor = yield* CurrentActor
   const job = yield* findImportJobByIdRepo(jobId)
+  return yield* signImportReport(job)
+})
+
+export const presignImportResourceDownload = Effect.fnUntraced(function* (resourceId: string) {
+  yield* authorizeAction('import:read')
+  return yield* signImportReport(yield* findImportJobByReportIdRepo(resourceId))
+})
+
+const signImportReport = Effect.fnUntraced(function* (
+  job: Effect.Success<ReturnType<typeof findImportJobByIdRepo>>,
+) {
+  const actor = yield* CurrentActor
   if (!job) {
     return yield* appError('NOT_FOUND', { resource: '导入任务' })
   }

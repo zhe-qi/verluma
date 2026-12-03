@@ -278,6 +278,32 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
     },
   )
 
+  it('复核暂时不可用时关闭流并允许重新连接', async () => {
+    let fail = false
+    let recheck: (() => void) | undefined
+    const server = await buildSseTestServer({
+      onSubscribe: (callback) => {
+        recheck = callback
+      },
+      getSession: () => (fail ? Effect.die(new Error('模拟暂时不可用')) : Effect.succeed(session)),
+    })
+    const controller = new AbortController()
+    try {
+      const res = await openStream(server.port, controller.signal)
+      const reader = res.body!.getReader()
+      const decoder = new TextDecoder()
+      await readSseUntil(reader, (buffer) => buffer.includes('event: connected'), decoder)
+      fail = true
+      recheck!()
+      expect(await readSseUntil(reader, () => false, decoder)).not.toContain('event: revoked')
+      fail = false
+      expect((await openStream(server.port, controller.signal)).status).toBe(200)
+    } finally {
+      controller.abort()
+      await server.close()
+    }
+  })
+
   it('补订发生在复核读取旧快照期间，再次复核前不能恢复投递', async () => {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()

@@ -700,7 +700,8 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       )
       const before = yield* stats
       const beforeTotals = yield* totals
-      assert.deepStrictEqual(beforeTotals, { currentActiveUsers: 2, previousActiveUsers: 1 })
+      // 上期只有一次失败登录。
+      assert.deepStrictEqual(beforeTotals, { currentActiveUsers: 2, previousActiveUsers: 0 })
       assert.strictEqual(before.kpis[0].numericValue, 2)
       assert.strictEqual(before.kpis[0].delta, 100)
       assert.include(before.kpis[0].spark, 2)

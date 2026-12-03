@@ -1088,6 +1088,25 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         (event) => event.traceId === both.headers['x-trace-id'],
       )?.dbQueries
       expect(batchQueries).toBe(singleQueries)
+      await harness.pg.query('UPDATE resources SET deleted_at = now() WHERE id = $1', [
+        result.resourceId,
+      ])
+      const deletedArtifact = await app.inject({
+        url: '/api/a2a/tasks?includeArtifacts=true',
+        headers: admin,
+      })
+      expect(deletedArtifact.statusCode).toBe(200)
+      expect(deletedArtifact.json().tasks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: secondId, artifacts: [] }),
+          expect.objectContaining({
+            id: task.id,
+            artifacts: [
+              expect.objectContaining({ artifactId: completed.json().artifacts[0].artifactId }),
+            ],
+          }),
+        ]),
+      )
     } finally {
       await close()
     }
@@ -1467,6 +1486,43 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     expect(meResult).toMatchObject({
       user: { email: 'member@verluma.dev', name: '研发成员' },
     })
+  })
+
+  it('业务 RPC 将滑动续期的持久 Cookie 返回给浏览器', async () => {
+    const { app, close } = await buildTestApp({ liveAuth: true, includeAuthz: true })
+    try {
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/auth/sign-in/username',
+        headers: { origin: env.ADMIN_ORIGIN },
+        payload: { username: 'member', password: 'VerlumaMember!2026', rememberMe: true },
+      })
+      expect(login.statusCode).toBe(200)
+      const cookie = login.cookies.find((item) => item.name.endsWith('session_token'))!
+      const token = login.json<{ token: string }>().token
+      const old = await harness.pg.query<{ expires_at: Date }>(
+        "UPDATE session SET expires_at = now() + interval '1 day' WHERE token = $1 RETURNING expires_at",
+        [token],
+      )
+      expect(old.rows).toHaveLength(1)
+      const result = await app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/auth/me',
+        headers: { origin: env.ADMIN_ORIGIN, cookie: cookie.name + '=' + cookie.value },
+        payload: {},
+      })
+      expect(result.statusCode).toBe(200)
+      expect(result.cookies.find((item) => item.name === cookie.name)?.maxAge).toBe(7 * 86400)
+      const current = await harness.pg.query<{ expires_at: Date }>(
+        'SELECT expires_at FROM session WHERE token = $1',
+        [token],
+      )
+      expect(current.rows[0]!.expires_at.valueOf()).toBeGreaterThan(
+        old.rows[0]!.expires_at.valueOf(),
+      )
+    } finally {
+      await close()
+    }
   })
 
   it('30 字符用户名与 1000 字符 UA 写入登录日志后，审计列表仍可正常返回 200', async () => {

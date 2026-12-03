@@ -1,12 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { passkey } from '@better-auth/passkey'
 import { betterAuth, type BetterAuthPlugin } from 'better-auth'
-import { createAuthMiddleware } from 'better-auth/api'
+import { APIError, createAuthMiddleware } from 'better-auth/api'
+import { verifyPassword } from 'better-auth/crypto'
 import { bearer } from 'better-auth/plugins/bearer'
 import { openAPI } from 'better-auth/plugins/open-api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { username } from 'better-auth/plugins/username'
-import { defineRelations } from 'drizzle-orm'
+import { and, defineRelations, eq, isNull } from 'drizzle-orm'
 import { Clock, Context, Effect, Layer } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
@@ -52,7 +55,10 @@ export interface AuthServiceShape {
   /** 直接交由 `/api/auth/*` 作用域透传的 Better Auth Web Fetch Handler */
   readonly handler: (request: Request, context?: Context.Context<never>) => Promise<Response>
   /** 从请求头（Cookie 或 Bearer）解析当前会话 */
-  readonly getSession: (headers: Headers) => Effect.Effect<AuthSessionRecord | null, AppError>
+  readonly getSession: (
+    headers: Headers,
+    onCookies?: (cookies: string[]) => void,
+  ) => Effect.Effect<AuthSessionRecord | null, AppError>
   /**
    * 专供 `/api/v1/*` OpenAPI REST 使用：调用 `getSession` 前显式剥离 `Cookie` 头，
    * 仅允许 `Authorization: Bearer <token>` 认证，防止浏览器自动携带 Cookie 触发 CSRF 穿透。
@@ -213,6 +219,49 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         const dbsc = createDbsc(dbService, adminUrl.origin, env.BETTER_AUTH_SECRET, () =>
           clock.currentTimeMillisUnsafe(),
         )
+        const loginCredential = new AsyncLocalStorage<{ hash?: string }>()
+        const adapterConfig = { provider: 'pg', schema: authSchema } as const
+        const database: ReturnType<typeof drizzleAdapter> = (options) => {
+          const adapter = drizzleAdapter(db, adapterConfig)(options)
+          return {
+            ...adapter,
+            create: async (input) => {
+              const credential = loginCredential.getStore()
+              if (input.model !== 'session' || !credential) {
+                return adapter.create(input)
+              }
+              const userId = input.data.userId
+              if (!credential.hash || typeof userId !== 'string') {
+                throw new APIError('UNAUTHORIZED')
+              }
+              // 与重置统一先锁用户再锁凭据，签发必须与已校验的密码版本处于同一事务。
+              return db.transaction(async (tx) => {
+                const [user] = await tx
+                  .select({ id: users.id })
+                  .from(users)
+                  .where(
+                    and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)),
+                  )
+                  .for('share')
+                const [account] = await tx
+                  .select({ password: accounts.password })
+                  .from(accounts)
+                  .where(
+                    and(
+                      eq(accounts.userId, userId),
+                      eq(accounts.providerId, 'credential'),
+                      eq(accounts.accountId, userId),
+                    ),
+                  )
+                  .for('share')
+                if (!user || account?.password !== credential.hash) {
+                  throw new APIError('UNAUTHORIZED')
+                }
+                return drizzleAdapter(tx, adapterConfig)(options).create(input)
+              })
+            },
+          }
+        }
         const auth = betterAuth({
           appName: 'Verluma',
           basePath: '/api/auth',
@@ -232,10 +281,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             '/request-password-reset',
             '/reset-password',
           ],
-          database: drizzleAdapter(db, {
-            provider: 'pg',
-            schema: authSchema,
-          }),
+          database,
           session: {
             expiresIn: SESSION_LIFETIME_SECONDS,
             updateAge: SESSION_UPDATE_AGE_SECONDS,
@@ -255,6 +301,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             },
           },
           emailAndPassword: {
+            password: {
+              verify: async (input) => {
+                const valid = await verifyPassword(input)
+                const credential = loginCredential.getStore()
+                if (valid && credential) {
+                  credential.hash = input.hash
+                }
+                return valid
+              },
+            },
             enabled: true,
             // 后台默认关闭公开自注册，账号由管理员在后台创建；C 端体系后续独立接入
             disableSignUp: true,
@@ -315,12 +371,30 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           ],
         })
 
-        const readSession = async (headers: Headers, disableRefresh: boolean) =>
-          normalizeSessionResult(await auth.api.getSession({ headers, query: { disableRefresh } }))
+        const readSession = async (
+          headers: Headers,
+          disableRefresh: boolean,
+          onCookies?: (cookies: string[]) => void,
+        ) => {
+          const result = await auth.api.getSession({
+            headers,
+            query: { disableRefresh },
+            returnHeaders: true,
+          })
+          const cookies = result.headers.getSetCookie()
+          if (cookies.length > 0 && !headers.has('authorization')) {
+            onCookies?.(cookies)
+          }
+          return normalizeSessionResult(result.response)
+        }
 
-        const loadSession = (headers: Headers, disableRefresh: boolean) =>
+        const loadSession = (
+          headers: Headers,
+          disableRefresh: boolean,
+          onCookies?: (cookies: string[]) => void,
+        ) =>
           Effect.tryPromise({
-            try: () => readSession(headers, disableRefresh),
+            try: () => readSession(headers, disableRefresh, onCookies),
             catch: (cause) =>
               appError('INTERNAL_SERVER_ERROR', undefined, {
                 cause,
@@ -328,7 +402,10 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               }),
           })
 
-        const resolveSession = Effect.fnUntraced(function* (headers: Headers) {
+        const resolveSession = Effect.fnUntraced(function* (
+          headers: Headers,
+          onCookies?: (cookies: string[]) => void,
+        ) {
           const session = yield* loadSession(headers, true)
           if (!session) {
             return null
@@ -341,8 +418,9 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           const expiresAt = Temporal.Instant.from(session.expiresAt)
           const refreshAfter = (SESSION_LIFETIME_SECONDS - SESSION_UPDATE_AGE_SECONDS) * 1000
           const current =
+            (onCookies || headers.has('authorization')) &&
             expiresAt.epochMilliseconds - refreshAfter <= clock.currentTimeMillisUnsafe()
-              ? yield* loadSession(headers, false)
+              ? yield* loadSession(headers, false, onCookies)
               : session
           if (!current || current.sessionId !== session.sessionId) {
             return null
@@ -386,7 +464,9 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               )
             }
           }
-          return auth.handler(request)
+          return path === '/api/auth/sign-in/username'
+            ? loginCredential.run({}, () => auth.handler(request))
+            : auth.handler(request)
         }
 
         return AuthService.of({

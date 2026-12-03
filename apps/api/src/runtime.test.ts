@@ -12,6 +12,7 @@ import {
   DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS,
   DEFAULT_WEBHOOK_TIMESTAMP_HEADER,
   createDefaultWebhookAdapters,
+  buildWebhookLayer,
 } from './composition/layers.ts'
 import { DbService } from './infra/db.layer.ts'
 import { HatchetService } from './infra/hatchet.layer.ts'
@@ -127,14 +128,18 @@ describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护�
     'WebhookService 挂载默认适配器后：超窗重放直接 401 拒掉且 0 行落库，有效签名正常入库',
     () =>
       Effect.gen(function* () {
-        const adapters = createDefaultWebhookAdapters({
+        const env = {
           WEBHOOK_PROVIDER_NAME: 'generic',
           WEBHOOK_HMAC_SECRET: signingSecret,
-        })
+        }
+        assert.throws(() => buildWebhookLayer(env), /webhookProcessor/)
+        const processed: string[] = []
         const stubHatchet = HatchetService.createStub()
-        const webhookLayer = WebhookService.layer({ adapters, onProcess: () => Effect.void }).pipe(
-          Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)),
-        )
+        const webhookLayer = buildWebhookLayer(env, (event) =>
+          Effect.sync(() => {
+            processed.push(event.eventId)
+          }),
+        ).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)))
 
         yield* Effect.gen(function* () {
           yield* TestClock.setTime(1_760_000_000_000)
@@ -177,7 +182,10 @@ describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护�
             traceId: 'trace-fresh',
           })
           assert.strictEqual(okReply.status, 204)
-          assert.strictEqual((yield* db.use((d) => d.select().from(webhookEvents))).length, 1)
+          const events = yield* db.use((d) => d.select().from(webhookEvents))
+          assert.strictEqual(events.length, 1)
+          yield* webhook.processEvent(events[0]!.id)
+          assert.deepStrictEqual(processed, ['evt-runtime-e2e-1'])
         }).pipe(
           Effect.provide(Layer.mergeAll(harness.dbLayer, webhookLayer)),
           Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),

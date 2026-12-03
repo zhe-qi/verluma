@@ -862,6 +862,19 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       ],
     }
 
+    const ownerWithoutImportRead = { ...rdImportManagerActor, roles: memberActor.roles }
+    const ownerResults = await Promise.all(
+      (['admin', 'client'] as const).map((surface) =>
+        runWithLayer(
+          Effect.flip(
+            presignResourceDownload({ id: reportResourceId, disposition: 'attachment' }, surface),
+          ),
+          ownerWithoutImportRead,
+        ),
+      ),
+    )
+    expect(ownerResults.map((result) => result.code)).toEqual(['FORBIDDEN', 'FORBIDDEN'])
+
     const viewers = [memberActor, rdDeptManagerActor]
     const listResults = await Promise.all(
       viewers.map((actor) =>

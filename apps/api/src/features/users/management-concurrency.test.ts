@@ -4,7 +4,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Deferred, Effect, Fiber, Layer } from 'effect'
 
-import { removeDepartment } from '#features/departments/service'
+import { removeDepartment, updateDepartment } from '#features/departments/service'
 import { removeRole, updateRole } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
 import { AuditService } from '#infra/audit.layer'
@@ -181,6 +181,18 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               )
               assert.equal(denied.code, 'FORBIDDEN')
             }
+            const deletedLeader = yield* whileWriterHoldsLock(
+              batchRemoveUsers({ ids: [userId] }),
+              Effect.flip(updateDepartment({ id: deptId, leaderUserId: userId })),
+            )
+            assert.equal(deletedLeader.code, 'NOT_FOUND')
+            const [department] = yield* db.use((d) =>
+              d
+                .select({ leader: departments.leaderUserId })
+                .from(departments)
+                .where(eq(departments.id, deptId)),
+            )
+            assert.isNull(department?.leader)
           }).pipe(Effect.provideService(CurrentActor, actor)),
         () =>
           db

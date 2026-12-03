@@ -112,7 +112,8 @@ export const findActiveUserByIdRepo = Effect.fnUntraced(function* (userId: strin
       })
       .from(users)
       .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
-      .limit(1),
+      .limit(1)
+      .for('share'),
   )
   return rows[0] ?? null
 })

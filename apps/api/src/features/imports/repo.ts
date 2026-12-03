@@ -74,6 +74,40 @@ export const findImportJobByIdRepo = Effect.fnUntraced(function* (id: string) {
   return rows[0] ?? null
 })
 
+export const findImportJobByReportIdRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [job] = yield* db.use((d) =>
+    d.select().from(importJobs).where(eq(importJobs.errorResourceId, id)).limit(1),
+  )
+  return job ?? null
+})
+
+/** 在同一语句中封存过期凭证，使并发任务创建和清理互斥。删除失败留待下一轮重试。 */
+export const reserveImportSourceCleanupRepo = Effect.fnUntraced(function* (
+  before: Temporal.Instant,
+  limit: number,
+) {
+  const db = yield* DbService
+  return yield* db.executeRows<{ id: string; objectKey: string }>(sql`
+    with candidates as (
+      select r.id from ${resources} r
+      where r.object_key like 'imports/sources/%' and r.created_at < ${before.toString()}::timestamptz
+        and (r.status = 'pending' or exists (
+          select 1 from ${importJobs} j where j.source_object_key = r.object_key
+            and j.status in ('succeeded', 'partial_failed', 'failed')
+        ))
+      order by r.updated_at, r.id limit ${limit} for update of r skip locked
+    )
+    update ${resources} r set deleted_at = coalesce(r.deleted_at, now()), updated_at = now()
+    from candidates c where r.id = c.id returning r.id, r.object_key as "objectKey"
+  `)
+})
+
+export const finishImportSourceCleanupRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  yield* db.use((d) => d.delete(resources).where(eq(resources.id, id)))
+})
+
 export const createImportSourceTicketRepo = Effect.fnUntraced(function* (input: {
   readonly objectKey: string
   readonly originalName: string

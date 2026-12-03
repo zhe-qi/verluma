@@ -44,7 +44,7 @@ export const adminDepartmentsContract = {
 
   create: audited(
     adminProcedure('department:write')
-      .errors(departmentWriteErrors)
+      .errors({ ...departmentWriteErrors, ...pickOrpcErrors(['UNPROCESSABLE_ENTITY']) })
       .meta(
         contractRoute({
           method: 'POST',

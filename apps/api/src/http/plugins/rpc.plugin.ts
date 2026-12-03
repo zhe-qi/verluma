@@ -162,6 +162,9 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
       authMode,
       traceId,
       contextDeps,
+      (cookies) => {
+        reply.header('set-cookie', cookies)
+      },
     )
     const { matched } = await handler.handle(request, reply, { prefix: '/api/rpc', context })
 

@@ -19,6 +19,7 @@ import {
 import { CurrentWideEvent } from '@verluma/runtime'
 
 import { presignExportResourceDownload } from '../exports/service.ts'
+import { presignImportResourceDownload } from '../imports/service.ts'
 import {
   canConfirmResourceUpload,
   evaluateClientResourceAccess,
@@ -191,6 +192,10 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
   yield* assertResourceAccess(user, row, surface, 'download')
   if (row.objectKey.startsWith('exports/')) {
     const { resourceId, downloadUrl, expiresAt } = yield* presignExportResourceDownload(row.id)
+    return { resourceId, downloadUrl, expiresAt }
+  }
+  if (row.objectKey.startsWith('imports/reports/')) {
+    const { resourceId, downloadUrl, expiresAt } = yield* presignImportResourceDownload(row.id)
     return { resourceId, downloadUrl, expiresAt }
   }
   const safeDisposition = yield* match(evaluateResourceDownload(row, input.disposition))

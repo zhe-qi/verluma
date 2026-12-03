@@ -237,7 +237,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 ## 生产部署
 
-生产环境请独立生成至少 32 字符的随机 `BETTER_AUTH_SECRET`。启用 Webhook 时另设独立的 `WEBHOOK_HMAC_SECRET`。开发初始化命令 `pnpm run setup` 会写入演示数据，仅在开发或测试库运行。
+生产环境请独立生成至少 32 字符的随机 `BETTER_AUTH_SECRET`。启用 Webhook 时，在 API 和 Worker 的 `acquireCoreAppRuntime(env, { health, webhookProcessor })` 装配同一幂等业务处理器，再设置独立的 `WEBHOOK_HMAC_SECRET`。只配置密钥会在启动时报告缺少处理器。开发初始化命令 `pnpm run setup` 会写入演示数据，仅在开发或测试库运行。
 
 - **后端镜像（[Dockerfile](./Dockerfile)）**：通过 `tsdown` 构建独立产物 `dist/{server,worker,migrate}.js`，同一镜像可按角色拆分部署：
   - 发布前置迁移：`node apps/api/dist/migrate.js`（严禁在 API 进程启动时自动执行迁移）

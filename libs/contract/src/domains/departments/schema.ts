@@ -16,8 +16,8 @@ const departmentFields = {
   parentId: UuidSchema.meta({ description: '父部门 ID（顶级部门为 NULL）' }),
   code: CodeKeySchema.meta({ description: '部门唯一编码' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '部门名称' }),
-  ancestors: NonEmptyStringSchema.max(1000).meta({
-    description: '祖先路径物化字符串（用于快速查询本部门及下级）',
+  ancestors: NonEmptyStringSchema.meta({
+    description: '祖先路径物化字符串，历史部门可能超过新建路径的长度上限',
   }),
   sortOrder: z.int().meta({ description: '同级排序号（升序）' }),
   status: RecordStatusSchema.meta({ description: '启停状态' }),
