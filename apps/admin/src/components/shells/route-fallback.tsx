@@ -100,8 +100,8 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
               isCardScroll && 'shrink-0',
             )}
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="list-toolbar">
+              <div className="list-toolbar-filters">
                 {config.segmented && visibleTabs.length > 0 ? (
                   <div
                     role="tablist"
@@ -148,6 +148,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
                 {config.selects?.map((select) => (
                   <button
                     key={select.key}
+                    data-slot="list-filter-placeholder"
                     type="button"
                     aria-label={select.allLabel()}
                     className={cn(
@@ -169,7 +170,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
               </div>
 
               {visibleActions.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="list-toolbar-actions">
                   {visibleActions.map((action) => {
                     const Icon = action.icon
                     return (

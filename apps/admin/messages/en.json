@@ -123,6 +123,7 @@
   "dashboard_people_unit": "users",
   "dashboard_personal_stats": "Personal statistics",
   "dashboard_personal_trend": "Personal activity",
+  "dashboard_range": "Reporting period",
   "dashboard_recent_activity": "Recent activity",
   "dashboard_recent_activity_description": "Audit activity, unusual sign-ins, and system announcements",
   "dashboard_recent_activity_empty": "No recent activity",

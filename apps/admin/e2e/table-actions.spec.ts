@@ -2,6 +2,51 @@ import { expect, test } from '@playwright/test'
 
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
+// #region template:import-export
+test('手机用户表的搜索、筛选和写操作分别排版且可以点击', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证完整工具栏')
+  await page.setViewportSize({ width: 320, height: 720 })
+  await installMockApi(page, 'admin')
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          ...ADMIN_PROFILE,
+          permissions: [...ADMIN_PROFILE.permissions, 'import:create', 'user:write'],
+        },
+      },
+    }),
+  )
+  await page.goto('/system/users')
+  const search = page.getByRole('textbox', { name: /搜索姓名/ })
+  const status = page.getByRole('combobox', { name: '全部状态' })
+  const filter = page.getByRole('button', { name: '筛选', exact: true })
+  const batchImport = page.getByRole('button', { name: '批量导入' })
+  const create = page.getByRole('button', { name: '新建用户' })
+  await expect(create).toBeVisible()
+  const [searchBox, statusBox, filterBox, importBox, createBox] = await Promise.all(
+    [search, status, filter, batchImport, create].map((control) => control.boundingBox()),
+  )
+  expect(searchBox!.y + searchBox!.height).toBeLessThan(statusBox!.y)
+  expect(statusBox!.y).toBe(filterBox!.y)
+  expect(statusBox!.x + statusBox!.width).toBeLessThan(filterBox!.x)
+  expect(filterBox!.y + filterBox!.height).toBeLessThan(importBox!.y)
+  expect(importBox!.y).toBe(createBox!.y)
+  expect(importBox!.x + importBox!.width).toBeLessThan(createBox!.x)
+  expect(searchBox!.width).toBeGreaterThanOrEqual(
+    createBox!.x + createBox!.width - searchBox!.x - 1,
+  )
+  await status.click()
+  await expect(page.getByRole('option', { name: '正常使用' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await filter.click()
+  await expect(page.getByText('筛选条件', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await create.click()
+  await expect(page.getByRole('dialog', { name: '新建用户' })).toBeVisible()
+})
+// #endregion template:import-export
+
 test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示的列', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 900 })
   await installMockApi(page, 'admin')

@@ -8,6 +8,7 @@ import {
   TrendCard,
 } from '@/features/dashboard/dashboard-charts'
 import { ActivityFeedCard, KpiCard, ModuleRankCard } from '@/features/dashboard/dashboard-panels'
+import { DashboardRangePicker } from '@/features/dashboard/dashboard-range-picker'
 import { DashboardSkeleton } from '@/features/dashboard/dashboard-skeleton'
 import { orpc } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
@@ -137,7 +138,7 @@ export function Dashboard() {
             )}
             <div
               className={cn(
-                'grid gap-4 sm:grid-cols-2',
+                'grid grid-cols-2 gap-2.5 sm:gap-4',
                 kpis.length === 3 && 'lg:grid-cols-3',
                 kpis.length === 4 && 'lg:grid-cols-4',
               )}
@@ -148,15 +149,14 @@ export function Dashboard() {
             </div>
 
             <div className="grid gap-4 lg:grid-cols-12">
-              <div className="lg:col-span-8">
+              <div className="min-w-0 lg:col-span-8">
                 <TrendCard
                   trend={data.trend}
                   scoped={Boolean(audit)}
-                  range={range}
-                  onRangeChange={setRange}
+                  rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
                 />
               </div>
-              <div className="lg:col-span-4">
+              <div className="min-w-0 lg:col-span-4">
                 <ClientDistributionCard distribution={data.clientDistribution} />
               </div>
             </div>

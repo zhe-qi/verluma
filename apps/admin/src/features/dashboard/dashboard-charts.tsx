@@ -15,6 +15,7 @@ import {
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { ArrowDownRight, ArrowUpRight, Inbox, Minus } from 'lucide-react'
+import type { ReactNode } from 'react'
 import {
   Area,
   AreaChart,
@@ -35,7 +36,6 @@ import type {
   DashboardClientChannelKey,
   DashboardClientDistribution,
   DashboardHealthDimension,
-  DashboardRange,
   DashboardTrend,
 } from '@verluma/contract'
 
@@ -106,9 +106,11 @@ function ChartEmpty({
 }
 
 export function DeltaBadge({
+  className,
   delta,
   unit,
 }: {
+  readonly className?: string
   readonly delta: number
   readonly unit: 'percent' | 'points'
 }) {
@@ -120,6 +122,7 @@ export function DeltaBadge({
       className={cn(
         'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums',
         DELTA_TONE_CLASS[tone],
+        className,
       )}
     >
       <Icon className="size-3" />
@@ -128,23 +131,15 @@ export function DeltaBadge({
   )
 }
 
-const RANGE_OPTIONS = [
-  { value: '7d', label: m.dashboard_last_7_days },
-  { value: '30d', label: m.dashboard_last_30_days },
-  { value: '90d', label: m.dashboard_last_13_weeks },
-] as const satisfies ReadonlyArray<{ value: DashboardRange; label: () => string }>
-
 /** 左侧主图：系统操作与登录次数双序列面积趋势。 */
 export function TrendCard({
   trend,
   scoped,
-  range,
-  onRangeChange,
+  rangePicker,
 }: {
   readonly trend: DashboardTrend
+  readonly rangePicker: ReactNode
   readonly scoped: boolean
-  readonly range: DashboardRange
-  readonly onRangeChange: (range: DashboardRange) => void
 }) {
   const { accessibility } = useTheme()
   const isAnimationActive = accessibility['reduced-motion'] ? false : 'auto'
@@ -152,42 +147,24 @@ export function TrendCard({
 
   return (
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
-      <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 px-3.5 pt-4 md:flex md:flex-wrap md:justify-between md:gap-3 md:px-5 md:pt-5">
         <div>
           <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
             {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
           </p>
           <div className="mt-3 flex flex-wrap items-end gap-3">
-            <p className="text-[2.125rem] leading-none font-bold tracking-tight tabular-nums">
+            <p className="max-w-full text-[2.125rem] leading-none font-bold tracking-tight wrap-anywhere tabular-nums">
               {formatCount(trend.totalOperations)}
             </p>
             <DeltaBadge delta={trend.delta} unit="percent" />
           </div>
         </div>
-
-        <div className="border-border bg-muted ml-auto inline-flex items-center gap-0.5 rounded-lg border p-0.5">
-          {RANGE_OPTIONS.map(({ value, label }) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={value === range}
-              onClick={() => onRangeChange(value)}
-              className={cn(
-                'focus-visible:ring-ring/50 cursor-pointer rounded-md px-2.5 py-1 text-[0.71875rem] transition-colors outline-none focus-visible:ring-3',
-                value === range
-                  ? 'bg-card text-foreground font-semibold shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground font-medium',
-              )}
-            >
-              {label()}
-            </button>
-          ))}
-        </div>
+        {rangePicker}
       </div>
 
       <div className="flex flex-1 flex-col px-2 pt-3">
         {hasData ? (
-          <ChartContainer config={TREND_CONFIG} className="aspect-auto h-[248px] w-full">
+          <ChartContainer config={TREND_CONFIG} className="aspect-auto h-44 w-full sm:h-[248px]">
             <AreaChart data={[...trend.points]} margin={{ left: 8, right: 12, top: 8, bottom: 0 }}>
               <defs>
                 <linearGradient id="dashboard-operations" x1="0" y1="0" x2="0" y2="1">
@@ -235,7 +212,7 @@ export function TrendCard({
           </ChartContainer>
         ) : (
           <ChartEmpty
-            className="h-[248px]"
+            className="h-44 sm:h-[248px]"
             title={m.dashboard_trend_empty()}
             description={m.dashboard_trend_empty_description()}
           />
@@ -357,7 +334,7 @@ export function ClientDistributionCard({
           </>
         ) : (
           <ChartEmpty
-            className="min-h-[280px] flex-1"
+            className="min-h-32 flex-1 sm:min-h-[280px]"
             title={m.dashboard_client_empty()}
             description={m.dashboard_client_empty_description()}
           />

@@ -202,6 +202,73 @@
   animation-duration: 220ms;
 }
 
+/* 路由加载态与列表共用同一排版。筛选区需要换行时，为整个操作组留出完整的一行。 */
+.list-toolbar,
+.list-toolbar-filters,
+.list-toolbar-actions {
+  @apply flex min-w-0 flex-wrap items-center gap-2;
+}
+
+.list-toolbar {
+  container: list-toolbar / inline-size;
+}
+
+.list-toolbar-filters {
+  flex: 1 1 22rem;
+}
+
+.list-toolbar-filters > *,
+.list-toolbar-actions {
+  max-width: 100%;
+}
+
+.list-toolbar-actions {
+  margin-inline-start: auto;
+}
+
+.list-toolbar-actions > .flex {
+  display: contents;
+}
+
+.list-toolbar-filters:empty,
+.list-toolbar-actions:empty,
+.list-toolbar-actions:has(> .flex:only-child:empty) {
+  display: none;
+}
+
+@container list-toolbar (width < 32rem) {
+  .list-toolbar-filters,
+  .list-toolbar-actions {
+    flex-basis: 100%;
+  }
+
+  .list-toolbar-filters > [data-slot='table-search'] {
+    width: 100%;
+  }
+
+  .list-toolbar-filters > :is([role='combobox'], [data-slot='list-filter-placeholder']) {
+    flex: 1 1 8rem;
+    min-width: min(8rem, 100%);
+  }
+
+  .list-toolbar-filters > button,
+  .list-toolbar-filters [data-slot='table-search'] input,
+  .list-toolbar-actions [data-slot='button'] {
+    min-height: 2.25rem;
+  }
+
+  .list-toolbar-actions [data-size^='icon'] {
+    min-width: 2.25rem;
+  }
+
+  .list-toolbar-actions [data-slot='button']:not([data-size^='icon']) {
+    flex: 1 1 auto;
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+
 /* 贴底标签栏的背景色 */
 .tab-bar-fused {
   --tab-bar-track: color-mix(in srgb, var(--muted) 65%, var(--background));

@@ -380,8 +380,8 @@ export function ListPageShell({
         >
           {hasToolbar ? (
             <div className={cn('flex flex-col gap-3 px-4 py-3', isCardScroll && 'shrink-0')}>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="list-toolbar">
+                <div className="list-toolbar-filters">
                   {filters}
                   {filterPanel ? (
                     <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>
@@ -423,9 +423,7 @@ export function ListPageShell({
                     </Popover>
                   ) : null}
                 </div>
-                {actions ? (
-                  <div className="flex flex-wrap items-center gap-2">{actions}</div>
-                ) : null}
+                {actions ? <div className="list-toolbar-actions">{actions}</div> : null}
               </div>
 
               {hasChips ? (

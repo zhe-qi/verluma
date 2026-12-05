@@ -113,6 +113,15 @@ const dashboardOverview = {
       createdAt: '2026-11-25T14:30:00.123456+08:00',
       actionPath: null,
     },
+    {
+      id: 'activity-notice',
+      kind: 'notice',
+      title: '公告发布：本周例行数据库维护窗口预告（02:00 - 02:30）',
+      description: '公告已发布',
+      actorName: '系统超管',
+      createdAt: '2026-11-24T11:07:50+08:00',
+      actionPath: '/system/notices',
+    },
   ],
 } satisfies DashboardOverviewOutput
 

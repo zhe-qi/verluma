@@ -9,14 +9,17 @@ import { useAuthStore } from '@/stores/auth-store'
 function KpiCardSkeleton() {
   return (
     <Card className="border-border gap-0 rounded-xl py-0 shadow-none">
-      <div className="flex h-full flex-col px-5 py-5">
-        <div className="flex items-center justify-between gap-3">
-          <Skeleton className="h-3 w-20" />
-          <Skeleton className="h-4 w-11 rounded-full" />
+      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 md:grid-rows-[auto_auto_1fr_auto] md:gap-x-3 md:p-5">
+        <div className="col-span-2 flex items-center justify-between gap-1 md:col-span-1">
+          <Skeleton className="h-4 w-16 max-w-full" />
+          <Skeleton className="size-4 shrink-0 rounded-full md:hidden" />
         </div>
-        <Skeleton className="mt-4 h-8 w-24" />
-        <Skeleton className="mt-3 h-3 w-36" />
-        <Skeleton className="mt-auto h-9 w-full" />
+        <Skeleton className="col-span-2 row-start-2 mt-2 h-7 w-16 md:mt-3.5 md:h-8 md:w-24" />
+        <div className="col-span-2 row-start-3 mt-1.5 flex h-5 items-center justify-between gap-1.5 md:contents">
+          <Skeleton className="h-3 w-11 md:col-start-2 md:row-start-1 md:h-4 md:rounded-full" />
+          <Skeleton className="h-4 w-11 md:col-span-2 md:row-start-4 md:mt-3 md:h-9 md:w-full" />
+        </div>
+        <Skeleton className="col-span-2 row-start-4 mt-4 h-7 w-full md:row-start-3 md:mt-2 md:h-3 md:max-w-36" />
       </div>
     </Card>
   )
@@ -28,13 +31,15 @@ function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-2">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-3 w-40" />
+          <div className="min-w-0 space-y-2">
+            <Skeleton className="h-3 w-24 max-w-full" />
+            <Skeleton className="h-3 w-40 max-w-full" />
           </div>
-          <Skeleton className={trend ? 'h-8 w-44 rounded-lg' : 'h-4 w-14 rounded-full'} />
+          {trend && (
+            <Skeleton className="h-8 w-[clamp(8.75rem,44vw,12rem)] shrink-0 rounded-full md:h-9 md:w-44 md:rounded-lg" />
+          )}
         </div>
-        <Skeleton className="h-[248px] w-full rounded-lg" />
+        <Skeleton className={cn('h-[248px] w-full rounded-lg', trend && 'max-sm:h-44')} />
         <div className="flex items-center justify-between gap-3">
           <Skeleton className="h-3 w-32" />
           <Skeleton className="h-3 w-20" />
@@ -49,9 +54,9 @@ function PanelCardSkeleton() {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
-        <div className="space-y-2">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="h-3 w-40" />
+        <div className="min-w-0 space-y-2">
+          <Skeleton className="h-3 w-24 max-w-full" />
+          <Skeleton className="h-3 w-40 max-w-full" />
         </div>
         <Skeleton className="h-[272px] w-full rounded-lg" />
       </div>
@@ -72,7 +77,7 @@ export function DashboardSkeleton({
     <div className="flex flex-col gap-4">
       <div
         className={cn(
-          'grid gap-4 sm:grid-cols-2',
+          'grid grid-cols-2 gap-2.5 sm:gap-4',
           kpiCount === 3 && 'lg:grid-cols-3',
           kpiCount === 4 && 'lg:grid-cols-4',
         )}

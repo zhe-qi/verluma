@@ -123,6 +123,7 @@
   "dashboard_people_unit": "人",
   "dashboard_personal_stats": "个人统计",
   "dashboard_personal_trend": "个人操作趋势",
+  "dashboard_range": "统计周期",
   "dashboard_recent_activity": "最近关键动态",
   "dashboard_recent_activity_description": "审计操作、异常登录与系统公告",
   "dashboard_recent_activity_empty": "暂无关键动态",

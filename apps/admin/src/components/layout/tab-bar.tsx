@@ -7,6 +7,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useLayout } from '@/context/layout-provider'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { resolveTabMeta } from '@/lib/route-tabs'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -18,6 +19,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Ellipsis,
   Pin,
   PinOff,
   RefreshCw,
@@ -42,6 +44,7 @@ const EDGE_FADE_PX = 32
 export function TabBar() {
   const navigate = useNavigate()
   const { tabBarStyle } = useLayout()
+  const isMobile = useIsMobile()
   const isFused = tabBarStyle === 'fused'
   const tabs = useTabsStore((state) => state.tabs)
   const activeKey = useTabsStore((state) => state.activeKey)
@@ -88,7 +91,7 @@ export function TabBar() {
   useLayoutEffect(() => {
     syncScrollState()
     revealActiveTab(activeKey)
-  }, [activeKey, tabs, isFused])
+  }, [activeKey, tabs, isFused, isMobile])
 
   function revealActiveTab(key: string) {
     const el = listRef.current
@@ -172,11 +175,11 @@ export function TabBar() {
       data-tab-bar-style={tabBarStyle}
       className={cn(
         'relative flex h-10 items-center justify-between gap-2 overflow-clip px-3',
-        isFused ? 'tab-bar-fused' : undefined,
+        isMobile ? 'border-border/70 border-b' : isFused && 'tab-bar-fused',
       )}
     >
       <div className="flex h-full min-w-0 flex-1 items-center gap-1">
-        {scrollState.hasOverflow && (
+        {!isMobile && scrollState.hasOverflow && (
           <Button
             type="button"
             variant="ghost"
@@ -191,7 +194,7 @@ export function TabBar() {
           </Button>
         )}
 
-        <div className="tab-bar-viewport relative h-full min-w-0 flex-1">
+        <div className={cn('relative h-full min-w-0 flex-1', !isMobile && 'tab-bar-viewport')}>
           {scrollState.canLeft && (
             <div
               aria-hidden="true"
@@ -210,16 +213,23 @@ export function TabBar() {
             aria-label={m.tab_list_label()}
             onScroll={syncScrollState}
             className={cn(
-              'tab-bar-list no-scrollbar relative flex h-full overflow-x-auto overflow-y-hidden scroll-smooth',
-              isFused ? 'items-end gap-0 pe-3 pt-1' : 'items-center gap-1 py-1',
+              'no-scrollbar relative flex h-full overflow-x-auto overflow-y-hidden motion-safe:scroll-smooth',
+              !isMobile && 'tab-bar-list',
+              isMobile
+                ? 'items-stretch gap-2'
+                : isFused
+                  ? 'items-end gap-0 pe-3 pt-1'
+                  : 'items-center gap-1 py-1',
             )}
           >
-            <TabOutline key={tabBarStyle} activeKey={activeKey} fused={isFused} tabs={tabs} />
+            {!isMobile && (
+              <TabOutline key={tabBarStyle} activeKey={activeKey} fused={isFused} tabs={tabs} />
+            )}
             {tabs.map((tab) => {
               const isActive = tab.key === activeKey
               const actionVisibility = isActive
                 ? 'opacity-80 hover:opacity-100'
-                : 'opacity-0 group-hover:opacity-80'
+                : 'hidden opacity-0 group-hover:opacity-80 md:block'
               const { icon: Icon } = resolveTabMeta(tab.key)
               return (
                 <div
@@ -237,19 +247,21 @@ export function TabBar() {
                   }}
                   className={cn(
                     'group relative flex shrink-0 cursor-pointer items-center text-[0.8125rem] transition-colors select-none',
-                    isFused
-                      ? cn(
-                          'z-3 h-full gap-1 rounded-t-[10px] px-2',
-                          isActive
-                            ? 'text-foreground font-medium'
-                            : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-1 before:top-0.5 before:bottom-1 before:-z-1 before:rounded-md before:transition-colors',
-                        )
-                      : cn(
-                          'z-3 h-[26px] gap-1.5 rounded-md border px-3',
-                          isActive
-                            ? 'text-foreground border-transparent font-medium'
-                            : 'text-muted-foreground hover:border-border/60 hover:bg-muted/40 hover:text-foreground border-transparent',
-                        ),
+                    isMobile
+                      ? 'text-muted-foreground gap-1.5 px-1.5 aria-selected:text-foreground aria-selected:font-semibold aria-selected:after:absolute aria-selected:after:inset-x-1 aria-selected:after:bottom-0 aria-selected:after:h-0.5 aria-selected:after:rounded-full aria-selected:after:bg-primary'
+                      : isFused
+                        ? cn(
+                            'z-3 h-full gap-1 rounded-t-[10px] px-2',
+                            isActive
+                              ? 'text-foreground font-medium'
+                              : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-1 before:top-0.5 before:bottom-1 before:-z-1 before:rounded-md before:transition-colors',
+                          )
+                        : cn(
+                            'z-3 h-[26px] gap-1.5 rounded-md border px-3',
+                            isActive
+                              ? 'text-foreground border-transparent font-medium'
+                              : 'text-muted-foreground hover:border-border/60 hover:bg-muted/40 hover:text-foreground border-transparent',
+                          ),
                   )}
                 >
                   {Icon && (
@@ -273,7 +285,7 @@ export function TabBar() {
                       <span
                         aria-hidden="true"
                         className={cn(
-                          'text-muted-foreground ms-0.5 p-0.5 transition-opacity',
+                          'text-muted-foreground ms-0.5 hidden p-0.5 transition-opacity md:block',
                           actionVisibility,
                         )}
                       >
@@ -317,13 +329,13 @@ export function TabBar() {
                 </div>
               )
             })}
-            {scrollState.hasOverflow && (
+            {!isMobile && scrollState.hasOverflow && (
               <div aria-hidden="true" role="presentation" className="w-8 shrink-0" />
             )}
           </div>
         </div>
 
-        {scrollState.hasOverflow && (
+        {!isMobile && scrollState.hasOverflow && (
           <Button
             type="button"
             variant="ghost"
@@ -339,12 +351,12 @@ export function TabBar() {
         )}
       </div>
 
-      <div className="relative z-3 flex shrink-0 items-center gap-1">
+      <div className="relative z-3 flex h-full shrink-0 items-center gap-1">
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="size-7"
+          className="hidden size-7 md:inline-flex"
           title={m.tab_refresh()}
           aria-label={m.tab_refresh()}
           onClick={() => refreshTab(activeKey)}
@@ -359,13 +371,13 @@ export function TabBar() {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-7"
+                className="h-full w-11 md:size-7"
                 title={m.tab_actions()}
                 aria-label={m.tab_actions()}
               />
             }
           >
-            <ChevronDown className="size-3.5" />
+            {isMobile ? <Ellipsis className="size-4" /> : <ChevronDown className="size-3.5" />}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             <DropdownMenuItem onClick={() => refreshTab(activeKey)}>

@@ -8,7 +8,17 @@ import { formatDateTime } from '@/lib/format-date'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
-import { Megaphone, ScrollText, ShieldAlert, Inbox, type LucideIcon } from 'lucide-react'
+import {
+  Activity,
+  MousePointerClick,
+  UsersRound,
+  ShieldCheck,
+  Megaphone,
+  ScrollText,
+  ShieldAlert,
+  Inbox,
+  type LucideIcon,
+} from 'lucide-react'
 import { useId } from 'react'
 import { Area, AreaChart } from 'recharts'
 
@@ -24,14 +34,27 @@ import type { Permission } from '@verluma/contract/permissions'
 const MODULE_TONES = [1, 0.74, 0.52, 0.34, 0.2] as const
 
 const KPI_COPY = {
-  activeUsers: { label: m.dashboard_kpi_active_users, hint: m.dashboard_kpi_active_users_hint },
-  operations: { label: m.dashboard_kpi_operations, hint: m.dashboard_kpi_operations_hint },
+  activeUsers: {
+    icon: UsersRound,
+    label: m.dashboard_kpi_active_users,
+    hint: m.dashboard_kpi_active_users_hint,
+  },
+  operations: {
+    icon: MousePointerClick,
+    label: m.dashboard_kpi_operations,
+    hint: m.dashboard_kpi_operations_hint,
+  },
   loginSuccessRate: {
+    icon: ShieldCheck,
     label: m.dashboard_kpi_sign_in_rate,
     hint: m.dashboard_kpi_sign_in_rate_hint,
   },
-  asyncHealthRate: { label: m.dashboard_kpi_async_health, hint: m.dashboard_kpi_async_health_hint },
-} satisfies Record<DashboardKpiKey, { label: () => string; hint: () => string }>
+  asyncHealthRate: {
+    icon: Activity,
+    label: m.dashboard_kpi_async_health,
+    hint: m.dashboard_kpi_async_health_hint,
+  },
+} satisfies Record<DashboardKpiKey, { icon: LucideIcon; label: () => string; hint: () => string }>
 
 const MODULE_LABELS = new Map<string, () => string>([
   ['user', m.nav_users],
@@ -114,7 +137,7 @@ const SEVERITY_META: Readonly<
     ActivitySeverity,
     {
       readonly label: string
-      readonly variant: 'secondary' | 'outline' | 'destructive'
+      readonly variant: 'secondary' | 'destructive'
       readonly className?: string
     }
   >
@@ -122,8 +145,9 @@ const SEVERITY_META: Readonly<
   info: { label: m.dashboard_severity_info(), variant: 'secondary' },
   warning: {
     label: m.dashboard_severity_warning(),
-    variant: 'outline',
-    className: 'border-warning/40 text-warning',
+    variant: 'secondary',
+    className:
+      'bg-warning/15 text-[color:color-mix(in_oklch,var(--warning)_62%,var(--foreground))]',
   },
   danger: { label: m.dashboard_severity_danger(), variant: 'destructive' },
 }
@@ -163,7 +187,7 @@ function Sparkline({ values }: { readonly values: readonly number[] }) {
   const points = values.map((value, index) => ({ index, value }))
 
   return (
-    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-9 w-full">
+    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-4 w-full md:h-9">
       <AreaChart data={points} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -187,29 +211,44 @@ function Sparkline({ values }: { readonly values: readonly number[] }) {
 
 /** 带 12 点微图的核心 KPI 卡片。 */
 export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
-  const { label, hint } = KPI_COPY[kpi.key]
+  const { icon: Icon, label, hint } = KPI_COPY[kpi.key]
   const suffix = KPI_SUFFIX[kpi.key]
   const displayValue = COUNT_KPI_KEYS.has(kpi.key) ? formatCount(kpi.numericValue) : kpi.value
 
   return (
     <Card className="border-border group/kpi flex flex-col gap-0 rounded-xl py-0 shadow-none">
-      <div className="flex h-full flex-col px-5 py-5">
-        <div className="flex items-start justify-between gap-3">
-          <span className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.13em] uppercase">
+      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 md:grid-rows-[auto_auto_1fr_auto] md:gap-x-3 md:p-5">
+        <div className="col-span-2 flex items-center justify-between gap-1 md:col-span-1">
+          <span className="text-muted-foreground text-xs font-medium md:text-[0.6875rem] md:font-semibold md:tracking-[0.13em] md:uppercase">
             {label()}
           </span>
-          <DeltaBadge delta={kpi.delta} unit={kpi.deltaUnit} />
+          <Icon
+            aria-hidden="true"
+            className="text-muted-foreground/75 size-4 shrink-0 stroke-[1.6] md:hidden"
+          />
         </div>
-
-        <p className="mt-3.5 flex items-baseline gap-1 text-[1.875rem] leading-none font-bold tracking-tight tabular-nums">
+        <p className="col-span-2 row-start-2 mt-2 text-[1.75rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums md:mt-3.5 md:text-[1.875rem] md:font-bold">
           {displayValue}
-          {suffix && <span className="text-muted-foreground text-sm font-medium">{suffix}</span>}
+          {suffix && (
+            <span className="text-muted-foreground text-xs font-medium tracking-normal md:text-sm">
+              {'\u00a0'}
+              {suffix}
+            </span>
+          )}
         </p>
-        <p className="text-muted-foreground mt-2 text-[0.6875rem]">{hint()}</p>
-
-        <div className="text-foreground mt-auto pt-3">
-          <Sparkline values={kpi.spark} />
+        <div className="col-span-2 row-start-3 mt-1.5 flex min-h-5 items-center justify-between gap-1.5 md:contents">
+          <DeltaBadge
+            delta={kpi.delta}
+            unit={kpi.deltaUnit}
+            className="max-md:shrink-0 max-md:rounded-none max-md:border-0 max-md:p-0 max-md:font-medium md:col-start-2 md:row-start-1 md:self-start"
+          />
+          <div className="w-11 min-w-0 opacity-55 md:col-span-2 md:row-start-4 md:w-full md:pt-3 md:opacity-100">
+            <Sparkline values={kpi.spark} />
+          </div>
         </div>
+        <p className="text-muted-foreground border-border/60 col-span-2 row-start-4 mt-2 border-t pt-2 text-[0.6875rem] leading-snug md:row-start-3 md:border-0 md:pt-0">
+          {hint()}
+        </p>
       </div>
     </Card>
   )
@@ -286,7 +325,7 @@ export function ActivityFeedCard({
   readonly activities: readonly DashboardActivityItem[]
 }) {
   return (
-    <Card className="border-border flex h-full max-h-[360px] flex-col gap-0 py-0 shadow-none">
+    <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none sm:max-h-[360px]">
       <div className="flex shrink-0 items-start justify-between gap-2 px-5 pt-5 pb-3">
         <div>
           <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
@@ -301,7 +340,7 @@ export function ActivityFeedCard({
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-2 pb-5">
+      <div className="min-h-0 flex-1 px-5 pt-2 pb-5 sm:overflow-y-auto sm:overscroll-contain">
         {activities.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-1.5 py-8 text-center">
             <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-full">
@@ -318,43 +357,51 @@ export function ActivityFeedCard({
               const Icon = ACTIVITY_ICON[item.kind]
               const severity = SEVERITY_META[ACTIVITY_SEVERITY[item.kind]]
               const route = resolveActivityRoute(item.actionPath)
-              const title = <span className="truncate text-xs font-medium">{item.title}</span>
+              const title = (
+                <span className="block text-sm font-medium wrap-anywhere sm:truncate sm:text-xs">
+                  {item.title}
+                </span>
+              )
 
               return (
                 <li key={item.id} className="relative flex gap-3">
-                  <span className="bg-card ring-border text-foreground relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full ring-1">
+                  <span
+                    className={cn(
+                      'bg-card ring-border text-foreground relative z-10 flex size-8 shrink-0 items-center justify-center rounded-full ring-1',
+                      item.kind === 'notice' &&
+                        'text-warning ring-warning/25 bg-[color:color-mix(in_oklch,var(--warning)_12%,var(--card))]',
+                    )}
+                  >
                     <Icon className="size-3.5" />
                   </span>
-                  <div className="min-w-0 flex-1 space-y-0.5 pt-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <Badge
-                          variant={severity.variant}
-                          className={cn('h-4 shrink-0 px-1.5 text-[0.625rem]', severity.className)}
+                  <div className="min-w-0 flex-1 space-y-1 pt-0.5">
+                    {route ? (
+                      <Can permission={ACTIVITY_ROUTE_PERMISSIONS[route]} fallback={title}>
+                        <Link
+                          to={route}
+                          className="hover:text-foreground block text-sm font-medium wrap-anywhere underline-offset-2 hover:underline sm:truncate sm:text-xs"
                         >
-                          {severity.label}
-                        </Badge>
-                        {route ? (
-                          <Can permission={ACTIVITY_ROUTE_PERMISSIONS[route]} fallback={title}>
-                            <Link
-                              to={route}
-                              className="hover:text-foreground truncate text-xs font-medium underline-offset-2 hover:underline"
-                            >
-                              {item.title}
-                            </Link>
-                          </Can>
-                        ) : (
-                          title
-                        )}
-                      </div>
+                          {item.title}
+                        </Link>
+                      </Can>
+                    ) : (
+                      title
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Badge
+                        variant={severity.variant}
+                        className={cn('h-4 px-1.5 text-[0.625rem]', severity.className)}
+                      >
+                        {severity.label}
+                      </Badge>
                       <time
-                        className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums"
+                        className="text-muted-foreground text-[0.6875rem] tabular-nums"
                         dateTime={item.createdAt}
                       >
                         {formatDateTime(item.createdAt)}
                       </time>
                     </div>
-                    <p className="text-muted-foreground truncate text-[0.6875rem]">
+                    <p className="text-muted-foreground text-xs wrap-anywhere sm:truncate sm:text-[0.6875rem]">
                       {item.description}
                     </p>
                   </div>

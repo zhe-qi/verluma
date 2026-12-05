@@ -21,7 +21,7 @@ export function TableSearchInput({
   className,
 }: TableSearchInputProps) {
   return (
-    <div className={cn('relative w-full sm:w-72', className)}>
+    <div data-slot="table-search" className={cn('relative w-full sm:w-72', className)}>
       <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" />
       <Input
         value={value}
