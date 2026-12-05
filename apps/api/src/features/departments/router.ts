@@ -16,7 +16,7 @@ const admDepartments = implement(adminContract.departments)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const departmentsAdminRouter = admDepartments.router({
+export const adminRouter = admDepartments.router({
   list: admDepartments.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listDepartments(input)

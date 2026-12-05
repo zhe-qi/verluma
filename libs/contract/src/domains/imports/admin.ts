@@ -17,7 +17,7 @@ import {
 
 const importCreateErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
 
-export const adminImportsContract = {
+export const contract = {
   list: adminProcedure('import:read')
     .meta(
       contractRoute({

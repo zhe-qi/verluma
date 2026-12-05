@@ -30,6 +30,9 @@
     "**/node_modules/**",
     "pnpm-lock.yaml",
     "libs/db/migrations/**",
+    "libs/contract/src/domains.gen.ts",
+    "apps/api/src/composition/routers.gen.ts",
+    "apps/api/src/composition/tasks.gen.ts",
     "apps/admin/src/routeTree.gen.ts",
     ".agents/skills/**"
   ]

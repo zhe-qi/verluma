@@ -7,7 +7,7 @@ import {
   DashboardOverviewOutputSchema,
 } from './schema.ts'
 
-export const adminDashboardContract = {
+export const contract = {
   overview: adminProcedure('self')
     .meta(
       contractRoute({

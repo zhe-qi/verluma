@@ -19,6 +19,8 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 
+import { validatePlannedSlice } from '../../libs/registry-plugin/src/generate.ts'
+
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
   allowPositionals: true,
@@ -115,11 +117,9 @@ const permissionEntry = `  ${quote(permission)}: { label: ${quote(actionLabel)},
 
 const schemaFileName = join(contractDir, 'schema.ts')
 const contractAdminFileName = join(contractDir, 'admin.ts')
-const contractIndexFileName = join(contractDir, 'index.ts')
 const logicFileName = join(featureDir, 'logic.ts')
 const serviceFileName = join(featureDir, 'service.ts')
 const routerFileName = join(featureDir, 'router.ts')
-const featureIndexFileName = join(featureDir, 'index.ts')
 const testFileName = join(featureDir, 'logic.property.test.ts')
 const readmeFileName = join(featureDir, 'README.md')
 
@@ -173,7 +173,7 @@ const ${camel}TransitionErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
  * - 已发布路由改名时显式固定旧 action，保持历史审计记录可筛选，例如 { action: 'user:assign-roles' }。
  * 随后在 service.ts 调用 AuditService.record(...)，无需再手工登记 DB 层审计动作表。
  */
-export const admin${Pascal}Contract = {
+export const contract = {
   transition: adminProcedure(${quote(permission)})
     .errors(${camel}TransitionErrors)
     .meta(
@@ -186,16 +186,6 @@ export const admin${Pascal}Contract = {
     )
     .input(${Pascal}TransitionInputSchema)
     .output(${Pascal}TransitionOutputSchema),
-}
-`,
-)
-
-generatedFiles.set(
-  contractIndexFileName,
-  `import { admin${Pascal}Contract } from './admin.ts'
-
-export const ${camel}Contracts = {
-  admin: admin${Pascal}Contract,
 }
 `,
 )
@@ -304,20 +294,13 @@ const adm${Pascal} = implement(adminContract.${camel})
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const ${camel}AdminRouter = adm${Pascal}.router({
+export const adminRouter = adm${Pascal}.router({
   transition: adm${Pascal}.transition.handler(
     handlerGen(function* ({ input }) {
       return yield* transition${Pascal}(input)
     }),
   ),
 })
-`,
-)
-
-generatedFiles.set(
-  featureIndexFileName,
-  `export * from './router.ts'
-export * from './service.ts'
 `,
 )
 
@@ -397,11 +380,6 @@ describe('${name} logic（property-based）', () => {
 
 const wiring = {
   permissionLine: permissionEntry,
-  contractExportLine: `export * from './domains/${domainSubpath}/schema.ts'`,
-  contractAdminImportLine: `import { ${camel}Contracts } from './domains/${domainSubpath}/index.ts'`,
-  contractAdminKeyLine: `  ${camel}: ${camel}Contracts.admin,`,
-  routerImportLine: `import { ${camel}AdminRouter } from '#features/${featureSubpath}/index'`,
-  routerKeyLine: `      ${camel}: ${camel}AdminRouter,`,
 }
 
 generatedFiles.set(
@@ -412,8 +390,8 @@ generatedFiles.set(
 
 ## 已生成
 
-- \`libs/contract/src/domains/${domainSubpath}/\`：状态跃迁契约与 admin 路由
-- \`apps/api/src/features/${featureSubpath}/\`：FCIS 纯核心 / Effect 壳 / 薄路由 / property test
+- \`libs/contract/src/domains/${domainSubpath}/\`：状态跃迁契约与 admin 路由（禁止新建胶水 \`index.ts\`）
+- \`apps/api/src/features/${featureSubpath}/\`：FCIS 纯核心 / Effect 壳 / 薄路由 / property test（禁止新建胶水 \`index.ts\`）
 - 认证主体：\`router.ts\` 已挂 \`requireAuthMiddleware\` 注入 \`CurrentActor\`；\`service.ts\` 需要主体时用 \`yield* CurrentActor\`（\`public\` 路由不挂中间件）
 
 ## 手动接线清单（未使用 \`--wire\` 时）
@@ -426,31 +404,19 @@ generatedFiles.set(
 ${wiring.permissionLine}
 \`\`\`
 
-### 2. 导出契约 Schema
+### 2. 自动刷新契约与路由注册表
 
-在 \`libs/contract/src/index.ts\` 增加：\`${wiring.contractExportLine}\`
+执行 \`pnpm gen\`（开发态启动 \`pnpm dev:api\` 时 Vite 插件也会自动同步），将自动更新：
 
-### 3. 聚合管理端契约
+- \`libs/contract/src/domains.gen.ts\`
+- \`apps/api/src/composition/routers.gen.ts\`
+- \`apps/api/src/composition/tasks.gen.ts\`
 
-在 \`libs/contract/src/admin.ts\` 增加 import 与 key：
+### 3. 同步 Cedar 策略 Schema
 
-\`\`\`ts
-${wiring.contractAdminImportLine}
-// adminContract 对象内
-${wiring.contractAdminKeyLine}
-\`\`\`
+执行 \`pnpm --filter @verluma/authz authz:sync\`。
 
-### 4. 挂载 API 路由
-
-在 \`apps/api/src/composition/routers.ts\` 增加 import 与 key：
-
-\`\`\`ts
-${wiring.routerImportLine}
-// admin: adm.router({ ... }) 内
-${wiring.routerKeyLine}
-\`\`\`
-
-### 5. 查看接口文档
+### 4. 查看接口文档
 
 启动 API 后打开 \`/doc\`，在 Scalar 中选择「管理端（admin）」。
 
@@ -483,41 +449,17 @@ if (existingFiles.length > 0 && !values.force) {
   process.exit(1)
 }
 
-function insertAfterLastImport(content, importLine) {
-  if (content.includes(importLine)) {
-    return content
+const layoutViolations = await validatePlannedSlice({
+  rootDir: process.cwd(),
+  name,
+  ...(group !== undefined ? { group } : {}),
+})
+if (layoutViolations.length > 0) {
+  console.error('✗ 切片目录或路由键与现有工作区冲突，未写入任何内容：')
+  for (const violation of layoutViolations) {
+    console.error(`  - ${violation}`)
   }
-  const lines = content.split('\n')
-  let lastImportStart = -1
-  for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].startsWith('import ')) {
-      lastImportStart = index
-    }
-  }
-  if (lastImportStart < 0) {
-    throw new Error('找不到任何 import 行，无法自动接线。')
-  }
-  // 兼容多行 import：从最后一个 import 起始行向后扫描括号配对，插到整个语句之后再接线，
-  // 避免把新 import 插进 `import { ... }` 的大括号内部破坏语法。
-  let depth = 0
-  let hasBlock = false
-  let lastImportEnd = lastImportStart
-  for (let index = lastImportStart; index < lines.length; index += 1) {
-    for (const char of lines[index]) {
-      if (char === '{' || char === '[' || char === '(') {
-        depth += 1
-        hasBlock = true
-      } else if (char === '}' || char === ']' || char === ')') {
-        depth -= 1
-      }
-    }
-    lastImportEnd = index
-    if (!hasBlock || depth <= 0) {
-      break
-    }
-  }
-  lines.splice(lastImportEnd + 1, 0, importLine)
-  return lines.join('\n')
+  process.exit(1)
 }
 
 function insertBeforeAnchor(content, anchor, line) {
@@ -526,30 +468,6 @@ function insertBeforeAnchor(content, anchor, line) {
     throw new Error(`找不到锚点：${anchor}`)
   }
   return `${content.slice(0, index)}${line}\n${content.slice(index)}`
-}
-
-function insertBeforeObjectClose(content, objectAnchor, line) {
-  const start = content.indexOf(objectAnchor)
-  if (start < 0) {
-    throw new Error(`找不到对象锚点：${objectAnchor}`)
-  }
-  const close = content.indexOf('\n}', start)
-  if (close < 0) {
-    throw new Error(`找不到对象闭合：${objectAnchor}`)
-  }
-  return `${content.slice(0, close)}\n${line}${content.slice(close)}`
-}
-
-function insertAfterAnchorLine(content, anchor, line) {
-  const index = content.indexOf(anchor)
-  if (index < 0) {
-    throw new Error(`找不到锚点：${anchor}`)
-  }
-  const lineEnd = content.indexOf('\n', index)
-  if (lineEnd < 0) {
-    throw new Error(`锚点后没有换行：${anchor}`)
-  }
-  return `${content.slice(0, lineEnd + 1)}${line}\n${content.slice(lineEnd + 1)}`
 }
 
 const wiredFiles = []
@@ -575,33 +493,6 @@ if (values.wire) {
         permissionEntry,
       )
     })
-
-    wireFile('libs/contract/src/index.ts', (content) => {
-      if (content.includes(wiring.contractExportLine)) {
-        return content
-      }
-      return insertBeforeAnchor(content, "export * from './admin.ts'", wiring.contractExportLine)
-    })
-
-    wireFile('libs/contract/src/admin.ts', (content) => {
-      let updated = insertAfterLastImport(content, wiring.contractAdminImportLine)
-      if (!updated.includes(wiring.contractAdminKeyLine.trim())) {
-        updated = insertBeforeObjectClose(
-          updated,
-          'export const adminContract = {',
-          wiring.contractAdminKeyLine,
-        )
-      }
-      return updated
-    })
-
-    wireFile('apps/api/src/composition/routers.ts', (content) => {
-      let updated = insertAfterLastImport(content, wiring.routerImportLine)
-      if (!updated.includes(wiring.routerKeyLine.trim())) {
-        updated = insertAfterAnchorLine(updated, '    admin: adm.router({', wiring.routerKeyLine)
-      }
-      return updated
-    })
   } catch (error) {
     console.error(`✗ 自动接线失败：${error instanceof Error ? error.message : String(error)}`)
     process.exit(1)
@@ -614,6 +505,11 @@ if (values['dry-run']) {
   console.log('▸ 切片文件：')
   for (const file of generatedFiles.keys()) {
     console.log(`  ${existingFiles.includes(file) ? '~' : '+'} ${file}`)
+  }
+  if (values.wire) {
+    console.log('  ~ libs/contract/src/domains.gen.ts（自动生成）')
+    console.log('  ~ apps/api/src/composition/routers.gen.ts（自动生成）')
+    console.log('  ~ apps/api/src/composition/tasks.gen.ts（自动生成）')
   }
   if (cedarSchemaFile) {
     console.log(`  ~ ${cedarSchemaFile}（重新生成）`)
@@ -651,6 +547,17 @@ const require = createRequire(import.meta.url)
 const oxfmtRoot = dirname(require.resolve('oxfmt/package.json'))
 const oxfmtBin = join(oxfmtRoot, 'bin', 'oxfmt')
 const formatTargets = [...generatedFiles.keys(), ...wiredFiles.map((entry) => entry.file)]
+
+if (values.wire) {
+  const registryResult = spawnSync(process.execPath, ['libs/registry-plugin/src/cli.ts'], {
+    cwd: process.cwd(),
+    stdio: 'inherit',
+  })
+  if (registryResult.status !== 0) {
+    console.error('! 同步契约/路由/任务注册表失败，请手动运行 `pnpm gen`。')
+    process.exitCode = 1
+  }
+}
 
 if (cedarSchemaFile) {
   // 新增权限点后必须同步 cedar.schema.json，否则 authz 零漂移测试会立即失败。

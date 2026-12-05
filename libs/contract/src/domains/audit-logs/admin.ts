@@ -9,7 +9,7 @@ import {
   ListLoginLogsOutputSchema,
 } from './schema.ts'
 
-export const adminAuditLogsContract = {
+export const contract = {
   list: adminProcedure('audit:read')
     .meta(
       contractRoute({

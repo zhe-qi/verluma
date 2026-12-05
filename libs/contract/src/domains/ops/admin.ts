@@ -19,7 +19,7 @@ import {
   WebhookEventIdInputSchema,
 } from './schema.ts'
 
-export const adminOpsContract = {
+export const contract = {
   runtimeStatus: adminProcedure('ops:read')
     .meta(
       contractRoute({

@@ -1,0 +1,415 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { RegistryValidationError, syncRegistries, validatePlannedSlice } from './generate.ts'
+import { verlumaRegistryPlugin } from './vite-plugin.ts'
+
+const scopesPath = 'libs/contract/src/scopes.ts'
+const domainsPath = 'libs/contract/src/domains'
+const featuresPath = 'apps/api/src/features'
+const domainsOutput = 'libs/contract/src/domains.gen.ts'
+const routersOutput = 'apps/api/src/composition/routers.gen.ts'
+const tasksOutput = 'apps/api/src/composition/tasks.gen.ts'
+const outputPaths = [domainsOutput, routersOutput, tasksOutput]
+const scopeSource = [
+  'export const SCOPE_DEFINITIONS = {',
+  "  admin: { label: '管理端' },",
+  "  client: { label: '客户端' },",
+  "  public: { label: '公开端' },",
+  '} as const',
+].join('\n')
+
+let rootDir: string
+
+async function addFile(path: string, content = '') {
+  const target = join(rootDir, path)
+  await mkdir(dirname(target), { recursive: true })
+  await writeFile(target, content)
+}
+
+function read(path: string) {
+  return readFile(join(rootDir, path), 'utf8')
+}
+
+function addSlice(relPath: string, scopes: readonly string[], featureFiles = ['router.ts']) {
+  return Promise.all([
+    ...['schema.ts', ...scopes.map((scope) => scope + '.ts')].map((file) =>
+      addFile(domainsPath + '/' + relPath + '/' + file),
+    ),
+    ...featureFiles.map((file) => addFile(featuresPath + '/' + relPath + '/' + file)),
+  ])
+}
+
+beforeEach(async () => {
+  rootDir = await mkdtemp(join(tmpdir(), 'verluma-registry-'))
+  await Promise.all([
+    addFile(scopesPath, scopeSource),
+    mkdir(join(rootDir, domainsPath), { recursive: true }),
+    mkdir(join(rootDir, featuresPath), { recursive: true }),
+  ])
+})
+
+afterEach(async () => {
+  await rm(rootDir, { recursive: true, force: true })
+})
+
+describe('注册表同步', () => {
+  it('按路径聚合平铺与分组切片，保留声明顺序并注册含任务的切片', async () => {
+    await Promise.all([
+      addSlice('audit-logs', ['admin'], ['router.ts', 'tasks.ts']),
+      addSlice('acceptance/template-probe', ['client', 'admin'], ['router.ts', 'tasks.ts']),
+      addSlice('accounts', ['public']),
+    ])
+
+    await expect(syncRegistries({ rootDir })).resolves.toEqual({
+      ok: true,
+      changedFiles: outputPaths,
+      driftedFiles: [],
+      files: outputPaths,
+    })
+    const [domains, routers, tasks] = await Promise.all([
+      read(domainsOutput),
+      read(routersOutput),
+      read(tasksOutput),
+    ])
+    for (const output of [domains, routers, tasks]) {
+      expect(output).toMatch(/^\/\/ 此文件由 @verluma\/registry-plugin 自动生成，请勿手动修改。\n/)
+    }
+    expect(domains).toContain(
+      "import { contract as templateProbe_admin } from './domains/acceptance/template-probe/admin.ts'",
+    )
+    expect(domains).toContain("export * from './domains/acceptance/template-probe/schema.ts'")
+    expect(domains).toMatch(
+      /export const adminContract = \{\n  templateProbe: templateProbe_admin,\n  auditLogs: auditLogs_admin,\n\}\nexport type AdminContract = typeof adminContract/,
+    )
+    expect(domains).toMatch(/export const clientContract[\s\S]*export const publicContract/)
+    expect(domains).toContain('export const CONTRACT_ROUTERS = {')
+    expect(routers).toMatch(
+      /adminRouter as templateProbe_adminRouter,[\s\S]*clientRouter as templateProbe_clientRouter,[\s\S]*from '#features\/acceptance\/template-probe\/router'/,
+    )
+    expect(routers).toContain(
+      'const publicImpl = implement(publicContract).$context<AppRouterContext>()',
+    )
+    expect(routers).toContain('templateProbe: templateProbe_clientRouter')
+    expect(routers).toContain('satisfies Record<ContractScope, AnyRouter>')
+    expect(tasks).toContain(
+      "import { createTasks as create_templateProbe_tasks } from '#features/acceptance/template-probe/tasks'",
+    )
+    expect(tasks).toMatch(
+      /\[\s*\.\.\.create_templateProbe_tasks\(\),\s*\.\.\.create_auditLogs_tasks\(\)/,
+    )
+    expect(tasks).not.toContain('accounts')
+  })
+
+  it('生成空作用域和空任务集合', async () => {
+    await addSlice('audit-logs', ['admin'])
+
+    await syncRegistries({ rootDir })
+
+    const [domains, routers, tasks] = await Promise.all([
+      read(domainsOutput),
+      read(routersOutput),
+      read(tasksOutput),
+    ])
+    expect(domains).toContain('export const clientContract = {}')
+    expect(routers).toContain('client: clientImpl.router({})')
+    expect(routers).toContain('public: publicImpl.router({})')
+    expect(tasks).toContain('return [] as const')
+    expect(tasks).not.toContain('import ')
+  })
+
+  it('仅注册无路由功能目录中的任务', async () => {
+    await addFile(featuresPath + '/maintenance/cleanup/tasks.ts')
+
+    await syncRegistries({ rootDir })
+
+    await expect(read(tasksOutput)).resolves.toContain(
+      "import { createTasks as create_cleanup_tasks } from '#features/maintenance/cleanup/tasks'",
+    )
+    await expect(read(routersOutput)).resolves.not.toContain('cleanup')
+  })
+
+  it('接受非默认作用域顺序及含嵌套值、标点和注释的声明', async () => {
+    await Promise.all([
+      addFile(
+        scopesPath,
+        [
+          '// const SCOPE_DEFINITIONS = { ignored: {} } as const',
+          'export const SCOPE_DEFINITIONS = {',
+          '  public: { nested: { values: [1, 2] }, label: "} as const, 忽略: {}" },',
+          "  'partner': {},",
+          '  /* ignored: {} */',
+          '  admin: {},',
+          '} as const',
+        ].join('\n'),
+      ),
+      addSlice('audit-logs', ['partner', 'admin', 'public']),
+    ])
+
+    await syncRegistries({ rootDir })
+
+    await expect(read(domainsOutput)).resolves.toMatch(
+      /export const publicContract[\s\S]*export const partnerContract[\s\S]*export const adminContract[\s\S]*CONTRACT_ROUTERS = \{\n  public: publicContract,\n  partner: partnerContract,\n  admin: adminContract,\n\}/,
+    )
+    await expect(read(routersOutput)).resolves.toContain('partnerRouter as auditLogs_partnerRouter')
+  })
+
+  it('区分易混淆的域与作用域组合别名，避免生成重复导入绑定', async () => {
+    await Promise.all([
+      addFile(
+        scopesPath,
+        'export const SCOPE_DEFINITIONS = { fooAdmin: {}, admin: {} } as const\n',
+      ),
+      addSlice('a', ['fooAdmin']),
+      addSlice('a-foo', ['admin']),
+    ])
+
+    await syncRegistries({ rootDir })
+
+    const [domains, routers] = await Promise.all([read(domainsOutput), read(routersOutput)])
+    expect(domains).toContain("import { contract as a_fooAdmin } from './domains/a/fooAdmin.ts'")
+    expect(domains).toContain("import { contract as aFoo_admin } from './domains/a-foo/admin.ts'")
+    expect(routers).toContain('fooAdminRouter as a_fooAdminRouter')
+    expect(routers).toContain('adminRouter as aFoo_adminRouter')
+  })
+
+  it('忽略 CRLF 换行符差异，不产生误报漂移', async () => {
+    await addSlice('audit-logs', ['admin'])
+    await syncRegistries({ rootDir })
+
+    const content = await read(domainsOutput)
+    await addFile(domainsOutput, content.replaceAll('\n', '\r\n'))
+
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
+      ok: true,
+      driftedFiles: [],
+      files: outputPaths,
+    })
+  })
+
+  it('预校验待新增切片的平铺混放与路由键冲突', async () => {
+    await addSlice('users', ['admin'])
+
+    await expect(validatePlannedSlice({ rootDir, name: 'probe', group: 'users' })).resolves.toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('domains/users：已是平铺切片目录'),
+        expect.stringContaining('features/users：已是平铺切片目录'),
+      ]),
+    )
+    await expect(
+      validatePlannedSlice({ rootDir, name: 'users', group: 'acceptance' }),
+    ).resolves.toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('domains：路由键「users」与现有切片 users 冲突'),
+        expect.stringContaining('features：路由键「users」与现有切片 users 冲突'),
+      ]),
+    )
+    await expect(
+      validatePlannedSlice({ rootDir, name: 'order-note', group: 'sales' }),
+    ).resolves.toEqual([])
+  })
+
+  it('Vite 插件在开发态布局临时不完整时不崩溃，并在 hotUpdate 中拦截过早热更', async () => {
+    await addFile(domainsPath + '/broken/schema.ts')
+    const errors: string[] = []
+    const plugin = verlumaRegistryPlugin({ rootDir })
+    const logger = {
+      info: () => {},
+      error: (message: string) => {
+        errors.push(message)
+      },
+    }
+    if (
+      typeof plugin.configResolved !== 'function' ||
+      typeof plugin.buildStart !== 'function' ||
+      typeof plugin.hotUpdate !== 'function'
+    ) {
+      throw new Error('Vite 插件缺少预期生命周期钩子')
+    }
+    const callHook = <T>(fn: (...args: never[]) => T, ...args: unknown[]) =>
+      Reflect.apply(fn, {}, args) as T
+
+    await callHook(plugin.configResolved, { command: 'serve', logger })
+    await expect(callHook(plugin.buildStart)).resolves.toBeUndefined()
+    expect(errors.length).toBeGreaterThan(0)
+
+    const result = await callHook(plugin.hotUpdate, {
+      file: join(rootDir, domainsPath, 'broken', 'schema.ts'),
+    })
+    expect(result).toEqual([])
+  })
+
+  it('第二次同步保持幂等并通过校验模式', async () => {
+    await addSlice('audit-logs', ['admin'])
+    await syncRegistries({ rootDir })
+
+    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({ ok: true, changedFiles: [] })
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
+      ok: true,
+      driftedFiles: [],
+      files: outputPaths,
+    })
+  })
+
+  it('校验模式识别修改和缺失的输出，随后仅重写漂移文件', async () => {
+    await addSlice('audit-logs', ['admin'])
+    await syncRegistries({ rootDir })
+    await Promise.all([addFile(domainsOutput, '// 手动修改\n'), rm(join(rootDir, tasksOutput))])
+
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
+      ok: false,
+      driftedFiles: [domainsOutput, tasksOutput],
+      files: outputPaths,
+    })
+    await expect(read(domainsOutput)).resolves.toBe('// 手动修改\n')
+    await expect(read(tasksOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({
+      changedFiles: [domainsOutput, tasksOutput],
+    })
+  })
+
+  it('忽略功能根目录的测试文件及以下划线开头的目录', async () => {
+    await Promise.all([
+      addSlice('audit-logs', ['admin']),
+      addFile(featuresPath + '/integration.test.ts'),
+      addFile(featuresPath + '/parity.property.test.ts'),
+      addFile(featuresPath + '/_template/_invalid/deeper/index.ts'),
+      addFile(featuresPath + '/audit-logs/logic.property.test.ts'),
+      addFile(domainsPath + '/audit-logs/schema.test.ts'),
+    ])
+
+    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({ ok: true })
+    await expect(read(routersOutput)).resolves.not.toContain('_template')
+  })
+})
+
+describe('注册表源文件校验', () => {
+  it('一次汇总两个来源的禁用胶水文件、未知文件和根目录散落文件', async () => {
+    await Promise.all([
+      addSlice('audit-logs', ['admin']),
+      addFile(domainsPath + '/audit-logs/index.ts'),
+      addFile(domainsPath + '/audit-logs/partner.ts'),
+      addFile(domainsPath + '/root.test.ts'),
+      addFile(featuresPath + '/audit-logs/index.ts'),
+      addFile(featuresPath + '/audit-logs/helper.ts'),
+      addFile(featuresPath + '/_not-a-directory.ts'),
+    ])
+
+    const run = syncRegistries({ rootDir })
+    await expect(run).rejects.toBeInstanceOf(RegistryValidationError)
+    await expect(run).rejects.toMatchObject({
+      violations: [
+        expect.stringContaining('_not-a-directory.ts：根目录不允许'),
+        expect.stringMatching(/helper\.ts.*logic\.ts.*tasks\.ts.*README\.md/),
+        expect.stringMatching(/index\.ts.*胶水文件.*routers\.gen\.ts \/ tasks\.gen\.ts/),
+        expect.stringMatching(/index\.ts.*胶水文件.*domains\.gen\.ts/),
+        expect.stringMatching(/partner\.ts.*schema\.ts.*admin\.ts.*client\.ts.*public\.ts/),
+        expect.stringContaining('root.test.ts：根目录不允许'),
+      ],
+    })
+    await expect(read(domainsOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('分别报告缺少 schema.ts 和作用域文件', async () => {
+    await Promise.all([
+      addFile(domainsPath + '/no-schema/admin.ts'),
+      addFile(domainsPath + '/no-scope/schema.ts'),
+      addFile(featuresPath + '/no-schema/router.ts'),
+      addFile(featuresPath + '/no-scope/router.ts'),
+    ])
+
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: [
+        expect.stringContaining('no-schema：缺少必需的 schema.ts'),
+        expect.stringContaining('no-scope：至少需要一个作用域文件'),
+      ],
+    })
+  })
+
+  it('拒绝两个扫描树中的非法目录段、空目录、混放和超深目录', async () => {
+    await Promise.all([
+      addSlice('Mixed/_child', ['admin']),
+      addFile(domainsPath + '/Mixed/schema.ts'),
+      addFile(featuresPath + '/Mixed/router.ts'),
+      addFile(domainsPath + '/nested/depth/too-deep/schema.ts'),
+      addFile(featuresPath + '/nested/depth/too-deep/router.ts'),
+      mkdir(join(rootDir, domainsPath, 'empty')),
+      mkdir(join(rootDir, featuresPath, 'empty')),
+    ])
+
+    await expect(syncRegistries({ rootDir, check: true })).rejects.toMatchObject({
+      violations: expect.arrayContaining(
+        [domainsPath, featuresPath].flatMap((path) => [
+          expect.stringContaining(path + '/Mixed：目录名必须匹配'),
+          expect.stringContaining(path + '/Mixed/_child：目录名必须匹配'),
+          expect.stringContaining(path + '/Mixed：不允许文件与子目录混放'),
+          expect.stringContaining(path + '/empty：不允许空目录'),
+          expect.stringContaining(path + '/nested/depth/too-deep：目录深度不得超过两层'),
+        ]),
+      ),
+    })
+  })
+
+  it('按叶目录的 camelCase 键检查契约和功能目录的冲突', async () => {
+    await Promise.all([
+      addSlice('group-a/probe-item', ['admin']),
+      addSlice('group-b/probe--item', ['public']),
+    ])
+
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: [featuresPath, domainsPath].map((path) =>
+        expect.stringContaining(
+          path + '：路由键「probeItem」冲突（group-a/probe-item、group-b/probe--item）',
+        ),
+      ),
+    })
+  })
+
+  it('按完整相对路径双向匹配契约和路由文件', async () => {
+    await Promise.all([
+      addSlice('group-a/probe', ['admin'], ['logic.ts']),
+      addFile(featuresPath + '/group-b/probe/router.ts'),
+    ])
+
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: expect.arrayContaining([
+        expect.stringContaining('group-a/probe/router.ts：缺少契约对应的路由文件'),
+        expect.stringContaining('group-b/probe/router.ts：缺少对应的契约目录'),
+      ]),
+    })
+  })
+
+  it.each([
+    ['空作用域', 'export const SCOPE_DEFINITIONS = {} as const', '至少需要声明一个作用域'],
+    [
+      '非法名称',
+      "export const SCOPE_DEFINITIONS = { 'bad-scope': {} } as const",
+      '必须是有效的标识符',
+    ],
+    [
+      '重复名称',
+      'export const SCOPE_DEFINITIONS = { admin: {}, admin: {} } as const',
+      '重复声明作用域',
+    ],
+    ['缺少 as const', 'export const SCOPE_DEFINITIONS = { admin: {} }', '应声明 SCOPE_DEFINITIONS'],
+    [
+      '顶层属性缺少逗号',
+      'export const SCOPE_DEFINITIONS = { admin: {} client: {} } as const',
+      '缺少逗号分隔',
+    ],
+    [
+      '首字母大写导出类型名冲突',
+      'export const SCOPE_DEFINITIONS = { admin: {}, Admin: {} } as const',
+      '导出类型名「AdminContract」冲突',
+    ],
+  ])('拒绝%s', async (_, source, message) => {
+    await addFile(scopesPath, source)
+
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: expect.arrayContaining([expect.stringContaining(message)]),
+    })
+  })
+})

@@ -24,7 +24,7 @@ const admParams = implement(adminContract.params)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const paramsPublicRouter = pubParams.router({
+export const publicRouter = pubParams.router({
   startup: pubParams.startup.handler(
     handlerGen(function* () {
       return yield* getPublicStartupParams()
@@ -37,7 +37,7 @@ export const paramsPublicRouter = pubParams.router({
   ),
 })
 
-export const paramsClientRouter = cliParams.router({
+export const clientRouter = cliParams.router({
   getByKey: cliParams.getByKey.handler(
     handlerGen(function* ({ input }) {
       return yield* getClientParamByKey(input.key)
@@ -45,7 +45,7 @@ export const paramsClientRouter = cliParams.router({
   ),
 })
 
-export const paramsAdminRouter = admParams.router({
+export const adminRouter = admParams.router({
   list: admParams.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listParams(input)

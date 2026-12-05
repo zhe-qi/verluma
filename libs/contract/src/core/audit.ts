@@ -2,7 +2,7 @@ import { defineMeta, type AnyProcedureContract, type ProcedureContract } from '@
 import { getOpenAPIMeta, type OpenAPIMeta } from '@orpc/openapi'
 import type { IsStringLiteral, IsUnion, KebabCase } from 'type-fest'
 
-import type { AdminContract } from '../admin.ts'
+import type { AdminContract } from '../domains.gen.ts'
 
 const MAX_AUDIT_KEY_LENGTH = 100
 

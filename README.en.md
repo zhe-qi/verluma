@@ -29,7 +29,7 @@ Verluma pairs a Fastify API with a React admin console in a TypeScript monorepo.
 ### Prerequisites
 
 - **Node.js** `>= 26.0.0`
-- **pnpm** `11.22.0` (install with `npm install --global pnpm@11.22.0`)
+- **pnpm** `12.26.0` (install with `npm install --global pnpm@12.26.0`)
 - **Docker** (for local PostgreSQL 18, Valkey 8.1 (Redis-compatible), S3-compatible object storage, and the Hatchet Lite workflow engine)
 
 <!-- template:start -->

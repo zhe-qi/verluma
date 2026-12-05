@@ -10,7 +10,7 @@ const admDashboard = implement(adminContract.dashboard)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const dashboardAdminRouter = admDashboard.router({
+export const adminRouter = admDashboard.router({
   overview: admDashboard.overview.handler(
     handlerGen(function* ({ input }) {
       return yield* getDashboardOverview(input)

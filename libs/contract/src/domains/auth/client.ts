@@ -2,7 +2,7 @@ import { clientProcedure, contractRoute } from '#core/meta'
 
 import { AuthMeOutputSchema } from './schema.ts'
 
-export const clientAuthContract = {
+export const contract = {
   me: clientProcedure('self')
     .meta(
       contractRoute({

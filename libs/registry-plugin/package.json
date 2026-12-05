@@ -1,0 +1,29 @@
+{
+  "name": "@verluma/registry-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "verluma-registry-gen": "./src/cli.ts"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./vite": "./src/vite-plugin.ts",
+    "./cli": "./src/cli.ts"
+  },
+  "dependencies": {
+    "knitwork": "catalog:"
+  },
+  "devDependencies": {
+    "vite": "catalog:"
+  },
+  "peerDependencies": {
+    "vite": ">=8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  }
+}

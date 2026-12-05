@@ -29,7 +29,7 @@ Verluma 在同一个 TypeScript 仓库中提供 Fastify 后端和 React 管理�
 ### 前置要求
 
 - **Node.js** `>= 26.0.0`
-- **pnpm** `11.22.0`（通过 `npm install --global pnpm@11.22.0` 安装）
+- **pnpm** `12.26.0`（通过 `npm install --global pnpm@12.26.0` 安装）
 - **Docker**（用于本地 PostgreSQL 18、Valkey 8.1（兼容 Redis）、S3 兼容对象存储与 Hatchet Lite 工作流引擎）
 
 <!-- template:start -->

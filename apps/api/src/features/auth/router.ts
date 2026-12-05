@@ -19,7 +19,7 @@ const cliAuth = implement(clientContract.auth)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const authAdminRouter = admAuth.router({
+export const adminRouter = admAuth.router({
   me: admAuth.me.handler(
     handlerGen(function* () {
       return yield* getAuthMe()
@@ -47,7 +47,7 @@ export const authAdminRouter = admAuth.router({
   ),
 })
 
-export const authClientRouter = cliAuth.router({
+export const clientRouter = cliAuth.router({
   me: cliAuth.me.handler(
     handlerGen(function* () {
       return yield* getAuthMe()

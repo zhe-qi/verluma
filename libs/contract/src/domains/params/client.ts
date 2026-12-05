@@ -2,7 +2,7 @@ import { clientProcedure, contractRoute } from '#core/meta'
 
 import { ParamKeyInputSchema, PublicParamSchema } from './schema.ts'
 
-export const clientParamsContract = {
+export const contract = {
   getByKey: clientProcedure('param:read')
     .meta(
       contractRoute({

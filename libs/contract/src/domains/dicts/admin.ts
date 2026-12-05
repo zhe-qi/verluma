@@ -20,7 +20,7 @@ import {
 const dictWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION'])
 const dictRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE'])
 
-export const adminDictsContract = {
+export const contract = {
   list: adminProcedure('dict:read')
     .meta(
       contractRoute({

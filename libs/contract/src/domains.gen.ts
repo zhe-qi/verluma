@@ -1,0 +1,81 @@
+// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
+
+import { type ContractScope } from './scopes.ts'
+
+import { contract as auditLogs_admin } from './domains/audit-logs/admin.ts'
+import { contract as auth_admin } from './domains/auth/admin.ts'
+import { contract as auth_client } from './domains/auth/client.ts'
+import { contract as dashboard_admin } from './domains/dashboard/admin.ts'
+import { contract as departments_admin } from './domains/departments/admin.ts'
+import { contract as dicts_admin } from './domains/dicts/admin.ts'
+import { contract as dicts_client } from './domains/dicts/client.ts'
+import { contract as dicts_public } from './domains/dicts/public.ts'
+import { contract as exports_admin } from './domains/exports/admin.ts'
+import { contract as imports_admin } from './domains/imports/admin.ts'
+import { contract as notices_admin } from './domains/notices/admin.ts'
+import { contract as notifications_admin } from './domains/notifications/admin.ts'
+import { contract as ops_admin } from './domains/ops/admin.ts'
+import { contract as params_admin } from './domains/params/admin.ts'
+import { contract as params_client } from './domains/params/client.ts'
+import { contract as params_public } from './domains/params/public.ts'
+import { contract as resources_admin } from './domains/resources/admin.ts'
+import { contract as resources_client } from './domains/resources/client.ts'
+import { contract as roles_admin } from './domains/roles/admin.ts'
+import { contract as sessions_admin } from './domains/sessions/admin.ts'
+import { contract as users_admin } from './domains/users/admin.ts'
+
+export * from './domains/audit-logs/schema.ts'
+export * from './domains/auth/schema.ts'
+export * from './domains/dashboard/schema.ts'
+export * from './domains/departments/schema.ts'
+export * from './domains/dicts/schema.ts'
+export * from './domains/exports/schema.ts'
+export * from './domains/imports/schema.ts'
+export * from './domains/notices/schema.ts'
+export * from './domains/notifications/schema.ts'
+export * from './domains/ops/schema.ts'
+export * from './domains/params/schema.ts'
+export * from './domains/resources/schema.ts'
+export * from './domains/roles/schema.ts'
+export * from './domains/sessions/schema.ts'
+export * from './domains/users/schema.ts'
+
+export const adminContract = {
+  auditLogs: auditLogs_admin,
+  auth: auth_admin,
+  dashboard: dashboard_admin,
+  departments: departments_admin,
+  dicts: dicts_admin,
+  exports: exports_admin,
+  imports: imports_admin,
+  notices: notices_admin,
+  notifications: notifications_admin,
+  ops: ops_admin,
+  params: params_admin,
+  resources: resources_admin,
+  roles: roles_admin,
+  sessions: sessions_admin,
+  users: users_admin,
+}
+export type AdminContract = typeof adminContract
+
+export const clientContract = {
+  auth: auth_client,
+  dicts: dicts_client,
+  params: params_client,
+  resources: resources_client,
+}
+export type ClientContract = typeof clientContract
+
+export const publicContract = {
+  dicts: dicts_public,
+  params: params_public,
+}
+export type PublicContract = typeof publicContract
+
+/** 各契约作用域对应的聚合 router（与 scopes.ts 声明顺序保持单一真理源） */
+export const CONTRACT_ROUTERS = {
+  admin: adminContract,
+  client: clientContract,
+  public: publicContract,
+} as const satisfies Record<ContractScope, Record<string, unknown>>

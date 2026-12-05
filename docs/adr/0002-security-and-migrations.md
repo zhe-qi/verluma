@@ -25,5 +25,5 @@
    - 生产强制 PITR + 迁移前自动快照（快照失败 Fail-Closed 中止发布）。
 4. **供应链安全与密钥扫描**：
    - `pnpm-workspace.yaml` 统一启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true` 与显式 `allowBuilds` 白名单；模板默认 `minimumReleaseAge: 0`（不限制发布时间），使用方可自行调高以启用供应链冷却期。
-   - `package.json` 用 `packageManager` + `devEngines.packageManager` 零远程下载锁死 pnpm 11（禁用 `npx only-allow`）。
+   - `package.json` 用 `packageManager` + `devEngines.packageManager` 固定 pnpm 12 的精确版本，使本地、CI 与容器使用同一版本（禁用 `npx only-allow`）。
    - 提交前执行 `oxlint`、`oxfmt`、`tsc --noEmit`，本机已安装 Gitleaks 时扫描暂存区。GitHub Actions 在推送和 PR 时扫描 Git 历史，手动运行或推送版本标签时执行完整门禁 `pnpm check:ci`；依赖漏洞可用 `osv-scanner` 手动检查。

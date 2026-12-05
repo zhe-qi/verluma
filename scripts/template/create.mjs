@@ -141,7 +141,7 @@ async function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
-      /^(?:(?:apps|libs)\/[^/]+\/src\/.+\.(?:ts|tsx)|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
+      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|src\/.+\.(?:ts|tsx))|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
         file,
       ),
   )
@@ -302,6 +302,12 @@ async function create() {
           stdio: 'inherit',
           env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(stage) },
         },
+      )
+      // 裁剪 imports/exports 目录后重算自动生成注册表，避免补丁手工维护 .gen.ts 胶水。
+      execFileSync(
+        process.execPath,
+        [join(source, 'libs/registry-plugin/src/cli.ts'), '--root', stage],
+        { cwd: source, stdio: 'inherit' },
       )
     }
     if (existing) {

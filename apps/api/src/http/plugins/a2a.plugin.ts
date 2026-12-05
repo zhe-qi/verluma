@@ -5,12 +5,8 @@ import { type Context } from 'effect'
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { z } from 'zod'
 
-import {
-  createExportJob,
-  exportsAdminRouter,
-  getA2aExportJob,
-  listA2aExportJobs,
-} from '#features/exports/index'
+import { adminRouter as exportsAdminRouter } from '#features/exports/router'
+import { createExportJob, getA2aExportJob, listA2aExportJobs } from '#features/exports/service'
 import { appError } from '#shared/errors'
 import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'

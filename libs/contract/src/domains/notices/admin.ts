@@ -17,7 +17,7 @@ const noticeUpdateErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCE
 const noticePublishErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCESSABLE_ENTITY'])
 const noticeTransitionErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 
-export const adminNoticesContract = {
+export const contract = {
   list: adminProcedure('notice:read')
     .meta(
       contractRoute({

@@ -18,7 +18,7 @@ const admNotices = implement(adminContract.notices)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const noticesAdminRouter = admNotices.router({
+export const adminRouter = admNotices.router({
   list: admNotices.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listNotices(input)

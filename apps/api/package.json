@@ -10,7 +10,7 @@
     "#features/*": "./src/features/*.ts",
     "#http/*": "./src/http/*.ts",
     "#testing/*": "./src/testing/*.ts",
-    "#router": "./src/composition/routers.ts"
+    "#router": "./src/composition/routers.gen.ts"
   },
   "exports": {
     "./env": "./src/infra/env.ts",
@@ -87,6 +87,7 @@
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@electric-sql/pglite": "catalog:",
+    "@verluma/registry-plugin": "workspace:*",
     "vite": "catalog:"
   }
 }

@@ -8,7 +8,7 @@ import {
   RevokeSessionOutputSchema,
 } from './schema.ts'
 
-export const adminSessionsContract = {
+export const contract = {
   list: adminProcedure('session:read')
     .meta(
       contractRoute({

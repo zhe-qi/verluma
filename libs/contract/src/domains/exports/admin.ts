@@ -11,7 +11,7 @@ import {
   ListExportJobsOutputSchema,
 } from './schema.ts'
 
-export const adminExportsContract = {
+export const contract = {
   list: adminProcedure('export:read')
     .meta(
       contractRoute({

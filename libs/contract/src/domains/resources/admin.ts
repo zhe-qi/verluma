@@ -20,7 +20,7 @@ const resourceConfirmErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPR
 const resourceDownloadErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 const resourceRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE'])
 
-export const adminResourcesContract = {
+export const contract = {
   list: adminProcedure('resource:read')
     .meta(
       contractRoute({

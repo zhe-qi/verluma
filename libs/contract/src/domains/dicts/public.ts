@@ -2,7 +2,7 @@ import { contractRoute, publicProcedure } from '#core/meta'
 
 import { DictCodeInputSchema, DictWithItemsSchema } from './schema.ts'
 
-export const publicDictsContract = {
+export const contract = {
   getByCode: publicProcedure
     .meta(
       contractRoute({

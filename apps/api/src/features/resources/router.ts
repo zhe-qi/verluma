@@ -20,7 +20,7 @@ const admResources = implement(adminContract.resources)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const resourcesClientRouter = cliResources.router({
+export const clientRouter = cliResources.router({
   presignUpload: cliResources.presignUpload.handler(
     handlerGen(function* ({ input }) {
       return yield* presignResourceUpload(input)
@@ -38,7 +38,7 @@ export const resourcesClientRouter = cliResources.router({
   ),
 })
 
-export const resourcesAdminRouter = admResources.router({
+export const adminRouter = admResources.router({
   list: admResources.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listResources(input)

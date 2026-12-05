@@ -52,12 +52,14 @@ async function supervise() {
 }
 
 async function serve() {
-  const { createServer: createViteServer, isRunnableDevEnvironment } = await import('vite')
+  const [{ createServer: createViteServer, isRunnableDevEnvironment }, { verlumaRegistryPlugin }] =
+    await Promise.all([import('vite'), import('@verluma/registry-plugin/vite')])
   const vite = await createViteServer({
     root: resolve(import.meta.dirname, '..'),
     configFile: false,
     envDir: false,
     appType: 'custom',
+    plugins: [verlumaRegistryPlugin({ rootDir: resolve(import.meta.dirname, '../../..') })],
     // 数据库注释包的 CLI 通过文件路径加载模块，交给 Node 解析。
     ssr: { external: ['@verluma/db-comments'] },
     server: { middlewareMode: true, ws: false },

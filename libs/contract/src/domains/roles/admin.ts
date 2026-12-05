@@ -22,7 +22,7 @@ const roleWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION', 'UNPROCE
 /** 删除角色时可能命中「系统内置不可删」或「仍有关联用户引用」 */
 const roleRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE', 'IMMUTABLE_RESOURCE'])
 
-export const adminRolesContract = {
+export const contract = {
   list: adminProcedure('role:read')
     .meta(
       contractRoute({

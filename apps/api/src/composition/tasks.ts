@@ -1,14 +1,7 @@
-import { createAuditHatchetTasks } from '../features/audit-logs/index.ts'
-import { createExportHatchetTasks } from '../features/exports/index.ts'
-import { createImportHatchetTasks } from '../features/imports/index.ts'
 import { createWebhookHatchetTasks } from '../infra/webhook.layer.ts'
+import { createFeatureHatchetTasks } from './tasks.gen.ts'
 
-/** 汇总所有注册到 Hatchet Worker 的 Effect 任务 */
+/** 汇总所有注册到 Hatchet Worker 的 Effect 任务（基础设施任务 + 自动聚合的业务切片任务） */
 export function createAppHatchetTasks() {
-  return [
-    ...createWebhookHatchetTasks(),
-    ...createExportHatchetTasks(),
-    ...createAuditHatchetTasks(),
-    ...createImportHatchetTasks(),
-  ] as const
+  return [...createWebhookHatchetTasks(), ...createFeatureHatchetTasks()] as const
 }

@@ -6,7 +6,7 @@ import {
   PublicStartupParamsSchema,
 } from './schema.ts'
 
-export const publicParamsContract = {
+export const contract = {
   startup: publicProcedure
     .meta(
       contractRoute({

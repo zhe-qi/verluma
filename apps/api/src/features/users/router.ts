@@ -20,7 +20,7 @@ const admUsers = implement(adminContract.users)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const usersAdminRouter = admUsers.router({
+export const adminRouter = admUsers.router({
   list: admUsers.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listUsers(input)

@@ -10,7 +10,7 @@ import {
 /**
  * 异步用户导入 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
  */
-export function createImportHatchetTasks() {
+export function createTasks() {
   const processTask = defineEffectTask({
     ...IMPORT_PROCESS_TASK_DESC,
     description: '异步逐行解析用户导入源文件写入数据库并生成脱敏错误报告',

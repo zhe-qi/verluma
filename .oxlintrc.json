@@ -12,6 +12,7 @@
         { "type": "authz", "pattern": "libs/authz/**" },
         { "type": "db", "pattern": "libs/db/**" },
         { "type": "db-comments", "pattern": "libs/db-comments/**" },
+        { "type": "registry-plugin", "pattern": "libs/registry-plugin/**" },
         { "type": "api", "pattern": "apps/api/**" },
         { "type": "admin", "pattern": "apps/admin/**" }
       ],
@@ -21,7 +22,11 @@
         { "from": "authz", "allow": ["authz", "contract"] },
         { "from": "db", "allow": ["db", "contract", "db-comments"] },
         { "from": "db-comments", "allow": ["db-comments"] },
-        { "from": "api", "allow": ["api", "contract", "runtime", "authz", "db"] },
+        { "from": "registry-plugin", "allow": ["registry-plugin"] },
+        {
+          "from": "api",
+          "allow": ["api", "contract", "runtime", "authz", "db", "registry-plugin"]
+        },
         { "from": "admin", "allow": ["admin", "contract"] }
       ],
       "default": "disallow",
@@ -34,6 +39,9 @@
     "**/.logs/**",
     "**/coverage/**",
     "libs/db/migrations/**",
+    "libs/contract/src/domains.gen.ts",
+    "apps/api/src/composition/routers.gen.ts",
+    "apps/api/src/composition/tasks.gen.ts",
     "apps/admin/src/routeTree.gen.ts",
     ".agents/skills/**"
   ],
@@ -117,6 +125,60 @@
       ],
       "rules": {
         "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["apps/api/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "fastify",
+                "message": "Only server.ts, http/**, libs/runtime, and *.test.ts may import fastify."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["#features/*/index", "#features/*/*/index", "**/features/*/index.ts"],
+                "message": "业务切片禁止胶水 index.ts，请直接导入 service / logic / router / tasks。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/api/src/server.ts", "apps/api/src/http/**/*.ts", "apps/api/src/**/*.test.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["#features/*/index", "#features/*/*/index", "**/features/*/index.ts"],
+                "message": "业务切片禁止胶水 index.ts，请直接导入 service / logic / router / tasks。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["libs/contract/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["./domains/*", "../domains/*", "**/domains/**"],
+                "message": "禁止手工直接导入契约域文件，请通过 domains.gen.ts 自动聚合入口引用。"
+              }
+            ]
+          }
+        ]
       }
     },
     {

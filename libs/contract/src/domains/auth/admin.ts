@@ -17,7 +17,7 @@ import {
 const avatarUploadErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
 const profileUpdateErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION', 'UNPROCESSABLE_ENTITY'])
 
-export const adminAuthContract = {
+export const contract = {
   me: adminProcedure('self')
     .meta(
       contractRoute({

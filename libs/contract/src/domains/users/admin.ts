@@ -22,7 +22,7 @@ import {
 const userWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION', 'UNPROCESSABLE_ENTITY'])
 const userRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE', 'IMMUTABLE_RESOURCE'])
 
-export const adminUsersContract = {
+export const contract = {
   list: adminProcedure('user:read')
     .meta(
       contractRoute({

@@ -25,7 +25,7 @@ const admDicts = implement(adminContract.dicts)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const dictsPublicRouter = pubDicts.router({
+export const publicRouter = pubDicts.router({
   getByCode: pubDicts.getByCode.handler(
     handlerGen(function* ({ input }) {
       return yield* getPublicDictByCode(input.code)
@@ -33,7 +33,7 @@ export const dictsPublicRouter = pubDicts.router({
   ),
 })
 
-export const dictsClientRouter = cliDicts.router({
+export const clientRouter = cliDicts.router({
   getByCode: cliDicts.getByCode.handler(
     handlerGen(function* ({ input }) {
       return yield* getPublicDictByCode(input.code)
@@ -41,7 +41,7 @@ export const dictsClientRouter = cliDicts.router({
   ),
 })
 
-export const dictsAdminRouter = admDicts.router({
+export const adminRouter = admDicts.router({
   list: admDicts.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listDictTypes(input)

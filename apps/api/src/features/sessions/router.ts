@@ -10,7 +10,7 @@ const admSessions = implement(adminContract.sessions)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const sessionsAdminRouter = admSessions.router({
+export const adminRouter = admSessions.router({
   list: admSessions.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listOnlineSessions(input)

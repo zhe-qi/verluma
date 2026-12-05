@@ -17,10 +17,7 @@
     "./permissions": "./src/permissions.ts",
     "./pagination": "./src/core/pagination.ts",
     "./enums": "./src/enums.ts",
-    "./errors": "./src/core/errors.ts",
-    "./admin": "./src/admin.ts",
-    "./client": "./src/client.ts",
-    "./public": "./src/public.ts"
+    "./errors": "./src/core/errors.ts"
   },
   "dependencies": {
     "@orpc/contract": "catalog:",

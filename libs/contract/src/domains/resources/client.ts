@@ -17,7 +17,7 @@ const clientResourceConfirmErrors = pickOrpcErrors([
 ])
 const clientResourceDownloadErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 
-export const clientResourcesContract = {
+export const contract = {
   presignUpload: clientProcedure('resource:write')
     .errors(clientResourcePresignErrors)
     .meta(

@@ -23,5 +23,9 @@
   },
   "[typescript]": {
     "editor.defaultFormatter": "vscode.typescript-language-features"
-  }
+  },
+  "cSpell.words": [
+    "codegen",
+    "verluma"
+  ]
 }

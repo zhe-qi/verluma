@@ -22,14 +22,14 @@ description: 在 Verluma 新增后端垂直切片或业务域时使用：契约�
 pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 --group <group>
 ```
 
-- 生成 contract schema/admin/index、features logic/service/router/index、property test 与切片 README。
-- `--wire` 会新增权限点、契约聚合与 API 路由；先看 `pnpm slice ... --dry-run` 的修改清单。
+- 生成 contract `schema.ts`/`admin.ts`（统一导出 `export const contract`）、features `logic.ts`/`service.ts`/`router.ts`（统一导出 `export const adminRouter`）、property test 与切片 README，禁止新建胶水 `index.ts`。
+- `--wire` 会新增权限点、运行 `pnpm gen` 自动刷新 `domains.gen.ts` / `routers.gen.ts` / `tasks.gen.ts` 并同步 `cedar.schema.json`；先看 `pnpm slice ... --dry-run` 的修改清单。
 - 生成后只改三处：`schema.ts` 的真实字段、`logic.ts` 的状态跃迁真理表、`logic.test.ts` 的边界断言。
 - 在非生产 API 的 `/doc` 选择「管理端（admin）」，确认新增过程的路径与权限点。
 
 ## 路线 B：DB-backed CRUD
 
-1. **契约先行**：在 `libs/contract/src/domains/<name>/` 写 `schema.ts`、`admin.ts`、`index.ts`（需要业务分组时用 `domains/<group>/<name>/`）。
+1. **契约先行**：在 `libs/contract/src/domains/<name>/` 写 `schema.ts`、`admin.ts`（及按需 `client.ts` / `public.ts`，统一导出 `export const contract = { ... }`，禁止创建 `index.ts`；需要业务分组时用 `domains/<group>/<name>/`）。
    - 路径必须相对（禁止 `/api`、`/v1`）；Schema 只输出纯 JSON。
    - 列表用 `createOffsetQuerySchema` / `createCursorQuerySchema`；删除复用 `DeleteResultSchema`。
    - PATCH 白名单单点声明 `*_PATCH_FIELDS`，契约 `.refine(hasProvidedField)` 与 repo 共用。
@@ -44,13 +44,14 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
 5. **repo.ts**：只依赖 `DbService`；过滤条件内联给 `and()/or()`，禁止 `if + conditions.push`；状态跃迁用条件原子 SQL `UPDATE ... WHERE id = $1 AND status = $2`；枚举/状态字面量同样直接导入枚举类型，禁止手写重合的字符串联合。
    - 沿响应、审计和提交后副作用确认写入需要返回哪些字段。只需数量时用受影响行数，按实际变更对象刷新缓存时用 `RETURNING id`，需要写后状态时复用 `RETURNING` 的行。再次查询同一记录前，核对这次读取需要的锁、权限范围、关联字段或快照时点。
 6. **service.ts**：`Effect.fn("domain.action")` 线性编排；禁 `drizzle-orm` / `@verluma/db/schema`；需要认证主体时 `yield* CurrentActor`（勿再手写 `requireAuthenticatedUser`）；预期错误用 `appError`；审计与多步写收进 `db.withTransaction`，外部副作用挂 `db.onAfterCommit`；端口类型同样优先基于契约 DTO 派生，禁止手抄同构 `interface`。
-7. **router.ts**：`implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，不写业务逻辑；`public` 路由不挂认证中间件。
-8. **聚合接线**：`libs/contract/src/index.ts`、`admin.ts`、`apps/api/src/composition/routers.ts`（`--wire` 会自动做，手动路线见生成 README）。
+7. **router.ts / tasks.ts**：`router.ts` 统一按作用域导出 `adminRouter` / `clientRouter` / `publicRouter`，用 `implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，`public` 路由不挂认证中间件；若有异步任务则在 `tasks.ts` 统一导出 `createTasks()`。
+8. **聚合接线**：无需手改聚合文件，直接运行 `pnpm gen`（开发态 `pnpm dev:api` 下的 Vite 插件也会自动刷新 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts`）；`pnpm gen:check` 在提交与 CI 兜底拦截漂移与违规文件。
 9. **前后端**：管理台页面用 `admin-crud-page` Skill；`<Can permission="...">` 只能消费强类型 `Permission`。
 
 ## 验收
 
 ```bash
+pnpm gen:check
 pnpm typecheck
 pnpm test -- <新切片测试路径>
 pnpm lint

@@ -10,7 +10,7 @@
 FROM node:26-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN npm install --global pnpm@11.22.0
+RUN npm install --global pnpm@12.26.0
 WORKDIR /app
 
 FROM base AS builder
@@ -19,6 +19,7 @@ COPY libs/contract/package.json libs/contract/
 COPY libs/authz/package.json libs/authz/
 COPY libs/db/package.json libs/db/
 COPY libs/db-comments/package.json libs/db-comments/
+COPY libs/registry-plugin/package.json libs/registry-plugin/
 COPY libs/runtime/package.json libs/runtime/
 COPY apps/api/package.json apps/api/
 COPY apps/admin/package.json apps/admin/

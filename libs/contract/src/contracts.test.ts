@@ -6,7 +6,6 @@ import {
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 
-import { adminContract } from './admin.ts'
 import {
   audited,
   collectAuditedRoutes,
@@ -16,18 +15,24 @@ import {
   type DeriveAuditedRouteEvent,
 } from './core/audit.ts'
 import { contractRoute, getAccessMeta, getOpenAPIMeta, scopedProcedure } from './core/meta.ts'
-import { LoginLogSchema, ListLoginLogsInputSchema } from './domains/audit-logs/schema.ts'
 import {
-  type CreateDictItemInputSchema,
-  type DictItem,
+  AssignUserRolesInputSchema,
+  CreateRoleInputSchema,
+  CreateUserInputSchema,
+  ListLoginLogsInputSchema,
+  LoginLogSchema,
+  PresignDownloadInputSchema,
+  PresignUploadInputSchema,
   UpdateDictItemInputSchema,
   UpdateDictTypeInputSchema,
-} from './domains/dicts/schema.ts'
-import type { InvalidateAuthzCacheOutput } from './domains/ops/schema.ts'
-import { UpdateParamInputSchema } from './domains/params/schema.ts'
-import { PresignDownloadInputSchema, PresignUploadInputSchema } from './domains/resources/schema.ts'
-import { CreateRoleInputSchema, type Role, UpdateRoleInputSchema } from './domains/roles/schema.ts'
-import { AssignUserRolesInputSchema, CreateUserInputSchema } from './domains/users/schema.ts'
+  UpdateParamInputSchema,
+  UpdateRoleInputSchema,
+  adminContract,
+  type CreateDictItemInputSchema,
+  type DictItem,
+  type InvalidateAuthzCacheOutput,
+  type Role,
+} from './domains.gen.ts'
 import { CONTRACT_SCOPE_ENTRIES } from './registry.ts'
 
 function collectProcedures(

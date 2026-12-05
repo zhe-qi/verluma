@@ -8,11 +8,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 // #region template:import-export
-import {
-  A2A_EXPORT_GENERATE_CSV_TASK,
-  createExportHatchetTasks,
-  executeExportCsvJob,
-} from '#features/exports/index'
+import { A2A_EXPORT_GENERATE_CSV_TASK, executeExportCsvJob } from '#features/exports/service'
+import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
 import { AuditService } from '#infra/audit.layer'
 // #endregion template:import-export
 import { AuthService } from '#infra/auth.layer'

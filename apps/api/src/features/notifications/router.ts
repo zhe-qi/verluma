@@ -17,7 +17,7 @@ const admNotifications = implement(adminContract.notifications)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const notificationsAdminRouter = admNotifications.router({
+export const adminRouter = admNotifications.router({
   unreadSummary: admNotifications.unreadSummary.handler(
     handlerGen(function* () {
       return yield* getUnreadSummary()

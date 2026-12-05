@@ -16,7 +16,7 @@ const AUDIT_CLEANUP_RETENTION_TASK_DESC = defineTaskDescriptor(
 /**
  * 日志保留清理定时任务：每日 03:00 按系统参数中的保留天数分批删除过期审计日志与登录日志。
  */
-export function createAuditHatchetTasks() {
+export function createTasks() {
   const cleanupTask = defineEffectTask({
     ...AUDIT_CLEANUP_RETENTION_TASK_DESC,
     description: '按保留天数分批清理过期审计日志与登录日志',

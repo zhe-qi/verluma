@@ -13,7 +13,7 @@ import {
   UnreadSummaryOutputSchema,
 } from './schema.ts'
 
-export const adminNotificationsContract = {
+export const contract = {
   unreadSummary: adminProcedure('self')
     .meta(
       contractRoute({

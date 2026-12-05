@@ -19,12 +19,9 @@ import { exportJobs, sessions, users } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
-import {
-  EXPORT_GENERATE_CSV_TASK,
-  EXPORT_RECONCILE_TASK,
-  buildUtf8BomCsv,
-  createExportHatchetTasks,
-} from './exports/index.ts'
+import { buildUtf8BomCsv } from './exports/logic.ts'
+import { EXPORT_GENERATE_CSV_TASK, EXPORT_RECONCILE_TASK } from './exports/service.ts'
+import { createTasks as createExportHatchetTasks } from './exports/tasks.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'

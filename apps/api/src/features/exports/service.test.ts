@@ -29,7 +29,7 @@ import {
   failStuckRunningExportJobsRepo,
 } from './repo.ts'
 import { createExportJob, executeExportCsvJob, presignExportDownload } from './service.ts'
-import { createExportHatchetTasks } from './tasks.ts'
+import { createTasks } from './tasks.ts'
 
 interface SseHarness {
   readonly events: SseEventMessage[]
@@ -258,7 +258,7 @@ describe('exports 服务失败路径回归', () => {
       return harness
         .runInRollbackTx(() =>
           Effect.gen(function* () {
-            const [task] = createExportHatchetTasks()
+            const [task] = createTasks()
             const storage = yield* StorageService
             const db = yield* DbService
             const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
@@ -320,7 +320,7 @@ describe('exports 服务失败路径回归', () => {
           d.update(users).set({ status: 'disabled' }).where(eq(users.id, adminActor.id)),
         )
 
-        const [task] = createExportHatchetTasks()
+        const [task] = createTasks()
         const exit = yield* Effect.exit(
           task.execute(
             { exportJobId: job.id },

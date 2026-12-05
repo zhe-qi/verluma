@@ -17,7 +17,7 @@ import {
 const departmentWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION'])
 const departmentRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE'])
 
-export const adminDepartmentsContract = {
+export const contract = {
   list: adminProcedure('department:read')
     .meta(
       contractRoute({

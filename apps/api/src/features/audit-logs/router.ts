@@ -10,7 +10,7 @@ const admAuditLogs = implement(adminContract.auditLogs)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const auditLogsAdminRouter = admAuditLogs.router({
+export const adminRouter = admAuditLogs.router({
   list: admAuditLogs.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listAuditLogs(input)

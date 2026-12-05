@@ -18,7 +18,7 @@ import {
 
 const admOps = implement(adminContract.ops).$context<AppRouterContext>().use(requireAuthMiddleware)
 
-export const opsAdminRouter = admOps.router({
+export const adminRouter = admOps.router({
   runtimeStatus: admOps.runtimeStatus.handler(
     handlerGen(function* () {
       return yield* getRuntimeStatus()

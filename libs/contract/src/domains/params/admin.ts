@@ -33,7 +33,7 @@ const paramUpdateErrors = pickOrpcErrors([
 
 const paramRemoveErrors = pickOrpcErrors(['IMMUTABLE_RESOURCE'])
 
-export const adminParamsContract = {
+export const contract = {
   list: adminProcedure('param:read')
     .meta(
       contractRoute({
