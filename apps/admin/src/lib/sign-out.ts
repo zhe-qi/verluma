@@ -1,6 +1,7 @@
 import { authClient } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { beginSignOut, endSignOut, useAuthStore } from '@/stores/auth-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { type QueryClient } from '@tanstack/react-query'
 
@@ -35,6 +36,7 @@ export async function performSignOut({
     useAuthStore.getState().auth.reset()
     await navigateToSignIn()
     // 已认证布局卸载后再重置标签与缓存，避免概览看板以失效会话挂载并请求 401
+    useSettingsModalStore.getState().reset()
     useTabsStore.getState().reset()
     queryClient.clear()
   } finally {

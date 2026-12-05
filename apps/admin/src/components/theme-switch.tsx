@@ -11,8 +11,6 @@ import { m } from '@/paraglide/messages.js'
 import { Check, Moon, Sun } from 'lucide-react'
 
 export function ThemeSwitch() {
-  const { theme, setTheme } = useTheme()
-
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="rounded-full" />}>
@@ -21,19 +19,29 @@ export function ThemeSwitch() {
         <span className="sr-only">{m.theme_switch_label()}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={() => setTheme('light')}>
-          {m.theme_light()}
-          <Check size={14} className={cn('ms-auto', theme !== 'light' && 'hidden')} />
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => setTheme('dark')}>
-          {m.theme_dark()}
-          <Check size={14} className={cn('ms-auto', theme !== 'dark' && 'hidden')} />
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => setTheme('system')}>
-          {m.theme_system()}
-          <Check size={14} className={cn('ms-auto', theme !== 'system' && 'hidden')} />
-        </DropdownMenuItem>
+        <ThemeMenuItems />
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+export function ThemeMenuItems() {
+  const { theme, setTheme } = useTheme()
+
+  return (
+    <>
+      <DropdownMenuItem onClick={() => setTheme('light')}>
+        {m.theme_light()}
+        <Check size={14} className={cn('ms-auto', theme !== 'light' && 'hidden')} />
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => setTheme('dark')}>
+        {m.theme_dark()}
+        <Check size={14} className={cn('ms-auto', theme !== 'dark' && 'hidden')} />
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => setTheme('system')}>
+        {m.theme_system()}
+        <Check size={14} className={cn('ms-auto', theme !== 'system' && 'hidden')} />
+      </DropdownMenuItem>
+    </>
   )
 }

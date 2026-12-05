@@ -7,14 +7,15 @@ dist/
 build/
 .tsbuildinfo
 *.tsbuildinfo
+libs/watermark-wasm/target/
+libs/watermark-wasm/benchmark-output/
 
 # Local dev & observability logs
 .logs/
 *.log
 
-# 本地工具缓存（cloudflared 等下载的二进制）
+# 本地工具缓存
 .cache/
-.turbo/
 
 # Environment files
 .env

@@ -1,5 +1,13 @@
 import { m } from '@/paraglide/messages.js'
-import { LayoutTemplate, LockKeyhole, Palette, ShieldCheck, Table2, UserRound } from 'lucide-react'
+import {
+  Accessibility,
+  LayoutTemplate,
+  LockKeyhole,
+  Palette,
+  ShieldCheck,
+  Table2,
+  UserRound,
+} from 'lucide-react'
 
 export const DEFAULT_SETTINGS_SECTION = 'appearance'
 
@@ -14,6 +22,12 @@ export const SETTINGS_SECTIONS = {
     icon: Palette,
     title: m.settings_appearance(),
     description: m.settings_appearance_description(),
+  },
+  accessibility: {
+    group: 'preferences',
+    icon: Accessibility,
+    title: m.settings_accessibility(),
+    description: m.settings_accessibility_description(),
   },
   layout: {
     group: 'preferences',

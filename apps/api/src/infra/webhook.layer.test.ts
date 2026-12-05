@@ -12,6 +12,7 @@ import { HatchetService } from './hatchet.layer.ts'
 import {
   WEBHOOK_PROCESS_TASK,
   WEBHOOK_PROCESS_TASK_DESC,
+  createWebhookHatchetTasks,
   WebhookService,
   type StoredWebhookEvent,
 } from './webhook.layer.ts'
@@ -100,7 +101,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
     )
   })
 
-  it.effect('缺少业务处理器时收单返回 503，既有事件消费失败并保留诊断', () => {
+  it.effect('缺少业务处理器时跳过定时巡检，并明确拒绝收单和手工操作', () => {
     const hatchet = HatchetService.createStub()
     const layer = WebhookService.layer({
       adapters: [
@@ -143,6 +144,33 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
           .returning(),
       )
       assert.isDefined(row)
+      yield* TestClock.adjust(30_000)
+      const [, reconcileTask] = createWebhookHatchetTasks()
+      assert.deepStrictEqual(
+        yield* reconcileTask.execute(
+          {},
+          {
+            runId: 'reconcile-disabled',
+            taskName: reconcileTask.name,
+            attempt: 1,
+            traceId: 'missing-processor',
+            signal: new AbortController().signal,
+          },
+        ),
+        { requeued: 0, eventIds: [] },
+      )
+      const reconcileError = yield* Effect.flip(webhook.reconcileStaleEvents())
+      assert.propertyVal(reconcileError, 'code', 'UNPROCESSABLE_ENTITY')
+      assert.include(reconcileError.message, 'Webhook 处理未启用')
+      const replayError = yield* Effect.flip(webhook.replayEvent(row!.id))
+      assert.propertyVal(replayError, 'code', 'UNPROCESSABLE_ENTITY')
+      assert.include(replayError.message, 'Webhook 处理未启用')
+      assert.isEmpty(hatchet.controller.enqueued)
+      assert.deepStrictEqual(
+        yield* db.use((d) => d.select().from(webhookEvents).where(eq(webhookEvents.id, row!.id))),
+        [row],
+      )
+
       const failed = yield* Effect.exit(webhook.processEvent(row!.id))
       assert.isTrue(Exit.isFailure(failed))
       const [updated] = yield* db.use((d) =>

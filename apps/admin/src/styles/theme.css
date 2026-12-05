@@ -39,23 +39,34 @@
   --sidebar-active-foreground: color-mix(in oklab, var(--primary) 60%, var(--sidebar-foreground));
   --sidebar-border: oklch(0.915 0.008 255);
   --sidebar-ring: var(--ring);
+
+  /* 半深色表面默认强调色：无自定义主色时在深底使用亮白灰，自定义主色时由 ThemeProvider 写入提亮色 */
+  --surface-dark-primary: oklch(0.955 0 0);
+
+  --header: var(--background);
+  --header-foreground: var(--foreground);
+  --header-border: var(--border);
+  --header-accent: var(--sidebar-accent);
+  --header-accent-foreground: var(--sidebar-accent-foreground);
+  --header-active: var(--sidebar-active);
+  --header-active-foreground: var(--sidebar-active-foreground);
 }
 
 .dark {
-  --background: oklch(0.145 0.012 260);
-  --foreground: oklch(0.955 0.006 255);
-  --card: oklch(0.178 0.014 260);
-  --card-foreground: oklch(0.955 0.006 255);
-  --popover: oklch(0.195 0.015 260);
-  --popover-foreground: oklch(0.955 0.006 255);
+  --background: oklch(0.1822 0 0);
+  --foreground: oklch(0.91973 0.00403 286.32);
+  --card: oklch(0.21342 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.24354 0 0);
+  --popover-foreground: var(--foreground);
   --primary: oklch(0.955 0 0);
   --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.235 0.016 260);
-  --secondary-foreground: oklch(0.94 0.006 255);
-  --muted: oklch(0.225 0.015 260);
-  --muted-foreground: oklch(0.68 0.015 258);
-  --accent: oklch(0.245 0.02 260);
-  --accent-foreground: oklch(0.955 0.006 255);
+  --secondary: oklch(0.27685 0 0);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.26033 0 0);
+  --muted-foreground: oklch(0.68483 0.0087 286.168);
+  --accent: oklch(0.29313 0 0);
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.64 0.19 24);
   --destructive-foreground: oklch(0.98 0.002 250);
   --success: oklch(0.66 0.16 155);
@@ -69,16 +80,176 @@
   --chart-4: oklch(0.54 0 0);
   --chart-5: oklch(0.4 0 0);
 
-  --sidebar: oklch(0.16 0.013 260);
-  --sidebar-foreground: oklch(0.92 0.008 255);
+  --sidebar: oklch(0.20019 0 0);
+  --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
   --sidebar-accent: color-mix(in srgb, var(--primary) 10%, transparent);
-  --sidebar-accent-foreground: oklch(0.955 0.006 255);
+  --sidebar-accent-foreground: var(--foreground);
   --sidebar-active: color-mix(in srgb, var(--primary) 16%, transparent);
   --sidebar-active-foreground: color-mix(in oklab, var(--primary) 60%, var(--sidebar-foreground));
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: var(--ring);
+
+  --header: var(--background);
+  --header-foreground: var(--foreground);
+  --header-border: var(--border);
+  --header-accent: var(--sidebar-accent);
+  --header-accent-foreground: var(--sidebar-accent-foreground);
+  --header-active: var(--sidebar-active);
+  --header-active-foreground: var(--sidebar-active-foreground);
+}
+
+.dark[data-dark-background='cool'] {
+  --background: oklch(0.145 0.012 260);
+  --foreground: oklch(0.955 0.006 255);
+  --card: oklch(0.178 0.014 260);
+  --popover: oklch(0.195 0.015 260);
+  --secondary: oklch(0.235 0.016 260);
+  --muted: oklch(0.225 0.015 260);
+  --muted-foreground: oklch(0.68 0.015 258);
+  --accent: oklch(0.245 0.02 260);
+  --sidebar: oklch(0.16 0.013 260);
+  --sidebar-foreground: oklch(0.92 0.008 255);
+}
+
+.dark[data-dark-background='black'] {
+  --background: oklch(0 0 0);
+  --card: var(--background);
+  --sidebar: var(--background);
+  --muted: oklch(0.16 0 0);
+  --popover: oklch(0.18 0 0);
+  --secondary: oklch(0.19 0 0);
+  --accent: oklch(0.21 0 0);
+}
+
+.dark[data-dark-background='custom'] {
+  --background: var(--custom-dark-background);
+  --foreground: var(--custom-dark-ink, white);
+  --card: color-mix(in srgb, var(--background) 97%, var(--foreground));
+  --popover: color-mix(in srgb, var(--background) 94%, var(--foreground));
+  --sidebar: color-mix(in srgb, var(--background) 98%, var(--foreground));
+  --secondary: color-mix(in srgb, var(--background) 91%, var(--foreground));
+  --muted: color-mix(in srgb, var(--background) 93%, var(--foreground));
+  --muted-foreground: color-mix(in srgb, var(--foreground) 82%, var(--background));
+  --accent: color-mix(in srgb, var(--background) 89%, var(--foreground));
+  --border: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --input: color-mix(in srgb, var(--foreground) 20%, transparent);
+  --sidebar-border: var(--border);
+}
+
+/* 辅助色板按实际背景明暗切换，自定义强调色仍用于控件。 */
+:root[data-color-vision] {
+  color-scheme: light;
+  --vision-ink: light-dark(oklch(0.3 0 0), oklch(0.93 0 0));
+  --vision-middle: light-dark(oklch(0.46 0 0), oklch(0.73 0 0));
+  --vision-muted: light-dark(oklch(0.61 0 0), oklch(0.57 0 0));
+  --chart-1: var(--vision-first);
+  --chart-2: var(--vision-middle);
+  --chart-3: var(--vision-ink);
+  --chart-4: var(--vision-second);
+  --chart-5: var(--vision-muted);
+  --success: var(--vision-first);
+  --warning: var(--vision-middle);
+  --destructive: var(--vision-second);
+  --destructive-foreground: light-dark(white, black);
+}
+
+:root.dark[data-color-vision]:not([data-light-custom-background]) {
+  color-scheme: dark;
+}
+
+:root[data-color-vision='red-green'] {
+  --vision-first: light-dark(oklch(0.44 0.12 248), oklch(0.77 0.12 248));
+  --vision-second: light-dark(oklch(0.48 0.13 48), oklch(0.82 0.13 58));
+}
+
+:root[data-color-vision='blue-yellow'] {
+  --vision-first: light-dark(oklch(0.43 0.08 178), oklch(0.8 0.12 178));
+  --vision-second: light-dark(oklch(0.46 0.17 350), oklch(0.78 0.14 350));
+}
+
+:root[data-color-vision='monochrome'] {
+  --vision-first: var(--vision-ink);
+  --vision-second: var(--vision-middle);
+  --chart-2: light-dark(oklch(0.58 0 0), oklch(0.6 0 0));
+  --chart-3: light-dark(oklch(0.37 0 0), oklch(0.83 0 0));
+  --chart-5: light-dark(oklch(0.65 0 0), oklch(0.5 0 0));
+}
+
+:root[data-color-vision] [data-status-tone] {
+  color: var(--foreground);
+  background: var(--card);
+  border-color: currentColor;
+}
+
+:root[data-color-vision] [data-status-tone='success'] {
+  color: var(--success);
+}
+
+:root[data-color-vision] [data-status-tone='danger'] {
+  color: var(--destructive);
+}
+
+:root[data-color-vision] [data-status-tone='warning'] {
+  color: var(--warning);
+}
+
+/* 浅色模式下的半深色侧边栏（仅作用于侧栏子树，不污染主内容区） */
+:root:not(.dark) [data-sidebar-theme='dark'] {
+  --sidebar: oklch(0.165 0.014 260);
+  --sidebar-foreground: oklch(0.925 0.008 255);
+  --sidebar-primary: var(--surface-dark-primary);
+  --sidebar-primary-foreground: oklch(0.18 0.012 260);
+  --sidebar-accent: color-mix(in srgb, var(--surface-dark-primary) 11%, transparent);
+  --sidebar-accent-foreground: oklch(0.97 0.005 255);
+  --sidebar-active: color-mix(in srgb, var(--surface-dark-primary) 18%, transparent);
+  --sidebar-active-foreground: color-mix(
+    in oklab,
+    var(--surface-dark-primary) 72%,
+    oklch(0.97 0.005 255)
+  );
+  --sidebar-border: oklch(1 0 0 / 11%);
+  --sidebar-ring: var(--surface-dark-primary);
+  --muted: oklch(0.23 0.015 260);
+  --muted-foreground: oklch(0.7 0.014 258);
+  --accent: color-mix(in srgb, var(--surface-dark-primary) 11%, transparent);
+  --accent-foreground: oklch(0.97 0.005 255);
+  --border: oklch(1 0 0 / 11%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: var(--surface-dark-primary);
+}
+
+/* 浅色模式下的半深色顶栏（仅作用于顶栏自身，标签栏与内容区保持浅色） */
+:root:not(.dark) [data-header-theme='dark'] {
+  --header: oklch(0.165 0.014 260);
+  --header-foreground: oklch(0.945 0.007 255);
+  --header-border: oklch(1 0 0 / 11%);
+  --header-accent: color-mix(in srgb, var(--surface-dark-primary) 12%, transparent);
+  --header-accent-foreground: oklch(0.98 0.004 255);
+  --header-active: color-mix(in srgb, var(--surface-dark-primary) 20%, transparent);
+  --header-active-foreground: color-mix(
+    in oklab,
+    var(--surface-dark-primary) 72%,
+    oklch(0.98 0.004 255)
+  );
+  --background: oklch(0.165 0.014 260);
+  --foreground: oklch(0.945 0.007 255);
+  --muted: oklch(0.24 0.015 260);
+  --muted-foreground: oklch(0.72 0.014 258);
+  --accent: color-mix(in srgb, var(--surface-dark-primary) 12%, transparent);
+  --accent-foreground: oklch(0.98 0.004 255);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: var(--surface-dark-primary);
+}
+
+/* 内嵌侧栏模式启用深色侧栏时，仅在桌面端让外壳与 body 露出边距同为深色底，避免污染移动端整页背景 */
+@media (width >= 48rem) {
+  :root:not(.dark) body:has([data-shell-sidebar-dark='true'][data-shell-inset='true']),
+  :root:not(.dark) [data-shell-sidebar-dark='true'][data-shell-inset='true'] {
+    background-color: oklch(0.165 0.014 260);
+  }
 }
 
 @theme inline {
@@ -125,4 +296,11 @@
   --color-sidebar-active-foreground: var(--sidebar-active-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-header: var(--header);
+  --color-header-foreground: var(--header-foreground);
+  --color-header-border: var(--header-border);
+  --color-header-accent: var(--header-accent);
+  --color-header-accent-foreground: var(--header-accent-foreground);
+  --color-header-active: var(--header-active);
+  --color-header-active-foreground: var(--header-active-foreground);
 }

@@ -2,6 +2,7 @@ import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
+import { TableLoadingIndicator } from '@/components/shells/list-page-shell'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,6 +20,7 @@ import {
 } from '@/components/ui/table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -94,6 +96,15 @@ export function CacheSection() {
       },
     }),
   })
+
+  const isLoading = overviewQuery.isLoading || keysQuery.isLoading
+  useEffect(() => {
+    if (!isLoading) {
+      return
+    }
+    beginRouteProgress()
+    return endRouteProgress
+  }, [isLoading])
 
   function refreshCacheQueries() {
     void queryClient.invalidateQueries({ queryKey: orpc.ops.cacheOverview.key() })
@@ -312,18 +323,14 @@ export function CacheSection() {
           </div>
         </CardHeader>
         <CardContent className="px-0">
-          {keysQuery.isLoading ? (
-            <div className="px-4 pb-4">
-              <Skeleton className="h-40 w-full rounded-lg" />
-            </div>
-          ) : keysQuery.isError ? (
+          {keysQuery.isError ? (
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-6">
               <p className="text-muted-foreground text-xs">{m.ops_cache_keys_load_failed()}</p>
               <Button variant="outline" size="sm" onClick={() => void keysQuery.refetch()}>
                 {m.ops_cache_reload()}
               </Button>
             </div>
-          ) : items.length === 0 ? (
+          ) : !keysQuery.isLoading && items.length === 0 ? (
             <Empty className="m-4 border border-dashed py-8">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -346,6 +353,14 @@ export function CacheSection() {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {keysQuery.isLoading && (
+                  <TableRow className="border-0 hover:bg-transparent">
+                    <TableCell colSpan={6} className="p-0 align-top">
+                      <TableLoadingIndicator />
+                      <div aria-hidden="true" className="min-h-40" />
+                    </TableCell>
+                  </TableRow>
+                )}
                 {items.map((item) => (
                   <TableRow key={item.key}>
                     <TableCell>

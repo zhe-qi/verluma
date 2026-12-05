@@ -72,7 +72,11 @@ pnpm doctor
 pnpm dev
 ```
 
-打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录。开发 API 从 `APP_PORT`（默认 `3000`）开始尝试，端口被占用时自动递增。管理台代理会跟随实际端口，接口文档地址见 API 启动输出的 `docs` 行。开发菜单中方向键切换 Turbo 日志，`Ctrl+C` 退出；无交互终端时 `pnpm dev` 直接启动 API。
+打开[管理台](http://localhost:5173)，用登录页的「快速填入测试账号」登录。开发 API 从 `APP_PORT`（默认 `3000`）开始尝试，端口被占用时自动递增。管理台代理会跟随实际端口，接口文档地址见 API 启动输出的 `docs` 行。
+
+开发菜单默认启动两个应用。项目本地的 Vite+ 按应用标记日志，按 `Ctrl+C` 停止服务。无交互终端时，`pnpm dev` 直接启动 API。
+
+`setup --workflows` 会启用本地 Hatchet。Webhook 默认关闭，此时定时巡检会跳过补投递，手动巡检和重放会提示先配置业务处理器。需要接收第三方回调时，见[接入 Webhook](#接入-webhook)。
 
 <details>
 <summary>本地开发与迭代表结构</summary>
@@ -195,13 +199,20 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 ## 生产部署
 
-生产环境请独立生成至少 32 字符的随机 `BETTER_AUTH_SECRET`。启用 Webhook 时，在 API 和 Worker 的 `acquireCoreAppRuntime(env, { health, webhookProcessor })` 装配同一幂等业务处理器，再设置独立的 `WEBHOOK_HMAC_SECRET`。只配置密钥会在启动时报告缺少处理器。开发初始化命令 `pnpm run setup` 会写入演示数据，仅在开发或测试库运行。
+生产环境请独立生成至少 32 字符的随机 `BETTER_AUTH_SECRET`。开发初始化命令 `pnpm run setup` 会写入演示数据，仅在开发或测试库运行。
 
 - **后端镜像（[Dockerfile](./Dockerfile)）**：通过 `tsdown` 构建独立产物 `dist/{server,worker,migrate}.js`，同一镜像可按角色拆分部署：
   - 发布前置迁移：`node apps/api/dist/migrate.js`（严禁在 API 进程启动时自动执行迁移）
   - API 服务：`APP_ROLE=api node apps/api/dist/server.js`（或单实例 `APP_ROLE=all`）
   - 异步 Worker：`docker build --target worker -t verluma-worker .`，该镜像默认运行 Worker，仅 API 镜像使用 HTTP 健康探针
 - **管理台镜像（[apps/admin/Dockerfile](./apps/admin/Dockerfile)）**：Nginx 静态托管 SPA，可通过 `--build-arg VITE_API_BASE_URL=...` 指定独立 API 域名，或同域反代 `/api/*`。
+
+### 接入 Webhook
+
+1. 实现幂等的 `WebhookEventProcessor`。在 [API 启动入口](./apps/api/src/composition/server.ts)和 [Worker 启动入口](./apps/api/src/worker.ts)调用 `acquireCoreAppRuntime(env, { health, webhookProcessor })` 时传入同一个业务处理器。
+2. 使用内置 HMAC 适配器时，为两个进程设置 `WEBHOOK_PROVIDER_NAME`（默认 `generic`）和独立的 `WEBHOOK_HMAC_SECRET`。配置密钥后，启动时会检查是否已装配处理器。启动真实 Hatchet Worker，可用 `APP_ROLE=all` 或分别运行 API 和 Worker。
+3. 向 API 发送 `POST /webhooks/<provider>`。内置适配器要求 JSON 报文包含事件 ID（例如 `{"id":"evt-001"}`），并携带秒级 Unix 时间戳 `x-webhook-timestamp`（允许偏差 5 分钟）。`x-webhook-signature` 为对「时间戳 + 换行 + 原始请求体」计算的 HMAC-SHA256 十六进制签名。使用自有验签协议的渠道需实现对应的 `WebhookProviderAdapter`，参见[适配器接口](./apps/api/src/infra/webhook-adapters.ts)。
+4. 有效请求返回 `204` 表示事件已接收。进入管理台 Webhook 页面，按事件 ID 查看 Worker 是否处理成功。
 
 ## 常见问题（Q&A）
 

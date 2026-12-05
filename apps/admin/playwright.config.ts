@@ -32,7 +32,7 @@ export default defineConfig({
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
-        command: 'pnpm exec vite --port 4173 --strictPort',
+        command: 'pnpm run dev --port 4173 --strictPort',
         url: 'http://localhost:4173',
         reuseExistingServer: !process.env.CI,
         timeout: 30_000,

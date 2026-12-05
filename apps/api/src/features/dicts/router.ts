@@ -11,6 +11,7 @@ import {
   getPublicDictByCode,
   listDictItems,
   listDictTypes,
+  moveDictItem,
   removeDictItem,
   removeDictType,
   updateDictItem,
@@ -80,6 +81,11 @@ export const adminRouter = admDicts.router({
   updateItem: admDicts.updateItem.handler(
     handlerGen(function* ({ input }) {
       return yield* updateDictItem(input)
+    }),
+  ),
+  moveItem: admDicts.moveItem.handler(
+    handlerGen(function* ({ input }) {
+      return yield* moveDictItem(input)
     }),
   ),
   removeItem: admDicts.removeItem.handler(

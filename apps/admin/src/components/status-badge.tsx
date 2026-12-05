@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { RECORD_STATUS_LABELS } from '@/lib/record-status'
 import { cn } from '@/lib/utils'
+import { Check, CircleAlert, CircleX, Info, Minus } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { type RecordStatus } from '@verluma/contract'
@@ -25,6 +26,14 @@ const TONE_VARIANT: Record<StatusTone, BadgeVariant> = {
   neutral: 'outline',
 }
 
+const TONE_ICON = {
+  success: Check,
+  warning: CircleAlert,
+  danger: CircleX,
+  info: Info,
+  neutral: Minus,
+} as const
+
 interface StatusBadgeProps {
   readonly tone?: StatusTone
   readonly children: ReactNode
@@ -33,8 +42,14 @@ interface StatusBadgeProps {
 
 /** 列表状态徽标：统一走 shadcn Badge 的主题变体，避免各页手写颜色。 */
 export function StatusBadge({ tone = 'neutral', children, className }: StatusBadgeProps) {
+  const Icon = TONE_ICON[tone]
   return (
-    <Badge variant={TONE_VARIANT[tone]} className={cn('font-medium', className)}>
+    <Badge
+      data-status-tone={tone}
+      variant={TONE_VARIANT[tone]}
+      className={cn('font-medium', className)}
+    >
+      <Icon aria-hidden="true" className="hidden [[data-color-vision]_&]:inline-block" />
       {children}
     </Badge>
   )

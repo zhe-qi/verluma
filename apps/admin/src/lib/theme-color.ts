@@ -73,3 +73,21 @@ export function getContrastForeground(hex: string): string {
   const normalized = normalizeHexColor(hex) ?? '#000000'
   return relativeLuminance(normalized) > 0.179 ? '#141414' : '#ffffff'
 }
+
+/**
+ * 为深色侧边栏 / 深色顶栏推导可读的高亮主题色：
+ * 浅色模式下用户可能选择较深的品牌色，在深色表面直接叠用会过暗；
+ * 亮度低于阈值时按需向纯白温和提亮，保留原色相同时确保文字与选中态清晰。
+ */
+export function resolveDarkSurfaceAccent(hex: string): string {
+  const normalized = normalizeHexColor(hex)
+  if (!normalized) {
+    return '#f0f2f5'
+  }
+  const lum = relativeLuminance(normalized)
+  if (lum >= 0.22) {
+    return normalized
+  }
+  const boost = lum < 0.06 ? 0.55 : 0.35
+  return mixHex(normalized, '#ffffff', boost)
+}

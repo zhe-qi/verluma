@@ -67,15 +67,12 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
   expect(existsSync(join(cwd, 'scripts/dev/start.mjs'))).toBe(true)
   const devPlan = JSON.parse(
-    execSync('pnpm exec turbo run dev --filter=@verluma/api --filter=@verluma/admin --dry=json', {
-      cwd,
-      encoding: 'utf8',
-    }),
+    execSync(
+      'pnpm exec vp run --parallel --no-cache --fail-if-no-match --filter=@verluma/api --filter=@verluma/admin --dry-run --json dev',
+      { cwd, encoding: 'utf8' },
+    ),
   )
-  expect(devPlan.tasks.map(({ taskId }) => taskId).toSorted()).toEqual([
-    '@verluma/admin#dev',
-    '@verluma/api#dev',
-  ])
+  expect(Object.keys(devPlan.plan).toSorted()).toEqual(['apps/admin#dev', 'apps/api#dev'])
   for (const command of [
     'pnpm check:ci',
     'pnpm --filter @verluma/api build',

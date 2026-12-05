@@ -90,7 +90,15 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await installMockApi(page, 'admin')
     await page.goto('/')
 
-    await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+    const trendCard = page.locator('[data-slot="card"]').filter({
+      has: page.getByText('数据范围内操作趋势', { exact: true }),
+    })
+    await expect(trendCard.getByRole('button', { name: '近 30 天' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect(page.getByRole('heading', { name: '概览看板' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '刷新概览数据' })).toHaveCount(0)
     const metrics = [
       { label: '活跃用户', mockValue: /124\s*人/, realValue: /[\d,]+\s*人/ },
       { label: '管理操作', mockValue: /76\s*次/, realValue: /[\d,]+\s*次/ },
@@ -112,6 +120,10 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
       await expect(activities).toHaveCount(2)
       await expect(activities.first()).toContainText('发布字典')
     }
+
+    const last7Days = trendCard.getByRole('button', { name: '近 7 天' })
+    await last7Days.click()
+    await expect(last7Days).toHaveAttribute('aria-pressed', 'true')
   })
 
   test('2. 黄金 CRUD 创建与 400 表单字段精准回填', async ({ page }) => {
@@ -187,7 +199,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     })
 
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
     await page.getByRole('link', { name: '审计日志' }).click()
     await expect(page.getByRole('tablist', { name: '审计日志分类' })).toBeVisible()
     await expect(page.locator('[data-active-route]')).toHaveCSS('animation-name', 'none')
@@ -287,6 +299,62 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(sheetOverlay).toBeHidden()
   })
 
+  test('拖拽调整侧边栏宽度，点击折叠和刷新后仍保留宽度', async ({ page }) => {
+    await installMockApi(page, 'admin')
+    await page.goto('/')
+
+    const sidebar = page.locator('[data-slot="sidebar"]').first()
+    const panel = sidebar.locator('[data-slot="sidebar-container"]')
+    const gap = sidebar.locator('[data-slot="sidebar-gap"]')
+    const rail = sidebar.locator('[data-sidebar="rail"]')
+    const initialWidth = (await panel.boundingBox())!.width
+    const { x, y, width } = (await rail.boundingBox())!
+    const startX = x + width / 2 + 1
+    const startY = y + 24
+
+    await page.mouse.move(startX, startY)
+    await expect(page.locator('[data-sidebar="rail"]:hover')).toHaveCount(1)
+    await page.mouse.down()
+    await page.mouse.move(startX + 80, startY, { steps: 4 })
+    await expect(panel).toHaveCSS('transition-property', 'none')
+    await expect(panel).toHaveCSS('width', `${initialWidth + 80}px`)
+    await expect(gap).toHaveCSS('width', `${initialWidth + 80}px`)
+    await page.mouse.up()
+    await expect(sidebar).toHaveAttribute('data-state', 'expanded')
+
+    await rail.click()
+    await expect(sidebar).toHaveAttribute('data-state', 'collapsed')
+    await page.keyboard.press('Control+b')
+    await expect(sidebar).toHaveAttribute('data-state', 'expanded')
+    await expect(panel).toHaveCSS('width', `${initialWidth + 80}px`)
+
+    await page.reload()
+    await expect(panel).toHaveCSS('width', `${initialWidth + 80}px`)
+
+    const resizedRail = (await rail.boundingBox())!
+    const resizedX = resizedRail.x + resizedRail.width / 2
+    await page.mouse.move(resizedX, startY)
+    await page.mouse.down()
+    await page.mouse.move(resizedX - 140, startY)
+    await expect(panel).toHaveCSS('width', '200px')
+    await expect(sidebar).toHaveAttribute('data-state', 'expanded')
+    await page.mouse.move(resizedX - 170, startY)
+    await expect(sidebar).toHaveAttribute('data-state', 'collapsed')
+    await page.mouse.up()
+    await expect(sidebar).toHaveAttribute('data-state', 'collapsed')
+    await page.reload()
+    await expect(sidebar).toHaveAttribute('data-state', 'collapsed')
+    await rail.click()
+    await expect(panel).toHaveCSS('width', `${initialWidth + 80}px`)
+
+    await page.setViewportSize({ width: 700, height: 720 })
+    await page.locator('[data-sidebar="trigger"]').click()
+    const mobileSidebar = page.locator('[data-sidebar="sidebar"][data-mobile="true"]')
+    await expect(mobileSidebar).toBeVisible()
+    await expect(mobileSidebar).toHaveCSS('--sidebar-width', '18rem')
+    await expect(rail).toBeHidden()
+  })
+
   test('侧边栏菜单在实际导航时才请求目标页数据', async ({ page }) => {
     await installMockApi(page, 'admin')
     await page.clock.install()
@@ -332,8 +400,19 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(loginLogs).toHaveAttribute('aria-selected', 'true')
 
     // 通过侧边栏打开新页面，验证自动新增并激活标签
+    const examplesGroup = page.getByRole('button', { name: '折叠或展开示例分组' })
+    if ((await examplesGroup.getAttribute('aria-expanded')) === 'false') {
+      await examplesGroup.click()
+    }
+    await page.getByRole('button', { name: '表格示例', exact: true }).click()
     await page.getByRole('link', { name: '黄金 CRUD 样板' }).click()
     await expect(page.getByTestId('example-create-btn')).toBeVisible()
+    const watermark = page.locator('body > [data-slot="security-watermark"]')
+    await expect(watermark).toBeVisible()
+    await expect(watermark).toHaveCSS('position', 'fixed')
+    await expect(watermark).toHaveCSS('z-index', '60')
+    await expect(watermark).toHaveCSS('pointer-events', 'none')
+    expect(await watermark.evaluate((host) => host.shadowRoot)).toBeNull()
     await expect(tabList.getByRole('tab', { name: /黄金 CRUD 样板/ })).toHaveAttribute(
       'aria-selected',
       'true',

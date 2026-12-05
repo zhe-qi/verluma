@@ -6,10 +6,11 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
+import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, Cpu, MemoryStick, RadioTower, RefreshCw, Server } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { type OpsHealthProbe } from '@verluma/contract'
 
@@ -59,6 +60,15 @@ export function RuntimeSection() {
     ...orpc.ops.runtimeStatus.queryOptions(),
     refetchInterval: autoRefresh ? 15_000 : false,
   })
+
+  const isLoading = runtimeQuery.isLoading
+  useEffect(() => {
+    if (!isLoading) {
+      return
+    }
+    beginRouteProgress()
+    return endRouteProgress
+  }, [isLoading])
 
   const runtime = runtimeQuery.data
 

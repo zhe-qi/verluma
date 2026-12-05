@@ -1,10 +1,16 @@
 import { getLocale, overwriteGetLocale } from '@/paraglide/runtime.js'
-import { ORPCError } from '@orpc/client'
+import { ORPCError, ResponseError } from '@orpc/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { INFRA_ERROR_CATALOG } from '@verluma/contract/errors'
 
-import { applyServerError, handleServerError } from './error-handler'
+import {
+  applyServerError,
+  getResponseErrorStatus,
+  handleServerError,
+  isTransientRequestError,
+  RpcNetworkError,
+} from './error-handler'
 
 const toastError = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>())
 
@@ -17,6 +23,21 @@ vi.mock('sonner', () => ({
 
 beforeEach(() => {
   vi.mocked(toastError).mockClear()
+})
+
+describe('请求错误分类', () => {
+  it('使用实际响应状态，单独的错误码无法证明收到 HTTP 500', () => {
+    const cause = new ResponseError({ response: { status: 403, headers: {}, body: null } })
+    expect(getResponseErrorStatus(new ORPCError('INTERNAL_SERVER_ERROR', { cause }))).toBe(403)
+    expect(getResponseErrorStatus(new ORPCError('INTERNAL_SERVER_ERROR'))).toBeUndefined()
+  })
+
+  it('只重试请求层标记的网络错误和暂时性网关错误', () => {
+    expect(isTransientRequestError(new TypeError('组件渲染失败'))).toBe(false)
+    expect(isTransientRequestError(new RpcNetworkError())).toBe(true)
+    expect(isTransientRequestError(new ORPCError('SERVICE_UNAVAILABLE'))).toBe(true)
+    expect(isTransientRequestError(new ORPCError('INTERNAL_SERVER_ERROR'))).toBe(false)
+  })
 })
 
 describe('applyServerError', () => {

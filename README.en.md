@@ -74,10 +74,12 @@ pnpm dev
 
 Once both apps are running, open the [admin console](http://localhost:5173). Choose a test account under **快速填入测试账号** on the sign-in page to fill in its credentials, then sign in. The development API starts at `APP_PORT` (default `3000`) and tries the next port if it is occupied. The admin proxy follows the selected port. The API startup banner shows the interactive API reference on its `docs` line.
 
+`setup --workflows` enables local Hatchet. Webhooks are off by default, so scheduled reconciliation skips dispatch. Manual reconciliation and replay prompt you to configure a business processor. To receive third-party callbacks, see [Webhook integration](#webhook-integration).
+
 <details>
 <summary>Local development and schema iteration</summary>
 
-The dev menu defaults to both apps. Use the arrow keys to switch task logs in Turborepo and `Ctrl+C` to exit. In a non-interactive terminal, `pnpm dev` starts the API with streamed logs.
+The dev menu defaults to both apps. The project-local Vite+ CLI labels logs by app. Press `Ctrl+C` to stop the services. In a non-interactive terminal, `pnpm dev` starts the API directly.
 
 > Using external Postgres/Redis instances? Run `pnpm run setup --no-docker` to skip local containers.
 
@@ -195,13 +197,20 @@ The system slices cover account security, organizational permissions, data gover
 
 ## Deployment
 
-Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters for production. To enable webhooks, supply the same idempotent business processor to `acquireCoreAppRuntime(env, { health, webhookProcessor })` in the API and worker, then set a separate `WEBHOOK_HMAC_SECRET`. Configuring the secret alone causes startup to fail with a missing-processor error. Run `pnpm run setup` only against development or test databases because it writes demo data.
+Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters for production. Run `pnpm run setup` only against development or test databases because it writes demo data.
 
 - **API / Worker Image ([Dockerfile](./Dockerfile))**: Built with `tsdown` into standalone `dist/{server,worker,migrate}.js` entrypoints for independent scaling:
   - Pre-deploy migrations: `node apps/api/dist/migrate.js` (never auto-migrated on server boot)
   - API server: `APP_ROLE=api node apps/api/dist/server.js` (or `APP_ROLE=all` for single-process deployment)
   - Background worker: `docker build --target worker -t verluma-worker .` builds the dedicated worker image. The HTTP health check applies to the API image.
 - **Admin Image ([apps/admin/Dockerfile](./apps/admin/Dockerfile))**: Nginx-hosted static SPA supporting `--build-arg VITE_API_BASE_URL=...` or same-origin `/api/*` reverse proxying.
+
+### Webhook integration
+
+1. Implement an idempotent `WebhookEventProcessor`. Pass the same processor to `acquireCoreAppRuntime(env, { health, webhookProcessor })` in the [API entry point](./apps/api/src/composition/server.ts) and the [worker entry point](./apps/api/src/worker.ts).
+2. With the built-in HMAC adapter, set `WEBHOOK_PROVIDER_NAME` (default `generic`) and a dedicated `WEBHOOK_HMAC_SECRET` in both processes. When the secret is set, startup checks that a processor is installed. Run a real Hatchet worker with `APP_ROLE=all` or deploy the API and worker separately.
+3. Send `POST /webhooks/<provider>` to the API. For the built-in adapter, include an event ID in the JSON body (for example, `{"id":"evt-001"}`) and send the Unix timestamp in seconds as `x-webhook-timestamp` (five-minute tolerance). Set `x-webhook-signature` to the hexadecimal HMAC-SHA256 digest of the timestamp, a newline, and the raw request body. For a provider with its own verification protocol, implement a [`WebhookProviderAdapter`](./apps/api/src/infra/webhook-adapters.ts).
+4. A valid request returns `204` to acknowledge receipt. Look up the event by ID on the admin console's Webhook page to verify processing.
 
 ## FAQ
 

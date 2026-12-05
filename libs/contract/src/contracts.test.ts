@@ -21,6 +21,7 @@ import {
   CreateUserInputSchema,
   ListLoginLogsInputSchema,
   LoginLogSchema,
+  MoveDictItemInputSchema,
   PresignDownloadInputSchema,
   PresignUploadInputSchema,
   UpdateDictItemInputSchema,
@@ -52,6 +53,23 @@ function collectProcedures(
 }
 
 describe('contract routers & purity invariants', () => {
+  it('字典项移动要求写权限，校验放置方向和参照项', () => {
+    const input = {
+      dictTypeId: '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b50',
+      id: '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b51',
+      targetId: '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b52',
+      placement: 'before',
+    }
+    expect(getAccessMeta(adminContract.dicts.moveItem)).toEqual({
+      auth: 'authenticated',
+      scope: 'admin',
+      permission: 'dict:write',
+    })
+    expect(MoveDictItemInputSchema.parse(input)).toEqual(input)
+    expect(MoveDictItemInputSchema.safeParse({ ...input, placement: 'above' }).success).toBe(false)
+    expect(MoveDictItemInputSchema.safeParse({ ...input, targetId: input.id }).success).toBe(false)
+  })
+
   it('拒绝 contractRoute 中硬编码 /api 或 /v1 前缀', () => {
     expect(() => contractRoute({ method: 'GET', path: '/api/dicts' })).toThrow(/相对路径/)
     expect(() => contractRoute({ method: 'GET', path: '/v1/dicts' })).toThrow(/相对路径/)
@@ -206,6 +224,7 @@ describe('管理端契约审计', () => {
       { route: 'departments.update', resourceType: 'department', action: 'department:update' },
       { route: 'dicts.create', resourceType: 'dict_type', action: 'dict:create' },
       { route: 'dicts.createItem', resourceType: 'dict_item', action: 'dict:item-create' },
+      { route: 'dicts.moveItem', resourceType: 'dict_item', action: 'dict:item-move' },
       { route: 'dicts.remove', resourceType: 'dict_type', action: 'dict:delete' },
       { route: 'dicts.removeItem', resourceType: 'dict_item', action: 'dict:item-delete' },
       { route: 'dicts.update', resourceType: 'dict_type', action: 'dict:update' },
@@ -252,9 +271,15 @@ describe('管理端契约审计', () => {
       { route: 'users.remove', resourceType: 'user', action: 'user:delete' },
       { route: 'users.resetPassword', resourceType: 'user', action: 'user:reset-password' },
       { route: 'users.update', resourceType: 'user', action: 'user:update' },
+      {
+        route: 'watermarks.reportTamper',
+        resourceType: 'watermark_record',
+        action: 'watermark:tamper-report',
+      },
     ] as const
     const nonRoute = [
       { resourceType: 'audit_log', action: 'audit:cleanup' },
+      { resourceType: 'export_job', action: 'export:complete' },
       { resourceType: 'passkey', action: 'passkey:delete' },
       { resourceType: 'passkey', action: 'passkey:register' },
       { resourceType: 'passkey', action: 'passkey:update' },

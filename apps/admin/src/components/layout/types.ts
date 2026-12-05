@@ -16,6 +16,8 @@ type Team = {
 }
 
 type BaseNavItem = {
+  /** 目录节点可选稳定标识，未提供时回退至 url 或标题 */
+  id?: string
   title: string
   badge?: string
   icon?: React.ElementType
@@ -31,14 +33,19 @@ type NavLink = BaseNavItem & {
 }
 
 type NavCollapsible = BaseNavItem & {
-  items: (BaseNavItem & { url: LinkProps['to'] | (string & {}) })[]
+  /** 支持递归多级子菜单（如 3 级菜单） */
+  items: NavItem[]
   url?: never
 }
 
 type NavItem = NavCollapsible | NavLink
 
 type NavGroup = {
+  /** 稳定分组标识，不随语言切换变化 */
+  id: string
   title: string
+  /** 顶层模块图标，供双列菜单与水平菜单展示 */
+  icon?: React.ElementType
   items: NavItem[]
 }
 

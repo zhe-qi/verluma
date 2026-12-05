@@ -68,7 +68,7 @@ test.describe('无登录会话', () => {
 test('管理台顶栏切换语言后保留当前地址和登录会话', async ({ page }) => {
   await installMockApi(page, 'admin')
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
   const dashboardUrl = page.url()
   const html = page.locator('html')
   const chineseSwitch = page.getByRole('button', { name: '切换语言' })
@@ -78,7 +78,7 @@ test('管理台顶栏切换语言后保留当前地址和登录会话', async ({
   await page.getByRole('menuitem', { name: 'English' }).click()
   await expect(html).toHaveAttribute('lang', 'en')
   await expect(page).toHaveURL(dashboardUrl)
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Last 30 days' })).toBeVisible()
 
   await englishSwitch.click()
   await expect(page.getByRole('menuitem', { name: 'English' })).toHaveAttribute(
@@ -89,6 +89,6 @@ test('管理台顶栏切换语言后保留当前地址和登录会话', async ({
 
   await expect(html).toHaveAttribute('lang', 'zh-CN')
   await expect(page).toHaveURL(dashboardUrl)
-  await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
   await expect(chineseSwitch).toBeVisible()
 })

@@ -12,6 +12,7 @@ import {
   importJobStatusEnum,
   loginLogEventEnum,
   loginLogStatusEnum,
+  watermarkSceneEnum,
   webhookEventStatusEnum,
 } from './enums.ts'
 import { departments } from './org.ts'
@@ -122,6 +123,37 @@ export const loginLogs = pgTable(
   ],
 )
 
+/** 水印签发与泄漏溯源记录表（映射短追踪码、4 字节盲水印载荷 ID 与签发上下文） */
+export const watermarkRecords = pgTable(
+  'watermark_records',
+  {
+    id: uuidV7PrimaryKey(),
+    payloadId: integer('payload_id').generatedAlwaysAsIdentity().notNull(),
+    traceCode: text('trace_code').notNull(),
+    scene: watermarkSceneEnum('scene').notNull(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
+    departmentId: uuid('department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    pagePath: text('page_path').notNull(),
+    sessionId: text('session_id'),
+    traceId: text('trace_id').notNull(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    fileSha256: text('file_sha256'),
+    issuedAt: pgInstantNow('issued_at'),
+    createdAt: pgInstantNow('created_at'),
+  },
+  (table) => [
+    check('watermark_records_payload_id_positive', sql`${table.payloadId} >= 1`),
+    uniqueIndex('watermark_records_trace_code_uq').on(table.traceCode),
+    uniqueIndex('watermark_records_payload_id_uq').on(table.payloadId),
+    index('watermark_records_user_issued_idx').on(table.userId, table.issuedAt),
+    index('watermark_records_file_sha256_idx').on(table.fileSha256),
+    index('watermark_records_issued_at_idx').on(table.issuedAt),
+  ],
+)
+
 /** 异步数据导出任务表（Hatchet 后台生成 CSV -> 私有 S3 -> SSE 通知下载） */
 export const exportJobs = pgTable(
   'export_jobs',
@@ -138,6 +170,10 @@ export const exportJobs = pgTable(
     format: exportFileFormatEnum('format').notNull().default('csv'),
     filters: jsonb('filters').$type<Record<string, unknown> | null>(),
     resourceId: uuid('resource_id').references(() => resources.id, { onDelete: 'set null' }),
+    watermarkRecordId: uuid('watermark_record_id').references(() => watermarkRecords.id, {
+      onDelete: 'set null',
+    }),
+    traceCode: text('trace_code'),
     rowCount: integer('row_count'),
     errorMessage: text('error_message'),
     completedAt: pgInstant('completed_at'),
@@ -150,6 +186,7 @@ export const exportJobs = pgTable(
     index('export_jobs_owner_id_idx').on(table.ownerId),
     index('export_jobs_department_id_idx').on(table.departmentId),
     index('export_jobs_resource_id_idx').on(table.resourceId),
+    index('export_jobs_watermark_record_id_idx').on(table.watermarkRecordId),
     index('export_jobs_status_created_idx').on(table.status, table.createdAt),
   ],
 )

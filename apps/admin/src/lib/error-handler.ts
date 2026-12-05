@@ -1,5 +1,5 @@
 import { m } from '@/paraglide/messages.js'
-import { ORPCError } from '@orpc/client'
+import { ORPCError, ResponseError } from '@orpc/client'
 import { toast } from 'sonner'
 
 import {
@@ -14,6 +14,10 @@ type ServerErrorPayload = Partial<ErrorData> & {
   readonly status?: number
   readonly code?: string
   readonly message: string
+}
+
+export class RpcNetworkError extends Error {
+  override name = 'RpcNetworkError'
 }
 
 const INFRA_STATUS_MAP: Readonly<Partial<Record<number, () => string>>> = {
@@ -47,13 +51,40 @@ function businessMessage(code: unknown, message: string): string {
   return message
 }
 
-export function getKnownErrorStatus(code: string): number | undefined {
+function getKnownErrorStatus(code: string): number | undefined {
   return Object.hasOwn(ALL_ERROR_STATUS_MAP, code)
     ? ALL_ERROR_STATUS_MAP[code as keyof typeof ALL_ERROR_STATUS_MAP]
     : undefined
 }
 
-function extractServerError(error: unknown): ServerErrorPayload {
+export function getResponseErrorStatus(error: unknown): number | undefined {
+  const responseError = error instanceof ORPCError ? error.cause : error
+  if (responseError instanceof ResponseError && responseError.response.status >= 400) {
+    return responseError.response.status
+  }
+  return undefined
+}
+
+export function getRequestErrorStatus(error: unknown): number | undefined {
+  return (
+    getResponseErrorStatus(error) ??
+    (error instanceof ORPCError ? getKnownErrorStatus(error.code) : undefined)
+  )
+}
+
+export function isTransientRequestError(error: unknown): boolean {
+  if (error instanceof RpcNetworkError) {
+    return true
+  }
+  const status = getRequestErrorStatus(error)
+  return status === 502 || status === 503 || status === 504
+}
+
+export function extractServerError(error: unknown): ServerErrorPayload {
+  if (error instanceof RpcNetworkError) {
+    return { message: m.error_page_network() }
+  }
+
   if (error instanceof ORPCError) {
     const data =
       typeof error.data === 'object' && error.data !== null
@@ -66,8 +97,7 @@ function extractServerError(error: unknown): ServerErrorPayload {
     const traceId =
       typeof data.traceId === 'string' && data.traceId.length > 0 ? data.traceId : undefined
     const issues = Array.isArray(data.issues) ? (data.issues as ErrorIssue[]) : undefined
-    const rawStatus = (error as { readonly status?: unknown }).status
-    const status = typeof rawStatus === 'number' ? rawStatus : getKnownErrorStatus(error.code)
+    const status = getRequestErrorStatus(error)
     const infraMessage = status ? INFRA_STATUS_MAP[status] : undefined
 
     return {
@@ -77,6 +107,12 @@ function extractServerError(error: unknown): ServerErrorPayload {
       traceId,
       issues,
     }
+  }
+
+  if (error instanceof ResponseError) {
+    const status = getResponseErrorStatus(error)
+    const message = status === undefined ? undefined : INFRA_STATUS_MAP[status]?.()
+    return { status, message: message ?? m.error_request() }
   }
 
   if (error && typeof error === 'object') {
@@ -167,14 +203,18 @@ function applyIssuesToForm(form: unknown, issues: readonly ErrorIssue[]): void {
   }
 }
 
-export function applyServerError(error: unknown, form?: unknown): ServerErrorPayload {
+export function applyServerError(
+  error: unknown,
+  form?: unknown,
+  formatMessage?: (message: string) => string,
+): ServerErrorPayload {
   const parsed = extractServerError(error)
 
   if (form && parsed.issues && parsed.issues.length > 0) {
     applyIssuesToForm(form, parsed.issues)
   }
 
-  showErrorToast(parsed.message, parsed.traceId)
+  showErrorToast(formatMessage?.(parsed.message) ?? parsed.message, parsed.traceId)
   return parsed
 }
 

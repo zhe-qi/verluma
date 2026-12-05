@@ -1,9 +1,16 @@
 import { Button } from '@/components/ui/button'
-import { useTheme } from '@/context/theme-provider'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { useTheme, type ResolvedTheme } from '@/context/theme-provider'
 import { handleServerError } from '@/lib/error-handler'
-import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
-import { Pipette, RotateCcw } from 'lucide-react'
+import { Ellipsis, Moon, Pipette, RotateCcw, Sun } from 'lucide-react'
 import { useState } from 'react'
 
 const DEFAULT_LIGHT_COLOR = '#4a4a4a'
@@ -17,70 +24,98 @@ declare global {
   }
 }
 
-interface ThemeColorPickerProps {
-  readonly className?: string
-  readonly showValue?: boolean
+function ThemeColorSwatch({ mode }: { readonly mode: ResolvedTheme }) {
+  const { themeColors, setThemeColor } = useTheme()
+  const themeColor = themeColors[mode]
+  const value = themeColor ?? (mode === 'dark' ? DEFAULT_DARK_COLOR : DEFAULT_LIGHT_COLOR)
+  const Icon = mode === 'dark' ? Moon : Sun
+  const colorLabel = m.theme_color({
+    mode: mode === 'dark' ? m.settings_dark() : m.settings_light(),
+  })
+
+  return (
+    <div className="border-border hover:border-foreground/40 has-focus-visible:outline-ring relative grid size-14 shrink-0 place-items-center rounded-full border transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2">
+      <span
+        aria-hidden="true"
+        className="size-11 rounded-full bg-radial-[at_30%_22%] from-white/25 via-transparent to-black/25 shadow-inner"
+        style={{ backgroundColor: value }}
+      />
+      <span
+        aria-hidden="true"
+        className="bg-card text-card-foreground ring-border absolute end-0 bottom-0 grid size-5 place-items-center rounded-full shadow-sm ring-1"
+      >
+        <Icon className="size-3" />
+      </span>
+      <input
+        type="color"
+        value={value}
+        onChange={(event) => setThemeColor(mode, event.target.value)}
+        aria-label={colorLabel}
+        title={`${colorLabel} · ${value.toUpperCase()}`}
+        className="absolute inset-0 size-full cursor-pointer opacity-0"
+      />
+    </div>
+  )
 }
 
-/**
- * 主题色取色器：使用浏览器内置 <input type="color"> 选色，支持系统吸管与恢复默认。
- * 未选择自定义颜色时回落到「黑白」默认主题色。
- */
-export function ThemeColorPicker({ className, showValue = false }: ThemeColorPickerProps) {
-  const { themeColor, resolvedTheme, setThemeColor, resetThemeColor } = useTheme()
-  const value = themeColor ?? (resolvedTheme === 'dark' ? DEFAULT_DARK_COLOR : DEFAULT_LIGHT_COLOR)
+export function ThemeColorPicker() {
+  const { themeColors, setThemeColor, resetThemeColor } = useTheme()
   const [canPickFromScreen] = useState(
     () => typeof window !== 'undefined' && 'EyeDropper' in window,
   )
 
-  async function handleEyeDropper() {
+  async function handleEyeDropper(mode: ResolvedTheme) {
     if (!window.EyeDropper) {
       return
     }
     const result = await new window.EyeDropper().open()
-    setThemeColor(result.sRGBHex)
+    setThemeColor(mode, result.sRGBHex)
   }
 
   return (
-    <div className={cn('flex items-center gap-2', className)}>
-      <input
-        type="color"
-        value={value}
-        onChange={(event) => setThemeColor(event.target.value)}
-        aria-label={m.theme_color()}
-        title={m.theme_color()}
-        className="border-border size-9 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5 [&::-moz-color-swatch]:rounded [&::-moz-color-swatch]:border-none [&::-webkit-color-swatch]:rounded [&::-webkit-color-swatch]:border-none [&::-webkit-color-swatch-wrapper]:p-0"
-      />
-      {showValue ? <span className="font-mono text-xs uppercase tabular-nums">{value}</span> : null}
-      {canPickFromScreen ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          className="size-9 shrink-0"
-          onClick={() => {
-            handleEyeDropper().catch((error: unknown) => {
-              if (!(error instanceof DOMException && error.name === 'AbortError')) {
-                handleServerError(error)
-              }
-            })
-          }}
-          title={m.theme_color_eyedropper()}
+    <div className="flex items-center gap-3">
+      <ThemeColorSwatch mode="light" />
+      <ThemeColorSwatch mode="dark" />
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={<Button type="button" variant="ghost" size="icon-sm" className="rounded-full" />}
+          aria-label={m.theme_color_options()}
+          title={m.theme_color_options()}
         >
-          <Pipette className="size-4" />
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        className="size-9 shrink-0"
-        onClick={resetThemeColor}
-        disabled={!themeColor}
-        title={m.theme_color_reset()}
-      >
-        <RotateCcw className="size-4" />
-      </Button>
+          <Ellipsis aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-max max-w-[calc(100vw-2rem)]">
+          {(['light', 'dark'] as const).map((mode) => {
+            const modeLabel = mode === 'dark' ? m.settings_dark() : m.settings_light()
+            return (
+              <DropdownMenuGroup key={mode}>
+                {mode === 'dark' ? <DropdownMenuSeparator /> : null}
+                {canPickFromScreen ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      handleEyeDropper(mode).catch((error: unknown) => {
+                        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+                          handleServerError(error)
+                        }
+                      })
+                    }}
+                  >
+                    <Pipette aria-hidden="true" />
+                    {m.theme_color_eyedropper({ mode: modeLabel })}
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuItem
+                  disabled={!themeColors[mode]}
+                  onClick={() => resetThemeColor(mode)}
+                >
+                  <RotateCcw aria-hidden="true" />
+                  {m.theme_color_reset({ mode: modeLabel })}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            )
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }

@@ -1,18 +1,21 @@
 import { m } from '@/paraglide/messages.js'
 import {
   Activity,
+  Blocks,
   BookOpen,
   Building2,
   Download,
   FileCheck,
   FolderOpen,
   LayoutDashboard,
+  LayoutGrid,
   Megaphone,
   MonitorSmartphone,
-  Settings,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Table2,
   Users,
   Webhook,
 } from 'lucide-react'
@@ -28,23 +31,21 @@ export const sidebarData: SidebarData = {
   teams: [],
   navGroups: [
     {
+      id: 'workspace',
       title: m.nav_group_workspace(),
+      icon: LayoutGrid,
       items: [
         {
           title: m.nav_overview(),
           url: '/',
           icon: LayoutDashboard,
         },
-        {
-          title: m.nav_example(),
-          url: '/example',
-          icon: Sparkles,
-          devOnly: true,
-        },
       ],
     },
     {
+      id: 'organization',
       title: m.nav_group_organization(),
+      icon: ShieldCheck,
       items: [
         {
           title: m.nav_users(),
@@ -67,7 +68,9 @@ export const sidebarData: SidebarData = {
       ],
     },
     {
+      id: 'system',
       title: m.nav_group_system(),
+      icon: Blocks,
       items: [
         {
           title: m.nav_dicts(),
@@ -114,7 +117,9 @@ export const sidebarData: SidebarData = {
       ],
     },
     {
+      id: 'operations',
       title: m.nav_group_operations(),
+      icon: Activity,
       items: [
         {
           title: m.nav_ops_monitor(),
@@ -131,12 +136,21 @@ export const sidebarData: SidebarData = {
       ],
     },
     {
-      title: m.nav_group_account(),
+      id: 'examples',
+      title: m.nav_group_examples(),
+      icon: Sparkles,
       items: [
         {
-          title: m.nav_preferences(),
-          url: '/settings',
-          icon: Settings,
+          id: 'table-examples',
+          title: m.nav_example_tables(),
+          icon: Table2,
+          devOnly: true,
+          items: [
+            {
+              title: m.nav_example(),
+              url: '/example',
+            },
+          ],
         },
       ],
     },

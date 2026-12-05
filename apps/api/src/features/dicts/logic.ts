@@ -5,6 +5,7 @@ import {
   PublicDictItemSchema,
   type DictItem,
   type DictWithItems,
+  type MoveDictItemInput,
   type PublicDictItem,
 } from '@verluma/contract'
 
@@ -55,4 +56,23 @@ export function toPublicDict(source: {
     name: source.dict.name,
     items: source.items.map(toPublicDictItem),
   }
+}
+
+export function planDictItemMove(
+  items: readonly Pick<DictItem, 'id' | 'sortOrder'>[],
+  { id, targetId, placement }: MoveDictItemInput,
+) {
+  const fromIndex = items.findIndex((item) => item.id === id)
+  const source = items[fromIndex]
+  const targetIndex = items.findIndex((item) => item.id === targetId)
+  if (!source || targetIndex === -1) {
+    return null
+  }
+
+  const targetIndexAfterRemoval = fromIndex < targetIndex ? targetIndex - 1 : targetIndex
+  const toIndex = placement === 'after' ? targetIndexAfterRemoval + 1 : targetIndexAfterRemoval
+  const orderedIds = items.map((item) => item.id)
+  orderedIds.splice(fromIndex, 1)
+  orderedIds.splice(toIndex, 0, source.id)
+  return { fromIndex, toIndex, oldSortOrder: source.sortOrder, orderedIds }
 }

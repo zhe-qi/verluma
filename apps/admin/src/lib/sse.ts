@@ -2,6 +2,7 @@ import { buildApiUrl } from '@/lib/api-base'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
@@ -155,6 +156,7 @@ export function useAdminSseStream(): void {
         return
       }
       useAuthStore.getState().auth.reset()
+      useSettingsModalStore.getState().reset()
       useTabsStore.getState().reset()
       queryClient.clear()
       toast.error(m.session_revoked())

@@ -1,3 +1,4 @@
+import { TableLoadingIndicator, useListLoading } from '@/components/shells/list-page-shell'
 import {
   Table,
   TableBody,
@@ -6,27 +7,38 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { flexRender, type AdminTable } from '@/lib/table'
+import { flexRender, type AdminRow, type AdminTable } from '@/lib/table'
 import { cn } from '@/lib/utils'
 import { type RowData } from '@tanstack/react-table'
+import { type ComponentProps } from 'react'
 
 interface DataTableProps<TData extends RowData> {
   readonly table: AdminTable<TData>
+  readonly getRowProps?: (row: AdminRow<TData>) => ComponentProps<'tr'> & {
+    readonly 'data-state'?: 'selected'
+  }
 }
+
+const pinnedActionColumn = 'sticky end-0 border-border border-s'
 
 /**
  * 列表表格统一渲染器：从列定义 `meta` 读取对齐与样式覆盖，落实表格内容规范：
  * - 名称、编码、描述等文本列左对齐，方便纵向扫读；
  * - 数字与金额列右对齐，并配合 `tabular-nums` 对齐数位；
  * - 枚举、状态徽标与时间列居中，固定长度内容不随表格拉伸；
- * - 操作列右对齐，与表头同侧；
+ * - 操作列右对齐，横向滚动时固定在右侧；
  * - 复选框等单值选择列居中；
  * - 长文本列用 `max-w-* + truncate`（必要时附 `title`）收口，避免撑破表格。
  */
-export function DataTable<TData extends RowData>({ table }: DataTableProps<TData>) {
+export function DataTable<TData extends RowData>({ table, getRowProps }: DataTableProps<TData>) {
   // TanStack Table 内部状态可变（展开/排序/筛选），但 `table` 实例引用始终不变；
   // React Compiler 会以 `table` 为依赖缓存行模型，导致状态变更后行不刷新，故禁用本组件记忆化。
   'use no memo'
+  const { isLoading, isCardScroll } = useListLoading()
+  const rows = table.getRowModel().rows
+  const showLoadingStrip = isLoading && rows.length === 0
+  const visibleColCount = Math.max(1, table.getVisibleLeafColumns().length)
+
   return (
     <Table>
       <TableHeader>
@@ -35,7 +47,15 @@ export function DataTable<TData extends RowData>({ table }: DataTableProps<TData
             {headerGroup.headers.map((header) => {
               const meta = header.column.columnDef.meta
               return (
-                <TableHead key={header.id} className={cn(meta?.className, meta?.thClassName)}>
+                <TableHead
+                  key={header.id}
+                  className={cn(
+                    meta?.className,
+                    meta?.thClassName,
+                    header.column.id === 'actions' && pinnedActionColumn,
+                    header.column.id === 'actions' && 'bg-muted z-20',
+                  )}
+                >
                   {header.isPlaceholder
                     ? null
                     : flexRender(header.column.columnDef.header, header.getContext())}
@@ -46,18 +66,47 @@ export function DataTable<TData extends RowData>({ table }: DataTableProps<TData
         ))}
       </TableHeader>
       <TableBody>
-        {table.getRowModel().rows.map((row) => (
-          <TableRow key={row.id}>
-            {row.getVisibleCells().map((cell) => {
-              const meta = cell.column.columnDef.meta
-              return (
-                <TableCell key={cell.id} className={cn(meta?.className, meta?.tdClassName)}>
-                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                </TableCell>
-              )
-            })}
+        {showLoadingStrip ? (
+          <TableRow className="border-0 hover:bg-transparent">
+            <TableCell colSpan={visibleColCount} className="p-0 align-top">
+              <TableLoadingIndicator />
+              {!isCardScroll ? <div aria-hidden="true" className="min-h-72" /> : null}
+            </TableCell>
           </TableRow>
-        ))}
+        ) : (
+          rows.map((row) => {
+            const { className, ...rowProps } = getRowProps?.(row) ?? {}
+            return (
+              <TableRow
+                key={row.id}
+                className={cn('group/data-table-row', className)}
+                {...rowProps}
+              >
+                {row.getVisibleCells().map((cell) => {
+                  const meta = cell.column.columnDef.meta
+                  return (
+                    <TableCell
+                      key={cell.id}
+                      className={cn(
+                        meta?.className,
+                        meta?.tdClassName,
+                        cell.column.id === 'actions' && [
+                          pinnedActionColumn,
+                          'bg-card z-1 transition-colors',
+                          'group-hover/data-table-row:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))]',
+                          'group-has-aria-expanded/data-table-row:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))]',
+                          'group-data-[state=selected]/data-table-row:bg-muted',
+                        ],
+                      )}
+                    >
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
+                  )
+                })}
+              </TableRow>
+            )
+          })
+        )}
       </TableBody>
     </Table>
   )

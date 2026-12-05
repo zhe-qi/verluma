@@ -23,16 +23,16 @@ function KpiCardSkeleton() {
 }
 
 /** 图表卡片骨架：保留标题区与绘图区的等比例留白。 */
-function ChartCardSkeleton({ className }: { readonly className?: string }) {
+function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
-      <div className={className ?? 'flex flex-col gap-4 px-5 py-5'}>
+      <div className="flex flex-col gap-4 px-5 py-5">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-2">
             <Skeleton className="h-3 w-24" />
             <Skeleton className="h-3 w-40" />
           </div>
-          <Skeleton className="h-4 w-14 rounded-full" />
+          <Skeleton className={trend ? 'h-8 w-44 rounded-lg' : 'h-4 w-14 rounded-full'} />
         </div>
         <Skeleton className="h-[248px] w-full rounded-lg" />
         <div className="flex items-center justify-between gap-3">
@@ -85,7 +85,7 @@ export function DashboardSkeleton({
 
       <div className="grid gap-4 lg:grid-cols-12">
         <div className="lg:col-span-8">
-          <ChartCardSkeleton />
+          <ChartCardSkeleton trend />
         </div>
         <div className="lg:col-span-4">
           <ChartCardSkeleton />
@@ -102,7 +102,7 @@ export function DashboardSkeleton({
 }
 
 /**
- * 路由级看板兜底：与 `Dashboard` 挂载后的「页头 + 骨架屏」保持同构，
+ * 路由级看板兜底：与 `Dashboard` 挂载后的骨架屏保持同构，
  * 并沿用同一 `max-w-[1560px]` 内容宽度，避免 chunk 加载完成后整页换宽/换高重排。
  */
 export function DashboardRouteFallback() {
@@ -113,16 +113,6 @@ export function DashboardRouteFallback() {
   return (
     <DashboardShell>
       <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2.5">
-            <Skeleton className="h-5 w-28" />
-            <Skeleton className="h-3.5 w-44" />
-          </div>
-          <div className="flex items-center gap-2">
-            <Skeleton className="h-8 w-44 rounded-lg" />
-            <Skeleton className="size-9 rounded-md" />
-          </div>
-        </div>
         <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
       </div>
     </DashboardShell>

@@ -1,4 +1,5 @@
 import { sidebarData } from '@/components/layout/data/sidebar-data'
+import { flattenNavLeaves } from '@/components/layout/navigation'
 import { m } from '@/paraglide/messages.js'
 import { type ElementType } from 'react'
 
@@ -9,17 +10,8 @@ export interface RouteTabMeta {
 
 const routeMetaMap = new Map<string, RouteTabMeta>()
 
-for (const group of sidebarData.navGroups) {
-  for (const item of group.items) {
-    if (item.url) {
-      routeMetaMap.set(String(item.url), { title: item.title, icon: item.icon })
-    }
-    if (item.items) {
-      for (const sub of item.items) {
-        routeMetaMap.set(String(sub.url), { title: sub.title, icon: sub.icon })
-      }
-    }
-  }
+for (const { leaf } of flattenNavLeaves(sidebarData.navGroups)) {
+  routeMetaMap.set(String(leaf.url), { title: leaf.title, icon: leaf.icon })
 }
 
 const FALLBACK_TITLES: Record<string, string> = {

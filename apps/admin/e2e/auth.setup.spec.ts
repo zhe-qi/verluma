@@ -15,7 +15,7 @@ setup('使用开发测试超管账号登录并保存 storageState', async ({ pag
   await page.getByRole('button', { name: '登录', exact: true }).click()
 
   await page.waitForURL('**/')
-  await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
   await expect(page.getByRole('button', { name: /@admin$/ })).toBeVisible()
 
   await page.context().storageState({ path: ADMIN_AUTH_FILE })

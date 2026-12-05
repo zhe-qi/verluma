@@ -129,6 +129,7 @@ export type AuditedRouteEvent = {
 /** 清理任务和通行密钥钩子独立于管理端契约。 */
 export const NON_ROUTE_AUDIT_EVENTS = [
   { resourceType: 'audit_log', action: 'audit:cleanup' },
+  { resourceType: 'export_job', action: 'export:complete' },
   { resourceType: 'passkey', action: 'passkey:register' },
   { resourceType: 'passkey', action: 'passkey:update' },
   { resourceType: 'passkey', action: 'passkey:delete' },

@@ -7,52 +7,19 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
 import { resolveTabMeta } from '@/lib/route-tabs'
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { Fragment } from 'react'
 
-import { sidebarData } from './data/sidebar-data'
-import { type NavLink } from './types'
-
-interface Crumb {
-  readonly title: string
-  readonly url?: NavLink['url']
-}
-
-/**
- * 将当前路径解析为「分组 > 页面」面包屑；未收录的路由回退到标签页标题。
- */
-function resolveCrumbs(pathname: string): readonly Crumb[] {
-  const key = pathname === '/' ? '/' : pathname.replace(/\/$/, '')
-
-  for (const group of sidebarData.navGroups) {
-    for (const item of group.items) {
-      const hit = [item, ...(item.items ?? [])].find((entry) => entry.url === key)
-      if (!hit) {
-        continue
-      }
-      const crumbs: Crumb[] = [{ title: group.title }]
-      if (hit !== item) {
-        crumbs.push({ title: item.title })
-      }
-      crumbs.push({ title: hit.title })
-      const last = crumbs.at(-1)
-      if (crumbs.length > 1 && crumbs.at(-2)?.title === last?.title) {
-        crumbs.splice(crumbs.length - 2, 1)
-      }
-      return crumbs
-    }
-  }
-
-  return [{ title: resolveTabMeta(key).title }]
-}
+import { resolveNavBreadcrumbs } from './navigation'
+import { useNavigation } from './use-navigation'
 
 export function HeaderBreadcrumb() {
-  const pathname = useLocation({ select: (location) => location.pathname })
-  const crumbs = resolveCrumbs(pathname)
+  const { pathname, visibleGroups } = useNavigation()
+  const crumbs = resolveNavBreadcrumbs(visibleGroups, pathname, resolveTabMeta(pathname).title)
 
   return (
-    <Breadcrumb className="min-w-0">
-      <BreadcrumbList>
+    <Breadcrumb className="max-md:no-scrollbar min-w-0 max-md:flex-1 max-md:overflow-x-auto max-md:overscroll-x-contain">
+      <BreadcrumbList className="max-md:w-max max-md:flex-nowrap max-md:whitespace-nowrap">
         {crumbs.map((crumb, index) => {
           const isLast = index === crumbs.length - 1
           return (
@@ -66,7 +33,7 @@ export function HeaderBreadcrumb() {
                     {crumb.title}
                   </BreadcrumbLink>
                 ) : (
-                  <span className="hidden truncate sm:inline">{crumb.title}</span>
+                  <span className="truncate">{crumb.title}</span>
                 )}
               </BreadcrumbItem>
             </Fragment>

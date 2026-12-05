@@ -34,6 +34,7 @@ import type {
   DashboardClientChannelKey,
   DashboardClientDistribution,
   DashboardHealthDimension,
+  DashboardRange,
   DashboardTrend,
 } from '@verluma/contract'
 
@@ -126,31 +127,59 @@ export function DeltaBadge({
   )
 }
 
+const RANGE_OPTIONS = [
+  { value: '7d', label: m.dashboard_last_7_days },
+  { value: '30d', label: m.dashboard_last_30_days },
+  { value: '90d', label: m.dashboard_last_13_weeks },
+] as const satisfies ReadonlyArray<{ value: DashboardRange; label: () => string }>
+
 /** 左侧主图：系统操作与登录次数双序列面积趋势。 */
 export function TrendCard({
   trend,
   scoped,
+  range,
+  onRangeChange,
 }: {
   readonly trend: DashboardTrend
   readonly scoped: boolean
+  readonly range: DashboardRange
+  readonly onRangeChange: (range: DashboardRange) => void
 }) {
   const hasData = trend.points.some((point) => point.operations > 0 || point.logins > 0)
 
   return (
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
-      <div className="px-5 pt-5">
-        <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
-          {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
-        </p>
-        <div className="mt-3 flex flex-wrap items-end gap-3">
-          <p className="text-[34px] leading-none font-bold tracking-tight tabular-nums">
-            {formatCount(trend.totalOperations)}
+      <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
+        <div>
+          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+            {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
           </p>
-          <DeltaBadge delta={trend.delta} unit="percent" />
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <p className="text-[34px] leading-none font-bold tracking-tight tabular-nums">
+              {formatCount(trend.totalOperations)}
+            </p>
+            <DeltaBadge delta={trend.delta} unit="percent" />
+          </div>
         </div>
-        <p className="text-muted-foreground mt-2 text-[11.5px]">
-          {m.dashboard_trend_description({ count: formatCount(trend.totalLogins) })}
-        </p>
+
+        <div className="border-border bg-muted ml-auto inline-flex items-center gap-0.5 rounded-lg border p-0.5">
+          {RANGE_OPTIONS.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={value === range}
+              onClick={() => onRangeChange(value)}
+              className={cn(
+                'focus-visible:ring-ring/50 cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] transition-colors outline-none focus-visible:ring-3',
+                value === range
+                  ? 'bg-card text-foreground font-semibold shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground font-medium',
+              )}
+            >
+              {label()}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col px-2 pt-3">
@@ -206,11 +235,11 @@ export function TrendCard({
         <div className="border-border text-muted-foreground mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-3 py-3 text-[11px]">
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1.5">
-              <span className="bg-chart-1 size-2 rounded-full" />
+              <span aria-hidden="true" className="border-chart-1 w-4 border-t-2" />
               {m.dashboard_operations()}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="bg-chart-4 size-2 rounded-full" />
+              <span aria-hidden="true" className="border-chart-4 w-4 border-t-2 border-dashed" />
               {m.dashboard_logins()}
             </span>
           </div>
@@ -379,11 +408,11 @@ export function HealthRadarCard({
         </ChartContainer>
         <div className="text-muted-foreground mt-auto flex items-center justify-center gap-4 pt-2 text-[11px]">
           <span className="flex items-center gap-1.5">
-            <span className="bg-chart-1 size-2 rounded-full" />
+            <span aria-hidden="true" className="border-chart-1 w-4 border-t-2" />
             {m.dashboard_current()}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="bg-chart-4 size-2 rounded-full" />
+            <span aria-hidden="true" className="border-chart-4 w-4 border-t-2 border-dashed" />
             {m.dashboard_baseline()}
           </span>
         </div>

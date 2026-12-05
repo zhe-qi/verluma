@@ -110,7 +110,7 @@ export const contract = {
 
   replayWebhookEvent: audited(
     adminProcedure('ops:write')
-      .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
+      .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({
           method: 'POST',
@@ -126,6 +126,7 @@ export const contract = {
 
   reconcileWebhooks: audited(
     adminProcedure('ops:write')
+      .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({
           method: 'POST',

@@ -13,6 +13,7 @@ import {
   RecordStatusSchema,
   ResourceUploadStatusSchema,
   ResourceVisibilitySchema,
+  WatermarkSceneSchema,
   WebhookEventStatusSchema,
 } from '@verluma/contract/enums'
 import { describeEnum, extractSchemaComment } from '@verluma/db-comments'
@@ -33,6 +34,7 @@ import {
   recordStatusEnum,
   resourceUploadStatusEnum,
   resourceVisibilityEnum,
+  watermarkSceneEnum,
   webhookEventStatusEnum,
 } from './enums.ts'
 
@@ -53,4 +55,5 @@ export const enumComments = [
   describeEnum(noticeStatusEnum, extractSchemaComment(NoticeStatusSchema)),
   describeEnum(noticeTargetScopeEnum, extractSchemaComment(NoticeTargetScopeSchema)),
   describeEnum(notificationCategoryEnum, extractSchemaComment(NotificationCategorySchema)),
+  describeEnum(watermarkSceneEnum, extractSchemaComment(WatermarkSceneSchema)),
 ] as const

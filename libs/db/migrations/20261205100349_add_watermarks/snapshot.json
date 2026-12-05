@@ -1,0 +1,790 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "5aabf00e-21ef-41d2-8709-4cee3d731ece",
+  "prevIds": [
+    "ee3567bf-554c-42c3-ac37-b995a72b5823"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "watermark_scene"
+      ],
+      "writes": [
+        "s|enum|public.watermark_scene",
+        "n|enum|public.watermark_scene",
+        "e|enum|public.watermark_scene",
+        "n|type|public.watermark_scene"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "watermark_records"
+      ],
+      "writes": [
+        "s|tbl|public.watermark_records",
+        "n|tbl|public.watermark_records",
+        "e|tbl|public.watermark_records",
+        "n|rel|public.watermark_records",
+        "n|type|public.watermark_records",
+        "n|rel|public.watermark_records_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.watermark_scene"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "export_jobs",
+        "watermark_record_id"
+      ],
+      "writes": [
+        "s|col|public.export_jobs.watermark_record_id",
+        "n|col|public.export_jobs.watermark_record_id",
+        "e|col|public.export_jobs.watermark_record_id"
+      ],
+      "reads": [
+        "n|tbl|public.export_jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "export_jobs",
+        "trace_code"
+      ],
+      "writes": [
+        "s|col|public.export_jobs.trace_code",
+        "n|col|public.export_jobs.trace_code",
+        "e|col|public.export_jobs.trace_code"
+      ],
+      "reads": [
+        "n|tbl|public.export_jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "export_jobs",
+        "export_jobs_watermark_record_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.export_jobs_watermark_record_id_idx",
+        "n|idx|public.export_jobs_watermark_record_id_idx",
+        "e|idx|public.export_jobs_watermark_record_id_idx",
+        "n|rel|public.export_jobs_watermark_record_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.export_jobs",
+        "n|sch|public",
+        "n|col|public.export_jobs.watermark_record_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "watermark_records",
+        "watermark_records_trace_code_uq"
+      ],
+      "writes": [
+        "s|idx|public.watermark_records_trace_code_uq",
+        "n|idx|public.watermark_records_trace_code_uq",
+        "e|idx|public.watermark_records_trace_code_uq",
+        "n|rel|public.watermark_records_trace_code_uq"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.watermark_records.trace_code"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "watermark_records",
+        "watermark_records_payload_id_uq"
+      ],
+      "writes": [
+        "s|idx|public.watermark_records_payload_id_uq",
+        "n|idx|public.watermark_records_payload_id_uq",
+        "e|idx|public.watermark_records_payload_id_uq",
+        "n|rel|public.watermark_records_payload_id_uq"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.watermark_records.payload_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "watermark_records",
+        "watermark_records_user_issued_idx"
+      ],
+      "writes": [
+        "s|idx|public.watermark_records_user_issued_idx",
+        "n|idx|public.watermark_records_user_issued_idx",
+        "e|idx|public.watermark_records_user_issued_idx",
+        "n|rel|public.watermark_records_user_issued_idx"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.watermark_records.user_id",
+        "n|col|public.watermark_records.issued_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "watermark_records",
+        "watermark_records_file_sha256_idx"
+      ],
+      "writes": [
+        "s|idx|public.watermark_records_file_sha256_idx",
+        "n|idx|public.watermark_records_file_sha256_idx",
+        "e|idx|public.watermark_records_file_sha256_idx",
+        "n|rel|public.watermark_records_file_sha256_idx"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.watermark_records.file_sha256"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "watermark_records",
+        "watermark_records_issued_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.watermark_records_issued_at_idx",
+        "n|idx|public.watermark_records_issued_at_idx",
+        "e|idx|public.watermark_records_issued_at_idx",
+        "n|rel|public.watermark_records_issued_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.watermark_records.issued_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "export_jobs"
+      ],
+      "writes": [
+        "s|fk|public.export_jobs.export_jobs_watermark_record_id_watermark_records_id_fkey",
+        "n|fk|public.export_jobs.export_jobs_watermark_record_id_watermark_records_id_fkey",
+        "e|fk|public.export_jobs.export_jobs_watermark_record_id_watermark_records_id_fkey",
+        "n|con|public.export_jobs.export_jobs_watermark_record_id_watermark_records_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.export_jobs",
+        "n|sch|public",
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|col|public.export_jobs.watermark_record_id",
+        "n|col|public.watermark_records.id",
+        "e|uniqueness|public.watermark_records.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "watermark_records"
+      ],
+      "writes": [
+        "s|fk|public.watermark_records.watermark_records_user_id_user_id_fkey",
+        "n|fk|public.watermark_records.watermark_records_user_id_user_id_fkey",
+        "e|fk|public.watermark_records.watermark_records_user_id_user_id_fkey",
+        "n|con|public.watermark_records.watermark_records_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.watermark_records.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "watermark_records"
+      ],
+      "writes": [
+        "s|fk|public.watermark_records.watermark_records_department_id_departments_id_fkey",
+        "n|fk|public.watermark_records.watermark_records_department_id_departments_id_fkey",
+        "e|fk|public.watermark_records.watermark_records_department_id_departments_id_fkey",
+        "n|con|public.watermark_records.watermark_records_department_id_departments_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.watermark_records",
+        "n|sch|public",
+        "n|tbl|public.departments",
+        "n|sch|public",
+        "n|col|public.watermark_records.department_id",
+        "n|col|public.departments.id",
+        "e|uniqueness|public.departments.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "watermark_records",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "watermark_scene",
+        "values": [
+          "page",
+          "export"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "export_jobs",
+        "name": "watermark_record_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "export_jobs",
+        "name": "trace_code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "uuidv7()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "payload_id",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": {
+          "type": "always",
+          "name": "watermark_records_payload_id_seq",
+          "increment": "1",
+          "startWith": "1",
+          "minValue": "1",
+          "maxValue": "2147483647",
+          "cache": 1,
+          "cycle": false
+        },
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "trace_code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "scene",
+        "type": "watermark_scene",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "department_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "page_path",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "trace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "ip_address",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "user_agent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "file_sha256",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "issued_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "export_jobs",
+        "name": "export_jobs_watermark_record_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "watermark_record_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_trace_code_uq",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "trace_code",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_payload_id_uq",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "payload_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_user_issued_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "issued_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_file_sha256_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "file_sha256",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_issued_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "issued_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "export_jobs",
+        "name": "export_jobs_watermark_record_id_watermark_records_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "watermark_record_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "watermark_records",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_department_id_departments_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "department_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "departments",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "watermark_records",
+        "name": "watermark_records_payload_id_positive",
+        "value": "\"payload_id\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

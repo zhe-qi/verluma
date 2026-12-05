@@ -15,7 +15,6 @@ const localeNames = {
 }
 
 export function LocaleSwitch() {
-  const currentLocale = getLocale()
   const label = m.locale_switch()
 
   return (
@@ -28,18 +27,24 @@ export function LocaleSwitch() {
         <Languages aria-hidden="true" className="size-[1.2rem]" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {locales.map((locale) => (
-          <DropdownMenuItem
-            key={locale}
-            lang={locale}
-            aria-current={currentLocale === locale}
-            onClick={() => void setLocale(locale)}
-          >
-            {localeNames[locale]}
-            {currentLocale === locale && <Check aria-hidden="true" className="ms-auto" />}
-          </DropdownMenuItem>
-        ))}
+        <LocaleMenuItems />
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+export function LocaleMenuItems() {
+  const currentLocale = getLocale()
+
+  return locales.map((locale) => (
+    <DropdownMenuItem
+      key={locale}
+      lang={locale}
+      aria-current={currentLocale === locale}
+      onClick={() => void setLocale(locale)}
+    >
+      {localeNames[locale]}
+      {currentLocale === locale && <Check aria-hidden="true" className="ms-auto" />}
+    </DropdownMenuItem>
+  ))
 }

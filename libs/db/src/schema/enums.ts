@@ -15,6 +15,7 @@ import {
   RECORD_STATUSES,
   RESOURCE_UPLOAD_STATUSES,
   RESOURCE_VISIBILITIES,
+  WATERMARK_SCENES,
   WEBHOOK_EVENT_STATUSES,
 } from '@verluma/contract/enums'
 
@@ -34,6 +35,7 @@ export const noticeStatusEnum = pgEnum('notice_status', NOTICE_STATUSES)
 export const noticeTargetScopeEnum = pgEnum('notice_target_scope', NOTICE_TARGET_SCOPES)
 export const notificationCategoryEnum = pgEnum('notification_category', NOTIFICATION_CATEGORIES)
 export const webhookEventStatusEnum = pgEnum('webhook_event_status', WEBHOOK_EVENT_STATUSES)
+export const watermarkSceneEnum = pgEnum('watermark_scene', WATERMARK_SCENES)
 
 /** 仅限数据库与异步任务域内部使用的状态枚举 */
 export const idempotencyStatusEnum = pgEnum('idempotency_status', [

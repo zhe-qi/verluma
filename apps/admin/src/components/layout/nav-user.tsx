@@ -15,9 +15,10 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
 import useDialogState from '@/hooks/use-dialog-state'
 import { m } from '@/paraglide/messages.js'
-import { Link } from '@tanstack/react-router'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { ChevronsUpDown, LogOut, Settings } from 'lucide-react'
 
 import { type User } from './types'
@@ -29,6 +30,7 @@ interface NavUserProps {
 export function NavUser({ user }: NavUserProps) {
   const { isMobile } = useSidebar()
   const [open, setOpen] = useDialogState()
+  const openSettings = useSettingsModalStore((state) => state.openSettings)
   const initials = user.name.slice(0, 2).toUpperCase() || 'VL'
 
   return (
@@ -82,7 +84,11 @@ export function NavUser({ user }: NavUserProps) {
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem render={<Link to="/settings" preload={false} />}>
+                <DropdownMenuItem
+                  onPointerEnter={preloadSettingsModal}
+                  onFocus={preloadSettingsModal}
+                  onClick={() => openSettings()}
+                >
                   <Settings />
                   {m.user_menu_account()}
                 </DropdownMenuItem>

@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
 import { assert, it as effectIt } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
+import { init } from 'excelize-wasm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
+import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
@@ -20,9 +24,10 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { exportJobs, roles, users } from '@verluma/db/schema'
+import { exportJobs, resources, roles, users, watermarkRecords } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { lookupWatermark } from '../watermarks/service.ts'
 import {
   claimExportJobAtomicRepo,
   finishFailedExportAttemptRepo,
@@ -99,10 +104,14 @@ describe('exports 服务失败路径回归', () => {
     await harness.close()
   })
 
-  function buildTestLayer(inbox: DeliveredUserNotification[], sse: SseHarness) {
+  function buildTestLayer(
+    inbox: DeliveredUserNotification[],
+    sse: SseHarness,
+    audits?: AuditLogInput[],
+  ) {
     return Layer.mergeAll(
       harness.dbLayer,
-      AuditService.layerStub(),
+      AuditService.layerStub(audits),
       AuthzService.layer,
       StorageService.layerStub(),
       InboxService.layerStub(inbox),
@@ -365,5 +374,229 @@ describe('exports 服务失败路径回归', () => {
     expect(inbox.some((item) => item.title === '异步导出失败')).toBe(false)
     expect(inbox.some((item) => item.title === '异步导出已完成')).toBe(true)
     expect(sse.events.some((event) => event.event === 'export.failed')).toBe(false)
+  })
+
+  it('XLSX 导出写入追踪码页眉与自定义属性，并可凭 traceCode / fileSha256 反查导出者', async () => {
+    const audits: AuditLogInput[] = []
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness()
+    let artifact: {
+      readonly traceCode: string
+      readonly jobId: string
+      readonly body: Uint8Array
+    } | null = null
+
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const storage = yield* StorageService
+            const job = yield* createExportJob({ jobType: 'dicts', format: 'xlsx', filters: {} })
+            // 创建即签发追踪码，`export:create` 审计快照与返回 DTO 携带同一追踪码
+            expect(job.traceCode).toMatch(/^WM-/u)
+            expect(job.watermarkRecordId).not.toBeNull()
+
+            const result = yield* executeExportCsvJob(job.id)
+            expect(result.outcome).toBe('succeeded')
+
+            const [row] = yield* db.use((d) =>
+              d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+            )
+            expect(row?.traceCode).toBe(job.traceCode)
+            expect(row?.watermarkRecordId).toBe(job.watermarkRecordId)
+            expect(row?.resourceId).not.toBeNull()
+
+            const [resource] = yield* db.use((d) =>
+              d.select().from(resources).where(eq(resources.id, row!.resourceId!)),
+            )
+            expect(resource?.mimeType).toBe(
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            )
+
+            // 完成事务内回填水印记录的导出文件指纹
+            const [watermarkRow] = yield* db.use((d) =>
+              d
+                .select()
+                .from(watermarkRecords)
+                .where(eq(watermarkRecords.id, job.watermarkRecordId!)),
+            )
+            expect(watermarkRow?.scene).toBe('export')
+            const checksumSha256 = watermarkRow!.fileSha256!
+            expect(checksumSha256).toMatch(/^[0-9a-f]{64}$/u)
+
+            const uploaded = yield* storage.getObject(resource!.objectKey)
+            expect(uploaded).not.toBeNull()
+            // 落盘指纹必须与实际上传字节一致，否则 fileSha256 反查失效
+            expect(createHash('sha256').update(uploaded!).digest('hex')).toBe(checksumSha256)
+
+            // 凭追踪码与文件指纹均可反查到导出者与导出任务
+            const byTraceCode = yield* lookupWatermark({ traceCode: job.traceCode! })
+            expect(byTraceCode.exportJobId).toBe(job.id)
+            expect(byTraceCode.userId).toBe(adminActor.id)
+            expect(byTraceCode.fileSha256).toBe(checksumSha256)
+            const byFileSha256 = yield* lookupWatermark({ fileSha256: checksumSha256 })
+            expect(byFileSha256.traceCode).toBe(job.traceCode)
+            expect(byFileSha256.exportJobId).toBe(job.id)
+
+            // `export:complete` 审计显式记录导出者、追踪码与文件指纹
+            const completion = audits.find((entry) => entry.action === 'export:complete')
+            expect(completion?.resourceType).toBe('export_job')
+            expect(completion?.resourceId).toBe(job.id)
+            expect(completion?.afterSnapshot).toMatchObject({
+              jobId: job.id,
+              ownerId: adminActor.id,
+              jobType: 'dicts',
+              format: 'xlsx',
+              resourceId: resource!.id,
+              traceCode: job.traceCode,
+              checksumSha256,
+              rowCount: row?.rowCount,
+            })
+
+            artifact = { traceCode: job.traceCode!, jobId: job.id, body: uploaded! }
+          }),
+        )
+        .pipe(Effect.provide(buildTestLayer(inbox, sse, audits))) as Effect.Effect<
+        void,
+        never,
+        never
+      >,
+    )
+
+    expect(artifact).not.toBeNull()
+    const excelize = await init(
+      fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz')),
+    )
+    const file = excelize.OpenReader(artifact!.body)
+    const { opts } = file.GetHeaderFooter('dicts')
+    expect(opts.OddHeader).toContain(artifact!.traceCode)
+    expect(opts.OddFooter).toContain(artifact!.traceCode)
+    expect(opts.EvenHeader).toContain(artifact!.traceCode)
+    const { props } = file.GetCustomProps()
+    const customProps = Object.fromEntries(props.map((prop) => [prop.Name, prop.Value]))
+    expect(customProps.VerlumaTraceCode).toBe(artifact!.traceCode)
+    expect(customProps.VerlumaJobId).toBe(artifact!.jobId)
+    expect(customProps.VerlumaJobType).toBe('dicts')
+  })
+
+  it('水印功能上线前的历史任务在执行时兜底补签，仍可凭追踪码溯源', async () => {
+    const audits: AuditLogInput[] = []
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness()
+
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+            // 模拟历史遗留任务：抹掉创建时签发的水印关联字段
+            yield* db.use((d) =>
+              d
+                .update(exportJobs)
+                .set({ watermarkRecordId: null, traceCode: null })
+                .where(eq(exportJobs.id, job.id)),
+            )
+
+            const result = yield* executeExportCsvJob(job.id)
+            expect(result.outcome).toBe('succeeded')
+
+            const [row] = yield* db.use((d) =>
+              d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+            )
+            expect(row?.traceCode).not.toBeNull()
+            expect(row?.traceCode).not.toBe(job.traceCode)
+            expect(row?.watermarkRecordId).not.toBeNull()
+
+            const byTraceCode = yield* lookupWatermark({ traceCode: row!.traceCode! })
+            expect(byTraceCode.exportJobId).toBe(job.id)
+            expect(byTraceCode.userId).toBe(adminActor.id)
+            expect(byTraceCode.fileSha256).toMatch(/^[0-9a-f]{64}$/u)
+
+            const completion = audits.find((entry) => entry.action === 'export:complete')
+            expect(completion?.afterSnapshot).toMatchObject({ traceCode: row!.traceCode })
+          }),
+        )
+        .pipe(Effect.provide(buildTestLayer(inbox, sse, audits))) as Effect.Effect<
+        void,
+        never,
+        never
+      >,
+    )
+  })
+
+  it('CSV 导出保持表头与数据列纯净，同样可凭 traceCode / fileSha256 反查溯源', async () => {
+    const audits: AuditLogInput[] = []
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness()
+
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const storage = yield* StorageService
+            const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+            expect(job.traceCode).toMatch(/^WM-/u)
+
+            const result = yield* executeExportCsvJob(job.id)
+            expect(result.outcome).toBe('succeeded')
+
+            const [resource] = yield* db.use((d) =>
+              d.select().from(resources).where(eq(resources.id, result.resourceId!)),
+            )
+            expect(resource?.mimeType).toBe('text/csv')
+            const body = yield* storage.getObject(resource!.objectKey)
+            expect(body).not.toBeNull()
+
+            // BOM 必须由字节层保证，`TextDecoder` 默认会吞掉 BOM 故先比字节
+            expect([...body!.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
+            const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(body!)
+            expect(text.startsWith('\uFEFF')).toBe(true)
+            const lines = text.slice(1).replace(/\r\n$/u, '').split('\r\n')
+            // 表头与每行列数保持业务原样，严禁插入任何水印行/列破坏导入解析
+            expect(lines[0]).toBe('编码,名称,状态,排序号,创建时间')
+            expect(lines).toHaveLength(result.rowCount + 1)
+            for (const line of lines) {
+              expect(line.split(',')).toHaveLength(5)
+            }
+            expect(text).not.toContain(job.traceCode!)
+
+            const checksumSha256 = createHash('sha256').update(body!).digest('hex')
+            const [watermarkRow] = yield* db.use((d) =>
+              d
+                .select()
+                .from(watermarkRecords)
+                .where(eq(watermarkRecords.id, job.watermarkRecordId!)),
+            )
+            expect(watermarkRow?.fileSha256).toBe(checksumSha256)
+
+            const byTraceCode = yield* lookupWatermark({ traceCode: job.traceCode! })
+            expect(byTraceCode.exportJobId).toBe(job.id)
+            expect(byTraceCode.fileSha256).toBe(checksumSha256)
+            const byFileSha256 = yield* lookupWatermark({ fileSha256: checksumSha256 })
+            expect(byFileSha256.exportJobId).toBe(job.id)
+            expect(byFileSha256.userId).toBe(adminActor.id)
+
+            const completion = audits.find((entry) => entry.action === 'export:complete')
+            expect(completion?.afterSnapshot).toMatchObject({
+              jobId: job.id,
+              ownerId: adminActor.id,
+              jobType: 'dicts',
+              format: 'csv',
+              resourceId: resource!.id,
+              traceCode: job.traceCode,
+              checksumSha256,
+              rowCount: result.rowCount,
+            })
+          }),
+        )
+        .pipe(Effect.provide(buildTestLayer(inbox, sse, audits))) as Effect.Effect<
+        void,
+        never,
+        never
+      >,
+    )
   })
 })

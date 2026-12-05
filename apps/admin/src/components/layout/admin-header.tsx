@@ -1,39 +1,105 @@
-import { Header } from '@/components/layout/header'
+import { Logo } from '@/assets/logo'
 import { HeaderBreadcrumb } from '@/components/layout/header-breadcrumb'
-import { TabBar } from '@/components/layout/tab-bar'
+import { HorizontalNav } from '@/components/layout/horizontal-nav'
+import { getLayoutCapabilities } from '@/components/layout/layout-capabilities'
+import { MobileHeaderActions } from '@/components/layout/mobile-header-actions'
 import { LocaleSwitch } from '@/components/locale-switch'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { Separator } from '@/components/ui/separator'
+import { SidebarTrigger } from '@/components/ui/sidebar'
+import { useLayout } from '@/context/layout-provider'
 import { NotificationBell } from '@/features/system/notifications/notification-bell'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { preloadRouteChunk } from '@/lib/route-chunks'
+import { useSiteName } from '@/lib/startup-config'
 import { cn } from '@/lib/utils'
+import { Link } from '@tanstack/react-router'
 
 interface AdminHeaderProps {
-  readonly fixed?: boolean
+  readonly className?: string
   readonly children?: React.ReactNode
 }
 
-export function AdminHeader({ fixed = true, children }: AdminHeaderProps) {
+function HeaderBrand() {
+  const siteName = useSiteName()
+
   return (
-    <div
-      className={cn('bg-background/95 backdrop-blur-xs', fixed && 'sticky top-0 z-40 w-[inherit]')}
+    <Link
+      to="/"
+      preload={false}
+      onPointerEnter={() => preloadRouteChunk('/')}
+      onFocus={() => preloadRouteChunk('/')}
+      className="focus-visible:ring-ring me-2 flex shrink-0 items-center gap-2.5 rounded-md px-1 py-1 outline-none focus-visible:ring-2"
     >
-      <Header fixed={false} className="border-border/70 border-b">
-        <HeaderBreadcrumb />
+      <Logo className="size-7 shrink-0" />
+      <span className="text-header-foreground hidden max-w-40 truncate text-sm font-semibold tracking-tight sm:inline">
+        {siteName}
+      </span>
+    </Link>
+  )
+}
+
+export function AdminHeader({ className, children }: AdminHeaderProps) {
+  const { layoutMode, headerTheme } = useLayout()
+  const isMobile = useIsMobile()
+  const capabilities = getLayoutCapabilities(layoutMode)
+  const hasHorizontalNav = capabilities.headerNavKind !== 'none'
+
+  return (
+    <header
+      data-slot="admin-header"
+      data-header-theme={headerTheme}
+      className={cn(
+        'bg-header/95 text-header-foreground border-header-border z-40 h-14 w-full shrink-0 border-b backdrop-blur-xs',
+        className,
+      )}
+    >
+      <div className="flex h-full items-center gap-1.5 px-3 sm:gap-2 sm:px-4">
+        {/* 桌面端通顶布局品牌贴最左；移动端始终把抽屉按钮放在最左 */}
+        {capabilities.showHeaderBrand ? <HeaderBrand /> : null}
+
+        <SidebarTrigger
+          variant="outline"
+          className={cn(
+            'shrink-0 max-md:order-first max-md:scale-110',
+            !capabilities.showSidebarTrigger && 'md:hidden',
+          )}
+        />
+
+        {capabilities.showSidebarTrigger ? (
+          <Separator orientation="vertical" className="h-5 shrink-0" />
+        ) : (
+          <Separator orientation="vertical" className="h-5 shrink-0 md:hidden" />
+        )}
+
+        {capabilities.showBreadcrumb ? <HeaderBreadcrumb /> : null}
+
+        {hasHorizontalNav ? (
+          <HorizontalNav mode={capabilities.headerNavKind === 'all' ? 'all' : 'top-level'} />
+        ) : null}
+
         {children}
-        <div className="ms-auto flex items-center gap-1.5 sm:gap-3">
-          <Search />
-          <div className="ms-1.5">
-            <NotificationBell />
-          </div>
-          <LocaleSwitch />
-          <ThemeSwitch />
-          <div className="ms-1.5">
-            <ProfileDropdown />
-          </div>
+
+        <div className="ms-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          {isMobile ? (
+            <MobileHeaderActions />
+          ) : (
+            <>
+              <Search className={cn(hasHorizontalNav && 'sm:w-36 lg:w-44 xl:w-52')} />
+              <div className="ms-0.5 sm:ms-1">
+                <NotificationBell />
+              </div>
+              <LocaleSwitch />
+              <ThemeSwitch />
+              <div className="ms-0.5 sm:ms-1">
+                <ProfileDropdown />
+              </div>
+            </>
+          )}
         </div>
-      </Header>
-      <TabBar />
-    </div>
+      </div>
+    </header>
   )
 }

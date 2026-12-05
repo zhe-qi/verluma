@@ -1,23 +1,47 @@
 import { getStoredValue, setStoredValue, removeStoredValue } from '@/lib/storage'
-import { buildChartPalette, getContrastForeground, normalizeHexColor } from '@/lib/theme-color'
-import { createContext, useContext, useEffect, useState } from 'react'
+import {
+  buildChartPalette,
+  getContrastForeground,
+  normalizeHexColor,
+  resolveDarkSurfaceAccent,
+} from '@/lib/theme-color'
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
 type Theme = 'dark' | 'light' | 'system'
-type ResolvedTheme = Exclude<Theme, 'system'>
+export type ResolvedTheme = Exclude<Theme, 'system'>
+export type ColorVision = 'standard' | 'red-green' | 'blue-yellow' | 'monochrome'
+const ENHANCED_FOCUS_KEY = 'verluma-enhanced-focus'
+const COLOR_VISION_KEY = 'verluma-color-vision'
+export type DarkBackground = 'charcoal' | 'cool' | 'black' | 'custom'
+const DARK_BACKGROUND_KEY = 'verluma-dark-background'
+const CUSTOM_BACKGROUND_KEY = 'verluma-custom-dark-background'
+const DEFAULT_CUSTOM_BACKGROUND = '#121212'
+
+type ThemeColors = Record<ResolvedTheme, string | null>
 
 const DEFAULT_THEME = 'system'
 const THEME_STORAGE_KEY = 'vite-ui-theme'
 const THEME_COLOR_STORAGE_KEY = 'verluma-theme-color'
+const SYSTEM_DARK_QUERY = '(prefers-color-scheme: dark)'
+
+function subscribeToSystemTheme(onChange: () => void) {
+  const mediaQuery = window.matchMedia(SYSTEM_DARK_QUERY)
+  mediaQuery.addEventListener('change', onChange)
+  return () => mediaQuery.removeEventListener('change', onChange)
+}
+
+function getSystemTheme(): ResolvedTheme {
+  return window.matchMedia(SYSTEM_DARK_QUERY).matches ? 'dark' : 'light'
+}
+
+const CHART_PROPERTIES = ['--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5'] as const
 
 const ACCENT_PROPERTIES = [
   '--primary',
   '--primary-foreground',
   '--ring',
-  '--chart-1',
-  '--chart-2',
-  '--chart-3',
-  '--chart-4',
-  '--chart-5',
+  '--surface-dark-primary',
+  ...CHART_PROPERTIES,
 ] as const
 
 type ThemeProviderProps = {
@@ -29,12 +53,20 @@ type ThemeProviderProps = {
 
 type ThemeProviderState = {
   defaultTheme: Theme
-  resolvedTheme: ResolvedTheme
   theme: Theme
+  resolvedTheme: ResolvedTheme
   setTheme: (theme: Theme) => void
-  themeColor: string | null
-  setThemeColor: (themeColor: string) => void
-  resetThemeColor: () => void
+  themeColors: ThemeColors
+  setThemeColor: (mode: ResolvedTheme, color: string) => void
+  resetThemeColor: (mode: ResolvedTheme) => void
+  enhancedFocus: boolean
+  setEnhancedFocus: (value: boolean) => void
+  colorVision: ColorVision
+  setColorVision: (value: ColorVision) => void
+  darkBackground: DarkBackground
+  setDarkBackground: (value: DarkBackground) => void
+  customDarkBackground: string
+  setCustomDarkBackground: (color: string) => void
   resetTheme: () => void
 }
 
@@ -51,44 +83,83 @@ export function ThemeProvider({
     const saved = getStoredValue(storageKey)
     return saved === 'dark' || saved === 'light' || saved === 'system' ? saved : defaultTheme
   })
-  const [themeColor, _setThemeColor] = useState<string | null>(() =>
-    normalizeHexColor(getStoredValue(themeColorStorageKey)),
+  const [themeColors, setThemeColors] = useState<ThemeColors>(() => {
+    const legacyColor = getStoredValue(themeColorStorageKey)
+    return {
+      light: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-light`) ?? legacyColor),
+      dark: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-dark`) ?? legacyColor),
+    }
+  })
+  const [enhancedFocus, updateEnhancedFocus] = useState(
+    () => getStoredValue(ENHANCED_FOCUS_KEY) === 'true',
   )
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-enhanced-focus', enhancedFocus)
+  }, [enhancedFocus])
 
-  const resolvedTheme: ResolvedTheme =
-    theme === 'system'
-      ? window.matchMedia('(prefers-color-scheme: dark)').matches
-        ? 'dark'
-        : 'light'
-      : theme
+  const setEnhancedFocus = (value: boolean) => {
+    setStoredValue(ENHANCED_FOCUS_KEY, String(value))
+    updateEnhancedFocus(value)
+  }
 
-  useEffect(() => {
-    const root = window.document.documentElement
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  const [colorVision, selectColorVision] = useState<ColorVision>(() => {
+    const saved = getStoredValue(COLOR_VISION_KEY)
+    return saved === 'red-green' || saved === 'blue-yellow' || saved === 'monochrome'
+      ? saved
+      : 'standard'
+  })
+  const setColorVision = (value: ColorVision) => {
+    setStoredValue(COLOR_VISION_KEY, value)
+    selectColorVision(value)
+  }
 
-    const applyTheme = (currentResolvedTheme: ResolvedTheme) => {
-      root.classList.remove('light', 'dark') // Remove existing theme classes
-      root.classList.add(currentResolvedTheme) // Add the new theme class
+  const [darkBackground, selectDarkBackground] = useState<DarkBackground>(() => {
+    const saved = getStoredValue(DARK_BACKGROUND_KEY)
+    return saved === 'cool' || saved === 'black' || saved === 'custom' ? saved : 'charcoal'
+  })
+  const [customDarkBackground, updateCustomDarkBackground] = useState(
+    () => normalizeHexColor(getStoredValue(CUSTOM_BACKGROUND_KEY)) ?? DEFAULT_CUSTOM_BACKGROUND,
+  )
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.dataset.darkBackground = darkBackground
+    root.style.setProperty('--custom-dark-background', customDarkBackground)
+    const ink = getContrastForeground(customDarkBackground)
+    root.style.setProperty('--custom-dark-ink', ink)
+    root.toggleAttribute(
+      'data-light-custom-background',
+      darkBackground === 'custom' && ink !== '#ffffff',
+    )
+  }, [darkBackground, customDarkBackground])
+
+  const setDarkBackground = (value: DarkBackground) => {
+    setStoredValue(DARK_BACKGROUND_KEY, value)
+    selectDarkBackground(value)
+  }
+
+  const setCustomDarkBackground = (color: string) => {
+    const value = normalizeHexColor(color)
+    if (value) {
+      setStoredValue(CUSTOM_BACKGROUND_KEY, value)
+      updateCustomDarkBackground(value)
     }
+  }
 
-    const handleChange = () => {
-      if (theme === 'system') {
-        const systemTheme = mediaQuery.matches ? 'dark' : 'light'
-        applyTheme(systemTheme)
-      }
-    }
-
-    applyTheme(resolvedTheme)
-
-    mediaQuery.addEventListener('change', handleChange)
-
-    return () => mediaQuery.removeEventListener('change', handleChange)
-  }, [theme, resolvedTheme])
+  const systemTheme = useSyncExternalStore(subscribeToSystemTheme, getSystemTheme)
+  const resolvedTheme = theme === 'system' ? systemTheme : theme
+  const themeColor = themeColors[resolvedTheme]
 
   // 自定义主题色以内联 CSS 变量作用于 <html>，优先级高于 theme.css 的明暗默认令牌；
   // 未选择时清除内联变量，回落到「黑白」默认色板。图表副色按当前明暗背景由主题色派生。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = window.document.documentElement
+    root.classList.remove('light', 'dark')
+    root.classList.add(resolvedTheme)
+    if (colorVision === 'standard') {
+      delete root.dataset.colorVision
+    } else {
+      root.dataset.colorVision = colorVision
+    }
     if (!themeColor) {
       for (const property of ACCENT_PROPERTIES) {
         root.style.removeProperty(property)
@@ -98,45 +169,71 @@ export function ThemeProvider({
     root.style.setProperty('--primary', themeColor)
     root.style.setProperty('--primary-foreground', getContrastForeground(themeColor))
     root.style.setProperty('--ring', themeColor)
-    buildChartPalette(themeColor, resolvedTheme).forEach((color, index) => {
-      root.style.setProperty(`--chart-${index + 1}`, color)
-    })
-  }, [themeColor, resolvedTheme])
+    root.style.setProperty('--surface-dark-primary', resolveDarkSurfaceAccent(themeColor))
+    if (colorVision === 'standard') {
+      buildChartPalette(themeColor, resolvedTheme).forEach((color, index) => {
+        root.style.setProperty(`--chart-${index + 1}`, color)
+      })
+    } else {
+      for (const property of CHART_PROPERTIES) {
+        root.style.removeProperty(property)
+      }
+    }
+  }, [themeColor, resolvedTheme, colorVision])
 
   const setTheme = (theme: Theme) => {
     setStoredValue(storageKey, theme)
     _setTheme(theme)
   }
 
-  const setThemeColor = (value: string) => {
+  const setThemeColor = (mode: ResolvedTheme, value: string) => {
     const normalized = normalizeHexColor(value)
     if (!normalized) {
       return
     }
-    setStoredValue(themeColorStorageKey, normalized)
-    _setThemeColor(normalized)
+    setStoredValue(`${themeColorStorageKey}-${mode}`, normalized)
+    setThemeColors((colors) => ({ ...colors, [mode]: normalized }))
   }
 
-  const resetThemeColor = () => {
-    removeStoredValue(themeColorStorageKey)
-    _setThemeColor(null)
+  const resetThemeColor = (mode: ResolvedTheme) => {
+    // 空字符串表示已恢复默认，刷新时无需继承旧版共用颜色。
+    setStoredValue(`${themeColorStorageKey}-${mode}`, '')
+    setThemeColors((colors) => ({ ...colors, [mode]: null }))
   }
 
   const resetTheme = () => {
     removeStoredValue(storageKey)
     removeStoredValue(themeColorStorageKey)
+    removeStoredValue(`${themeColorStorageKey}-light`)
+    removeStoredValue(`${themeColorStorageKey}-dark`)
+    removeStoredValue(ENHANCED_FOCUS_KEY)
+    updateEnhancedFocus(false)
+    removeStoredValue(COLOR_VISION_KEY)
+    selectColorVision('standard')
+    removeStoredValue(DARK_BACKGROUND_KEY)
+    removeStoredValue(CUSTOM_BACKGROUND_KEY)
+    selectDarkBackground('charcoal')
+    updateCustomDarkBackground(DEFAULT_CUSTOM_BACKGROUND)
     _setTheme(DEFAULT_THEME)
-    _setThemeColor(null)
+    setThemeColors({ light: null, dark: null })
   }
 
   const contextValue = {
     defaultTheme,
-    resolvedTheme,
+    enhancedFocus,
+    setEnhancedFocus,
+    colorVision,
+    setColorVision,
+    darkBackground,
+    setDarkBackground,
+    customDarkBackground,
+    setCustomDarkBackground,
     resetTheme,
     resetThemeColor,
     theme,
+    resolvedTheme,
     setTheme,
-    themeColor,
+    themeColors,
     setThemeColor,
   }
 

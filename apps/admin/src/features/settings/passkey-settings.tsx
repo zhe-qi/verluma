@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useLayout } from '@/context/layout-provider'
 import { authClient, supportsPasskeys } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { m } from '@/paraglide/messages.js'
@@ -17,6 +18,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 export function PasskeySettings() {
+  const { settingsModalStyle } = useLayout()
   const { data, error, isPending, refetch } = authClient.useListPasskeys()
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
@@ -142,7 +144,11 @@ export function PasskeySettings() {
           }
         }}
       >
-        <AlertDialogContent initialFocus={false}>
+        <AlertDialogContent
+          initialFocus={false}
+          data-settings-style={settingsModalStyle}
+          className="lg-subdialog"
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>{m.settings_passkey_remove()}</AlertDialogTitle>
             <AlertDialogDescription>

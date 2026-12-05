@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, isNull } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -88,6 +88,18 @@ export const lockActiveDictTypeRepo = Effect.fnUntraced(function* (id: string) {
       .from(dictTypes)
       .where(and(eq(dictTypes.id, id), eq(dictTypes.status, 'active'), isNull(dictTypes.deletedAt)))
       .for('share'),
+  )
+  return row ?? null
+})
+
+export const lockDictTypeForMoveRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: dictTypes.id })
+      .from(dictTypes)
+      .where(and(eq(dictTypes.id, id), isNull(dictTypes.deletedAt)))
+      .for('no key update'),
   )
   return row ?? null
 })
@@ -237,6 +249,44 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
   )
 })
 
+export const listDictItemOrderRepo = Effect.fnUntraced(function* (dictTypeId: string) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ id: dictItems.id, sortOrder: dictItems.sortOrder })
+      .from(dictItems)
+      .where(and(eq(dictItems.dictTypeId, dictTypeId), isNull(dictItems.deletedAt)))
+      .orderBy(asc(dictItems.sortOrder), asc(dictItems.id)),
+  )
+})
+
+export const writeDictItemOrderRepo = Effect.fnUntraced(function* (
+  dictTypeId: string,
+  orderedIds: readonly string[],
+  actorId: string,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  // 用连续序号固定新顺序，同时跳过序号已经正确的行。
+  const sortOrder = sql<number>`(item_order.ordinality - 1)::integer`
+  yield* db.use((d) =>
+    d
+      .update(dictItems)
+      .set({ sortOrder, updatedBy: actorId, updatedAt: now })
+      .from(
+        sql`unnest(${sql.param(orderedIds)}::uuid[]) with ordinality as item_order(id, ordinality)`,
+      )
+      .where(
+        and(
+          eq(dictItems.dictTypeId, dictTypeId),
+          isNull(dictItems.deletedAt),
+          eq(dictItems.id, sql`item_order.id`),
+          ne(dictItems.sortOrder, sortOrder),
+        ),
+      ),
+  )
+})
+
 export const createDictItemRepo = Effect.fnUntraced(function* (
   input: CreateDictItemInput,
   actorId: string,
@@ -265,17 +315,29 @@ export const createDictItemRepo = Effect.fnUntraced(function* (
   return yield* requireReturningRow(rows, '字典项')
 })
 
-export const findDictItemByIdRepo = Effect.fnUntraced(function* (id: string) {
+export const findDictItemForWriteRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
+  const liveItem = and(eq(dictItems.id, id), isNull(dictItems.deletedAt))
+  // 所有子项写入先锁父记录；等待排序事务提交后，再读取最新子项作为审计前值。
+  const [parent] = yield* db.use((d) =>
     d
-      .select({ item: dictItems, dictCode: dictTypes.code })
-      .from(dictItems)
-      .innerJoin(dictTypes, eq(dictItems.dictTypeId, dictTypes.id))
-      .where(and(eq(dictItems.id, id), isNull(dictItems.deletedAt), isNull(dictTypes.deletedAt)))
-      .limit(1),
+      .select({ code: dictTypes.code })
+      .from(dictTypes)
+      .where(
+        and(
+          eq(dictTypes.id, d.select({ id: dictItems.dictTypeId }).from(dictItems).where(liveItem)),
+          isNull(dictTypes.deletedAt),
+        ),
+      )
+      .for('share'),
   )
-  return rows[0] ?? null
+  if (!parent) {
+    return null
+  }
+  const [item] = yield* db.use((d) =>
+    d.select().from(dictItems).where(liveItem).for('no key update'),
+  )
+  return item ? { item, dictCode: parent.code } : null
 })
 
 export const updateDictItemRepo = Effect.fnUntraced(function* (

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 import type { DepartmentTreeItem } from '@verluma/contract'
 
-import { installMockApi } from './fixtures/mock-api'
+import { installMockApi, MEMBER_PROFILE } from './fixtures/mock-api'
 
 function departmentItem(
   code: string,
@@ -150,4 +150,88 @@ test('部门树只请求已展开的分支，支持全局搜索、分支重试�
   await page.getByRole('button', { name: '确认删除' }).click()
   await expect(leafRow).toHaveCount(0)
   await expect(childRow.getByRole('button', { name: /^(收起|展开)子部门$/ })).toHaveCount(0)
+})
+
+test('方向键导航部门树，快捷指令使用当前行作为父部门或编辑对象', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用可控的父子部门')
+  await installMockApi(page)
+  const root = departmentItem('RD', '研发部', '0195b4e2-0000-7000-8000-000000003011', null, true)
+  const child = departmentItem(
+    'QA',
+    '质量组',
+    '0195b4e2-0000-7000-8000-000000003012',
+    root.id,
+    false,
+  )
+  const parents: Array<string | undefined> = []
+  await page.route('**/api/rpc/admin/departments/listLevel', async (route) => {
+    const { json } = route.request().postDataJSON() as { json: { parentId?: string } }
+    parents.push(json.parentId)
+    await route.fulfill({ json: { json: { items: json.parentId === root.id ? [child] : [root] } } })
+  })
+
+  await page.goto('/system/departments')
+  const rootRow = page.getByRole('row', { name: /研发部/ })
+  const childRow = page.getByRole('row', { name: /质量组/ })
+  await expect(rootRow).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await expect(rootRow).toBeFocused()
+  expect(parents).toEqual([undefined])
+  await page.keyboard.press('ArrowRight')
+  await expect(childRow).toBeVisible()
+  await expect(rootRow).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(childRow).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(rootRow).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(childRow).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(rootRow).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(childRow).toHaveCount(0)
+
+  const palette = page.getByRole('dialog', { name: '快捷搜索' })
+  await page.keyboard.press('Meta+f')
+  await palette.getByRole('option', { name: '在研发部下新建子部门', exact: true }).click()
+  const createDialog = page.getByRole('dialog', { name: '新建组织部门' })
+  await expect(createDialog.getByRole('combobox', { name: '上级部门' })).toHaveValue('研发部（RD）')
+  await createDialog.getByRole('button', { name: '取消' }).click()
+  await expect(createDialog).toBeHidden()
+
+  await rootRow.getByRole('button', { name: '展开子部门' }).click()
+  await childRow.getByText('质量组', { exact: true }).click()
+  await page.keyboard.press('Control+f')
+  await palette.getByRole('option', { name: '编辑质量组', exact: true }).click()
+  const editDialog = page.getByRole('dialog', { name: '编辑组织部门' })
+  await expect(editDialog.getByLabel('部门名称')).toHaveValue(child.name)
+  await editDialog.getByRole('button', { name: '取消' }).click()
+  await expect(editDialog).toBeHidden()
+  expect(parents).toEqual([undefined, root.id])
+
+  const search = page.getByRole('textbox', { name: '搜索部门编码或名称...' })
+  await search.fill('总公司')
+  await expect(page.getByRole('row', { name: /总公司/ })).toBeVisible()
+  await search.press('ArrowDown')
+  await expect(search).toBeFocused()
+  await page.keyboard.press('Control+f')
+  await expect(palette).toBeVisible()
+  await expect(palette.getByRole('option', { name: /研发部|质量组/ })).toHaveCount(0)
+})
+
+test('部门只读用户能选择行，快捷搜索隐藏部门写操作', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用只读部门权限')
+  await installMockApi(page, 'member')
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({ json: { json: { ...MEMBER_PROFILE, permissions: ['department:read'] } } }),
+  )
+  await page.goto('/system/departments')
+  const row = page.getByRole('row', { name: /总公司/ })
+  await expect(row).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await expect(row).toBeFocused()
+  await page.keyboard.press('Control+f')
+  const palette = page.getByRole('dialog', { name: '快捷搜索' })
+  await expect(palette).toBeVisible()
+  await expect(palette.getByRole('option', { name: /新建.*部门|编辑.*总公司/ })).toHaveCount(0)
 })

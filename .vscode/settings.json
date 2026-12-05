@@ -12,7 +12,7 @@
   "explorer.fileNesting.patterns": {
     "*.ts": "${capture}.test.ts, ${capture}.spec.ts, ${capture}.property.test.ts, ${capture}.comments.ts",
     "*.tsx": "${capture}.test.tsx, ${capture}.spec.tsx",
-    "package.json": "pnpm-lock.yaml, pnpm-workspace.yaml, turbo.json, knip.json, tsdown.config.*, drizzle.config.*",
+    "package.json": "pnpm-lock.yaml, pnpm-workspace.yaml, knip.json, tsdown.config.*, drizzle.config.*",
     "tsconfig.json": "tsconfig.*.json",
     "vitest.config.ts": "stryker.config.mjs",
     ".editorconfig": ".oxfmtrc.json, .oxlintrc.json",
@@ -24,8 +24,5 @@
   "[typescript]": {
     "editor.defaultFormatter": "vscode.typescript-language-features"
   },
-  "cSpell.words": [
-    "codegen",
-    "verluma"
-  ]
+  "cSpell.words": ["codegen", "verluma"]
 }

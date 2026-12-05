@@ -98,10 +98,10 @@ diff --git a/apps/admin/e2e/smoke.spec.ts b/apps/admin/e2e/smoke.spec.ts
 index 9921dbc..c43b654 100644
 --- a/apps/admin/e2e/smoke.spec.ts
 +++ b/apps/admin/e2e/smoke.spec.ts
-@@ -107,6 +107,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
-         return expect(displayedValue).toBeVisible()
-       }),
-     )
+@@ -112,6 +112,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
+       await expect(activities).toHaveCount(2)
+       await expect(activities.first()).toContainText('发布字典')
+     }
 +    await expect(page.getByRole('link', { name: '导入导出' })).toHaveCount(0)
    })
  

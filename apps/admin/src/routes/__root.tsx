@@ -1,6 +1,6 @@
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
-import { GeneralError } from '@/features/errors/general-error'
+import { RouteError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { useSiteName } from '@/lib/startup-config'
 import { type QueryClient } from '@tanstack/react-query'
@@ -23,11 +23,13 @@ export const Route = createRootRouteWithContext<{
         <Outlet />
         <Toaster duration={5000} />
         {import.meta.env.MODE === 'development' && (
-          <TanStackRouterDevtools position="bottom-right" />
+          <div className="hidden md:block">
+            <TanStackRouterDevtools position="bottom-right" />
+          </div>
         )}
       </>
     )
   },
   notFoundComponent: NotFoundError,
-  errorComponent: GeneralError,
+  errorComponent: RouteError,
 })

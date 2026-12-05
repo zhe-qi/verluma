@@ -1,5 +1,13 @@
+import {
+  isLayoutMode,
+  isSurfaceTheme,
+  type LayoutMode,
+  type SurfaceTheme,
+} from '@/components/layout/layout-capabilities'
 import { getStoredValue, setStoredValue } from '@/lib/storage'
 import { createContext, useContext, useState } from 'react'
+
+export type { LayoutMode, SurfaceTheme }
 
 export type Collapsible = 'offcanvas' | 'icon' | 'none'
 
@@ -9,27 +17,40 @@ export type TableScrollMode = 'page' | 'card'
 
 export type TabBarStyle = 'fused' | 'classic'
 
+export type SettingsModalStyle = 'frosted' | 'shadcn'
+
+export type SidebarVariant = 'inset' | 'sidebar' | 'floating'
+
 export interface ContentPadding {
   readonly horizontal: number
   readonly vertical: number
 }
 
-type Variant = 'inset' | 'sidebar' | 'floating'
-
 // 布局偏好存储键（localStorage，与 sidebar.tsx 共用同一持久化方案）
+const LAYOUT_MODE_STORAGE_KEY = 'layout_mode'
+const LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY = 'layout_last_non_full_mode'
 const LAYOUT_COLLAPSIBLE_STORAGE_KEY = 'layout_collapsible'
 const LAYOUT_VARIANT_STORAGE_KEY = 'layout_variant'
 const LAYOUT_CONTENT_PADDING_STORAGE_KEY = 'layout_content_padding'
 const LAYOUT_NAV_MODE_STORAGE_KEY = 'layout_nav_mode'
 const LAYOUT_TABLE_SCROLL_STORAGE_KEY = 'layout_table_scroll'
 const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
+const LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY = 'layout_settings_modal_style'
+const LAYOUT_SIDEBAR_THEME_STORAGE_KEY = 'layout_sidebar_theme'
+const LAYOUT_HEADER_THEME_STORAGE_KEY = 'layout_header_theme'
+const LAYOUT_MIXED_SIDEBAR_FIXED_STORAGE_KEY = 'layout_mixed_sidebar_fixed'
 
 // Default values
-const DEFAULT_VARIANT = 'inset'
-const DEFAULT_COLLAPSIBLE = 'icon'
+const DEFAULT_LAYOUT_MODE: Exclude<LayoutMode, 'full-content'> = 'sidebar-nav'
+const DEFAULT_VARIANT: SidebarVariant = 'inset'
+const DEFAULT_COLLAPSIBLE: Collapsible = 'icon'
 const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
 const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
 const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
+const DEFAULT_SETTINGS_MODAL_STYLE: SettingsModalStyle = 'shadcn'
+const DEFAULT_SIDEBAR_THEME: SurfaceTheme = 'light'
+const DEFAULT_HEADER_THEME: SurfaceTheme = 'light'
+const DEFAULT_MIXED_SIDEBAR_FIXED = true
 const DEFAULT_CONTENT_PADDING: ContentPadding = { horizontal: 18, vertical: 18 }
 const MIN_CONTENT_PADDING = 0
 const MAX_CONTENT_PADDING = 64
@@ -62,13 +83,29 @@ function normalizeContentPadding(value: ContentPadding): ContentPadding {
 type LayoutContextType = {
   resetLayout: () => void
 
+  defaultLayoutMode: LayoutMode
+  layoutMode: LayoutMode
+  setLayoutMode: (mode: LayoutMode) => void
+  exitFullContent: () => void
+
+  defaultSidebarTheme: SurfaceTheme
+  sidebarTheme: SurfaceTheme
+  setSidebarTheme: (theme: SurfaceTheme) => void
+
+  defaultHeaderTheme: SurfaceTheme
+  headerTheme: SurfaceTheme
+  setHeaderTheme: (theme: SurfaceTheme) => void
+
+  mixedSidebarFixed: boolean
+  setMixedSidebarFixed: (fixed: boolean) => void
+
   defaultCollapsible: Collapsible
   collapsible: Collapsible
   setCollapsible: (collapsible: Collapsible) => void
 
-  defaultVariant: Variant
-  variant: Variant
-  setVariant: (variant: Variant) => void
+  defaultVariant: SidebarVariant
+  variant: SidebarVariant
+  setVariant: (variant: SidebarVariant) => void
 
   defaultContentPadding: ContentPadding
   contentPadding: ContentPadding
@@ -85,6 +122,10 @@ type LayoutContextType = {
   defaultTabBarStyle: TabBarStyle
   tabBarStyle: TabBarStyle
   setTabBarStyle: (tabBarStyle: TabBarStyle) => void
+
+  defaultSettingsModalStyle: SettingsModalStyle
+  settingsModalStyle: SettingsModalStyle
+  setSettingsModalStyle: (settingsModalStyle: SettingsModalStyle) => void
 }
 
 const LayoutContext = createContext<LayoutContextType | null>(null)
@@ -94,6 +135,42 @@ type LayoutProviderProps = {
 }
 
 export function LayoutProvider({ children }: LayoutProviderProps) {
+  const [lastNonFullMode, _setLastNonFullMode] = useState<Exclude<LayoutMode, 'full-content'>>(
+    () => {
+      const saved = getStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY)
+      return isLayoutMode(saved) && saved !== 'full-content' ? saved : DEFAULT_LAYOUT_MODE
+    },
+  )
+
+  const [layoutMode, _setLayoutMode] = useState<LayoutMode>(() => {
+    const saved = getStoredValue(LAYOUT_MODE_STORAGE_KEY)
+    if (saved === 'full-content') {
+      return lastNonFullMode
+    }
+    return isLayoutMode(saved) ? saved : DEFAULT_LAYOUT_MODE
+  })
+
+  const [sidebarTheme, _setSidebarTheme] = useState<SurfaceTheme>(() => {
+    const saved = getStoredValue(LAYOUT_SIDEBAR_THEME_STORAGE_KEY)
+    return isSurfaceTheme(saved) ? saved : DEFAULT_SIDEBAR_THEME
+  })
+
+  const [headerTheme, _setHeaderTheme] = useState<SurfaceTheme>(() => {
+    const saved = getStoredValue(LAYOUT_HEADER_THEME_STORAGE_KEY)
+    return isSurfaceTheme(saved) ? saved : DEFAULT_HEADER_THEME
+  })
+
+  const [mixedSidebarFixed, _setMixedSidebarFixed] = useState<boolean>(() => {
+    const saved = getStoredValue(LAYOUT_MIXED_SIDEBAR_FIXED_STORAGE_KEY)
+    if (saved === 'false') {
+      return false
+    }
+    if (saved === 'true') {
+      return true
+    }
+    return DEFAULT_MIXED_SIDEBAR_FIXED
+  })
+
   const [collapsible, _setCollapsible] = useState<Collapsible>(() => {
     const saved = getStoredValue(LAYOUT_COLLAPSIBLE_STORAGE_KEY)
     return saved === 'offcanvas' || saved === 'icon' || saved === 'none'
@@ -101,7 +178,7 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
       : DEFAULT_COLLAPSIBLE
   })
 
-  const [variant, _setVariant] = useState<Variant>(() => {
+  const [variant, _setVariant] = useState<SidebarVariant>(() => {
     const saved = getStoredValue(LAYOUT_VARIANT_STORAGE_KEY)
     return saved === 'inset' || saved === 'sidebar' || saved === 'floating'
       ? saved
@@ -127,12 +204,48 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     return saved === 'fused' || saved === 'classic' ? saved : DEFAULT_TAB_BAR_STYLE
   })
 
+  const [settingsModalStyle, _setSettingsModalStyle] = useState<SettingsModalStyle>(() => {
+    const saved = getStoredValue(LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY)
+    return saved === 'frosted' || saved === 'shadcn' ? saved : DEFAULT_SETTINGS_MODAL_STYLE
+  })
+
+  const setLayoutMode = (nextMode: LayoutMode) => {
+    if (nextMode !== 'full-content') {
+      _setLastNonFullMode(nextMode)
+      setStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY, nextMode)
+    } else if (layoutMode !== 'full-content') {
+      _setLastNonFullMode(layoutMode)
+      setStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY, layoutMode)
+    }
+    _setLayoutMode(nextMode)
+    setStoredValue(LAYOUT_MODE_STORAGE_KEY, nextMode)
+  }
+
+  const exitFullContent = () => {
+    setLayoutMode(lastNonFullMode)
+  }
+
+  const setSidebarTheme = (nextTheme: SurfaceTheme) => {
+    _setSidebarTheme(nextTheme)
+    setStoredValue(LAYOUT_SIDEBAR_THEME_STORAGE_KEY, nextTheme)
+  }
+
+  const setHeaderTheme = (nextTheme: SurfaceTheme) => {
+    _setHeaderTheme(nextTheme)
+    setStoredValue(LAYOUT_HEADER_THEME_STORAGE_KEY, nextTheme)
+  }
+
+  const setMixedSidebarFixed = (fixed: boolean) => {
+    _setMixedSidebarFixed(fixed)
+    setStoredValue(LAYOUT_MIXED_SIDEBAR_FIXED_STORAGE_KEY, String(fixed))
+  }
+
   const setCollapsible = (newCollapsible: Collapsible) => {
     _setCollapsible(newCollapsible)
     setStoredValue(LAYOUT_COLLAPSIBLE_STORAGE_KEY, newCollapsible)
   }
 
-  const setVariant = (newVariant: Variant) => {
+  const setVariant = (newVariant: SidebarVariant) => {
     _setVariant(newVariant)
     setStoredValue(LAYOUT_VARIANT_STORAGE_KEY, newVariant)
   }
@@ -161,17 +274,39 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY, newTabBarStyle)
   }
 
+  const setSettingsModalStyle = (newSettingsModalStyle: SettingsModalStyle) => {
+    _setSettingsModalStyle(newSettingsModalStyle)
+    setStoredValue(LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY, newSettingsModalStyle)
+  }
+
   const resetLayout = () => {
+    setLayoutMode(DEFAULT_LAYOUT_MODE)
+    setSidebarTheme(DEFAULT_SIDEBAR_THEME)
+    setHeaderTheme(DEFAULT_HEADER_THEME)
+    setMixedSidebarFixed(DEFAULT_MIXED_SIDEBAR_FIXED)
     setCollapsible(DEFAULT_COLLAPSIBLE)
     setVariant(DEFAULT_VARIANT)
     setNavMode(DEFAULT_NAV_MODE)
     setContentPadding(DEFAULT_CONTENT_PADDING)
     setTableScrollMode(DEFAULT_TABLE_SCROLL_MODE)
     setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
+    setSettingsModalStyle(DEFAULT_SETTINGS_MODAL_STYLE)
   }
 
   const contextValue: LayoutContextType = {
     resetLayout,
+    defaultLayoutMode: DEFAULT_LAYOUT_MODE,
+    layoutMode,
+    setLayoutMode,
+    exitFullContent,
+    defaultSidebarTheme: DEFAULT_SIDEBAR_THEME,
+    sidebarTheme,
+    setSidebarTheme,
+    defaultHeaderTheme: DEFAULT_HEADER_THEME,
+    headerTheme,
+    setHeaderTheme,
+    mixedSidebarFixed,
+    setMixedSidebarFixed,
     defaultCollapsible: DEFAULT_COLLAPSIBLE,
     collapsible,
     setCollapsible,
@@ -190,6 +325,9 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,
     tabBarStyle,
     setTabBarStyle,
+    defaultSettingsModalStyle: DEFAULT_SETTINGS_MODAL_STYLE,
+    settingsModalStyle,
+    setSettingsModalStyle,
   }
 
   return <LayoutContext value={contextValue}>{children}</LayoutContext>

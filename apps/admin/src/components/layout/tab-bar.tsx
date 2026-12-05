@@ -217,6 +217,9 @@ export function TabBar() {
             <TabOutline key={tabBarStyle} activeKey={activeKey} fused={isFused} tabs={tabs} />
             {tabs.map((tab) => {
               const isActive = tab.key === activeKey
+              const actionVisibility = isActive
+                ? 'opacity-80 hover:opacity-100'
+                : 'opacity-0 group-hover:opacity-80'
               const { icon: Icon } = resolveTabMeta(tab.key)
               return (
                 <div
@@ -267,7 +270,13 @@ export function TabBar() {
                   <span className="max-w-36 truncate">{tab.title}</span>
                   {tab.pinned ? (
                     tab.key === '/' ? (
-                      <span aria-hidden="true" className="text-muted-foreground ms-0.5 p-0.5">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'text-muted-foreground ms-0.5 p-0.5 transition-opacity',
+                          actionVisibility,
+                        )}
+                      >
                         <Pin className="size-3" />
                       </span>
                     ) : (
@@ -278,7 +287,10 @@ export function TabBar() {
                           event.stopPropagation()
                           togglePinTab(tab.key)
                         }}
-                        className="text-muted-foreground hover:text-foreground ms-0.5 rounded-xs p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                        className={cn(
+                          'text-muted-foreground hover:text-foreground ms-0.5 rounded-xs p-0.5 transition-opacity',
+                          actionVisibility,
+                        )}
                       >
                         <Pin className="size-3" />
                       </button>
@@ -296,9 +308,7 @@ export function TabBar() {
                         isFused
                           ? 'hover:bg-foreground/10 rounded-full'
                           : 'hover:bg-accent rounded-xs',
-                        isActive
-                          ? 'opacity-80 hover:opacity-100'
-                          : 'opacity-0 group-hover:opacity-80',
+                        actionVisibility,
                       )}
                     >
                       <X className="size-3" />

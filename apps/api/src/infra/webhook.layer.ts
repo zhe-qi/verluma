@@ -36,6 +36,7 @@ const WEBHOOK_EVENT_STATUS = {
 const DEFAULT_MAX_ATTEMPTS = 5
 const DISPATCH_LEASE_MS = 30_000
 const PROCESSING_TIMEOUT_ERROR = 'Webhook 处理超时，已达到自动重试上限'
+const PROCESSING_DISABLED_REASON = 'Webhook 处理未启用，请先在 API 和 Worker 配置业务处理器'
 const REPLAY_SOURCE_SQL = sql.join(
   WEBHOOK_REPLAY_ALLOWED_STATUSES.map((status) => sql`${status}::webhook_event_status`),
   sql`, `,
@@ -108,10 +109,11 @@ export interface WebhookServiceShape {
   >
 
   /**
-   * 每分钟兜底补漏巡检：
+   * 兜底补漏巡检。未装配业务处理器时，定时调用跳过，手工调用返回配置提示。
    * 使用 `FOR UPDATE SKIP LOCKED` 捞取超时滞留（`received`）或可重试失败（`failed`）事件并重新 `runNoWait`。
    */
   readonly reconcileStaleEvents: (options?: {
+    readonly trigger?: 'scheduled' | 'manual'
     readonly limit?: number
     readonly staleAfterMs?: number
     readonly processingTimeoutMs?: number
@@ -393,6 +395,10 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
         })
 
         const replayEvent: WebhookServiceShape['replayEvent'] = Effect.fnUntraced(function* (id) {
+          if (!options?.onProcess) {
+            return yield* appError('UNPROCESSABLE_ENTITY', { reason: PROCESSING_DISABLED_REASON })
+          }
+
           const nowMs = yield* Clock.currentTimeMillis
           const nowIso = Temporal.Instant.fromEpochMilliseconds(nowMs).toString()
           const [reserved] = yield* reserveEvents({
@@ -449,6 +455,13 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           reconcileOptions,
         ) =>
           Effect.gen(function* () {
+            if (!options?.onProcess) {
+              if (reconcileOptions?.trigger === 'scheduled') {
+                return { requeued: 0, eventIds: [] }
+              }
+              return yield* appError('UNPROCESSABLE_ENTITY', { reason: PROCESSING_DISABLED_REASON })
+            }
+
             const limit = reconcileOptions?.limit ?? 50
             const staleAfterMs = reconcileOptions?.staleAfterMs ?? 30_000
             const maxAttempts = reconcileOptions?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
@@ -541,7 +554,10 @@ export function createWebhookHatchetTasks() {
     run: (_input, ctx) =>
       Effect.gen(function* () {
         const webhook = yield* WebhookService
-        return yield* webhook.reconcileStaleEvents({ traceId: ctx.traceId })
+        return yield* webhook.reconcileStaleEvents({
+          trigger: 'scheduled',
+          traceId: ctx.traceId,
+        })
       }),
   })
 

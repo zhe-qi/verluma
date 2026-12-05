@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+import { useLayout } from '@/context/layout-provider'
 import { applyServerError } from '@/lib/error-handler'
 import { ChangePasswordFormSchema } from '@/lib/form-validation'
 import { orpcClient } from '@/lib/orpc'
@@ -30,6 +31,7 @@ interface ChangePasswordDialogProps {
 }
 
 export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
+  const { settingsModalStyle } = useLayout()
   const [isLoading, setIsLoading] = useState(false)
 
   const form = useForm({
@@ -64,7 +66,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_edit_password()}</DialogTitle>
           <DialogDescription>{m.settings_edit_password_description()}</DialogDescription>

@@ -12,6 +12,47 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 const layout = vi.hoisted(() => ({ tabBarStyle: 'fused' }))
 vi.mock('@/context/layout-provider', () => ({ useLayout: () => layout }))
+
+test('固定图标只在标签悬停或选中时显示', async () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const previousTabs = useTabsStore.getState()
+  const root = createRoot(host)
+  try {
+    useTabsStore.setState({
+      activeKey: '/active',
+      tabs: ['/', '/pinned', '/active'].map((key) => ({
+        key,
+        href: key,
+        routeId: key,
+        title: key,
+        pinned: key !== '/active',
+        refreshVersion: 0,
+      })),
+    })
+    flushSync(() => root.render(<TabBar />))
+
+    /* oxlint-disable no-await-in-loop */
+    for (const key of ['/', '/pinned']) {
+      const tab = host.querySelector(`[data-tab-key="${key}"]`)!
+      const pin = tab.querySelector('svg.lucide-pin')!.parentElement!
+      expect(getComputedStyle(pin).opacity).toBe('0')
+      // 每个标签的悬停与等待必须逐个串行验证，并行会互相打断悬停状态
+      await page.getByText(key, { exact: true }).hover()
+      await vi.waitFor(() => expect(getComputedStyle(pin).opacity).toBe('0.8'))
+
+      flushSync(() => useTabsStore.setState({ activeKey: key }))
+      await page.getByText('/active', { exact: true }).hover()
+      await vi.waitFor(() => expect(getComputedStyle(pin).opacity).toBe('0.8'))
+    }
+    /* oxlint-enable no-await-in-loop */
+  } finally {
+    root.unmount()
+    host.remove()
+    useTabsStore.setState(previousTabs)
+  }
+})
+
 test.each([
   { style: 'fused', zoom: 1, activeKey: '/' },
   { style: 'fused', zoom: 1, activeKey: '/b' },

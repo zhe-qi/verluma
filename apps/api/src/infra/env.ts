@@ -104,6 +104,8 @@ const EnvObjectSchema = z.object({
   // 通用 Webhook HMAC 示例（渠道无关；密钥留空则不注册任何回调渠道，严禁与 BETTER_AUTH_SECRET 复用）
   WEBHOOK_PROVIDER_NAME: z.string().trim().min(1).default('generic'),
   WEBHOOK_HMAC_SECRET: z.string().default(''),
+  // 服务端盲水印主密钥（留空则仅下发明水印追踪码，不下发暗水印图块；严禁与 BETTER_AUTH_SECRET / WEBHOOK_HMAC_SECRET 复用）
+  WATERMARK_BLIND_SECRET: z.string().default(''),
 
   // S3 兼容对象存储
   S3_ENDPOINT: z.url(),
@@ -151,7 +153,11 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
     })
   }
   if (isProduction(env)) {
-    for (const key of ['BETTER_AUTH_SECRET', 'WEBHOOK_HMAC_SECRET'] as const) {
+    for (const key of [
+      'BETTER_AUTH_SECRET',
+      'WEBHOOK_HMAC_SECRET',
+      'WATERMARK_BLIND_SECRET',
+    ] as const) {
       if (env[key].trimStart().startsWith('dev-only-')) {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })
       }
@@ -195,6 +201,20 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       code: 'custom',
       path: ['WEBHOOK_HMAC_SECRET'],
       message: 'WEBHOOK_HMAC_SECRET 配置后长度不得少于 32 位，禁止全空白或复用 BETTER_AUTH_SECRET',
+    })
+  }
+  if (
+    env.WATERMARK_BLIND_SECRET.length > 0 &&
+    (env.WATERMARK_BLIND_SECRET.length < 32 ||
+      env.WATERMARK_BLIND_SECRET.trim().length === 0 ||
+      env.WATERMARK_BLIND_SECRET === env.BETTER_AUTH_SECRET ||
+      env.WATERMARK_BLIND_SECRET === env.WEBHOOK_HMAC_SECRET)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['WATERMARK_BLIND_SECRET'],
+      message:
+        'WATERMARK_BLIND_SECRET 配置后长度不得少于 32 位，禁止全空白或复用 BETTER_AUTH_SECRET / WEBHOOK_HMAC_SECRET',
     })
   }
 })

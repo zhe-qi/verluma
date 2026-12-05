@@ -76,6 +76,12 @@ services:
     container_name: verluma-hatchet
     profiles: ['workflows']
     restart: unless-stopped
+    # Goose 会逐条输出成功的迁移；保留汇总和错误，并让镜像入口继续接收容器信号。
+    entrypoint:
+      - /bin/bash
+      - -c
+      - >-
+        exec /entrypoint.sh 2> >(awk '!/^[0-9]{4}\/[0-9]{2}\/[0-9]{2} [0-9:]+ OK +[^ ]+\.(sql|go) \([0-9.]+[[:alpha:]µ]+\)$$/ { print; fflush() }' >&2)
     depends_on:
       postgres:
         condition: service_healthy

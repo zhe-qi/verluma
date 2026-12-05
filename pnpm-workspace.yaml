@@ -19,6 +19,13 @@ allowBuilds:
   protobufjs: false
   simple-git-hooks: true
 
+overrides:
+  # 让 Vite 插件和 Vitest 的同伴依赖与 Vite+ CLI 对齐，避免加载两个实例。
+  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.0
+  'vitest@*': 5.1.2
+  # Babel 插件的同伴类型与 Vite+ 内置的 Rolldown 版本一致。
+  '@rolldown/plugin-babel>rolldown': 1.3.4
+
 # Single source of truth for active workspace dependency versions.
 # Full verified baseline is tracked in docs/versions.md; entries are added here as
 # each package/app consumes them so `pnpm knip` enforces zero unused catalog entries.
@@ -34,7 +41,7 @@ catalog:
   knip: 6.50.0
   knitwork: 1.3.0
   tsdown: 0.23.7
-  turbo: 2.11.13
+  vite-plus: 1.9.0
   vitest: 5.1.2
   '@vitest/browser-playwright': 5.1.2
   '@vitest/ui': 5.1.2
@@ -96,12 +103,13 @@ catalog:
   '@hatchet-dev/typescript-sdk': 1.49.2
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
+  '@atlaskit/pragmatic-drag-and-drop': 4.0.0
   react: ^19.3.1
   react-dom: ^19.3.1
   '@types/react': ^19.3.3
   '@types/react-dom': ^19.3.0
   '@inlang/paraglide-js': 3.2.2
-  vite: ^8.4.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   '@vitejs/plugin-react': ^6.3.0
   '@tailwindcss/vite': ^4.3.5
   tailwindcss: ^4.3.5

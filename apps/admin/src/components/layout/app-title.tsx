@@ -5,6 +5,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { preloadRouteChunk } from '@/lib/route-chunks'
 import { useSiteName } from '@/lib/startup-config'
 import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
@@ -20,7 +21,15 @@ export function AppTitle() {
           size="lg"
           tooltip={siteName}
           className="gap-3"
-          render={<Link to="/" preload={false} onClick={() => setOpenMobile(false)} />}
+          render={
+            <Link
+              to="/"
+              preload={false}
+              onPointerEnter={() => preloadRouteChunk('/')}
+              onFocus={() => preloadRouteChunk('/')}
+              onClick={() => setOpenMobile(false)}
+            />
+          }
         >
           <Logo className="size-9" />
           <div className="grid flex-1 text-start text-sm leading-tight">

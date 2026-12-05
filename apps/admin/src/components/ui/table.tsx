@@ -48,9 +48,10 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
   )
 }
 
-function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
+function TableHead({ className, scope = 'col', ...props }: React.ComponentProps<'th'>) {
   return (
     <th
+      scope={scope}
       data-slot="table-head"
       className={cn(
         'bg-muted/95 text-foreground/70 sticky top-0 z-10 h-10 border-b px-4 text-start align-middle text-xs font-medium whitespace-nowrap backdrop-blur-sm [&:has([role=checkbox])]:pe-0',

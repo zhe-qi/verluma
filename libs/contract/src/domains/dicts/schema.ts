@@ -183,3 +183,18 @@ export const UpdateDictItemInputSchema = z
     message: '更新请求至少需要提供一个有效字段',
   })
 export type UpdateDictItemInput = z.infer<typeof UpdateDictItemInputSchema>
+
+export const MoveDictItemInputSchema = z
+  .object({
+    dictTypeId: dictItemFields.dictTypeId,
+    id: UuidSchema.meta({ description: '要移动的字典项 ID' }),
+    targetId: UuidSchema.meta({ description: '参照字典项 ID' }),
+    placement: z.enum(['before', 'after']).meta({ description: '移到参照项之前或之后' }),
+  })
+  .refine(({ id, targetId }) => id !== targetId, {
+    path: ['targetId'],
+    message: '参照项不能是要移动的字典项',
+  })
+export type MoveDictItemInput = z.infer<typeof MoveDictItemInputSchema>
+
+export const MoveDictItemOutputSchema = z.object({ moved: z.literal(true) })

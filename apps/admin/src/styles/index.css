@@ -1,8 +1,61 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import './theme.css';
+@import './frosted-glass.css';
 
 @custom-variant dark (&:is(.dark *));
+
+/* 宿主建立独立层叠上下文，由宿主将暗水印与页面背景混合。 */
+.dark {
+  --watermark-blend-mode: screen;
+}
+
+[data-slot='security-watermark-breaker'] {
+  position: fixed;
+  inset: 0;
+  z-index: 61;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  pointer-events: none;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+[data-slot='security-watermark-breaker'][data-watermark-scope='container'] {
+  position: absolute;
+}
+
+@supports (backdrop-filter: blur(16px)) {
+  [data-slot='security-watermark-breaker'] {
+    background: color-mix(in oklch, var(--background) 96%, transparent);
+    backdrop-filter: blur(16px);
+  }
+}
+
+[data-slot='security-watermark-breaker'] > p {
+  max-width: 28rem;
+  padding: 0.75rem 1rem;
+  text-align: center;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+@media print {
+  [data-slot='security-watermark'],
+  [data-slot='security-watermark-breaker'][data-watermark-scope] {
+    --watermark-print-ink: oklch(0.2 0 0);
+    position: fixed;
+    inset: 0;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  [data-slot='security-watermark-breaker'][data-watermark-scope] {
+    background: var(--background);
+  }
+}
 
 @layer base {
   * {
@@ -17,7 +70,7 @@
     scrollbar-gutter: stable;
   }
   body {
-    @apply bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar min-h-svh w-full antialiased;
+    @apply bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar md:has-[[data-shell-inset='true']]:bg-sidebar min-h-svh w-full antialiased;
   }
 
   /* 全局数字、金额、ID 与时间等宽对齐 */
@@ -93,20 +146,27 @@
 }
 
 /*
- * 路由骨架延迟淡入：150ms 内 chunk 若已就绪则骨架完全不闪现；
- * 超过 150ms 才以 180ms 淡入，避免快速加载时的“骨架闪一下”。
+ * 表格首屏数据加载微光条：贴合表头下沿柔和扫过，呼应顶部进度条而不打断表格视觉结构。
  */
-@keyframes route-skeleton-in {
-  from {
-    opacity: 0;
+@keyframes table-loading-shimmer {
+  0% {
+    transform: translateX(-100%);
   }
-  to {
-    opacity: 1;
+  100% {
+    transform: translateX(350%);
   }
 }
-.route-skeleton-in {
-  opacity: 0;
-  animation: route-skeleton-in 180ms ease-out 150ms forwards;
+.table-loading-track {
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+}
+.table-loading-shimmer {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklch, var(--primary) 45%, transparent) 50%,
+    transparent 100%
+  );
+  animation: table-loading-shimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 ::view-transition-group(.audit-log-trace) {
@@ -161,8 +221,22 @@
     animation: none;
     transform: scaleX(0.25);
   }
-  .route-skeleton-in {
+  .table-loading-shimmer {
     animation: none;
-    opacity: 1;
+    width: 100%;
+    opacity: 0.45;
+  }
+}
+
+/* 黑白双层轮廓在亮色、深色及自定义背景上均保留一层可见边缘。 */
+:root[data-enhanced-focus] :is(:focus-visible, :has(> input[type='color']:focus-visible)) {
+  outline: 3px solid white;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px black;
+}
+
+@media (forced-colors: active) {
+  :root[data-enhanced-focus] :is(:focus-visible, :has(> input[type='color']:focus-visible)) {
+    outline-color: Highlight;
   }
 }

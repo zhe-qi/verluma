@@ -14,7 +14,6 @@
     "dev:api": "node scripts/dev/start.mjs api",
     "dev:admin": "node scripts/dev/start.mjs admin",
     "dev:all": "node scripts/dev/start.mjs all",
-    "tunnel": "node scripts/dev/tunnel.mjs",
     "gen": "verluma-registry-gen",
     "gen:check": "verluma-registry-gen --check",
     "typecheck": "tsc --noEmit && pnpm --filter @verluma/admin typecheck",
@@ -58,13 +57,13 @@
     "simple-git-hooks": "catalog:",
     "squawk-cli": "catalog:",
     "tsdown": "catalog:",
-    "turbo": "catalog:",
     "type-fest": "catalog:",
     "typescript": "catalog:",
+    "vite-plus": "catalog:",
     "vitest": "catalog:"
   },
   "simple-git-hooks": {
-    "pre-commit": "pnpm gen:check -- --staged && pnpm exec nano-staged && pnpm typecheck && pnpm check:secrets"
+    "pre-commit": "pnpm gen:check --staged && pnpm exec nano-staged && pnpm typecheck && pnpm check:secrets"
   },
   "nano-staged": {
     "*.{ts,tsx,mts,cts,js,mjs}": [

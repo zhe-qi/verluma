@@ -24,6 +24,101 @@ async function buildSparseXlsx(cellRef: string): Promise<Uint8Array> {
   return written.buffer
 }
 
+/** 重新打开导出的工作簿，用于校验页眉页脚与工作簿属性 */
+async function openWorkbook(buffer: Uint8Array) {
+  const wasmPath = fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz'))
+  const excelize = await init(wasmPath)
+  return excelize.OpenReader(buffer)
+}
+
+const WATERMARK_FIXTURE = {
+  traceCode: 'WM-ABCD2345',
+  exportedAt: '2026-02-01T03:04:05.678Z',
+  jobId: '0198f000-0000-7000-8000-000000000000',
+  jobType: 'users',
+} as const
+
+/** 导出水印严禁回显任何用户 PII（姓名、手机号、邮箱等） */
+const PII_FIXTURES = ['张三', '13800138000', 'zhangsan@verluma.dev'] as const
+
+describe('infra/spreadsheet 导出水印', () => {
+  it('watermark 写入页眉页脚、核心属性与自定义属性，且不含 PII', async () => {
+    const buffer = await buildStyledXlsx({
+      sheetName: 'users',
+      headers: ['姓名', '手机号', '邮箱'],
+      rows: [['张三', '13800138000', 'zhangsan@verluma.dev']],
+      watermark: WATERMARK_FIXTURE,
+    })
+
+    const file = await openWorkbook(buffer)
+    const { opts, error: headerError } = file.GetHeaderFooter('users')
+    expect(headerError).toBeNull()
+    expect(opts.DifferentOddEven).toBe(true)
+    for (const text of [opts.OddHeader, opts.OddFooter, opts.EvenHeader, opts.EvenFooter]) {
+      expect(text).toContain(WATERMARK_FIXTURE.traceCode)
+      expect(text).toContain('2026-02-01 03:04:05Z')
+    }
+
+    const { props: docProps, error: docError } = file.GetDocProps()
+    expect(docError).toBeNull()
+    expect(docProps.Creator).toBe('Verluma')
+    expect(docProps.Identifier).toBe(WATERMARK_FIXTURE.traceCode)
+    expect(docProps.Keywords).toContain(WATERMARK_FIXTURE.traceCode)
+    expect(docProps.Description).toContain(WATERMARK_FIXTURE.traceCode)
+    expect(docProps.Description).toContain('2026-02-01 03:04:05Z')
+
+    const { props: customProps, error: customError } = file.GetCustomProps()
+    expect(customError).toBeNull()
+    expect(Object.fromEntries(customProps.map((prop) => [prop.Name, prop.Value]))).toEqual({
+      VerlumaTraceCode: WATERMARK_FIXTURE.traceCode,
+      VerlumaExportedAt: '2026-02-01 03:04:05Z',
+      VerlumaJobId: WATERMARK_FIXTURE.jobId,
+      VerlumaJobType: WATERMARK_FIXTURE.jobType,
+    })
+
+    const serialized = JSON.stringify([opts, docProps, customProps])
+    for (const pii of PII_FIXTURES) {
+      expect(serialized).not.toContain(pii)
+    }
+  })
+
+  it('带水印的 xlsx 仍可无损回读表头与数据行（水印不污染任何单元格）', async () => {
+    const buffer = await buildStyledXlsx({
+      sheetName: 'users',
+      headers: ['姓名', '手机号', '备注'],
+      rows: [
+        ['张三', '13800138000', '=SUM(A1)'],
+        ['李四', '13900139000', ''],
+      ],
+      watermark: WATERMARK_FIXTURE,
+    })
+
+    const parsed = await parseSpreadsheetBuffer({
+      buffer,
+      filename: 'users-export.xlsx',
+      mimeType: XLSX_MIME,
+    })
+    expect(parsed.headers).toEqual(['姓名', '手机号', '备注'])
+    expect(parsed.rows).toEqual([
+      ['张三', '13800138000', "'=SUM(A1)"],
+      ['李四', '13900139000', ''],
+    ])
+  })
+
+  it('追踪码中的 `&` 被转义为 `&&`，无法注入额外页眉页脚指令', async () => {
+    const buffer = await buildStyledXlsx({
+      headers: ['列A'],
+      rows: [['值']],
+      watermark: { ...WATERMARK_FIXTURE, traceCode: 'WM-&LX&"Arial"' },
+    })
+    const file = await openWorkbook(buffer)
+    const { opts } = file.GetHeaderFooter('Sheet1')
+    expect(opts.OddHeader).toContain('WM-&&LX&&"Arial"')
+    // 未被转义的原始追踪码不得出现，否则 `&L` 会被 Excel 当作左对齐指令解析
+    expect(opts.OddHeader).not.toContain('WM-&LX')
+  })
+})
+
 describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', () => {
   it('buildStyledXlsx -> parseSpreadsheetBuffer 往返保留中文、长数字、特殊字符与空单元格', async () => {
     const buffer = await buildStyledXlsx({

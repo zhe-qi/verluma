@@ -10,25 +10,35 @@ import {
   type CreateDictTypeInput,
   type ListDictItemsInput,
   type ListDictTypesInput,
+  type MoveDictItemInput,
   type UpdateDictItemInput,
   type UpdateDictTypeInput,
 } from '@verluma/contract'
 
-import { toDictItem, toDictItemAuditSnapshot, toDictType, toPublicDict } from './logic.ts'
+import {
+  planDictItemMove,
+  toDictItem,
+  toDictItemAuditSnapshot,
+  toDictType,
+  toPublicDict,
+} from './logic.ts'
 import {
   createDictItemRepo,
   createDictTypeRepo,
-  findDictItemByIdRepo,
-  findDictTypeByIdRepo,
   findDictCodeRepo,
+  findDictItemForWriteRepo,
+  findDictTypeByIdRepo,
   findPublicDictByCodeRepo,
   lockActiveDictTypeRepo,
+  lockDictTypeForMoveRepo,
+  listDictItemOrderRepo,
   listDictItemsRepo,
   listDictTypesRepo,
   softDeleteDictItemRepo,
   softDeleteDictTypeRepo,
   updateDictItemRepo,
   updateDictTypeRepo,
+  writeDictItemOrderRepo,
 } from './repo.ts'
 
 export const getPublicDictByCode = Effect.fn('dicts.getPublicByCode')(function* (code: string) {
@@ -172,7 +182,7 @@ export const updateDictItem = Effect.fn('dicts.updateItem')(function* (input: Up
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const existing = yield* findDictItemByIdRepo(input.id)
+      const existing = yield* findDictItemForWriteRepo(input.id)
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
       }
@@ -192,6 +202,49 @@ export const updateDictItem = Effect.fn('dicts.updateItem')(function* (input: Up
   )
 })
 
+export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDictItemInput) {
+  const user = yield* CurrentActor
+  const db = yield* DbService
+  const audit = yield* AuditService
+  const { dictTypeId, id, targetId, placement } = input
+  if (id === targetId) {
+    return yield* appError('BAD_REQUEST')
+  }
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const parent = yield* lockDictTypeForMoveRepo(dictTypeId)
+      if (!parent) {
+        return yield* appError('NOT_FOUND', { resource: '字典' })
+      }
+      const items = yield* listDictItemOrderRepo(dictTypeId)
+      const plan = planDictItemMove(items, input)
+      if (!plan) {
+        return yield* appError('NOT_FOUND', { resource: '字典项' })
+      }
+      if (plan.fromIndex === plan.toIndex) {
+        return { moved: true as const }
+      }
+
+      yield* writeDictItemOrderRepo(dictTypeId, plan.orderedIds, user.id)
+      yield* audit.record('dict_item', {
+        action: 'dict:item-move',
+        resourceId: id,
+        beforeSnapshot: { id, dictTypeId, sortOrder: plan.oldSortOrder, position: plan.fromIndex },
+        afterSnapshot: {
+          id,
+          dictTypeId,
+          sortOrder: plan.toIndex,
+          position: plan.toIndex,
+          targetId,
+          placement,
+        },
+      })
+      return { moved: true as const }
+    }),
+  )
+})
+
 export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: string) {
   const user = yield* CurrentActor
   const db = yield* DbService
@@ -199,7 +252,7 @@ export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: strin
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const existing = yield* findDictItemByIdRepo(id)
+      const existing = yield* findDictItemForWriteRepo(id)
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
       }

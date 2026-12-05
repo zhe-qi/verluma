@@ -9,7 +9,7 @@ import babel from '@rolldown/plugin-babel'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
-import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from 'vite-plus'
 
 import { resolveDevApi } from '../../scripts/dev/api-endpoint.ts'
 import { adminParaglidePlugin } from './project.inlang/paraglide.config.ts'
@@ -99,11 +99,8 @@ export default defineConfig(({ command, mode }) => {
         autoCodeSplitting: true,
       }),
       react(),
-      // React Compiler：走官方 babel-plugin-react-compiler（1.0 稳定版），
-      // Vite 8 已移除 plugin-react 的 babel 选项，需经 @rolldown/plugin-babel 挂载预设
-      babel({
-        presets: [compilerPreset],
-      }),
+      // Vite+ 与 Babel 插件发布各自的 Rolldown 声明，接口一致但 tsc 比较递归类型时超出深度。
+      babel({ presets: [compilerPreset] }) as Promise<Plugin>,
       tailwindcss(),
     ],
     resolve: {
@@ -114,14 +111,10 @@ export default defineConfig(({ command, mode }) => {
     },
     server: {
       port: 5173,
-      // 允许 Cloudflare 临时隧道（TryCloudflare）回源，便于把管理台临时暴露给外部试用
-      allowedHosts: ['.trycloudflare.com'],
       proxy: apiProxy,
     },
     preview: {
       port: 4173,
-      // 生产产物预览同样支持 Cloudflare 隧道回源
-      allowedHosts: ['.trycloudflare.com'],
       proxy: apiProxy,
     },
   }

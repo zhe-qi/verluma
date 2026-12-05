@@ -29,6 +29,8 @@ export const ExportJobSchema = z.object({
   format: ExportFileFormatSchema.meta({ description: '导出文件格式（csv / xlsx）' }),
   filters: nullableField(exportJobFields.filters),
   resourceId: nullableField(exportJobFields.resourceId),
+  watermarkRecordId: UuidSchema.nullable().meta({ description: '关联的水印溯源记录 ID' }),
+  traceCode: z.string().max(32).nullable().meta({ description: '关联的水印短追踪码' }),
   rowCount: z.int().min(0).nullable().meta({ description: '导出总行数' }),
   errorMessage: z.string().max(1000).nullable().meta({ description: '失败原因说明' }),
   completedAt: IsoDateTimeSchema.nullable().meta({ description: '完成时间（UTC）' }),

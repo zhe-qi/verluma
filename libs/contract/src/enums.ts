@@ -140,6 +140,27 @@ export const WebhookEventStatusSchema = z.enum(WEBHOOK_EVENT_STATUSES).meta({
 })
 export type WebhookEventStatus = z.infer<typeof WebhookEventStatusSchema>
 
+/** 水印签发业务场景枚举 */
+export const WATERMARK_SCENES = ['page', 'export'] as const
+export const WatermarkSceneSchema = z.enum(WATERMARK_SCENES).meta({
+  description: '水印签发业务场景枚举（page 页面展示 / export 文件导出）',
+})
+export type WatermarkScene = z.infer<typeof WatermarkSceneSchema>
+
+/** 前端水印篡改告警原因枚举 */
+export const WATERMARK_TAMPER_REASONS = [
+  'removed',
+  'style_tampered',
+  'hidden',
+  'coverage_lost',
+  'shadow_broken',
+] as const
+export const WatermarkTamperReasonSchema = z.enum(WATERMARK_TAMPER_REASONS).meta({
+  description:
+    '前端水印篡改告警原因枚举（removed 节点移除 / style_tampered 样式篡改 / hidden 视觉隐藏 / coverage_lost 覆盖率不足 / shadow_broken 隔离层异常）',
+})
+export type WatermarkTamperReason = z.infer<typeof WatermarkTamperReasonSchema>
+
 /** 契约作用域枚举（单一真理源来自 `#scopes` 的 `CONTRACT_SCOPES`） */
 export const ContractScopeSchema = z
   .enum(CONTRACT_SCOPES)

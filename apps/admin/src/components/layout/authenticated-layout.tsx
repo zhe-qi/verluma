@@ -1,64 +1,22 @@
-import { AdminHeader } from '@/components/layout/admin-header'
-import { AppSidebar } from '@/components/layout/app-sidebar'
+import { AdminShell } from '@/components/layout/admin-shell'
+import { getLayoutCapabilities } from '@/components/layout/layout-capabilities'
 import { RouteProgressSignal } from '@/components/navigation-progress'
-import { RouteFallbackSkeleton } from '@/components/shells/route-fallback'
-import { SkipToMain } from '@/components/skip-to-main'
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
-import { LayoutProvider } from '@/context/layout-provider'
+import { RouteFallback } from '@/components/shells/route-fallback'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
-import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
+import { SettingsModalHost } from '@/features/settings/settings-modal-host'
+import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
 import { getStoredValue } from '@/lib/storage'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { Outlet, useLocation, useMatches } from '@tanstack/react-router'
-import { Activity, type ComponentType, lazy, Suspense, useEffect } from 'react'
+import { Activity, Suspense, useEffect } from 'react'
 
 interface AuthenticatedLayoutProps {
   readonly children?: React.ReactNode
-}
-
-// 使用标准 React.lazy 映射已认证子路由组件，配合 React 19 <Activity> 实现稳定缓存与代码分割，
-// 避免直接调用 TanStack autoCodeSplitting 的 lazyRouteComponent 在隐藏/显示切换时触发子树重挂载
-const ROUTE_COMPONENTS: Partial<Record<string, ComponentType>> = {
-  '/_authenticated/': lazy(() =>
-    import('@/features/dashboard').then((m) => ({ default: m.Dashboard })),
-  ),
-  '/_authenticated/example': lazy(() =>
-    import('@/features/_example').then((m) => ({ default: m.ExampleCrudPage })),
-  ),
-  '/_authenticated/settings/': lazy(() =>
-    import('@/features/settings').then((m) => ({ default: m.Settings })),
-  ),
-  '/_authenticated/system/audit-logs': lazy(() =>
-    import('@/features/system/audit-logs').then((m) => ({ default: m.AuditLogsPage })),
-  ),
-  '/_authenticated/system/departments': lazy(() =>
-    import('@/features/system/departments').then((m) => ({ default: m.DepartmentsPage })),
-  ),
-  '/_authenticated/system/dicts': lazy(() =>
-    import('@/features/system/dicts').then((m) => ({ default: m.DictsPage })),
-  ),
-  '/_authenticated/system/exports': lazy(() =>
-    import('@/features/system/exports').then((m) => ({ default: m.ExportsPage })),
-  ),
-  '/_authenticated/system/params': lazy(() =>
-    import('@/features/system/params').then((m) => ({ default: m.ParamsPage })),
-  ),
-  '/_authenticated/system/resources': lazy(() =>
-    import('@/features/system/resources').then((m) => ({ default: m.ResourcesPage })),
-  ),
-  '/_authenticated/system/roles': lazy(() =>
-    import('@/features/system/roles').then((m) => ({ default: m.RolesPage })),
-  ),
-  '/_authenticated/system/sessions': lazy(() =>
-    import('@/features/system/sessions').then((m) => ({ default: m.SessionsPage })),
-  ),
-  '/_authenticated/system/users': lazy(() =>
-    import('@/features/system/users').then((m) => ({ default: m.UsersPage })),
-  ),
 }
 
 function CachedRouteOutlet() {
@@ -84,7 +42,7 @@ function CachedRouteOutlet() {
   const currentHref = locationKey === currentKey ? location.href : (matchedPathname ?? '')
 
   useEffect(() => {
-    if (!isAuthenticated || !currentRouteId || !currentKey) {
+    if (!isAuthenticated || !currentRouteId || !currentKey || currentKey === '/settings') {
       return
     }
     // 导航提交前 location 可能已先行切换，而 matches 仍停留在旧路由；
@@ -120,7 +78,7 @@ function CachedRouteOutlet() {
   return (
     <>
       {effectiveTabs.map((tab) => {
-        const RouteComponent = ROUTE_COMPONENTS[tab.routeId]
+        const RouteComponent = getRouteComponent(tab.routeId)
         // 路由提交时直接显示目标页，标签信息由 effect 同步到 store。
         const isActive = tab.key === currentKey
         // 仅给当前激活路由打标记：隐藏标签页仍留在 DOM 中，若不做区分，
@@ -137,14 +95,6 @@ function CachedRouteOutlet() {
             </div>
           ) : null
         }
-        // 看板与列表页的骨架同构对象不同：看板兜底复用「页头 + 网格骨架」，
-        // 避免先闪一次全宽表格骨架再切成窄栏卡片造成明显重排。
-        const fallback =
-          tab.routeId === '/_authenticated/' ? (
-            <DashboardRouteFallback />
-          ) : (
-            <RouteFallbackSkeleton />
-          )
         return (
           <Activity
             key={`${tab.key}-${tab.refreshVersion}`}
@@ -155,7 +105,9 @@ function CachedRouteOutlet() {
               fallback={
                 <>
                   <RouteProgressSignal />
-                  {fallback}
+                  <div data-active-route={activeAttr} className="flex min-h-0 flex-1 flex-col">
+                    <RouteFallback routeId={tab.routeId} href={tab.href} />
+                  </div>
                 </>
               }
             >
@@ -175,28 +127,39 @@ function CachedRouteOutlet() {
   )
 }
 
+function LayoutSidebarBridge({
+  defaultOpen,
+  children,
+}: {
+  readonly defaultOpen: boolean
+  readonly children: React.ReactNode
+}) {
+  const { layoutMode } = useLayout()
+  const { supportsSidebarCollapse } = getLayoutCapabilities(layoutMode)
+
+  return (
+    <SidebarProvider
+      defaultOpen={defaultOpen}
+      enableDesktopShortcut={supportsSidebarCollapse}
+      className="flex-col"
+    >
+      <AdminShell>{children}</AdminShell>
+      <SettingsModalHost />
+    </SidebarProvider>
+  )
+}
+
 export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const defaultOpen = getStoredValue('sidebar_state') !== 'false'
   useAdminSseStream()
 
   return (
-    <SearchProvider>
-      <LayoutProvider>
-        <SidebarProvider defaultOpen={defaultOpen}>
-          <SkipToMain />
-          <AppSidebar />
-          <SidebarInset
-            className={cn(
-              '@container/content',
-              'has-[[data-active-route]_[data-layout=fixed]]:h-svh',
-              'peer-data-[variant=inset]:has-[[data-active-route]_[data-layout=fixed]]:h-[calc(100svh-(var(--spacing)*4))]',
-            )}
-          >
-            <AdminHeader />
-            {children ?? <CachedRouteOutlet />}
-          </SidebarInset>
-        </SidebarProvider>
-      </LayoutProvider>
-    </SearchProvider>
+    <LayoutProvider>
+      <SearchProvider>
+        <LayoutSidebarBridge defaultOpen={defaultOpen}>
+          {children ?? <CachedRouteOutlet />}
+        </LayoutSidebarBridge>
+      </SearchProvider>
+    </LayoutProvider>
   )
 }

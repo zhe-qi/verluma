@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useLayout } from '@/context/layout-provider'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
@@ -36,6 +37,7 @@ interface ProfileDialogProps {
 
 export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProps) {
   const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { settingsModalStyle } = useLayout()
   const queryClient = useQueryClient()
   const [isLoading, setIsLoading] = useState(false)
 
@@ -66,7 +68,7 @@ export function ProfileDialog({ open, onOpenChange, profile }: ProfileDialogProp
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_edit_profile()}</DialogTitle>
           <DialogDescription>{m.settings_edit_profile_description()}</DialogDescription>

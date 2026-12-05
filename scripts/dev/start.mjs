@@ -72,25 +72,27 @@ async function start() {
     throw new Error(`未知的开发启动目标：${mode}`)
   }
 
-  // 直接用 Node 执行 Turbo 的入口，避免在 Windows 上经过 .cmd 转发终端输入。
-  const turbo = fileURLToPath(import.meta.resolve('turbo/bin/turbo'))
+  // 用 Node 直接执行项目本地的 vp，避免在 Windows 上经过 .cmd 转发终端输入。
+  const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
   const filters = target.apps.map(({ packageName }) => `--filter=${packageName}`)
   const taskArgs = args[0] === '--' ? args.slice(1) : args
   const child = spawn(
     process.execPath,
     [
-      turbo,
+      vp,
       'run',
-      'dev',
-      `--ui=${interactive ? 'tui' : 'stream'}`,
-      '--env-mode=loose',
+      '--parallel',
+      '--no-cache',
+      '--fail-if-no-match',
+      '--log=labeled',
       ...filters,
-      ...(taskArgs.length ? ['--', ...taskArgs] : []),
+      'dev',
+      ...taskArgs,
     ],
     { stdio: 'inherit' },
   )
 
-  // 终端的中断也会送到 Turbo。等它清理任务后再退出启动脚本。
+  // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本。
   const onInterrupt = () => {}
   process.on('SIGINT', onInterrupt)
   try {

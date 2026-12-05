@@ -4,12 +4,22 @@ import { afterAll, beforeAll } from 'vitest'
 
 import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
+import { currentInstant } from '#shared/current-instant'
+import { appError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import type { MoveDictItemInput } from '@verluma/contract'
 import { dictItems, dictTypes } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
-import { createDictItem, getPublicDictByCode, removeDictItem, updateDictItem } from './service.ts'
+import {
+  createDictItem,
+  getPublicDictByCode,
+  listDictItems,
+  moveDictItem,
+  removeDictItem,
+  updateDictItem,
+} from './service.ts'
 
 const actor: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
@@ -126,6 +136,208 @@ describe('字典可见性与子项写入回归', () => {
       )
       .pipe(Effect.provide(harness.dbLayer)),
   )
+
+  it.effect('以稳定的原有顺序跨第 50 项移动，公开读取即时生效，重复提交不写审计', () => {
+    const audits: AuditLogInput[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const [parent] = yield* db.use((d) =>
+            d
+              .insert(dictTypes)
+              .values({ code: 'MOVE_ORDER', name: '排序字典', isPublic: true })
+              .returning(),
+          )
+          assert.isDefined(parent)
+          const dictTypeId = parent!.id
+          const rows = Array.from({ length: 55 }, (_, index) => ({
+            dictTypeId,
+            id: `0195b4e2-7c4d-7b3a-8a1c-${index.toString(16).padStart(12, '0')}`,
+            value: `item-${index}`,
+            label: `字典项 ${index}`,
+            sortOrder: index < 50 ? 7 : 8,
+            status: index === 50 ? ('disabled' as const) : ('active' as const),
+          }))
+          yield* db.use((d) => d.insert(dictItems).values(rows.toReversed()))
+          const read = Effect.fnUntraced(function* () {
+            const firstPage = yield* listDictItems({
+              dictTypeId,
+              page: 1,
+              pageSize: 50,
+              sortBy: 'sortOrder',
+              sortOrder: 'asc',
+            })
+            const secondPage = yield* listDictItems({
+              dictTypeId,
+              page: 2,
+              pageSize: 50,
+              sortBy: 'sortOrder',
+              sortOrder: 'asc',
+            })
+            return [...firstPage.items, ...secondPage.items]
+          })
+          assert.deepStrictEqual(
+            (yield* read()).map((item) => item.id),
+            rows.map((item) => item.id),
+          )
+
+          const first = rows[0]!
+          const last = rows[54]!
+          const move = moveDictItem({
+            dictTypeId,
+            id: last.id,
+            targetId: first.id,
+            placement: 'before',
+          })
+          assert.deepStrictEqual(yield* move, { moved: true })
+          const moved = [last, ...rows.slice(0, -1)]
+          const actual = yield* read()
+          assert.deepStrictEqual(
+            actual.map((item) => item.id),
+            moved.map((item) => item.id),
+          )
+          assert.deepStrictEqual(
+            actual.map((item) => item.sortOrder),
+            moved.map((_, index) => index),
+          )
+          assert.deepStrictEqual(
+            (yield* getPublicDictByCode(parent!.code)).items.map((item) => item.value),
+            moved.filter((item) => item.status === 'active').map((item) => item.value),
+          )
+          assert.deepStrictEqual(yield* move, { moved: true })
+          assert.deepStrictEqual(audits, [
+            {
+              resourceType: 'dict_item',
+              action: 'dict:item-move',
+              resourceId: last.id,
+              beforeSnapshot: { id: last.id, dictTypeId, sortOrder: 8, position: 54 },
+              afterSnapshot: {
+                id: last.id,
+                dictTypeId,
+                sortOrder: 0,
+                position: 0,
+                targetId: first.id,
+                placement: 'before',
+              },
+            },
+          ])
+
+          assert.deepStrictEqual(
+            yield* moveDictItem({
+              dictTypeId,
+              id: last.id,
+              targetId: rows[53]!.id,
+              placement: 'after',
+            }),
+            { moved: true },
+          )
+          assert.deepStrictEqual(
+            (yield* read()).map((item) => item.id),
+            rows.map((item) => item.id),
+          )
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(AuditService.layerStub(audits)),
+      )
+  })
+
+  it.effect('移动拒绝跨字典和软删除项，审计写入失败时恢复原有排序', () => {
+    const audits: AuditLogInput[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const now = yield* currentInstant
+          const [parent, other] = yield* db.use((d) =>
+            d
+              .insert(dictTypes)
+              .values([
+                { code: 'MOVE_SCOPED', name: '待排序字典', status: 'disabled' },
+                { code: 'MOVE_OTHER', name: '其他字典' },
+              ])
+              .returning(),
+          )
+          assert.isDefined(parent)
+          assert.isDefined(other)
+          const dictTypeId = parent!.id
+          const [source, target, deleted, foreign] = yield* db.use((d) =>
+            d
+              .insert(dictItems)
+              .values([
+                { dictTypeId, value: 'source', label: '来源', sortOrder: 10 },
+                { dictTypeId, value: 'target', label: '参照', sortOrder: 20 },
+                { dictTypeId, value: 'deleted', label: '已删除', deletedAt: now },
+                { dictTypeId: other!.id, value: 'foreign', label: '其他字典项' },
+              ])
+              .returning(),
+          )
+          assert.isDefined(source)
+          assert.isDefined(target)
+          assert.isDefined(deleted)
+          assert.isDefined(foreign)
+          const input: MoveDictItemInput = {
+            dictTypeId,
+            id: source!.id,
+            targetId: target!.id,
+            placement: 'after',
+          }
+          for (const missing of [foreign!.id, deleted!.id]) {
+            assert.propertyVal(
+              yield* Effect.flip(moveDictItem({ ...input, id: missing })),
+              'code',
+              'NOT_FOUND',
+            )
+            assert.propertyVal(
+              yield* Effect.flip(moveDictItem({ ...input, targetId: missing })),
+              'code',
+              'NOT_FOUND',
+            )
+          }
+
+          const failed = yield* Effect.flip(
+            moveDictItem(input).pipe(
+              Effect.provideService(
+                AuditService,
+                AuditService.of({
+                  record: () => Effect.fail(appError('INTERNAL_SERVER_ERROR')),
+                }),
+              ),
+            ),
+          )
+          assert.propertyVal(failed, 'code', 'INTERNAL_SERVER_ERROR')
+          const read = listDictItems({
+            dictTypeId,
+            page: 1,
+            pageSize: 50,
+            sortBy: 'sortOrder',
+            sortOrder: 'asc',
+          })
+          assert.deepStrictEqual(
+            (yield* read).items.map(({ id, sortOrder }) => [id, sortOrder]),
+            [
+              [source!.id, 10],
+              [target!.id, 20],
+            ],
+          )
+          assert.isEmpty(audits)
+
+          assert.deepStrictEqual(yield* moveDictItem(input), { moved: true })
+          assert.deepStrictEqual(
+            (yield* read).items.map((item) => item.id),
+            [target!.id, source!.id],
+          )
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(AuditService.layerStub(audits)),
+      )
+  })
 
   it.effect('新建字典项时在事务内共享锁住启用父记录，停用父记录拒绝写入', () =>
     harness

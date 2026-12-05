@@ -50,6 +50,28 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
     expect(parseEnv({ ...base, WEBHOOK_HMAC_SECRET: secret }).WEBHOOK_HMAC_SECRET).toBe(secret)
   })
 
+  it('盲水印密钥配置后不能过短、全空白或与认证/Webhook 密钥复用', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const webhookSecret = 'distinct-webhook-secret-'.repeat(2)
+    for (const secret of ['short-secret', ' '.repeat(32), base.BETTER_AUTH_SECRET]) {
+      expect(() => parseEnv({ ...base, WATERMARK_BLIND_SECRET: secret })).toThrow(
+        /WATERMARK_BLIND_SECRET/,
+      )
+    }
+    expect(() =>
+      parseEnv({
+        ...base,
+        WEBHOOK_HMAC_SECRET: webhookSecret,
+        WATERMARK_BLIND_SECRET: webhookSecret,
+      }),
+    ).toThrow(/WATERMARK_BLIND_SECRET/)
+    expect(parseEnv({ ...base, WATERMARK_BLIND_SECRET: '' }).WATERMARK_BLIND_SECRET).toBe('')
+    const blindSecret = 'distinct-blind-watermark-secret-'.repeat(2)
+    expect(parseEnv({ ...base, WATERMARK_BLIND_SECRET: blindSecret }).WATERMARK_BLIND_SECRET).toBe(
+      blindSecret,
+    )
+  })
+
   it('生产环境拒绝人机验证和 Hatchet 的 Stub 配置', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     const prod = { ...base, NODE_ENV: 'production' }

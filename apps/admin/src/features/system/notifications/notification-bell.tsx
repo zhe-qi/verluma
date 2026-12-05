@@ -12,7 +12,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { Bell, Pin } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState, type ReactNode, type RefObject } from 'react'
 import { toast } from 'sonner'
 
 import { type InboxNoticeItem, type UserNotification } from '@verluma/contract'
@@ -36,15 +36,24 @@ function resolveActionUrl(actionUrl: string | null): string | null {
   return actionUrl
 }
 
+interface NotificationBellProps {
+  readonly renderTrigger?: (options: {
+    anchor: RefObject<HTMLButtonElement | null>
+    unreadCount: number
+    openInbox: () => void
+  }) => ReactNode
+}
+
 /**
  * 全局实时消息铃铛：展示未读汇总，切换「站内消息 / 系统公告」双页签，
  * 支持逐条已读、一键全部已读与公告全文阅读。
  */
-export function NotificationBell() {
+export function NotificationBell({ renderTrigger }: NotificationBellProps) {
   const user = useAuthStore((state) => state.auth.user)
   const queryClient = useQueryClient()
   const { history } = useRouter()
 
+  const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<InboxTab>('messages')
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -155,20 +164,29 @@ export function NotificationBell() {
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={<Button type="button" variant="ghost" size="icon" className="relative" />}
-          title={m.inbox_center()}
-        >
-          <Bell className="size-[1.2rem]" />
-          <span className="sr-only">{m.inbox_center()}</span>
-          {totalUnreadCount > 0 ? (
-            <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
-              {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
-            </span>
-          ) : null}
-        </PopoverTrigger>
+        {renderTrigger ? (
+          renderTrigger({ anchor, unreadCount: totalUnreadCount, openInbox: () => setOpen(true) })
+        ) : (
+          <PopoverTrigger
+            render={<Button type="button" variant="ghost" size="icon" className="relative" />}
+            title={m.inbox_center()}
+          >
+            <Bell className="size-[1.2rem]" />
+            <span className="sr-only">{m.inbox_center()}</span>
+            {totalUnreadCount > 0 ? (
+              <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
+                {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
+              </span>
+            ) : null}
+          </PopoverTrigger>
+        )}
 
-        <PopoverContent align="end" className="w-[min(92vw,24rem)] gap-0 p-0">
+        <PopoverContent
+          anchor={renderTrigger ? anchor : undefined}
+          finalFocus={renderTrigger ? anchor : undefined}
+          align="end"
+          className="w-[min(92vw,24rem)] gap-0 p-0"
+        >
           <div className="border-border border-b px-3 py-2.5">
             <p className="text-sm font-medium">{m.inbox_center()}</p>
           </div>

@@ -41,6 +41,8 @@ import { z } from 'zod'
 
 import { CreateDictTypeInputSchema, type DictType } from '@verluma/contract'
 
+import { ExampleWatermark } from './watermark'
+
 const createExampleSchema = CreateDictTypeInputSchema.pick({
   name: true,
 }).extend({
@@ -172,33 +174,35 @@ export function ExampleCrudPage() {
   const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   return (
-    <>
-      <ListPageShell
-        actions={
-          <Can permission="dict:write">
-            <Button onClick={() => setCreateOpen(true)} data-testid="example-create-btn">
-              <Plus className="size-4" />
-              {m.example_create()}
-            </Button>
-          </Can>
-        }
-        filters={
-          <TableSearchInput
-            value={keyword}
-            onChange={changeKeyword}
-            placeholder={m.example_search()}
-          />
-        }
-        {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
-      >
-        <DataTable table={table} />
-      </ListPageShell>
+    <ExampleWatermark>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <ListPageShell
+          actions={
+            <Can permission="dict:write">
+              <Button onClick={() => setCreateOpen(true)} data-testid="example-create-btn">
+                <Plus className="size-4" />
+                {m.example_create()}
+              </Button>
+            </Can>
+          }
+          filters={
+            <TableSearchInput
+              value={keyword}
+              onChange={changeKeyword}
+              placeholder={m.example_search()}
+            />
+          }
+          {...getListQueryState(listQuery, items.length)}
+          pagination={toPaginationState(
+            listQuery.data?.pagination,
+            listPagination.page,
+            listPagination.setPage,
+            listPagination.handlePageSizeChange,
+          )}
+        >
+          <DataTable table={table} />
+        </ListPageShell>
+      </div>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="sm:max-w-md">
@@ -325,6 +329,6 @@ export function ExampleCrudPage() {
           </dl>
         )}
       </DetailDrawerShell>
-    </>
+    </ExampleWatermark>
   )
 }

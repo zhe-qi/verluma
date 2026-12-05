@@ -1,0 +1,232 @@
+import '@/styles/index.css'
+
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { LayoutProvider } from '@/context/layout-provider'
+import { ThemeProvider } from '@/context/theme-provider'
+import { useAuthStore } from '@/stores/auth-store'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { page } from 'vitest/browser'
+
+import { SettingsModal } from './index'
+
+vi.mock('@/lib/auth-client', () => ({
+  authClient: {
+    useListPasskeys: () => ({
+      data: [],
+      error: null,
+      isPending: false,
+      refetch: vi.fn<() => Promise<void>>(),
+    }),
+    passkey: {
+      addPasskey: vi.fn<() => Promise<unknown>>(),
+      deletePasskey: vi.fn<() => Promise<unknown>>(),
+    },
+    twoFactor: {
+      enable: vi.fn<() => Promise<unknown>>(),
+      verifyTotp: vi.fn<() => Promise<unknown>>(),
+      disable: vi.fn<() => Promise<unknown>>(),
+    },
+  },
+  supportsPasskeys: () => false,
+}))
+
+function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables' | 'access') {
+  const previousAuth = useAuthStore.getState().auth
+  useAuthStore.setState({
+    auth: {
+      ...previousAuth,
+      user: {
+        id: '01950000-0000-7000-8000-000000000001',
+        name: '周沪琪',
+        username: 'huqi',
+        avatarUrl: null,
+        departmentName: '产品研发部',
+        dataScope: 'ALL',
+        roles: ['超级管理员'],
+        permissions: ['user:read', 'role:read'],
+        isSuperAdmin: true,
+        mustChangePassword: false,
+        twoFactorEnabled: false,
+      },
+    },
+  })
+
+  useSettingsModalStore.getState().reset()
+  useSettingsModalStore.getState().openSettings(initialSection ?? 'appearance')
+
+  const queryClient = new QueryClient()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+
+  onTestFinished(() => {
+    root.unmount()
+    host.remove()
+    useAuthStore.setState({ auth: previousAuth })
+    useSettingsModalStore.getState().reset()
+    window.localStorage.removeItem('layout_table_scroll')
+    window.localStorage.removeItem('layout_content_padding')
+    window.localStorage.removeItem('layout_settings_modal_style')
+    window.localStorage.removeItem('verluma-ui-theme')
+  })
+
+  flushSync(() => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <LayoutProvider>
+              <SidebarProvider>
+                <SettingsModal />
+              </SidebarProvider>
+            </LayoutProvider>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    )
+  })
+
+  return { host }
+}
+
+test('磨砂玻璃设置弹窗支持双栏分类导航、历史前后退、透视预览和跨分类搜索', async () => {
+  renderSettingsModal('appearance')
+
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  await expect.element(dialog).toBeVisible()
+
+  const windowEl = document.querySelector('[data-slot="settings-glass-window"]')!
+  expect(windowEl).toHaveAttribute('data-settings-style', 'shadcn')
+  expect(getComputedStyle(windowEl).backdropFilter).toBe('none')
+  // 打开后键盘焦点应落入弹窗内部，而不是残留在背景页控件上
+  await expect.poll(() => windowEl.contains(document.activeElement)).toBe(true)
+
+  // 切换为磨砂玻璃风格后应启用毛玻璃，再切回经典 shadcn 关闭模糊
+  const styleGroup = dialog.getByRole('group', { name: '设置窗口风格' })
+  await styleGroup.getByRole('button', { name: '磨砂玻璃' }).click()
+  await expect.poll(() => windowEl.getAttribute('data-settings-style')).toBe('frosted')
+  expect(getComputedStyle(windowEl).backdropFilter).toContain('blur(')
+  await styleGroup.getByRole('button', { name: '经典 shadcn' }).click()
+  await expect.poll(() => windowEl.getAttribute('data-settings-style')).toBe('shadcn')
+  expect(getComputedStyle(windowEl).backdropFilter).toBe('none')
+
+  // 账号概览与分类导航切换
+  const nav = dialog.getByRole('navigation', { name: '设置分类' })
+  await nav.getByRole('button', { name: '数据表格' }).click()
+  await expect.element(dialog.getByRole('heading', { name: '数据表格', level: 2 })).toBeVisible()
+
+  // 双列可视化卡片切换表格滚动方式
+  const pageScrollBtn = dialog.getByRole('button', { name: /页面滚动/ })
+  await pageScrollBtn.click()
+  await expect.element(pageScrollBtn).toHaveAttribute('aria-pressed', 'true')
+
+  // 历史回退与前进按钮联动
+  const backBtn = dialog.getByRole('button', { name: '上一分组' })
+  const forwardBtn = dialog.getByRole('button', { name: '下一分组' })
+  await backBtn.click()
+  await expect.element(dialog.getByRole('heading', { name: '界面外观', level: 2 })).toBeVisible()
+  await forwardBtn.click()
+  await expect.element(dialog.getByRole('heading', { name: '数据表格', level: 2 })).toBeVisible()
+
+  // 透视按钮按下时给窗口挂 data-peeking="true"，保持居中不偏移，且支持 window blur 兜底释放
+  const beforeRect = windowEl.getBoundingClientRect()
+  const beforeCenterX = beforeRect.left + beforeRect.width / 2
+  const beforeCenterY = beforeRect.top + beforeRect.height / 2
+  const peekBtn = dialog.getByRole('button', { name: '按住透视背景页面' }).element()
+  peekBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  await expect.poll(() => windowEl.getAttribute('data-peeking')).toBe('true')
+  const peekRect = windowEl.getBoundingClientRect()
+  expect(Math.abs(peekRect.left + peekRect.width / 2 - beforeCenterX)).toBeLessThanOrEqual(2)
+  expect(Math.abs(peekRect.top + peekRect.height / 2 - beforeCenterY)).toBeLessThanOrEqual(2)
+  window.dispatchEvent(new Event('blur'))
+  await expect.poll(() => windowEl.getAttribute('data-peeking')).toBeNull()
+
+  // 跨分类搜索与 Escape 仅清空搜索
+  const search = dialog.getByRole('textbox', { name: '搜索设置' })
+  await search.fill('动态验证码')
+  await expect.element(dialog.getByRole('heading', { name: '搜索结果', level: 2 })).toBeVisible()
+  await expect.element(dialog.getByRole('button', { name: '开启两步验证' })).toBeVisible()
+
+  await search.fill('')
+  await expect.element(dialog.getByRole('heading', { name: '数据表格', level: 2 })).toBeVisible()
+})
+
+test('桌面端支持拖拽顶栏移动窗口、拖拽边缘缩放以及双击顶栏还原', async () => {
+  renderSettingsModal('appearance')
+
+  const windowEl = document.querySelector<HTMLElement>('[data-slot="settings-glass-window"]')!
+  const dragHandle = document.querySelector<HTMLElement>('[data-slot="settings-drag-handle"]')!
+  const seHandle = document.querySelector<HTMLElement>('[data-resize-edge="se"]')!
+
+  // 等待入场 zoom-in-95 动画结束后再读取初始布局尺寸
+  await expect
+    .poll(() => Math.round(windowEl.getBoundingClientRect().width))
+    .toBe(windowEl.offsetWidth)
+  const initialRect = windowEl.getBoundingClientRect()
+  const dragX = initialRect.left + initialRect.width / 2
+  const dragY = initialRect.top + 20
+
+  // 拖拽顶栏向右下方移动
+  dragHandle.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      bubbles: true,
+      button: 0,
+      pointerId: 1,
+      clientX: dragX,
+      clientY: dragY,
+    }),
+  )
+  window.dispatchEvent(
+    new PointerEvent('pointermove', {
+      bubbles: true,
+      pointerId: 1,
+      clientX: dragX + 60,
+      clientY: dragY + 40,
+    }),
+  )
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }))
+
+  await expect
+    .poll(() => Math.round(windowEl.getBoundingClientRect().left))
+    .toBe(Math.round(initialRect.left + 60))
+  expect(Math.round(windowEl.getBoundingClientRect().top)).toBe(Math.round(initialRect.top + 40))
+
+  // 从东南角缩小尺寸
+  const movedRect = windowEl.getBoundingClientRect()
+  seHandle.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      bubbles: true,
+      button: 0,
+      pointerId: 2,
+      clientX: movedRect.right,
+      clientY: movedRect.bottom,
+    }),
+  )
+  window.dispatchEvent(
+    new PointerEvent('pointermove', {
+      bubbles: true,
+      pointerId: 2,
+      clientX: movedRect.right - 80,
+      clientY: movedRect.bottom - 60,
+    }),
+  )
+  window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2 }))
+
+  await expect
+    .poll(() => Math.round(windowEl.getBoundingClientRect().width))
+    .toBe(Math.round(movedRect.width - 80))
+  expect(Math.round(windowEl.getBoundingClientRect().height)).toBe(
+    Math.round(movedRect.height - 60),
+  )
+
+  // 双击顶栏还原默认居中尺寸
+  dragHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  await expect
+    .poll(() => Math.round(windowEl.getBoundingClientRect().width))
+    .toBe(Math.round(initialRect.width))
+})

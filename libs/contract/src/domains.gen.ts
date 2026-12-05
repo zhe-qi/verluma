@@ -23,6 +23,7 @@ import { contract as resources_client } from './domains/resources/client.ts'
 import { contract as roles_admin } from './domains/roles/admin.ts'
 import { contract as sessions_admin } from './domains/sessions/admin.ts'
 import { contract as users_admin } from './domains/users/admin.ts'
+import { contract as watermarks_admin } from './domains/watermarks/admin.ts'
 
 export * from './domains/audit-logs/schema.ts'
 export * from './domains/auth/schema.ts'
@@ -39,6 +40,7 @@ export * from './domains/resources/schema.ts'
 export * from './domains/roles/schema.ts'
 export * from './domains/sessions/schema.ts'
 export * from './domains/users/schema.ts'
+export * from './domains/watermarks/schema.ts'
 
 export const adminContract = {
   auditLogs: auditLogs_admin,
@@ -56,6 +58,7 @@ export const adminContract = {
   roles: roles_admin,
   sessions: sessions_admin,
   users: users_admin,
+  watermarks: watermarks_admin,
 }
 export type AdminContract = typeof adminContract
 

@@ -25,7 +25,7 @@
 | `oxlint-tsgolint`                                       | `7.0.2009`                    | Oxlint 类型感知检查后端，随 `pnpm lint` 和 `pnpm check` 运行                                                                                                                |
 | `knip` / `vitest` / `tsdown`                            | `6.48.0` / `5.1.1` / `0.23.7` | 死代码清理、测试运行器、生产构建打包器                                                                                                                                      |
 | `knitwork`                                              | `1.3.0`                       | 零依赖 UnJS ESM 代码序列化器（仅限 `libs/registry-plugin` 开发期生成 `domains.gen.ts` / `routers.gen.ts` / `tasks.gen.ts`）                                                 |
-| `turbo`                                                 | `2.11.13`                     | 本地 `dev` 任务编排与交互式日志，平台二进制经可选依赖分发                                                                                                                   |
+| `vite-plus`                                             | `1.9.0`                       | 项目本地 `vp run` 编排开发任务，管理台的 Vite CLI 与 API 热更新共享 Vite+ 内核 `8.4.0`                                                                                      |
 | `fast-check` / Stryker                                  | `4.11.0` / `10.1.1`           | 纯函数 property-based 测试 + 增量变异测试（仅 `logic.ts` / contract core，见 `docs/testing.md`）                                                                            |
 | `@ast-grep/cli`                                         | `0.51.3`                      | AST 结构化搜索/改写（`pnpm codemod` 安全包装；符号重命名优先本地 TS MCP）                                                                                                   |
 | `react` / `react-dom`                                   | `19.3.1`                      | 管理台用 `<Activity>` 保留标签状态，用 `<ViewTransition>` 实现审计日志抽屉的共享元素过渡                                                                                    |
@@ -46,6 +46,7 @@
 | `@modelcontextprotocol/ext-apps`                        | `2.0.4`                       | 公开字典通过 MCP Apps 宿主接收结果和调用工具                                                                                                                                |
 | `pino`                                                  | `10.4.0`                      | `libs/runtime` 开发态 NDJSON 异步缓冲落盘（`pino.destination` / `sonic-boom`），与 Fastify 5 内置版本同源                                                                   |
 | `empathic`                                              | `2.1.0`                       | API 从模块目录向上查找 pnpm 工作区，定位开发日志                                                                                                                            |
+| `@atlaskit/pragmatic-drag-and-drop`                     | `4.0.0`                       | 管理台字典项拖拽排序                                                                                                                                                        |
 | `recharts`                                              | `3.11.1`                      | shadcn `chart` 组件底座；3.11.x 依赖的 `reselect@5.2.0` 带 provenance 证明，可通过 `trustPolicy` 供应链门禁                                                                 |
 
 ## 显式采纳的预发布版本线

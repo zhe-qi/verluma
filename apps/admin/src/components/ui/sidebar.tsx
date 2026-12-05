@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/sheet'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { setStoredValue } from '@/lib/storage'
+import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { mergeProps } from '@base-ui/react/merge-props'
@@ -19,7 +19,12 @@ import { PanelLeftIcon } from 'lucide-react'
 import * as React from 'react'
 
 const SIDEBAR_STORAGE_KEY = 'sidebar_state'
-const SIDEBAR_WIDTH = '16rem'
+const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar_width'
+const SIDEBAR_DEFAULT_WIDTH = 256
+const SIDEBAR_MIN_WIDTH = 200
+const SIDEBAR_MAX_WIDTH = 400
+const SIDEBAR_COLLAPSE_WIDTH = SIDEBAR_MIN_WIDTH - 24
+const SIDEBAR_RESIZE_THRESHOLD = 4
 const SIDEBAR_WIDTH_MOBILE = '18rem'
 const SIDEBAR_WIDTH_ICON = '3rem'
 const SIDEBAR_KEYBOARD_SHORTCUT = 'b'
@@ -32,9 +37,15 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
+  width: number
+  setWidth: (width: number | undefined, persist?: boolean) => void
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
+
+function clampSidebarWidth(width: number) {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)))
+}
 
 function useSidebar() {
   const context = React.useContext(SidebarContext)
@@ -49,6 +60,7 @@ function SidebarProvider({
   defaultOpen = true,
   open: openProp,
   onOpenChange: setOpenProp,
+  enableDesktopShortcut = true,
   className,
   style,
   children,
@@ -57,9 +69,29 @@ function SidebarProvider({
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** 桌面端当前布局不支持折叠侧栏时可关闭快捷键，避免静默污染侧栏展开状态 */
+  enableDesktopShortcut?: boolean
 }) {
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
+  const [width, setSidebarWidth] = React.useState(() => {
+    const saved = Number(getStoredValue(SIDEBAR_WIDTH_STORAGE_KEY))
+    return Number.isFinite(saved) && saved > 0 ? clampSidebarWidth(saved) : SIDEBAR_DEFAULT_WIDTH
+  })
+
+  // 侧栏与主内容区共享宽度，拖动时只在松手后写入偏好。
+  const setWidth = React.useCallback((nextWidth: number | undefined, persist = true) => {
+    const width = nextWidth === undefined ? undefined : clampSidebarWidth(nextWidth)
+    setSidebarWidth(width ?? SIDEBAR_DEFAULT_WIDTH)
+    if (!persist) {
+      return
+    }
+    if (width === undefined) {
+      removeStoredValue(SIDEBAR_WIDTH_STORAGE_KEY)
+    } else {
+      setStoredValue(SIDEBAR_WIDTH_STORAGE_KEY, String(width))
+    }
+  }, [])
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -87,10 +119,20 @@ function SidebarProvider({
 
   const onShortcut = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
+      if (!isMobile && !enableDesktopShortcut) {
+        return
+      }
       event.preventDefault()
       toggleSidebar()
     }
   })
+
+  // 视口拉宽回桌面端时自动关闭移动抽屉，避免再次缩回窄屏时意外弹出。
+  React.useEffect(() => {
+    if (!isMobile) {
+      setOpenMobile(false)
+    }
+  }, [isMobile])
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => onShortcut(event)
@@ -111,8 +153,10 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
+      width,
+      setWidth,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar],
+    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar, width, setWidth],
   )
 
   return (
@@ -121,7 +165,7 @@ function SidebarProvider({
         data-slot="sidebar-wrapper"
         style={
           {
-            '--sidebar-width': SIDEBAR_WIDTH,
+            '--sidebar-width': `${width}px`,
             '--sidebar-width-icon': SIDEBAR_WIDTH_ICON,
             ...style,
           } as React.CSSProperties
@@ -142,6 +186,9 @@ function Sidebar({
   side = 'left',
   variant = 'sidebar',
   collapsible = 'offcanvas',
+  sidebarTheme = 'light',
+  topOffset = '0px',
+  mobileOnly = false,
   className,
   children,
   dir,
@@ -150,23 +197,11 @@ function Sidebar({
   side?: 'left' | 'right'
   variant?: 'sidebar' | 'floating' | 'inset'
   collapsible?: 'offcanvas' | 'icon' | 'none'
+  sidebarTheme?: 'light' | 'dark'
+  topOffset?: string
+  mobileOnly?: boolean
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
-
-  if (collapsible === 'none') {
-    return (
-      <div
-        data-slot="sidebar"
-        className={cn(
-          'flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground',
-          className,
-        )}
-        {...props}
-      >
-        {children}
-      </div>
-    )
-  }
 
   if (isMobile) {
     return (
@@ -177,6 +212,7 @@ function Sidebar({
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"
+          data-sidebar-theme={sidebarTheme}
           className="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
           style={
             {
@@ -195,6 +231,26 @@ function Sidebar({
     )
   }
 
+  if (mobileOnly) {
+    return null
+  }
+
+  if (collapsible === 'none') {
+    return (
+      <div
+        data-slot="sidebar"
+        data-sidebar-theme={sidebarTheme}
+        className={cn(
+          'flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground',
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </div>
+    )
+  }
+
   return (
     <div
       className="group peer text-sidebar-foreground hidden md:block"
@@ -203,12 +259,14 @@ function Sidebar({
       data-variant={variant}
       data-side={side}
       data-slot="sidebar"
+      data-sidebar-theme={sidebarTheme}
+      style={{ '--sidebar-top': topOffset } as React.CSSProperties}
     >
       {/* This is what handles the sidebar gap on desktop */}
       <div
         data-slot="sidebar-gap"
         className={cn(
-          'relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear',
+          'relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear group-has-[[data-resizing]]:transition-none',
           'group-data-[collapsible=offcanvas]:w-0',
           'group-data-[side=right]:rotate-180',
           variant === 'floating' || variant === 'inset'
@@ -220,7 +278,8 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex',
+          // 让拖拽线盖过吸顶顶栏（z-40），同时低于弹层（z-50）；顶部偏移兼容通顶顶栏布局。
+          'fixed top-(--sidebar-top,0px) bottom-0 z-45 hidden h-[calc(100svh-var(--sidebar-top,0px))] w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear group-has-[[data-resizing]]:transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex',
           // Adjust the padding for floating and inset variants.
           variant === 'floating' || variant === 'inset'
             ? 'p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]'
@@ -264,36 +323,120 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
 }
 
 function SidebarRail({ className, ...props }: React.ComponentProps<'button'>) {
-  const { toggleSidebar } = useSidebar()
+  const { open, setOpen, toggleSidebar, width, setWidth } = useSidebar()
+  const [resizing, setResizing] = React.useState(false)
+  const drag = React.useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    direction: number
+    previousWidth?: number
+    width?: number
+  } | null>(null)
+  const suppressClick = React.useRef(false)
+  const label = open ? m.ui_resize_sidebar() : m.ui_toggle_sidebar()
+
+  function getContainer(rail: HTMLButtonElement) {
+    return rail.closest<HTMLElement>('[data-slot="sidebar-container"]')
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLButtonElement>) {
+    if (!event.isPrimary || event.button !== 0) {
+      return
+    }
+    suppressClick.current = false
+    const container = getContainer(event.currentTarget)
+    if (!open || !container) {
+      return
+    }
+    drag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: container.getBoundingClientRect().width,
+      direction: container.dataset.side === 'right' ? -1 : 1,
+    }
+    // 转移焦点，避免设置里的输入草稿遮住拖动中的宽度。
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLButtonElement>) {
+    const activeDrag = drag.current
+    if (activeDrag?.pointerId !== event.pointerId) {
+      return
+    }
+    const delta = event.clientX - activeDrag.startX
+    if (activeDrag.width === undefined && Math.abs(delta) < SIDEBAR_RESIZE_THRESHOLD) {
+      return
+    }
+    activeDrag.previousWidth ??= width
+    const nextWidth = activeDrag.startWidth + delta * activeDrag.direction
+    if (nextWidth <= SIDEBAR_COLLAPSE_WIDTH) {
+      // 收起时保留拖动前的展开宽度，避免下次展开仍卡在最小宽度。
+      drag.current = null
+      suppressClick.current = true
+      setResizing(false)
+      setWidth(activeDrag.previousWidth, false)
+      setOpen(false)
+      return
+    }
+    activeDrag.width = nextWidth
+    setResizing(true)
+    setWidth(activeDrag.width, false)
+  }
+
+  function finishDrag(event: React.PointerEvent<HTMLButtonElement>) {
+    const activeDrag = drag.current
+    if (activeDrag?.pointerId !== event.pointerId) {
+      return
+    }
+    drag.current = null
+    if (activeDrag.width !== undefined) {
+      suppressClick.current = true
+      setResizing(false)
+      setWidth(activeDrag.width)
+    }
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (!open || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) {
+      return
+    }
+    const container = getContainer(event.currentTarget)
+    if (!container) {
+      return
+    }
+    event.preventDefault()
+    const direction = container.dataset.side === 'right' ? -1 : 1
+    const step = event.key === 'ArrowLeft' ? -16 : 16
+    setWidth(width + direction * step)
+  }
 
   return (
     <button
+      type="button"
       data-sidebar="rail"
       data-slot="sidebar-rail"
-      aria-label={m.ui_toggle_sidebar()}
-      tabIndex={-1}
-      onClick={toggleSidebar}
-      title={m.ui_toggle_sidebar()}
+      data-resizing={resizing ? '' : undefined}
+      aria-expanded={open}
+      aria-label={label}
+      title={label}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onLostPointerCapture={finishDrag}
+      onKeyDown={handleKeyDown}
+      onClick={(event) => {
+        // 指针捕获后，拖动结束也会对手柄触发 click。
+        if (!suppressClick.current || event.detail === 0) {
+          toggleSidebar()
+        }
+        suppressClick.current = false
+      }}
       className={cn(
-        'absolute inset-y-0 z-20 hidden w-4 transition-all ease-linear group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:start-1/2 after:w-[2px] hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2',
-        'in-data-[side=left]:cursor-w-resize rtl:in-data-[side=left]:cursor-e-resize in-data-[side=right]:cursor-e-resize rtl:in-data-[side=right]:cursor-w-resize',
-        '[[data-side=left][data-state=collapsed]_&]:cursor-e-resize rtl:[[data-side=left][data-state=collapsed]_&]:cursor-w-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize rtl:[[data-side=right][data-state=collapsed]_&]:cursor-e-resize',
-        'group-data-[collapsible=offcanvas]:translate-x-0 rtl:group-data-[collapsible=offcanvas]:-translate-x-0 group-data-[collapsible=offcanvas]:after:start-full hover:group-data-[collapsible=offcanvas]:bg-sidebar',
-        '[[data-side=left][data-collapsible=offcanvas]_&]:-end-2',
-        '[[data-side=right][data-collapsible=offcanvas]_&]:-start-2',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
-function SidebarInset({ className, ...props }: React.ComponentProps<'main'>) {
-  return (
-    <main
-      data-slot="sidebar-inset"
-      className={cn(
-        'relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:overflow-clip md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2',
+        'absolute inset-y-0 z-20 hidden w-4 cursor-col-resize touch-none select-none md:flex group-data-[side=left]:-right-2 group-data-[side=right]:-left-2 group-data-[state=collapsed]:cursor-pointer',
+        'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 hover:after:bg-sidebar-border focus-visible:after:bg-ring data-[resizing]:after:bg-ring',
         className,
       )}
       {...props}
@@ -564,6 +707,9 @@ function SidebarMenuSubButton({
 }
 
 export {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
   Sidebar,
   SidebarContent,
   SidebarFooter,
@@ -571,7 +717,6 @@ export {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
-  SidebarInset,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,

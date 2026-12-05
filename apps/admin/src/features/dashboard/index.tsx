@@ -9,23 +9,17 @@ import {
 } from '@/features/dashboard/dashboard-charts'
 import { ActivityFeedCard, KpiCard, ModuleRankCard } from '@/features/dashboard/dashboard-panels'
 import { DashboardSkeleton } from '@/features/dashboard/dashboard-skeleton'
-import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
+import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { RotateCw, TriangleAlert } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { compareIsoDateTimes, type DashboardRange } from '@verluma/contract'
-
-const RANGE_OPTIONS: ReadonlyArray<{ readonly value: DashboardRange; readonly label: string }> = [
-  { value: '7d', label: m.dashboard_last_7_days() },
-  { value: '30d', label: m.dashboard_last_30_days() },
-  { value: '90d', label: m.dashboard_last_13_weeks() },
-]
 
 function DashboardError({ onRetry }: { readonly onRetry: () => void }) {
   return (
@@ -104,16 +98,20 @@ export function Dashboard() {
     overviewQuery.isLoading ||
     (canReadAudit && auditQuery.isLoading) ||
     (canReadOps && opsQuery.isLoading)
-  const isFetching =
-    overviewQuery.isFetching ||
-    (canReadAudit && auditQuery.isFetching) ||
-    (canReadOps && opsQuery.isFetching)
+
+  useEffect(() => {
+    if (!isLoading) {
+      return
+    }
+    beginRouteProgress()
+    return () => endRouteProgress()
+  }, [isLoading])
   const failedSections = [
     canReadAudit && auditQuery.isError ? m.dashboard_audit_stats() : null,
     canReadOps && opsQuery.isError ? m.dashboard_operations_stats() : null,
   ].filter(Boolean)
 
-  function refresh() {
+  function retry() {
     void overviewQuery.refetch()
     if (canReadAudit) {
       void auditQuery.refetch()
@@ -126,58 +124,6 @@ export function Dashboard() {
   return (
     <DashboardShell>
       <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold tracking-tight">{m.dashboard_title()}</h1>
-              {isFetching && data && (
-                <span className="text-muted-foreground inline-flex items-center gap-1 text-[11px]">
-                  <RotateCw className="size-3 animate-spin" />
-                  {m.dashboard_refreshing()}
-                </span>
-              )}
-            </div>
-            <p className="text-muted-foreground mt-1 text-[11.5px] tabular-nums">
-              {data
-                ? m.dashboard_updated({
-                    scope: audit ? m.dashboard_scoped_stats() : m.dashboard_personal_stats(),
-                    time: formatDateTime(data.generatedAt),
-                  })
-                : m.dashboard_activity_stats()}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="border-border bg-muted inline-flex items-center gap-0.5 rounded-lg border p-0.5">
-              {RANGE_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={option.value === range}
-                  onClick={() => setRange(option.value)}
-                  className={cn(
-                    'focus-visible:ring-ring/50 cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] transition-colors outline-none focus-visible:ring-3',
-                    option.value === range
-                      ? 'bg-card text-foreground font-semibold shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground font-medium',
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label={m.dashboard_refresh()}
-              disabled={isFetching}
-              onClick={refresh}
-            >
-              <RotateCw className={cn('size-4', isFetching && 'animate-spin')} />
-            </Button>
-          </div>
-        </div>
-
         {isLoading ? (
           <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
         ) : data ? (
@@ -203,7 +149,12 @@ export function Dashboard() {
 
             <div className="grid gap-4 lg:grid-cols-12">
               <div className="lg:col-span-8">
-                <TrendCard trend={data.trend} scoped={Boolean(audit)} />
+                <TrendCard
+                  trend={data.trend}
+                  scoped={Boolean(audit)}
+                  range={range}
+                  onRangeChange={setRange}
+                />
               </div>
               <div className="lg:col-span-4">
                 <ClientDistributionCard distribution={data.clientDistribution} />
@@ -217,7 +168,7 @@ export function Dashboard() {
             </div>
           </>
         ) : (
-          <DashboardError onRetry={refresh} />
+          <DashboardError onRetry={retry} />
         )}
       </div>
     </DashboardShell>

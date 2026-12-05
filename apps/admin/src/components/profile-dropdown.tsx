@@ -11,18 +11,34 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
 import useDialogState from '@/hooks/use-dialog-state'
 import { displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { Link } from '@tanstack/react-router'
+import { useSettingsModalStore } from '@/stores/settings-modal-store'
+
+function ProfileAvatar({
+  src,
+  name,
+  decorative = false,
+}: {
+  readonly src?: string | null
+  readonly name: string
+  readonly decorative?: boolean
+}) {
+  return (
+    <Avatar aria-hidden={decorative || undefined}>
+      <AvatarImage src={src || '/images/avatar.jpg'} alt={decorative ? '' : name} />
+      <AvatarFallback>{name.slice(0, 2).toUpperCase()}</AvatarFallback>
+    </Avatar>
+  )
+}
 
 export function ProfileDropdown() {
   const [open, setOpen] = useDialogState()
   const user = useAuthStore((state) => state.auth.user)
   const displayName = user ? displayUserName(user) : m.user_signed_out()
-  const displayAccount = user?.username ? `@${user.username}` : ''
-  const initials = displayName.slice(0, 2).toUpperCase()
 
   return (
     <>
@@ -30,38 +46,59 @@ export function ProfileDropdown() {
         <DropdownMenuTrigger
           render={<Button variant="ghost" className="relative h-8 w-8 rounded-full" />}
         >
-          <Avatar className="h-8 w-8">
-            <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt={displayName} />
-            <AvatarFallback>{initials}</AvatarFallback>
-          </Avatar>
+          <ProfileAvatar src={user?.avatarUrl} name={displayName} />
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-56" align="end">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="font-normal">
-              <div className="flex flex-col gap-1.5">
-                <p className="text-sm leading-none font-medium">{displayName}</p>
-                {displayAccount ? (
-                  <p className="text-muted-foreground text-xs leading-none">{displayAccount}</p>
-                ) : null}
-              </div>
-            </DropdownMenuLabel>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem render={<Link to="/settings" />}>
-              {m.user_menu_account()}
-              <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onClick={() => setOpen(true)}>
-            {m.user_menu_sign_out()}
-            <DropdownMenuShortcut className="text-current">⇧⌘Q</DropdownMenuShortcut>
-          </DropdownMenuItem>
+          <ProfileMenuItems onSignOut={() => setOpen(true)} />
         </DropdownMenuContent>
       </DropdownMenu>
 
       <SignOutDialog open={!!open} onOpenChange={setOpen} />
+    </>
+  )
+}
+
+export function ProfileMenuItems({
+  onSignOut,
+  showAvatar = false,
+}: {
+  readonly onSignOut: () => void
+  readonly showAvatar?: boolean
+}) {
+  const openSettings = useSettingsModalStore((state) => state.openSettings)
+  const user = useAuthStore((state) => state.auth.user)
+  const displayName = user ? displayUserName(user) : m.user_signed_out()
+  const displayAccount = user?.username ? `@${user.username}` : ''
+
+  return (
+    <>
+      <DropdownMenuGroup>
+        <DropdownMenuLabel className="flex items-center gap-2 font-normal">
+          {showAvatar && <ProfileAvatar src={user?.avatarUrl} name={displayName} decorative />}
+          <div className="flex flex-col gap-1.5">
+            <p className="text-sm leading-none font-medium">{displayName}</p>
+            {displayAccount ? (
+              <p className="text-muted-foreground text-xs leading-none">{displayAccount}</p>
+            ) : null}
+          </div>
+        </DropdownMenuLabel>
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup>
+        <DropdownMenuItem
+          onPointerEnter={preloadSettingsModal}
+          onFocus={preloadSettingsModal}
+          onClick={() => openSettings()}
+        >
+          {m.user_menu_account()}
+          <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
+        </DropdownMenuItem>
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem variant="destructive" onClick={onSignOut}>
+        {m.user_menu_sign_out()}
+        <DropdownMenuShortcut className="text-current">⇧⌘Q</DropdownMenuShortcut>
+      </DropdownMenuItem>
     </>
   )
 }

@@ -6,7 +6,6 @@
 .cache
 reports
 .logs
-**/.turbo
 scripts/temp
 **/dist
 apps/admin/src/paraglide
@@ -19,3 +18,5 @@ test-results
 playwright-report
 e2e/.auth
 *.local
+libs/watermark-wasm/target
+libs/watermark-wasm/benchmark-output

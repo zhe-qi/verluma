@@ -1,28 +1,45 @@
-import { evaluateUserPermission } from '@/components/can'
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarRail,
   SidebarSeparator,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
 import { displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useLocation } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 
 import { AppTitle } from './app-title'
-import { sidebarData } from './data/sidebar-data'
-import { checkIsActive, NavGroup } from './nav-group'
+import { NavGroup, NavMenuItems } from './nav-group'
 import { NavUser } from './nav-user'
 import { type User } from './types'
+import { useNavigation } from './use-navigation'
 
-export function AppSidebar() {
-  const { collapsible, variant, navMode } = useLayout()
+interface AppSidebarProps {
+  /** full: 全量分组菜单；sub: 仅展示当前顶栏激活分组的子菜单；mobile-only: 桌面端不渲染，仅提供移动端抽屉 */
+  readonly mode?: 'full' | 'sub' | 'mobile-only'
+  /** 是否在顶部展示品牌 Logo 与底部账号卡片（左侧通顶布局为 true；顶部通顶布局为 false） */
+  readonly showBrand?: boolean
+  /** 桌面端侧栏顶部偏移（通顶顶栏布局传入顶栏高度 CSS 变量） */
+  readonly topOffset?: string
+}
+
+export function AppSidebar({
+  mode = 'full',
+  showBrand = true,
+  topOffset = '0px',
+}: AppSidebarProps) {
+  const { collapsible, variant, navMode, sidebarTheme } = useLayout()
+  const { isMobile, state } = useSidebar()
   const currentUser = useAuthStore((state) => state.auth.user)
+  const { href, visibleGroups, activeGroup } = useNavigation()
 
   const navUser: User = {
     name: currentUser ? displayUserName(currentUser) : m.common_loading(),
@@ -30,76 +47,96 @@ export function AppSidebar() {
     avatarUrl: currentUser?.avatarUrl ?? '',
   }
 
-  // ADR 0004：侧边栏菜单按当前用户权限投影与环境开关动态裁剪，空分组自动隐藏
-  const visibleGroups = sidebarData.navGroups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => {
-        if (item.devOnly && import.meta.env.PROD) {
-          return false
-        }
-        return evaluateUserPermission(currentUser, item.permission)
-      }),
-    }))
-    .filter((group) => group.items.length > 0)
-
-  // 分组展开方式：手风琴仅保留一个展开分组；多组模式允许同时展开
-  const href = useLocation({ select: (location) => location.href })
-  const activeGroupTitle =
-    visibleGroups.find((group) => group.items.some((item) => checkIsActive(href, item, true)))
-      ?.title ?? null
-  const groupTitlesKey = visibleGroups.map((group) => group.title).join('|')
+  const activeGroupId = activeGroup?.id ?? null
+  const groupIdsKey = visibleGroups.map((group) => group.id).join('|')
   const [openGroups, setOpenGroups] = useState<string[]>(() => {
     if (navMode === 'multiple') {
-      return visibleGroups.map((group) => group.title)
+      return visibleGroups.map((group) => group.id)
     }
-    return activeGroupTitle ? [activeGroupTitle] : []
+    return activeGroupId ? [activeGroupId] : []
   })
 
   useEffect(() => {
     if (navMode === 'multiple') {
-      setOpenGroups(visibleGroups.map((group) => group.title))
+      setOpenGroups(visibleGroups.map((group) => group.id))
     }
-  }, [navMode, groupTitlesKey])
+  }, [navMode, groupIdsKey])
 
   useEffect(() => {
-    if (navMode === 'accordion' && activeGroupTitle) {
-      setOpenGroups([activeGroupTitle])
+    if (navMode === 'accordion' && activeGroupId) {
+      setOpenGroups([activeGroupId])
     }
-  }, [navMode, activeGroupTitle])
+  }, [navMode, activeGroupId])
 
-  function handleGroupOpenChange(title: string, open: boolean) {
+  function handleGroupOpenChange(groupId: string, open: boolean) {
     setOpenGroups((previous) => {
       if (!open) {
-        return previous.filter((groupTitle) => groupTitle !== title)
+        return previous.filter((id) => id !== groupId)
       }
       if (navMode === 'accordion') {
-        return [title]
+        return [groupId]
       }
-      return previous.includes(title) ? previous : [...previous, title]
+      return previous.includes(groupId) ? previous : [...previous, groupId]
     })
   }
 
+  // 移动端无论何种 PC 布局，始终展示完整品牌头 + 全量分组 + 底部用户区
+  const renderFullGroups = isMobile || mode !== 'sub'
+  const showHeaderAndFooter = isMobile || showBrand
+  const isIconCollapsed = state === 'collapsed' && !isMobile
+
   return (
-    <Sidebar collapsible={collapsible} variant={variant}>
-      <SidebarHeader className="pb-1">
-        <AppTitle />
-      </SidebarHeader>
-      <SidebarSeparator />
+    <Sidebar
+      collapsible={collapsible}
+      variant={variant}
+      sidebarTheme={sidebarTheme}
+      topOffset={topOffset}
+      mobileOnly={mode === 'mobile-only'}
+    >
+      {showHeaderAndFooter ? (
+        <>
+          <SidebarHeader className="pb-1">
+            <AppTitle />
+          </SidebarHeader>
+          <SidebarSeparator />
+        </>
+      ) : null}
+
       <SidebarContent>
-        {visibleGroups.map((props) => (
-          <NavGroup
-            key={props.title}
-            {...props}
-            open={openGroups.includes(props.title)}
-            onOpenChange={(open) => handleGroupOpenChange(props.title, open)}
-          />
-        ))}
+        {renderFullGroups ? (
+          visibleGroups.map((group) => (
+            <NavGroup
+              key={group.id}
+              {...group}
+              open={openGroups.includes(group.id)}
+              onOpenChange={(open) => handleGroupOpenChange(group.id, open)}
+            />
+          ))
+        ) : activeGroup ? (
+          <SidebarGroup className="py-2">
+            <SidebarGroupLabel className="text-sidebar-foreground/65 h-8 text-xs font-medium tracking-wide">
+              <span className="truncate">{activeGroup.title}</span>
+            </SidebarGroupLabel>
+            <SidebarGroupContent>
+              <NavMenuItems
+                items={activeGroup.items}
+                href={href}
+                isIconCollapsed={isIconCollapsed}
+                indentTopLevel={false}
+              />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
       </SidebarContent>
-      <SidebarSeparator />
-      <SidebarFooter>
-        <NavUser user={navUser} />
-      </SidebarFooter>
+
+      {showHeaderAndFooter ? (
+        <>
+          <SidebarSeparator />
+          <SidebarFooter>
+            <NavUser user={navUser} />
+          </SidebarFooter>
+        </>
+      ) : null}
       <SidebarRail />
     </Sidebar>
   )

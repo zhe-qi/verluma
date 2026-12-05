@@ -13,6 +13,8 @@ import {
   ListDictItemsOutputSchema,
   ListDictTypesInputSchema,
   ListDictTypesOutputSchema,
+  MoveDictItemInputSchema,
+  MoveDictItemOutputSchema,
   UpdateDictItemInputSchema,
   UpdateDictTypeInputSchema,
 } from './schema.ts'
@@ -136,6 +138,22 @@ export const contract = {
       )
       .input(UpdateDictItemInputSchema)
       .output(DictItemSchema),
+    { resource: 'dict_item' },
+  ),
+
+  moveItem: audited(
+    adminProcedure('dict:write')
+      .errors(pickOrpcErrors(['OPTIMISTIC_LOCK_CONFLICT']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/dicts/{dictTypeId}/items/{id}/move',
+          summary: '在字典内将一项移到参照项之前或之后',
+          tags: ['字典管理'],
+        }),
+      )
+      .input(MoveDictItemInputSchema)
+      .output(MoveDictItemOutputSchema),
     { resource: 'dict_item' },
   ),
 

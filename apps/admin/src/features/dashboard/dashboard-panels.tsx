@@ -287,7 +287,7 @@ export function ActivityFeedCard({
 }) {
   return (
     <Card className="border-border flex h-full max-h-[360px] flex-col gap-0 py-0 shadow-none">
-      <div className="flex items-start justify-between gap-2 px-5 pt-5">
+      <div className="flex shrink-0 items-start justify-between gap-2 px-5 pt-5 pb-3">
         <div>
           <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
             {m.dashboard_recent_activity()}
@@ -301,7 +301,7 @@ export function ActivityFeedCard({
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-5 pb-5">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-2 pb-5">
         {activities.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-1.5 py-8 text-center">
             <span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-full">

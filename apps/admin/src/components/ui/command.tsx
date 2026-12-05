@@ -1,15 +1,10 @@
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useLayout } from '@/context/layout-provider'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { Command as CommandPrimitive } from 'cmdk'
-import { SearchIcon, CheckIcon } from 'lucide-react'
+import { SearchIcon } from 'lucide-react'
 import * as React from 'react'
 
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
@@ -17,7 +12,7 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        'flex min-h-0 flex-col overflow-hidden bg-popover text-popover-foreground',
+        'flex min-h-0 flex-col overflow-hidden text-popover-foreground outline-none',
         className,
       )}
       {...props}
@@ -30,30 +25,37 @@ function CommandDialog({
   description = m.ui_command_palette_description(),
   children,
   className,
-  showCloseButton = false,
   ...props
 }: Omit<React.ComponentProps<typeof Dialog>, 'children'> & {
   title?: string
   description?: string
   className?: string
-  showCloseButton?: boolean
   children: React.ReactNode
 }) {
+  const { settingsModalStyle } = useLayout()
   return (
     <Dialog {...props}>
-      <DialogContent
-        className={cn(
-          'top-[14dvh] flex max-h-[min(36rem,76dvh)] w-[calc(100%-2rem)] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl shadow-black/20 sm:max-w-2xl',
-          className,
-        )}
-        showCloseButton={showCloseButton}
-      >
-        <DialogHeader className="sr-only">
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        {children}
-      </DialogContent>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Backdrop
+          data-settings-style={settingsModalStyle}
+          className="lg-backdrop data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 fixed inset-0 z-50 duration-150"
+        />
+        <DialogPrimitive.Popup
+          data-settings-style={settingsModalStyle}
+          data-slot="command-dialog"
+          initialFocus={false}
+          className={cn(
+            'lg-window text-popover-foreground fixed inset-x-0 top-[8dvh] z-50 mx-auto flex max-h-[min(38rem,84dvh)] w-[min(42rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-2xl outline-none duration-150 sm:top-[14dvh] sm:max-h-[min(38rem,78dvh)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0',
+            className,
+          )}
+        >
+          <DialogHeader className="sr-only">
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>{description}</DialogDescription>
+          </DialogHeader>
+          {children}
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
     </Dialog>
   )
 }
@@ -65,21 +67,23 @@ function CommandInput({
   return (
     <div
       data-slot="command-input-wrapper"
-      className="border-border shrink-0 border-b px-4 py-3 sm:px-5 sm:py-3"
+      className="flex shrink-0 items-center gap-3 border-b border-(--lg-divider) px-4 py-4 sm:gap-4 sm:px-6 sm:py-5"
     >
-      <InputGroup className="border-border bg-muted/50 focus-within:border-ring/40 focus-within:bg-popover focus-within:ring-ring/15 h-11 rounded-xl focus-within:ring-2 sm:h-12">
-        <CommandPrimitive.Input
-          data-slot="command-input"
-          className={cn(
-            'min-w-0 flex-1 self-stretch pe-4 text-base outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
-            className,
-          )}
-          {...props}
-        />
-        <InputGroupAddon className="ps-4 pe-2">
-          <SearchIcon aria-hidden="true" className="size-4 shrink-0 sm:size-5" />
-        </InputGroupAddon>
-      </InputGroup>
+      <SearchIcon aria-hidden className="text-muted-foreground size-5 shrink-0" />
+      <CommandPrimitive.Input
+        data-slot="command-input"
+        className={cn(
+          'min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:text-lg',
+          className,
+        )}
+        {...props}
+      />
+      <DialogPrimitive.Close
+        aria-label={m.common_close()}
+        className="border-border text-muted-foreground hover:text-foreground focus-visible:ring-ring rounded-md border px-1.5 py-0.5 font-mono text-xs focus-visible:ring-2"
+      >
+        Esc
+      </DialogPrimitive.Close>
     </div>
   )
 }
@@ -118,7 +122,7 @@ function CommandGroup({
     <CommandPrimitive.Group
       data-slot="command-group"
       className={cn(
-        'overflow-hidden px-1 py-1.5 text-foreground **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:pb-1.5 **:[[cmdk-group-heading]]:text-sm **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground',
+        'overflow-hidden px-1 py-1.5 text-foreground **:[[cmdk-group-heading]]:px-3 **:[[cmdk-group-heading]]:pb-1.5 **:[[cmdk-group-heading]]:text-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground',
         className,
       )}
       {...props}
@@ -148,13 +152,12 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex min-h-11 cursor-default items-center gap-3 rounded-lg px-3 py-2 text-base outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:text-muted-foreground [&_svg:not([class*='size-'])]:size-5 data-[selected=true]:*:[svg]:text-accent-foreground",
+        "group/command-item relative flex min-h-10 cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:text-muted-foreground [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-accent-foreground",
         className,
       )}
       {...props}
     >
       {children}
-      <CheckIcon className="ms-auto opacity-0 group-has-data-[slot=command-shortcut]/command-item:hidden group-data-[checked=true]/command-item:opacity-100" />
     </CommandPrimitive.Item>
   )
 }

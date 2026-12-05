@@ -7,6 +7,7 @@ import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import {
   getListQueryState,
   ListPageShell,
+  ListPaginationBar,
   toPaginationState,
 } from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
@@ -25,14 +26,6 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
@@ -40,7 +33,7 @@ import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
-import { displayDictName, displayDictLabel } from '@/lib/preset-labels'
+import { displayDictLabel, displayDictName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
@@ -48,7 +41,7 @@ import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
@@ -60,6 +53,9 @@ import {
   type DictType,
 } from '@verluma/contract'
 
+import { DictItemsTable } from './dict-items-table'
+import { useDictItemRename } from './use-dict-item-rename'
+import { useDictTypeKeyboard } from './use-dict-type-keyboard'
 import { useDictWebMcp, type DictDraft } from './use-dict-webmcp'
 
 const dictFormSchema = CreateDictTypeInputSchema.pick({
@@ -109,12 +105,34 @@ export function DictsPage() {
     placeholderData: keepPreviousData,
   })
 
+  const [itemPage, setItemPage] = useState(1)
+  const itemRename = useDictItemRename()
   const itemsQuery = useQuery({
     ...orpc.dicts.listItems.queryOptions({
-      input: { dictTypeId: activeDict?.id ?? '', page: 1, pageSize: 50 },
+      input: { dictTypeId: activeDict?.id ?? '', page: itemPage, pageSize: 50 },
     }),
     enabled: Boolean(activeDict?.id),
+    select: (page) => {
+      if (!itemRename.labels.size) {
+        return page
+      }
+      return {
+        ...page,
+        items: page.items.map((item) => {
+          const label = itemRename.labels.get(item.id)
+          return label === undefined ? item : { ...item, label }
+        }),
+      }
+    },
   })
+
+  const itemPageCount = itemsQuery.data?.pagination.totalPages
+  useEffect(() => {
+    // 最后一页的末项被删除后，回到仍有数据的页码。
+    if (itemPageCount !== undefined && itemPage > Math.max(1, itemPageCount)) {
+      setItemPage(Math.max(1, itemPageCount))
+    }
+  }, [itemPage, itemPageCount])
 
   const dictForm = useForm({
     onSubmit: ({ value }) => saveDictMutation.mutate(value),
@@ -125,8 +143,14 @@ export function DictsPage() {
 
   const itemForm = useForm({
     onSubmit: ({ value }) => {
-      if (activeDict) {
-        saveItemMutation.mutate({ values: value, dictTypeId: activeDict.id, item: editingItem })
+      if (editingItem) {
+        if (itemRename.labels.has(editingItem.id)) {
+          return
+        }
+        itemRename.rename(editingItem, value.label)
+        resetItemForm()
+      } else if (activeDict) {
+        saveItemMutation.mutate({ values: value, dictTypeId: activeDict.id })
       }
     },
     validationLogic: revalidateLogic(),
@@ -179,6 +203,12 @@ export function DictsPage() {
     setDialogOpen(true)
   }
 
+  function openDictItems(dict: DictType) {
+    setItemPage(1)
+    resetItemForm()
+    dictDrawer.show(dict)
+  }
+
   const saveDictMutation = useMutation({
     mutationFn: (values: z.infer<typeof dictFormSchema>) => {
       if (editingDict) {
@@ -225,15 +255,10 @@ export function DictsPage() {
     mutationFn: ({
       values,
       dictTypeId,
-      item,
     }: {
       values: z.infer<typeof dictItemSchema>
       dictTypeId: string
-      item: DictItem | null
     }) => {
-      if (item) {
-        return orpcClient.dicts.updateItem({ id: item.id, label: values.label })
-      }
       return orpcClient.dicts.createItem({
         dictTypeId,
         value: values.value,
@@ -243,8 +268,8 @@ export function DictsPage() {
         isDefault: false,
       })
     },
-    onSuccess: (saved, { item }) => {
-      toast.success(item ? m.dicts_item_updated() : m.dicts_item_added())
+    onSuccess: (saved) => {
+      toast.success(m.dicts_item_added())
       resetItemForm()
       invalidateDictItems(saved.dictTypeId, saved.dictCode)
     },
@@ -308,10 +333,7 @@ export function DictsPage() {
           <RowAction
             label={m.dicts_items()}
             icon={ListTree}
-            onClick={() => {
-              resetItemForm()
-              dictDrawer.show(row.original)
-            }}
+            onClick={() => openDictItems(row.original)}
           />
           <Can permission="dict:write">
             <RowAction
@@ -333,10 +355,31 @@ export function DictsPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const table = useTable({
+    features: adminTableFeatures,
+    data: items,
+    columns,
+    getRowId: (dict) => dict.id,
+  })
+  const dictKeyboard = useDictTypeKeyboard({
+    dicts: items,
+    rowsReady: !listQuery.isPlaceholderData && !listQuery.isError,
+    blocked:
+      dialogOpen ||
+      Boolean(deletingDict || activeDict || deletingItem) ||
+      saveDictMutation.isPending,
+    onCreate: openCreateDialog,
+    onOpenItems: openDictItems,
+    onEdit: openEditDialog,
+  })
+
+  function filterDicts(value: string) {
+    dictKeyboard.clearSelection()
+    changeKeyword(value)
+  }
 
   useDictWebMcp({
-    onFilter: changeKeyword,
+    onFilter: filterDicts,
     onDraft: (draft) => {
       if (dialogOpen || deletingDict || deletingItem || saveDictMutation.isPending) {
         throw new Error(m.dicts_draft_busy())
@@ -350,7 +393,7 @@ export function DictsPage() {
       <ListPageShell
         actions={
           <Can permission="dict:write">
-            <Button onClick={() => openCreateDialog()}>
+            <Button aria-keyshortcuts="C" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               {m.dicts_create()}
             </Button>
@@ -359,7 +402,7 @@ export function DictsPage() {
         filters={
           <TableSearchInput
             value={keyword}
-            onChange={changeKeyword}
+            onChange={filterDicts}
             placeholder={m.dicts_search_placeholder()}
           />
         }
@@ -367,11 +410,17 @@ export function DictsPage() {
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
+          (page) => {
+            dictKeyboard.clearSelection()
+            listPagination.setPage(page)
+          },
+          (size) => {
+            dictKeyboard.clearSelection()
+            listPagination.handlePageSizeChange(size)
+          },
         )}
       >
-        <DataTable table={table} />
+        <DataTable table={table} getRowProps={dictKeyboard.getRowProps} />
       </ListPageShell>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -581,69 +630,50 @@ export function DictsPage() {
                     {m.dicts_cancel()}
                   </Button>
                 )}
-                <Button type="submit" disabled={saveItemMutation.isPending}>
+                <Button
+                  type="submit"
+                  disabled={
+                    saveItemMutation.isPending ||
+                    Boolean(editingItem && itemRename.labels.has(editingItem.id))
+                  }
+                >
                   {editingItem ? m.dicts_save_label() : m.dicts_add()}
                 </Button>
               </div>
             </form>
           </Can>
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{m.dicts_value_label()}</TableHead>
-                <TableHead className="min-w-40">{m.dicts_label_label()}</TableHead>
-                <TableHead className="text-end">{m.dicts_col_sort()}</TableHead>
-                <TableHead className="text-end">{m.dicts_col_actions()}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(itemsQuery.data?.items ?? []).length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground h-24 text-center text-xs">
-                    {m.dicts_items_empty()}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                (itemsQuery.data?.items ?? []).map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell className="font-mono text-xs">{item.value}</TableCell>
-                    <TableCell>{displayDictLabel(item.dictCode, item.value, item.label)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{item.sortOrder}</TableCell>
-                    <TableCell className="text-end">
-                      <Can permission="dict:write">
-                        <RowActions>
-                          <RowAction
-                            label={m.dicts_edit_item()}
-                            icon={Pencil}
-                            disabled={saveItemMutation.isPending}
-                            onClick={() => {
-                              setEditingItem(item)
-                              itemForm.reset(
-                                { value: item.value, label: item.label },
-                                { keepDefaultValues: true },
-                              )
-                            }}
-                          />
-                          <Separator orientation="vertical" className="mx-0.5 h-4" />
-                          <RowAction
-                            label={m.dicts_delete_item()}
-                            icon={Trash2}
-                            tone="destructive"
-                            onClick={() => setDeletingItem(item)}
-                          />
-                        </RowActions>
-                      </Can>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
+          {activeDict && (
+            <DictItemsTable
+              key={activeDict.id}
+              dictTypeId={activeDict.id}
+              dictCode={activeDict.code}
+              items={itemsQuery.data?.items ?? EMPTY_ARRAY}
+              editDisabled={saveItemMutation.isPending}
+              onEdit={(item) => {
+                setEditingItem(item)
+                itemForm.reset(
+                  { value: item.value, label: item.label },
+                  { keepDefaultValues: true },
+                )
+              }}
+              onDelete={setDeletingItem}
+            />
+          )}
 
-          <div className="text-muted-foreground flex items-center gap-1 px-4 pt-1 pb-3 text-xs">
-            {m.dicts_items_total({ count: itemsQuery.data?.pagination.total ?? 0 })}
-          </div>
+          {itemPageCount !== undefined && itemPageCount > 1 ? (
+            <ListPaginationBar
+              isCardScroll={false}
+              pagination={toPaginationState(itemsQuery.data?.pagination, itemPage, (page) => {
+                resetItemForm()
+                setItemPage(page)
+              })}
+            />
+          ) : (
+            <div className="text-muted-foreground flex items-center gap-1 px-4 pt-1 pb-3 text-xs">
+              {m.dicts_items_total({ count: itemsQuery.data?.pagination.total ?? 0 })}
+            </div>
+          )}
         </div>
       </DetailDrawerShell>
 

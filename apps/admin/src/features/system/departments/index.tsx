@@ -53,6 +53,8 @@ import {
   type ListDepartmentsInput,
 } from '@verluma/contract'
 
+import { useDepartmentTreeKeyboard } from './use-department-tree-keyboard'
+
 const ROOT_PARENT_VALUE = '__root__'
 const NONE_LEADER_VALUE = '__none__'
 
@@ -164,6 +166,9 @@ export function DepartmentsPage() {
   )
 
   function changeKeyword(value: string) {
+    if (value.trim() !== searchKeyword) {
+      treeKeyboard.clearSelection()
+    }
     setKeyword(value)
     if (Boolean(value.trim()) !== isSearching) {
       setExpanded({})
@@ -172,6 +177,10 @@ export function DepartmentsPage() {
   }
 
   function toggleBranch(row: AdminRow<DepartmentNode>) {
+    if (isSearching) {
+      row.toggleExpanded()
+      return
+    }
     setExpanded((current) => {
       if (!current[row.id]) {
         return { ...current, [row.id]: true }
@@ -309,9 +318,10 @@ export function DepartmentsPage() {
 
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.departments.remove({ id }),
-    onSuccess: () => {
+    onSuccess: (_result, id) => {
       toast.success(m.departments_deleted())
       setDeletingDept(null)
+      treeKeyboard.clearSelection(id)
       invalidateDepartmentLists()
     },
     onError: (err) => applyServerError(err),
@@ -336,7 +346,7 @@ export function DepartmentsPage() {
                 className="text-muted-foreground"
                 aria-label={row.getIsExpanded() ? m.departments_collapse() : m.departments_expand()}
                 aria-expanded={row.getIsExpanded()}
-                onClick={isSearching ? row.getToggleExpandedHandler() : () => toggleBranch(row)}
+                onClick={() => toggleBranch(row)}
               >
                 {row.getIsExpanded() ? <ChevronDown /> : <ChevronRight />}
               </Button>
@@ -444,6 +454,16 @@ export function DepartmentsPage() {
     state: { expanded: isSearching ? searchExpanded : expanded },
     onExpandedChange: setSearchExpanded,
   })
+  const listError = listQuery.isError && !(isSearching && searchQuery.isFetchNextPageError)
+  const treeKeyboard = useDepartmentTreeKeyboard({
+    table,
+    rowsReady: !listQuery.isPending && !listError,
+    blocked:
+      dialogOpen || Boolean(deletingDept) || saveMutation.isPending || removeMutation.isPending,
+    onToggle: toggleBranch,
+    onCreateChild: openCreateDialog,
+    onEdit: openEditDialog,
+  })
 
   const parentDepartments = parentDepartmentsQuery.data?.items ?? EMPTY_ARRAY
   const parentNameById = new Map(
@@ -492,9 +512,9 @@ export function DepartmentsPage() {
           />
         }
         {...getListQueryState(listQuery, treeData.length)}
-        isError={listQuery.isError && !(isSearching && searchQuery.isFetchNextPageError)}
+        isError={listError}
       >
-        <DataTable table={table} />
+        <DataTable table={table} getRowProps={treeKeyboard.getRowProps} />
         {isSearching && searchQuery.hasNextPage && (
           <Button
             variant="outline"

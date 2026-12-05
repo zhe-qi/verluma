@@ -14,17 +14,23 @@ import {
   PaginationPrevious,
 } from '@/components/ui/pagination'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Skeleton } from '@/components/ui/skeleton'
 import { useLayout } from '@/context/layout-provider'
+import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { type UseQueryResult } from '@tanstack/react-query'
-import { AlertCircle, Inbox, ListFilter, RefreshCw, X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { AlertCircle, ChevronDownIcon, Inbox, ListFilter, RefreshCw, X } from 'lucide-react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 
 import { type OffsetPaginationMeta } from '@verluma/contract/pagination'
 
-export type ListPaginationState = Pick<OffsetPaginationMeta, 'page' | 'pageSize' | 'total'> & {
+const DEFAULT_PAGE_SIZE = 20
+
+export interface ListPaginationState {
+  readonly page: number
+  readonly pageSize: number
+  /** 首屏数据尚未返回时为 `undefined`，卡片铺满模式下用于展示禁用的分页占位栏。 */
+  readonly total: number | undefined
   readonly onPageChange: (nextPage: number) => void
   readonly onPageSizeChange?: (nextPageSize: number) => void
 }
@@ -36,6 +42,35 @@ interface ListFilterChip {
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
+
+interface ListLoadingState {
+  readonly isLoading: boolean
+  readonly isCardScroll: boolean
+}
+
+const DEFAULT_LIST_LOADING_STATE: ListLoadingState = {
+  isLoading: false,
+  isCardScroll: false,
+}
+
+const ListLoadingContext = createContext<ListLoadingState>(DEFAULT_LIST_LOADING_STATE)
+
+export function useListLoading(): ListLoadingState {
+  return useContext(ListLoadingContext)
+}
+
+/** 贴合表头底边的极细微光进度条，用于列表首屏数据与 chunk 加载态。 */
+export function TableLoadingIndicator() {
+  return (
+    <div
+      role="status"
+      aria-label={m.list_loading()}
+      className="table-loading-track relative h-0.5 w-full overflow-hidden"
+    >
+      <div className="table-loading-shimmer h-full w-2/5" />
+    </div>
+  )
+}
 
 /** 后台刷新时继续展示已有行，空态由页面实际显示的行数决定。 */
 export function getListQueryState(
@@ -53,7 +88,8 @@ export function getListQueryState(
 
 /**
  * 将 oRPC 列表响应的 `pagination` 元数据收敛为 `ListPageShell` 分页入参：
- * - `pagination` 尚未加载（`undefined`）时返回 `undefined`，保留骨架的判空语义；
+ * - `pagination` 尚未加载（`undefined`）时仍返回 `total: undefined` 的待就绪分页对象，
+ *   让卡片铺满模式在首屏加载期间即可固定渲染底部分页栏，避免数据返回后底边跳动；
  * - 当前页码由列表页本地状态 `page` 提供，避免与后端元数据产生双源。
  */
 export function toPaginationState(
@@ -61,14 +97,11 @@ export function toPaginationState(
   page: number,
   onPageChange: (nextPage: number) => void,
   onPageSizeChange?: (nextPageSize: number) => void,
-): ListPaginationState | undefined {
-  if (!pagination) {
-    return undefined
-  }
+): ListPaginationState {
   return {
     page,
-    pageSize: pagination.pageSize,
-    total: pagination.total,
+    pageSize: pagination?.pageSize ?? DEFAULT_PAGE_SIZE,
+    total: pagination?.total,
     onPageChange,
     onPageSizeChange,
   }
@@ -99,30 +132,157 @@ function buildPageItems(current: number, totalPages: number): PageItem[] {
   return items
 }
 
-// 行数与默认每页 10 条对齐，并预留底部分页高度，保证骨架到真实内容切换时卡片不跳动
-const SKELETON_ROWS = 10
+interface ListPaginationBarProps {
+  readonly isCardScroll: boolean
+  readonly pagination: Pick<
+    ListPaginationState,
+    'page' | 'pageSize' | 'total' | 'onPageChange' | 'onPageSizeChange'
+  >
+  readonly pending?: boolean
+}
 
-function TableSkeleton() {
+/**
+ * 列表与路由加载占位共用的分页栏。窄卡片仅在数据有多页时显示翻页控件。
+ */
+export function ListPaginationBar({
+  isCardScroll,
+  pagination,
+  pending = false,
+}: ListPaginationBarProps) {
+  const total = pagination.total ?? 0
+  const totalPages = pending ? 1 : Math.max(1, Math.ceil(total / Math.max(1, pagination.pageSize)))
+  const pageItems: PageItem[] = pending ? [1] : buildPageItems(pagination.page, totalPages)
+  const rangeStart = !pending && total > 0 ? (pagination.page - 1) * pagination.pageSize + 1 : 0
+  const rangeEnd = !pending ? Math.min(total, pagination.page * pagination.pageSize) : 0
+
   return (
-    <div data-testid="list-skeleton" role="status" aria-label={m.list_loading()}>
-      <div className="bg-muted/40 flex h-10 items-center gap-6 border-b px-4">
-        <Skeleton className="h-3 w-24" />
-        <Skeleton className="hidden h-3 w-32 sm:block" />
-        <Skeleton className="hidden h-3 w-20 sm:block" />
-        <Skeleton className="ms-auto h-3 w-16" />
-      </div>
-      {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-        <div key={index} className="flex h-12 items-center gap-6 border-b px-4 last:border-0">
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-3.5 w-40" />
-          <Skeleton className="hidden h-3.5 w-24 sm:block" />
-          <Skeleton className="hidden h-3.5 w-20 sm:block" />
-          <Skeleton className="ms-auto h-3.5 w-16" />
+    <div
+      className={cn(
+        '@container/pagination',
+        isCardScroll && 'border-border shrink-0 border-t',
+        pending && 'pointer-events-none select-none',
+      )}
+      aria-disabled={pending || undefined}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
+        <div
+          className={cn(
+            'text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 text-xs @3xl/pagination:mr-auto',
+            pending && 'opacity-60',
+          )}
+        >
+          <span className="tabular-nums">
+            {m.list_pagination_total({ total: pending ? '—' : total })}
+          </span>
+          {!pending ? (
+            <span className="hidden tabular-nums @3xl/pagination:inline">
+              {m.list_pagination_range({ start: rangeStart, end: rangeEnd })}
+            </span>
+          ) : null}
         </div>
-      ))}
-      <div className="flex h-[57px] items-center justify-between gap-4 px-4">
-        <Skeleton className="h-3 w-40" />
-        <Skeleton className="h-7 w-56" />
+
+        {pagination.onPageSizeChange ? (
+          <div
+            className={cn(
+              'text-muted-foreground flex items-center gap-2 text-xs',
+              pending && 'opacity-60',
+            )}
+          >
+            <span>{m.list_pagination_per_page()}</span>
+            {pending ? (
+              <button
+                type="button"
+                disabled
+                aria-label={m.list_pagination_page_size()}
+                className="border-input dark:bg-input/30 flex h-7 w-[4.25rem] items-center justify-between gap-1.5 rounded-[min(var(--radius-md),10px)] border bg-transparent py-2 ps-2.5 pe-2 text-sm whitespace-nowrap tabular-nums select-none disabled:cursor-not-allowed disabled:opacity-50 @max-3xl/pagination:h-9"
+              >
+                <span className="line-clamp-1 flex-1 text-start">{pagination.pageSize}</span>
+                <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
+              </button>
+            ) : (
+              <Combobox
+                value={String(pagination.pageSize)}
+                onValueChange={(nextValue) => {
+                  pagination.onPageSizeChange?.(Number(nextValue))
+                }}
+                options={PAGE_SIZE_OPTIONS.map((size) => ({
+                  value: String(size),
+                  label: String(size),
+                }))}
+                size="sm"
+                className="w-[4.25rem] tabular-nums @max-3xl/pagination:data-[size=sm]:h-9"
+                aria-label={m.list_pagination_page_size()}
+                emptyMessage={m.list_pagination_page_size_empty()}
+              />
+            )}
+            <span>{m.list_pagination_rows_unit()}</span>
+          </div>
+        ) : null}
+
+        <Pagination
+          className={cn(
+            'mx-0 basis-full @3xl/pagination:w-auto @3xl/pagination:basis-auto',
+            totalPages === 1 && 'hidden @3xl/pagination:flex',
+            pending && 'opacity-60',
+          )}
+        >
+          <PaginationContent>
+            <PaginationItem className="hidden @3xl/pagination:list-item">
+              <PaginationFirst
+                disabled={pending || pagination.page <= 1}
+                onClick={() => pagination.onPageChange(1)}
+              />
+            </PaginationItem>
+            <PaginationItem>
+              <PaginationPrevious
+                className="@max-3xl/pagination:size-10 @max-3xl/pagination:[&>span]:sr-only"
+                disabled={pending || pagination.page <= 1}
+                onClick={() => pagination.onPageChange(pagination.page - 1)}
+              />
+            </PaginationItem>
+            <PaginationItem
+              className="px-2 text-sm tabular-nums @3xl/pagination:hidden"
+              aria-current="page"
+            >
+              {m.list_pagination_page_position({ page: pagination.page, totalPages })}
+            </PaginationItem>
+            {pageItems.map((item, index) =>
+              typeof item === 'number' ? (
+                <PaginationItem key={`page-${item}`} className="hidden @3xl/pagination:list-item">
+                  <PaginationLink
+                    className="tabular-nums"
+                    isActive={item === pagination.page}
+                    disabled={pending}
+                    aria-label={m.list_pagination_page_named({ page: item })}
+                    onClick={() => pagination.onPageChange(item)}
+                  >
+                    {item}
+                  </PaginationLink>
+                </PaginationItem>
+              ) : (
+                <PaginationItem
+                  key={`ellipsis-${index}`}
+                  className="hidden @3xl/pagination:list-item"
+                >
+                  <PaginationEllipsis />
+                </PaginationItem>
+              ),
+            )}
+            <PaginationItem>
+              <PaginationNext
+                className="@max-3xl/pagination:size-10 @max-3xl/pagination:[&>span]:sr-only"
+                disabled={pending || pagination.page >= totalPages}
+                onClick={() => pagination.onPageChange(pagination.page + 1)}
+              />
+            </PaginationItem>
+            <PaginationItem className="hidden @3xl/pagination:list-item">
+              <PaginationLast
+                disabled={pending || pagination.page >= totalPages}
+                onClick={() => pagination.onPageChange(totalPages)}
+              />
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
       </div>
     </div>
   )
@@ -173,17 +333,21 @@ export function ListPageShell({
   const isCardScroll = tableScrollMode === 'card'
   const [filterPanelOpen, setFilterPanelOpen] = useState(false)
 
+  // 首屏无数据加载期接入顶部导航进度条，与路由 chunk 加载无缝衔接；
+  // 切换标签页（React 19 <Activity mode="hidden">）时自动清理计数。
+  useEffect(() => {
+    if (!isLoading) {
+      return
+    }
+    beginRouteProgress()
+    return () => endRouteProgress()
+  }, [isLoading])
+
   const hasToolbar = Boolean(filters || actions || filterPanel)
-  const totalPages = pagination
-    ? Math.max(1, Math.ceil(pagination.total / Math.max(1, pagination.pageSize)))
-    : 1
-  const pageItems = pagination ? buildPageItems(pagination.page, totalPages) : []
-  const rangeStart =
-    pagination && pagination.total > 0 ? (pagination.page - 1) * pagination.pageSize + 1 : 0
-  const rangeEnd = pagination
-    ? Math.min(pagination.total, pagination.page * pagination.pageSize)
-    : 0
-  const showFooter = Boolean(pagination && pagination.total > 0 && !isLoading && !isError)
+  const showLoadingFooter = Boolean(isLoading && isCardScroll && pagination)
+  const showFooter = Boolean(
+    pagination && pagination.total !== undefined && pagination.total > 0 && !isLoading && !isError,
+  )
   const hasChips = Boolean(filterChips && filterChips.length > 0)
 
   return (
@@ -288,9 +452,7 @@ export function ListPageShell({
               isCardScroll && 'min-h-0 flex-1 overflow-auto',
             )}
           >
-            {isLoading ? (
-              <TableSkeleton />
-            ) : isError ? (
+            {isError ? (
               <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
                 <div className="border-destructive/30 bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-full border">
                   <AlertCircle className="size-5" />
@@ -317,106 +479,25 @@ export function ListPageShell({
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div
-                aria-busy={isRefreshing || undefined}
-                className={cn(
-                  // 保留上一次数据并轻量降透明度；延迟 300ms 生效，快速请求不会产生闪烁
-                  isRefreshing &&
-                    'pointer-events-none opacity-60 transition-opacity duration-200 delay-300',
-                )}
-              >
-                {children}
-              </div>
+              <ListLoadingContext value={{ isLoading, isCardScroll }}>
+                <div
+                  aria-busy={isLoading || isRefreshing || undefined}
+                  className={cn(
+                    // 保留上一次数据并轻量降透明度；延迟 300ms 生效，快速请求不会产生闪烁
+                    isRefreshing &&
+                      'pointer-events-none opacity-60 transition-opacity duration-200 delay-300',
+                  )}
+                >
+                  {children}
+                </div>
+              </ListLoadingContext>
             )}
           </div>
 
-          {showFooter && pagination ? (
-            <div
-              className={cn(
-                'flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between',
-                isCardScroll && 'border-border shrink-0 border-t',
-              )}
-            >
-              <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-                <span className="tabular-nums">
-                  {m.list_pagination_total({ total: pagination.total })}
-                </span>
-                <span className="tabular-nums">
-                  {m.list_pagination_range({ start: rangeStart, end: rangeEnd })}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 sm:justify-end">
-                {pagination.onPageSizeChange ? (
-                  <div className="text-muted-foreground flex items-center gap-2 text-xs">
-                    <span>{m.list_pagination_per_page()}</span>
-                    <Combobox
-                      value={String(pagination.pageSize)}
-                      onValueChange={(nextValue) => {
-                        pagination.onPageSizeChange?.(Number(nextValue))
-                      }}
-                      options={PAGE_SIZE_OPTIONS.map((size) => ({
-                        value: String(size),
-                        label: String(size),
-                      }))}
-                      size="sm"
-                      className="w-[4.25rem]"
-                      aria-label={m.list_pagination_page_size()}
-                      emptyMessage={m.list_pagination_page_size_empty()}
-                    />
-                    <span>{m.list_pagination_rows_unit()}</span>
-                  </div>
-                ) : null}
-
-                <Pagination className="mx-0 w-auto justify-start sm:justify-end">
-                  <PaginationContent>
-                    <PaginationItem>
-                      <PaginationFirst
-                        disabled={pagination.page <= 1}
-                        onClick={() => pagination.onPageChange(1)}
-                        className="hidden sm:inline-flex"
-                      />
-                    </PaginationItem>
-                    <PaginationItem>
-                      <PaginationPrevious
-                        disabled={pagination.page <= 1}
-                        onClick={() => pagination.onPageChange(pagination.page - 1)}
-                      />
-                    </PaginationItem>
-                    {pageItems.map((item, index) =>
-                      typeof item === 'number' ? (
-                        <PaginationItem key={`page-${item}`}>
-                          <PaginationLink
-                            isActive={item === pagination.page}
-                            aria-label={m.list_pagination_page_named({ page: item })}
-                            onClick={() => pagination.onPageChange(item)}
-                          >
-                            {item}
-                          </PaginationLink>
-                        </PaginationItem>
-                      ) : (
-                        <PaginationItem key={`ellipsis-${index}`}>
-                          <PaginationEllipsis />
-                        </PaginationItem>
-                      ),
-                    )}
-                    <PaginationItem>
-                      <PaginationNext
-                        disabled={pagination.page >= totalPages}
-                        onClick={() => pagination.onPageChange(pagination.page + 1)}
-                      />
-                    </PaginationItem>
-                    <PaginationItem>
-                      <PaginationLast
-                        disabled={pagination.page >= totalPages}
-                        onClick={() => pagination.onPageChange(totalPages)}
-                        className="hidden sm:inline-flex"
-                      />
-                    </PaginationItem>
-                  </PaginationContent>
-                </Pagination>
-              </div>
-            </div>
+          {showLoadingFooter && pagination ? (
+            <ListPaginationBar isCardScroll={isCardScroll} pagination={pagination} pending />
+          ) : showFooter && pagination ? (
+            <ListPaginationBar isCardScroll={isCardScroll} pagination={pagination} />
           ) : null}
         </div>
       </Main>

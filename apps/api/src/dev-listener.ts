@@ -31,9 +31,12 @@ export async function listenDevApi(
             ? '::1'
             : address.address
       const origin = `http://${ip.includes(':') ? `[${ip}]` : ip}:${port}`
-      // Windows 允许通配监听与具体回环监听共用端口。持续占有代理实际拨号的地址，
+      // Windows 和 macOS 允许通配监听与具体回环监听共用端口。持续占有代理实际拨号的地址，
       // 既能发现已存在的冲突，也能阻止后启动的服务接走管理台请求。
-      if (process.platform === 'win32' && ip !== address.address) {
+      if (
+        (process.platform === 'win32' || process.platform === 'darwin') &&
+        ip !== address.address
+      ) {
         loopback.listen(port, ip)
         await once(loopback, 'listening')
       }

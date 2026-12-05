@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useLayout } from '@/context/layout-provider'
 import { authClient } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -52,6 +53,7 @@ interface TwoFactorEnableDialogProps {
 
 export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDialogProps) {
   const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { settingsModalStyle } = useLayout()
   const queryClient = useQueryClient()
   const [step, setStep] = useState<'password' | 'verify'>('password')
   const [isLoading, setIsLoading] = useState(false)
@@ -146,7 +148,7 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_enable_2fa()}</DialogTitle>
           <DialogDescription>
@@ -303,6 +305,7 @@ interface TwoFactorDisableDialogProps {
 
 export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableDialogProps) {
   const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { settingsModalStyle } = useLayout()
   const queryClient = useQueryClient()
   const [isLoading, setIsLoading] = useState(false)
 
@@ -336,7 +339,7 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_disable_2fa()}</DialogTitle>
           <DialogDescription>{m.settings_disable_2fa_description()}</DialogDescription>

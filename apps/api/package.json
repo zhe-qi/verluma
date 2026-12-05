@@ -65,6 +65,7 @@
     "@verluma/contract": "workspace:*",
     "@verluma/db": "workspace:*",
     "@verluma/runtime": "workspace:*",
+    "@verluma/watermark-wasm": "workspace:*",
     "better-auth": "catalog:",
     "content-disposition": "catalog:",
     "csv-parse": "catalog:",

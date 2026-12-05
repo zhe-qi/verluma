@@ -8,6 +8,13 @@ import type {
 
 export type MockRole = 'admin' | 'member'
 
+export const mockWatermark = {
+  traceCode: 'WM-23456789',
+  payloadId: 1,
+  issuedAt: '2026-11-25T00:00:00Z',
+  blindTile: null,
+}
+
 const ADMIN_PROFILE = {
   user: {
     id: '0195b4e2-0000-7000-8000-000000000201',
@@ -26,6 +33,8 @@ const ADMIN_PROFILE = {
   dataScope: 'ALL',
   roles: ['super_admin'],
   permissions: [
+    'department:read',
+    'department:write',
     'dict:read',
     'dict:write',
     'param:read',
@@ -33,11 +42,12 @@ const ADMIN_PROFILE = {
     'session:read',
     'audit:read',
     'ops:read',
+    'user:read',
   ],
   isSuperAdmin: true,
 }
 
-const MEMBER_PROFILE = {
+export const MEMBER_PROFILE = {
   user: {
     id: '0195b4e2-0000-7000-8000-000000000202',
     email: 'member@verluma.dev',
@@ -319,6 +329,16 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
 
     if (path === 'auth/me') {
       await ok(currentRole === 'member' ? MEMBER_PROFILE : ADMIN_PROFILE)
+      return
+    }
+
+    if (path === 'watermarks/issue') {
+      await ok(mockWatermark)
+      return
+    }
+
+    if (path === 'watermarks/reportTamper') {
+      await ok({ accepted: true, throttled: false })
       return
     }
 

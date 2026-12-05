@@ -48,7 +48,6 @@ const rootFiles = new Set([
   'stryker.config.mjs',
   'tsconfig.base.json',
   'tsconfig.json',
-  'turbo.json',
   'vitest.config.ts',
 ])
 const exclusivePaths = [
@@ -133,10 +132,9 @@ function gitFiles(args) {
 }
 
 async function sourceFiles() {
-  // 允许在工作树试生成新切片、Turbo 任务配置和管理台翻译，其他未跟踪配置、图片和数据文件不进入模板。
+  // 允许在工作树试生成新切片和管理台翻译，其他未跟踪配置、图片和数据文件不进入模板。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
-      file === 'turbo.json' ||
       file === '.github/workflows/ci.yml' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||

@@ -79,5 +79,5 @@ test('等待安全校验和登录响应时显示对应状态', async ({ page }) 
     captcha.resolve()
     signIn.resolve()
   }
-  await expect(page.getByRole('heading', { name: '概览看板' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
 })
