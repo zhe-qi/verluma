@@ -3,6 +3,7 @@ import { ForceChangePasswordDialog } from '@/features/auth/force-change-password
 import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
 import { useAuthStore } from '@/stores/auth-store'
+import { useTabsStore } from '@/stores/tabs-store'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 function AuthenticatedRouteComponent() {
@@ -36,6 +37,7 @@ export const Route = createFileRoute('/_authenticated')({
         }),
       )
       auth.setProfile(me)
+      useTabsStore.getState().restore(location.pathname)
     } catch (error) {
       if (getRequestErrorStatus(error) === 401) {
         throw redirect({

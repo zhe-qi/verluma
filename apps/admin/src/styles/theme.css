@@ -52,6 +52,39 @@
   --header-active-foreground: var(--sidebar-active-foreground);
 }
 
+:root.light[data-light-background='white'] {
+  --background: #ffffff;
+  --card: var(--background);
+  --popover: var(--background);
+  --sidebar: var(--background);
+  --secondary: oklch(0.962 0 0);
+  --muted: oklch(0.958 0 0);
+  --accent: oklch(0.952 0 0);
+  --border: oklch(0.915 0 0);
+  --input: var(--border);
+  --sidebar-border: var(--border);
+}
+
+:root.light[data-light-background='mist'] {
+  --background: #eff5fc;
+}
+
+:root.light[data-light-background='warm'] {
+  --background: #faf4e8;
+}
+
+:root.light:is([data-light-background='mist'], [data-light-background='warm']) {
+  --card: color-mix(in srgb, var(--background) 48%, white);
+  --popover: color-mix(in srgb, var(--background) 28%, white);
+  --sidebar: color-mix(in srgb, var(--background) 97%, var(--foreground));
+  --secondary: color-mix(in srgb, var(--background) 95%, var(--foreground));
+  --muted: color-mix(in srgb, var(--background) 94%, var(--foreground));
+  --accent: color-mix(in srgb, var(--background) 92%, var(--foreground));
+  --border: color-mix(in srgb, var(--background) 86%, var(--foreground));
+  --input: var(--border);
+  --sidebar-border: var(--border);
+}
+
 .dark {
   --background: oklch(0.1822 0 0);
   --foreground: oklch(0.91973 0.00403 286.32);
@@ -124,8 +157,36 @@
 }
 
 .dark[data-dark-background='custom'] {
-  --background: var(--custom-dark-background);
-  --foreground: var(--custom-dark-ink, white);
+  --custom-background: var(--custom-dark-background);
+  --custom-ink: var(--custom-dark-ink, white);
+}
+
+:root.light[data-light-background='custom'] {
+  --custom-background: var(--custom-light-background);
+  --custom-ink: var(--custom-light-ink, black);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-accent-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+}
+
+:root:where(.light[data-dark-light-background]) {
+  --primary: oklch(0.955 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --ring: var(--primary);
+  --chart-1: oklch(0.95 0 0);
+  --chart-2: oklch(0.82 0 0);
+  --chart-3: oklch(0.68 0 0);
+  --chart-4: oklch(0.54 0 0);
+  --chart-5: oklch(0.4 0 0);
+}
+
+.dark[data-dark-background='custom'],
+:root.light[data-light-background='custom'] {
+  --background: var(--custom-background);
+  --foreground: var(--custom-ink);
   --card: color-mix(in srgb, var(--background) 97%, var(--foreground));
   --popover: color-mix(in srgb, var(--background) 94%, var(--foreground));
   --sidebar: color-mix(in srgb, var(--background) 98%, var(--foreground));
@@ -155,7 +216,8 @@
   --destructive-foreground: light-dark(white, black);
 }
 
-:root.dark[data-color-vision]:not([data-light-custom-background]) {
+:root.dark[data-color-vision]:not([data-light-custom-background]),
+:root.light[data-color-vision][data-dark-light-background] {
   color-scheme: dark;
 }
 
@@ -242,6 +304,26 @@
   --border: oklch(1 0 0 / 12%);
   --input: oklch(1 0 0 / 16%);
   --ring: var(--surface-dark-primary);
+}
+
+/* 从当前表面的前景色取色，自定义背景反转明暗时边框仍然可见。 */
+:root:is(.light, .dark)[data-increased-contrast],
+:root[data-increased-contrast] [data-header-theme='dark'] {
+  --muted-foreground: var(--foreground);
+  --border: color-mix(in srgb, var(--foreground) 75%, var(--background));
+  --input: var(--border);
+  --header-border: color-mix(in srgb, var(--header-foreground) 75%, var(--header));
+}
+
+:root:is(.light, .dark)[data-increased-contrast],
+:root[data-increased-contrast] [data-sidebar-theme='dark'] {
+  --sidebar-border: color-mix(in srgb, var(--sidebar-foreground) 75%, var(--sidebar));
+}
+
+:root[data-increased-contrast] [data-sidebar-theme='dark'] {
+  --muted-foreground: var(--sidebar-foreground);
+  --border: var(--sidebar-border);
+  --input: var(--sidebar-border);
 }
 
 /* 内嵌侧栏模式启用深色侧栏时，仅在桌面端让外壳与 body 露出边距同为深色底，避免污染移动端整页背景 */

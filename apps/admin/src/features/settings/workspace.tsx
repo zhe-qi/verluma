@@ -198,7 +198,7 @@ export function SettingsWorkspace({
               <p className="text-foreground truncate text-sm leading-tight font-medium">
                 {account.name}
               </p>
-              <p className="text-muted-foreground mt-0.5 truncate text-[11px] leading-tight">
+              <p className="text-muted-foreground mt-0.5 truncate text-[0.6875rem] leading-tight">
                 {account.subtitle}
               </p>
             </div>
@@ -212,7 +212,7 @@ export function SettingsWorkspace({
         >
           {GROUPS.map((group) => (
             <div key={group.title} className="space-y-1">
-              <p className="text-muted-foreground px-2.5 pb-1 text-[11px] font-medium tracking-wide">
+              <p className="text-muted-foreground px-2.5 pb-1 text-[0.6875rem] font-medium tracking-wide">
                 {group.title}
               </p>
               {group.sections
@@ -229,7 +229,7 @@ export function SettingsWorkspace({
                       data-active={active ? 'true' : undefined}
                       onClick={() => handleSelectSection(id)}
                       className={cn(
-                        'lg-nav-item focus-visible:ring-ring flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-start text-[13px] outline-none focus-visible:ring-2',
+                        'lg-nav-item focus-visible:ring-ring flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-start text-[0.8125rem] outline-none focus-visible:ring-2',
                         isShadcn && 'rounded-lg',
                         active
                           ? 'text-foreground font-semibold'
@@ -426,7 +426,9 @@ export function SettingsWorkspace({
                       <div key={itemTitle} className="px-4 py-3.5 sm:px-4.5">
                         <div className="flex flex-col gap-2.5 @lg/settings-panel:flex-row @lg/settings-panel:items-center @lg/settings-panel:justify-between @lg/settings-panel:gap-5">
                           <div className="min-w-0 space-y-0.5">
-                            <p className="text-foreground text-[13.5px] font-medium">{itemTitle}</p>
+                            <p className="text-foreground text-[0.84375rem] font-medium">
+                              {itemTitle}
+                            </p>
                             {itemDescription ? (
                               <p className="text-muted-foreground text-xs leading-relaxed wrap-anywhere">
                                 {itemDescription}

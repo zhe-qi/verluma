@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test'
 
-import { installMockApi } from './fixtures/mock-api'
+import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
-test('窄屏横向滚动时操作列固定在表格右侧', async ({ page }) => {
+test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示的列', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 900 })
   await installMockApi(page, 'admin')
   await page.goto('/system/params')
@@ -14,6 +14,13 @@ test('窄屏横向滚动时操作列固定在表格右侧', async ({ page }) => 
     .getByRole('button', { name: '编辑', exact: true })
   await expect(actionHeader).toBeVisible()
   await expect(editButton).toBeVisible()
+
+  const fadeOpacity = () =>
+    actionHeader.evaluate((header) => getComputedStyle(header, '::before').opacity)
+  await expect.poll(fadeOpacity).toBe('1')
+  expect(
+    await actionHeader.evaluate((header) => getComputedStyle(header, '::before').backgroundImage),
+  ).toContain('linear-gradient')
 
   const positions = await table.evaluate((container) => {
     const header = container.querySelector('th:last-child')!
@@ -36,9 +43,85 @@ test('窄屏横向滚动时操作列固定在表格右侧', async ({ page }) => 
     expect(Math.abs(headerRight)).toBeLessThan(1)
     expect(Math.abs(cellRight)).toBeLessThan(1)
   }
+  await expect.poll(fadeOpacity).toBe('0')
   await table.evaluate((container) => {
     container.scrollLeft = 0
   })
+  await expect.poll(fadeOpacity).toBe('1')
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await expect.poll(fadeOpacity).toBe('0')
+  await page.setViewportSize({ width: 430, height: 900 })
+  await expect.poll(fadeOpacity).toBe('1')
   await editButton.click()
   await expect(page.getByRole('dialog', { name: '编辑系统参数' })).toBeVisible()
 })
+
+for (const mode of ['card', 'page'] as const) {
+  test(`用户批量操作从第二项开始显示并固定在分页上方（${mode}）`, async ({ page }) => {
+    await page.setViewportSize({ width: mode === 'card' ? 390 : 1280, height: 720 })
+    await page.addInitScript((value) => localStorage.setItem('layout_table_scroll', value), mode)
+    await installMockApi(page, 'admin')
+    await page.route('**/api/rpc/admin/auth/me', (route) =>
+      route.fulfill({
+        json: {
+          json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, 'user:write'] },
+        },
+      }),
+    )
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      ...ADMIN_PROFILE.user,
+      id: `0195b4e2-0000-7000-8000-${String(index + 1).padStart(12, '0')}`,
+      name: `测试用户 ${index + 1}`,
+      email: null,
+      username: null,
+      departmentId: null,
+      departmentCode: null,
+      departmentName: null,
+      isSuperAdmin: false,
+      roleIds: [],
+      roleCodes: [],
+      updatedAt: ADMIN_PROFILE.user.createdAt,
+    }))
+    await page.route('**/api/rpc/admin/users/list', (route) =>
+      route.fulfill({
+        json: { json: { items, pagination: { page: 1, pageSize: 20, total: 21, totalPages: 2 } } },
+      }),
+    )
+
+    await page.goto('/system/users')
+    const first = page.getByRole('checkbox', { name: '选择用户 测试用户 1', exact: true })
+    const second = page.getByRole('checkbox', { name: '选择用户 测试用户 2', exact: true })
+    const batchEnable = page.getByRole('button', { name: '批量启用' })
+    await expect(first).toBeEnabled()
+    await expect(batchEnable).toBeHidden()
+    await first.click()
+    await expect(first).toBeChecked()
+    await expect(batchEnable).toBeHidden()
+
+    await second.click()
+    await expect(page.getByText('已选 2 个用户')).toBeInViewport()
+    await expect(batchEnable).toBeInViewport()
+    const batchBar = page.locator('[data-slot="list-selection-actions"]')
+    const pagination = page.getByRole('navigation', { name: '分页' })
+    await expect(pagination).toBeInViewport()
+    const initialBar = (await batchBar.boundingBox())!
+    expect(initialBar.y + initialBar.height).toBeLessThanOrEqual(
+      (await pagination.boundingBox())!.y,
+    )
+
+    const last = page.getByRole('checkbox', { name: '选择用户 测试用户 20', exact: true })
+    await last.scrollIntoViewIfNeeded()
+    await last.click()
+    await expect(page.getByText('已选 3 个用户')).toBeInViewport()
+    const lastRow = (await page.getByRole('row').filter({ has: last }).boundingBox())!
+    const finalBar = (await batchBar.boundingBox())!
+    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual(finalBar.y)
+    expect(finalBar.y).toBeLessThanOrEqual(initialBar.y)
+
+    await last.click()
+    await page.getByRole('button', { name: '清除选择' }).click()
+    await expect(batchEnable).toBeHidden()
+    await expect(first).not.toBeChecked()
+    await expect(second).not.toBeChecked()
+  })
+}

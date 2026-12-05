@@ -6,6 +6,8 @@ interface FrostedSegmentedOption<T extends string> {
   readonly value: T
   readonly label: string
   readonly icon?: LucideIcon
+  readonly swatch?: string
+  readonly title?: string
 }
 
 interface FrostedSegmentedProps<T extends string> {
@@ -93,6 +95,9 @@ export function FrostedSegmented<T extends string>({
             type="button"
             disabled={disabled}
             aria-pressed={active}
+            title={
+              option.swatch ? `${option.label} · ${option.swatch.toUpperCase()}` : option.title
+            }
             onClick={() => onChange(option.value)}
             className={cn(
               'focus-visible:ring-ring relative z-10 inline-flex min-h-7.5 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 disabled:cursor-not-allowed @lg/settings-panel:flex-none',
@@ -102,10 +107,60 @@ export function FrostedSegmented<T extends string>({
             )}
           >
             {Icon ? <Icon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+            {option.swatch ? (
+              <span
+                aria-hidden="true"
+                className="border-border size-3 shrink-0 rounded-full border"
+                style={{ backgroundColor: option.swatch }}
+              />
+            ) : null}
             <span className="truncate">{option.label}</span>
           </button>
         )
       })}
+    </div>
+  )
+}
+
+interface FrostedBackgroundPickerProps<T extends string> extends FrostedSegmentedProps<T> {
+  readonly customColor: string
+  readonly customColorLabel: string
+  readonly onCustomColorChange: (color: string) => void
+}
+
+export function FrostedBackgroundPicker<T extends string>({
+  onChange,
+  options,
+  customColor,
+  customColorLabel,
+  onCustomColorChange,
+  ...props
+}: FrostedBackgroundPickerProps<T>) {
+  const colorInput = useRef<HTMLInputElement>(null)
+
+  return (
+    <div className="relative w-full @lg/settings-panel:w-auto">
+      <FrostedSegmented
+        {...props}
+        options={options.map((option) =>
+          option.value === 'custom' ? { ...option, swatch: customColor } : option,
+        )}
+        onChange={(value) => {
+          onChange(value)
+          if (value === 'custom') {
+            colorInput.current?.click()
+          }
+        }}
+      />
+      <input
+        ref={colorInput}
+        type="color"
+        tabIndex={-1}
+        aria-label={customColorLabel}
+        value={customColor}
+        onChange={(event) => onCustomColorChange(event.target.value)}
+        className="pointer-events-none absolute end-2 bottom-1 size-4 opacity-0"
+      />
     </div>
   )
 }
@@ -197,7 +252,7 @@ export function FrostedPreviewCard({
         >
           {title}
         </p>
-        <p className="text-muted-foreground text-[11px] leading-relaxed">{description}</p>
+        <p className="text-muted-foreground text-[0.6875rem] leading-relaxed">{description}</p>
       </div>
     </button>
   )

@@ -406,7 +406,6 @@ export function DepartmentsPage() {
     {
       id: 'actions',
       header: m.departments_col_actions(),
-      meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="department:write">

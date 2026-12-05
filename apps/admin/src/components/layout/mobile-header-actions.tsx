@@ -1,9 +1,10 @@
+import { GITHUB_REPOSITORY_URL, GitHubIcon } from '@/assets/github'
 import { LocaleMenuItems } from '@/components/locale-switch'
 import { ProfileMenuItems } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { ThemeMenuItems } from '@/components/theme-switch'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +25,15 @@ export function MobileHeaderActions() {
 
   return (
     <>
+      <a
+        aria-label="GitHub"
+        className={buttonVariants({ variant: 'ghost', size: 'icon' })}
+        href={GITHUB_REPOSITORY_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <GitHubIcon className="size-5" />
+      </a>
       <NotificationBell
         renderTrigger={({ anchor, unreadCount, openInbox }) => (
           <DropdownMenu modal={false}>

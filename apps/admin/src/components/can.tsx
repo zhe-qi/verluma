@@ -76,7 +76,8 @@ interface CanProps extends UseCanInput {
   /** `hide`（默认）：无权时隐藏；`disable`：保留占位并附 Tooltip 展示中文原因 */
   readonly behavior?: 'hide' | 'disable'
   readonly fallback?: ReactNode
-  readonly children: ReactNode
+  /** 渲染函数接收权限结果，由调用方决定每个操作的可见与禁用状态。 */
+  readonly children: ReactNode | ((result: CanResult) => ReactNode)
 }
 
 /**
@@ -93,6 +94,9 @@ export function Can({
   children,
 }: CanProps) {
   const { allowed, reason } = useCan({ permission, mode, guard })
+  if (typeof children === 'function') {
+    return <>{children({ allowed, reason })}</>
+  }
   if (allowed) {
     return <>{children}</>
   }

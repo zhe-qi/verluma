@@ -21,6 +21,14 @@
   background-position: center;
 }
 
+.auth-quick-account {
+  background-image: linear-gradient(
+    135deg in oklch,
+    oklch(from var(--foreground) 0.62 0.19 248 / 24%),
+    oklch(from var(--foreground) 0.72 0.14 174 / 16%)
+  );
+}
+
 @media (min-width: 48rem) {
   .auth-brand {
     background-image: url('/images/login-glass.webp');

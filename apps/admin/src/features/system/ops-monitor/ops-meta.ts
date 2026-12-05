@@ -3,7 +3,6 @@ import { m } from '@/paraglide/messages.js'
 import {
   type OpsCacheMode,
   type OpsCacheNamespace,
-  type OpsHealthStatus,
   type OpsProbeStatus,
   type OpsPurgeablePrefix,
 } from '@verluma/contract'
@@ -13,12 +12,6 @@ type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost
 export interface StatusMeta {
   readonly label: () => string
   readonly variant: BadgeVariant
-}
-
-export const HEALTH_STATUS_META: Record<OpsHealthStatus, StatusMeta> = {
-  ok: { label: m.ops_health_ok, variant: 'secondary' },
-  degraded: { label: m.ops_health_degraded, variant: 'destructive' },
-  draining: { label: m.ops_health_draining, variant: 'outline' },
 }
 
 export const PROBE_STATUS_META: Record<OpsProbeStatus, StatusMeta> = {

@@ -241,12 +241,12 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                   {m.settings_copy()}
                 </Button>
               </div>
-              <div className="border-border grid max-h-24 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-2 font-mono text-[11px]">
+              <div className="border-border grid max-h-24 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-2 font-mono text-[0.6875rem]">
                 {backupCodes.map((code) => (
                   <span key={code}>{code}</span>
                 ))}
               </div>
-              <p className="text-muted-foreground text-[11px]">{m.settings_recovery_save()}</p>
+              <p className="text-muted-foreground text-[0.6875rem]">{m.settings_recovery_save()}</p>
             </div>
             <form
               onSubmit={(e) => {

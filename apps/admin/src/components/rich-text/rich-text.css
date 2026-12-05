@@ -1,0 +1,58 @@
+@reference "../../styles/index.css";
+
+.rich-text {
+  @apply min-w-0 text-sm leading-relaxed;
+
+  & > * + * {
+    @apply mt-2;
+  }
+
+  & :is(h1, h2, h3, h4, h5, h6) {
+    @apply leading-snug font-semibold;
+  }
+
+  & h1 {
+    @apply text-xl;
+  }
+
+  & h2 {
+    @apply text-lg;
+  }
+
+  & h3 {
+    @apply text-base;
+  }
+
+  & ul {
+    @apply list-disc ps-5;
+  }
+
+  & ol {
+    @apply list-decimal ps-5;
+  }
+
+  & blockquote {
+    @apply text-muted-foreground border-border border-s-2 ps-3;
+  }
+
+  & a[href]:not([href='']) {
+    @apply text-primary underline underline-offset-3;
+  }
+
+  & :not(pre) > code {
+    @apply bg-muted rounded px-1 py-0.5 text-xs;
+  }
+
+  & pre {
+    @apply bg-muted overflow-x-auto rounded-md p-3 text-xs;
+  }
+
+  & hr {
+    @apply border-border;
+  }
+}
+
+.rich-text-editable:has(> p:only-child > br.ProseMirror-trailingBreak:only-child)::before {
+  @apply text-muted-foreground pointer-events-none absolute;
+  content: attr(data-placeholder);
+}

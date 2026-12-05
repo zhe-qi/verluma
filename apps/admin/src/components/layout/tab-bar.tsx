@@ -118,7 +118,7 @@ export function TabBar() {
     if (Math.abs(delta) < 1) {
       return
     }
-    el.scrollTo({ left: el.scrollLeft + delta, behavior: 'smooth' })
+    el.scrollTo({ left: el.scrollLeft + delta })
   }
 
   function syncScrollState() {
@@ -147,7 +147,7 @@ export function TabBar() {
     if (!el) {
       return
     }
-    el.scrollBy({ left: direction * Math.max(el.clientWidth * 0.6, 160), behavior: 'smooth' })
+    el.scrollBy({ left: direction * Math.max(el.clientWidth * 0.6, 160) })
   }
 
   function handleSelectTab(href: string) {
@@ -210,7 +210,7 @@ export function TabBar() {
             aria-label={m.tab_list_label()}
             onScroll={syncScrollState}
             className={cn(
-              'tab-bar-list no-scrollbar relative flex h-full overflow-x-auto overflow-y-hidden',
+              'tab-bar-list no-scrollbar relative flex h-full overflow-x-auto overflow-y-hidden scroll-smooth',
               isFused ? 'items-end gap-0 pe-3 pt-1' : 'items-center gap-1 py-1',
             )}
           >
@@ -236,7 +236,7 @@ export function TabBar() {
                     }
                   }}
                   className={cn(
-                    'group relative flex shrink-0 cursor-pointer items-center text-[13px] transition-colors select-none',
+                    'group relative flex shrink-0 cursor-pointer items-center text-[0.8125rem] transition-colors select-none',
                     isFused
                       ? cn(
                           'z-3 h-full gap-1 rounded-t-[10px] px-2',

@@ -223,7 +223,6 @@ export function ParamsPage() {
     {
       id: 'actions',
       header: m.params_col_actions(),
-      meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can

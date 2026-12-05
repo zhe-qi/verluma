@@ -1,4 +1,5 @@
 import { evaluateUserPermission } from '@/components/can'
+import { RichTextEditor } from '@/components/rich-text/rich-text-editor'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -14,7 +15,6 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -110,16 +110,20 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
     setDepartmentSearch('')
     setRoleSearch('')
     if (notice) {
-      form.reset({
-        title: notice.title,
-        content: notice.content,
-        noticeType: notice.noticeType,
-        targetScope: notice.targetScope,
-        targetDepartmentIds: [...notice.targetDepartmentIds],
-        targetRoleIds: [...notice.targetRoleIds],
-        isPinned: notice.isPinned,
-        publishNow: false,
-      })
+      // 保留空表单的默认值，避免 useForm 更新配置时覆盖草稿回填。
+      form.reset(
+        {
+          title: notice.title,
+          content: notice.content,
+          noticeType: notice.noticeType,
+          targetScope: notice.targetScope,
+          targetDepartmentIds: [...notice.targetDepartmentIds],
+          targetRoleIds: [...notice.targetRoleIds],
+          isPinned: notice.isPinned,
+          publishNow: false,
+        },
+        { keepDefaultValues: true },
+      )
     } else {
       form.reset(EMPTY_NOTICE_FORM)
     }
@@ -299,13 +303,12 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
               <FormItem>
                 <FormLabel>{m.notices_form_content_label()}</FormLabel>
                 <FormControl>
-                  <Textarea
+                  <RichTextEditor
                     value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
+                    onChange={field.handleChange}
                     onBlur={field.handleBlur}
-                    rows={8}
+                    aria-label={m.notices_form_content_label()}
                     placeholder={m.notices_form_content_placeholder()}
-                    className="min-h-40"
                   />
                 </FormControl>
                 <FormMessage />
@@ -405,7 +408,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
                                 onCheckedChange={(value) => toggleRole(role.id, Boolean(value))}
                               />
                               <span className="font-medium">{displayRoleName(role)}</span>
-                              <code className="text-muted-foreground font-mono text-[11px]">
+                              <code className="text-muted-foreground font-mono text-[0.6875rem]">
                                 {role.code}
                               </code>
                             </label>

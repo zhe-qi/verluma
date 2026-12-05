@@ -327,7 +327,6 @@ export function DictsPage() {
     {
       id: 'actions',
       header: m.dicts_col_actions(),
-      meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction

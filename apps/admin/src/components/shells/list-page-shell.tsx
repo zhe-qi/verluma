@@ -303,6 +303,7 @@ interface ListPageShellProps {
   readonly isEmpty?: boolean
   readonly emptyTitle?: string
   readonly emptyDescription?: string
+  readonly selectionActions?: ReactNode
   readonly pagination?: ListPaginationState
   readonly children: ReactNode
 }
@@ -326,6 +327,7 @@ export function ListPageShell({
   isEmpty = false,
   emptyTitle = m.list_empty_title(),
   emptyDescription = m.list_empty_description(),
+  selectionActions,
   pagination,
   children,
 }: ListPageShellProps) {
@@ -344,11 +346,21 @@ export function ListPageShell({
   }, [isLoading])
 
   const hasToolbar = Boolean(filters || actions || filterPanel)
+  const showSelectionActions = Boolean(selectionActions) && !isLoading && !isEmpty && !isError
   const showLoadingFooter = Boolean(isLoading && isCardScroll && pagination)
   const showFooter = Boolean(
     pagination && pagination.total !== undefined && pagination.total > 0 && !isLoading && !isError,
   )
+  const hasStickyFooter = showSelectionActions && !isCardScroll
   const hasChips = Boolean(filterChips && filterChips.length > 0)
+  const paginationBar =
+    pagination && (showLoadingFooter || showFooter) ? (
+      <ListPaginationBar
+        isCardScroll={isCardScroll}
+        pagination={pagination}
+        pending={showLoadingFooter}
+      />
+    ) : null
 
   return (
     <>
@@ -359,7 +371,9 @@ export function ListPageShell({
       >
         <div
           className={cn(
-            'border-border bg-card overflow-hidden rounded-xl border',
+            'border-border bg-card rounded-xl border',
+            // 整页滚动时只裁剪卡片圆角，让底栏相对页面视口吸附。
+            hasStickyFooter ? 'overflow-clip' : 'overflow-hidden',
             // 卡片滚动：卡片撑满内容区高度，表格在卡片内部滚动，分页固定在卡片底部
             isCardScroll && 'flex min-h-0 flex-1 flex-col',
           )}
@@ -378,7 +392,7 @@ export function ListPageShell({
                         <ListFilter className="size-4" />
                         {m.filter_label()}
                         {filterCount > 0 ? (
-                          <span className="bg-foreground text-background inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
+                          <span className="bg-foreground text-background inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold tabular-nums">
                             {filterCount}
                           </span>
                         ) : null}
@@ -494,11 +508,17 @@ export function ListPageShell({
             )}
           </div>
 
-          {showLoadingFooter && pagination ? (
-            <ListPaginationBar isCardScroll={isCardScroll} pagination={pagination} pending />
-          ) : showFooter && pagination ? (
-            <ListPaginationBar isCardScroll={isCardScroll} pagination={pagination} />
-          ) : null}
+          {showSelectionActions ? (
+            // 底栏参与布局，随按钮换行自动留出空间，最后一行可以完整滚到操作栏上方。
+            <div className={cn('shrink-0', hasStickyFooter && 'bg-card sticky bottom-0 z-30')}>
+              <div data-slot="list-selection-actions" className="border-border border-t">
+                {selectionActions}
+              </div>
+              {paginationBar}
+            </div>
+          ) : (
+            paginationBar
+          )}
         </div>
       </Main>
     </>

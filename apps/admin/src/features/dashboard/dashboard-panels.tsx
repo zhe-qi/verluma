@@ -195,17 +195,17 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
     <Card className="border-border group/kpi flex flex-col gap-0 rounded-xl py-0 shadow-none">
       <div className="flex h-full flex-col px-5 py-5">
         <div className="flex items-start justify-between gap-3">
-          <span className="text-muted-foreground text-[11px] font-semibold tracking-[0.13em] uppercase">
+          <span className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.13em] uppercase">
             {label()}
           </span>
           <DeltaBadge delta={kpi.delta} unit={kpi.deltaUnit} />
         </div>
 
-        <p className="mt-3.5 flex items-baseline gap-1 text-[30px] leading-none font-bold tracking-tight tabular-nums">
+        <p className="mt-3.5 flex items-baseline gap-1 text-[1.875rem] leading-none font-bold tracking-tight tabular-nums">
           {displayValue}
           {suffix && <span className="text-muted-foreground text-sm font-medium">{suffix}</span>}
         </p>
-        <p className="text-muted-foreground mt-2 text-[11px]">{hint()}</p>
+        <p className="text-muted-foreground mt-2 text-[0.6875rem]">{hint()}</p>
 
         <div className="text-foreground mt-auto pt-3">
           <Sparkline values={kpi.spark} />
@@ -223,14 +223,14 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none">
       <div className="flex items-start justify-between gap-2 px-5 pt-5">
         <div>
-          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
             {m.dashboard_top_modules()}
           </p>
-          <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+          <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
             {m.dashboard_top_modules_description()}
           </p>
         </div>
-        <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums">
+        <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums">
           {m.dashboard_top_share({ share: activity.topShare.toFixed(1) })}
         </span>
       </div>
@@ -239,7 +239,7 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
         <div className="flex flex-1 flex-col justify-center gap-4 px-5 pt-5 pb-5">
           {activity.items.map((item, index) => (
             <div key={item.resourceType} className="flex items-center gap-3">
-              <span className="text-muted-foreground w-4 shrink-0 text-[11px] font-semibold tabular-nums">
+              <span className="text-muted-foreground w-4 shrink-0 text-[0.6875rem] font-semibold tabular-nums">
                 {String(index + 1).padStart(2, '0')}
               </span>
               <div className="min-w-0 flex-1">
@@ -247,7 +247,7 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
                   <span className="truncate font-medium">
                     {MODULE_LABELS.get(item.resourceType)?.() ?? item.label}
                   </span>
-                  <span className="text-muted-foreground shrink-0 text-[11px] tabular-nums">
+                  <span className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums">
                     {formatCount(item.count)} · {item.share.toFixed(1)}%
                   </span>
                 </div>
@@ -270,7 +270,7 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
             <Inbox className="size-4" />
           </span>
           <p className="text-xs font-medium">{m.dashboard_modules_empty()}</p>
-          <p className="text-muted-foreground text-[11px]">
+          <p className="text-muted-foreground text-[0.6875rem]">
             {m.dashboard_modules_empty_description()}
           </p>
         </div>
@@ -289,14 +289,14 @@ export function ActivityFeedCard({
     <Card className="border-border flex h-full max-h-[360px] flex-col gap-0 py-0 shadow-none">
       <div className="flex shrink-0 items-start justify-between gap-2 px-5 pt-5 pb-3">
         <div>
-          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
             {m.dashboard_recent_activity()}
           </p>
-          <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+          <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
             {m.dashboard_recent_activity_description()}
           </p>
         </div>
-        <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums">
+        <span className="bg-secondary text-secondary-foreground mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums">
           {m.dashboard_activity_count({ count: activities.length })}
         </span>
       </div>
@@ -308,7 +308,7 @@ export function ActivityFeedCard({
               <Inbox className="size-4" />
             </span>
             <p className="text-xs font-medium">{m.dashboard_recent_activity_empty()}</p>
-            <p className="text-muted-foreground text-[11px]">
+            <p className="text-muted-foreground text-[0.6875rem]">
               {m.dashboard_recent_activity_empty_description()}
             </p>
           </div>
@@ -330,7 +330,7 @@ export function ActivityFeedCard({
                       <div className="flex min-w-0 items-center gap-1.5">
                         <Badge
                           variant={severity.variant}
-                          className={cn('h-4 shrink-0 px-1.5 text-[10px]', severity.className)}
+                          className={cn('h-4 shrink-0 px-1.5 text-[0.625rem]', severity.className)}
                         >
                           {severity.label}
                         </Badge>
@@ -348,13 +348,15 @@ export function ActivityFeedCard({
                         )}
                       </div>
                       <time
-                        className="text-muted-foreground shrink-0 text-[11px] tabular-nums"
+                        className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums"
                         dateTime={item.createdAt}
                       >
                         {formatDateTime(item.createdAt)}
                       </time>
                     </div>
-                    <p className="text-muted-foreground truncate text-[11px]">{item.description}</p>
+                    <p className="text-muted-foreground truncate text-[0.6875rem]">
+                      {item.description}
+                    </p>
                   </div>
                 </li>
               )

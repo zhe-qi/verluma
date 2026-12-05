@@ -92,12 +92,18 @@ export function AdminShell({ children }: AdminShellProps) {
           )}
         >
           {isSidebarFirst ? (
-            <div className="bg-background/95 sticky top-0 z-40 shrink-0 backdrop-blur-xs">
+            <div
+              data-slot="admin-sticky-bar"
+              className="bg-background/95 sticky top-0 z-40 shrink-0 backdrop-blur-xs"
+            >
               <AdminHeader />
               {capabilities.hasTabBar ? <TabBar /> : null}
             </div>
           ) : capabilities.hasTabBar ? (
-            <div className="bg-background/95 sticky top-(--shell-header-height) z-35 shrink-0 backdrop-blur-xs">
+            <div
+              data-slot="admin-sticky-bar"
+              className="bg-background/95 sticky top-(--shell-header-height) z-35 shrink-0 backdrop-blur-xs"
+            >
               <TabBar />
             </div>
           ) : null}

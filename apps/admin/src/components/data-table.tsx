@@ -19,7 +19,13 @@ interface DataTableProps<TData extends RowData> {
   }
 }
 
-const pinnedActionColumn = 'sticky end-0 border-border border-s'
+// 自动表格布局中，最小宽度由表头和当前行的操作内容撑开。
+const pinnedActionColumn = cn(
+  'sticky end-0 w-0 border-border border-s text-end',
+  'before:pointer-events-none before:absolute before:inset-y-0 before:end-full before:w-4',
+  'before:bg-linear-to-l before:from-foreground/8 before:to-transparent rtl:before:bg-linear-to-r',
+  'before:opacity-0 before:transition-opacity group-data-[can-scroll-end]/table-scroll:before:opacity-100 motion-reduce:before:transition-none',
+)
 
 /**
  * 列表表格统一渲染器：从列定义 `meta` 读取对齐与样式覆盖，落实表格内容规范：
@@ -37,10 +43,12 @@ export function DataTable<TData extends RowData>({ table, getRowProps }: DataTab
   const { isLoading, isCardScroll } = useListLoading()
   const rows = table.getRowModel().rows
   const showLoadingStrip = isLoading && rows.length === 0
-  const visibleColCount = Math.max(1, table.getVisibleLeafColumns().length)
+  const visibleColumns = table.getVisibleLeafColumns()
+  const visibleColCount = Math.max(1, visibleColumns.length)
+  const hasActionColumn = visibleColumns.some((column) => column.id === 'actions')
 
   return (
-    <Table>
+    <Table trackScrollEnd={hasActionColumn}>
       <TableHeader>
         {table.getHeaderGroups().map((headerGroup) => (
           <TableRow key={headerGroup.id}>

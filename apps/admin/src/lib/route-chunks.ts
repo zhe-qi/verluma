@@ -59,6 +59,10 @@ const PATHNAME_TO_ROUTE_ID: Partial<Record<string, AuthenticatedRouteId>> = {
   '/system/webhooks': '/_authenticated/system/webhooks',
 }
 
+export function getTabRouteId(key: string): AuthenticatedRouteId | undefined {
+  return Object.hasOwn(PATHNAME_TO_ROUTE_ID, key) ? PATHNAME_TO_ROUTE_ID[key] : undefined
+}
+
 const ROUTE_COMPONENTS: Record<
   AuthenticatedRouteId,
   LazyExoticComponent<ComponentType>
@@ -91,7 +95,7 @@ export function preloadRouteChunk(href: string | undefined) {
     preloadSettingsModal()
     return
   }
-  const routeId = PATHNAME_TO_ROUTE_ID[key]
+  const routeId = getTabRouteId(key)
   if (!routeId || preloadedRouteIds.has(routeId)) {
     return
   }

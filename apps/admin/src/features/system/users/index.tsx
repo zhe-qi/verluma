@@ -2,7 +2,7 @@ import { Can, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { PasswordInput } from '@/components/password-input'
-import { RowAction, RowActions } from '@/components/row-actions'
+import { RowActionList } from '@/components/row-actions'
 import {
   getListQueryState,
   ListPageShell,
@@ -32,7 +32,6 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Separator } from '@/components/ui/separator'
 import {
   Table,
   TableBody,
@@ -460,7 +459,7 @@ export function UsersPage() {
         <div className="flex flex-wrap justify-center gap-1">
           {row.original.roleCodes.length > 0 ? (
             row.original.roleCodes.map((code) => (
-              <Badge key={code} variant="outline" className="font-mono text-[11px]">
+              <Badge key={code} variant="outline" className="font-mono text-[0.6875rem]">
                 {code}
               </Badge>
             ))
@@ -489,61 +488,64 @@ export function UsersPage() {
     {
       id: 'actions',
       header: m.users_col_actions(),
-      meta: { className: 'w-44 text-end' },
-      cell: ({ row }) => (
-        <RowActions>
+      cell: ({ row }) => {
+        const user = row.original
+        const isSelf = user.id === currentUser?.id
+        return (
           <Can permission="user:write">
-            <RowAction
-              label={m.users_edit()}
-              icon={Pencil}
-              onClick={() => openEditDialog(row.original)}
-            />
-          </Can>
-          <Can
-            permission="user:write"
-            behavior="disable"
-            guard={() =>
-              currentUser?.isSuperAdmin ||
-              row.original.id !== currentUser?.id ||
-              m.users_guard_self_roles()
-            }
-          >
-            <RowAction
-              label={m.users_assign_roles()}
-              icon={ShieldCheck}
-              onClick={() => openAssignRolesDialog(row.original)}
-            />
-          </Can>
-          <Can permission="user:write">
-            <RowAction
-              label={m.users_reset_password()}
-              icon={KeyRound}
-              onClick={() => setResettingUser(row.original)}
-            />
-          </Can>
-          <Separator orientation="vertical" className="mx-0.5 h-4" />
-          <Can
-            permission="user:write"
-            behavior="disable"
-            guard={() => {
-              if (row.original.isSuperAdmin) {
-                return m.users_guard_super_admin_delete()
-              }
-              if (row.original.id === currentUser?.id) {
-                return m.users_guard_self_delete()
-              }
-              return true
+            {({ allowed, reason }) => {
+              const rolesDisabledReason =
+                reason ??
+                (isSelf && !currentUser.isSuperAdmin ? m.users_guard_self_roles() : undefined)
+              const deleteDisabledReason =
+                reason ??
+                (user.isSuperAdmin
+                  ? m.users_guard_super_admin_delete()
+                  : isSelf
+                    ? m.users_guard_self_delete()
+                    : undefined)
+
+              return (
+                <RowActionList
+                  actions={[
+                    ...(allowed
+                      ? [
+                          {
+                            label: m.users_edit(),
+                            icon: Pencil,
+                            onClick: () => openEditDialog(user),
+                          },
+                        ]
+                      : []),
+                    {
+                      label: m.users_assign_roles(),
+                      icon: ShieldCheck,
+                      disabledReason: rolesDisabledReason,
+                      onClick: () => openAssignRolesDialog(user),
+                    },
+                    ...(allowed
+                      ? [
+                          {
+                            label: m.users_reset_password(),
+                            icon: KeyRound,
+                            onClick: () => setResettingUser(user),
+                          },
+                        ]
+                      : []),
+                    {
+                      label: m.users_delete(),
+                      icon: Trash2,
+                      tone: 'destructive',
+                      disabledReason: deleteDisabledReason,
+                      onClick: () => setDeletingUser(user),
+                    },
+                  ]}
+                />
+              )
             }}
-          >
-            <RowAction
-              label={m.users_delete()}
-              icon={Trash2}
-              tone="destructive"
-              onClick={() => setDeletingUser(row.original)}
-            />
           </Can>
-        </RowActions>
-      ),
+        )
+      },
     },
   ]
 
@@ -668,50 +670,54 @@ export function UsersPage() {
           listPagination.setPage,
           listPagination.handlePageSizeChange,
         )}
+        selectionActions={
+          canWrite && selectedIds.length >= 2 ? (
+            <Can permission="user:write">
+              <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">
+                    {m.users_selected_count({ count: selectedIds.length })}
+                  </span>
+                  <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
+                    {m.users_clear_selection()}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={batchStatusMutation.isPending}
+                    onClick={() =>
+                      batchStatusMutation.mutate({ ids: selectedIds, status: 'active' })
+                    }
+                  >
+                    <Power className="size-3.5" />
+                    {m.users_batch_enable()}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={batchStatusMutation.isPending}
+                    onClick={() => setBatchConfirm('disable')}
+                  >
+                    <PowerOff className="size-3.5" />
+                    {m.users_batch_disable()}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={batchRemoveMutation.isPending}
+                    onClick={() => setBatchConfirm('remove')}
+                  >
+                    <Trash2 className="size-3.5" />
+                    {m.users_batch_remove()}
+                  </Button>
+                </div>
+              </div>
+            </Can>
+          ) : null
+        }
       >
-        {canWrite && selectedIds.length > 0 ? (
-          <Can permission="user:write">
-            <div className="border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-sm">
-              <div className="flex items-center gap-2">
-                <span className="font-medium">
-                  {m.users_selected_count({ count: selectedIds.length })}
-                </span>
-                <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
-                  {m.users_clear_selection()}
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={batchStatusMutation.isPending}
-                  onClick={() => batchStatusMutation.mutate({ ids: selectedIds, status: 'active' })}
-                >
-                  <Power className="size-3.5" />
-                  {m.users_batch_enable()}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={batchStatusMutation.isPending}
-                  onClick={() => setBatchConfirm('disable')}
-                >
-                  <PowerOff className="size-3.5" />
-                  {m.users_batch_disable()}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={batchRemoveMutation.isPending}
-                  onClick={() => setBatchConfirm('remove')}
-                >
-                  <Trash2 className="size-3.5" />
-                  {m.users_batch_remove()}
-                </Button>
-              </div>
-            </div>
-          </Can>
-        ) : null}
         {/* 表格实例保持同一引用，通过上下文让状态单元格跟随字典刷新。 */}
         <UserStatusLabels value={statusLabels}>
           <DataTable table={table} />

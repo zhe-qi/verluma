@@ -6,12 +6,14 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { SettingsModalHost } from '@/features/settings/settings-modal-host'
+import { appHotkeys } from '@/lib/app-hotkeys'
 import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
 import { getStoredValue } from '@/lib/storage'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
+import { AppHotkeysProvider } from '@tanstack/react-hotkeys'
 import { Outlet, useLocation, useMatches } from '@tanstack/react-router'
 import { Activity, Suspense, useEffect } from 'react'
 
@@ -78,9 +80,13 @@ function CachedRouteOutlet() {
   return (
     <>
       {effectiveTabs.map((tab) => {
-        const RouteComponent = getRouteComponent(tab.routeId)
         // 路由提交时直接显示目标页，标签信息由 effect 同步到 store。
         const isActive = tab.key === currentKey
+        // 刷新后只恢复标签，等用户进入页面再挂载组件。
+        if (tab.restored && !isActive) {
+          return null
+        }
+        const RouteComponent = getRouteComponent(tab.routeId)
         // 仅给当前激活路由打标记：隐藏标签页仍留在 DOM 中，若不做区分，
         // 卡片滚动模式的 `:has([data-layout=fixed])` 会误命中隐藏表格并锁死其他页面高度。
         const activeAttr = isActive ? '' : undefined
@@ -111,7 +117,10 @@ function CachedRouteOutlet() {
                 </>
               }
             >
-              <div data-active-route={activeAttr} className="flex min-h-0 flex-1 flex-col">
+              <div
+                data-active-route={activeAttr}
+                className="route-content flex min-h-0 flex-1 flex-col"
+              >
                 <RouteComponent />
               </div>
             </Suspense>
@@ -155,11 +164,13 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
 
   return (
     <LayoutProvider>
-      <SearchProvider>
-        <LayoutSidebarBridge defaultOpen={defaultOpen}>
-          {children ?? <CachedRouteOutlet />}
-        </LayoutSidebarBridge>
-      </SearchProvider>
+      <AppHotkeysProvider appHotkeys={appHotkeys}>
+        <SearchProvider>
+          <LayoutSidebarBridge defaultOpen={defaultOpen}>
+            {children ?? <CachedRouteOutlet />}
+          </LayoutSidebarBridge>
+        </SearchProvider>
+      </AppHotkeysProvider>
     </LayoutProvider>
   )
 }

@@ -365,21 +365,20 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
       </div>
 
       {!import.meta.env.PROD && (
-        <div className="border-border space-y-2.5 border-t pt-4">
-          <p className="text-muted-foreground text-xs font-medium">{m.login_quick_accounts()}</p>
+        <div className="space-y-2.5">
+          <p className="text-sm font-semibold">{m.login_quick_accounts()}</p>
           <div className="grid grid-cols-2 gap-2">
             {DEV_QUICK_ACCOUNTS.map((account) => (
               <Button
                 key={account.username}
                 type="button"
                 variant="outline"
-                size="sm"
-                className="h-auto min-w-0 flex-col items-start gap-1 rounded-lg px-3 py-2 text-left whitespace-normal"
+                className="auth-quick-account border-primary/60 bg-background text-foreground hover:border-primary hover:bg-primary/10 active:bg-primary/15 dark:border-primary/60 dark:bg-background dark:hover:bg-primary/10 dark:active:bg-primary/15 h-auto min-h-14 min-w-0 flex-col items-start gap-1 px-3 py-2.5 text-start whitespace-normal"
                 disabled={isLoading}
                 onClick={() => handleQuickFill(account)}
               >
-                <span className="text-foreground text-xs font-medium">{account.username}</span>
-                <span className="text-muted-foreground text-[11px]">{account.roleDesc()}</span>
+                <span className="text-sm font-semibold">{account.username}</span>
+                <span className="text-xs leading-snug">{account.roleDesc()}</span>
               </Button>
             ))}
           </div>

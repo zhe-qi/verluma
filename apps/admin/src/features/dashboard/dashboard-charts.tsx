@@ -5,6 +5,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from '@/components/ui/chart'
+import { useTheme } from '@/context/theme-provider'
 import {
   DELTA_TONE_CLASS,
   formatCount,
@@ -99,7 +100,7 @@ function ChartEmpty({
         <Inbox className="size-4" />
       </span>
       <p className="text-xs font-medium">{title}</p>
-      <p className="text-muted-foreground text-[11px]">{description}</p>
+      <p className="text-muted-foreground text-[0.6875rem]">{description}</p>
     </div>
   )
 }
@@ -117,7 +118,7 @@ export function DeltaBadge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+        'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums',
         DELTA_TONE_CLASS[tone],
       )}
     >
@@ -145,17 +146,19 @@ export function TrendCard({
   readonly range: DashboardRange
   readonly onRangeChange: (range: DashboardRange) => void
 }) {
+  const { accessibility } = useTheme()
+  const isAnimationActive = accessibility['reduced-motion'] ? false : 'auto'
   const hasData = trend.points.some((point) => point.operations > 0 || point.logins > 0)
 
   return (
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5">
         <div>
-          <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
             {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
           </p>
           <div className="mt-3 flex flex-wrap items-end gap-3">
-            <p className="text-[34px] leading-none font-bold tracking-tight tabular-nums">
+            <p className="text-[2.125rem] leading-none font-bold tracking-tight tabular-nums">
               {formatCount(trend.totalOperations)}
             </p>
             <DeltaBadge delta={trend.delta} unit="percent" />
@@ -170,7 +173,7 @@ export function TrendCard({
               aria-pressed={value === range}
               onClick={() => onRangeChange(value)}
               className={cn(
-                'focus-visible:ring-ring/50 cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] transition-colors outline-none focus-visible:ring-3',
+                'focus-visible:ring-ring/50 cursor-pointer rounded-md px-2.5 py-1 text-[0.71875rem] transition-colors outline-none focus-visible:ring-3',
                 value === range
                   ? 'bg-card text-foreground font-semibold shadow-sm'
                   : 'text-muted-foreground hover:text-foreground font-medium',
@@ -206,9 +209,14 @@ export function TrendCard({
                   value >= 1000 ? `${(value / 1000).toFixed(1)}k` : `${value}`
                 }
               />
-              <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="line" />} />
+              <ChartTooltip
+                cursor={false}
+                content={<ChartTooltipContent indicator="line" />}
+                isAnimationActive={isAnimationActive}
+              />
               <Area
                 type="monotone"
+                isAnimationActive={isAnimationActive}
                 dataKey="logins"
                 stroke={SECONDARY_TONE}
                 strokeWidth={1.5}
@@ -217,6 +225,7 @@ export function TrendCard({
               />
               <Area
                 type="monotone"
+                isAnimationActive={isAnimationActive}
                 dataKey="operations"
                 stroke={PRIMARY_TONE}
                 strokeWidth={2}
@@ -232,7 +241,7 @@ export function TrendCard({
           />
         )}
 
-        <div className="border-border text-muted-foreground mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-3 py-3 text-[11px]">
+        <div className="border-border text-muted-foreground mt-auto flex flex-wrap items-center justify-between gap-3 border-t px-3 py-3 text-[0.6875rem]">
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1.5">
               <span aria-hidden="true" className="border-chart-1 w-4 border-t-2" />
@@ -260,6 +269,8 @@ export function ClientDistributionCard({
 }: {
   readonly distribution: DashboardClientDistribution
 }) {
+  const { accessibility } = useTheme()
+  const isAnimationActive = accessibility['reduced-motion'] ? false : 'auto'
   const hasData = distribution.total > 0
   const channelConfig = distribution.items.reduce<ChartConfig>((acc, item, index) => {
     acc[item.key] = { label: CHANNEL_LABELS[item.key](), color: channelColor(index) }
@@ -269,10 +280,10 @@ export function ClientDistributionCard({
   return (
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="px-5 pt-5">
-        <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
           {m.dashboard_client_distribution()}
         </p>
-        <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+        <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
           {m.dashboard_client_description()}
         </p>
       </div>
@@ -286,9 +297,11 @@ export function ClientDistributionCard({
                   <ChartTooltip
                     cursor={false}
                     content={<ChartTooltipContent nameKey="key" hideLabel />}
+                    isAnimationActive={isAnimationActive}
                   />
                   <Pie
                     data={[...distribution.items]}
+                    isAnimationActive={isAnimationActive}
                     dataKey="count"
                     nameKey="key"
                     innerRadius={60}
@@ -304,10 +317,10 @@ export function ClientDistributionCard({
                 </PieChart>
               </ChartContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-0.5">
-                <span className="text-[26px] leading-none font-bold tracking-tight tabular-nums">
+                <span className="text-[1.625rem] leading-none font-bold tracking-tight tabular-nums">
                   {formatCount(distribution.total)}
                 </span>
-                <span className="text-muted-foreground text-[10.5px]">
+                <span className="text-muted-foreground text-[0.65625rem]">
                   {m.dashboard_total_logins()}
                 </span>
               </div>
@@ -335,7 +348,7 @@ export function ClientDistributionCard({
                   <span className="w-12 shrink-0 text-right font-medium tabular-nums">
                     {formatCount(item.count)}
                   </span>
-                  <span className="text-muted-foreground w-10 shrink-0 text-right text-[11px] tabular-nums">
+                  <span className="text-muted-foreground w-10 shrink-0 text-right text-[0.6875rem] tabular-nums">
                     {item.share.toFixed(1)}%
                   </span>
                 </div>
@@ -360,6 +373,8 @@ export function HealthRadarCard({
 }: {
   readonly dimensions: readonly DashboardHealthDimension[]
 }) {
+  const { accessibility } = useTheme()
+  const isAnimationActive = accessibility['reduced-motion'] ? false : 'auto'
   const chartData = dimensions.map((dimension) => ({
     ...dimension,
     axis: RADAR_AXIS_LABELS.get(dimension.key)?.() ?? dimension.axis,
@@ -368,10 +383,10 @@ export function HealthRadarCard({
   return (
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none">
       <div className="px-5 pt-5">
-        <p className="text-muted-foreground text-[11px] font-semibold tracking-[0.16em] uppercase">
+        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
           {m.dashboard_health_radar()}
         </p>
-        <p className="text-muted-foreground mt-1.5 text-[11.5px]">
+        <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
           {m.dashboard_health_radar_description()}
         </p>
       </div>
@@ -385,12 +400,17 @@ export function HealthRadarCard({
             <PolarGrid stroke="var(--border)" />
             <PolarAngleAxis
               dataKey="axis"
-              tick={{ fill: 'var(--muted-foreground)', fontSize: 11 }}
+              tick={{ fill: 'var(--muted-foreground)', fontSize: '0.6875rem' }}
             />
             <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
-            <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+            <ChartTooltip
+              cursor={false}
+              content={<ChartTooltipContent />}
+              isAnimationActive={isAnimationActive}
+            />
             <Radar
               dataKey="baseline"
+              isAnimationActive={isAnimationActive}
               stroke={SECONDARY_TONE}
               fill={SECONDARY_TONE}
               fillOpacity={0.06}
@@ -399,6 +419,7 @@ export function HealthRadarCard({
             />
             <Radar
               dataKey="current"
+              isAnimationActive={isAnimationActive}
               stroke={PRIMARY_TONE}
               fill={PRIMARY_TONE}
               fillOpacity={0.14}
@@ -406,7 +427,7 @@ export function HealthRadarCard({
             />
           </RadarChart>
         </ChartContainer>
-        <div className="text-muted-foreground mt-auto flex items-center justify-center gap-4 pt-2 text-[11px]">
+        <div className="text-muted-foreground mt-auto flex items-center justify-center gap-4 pt-2 text-[0.6875rem]">
           <span className="flex items-center gap-1.5">
             <span aria-hidden="true" className="border-chart-1 w-4 border-t-2" />
             {m.dashboard_current()}

@@ -164,7 +164,6 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     {
       id: 'actions',
       header: m.roles_col_actions(),
-      meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="role:write">

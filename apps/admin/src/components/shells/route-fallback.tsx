@@ -12,8 +12,8 @@ import {
 } from '@/components/shells/route-shell-manifest'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -24,10 +24,20 @@ import {
 } from '@/components/ui/table'
 import { useLayout } from '@/context/layout-provider'
 import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
+import {
+  CacheKeysPanel,
+  CacheKeysTable,
+  CacheOverviewPanel,
+  CacheOverviewSkeleton,
+  HealthProbePanel,
+  HealthProbeSkeleton,
+  RuntimeMetricsSkeleton,
+  RuntimeRefreshControls,
+} from '@/features/system/ops-monitor/ops-skeleton'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { ChevronDownIcon, DatabaseZap, ListFilter, RefreshCw, Trash2 } from 'lucide-react'
+import { ChevronDownIcon, ListFilter, RefreshCw, Trash2 } from 'lucide-react'
 
 const NOOP = () => {}
 
@@ -233,24 +243,10 @@ function OpsMonitorRouteFallback() {
         className="pointer-events-none flex flex-col gap-4 select-none"
       >
         <section className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-medium">{m.ops_runtime_title()}</h2>
-            <div className="flex items-center gap-3">
-              <span className="text-muted-foreground flex items-center gap-2 text-xs">
-                <Checkbox disabled />
-                {m.ops_runtime_auto_refresh()}
-              </span>
-              <Button type="button" variant="outline" size="sm">
-                <RefreshCw />
-                {m.ops_runtime_refresh()}
-              </Button>
-            </div>
-          </div>
-
-          <Card className="overflow-hidden py-0">
-            <TableLoadingIndicator />
-            <div aria-hidden="true" className="min-h-32" />
-          </Card>
+          <HealthProbePanel actions={<RuntimeRefreshControls />}>
+            <HealthProbeSkeleton />
+          </HealthProbePanel>
+          <RuntimeMetricsSkeleton />
         </section>
 
         <section className="flex flex-col gap-3">
@@ -259,35 +255,43 @@ function OpsMonitorRouteFallback() {
             <span className="text-muted-foreground text-xs">{m.ops_cache_subtitle()}</span>
           </div>
 
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <CardTitle className="flex items-center gap-2 text-sm">
-                    <DatabaseZap className="text-muted-foreground size-4" />
-                    {m.ops_cache_overview_title()}
-                  </CardTitle>
-                  <CardDescription>{m.ops_cache_overview_desc()}</CardDescription>
+          <CacheOverviewPanel
+            actions={
+              <Can permission="ops:write">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" disabled>
+                    <RefreshCw />
+                    {m.ops_cache_refresh_authz()}
+                  </Button>
+                  <Button type="button" variant="destructive" size="sm" disabled>
+                    <Trash2 />
+                    {m.ops_cache_purge()}
+                  </Button>
                 </div>
-                <Can permission="ops:write">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" variant="outline" size="sm">
-                      <RefreshCw />
-                      {m.ops_cache_refresh_authz()}
-                    </Button>
-                    <Button type="button" variant="destructive" size="sm">
-                      <Trash2 />
-                      {m.ops_cache_purge()}
-                    </Button>
-                  </div>
-                </Can>
+              </Can>
+            }
+          >
+            <CacheOverviewSkeleton />
+          </CacheOverviewPanel>
+
+          <CacheKeysPanel
+            controls={
+              <div className="flex flex-wrap items-center gap-2" aria-hidden="true">
+                <Skeleton className="h-8 w-40" />
+                <Skeleton className="h-8 w-56 max-w-full" />
+                <Button type="button" variant="outline" size="sm" disabled>
+                  <RefreshCw />
+                  {m.ops_cache_refresh()}
+                </Button>
               </div>
-            </CardHeader>
-            <CardContent className="px-0 pb-0">
-              <TableLoadingIndicator />
-              <div aria-hidden="true" className="min-h-40" />
-            </CardContent>
-          </Card>
+            }
+          >
+            <CacheKeysTable loading />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
+              <Skeleton className="h-3 w-28" />
+              <Skeleton className="h-7 w-40" />
+            </div>
+          </CacheKeysPanel>
         </section>
       </div>
     </DashboardShell>

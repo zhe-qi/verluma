@@ -147,7 +147,6 @@ export function ExampleCrudPage() {
     {
       id: 'actions',
       header: m.example_actions(),
-      meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction

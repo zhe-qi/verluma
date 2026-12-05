@@ -97,7 +97,6 @@ export function SessionsPage() {
     {
       id: 'actions',
       header: m.sessions_col_actions(),
-      meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can

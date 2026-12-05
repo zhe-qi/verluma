@@ -39,8 +39,10 @@ import { m } from '@/paraglide/messages.js'
 import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { useTabsStore } from '@/stores/tabs-store'
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
+import { Switch } from '@base-ui/react/switch'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Copy,
@@ -61,7 +63,12 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 
 import { ChangePasswordDialog } from './change-password-dialog'
-import { FrostedPreviewCard, FrostedSegmented, FrostedSlider } from './frosted-controls'
+import {
+  FrostedBackgroundPicker,
+  FrostedPreviewCard,
+  FrostedSegmented,
+  FrostedSlider,
+} from './frosted-controls'
 import { PasskeySettings } from './passkey-settings'
 import { ProfileDialog } from './profile-dialog'
 import { SETTINGS_SECTIONS } from './sections'
@@ -217,8 +224,16 @@ export function SettingsModal() {
     setEnhancedFocus,
     colorVision,
     setColorVision,
+    accessibility,
+    setAccessibilityToggle,
+    textScale,
+    setTextScale,
     setTheme,
     resetTheme,
+    lightBackground,
+    setLightBackground,
+    customLightBackground,
+    setCustomLightBackground,
     darkBackground,
     setDarkBackground,
     customDarkBackground,
@@ -249,6 +264,8 @@ export function SettingsModal() {
     setSettingsModalStyle,
     resetLayout,
   } = useLayout()
+  const tabCacheEnabled = useTabsStore((state) => state.cacheEnabled)
+  const setTabCacheEnabled = useTabsStore((state) => state.setCacheEnabled)
 
   const fullscreen = useSyncExternalStore(subscribeFullscreen, getFullscreenState)
   const [changingFullscreen, setChangingFullscreen] = useState(false)
@@ -338,6 +355,7 @@ export function SettingsModal() {
   function handleResetAll() {
     resetTheme()
     resetLayout()
+    setTabCacheEnabled(false)
     setSidebarWidth(undefined)
     toast.success(m.settings_preferences_restored())
   }
@@ -457,6 +475,33 @@ export function SettingsModal() {
                     control: <ThemeColorPicker />,
                   },
                   {
+                    title: m.settings_light_background(),
+                    description: m.settings_light_background_description(),
+                    keywords: [
+                      m.settings_background_white(),
+                      m.settings_background_mist(),
+                      m.settings_background_warm(),
+                      m.settings_background_custom(),
+                    ].join(' '),
+                    control: (
+                      <FrostedBackgroundPicker
+                        value={lightBackground}
+                        options={[
+                          { value: 'default', label: m.settings_background_default() },
+                          { value: 'white', label: m.settings_background_white() },
+                          { value: 'mist', label: m.settings_background_mist() },
+                          { value: 'warm', label: m.settings_background_warm() },
+                          { value: 'custom', label: m.settings_background_custom() },
+                        ]}
+                        onChange={setLightBackground}
+                        customColor={customLightBackground}
+                        onCustomColorChange={setCustomLightBackground}
+                        customColorLabel={m.settings_custom_light_background_color()}
+                        ariaLabel={m.settings_light_background()}
+                      />
+                    ),
+                  },
+                  {
                     title: m.settings_dark_background(),
                     description: m.settings_dark_background_description(),
                     keywords: [
@@ -466,36 +511,24 @@ export function SettingsModal() {
                       m.settings_background_custom(),
                     ].join(' '),
                     control: (
-                      <div className="flex w-full flex-col items-start gap-2 @lg/settings-panel:items-end">
-                        <FrostedSegmented
-                          value={darkBackground}
-                          options={[
-                            { value: 'cool', label: m.settings_background_cool() },
-                            { value: 'charcoal', label: m.settings_background_charcoal() },
-                            { value: 'black', label: m.settings_background_black() },
-                            { value: 'custom', label: m.settings_background_custom() },
-                          ]}
-                          onChange={setDarkBackground}
-                          ariaLabel={m.settings_dark_background()}
-                        />
-                        {darkBackground === 'custom' ? (
-                          <label className="lg-pill focus-within:ring-ring relative inline-flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 font-mono text-xs focus-within:ring-2">
-                            <span
-                              aria-hidden="true"
-                              className="border-border size-4 rounded-sm border"
-                              style={{ backgroundColor: customDarkBackground }}
-                            />
-                            {customDarkBackground.toUpperCase()}
-                            <input
-                              type="color"
-                              aria-label={m.settings_custom_background_color()}
-                              value={customDarkBackground}
-                              onChange={(event) => setCustomDarkBackground(event.target.value)}
-                              className="absolute inset-0 size-full cursor-pointer opacity-0"
-                            />
-                          </label>
-                        ) : null}
-                      </div>
+                      <FrostedBackgroundPicker
+                        value={darkBackground}
+                        options={[
+                          {
+                            value: 'black',
+                            label: m.settings_background_default(),
+                            title: m.settings_background_black(),
+                          },
+                          { value: 'cool', label: m.settings_background_cool() },
+                          { value: 'charcoal', label: m.settings_background_charcoal() },
+                          { value: 'custom', label: m.settings_background_custom() },
+                        ]}
+                        onChange={setDarkBackground}
+                        customColor={customDarkBackground}
+                        onCustomColorChange={setCustomDarkBackground}
+                        customColorLabel={m.settings_custom_background_color()}
+                        ariaLabel={m.settings_dark_background()}
+                      />
                     ),
                   },
                   {
@@ -602,6 +635,54 @@ export function SettingsModal() {
                         aria-label={m.settings_enhanced_focus()}
                         checked={enhancedFocus}
                         onCheckedChange={setEnhancedFocus}
+                      />
+                    ),
+                  },
+                  ...(
+                    [
+                      [
+                        'reduced-motion',
+                        m.settings_reduced_motion(),
+                        m.settings_reduced_motion_description(),
+                      ],
+                      [
+                        'reduced-transparency',
+                        m.settings_reduced_transparency(),
+                        m.settings_reduced_transparency_description(),
+                      ],
+                      [
+                        'increased-contrast',
+                        m.settings_increased_contrast(),
+                        m.settings_increased_contrast_description(),
+                      ],
+                    ] as const
+                  ).map(([preference, title, description]) => ({
+                    title,
+                    description,
+                    control: (
+                      <FrostedSegmented
+                        value={accessibility[preference] ? 'always' : 'system'}
+                        options={[
+                          { value: 'system', label: m.settings_system_theme() },
+                          { value: 'always', label: m.settings_accessibility_always() },
+                        ]}
+                        onChange={(value) => setAccessibilityToggle(preference, value === 'always')}
+                        ariaLabel={title}
+                      />
+                    ),
+                  })),
+                  {
+                    title: m.settings_text_scale(),
+                    control: (
+                      <FrostedSegmented
+                        value={textScale}
+                        options={[
+                          { value: '100', label: '100%' },
+                          { value: '110', label: '110%' },
+                          { value: '125', label: '125%' },
+                        ]}
+                        onChange={setTextScale}
+                        ariaLabel={m.settings_text_scale()}
                       />
                     ),
                   },
@@ -731,6 +812,20 @@ export function SettingsModal() {
                         ariaLabel={m.settings_tab_bar_style()}
                         disabled={!capabilities.hasTabBar}
                       />
+                    ),
+                  },
+                  {
+                    title: m.settings_tab_cache(),
+                    description: m.settings_tab_cache_description(),
+                    control: (
+                      <Switch.Root
+                        aria-label={m.settings_tab_cache()}
+                        checked={tabCacheEnabled}
+                        onCheckedChange={setTabCacheEnabled}
+                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                      >
+                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
+                      </Switch.Root>
                     ),
                   },
                   {

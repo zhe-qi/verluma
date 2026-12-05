@@ -21,6 +21,8 @@ import { flattenNavLeaves, normalizeNavPath } from './layout/navigation'
 import { useNavigation } from './layout/use-navigation'
 
 const EMPTY_SELECTION = '__verluma_empty_selection__'
+const NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
+const VIM_NAVIGATION_KEYS = new Set(['j', 'k', 'n', 'p'])
 
 function focusCommandRoot(element: HTMLDivElement | null) {
   element?.focus({ preventScroll: true })
@@ -66,6 +68,24 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
           ) {
             event.currentTarget.querySelector('input')?.focus()
           }
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229 ||
+            (!NAVIGATION_KEYS.has(event.key) &&
+              !(event.ctrlKey && VIM_NAVIGATION_KEYS.has(event.key)))
+          ) {
+            return
+          }
+
+          const command = event.currentTarget
+          // 等 cmdk 提交最新的 aria-selected，再滚动到本次高亮的条目。
+          requestAnimationFrame(() => {
+            command
+              .querySelector('[role="option"][aria-selected="true"]')
+              ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+          })
         }}
         value={selectedValue}
         onValueChange={setSelectedValue}

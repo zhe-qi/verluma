@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_URL, GitHubIcon } from '@/assets/github'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -49,7 +50,7 @@ export function ProfileDropdown() {
           <ProfileAvatar src={user?.avatarUrl} name={displayName} />
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-56" align="end">
-          <ProfileMenuItems onSignOut={() => setOpen(true)} />
+          <ProfileMenuItems showGitHub onSignOut={() => setOpen(true)} />
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -61,9 +62,11 @@ export function ProfileDropdown() {
 export function ProfileMenuItems({
   onSignOut,
   showAvatar = false,
+  showGitHub = false,
 }: {
   readonly onSignOut: () => void
   readonly showAvatar?: boolean
+  readonly showGitHub?: boolean
 }) {
   const openSettings = useSettingsModalStore((state) => state.openSettings)
   const user = useAuthStore((state) => state.auth.user)
@@ -95,6 +98,18 @@ export function ProfileMenuItems({
         </DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
+      {showGitHub && (
+        <>
+          <DropdownMenuItem
+            nativeButton={false}
+            render={<a href={GITHUB_REPOSITORY_URL} target="_blank" rel="noopener noreferrer" />}
+          >
+            <GitHubIcon />
+            GitHub
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
       <DropdownMenuItem variant="destructive" onClick={onSignOut}>
         {m.user_menu_sign_out()}
         <DropdownMenuShortcut className="text-current">⇧⌘Q</DropdownMenuShortcut>

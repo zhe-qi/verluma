@@ -316,7 +316,6 @@ export function RolesPage() {
     {
       id: 'actions',
       header: m.roles_col_actions(),
-      meta: { className: 'w-36 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <Can permission="role:read">

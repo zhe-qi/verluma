@@ -91,7 +91,7 @@ export function WebhookDetailDrawer({
             <dt className="text-muted-foreground">{m.webhooks_detail_provider()}</dt>
             <dd className="flex flex-wrap items-center gap-1.5">
               <Badge variant="outline">{describeProvider(detail.provider)}</Badge>
-              <code className="text-muted-foreground text-[11px]">{detail.provider}</code>
+              <code className="text-muted-foreground text-[0.6875rem]">{detail.provider}</code>
             </dd>
 
             <dt className="text-muted-foreground">{m.webhooks_detail_merchant()}</dt>

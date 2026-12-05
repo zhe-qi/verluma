@@ -1,8 +1,17 @@
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import type { LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { m } from '@/paraglide/messages.js'
+import { Ellipsis, type LucideIcon } from 'lucide-react'
+import { Fragment, type ReactNode } from 'react'
 
 interface RowActionsProps {
   readonly children: ReactNode
@@ -14,7 +23,7 @@ interface RowActionsProps {
  */
 export function RowActions({ children }: RowActionsProps) {
   return (
-    <div className="flex items-center justify-end gap-0.5" data-slot="row-actions">
+    <div className="inline-flex items-center gap-0.5 align-middle" data-slot="row-actions">
       {children}
     </div>
   )
@@ -30,6 +39,61 @@ interface RowActionProps {
   readonly disabled?: boolean
   /** 禁用原因：悬停 Tooltip 改为展示该文案，而不是操作名 */
   readonly disabledReason?: string
+}
+
+export function RowActionList({ actions }: { readonly actions: readonly RowActionProps[] }) {
+  const hasOverflow = actions.length > 3
+  const inlineActions = hasOverflow ? actions.slice(0, 2) : actions
+  const overflowActions = hasOverflow ? actions.slice(2) : []
+
+  return (
+    <RowActions>
+      {inlineActions.map((action, index) => (
+        <Fragment key={action.label}>
+          {action.tone === 'destructive' && index > 0 && (
+            <Separator orientation="vertical" className="mx-0.5 h-4" />
+          )}
+          <RowAction {...action} disabled={action.disabled || Boolean(action.disabledReason)} />
+        </Fragment>
+      ))}
+      {hasOverflow && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" />}
+            aria-label={m.header_more_actions()}
+          >
+            <Ellipsis aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-max max-w-64">
+            {overflowActions.map(
+              ({ label, icon: Icon, onClick, tone, disabled, disabledReason }, index) => (
+                <Fragment key={label}>
+                  {tone === 'destructive' && index > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuItem
+                    variant={tone}
+                    aria-label={label}
+                    aria-description={disabledReason}
+                    disabled={disabled || Boolean(disabledReason)}
+                    onClick={onClick}
+                  >
+                    <Icon aria-hidden />
+                    <span>
+                      {label}
+                      {disabledReason && (
+                        <span className="text-muted-foreground block text-xs">
+                          {disabledReason}
+                        </span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                </Fragment>
+              ),
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </RowActions>
+  )
 }
 
 export function RowAction({

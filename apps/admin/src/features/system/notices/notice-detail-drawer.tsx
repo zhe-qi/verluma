@@ -1,4 +1,5 @@
 import { Can } from '@/components/can'
+import RichTextContent from '@/components/rich-text/rich-text-content'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -42,7 +43,7 @@ function NoticeAudience({ notice }: { readonly notice: Notice }) {
           {ids.map((id) => (
             <code
               key={id}
-              className="border-border bg-muted text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums"
+              className="border-border bg-muted text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-[0.6875rem] tabular-nums"
             >
               {id}
             </code>
@@ -150,8 +151,8 @@ export function NoticeDetailDrawer({
 
           <div className="space-y-2">
             <p className="text-sm font-medium">{m.notices_detail_content()}</p>
-            <div className="border-border bg-muted/20 rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
-              {notice.content}
+            <div className="border-border bg-muted/20 rounded-lg border p-3">
+              <RichTextContent value={notice.content} />
             </div>
           </div>
         </div>

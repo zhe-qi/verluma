@@ -79,7 +79,7 @@ export function DepartmentScopePicker({
                   onCheckedChange={(value) => onToggle(department.id, Boolean(value))}
                 />
                 <span className="font-medium">{displayDepartmentName(department)}</span>
-                <code className="text-muted-foreground font-mono text-[11px]">
+                <code className="text-muted-foreground font-mono text-[0.6875rem]">
                   {department.code}
                 </code>
               </label>

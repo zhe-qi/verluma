@@ -1,7 +1,7 @@
 import { Can } from '@/components/can'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
-import { RowAction, RowActions } from '@/components/row-actions'
+import { RowActionList } from '@/components/row-actions'
 import {
   getListQueryState,
   ListPageShell,
@@ -12,7 +12,6 @@ import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { Separator } from '@/components/ui/separator'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
@@ -248,57 +247,57 @@ export function NoticesPage() {
     {
       id: 'actions',
       header: m.notices_col_actions(),
-      meta: { className: 'w-40 text-end' },
-      cell: ({ row }) => (
-        <RowActions>
-          <RowAction
-            label={m.notices_action_view()}
-            icon={Eye}
-            onClick={() => detailDrawer.show(row.original)}
-          />
+      cell: ({ row }) => {
+        const notice = row.original
+        return (
           <Can permission="notice:write">
-            {row.original.status === 'draft' && (
-              <>
-                <RowAction
-                  label={m.notices_action_edit()}
-                  icon={Pencil}
-                  onClick={() => openEditDialog(row.original)}
-                />
-                <RowAction
-                  label={m.notices_action_publish()}
-                  icon={Send}
-                  onClick={() => requestAction('publish', row.original)}
-                />
-                <Separator orientation="vertical" className="mx-0.5 h-4" />
-                <RowAction
-                  label={m.notices_action_delete()}
-                  icon={Trash2}
-                  tone="destructive"
-                  onClick={() => requestAction('delete', row.original)}
-                />
-              </>
-            )}
-            {row.original.status === 'published' && (
-              <RowAction
-                label={m.notices_action_revoke()}
-                icon={Undo2}
-                onClick={() => requestAction('revoke', row.original)}
+            {({ allowed }) => (
+              <RowActionList
+                actions={[
+                  {
+                    label: m.notices_action_view(),
+                    icon: Eye,
+                    onClick: () => detailDrawer.show(notice),
+                  },
+                  ...(allowed && notice.status === 'draft'
+                    ? [
+                        {
+                          label: m.notices_action_edit(),
+                          icon: Pencil,
+                          onClick: () => openEditDialog(notice),
+                        },
+                        {
+                          label: m.notices_action_publish(),
+                          icon: Send,
+                          onClick: () => requestAction('publish', notice),
+                        },
+                      ]
+                    : []),
+                  ...(allowed && notice.status === 'published'
+                    ? [
+                        {
+                          label: m.notices_action_revoke(),
+                          icon: Undo2,
+                          onClick: () => requestAction('revoke', notice),
+                        },
+                      ]
+                    : []),
+                  ...(allowed && notice.status !== 'published'
+                    ? [
+                        {
+                          label: m.notices_action_delete(),
+                          icon: Trash2,
+                          tone: 'destructive' as const,
+                          onClick: () => requestAction('delete', notice),
+                        },
+                      ]
+                    : []),
+                ]}
               />
             )}
-            {row.original.status === 'revoked' && (
-              <>
-                <Separator orientation="vertical" className="mx-0.5 h-4" />
-                <RowAction
-                  label={m.notices_action_delete()}
-                  icon={Trash2}
-                  tone="destructive"
-                  onClick={() => requestAction('delete', row.original)}
-                />
-              </>
-            )}
           </Can>
-        </RowActions>
-      ),
+        )
+      },
     },
   ]
 

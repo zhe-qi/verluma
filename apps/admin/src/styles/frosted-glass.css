@@ -428,39 +428,34 @@
   box-shadow: 0 0 0 2px color-mix(in oklch, var(--primary) 20%, transparent);
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  .lg-window,
-  .lg-subdialog {
-    background: var(--popover);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .lg-sidebar {
-    background: var(--sidebar);
-  }
-
-  .lg-card,
-  .lg-preview-card {
-    background: var(--card);
-  }
-
-  .lg-backdrop {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+:root[data-reduced-transparency] {
+  --lg-window-bg-alpha: var(--popover);
+  --lg-sidebar-bg: var(--sidebar);
+  --lg-card-bg: var(--card);
+  --lg-card-hover-bg: var(--muted);
+  --lg-input-bg: var(--card);
+  --lg-pill-bg: var(--muted);
+  --lg-pill-hover-bg: var(--accent);
+  --lg-thumb-bg: var(--card);
+  --lg-nav-active-bg: var(--accent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .lg-window,
-  .lg-backdrop,
-  .lg-segmented-thumb,
-  .lg-pill,
-  .lg-nav-item,
-  [data-settings-style='frosted'] [data-slot='command-item'],
-  .lg-preview-card,
-  .lg-slider::-webkit-slider-thumb,
-  .lg-slider::-moz-range-thumb {
-    transition: none !important;
-  }
+:root[data-reduced-transparency] :is(.lg-window, .lg-subdialog, .lg-backdrop) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-increased-contrast] {
+  --lg-border: var(--input);
+  --lg-border-strong: var(--input);
+  --lg-divider: var(--border);
+}
+
+:root[data-reduced-motion] .lg-slider::-webkit-slider-thumb {
+  transform: none;
+  transition: none;
+}
+
+:root[data-reduced-motion] .lg-slider::-moz-range-thumb {
+  transition: none;
 }

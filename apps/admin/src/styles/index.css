@@ -95,7 +95,7 @@
     input,
     select,
     textarea {
-      font-size: 16px !important;
+      font-size: max(16px, 1rem) !important;
     }
   }
 }
@@ -143,6 +143,35 @@
 }
 .navigation-progress-fill {
   animation: navigation-progress-fill 1800ms cubic-bezier(0.12, 0.65, 0.25, 1) both;
+}
+
+@keyframes breadcrumb-page-enter {
+  from {
+    opacity: 0.45;
+    translate: 0 3px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.header-breadcrumb-page {
+  animation: breadcrumb-page-enter 180ms ease-out;
+}
+
+/* 内容区只改变透明度，表格和吸顶元素在切换时保持原位。 */
+@keyframes route-content-enter {
+  from {
+    opacity: 0.82;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.route-content[data-active-route] {
+  animation: route-content-enter 160ms ease-out;
 }
 
 /*
@@ -210,22 +239,54 @@
   left: 100%;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation-duration: 0s !important;
-  }
+:root[data-text-scale='110'] {
+  font-size: 110%;
+}
 
-  .navigation-progress-fill {
-    animation: none;
-    transform: scaleX(0.25);
-  }
-  .table-loading-shimmer {
-    animation: none;
-    width: 100%;
-    opacity: 0.45;
-  }
+:root[data-text-scale='125'] {
+  font-size: 125%;
+}
+
+:root[data-reduced-motion],
+:root[data-reduced-motion] *,
+:root[data-reduced-motion] *::before,
+:root[data-reduced-motion] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduced-motion]::view-transition-group(*),
+:root[data-reduced-motion]::view-transition-old(*),
+:root[data-reduced-motion]::view-transition-new(*) {
+  animation-duration: 0s !important;
+}
+
+:root[data-reduced-motion] .navigation-progress-fill {
+  transform: scaleX(0.25);
+}
+
+:root[data-reduced-motion] .table-loading-shimmer {
+  width: 100%;
+  opacity: 0.45;
+}
+
+:root[data-reduced-motion] .lg-window[data-peeking='true'] {
+  scale: none;
+}
+
+:root[data-reduced-motion] [data-slot='glare'] {
+  display: none;
+}
+
+:root[data-reduced-transparency] [data-slot='admin-sticky-bar'] {
+  background: var(--background);
+  backdrop-filter: none;
+}
+
+:root[data-reduced-transparency] [data-slot='admin-header'] {
+  background: var(--header);
+  backdrop-filter: none;
 }
 
 /* 黑白双层轮廓在亮色、深色及自定义背景上均保留一层可见边缘。 */

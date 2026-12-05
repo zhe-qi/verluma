@@ -129,7 +129,6 @@ export function ResourcesPage() {
     {
       id: 'actions',
       header: m.resources_col_actions(),
-      meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction

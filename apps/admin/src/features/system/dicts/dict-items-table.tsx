@@ -257,7 +257,7 @@ function DictItemsTableContent({
             <TableHead>{m.dicts_value_label()}</TableHead>
             <TableHead className="min-w-40">{m.dicts_label_label()}</TableHead>
             <TableHead className="text-end">{m.dicts_col_sort()}</TableHead>
-            <TableHead className="text-end">{m.dicts_col_actions()}</TableHead>
+            <TableHead className="w-0 text-end">{m.dicts_col_actions()}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

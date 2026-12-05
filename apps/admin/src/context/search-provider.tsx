@@ -1,6 +1,7 @@
 import { CommandMenu } from '@/components/command-menu'
+import { useAppHotkeys, useHotkey } from '@tanstack/react-hotkeys'
 import { type LucideIcon } from 'lucide-react'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 
 export interface PageCommandGroup {
   readonly label: string
@@ -30,34 +31,24 @@ export function SearchProvider({ children }: SearchProviderProps) {
   const [open, setOpen] = useState(false)
   const [pageCommands, setPageCommands] = useState<PageCommandGroup | null>(null)
 
-  useEffect(() => {
-    const down = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase()
-      if (
-        event.defaultPrevented ||
-        event.repeat ||
-        event.isComposing ||
-        event.keyCode === 229 ||
-        event.altKey ||
-        event.shiftKey ||
-        (key !== 'k' && key !== 'f') ||
-        (!event.metaKey && !event.ctrlKey)
-      ) {
-        return
-      }
-      if (
-        !open &&
-        document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')
-      ) {
-        return
-      }
-      event.preventDefault()
-      setOpen(key === 'f' || !open)
+  const hotkeys = useAppHotkeys()
+
+  function handleShortcut(event: KeyboardEvent, nextOpen: boolean) {
+    if (event.defaultPrevented || event.repeat) {
+      return
     }
-    // 命令列表也处理 Ctrl+K，先在捕获阶段识别全局开关。
-    document.addEventListener('keydown', down, true)
-    return () => document.removeEventListener('keydown', down, true)
-  }, [open])
+    if (
+      !open &&
+      document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')
+    ) {
+      return
+    }
+    event.preventDefault()
+    setOpen(nextOpen)
+  }
+
+  useHotkey(hotkeys['command-menu.toggle'], (event) => handleShortcut(event, !open))
+  useHotkey(hotkeys['command-menu.open'], (event) => handleShortcut(event, true))
 
   return (
     <SearchContext value={{ open, setOpen, setPageCommands }}>

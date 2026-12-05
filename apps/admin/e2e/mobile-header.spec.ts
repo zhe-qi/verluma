@@ -4,16 +4,43 @@ import { installMockApi } from './fixtures/mock-api'
 
 test.use({ viewport: { width: 320, height: 720 }, hasTouch: true })
 
+test('桌面端可通过头像菜单打开 GitHub 仓库', async ({ page, context }) => {
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await page.addInitScript(() => localStorage.setItem('layout_mode', 'header-nav'))
+  await installMockApi(page, 'admin')
+  const repository = 'https://github.com/zhe-qi/verluma'
+  await context.route(repository, (route) => route.fulfill({ body: 'GitHub' }))
+  await page.goto('/')
+
+  const header = page.locator('[data-slot="admin-header"]')
+  await header.getByRole('button', { name: '系统超管' }).click()
+  const menu = page.getByRole('menu')
+  const github = menu.getByRole('menuitem', { name: 'GitHub', exact: true })
+  const standaloneItem = menu.locator(
+    '[role="separator"] + [role="menuitem"]:has(+ [role="separator"])',
+  )
+  await expect(github.and(standaloneItem)).toBeVisible()
+  const [popup] = await Promise.all([page.waitForEvent('popup'), github.press('Enter')])
+  await expect(popup).toHaveURL(repository)
+  await expect(github).toBeHidden()
+})
+
 test('移动端从顶栏菜单打开搜索、消息、主题、账户和语言操作', async ({ page }) => {
   await installMockApi(page, 'admin')
   await page.goto('/')
 
   const header = page.locator('[data-slot="admin-header"]')
   const more = header.getByRole('button', { name: '更多操作' })
+  const github = header.getByRole('link', { name: 'GitHub', exact: true })
   await expect(header.getByRole('button')).toHaveCount(2)
+  await expect(github).toHaveAttribute('href', 'https://github.com/zhe-qi/verluma')
+  const githubBox = await github.boundingBox()
+  const moreBox = await more.boundingBox()
+  expect(githubBox!.x + githubBox!.width).toBeLessThan(moreBox!.x)
   await more.tap()
+  await expect(page.getByRole('menuitem', { name: 'GitHub', exact: true })).toHaveCount(0)
   await expect(page.getByRole('menu').locator('[data-slot="avatar"]')).toBeVisible()
-  await page.getByRole('menuitem', { name: '快捷搜索...' }).tap()
+  await page.getByRole('menuitem', { name: '快捷指令' }).tap()
   await expect(page.getByRole('dialog', { name: '快捷搜索' })).toBeVisible()
   await page.keyboard.press('Escape')
 

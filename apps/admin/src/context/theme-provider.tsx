@@ -12,8 +12,28 @@ export type ResolvedTheme = Exclude<Theme, 'system'>
 export type ColorVision = 'standard' | 'red-green' | 'blue-yellow' | 'monochrome'
 const ENHANCED_FOCUS_KEY = 'verluma-enhanced-focus'
 const COLOR_VISION_KEY = 'verluma-color-vision'
+const TEXT_SCALE_KEY = 'verluma-text-scale'
+const ACCESSIBILITY_MEDIA = [
+  ['reduced-motion', '(prefers-reduced-motion: reduce)'],
+  ['reduced-transparency', '(prefers-reduced-transparency: reduce)'],
+  ['increased-contrast', '(prefers-contrast: more)'],
+] as const
+type AccessibilityToggle = (typeof ACCESSIBILITY_MEDIA)[number][0]
+type TextScale = '100' | '110' | '125'
+
+const DEFAULT_ACCESSIBILITY: Record<AccessibilityToggle, boolean> = {
+  'reduced-motion': false,
+  'reduced-transparency': false,
+  'increased-contrast': false,
+}
+type LightBackground = 'default' | 'white' | 'mist' | 'warm' | 'custom'
+const LIGHT_BACKGROUND_KEY = 'verluma-light-background'
+const DEFAULT_LIGHT_BACKGROUND = 'default'
+const CUSTOM_LIGHT_BACKGROUND_KEY = 'verluma-custom-light-background'
+const DEFAULT_CUSTOM_LIGHT_BACKGROUND = '#fafafa'
 export type DarkBackground = 'charcoal' | 'cool' | 'black' | 'custom'
 const DARK_BACKGROUND_KEY = 'verluma-dark-background'
+const DEFAULT_DARK_BACKGROUND = 'black'
 const CUSTOM_BACKGROUND_KEY = 'verluma-custom-dark-background'
 const DEFAULT_CUSTOM_BACKGROUND = '#121212'
 
@@ -63,6 +83,14 @@ type ThemeProviderState = {
   setEnhancedFocus: (value: boolean) => void
   colorVision: ColorVision
   setColorVision: (value: ColorVision) => void
+  accessibility: Readonly<Record<AccessibilityToggle, boolean>>
+  setAccessibilityToggle: (preference: AccessibilityToggle, enabled: boolean) => void
+  textScale: TextScale
+  setTextScale: (value: TextScale) => void
+  lightBackground: LightBackground
+  setLightBackground: (value: LightBackground) => void
+  customLightBackground: string
+  setCustomLightBackground: (color: string) => void
   darkBackground: DarkBackground
   setDarkBackground: (value: DarkBackground) => void
   customDarkBackground: string
@@ -113,9 +141,84 @@ export function ThemeProvider({
     selectColorVision(value)
   }
 
+  const [accessibility, updateAccessibility] = useState(() => {
+    const saved = { ...DEFAULT_ACCESSIBILITY }
+    for (const [preference] of ACCESSIBILITY_MEDIA) {
+      saved[preference] = getStoredValue(`verluma-${preference}`) === 'true'
+    }
+    return saved
+  })
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const subscriptions = ACCESSIBILITY_MEDIA.map(([preference, query]) => {
+      const media = window.matchMedia(query)
+      const sync = () => {
+        root.toggleAttribute(`data-${preference}`, accessibility[preference] || media.matches)
+      }
+      sync()
+      media.addEventListener('change', sync)
+      return () => media.removeEventListener('change', sync)
+    })
+    return () => subscriptions.forEach((unsubscribe) => unsubscribe())
+  }, [accessibility])
+  const setAccessibilityToggle = (preference: AccessibilityToggle, enabled: boolean) => {
+    setStoredValue(`verluma-${preference}`, String(enabled))
+    updateAccessibility((current) => ({ ...current, [preference]: enabled }))
+  }
+
+  const [textScale, selectTextScale] = useState<TextScale>(() => {
+    const saved = getStoredValue(TEXT_SCALE_KEY)
+    return saved === '110' || saved === '125' ? saved : '100'
+  })
+  useLayoutEffect(() => {
+    document.documentElement.dataset.textScale = textScale
+  }, [textScale])
+  const setTextScale = (value: TextScale) => {
+    setStoredValue(TEXT_SCALE_KEY, value)
+    selectTextScale(value)
+  }
+
+  const [lightBackground, selectLightBackground] = useState<LightBackground>(() => {
+    const saved = getStoredValue(LIGHT_BACKGROUND_KEY)
+    return saved === 'white' || saved === 'mist' || saved === 'warm' || saved === 'custom'
+      ? saved
+      : DEFAULT_LIGHT_BACKGROUND
+  })
+  const [customLightBackground, updateCustomLightBackground] = useState(
+    () =>
+      normalizeHexColor(getStoredValue(CUSTOM_LIGHT_BACKGROUND_KEY)) ??
+      DEFAULT_CUSTOM_LIGHT_BACKGROUND,
+  )
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.dataset.lightBackground = lightBackground
+    root.style.setProperty('--custom-light-background', customLightBackground)
+    const ink = getContrastForeground(customLightBackground)
+    root.style.setProperty('--custom-light-ink', ink)
+    root.toggleAttribute(
+      'data-dark-light-background',
+      lightBackground === 'custom' && ink === '#ffffff',
+    )
+  }, [lightBackground, customLightBackground])
+
+  const setLightBackground = (value: LightBackground) => {
+    setStoredValue(LIGHT_BACKGROUND_KEY, value)
+    selectLightBackground(value)
+  }
+
+  const setCustomLightBackground = (color: string) => {
+    const value = normalizeHexColor(color)
+    if (value) {
+      setStoredValue(CUSTOM_LIGHT_BACKGROUND_KEY, value)
+      updateCustomLightBackground(value)
+    }
+  }
+
   const [darkBackground, selectDarkBackground] = useState<DarkBackground>(() => {
     const saved = getStoredValue(DARK_BACKGROUND_KEY)
-    return saved === 'cool' || saved === 'black' || saved === 'custom' ? saved : 'charcoal'
+    return saved === 'charcoal' || saved === 'cool' || saved === 'custom'
+      ? saved
+      : DEFAULT_DARK_BACKGROUND
   })
   const [customDarkBackground, updateCustomDarkBackground] = useState(
     () => normalizeHexColor(getStoredValue(CUSTOM_BACKGROUND_KEY)) ?? DEFAULT_CUSTOM_BACKGROUND,
@@ -210,9 +313,19 @@ export function ThemeProvider({
     updateEnhancedFocus(false)
     removeStoredValue(COLOR_VISION_KEY)
     selectColorVision('standard')
+    for (const [preference] of ACCESSIBILITY_MEDIA) {
+      removeStoredValue(`verluma-${preference}`)
+    }
+    updateAccessibility(DEFAULT_ACCESSIBILITY)
+    removeStoredValue(TEXT_SCALE_KEY)
+    selectTextScale('100')
+    removeStoredValue(LIGHT_BACKGROUND_KEY)
+    removeStoredValue(CUSTOM_LIGHT_BACKGROUND_KEY)
+    selectLightBackground(DEFAULT_LIGHT_BACKGROUND)
+    updateCustomLightBackground(DEFAULT_CUSTOM_LIGHT_BACKGROUND)
     removeStoredValue(DARK_BACKGROUND_KEY)
     removeStoredValue(CUSTOM_BACKGROUND_KEY)
-    selectDarkBackground('charcoal')
+    selectDarkBackground(DEFAULT_DARK_BACKGROUND)
     updateCustomDarkBackground(DEFAULT_CUSTOM_BACKGROUND)
     _setTheme(DEFAULT_THEME)
     setThemeColors({ light: null, dark: null })
@@ -224,6 +337,14 @@ export function ThemeProvider({
     setEnhancedFocus,
     colorVision,
     setColorVision,
+    accessibility,
+    setAccessibilityToggle,
+    textScale,
+    setTextScale,
+    lightBackground,
+    setLightBackground,
+    customLightBackground,
+    setCustomLightBackground,
     darkBackground,
     setDarkBackground,
     customDarkBackground,

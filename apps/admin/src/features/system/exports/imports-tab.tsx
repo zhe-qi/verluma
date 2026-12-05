@@ -252,7 +252,6 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
     {
       id: 'actions',
       header: m.imports_col_actions(),
-      meta: { className: 'w-28 text-end' },
       cell: ({ row }) => (
         <RowActions>
           {row.original.errorResourceId ? (

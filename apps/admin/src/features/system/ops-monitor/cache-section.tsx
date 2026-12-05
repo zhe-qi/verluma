@@ -2,29 +2,19 @@ import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { TableLoadingIndicator } from '@/components/shells/list-page-shell'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Combobox } from '@/components/ui/combobox'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { TableCell, TableRow } from '@/components/ui/table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, DatabaseZap, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -42,6 +32,13 @@ import {
   CACHE_NAMESPACE_LABELS,
   NAMESPACE_PURGE_PREFIX,
 } from './ops-meta'
+import {
+  CacheKeysPanel,
+  CacheKeysTable,
+  CacheOverviewPanel,
+  CacheOverviewSkeleton,
+  overviewGridClassName,
+} from './ops-skeleton'
 import { PurgeCacheDialog } from './purge-cache-dialog'
 
 function OverviewMetric({
@@ -186,261 +183,214 @@ export function CacheSection() {
         <span className="text-muted-foreground text-xs">{m.ops_cache_subtitle()}</span>
       </div>
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <DatabaseZap className="text-muted-foreground size-4" />
-                {m.ops_cache_overview_title()}
-              </CardTitle>
-              <CardDescription>{m.ops_cache_overview_desc()}</CardDescription>
-            </div>
-            <Can permission="ops:write">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setInvalidateOpen(true)}>
-                  <RefreshCw />
-                  {m.ops_cache_refresh_authz()}
-                </Button>
-                <Button variant="destructive" size="sm" onClick={() => setPurgeOpen(true)}>
-                  <Trash2 />
-                  {m.ops_cache_purge()}
-                </Button>
-              </div>
-            </Can>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {overviewQuery.isLoading ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              {Array.from({ length: 8 }).map((_, index) => (
-                <Skeleton key={index} className="h-14 rounded-lg" />
-              ))}
-            </div>
-          ) : overviewQuery.isError ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 py-2">
-              <p className="text-muted-foreground text-xs">{m.ops_cache_overview_load_failed()}</p>
-              <Button variant="outline" size="sm" onClick={() => void overviewQuery.refetch()}>
-                {m.ops_cache_reload()}
-              </Button>
-            </div>
-          ) : overview ? (
-            <div className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                <OverviewMetric
-                  label={m.ops_cache_mode_label()}
-                  value={
-                    <span className="flex items-center gap-1.5">
-                      <Badge variant={CACHE_MODE_META[overview.mode].variant}>
-                        {CACHE_MODE_META[overview.mode].label()}
-                      </Badge>
-                      <span className="text-muted-foreground text-xs">
-                        {overview.connected ? m.ops_cache_connected() : m.ops_cache_disconnected()}
-                      </span>
-                    </span>
-                  }
-                />
-                <OverviewMetric
-                  label={m.ops_cache_engine_version()}
-                  value={overview.redisVersion ?? '—'}
-                />
-                <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
-                <OverviewMetric
-                  label={m.ops_cache_memory_usage()}
-                  value={overview.usedMemoryHuman ?? '—'}
-                />
-                <OverviewMetric
-                  label={m.ops_cache_hit_rate()}
-                  value={
-                    overview.hitRatePercent === null ? '—' : formatPercent(overview.hitRatePercent)
-                  }
-                />
-                <OverviewMetric label={m.ops_cache_hits()} value={overview.keyspaceHits ?? '—'} />
-                <OverviewMetric
-                  label={m.ops_cache_misses()}
-                  value={overview.keyspaceMisses ?? '—'}
-                />
-                <OverviewMetric
-                  label={m.ops_cache_namespace_count()}
-                  value={overview.namespaces.length}
-                />
-              </div>
-
-              <div className="border-border/60 bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2">
-                <div>
-                  <div className="text-muted-foreground text-xs">
-                    {m.ops_cache_authz_version_label()}
-                  </div>
-                  <div className="font-mono text-lg font-semibold tabular-nums">
-                    v{overview.authzVersion}
-                  </div>
-                </div>
-                <p className="text-muted-foreground max-w-md text-xs">
-                  {m.ops_cache_authz_version_desc()}
-                </p>
-              </div>
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-sm">
-                <KeyRound className="text-muted-foreground size-4" />
-                {m.ops_cache_browse_title()}
-              </CardTitle>
-              <CardDescription>{m.ops_cache_browse_desc()}</CardDescription>
-            </div>
+      <CacheOverviewPanel
+        actions={
+          <Can permission="ops:write">
             <div className="flex flex-wrap items-center gap-2">
-              <Combobox
-                value={namespace}
-                onValueChange={changeNamespace}
-                options={namespaceOptions}
-                aria-label={m.ops_cache_namespace_aria()}
-                className="min-w-40"
+              <Button variant="outline" size="sm" onClick={() => setInvalidateOpen(true)}>
+                <RefreshCw />
+                {m.ops_cache_refresh_authz()}
+              </Button>
+              <Button variant="destructive" size="sm" onClick={() => setPurgeOpen(true)}>
+                <Trash2 />
+                {m.ops_cache_purge()}
+              </Button>
+            </div>
+          </Can>
+        }
+      >
+        {overviewQuery.isLoading ? (
+          <CacheOverviewSkeleton />
+        ) : overviewQuery.isError ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2">
+            <p className="text-muted-foreground text-xs">{m.ops_cache_overview_load_failed()}</p>
+            <Button variant="outline" size="sm" onClick={() => void overviewQuery.refetch()}>
+              {m.ops_cache_reload()}
+            </Button>
+          </div>
+        ) : overview ? (
+          <div className="space-y-3">
+            <div className={overviewGridClassName}>
+              <OverviewMetric
+                label={m.ops_cache_mode_label()}
+                value={
+                  <span className="flex items-center gap-1.5">
+                    <Badge variant={CACHE_MODE_META[overview.mode].variant}>
+                      {CACHE_MODE_META[overview.mode].label()}
+                    </Badge>
+                    <span className="text-muted-foreground text-xs">
+                      {overview.connected ? m.ops_cache_connected() : m.ops_cache_disconnected()}
+                    </span>
+                  </span>
+                }
               />
-              {namespace !== 'captcha:' && (
-                <TableSearchInput
-                  value={keywordInput}
-                  onChange={changeKeyword}
-                  placeholder={m.ops_cache_search_placeholder()}
-                  className="w-56"
-                />
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={keysQuery.isFetching}
-                onClick={() => void keysQuery.refetch()}
-              >
-                <RefreshCw className={keysQuery.isFetching ? 'animate-spin' : undefined} />
-                {m.ops_cache_refresh()}
-              </Button>
+              <OverviewMetric
+                label={m.ops_cache_engine_version()}
+                value={overview.redisVersion ?? '—'}
+              />
+              <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
+              <OverviewMetric
+                label={m.ops_cache_memory_usage()}
+                value={overview.usedMemoryHuman ?? '—'}
+              />
+              <OverviewMetric
+                label={m.ops_cache_hit_rate()}
+                value={
+                  overview.hitRatePercent === null ? '—' : formatPercent(overview.hitRatePercent)
+                }
+              />
+              <OverviewMetric label={m.ops_cache_hits()} value={overview.keyspaceHits ?? '—'} />
+              <OverviewMetric label={m.ops_cache_misses()} value={overview.keyspaceMisses ?? '—'} />
+              <OverviewMetric
+                label={m.ops_cache_namespace_count()}
+                value={overview.namespaces.length}
+              />
             </div>
-          </div>
-        </CardHeader>
-        <CardContent className="px-0">
-          {keysQuery.isError ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-6">
-              <p className="text-muted-foreground text-xs">{m.ops_cache_keys_load_failed()}</p>
-              <Button variant="outline" size="sm" onClick={() => void keysQuery.refetch()}>
-                {m.ops_cache_reload()}
-              </Button>
-            </div>
-          ) : !keysQuery.isLoading && items.length === 0 ? (
-            <Empty className="m-4 border border-dashed py-8">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <KeyRound />
-                </EmptyMedia>
-                <EmptyTitle>{m.ops_cache_empty_title()}</EmptyTitle>
-                <EmptyDescription>{m.ops_cache_empty_desc()}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="min-w-56">{m.ops_cache_col_key()}</TableHead>
-                  <TableHead className="w-28">{m.ops_cache_col_type()}</TableHead>
-                  <TableHead className="w-24 text-end">{m.ops_cache_col_ttl()}</TableHead>
-                  <TableHead className="w-24 text-end">{m.ops_cache_col_size()}</TableHead>
-                  <TableHead className="w-40">{m.ops_cache_col_semantics()}</TableHead>
-                  <TableHead className="w-24 text-end">{m.ops_cache_col_actions()}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {keysQuery.isLoading && (
-                  <TableRow className="border-0 hover:bg-transparent">
-                    <TableCell colSpan={6} className="p-0 align-top">
-                      <TableLoadingIndicator />
-                      <div aria-hidden="true" className="min-h-40" />
-                    </TableCell>
-                  </TableRow>
-                )}
-                {items.map((item) => (
-                  <TableRow key={item.key}>
-                    <TableCell>
-                      <CodeValue className="max-w-56" title={item.key}>
-                        {item.key}
-                      </CodeValue>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{item.type}</Badge>
-                    </TableCell>
-                    <TableCell className="w-24 text-end">
-                      <span className="text-xs tabular-nums">{formatTtl(item.ttlSeconds)}</span>
-                    </TableCell>
-                    <TableCell className="w-24 text-end">
-                      <span className="text-xs tabular-nums">{formatKeySize(item.sizeBytes)}</span>
-                    </TableCell>
-                    <TableCell className="w-40">
-                      <span
-                        className="text-muted-foreground block max-w-64 truncate text-xs"
-                        title={item.preview ?? undefined}
-                      >
-                        {item.preview ?? '—'}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-end">
-                      {item.namespace !== 'captcha:' && NAMESPACE_PURGE_PREFIX[item.namespace] ? (
-                        <Can permission="ops:write">
-                          <RowActions>
-                            <RowAction
-                              label={m.ops_cache_action_delete()}
-                              icon={Trash2}
-                              tone="destructive"
-                              onClick={() => setPendingDelete(item)}
-                            />
-                          </RowActions>
-                        </Can>
-                      ) : (
-                        <span className="text-muted-foreground text-xs">
-                          {item.namespace === 'captcha:'
-                            ? m.ops_cache_purge_by_prefix()
-                            : m.ops_cache_refresh_by_version()}
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
-            <span className="text-muted-foreground text-xs tabular-nums">
-              {m.ops_cache_scan_summary({
-                count: keysQuery.data?.scannedCount ?? 0,
-                page: cursorStack.length + 1,
-              })}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={cursorStack.length === 0 || keysQuery.isFetching}
-                onClick={() => setCursorStack([])}
-              >
-                <ChevronLeft />
-                {m.ops_cache_first_page()}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!canNext || keysQuery.isFetching}
-                onClick={goNextPage}
-              >
-                {m.ops_cache_next_page()}
-                <ChevronRight />
-              </Button>
+            <div className="border-border/60 bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2">
+              <div>
+                <div className="text-muted-foreground text-xs">
+                  {m.ops_cache_authz_version_label()}
+                </div>
+                <div className="font-mono text-lg font-semibold tabular-nums">
+                  v{overview.authzVersion}
+                </div>
+              </div>
+              <p className="text-muted-foreground max-w-md text-xs">
+                {m.ops_cache_authz_version_desc()}
+              </p>
             </div>
           </div>
-        </CardContent>
-      </Card>
+        ) : null}
+      </CacheOverviewPanel>
+
+      <CacheKeysPanel
+        controls={
+          <div className="flex flex-wrap items-center gap-2">
+            <Combobox
+              value={namespace}
+              onValueChange={changeNamespace}
+              options={namespaceOptions}
+              aria-label={m.ops_cache_namespace_aria()}
+              className="min-w-40"
+            />
+            {namespace !== 'captcha:' && (
+              <TableSearchInput
+                value={keywordInput}
+                onChange={changeKeyword}
+                placeholder={m.ops_cache_search_placeholder()}
+                className="w-56"
+              />
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={keysQuery.isFetching}
+              onClick={() => void keysQuery.refetch()}
+            >
+              <RefreshCw className={keysQuery.isFetching ? 'animate-spin' : undefined} />
+              {m.ops_cache_refresh()}
+            </Button>
+          </div>
+        }
+      >
+        {keysQuery.isError ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-6">
+            <p className="text-muted-foreground text-xs">{m.ops_cache_keys_load_failed()}</p>
+            <Button variant="outline" size="sm" onClick={() => void keysQuery.refetch()}>
+              {m.ops_cache_reload()}
+            </Button>
+          </div>
+        ) : !keysQuery.isLoading && items.length === 0 ? (
+          <Empty className="m-4 border border-dashed py-8">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <KeyRound />
+              </EmptyMedia>
+              <EmptyTitle>{m.ops_cache_empty_title()}</EmptyTitle>
+              <EmptyDescription>{m.ops_cache_empty_desc()}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <CacheKeysTable loading={keysQuery.isLoading}>
+            {items.map((item) => (
+              <TableRow key={item.key}>
+                <TableCell>
+                  <CodeValue className="max-w-56" title={item.key}>
+                    {item.key}
+                  </CodeValue>
+                </TableCell>
+                <TableCell>
+                  <Badge variant="outline">{item.type}</Badge>
+                </TableCell>
+                <TableCell className="w-24 text-end">
+                  <span className="text-xs tabular-nums">{formatTtl(item.ttlSeconds)}</span>
+                </TableCell>
+                <TableCell className="w-24 text-end">
+                  <span className="text-xs tabular-nums">{formatKeySize(item.sizeBytes)}</span>
+                </TableCell>
+                <TableCell className="w-40">
+                  <span
+                    className="text-muted-foreground block max-w-64 truncate text-xs"
+                    title={item.preview ?? undefined}
+                  >
+                    {item.preview ?? '—'}
+                  </span>
+                </TableCell>
+                <TableCell className="text-end">
+                  {item.namespace !== 'captcha:' && NAMESPACE_PURGE_PREFIX[item.namespace] ? (
+                    <Can permission="ops:write">
+                      <RowActions>
+                        <RowAction
+                          label={m.ops_cache_action_delete()}
+                          icon={Trash2}
+                          tone="destructive"
+                          onClick={() => setPendingDelete(item)}
+                        />
+                      </RowActions>
+                    </Can>
+                  ) : (
+                    <span className="text-muted-foreground text-xs">
+                      {item.namespace === 'captcha:'
+                        ? m.ops_cache_purge_by_prefix()
+                        : m.ops_cache_refresh_by_version()}
+                    </span>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </CacheKeysTable>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {m.ops_cache_scan_summary({
+              count: keysQuery.data?.scannedCount ?? 0,
+              page: cursorStack.length + 1,
+            })}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cursorStack.length === 0 || keysQuery.isFetching}
+              onClick={() => setCursorStack([])}
+            >
+              <ChevronLeft />
+              {m.ops_cache_first_page()}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canNext || keysQuery.isFetching}
+              onClick={goNextPage}
+            >
+              {m.ops_cache_next_page()}
+              <ChevronRight />
+            </Button>
+          </div>
+        </div>
+      </CacheKeysPanel>
 
       <PurgeCacheDialog
         open={purgeOpen}

@@ -174,7 +174,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
             <Bell className="size-[1.2rem]" />
             <span className="sr-only">{m.inbox_center()}</span>
             {totalUnreadCount > 0 ? (
-              <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
+              <span className="bg-destructive text-destructive-foreground absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold tabular-nums">
                 {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
               </span>
             ) : null}
@@ -195,7 +195,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
             <div
               role="tablist"
               aria-label={m.inbox_tabs_aria()}
-              className="bg-muted/40 flex items-center gap-0.5 rounded-lg p-0.5"
+              className="border-border bg-muted flex items-center gap-1 rounded-lg border p-1"
             >
               {tabs.map((tab) => {
                 const isActive = activeTab === tab.key
@@ -207,15 +207,15 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                     aria-selected={isActive}
                     onClick={() => setActiveTab(tab.key)}
                     className={cn(
-                      'focus-visible:ring-ring/50 flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-3',
+                      'focus-visible:outline-ring flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1 text-xs transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2',
                       isActive
-                        ? 'bg-background text-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground',
+                        ? 'bg-primary text-primary-foreground font-semibold'
+                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground font-medium',
                     )}
                   >
                     {tab.label}
                     {tab.count > 0 ? (
-                      <span className="bg-destructive text-destructive-foreground inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums">
+                      <span className="bg-destructive text-destructive-foreground inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold tabular-nums">
                         {tab.count > 99 ? '99+' : tab.count}
                       </span>
                     ) : null}

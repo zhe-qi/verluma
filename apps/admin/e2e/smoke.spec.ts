@@ -202,7 +202,6 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
     await page.getByRole('link', { name: '审计日志' }).click()
     await expect(page.getByRole('tablist', { name: '审计日志分类' })).toBeVisible()
-    await expect(page.locator('[data-active-route]')).toHaveCSS('animation-name', 'none')
     expect(transitions).toHaveLength(0)
 
     const diffButton = page.getByRole('button', { name: '查看 Diff' }).first()

@@ -1,11 +1,48 @@
 import { cn } from '@/lib/utils'
 import * as React from 'react'
 
-function Table({ className, ...props }: React.ComponentProps<'table'>) {
+interface TableProps extends React.ComponentProps<'table'> {
+  readonly trackScrollEnd?: boolean
+}
+
+function Table({ className, trackScrollEnd = false, ...props }: TableProps) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  const [canScrollEnd, setCanScrollEnd] = React.useState(false)
+
+  React.useEffect(() => {
+    const container = containerRef.current
+    const table = container?.firstElementChild
+    if (!trackScrollEnd || !container || !table) {
+      return
+    }
+
+    const updateScrollEnd = () => {
+      const remaining =
+        container.scrollWidth - container.clientWidth - Math.abs(container.scrollLeft)
+      setCanScrollEnd(remaining > 1)
+    }
+
+    // 表格和容器宽度可能分别随数据与视口变化，滚动位置取绝对值以兼容从右向左布局。
+    const observer = new ResizeObserver(updateScrollEnd)
+    observer.observe(container)
+    observer.observe(table)
+    container.addEventListener('scroll', updateScrollEnd, { passive: true })
+    updateScrollEnd()
+    return () => {
+      observer.disconnect()
+      container.removeEventListener('scroll', updateScrollEnd)
+    }
+  }, [trackScrollEnd])
+
   return (
     // `overflow-y: clip` 保留横向滚动，但不把包裹层变成纵向滚动容器，
     // 这样卡片滚动模式下表头可以相对外层滚动区吸顶。
-    <div data-slot="table-container" className="relative w-full overflow-x-auto [overflow-y:clip]">
+    <div
+      ref={containerRef}
+      data-slot="table-container"
+      data-can-scroll-end={trackScrollEnd && canScrollEnd ? '' : undefined}
+      className="group/table-scroll relative w-full overflow-x-auto [overflow-y:clip]"
+    >
       <table
         data-slot="table"
         className={cn('w-full caption-bottom text-sm', className)}

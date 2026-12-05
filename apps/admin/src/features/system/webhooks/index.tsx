@@ -179,7 +179,6 @@ export function WebhooksPage() {
     {
       id: 'actions',
       header: m.webhooks_col_actions(),
-      meta: { className: 'w-28 text-end' },
       cell: ({ row }) => {
         const replayable = isReplayable(row.original.status)
         return (

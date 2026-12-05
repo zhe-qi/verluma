@@ -8,13 +8,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
 import { formatDateTime } from '@/lib/format-date'
 import { m } from '@/paraglide/messages.js'
 import { Pin } from 'lucide-react'
+import { lazy, Suspense } from 'react'
 
 import { type InboxNoticeItem } from '@verluma/contract'
 
 import { NOTICE_TYPE_META } from './inbox-meta'
+
+const RichTextContent = lazy(() => import('@/components/rich-text/rich-text-content'))
 
 interface NoticeReaderDialogProps {
   readonly notice: InboxNoticeItem | null
@@ -52,8 +56,10 @@ export function NoticeReaderDialog({ notice, open, onOpenChange }: NoticeReaderD
                 </time>
               </DialogDescription>
             </DialogHeader>
-            <div className="max-h-96 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap">
-              {notice.content}
+            <div className="max-h-96 overflow-y-auto">
+              <Suspense fallback={<Skeleton className="h-14 w-full" />}>
+                <RichTextContent value={notice.content} />
+              </Suspense>
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

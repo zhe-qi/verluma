@@ -22,7 +22,7 @@
         align-items: center;
         justify-content: center;
         gap: 14px;
-        background: var(--background, #fafafa);
+        background: var(--background, var(--loading-light-background, #fafafa));
         color: var(--muted-foreground, #52525b);
         font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
         transition: opacity 0.24s ease;
@@ -40,12 +40,12 @@
         animation: app-loading-spin 0.8s linear infinite;
       }
       #app-loading .app-loading__text {
-        font-size: 13px;
+        font-size: 0.8125rem;
         letter-spacing: 0.02em;
         opacity: 0.7;
       }
       .dark #app-loading {
-        background: var(--background, var(--loading-dark-background, oklch(0.1822 0 0)));
+        background: var(--background, var(--loading-dark-background, black));
         color: var(--muted-foreground, oklch(0.68483 0.0087 286.168));
       }
       .dark #app-loading .app-loading__spinner {
@@ -56,6 +56,11 @@
         to {
           transform: rotate(360deg);
         }
+      }
+      :root[data-reduced-motion] #app-loading,
+      :root[data-reduced-motion] #app-loading .app-loading__spinner {
+        animation: none;
+        transition: none;
       }
     </style>
     <script>
@@ -69,6 +74,16 @@
             return undefined
           }
         }
+        if (
+          readStorage('verluma-reduced-motion') === 'true' ||
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ) {
+          root.setAttribute('data-reduced-motion', '')
+        }
+        var textScale = readStorage('verluma-text-scale')
+        if (textScale === '110' || textScale === '125') {
+          root.dataset.textScale = textScale
+        }
         var theme = readStorage('vite-ui-theme') || 'system'
         var resolved =
           theme === 'system'
@@ -79,15 +94,43 @@
         if (resolved === 'dark' || resolved === 'light') {
           root.classList.add(resolved)
         }
-        var background = readStorage('verluma-dark-background')
-        if (background === 'cool' || background === 'black' || background === 'custom') {
-          root.dataset.darkBackground = background
-          var customColor = readStorage('verluma-custom-dark-background')
-          var custom = /^#[0-9a-f]{6}$/i.test(customColor) ? customColor : 'oklch(0.1822 0 0)'
-          root.style.setProperty('--custom-dark-background', custom)
-          var presets = { cool: 'oklch(0.145 0.012 260)', black: 'black', custom: custom }
-          root.style.setProperty('--loading-dark-background', presets[background])
+        var lightBackground = readStorage('verluma-light-background')
+        if (
+          lightBackground === 'white' ||
+          lightBackground === 'mist' ||
+          lightBackground === 'warm' ||
+          lightBackground === 'custom'
+        ) {
+          root.dataset.lightBackground = lightBackground
+          var lightColor = readStorage('verluma-custom-light-background')
+          var customLight = /^#[0-9a-f]{6}$/i.test(lightColor) ? lightColor : '#fafafa'
+          root.style.setProperty('--custom-light-background', customLight)
+          var lightPresets = {
+            white: '#ffffff',
+            mist: '#eff5fc',
+            warm: '#faf4e8',
+            custom: customLight,
+          }
+          root.style.setProperty('--loading-light-background', lightPresets[lightBackground])
         }
+        var savedBackground = readStorage('verluma-dark-background')
+        var background =
+          savedBackground === 'charcoal' ||
+          savedBackground === 'cool' ||
+          savedBackground === 'custom'
+            ? savedBackground
+            : 'black'
+        root.dataset.darkBackground = background
+        var customColor = readStorage('verluma-custom-dark-background')
+        var custom = /^#[0-9a-f]{6}$/i.test(customColor) ? customColor : '#121212'
+        root.style.setProperty('--custom-dark-background', custom)
+        var presets = {
+          charcoal: 'oklch(0.1822 0 0)',
+          cool: 'oklch(0.145 0.012 260)',
+          black: 'black',
+          custom: custom,
+        }
+        root.style.setProperty('--loading-dark-background', presets[background])
         var font = readStorage('font')
         if (['inter', 'manrope', 'system'].indexOf(font) === -1) {
           font = 'inter'

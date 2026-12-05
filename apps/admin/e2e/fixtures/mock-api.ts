@@ -15,7 +15,7 @@ export const mockWatermark = {
   blindTile: null,
 }
 
-const ADMIN_PROFILE = {
+export const ADMIN_PROFILE = {
   user: {
     id: '0195b4e2-0000-7000-8000-000000000201',
     email: 'admin@verluma.dev',

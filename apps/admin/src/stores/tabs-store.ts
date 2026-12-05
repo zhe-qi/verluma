@@ -1,5 +1,13 @@
+import { sidebarData } from '@/components/layout/data/sidebar-data'
+import { filterNavGroups, flattenNavLeaves, normalizeNavPath } from '@/components/layout/navigation'
+import { getTabRouteId } from '@/lib/route-chunks'
+import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
+import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
 import { m } from '@/paraglide/messages.js'
+import { z } from 'zod'
 import { create } from 'zustand'
+
+import { useAuthStore } from './auth-store'
 
 interface TabItem {
   readonly key: string
@@ -8,6 +16,7 @@ interface TabItem {
   readonly routeId: string
   readonly pinned: boolean
   readonly refreshVersion: number
+  readonly restored?: boolean
 }
 
 interface OpenTabInput {
@@ -21,6 +30,9 @@ interface OpenTabInput {
 interface TabsState {
   readonly tabs: readonly TabItem[]
   readonly activeKey: string
+  readonly cacheEnabled: boolean
+  readonly setCacheEnabled: (enabled: boolean) => void
+  readonly restore: (pathname: string) => void
   readonly openTab: (tab: OpenTabInput) => void
   readonly closeTab: (key: string) => string | null
   readonly closeOtherTabs: (key: string) => void
@@ -41,15 +53,78 @@ const HOME_TAB: TabItem = {
   refreshVersion: 0,
 }
 
+const TAB_CACHE_ENABLED_KEY = 'layout_tab_cache_enabled'
+const TAB_CACHE_KEY = 'admin_tab_cache'
+const TabCache = z.object({
+  userId: z.string(),
+  tabs: z.array(z.object({ href: z.string(), pinned: z.boolean() })),
+})
+
+function readTabCache() {
+  const saved = getStoredValue(TAB_CACHE_KEY, 'sessionStorage')
+  if (!saved) {
+    return undefined
+  }
+  let data: unknown
+  try {
+    data = JSON.parse(saved)
+  } catch {
+    return undefined
+  }
+  return TabCache.safeParse(data).data
+}
+
 export const useTabsStore = create<TabsState>()((set, get) => ({
   tabs: [HOME_TAB],
   activeKey: '/',
+  cacheEnabled: getStoredValue(TAB_CACHE_ENABLED_KEY) === 'true',
+
+  setCacheEnabled: (enabled) => {
+    setStoredValue(TAB_CACHE_ENABLED_KEY, String(enabled))
+    set({ cacheEnabled: enabled })
+  },
+
+  restore: (pathname) => {
+    const user = useAuthStore.getState().auth.user
+    if (!get().cacheEnabled || !user) {
+      return
+    }
+    const cached = readTabCache()
+    if (!cached || cached.userId !== user.id) {
+      return
+    }
+
+    // 恢复的标签尚未经过本轮路由守卫，先按当前账号的可见菜单筛选。
+    const visibleGroups = filterNavGroups(sidebarData.navGroups, user, import.meta.env.PROD)
+    const allowedKeys = new Set(flattenNavLeaves(visibleGroups).map(({ leaf }) => String(leaf.url)))
+    const tabs = new Map<string, TabItem>([['/', HOME_TAB]])
+    for (const { href, pinned } of cached.tabs) {
+      const key = normalizeNavPath(href)
+      const routeId = getTabRouteId(key)
+      if (!routeId || !allowedKeys.has(key) || tabs.has(key)) {
+        continue
+      }
+      tabs.set(key, {
+        key,
+        href,
+        title: resolveTabMeta(key).title,
+        routeId,
+        pinned,
+        refreshVersion: 0,
+        restored: true,
+      })
+    }
+
+    const activeKey = normalizeTabKey(pathname)
+    set({ tabs: [...tabs.values()], activeKey: tabs.has(activeKey) ? activeKey : '/' })
+  },
 
   openTab: (input) =>
     set((state) => {
       const existing = state.tabs.find((item) => item.key === input.key)
       if (existing) {
         if (
+          !existing.restored &&
           existing.href === input.href &&
           existing.routeId === input.routeId &&
           state.activeKey === input.key
@@ -60,7 +135,13 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
           activeKey: input.key,
           tabs: state.tabs.map((item) =>
             item.key === input.key
-              ? { ...item, href: input.href, title: input.title, routeId: input.routeId }
+              ? {
+                  ...item,
+                  href: input.href,
+                  title: input.title,
+                  routeId: input.routeId,
+                  restored: false,
+                }
               : item,
           ),
         }
@@ -170,3 +251,20 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
 
   reset: () => set({ tabs: [HOME_TAB], activeKey: '/' }),
 }))
+
+useTabsStore.subscribe(({ cacheEnabled, tabs }, previous) => {
+  if (cacheEnabled === previous.cacheEnabled && tabs === previous.tabs) {
+    return
+  }
+  const user = useAuthStore.getState().auth.user
+  if (!cacheEnabled || !user || tabs.length === 1) {
+    removeStoredValue(TAB_CACHE_KEY, 'sessionStorage')
+    return
+  }
+  const entries = tabs.slice(1).map(({ href, pinned }) => ({ href, pinned }))
+  setStoredValue(
+    TAB_CACHE_KEY,
+    JSON.stringify({ userId: user.id, tabs: entries }),
+    'sessionStorage',
+  )
+})

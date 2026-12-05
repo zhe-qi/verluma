@@ -257,7 +257,7 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                   )}
                 >
                   <Icon aria-hidden="true" className="size-4.5 shrink-0" />
-                  <span className="line-clamp-1 w-full text-[11px] leading-tight">
+                  <span className="line-clamp-1 w-full text-[0.6875rem] leading-tight">
                     {entry.title}
                   </span>
                 </button>

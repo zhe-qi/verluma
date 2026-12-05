@@ -213,7 +213,6 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     {
       id: 'actions',
       header: m.audit_logs_col_snapshot(),
-      meta: { className: 'w-28 text-end' },
       cell: AuditDiffCell,
     },
   ]

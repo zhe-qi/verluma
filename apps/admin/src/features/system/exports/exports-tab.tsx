@@ -146,7 +146,6 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     {
       id: 'actions',
       header: m.exports_col_actions(),
-      meta: { className: 'w-24 text-end' },
       cell: ({ row }) => (
         <RowActions>
           <RowAction
