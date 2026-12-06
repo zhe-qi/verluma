@@ -99,13 +99,13 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 - **契约即唯一真理源（Contract-First）**：`@verluma/contract` 基于 Zod v4 统一定义各分域接口与权限点，一份定义同步驱动 oRPC RPC、OpenAPI 3.1 + Scalar 文档、MCP 工具（`/api/mcp`）、前端强类型调用与 `<Can />` 权限组件。
 - **架构检查（Harness-Engineered）**：在 `service.ts` 中直接导入 `drizzle-orm`，或在一个切片中导入另一个切片的 `repo.ts`，都会触发 lint 错误。CI 还会检查破坏性 DDL 和 Cedar 权限策略，纯逻辑则通过属性测试与增量变异测试验证。
-- **开箱即用的生产底座（Production-Ready）**：内置 15 大系统业务域、双角色数据库隔离、Wide Events 可观测性、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
+- **开箱即用的生产底座（Production-Ready）**：内置 17 大系统业务域（含 AI 助手治理域与 Rust WASM 盲水印溯源）、双角色数据库隔离、Wide Events 可观测性与安全日志外发/归档、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
 
 ## 架构全景
 
 ### FCIS + 六边形架构分层定责
 
-业务代码按域放在 `apps/api/src/features/<分组>/<切片>/`。应用在 `apps/api/src/composition/` 统一组装这些切片：`routers.ts` 挂载对外路由，`layers.ts` 连接服务与基础设施，`tasks.ts` 注册 Worker 任务。新增切片时，`pnpm slice <名称> --wire` 会接入契约、权限和路由；需要后台任务时，再在 `tasks.ts` 登记。
+业务切片扁平放置在 `apps/api/src/features/<切片>/`，契约放置在 `libs/contract/src/domains/<域>/`。`@verluma/registry-plugin` 按目录约定自动生成 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`（`pnpm gen` / `pnpm gen:check`），消除手写胶水 `index.ts`；`apps/api/src/composition/layers.ts` 统一装配基础设施与服务依赖。新增切片时，`pnpm slice <名称> --group <分组> --label "<中文名>" --wire` 会自动生成骨架并接入契约、权限与注册表。
 
 每个后端业务域保持自包含的 4 文件结构，依赖方向由 `oxlint` 自定义规则机械守卫，禁止越界导入：
 
@@ -121,8 +121,8 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 ### 1. 契约先行与分域安全边界
 
 - **多协议同源派生**：契约按域组织（默认 `admin` / `client` / `public`），各域独立配置协议暴露：`admin` 仅走 `/api/rpc/admin/*`，`client` 与 `public` 同时提供 `/api/rpc/*` 与 OpenAPI 3.1 `/api/v1/*`，声明 `mcp: true` 的过程自动挂载到 `/api/mcp`。
-- **认证与防穿透隔离**：Better Auth（`scrypt` + `bearer` + `username` + TOTP 两步验证 + 单 SQL 会话查询）；浏览器 Cookie 域强制 `Origin` / `Sec-Fetch-Site` 与 GET CSRF 防护，Bearer REST 域剥离 `Cookie` 头避免穿透。
-- **AWS Cedar 鉴权与数据权限**：`ACTIONS` 作为唯一权限点真理源，同时约束后端 `authorize()` 与前端 `<Can />`。主干为单租户 + 部门树行级数据权限（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`），并可按需开启 PostgreSQL 多租户 RLS。
+- **认证与防穿透隔离**：Better Auth（`scrypt` + `bearer` + `username` + TOTP 两步验证 + Passkey + DBSC 设备绑定会话 + 单 SQL 会话查询）；浏览器 Cookie 域强制 `Origin` / `Sec-Fetch-Site` 与 GET CSRF 防护，Bearer REST 域剥离 `Cookie` 头避免穿透。
+- **AWS Cedar 鉴权与数据权限**：`ACTIONS` 作为唯一权限点真理源，同时约束后端 `authorize()` 与前端 `<Can />`。主干为单租户 + 部门树行级数据权限（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`），并提供 Opt-in PostgreSQL 多租户 RLS 原语（`tenantColumns` / `withTenant` / `CurrentTenant` 与隔离单测）。
 
 ### 2. PostgreSQL 18 数据底座与迁移护栏
 
@@ -130,38 +130,40 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
 - **数据库迁移**：个人开发库支持 Drizzle `push`。共享环境使用 Drizzle 生成的 SQL，由 Squawk（`db:check-ddl`）检查，再在会话锁和超时约束下通过 Drizzle 官方迁移器执行。`@verluma/db-comments` 增量同步 PostgreSQL 中文注释。
 
-### 3. 内置 15 大系统模块（前后端完整闭环）
+### 3. 内置 17 大系统模块（前后端完整闭环）
 
-系统切片覆盖账号安全、组织权限、数据治理、消息通知与运维排障。
+系统切片覆盖账号安全、组织权限、数据治理、AI 助手治理、盲水印溯源、消息通知与运维排障。
 
 <details>
 <summary>查看模块清单</summary>
 
-| 模块            | 说明                                                                                              |
-| :-------------- | :------------------------------------------------------------------------------------------------ |
-| `auth`          | 会话快照（`auth.me`）、资料与头像预签名直传、受审计改密及 TOTP 两步验证（2FA）                    |
-| `users`         | 用户全生命周期（启停/软删/批量操作）、重置密码、部门归属、角色分配与部门数据范围过滤              |
-| `roles`         | 角色配置、权限点集合、5 级数据范围策略、内置角色保护及按角色查询/批量维护成员                     |
-| `departments`   | 树形组织架构、`ancestors` 路径维护、部门负责人配置与子节点/成员删除保护                           |
-| `dicts`         | 字典类型与字典项管理，支持公开字典与管理端字典分域查询                                            |
-| `params`        | 系统参数配置，同时示范 Offset 分页与 Cursor 游标分页（`(sortByVal, id)`）                         |
-| `resources`     | S3 / MinIO 私有桶预签名直传、上传确认（`confirmUpload`）与签名下载                                |
-| `exports`       | 基于 Hatchet v1 的异步 CSV 导出任务、状态追踪、完成消息通知与结果预签名下载                       |
-| `imports`       | 基于 Hatchet v1 的异步批量导入任务、模板下载、预签名上传与错误行报告下载                          |
-| `notices`       | 系统公告管理（草稿/发布/撤回原子状态机）、置顶、按全员/部门/角色定向可见与已读回执统计            |
-| `notifications` | 个人统一收件箱（站内信 + 可见公告）、未读数汇总、单条/全部已读与 SSE 实时推送                     |
-| `sessions`      | 在线会话查看与强制吊销（`session:revoke`）                                                        |
-| `audit-logs`    | 关键管理操作审计日志（前后快照 + `traceId`）与独立登录日志（成功/失败溯源）                       |
-| `dashboard`     | 真实数据驱动的概览看板聚合（`7d/30d/90d` 趋势、KPI 环比、模块排行、健康雷达与近期动态）           |
-| `ops`           | 运维工作台：Runtime/健康探针监控、Redis `SCAN` 缓存治理与权限缓存刷新、Webhook 回调查询与手工重放 |
+| 模块            | 说明                                                                                                                           |
+| :-------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| `auth`          | 会话快照（`auth.me`）、资料与头像预签名直传、受审计改密、TOTP 两步验证（2FA）、Passkey 与 DBSC 设备绑定会话                    |
+| `users`         | 用户全生命周期（启停/软删/批量操作）、重置密码、部门归属、角色分配与部门数据范围过滤                                           |
+| `roles`         | 角色配置、权限点集合、5 级数据范围策略、内置角色保护及按角色查询/批量维护成员                                                  |
+| `departments`   | 树形组织架构、`ancestors` 路径维护、部门负责人配置与子节点/成员删除保护                                                        |
+| `dicts`         | 字典类型与字典项管理，支持公开字典与管理端字典分域查询                                                                         |
+| `params`        | 系统参数配置，同时示范 Offset 分页与 Cursor 游标分页（`(sortByVal, id)`）                                                      |
+| `resources`     | S3 / MinIO 私有桶预签名直传、上传确认（`confirmUpload`）与签名下载                                                             |
+| `exports`       | 基于 Hatchet v1 的异步 CSV / XLSX 导出任务、状态追踪、完成消息通知与结果预签名下载                                             |
+| `imports`       | 基于 Hatchet v1 的异步批量导入任务、模板下载、预签名上传与错误行报告下载                                                       |
+| `notices`       | 系统公告管理（草稿/发布/撤回原子状态机）、富文本编辑、置顶、按全员/部门/角色定向可见与已读回执统计                             |
+| `notifications` | 个人统一收件箱（站内信 + 可见公告）、未读数汇总、单条/全部已读与 SSE 实时推送                                                  |
+| `sessions`      | 在线会话查看与强制吊销（`session:revoke`）                                                                                     |
+| `audit-logs`    | 关键管理操作审计日志（前后快照 + `traceId`）与独立登录日志（成功/失败溯源），支持 5W 安全日志实时外发与 `.jsonl.gz` 归档清理   |
+| `dashboard`     | 真实数据驱动的概览看板聚合（`7d/30d/90d` 趋势、KPI 环比、模块排行、健康雷达与近期动态）                                        |
+| `ops`           | 运维工作台：Runtime/健康探针监控、Redis `SCAN` 缓存治理与权限缓存刷新、Webhook 回调查询与手工重放                              |
+| `ai`            | 管理台内置 AI 助手与治理域：对话流、页面上下文深拉、待审批写操作提案、授权闸门不可变快照回放、AI 审计页与 `ai:eval` 评估       |
+| `watermarks`    | 服务端盲水印签发、防篡改上报与截图溯源查询，底层由 Rust [`watermark-wasm`](./libs/watermark-wasm/README.md) 提供渲染与离线解码 |
 
 </details>
 
 ### 4. 管理控制台（`apps/admin`）
 
-- **现代前端架构**：React 19（全局启用 React Compiler）+ Vite 8 + TanStack Router / Query / Table / Form + Tailwind CSS v4 + Base UI（`@base-ui/react`）+ Recharts + OKLCH 双态主题色板。
+- **现代前端架构**：React 19（全局启用 React Compiler）+ Vite 8 + TanStack Router / Query / Table / Form + Tailwind CSS v4 + Base UI（`@base-ui/react`）+ Recharts + Paraglide 多语言 + OKLCH 双态与毛玻璃主题色板。
 - **零数据库菜单耦合**：摒弃传统 `sys_menu` 后端路由表，前端静态声明路由与导航并直接消费 `@verluma/contract/permissions` 的 `Permission` 类型；写操作统一使用 `<Can />` 声明式裁切。
-- **完整中后台体验与错误映射**：内置 `ListPageShell`、`DetailDrawerShell`、`DashboardShell` 三套页面骨架，支持多标签页（TabBar）、Header 实时 SSE 消息铃铛、真实数据驱动概览看板与运维排障界面；`applyServerError()` 自动将后端 `400/422` 校验错误精准回填至 `TanStack Form` 表单字段，并在 Toast 中提供一键复制 `traceId`；配套 Playwright Smoke E2E。
+- **完整中后台体验与错误映射**：内置 `ListPageShell`、`DetailDrawerShell`、`DashboardShell` 三套页面骨架，支持多风格标签页（TabBar）、全局命令菜单与热键、富文本公告、Header 实时 SSE 消息铃铛、AI 助手抽屉与 AI 审计回放页；`applyServerError()` 自动将后端 `400/422` 校验错误精准回填至 `TanStack Form` 表单字段，并在 Toast 中提供一键复制 `traceId`；配套 Vitest Browser Mode 视觉回归与 Playwright Smoke E2E。
 
 <p align="center">
   <img src="./docs/assets/admin-dashboard.png" alt="Verluma 管理控制台 — 概览看板" width="49%" />
@@ -170,7 +172,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 ### 5. 反黑箱可观测性与生产运行态
 
-- **Wide Events 单一日志出口**：关闭 Fastify 默认请求日志，由 Effect `WideEventCollector` 为每个请求/任务输出一条结构化宽事件（自动脱敏凭证）。开发态同时输出终端彩色摘要与 `.logs/dev.ndjson`（内置 `suspected N+1` 与慢事务告警），生产态对接标准 OTLP（本地 Docker 已预配 Aspire Dashboard）。
+- **Wide Events 单一日志出口与安全日志独立通道**：关闭 Fastify 默认请求日志，由 Effect `WideEventCollector` 为每个请求/任务输出一条结构化宽事件（自动脱敏凭证），开发态同时输出终端彩色摘要与 `.logs/dev.ndjson`（内置 `suspected N+1` 与慢事务告警），生产态对接 OTLP（含 AI `ai.generate` → `ai.step` → `ai.tool` 三层链路追踪，本地 Docker 已预配 Aspire Dashboard）。管理审计与登录日志独立落库，支持提交后实时外发（`LogDrainService`）与对象存储 `.jsonl.gz` 归档清理（`LogArchiveService`）。
 - **稳健运行态基础设施**：`/healthz`（零外部依赖存活探针）与 `/readyz`（感知停机状态 `draining -> 503`）、Effect `bootstrap(Layer)` 拓扑逆序平滑停机、通用 HMAC Webhook 验签落库与 `SKIP LOCKED` 兜底消费、SSE 实时通知以及 Cap.js PoW 人机验证集成。
 
 ## 常用命令
@@ -178,22 +180,25 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 <details>
 <summary>按用途查看命令</summary>
 
-| 分类            | 命令                                    | 说明                                                                    |
-| :-------------- | :-------------------------------------- | :---------------------------------------------------------------------- |
-| **开发**        | `pnpm run setup` / `pnpm doctor`        | 一键初始化环境 / 依赖与非特权角色体检                                   |
-|                 | `pnpm dev`                              | 交互选择启动 API、管理台或两者                                          |
-|                 | `pnpm dev:api` / `pnpm dev:admin`       | 跳过菜单，单独启动 API 或管理台                                         |
-|                 | `pnpm dev:all`                          | 跳过菜单，同时启动 API 和管理台                                         |
-|                 | `pnpm --filter @verluma/api dev:worker` | 启动独立 Hatchet 异步任务 Worker                                        |
-| **检查**        | `pnpm check`                            | 本地全量检查（`typecheck` + `lint` + `format:check` + `test` + `knip`） |
-|                 | `pnpm check:ci`                         | CI 等价全量检查（含 `db:check-ddl` 与 `authz:validate`）                |
-|                 | `pnpm mutation` / `pnpm mutation:all`   | 增量变异相对 `HEAD` 变更的纯函数 / 全量变异测试                         |
-|                 | `pnpm --filter @verluma/admin test:e2e` | 运行管理后台 Playwright Smoke E2E                                       |
-| **脚手架与 AI** | `pnpm slice <name> --group <g> --wire`  | 生成纯规则 FCIS 垂直切片并自动接线（支持 `--dry-run`）                  |
-|                 | `pnpm logs -- --warnings`               | 检索 `.logs/dev.ndjson` 宽事件（支持 `--trace` / `--errors` / `--job`） |
-|                 | `pnpm codemod -- --pattern ...`         | `ast-grep` 结构化 AST 搜索与改写（默认预览，`--apply` 写盘）            |
-|                 | `pnpm mcp:ts`                           | 启动本地 TypeScript 7 符号 MCP 服务                                     |
-| **模板定制**    | `pnpm rename <name>`                    | 一键去品牌换名（支持 `--dry-run` 预览）                                 |
+| 分类            | 命令                                                  | 说明                                                                                  |
+| :-------------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------ |
+| **开发**        | `pnpm run setup` / `pnpm doctor`                      | 一键初始化环境 / 依赖与非特权角色体检                                                 |
+|                 | `pnpm dev`                                            | 交互选择启动 API、管理台或两者                                                        |
+|                 | `pnpm dev:api` / `pnpm dev:admin`                     | 跳过菜单，单独启动 API 或管理台                                                       |
+|                 | `pnpm dev:all`                                        | 跳过菜单，同时启动 API 和管理台                                                       |
+|                 | `pnpm --filter @verluma/api dev:worker`               | 启动独立 Hatchet 异步任务 Worker                                                      |
+| **检查与测试**  | `pnpm gen` / `pnpm gen:check`                         | 生成或校验契约、路由、任务与 AI 能力注册表                                            |
+|                 | `pnpm check`                                          | 本地全量检查（`gen:check` + `typecheck` + `lint` + `format:check` + `test` + `knip`） |
+|                 | `pnpm check:ci`                                       | CI 等价全量检查（含 `db:check-ddl`、`authz:validate` 与 `template:check`）            |
+|                 | `pnpm mutation` / `pnpm mutation:all`                 | 增量变异相对 `HEAD` 变更的纯函数 / 全量变异测试                                       |
+|                 | `pnpm --filter @verluma/admin test:browser`           | 运行管理台 Vitest Browser Mode 组件与视觉回归测试                                     |
+|                 | `pnpm --filter @verluma/admin test:e2e`               | 运行管理后台 Playwright Smoke E2E                                                     |
+| **脚手架与 AI** | `pnpm slice <name> --group <g> --label "<名>" --wire` | 生成纯规则 FCIS 垂直切片并自动接线（支持 `--dry-run`）                                |
+|                 | `pnpm ai:eval --dry-run`                              | 运行 AI 助手真模型评估与基线回归（支持 `--baseline` / `--judge`）                     |
+|                 | `pnpm logs -- --warnings`                             | 检索 `.logs/dev.ndjson` 宽事件（支持 `--trace` / `--errors` / `--job`）               |
+|                 | `pnpm codemod -- --pattern ...`                       | `ast-grep` 结构化 AST 搜索与改写（默认预览，`--apply` 写盘）                          |
+|                 | `pnpm mcp:ts`                                         | 启动本地 TypeScript 7 符号 MCP 服务                                                   |
+| **模板定制**    | `pnpm rename <name>`                                  | 一键去品牌换名（支持 `--dry-run` 预览）                                               |
 
 </details>
 
@@ -233,7 +238,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 - **全栈统一与极致的 AI 协同效率**：TypeScript 实现了前后端语言与类型系统的彻底统一，接口契约与数据模型可以直接复用，大幅降低了全栈开发的上下文切换成本。更重要的是，在 AI 辅助编程时代，TypeScript 不仅拥有最庞大的生态与语料支持，其强大的静态类型系统还能作为天然的“纠错护栏”，在编译期直接拦截 AI 生成代码中的绝大多数结构性错误，研发人效极高。
 - **客观看待“单线程”争议**：绝大多数业务系统的瓶颈在于 I/O 密集型操作（数据库查询、缓存读写、网络请求），而非纯 CPU 运算。Node.js 基于事件循环的异步非阻塞 I/O 模型，处理高并发 I/O 场景本就游刃有余；在生产环境中，通过多进程或容器多实例即可轻松吃满多核 CPU，配合原生 Worker Threads 也能妥善隔离常规的后台计算任务。
-- **平滑的性能逃生舱（Rust + napi-rs / WASM）**：选择 TypeScript 并不意味着放弃底层性能。当系统真正出现极端的 CPU 密集型热点（如复杂文件解析、加解密、图像处理等）时，完全无需为了局部瓶颈去重构整个后端技术栈——借助成熟的 napi-rs 或 WebAssembly，配合 AI 极低成本地编写独立的 Rust 模块来接管核心计算，既保留了 TypeScript 的高开发效率，又拥有接近原生的执行性能上限。
+- **平滑的性能逃生舱（Rust + napi-rs / WASM）**：选择 TypeScript 并不意味着放弃底层性能。当系统真正出现极端的 CPU 密集型热点（如复杂文件解析、加解密、图像处理等）时，完全无需为了局部瓶颈去重构整个后端技术栈——借助成熟的 napi-rs 或 WebAssembly，配合 AI 极低成本地编写独立的 Rust 模块来接管核心计算（仓库内置的 [`watermark-wasm`](./libs/watermark-wasm/README.md) 盲水印模块就是这套模式的现成示范），既保留了 TypeScript 的高开发效率，又拥有接近原生的执行性能上限。
 
 ### 为什么是模块化单体，而不是微服务？
 
@@ -351,7 +356,7 @@ AI 写代码速度极快，但也极容易在你不注意的地方跨层导入�
 
 完全可以。契约天生分了 `admin` / `client` / `public` 三个域，`client` 和 `public` 原生提供标准 OpenAPI 3.1 REST（`/api/v1/*`）与 Bearer 认证，可以直接服务 App、小程序、C 端 Web 和第三方对接，不只局限于内部后台。
 
-多租户方面，主干默认不给业务表强塞无意义的 `tenant_id`，优先保持单租户简洁；但 `DbService` 已经按 Opt-in 留好了 `SET LOCAL` 与 PostgreSQL RLS 测试基建，真要做多租户 SaaS 时不需要推倒重写。
+多租户方面，主干默认不给业务表强塞无意义的 `tenant_id`，优先保持单租户简洁；同时仓库已内置完整的 Opt-in PG RLS 多租户原语（`tenantColumns`、`tenantRlsPolicy`、`DbService.withTenant`、`CurrentTenant` 与隔离测试）及配套开启指南，真要做多租户 SaaS 时不需要推倒重写。
 
 ### 为什么前端选 Base UI，而不是 Ant Design / Radix UI？
 

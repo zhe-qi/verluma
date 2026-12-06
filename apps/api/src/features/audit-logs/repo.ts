@@ -183,3 +183,51 @@ export const deleteExpiredLoginLogsBatchRepo = Effect.fnUntraced(function* (
   })
   return result.rowCount
 })
+
+export const selectExpiredAuditLogsBatchRepo = Effect.fnUntraced(function* (
+  cutoff: Temporal.Instant,
+  batchLimit: number,
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select()
+      .from(auditLogs)
+      .where(lt(auditLogs.createdAt, cutoff))
+      .orderBy(asc(auditLogs.createdAt), asc(auditLogs.id))
+      .limit(batchLimit),
+  )
+})
+
+export const deleteAuditLogsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
+  if (ids.length === 0) {
+    return 0
+  }
+  const db = yield* DbService
+  const result = yield* db.use((d) => d.delete(auditLogs).where(inArray(auditLogs.id, [...ids])))
+  return result.rowCount
+})
+
+export const selectExpiredLoginLogsBatchRepo = Effect.fnUntraced(function* (
+  cutoff: Temporal.Instant,
+  batchLimit: number,
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select()
+      .from(loginLogs)
+      .where(lt(loginLogs.createdAt, cutoff))
+      .orderBy(asc(loginLogs.createdAt), asc(loginLogs.id))
+      .limit(batchLimit),
+  )
+})
+
+export const deleteLoginLogsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
+  if (ids.length === 0) {
+    return 0
+  }
+  const db = yield* DbService
+  const result = yield* db.use((d) => d.delete(loginLogs).where(inArray(loginLogs.id, [...ids])))
+  return result.rowCount
+})

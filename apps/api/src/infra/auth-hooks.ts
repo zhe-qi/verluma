@@ -16,7 +16,9 @@ import { auditLogs, loginLogs, params, users } from '@verluma/db/schema'
 import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
 import { DbService } from './db.layer.ts'
+import type { LogDrainServiceShape } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
+import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log-event.ts'
 
 export const authRequestContext = new AsyncLocalStorage<Context.Context<never>>()
 export const BETTER_AUTH_CLIENT_IP_HEADER = 'x-verluma-client-ip'
@@ -97,7 +99,7 @@ function readPositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
 }
 
-export const makeAuthHooks = Effect.fnUntraced(function* () {
+export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainServiceShape) {
   const dbService = yield* DbService
   const redisService = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
   const captcha = Option.getOrUndefined(yield* Effect.serviceOption(CaptchaService))
@@ -282,31 +284,44 @@ export const makeAuthHooks = Effect.fnUntraced(function* () {
     const userAgent = input.headers?.get('user-agent')
     return dbService
       .use((d) =>
-        d.insert(loginLogs).values({
-          userId: input.userId ?? input.user?.id ?? null,
-          // 按登录日志契约截断外部请求头。
-          // 恶意输入不得污染审计表，否则列表查询的 Zod 严格校验会直接 500
-          username: truncateRequiredText(
-            input.identifier.length > 0 ? input.identifier : 'unknown',
-            LOGIN_LOG_MAX_USERNAME,
-          ),
-          userName: truncateNullableText(input.user?.name ?? null, LOGIN_LOG_MAX_USER_NAME),
-          departmentId: input.user?.departmentId ?? null,
-          eventType: input.eventType,
-          status: input.status,
-          failureReason: truncateNullableText(
-            input.failureReason ?? null,
-            LOGIN_LOG_MAX_FAILURE_REASON,
-          ),
-          ipAddress: truncateNullableText(
-            input.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
-            LOGIN_LOG_MAX_IP_ADDRESS,
-          ),
-          userAgent: truncateNullableText(userAgent, LOGIN_LOG_MAX_USER_AGENT),
-          traceId: truncateRequiredText(traceId, LOGIN_LOG_MAX_TRACE_ID),
-        }),
+        d
+          .insert(loginLogs)
+          .values({
+            userId: input.userId ?? input.user?.id ?? null,
+            // 按登录日志契约截断外部请求头。
+            // 恶意输入不得污染审计表，否则列表查询的 Zod 严格校验会直接 500
+            username: truncateRequiredText(
+              input.identifier.length > 0 ? input.identifier : 'unknown',
+              LOGIN_LOG_MAX_USERNAME,
+            ),
+            userName: truncateNullableText(input.user?.name ?? null, LOGIN_LOG_MAX_USER_NAME),
+            departmentId: input.user?.departmentId ?? null,
+            eventType: input.eventType,
+            status: input.status,
+            failureReason: truncateNullableText(
+              input.failureReason ?? null,
+              LOGIN_LOG_MAX_FAILURE_REASON,
+            ),
+            ipAddress: truncateNullableText(
+              input.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
+              LOGIN_LOG_MAX_IP_ADDRESS,
+            ),
+            userAgent: truncateNullableText(userAgent, LOGIN_LOG_MAX_USER_AGENT),
+            traceId: truncateRequiredText(traceId, LOGIN_LOG_MAX_TRACE_ID),
+          })
+          .returning(),
       )
-      .pipe(Effect.ignore)
+      .pipe(
+        Effect.flatMap(([inserted]) => {
+          if (!logDrain?.enabled || !inserted) {
+            return Effect.void
+          }
+          return dbService.onAfterCommit(
+            Effect.suspend(() => logDrain.emit(toLoginSecurityLogEvent(inserted, logDrain.source))),
+          )
+        }),
+        Effect.ignore,
+      )
   }
   const signInField = (path: string) => (path === '/sign-in/username' ? 'username' : null)
   const identifierFrom = (body: unknown, field: string) => {
@@ -321,7 +336,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* () {
       }
       const user = await runHook(ctx.request, findUser(session.user.id, 'id'))
       if (!user || user.status !== 'active' || user.deletedAt !== null || user.mustChangePassword) {
-        throw new APIError('FORBIDDEN', { message: '当前账号无法管理通行密钥，请先完成账号初始化' })
+        throw new APIError('FORBIDDEN', {
+          message: '当前账号无法管理通行密钥，请先完成账号初始化',
+        })
       }
       const now = await runHook(ctx.request, Clock.currentTimeMillis)
       if (now - session.session.createdAt.getTime() >= PASSKEY_MANAGEMENT_FRESH_MS) {
@@ -409,27 +426,42 @@ export const makeAuthHooks = Effect.fnUntraced(function* () {
           ctx.request,
           dbService
             .use((d) =>
-              d.insert(auditLogs).values({
-                actorId: user.id,
-                actorName: user.name,
-                departmentId: user.departmentId,
-                action: passkeyAction,
-                resourceType: 'passkey',
-                traceId: truncateRequiredText(
-                  ctx.headers?.get('x-trace-id') ?? 'unknown',
-                  LOGIN_LOG_MAX_TRACE_ID,
-                ),
-                ipAddress: truncateNullableText(
-                  ctx.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
-                  LOGIN_LOG_MAX_IP_ADDRESS,
-                ),
-                userAgent: truncateNullableText(
-                  ctx.headers?.get('user-agent'),
-                  LOGIN_LOG_MAX_USER_AGENT,
-                ),
-              } satisfies typeof auditLogs.$inferInsert & AuditEvent<'passkey'>),
+              d
+                .insert(auditLogs)
+                .values({
+                  actorId: user.id,
+                  actorName: user.name,
+                  departmentId: user.departmentId,
+                  action: passkeyAction,
+                  resourceType: 'passkey',
+                  traceId: truncateRequiredText(
+                    ctx.headers?.get('x-trace-id') ?? 'unknown',
+                    LOGIN_LOG_MAX_TRACE_ID,
+                  ),
+                  ipAddress: truncateNullableText(
+                    ctx.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
+                    LOGIN_LOG_MAX_IP_ADDRESS,
+                  ),
+                  userAgent: truncateNullableText(
+                    ctx.headers?.get('user-agent'),
+                    LOGIN_LOG_MAX_USER_AGENT,
+                  ),
+                } satisfies typeof auditLogs.$inferInsert & AuditEvent<'passkey'>)
+                .returning(),
             )
-            .pipe(Effect.ignore),
+            .pipe(
+              Effect.flatMap(([inserted]) => {
+                if (!logDrain?.enabled || !inserted) {
+                  return Effect.void
+                }
+                return dbService.onAfterCommit(
+                  Effect.suspend(() =>
+                    logDrain.emit(toAuditSecurityLogEvent(inserted, logDrain.source)),
+                  ),
+                )
+              }),
+              Effect.ignore,
+            ),
         )
       }
       return

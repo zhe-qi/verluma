@@ -10,7 +10,7 @@ import { openAPI } from 'better-auth/plugins/open-api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { username } from 'better-auth/plugins/username'
 import { and, defineRelations, eq, isNull } from 'drizzle-orm'
-import { Clock, Context, Effect, Layer } from 'effect'
+import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
 import { UsernameSchema } from '@verluma/contract'
@@ -20,6 +20,7 @@ import { makeAuthHooks, authRequestContext, BETTER_AUTH_CLIENT_IP_HEADER } from 
 import { DbService } from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
 import { isProduction, type AppEnv } from './env.ts'
+import { LogDrainService } from './log-drain.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
@@ -204,7 +205,8 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         const dbService = yield* DbService
         const clock = yield* Clock.Clock
         const db = dbService.createAdapterDb(BETTER_AUTH_RELATIONS)
-        const hooks = yield* makeAuthHooks()
+        const logDrain = Option.getOrUndefined(yield* Effect.serviceOption(LogDrainService))
+        const hooks = yield* makeAuthHooks(logDrain)
         const adminUrl = new URL(env.ADMIN_ORIGIN)
         const dbsc = createDbsc(dbService, adminUrl.origin, env.BETTER_AUTH_SECRET, () =>
           clock.currentTimeMillisUnsafe(),

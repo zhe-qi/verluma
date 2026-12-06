@@ -17,6 +17,13 @@ import { EnvService, isProduction, isTest, type AppEnv } from '../infra/env.ts'
 import { HatchetService } from '../infra/hatchet.layer.ts'
 import { IdempotencyService } from '../infra/idempotency.layer.ts'
 import { InboxService } from '../infra/inbox.layer.ts'
+import { LogArchiveService, type LogArchiveAdapter } from '../infra/log-archive.layer.ts'
+import {
+  createHttpLogDrainAdapter,
+  createStdoutLogDrainAdapter,
+  LogDrainService,
+  type LogDrainAdapter,
+} from '../infra/log-drain.layer.ts'
 import { buildOtelLayer } from '../infra/otel.layer.ts'
 import { RedisService } from '../infra/redis.layer.ts'
 import { StorageService } from '../infra/storage.layer.ts'
@@ -68,11 +75,42 @@ export function buildWebhookLayer(
   return WebhookService.layer({ adapters, ...(processor && { onProcess: processor }) })
 }
 
+export function createDefaultLogDrainAdapters(
+  env: Pick<
+    AppEnv,
+    | 'LOG_DRAIN_MODE'
+    | 'LOG_DRAIN_HTTP_URL'
+    | 'LOG_DRAIN_HTTP_FORMAT'
+    | 'LOG_DRAIN_HTTP_TOKEN'
+    | 'LOG_DRAIN_TIMEOUT_MS'
+  >,
+): LogDrainAdapter[] {
+  switch (env.LOG_DRAIN_MODE) {
+    case 'disabled':
+      return []
+    case 'stdout':
+      return [createStdoutLogDrainAdapter()]
+    case 'http':
+      return [
+        createHttpLogDrainAdapter({
+          url: env.LOG_DRAIN_HTTP_URL,
+          format: env.LOG_DRAIN_HTTP_FORMAT,
+          ...(env.LOG_DRAIN_HTTP_TOKEN ? { bearerToken: env.LOG_DRAIN_HTTP_TOKEN } : {}),
+          timeoutMs: env.LOG_DRAIN_TIMEOUT_MS,
+        }),
+      ]
+  }
+}
+
 export interface CoreAppLayerOptions {
   /** API 和 Worker 必须装配同一业务处理器，才可启用回调渠道。 */
   readonly webhookProcessor?: WebhookEventProcessor
   /** 透传外层 `bootstrap` 创建的 `HealthRegistry`，使 DB 与 Redis 探针自动注册到 `/readyz` */
   readonly health?: HealthRegistryShape
+  /** 与环境变量配置的默认外发适配器一同投递。 */
+  readonly logDrainAdapters?: readonly LogDrainAdapter[]
+  /** 优先使用自定义归档适配器。 */
+  readonly logArchiveAdapter?: LogArchiveAdapter
 }
 
 /**
@@ -103,9 +141,18 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
       : CaptchaService.layerStub()
 
   const storageLayer = isTest(env) ? StorageService.layerStub() : StorageService.layerS3(env)
+  const logDrainLayer = LogDrainService.layerLive({
+    adapters: [...createDefaultLogDrainAdapters(env), ...(options?.logDrainAdapters ?? [])],
+    source: { service: env.OTEL_SERVICE_NAME, environment: env.NODE_ENV },
+  })
+  const logArchiveLayer = options?.logArchiveAdapter
+    ? LogArchiveService.layerAdapter(options.logArchiveAdapter)
+    : env.LOG_ARCHIVE_ENABLED
+      ? LogArchiveService.layerS3.pipe(Layer.provide(storageLayer))
+      : LogArchiveService.layerDisabled
 
   const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
-  const auditLayer = AuditService.layerLive.pipe(Layer.provide(dbLayer))
+  const auditLayer = AuditService.layerLive.pipe(Layer.provide([dbLayer, logDrainLayer]))
   const idempotencyLayer = IdempotencyService.layer.pipe(Layer.provide(dbLayer))
 
   const webhookLayer = buildWebhookLayer(env, options?.webhookProcessor).pipe(
@@ -124,7 +171,9 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   }).pipe(Layer.provide(Layer.mergeAll(dbLayer, redisLayer)))
 
   const authLayer = AuthService.layerLive(env).pipe(
-    Layer.provide(Layer.mergeAll(dbLayer, redisLayer, captchaLayer, authzLayer, sseHubLayer)),
+    Layer.provide(
+      Layer.mergeAll(dbLayer, redisLayer, captchaLayer, authzLayer, sseHubLayer, logDrainLayer),
+    ),
   )
 
   const inboxLayer = InboxService.layerLive.pipe(
@@ -159,6 +208,8 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     webhookLayer,
     authLayer,
     auditLayer,
+    logDrainLayer,
+    logArchiveLayer,
     idempotencyLayer,
     authzLayer,
     captchaLayer,

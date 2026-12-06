@@ -99,11 +99,13 @@ In fast-moving codebases built alongside AI coding agents, entropy tends to cree
 
 - **Contract as Single Source of Truth**: `@verluma/contract` defines domain-scoped procedures and permissions once in Zod v4. From that single source, Verluma derives oRPC RPC handlers, OpenAPI 3.1 + Scalar docs, MCP tools (`/api/mcp`), typed frontend clients, and `<Can />` UI guards.
 - **Architecture checks (Harness-Engineered)**: Importing `drizzle-orm` in a `service.ts` file or importing another feature slice’s `repo.ts` triggers a lint error. CI also checks destructive DDL and Cedar policies. Property tests and incremental mutation testing cover the functional core.
-- **Production-Ready Out of the Box**: Ships with 15 complete system domains, dual-role PostgreSQL isolation, structured Wide Events observability, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
+- **Production-Ready Out of the Box**: Ships with 17 complete system domains (including a governed AI assistant and Rust WASM blind watermarking), dual-role PostgreSQL isolation, structured Wide Events observability with security log drain/archiving, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
 
 ## Architecture
 
 ### FCIS + Hexagonal Vertical Slices
+
+Backend feature slices live flat under `apps/api/src/features/<slice>/`, paired with contracts in `libs/contract/src/domains/<domain>/`. `@verluma/registry-plugin` scans these directories to generate `domains.gen.ts`, `routers.gen.ts`, `tasks.gen.ts`, and `ai-capabilities.gen.ts` (`pnpm gen` / `pnpm gen:check`) with no hand-maintained barrel `index.ts` glue, while `apps/api/src/composition/layers.ts` wires services and infrastructure. When adding a slice, `pnpm slice <name> --group <g> --label "<label>" --wire` scaffolds the files and updates contracts, permissions, and generated registries.
 
 Every backend feature slice is split into four files with strict dependency boundaries enforced mechanically by `oxlint`:
 
@@ -119,8 +121,8 @@ Every backend feature slice is split into four files with strict dependency boun
 ### 1. Contract-First Protocols & Scoped Security Boundaries
 
 - **Multi-Protocol Derivation**: Contracts are organized into extensible domain scopes (shipping with `admin`, `client`, and `public` out of the box) with independent protocol exposure rules—by default, `admin` mounts exclusively at `/api/rpc/admin/*` (never exported to public REST), `client` and `public` expose both `/api/rpc/*` and OpenAPI 3.1 REST `/api/v1/*`, and procedures marked `mcp: true` are automatically exposed as MCP tools at `/api/mcp`.
-- **Isolated AuthN & CSRF Protection**: Powered by Better Auth (`scrypt` + `bearer` + `username` + `twoFactor` TOTP 2FA + Drizzle `relations-v2` with `joins: true` single-SQL session lookups). Browser Cookie scopes enforce `Origin` / `Sec-Fetch-Site` and GET CSRF protection, while non-browser Bearer REST scopes strip `Cookie` headers before session resolution.
-- **AWS Cedar Authorization & Row-Level Data Scope**: `ACTIONS` serves as the single permission truth across backend `authorize()` and frontend `<Can permission="..." />`. Ships single-tenant by default with 5-level department-tree row visibility (`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`), plus opt-in PostgreSQL multi-tenant RLS support.
+- **Isolated AuthN & CSRF Protection**: Powered by Better Auth (`scrypt` + `bearer` + `username` + `twoFactor` TOTP 2FA + Passkeys + DBSC device-bound sessions + Drizzle `relations-v2` with `joins: true` single-SQL session lookups). Browser Cookie scopes enforce `Origin` / `Sec-Fetch-Site` and GET CSRF protection, while non-browser Bearer REST scopes strip `Cookie` headers before session resolution.
+- **AWS Cedar Authorization & Row-Level Data Scope**: `ACTIONS` serves as the single permission truth across backend `authorize()` and frontend `<Can permission="..." />`. Ships single-tenant by default with 5-level department-tree row visibility (`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`), plus opt-in PostgreSQL multi-tenant RLS primitives (`tenantColumns` / `withTenant` / `CurrentTenant` and isolation tests).
 
 ### 2. PostgreSQL 18 Foundation & Migration Guardrails
 
@@ -128,38 +130,40 @@ Every backend feature slice is split into four files with strict dependency boun
 - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
 - **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by Squawk (`db:check-ddl`), using Drizzle's official migrator wrapped with a session advisory lock and lock/statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
 
-### 3. 15 Built-in System Domains (End-to-End)
+### 3. 17 Built-in System Domains (End-to-End)
 
-The system slices cover account security, organizational permissions, data governance, notifications, and operations.
+The system slices cover account security, organizational permissions, data governance, governed AI assistance, blind watermarking, notifications, and operations.
 
 <details>
 <summary>View the module list</summary>
 
-| Module          | Description                                                                                                       |
-| :-------------- | :---------------------------------------------------------------------------------------------------------------- |
-| `auth`          | Session snapshot (`auth.me`), profile & presigned avatar upload, audited password changes, and TOTP 2FA           |
-| `users`         | Full user lifecycle (status/soft-delete/batch ops), password reset, department binding, roles, and data scoping   |
-| `roles`         | Role definitions, permission sets, 5-level data scopes, built-in role guards, and role-side member management     |
-| `departments`   | Hierarchical org tree, `ancestors` path maintenance, department leaders, and child/member deletion guards         |
-| `dicts`         | Dictionary types & items with public vs. admin visibility separation                                              |
-| `params`        | System parameters demonstrating both Offset and Cursor (`(sortByVal, id)`) pagination                             |
-| `resources`     | Private S3 / MinIO presigned direct uploads, `confirmUpload`, and presigned downloads                             |
-| `exports`       | Asynchronous CSV export jobs via Hatchet v1 with progress tracking, completion notifications, and signed download |
-| `imports`       | Asynchronous batch import jobs via Hatchet v1 with template downloads, presigned uploads, and error reports       |
-| `notices`       | System announcements (`draft`/`published`/`revoked` atomic transitions), pinning, targeted scopes, & read counts  |
-| `notifications` | Unified user inbox (personal notifications + visible notices), unread counters, mark-read, and real-time SSE push |
-| `sessions`      | Active session inspection and forced revocation (`session:revoke`)                                                |
-| `audit-logs`    | Structured administrative audit logs (before/after snapshots + `traceId`) and dedicated login logs                |
-| `dashboard`     | Live data-driven overview aggregation (`7d/30d/90d` trends, KPI deltas, module rankings, health radar, activity)  |
-| `ops`           | Operations console: runtime/health probes, Redis `SCAN` cache governance & authz purge, Webhook inspection/replay |
+| Module          | Description                                                                                                                                     |
+| :-------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth`          | Session snapshot (`auth.me`), profile & presigned avatar upload, audited password changes, TOTP 2FA, Passkeys, and DBSC bound sessions          |
+| `users`         | Full user lifecycle (status/soft-delete/batch ops), password reset, department binding, roles, and data scoping                                 |
+| `roles`         | Role definitions, permission sets, 5-level data scopes, built-in role guards, and role-side member management                                   |
+| `departments`   | Hierarchical org tree, `ancestors` path maintenance, department leaders, and child/member deletion guards                                       |
+| `dicts`         | Dictionary types & items with public vs. admin visibility separation                                                                            |
+| `params`        | System parameters demonstrating both Offset and Cursor (`(sortByVal, id)`) pagination                                                           |
+| `resources`     | Private S3 / MinIO presigned direct uploads, `confirmUpload`, and presigned downloads                                                           |
+| `exports`       | Asynchronous CSV / XLSX export jobs via Hatchet v1 with progress tracking, completion notifications, and signed download                        |
+| `imports`       | Asynchronous batch import jobs via Hatchet v1 with template downloads, presigned uploads, and error reports                                     |
+| `notices`       | System announcements (`draft`/`published`/`revoked` atomic transitions), rich-text editor, pinning, targeted scopes, & read counts              |
+| `notifications` | Unified user inbox (personal notifications + visible notices), unread counters, mark-read, and real-time SSE push                               |
+| `sessions`      | Active session inspection and forced revocation (`session:revoke`)                                                                              |
+| `audit-logs`    | Structured admin audit logs (before/after snapshots + `traceId`) and login logs, with real-time 5W log drain & `.jsonl.gz` archiving            |
+| `dashboard`     | Live data-driven overview aggregation (`7d/30d/90d` trends, KPI deltas, module rankings, health radar, activity)                                |
+| `ops`           | Operations console: runtime/health probes, Redis `SCAN` cache governance & authz purge, Webhook inspection/replay                               |
+| `ai`            | Governed admin AI assistant: streaming chat, page-context reads, approval-gated write proposals, policy-gated replay, audit & `ai:eval`         |
+| `watermarks`    | Server-side blind watermark issuance, tamper reporting, & screenshot tracing backed by Rust [`watermark-wasm`](./libs/watermark-wasm/README.md) |
 
 </details>
 
 ### 4. Admin Console (`apps/admin`)
 
-- **Modern Frontend Stack**: React 19 (React Compiler enabled globally) + Vite 8 + TanStack Router / Query / Table / Form + Tailwind CSS v4 + Base UI (`@base-ui/react`) + Recharts + OKLCH light/dark semantic tokens.
+- **Modern Frontend Stack**: React 19 (React Compiler enabled globally) + Vite 8 + TanStack Router / Query / Table / Form + Tailwind CSS v4 + Base UI (`@base-ui/react`) + Recharts + Paraglide i18n + OKLCH light/dark and frosted-glass semantic tokens.
 - **Zero `sys_menu` Coupling**: Routes and navigation are statically typed in the frontend and bound directly to `Permission` from `@verluma/contract/permissions`, with declarative `<Can />` UI guards.
-- **Cohesive UX & Error Mapping**: Reusable `ListPageShell`, `DetailDrawerShell`, and `DashboardShell` with multi-tab navigation (`TabBar`), live SSE notification bell, real-data dashboard, and ops tooling; `applyServerError()` maps backend `400/422` validation issues directly onto `TanStack Form` fields with one-click `traceId` copy in toasts; backed by Playwright smoke E2E tests.
+- **Cohesive UX & Error Mapping**: Reusable `ListPageShell`, `DetailDrawerShell`, and `DashboardShell` with multi-style tab navigation (`TabBar`), global command palette & hotkeys, rich-text notices, live SSE notification bell, AI assistant drawer & AI audit replay; `applyServerError()` maps backend `400/422` validation issues directly onto `TanStack Form` fields with one-click `traceId` copy in toasts; backed by Vitest Browser Mode visual regression and Playwright smoke E2E tests.
 
 <p align="center">
   <img src="./docs/assets/admin-dashboard.png" alt="Verluma Admin Console — Dashboard" width="49%" />
@@ -168,7 +172,7 @@ The system slices cover account security, organizational permissions, data gover
 
 ### 5. Anti-Black-Box Observability & Runtime Resilience
 
-- **Single Wide-Event Outlet**: Fastify's default request logger is disabled in favor of Effect's `WideEventCollector`, emitting one structured, credential-redacted wide event per request/job. In development, events render as colorized terminal summaries plus `.logs/dev.ndjson` (with automatic `suspected N+1` and slow-transaction warnings); in production, standard OTLP integrates cleanly (local Aspire Dashboard included).
+- **Single Wide-Event Outlet & Dedicated Security Logs**: Fastify's default request logger is disabled in favor of Effect's `WideEventCollector`, emitting one structured, credential-redacted wide event per request/job. In development, events render as colorized terminal summaries plus `.logs/dev.ndjson` (with automatic `suspected N+1` and slow-transaction warnings); in production, standard OTLP integrates cleanly (including `ai.generate` → `ai.step` → `ai.tool` tracing and a local Aspire Dashboard). Administrative audit and login logs are stored separately with post-commit real-time drain (`LogDrainService`) and `.jsonl.gz` object-storage archiving (`LogArchiveService`).
 - **Production Runtime Primitives**: Zero-dependency `/healthz` and drain-aware `/readyz` (`503` on shutdown), topology-reverse graceful shutdown via Effect `bootstrap(Layer)`, HMAC-verified Webhook ingestion with `SKIP LOCKED` fallback, SSE real-time notifications, and Cap.js PoW captcha support.
 
 ## Scripts Reference
@@ -176,22 +180,25 @@ The system slices cover account security, organizational permissions, data gover
 <details>
 <summary>View commands by task</summary>
 
-| Category           | Command                                 | Purpose                                                                     |
-| :----------------- | :-------------------------------------- | :-------------------------------------------------------------------------- |
-| **Development**    | `pnpm run setup` / `pnpm doctor`        | Bootstrap local stack / check environment & non-privileged DB roles         |
-|                    | `pnpm dev`                              | Choose the API, admin console, or both                                      |
-|                    | `pnpm dev:api` / `pnpm dev:admin`       | Start just the API or admin console                                         |
-|                    | `pnpm dev:all`                          | Start both apps directly                                                    |
-|                    | `pnpm --filter @verluma/api dev:worker` | Run standalone Hatchet background worker                                    |
-| **Quality Gates**  | `pnpm check`                            | Run `typecheck` + `lint` + `format:check` + `test` + `knip`                 |
-|                    | `pnpm check:ci`                         | Local CI-equivalent gate (includes `db:check-ddl` and `authz:validate`)     |
-|                    | `pnpm mutation` / `pnpm mutation:all`   | Incremental mutation testing against `HEAD` / full mutation run             |
-|                    | `pnpm --filter @verluma/admin test:e2e` | Run Playwright smoke E2E tests                                              |
-| **AI & Scaffolds** | `pnpm slice <name> --group <g> --wire`  | Scaffold a pure FCIS vertical slice and wire it up (`--dry-run` supported)  |
-|                    | `pnpm logs -- --warnings`               | Query `.logs/dev.ndjson` wide events (`--trace`, `--errors`, `--job`)       |
-|                    | `pnpm codemod -- --pattern ...`         | Safe `ast-grep` AST search/rewrite (preview by default, `--apply` to write) |
-|                    | `pnpm mcp:ts`                           | Run the local TypeScript 7 symbol MCP server                                |
-| **Rebranding**     | `pnpm rename <name>`                    | One-shot template de-branding (`--dry-run` supported)                       |
+| Category           | Command                                                | Purpose                                                                            |
+| :----------------- | :----------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| **Development**    | `pnpm run setup` / `pnpm doctor`                       | Bootstrap local stack / check environment & non-privileged DB roles                |
+|                    | `pnpm dev`                                             | Choose the API, admin console, or both                                             |
+|                    | `pnpm dev:api` / `pnpm dev:admin`                      | Start just the API or admin console                                                |
+|                    | `pnpm dev:all`                                         | Start both apps directly                                                           |
+|                    | `pnpm --filter @verluma/api dev:worker`                | Run standalone Hatchet background worker                                           |
+| **Quality Gates**  | `pnpm gen` / `pnpm gen:check`                          | Generate or verify contract, router, task, and AI capability registries            |
+|                    | `pnpm check`                                           | Run `gen:check` + `typecheck` + `lint` + `format:check` + `test` + `knip`          |
+|                    | `pnpm check:ci`                                        | Local CI-equivalent gate (`db:check-ddl`, `authz:validate`, and `template:check`)  |
+|                    | `pnpm mutation` / `pnpm mutation:all`                  | Incremental mutation testing against `HEAD` / full mutation run                    |
+|                    | `pnpm --filter @verluma/admin test:browser`            | Run Vitest Browser Mode component and visual regression tests                      |
+|                    | `pnpm --filter @verluma/admin test:e2e`                | Run Playwright smoke E2E tests                                                     |
+| **AI & Scaffolds** | `pnpm slice <name> --group <g> --label "<lbl>" --wire` | Scaffold a pure FCIS vertical slice and wire it up (`--dry-run` supported)         |
+|                    | `pnpm ai:eval --dry-run`                               | Run live-model AI assistant evals & baseline regression (`--baseline` / `--judge`) |
+|                    | `pnpm logs -- --warnings`                              | Query `.logs/dev.ndjson` wide events (`--trace`, `--errors`, `--job`)              |
+|                    | `pnpm codemod -- --pattern ...`                        | Safe `ast-grep` AST search/rewrite (preview by default, `--apply` to write)        |
+|                    | `pnpm mcp:ts`                                          | Run the local TypeScript 7 symbol MCP server                                       |
+| **Rebranding**     | `pnpm rename <name>`                                   | One-shot template de-branding (`--dry-run` supported)                              |
 
 </details>
 
@@ -231,7 +238,7 @@ Once you commit to Node.js, Fastify 5's encapsulated plugin scopes (isolating `h
 
 - **Unified full stack and maximum AI leverage**: TypeScript unifies the frontend and backend language and type system, letting contracts and data models be reused directly and sharply reducing the context-switching cost of full-stack work. More importantly, in the age of AI-assisted coding, TypeScript not only has the largest ecosystem and training corpus, but its strong static type system also acts as a built-in error guardrail, catching the vast majority of structural mistakes in AI-generated code at compile time.
 - **Taking the "single-threaded" critique in stride**: Most business systems are bottlenecked by I/O-bound work (database queries, cache reads/writes, network requests), not pure CPU computation. Node.js's event-loop-based, non-blocking async I/O model handles high-concurrency I/O with ease; in production, multi-process or multi-instance containers readily saturate multi-core CPUs, while native Worker Threads isolate routine background computation.
-- **A smooth performance escape hatch (Rust + napi-rs / WASM)**: Choosing TypeScript does not mean giving up low-level performance. When a genuinely CPU-heavy hot spot appears (complex file parsing, encryption, image processing, and so on), there is no need to rewrite the whole backend stack for a local bottleneck — with mature napi-rs or WebAssembly, AI can cheaply write standalone Rust modules to take over the core computation, keeping TypeScript's high development velocity while approaching native execution limits.
+- **A smooth performance escape hatch (Rust + napi-rs / WASM)**: Choosing TypeScript does not mean giving up low-level performance. When a genuinely CPU-heavy hot spot appears (complex file parsing, encryption, image processing, and so on), there is no need to rewrite the whole backend stack for a local bottleneck — with mature napi-rs or WebAssembly, AI can cheaply write standalone Rust modules to take over the core computation (as demonstrated by the bundled Rust [`watermark-wasm`](./libs/watermark-wasm/README.md) module), keeping TypeScript's high development velocity while approaching native execution limits.
 
 ### Why a Modular Monolith Instead of Microservices?
 
@@ -349,7 +356,7 @@ AI writes code fast, but it also quietly leaks layers, introduces risky DDL, or 
 
 Yes. Contracts are split into `admin`, `client`, and `public` scopes out of the box—`client` and `public` expose standard OpenAPI 3.1 REST (`/api/v1/*`) with Bearer authentication, ready for mobile apps, mini-programs, consumer web frontends, and third-party integrations.
 
-For multi-tenancy, the default stays clean and single-tenant instead of forcing `tenant_id` onto every table, while `DbService` already retains opt-in `SET LOCAL` and PostgreSQL RLS test infrastructure so you can turn on SaaS multi-tenancy without a rewrite.
+For multi-tenancy, the default stays clean and single-tenant instead of forcing `tenant_id` onto every table, while the repo already ships opt-in PostgreSQL RLS multi-tenant primitives (`tenantColumns`, `tenantRlsPolicy`, `DbService.withTenant`, `CurrentTenant`, and isolation tests) so you can turn on SaaS multi-tenancy without a rewrite.
 
 ### Why Base UI instead of Ant Design or Radix UI?
 

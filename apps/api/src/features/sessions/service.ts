@@ -2,6 +2,8 @@ import { Effect, Option } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
+import { LogDrainService } from '#infra/log-drain.layer'
+import { toLoginSecurityLogEvent } from '#infra/security-log-event'
 import { assertCanManageTargetUser, assertDataScopeAccess } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
@@ -35,6 +37,7 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
   const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const audit = yield* AuditService
+  const maybeLogDrain = yield* Effect.serviceOption(LogDrainService)
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   return yield* db.withTransaction(
@@ -73,7 +76,7 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
           userAgent: existing.session.userAgent,
         },
       })
-      yield* insertSessionRevokedLoginLogRepo({
+      const loginRow = yield* insertSessionRevokedLoginLogRepo({
         userId: existing.session.userId,
         username: existing.username ?? existing.session.userId,
         userName: existing.userName,
@@ -82,6 +85,12 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
         userAgent: existing.session.userAgent,
         traceId: reqCtx?.traceId ?? 'system',
       })
+      if (loginRow && Option.isSome(maybeLogDrain) && maybeLogDrain.value.enabled) {
+        const logDrain = maybeLogDrain.value
+        yield* db.onAfterCommit(
+          Effect.suspend(() => logDrain.emit(toLoginSecurityLogEvent(loginRow, logDrain.source))),
+        )
+      }
       if (Option.isSome(maybeSseHub)) {
         yield* db.onAfterCommit(maybeSseHub.value.disconnectSession(existing.session.id))
       }

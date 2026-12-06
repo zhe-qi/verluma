@@ -184,18 +184,22 @@ export const insertSessionRevokedLoginLogRepo = Effect.fnUntraced(function* (ent
   readonly traceId: string
 }) {
   const db = yield* DbService
-  yield* db.use((d) =>
-    d.insert(loginLogs).values({
-      userId: entry.userId,
-      username: entry.username,
-      userName: entry.userName,
-      departmentId: entry.departmentId,
-      eventType: 'session_revoked',
-      status: 'success',
-      failureReason: '管理员强制踢出下线',
-      ipAddress: entry.ipAddress,
-      userAgent: entry.userAgent,
-      traceId: entry.traceId,
-    }),
+  const [inserted] = yield* db.use((d) =>
+    d
+      .insert(loginLogs)
+      .values({
+        userId: entry.userId,
+        username: entry.username,
+        userName: entry.userName,
+        departmentId: entry.departmentId,
+        eventType: 'session_revoked',
+        status: 'success',
+        failureReason: '管理员强制踢出下线',
+        ipAddress: entry.ipAddress,
+        userAgent: entry.userAgent,
+        traceId: entry.traceId,
+      })
+      .returning(),
   )
+  return inserted ?? null
 })

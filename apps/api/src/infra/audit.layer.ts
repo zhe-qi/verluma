@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { Context, Effect, Layer } from 'effect'
+import { Context, Effect, Layer, Option } from 'effect'
 import type { IsUnion } from 'type-fest'
 
 import { type AppError } from '#shared/errors'
@@ -10,6 +10,8 @@ import type { AuditEvent, AuditResource } from '@verluma/db'
 import { auditLogs } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
+import { LogDrainService } from './log-drain.layer.ts'
+import { toAuditSecurityLogEvent } from './security-log-event.ts'
 
 type AuditDetails<Resource extends AuditResource> = {
   readonly action: AuditEvent<Resource>['action']
@@ -41,6 +43,7 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
     AuditService,
     Effect.gen(function* () {
       const db = yield* DbService
+      const maybeLogDrain = yield* Effect.serviceOption(LogDrainService)
 
       const record = Effect.fnUntraced(function* <Resource extends AuditResource>(
         resourceType: Resource,
@@ -64,10 +67,17 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
               beforeSnapshot: entry.beforeSnapshot ?? null,
               afterSnapshot: entry.afterSnapshot ?? null,
             })
-            .returning({ id: auditLogs.id }),
+            .returning(),
         )
-        const { id } = yield* requireReturningRow(rows, '写入业务审计日志')
+        const inserted = yield* requireReturningRow(rows, '写入业务审计日志')
+        const { id } = inserted
         collector?.push(id)
+        if (Option.isSome(maybeLogDrain) && maybeLogDrain.value.enabled) {
+          const logDrain = maybeLogDrain.value
+          yield* db.onAfterCommit(
+            Effect.suspend(() => logDrain.emit(toAuditSecurityLogEvent(inserted, logDrain.source))),
+          )
+        }
         return id
       })
 

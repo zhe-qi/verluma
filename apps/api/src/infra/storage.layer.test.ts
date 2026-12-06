@@ -76,3 +76,38 @@ it.effect('S3 上传中断及下载长度超限时在适配器释放前关闭各
     }).pipe(Effect.provide(StorageService.layerS3(env)))
   }),
 )
+
+it.effect('归档键支持多段扩展名并能读取写入的内容', () =>
+  Effect.gen(function* () {
+    const storage = yield* StorageService
+    const objectKey = 'archives/audit-logs/2026/01/01/batch.jsonl.gz'
+    const body = Buffer.from([0x1f, 0x8b])
+    const stored = yield* storage.putObject({ objectKey, mimeType: 'application/gzip', body })
+    assert.strictEqual(stored.objectKey, objectKey)
+    assert.deepStrictEqual(yield* storage.getObject(objectKey), body)
+  }).pipe(Effect.provide(StorageService.layerStub())),
+)
+
+it.effect.each([
+  'archives/../uploads/x',
+  'archives/a..b',
+  '/archives/x',
+  'archives/.hidden',
+  'archives/file.',
+  'archives/folder./x',
+  'archives//file',
+  'archives/folder/',
+  'archives/%2e%2e/x',
+  'uploads/file.gz',
+  'avatars/file.gz',
+  'exports/file.gz',
+  'imports/file.gz',
+])('对象存储拒绝非法对象键 %s', (objectKey) =>
+  Effect.gen(function* () {
+    const storage = yield* StorageService
+    const error = yield* Effect.flip(
+      storage.putObject({ objectKey, mimeType: 'application/gzip', body: new Uint8Array() }),
+    )
+    assert.strictEqual(error.code, 'UNPROCESSABLE_ENTITY')
+  }).pipe(Effect.provide(StorageService.layerStub())),
+)

@@ -103,6 +103,8 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
     expect(env.APP_TRUST_PROXY).toBe('loopback')
     expect(env.S3_FORCE_PATH_STYLE).toBe(true)
     expect(env.NODE_ENV).toBe('development')
+    expect(env.LOG_DRAIN_MODE).toBe('disabled')
+    expect(env.LOG_ARCHIVE_ENABLED).toBe(false)
   })
 
   it('安全基线 Fail-Fast：禁止 APP_TRUST_PROXY=true 及弱 BETTER_AUTH_SECRET', async () => {
@@ -147,6 +149,129 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
       /BETTER_AUTH_SECRET/,
     )
     expect(() => parseEnv({ ...base, DATABASE_URL: '' })).toThrow(/DATABASE_URL/)
+  })
+})
+
+describe('审计与登录日志外部外发（Log Drain）与冷归档', () => {
+  async function loadBase(): Promise<Record<string, string>> {
+    return parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+  }
+
+  it('默认全关闭：disabled / 空地址 / 空令牌 / ndjson / 5000ms / 不归档', async () => {
+    const base = await loadBase()
+    const env = parseEnv(base)
+    expect(env.LOG_DRAIN_MODE).toBe('disabled')
+    expect(env.LOG_DRAIN_HTTP_URL).toBe('')
+    expect(env.LOG_DRAIN_HTTP_TOKEN).toBe('')
+    expect(env.LOG_DRAIN_HTTP_FORMAT).toBe('ndjson')
+    expect(env.LOG_DRAIN_TIMEOUT_MS).toBe(5_000)
+    expect(env.LOG_ARCHIVE_ENABLED).toBe(false)
+  })
+
+  it('http 模式缺地址、非 http/https 协议、内嵌账密与通配符均 Fail-Fast', async () => {
+    const base = await loadBase()
+    // 缺 LOG_DRAIN_HTTP_URL
+    expect(() => parseEnv({ ...base, LOG_DRAIN_MODE: 'http' })).toThrow(/LOG_DRAIN_HTTP_URL/)
+    // 非 http/https 协议（包括 disabled 模式下误配的地址）
+    for (const url of [
+      'file:///var/log/audit.ndjson',
+      'ftp://drain.example.test/logs',
+      'tcp://drain.example.test:9000',
+    ]) {
+      expect(() => parseEnv({ ...base, LOG_DRAIN_MODE: 'http', LOG_DRAIN_HTTP_URL: url })).toThrow(
+        /LOG_DRAIN_HTTP_URL/,
+      )
+      expect(() =>
+        parseEnv({ ...base, LOG_DRAIN_MODE: 'disabled', LOG_DRAIN_HTTP_URL: url }),
+      ).toThrow(/LOG_DRAIN_HTTP_URL/)
+    }
+    // 内嵌用户名或密码
+    for (const url of [
+      'https://user:pass@drain.example.test/logs',
+      'https://user@drain.example.test/logs',
+    ]) {
+      expect(() => parseEnv({ ...base, LOG_DRAIN_MODE: 'http', LOG_DRAIN_HTTP_URL: url })).toThrow(
+        /LOG_DRAIN_HTTP_URL/,
+      )
+    }
+    // 通配主机地址
+    for (const url of ['https://*.example.test/logs', 'https://a?.example.test/logs']) {
+      expect(() => parseEnv({ ...base, LOG_DRAIN_MODE: 'http', LOG_DRAIN_HTTP_URL: url })).toThrow(
+        /LOG_DRAIN_HTTP_URL/,
+      )
+    }
+  })
+
+  it('http 模式接受合法地址、令牌、json 格式与超时边界值', async () => {
+    const base = await loadBase()
+    for (const url of ['https://drain.example.test/ingest', 'http://localhost:8080/ingest']) {
+      const env = parseEnv({
+        ...base,
+        LOG_DRAIN_MODE: 'http',
+        LOG_DRAIN_HTTP_URL: url,
+        LOG_DRAIN_HTTP_TOKEN: 'drain-token-0123456789',
+        LOG_DRAIN_HTTP_FORMAT: 'json',
+      })
+      expect(env.LOG_DRAIN_MODE).toBe('http')
+      expect(env.LOG_DRAIN_HTTP_URL).toBe(url)
+      expect(env.LOG_DRAIN_HTTP_TOKEN).toBe('drain-token-0123456789')
+      expect(env.LOG_DRAIN_HTTP_FORMAT).toBe('json')
+    }
+    for (const timeout of ['500', '30000']) {
+      expect(parseEnv({ ...base, LOG_DRAIN_TIMEOUT_MS: timeout }).LOG_DRAIN_TIMEOUT_MS).toBe(
+        Number(timeout),
+      )
+    }
+    for (const timeout of ['499', '30001', '500.5', 'abc']) {
+      expect(() => parseEnv({ ...base, LOG_DRAIN_TIMEOUT_MS: timeout })).toThrow(
+        /LOG_DRAIN_TIMEOUT_MS/,
+      )
+    }
+    expect(() => parseEnv({ ...base, LOG_DRAIN_HTTP_FORMAT: 'xml' })).toThrow(
+      /LOG_DRAIN_HTTP_FORMAT/,
+    )
+    expect(() => parseEnv({ ...base, LOG_DRAIN_MODE: 'kafka' })).toThrow(/LOG_DRAIN_MODE/)
+  })
+
+  it('stdout 模式与开启冷归档均正常通过', async () => {
+    const base = await loadBase()
+    const stdoutEnv = parseEnv({ ...base, LOG_DRAIN_MODE: 'stdout' })
+    expect(stdoutEnv.LOG_DRAIN_MODE).toBe('stdout')
+    expect(stdoutEnv.LOG_ARCHIVE_ENABLED).toBe(false)
+
+    const archiveEnv = parseEnv({
+      ...base,
+      LOG_DRAIN_MODE: 'http',
+      LOG_DRAIN_HTTP_URL: 'https://drain.example.test/ingest',
+      LOG_ARCHIVE_ENABLED: 'true',
+    })
+    expect(archiveEnv.LOG_ARCHIVE_ENABLED).toBe(true)
+    expect(() => parseEnv({ ...base, LOG_ARCHIVE_ENABLED: 'yes' })).toThrow(/LOG_ARCHIVE_ENABLED/)
+  })
+
+  it('全空白令牌 Fail-Fast，生产环境拒绝 dev-only 前缀令牌', async () => {
+    const base = await loadBase()
+    expect(() =>
+      parseEnv({
+        ...base,
+        LOG_DRAIN_MODE: 'http',
+        LOG_DRAIN_HTTP_URL: 'https://drain.example.test/ingest',
+        LOG_DRAIN_HTTP_TOKEN: ' '.repeat(16),
+      }),
+    ).toThrow(/LOG_DRAIN_HTTP_TOKEN/)
+
+    const prod = {
+      ...base,
+      NODE_ENV: 'production',
+      CAPTCHA_PROVIDER: 'cap',
+      HATCHET_PROVIDER: 'real',
+      HATCHET_CLIENT_TOKEN: 'test-engine-token',
+      BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
+    }
+    expect(parseEnv(prod).LOG_DRAIN_HTTP_TOKEN).toBe('')
+    expect(() => parseEnv({ ...prod, LOG_DRAIN_HTTP_TOKEN: 'dev-only-drain-token' })).toThrow(
+      /LOG_DRAIN_HTTP_TOKEN/,
+    )
   })
 })
 

@@ -1,6 +1,15 @@
-import { Clock, Effect, Option } from 'effect'
+import { Effect, Option } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
+import { LogArchiveService, type LogArchiveCategory } from '#infra/log-archive.layer'
+import { LogDrainService } from '#infra/log-drain.layer'
+import {
+  toAuditSecurityLogEvent,
+  toLoginSecurityLogEvent,
+  type SecurityLogEvent,
+  type SecurityLogSource,
+} from '#infra/security-log-event'
+import { currentInstant } from '#shared/current-instant'
 import { assertDataScopeAccess } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
@@ -13,12 +22,16 @@ import {
 
 import { parseRetentionDays, toAuditLog, toLoginLog } from './logic.ts'
 import {
+  deleteAuditLogsByIdsRepo,
   deleteExpiredAuditLogsBatchRepo,
   deleteExpiredLoginLogsBatchRepo,
+  deleteLoginLogsByIdsRepo,
   findAuditLogByIdRepo,
   listAuditLogsRepo,
   listLoginLogsRepo,
   readLogRetentionDaysRepo,
+  selectExpiredAuditLogsBatchRepo,
+  selectExpiredLoginLogsBatchRepo,
 } from './repo.ts'
 
 /** 单批删除行数上限 */
@@ -89,44 +102,99 @@ function drainExpired<R>(
   })
 }
 
-/**
- * 日志保留清理定时任务：读取系统参数中的保留天数，分批删除过期 `audit_logs` 与 `login_logs`。
- * 返回各表删除行数与实际生效的保留天数，供宽事件观测。
- */
+/** 清理按表顺序执行，每一批的归档回执决定该批能否删除。 */
 export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(function* () {
   const retentionRows = yield* readLogRetentionDaysRepo()
   const retentionMap = new Map(retentionRows.map((row) => [row.key, row.value]))
   const auditRetentionDays = parseRetentionDays(retentionMap.get(AUDIT_RETENTION_KEY))
   const loginRetentionDays = parseRetentionDays(retentionMap.get(LOGIN_RETENTION_KEY))
 
-  const nowMs = yield* Clock.currentTimeMillis
-  const auditCutoff = Temporal.Instant.fromEpochMilliseconds(
-    nowMs - auditRetentionDays * MS_PER_DAY,
-  )
-  const loginCutoff = Temporal.Instant.fromEpochMilliseconds(
-    nowMs - loginRetentionDays * MS_PER_DAY,
-  )
+  const now = yield* currentInstant
+  const maybeArchive = yield* Effect.serviceOption(LogArchiveService)
+  const maybeDrain = yield* Effect.serviceOption(LogDrainService)
+  const source = Option.isSome(maybeDrain)
+    ? maybeDrain.value.source
+    : { service: 'verluma-api', environment: 'unknown' }
+  const archivedLocations: string[] = []
 
-  const auditDeletedCount = yield* drainExpired(auditCutoff, deleteExpiredAuditLogsBatchRepo)
-  const loginDeletedCount = yield* drainExpired(loginCutoff, deleteExpiredLoginLogsBatchRepo)
+  const cleanupTable = Effect.fnUntraced(function* <Row extends { id: string }, R>(options: {
+    category: LogArchiveCategory
+    retentionDays: number
+    deleteExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<number, AppError, R>
+    selectExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<Row[], AppError, R>
+    toEvent: (row: Row, source: SecurityLogSource) => SecurityLogEvent
+    deleteByIds: (ids: readonly string[]) => Effect.Effect<number, AppError, R>
+  }) {
+    const cutoff = Temporal.Instant.fromEpochMilliseconds(
+      now.epochMilliseconds - options.retentionDays * MS_PER_DAY,
+    )
+    if (Option.isNone(maybeArchive) || !maybeArchive.value.enabled) {
+      return { deleted: yield* drainExpired(cutoff, options.deleteExpired), archived: 0 }
+    }
 
-  // 仅在确有删除时补写一条审计摘要，供运维追溯清理范围；审计服务缺失或写入失败均不影响清理结果
-  if (auditDeletedCount + loginDeletedCount > 0) {
+    let archived = 0
+    let deleted = 0
+    for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch += 1) {
+      const rows = yield* options.selectExpired(cutoff, CLEANUP_BATCH_LIMIT)
+      if (rows.length === 0) {
+        break
+      }
+
+      const receipt = yield* maybeArchive.value.archiveBatch({
+        category: options.category,
+        records: rows.map((row) => ({ ...options.toEvent(row, source) })),
+        archivedAt: now,
+      })
+      if (receipt === null || receipt.recordCount !== rows.length) {
+        return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+          why: '归档回执未确认完整批次',
+        })
+      }
+
+      deleted += yield* options.deleteByIds(rows.map((row) => row.id))
+      archived += receipt.recordCount
+      archivedLocations.push(receipt.location)
+      if (rows.length < CLEANUP_BATCH_LIMIT) {
+        break
+      }
+    }
+    return { deleted, archived }
+  })
+
+  const audit = yield* cleanupTable({
+    category: 'audit-logs',
+    retentionDays: auditRetentionDays,
+    deleteExpired: deleteExpiredAuditLogsBatchRepo,
+    selectExpired: selectExpiredAuditLogsBatchRepo,
+    toEvent: toAuditSecurityLogEvent,
+    deleteByIds: deleteAuditLogsByIdsRepo,
+  })
+  const login = yield* cleanupTable({
+    category: 'login-logs',
+    retentionDays: loginRetentionDays,
+    deleteExpired: deleteExpiredLoginLogsBatchRepo,
+    selectExpired: selectExpiredLoginLogsBatchRepo,
+    toEvent: toLoginSecurityLogEvent,
+    deleteByIds: deleteLoginLogsByIdsRepo,
+  })
+
+  const summary = {
+    auditDeletedCount: audit.deleted,
+    loginDeletedCount: login.deleted,
+    auditRetentionDays,
+    loginRetentionDays,
+    auditArchivedCount: audit.archived,
+    loginArchivedCount: login.archived,
+    archivedLocations,
+  }
+  if (audit.deleted + login.deleted > 0) {
     const maybeAudit = yield* Effect.serviceOption(AuditService)
     if (Option.isSome(maybeAudit)) {
       yield* maybeAudit.value
-        .record('audit_log', {
-          action: 'audit:cleanup',
-          afterSnapshot: {
-            auditDeletedCount,
-            loginDeletedCount,
-            auditRetentionDays,
-            loginRetentionDays,
-          },
-        })
+        .record('audit_log', { action: 'audit:cleanup', afterSnapshot: summary })
         .pipe(Effect.ignore)
     }
   }
 
-  return { auditDeletedCount, loginDeletedCount, auditRetentionDays, loginRetentionDays }
+  return summary
 })

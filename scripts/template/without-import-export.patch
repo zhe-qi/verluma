@@ -2,64 +2,64 @@ diff --git a/README.en.md b/README.en.md
 index c5b7b4f..63d5e4b 100644
 --- a/README.en.md
 +++ b/README.en.md
-@@ -73,7 +73,7 @@ In fast-moving codebases built alongside AI coding agents, entropy tends to cree
+@@ -75,7 +75,7 @@ In fast-moving codebases built alongside AI coding agents, entropy tends to cree
  
  - **Contract as Single Source of Truth**: `@verluma/contract` defines domain-scoped procedures and permissions once in Zod v4. From that single source, Verluma derives oRPC RPC handlers, OpenAPI 3.1 + Scalar docs, MCP tools (`/api/mcp`), typed frontend clients, and `<Can />` UI guards.
  - **Architecture checks (Harness-Engineered)**: Importing `drizzle-orm` in a `service.ts` file or importing another feature slice’s `repo.ts` triggers a lint error. CI also checks destructive DDL and Cedar policies. Property tests and incremental mutation testing cover the functional core.
--- **Production-Ready Out of the Box**: Ships with 15 complete system domains, dual-role PostgreSQL isolation, structured Wide Events observability, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
-+- **Production-Ready Out of the Box**: Ships with 13 complete system domains, dual-role PostgreSQL isolation, structured Wide Events observability, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
+-- **Production-Ready Out of the Box**: Ships with 17 complete system domains (including a governed AI assistant and Rust WASM blind watermarking), dual-role PostgreSQL isolation, structured Wide Events observability with security log drain/archiving, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
++- **Production-Ready Out of the Box**: Ships with 15 complete system domains (including a governed AI assistant and Rust WASM blind watermarking), dual-role PostgreSQL isolation, structured Wide Events observability with security log drain/archiving, Hatchet v1 workflows, S3 presigned uploads, real-time SSE inbox notifications, and a decoupled admin console.
  
  ## Architecture
  
-@@ -144,7 +144,7 @@ In other words: PG-only is a **low-cost evolution direction** in the current arc
+@@ -106,7 +106,7 @@ In fast-moving codebases built alongside AI coding agents, entropy tends to cree
  - **Dual-Role Isolation**: Migrations run under the owner account (`DATABASE_MIGRATE_URL`), while the API runtime connects as `verluma_app` (`NOSUPERUSER`, `NOBYPASSRLS`, no DDL privileges).
  - **Database migrations**: Personal development databases support Drizzle `push`. Shared environments apply Drizzle-generated SQL checked by Squawk (`db:check-ddl`), using Drizzle's official migrator wrapped with a session advisory lock and lock/statement timeouts. `@verluma/db-comments` syncs PostgreSQL comments incrementally.
  
--### 3. 15 Built-in System Domains (End-to-End)
-+### 3. 13 Built-in System Domains (End-to-End)
+-### 3. 17 Built-in System Domains (End-to-End)
++### 3. 15 Built-in System Domains (End-to-End)
  
- The system slices cover account security, organizational permissions, data governance, notifications, and operations.
+ The system slices cover account security, organizational permissions, data governance, governed AI assistance, blind watermarking, notifications, and operations.
  
-@@ -160,8 +160,6 @@ The system slices cover account security, organizational permissions, data gover
- | `dicts`         | Dictionary types & items with public vs. admin visibility separation                                              |
- | `params`        | System parameters demonstrating both Offset and Cursor (`(sortByVal, id)`) pagination                             |
- | `resources`     | Private S3 / MinIO presigned direct uploads, `confirmUpload`, and presigned downloads                             |
--| `exports`       | Asynchronous CSV export jobs via Hatchet v1 with progress tracking, completion notifications, and signed download |
--| `imports`       | Asynchronous batch import jobs via Hatchet v1 with template downloads, presigned uploads, and error reports       |
- | `notices`       | System announcements (`draft`/`published`/`revoked` atomic transitions), pinning, targeted scopes, & read counts  |
- | `notifications` | Unified user inbox (personal notifications + visible notices), unread counters, mark-read, and real-time SSE push |
- | `sessions`      | Active session inspection and forced revocation (`session:revoke`)                                                |
+@@ -122,8 +122,6 @@ The system slices cover account security, organizational permissions, data gover
+ | `dicts`         | Dictionary types & items with public vs. admin visibility separation                                                                            |
+ | `params`        | System parameters demonstrating both Offset and Cursor (`(sortByVal, id)`) pagination                                                           |
+ | `resources`     | Private S3 / MinIO presigned direct uploads, `confirmUpload`, and presigned downloads                                                           |
+-| `exports`       | Asynchronous CSV / XLSX export jobs via Hatchet v1 with progress tracking, completion notifications, and signed download                        |
+-| `imports`       | Asynchronous batch import jobs via Hatchet v1 with template downloads, presigned uploads, and error reports                                     |
+ | `notices`       | System announcements (`draft`/`published`/`revoked` atomic transitions), rich-text editor, pinning, targeted scopes, & read counts              |
+ | `notifications` | Unified user inbox (personal notifications + visible notices), unread counters, mark-read, and real-time SSE push                               |
+ | `sessions`      | Active session inspection and forced revocation (`session:revoke`)                                                                              |
 diff --git a/README.md b/README.md
 index 4d02470..b727d5e 100644
 --- a/README.md
 +++ b/README.md
-@@ -71,7 +71,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
+@@ -75,7 +75,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
  
  - **契约即唯一真理源（Contract-First）**：`@verluma/contract` 基于 Zod v4 统一定义各分域接口与权限点，一份定义同步驱动 oRPC RPC、OpenAPI 3.1 + Scalar 文档、MCP 工具（`/api/mcp`）、前端强类型调用与 `<Can />` 权限组件。
  - **架构检查（Harness-Engineered）**：在 `service.ts` 中直接导入 `drizzle-orm`，或在一个切片中导入另一个切片的 `repo.ts`，都会触发 lint 错误。CI 还会检查破坏性 DDL 和 Cedar 权限策略，纯逻辑则通过属性测试与增量变异测试验证。
--- **开箱即用的生产底座（Production-Ready）**：内置 15 大系统业务域、双角色数据库隔离、Wide Events 可观测性、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
-+- **开箱即用的生产底座（Production-Ready）**：内置 13 大系统业务域、双角色数据库隔离、Wide Events 可观测性、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
+-- **开箱即用的生产底座（Production-Ready）**：内置 17 大系统业务域（含 AI 助手治理域与 Rust WASM 盲水印溯源）、双角色数据库隔离、Wide Events 可观测性与安全日志外发/归档、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
++- **开箱即用的生产底座（Production-Ready）**：内置 15 大系统业务域（含 AI 助手治理域与 Rust WASM 盲水印溯源）、双角色数据库隔离、Wide Events 可观测性与安全日志外发/归档、Hatchet v1 异步工作流、S3 预签名直传、实时 SSE 站内信以及独立可部署的管理控制台。
  
  ## 架构全景
  
-@@ -144,7 +144,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
+@@ -106,7 +106,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
  - **双账号权限隔离**：迁移使用拥有者账号（`DATABASE_MIGRATE_URL`），应用运行态使用受限角色 `verluma_app`（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限），降低运行期误操作与注入爆炸半径。
  - **数据库迁移**：个人开发库支持 Drizzle `push`。共享环境使用 Drizzle 生成的 SQL，由 Squawk（`db:check-ddl`）检查，再在会话锁和超时约束下通过 Drizzle 官方迁移器执行。`@verluma/db-comments` 增量同步 PostgreSQL 中文注释。
  
--### 3. 内置 15 大系统模块（前后端完整闭环）
-+### 3. 内置 13 大系统模块（前后端完整闭环）
+-### 3. 内置 17 大系统模块（前后端完整闭环）
++### 3. 内置 15 大系统模块（前后端完整闭环）
  
- 系统切片覆盖账号安全、组织权限、数据治理、消息通知与运维排障。
+ 系统切片覆盖账号安全、组织权限、数据治理、AI 助手治理、盲水印溯源、消息通知与运维排障。
  
-@@ -160,8 +160,6 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
- | `dicts`         | 字典类型与字典项管理，支持公开字典与管理端字典分域查询                                            |
- | `params`        | 系统参数配置，同时示范 Offset 分页与 Cursor 游标分页（`(sortByVal, id)`）                         |
- | `resources`     | S3 / MinIO 私有桶预签名直传、上传确认（`confirmUpload`）与签名下载                                |
--| `exports`       | 基于 Hatchet v1 的异步 CSV 导出任务、状态追踪、完成消息通知与结果预签名下载                       |
--| `imports`       | 基于 Hatchet v1 的异步批量导入任务、模板下载、预签名上传与错误行报告下载                          |
- | `notices`       | 系统公告管理（草稿/发布/撤回原子状态机）、置顶、按全员/部门/角色定向可见与已读回执统计            |
- | `notifications` | 个人统一收件箱（站内信 + 可见公告）、未读数汇总、单条/全部已读与 SSE 实时推送                     |
- | `sessions`      | 在线会话查看与强制吊销（`session:revoke`）                                                        |
+@@ -122,8 +122,6 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
+ | `dicts`         | 字典类型与字典项管理，支持公开字典与管理端字典分域查询                                                                         |
+ | `params`        | 系统参数配置，同时示范 Offset 分页与 Cursor 游标分页（`(sortByVal, id)`）                                                      |
+ | `resources`     | S3 / MinIO 私有桶预签名直传、上传确认（`confirmUpload`）与签名下载                                                             |
+-| `exports`       | 基于 Hatchet v1 的异步 CSV / XLSX 导出任务、状态追踪、完成消息通知与结果预签名下载                                             |
+-| `imports`       | 基于 Hatchet v1 的异步批量导入任务、模板下载、预签名上传与错误行报告下载                                                       |
+ | `notices`       | 系统公告管理（草稿/发布/撤回原子状态机）、富文本编辑、置顶、按全员/部门/角色定向可见与已读回执统计                             |
+ | `notifications` | 个人统一收件箱（站内信 + 可见公告）、未读数汇总、单条/全部已读与 SSE 实时推送                                                  |
+ | `sessions`      | 在线会话查看与强制吊销（`session:revoke`）                                                                                     |
 diff --git a/apps/admin/e2e/fixtures/mock-api.ts b/apps/admin/e2e/fixtures/mock-api.ts
 index 07c87f0..09e0a63 100644
 --- a/apps/admin/e2e/fixtures/mock-api.ts

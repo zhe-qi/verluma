@@ -25,6 +25,9 @@ type StorageKeyPrefix =
   | 'imports'
   | 'imports/sources'
   | 'imports/reports'
+  | 'archives'
+  | 'archives/audit-logs'
+  | 'archives/login-logs'
 
 interface PresignUploadRequest {
   readonly mimeType: string
@@ -86,7 +89,7 @@ export interface StorageServiceShape {
   readonly presignUpload: (
     req: PresignUploadRequest,
   ) => Effect.Effect<PresignUploadResult, AppError>
-  /** 服务端直写对象至私有桶（专供后端导出任务使用，避免 Service 耦合预签名 URL 格式与裸 fetch） */
+  /** 服务端直写对象至私有桶，供导出、归档等后台任务使用 */
   readonly putObject: (req: PutObjectRequest) => Effect.Effect<PutObjectResult, AppError>
   /** 查询对象存储元数据（`confirmUpload` 确认前核验对象真实存在与字节大小一致） */
   readonly headObject: (objectKey: string) => Effect.Effect<StoredObjectHead | null, AppError>
@@ -107,7 +110,9 @@ const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
 const MIN_PRESIGN_TTL_SECONDS = 1
 const MAX_PRESIGN_TTL_SECONDS = 3_600
 const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-const SAFE_OBJECT_KEY_PATTERN = /^(?:uploads|avatars|exports|imports)\/[a-zA-Z0-9/_-]+$/
+// 仅归档键允许扩展名，每个分隔符两侧都必须有合法字符。
+const SAFE_OBJECT_KEY_PATTERN =
+  /^(?:(?:uploads|avatars|exports|imports)\/[\w-]+(?:\/[\w-]+)*|archives\/[\w-]+(?:[/.][\w-]+)*)$/
 
 function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads'): string {
   const datePart = Temporal.Instant.fromEpochMilliseconds(nowMs)
@@ -123,7 +128,7 @@ export const createStorageObjectKey = Effect.fnUntraced(function* (prefix: Stora
 })
 
 function assertSafeObjectKey(objectKey: string): Effect.Effect<void, AppError> {
-  if (!SAFE_OBJECT_KEY_PATTERN.test(objectKey) || objectKey.includes('..')) {
+  if (!SAFE_OBJECT_KEY_PATTERN.test(objectKey)) {
     return appError('UNPROCESSABLE_ENTITY', { reason: '非法的对象存储键路径' })
   }
   return Effect.void

@@ -17,6 +17,13 @@
 - DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免用 `-- squawk-ignore <rule> <原因>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
 - 生产迁移前强制快照 + PITR，快照失败中止发布。
 
+## 审计与登录日志边界
+
+- 本地 PostgreSQL 是审计与登录日志的权威数据源，负责事务写入和热数据查询。两类日志分别按保留天数分批清理。
+- 实时外发通过 `db.onAfterCommit` 在提交后投递统一的 5W `SecurityLogEvent`。通过 `LOG_DRAIN_MODE=disabled|stdout|http` 配置 `LogDrainService`，也可通过 `CoreAppLayerOptions.logDrainAdapters` 接入外部系统。适配器故障单独记录，已提交的业务请求继续成功。
+- 设置 `LOG_ARCHIVE_ENABLED=true` 后，`LogArchiveService` 复用 `StorageService` 写入 `.jsonl.gz`，也可通过 `CoreAppLayerOptions.logArchiveAdapter` 接入外部归档。每批在事务外归档成功后才按该批 ID 删除。归档失败时保留当前批次并中止清理，重试可能重复归档同一事件，可按 `eventId` 去重。关闭归档时直接分批删除过期行。
+- 运维宽事件记录请求和任务的运行状态。管理操作与登录行为由独立的安全日志记录。
+
 ## 供应链与提交门禁
 
 - `pnpm-workspace.yaml` 启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`、`allowBuilds` 白名单。

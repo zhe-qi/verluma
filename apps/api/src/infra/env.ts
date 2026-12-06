@@ -234,9 +234,28 @@ const EnvObjectSchema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: z.url(),
   OTEL_SERVICE_NAME: z.string().trim().min(1).default('verluma-api'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+  // 审计与登录日志外部流式外发（Log Drain）与冷归档，默认全关闭
+  LOG_DRAIN_MODE: z.enum(['disabled', 'stdout', 'http']).default('disabled'),
+  LOG_DRAIN_HTTP_URL: z.union([z.literal(''), ConcreteUrlSchema]).default(''),
+  LOG_DRAIN_HTTP_TOKEN: z.string().default(''),
+  LOG_DRAIN_HTTP_FORMAT: z.enum(['json', 'ndjson']).default('ndjson'),
+  LOG_DRAIN_TIMEOUT_MS: z.coerce.number().pipe(z.int().min(500).max(30_000)).default(5_000),
+  LOG_ARCHIVE_ENABLED: BooleanStringSchema.default(false),
 })
 
 type RuntimeModeEnv = Pick<z.infer<typeof EnvObjectSchema>, 'NODE_ENV'>
+
+/** Log Drain 外发端点：仅允许 http/https 且禁止内嵌凭据，防止误配 `file://` 等非法协议与凭证泄露 */
+function isDrainHttpUrl(value: string): boolean {
+  const url = URL.parse(value)
+  return (
+    url !== null &&
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.username.length === 0 &&
+    url.password.length === 0
+  )
+}
 
 export function isProduction(env: RuntimeModeEnv): boolean {
   return env.NODE_ENV === 'production'
@@ -266,6 +285,7 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       'BETTER_AUTH_SECRET',
       'WEBHOOK_HMAC_SECRET',
       'WATERMARK_BLIND_SECRET',
+      'LOG_DRAIN_HTTP_TOKEN',
     ] as const) {
       if (env[key].trimStart().startsWith('dev-only-')) {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })
@@ -298,6 +318,26 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       code: 'custom',
       path: ['CAPTCHA_PROVIDER'],
       message: 'CAPTCHA_PROVIDER=aliyun 尚未接入生产适配器，请改用 cap 或 stub，严禁静默降级',
+    })
+  }
+  if (env.LOG_DRAIN_MODE === 'http' && env.LOG_DRAIN_HTTP_URL.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['LOG_DRAIN_HTTP_URL'],
+      message: 'LOG_DRAIN_MODE=http 时必须配置 LOG_DRAIN_HTTP_URL',
+    })
+  } else if (env.LOG_DRAIN_HTTP_URL.length > 0 && !isDrainHttpUrl(env.LOG_DRAIN_HTTP_URL)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['LOG_DRAIN_HTTP_URL'],
+      message: 'LOG_DRAIN_HTTP_URL 必须是 http/https 协议的具体地址，禁止内嵌用户名或密码等凭据',
+    })
+  }
+  if (env.LOG_DRAIN_HTTP_TOKEN.length > 0 && env.LOG_DRAIN_HTTP_TOKEN.trim().length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['LOG_DRAIN_HTTP_TOKEN'],
+      message: 'LOG_DRAIN_HTTP_TOKEN 配置后不得为全空白字符',
     })
   }
   if (

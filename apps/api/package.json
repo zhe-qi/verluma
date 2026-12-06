@@ -19,6 +19,8 @@
     "./redis": "./src/infra/redis.layer.ts",
     "./hatchet": "./src/infra/hatchet.layer.ts",
     "./webhook": "./src/infra/webhook.layer.ts",
+    "./log-drain": "./src/infra/log-drain.layer.ts",
+    "./log-archive": "./src/infra/log-archive.layer.ts",
     "./errors": "./src/shared/errors.ts",
     "./tenant": "./src/shared/tenant.ts",
     "./orpc": "./src/shared/orpc.ts",
