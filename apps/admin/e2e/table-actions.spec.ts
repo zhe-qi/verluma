@@ -3,49 +3,115 @@ import { expect, test } from '@playwright/test'
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 // #region template:import-export
-test('手机用户表的搜索、筛选和写操作分别排版且可以点击', async ({ page }) => {
+test('用户表工具栏按容器收起批量导入，窄屏保留搜索和新建入口', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证完整工具栏')
-  await page.setViewportSize({ width: 320, height: 720 })
+  await page.setViewportSize({ width: 1280, height: 720 })
   await installMockApi(page, 'admin')
   await page.route('**/api/rpc/admin/auth/me', (route) =>
     route.fulfill({
       json: {
         json: {
           ...ADMIN_PROFILE,
-          permissions: [...ADMIN_PROFILE.permissions, 'import:create', 'user:write'],
+          permissions: [
+            ...ADMIN_PROFILE.permissions,
+            'export:read',
+            'import:create',
+            'import:read',
+            'user:write',
+          ],
         },
       },
     }),
   )
   await page.goto('/system/users')
-  const search = page.getByRole('textbox', { name: /搜索姓名/ })
-  const status = page.getByRole('combobox', { name: '全部状态' })
-  const filter = page.getByRole('button', { name: '筛选', exact: true })
-  const batchImport = page.getByRole('button', { name: '批量导入' })
-  const create = page.getByRole('button', { name: '新建用户' })
-  await expect(create).toBeVisible()
-  const [searchBox, statusBox, filterBox, importBox, createBox] = await Promise.all(
-    [search, status, filter, batchImport, create].map((control) => control.boundingBox()),
+  const toolbar = page.locator('[data-slot="responsive-list-toolbar"]:not([inert] *)')
+  const search = toolbar.getByRole('textbox', { name: /搜索姓名/ })
+  const filter = toolbar.getByRole('button', { name: /^筛选/ })
+  const display = toolbar.getByRole('button', { name: '显示设置' })
+  const batchImport = toolbar.getByRole('button', { name: '批量导入' })
+  const more = toolbar.getByRole('button', { name: '更多操作' })
+  const create = toolbar.getByRole('button', { name: '新建用户' })
+
+  await expect(batchImport).toBeVisible()
+  await expect(more).toBeHidden()
+  await expect(display).toBeVisible()
+  const minimumSearchWidth = await page.evaluate(
+    () => 10 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
   )
-  expect(searchBox!.y + searchBox!.height).toBeLessThan(statusBox!.y)
-  expect(statusBox!.y).toBe(filterBox!.y)
-  expect(statusBox!.x + statusBox!.width).toBeLessThan(filterBox!.x)
-  expect(filterBox!.y + filterBox!.height).toBeLessThan(importBox!.y)
-  expect(importBox!.y).toBe(createBox!.y)
-  expect(importBox!.x + importBox!.width).toBeLessThan(createBox!.x)
+  expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(minimumSearchWidth)
+  await batchImport.focus()
+  await expect(batchImport).toBeFocused()
+  await toolbar.evaluate((element) => {
+    element.style.maxWidth = '350px'
+  })
+  await expect(batchImport).toBeHidden()
+  await expect(more).toBeFocused()
+  await more.press('Enter')
+  const importItem = page.getByRole('menuitem', { name: '批量导入' })
+  await expect(importItem).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(more).toBeFocused()
+  await toolbar.evaluate((element) => element.style.removeProperty('max-width'))
+  await expect(batchImport).toBeFocused()
+
+  await page.setViewportSize({ width: 320, height: 720 })
+  await expect(more).toBeVisible()
+  const [searchBox, filterBox, displayBox, moreBox, createBox] = await Promise.all(
+    [search, filter, display, more, create].map((control) => control.boundingBox()),
+  )
+  expect(searchBox!.y + searchBox!.height).toBeLessThan(filterBox!.y)
+  expect(filterBox!.y).toBeCloseTo(displayBox!.y)
+  expect(filterBox!.y).toBeCloseTo(moreBox!.y)
+  expect(moreBox!.y).toBeCloseTo(createBox!.y)
   expect(searchBox!.width).toBeGreaterThanOrEqual(
     createBox!.x + createBox!.width - searchBox!.x - 1,
   )
-  await status.click()
-  await expect(page.getByRole('option', { name: '正常使用' })).toBeVisible()
-  await page.keyboard.press('Escape')
+
+  const status = page.getByRole('combobox', { name: '全部状态' })
+  await expect(status).toBeHidden()
   await filter.click()
-  await expect(page.getByText('筛选条件', { exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
+  await status.click()
+  await page.getByRole('option', { name: '正常使用' }).click()
+  await expect(filter).toHaveText('筛选1')
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(page.getByRole('button', { name: /移除.*正常使用/ })).toBeVisible()
+  await filter.click()
+  await expect(status).toHaveText('正常使用')
+  await page.getByRole('button', { name: '清空', exact: true }).click()
+  await expect(filter).toHaveText('筛选')
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+
   await create.click()
   await expect(page.getByRole('dialog', { name: '新建用户' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await more.click()
+  await importItem.click()
+  await expect(page).toHaveURL(/system\/exports.*tab=imports/)
 })
 // #endregion template:import-export
+
+test('用户状态筛选选中后重新展开仍可直接切换状态', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定的状态字典验证筛选选项')
+  await installMockApi(page, 'admin')
+  await page.goto('/system/users')
+  await page.getByRole('button', { name: '筛选', exact: true }).click()
+
+  const status = page.getByRole('combobox', { name: '全部状态' })
+  await status.click()
+  await page.getByRole('option', { name: '正常使用', exact: true }).click()
+  await expect(status).toHaveText('正常使用')
+  await status.click()
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText([
+    '全部状态',
+    '正常使用',
+    '停用',
+  ])
+  await page.getByRole('option', { name: '停用', exact: true }).click()
+  await expect(status).toHaveText('停用')
+  await status.click()
+  await page.getByRole('option', { name: '全部状态', exact: true }).click()
+  await expect(status).toHaveText('全部状态')
+})
 
 test('部门筛选保留输入和删除，选中后回显部门名称', async ({ page }) => {
   await installMockApi(page, 'admin')
@@ -138,7 +204,7 @@ test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示�
 })
 
 for (const mode of ['card', 'page'] as const) {
-  test(`用户批量操作从第二项开始显示并固定在分页上方（${mode}）`, async ({ page }) => {
+  test(`已选筛选与用户批量操作共用列表底栏并避让末行（${mode}）`, async ({ page }) => {
     await page.setViewportSize({ width: mode === 'card' ? 390 : 1280, height: 720 })
     await page.addInitScript((value) => localStorage.setItem('layout_table_scroll', value), mode)
     await installMockApi(page, 'admin')
@@ -170,6 +236,17 @@ for (const mode of ['card', 'page'] as const) {
     )
 
     await page.goto('/system/users')
+    const filterBar = page.locator('[data-slot="list-filter-chips"]')
+    const batchBar = page.locator('[data-slot="list-selection-actions"]')
+    const pagination = page.getByRole('navigation', { name: '分页' })
+    await expect(filterBar).toBeHidden()
+    await page.getByRole('button', { name: '筛选', exact: true }).click()
+    await page.getByRole('combobox', { name: '全部状态' }).click()
+    await page.getByRole('option', { name: '正常使用', exact: true }).click()
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    const removeFilter = filterBar.getByRole('button', { name: '移除筛选：正常使用' })
+    await expect(removeFilter).toBeInViewport()
+
     const first = page.getByRole('checkbox', { name: '选择用户 测试用户 1', exact: true })
     const second = page.getByRole('checkbox', { name: '选择用户 测试用户 2', exact: true })
     const batchEnable = page.getByRole('button', { name: '批量启用' })
@@ -182,10 +259,11 @@ for (const mode of ['card', 'page'] as const) {
     await second.click()
     await expect(page.getByText('已选 2 个用户')).toBeInViewport()
     await expect(batchEnable).toBeInViewport()
-    const batchBar = page.locator('[data-slot="list-selection-actions"]')
-    const pagination = page.getByRole('navigation', { name: '分页' })
+    await expect(removeFilter).toBeInViewport()
     await expect(pagination).toBeInViewport()
+    const filterBarBox = (await filterBar.boundingBox())!
     const initialBar = (await batchBar.boundingBox())!
+    expect(filterBarBox.y + filterBarBox.height).toBeLessThanOrEqual(initialBar.y)
     expect(initialBar.y + initialBar.height).toBeLessThanOrEqual(
       (await pagination.boundingBox())!.y,
     )
@@ -196,7 +274,7 @@ for (const mode of ['card', 'page'] as const) {
     await expect(page.getByText('已选 3 个用户')).toBeInViewport()
     const lastRow = (await page.getByRole('row').filter({ has: last }).boundingBox())!
     const finalBar = (await batchBar.boundingBox())!
-    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual(finalBar.y)
+    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual((await filterBar.boundingBox())!.y)
     expect(finalBar.y).toBeLessThanOrEqual(initialBar.y)
 
     await last.click()
@@ -204,5 +282,9 @@ for (const mode of ['card', 'page'] as const) {
     await expect(batchEnable).toBeHidden()
     await expect(first).not.toBeChecked()
     await expect(second).not.toBeChecked()
+    await expect(removeFilter).toBeInViewport()
+    await removeFilter.click()
+    await expect(filterBar).toBeHidden()
+    await expect(batchBar).toBeHidden()
   })
 }

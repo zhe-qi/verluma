@@ -8,6 +8,7 @@ reports
 .logs
 scripts/temp
 **/dist
+apps/docs
 apps/admin/src/paraglide
 apps/admin/.paraglide-build
 apps/admin/project.inlang/*

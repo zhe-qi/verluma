@@ -1,0 +1,100 @@
+---
+title: 创建与定制项目
+description: 选择模板预设、生成独立项目、更换项目名，并配置本地运行环境。
+icon: FolderGit2
+---
+
+## 选择模板预设
+
+在已克隆的 Verluma 仓库根目录运行生成命令。目标必须在模板仓库之外，并且是尚未创建的目录或空目录。用 `--dry-run` 可以先查看预设和输出路径。
+
+```bash
+pnpm template create --out ../my-app --dry-run
+```
+
+| 预设 | 业务导入导出 | 适用场景 |
+| --- | --- | --- |
+| 完整版 `full`（默认） | 保留导入、导出契约、任务、页面与演示数据 | 需要批量导入或文件报表 |
+| 精简版 `without-import-export` | 裁剪导入导出相关源码、任务、页面、依赖和演示数据，沿用已有数据库迁移 | 暂时用不到业务导入导出 |
+
+两个预设都保留账号、权限、文件上传下载、审计和 Webhook。精简版禁止为历史导出文件重新签名。
+
+生成完整版：
+
+```bash
+pnpm template create --out ../my-app
+```
+
+选择精简版时，使用：
+
+```bash
+pnpm template create --out ../my-app --preset without-import-export
+```
+
+生成器按 Git 文件清单读取当前工作树，也会收录源码目录中新建的 TypeScript 文件。若已定制模板，先将新增配置、迁移和资源纳入版本管理。新项目从 `.env.example` 初始化自己的配置。
+
+## 更换项目名
+
+进入生成目录后，用 `pnpm rename <name>` 更新包命名空间、项目文字和数据库角色名等标识。名称长度为 2 至 31 位，以小写英文字母开头，只能包含小写英文字母、数字和连字符。
+
+```bash
+cd ../my-app
+pnpm rename my-app --dry-run
+pnpm rename my-app
+pnpm install
+```
+
+`--dry-run` 会列出拟更新的文件。正式改名后运行 `pnpm install` 刷新锁文件，再从[初始化本地基础设施](/docs/quickstart#初始化本地基础设施)继续。
+
+## Monorepo 目录
+
+<Files>
+  <Folder name="apps" defaultOpen>
+    <Folder name="api" />
+    <Folder name="admin" />
+  </Folder>
+  <Folder name="libs" defaultOpen>
+    <Folder name="contract" />
+    <Folder name="authz" />
+    <Folder name="db" />
+    <Folder name="runtime" />
+    <Folder name="db-comments" />
+    <Folder name="registry-plugin" />
+    <Folder name="watermark-wasm" />
+  </Folder>
+  <Folder name="scripts" defaultOpen>
+    <Folder name="dev" />
+    <Folder name="codegen" defaultOpen>
+      <File name="rename.mjs" />
+    </Folder>
+  </Folder>
+  <Folder name=".agents" defaultOpen>
+    <Folder name="skills" />
+  </Folder>
+  <File name="AGENTS.md" />
+  <File name=".env.example" />
+</Files>
+
+| 目录 | 职责 |
+| --- | --- |
+| `apps/` | 应用入口，包含 Fastify API 和 React 管理台。 |
+| `libs/` | 应用共享的契约、鉴权、数据库、运行时和注册表生成工具。 |
+| `scripts/` | 环境初始化、开发启动、改名和代码生成等工程脚本。 |
+| `.agents/` | 随项目提供的开发技能，覆盖新增页面、业务切片和迁移等工作。 |
+
+## 配置环境变量
+
+根目录的 `.env.example` 提供本地运行所需的配置和开发示例值。首次执行 `pnpm run setup` 会生成 `.env` 和随机认证密钥，已有 `.env` 会被复用。进程环境变量优先于 `.env`；两处均未设置的可选项使用后端定义的默认值。
+
+| 配置 | 用途 |
+| --- | --- |
+| `APP_PUBLIC_URL`、`ADMIN_ORIGIN`、`BETTER_AUTH_URL` | 分别设置 API 对外地址、管理台来源和认证地址。 |
+| `DATABASE_URL` | API 与 Worker 的数据库连接，使用无 DDL 权限的运行账号。 |
+| `DATABASE_MIGRATE_URL` | 迁移和本地初始化使用的数据库连接。生产环境仅向独立迁移任务注入。 |
+| `REDIS_URL` | Redis 或 Valkey 的连接地址。 |
+| `BETTER_AUTH_SECRET` | 认证密钥，至少 32 位。生产环境独立生成。 |
+| `S3_ENDPOINT`、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` | 配置对象存储服务、私有桶与访问凭证。 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry 导出端点。 |
+| `APP_PORT`、`APP_ROLE`、`LOG_LEVEL` | 可选覆盖监听端口、进程角色和日志级别。 |
+
+在 `apps/api/src/infra/env.ts` 可查看所有后端配置的校验规则和默认值。更新配置后，可以运行 `pnpm doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。

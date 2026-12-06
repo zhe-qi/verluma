@@ -30,6 +30,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { dictQueryOptions, invalidateDictItems } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -37,7 +38,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDictLabel, displayDictName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -349,8 +350,7 @@ export function DictsPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({
-    features: adminTableFeatures,
+  const { table, display } = useListTable('dicts', {
     data: items,
     columns,
     getRowId: (dict) => dict.id,
@@ -385,6 +385,7 @@ export function DictsPage() {
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Can permission="dict:write">
             <Button aria-keyshortcuts="C" onClick={() => openCreateDialog()}>

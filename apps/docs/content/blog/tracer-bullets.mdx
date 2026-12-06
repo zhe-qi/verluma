@@ -1,0 +1,45 @@
+---
+title: 曳光弹式开发（Tracer Bullets）：如何用垂直切片控制 AI 生成代码的烂尾风险
+description: 基于 Matt Pocock 的《Tracer Bullets》，解析为什么 AI 天生倾向于「水平分层铺摊子」，以及如何用端到端垂直切片把 AI Slop 扼杀在萌芽期。
+---
+
+> **原文来源**
+> - **作者**：Matt Pocock（[AI Hero](https://www.aihero.dev) / [Total TypeScript](https://www.totaltypescript.com) 创始人）
+> - **原文标题**：*Tracer Bullets*
+> - **原文链接**：[https://www.aihero.dev/tracer-bullets](https://www.aihero.dev/tracer-bullets)
+> - **整理说明**：本文基于 Matt Pocock 的原文观点进行中文编译与工程化解读，并结合 **Verluma** 的垂直切片架构补充说明。
+
+---
+
+## AI 最容易犯的架构错误：水平铺摊子
+
+当你让 AI 助手实现一个新功能时，如果不加约束，它很可能会这样做：
+
+1. 先一次性建好所有数据库表和 Schema；
+2. 再一口气写出 10 个 Repository 方法和 Service；
+3. 接着补完所有路由和前端页面；
+4. 最后一跑测试，发现契约对不上、权限没接通、事务边界全错，上下文窗口也已经爆满。
+
+Matt Pocock 借用《程序员修炼之道》中的概念，把解决这个问题的策略称为 **Tracer Bullets（曳光弹式开发）**——也就是在每个迭代里，只打通一条**从入口到数据库的极薄端到端垂直切片（Vertical Slice）**。
+
+---
+
+## 为什么「垂直切片」特别适合 AI 编码？
+
+1. **极早暴露集成问题**：一条完整的链路（契约 → 路由 → 业务壳 → 纯逻辑 → 持久化 → 测试）能立刻验证架构假设是否成立，而不是在最后才发现接口不匹配。
+2. **爆炸半径可控**：每次改动只触及单一业务域，上下文窗口干净、Review 成本低，哪怕推翻重来也毫无心理负担。
+3. **天然契合 TDD 闭环**：一个极薄的垂直切片非常适合用「红-绿-重构」快速锁定行为，避免 AI 写出看似完整实则空洞的「AI Slop（AI 垃圾代码）」。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 的后端与契约设计天然就是围绕「垂直切片 + FCIS（函数式核心 / 命令式外壳）」构建的：
+
+- **契约先行**：先在 `libs/contract/src/domains/<domain>/` 定义纯 JSON Zod v4 契约与权限点；
+- **四文件定责**：每个业务切片严格拆分为 `logic.ts`（纯函数核心）、`service.ts`（Effect 编排外壳）、`repo.ts`（Drizzle 持久化适配器）与 `router.ts`（oRPC 入站适配器）；
+- **零胶水聚合**：通过 `libs/registry-plugin` 自动生成 `domains.gen.ts` 与 `routers.gen.ts`，配合 `new-vertical-slice` Skill，让每一次 AI 协作都能像发射曳光弹一样，精准打通单个切片并立刻完成单测验收。
+
+---
+
+> **延伸阅读**：[原文链接 — Tracer Bullets (aihero.dev)](https://www.aihero.dev/tracer-bullets)

@@ -1,0 +1,92 @@
+---
+title: 快速开始
+description: 在本地初始化 Verluma，启动 API 与管理台，并使用演示账号登录。
+icon: Rocket
+---
+
+## 环境前置
+
+- **Node.js** `>= 26.0.0`。
+- **pnpm** `12.26.0`。可通过 `npm install --global pnpm@12.26.0` 安装。
+- **Docker**。确认 Docker 引擎已启动，Docker Compose 将启动 PostgreSQL 18、Valkey 8.1、MinIO 和 Hatchet Lite。
+
+## 五步启动
+
+<Steps>
+<Step>
+
+### 拉取代码并进入目录
+
+```bash
+git clone https://github.com/zhe-qi/verluma.git
+cd verluma
+```
+
+</Step>
+<Step>
+
+### 按锁文件安装依赖
+
+```bash
+pnpm install --frozen-lockfile
+```
+
+</Step>
+<Step>
+
+### 初始化本地基础设施
+
+```bash
+pnpm run setup --workflows
+```
+
+首次运行会从 `.env.example` 生成 `.env` 和随机认证密钥。脚本会启动本地容器、执行数据库迁移、写入演示数据，并创建对象存储私有桶和直传 CORS 配置。启用工作流后，Hatchet Lite 控制台在 `http://localhost:8888`。
+
+</Step>
+<Step>
+
+### 运行环境体检（可选）
+
+```bash
+pnpm doctor
+```
+
+体检按后端启动规则校验配置，检查基础服务连通性和运行账号的数据库权限。遇到启动错误时，可以先看体检输出。
+
+</Step>
+<Step>
+
+### 启动 API 与管理台
+
+```bash
+pnpm dev
+```
+
+在菜单中选择同时启动 API 和管理台。无交互终端可用 `pnpm dev:all` 跳过菜单并启动两端。
+
+- 打开管理台 `http://localhost:5173`，在登录页点击「快速填入测试账号」。选 `admin` 体验完整管理权限，或选 `member` 体验基础只读权限和仅本人数据范围，再点击登录。测试账号由本地演示种子创建，仅用于开发体验。
+- 打开 Scalar 接口文档 `http://localhost:3000/doc`，可以按 `admin`、`client` 和 `public` 查看接口。API 从 `APP_PORT`（默认 `3000`）开始寻找可用端口，实际文档地址以启动日志的 `docs` 行为准。
+
+</Step>
+</Steps>
+
+## 轻量启动
+
+只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。此模式只记录任务派发，适合查看页面和权限配置。
+
+已有 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储时，可先根据 `.env.example` 配好服务连接，再执行 `pnpm run setup --no-docker`。脚本仍会执行迁移、写入演示数据并初始化对象存储。请使用开发数据库。`--no-docker` 与 `--workflows` 不能同时使用。
+
+## 日常命令速查
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm dev` | 打开开发菜单 |
+| `pnpm dev:all` | 同时启动 API 和管理台 |
+| `pnpm dev:api` | 单独启动 API |
+| `pnpm dev:admin` | 单独启动管理台 |
+| `pnpm doctor` | 检查环境配置与基础服务 |
+| `pnpm gen` | 重新生成契约、路由、任务和 AI 能力注册表 |
+| `pnpm test` | 运行仓库测试 |
+| `pnpm check` | 运行生成物、类型、Lint、格式、测试和未使用代码检查 |
+
+准备基于 Verluma 开发正式项目时，前往[创建与定制项目](/docs/create-project)选择预设并生成独立目录。

@@ -21,10 +21,11 @@ import { buttonVariants } from '@/components/ui/button'
 import { AuditLogDetailDrawer } from '@/features/system/audit-logs/audit-log-detail-drawer'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination, useListPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { Tabs } from '@base-ui/react/tabs'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -206,8 +207,7 @@ function ConversationsTab({
       ),
     },
   ]
-  const table = useTable({
-    features: adminTableFeatures,
+  const { table, display } = useListTable('ai-audit-conversations', {
     data: items,
     columns,
     getRowId: (row) => row.id,
@@ -215,6 +215,7 @@ function ConversationsTab({
 
   return (
     <ListPageShell
+      tableDisplay={display}
       filters={
         <>
           {toolbar}
@@ -359,8 +360,7 @@ function ToolsTab({
       },
     },
   ]
-  const table = useTable({
-    features: adminTableFeatures,
+  const { table, display } = useListTable('ai-audit-tools', {
     data: items,
     columns,
     getRowId: (row, index) => (row.visibility === 'visible' ? row.id : String(index)),
@@ -369,6 +369,7 @@ function ToolsTab({
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         filters={
           <>
             {toolbar}

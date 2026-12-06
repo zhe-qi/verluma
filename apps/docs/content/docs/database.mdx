@@ -1,0 +1,129 @@
+---
+title: 数据库与迁移
+description: 在 PostgreSQL 18 和 Drizzle 上设计表结构，验证版本化迁移并同步中文注释。
+icon: Database
+---
+
+表结构位于 `libs/db/src/schema/`，版本化迁移位于 `libs/db/migrations/`。个人可重建库可以快速试验，团队共享环境按迁移历史逐步演进。
+
+## 表结构约定
+
+项目使用 PostgreSQL 18 与 Drizzle 1.0 RC。常用列来自 `@verluma/db/columns` 的 `baseColumns`。
+
+| 字段 | 数据库约定 | 应用内表示 |
+| --- | --- | --- |
+| `id` | `uuid DEFAULT uuidv7()`，由 PostgreSQL 生成 | 字符串 |
+| `createdAt` | `created_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
+| `updatedAt` | `updated_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
+
+数据库表、列、枚举和索引用现有的 snake_case 风格。契约层仍然传输纯 JSON，服务端读模型用 `createRowMapper` 等投影把指定的时间列转成 ISO 字符串。
+
+### 外键和关系元数据
+
+跨表引用需要保证目标存在时，默认建物理外键并明确删除行为。选择删除行为时，先确认子记录的保留要求，再决定是否随父记录一起删除。
+
+`defineRelations` 可供嵌套读取和适配器使用。关系元数据和外键各承担自己的职责。遇到软删除、停用或权限限制，查询或写入还需要显式检查这些业务条件。
+
+对一对多、多对多关系，先定分页和计数单位。例如列表按主记录分页时，用主记录关联多条子记录的数据检查总数和页边界。
+
+### 用一条 SQL 完成状态跃迁
+
+库存、金额和状态变更的前置条件应出现在写入 SQL 中。以下 SQL 使用表名占位符，实际仓储通过 Drizzle 表和列构造条件。
+
+```sql
+UPDATE <table>
+SET status = $3
+WHERE id = $1 AND status = $2
+RETURNING *;
+```
+
+`*_TRANSITIONS` 存放允许的状态转换，由仓储的条件谓词与壳层的冲突判断共用。状态更新匹配 0 行时，按契约报告 `409`，让调用方知道当前状态已无法完成该操作。只需要 ID 或少量列时，按调用方实际用途收窄 `RETURNING`。
+
+## 从个人试验到发布迁移
+
+<Steps>
+<Step>
+
+### 在个人库验证结构
+
+如需反复调表结构，把 `DATABASE_PUSH_URL` 指向一份已经用现有迁移初始化、可以重建的个人库。在根目录执行以下命令。
+
+```bash
+pnpm --filter @verluma/db db:push
+```
+
+试验库里的结构可能已领先于迁移账本，它适合检查读写和字段定义。正式迁移在另一份上一版数据库中重放。
+
+</Step>
+<Step>
+
+### 定稿并生成迁移
+
+```bash
+pnpm --filter @verluma/db db:generate
+```
+
+审查新生成的 `libs/db/migrations/<tag>/migration.sql`。重点找意外的删表、删列、清空数据、类型重写与对已有大表的锁影响。
+
+</Step>
+<Step>
+
+### 跑 Squawk 门禁
+
+```bash
+pnpm --filter @verluma/db db:check-ddl
+pnpm typecheck
+```
+
+`.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时在对应 SQL 语句前写 `-- squawk-ignore <rule> <中文原因>`，例如 `-- squawk-ignore ban-drop-column 旧版本已完成下线且字段回填已验证`。
+
+<Callout type="warn">
+
+Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONCURRENTLY` 在事务外执行。已有大表需要并发建索引时，安排独立的运维执行窗口，再对齐索引定义及迁移记录。
+
+</Callout>
+
+</Step>
+<Step>
+
+### 在上一版库重放
+
+把 `DATABASE_MIGRATE_URL` 指到独立的上一版验证库。
+
+```bash
+pnpm --filter @verluma/db db:migrate
+```
+
+检查数据回填、约束、索引和应用读写。需要种子数据时运行 `pnpm --filter @verluma/db db:seed`。本地回归可用 `pnpm test -- libs/db/src/db.test.ts`。
+
+发布时由独立任务运行 `node dist/migrate.js`。迁移器使用单连接会话锁串行化迁移，并设置 `lock_timeout=5s` 和 `statement_timeout=30s`。API 启动与执行迁移是独立步骤。生产执行前确认快照和 PITR 就绪，快照失败时中止发布。
+
+</Step>
+</Steps>
+
+## 双账号权限隔离
+
+| 连接配置 | 使用方 | 权限 |
+| --- | --- | --- |
+| `DATABASE_MIGRATE_URL` | 独立迁移任务 | 表拥有者，执行结构变更 |
+| `DATABASE_URL` | API 和 Worker | `verluma_app` 受限角色，无超级用户、绕过 RLS 和 DDL 权限 |
+
+只向迁移任务注入拥有者凭据。应用运行连接使用其业务所需的读写权限。启用多租户时，认证全局表保持全局作用域，租户业务表按需启用 RLS。相关接线见[多租户](/docs/multi-tenant)。
+
+## Expand → Contract
+
+先扩展结构，让旧版本仍能正常读写。例如先加新列，应用在过渡期兼容旧列，并分批回填数据。验证新旧值、部署状态与实际读写后，再让流量切换到新结构。
+
+确认旧版本已经退出，旧列也已经没有读写方时，把删除放进后续的独立迁移。已在共享环境执行的迁移保持原样，出现问题时新增修复迁移，把数据库继续向前演进。
+
+## 同步 PostgreSQL 中文注释
+
+表或列变更时同步维护相邻的 `*.comments.ts`。通过 `describeTable` 和 `describeEnum` 声明中文业务含义，注释入口聚合在 `libs/db/src/comments.ts`。
+
+```bash
+pnpm --filter @verluma/db db:comments:diff
+pnpm --filter @verluma/db db:comments:apply
+pnpm --filter @verluma/db db:comments:check
+```
+
+`@verluma/db-comments` 对比 `pg_description`，只对发生变化的对象应用 `COMMENT ON`。先看差异，再应用并检查。说明文字优先写字段含义、单位和状态约束，方便直接从数据库查看。

@@ -10,6 +10,11 @@ pnpm slice <name> --group system --label "<中文名>" --wire
 - 生成纯规则切片（contract、`logic.ts`、`service.ts`、`router.ts`、`*.property.test.ts`、切片 README）；`--wire` 同步权限、`pnpm gen` 与 `cedar.schema.json`。
 - DB-backed CRUD 参照 `params` / `roles` / `users` 扩展；文件冲突默认拒写，`--force` 前核对 diff。
 
+## 新增管理台页面与 AI 能力
+
+- 新增管理台页面按 [管理台 CRUD Skill](../.agents/skills/admin-crud-page/SKILL.md)接入路由、权限、预取、加载骨架和双语文案。
+- 扩展管理台 AI 助手时，按 [AI 能力接入 Skill](../.agents/skills/extend-ai-capability/SKILL.md)在业务切片的 `ai.ts` 声明能力。`pnpm gen` 更新能力注册表，`pnpm gen:check` 校验生成结果。按改动范围核对工具权限、数据范围、审批和页面上下文。
+
 ## 宽事件日志：`pnpm logs`
 
 开发态 Wide Event 落盘 `.logs/dev.ndjson`（含 `suspected N+1` / `slow transaction`）：
@@ -27,7 +32,7 @@ pnpm logs -- --min-duration 500 --json
 ## AI 评估与 OTel 链路
 
 - 确定性回归：`apps/api/src/features/ai/eval.test.ts`（纳入 `pnpm test`）。
-- 真模型评估（`scripts/ai-eval-cases.json`，不进 CI）：
+- `--dry-run` 预览用例和评分维度。真模型评估使用 `scripts/ai-eval-cases.json`，需启动配置了实际模型的 API，默认不进入 CI。模型端点、凭证和容量配置见 [后端环境变量定义](../apps/api/src/infra/env.ts)。
 
 ```bash
 pnpm ai:eval --dry-run

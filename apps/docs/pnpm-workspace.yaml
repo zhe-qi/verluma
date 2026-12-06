@@ -1,0 +1,6 @@
+# 独立文档站根标识：截断 pnpm 向上查找主仓库 pnpm-workspace.yaml，
+# 使依赖、锁文件与 node_modules 完全收敛在 apps/docs 内，删掉此目录即彻底移除文档站。
+packages: []
+
+allowBuilds:
+  esbuild: true

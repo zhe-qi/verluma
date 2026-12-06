@@ -1,0 +1,47 @@
+---
+title: 构建高效 Agent：区分「确定性工作流」与「自主 Agent」的工程边界
+description: 解读 Anthropic 官方工程文章《Building effective agents》，阐明何时该用确定性代码编排、何时才引入自主 Agent，以及 Verluma 如何划定这条边界。
+---
+
+> **原文来源**
+> - **发布方**：Anthropic Engineering
+> - **原文标题**：*Building effective agents*
+> - **原文链接**：[https://www.anthropic.com/research/building-effective-agents](https://www.anthropic.com/research/building-effective-agents)
+> - **整理说明**：本文基于 Anthropic 官方工程指南进行中文编译与解读，并结合 **Verluma** 的后端编排与管理台 AI 助手设计补充对照。
+
+---
+
+## 先问自己：你真的需要一个自主 Agent 吗？
+
+Anthropic 在《Building effective agents》开篇就给出了一个极其务实的忠告：**不要为了追时髦而给系统强行套上复杂的 Agent 框架。**
+
+文章把基于 LLM 的系统明确划分为两类：
+
+1. **Workflow（工作流）**：通过预先编写的确定性代码路径来编排 LLM 与工具，步骤、重试、分支都由代码精确控制；
+2. **Agent（自主智能体）**：由 LLM 在运行时自主决定下一步调用什么工具、执行多少轮推理，适合路径无法提前穷举的开放式任务。
+
+**核心原则是「能简单就绝不复杂」**：确定性代码能解决的流程，不要交给非确定性的模型去猜；即便引入 Agent，也应优先使用清晰可控的基础模式（如路由、并行扇出、编排器-执行器、评估-优化循环）。
+
+---
+
+## 为什么核心业务状态机绝不能交给 Agent 自由发挥？
+
+在企业级业务系统（订单状态跃迁、资金扣减、权限校验、异步回调）中，一致性、幂等性与可审计性是底线：
+
+- 如果让 Agent 自由决定数据库写入顺序，一旦中断或幻觉就会留下脏状态；
+- 相比之下，用强类型工作流引擎把**事务边界、条件原子更新、失败补偿**固化下来，系统才会既稳定又便宜。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 在系统架构上严格践行 Anthropic 的「Workflow vs. Agent」二分法：
+
+- **核心业务与异步任务走确定性编排（Effect v4 + Hatchet v1）**：
+  所有业务写操作都在 `service.ts` 中通过 `Effect.gen` 线性编排，状态跃迁由条件原子 SQL（`UPDATE ... WHERE status = $2`）兜底，耗时工作流由 **Hatchet v1**（`defineEffectTask`）执行可观测的确定性重试与回调。
+- **管理台 AI 助手克制地使用 Agent 能力（`extend-ai-capability`）**：
+  只有在面向用户的对话式查询与辅助操作场景才引入自主工具调用，并且严格区分**只读查询工具**与**待人工审批的写工具**，让人类始终掌握高风险变更的最终确认权。
+
+---
+
+> **延伸阅读**：[原文链接 — Building effective agents (anthropic.com)](https://www.anthropic.com/research/building-effective-agents)

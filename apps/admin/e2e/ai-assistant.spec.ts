@@ -118,6 +118,7 @@ type AiMock = {
   approvalLookups: string[][]
   entered: string[]
   conversations: ReturnType<typeof detail>[]
+  conversationPageSize?: number
   hold?: Promise<void>
   release?: () => void
 }
@@ -503,10 +504,16 @@ async function installAiApi(page: Page, permissions: Permission[]) {
       case 'listConversations': {
         const all = mock.conversations.filter(({ title }) => title.includes(input?.keyword ?? ''))
         const pageNumber = input?.page ?? 1
-        const items = all.slice(pageNumber - 1, pageNumber)
+        const pageSize = mock.conversationPageSize ?? 1
+        const items = all.slice((pageNumber - 1) * pageSize, pageNumber * pageSize)
         return ok({
           items,
-          pagination: { page: pageNumber, pageSize: 1, total: all.length, totalPages: all.length },
+          pagination: {
+            page: pageNumber,
+            pageSize,
+            total: all.length,
+            totalPages: Math.ceil(all.length / pageSize),
+          },
         })
       }
       case 'getConversation': {
@@ -892,6 +899,31 @@ test('流首事件缺失时从响应头续接同一会话', async ({ page }) => 
   expect(mock.calls[1]?.body.conversationId).toBe(ids.first)
 })
 
+test('会话历史分页后只挂载滚动区域附近的会话', async ({ page }) => {
+  mock.conversationPageSize = 20
+  mock.conversations = Array.from({ length: 40 }, (_, index) => ({
+    ...detail(`0195b4e2-0000-7000-8000-${String(index).padStart(12, '0')}`),
+    title: `测试会话 ${index + 1}`,
+  }))
+  await installAiApi(page, ['ai:use'])
+  await page.goto('/')
+  await openAssistant(page)
+  await drawer(page).getByRole('button', { name: '历史会话' }).click()
+  const first = page.getByRole('button', { name: /^测试会话 1\s/ })
+  const last = page.getByRole('button', { name: /^测试会话 40\s/ })
+  await expect(first).toBeVisible()
+  await page.getByRole('textbox', { name: '搜索历史会话' }).press('Tab')
+  await expect(first).toBeFocused()
+  await page.getByRole('button', { name: '加载更多' }).click()
+  await expect(page.getByRole('button', { name: '加载更多' })).toHaveCount(0)
+  await expect(last).toHaveCount(0)
+  await page.locator('[data-slot="ai-history-scroll"]').evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await expect(last).toBeVisible()
+  await expect(first).toHaveCount(0)
+})
+
 test('从历史游标加载更早消息，并支持搜索、重命名、归档查看和软删除', async ({ page }) => {
   mock.conversations = [detail(ids.history), detail(ids.archived, 'archived')]
   await installAiApi(page, ['ai:use'])
@@ -968,7 +1000,7 @@ test('助手按需读取跳转后的当前页筛选，追问时获取最新值',
   await openAssistant(page)
   await send(page, '打开用户管理页，筛选已停用的用户')
   await expect(page).toHaveURL(/\/system\/users\?status=disabled$/)
-  await expect(page.getByRole('combobox', { name: '全部状态' })).toHaveText(/^(停用|禁用)$/)
+  await expect(page.getByRole('button', { name: /移除筛选：(停用|禁用)/ })).toBeVisible()
 
   const keyword = page.getByRole('textbox', { name: /搜索姓名/ })
   await keyword.fill('手动更新的关键词')
@@ -1456,9 +1488,11 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
   await page.goto('/system/users')
   const keyword = page.getByRole('textbox', { name: /搜索姓名/ })
   await keyword.fill('用户筛选')
+  await page.getByRole('button', { name: '筛选', exact: true }).click()
   const status = page.getByRole('combobox', { name: '全部状态' })
   await status.click()
   await page.getByRole('option', { name: /^(正常使用|启用)$/ }).click()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
   await page.getByRole('checkbox', { name: '选择用户 研发成员' }).check()
   await openAssistant(page)
   const panel = drawer(page)

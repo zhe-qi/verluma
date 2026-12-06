@@ -1,0 +1,120 @@
+---
+title: 管理台开发指南
+description: 用类型安全的路由、共享页面骨架和 oRPC 接入一个管理台 CRUD 页面。
+icon: LayoutDashboard
+---
+
+管理台位于 `apps/admin`。新增业务功能时，可以从 `src/features/_example/index.tsx` 看完整样板，再对照 `src/features/system/params/index.tsx` 或用户管理页接入真实接口。
+
+## 技术栈和分工
+
+| 层 | 选型 | 开发时从哪里入手 |
+| --- | --- | --- |
+| 渲染与构建 | React 19、React Compiler、Vite 8 | 保持组件渲染纯净，避免在 render 期间写入外部状态 |
+| 路由与数据 | TanStack Router、TanStack Query、oRPC | 文件路由负责入口权限和预取，页面负责查询状态 |
+| 组件与样式 | Base UI、Tailwind CSS v4 | 复用 `src/components/ui/` 和共享骨架 |
+| 列表与表单 | TanStack Table、TanStack Form、Zod v4 | 使用契约派生的字段、筛选和分页类型 |
+
+React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或 `useCallback`。如果外部订阅或第三方库明确依赖引用稳定性，保留必要的手动处理并说明原因。
+
+业务通信统一走 `src/lib/orpc.ts`，登录和登出走 `src/lib/auth-client.ts`。管理台禁引入 Axios、Radix UI 和 Effect。唯一允许直接写 `fetch` 的场景是向 S3 预签名 URL 发起直传。
+
+## 新增 CRUD 页面
+
+以系统参数页为例，相关权限是 `param:read` 与 `param:write`。开始前在非生产 API 的 `/doc` 切到「管理端（admin）」，核对列表、详情和写过程的契约。
+
+<Steps>
+<Step>
+
+### 注册路由与导航
+
+参考 `src/routes/_authenticated/system/params.tsx` 注册 TanStack 文件路由。页面守卫通过 `requireRoutePermission('param:read')` 校验访问权限，包括用户直接输入地址的情况。
+
+需要入口时，在 `src/components/layout/data/sidebar-data.ts` 声明侧栏标题、链接和权限，在 `src/lib/route-chunks.ts` 登记页面组件与路径映射。随后检查面包屑、标签页和入口预加载。
+
+路由和导航由前端代码静态声明。系统无需维护 `sys_menu` 表，数据库中的角色权限可以控制不同用户看到哪些入口。
+
+</Step>
+<Step>
+
+### 复用透明骨架和表格状态
+
+| 骨架 | 适用位置 |
+| --- | --- |
+| `ListPageShell` | 需要标题、工具栏、表格和分页的列表页 |
+| `DetailDrawerShell` | 从列表打开记录详情的抽屉 |
+| `DashboardShell` | 有概览指标和多个分区的页面 |
+
+列表用 `useListTable` 创建表格，返回的 `display` 传给 `ListPageShell.tableDisplay`。在 `src/lib/table-display.ts` 为新表登记稳定视图键和主列，路由骨架的 `tableView` 用同一个键。
+
+在 `src/components/shells/route-shell-manifest.ts` 登记路由加载骨架，按真实页面对齐工具栏、列、表格高度和分页区。页面自己的接口加载、空态与错误态通过 `getListQueryState(query, itemCount)` 处理。
+
+- 偏移分页用 `toPaginationState(...)` 读取服务端元数据。游标分页传递契约返回的下一页游标。
+- 搜索用 `TableSearchInput`，需要换词时重置页码就接 `useKeywordPagination`。
+- 搜索与次要操作需要适配窄窗口时，复用 `responsiveToolbar`。跨页勾选用 `updateSelectedIds`，批量操作接 `selectionActions`。
+
+</Step>
+<Step>
+
+### 接入 oRPC 查询、预取和变更
+
+系统参数页用 `orpc.params.list.queryOptions({ input })` 构造查询选项。页面将当前页码、页大小和关键词交给这个过程，响应类型随契约推导。
+
+路由可参考 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`，只预取首屏真正需要的查询。保持预取和页面实际使用的参数与缓存键相同，否则进入页面仍会发出第二次请求。
+
+提交可以通过 TanStack Query 的 `useMutation` 调用 `orpcClient.params.create` 或 `orpcClient.params.update`。成功后按实际变更刷新相关列表、详情和业务缓存。删除后核对当前页为空或已超出页数时的页面表现。
+
+</Step>
+<Step>
+
+### 让操作和页面入口遵循权限
+
+用强类型 `Permission` 检查按钮、菜单和敏感区域，系统参数的写入口用 `<Can permission="param:write">…</Can>` 包裹。
+
+新增、编辑和删除都要检查。侧栏可见性、路由守卫与操作按钮分别负责不同入口，最终的动作权限和记录访问范围由服务端校验。
+
+</Step>
+<Step>
+
+### 从契约派生表单并回填错误
+
+用 TanStack Form 和 Zod v4 Standard Schema。优先从契约的 `Create*InputSchema` 用 `.pick()`、`.omit()` 或 `.extend()` 派生界面字段，只覆盖确有差异的值，例如受控文本框中的空字符串。
+
+PATCH 优先提交真正改动的字段。表单中的空值根据字段语义转换为省略或 `null`，避免把「保留」误当成「清空」。
+
+变更失败时统一调用 `applyServerError(err, form)`。后端的 `400` 或 `422` 若携带 `issues`，工具会回填对应的字段。错误提示包含可一键复制的 `traceId`，也支持无表单的 `applyServerError(err)`。
+
+```bash
+pnpm logs -- --trace <id>
+```
+
+</Step>
+</Steps>
+
+## 主题、文案与交互
+
+- 从 `src/styles/theme.css` 取 OKLCH 语义令牌，例如 `bg-background`、`text-muted-foreground`。避免硬编码 `#hex`，颜色可以随主题同步切换。
+- 时间展示复用 `formatDateTime` 及 `date-fns` v4 和 `@date-fns/tz`。金额、ID 和时间等表格值使用 `tabular-nums`，便于纵向比较。
+- Paraglide JS v3 文案通过 `m.*` 调用。新增消息同时更新 `messages/zh-CN.json` 和 `messages/en.json`，保持消息键和插值参数一致。
+- 服务端预置内容按已有稳定键翻译，用户自定义值、编辑表单原值和原始诊断保留来源文本。
+- Dialog、Sheet 和 AlertDialog 使用 `initialFocus={false}`，避免打开时跳到输入框。检查 Tab 键导航和关闭后的焦点恢复。
+
+## 用真实操作验收
+
+宽窄窗口各打开一次页面，关注加载骨架高度、表格主列、搜索重置页码及批量操作。用只读角色确认入口和操作是否与权限一致，再提交一次字段校验错误，检查就地回填和追踪号复制。
+
+| 操作 | 检查结果 |
+| --- | --- |
+| 刷新页面或从侧栏进入 | 预取覆盖当前首屏参数，页面复用对应缓存 |
+| 切到后续页，再输入新关键词 | 页码重置，列表与分页元数据同步 |
+| 在窄窗口打开列表或详情 | 工具栏操作仍可达，抽屉关闭后能继续使用键盘操作 |
+| 用只读账号打开记录 | 可执行契约授予的读取操作，写入口按权限裁切 |
+| 切换主题和语言 | 文案插值完整，状态色与表格文字可读 |
+
+```bash
+pnpm --filter @verluma/admin typecheck
+pnpm --filter @verluma/admin build
+pnpm --filter @verluma/admin test:e2e
+```
+
+路由、中间件和服务端校验的关系见[认证、权限与数据范围](/docs/auth-and-permissions)。

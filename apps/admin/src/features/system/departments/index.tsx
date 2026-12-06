@@ -20,13 +20,14 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDepartmentName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef, type AdminRow } from '@/lib/table'
+import { type AdminColumnDef, type AdminRow } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -448,8 +449,7 @@ export function DepartmentsPage() {
         : buildLoadedDepartmentTree(rootItems, branchesByParent),
     [isSearching, searchPages, rootItems, branchesByParent],
   )
-  const table = useTable({
-    features: adminTableFeatures,
+  const { table, display } = useListTable('departments', {
     data: treeData,
     columns,
     getSubRows: (row) => row.subRows,
@@ -500,6 +500,7 @@ export function DepartmentsPage() {
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Can permission="department:write">
             <Button onClick={() => openCreateDialog()}>

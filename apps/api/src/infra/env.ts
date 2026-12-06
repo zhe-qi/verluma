@@ -181,9 +181,8 @@ const EnvObjectSchema = z.object({
   APP_PUBLIC_URL: ConcreteUrlSchema,
   ADMIN_ORIGIN: ConcreteUrlSchema,
 
-  // PostgreSQL 18 双账号隔离（运行态无 DDL/无 BYPASSRLS，迁移态使用 Owner）
+  // 运行态仅使用无 DDL 权限、无 BYPASSRLS 的数据库账号。
   DATABASE_URL: z.string().trim().min(1),
-  DATABASE_MIGRATE_URL: z.string().trim().min(1),
 
   // Redis
   REDIS_URL: z.string().trim().min(1),
@@ -266,7 +265,7 @@ export function isTest(env: RuntimeModeEnv): boolean {
 }
 
 /**
- * 应用环境变量 Fail-Fast 校验 Schema（与根目录 `.env.example` 严格一一对应，由单测守卫）。
+ * API 与 Worker 启动时的环境变量校验；根目录 `.env.example` 提供最小本地配置。
  */
 export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
   const adminUrl = URL.parse(env.ADMIN_ORIGIN)
@@ -466,10 +465,6 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
 })
 
 export type AppEnv = z.infer<typeof EnvSchema>
-
-export const ENV_SCHEMA_KEYS = Object.keys(
-  EnvObjectSchema.shape,
-) as readonly (keyof typeof EnvObjectSchema.shape)[]
 
 /**
  * 启动期 Fail-Fast 环境变量解析：缺项或非法配置直接抛出清晰的简体中文诊断信息。

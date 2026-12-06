@@ -34,9 +34,9 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch } from '@/features/ai/use-ai-list-search'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -45,7 +45,7 @@ import { displayRoleName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
@@ -150,7 +150,6 @@ export function RolesPage() {
   const [deletingRole, setDeletingRole] = useState<Role | null>(null)
   const [permissionKeyword, setPermissionKeyword] = useState('')
   const [departmentSearch, setDepartmentSearch] = useState('')
-  const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const memberDrawer = useDetailDrawer<Role>()
 
   const listQuery = useQuery({
@@ -181,7 +180,7 @@ export function RolesPage() {
     ...orpc.departments.list.queryOptions({
       input: {
         status: 'active',
-        keyword: debouncedDepartmentSearch || undefined,
+        keyword: departmentSearch.trim() || undefined,
       },
     }),
     enabled: dialogOpen && dataScope === 'CUSTOM' && canReadDepartments,
@@ -359,7 +358,7 @@ export function RolesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('roles', { data: items, columns })
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
   function togglePermission(perm: Permission, checked: boolean) {
@@ -399,6 +398,7 @@ export function RolesPage() {
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Can permission="role:write">
             <Button onClick={openCreateDialog}>
@@ -580,6 +580,7 @@ export function RolesPage() {
                 <TableSearchInput
                   value={permissionKeyword}
                   onChange={setPermissionKeyword}
+                  debounceMs={0}
                   placeholder={m.roles_permissions_search()}
                   className="sm:w-64"
                 />

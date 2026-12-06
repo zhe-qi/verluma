@@ -1,4 +1,9 @@
 import { Main } from '@/components/layout/main'
+import { ListTableDisplayControl } from '@/components/shells/list-table-display'
+import {
+  ResponsiveListToolbar,
+  type ResponsiveListToolbarOptions,
+} from '@/components/shells/responsive-list-toolbar'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
@@ -15,7 +20,9 @@ import {
 } from '@/components/ui/pagination'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useLayout } from '@/context/layout-provider'
+import { type ListTableDisplay } from '@/hooks/use-list-table'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
+import { type TableDensity } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { type UseQueryResult } from '@tanstack/react-query'
@@ -46,11 +53,13 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 interface ListLoadingState {
   readonly isLoading: boolean
   readonly isCardScroll: boolean
+  readonly tableDensity: TableDensity
 }
 
 const DEFAULT_LIST_LOADING_STATE: ListLoadingState = {
   isLoading: false,
   isCardScroll: false,
+  tableDensity: 'standard',
 }
 
 const ListLoadingContext = createContext<ListLoadingState>(DEFAULT_LIST_LOADING_STATE)
@@ -290,6 +299,8 @@ export function ListPaginationBar({
 
 interface ListPageShellProps {
   readonly actions?: ReactNode
+  readonly tableDisplay?: ListTableDisplay
+  readonly responsiveToolbar?: ResponsiveListToolbarOptions
   readonly filters?: ReactNode
   readonly filterPanel?: ReactNode
   readonly filterCount?: number
@@ -314,6 +325,8 @@ interface ListPageShellProps {
  */
 export function ListPageShell({
   actions,
+  tableDisplay,
+  responsiveToolbar,
   filters,
   filterPanel,
   filterCount = 0,
@@ -345,14 +358,18 @@ export function ListPageShell({
     return () => endRouteProgress()
   }, [isLoading])
 
-  const hasToolbar = Boolean(filters || actions || filterPanel)
+  const displayControl = tableDisplay ? <ListTableDisplayControl display={tableDisplay} /> : null
+  const hasToolbar = Boolean(
+    responsiveToolbar || filters || actions || filterPanel || displayControl,
+  )
   const showSelectionActions = Boolean(selectionActions) && !isLoading && !isEmpty && !isError
   const showLoadingFooter = Boolean(isLoading && isCardScroll && pagination)
   const showFooter = Boolean(
     pagination && pagination.total !== undefined && pagination.total > 0 && !isLoading && !isError,
   )
-  const hasStickyFooter = showSelectionActions && !isCardScroll
   const hasChips = Boolean(filterChips && filterChips.length > 0)
+  const hasContextFooter = hasChips || showSelectionActions
+  const hasStickyFooter = hasContextFooter && !isCardScroll
   const paginationBar =
     pagination && (showLoadingFooter || showFooter) ? (
       <ListPaginationBar
@@ -361,6 +378,44 @@ export function ListPageShell({
         pending={showLoadingFooter}
       />
     ) : null
+
+  const filterControl = filterPanel ? (
+    <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>
+      <PopoverTrigger
+        render={<Button type="button" variant="outline" />}
+        title={m.filter_open_advanced()}
+      >
+        <ListFilter className="size-4" />
+        <span className="@max-[20rem]/list-controls:sr-only">{m.filter_label()}</span>
+        {filterCount > 0 ? (
+          <span className="bg-foreground text-background inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold tabular-nums">
+            {filterCount}
+          </span>
+        ) : null}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(90vw,20rem)]">
+        <div className="border-border flex items-center justify-between border-b pb-2.5">
+          <p className="text-sm font-medium">{m.filter_conditions()}</p>
+          <span className="text-muted-foreground text-xs">{m.filter_applies_immediately()}</span>
+        </div>
+        <div className="space-y-3">{filterPanel}</div>
+        <div className="border-border flex items-center justify-between border-t pt-2.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={!onResetFilters || filterCount === 0}
+            onClick={onResetFilters}
+          >
+            {m.filter_clear()}
+          </Button>
+          <Button type="button" size="sm" onClick={() => setFilterPanelOpen(false)}>
+            {m.filter_done()}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  ) : null
 
   return (
     <>
@@ -379,81 +434,28 @@ export function ListPageShell({
           )}
         >
           {hasToolbar ? (
-            <div className={cn('flex flex-col gap-3 px-4 py-3', isCardScroll && 'shrink-0')}>
-              <div className="list-toolbar">
-                <div className="list-toolbar-filters">
-                  {filters}
-                  {filterPanel ? (
-                    <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>
-                      <PopoverTrigger
-                        render={<Button type="button" variant="outline" />}
-                        title={m.filter_open_advanced()}
-                      >
-                        <ListFilter className="size-4" />
-                        {m.filter_label()}
-                        {filterCount > 0 ? (
-                          <span className="bg-foreground text-background inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold tabular-nums">
-                            {filterCount}
-                          </span>
-                        ) : null}
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-[min(90vw,20rem)]">
-                        <div className="border-border flex items-center justify-between border-b pb-2.5">
-                          <p className="text-sm font-medium">{m.filter_conditions()}</p>
-                          <span className="text-muted-foreground text-xs">
-                            {m.filter_applies_immediately()}
-                          </span>
-                        </div>
-                        <div className="space-y-3">{filterPanel}</div>
-                        <div className="border-border flex items-center justify-between border-t pt-2.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={!onResetFilters || filterCount === 0}
-                            onClick={onResetFilters}
-                          >
-                            {m.filter_clear()}
-                          </Button>
-                          <Button type="button" size="sm" onClick={() => setFilterPanelOpen(false)}>
-                            {m.filter_done()}
-                          </Button>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
+            <div className={cn('px-4 py-3', isCardScroll && 'shrink-0')}>
+              {responsiveToolbar ? (
+                <ResponsiveListToolbar
+                  {...responsiveToolbar}
+                  filters={filterControl}
+                  display={displayControl}
+                  actions={actions}
+                />
+              ) : (
+                <div className="list-toolbar">
+                  <div className="list-toolbar-filters">
+                    {filters}
+                    {filterControl}
+                  </div>
+                  {displayControl || actions ? (
+                    <div className="list-toolbar-actions">
+                      {displayControl}
+                      {actions}
+                    </div>
                   ) : null}
                 </div>
-                {actions ? <div className="list-toolbar-actions">{actions}</div> : null}
-              </div>
-
-              {hasChips ? (
-                <div className="border-border flex flex-wrap items-center gap-1.5 border-t pt-2.5">
-                  <span className="text-muted-foreground me-1 text-xs">{m.filter_selected()}</span>
-                  {filterChips?.map((chip) => (
-                    <button
-                      key={chip.key}
-                      type="button"
-                      onClick={chip.onRemove}
-                      aria-label={m.filter_remove_named({ label: chip.label })}
-                      className="border-border bg-muted/50 text-foreground hover:bg-muted focus-visible:border-ring focus-visible:ring-ring/50 inline-flex h-6 items-center gap-1 rounded-full border ps-2.5 pe-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3"
-                    >
-                      {chip.label}
-                      <X className="text-muted-foreground size-3" />
-                    </button>
-                  ))}
-                  {onResetFilters ? (
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="text-muted-foreground h-6 px-1"
-                      onClick={onResetFilters}
-                    >
-                      {m.filter_clear_all()}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
+              )}
             </div>
           ) : null}
 
@@ -491,7 +493,13 @@ export function ListPageShell({
                 </EmptyHeader>
               </Empty>
             ) : (
-              <ListLoadingContext value={{ isLoading, isCardScroll }}>
+              <ListLoadingContext
+                value={{
+                  isLoading,
+                  isCardScroll,
+                  tableDensity: tableDisplay?.density ?? 'standard',
+                }}
+              >
                 <div
                   aria-busy={isLoading || isRefreshing || undefined}
                   className={cn(
@@ -506,12 +514,45 @@ export function ListPageShell({
             )}
           </div>
 
-          {showSelectionActions ? (
-            // 底栏参与布局，随按钮换行自动留出空间，最后一行可以完整滚到操作栏上方。
+          {hasContextFooter ? (
+            // 底栏按实际高度参与布局，两栏并存或换行时，末行也能滚到整个底栏上方。
             <div className={cn('shrink-0', hasStickyFooter && 'bg-card sticky bottom-0 z-30')}>
-              <div data-slot="list-selection-actions" className="border-border border-t">
-                {selectionActions}
-              </div>
+              {hasChips ? (
+                <div
+                  data-slot="list-filter-chips"
+                  className="border-border flex flex-wrap items-center gap-1.5 border-t px-4 py-2"
+                >
+                  <span className="text-muted-foreground me-1 text-xs">{m.filter_selected()}</span>
+                  {filterChips?.map((chip) => (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      onClick={chip.onRemove}
+                      aria-label={m.filter_remove_named({ label: chip.label })}
+                      className="border-border bg-muted/50 text-foreground hover:bg-muted focus-visible:border-ring focus-visible:ring-ring/50 inline-flex h-6 items-center gap-1 rounded-full border ps-2.5 pe-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3"
+                    >
+                      {chip.label}
+                      <X className="text-muted-foreground size-3" />
+                    </button>
+                  ))}
+                  {onResetFilters ? (
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="text-muted-foreground h-6 px-1"
+                      onClick={onResetFilters}
+                    >
+                      {m.filter_clear_all()}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {showSelectionActions ? (
+                <div data-slot="list-selection-actions" className="border-border border-t">
+                  {selectionActions}
+                </div>
+              ) : null}
               {paginationBar}
             </div>
           ) : (

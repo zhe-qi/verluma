@@ -83,7 +83,7 @@ async function main() {
         () => 'BETTER_AUTH_SECRET=' + randomBytes(32).toString('hex'),
       )
   const fileEnv = parseEnv(generated)
-  const mode = process.env.NODE_ENV ?? fileEnv.NODE_ENV
+  const mode = process.env.NODE_ENV ?? fileEnv.NODE_ENV ?? 'development'
   if (fileEnv.NODE_ENV === 'production' || !['development', 'test'].includes(mode)) {
     throw new Error('setup 仅用于开发和测试库。生产部署请单独运行迁移入口。')
   }

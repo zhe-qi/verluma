@@ -54,7 +54,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
     (command) => command === currentPageQuery || command.id === 'dashboard',
   )
   const moreCommands = commands.filter((command) => !featuredCommands.includes(command))
-  const [selectedValue, setSelectedValue] = useState(EMPTY_SELECTION)
+  const [selectedValue, setSelectedValue] = useState('')
 
   const launchAfterClose = useRef<(() => void) | null>(null)
   function runAiCommand(launch?: AiLaunch) {
@@ -92,7 +92,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
       onOpenChangeComplete={(nextOpen) => {
         if (!nextOpen) {
           setSearch('')
-          setSelectedValue(EMPTY_SELECTION)
+          setSelectedValue('')
           launchAfterClose.current?.()
           launchAfterClose.current = null
         }

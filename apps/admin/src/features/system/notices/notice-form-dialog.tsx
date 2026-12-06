@@ -90,7 +90,6 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [roleSearch, setRoleSearch] = useState('')
-  const debouncedRoleSearch = useDebouncedValue(roleSearch.trim(), 250)
 
   const form = useForm({
     onSubmit: ({ value }) => saveMutation.mutate(value),
@@ -146,7 +145,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
         page: 1,
         pageSize: 100,
         status: 'active',
-        keyword: debouncedRoleSearch || undefined,
+        keyword: roleSearch.trim() || undefined,
       },
     }),
     enabled: open && targetScope === 'roles' && canReadRoles,

@@ -22,8 +22,8 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
 ```
 
 - 生成 contract `schema.ts`/`admin.ts`（统一导出 `export const contract`）、features `logic.ts`/`service.ts`/`router.ts`（统一导出 `export const adminRouter`）、property test 与切片 README，禁止新建胶水 `index.ts`。
-- `--wire` 会新增权限点、运行 `pnpm gen` 自动刷新 `domains.gen.ts` / `routers.gen.ts` / `tasks.gen.ts` 并同步 `cedar.schema.json`；先看 `pnpm slice ... --dry-run` 的修改清单。
-- 生成后只改三处：`schema.ts` 的真实字段、`logic.ts` 的状态跃迁真理表、`logic.test.ts` 的边界断言。
+- 先用 `pnpm slice ... --dry-run` 核对修改清单。`--wire` 新增权限点、运行 `pnpm gen` 并同步 `cedar.schema.json`。
+- 生成后按业务需求完善契约、状态跃迁和边界测试，初始属性测试位于 `logic.property.test.ts`。
 - 在非生产 API 的 `/doc` 选择「管理端（admin）」，确认新增过程的路径与权限点。
 
 ## 路线 B：DB-backed CRUD
@@ -44,8 +44,9 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
    - 沿响应、审计和提交后副作用确认写入需要返回哪些字段。只需数量时用受影响行数，按实际变更对象刷新缓存时用 `RETURNING id`，需要写后状态时复用 `RETURNING` 的行。再次查询同一记录前，核对这次读取需要的锁、权限范围、关联字段或快照时点。
 6. **service.ts**：`Effect.fn("domain.action")` 线性编排；禁 `drizzle-orm` / `@verluma/db/schema`；需要认证主体时 `yield* CurrentActor`（勿再手写 `requireAuthenticatedUser`）；预期错误用 `appError`；审计与多步写收进 `db.withTransaction`，外部副作用挂 `db.onAfterCommit`；端口类型同样优先基于契约 DTO 派生，禁止手抄同构 `interface`。
 7. **router.ts / tasks.ts**：`router.ts` 统一按作用域导出 `adminRouter` / `clientRouter` / `publicRouter`，用 `implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，`public` 路由不挂认证中间件；若有异步任务则在 `tasks.ts` 统一导出 `createTasks()`。
-8. **聚合接线**：无需手改聚合文件，直接运行 `pnpm gen`（开发态 `pnpm dev:api` 下的 Vite 插件也会自动刷新 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts`）；`pnpm gen:check` 在提交与 CI 兜底拦截漂移与违规文件。
+8. **聚合接线**：运行 `pnpm gen` 刷新 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。开发态 `pnpm dev:api` 下的 Vite 插件也会自动刷新，`pnpm gen:check` 校验漂移与违规文件。
 9. **前后端**：管理台页面用 `admin-crud-page` Skill；`<Can permission="...">` 只能消费强类型 `Permission`。
+10. 业务需要暴露给管理台 AI 助手时，按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 新增切片的 `ai.ts`，复用现有业务 Service。
 
 ## 验收
 

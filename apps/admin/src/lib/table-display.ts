@@ -1,0 +1,63 @@
+import { getStoredValue } from '@/lib/storage'
+import { z } from 'zod'
+
+export const TABLE_DENSITIES = ['compact', 'standard', 'comfortable'] as const
+export type TableDensity = (typeof TABLE_DENSITIES)[number]
+
+const displayPreferencesSchema = z.object({
+  density: z.enum(TABLE_DENSITIES),
+  hiddenColumns: z.array(z.string()),
+})
+export type DisplayPreferences = z.infer<typeof displayPreferencesSchema>
+
+export const DEFAULT_PREFERENCES: DisplayPreferences = { density: 'standard', hiddenColumns: [] }
+
+export function readTableDisplayPreferences(key: string | undefined): DisplayPreferences {
+  const stored = key && getStoredValue(key)
+  if (!stored) {
+    return DEFAULT_PREFERENCES
+  }
+  try {
+    const result = displayPreferencesSchema.safeParse(JSON.parse(stored))
+    return result.success ? result.data : DEFAULT_PREFERENCES
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error
+    }
+    return DEFAULT_PREFERENCES
+  }
+}
+
+const primaryColumns = {
+  'ai-audit-conversations': 'title',
+  'ai-audit-tools': 'toolName',
+  'audit-logins': 'username',
+  'audit-operations': 'createdAt',
+  departments: 'name',
+  dicts: 'code',
+  example: 'code',
+  exports: 'jobType',
+  imports: 'originalFilename',
+  notices: 'title',
+  params: 'key',
+  resources: 'originalName',
+  roles: 'code',
+  sessions: 'userName',
+  users: 'name',
+  webhooks: 'eventId',
+} as const
+export type ListTableView = keyof typeof primaryColumns
+
+export function tableDisplayStorageKey(userId: string | undefined, view: ListTableView) {
+  return userId ? `admin.table-display.v1:${userId}:${view}` : undefined
+}
+
+export function isOptionalTableColumn(view: ListTableView, id: string): boolean {
+  return Boolean(id) && id !== primaryColumns[view] && id !== 'select' && id !== 'actions'
+}
+
+export const tableDensityStyles = {
+  compact: { head: 'h-8 px-3', cell: 'h-8 px-3 py-1' },
+  standard: { head: undefined, cell: undefined },
+  comfortable: { head: 'h-12 px-5', cell: 'h-12 px-5 py-4' },
+} satisfies Record<TableDensity, { head?: string; cell?: string }>

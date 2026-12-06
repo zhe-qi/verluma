@@ -11,11 +11,12 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useListPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, RefreshCw } from 'lucide-react'
@@ -118,11 +119,12 @@ export function SessionsPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('sessions', { data: items, columns })
 
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
             <RefreshCw className="size-3.5" />

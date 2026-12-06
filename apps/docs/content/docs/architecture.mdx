@@ -1,0 +1,123 @@
+---
+title: 核心架构
+description: 从 Zod 契约到 HTTP 入口，理解垂直切片、Effect 运行时和自动注册表。
+icon: Layers
+---
+
+读一个业务功能时，可以从 `libs/contract/src/domains/` 找到它的输入、输出和权限，再到 `apps/api/src/features/` 看实现。以系统参数为例，契约在 `domains/params/`，后端实现在 `features/params/`，管理台页面在 `apps/admin/src/features/system/params/`。
+
+## 契约定义接口
+
+`@verluma/contract` 集中维护 Zod v4 Schema、过程元数据、权限点、错误码和分页结构。每个业务域按使用方提供 `admin.ts`、`client.ts` 或 `public.ts`，需要哪种入口就编写对应的契约。各文件统一导出 `contract`。
+
+| 作用域 | oRPC | OpenAPI 3.1 | MCP |
+| --- | --- | --- | --- |
+| `admin` | `/api/rpc/admin/*`，使用 Cookie | 对外 REST 不开放，开发时可在 Scalar 查看管理端说明 | — |
+| `client` | `/api/rpc/client/*`，使用 Cookie | `/api/v1/client/*`，使用 Bearer | — |
+| `public` | `/api/rpc/public/*`，公开 | `/api/v1/public/*`，公开 | `/api/mcp` 从公开路由的只读 `GET` 过程注册工具 |
+
+契约里写相对路径，例如 `/params/{key}`。HTTP 插件负责拼接 REST 前缀和作用域，RPC 路径则按聚合后的路由过程名组织。
+
+- 后端通过 `implement(...)` 将过程和实现绑定，输入和输出沿用契约类型。
+- 管理台使用 oRPC 客户端和 TanStack Query，同一份契约贯穿请求参数、响应及权限类型。
+- 非生产环境的 `/doc` 提供 Scalar 文档，可按作用域核对路径、请求、响应和权限点。
+- 管理端文档有独立的 `/spec/admin.json`，它为阅读和联调提供说明，管理业务请求仍走 RPC。
+
+### 从系统参数读取走一遍
+
+1. 在 `domains/params/admin.ts` 找到列表过程 `list`。它声明 `param:read`，并引用参数列表的输入和输出 Schema。
+2. 到 `features/params/router.ts` 看 `adminRouter` 如何绑定过程，沿 `handlerGen` 调用找到 `service.ts` 的 `listParams`。
+3. Service 调用仓储读取当前页，再用 `logic.ts` 中的 `toParam` 投影结果。接口输出只包含契约声明的字段。
+4. 管理台用 `orpc.params.list.queryOptions(...)` 构造列表查询。新增筛选字段时，沿着这条链核对页面参数、输入 Schema 和实际 SQL。
+
+同一切片的公开读取会经过 `publicRouter`，用 `toClientParam` 投影公开字段。新增字段前先确定它属于管理视图、公开视图，还是仅供存储层使用。
+
+### JSON、错误与追踪
+
+Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`，契约中的时间字段用 ISO 字符串，通过投影完成转换。
+
+`ERROR_CATALOG` 定义业务与设施错误的通用语义。过程的 `.errors()` 声明该接口实际可能抛出的业务错误。壳层把纯核心的结果映射成稳定的错误码，调用方可以据此处理冲突、字段问题或权限拒绝。
+
+排查一次失败时，从响应的 `traceId` 查对应宽事件。业务错误码帮助定位契约分支，字段级 `issues` 可以交给管理台表单回填。
+
+### Offset 与 Cursor 分页
+
+| 分页方式 | 适用交互 | 接口要点 |
+| --- | --- | --- |
+| Offset | 页码跳转和显示总数 | 使用 `createOffsetQuerySchema`，返回 `{ items, pagination }` |
+| Cursor | 连续加载下一批 | 使用 `createCursorQuerySchema`，返回 `{ items, nextCursor, hasMore }` |
+
+游标携带排序值与 ID，即 `(sortByVal, id)`。相同排序值时，ID 提供稳定的顺序。查询时让游标比较方向和实际排序保持一致，并用相同排序值的多行数据验证翻页边界。
+
+## 垂直切片和六边形边界
+
+FCIS 把业务判断放进纯函数核心，把 IO 和运行环境留在外层。切片内按职责查找代码，改一条规则通常从 `logic.ts` 和它的测试开始。
+
+| 文件 | 职责 | 常见内容 |
+| --- | --- | --- |
+| `logic.ts` | 纯函数核心 | 校验、状态跃迁规则、语义化结果、DTO 投影 |
+| `service.ts` | Effect 编排壳 | 读认证主体、检查权限、调用 repo、编排事务、映射错误 |
+| `repo.ts` | 数据库出站适配器 | 通过 `DbService` 执行 SQL，返回壳层所需结果 |
+| `router.ts` | HTTP 入站适配器 | 实现契约，挂中间件，把输入转交 Service |
+
+异步入口放在按需新增的 `tasks.ts`，复用同一个业务 Service。数据库支持的切片有 `repo.ts`，纯规则切片可以只写核心、壳层和路由。
+
+### 用可穷尽结果表达业务分支
+
+以系统参数的游标解析为例，`parseParamCursor` 用 `kind` 区分 `none`、`decoded`、`invalid`。调用方用 `ts-pattern` 的 `.exhaustive()` 收口，把 `invalid` 映射为 `INVALID_CURSOR`。将来新增结果类型时，编译器会指出需要补分支的调用点。
+
+有多个结果的删除也采用同样写法。例如依赖未清理和已经删除需要不同处理，仓储可以将它们表达为不同成员，Service 负责映射为明确的响应。
+
+### 静态规则守住边界
+
+- `logic.ts` 禁止导入 `effect`、基础设施、数据库包与 Node 内置模块。纯判定可直接用普通输入测试。
+- `service.ts` 禁止导入 `drizzle-orm` 和数据库 Schema。SQL 细节由 `repo.ts` 收口，切片间通过 Service 复用业务。
+- `verluma/no-discriminant-if-chain` 检查对同一判别字段的连续 `if`。
+- `verluma/prefer-row-mapper` 检查重复手写映射和整行透传。单表投影优先复用 `createRowMapper` 保留契约声明的字段。
+
+项目自定义规则集中在 `scripts/oxlint-verluma-plugin.mjs`。
+
+## Fastify HTTP 插件
+
+`apps/api/src/http/app.ts` 负责装配。八个基础插件各自拥有入口的解析、认证或协议边界，让业务切片可以专注在同一套 Service 上。
+
+| 插件 | 负责的边界 |
+| --- | --- |
+| `health.plugin.ts` | `/healthz` 存活探针与 `/readyz` 就绪探针 |
+| `auth.plugin.ts` | `/api/auth/*` 认证与验证码入口 |
+| `rpc.plugin.ts` | `/api/rpc/*` 的 oRPC、Cookie 作用域和 CSRF 校验 |
+| `openapi.plugin.ts` | `/api/v1/*` 的开放 REST 请求和错误响应 |
+| `docs.plugin.ts` | 非生产环境的 Scalar 和规范快照 |
+| `mcp.plugin.ts` | `/api/mcp` 的公开契约工具入口 |
+| `sse.plugin.ts` | `/api/events/stream` 的会话校验与事件流 |
+| `webhook.plugin.ts` | `/webhooks/:provider` 的提供方回调入口 |
+
+HTTP 入口还注册了 `ai.plugin.ts` 的管理台对话和 `a2a.plugin.ts` 的 Agent 协议入口，它们拥有各自的请求边界。
+
+## Effect v4 编排
+
+写 Effect 代码前，先读当前工作包安装的 `apps/api/node_modules/effect/AGENTS.md`。Service 中沿用线性的 `Effect.gen` 或 `Effect.fn`，先做前置检查，再执行读写，最后返回契约 DTO。
+
+| 写法 | 用途 |
+| --- | --- |
+| `Context.Service<Self, Shape>()("id")` | 声明可由 Layer 提供的服务 |
+| `Context.Reference` | 承载请求或 Fiber 上下文 |
+| `Layer.effect` | 构造依赖其他服务或需要资源管理的 Layer |
+| `Effect.gen` | 用 `yield*` 顺序编排依赖、业务步骤与错误 |
+
+### 四条红线
+
+1. `Effect.promise` 拒绝时产生 Defect，`Effect.ignore` 只忽略失败通道。明确允许忽略时，用 `Effect.tryPromise(...).pipe(Effect.ignore)` 或按预期用 `Effect.ignoreCause`。
+2. 禁止在 `Effect.gen` 或 `Effect.fn` 内用 JS `try/catch/finally` 包住 `yield*`。按语义选 `Effect.exit`、`Effect.ensuring` 或 `Effect.acquireUseRelease`。
+3. 序列化 `Cause` 统一用 `Cause.pretty(cause)`，保留诊断信息。
+4. Effect 内禁止嵌套 `runPromise*`。直接 `yield*`，由 HTTP 或 Worker 执行边界透传完整 `Context`、宽事件及取消信号。
+
+## 自动发现和注册
+
+`@verluma/registry-plugin` 按目录、文件名和导出约定发现契约、路由、任务与 AI 能力。生成产物包括 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。
+
+添加切片后执行 `pnpm gen` 刷新，再用 `pnpm gen:check` 检查漂移和目录约定。开发态 `pnpm dev:api` 中的 Vite 插件也会自动刷新。聚合由生成器维护，新增切片时按约定导出即可，无需添加胶水 `index.ts`。
+
+如果生成后仍找不到过程，先检查作用域文件是否导出 `contract`，实现是否导出对应的 Router，再核对生成的契约与路由注册表是否包含该切片。
+
+下一步可以跟着[后端开发指南](/docs/backend-guide)实现一个切片，再用[管理台开发指南](/docs/admin-guide)接入页面。

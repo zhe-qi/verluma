@@ -1,0 +1,50 @@
+---
+title: Harness 工程：在 Agent 优先的世界里，如何用环境与护栏驾驭编码助手
+description: "结合 OpenAI 官方文章《Harness engineering: leveraging Codex in an agent-first world》，探讨当 AI 承担主力编码时，工程师如何通过契约、静态门禁与自动化反馈闭环构建可靠的「Harness」。"
+---
+
+> **原文来源**
+> - **发布方**：OpenAI Engineering
+> - **原文标题**：*Harness engineering: leveraging Codex in an agent-first world*
+> - **原文链接**：[https://openai.com/index/harness-engineering/](https://openai.com/index/harness-engineering/)
+> - **整理说明**：本文基于 OpenAI 官方工程博客核心观点进行中文编译与解读，并结合 **Verluma** 的工程护栏体系补充实践对照。
+
+---
+
+## Agent = Model + Harness
+
+OpenAI 工程团队在《Harness engineering》中分享了一个极具启发性的实践：当团队尝试在 Agent 优先（Agent-first）的模式下开发复杂软件时，决定系统成败的往往不只是模型本身的智力上限，而是模型之外的那整套**基础设施、约束条件与反馈闭环——也就是 Harness（挽具 / 驾驭底座）**。
+
+在这个范式下，人类工程师的核心工作发生了迁移：
+
+- **过去**：手写每一行实现代码，口头约定架构规范；
+- **现在**：设计清晰的仓库边界、编写机器可验证的规则、建设极速的测试与 Lint 反馈回路，让编码 Agent 能在明确护栏内稳定推进。
+
+---
+
+## 为什么没有 Harness 的 Agent 一定会失控？
+
+OpenAI 的经验指出，在没有强约束的代码库里，Agent 虽然写得很快，但会迅速放大以下问题：
+
+1. **架构漂移**：不同会话产出的模块风格迥异、边界互相渗透；
+2. **静默失败**：为了“让当前任务通过”，Agent 可能绕过类型检查、吞掉异常或写出只覆盖 Happy Path 的测试；
+3. **审查过载**：如果约束全靠人类在 Code Review 时人工纠偏，工程师很快就会被海量 Diff 淹没。
+
+解法只有一个：**把尽可能多的架构意图固化为自动化、快速且不可绕过的工程护栏（Guardrails）**。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 从立项第一天起就按「Agent-first Harness」的思路搭建工程底座，让所有关键红线都能在本地毫秒级触发：
+
+1. **自定义 AST / Lint 机械拦截（`scripts/oxlint-verluma-plugin.mjs`）**：
+   将 `logic / service / repo` 分层越界导入、无界并发、裸 `Date`、`Effect` 语义幻觉（如 `no-promise-ignore`、`no-try-in-effect-gen`）、判别字段 `if` 瀑布（`no-discriminant-if-chain`）全部下沉为 `oxlint` 规则，不靠记忆也不靠嘴说。
+2. **约定驱动的注册表门禁（`libs/registry-plugin` + `pnpm gen:check`）**：
+   契约、路由、定时任务与 AI 能力由脚本自动扫描生成并做白名单校验，杜绝手写胶水文件漏接线。
+3. **契约与数据库双重防线**：
+   `@verluma/contract` 编译期锁定前后端接口与权限点（`ACTIONS`），数据库变更由 **Squawk** 执行 DDL 安全门禁，提交前由 `gitleaks` 拦截硬编码密钥。
+
+---
+
+> **延伸阅读**：[原文链接 — Harness engineering: leveraging Codex in an agent-first world (openai.com)](https://openai.com/index/harness-engineering/)

@@ -1,0 +1,67 @@
+import { expect, test } from '@playwright/test'
+
+import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
+
+test('列表显示设置即时调整行高和列可见性，并按列表保存和恢复', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定的用户与参数列表数据')
+  await installMockApi(page, 'admin')
+  await page.goto('/system/users')
+
+  const table = page.locator('table[data-density]:not([role="status"] *)')
+  const row = table.locator('tbody tr').filter({ hasText: ADMIN_PROFILE.user.name })
+  const createdAt = table.getByRole('columnheader', { name: '创建时间' })
+  const identity = table.getByRole('columnheader', { name: '用户 / 登录账号' })
+  const actions = table.getByRole('columnheader', { name: '操作' })
+  const settings = page
+    .getByRole('button', { name: '显示设置' })
+    .and(page.locator('[aria-haspopup="dialog"]'))
+  const panel = page.getByRole('dialog', { name: '显示设置' })
+  const column = panel.getByRole('checkbox', { name: '创建时间' })
+
+  await expect(createdAt).toBeVisible()
+  await expect(row).toBeVisible()
+  const standardHeight = (await row.boundingBox())!.height
+  await settings.press('Enter')
+  const standard = panel.getByRole('radio', { name: '标准' })
+  const compact = panel.getByRole('radio', { name: '紧凑' })
+  const comfortable = panel.getByRole('radio', { name: '宽松' })
+  await expect(standard).toBeChecked()
+  await standard.press('ArrowRight')
+  await expect(comfortable).toBeChecked()
+  await expect.poll(async () => (await row.boundingBox())!.height).toBeGreaterThan(standardHeight)
+  await comfortable.press('ArrowLeft')
+  await standard.press('ArrowLeft')
+  await expect(compact).toBeChecked()
+  await expect.poll(async () => (await row.boundingBox())!.height).toBeLessThan(standardHeight)
+
+  await column.uncheck()
+  await expect(createdAt).toHaveCount(0)
+  await expect(identity).toBeVisible()
+  await expect(actions).toBeVisible()
+  await expect(panel.getByRole('checkbox', { name: '用户 / 登录账号' })).toHaveCount(0)
+  await expect(panel.getByRole('checkbox', { name: '操作' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeFocused()
+
+  await page.goto('/system/params')
+  await expect(table).toHaveAttribute('data-density', 'standard')
+  await page.goto('/system/users')
+  await page.reload()
+  await expect(table).toHaveAttribute('data-density', 'compact')
+  await expect(createdAt).toHaveCount(0)
+
+  await page.setViewportSize({ width: 320, height: 720 })
+  await settings.click()
+  await expect(compact).toBeChecked()
+  await expect(column).not.toBeChecked()
+  const popupBox = await panel.boundingBox()
+  expect(popupBox!.x).toBeGreaterThanOrEqual(0)
+  expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(320)
+  await panel.getByRole('button', { name: '恢复默认' }).click()
+  await expect(standard).toBeChecked()
+  await expect(column).toBeChecked()
+  await expect(createdAt).toBeVisible()
+  await page.reload()
+  await expect(table).toHaveAttribute('data-density', 'standard')
+  await expect(createdAt).toBeVisible()
+})

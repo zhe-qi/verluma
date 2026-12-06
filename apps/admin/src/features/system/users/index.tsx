@@ -44,6 +44,7 @@ import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
@@ -64,7 +65,7 @@ import {
 } from '@/lib/record-status'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -560,7 +561,7 @@ export function UsersPage() {
     },
   ]
 
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('users', { data: items, columns })
   const departmentItems = filterDepartmentsQuery.data?.items ?? EMPTY_ARRAY
   const departmentOptions = departmentItems.map((dept) => ({
     value: dept.id,
@@ -583,72 +584,88 @@ export function UsersPage() {
   return (
     <>
       <ListPageShell
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Can permission="import:create">
-              <Button
-                variant="outline"
-                onClick={() => void navigate({ to: '/system/exports', search: { tab: 'imports' } })}
-              >
-                <Upload className="size-4" />
-                {m.users_batch_import()}
-              </Button>
-            </Can>
-            <Can permission="user:write">
-              <Button onClick={openCreateDialog}>
-                <Plus className="size-4" />
-                {m.users_create()}
-              </Button>
-            </Can>
-          </div>
-        }
-        filters={
-          <>
+        tableDisplay={display}
+        responsiveToolbar={{
+          search: (
             <TableSearchInput
               value={keyword}
               onChange={changeKeyword}
               placeholder={m.users_search_placeholder()}
             />
-            <ListFilterSelect<RecordStatus>
-              value={status}
-              onValueChange={(value) => {
-                setStatus(value)
-                listPagination.resetPage()
-              }}
-              options={statusOptions}
-              allLabel={m.users_all_status()}
-            />
-          </>
+          ),
+          // #region template:import-export
+          secondaryAction: {
+            label: m.users_batch_import(),
+            icon: Upload,
+            permission: 'import:create',
+            onClick: () => void navigate({ to: '/system/exports', search: { tab: 'imports' } }),
+          },
+          // #endregion template:import-export
+        }}
+        actions={
+          <Can permission="user:write">
+            <Button onClick={openCreateDialog}>
+              <Plus className="size-4" />
+              {m.users_create()}
+            </Button>
+          </Can>
         }
         filterPanel={
-          <div className="space-y-1.5">
-            <p className="text-muted-foreground text-xs font-medium">
-              {m.users_department_label()}
-            </p>
-            <ListFilterSelect
-              value={departmentId}
-              onValueChange={(value) => {
-                setDepartmentId(value)
-                setDepartmentFilterSearch('')
-                setDepartmentFilterFallback(
-                  value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
-                )
-                listPagination.resetPage()
-              }}
-              options={departmentOptions}
-              allLabel={m.users_all_departments()}
-              className="w-full"
-              searchable
-              onSearchChange={setDepartmentFilterSearch}
-              loading={filterDepartmentsQuery.isFetching}
-              fallbackLabel={departmentFilterFallback || undefined}
-              searchPlaceholder={m.users_search_department()}
-            />
-          </div>
+          <>
+            <div className="space-y-1.5">
+              <p className="text-muted-foreground text-xs font-medium">{m.users_col_status()}</p>
+              <ListFilterSelect<RecordStatus>
+                value={status}
+                onValueChange={(value) => {
+                  setStatus(value)
+                  listPagination.resetPage()
+                }}
+                options={statusOptions}
+                allLabel={m.users_all_status()}
+                className="w-full"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-muted-foreground text-xs font-medium">
+                {m.users_department_label()}
+              </p>
+              <ListFilterSelect
+                value={departmentId}
+                onValueChange={(value) => {
+                  setDepartmentId(value)
+                  setDepartmentFilterSearch('')
+                  setDepartmentFilterFallback(
+                    value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
+                  )
+                  listPagination.resetPage()
+                }}
+                options={departmentOptions}
+                allLabel={m.users_all_departments()}
+                className="w-full"
+                searchable
+                onSearchChange={setDepartmentFilterSearch}
+                loading={filterDepartmentsQuery.isFetching}
+                fallbackLabel={departmentFilterFallback || undefined}
+                searchPlaceholder={m.users_search_department()}
+              />
+            </div>
+          </>
         }
-        filterCount={departmentId ? 1 : 0}
-        filterChips={
-          departmentId
+        filterCount={Number(Boolean(status)) + Number(Boolean(departmentId))}
+        filterChips={[
+          ...(status
+            ? [
+                {
+                  key: 'status',
+                  label: statusOptions.find((option) => option.value === status)?.label ?? status,
+                  onRemove: () => {
+                    setStatus(undefined)
+                    listPagination.resetPage()
+                  },
+                },
+              ]
+            : []),
+          ...(departmentId
             ? [
                 {
                   key: 'department',
@@ -666,9 +683,10 @@ export function UsersPage() {
                   },
                 },
               ]
-            : []
-        }
+            : []),
+        ]}
         onResetFilters={() => {
+          setStatus(undefined)
           setDepartmentId(undefined)
           setDepartmentFilterFallback('')
           setDepartmentFilterSearch('')

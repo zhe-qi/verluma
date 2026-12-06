@@ -13,11 +13,12 @@ import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Trash2, Upload } from 'lucide-react'
@@ -155,11 +156,12 @@ export function ResourcesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('resources', { data: items, columns })
 
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Can permission="resource:write">
             <input

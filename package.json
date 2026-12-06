@@ -6,7 +6,8 @@
   "license": "MIT",
   "workspaces": [
     "libs/*",
-    "apps/*"
+    "apps/*",
+    "!apps/docs"
   ],
   "type": "module",
   "scripts": {

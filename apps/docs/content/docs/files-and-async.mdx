@@ -1,0 +1,176 @@
+---
+title: 文件、异步任务与实时推送
+description: S3 预签名直传、Hatchet v1 异步任务与 SSE 实时通知三条完整链路，以及孤儿文件补偿与幂等边界。
+icon: CloudUpload
+---
+
+文件上传、后台批处理、实时提醒是后台系统绕不开的三块能力。本篇按「一次请求的完整路径」讲清楚 Verluma 里它们各自怎么串起来，以及哪些坑已经在代码里堵掉了。
+
+## 对象存储与预签名直传
+
+私有桶是默认前提：对象不允许匿名读取，任何人都拿不到稳定 URL。所有访问都靠短有效期预签名，字节流不经过 Node 进程，既不占内存带宽，也不会因为反向代理缓冲而卡住。
+
+`StorageService`（`apps/api/src/infra/storage.layer.ts`）是唯一的出站适配器，业务切片只依赖这个接口：
+
+| 方法                | 用途                                            | 关键约束                                              |
+| :------------------ | :---------------------------------------------- | :---------------------------------------------------- |
+| `presignUpload`     | 生成直传 URL，服务端随机生成对象键              | 同时签名 `Content-Length`；默认 TTL 300s，范围 1～3600s |
+| `headObject`        | `confirmUpload` 前核验对象真实存在与字节大小    | 不存在返回 `null`，由 service 映射为 `422`            |
+| `presignDownload`   | 生成下载 URL，不经内存转发文件流                | 可指定 `inline` / `attachment` 与响应 `Content-Type`  |
+| `putObject` / `getObject` | 导出、归档、导入等服务端读写私有桶        | `getObject` 传 `maxBytes` 可在超限第一时间中止读取    |
+| `deleteObject`      | 删除对象，用于补偿与清理                        | 删除失败必须留下可检索信号，不能静默吞掉              |
+
+对象键由服务端生成，前缀只有 `uploads`、`avatars`、`exports`、`imports`、`archives` 几类，并由 `SAFE_OBJECT_KEY_PATTERN` 兜底校验。上传侧提交的对象键永远不会被直接信任。
+
+### 三步流转
+
+<Steps>
+<Step>
+**申请预签名上传 URL**
+
+调用管理台契约 `POST /resources/presign-upload`（oRPC 过程 `resources.presignUpload`）。服务端先做 MIME 白名单校验，再生成随机对象键并写入一条 `pending` 状态的资源记录，返回 `uploadUrl`、`objectKey`、`headers`、`minSizeBytes`、`maxSizeBytes` 与 `expiresAt`。
+</Step>
+<Step>
+**前端直传 PUT**
+
+浏览器（或客户端）把文件字节直接 PUT 到 `uploadUrl`，必须原样带上服务端返回的 `headers`。对象键与 `Content-Length` 已在签发时绑定，改动任何一项签名都会失效。
+</Step>
+<Step>
+**`confirmUpload` 确认落库**
+
+调用 `POST /resources/{id}/confirm`。服务端先判状态（`pending` 只能跃迁到 `uploaded`，重复确认直接 `409`），再 `headObject` 核验对象存在且 `contentLength` 与登记值一致，最后用条件原子 SQL 更新状态。
+
+```ts
+const updated = yield* confirmResourceUploadAtomicRepo({
+  id: input.id,
+  etag: head.etag ?? input.etag ?? null,
+  actorId: user.id,
+})
+if (!updated) {
+  return yield* appError('STATE_TRANSITION_CONFLICT', { resource: '文件资源', from: existing.status, to: 'uploaded' })
+}
+```
+
+</Step>
+</Steps>
+
+顺序不能调：先判状态可以避免已确认资源的二次请求白白多一次 S3 往返；先 `headObject` 再写库，才能挡住「签了 URL 却从没传文件」的空记录。
+
+<Callout type="warn" title="上传限制不要写死在前端">
+MIME 白名单在 `apps/api/src/features/resources/logic.ts` 的 `ALLOWED_UPLOAD_MIME_TYPES`，明确拒绝 `text/html`、`image/svg+xml` 等存储型 XSS 载体；默认单文件上限 20MB。前端校验只是体验优化，服务端这一层才是真正的边界。
+</Callout>
+
+### 孤儿文件补偿
+
+预签名直传天然会产生孤儿对象：签了 URL、对象传上去了、但业务落库失败或被取消。补偿分两条路：
+
+- **业务失败回写**：先删对象，再把失败写回业务表。删对象这类「必须完成」的补偿要包 `Effect.uninterruptible`，否则请求被中断时对象会残留。
+- **已确认资源删除**：先提交事务，再在 `db.onAfterCommit` 里删对象。薄事务原则下 S3 调用绝不能进事务，但删除失败必须写进宽事件字段（如 `s3CleanupFailedKey`），后续巡检才有据可查。
+
+```ts
+// 失败补偿：不可中断
+yield* Effect.uninterruptible(storage.deleteObject(pendingObjectKey).pipe(Effect.ignore))
+
+// 提交后清理：失败留信号
+yield* db.onAfterCommit(
+  storage.deleteObject(deleted.objectKey).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => wideEvent?.addField('s3CleanupFailedKey', deleted.objectKey)),
+    ),
+  ),
+)
+```
+
+## Hatchet v1 异步任务
+
+导出一百万行 CSV、批量导入几千条用户，这类活不能挂在 HTTP 请求里。Verluma 用 Hatchet v1 承接：任务状态落 PostgreSQL、自带重试与控制台，`packages` 侧只需要声明「任务是什么」。
+
+### 声明任务
+
+任务写在业务切片的 `tasks.ts`，用 `defineTaskDescriptor` 锁定任务名与载荷 Schema，再用 `defineEffectTask` 补上执行语义：
+
+```ts
+export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
+  'system.export.generate-csv',
+  z.object({ exportJobId: z.string().min(1) }),
+)
+
+export function createTasks() {
+  return [
+    defineEffectTask({
+      ...EXPORT_GENERATE_CSV_TASK_DESC,
+      description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
+      retries: 2,
+      executionTimeout: '120s',
+      run: (input, ctx) => executeExportCsvJob(input.exportJobId),
+    }),
+  ] as const
+}
+```
+
+`defineEffectTask` 会自动接管四件事：执行前的 Zod 运行时校验（非法载荷映射为不可重试的 `VALIDATION_ERROR`）、按 Step 落 Wide Event、`AbortSignal` 中断透传，以及基于 `ERROR_CATALOG.retryable` 的重试分类。**不要自己写 `try/catch` 判重试**，`classifyTaskFailure` 已经是唯一真理源。
+
+`createTasks()` 不需要手工登记。`pnpm gen` 扫描 `features/*/tasks.ts` 生成 `apps/api/src/composition/tasks.gen.ts`，Worker 启动时全量注册；`pnpm gen:check` 会拦住只加了文件却忘了重新生成的情况。
+
+### 派发与运行
+
+派发侧统一走 `hatchet.runNoWait(EXPORT_GENERATE_CSV_TASK_DESC, input)`，描述符在编译期就锁死了任务名与载荷结构，写错字段名过不了类型检查。
+
+<Tabs items={['本地 stub', '本地 real', '生产']}>
+<Tab value="本地 stub">
+`HATCHET_PROVIDER=stub` 是默认值：不启动任何容器，只记录派发，**不执行任务**。适合只调 API 契约、不关心后台结果的场景。轻量开发用 `pnpm run setup` 不带 `--workflows` 即可。
+
+</Tab>
+<Tab value="本地 real">
+`pnpm run setup --workflows` 会拉起 Hatchet Lite（控制台 `http://localhost:8888`）并写入连接配置，同时设置 `HATCHET_PROVIDER=real` 与 `HATCHET_CLIENT_TOKEN`。
+
+API 进程只负责派发，执行要单独起 Worker：
+
+```bash
+pnpm --filter @verluma/api dev:worker
+```
+
+也可以 `APP_ROLE=all` 让一个进程既服务 HTTP 又跑 Worker。
+
+</Tab>
+<Tab value="生产">
+必须 `HATCHET_PROVIDER=real` 且配置 `HATCHET_CLIENT_TOKEN`，启动校验会直接拒绝 stub。Worker 用独立镜像（`docker build --target worker`）部署，与 API 分开扩容。
+
+</Tab>
+</Tabs>
+
+### 状态追踪与幂等边界
+
+以导出为例：任务表状态是 `pending` → `running` → `succeeded` / `failed`，导入多一个 `partial_failed`（部分行失败但产出错误报告）。三条实践：
+
+- **状态跃迁用条件原子 SQL**，不要先查后改。抢占执行权写成 `UPDATE ... WHERE id = $1 AND status IN ('pending') RETURNING *`，0 行就直接返回，天然防并发重复消费。
+- **任务入口必须幂等**。Hatchet 会重试，`executionTimeout` 到期也会补投。执行体先核对自己拿到的这一行是否仍处于可执行状态，已终态就早返回成功。
+- **兜底巡检单独成任务**。导出每 5 分钟跑一次 `system.export.reconcile`，导入与 Webhook 同理；巡检只负责把卡死的任务重新派发或标记失败，不与主流程共享逻辑。
+
+完成与失败通过 `InboxService.deliver` 写个人站内信，并推送 `export.completed` / `export.failed` / `import.failed` 事件，前端体验才闭环。
+
+## SSE 实时推送与通知
+
+实时通道是 `@fastify/sse` 提供的 `GET /api/events/stream`（`apps/api/src/http/plugins/sse.plugin.ts`）。建连时先做完整鉴权，成功后才发 `connected` 帧；`keepAlive` 心跳、断连清理、慢消费者背压熔断、会话过期定时踢断都在插件里处理完了。
+
+跨实例广播靠 Redis Pub/Sub：`SseHubService` 订阅固定频道 `verluma:sse:broadcast`，消息带 `originId`，本机发出的广播不再回灌自己。
+
+`SseHubService`（`apps/api/src/shared/sse-hub.ts`）的四个投递口子按用途分：
+
+| 方法                          | 场景                                       |
+| :---------------------------- | :----------------------------------------- |
+| `publish(userId, message)`    | 单用户定向推送，如导出完成                  |
+| `publishAll(message)`         | 平台级全员广播，仅限运维通告这类真全员场景  |
+| `publishNotice(audience, …)`  | 定向公告：按部门 / 角色筛选后投递           |
+| `publishScope(scope, …)`      | 租户等作用域广播（多租户下才有意义）        |
+
+两条业务链路正好一重一轻：
+
+- **`notices`（系统公告）**：管理端发布时先跑条件原子状态跃迁（草稿 → 已发布），事务提交后用 `db.onAfterCommit` 推 `notice.published`。受众是「全员」时走 `publishAll`；是「部门 / 角色」时走 `publishNotice`，由**每个实例**在自己本机的在线用户里查询受众再投递，不跨实例搬用户列表。
+- **`notifications`（个人收件箱）**：`InboxService.deliver` 是唯一写入口，落 `user_notifications` 后在提交后推 `notification.created`。管理台 Header 铃铛订阅这个事件，收到就刷新未读数并弹提示。离线用户下次拉列表也能看到，SSE 只是「快」，不是「唯一真相」。
+
+<Callout type="warn" title="不要绕过 onAfterCommit">
+在事务内直接调用 `sseHub.publish` 会在回滚时给客户端推送幽灵红点。所有推送必须挂在 `db.onAfterCommit` 上，或者干脆放在事务外。`SseHubService` 是可选设施，未装配时 `Effect.serviceOption` 会返回 `None`，按静默跳过处理即可，别写成必选依赖。
+</Callout>
+
+排查实时链路时优先看宽事件里的 `traceId`，再用 `pnpm logs -- --trace <traceId> --verbose` 对齐「落库 → 提交 → 推送」三段是否都发生。

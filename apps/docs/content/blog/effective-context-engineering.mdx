@@ -1,0 +1,43 @@
+---
+title: 高效上下文工程：如何在长链路开发与推理中对抗「上下文腐烂」
+description: 结合 Anthropic 官方文章《Effective context engineering for AI agents》，拆解 Context Rot 的成因、渐进式信息检索与子 Agent 隔离策略，以及 Verluma 的实践。
+---
+
+> **原文来源**
+> - **发布方**：Anthropic Engineering
+> - **原文标题**：*Effective context engineering for AI agents*
+> - **原文链接**：[https://www.anthropic.com/research/effective-context-engineering-for-ai-agents](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)
+> - **整理说明**：本文基于 Anthropic 官方工程文章进行中文编译与解读，并结合 **Verluma** 的上下文组织方式补充对照。
+
+---
+
+## 从「Prompt 工程」走向「Context 工程」
+
+在《Effective context engineering for AI agents》中，Anthropic 指出：开发早期大家只关注如何雕琢一段静态 System Prompt；但在真实的编码与长任务 Agent 中，真正决定模型表现上限的是**上下文工程（Context Engineering）**——也就是**在每一次推理时，为模型策展并维护「最小且高信噪比」的 Token 集合**。
+
+随着对话轮次和工具调用结果的累积，模型会出现明显的**上下文腐烂（Context Rot）**：窗口里的 Token 越多，模型对关键约束的注意力就越被稀释，检索精度与遵循指令的稳定性随之下降。
+
+---
+
+## 对抗上下文腐烂的四个核心手段
+
+Anthropic 总结了四种在生产环境中行之有效的策略：
+
+1. **按需检索（Just-in-Time Retrieval）**：不要把整座图书馆预先塞进上下文，而是只给模型轻量级索引（路径、目录、摘要），让它按需读取具体章节。
+2. **上下文压缩（Compaction）**：当历史对话接近上限时，提炼关键决策、已修改文件和未决事项，丢弃冗余过程。
+3. **工具结果清理（Tool-Result Clearing）**：早期冗长的终端日志或文件扫描输出一旦用完，及时从历史上下文中清理，避免持续占用注意力。
+4. **子 Agent 隔离（Subagent Isolation）**：把重度检索、多角度审查等高噪音探索任务交给独立的子 Agent，只把精炼结论带回主上下文。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 仓库的文档与工具链本身就是一套「面向 Agent 的上下文工程」：
+
+- **轻量索引 + 按需加载**：根目录 `AGENTS.md` 严控在 **150 行以内**，只放架构地图、不可妥协的红线与「可复用资产索引表」；长篇细节（如 Drizzle 迁移、Fastify 最佳实践、管理台 CRUD 脚手架）全部放在 `.agents/skills/` 与 `docs/` 中，按需读取。
+- **领域词汇表防歧义（`docs/glossary.md`）**：统一中英文术语与源码真理源，避免不同会话中对同一业务实体起多个别名。
+- **结构化可观测摘要（Wide Events）**：运行时通过 `libs/runtime` 的 `WideEventCollector` 将一次请求的关键上下文、耗时与错误收口为单条结构化事件，排障时无需翻找海量零散日志。
+
+---
+
+> **延伸阅读**：[原文链接 — Effective context engineering for AI agents (anthropic.com)](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)

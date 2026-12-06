@@ -55,6 +55,7 @@
     "apps/api/src/composition/routers.gen.ts",
     "apps/api/src/composition/tasks.gen.ts",
     "apps/admin/src/routeTree.gen.ts",
+    "apps/docs/**",
     ".agents/skills/**"
   ],
   "rules": {

@@ -1,0 +1,182 @@
+---
+title: 生产部署与运维
+description: 生产环境变量清单、API / Worker / 管理台三套镜像的发布顺序、健康探针，以及安全日志外发与 OTLP 可观测性接法。
+icon: Ship
+---
+
+先运行独立迁移任务，再发布 API、Worker 和管理台。配置按进程或构建阶段注入。
+
+- **迁移任务**启动时读取 `DATABASE_MIGRATE_URL`，使用表拥有者账号执行迁移。
+- **API 和 Worker**启动时按 `apps/api/src/infra/env.ts` 校验运行环境，使用受限账号的 `DATABASE_URL`。
+- **管理台**是静态站。构建时通过 `VITE_API_BASE_URL` 配置 API 地址，使用同源反代时留空。
+
+## 生产环境必配清单
+
+| 变量                                            | 生产取值与约束                                                              |
+| :---------------------------------------------- | :-------------------------------------------------------------------------- |
+| `NODE_ENV`                                      | 必须 `production`（镜像已内置）                                             |
+| `APP_ROLE`                                      | `api`、`worker` 或单实例 `all`                                              |
+| `APP_HOST` / `APP_PORT`                         | 默认 `0.0.0.0:3000`                                                         |
+| `APP_TRUST_PROXY`                               | 默认 `loopback`；只接受 `false`、`loopback` / `linklocal` / `uniquelocal` 或明确 IP/CIDR |
+| `APP_PUBLIC_URL` / `ADMIN_ORIGIN`               | 对外可访问的具体 URL，`ADMIN_ORIGIN` 即管理台源                             |
+| `BETTER_AUTH_SECRET`                            | 至少 32 位，独立随机生成；`dev-only-` 前缀在生产会被拒绝                    |
+| `BETTER_AUTH_URL`                               | Better Auth 服务地址；启用 DBSC 时须与 `ADMIN_ORIGIN` 同源且 HTTPS          |
+| `DATABASE_MIGRATE_URL`                          | 表 Owner 账号，**仅注入迁移任务**                                           |
+| `DATABASE_URL`                                  | 受限账号（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL），供 API 与 Worker          |
+| `REDIS_URL`                                     | 鉴权缓存、版本号 `INCR`、SSE Pub/Sub 与分布式锁                             |
+| `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
+| `CAPTCHA_PROVIDER`                              | 生产必须 `cap`；`aliyun` 尚未接入生产适配器，禁止静默降级                   |
+| `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
+| `WEBHOOK_HMAC_SECRET`                           | 配置后至少 32 位，禁止复用 `BETTER_AUTH_SECRET`                             |
+| `WATERMARK_BLIND_SECRET`                        | 盲水印主密钥，留空则只下发明水印追踪码                                     |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接入点与 `service.name`，默认 `verluma-api`                     |
+| `LOG_DRAIN_MODE` / `LOG_ARCHIVE_ENABLED`        | 日志外发与冷归档开关，默认全关闭                                            |
+
+<Callout type="error" title="三个最常见的上线事故">
+`APP_TRUST_PROXY=true` 或通配符会让 `X-Forwarded-*` 可被伪造；把 `DATABASE_MIGRATE_URL` 注入 API 会让运行态拿到 DDL 权限；在 API 启动流程里顺手跑迁移，会在多副本滚动发布时互相踩锁。
+</Callout>
+
+## 后端多角色镜像部署
+
+根目录 `Dockerfile` 用 `vp pack` 产出独立产物 `dist/{server,worker,migrate}.js`，同一镜像按角色拆分启动。
+
+<Steps>
+
+<Step>
+### 构建基础镜像
+
+```bash
+docker build -t verluma-api .
+```
+
+运行态镜像已固定 `NODE_ENV=production`、`APP_HOST=0.0.0.0`、`APP_PORT=3000`、`TZ=Asia/Shanghai`，以 `node` 非 root 用户运行，并已内置 `libs/db/migrations`。
+
+</Step>
+
+<Step>
+### 发布前执行迁移（一次性任务）
+
+```bash
+node apps/api/dist/migrate.js
+```
+
+- 只向该任务注入 `DATABASE_MIGRATE_URL`。
+- 迁移器自带单连接 `pg_advisory_lock`、`lock_timeout=5s`、`statement_timeout=30s`。
+- **严禁在 API 进程启动时自动迁移**；`CREATE INDEX CONCURRENTLY` 不能放进 Drizzle 事务迁移，需单独开窗口在事务外执行。
+- 生产迁移前强制快照 + PITR，快照失败直接中止发布；表结构演进走 Expand → Contract，不靠回滚数据库。
+
+</Step>
+
+<Step>
+### 启动 API 服务
+
+```bash
+APP_ROLE=api node apps/api/dist/server.js
+```
+
+多副本横向扩容时统一用 `APP_ROLE=api`；只有单实例部署或需要同进程跑 Worker 时才用 `APP_ROLE=all`。应用层无状态，会话与任务状态都在 PostgreSQL / Redis。
+
+</Step>
+
+<Step>
+### 部署独立 Worker
+
+```bash
+docker build --target worker -t verluma-worker .
+```
+
+Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `dist/worker.js`，**不暴露 HTTP 端口**，因此只给 API 镜像配置 HTTP 健康探针。Worker 必须与 API 使用同一套 `DATABASE_URL`、Redis 与 Hatchet 配置。
+
+</Step>
+
+</Steps>
+
+### 健康探针与优雅停机
+
+| 端点       | 语义                                                                     |
+| :--------- | :----------------------------------------------------------------------- |
+| `/healthz` | 存活探针，零外部依赖（不触碰 DB / Redis），且豁免全局限流                 |
+| `/readyz`  | 就绪探针，优先响应 `draining -> 503`，否则以有界并发 + 短超时跑已注册探针  |
+
+发布时把 `readinessProbe` 指向 `/readyz`、`livenessProbe` 指向 `/healthz`。收到停止信号后，Effect `bootstrap(Layer)` 先标记 `draining` 让 `/readyz` 立刻返回 503 摘流量，再按 Layer 依赖拓扑**逆序**释放资源；宽事件与 OTel 批次随 Scope 关闭自动 flush。
+
+<Callout type="warn" title="反代必须透传的头部">
+启用 DBSC 时，反代需透传 `Set-Cookie`、`Secure-Session-*` 与 `Sec-Secure-Session-Id`。Passkey 的 RP ID 取 `ADMIN_ORIGIN` 主机名，更换主机名等于所有凭证作废，需重新注册。
+</Callout>
+
+## 管理台前端部署
+
+`apps/admin/Dockerfile` 用 Nginx 托管 SPA，与 API 容器彻底解耦，可独立扩缩容与独立发版。
+
+```bash
+# 同站点的独立 API 子域
+docker build -f apps/admin/Dockerfile \
+  --build-arg VITE_API_BASE_URL=https://api.example.com \
+  -t verluma-admin .
+
+# 同域反代（留空，由前置 Nginx / 网关把 /api/* 转给 API）
+docker build -f apps/admin/Dockerfile -t verluma-admin .
+```
+
+镜像监听 `8080`，内置 SPA History Fallback、`/assets/` 内容哈希长缓存、`index.html` 禁强缓存以及 `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` 三个安全头。
+
+<Tabs items={['同域反代', '同站跨源']}>
+  <Tab value="同域反代">
+    默认 `admin.conf` 只做静态托管，**不含** `/api` 代理。需要在你自己的网关补一条 `/api/*` → API 服务的反向代理，并把 `ADMIN_ORIGIN` 设为管理台对外域名。此模式最省心：无跨域、Cookie 作用域天然同源、DBSC 与 Passkey 都只需一次 HTTPS 配置。
+  </Tab>
+  <Tab value="同站跨源">
+    管理台与 API 可以使用同站点的不同 HTTPS 子域，例如 `https://admin.example.com` 和 `https://api.example.com`。构建时将 `VITE_API_BASE_URL` 指向 API，服务端将 `ADMIN_ORIGIN` 设为管理台源，并验证浏览器可以携带会话 Cookie。使用不同站点时，通过管理台同源网关代理 `/api/*`。服务端会拒绝带 Cookie 且标记为 `Sec-Fetch-Site: cross-site` 的非 GET RPC 请求。启用 DBSC 时，将 `BETTER_AUTH_URL` 和 `ADMIN_ORIGIN` 配成同一个 HTTPS 源。
+  </Tab>
+</Tabs>
+
+## 安全日志外发、归档与可观测性
+
+管理审计与登录日志以本地 PostgreSQL 为权威数据源，再按需外发与冷归档——两者都不阻塞业务事务。
+
+### 实时外发：`LogDrainService`
+
+| 变量                     | 说明                                                          |
+| :----------------------- | :------------------------------------------------------------ |
+| `LOG_DRAIN_MODE`         | `disabled`（默认）/ `stdout` / `http`                         |
+| `LOG_DRAIN_HTTP_URL`     | 仅接受 http(s) 且禁止内嵌凭据；`http` 模式必填                |
+| `LOG_DRAIN_HTTP_TOKEN`   | Bearer 令牌，生产禁止 `dev-only-` 前缀                        |
+| `LOG_DRAIN_HTTP_FORMAT`  | `json` 或 `ndjson`（默认）                                    |
+| `LOG_DRAIN_TIMEOUT_MS`   | 单次投递超时，默认 `5000`                                     |
+
+外发通过 `db.onAfterCommit` 在**事务提交后**投递统一的 5W `SecurityLogEvent`。适配器故障只单独记录，已提交的业务请求继续成功；需要接自建系统时可从组合根注入 `logDrainAdapters`，不必改业务代码。
+
+### 冷归档：`LogArchiveService`
+
+设置 `LOG_ARCHIVE_ENABLED=true` 后，过期审计 / 登录日志先经 `StorageService` 写成 `.jsonl.gz` 归档，**归档成功后**才按该批 ID 删除数据库行。归档失败会保留当前批次并中止清理，重试可能重复归档同一批事件，消费端按 `eventId` 去重即可。关闭归档时退化为直接分批删除过期行，两类日志分别按各自保留天数清理。
+
+### OTLP 接入
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
+OTEL_SERVICE_NAME=verluma-api
+```
+
+导出器会把基地址拼成 `/v1/traces` 与 `/v1/logs`（兼容尾斜杠与已带路径的配置），并以 `deployment.environment` 标记环境；AI 链路额外生成 `ai.generate` → `ai.step` → `ai.tool` 三层 span。当前未读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请走 OTel Collector 转发，或扩展 `apps/api/src/infra/otel.layer.ts`。
+
+<Callout type="info" title="生产排障从哪里开始">
+先看 `/readyz` 是否 `503`（摘流量还是依赖故障），再看宽事件里的 `traceId`、`dbQueries` 与慢事务告警，最后才下钻 OTLP 链路。开发态对应命令见[测试、排障与 AI 协作](/docs/testing-and-ai)。
+</Callout>
+
+## 发布检查清单
+
+- [ ] 迁移任务已用 `DATABASE_MIGRATE_URL` 独立执行成功，API 与 Worker 只持有 `DATABASE_URL`。
+- [ ] `BETTER_AUTH_SECRET`、`WEBHOOK_HMAC_SECRET`、`WATERMARK_BLIND_SECRET` 三者互不相同且均非 `dev-only-`。
+- [ ] `CAPTCHA_PROVIDER=cap`、`HATCHET_PROVIDER=real`、`HATCHET_CLIENT_TOKEN` 非空。
+- [ ] `APP_TRUST_PROXY` 为 `loopback` 或明确 CIDR，反代已透传真实客户端地址与 Secure-Session 头部。
+- [ ] `readinessProbe` 打 `/readyz`、`livenessProbe` 打 `/healthz`，停机窗口覆盖优雅停机耗时。
+- [ ] `LOG_DRAIN_MODE` 与 `LOG_ARCHIVE_ENABLED` 按合规要求开启，归档桶生命周期与保留天数对齐。
+- [ ] OTLP 端点可连通，`/doc` 与 Scalar 在非生产环境之外不对外开放。
+
+## 相关章节
+
+<Cards>
+  <Card title="安全与权限" href="/docs/auth-and-permissions" description="认证边界、Cedar 与数据范围" />
+  <Card title="数据库" href="/docs/database" description="双账号隔离、迁移护栏与中文注释" />
+  <Card title="文件与异步任务" href="/docs/files-and-async" description="S3 直传与 Hatchet 工作流" />
+  <Card title="常见问题" href="/docs/faq" description="选型取舍与版本约束速查" />
+</Cards>

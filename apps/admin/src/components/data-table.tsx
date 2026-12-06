@@ -8,6 +8,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { flexRender, type AdminRow, type AdminTable } from '@/lib/table'
+import { tableDensityStyles } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { type RowData } from '@tanstack/react-table'
 import { type ComponentProps } from 'react'
@@ -40,7 +41,8 @@ export function DataTable<TData extends RowData>({ table, getRowProps }: DataTab
   // TanStack Table 内部状态可变（展开/排序/筛选），但 `table` 实例引用始终不变；
   // React Compiler 会以 `table` 为依赖缓存行模型，导致状态变更后行不刷新，故禁用本组件记忆化。
   'use no memo'
-  const { isLoading, isCardScroll } = useListLoading()
+  const { isLoading, isCardScroll, tableDensity } = useListLoading()
+  const density = tableDensityStyles[tableDensity]
   const rows = table.getRowModel().rows
   const showLoadingStrip = isLoading && rows.length === 0
   const visibleColumns = table.getVisibleLeafColumns()
@@ -48,7 +50,7 @@ export function DataTable<TData extends RowData>({ table, getRowProps }: DataTab
   const hasActionColumn = visibleColumns.some((column) => column.id === 'actions')
 
   return (
-    <Table trackScrollEnd={hasActionColumn}>
+    <Table trackScrollEnd={hasActionColumn} data-density={tableDensity}>
       <TableHeader>
         {table.getHeaderGroups().map((headerGroup) => (
           <TableRow key={headerGroup.id}>
@@ -58,6 +60,7 @@ export function DataTable<TData extends RowData>({ table, getRowProps }: DataTab
                 <TableHead
                   key={header.id}
                   className={cn(
+                    density.head,
                     meta?.className,
                     meta?.thClassName,
                     header.column.id === 'actions' && pinnedActionColumn,
@@ -96,6 +99,7 @@ export function DataTable<TData extends RowData>({ table, getRowProps }: DataTab
                     <TableCell
                       key={cell.id}
                       className={cn(
+                        density.cell,
                         meta?.className,
                         meta?.tdClassName,
                         cell.column.id === 'actions' && [

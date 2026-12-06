@@ -13,15 +13,11 @@ import { Badge } from '@/components/ui/badge'
 import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import {
-  adminTableFeatures,
-  useTable,
-  type AdminCellContext,
-  type AdminColumnDef,
-} from '@/lib/table'
+import { type AdminCellContext, type AdminColumnDef } from '@/lib/table'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -207,8 +203,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({
-    features: adminTableFeatures,
+  const { table, display } = useListTable('audit-operations', {
     data: items,
     columns,
     getRowId: (row) => row.id,
@@ -217,6 +212,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         filters={
           <>
             <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />
@@ -385,10 +381,11 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('audit-logins', { data: items, columns })
 
   return (
     <ListPageShell
+      tableDisplay={display}
       filters={
         <>
           <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />

@@ -1,32 +1,15 @@
 import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnvFile } from 'node:util'
 
 import { describe, expect, it } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
-import { ENV_SCHEMA_KEYS, parseEnv } from './env.ts'
+import { parseEnv } from './env.ts'
 
 const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
 
-function parseDotEnvFile(content: string): Record<string, string> {
-  const result: Record<string, string> = {}
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line.length === 0 || line.startsWith('#')) {
-      continue
-    }
-    const eqIndex = line.indexOf('=')
-    if (eqIndex <= 0) {
-      continue
-    }
-    const key = line.slice(0, eqIndex).trim()
-    const value = line.slice(eqIndex + 1).trim()
-    result[key] = value
-  }
-  return result
-}
-
-describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () => {
+describe('infra/env（启动环境变量校验）', () => {
   it.each(['APP_PUBLIC_URL', 'ADMIN_ORIGIN'])('%s 拒绝通配主机地址', async (key) => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     for (const url of [
@@ -90,15 +73,37 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
     expect(parseEnv(secrets).NODE_ENV).toBe('production')
   })
 
-  it('EnvSchema 声明键与根目录 .env.example 严格一一对应，且 .env.example 本身可通过校验', async () => {
-    const content = await readFile(ENV_EXAMPLE_PATH, 'utf8')
-    const parsedFile = parseDotEnvFile(content)
-    const exampleKeys = Object.keys(parsedFile).toSorted()
-    const schemaKeys = [...ENV_SCHEMA_KEYS].toSorted()
+  it('API 与 Worker 的生产配置无需迁移凭证，旧配置中的凭证也不会进入运行态', async () => {
+    const { DATABASE_MIGRATE_URL, ...base } = parseDotEnvFile(
+      await readFile(ENV_EXAMPLE_PATH, 'utf8'),
+    )
+    const production = {
+      ...base,
+      NODE_ENV: 'production',
+      BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
+      CAPTCHA_PROVIDER: 'cap',
+      HATCHET_PROVIDER: 'real',
+      HATCHET_CLIENT_TOKEN: 'test-engine-token',
+    }
+    for (const role of ['api', 'worker']) {
+      expect(parseEnv({ ...production, APP_ROLE: role }).APP_ROLE).toBe(role)
+      expect(parseEnv({ ...production, APP_ROLE: role, DATABASE_MIGRATE_URL })).not.toHaveProperty(
+        'DATABASE_MIGRATE_URL',
+      )
+    }
+  })
 
-    expect(exampleKeys).toEqual(schemaKeys)
+  it('.env.example 仅提供运行必填项与本地迁移连接，可使用默认值启动', async () => {
+    const { DATABASE_MIGRATE_URL, ...runtime } = parseDotEnvFile(
+      await readFile(ENV_EXAMPLE_PATH, 'utf8'),
+    )
+    expect(DATABASE_MIGRATE_URL).toBeTruthy()
+    for (const key of Object.keys(runtime)) {
+      const withoutKey = { ...runtime, [key]: undefined }
+      expect(() => parseEnv(withoutKey), `${key} 可以从模板省略`).toThrow(new RegExp(key))
+    }
 
-    const env = parseEnv(parsedFile)
+    const env = parseEnv(runtime)
     expect(env.APP_PORT).toBe(3000)
     expect(env.APP_TRUST_PROXY).toBe('loopback')
     expect(env.S3_FORCE_PATH_STYLE).toBe(true)
@@ -153,7 +158,7 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
 })
 
 describe('审计与登录日志外部外发（Log Drain）与冷归档', () => {
-  async function loadBase(): Promise<Record<string, string>> {
+  async function loadBase() {
     return parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
   }
 

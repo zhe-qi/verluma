@@ -1,0 +1,128 @@
+---
+title: 后端开发指南
+description: 从脚手架开始，完成契约、业务规则、数据库读写、路由、审计和测试。
+icon: Server
+---
+
+一个切片把同一项业务的规则、编排、数据库读写和入口放在一起。开始前先定下要暴露的过程，以及每个过程成功、失败和越权时应返回什么。
+
+## 选一个最贴近的切片
+
+| 要实现的场景 | 从哪里开始 |
+| --- | --- |
+| 纯判断、计算或状态规则 | `apps/api/src/features/_template/` 与 `pnpm slice` |
+| 单表 CRUD、列表和两种分页 | `apps/api/src/features/params/` |
+| 软删除、关联依赖检查 | `apps/api/src/features/roles/` |
+| 行级范围、越级校验、写入与审计 | `apps/api/src/features/users/` |
+
+纯规则切片从 `logic.ts`、`service.ts`、`router.ts` 开始即可。数据库支持的 CRUD 再接表结构、迁移和 `repo.ts`，把 SQL 隔离在适配器里。下面以带列表和写操作的管理端切片为主线。
+
+## 实现切片
+
+<Steps>
+<Step>
+
+### 生成脚手架
+
+在仓库根目录运行，下列占位符替换成实际模块名、分组键与中文展示名。没有业务分组时可以省略 `--group`。
+
+```bash
+pnpm slice <name> --group <g> --label "<中文名>" --wire
+```
+
+想先核对路径与触及的文件，可以使用 `--dry-run`。脚手架会生成契约、纯核心、Service、路由和 `logic.property.test.ts` 等起点。使用 `--wire` 时还会接好权限点、更新注册表并同步 Cedar Schema。
+
+</Step>
+<Step>
+
+### 定义契约与权限
+
+在 `libs/contract/src/domains/` 的业务域内维护 `schema.ts` 与 `admin.ts`。前台或公开过程按需增加 `client.ts` 或 `public.ts`。每个作用域文件统一导出 `contract`，路径只描述资源，如 `/params`。
+
+- 输入和响应只使用可传输的 JSON 数据。时间在数据库中可为 `Temporal.Instant`，输出映射成 ISO 字符串。
+- 列表复用 `createOffsetQuerySchema` 或 `createCursorQuerySchema`，删除结果复用 `DeleteResultSchema`。
+- PATCH 用 `*_PATCH_FIELDS` 定义允许更新的字段。契约和仓储共用白名单，`undefined` 代表保留原值，允许为空的字段可用 `null` 清除。
+- 在 `libs/contract/src/permissions.ts` 的 `ACTIONS` 声明动作，再给过程绑定实际权限。系统参数就是 `param:read` 与 `param:write`。
+- `.errors()` 只声明该过程会产生的业务错误。后续可在非生产环境的 `/doc` 选择「管理端（admin）」检查结果。
+
+</Step>
+<Step>
+
+### 在纯函数里写规则
+
+`logic.ts` 接收普通值，返回普通值或带判别字段的联合类型。例如参数游标解析返回 `none`、`decoded` 或 `invalid`，壳层用 `match(...).exhaustive()` 消费全部分支。
+
+有状态跃迁时，在 `*_TRANSITIONS` 中集中声明允许的源状态和目标状态。让条件更新和冲突判断引用同一条规则，避免接口先判定可更新、稍后又在并发下覆盖了另一项变更。
+
+单表行到契约的映射优先用 `createRowMapper`，如 `params/logic.ts` 中的 `toParam`。它按 Schema 投影字段，并将指定时间列转成契约所需的字符串。
+
+</Step>
+<Step>
+
+### 在仓储中落实现实约束
+
+为数据库支持的切片准备表和迁移，按[数据库与迁移](/docs/database)走完 DDL 门禁，再在 `repo.ts` 通过 `DbService` 执行读写。
+
+- 条件更新把记录 ID 与允许的源状态放进同一条 `UPDATE ... WHERE ... RETURNING ...`。状态不满足时返回未更新结果，由 Service 映射为 `409`。
+- 有行级权限的查询，由壳层计算 `resolveDataScope()`，仓储用 `toScopeSql()` 投影范围，并与筛选条件一起进入 SQL。
+- 列表和总数使用一致的谓词。一对多关联先确认分页单位，按主记录分页时要验证多条子记录不会放大结果。
+- 让 `RETURNING` 列覆盖后续真正需要的字段。审计或响应需要写后状态时可以复用返回行，免去一次回读。
+
+</Step>
+<Step>
+
+### 在线性 Service 中编排
+
+用 `Effect.fn("domain.action")` 顺序编排。管理端和客户端需要主体时读 `yield* CurrentActor`。在开头完成适用的前置检查，查无记录就返回明确的业务错误。
+
+单一前置条件可以用早返回。遇到仓储或核心的有限结果集，使用 `match(...).with(...).exhaustive()` 映射为契约结果。预期错误使用 `appError` 表达，关系对象和 SQL 条件留在仓储。
+
+收口多步数据库写入时使用 `db.withTransaction`。业务写入与本地审计需要同时成功时，在同一事务提交。
+
+<Callout type="warn">
+
+事务保持短小，只包含数据库读写。HTTP、短信、S3、缓存与队列等外部操作移到提交之后，或用 `db.onAfterCommit` 挂接。同一个 `CurrentTx` 只能在所属 Fiber 内使用，事务中的读写按顺序执行。
+
+</Callout>
+
+</Step>
+<Step>
+
+### 绑定路由与认证中间件
+
+参考 `apps/api/src/features/params/router.ts`。用 `implement(adminContract.params)` 绑定契约，声明 `AppRouterContext` 并挂上 `requireAuthMiddleware`。
+
+`adminRouter` 与 `clientRouter` 都通过中间件为 Service 注入 `CurrentActor`。`publicRouter` 用公开契约，保持无认证入口。三者分别按作用域导出，用 `handlerGen` 将输入交给 Service。
+
+异步入口按需在 `tasks.ts` 导出 `createTasks()`，让同一业务规则可从 Worker 调用。完成接线后运行 `pnpm gen`。
+
+</Step>
+<Step>
+
+### 补审计并验证
+
+对需要审计的写过程，参考系统参数契约的 `audited(...)` 元数据和 Service 的本地审计写入。记录业务需要的变更信息，复用该领域已有的审计投影。参数切片会在审计快照中隐藏私有参数值。
+
+覆盖正常写入、冲突、无权限和跨部门访问。并发状态操作应验证只有满足谓词的更新成功，业务写入失败时也应验证审计跟随事务回滚。
+
+```bash
+pnpm gen:check
+pnpm typecheck
+pnpm test -- apps/api/src/features/params/logic.test.ts
+pnpm lint
+pnpm --filter @verluma/authz authz:validate
+```
+
+把测试路径换成新切片的用例。纯规则可用属性测试检查状态不变量，Effect 编排测试使用 `@effect/vitest` 的 `it.effect`。
+
+</Step>
+</Steps>
+
+## 发版前沿真实入口走一次
+
+1. 在 Scalar 核对过程属于预期的作用域，输入、输出和权限与契约一致。
+2. 用有权限和受限账号执行列表与写入，检查同部门、跨部门、本人和缺少部门归属等边界。
+3. 查询结果涉及关联时，用同一主记录关联多行的数据验证总数、分页及查询次数。
+4. 从失败响应取 `traceId`，在宽事件中核对错误码和原因，再检查本地审计是否记录了实际提交的变更。
+
+数据库持久化细节见[数据库与迁移](/docs/database)，权限与行级过滤见[认证、权限与数据范围](/docs/auth-and-permissions)。

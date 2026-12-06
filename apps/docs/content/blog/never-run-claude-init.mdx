@@ -1,0 +1,49 @@
+---
+title: 别再运行 Claude /init：为什么自动生成的上下文文件会拖垮 Agent
+description: 解读 Matt Pocock 的《Never Run Claude /init》，理解为何自动扫描生成的冗长说明会降低任务成功率，以及如何用「机械护栏 + 人工精炼规则」替代它。
+---
+
+> **原文来源**
+> - **作者**：Matt Pocock（[AI Hero](https://www.aihero.dev) / [Total TypeScript](https://www.totaltypescript.com) 创始人）
+> - **原文标题**：*Never Run Claude /init*
+> - **原文链接**：[https://www.aihero.dev/never-run-claude-init](https://www.aihero.dev/never-run-claude-init)
+> - **整理说明**：本文基于 Matt Pocock 的原文观点进行中文编译与工程化解读，并结合 **Verluma** 的工程实践补充说明。
+
+---
+
+## 为什么 `/init` 看起来很香，用起来却很坑？
+
+很多开发者在接入 Claude Code 等 AI 编码助手时，第一步习惯运行 `/init`，让工具自动扫描整个代码库并生成一份洋洋洒洒的 `CLAUDE.md` / `AGENTS.md`。
+
+Matt Pocock 在《Never Run Claude /init》中直言：**这是个陷阱。**
+
+原因在于，现代编码 Agent 本身就极其擅长「现场读代码」。自动生成的初始化文件往往包含大量：
+
+- 一眼就能从 `package.json` 或目录树看出来的废话；
+- 模型早已内化的通用最佳实践；
+- 随着代码演进迅速过期、却依然被当成「圣旨」执行的陈旧描述。
+
+社区与研究中的实测也印证了这一点：**往上下文里塞入模型自己能推导出的代码库概览，不仅会增加 Token 消耗，往往还会降低任务完成率。**
+
+---
+
+## 什么时候才应该往 `AGENTS.md` 里加一条规则？
+
+Matt Pocock 给出的判断标准非常克制——**只记录「纠偏沉淀下来的非显性约束」**：
+
+1. **同一件事纠正过两次**：如果某个仓库特有的约定，Agent 连续两次都理解错了，就把它提炼成一条简洁、可执行的声明式规则写进 `AGENTS.md`。
+2. **能用工具拦截的，交给工具**：如果某个约束可以通过 TypeScript 类型检查、ESLint/Oxlint 规则或 CI 门禁自动报错，就**不要**靠自然语言祈祷模型记住它。
+3. **删除胜于解释（Deletion over Explanation）**：写给 Agent 的指令不是写给初学者的教程，去掉铺垫和说教，保留直接改变行为的硬规则。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 在工程化治理上遵循「**文档管边界，Lint 管机械规则**」的分层原则：
+
+- **机械规则下沉到 `scripts/oxlint-verluma-plugin.mjs`**：诸如禁止 `Effect` 语义幻觉（`no-promise-ignore`、`no-try-in-effect-gen`）、禁止跨切片导入 `repo.ts`、禁止对同一判别字段写连续 `if` 瀑布（`no-discriminant-if-chain`）等规则，全部由自定义 Oxlint 插件在毫秒级静态检查中直接拦截，而不是在文档里长篇大论地口头提醒。
+- **契约与权限单点真理源**：API 契约统一收口在 `libs/contract`，权限点统一收口在 `ACTIONS`，由 `pnpm gen:check` 自动校验注册表一致性，从根源上减少需要靠「记忆」维持的隐性知识。
+
+---
+
+> **延伸阅读**：[原文链接 — Never Run Claude /init (aihero.dev)](https://www.aihero.dev/never-run-claude-init)

@@ -99,7 +99,8 @@ export function Combobox({
           onSearchChange?.('')
         }
       }}
-      filter={onSearchChange ? null : undefined}
+      // 固定选项下拉始终显示完整列表，避免内部输入值过滤选项。
+      filter={!searchable || onSearchChange ? null : undefined}
       itemToStringLabel={(option) => option.label}
       isItemEqualToValue={(option, selected) => option.value === selected.value}
       disabled={disabled}

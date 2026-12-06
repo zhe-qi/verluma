@@ -20,12 +20,13 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useListPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FileDown, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
@@ -270,11 +271,12 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('imports', { data: items, columns })
 
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Can permission="import:create">

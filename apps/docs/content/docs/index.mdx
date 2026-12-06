@@ -1,0 +1,80 @@
+---
+title: 认识 Verluma
+description: 了解 Verluma 的全栈架构、内置系统模块，以及开始开发的入口。
+icon: BookOpen
+---
+
+Verluma 是一个全栈 TypeScript 模板。后端使用 Fastify 5、Effect v4 和 oRPC，数据存储使用 PostgreSQL 18，权限由 AWS Cedar 判定，管理台基于 React 19。你可以先用演示账号体验现成的系统，再从模板生成自己的项目。
+
+## 为什么这样设计
+
+- **一份契约贯通前后端**。在 `libs/contract` 用 Zod v4 定义请求、响应和权限点。同一份契约驱动 oRPC 调用、OpenAPI 文档和管理台的类型检查。
+- **用工具守住代码边界**。业务规则、流程编排和数据库访问放在各自的文件中。Lint 会拦截服务层直接引入 Drizzle、跨模块访问仓储等违规写法。CI 还会校验数据库迁移和 Cedar 策略。
+- **直接从业务功能开始**。项目已接好认证、部门数据权限、对象存储、异步任务和审计日志。例如给管理台加一个列表页时，可以从现有用户列表了解分页、权限和表单错误怎么接。
+
+## 从哪里读代码
+
+- `libs/contract/src/domains/` 按业务域存放接口定义，可从这里确认一个操作接收什么参数、返回什么数据。
+- `apps/api/src/features/` 按业务切片存放后端实现，可沿路由、服务和仓储找到业务校验与数据库查询。
+- `apps/admin/src/features/` 存放管理台的功能页面和交互，可从用户管理等现有页面了解契约如何落到界面上。
+
+## 17 个内置系统模块
+
+| 分组 | 模块 | 能力 |
+| --- | --- | --- |
+| 账号与权限 | `auth` | 登录认证、个人资料、两步验证、Passkey 和设备绑定会话 |
+| 账号与权限 | `users` | 用户启停、角色分配和部门归属 |
+| 账号与权限 | `roles` | 角色权限、数据范围和成员维护 |
+| 账号与权限 | `departments` | 部门树、负责人和组织成员管理 |
+| 账号与权限 | `sessions` | 在线会话查看与吊销 |
+| 系统配置 | `dicts` | 字典类型与字典项维护 |
+| 系统配置 | `params` | 系统参数管理 |
+| 文件与任务 | `resources` | 对象存储直传、上传确认和签名下载 |
+| 文件与任务 | `exports` | 异步导出 CSV 或 XLSX，查看进度和下载结果 |
+| 文件与任务 | `imports` | 模板下载、批量导入和错误行报告 |
+| 消息 | `notices` | 公告发布、撤回、定向可见和已读回执 |
+| 消息 | `notifications` | 个人收件箱、未读计数和 SSE 实时推送 |
+| 审计与运维 | `audit-logs` | 管理操作审计和登录日志 |
+| 审计与运维 | `dashboard` | 运营指标、趋势和近期动态 |
+| 审计与运维 | `ops` | 健康检查、缓存管理和 Webhook 重放 |
+| 审计与运维 | `ai` | 管理台 AI 助手、写操作审批和审计 |
+| 审计与运维 | `watermarks` | 盲水印签发和截图溯源 |
+
+## 下一步去哪看
+
+<Cards>
+  <Card
+    title="快速开始"
+    href="/docs/quickstart"
+    description="在本地启动 API 和管理台，登录体验系统模块。"
+  />
+  <Card
+    title="创建新项目"
+    href="/docs/create-project"
+    description="选择模板预设，生成独立项目并更换项目名。"
+  />
+  <Card
+    title="核心架构"
+    href="/docs/architecture"
+    description="了解契约、业务规则和数据库访问的分工。"
+  />
+  <Card
+    title="后端开发指南"
+    href="/docs/backend-guide"
+    description="了解后端业务切片如何接入契约、路由和权限。"
+  />
+  <Card
+    title="管理台开发指南"
+    href="/docs/admin-guide"
+    description="了解管理台的路由、页面骨架和权限控制。"
+  />
+  <Card
+    title="生产部署"
+    href="/docs/deployment"
+    description="了解生产配置、数据库迁移和服务部署。"
+  />
+</Cards>
+
+## 文档与技术专栏
+
+`/docs` 面向正在使用 Verluma 的开发者，记录启动、开发和部署时要用到的步骤与约定。技术专栏 `/blog` 讨论可应用于其他项目的工程方法，例如如何用 [Harness Engineering](/blog/harness-engineering) 约束代码变更，以及[何时使用 Zod](/blog/when-should-you-use-zod)。

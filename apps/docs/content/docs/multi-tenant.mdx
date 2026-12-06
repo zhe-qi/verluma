@@ -1,0 +1,215 @@
+---
+title: 开启多租户（可选）
+description: 什么时候真的需要 PostgreSQL RLS 多租户，以及从表结构到 SSE、对象存储、定时任务的完整改造清单。
+icon: Building
+---
+
+Verluma 主干**默认单租户**：业务表不带 `tenant_id`，行级可见性由部门树 + `resolveDataScope()`（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`）解决。多租户（PostgreSQL RLS）是一份**按需 Opt-in 的能力**，不是默认形态。
+
+## 先判断：你到底需不需要
+
+多租户不是「高级版单租户」，它会把每一张表、每一个缓存键、每一条 SSE 通道、每一个定时任务都加上一个维度。代价是真实的，收益只在一个前提下成立：**不同客户的数据必须硬隔离，且不能靠应用层 SQL 拼条件来保证**。
+
+| 场景                                              | 建议                                        |
+| :------------------------------------------------ | :------------------------------------------ |
+| 内部系统、单企业、只是部门多                        | **不要开**。部门树 + 数据范围已经够用        |
+| 一套部署服务多个客户，客户要求「数据物理上互相看不见」 | 开。这是 RLS 的核心价值                      |
+| 客户要求独立备份 / 独立删除 / 独立迁移              | 开。RLS 能给到「逻辑独立库」的交付感受        |
+| 只是想让不同团队看到不同数据                        | **不要开**。用角色 + 数据范围                |
+| 未来可能会 SaaS 化，但现在只有一个客户              | 现在不开。原语已就位，需要时再加不必推倒重写  |
+
+过早引入多租户最典型的后果：每张表都多个 `tenant_id`，但没人真的按租户查，索引选择性变差，缓存键变丑，测试里还得造两个租户。**这是纯粹的税，不是能力。**
+
+## 开工前必须确认的两个决策
+
+<Callout type="warn" title="这两个决策没定，不要动 Schema">
+方案选错会导致表结构返工，而返工意味着迁移脚本与存量数据回填。先问清楚，再写代码。
+</Callout>
+
+**决策一：入口与认证模型**
+
+| 配方     | 含义                                                                     | 适用                                      |
+| :------- | :----------------------------------------------------------------------- | :---------------------------------------- |
+| 配方 A   | Better Auth `organization()` 插件，一个自然人加入多个组织，会话里切换   | 海外 / 现代 B2B Workspace 风格            |
+| 配方 B   | 自建 `tenants`（`code` / `slug` / `status` / `plan`）+ `tenant_members`  | 国内 B2B 交付，需要租户编码、冻结停机、运营开户 |
+| 混合     | 底座不变，`resolveTenant` 双读，**只保留一套物理表**                     | 既要 Workspace 体验又要企业编码           |
+
+**决策二：改造范围**
+
+- 仅新业务切片多租户（现有系统表继续保持单租户 + 部门数据范围）——**推荐起步**。
+- 现有系统切片全量多租户化：要评估 `roles` / `departments` / `dicts` / `params` / `audit_logs` 等主干表的租户归属，工作量大且必须做存量回填。
+
+如涉及 PII 字段（手机号、身份证、真实姓名），按根 `AGENTS.md` 的人工闸门先暂停，由人决策。
+
+## 核心改造清单
+
+<Steps>
+<Step>
+**先跑通一张表，别一次铺开**
+
+用 `rls_opt_in_records`（`libs/db/src/schema/rls-opt-in.ts`）作为唯一允许的写法样板：
+
+```ts
+export const fooRecords = pgTable.withRLS(
+  'foo_records',
+  {
+    id: uuidV7PrimaryKey(),
+    ...tenantColumns,
+    code: text('code').notNull(),
+    createdAt: pgInstantNow('created_at'),
+  },
+  (table) => [
+    uniqueIndex('foo_records_tenant_code_uq').on(table.tenantId, table.code),
+    index('foo_records_tenant_id_idx').on(table.tenantId),
+    tenantRlsPolicy('foo_records_tenant_isolation'),
+  ],
+)
+```
+
+`tenantRlsPolicy()` 使用 `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`。对受 RLS 约束的运行角色，缺少租户变量时查询返回 0 行，插入会被拒绝。表拥有者默认绕过 RLS，样板迁移通过 `FORCE ROW LEVEL SECURITY` 让普通表拥有者也受策略约束。
+
+同时补 `schema/<slice>.comments.ts`（用 `tenantColumnComments`）、`schema/index.ts` 导出与 `comments.ts` 聚合。
+</Step>
+<Step>
+**过迁移门禁**
+
+```bash
+pnpm --filter @verluma/db db:generate        # 生成 SQL
+# 对照样板迁移，检查 ENABLE ROW LEVEL SECURITY、FORCE ROW LEVEL SECURITY 与 CREATE POLICY
+pnpm --filter @verluma/db db:check-ddl       # Squawk DDL 检查
+pnpm --filter @verluma/db db:comments:check  # 中文注释同步
+```
+
+RLS 是**看不到就以为没开**的典型：策略没进迁移、或被后续 `db:push` 覆盖掉，应用层一切照常跑，隔离却已经失效。所以这一步必须人眼过一遍生成的 SQL。
+</Step>
+<Step>
+**接入口与认证**
+
+用 `createTenantMiddleware(resolveTenant)` 生成中间件，统一校验「租户存在 + 未冻结 + 成员有效」，任一失败早返回 `TENANT_ACCESS_DENIED`。
+
+逐个核对入口，一个都不能漏：`admin` / `client` / `public` / `mcp` / `openapi` / `ai-tools` / `webhook` / `sse`。
+
+- 平台侧 `ops` 路由**不挂**租户中间件，但要加 `requirePlatformAdmin`（`isSuperAdmin`）。
+- 租户管理员只拿本租户权限，`ops:*` 永不下发。
+- Webhook 的租户归属**只认验签 payload**，绝不信任 `X-Tenant-Code` 之类的请求头。
+
+租户归属的解析结果统一落在一个适配器里，例如 `loadTenantMembership(userId, tenantId)`，放在 `apps/api/src/shared/`，不要塞进某个 feature 的 `repo.ts`。
+</Step>
+<Step>
+**Service 取租户，读写分开用**
+
+```ts
+// 只读取当前租户
+const { tenantId } = yield* CurrentTenant
+
+// 事务内读写：内部用 SET LOCAL 注入，事务结束自动失效
+yield* db.withTenant(tenantId, writeSomething())
+
+// 或封装好的等价写法
+yield* withCurrentTenant(writeSomething())
+```
+
+`DbService.withTenant` 做三件事：校验 UUID、用**事务级** `set_config(..., true)` 注入 `app.tenant_id`、检测「非租户事务内开租户事务」与「租户事务内嵌套其他租户」并直接报错。
+
+主体身份仍然用 `yield* CurrentActor`。租户和主体是两个维度，别混着传。
+</Step>
+<Step>
+**横向设施全部带上租户维度**
+
+这一步最容易漏，漏了不会报错，只会静默串号：
+
+| 设施       | 改造方式                                                                                 |
+| :--------- | :--------------------------------------------------------------------------------------- |
+| Redis 键   | `tenantScopedKey(tenantId, ...)`，生成 `t:<id>:...` 前缀                                  |
+| 鉴权缓存   | `getAuthzVersion(scope)` / `bumpAuthzVersion(scope)` / `bumpUserAuthzVersion(userId, scope)` / `getPrincipalCache(userId, scope)` |
+| SSE        | `subscribe(..., { scope })` / `publishScope` / `disconnectScope` / `publishNotice(..., { scope })` |
+| 对象存储   | `tenantObjectKey(tenantId, ...)` 生成 `tenants/<id>/...`，并扩展 `SAFE_OBJECT_KEY_PATTERN` 允许 `tenants/` 前缀 |
+| 异步任务   | `defineTenantEffectTask` 声明任务，`runNoWait(task, { tenantId })` 派发                     |
+
+<Callout type="warn" title="多租户下禁止 publishAll">
+`publishAll` 只保留给平台级运维通告。租户业务事件用 `publishScope`，否则 A 客户的公告会推到 B 客户的浏览器里，而且不报错。
+</Callout>
+</Step>
+<Step>
+**定时任务按租户派发**
+
+调度器枚举活跃租户，逐个派发，禁止全库单次扫描：
+
+```ts
+yield* Effect.forEach(activeTenants, (tenant) => runOneTenant(tenant), { concurrency: 5 })
+```
+
+注意：`concurrency` 是为了吞吐，不是为了共享事务。**租户事务严禁跨并发 Fiber 共享**（会触发 fail-fast Defect），跨租户批处理按租户串行或分组。
+</Step>
+<Step>
+**前端切租户必须硬清**
+
+顺序固定，顺序错了就是脏数据：
+
+1. 切会话租户；
+2. `queryClient.clear()`（不是 `invalidateQueries`，那是缓存刷新不是清空）；
+3. SSE `useAdminSseStream` 依赖数组加入 `tenantId` 重连；
+4. 清 `tabs-store` 与 `storage` 里的页签和筛选草稿。
+
+漏掉第 2 步，用户会在新租户下看到上一个租户的列表。
+</Step>
+<Step>
+**每张多租户表配隔离测试**
+
+用 `#testing/tenant-isolation` 的 `assertTenantIsolation`，跑在非特权 PGlite `app_user` 下，覆盖四种情况：
+
+```ts
+yield* assertTenantIsolation({
+  seed: seedTwoTenants,
+  readVisible: listRecords,
+  expectedA: [/* 租户 A 的记录 */],
+  expectedB: [/* 租户 B 的记录 */],
+  attemptCrossTenantWrite: ({ foreignTenantId }) => insertInto(foreignTenantId),
+})
+```
+
+它内置的断言顺序就是验收标准：**未设租户时必须读到 0 行**，租户 A / B 各只见自己的，跨租户写入必须失败。每张多租户表都要有，否则视为未完成。
+</Step>
+</Steps>
+
+## 不可违反的红线
+
+- **全局认证表永不开 RLS**：`user` / `session` / `account` / `verification` / `passkey` / `two_factor`，以及配方 A 的 `organization` / `member` / `invitation`、配方 B 的 `tenants` / `tenant_members`。它们的数据在租户注入之前就要读，开了 RLS 会直接把自己锁死。
+- **只用内置原语**：禁止手写 `set_config`、裸 `CREATE POLICY`、裸 `SET app.tenant_id`。一律 `tenantColumns` + `tenantRlsPolicy` + `DbService.withTenant`。
+- **`SET LOCAL` 必须事务级**：只用 `withTenant`（内部传 `true`），禁用会话级 `set_config(..., false)`——连接池复用会把租户变量泄漏给下一个请求。
+- **跨表引用带租户**：用复合外键 `(xxx_id, tenant_id)` + 被引用端唯一索引，禁止单列外键。
+- **迁移角色和运行角色分离**。迁移角色拥有业务表，应用账号使用 `rolsuper = false`、`rolbypassrls = false` 且无 DDL 权限的角色。
+- **不新增 npm 依赖**：配方 A 用随 `better-auth` 安装的 `organization` 插件即可。
+
+## 上线前自检
+
+在已应用迁移的验证库中，用与部署相同的应用运行角色连接。确认租户业务表由迁移角色持有，`relrowsecurity` 为 `true`，并对照迁移核对 `relforcerowsecurity`。
+
+```sql
+-- 1. 有 tenant_id 却无策略的表必须为空（最常见的漏网之鱼）
+SELECT c.relname FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
+WHERE n.nspname = 'public' AND c.relkind = 'r'
+  AND NOT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = n.nspname AND p.tablename = c.relname);
+
+-- 2. 核对表拥有者、RLS 与 FORCE RLS 状态
+SELECT c.relname, pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity, c.relforcerowsecurity
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind = 'r'
+ORDER BY c.relrowsecurity DESC, c.relname;
+
+-- 3. 应用账号必须非特权
+SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
+```
+
+用同一运行角色和两组测试数据复验隔离。未注入租户时查询应返回 0 行，注入租户 A 或 B 后应各自只看到本租户的数据，跨租户写入应失败。再运行项目门禁和隔离测试。
+
+```bash
+pnpm gen:check && pnpm typecheck && pnpm lint && pnpm knip
+pnpm test -- <新增的租户隔离测试路径>
+pnpm --filter @verluma/db db:check-ddl
+pnpm --filter @verluma/db db:comments:check
+```
+
+`pnpm typecheck` 是 `CurrentTenant` 漏注入的兜底网——缺上下文在编译期就会暴露，不必等到线上 500。需要逐条对照配方与红线时，见仓库内 `enable-multi-tenant` Skill。

@@ -10,14 +10,15 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useSearchInput } from '@/hooks/use-search-input'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronDown, Pencil, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 const AI_CONVERSATION_LIST = {
   sortBy: 'lastMessageAt',
@@ -50,14 +51,41 @@ export function ConversationHistory({
   readonly onSelect: (id: string | null) => void
   readonly onRename: (id: string, title: string) => void
 }) {
+  // 虚拟器实例的引用固定，其内部可见范围会随滚动更新。
+  'use no memo'
+
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
   const [keyword, setKeyword] = useState('')
-  const search = useDebouncedValue(keyword.trim(), 250)
+  const search = useSearchInput(keyword, setKeyword)
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
-  const history = useConversationList(open, search)
-  const items = history.data?.pages.flatMap((page) => page.items) ?? []
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
+  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const query = keyword.trim()
+  const history = useConversationList(open, query)
+  const pages = history.data?.pages
+  const items = useMemo(() => pages?.flatMap((page) => page.items) ?? [], [pages])
+  const focusedIndex = items.findIndex(({ id }) => id === focusedId)
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollElement,
+    getItemKey: useCallback((index) => items[index]?.id ?? index, [items]),
+    estimateSize: () => 42,
+    gap: 4,
+    overscan: 5,
+    rangeExtractor: useCallback(
+      (range) => {
+        const indexes = defaultRangeExtractor(range)
+        // 滚动时保留持有键盘焦点的行，避免焦点跳出弹层。
+        if (focusedIndex >= 0 && !indexes.includes(focusedIndex)) {
+          return [...indexes, focusedIndex].sort((left, right) => left - right)
+        }
+        return indexes
+      },
+      [focusedIndex],
+    ),
+  })
   const invalidate = () => client.invalidateQueries({ queryKey: orpc.ai.listConversations.key() })
   const rename = useMutation({
     ...orpc.ai.renameConversation.mutationOptions(),
@@ -105,11 +133,16 @@ export function ConversationHistory({
           <Input
             aria-label={m.ai_history_search()}
             placeholder={m.ai_history_search()}
-            value={keyword}
+            {...search.inputProps}
+            onBlur={search.flush}
             maxLength={100}
-            onChange={(event) => setKeyword(event.target.value)}
           />
-          <div className="max-h-[min(50dvh,24rem)] space-y-1 overflow-y-auto">
+          <div
+            key={query}
+            ref={setScrollElement}
+            data-slot="ai-history-scroll"
+            className="max-h-[min(50dvh,24rem)] space-y-1 overflow-y-auto"
+          >
             {history.isPending && <p className="text-muted-foreground p-2">{m.common_loading()}</p>}
             {history.isError && (
               <Button variant="ghost" onClick={() => void history.refetch()}>
@@ -119,73 +152,98 @@ export function ConversationHistory({
             {history.isSuccess && !items.length && (
               <p className="text-muted-foreground p-2">{m.ai_history_empty()}</p>
             )}
-            {items.map((item) =>
-              editing?.id === item.id ? (
-                <form
-                  key={item.id}
-                  className="flex items-center gap-1"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    if (editing.title.trim()) {
-                      rename.mutate({ id: editing.id, title: editing.title.trim() })
-                    }
-                  }}
-                >
-                  <Input
-                    aria-label={m.ai_rename_title()}
-                    value={editing.title}
-                    maxLength={200}
-                    onChange={(event) => setEditing({ id: item.id, title: event.target.value })}
-                  />
-                  <Button
-                    type="submit"
-                    size="xs"
-                    disabled={rename.isPending || !editing.title.trim()}
-                  >
-                    {m.common_confirm()}
-                  </Button>
-                  <Button type="button" variant="ghost" size="xs" onClick={() => setEditing(null)}>
-                    {m.common_cancel()}
-                  </Button>
-                </form>
-              ) : (
-                <div key={item.id} className="flex min-w-0 items-center gap-1">
-                  <Button
-                    type="button"
-                    variant={activeId === item.id ? 'secondary' : 'ghost'}
-                    className="h-auto min-w-0 flex-1 flex-col items-start gap-0 px-2 text-start"
-                    disabled={busy && activeId !== item.id}
-                    aria-current={activeId === item.id ? 'true' : undefined}
-                    onClick={() => {
-                      onSelect(item.id)
-                      setOpen(false)
+            <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualizer.getVirtualItems().map((row) => {
+                const item = items[row.index]
+                return (
+                  <div
+                    key={row.key}
+                    ref={virtualizer.measureElement}
+                    data-index={row.index}
+                    className="absolute inset-x-0 top-0"
+                    style={{ transform: `translateY(${row.start}px)` }}
+                    onFocus={() => setFocusedId(item.id)}
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget)) {
+                        setFocusedId(null)
+                      }
                     }}
                   >
-                    <span className="max-w-full truncate">{item.title}</span>
-                    <span className="text-muted-foreground text-[11px] tabular-nums">
-                      {formatDateTime(item.lastMessageAt)}
-                    </span>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={m.ai_rename()}
-                    onClick={() => setEditing({ id: item.id, title: item.title })}
-                  >
-                    <Pencil />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={m.ai_delete()}
-                    disabled={busy}
-                    onClick={() => setDeleting(item.id)}
-                  >
-                    <Trash2 />
-                  </Button>
-                </div>
-              ),
-            )}
+                    {editing?.id === item.id ? (
+                      <form
+                        className="flex items-center gap-1"
+                        onSubmit={(event) => {
+                          event.preventDefault()
+                          if (editing.title.trim()) {
+                            rename.mutate({ id: editing.id, title: editing.title.trim() })
+                          }
+                        }}
+                      >
+                        <Input
+                          aria-label={m.ai_rename_title()}
+                          value={editing.title}
+                          maxLength={200}
+                          onChange={(event) =>
+                            setEditing({ id: item.id, title: event.target.value })
+                          }
+                        />
+                        <Button
+                          type="submit"
+                          size="xs"
+                          disabled={rename.isPending || !editing.title.trim()}
+                        >
+                          {m.common_confirm()}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setEditing(null)}
+                        >
+                          {m.common_cancel()}
+                        </Button>
+                      </form>
+                    ) : (
+                      <div className="flex min-w-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant={activeId === item.id ? 'secondary' : 'ghost'}
+                          className="h-auto min-w-0 flex-1 flex-col items-start gap-0 px-2 text-start"
+                          disabled={busy && activeId !== item.id}
+                          aria-current={activeId === item.id ? 'true' : undefined}
+                          onClick={() => {
+                            onSelect(item.id)
+                            setOpen(false)
+                          }}
+                        >
+                          <span className="max-w-full truncate">{item.title}</span>
+                          <span className="text-muted-foreground text-[11px] tabular-nums">
+                            {formatDateTime(item.lastMessageAt)}
+                          </span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={m.ai_rename()}
+                          onClick={() => setEditing({ id: item.id, title: item.title })}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={m.ai_delete()}
+                          disabled={busy}
+                          onClick={() => setDeleting(item.id)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           </div>
           {history.hasNextPage && (
             <Button

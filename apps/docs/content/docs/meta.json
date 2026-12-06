@@ -1,0 +1,25 @@
+{
+  "pages": [
+    "---开始使用---",
+    "index",
+    "quickstart",
+    "create-project",
+    "---核心开发---",
+    "architecture",
+    "backend-guide",
+    "admin-guide",
+    "database",
+    "auth-and-permissions",
+    "---常用能力---",
+    "files-and-async",
+    "webhooks",
+    "ai-assistant",
+    "multi-tenant",
+    "---上线与参考---",
+    "testing-and-ai",
+    "deployment",
+    "faq",
+    "open-source",
+    "external:[ExternalLink][产品体验](https://demo.zheqi.mom)"
+  ]
+}

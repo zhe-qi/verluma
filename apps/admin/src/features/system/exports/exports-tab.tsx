@@ -20,11 +20,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useListPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FileSpreadsheet, RefreshCw } from 'lucide-react'
@@ -163,11 +164,12 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('exports', { data: items, columns })
 
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <div className="flex items-center gap-2">
             <Can permission="export:create">

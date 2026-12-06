@@ -1,0 +1,122 @@
+---
+title: 认证、权限与数据范围
+description: 理解 Better Auth 会话、Cedar 功能权限和部门树行级过滤，并沿请求定位 403。
+icon: ShieldCheck
+---
+
+一次受保护的请求要回答三个问题。Better Auth 确认调用者是谁，Cedar 决定是否授予某个动作，数据范围进一步确定哪些记录可见或可操作。以系统用户管理为例，通过列表动作权限后，查询仍需按操作者的数据范围筛选用户。
+
+## Better Auth 与会话
+
+认证配置在 `apps/api/src/infra/auth.layer.ts`。密码使用 `scrypt` 哈希，`username()` 提供用户名登录，`bearer()` 支持开放 REST 的令牌认证。插件的通用用法可参考 [Better Auth Bearer 文档](https://better-auth.com/docs/plugins/bearer)。
+
+认证数据使用 PostgreSQL 18。配置 `advanced.database.generateId: false` 后由数据库生成 UUIDv7 主键，`@better-auth/drizzle-adapter/relations-v2` 配合 `defineRelations(authSchema, ...)` 与 `joins: true`，让 `getSession` 的会话与用户查询合为一条 `LEFT JOIN LATERAL` SQL。
+
+### Cookie 与 Bearer 的边界
+
+| 请求通道 | 认证方式 | 入口约束 |
+| --- | --- | --- |
+| `/api/rpc/admin/*` 与 `/api/rpc/client/*` | 浏览器 Cookie | 非 `GET` 校验 `Origin` 和 `Sec-Fetch-Site`，`GET` 挂 `GetMethodCsrfProtectionHandlerPlugin` |
+| `/api/v1/client/*` | `Authorization: Bearer ...` | 调用 `getSession` 前剥离 `Cookie` 头，防止浏览器自动携带的会话穿透到 REST |
+| 公开 RPC 和 REST | 公开入口 | 只暴露公开契约声明的过程 |
+
+管理端和客户端的业务路由使用 `requireAuthMiddleware`，在请求上下文中为 Service 提供 `CurrentActor`。公开路由保持独立作用域，新增开放能力时选择对应的契约文件。
+
+### TOTP 和 Passkey
+
+`twoFactor()` 支持 TOTP。启用两步验证的账号走密码登录时，还需完成第二步验证。
+
+Passkey 使用 WebAuthn，RP ID 取 `ADMIN_ORIGIN` 的主机名，生产环境使用 HTTPS。凭证绑定到 RP ID，主机名变化后需要重新注册。浏览器与 WebAuthn 的通用行为可参考 [Better Auth Passkey 文档](https://better-auth.com/docs/plugins/passkey)。
+
+管理台注册、删除或更新凭证时，服务端检查登录是否在最近 5 分钟内。超过窗口后重新登录，再继续操作。相关判断在 `apps/api/src/infra/auth-hooks.ts`。
+
+### DBSC 设备绑定
+
+启用 `AUTH_DBSC_ENABLED=true` 前，要求 `BETTER_AUTH_URL` 与 `ADMIN_ORIGIN` 同源且使用 HTTPS。反向代理需透传 `Secure-Session-*`、`Sec-Secure-Session-Id` 和 `Set-Cookie`。
+
+对已经绑定的会话，校验同时检查主 Cookie 与 5 分钟短效 Cookie。管理台 Cookie、Bearer 和 SSE 路径共享会话绑定状态，撤销会话时同步清理绑定。部署时要验证上游代理转发了注册和刷新响应所需的标头。
+
+### Cap.js 登录防护
+
+Cap.js 让浏览器完成工作量证明，再换取一次性令牌。服务端通过 Redis 原子核销令牌，防止重复使用。当前项目把它用于管理台用户名登录，生产环境配置 `CAPTCHA_PROVIDER=cap`。
+
+<Callout type="warn">
+
+Cap.js 适合管理台轻量防护。C 端公开入口，尤其是可能产生费用的短信验证码发送，需要专门的人机行为验证、限流和业务风控。仓库尚未接入 `CAPTCHA_PROVIDER=aliyun` 的生产适配器。
+
+</Callout>
+
+## Cedar 功能权限
+
+权限点由 `libs/contract/src/permissions.ts` 的 `ACTIONS` 唯一定义。它同时提供 `Permission` 类型，以及生成 Cedar Action 所需的动作集合。
+
+| 位置 | 用途 |
+| --- | --- |
+| `ACTIONS` | 用 `resource:action` 编写动作，提供名称、分组和是否变更数据等元信息 |
+| `libs/authz/cedar.schema.json` | 供 Cedar 校验请求和策略的 Schema |
+| `libs/authz/policies/baseline.cedar` | 固定策略及 `forbid` 底线 |
+| `libs/authz/policies/templates.cedar` | 可通过模板链接绑定的策略 |
+| `authorize()` 与 `<Can />` | 服务端评估动作，管理台按类型化权限渲染界面 |
+
+新增动作后，在过程上声明对应权限。例如管理台系统参数列表使用 `adminProcedure('param:read')`，写入口使用 `param:write`。运行时 Cedar 做服务端授权，前端的 `<Can />` 控制按钮或菜单显示。
+
+```bash
+pnpm --filter @verluma/authz authz:sync
+pnpm --filter @verluma/authz authz:validate
+pnpm test -- libs/authz/src/authz.test.ts
+```
+
+`authz:sync` 从 `ACTIONS` 更新 Schema。`authz:validate` 检查 Schema 漂移并调用 Cedar WASM 的 `cedar.validate` 校验策略与模板。授予普通业务权限时优先检查角色动作集与模板链接，继续遵守固定的拒绝策略。
+
+### 验证一个权限改动
+
+以系统参数为例，确认角色有 `param:read` 时能看到列表，并能直接打开路由。用只有读取权限的账号检查创建、编辑和删除入口，再直接调用写过程，确认服务端仍会拒绝。为角色授予 `param:write` 后，重跑同样的动作核对授权结果。
+
+如果新增的动作没有出现在权限选择器里，可以依次检查以下位置。
+
+- `ACTIONS` 是否已包含实际动作名，标签、分组和 `mutating` 是否符合语义。
+- 接口是否绑定了同一个类型化权限，管理台是否使用对应的 `Permission`。
+- `cedar.schema.json` 是否已同步，角色实际配置是否包含该动作。
+
+## 部门树与五级数据范围
+
+部门的 `ancestors` 是物化路径。根部门的路径为 `/`，下级部门沿用父部门的祖先路径并追加父部门 ID。加载主体时，可以按完整路径段查子树，避免把具有相同字符串前缀的不同部门误判为后代。
+
+| 范围 | 可见数据 |
+| --- | --- |
+| `ALL` | 全部记录 |
+| `DEPT_AND_CHILDREN` | 本部门及后代部门，另含本人记录 |
+| `DEPT_ONLY` | 本部门和本人记录，缺少部门时只看本人 |
+| `CUSTOM` | 显式选中的部门和本人记录，选中部门按平面集合处理 |
+| `SELF_ONLY` | 本人记录 |
+
+本人记录依赖业务表定义的归属列。用户有多个角色时，主体加载器会合并标准部门可见范围和自定义部门集合。用于授权其他用户的子树闭包单独处理，`CUSTOM` 的可见部门不会自动获得对子树的授权能力。
+
+### 同步约束列表与单条操作
+
+在 Service 使用 `resolveDataScope()` 生成纯计划，传给 repo。仓储通过 `toScopeSql()` 投影为 `WHERE` 条件，并和列表筛选、统计与所需的业务谓词组合。
+
+单条操作按业务入口用 `assertDataScopeAccess()` 检查记录的部门或归属，和列表侧共享数据范围语义。对受限主体，缺少部门列时可使用本人列，两者都缺少时 SQL 返回恒假条件。
+
+开发新列表时，用本部门、下级部门、自定义部门、无部门和本人数据覆盖边界。默认单租户的部门范围由应用处理，按需启用的 PostgreSQL RLS 见[多租户](/docs/multi-tenant)。
+
+### 用部门场景核对查询
+
+假设操作者在工程部，工程部下设平台组，设计部是同级部门。给他 `DEPT_AND_CHILDREN`，应能查到工程部和平台组的归属记录。再通过 `CUSTOM` 加入设计部时，查询也可命中设计部本身，但不会因为这一项扩展到设计部的后代。
+
+验证时可用同一批数据逐项检查。
+
+1. 列表和总数使用同一组范围条件。
+2. 本人记录在业务表具有归属列时可命中本人条件。
+3. 越界目标在详情或变更入口仍会被拒绝，行级显式拒绝可表现为 `DATA_SCOPE_DENIED`。
+
+## 排查 403
+
+1. 从响应或管理台错误提示复制 `traceId`，先检查请求命中了哪个作用域。Cookie 跨站校验失败也会返回 `403`，要核对浏览器发出的 `Origin` 和 `Sec-Fetch-Site`。
+2. 看宽事件中的 `errorCode`、`why` 与 `cedarPolicy`。若是动作权限拒绝，检查过程绑定的动作、用户角色、可用动作集，以及适用的静态策略和模板。
+3. 动作已允许时，检查目标记录的部门和归属列，再核对主体的 `dataScope`、可见部门和 `toScopeSql()` 的投影。列表无结果也可能源于行级过滤，回归时同时验证详情与写操作。
+4. 用同一个受限账号重现，验证应该允许与应该拒绝的用例。涉及动作定义或策略改动时再跑 `authz:validate`。
+
+```bash
+pnpm logs -- --errors --trace <traceId> --verbose
+```

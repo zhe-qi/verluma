@@ -4,6 +4,9 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { parseEnv as parseDotEnv } from 'node:util'
+
+import { parseEnv } from '../apps/api/src/infra/env.ts'
 
 const rootDir = process.cwd()
 const strictMode = process.argv.includes('--strict') || process.env.CI === 'true'
@@ -21,21 +24,6 @@ function warn(label, detail = '') {
 function fail(label, detail = '') {
   failures += 1
   console.error(`✗ ${label}${detail ? `：${detail}` : ''}`)
-}
-
-function parseDotEnv(content) {
-  const result = {}
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) {
-      continue
-    }
-    const idx = line.indexOf('=')
-    if (idx > 0) {
-      result[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
-    }
-  }
-  return result
 }
 
 async function importFromApi(specifier) {
@@ -64,22 +52,17 @@ async function main() {
     fail('未检测到 pnpm')
   }
 
-  // 2. .env 与 .env.example 一致性
+  // 2. 按 API 与 Worker 的启动规则校验配置
   const envPath = resolve(rootDir, '.env')
-  const examplePath = resolve(rootDir, '.env.example')
-  if (!existsSync(envPath)) {
-    fail('缺少 .env 文件', '请先运行 pnpm setup 或复制 .env.example')
+  const fileEnv = existsSync(envPath) ? parseDotEnv(readFileSync(envPath, 'utf8')) : {}
+  let envVars
+  try {
+    envVars = parseEnv({ ...fileEnv, ...process.env })
+    pass('后端环境变量校验')
+  } catch (error) {
+    fail('后端环境变量校验失败', error instanceof Error ? error.message : String(error))
     process.exitCode = 1
     return
-  }
-
-  const exampleVars = parseDotEnv(readFileSync(examplePath, 'utf8'))
-  const envVars = { ...parseDotEnv(readFileSync(envPath, 'utf8')), ...process.env }
-  const missingKeys = Object.keys(exampleVars).filter((k) => !(k in envVars))
-  if (missingKeys.length === 0) {
-    pass('.env 配置完整性', `已覆盖全部 ${Object.keys(exampleVars).length} 项键`)
-  } else {
-    fail('.env 缺少配置项', missingKeys.join(', '))
   }
 
   // 3. PostgreSQL 18 与非特权角色检查

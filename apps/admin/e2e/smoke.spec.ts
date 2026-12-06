@@ -1,11 +1,18 @@
 import { expect, test, type Request } from '@playwright/test'
 
-import { installMockApi } from './fixtures/mock-api'
+import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
   test('启动时读取站名，用户页按需读取字典，保存后刷新消费页面', async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '仅在本地接口模拟下修改配置')
     await installMockApi(page, 'admin')
+    await page.route('**/api/rpc/admin/auth/me', (route) =>
+      route.fulfill({
+        json: {
+          json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, 'user:write'] },
+        },
+      }),
+    )
     const dictRequestPath = '/api/rpc/public/dicts/getByCode'
     function isRecordStatusRequest(request: Request) {
       if (
@@ -46,9 +53,11 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     const usersLink = page.getByRole('link', { name: '用户管理' })
     await usersLink.click()
     await expect(page.getByRole('cell', { name: '正常使用', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '筛选', exact: true }).click()
     await page.getByRole('combobox', { name: '全部状态' }).click()
     await expect(page.getByRole('option', { name: '正常使用' })).toBeVisible()
     await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '完成', exact: true }).click()
     await page.getByRole('button', { name: '新建用户' }).click()
     const userDialog = page.getByRole('dialog', { name: '新建用户' })
     await expect(userDialog.getByText('正常使用', { exact: true })).toBeVisible()

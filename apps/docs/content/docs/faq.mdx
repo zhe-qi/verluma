@@ -1,0 +1,167 @@
+---
+title: 常见问题与选型
+description: 21 个高频选型问答的精简版、关键版本与隔离约束速查、安全红线清单，以及 Rust + WASM 逃生舱的定位。
+icon: CircleQuestionMark
+---
+
+<Callout type="info" title="先读这段">
+下面的回答带有明确的工程取舍与主观判断，源自真实生产实践，不是标准答案。选型没有绝对好坏，只有是否契合你当下的团队规模、迭代节奏与运维能力；如果你已有跑得顺的方案，继续用就是最优解。
+</Callout>
+
+## 技术选型 Q&A
+
+### 运行态与后端框架
+
+#### 为什么选 Fastify，而不是 Hono、Elysia 或 NestJS？
+
+服务端已明确押注 Node.js 生态，不再考虑跨运行时兼容。
+
+- **Hono**：上一个模板用过，做 Zod 全量契约校验与服务端扩展时细节摩擦较多，生产级插件生态也不如 Fastify 成熟。
+- **Elysia**：与 Bun 原则性绑定，既然回归 Node.js，就没必要选它。
+- **NestJS**：10 人以上团队确实稳妥，但 Verluma 面向后端 10 人以下的中小团队；此体量下装饰器、模块样板与 IoC 容器偏重，且 FCIS + 六边形边界已经承担了「架构兜底」的职责。
+
+结论是 Fastify 5：插件作用域隔离（`health` / `auth` / `rpc` / `webhook`）、成熟安全基线与吞吐都更契合。
+
+#### 为什么用 TypeScript，而不是别的后端语言？
+
+- **全栈同构**：契约与数据模型前后端直接复用，消除上下文切换成本。
+- **AI 协同**：类型系统是编译期纠错护栏，能拦掉 AI 生成代码里绝大多数结构性错误。
+- **单线程不是问题**：业务瓶颈几乎都在 I/O；CPU 密集热点用 Worker Threads 隔离，或用 napi-rs / WASM 局部替换（见文末盲水印）。
+
+#### 为什么是模块化单体，而不是微服务？
+
+单体不是原罪，过早微服务才是。边界靠严格的模块化约束守，而不是靠多拆服务守。过早拆分多半落进「分布式单体」——分布式复杂度一个没少，独立演进的红利一点没吃到。应用层无状态，先水平扩容 + 缓存 + 队列；真出现资源倾斜的模块，再顺着既有边界拆出去。
+
+#### 为什么选 Effect？学习成本值得吗？
+
+人手写确实有门槛，但在 AI 辅助编程下明显利大于弊：
+
+- `Effect<A, E, R>` 把预期错误 `E` 与依赖 `R` 写进类型，降低 AI 漏传依赖或静默吞错的概率。
+- `Context.Service` + `Layer` 天然充当端口与适配器，测试直接切 `layerStub()`，不需要重型 DI 容器。
+- 拓扑逆序优雅停机、`CurrentTx` / `CurrentWideEvent` 上下文、结构化并发与 `AbortSignal` 传播都是内置能力。
+
+Effect 被严格限制在后端 `service.ts` 与 `infra/` 壳层，不侵入 `logic.ts`，更不向管理台泄漏。
+
+#### 为什么选 Drizzle 而不是 Prisma？
+
+直接说：Prisma 不好用。Drizzle 贴近原生 SQL、没有多余黑盒抽象，写条件原子更新、动态部门数据范围拼接和自定义 `pgInstant` 都更直接。
+
+#### 为什么选 oRPC 而不是 tRPC 或传统 REST？
+
+tRPC 在路由与类型复杂后 IDE 推导会明显变卡；且它只管内部 RPC，对外 OpenAPI 与 MCP 得靠插件硬拼。oRPC 用一份 Zod v4 契约同源派生 `/api/rpc/*`、OpenAPI 3.1 `/api/v1/*` 与 `/api/mcp`，并按 `admin` / `client` / `public` 分域隔离暴露边界。
+
+#### 为什么选 Hatchet 而不是 BullMQ / Temporal？
+
+BullMQ 寄居 Redis，持久化与任务观测偏弱，往往还得自建面板；Temporal 能力强，但运维与心智成本对常规业务太重。Hatchet 的任务状态直接落 PostgreSQL、自带控制台、重试与工作流编排开箱即用，体量刚好卡在甜蜜点；本地还能用 `HATCHET_PROVIDER=stub` 零容器跳过。
+
+#### 为什么选 Better Auth 而不是手写 JWT 或 Clerk？
+
+认证是安全重灾区：密码哈希、会话固定、CSRF、TOTP、Passkey、DBSC 设备绑定，手搓任何一处都容易埋雷；相比 SaaS 认证，数据留在自己库里，没有按人头计费与厂商锁定。配合 Drizzle `relations-v2` 的 `joins: true`，会话查询合并为单条 SQL。
+
+#### 为什么选 AWS Cedar 而不是 Casbin？
+
+一是**契约同源 + 静态校验**：权限点由 `ACTIONS` 唯一生成 `cedar.schema.json`，CI 直接跑 `cedar validate`，语法错误或权限点漂移在上线前被机械拦住。二是**上限足够**：动作级 RBAC 之外，还留了 ABAC、策略模板与部门行级数据权限的扩展空间。
+
+如果业务只是标准后台权限，更轻量的方案完全够用，不必为了「一步到位」背复杂度。
+
+### 数据库与架构
+
+#### 为什么选 PostgreSQL 18，且坚持不过早分库分表？
+
+PostgreSQL 查询优化器扎实、SQL 标准严谨，JSONB、数组、全文检索、pgvector 等原生能力能省掉一堆组件；PG 18 的异步 I/O、原生 `uuidv7()`、Skip Scan 让单机性能更强。分库分表会立刻失去跨表 JOIN、外键与本地 ACID 事务，成本成倍上升——数据库瓶颈取决于**热点数据体积与读写并发**，不是单纯行数。真到亿级先上声明式分区，再考虑读写分离或垂直拆库。
+
+#### 能不能只维护一个 PostgreSQL？
+
+方向上认可，但要说清边界：默认运行态仍是 PostgreSQL + Redis + S3 兼容存储 + Hatchet + OTLP，**暂未提供开箱即用的单 PG preset**。
+
+- **已在 PG 里的**：会话、审计、幂等、业务数据、Hatchet 任务状态（Lite 用同实例独立库）。
+- **尚未收敛的**：Redis（鉴权缓存、版本号、SSE Pub/Sub、分布式锁）、S3 协议对象存储、OTLP 可观测性。
+- **可切换的边界已经留好**：`RedisService`、`StorageService`、`HatchetService` 都以 Effect Service 隔离在 `infra/`，业务切片只依赖接口，换实现不必改业务代码。
+
+单 PG 是成本可控的演进方向，不是已交付的默认形态。
+
+#### 为什么不用 DDD，而是 FCIS + 六边形架构？
+
+重型 DDD 的多层目录、聚合根、值对象本质上是「写给人读、帮大团队对齐概念」的；放到 AI 编码场景，过深层级反而增加上下文负担。FCIS 每个切片固定 `logic.ts` / `service.ts` / `repo.ts` / `router.ts`，结构扁平、定位直接：纯函数核心能脱离数据库毫秒级跑属性测试与变异测试，依赖方向全由 `oxlint` 机械守卫，比人工 Review 死记硬背可靠得多。
+
+#### 为什么不做 `sys_menu` 数据库动态菜单？
+
+页面组件本来就写在前端代码里，把路由塞进 `sys_menu` 只会造成「代码与数据库双写漂移」、丢掉前端路由类型安全，每次发版还要手工同步一堆菜单 SQL。路由跟代码走，数据库只管角色与 `Permission` 动作点。
+
+### 安全与前端
+
+#### Cap.js 是干嘛的？能直接拿来做 C 端或短信防刷吗？
+
+Cap.js 是轻量、可自托管的 **PoW（工作量证明）人机验证**：浏览器用 WASM 算多组 SHA-256 换一次性令牌，服务端结合 Redis `GETDEL` 原子核销防重放。不依赖第三方账号、无隐私追踪、用户几乎无感。
+
+**边界很重要**：建议只用于管理后台登录这类轻量防护。面向 C 端的公开入口——尤其短信验证码防刷——不要用 Cap.js 硬扛，面对打码平台与分布式算力很难兜住资损风险，这类场景接入专业行为验证与风控服务。
+
+#### 为什么前端选 Base UI，而不是 Ant Design 或 Radix？
+
+Ant Design 偏重且强绑定自身样式体系，AI 二次魔改成本高；Base UI 配合 Tailwind CSS v4 与 shadcn 的本地源码模式，组件代码都在仓库里，可塑性高、几乎零黑盒，AI 读改样式与交互最省力。
+
+#### 能用来做 C 端项目（App / 小程序）或 SaaS 多租户吗？
+
+可以。契约天生分 `admin` / `client` / `public` 三个域，`client` 与 `public` 原生提供 OpenAPI 3.1 REST 与 Bearer 认证，可直接服务 App、小程序、C 端 Web 与第三方对接。
+
+多租户方面，主干默认不给业务表强塞 `tenant_id`，优先保持单租户简洁；同时内置完整的 Opt-in PG RLS 原语（`tenantColumns`、`tenantRlsPolicy`、`DbService.withTenant`、`CurrentTenant` 与隔离测试），真要做多租户不需要推倒重写。
+
+### AI 门禁与项目定位
+
+#### 为什么这么多 Lint、DDL 门禁和变异测试？写业务会不会很累？
+
+这套门禁的服务对象主要是 **AI Agent**（Harness Engineering），不是拿来折磨人的。AI 出码极快，也极容易跨层导入、改坏表结构或写「永远通过的水测试」；把这些规矩前移给 `oxlint`、Squawk、Cedar 校验和增量变异测试做机械拦截，比人工死盯可靠。日常新增切片有 `pnpm slice --wire` 兜底，人只需关注核心业务规则。
+
+#### 依赖版本这么新（甚至有 beta / rc），能上生产吗？
+
+先看事实：核心基线（Node 26 LTS、TypeScript 7、Effect 4、Fastify 5、Zod 4、Better Auth、Cedar WASM、React 19）绝大多数是正式 GA；全仓只有 `@orpc/*` 与 `drizzle-orm` / `drizzle-kit` 两条预发布线，且都通过 `catalog:` 锁死精确版本。Beta / RC 不是早期 Alpha，配合全仓类型检查、单测与 E2E 回归可以稳妥上生产。反过来，习惯性认为「旧版才稳」往往才是更大隐患——老版本里藏着大量已修复的缺陷与安全问题。
+
+#### 为什么要「重复造轮子」？不是已经有 Yudao / RuoYi / Cool-Admin 了吗？
+
+作者本人是彻底的「拿来主义」：有完全契合需求的成熟方案，直接用就好。动手做 Verluma，是因为 Yudao / RuoYi / Cool-Admin 这类方案多围绕传统人工开发与数据库驱动配置演进，而这里更看重**全栈 TypeScript 契约唯一真理源、机器可验证的架构门禁、克制的基础设施**。
+
+#### Node.js 26 会不会太激进？
+
+有没有可能 Node 26 本身就是当前 LTS？生产环境建议紧跟最新维护版本，而不是死守几年前的旧版——旧版往往意味着背着已知漏洞运行。站在 Node 26 LTS 上还能零配置直接用原生 `Temporal` 与稳定的类型擦除，省掉一堆历史垫片。
+
+#### 市面上模板这么多，为什么选 Verluma？适合谁？
+
+先把话说在前头：这套模板有技术门槛，**本来就不适合完全没有基础的新手**；它也不是让 AI 随手生成的演示仓库，而是基于多年全栈开发与真实生产环境经验，从上一代模板不断踩坑、复盘、重构沉淀下来的结果。每一项依赖、每一条约束与门禁背后都是真实踩过的坑。
+
+它适合这样的团队：中小规模、后端 10 人以下、AI 深度参与编码、愿意用机械门禁换长期可维护性。如果你更看重零门槛上手或极简依赖，成熟方案可能更合适——工具没有绝对好坏，只有适不适合。
+
+## 关键版本与隔离约束速查
+
+| 约束                          | 要点                                                                                     |
+| :---------------------------- | :--------------------------------------------------------------------------------------- |
+| Node 26 / pnpm `12.26.0`      | 原生 `Temporal` + type-stripping（`erasableSyntaxOnly: true`）；版本由 `packageManager` 锁定 |
+| TypeScript `7.0.2`            | 原生 Go 编译器，只跑 `tsc --noEmit`；已移除 `parseConfigFileTextToJson`                  |
+| Effect `4.2.0`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
+| Zod `4.6.7`                   | 全仓唯一校验库，覆盖 Effect Schema / Fastify JSON Schema / TypeBox                       |
+| 预发布线：`@orpc/*`           | `2.0.0-beta.54`，前后端必须经 `catalog:` 锁同一版本                                       |
+| 预发布线：Drizzle             | `drizzle-orm` / `drizzle-kit` 均为 `1.0.0-rc.6`，**严禁与 `0.45.x` 混用**                 |
+| `0.x` 单文件隔离              | `@electric-sql/pglite` 仅测试与 `DbService` 适配器；`redlock-universal` 仅 `redis.layer.ts`；`excelize-wasm` / `fflate` 仅 `infra/spreadsheet.ts`；`@fastify/sse` 仅 `http/` 适配层；`@cap.js/widget` 仅浏览器组件 |
+| Feature 禁入                  | 业务切片 `features/**` 严禁直接导入上述 `0.x` 包，依赖必须经 `infra/` 端口转接             |
+
+精确版本以 `pnpm-workspace.yaml` 的 `catalog:` 与 `node_modules/` 实际导出为准。
+
+## 安全红线速查
+
+1. **代理与传输边界**：`APP_TRUST_PROXY` 只接受 `false`、`loopback` / `linklocal` / `uniquelocal` 或明确 IP/CIDR，严禁 `true`、通配符与纯数字跳数；浏览器 Cookie 域校验 `Origin` / `Sec-Fetch-Site`，Bearer 域调用会话前必须剥离 `Cookie`。
+2. **双数据库账号**：`DATABASE_MIGRATE_URL` 为表 Owner 仅给迁移任务，`DATABASE_URL` 必须 `NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限。
+3. **迁移不随启动**：禁止 `server.ts` 启动时自动迁移，发布前独立执行迁移；演进走 Expand → Contract，生产迁移前强制快照 + PITR。
+4. **认证表永不开租户 RLS**：`user` / `session` / `account` / `verification` / `passkey` / `two_factor` 全局唯一。
+5. **日志与供应链**：安全日志外发只在事务提交后投递、归档成功后才删库；依赖走 `catalog:` + `trustPolicy: no-downgrade` + `blockExoticSubdeps`，提交前 `gitleaks` 扫描。
+
+## Rust + WASM 逃生舱
+
+`libs/watermark-wasm` 是"TypeScript 为主、Rust 兜底"的现成示范：服务端把 `payloadId` 编码渲染成 256×256 屏幕水印图块，由 Rust 编译为 `wasm32-unknown-unknown`（仓库内 `wasm/veilmark_screen.wasm` 可直接随 API 部署），并提供原生 CLI 做离线截图解码与基准验收。适用范围是纯计算型热点（图像渲染、编解码、加解密），**不要**把它当成权限判定或密钥托管等安全边界使用。
+
+## 相关章节
+
+<Cards>
+  <Card title="架构总览" href="/docs/architecture" description="FCIS 分层、契约与注册表" />
+  <Card title="多租户" href="/docs/multi-tenant" description="PG RLS 原语与开启路径" />
+  <Card title="生产部署" href="/docs/deployment" description="环境变量与镜像发布" />
+  <Card title="开源与许可" href="/docs/open-source" description="MIT 协议与第三方材料" />
+</Cards>

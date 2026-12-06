@@ -1,0 +1,98 @@
+import { removeStoredValue, setStoredValue } from '@/lib/storage'
+import { adminTableFeatures, useTable } from '@/lib/table'
+import {
+  DEFAULT_PREFERENCES,
+  isOptionalTableColumn,
+  readTableDisplayPreferences,
+  tableDisplayStorageKey,
+  type DisplayPreferences,
+  type ListTableView,
+  type TableDensity,
+} from '@/lib/table-display'
+import { useAuthStore } from '@/stores/auth-store'
+import { type RowData, type TableOptions } from '@tanstack/react-table'
+import { useState } from 'react'
+
+export interface ListTableDisplay {
+  readonly density: TableDensity
+  readonly columns: readonly { id: string; label: string; visible: boolean }[]
+  readonly canReset: boolean
+  readonly setDensity: (density: TableDensity) => void
+  readonly setColumnVisible: (id: string, visible: boolean) => void
+  readonly reset: () => void
+}
+
+export function useListTable<TData extends RowData>(
+  view: ListTableView,
+  options: Omit<TableOptions<typeof adminTableFeatures, TData>, 'features'>,
+) {
+  // 表格实例引用稳定，但列模型会随可见性状态变化。
+  'use no memo'
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const key = tableDisplayStorageKey(userId, view)
+  const [stored, setStored] = useState(() => ({
+    key,
+    preferences: readTableDisplayPreferences(key),
+  }))
+  let preferences = stored.preferences
+  if (stored.key !== key) {
+    // 会话切换时同步切到新账户的视图，避免旧设置出现在首帧。
+    preferences = readTableDisplayPreferences(key)
+    setStored({ key, preferences })
+  }
+
+  const configurableIds = new Set(
+    options.columns.flatMap((column) => {
+      const id = column.id ?? ('accessorKey' in column ? String(column.accessorKey) : '')
+      return isOptionalTableColumn(view, id) &&
+        column.enableHiding !== false &&
+        typeof column.header === 'string'
+        ? [id]
+        : []
+    }),
+  )
+  const hiddenColumns = preferences.hiddenColumns.filter((id) => configurableIds.has(id))
+  const table = useTable({
+    ...options,
+    features: adminTableFeatures,
+    state: {
+      ...options.state,
+      columnVisibility: {
+        ...options.state?.columnVisibility,
+        ...Object.fromEntries(hiddenColumns.map((id) => [id, false])),
+      },
+    },
+  })
+
+  function save(next: DisplayPreferences) {
+    setStored({ key, preferences: next })
+    if (key) {
+      if (next.density === 'standard' && next.hiddenColumns.length === 0) {
+        removeStoredValue(key)
+      } else {
+        setStoredValue(key, JSON.stringify(next))
+      }
+    }
+  }
+
+  const display: ListTableDisplay = {
+    density: preferences.density,
+    columns: table.getAllLeafColumns().flatMap((column) => {
+      const label = column.columnDef.header
+      return configurableIds.has(column.id) && typeof label === 'string'
+        ? [{ id: column.id, label, visible: column.getIsVisible() }]
+        : []
+    }),
+    canReset: preferences.density !== 'standard' || hiddenColumns.length > 0,
+    setDensity: (density) => save({ density, hiddenColumns }),
+    setColumnVisible: (id, visible) =>
+      save({
+        density: preferences.density,
+        hiddenColumns: visible
+          ? hiddenColumns.filter((hidden) => hidden !== id)
+          : [...hiddenColumns, id],
+      }),
+    reset: () => save(DEFAULT_PREFERENCES),
+  }
+  return { table, display }
+}

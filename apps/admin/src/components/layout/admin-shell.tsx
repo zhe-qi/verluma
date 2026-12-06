@@ -51,8 +51,8 @@ export function AdminShell({ children }: AdminShellProps) {
       className={cn(
         'flex min-h-svh w-full flex-col',
         isInset && 'md:bg-sidebar',
-        // 卡片滚动模式锁死最外层视口高度，内层弹性列自动扣除通顶顶栏与内嵌边距，不出现外层多余滚动条
-        'has-[[data-active-route]_[data-layout=fixed]]:h-svh has-[[data-active-route]_[data-layout=fixed]]:overflow-hidden',
+        // 窄屏时外层也是弹性列，限制最大高度才能让表格滚动区收缩，底栏留在视口内。
+        'has-[[data-active-route]_[data-layout=fixed]]:h-svh has-[[data-active-route]_[data-layout=fixed]]:max-h-svh has-[[data-active-route]_[data-layout=fixed]]:overflow-hidden',
       )}
     >
       <SkipToMain />

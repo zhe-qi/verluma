@@ -1,0 +1,63 @@
+---
+title: AGENTS.md 完全指南：如何为 AI 编码助手编写克制的项目简报
+description: 结合 Matt Pocock 的《A Complete Guide To AGENTS.md》，探讨为何项目根目录的 AGENTS.md 必须保持精简、坚持渐进式披露，以及 Verluma 如何将其控制在一个硬性行数预算内。
+---
+
+> **原文来源**
+> - **作者**：Matt Pocock（[AI Hero](https://www.aihero.dev) / [Total TypeScript](https://www.totaltypescript.com) 创始人）
+> - **原文标题**：*A Complete Guide To AGENTS.md*
+> - **原文链接**：[https://www.aihero.dev/a-complete-guide-to-agents-md](https://www.aihero.dev/a-complete-guide-to-agents-md)
+> - **整理说明**：本文基于 Matt Pocock 的原文核心观点进行中文编译与工程化解读，并结合 **Verluma** 仓库的 `AGENTS.md` 实践补充对照说明。
+
+---
+
+## 为什么你的 `AGENTS.md` 正在变质？
+
+在 AI 辅助开发普及之后，许多团队会在仓库根目录放一份 `AGENTS.md`（或通过软链接兼容 `CLAUDE.md`），希望它能充当 AI 编码助手的「项目说明书」。
+
+但 Matt Pocock 在实践中观察到一个高频反模式：每当 Agent 犯一次错，开发者就往 `AGENTS.md` 里追加一条规则。几个月后，这个文件膨胀成一团无人维护的「大泥球（Ball of Mud）」——里面堆满了过时的目录树、基础语法教学和互相矛盾的偏好。
+
+结果适得其反：**上下文越臃肿，Agent 越容易分心，指令遵循率反而下降，而且每一轮对话都在白白燃烧 Token。**
+
+---
+
+## 核心原则一：管理「指令预算（Instruction Budget）」
+
+`AGENTS.md` 与普通文档最大的区别在于：**它会在每次会话开始时被无条件加载进上下文窗口**。
+
+Matt Pocock 提出了一个非常直观的权衡模型——**「双重负载（Two Loads）」**：
+
+1. **上下文负载（Context Load）**：每次请求都要支付的 Token 成本与注意力稀释成本。
+2. **认知负载（Cognitive Load）**：人类开发者记住「哪份文档放在哪里」的成本。
+
+因此，写进 `AGENTS.md` 的每一行都必须经过严格筛选：**只放模型无法从代码本身直接推导出来的硬约束与事实**。例如：
+
+- 仓库强制使用的包管理器（如 `pnpm`）与关键检查命令；
+- 不可触碰的目录或受保护文件（如禁止擅自修改生成文件、配置文件）；
+- 架构级红线（静态工具抓不到、但一旦违背就会破坏一致性的规则）。
+
+相反，基础的代码风格教程、显而易见的目录结构、通用的语言特性，都应该**能删则删**。
+
+---
+
+## 核心原则二：渐进式披露（Progressive Disclosure）
+
+不要把整本手册塞进 `AGENTS.md`，而是采用**渐进式披露**：
+
+- 根目录 `AGENTS.md` 只保留高频必读的架构地图与红线；
+- 垂直场景的操作手册（如新建后端切片、数据库迁移、新增管理台 CRUD 页面）拆分成按需读取的 **Skills**（`.agents/skills/*/SKILL.md`）或专题文档（`docs/*.md`）；
+- 只有当 Agent 确实要执行对应任务时，才去加载那份细节文档。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 仓库正是按照这一思路来组织 Agent 上下文的：
+
+1. **硬性行数预算**：根目录 `AGENTS.md` 明确规定死守 **< 150 行**，超出即拆分。
+2. **工具能抓的不写进文档**：凡是 `oxlint`、`tsc`、`knip` 或单测能机械拦截的规范（包括自定义 `verluma/*` lint 规则），都不在 `AGENTS.md` 中重复赘述。
+3. **按需加载的 Skill 体系**：将后端垂直切片（`new-vertical-slice`）、安全迁移（`safe-db-migration`）、权限策略（`cedar-policy`）、对抗式审查（`adversarial-review`）等长流程沉淀在 `.agents/skills/` 中，真正做到「平时零上下文开销，用时精确加载」。
+
+---
+
+> **延伸阅读**：[原文链接 — A Complete Guide To AGENTS.md (aihero.dev)](https://www.aihero.dev/a-complete-guide-to-agents-md)

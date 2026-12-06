@@ -2,6 +2,54 @@ import { expect, test } from '@playwright/test'
 
 import { installMockApi } from './fixtures/mock-api'
 
+test('列表搜索合并连续输入，中文选字后查询，回车与清空立即生效', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '用模拟接口核对关键词请求')
+  await installMockApi(page)
+  const keywords: (string | undefined)[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/rpc/admin/dicts/list') {
+      const { json } = request.postDataJSON() as { json: { keyword?: string } }
+      keywords.push(json.keyword)
+    }
+  })
+  await page.goto('/system/dicts')
+  await expect(page.getByRole('row').nth(1)).toBeVisible()
+  const search = page.getByPlaceholder('搜索字典编码或名称...')
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
+  keywords.length = 0
+
+  await search.fill('rec')
+  await page.clock.runFor(150)
+  await search.fill('record')
+  await expect(search).toHaveValue('record')
+  await page.clock.runFor(150)
+  expect(keywords).toEqual([])
+  await page.clock.runFor(110)
+  await expect.poll(() => keywords).toEqual(['record'])
+
+  await search.dispatchEvent('compositionstart')
+  await search.fill('zhuangtai')
+  await search.press('Enter')
+  await page.clock.runFor(500)
+  expect(keywords).toEqual(['record'])
+  await search.fill('状态')
+  await search.dispatchEvent('compositionend', { data: '状态' })
+  await page.clock.runFor(260)
+  await expect.poll(() => keywords).toEqual(['record', '状态'])
+
+  await search.fill('status')
+  await search.press('Enter')
+  await page.clock.runFor(1)
+  await expect.poll(() => keywords).toEqual(['record', '状态', 'status'])
+  await search.fill('pending')
+  await page.getByRole('button', { name: '清空搜索' }).click()
+  await page.clock.runFor(1)
+  await expect.poll(() => keywords).toEqual(['record', '状态', 'status', undefined])
+  await page.clock.runFor(300)
+  expect(keywords).toEqual(['record', '状态', 'status', undefined])
+})
+
 test('窄屏分页将统计与每页条数放在同一行，只在有多页时提供翻页', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用受控的分页响应验证窄屏布局')
   await page.setViewportSize({ width: 320, height: 720 })
@@ -63,6 +111,9 @@ test('窄屏分页将统计与每页条数放在同一行，只在有多页时�
   await page.getByRole('option', { name: '50' }).click()
   await expect(pageSize).toHaveText('50')
   await expect(pagination).toBeHidden()
+  await pageSize.press('Enter')
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['10', '20', '50', '100'])
+  await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Open TanStack Router Devtools' })).toBeHidden()
 })
 

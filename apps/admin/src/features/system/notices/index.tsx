@@ -17,12 +17,13 @@ import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -345,7 +346,7 @@ export function NoticesPage() {
     },
   ]
 
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('notices', { data: items, columns })
 
   const isActionPending =
     publishMutation.isPending || revokeMutation.isPending || removeMutation.isPending
@@ -354,6 +355,7 @@ export function NoticesPage() {
   return (
     <>
       <ListPageShell
+        tableDisplay={display}
         actions={
           <Can permission="notice:write">
             <Button onClick={openCreateDialog}>

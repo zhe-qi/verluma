@@ -87,7 +87,11 @@ function isProjectFile(file) {
   if (!/^(apps|libs|scripts|docs|docker|\.agents\/skills)\//.test(file)) {
     return false
   }
-  if (file.startsWith('scripts/template/') || file.startsWith('scripts/temp/')) {
+  if (
+    file.startsWith('scripts/template/') ||
+    file.startsWith('scripts/temp/') ||
+    file.startsWith('apps/docs/')
+  ) {
     return false
   }
   if (

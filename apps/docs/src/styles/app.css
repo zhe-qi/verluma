@@ -1,0 +1,264 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+html {
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}
+
+/* ============================================================================
+ * Verluma Docs Homepage — Scoped Design Tokens & GPU-Friendly Effects
+ * 仅作用于首页 .verluma-home 容器，确保不污染 /docs/* 文档页样式。
+ * 如需微调主色调、聚光强度或背景密度，直接修改下方自定义属性即可。
+ * ============================================================================ */
+.verluma-home {
+  /* 品牌主色：源自 /logo-mark.png 冰川青与信号青绿 */
+  --vl-accent: #0284c7;
+  --vl-accent-2: #0d9488;
+  --vl-accent-rgb: 2, 132, 199;
+  --vl-accent-2-rgb: 13, 148, 136;
+  --vl-accent-soft: rgba(2, 132, 199, 0.08);
+  --vl-accent-border: rgba(2, 132, 199, 0.24);
+  --vl-surface: color-mix(in oklab, var(--color-fd-card) 86%, var(--color-fd-background));
+  --vl-surface-strong: var(--color-fd-card);
+  --vl-code-bg: #fafafa;
+  --vl-code-header: #f4f5f7;
+  --vl-hairline: rgba(15, 23, 42, 0.068);
+  --vl-crosshair: rgba(2, 132, 199, 0.2);
+  --vl-spotlight-alpha: 0.11;
+  --vl-pulse-opacity: 0.72;
+}
+
+.dark .verluma-home {
+  --vl-accent: #38bdf8;
+  --vl-accent-2: #2dd4bf;
+  --vl-accent-rgb: 56, 189, 248;
+  --vl-accent-2-rgb: 45, 212, 191;
+  --vl-accent-soft: rgba(56, 189, 248, 0.11);
+  --vl-accent-border: rgba(56, 189, 248, 0.28);
+  --vl-surface: color-mix(in oklab, var(--color-fd-card) 78%, var(--color-fd-background));
+  --vl-surface-strong: color-mix(in oklab, var(--color-fd-card) 94%, #000000);
+  --vl-code-bg: #0c0e12;
+  --vl-code-header: #11141a;
+  --vl-hairline: rgba(255, 255, 255, 0.062);
+  --vl-crosshair: rgba(56, 189, 248, 0.24);
+  --vl-spotlight-alpha: 0.16;
+  --vl-pulse-opacity: 0.85;
+}
+
+/* Shiki 双主题零闪烁切换（由 CSS 变量驱动） */
+.verluma-home .vl-shiki-token {
+  color: var(--shiki-light);
+}
+
+.dark .verluma-home .vl-shiki-token {
+  color: var(--shiki-dark);
+}
+
+/* 静态精密工程网格（纯 CSS 绘制一次，零帧循环功耗） */
+.verluma-home .vl-hero-grid {
+  background-image:
+    linear-gradient(to right, var(--vl-hairline) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--vl-hairline) 1px, transparent 1px),
+    radial-gradient(circle at 0 0, var(--vl-crosshair) 1.1px, transparent 1.1px);
+  background-size:
+    48px 48px,
+    48px 48px,
+    144px 144px;
+  mask-image: radial-gradient(ellipse 88% 76% at 50% 24%, #000 38%, rgba(0, 0, 0, 0.2) 76%, transparent 100%);
+  -webkit-mask-image: radial-gradient(
+    ellipse 88% 76% at 50% 24%,
+    #000 38%,
+    rgba(0, 0, 0, 0.2) 76%,
+    transparent 100%
+  );
+}
+
+/* 纯 GPU 合成层信号脉冲（transform-only，零 CPU 重绘、零发热） */
+@keyframes vl-signal-x {
+  0% {
+    transform: translate3d(-160px, 0, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(115vw, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes vl-signal-y {
+  0% {
+    transform: translate3d(0, -140px, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 760px, 0);
+    opacity: 0;
+  }
+}
+
+.verluma-home .vl-signal-beam-x {
+  animation: vl-signal-x var(--dur, 11s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.verluma-home .vl-signal-beam-y {
+  animation: vl-signal-y var(--dur, 12s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.verluma-home [data-paused='true'] .vl-signal-beam-x,
+.verluma-home [data-paused='true'] .vl-signal-beam-y,
+.verluma-home [data-paused='true'] .vl-beam-flow,
+.verluma-home [data-paused='true'] .vl-beam-flow-fast {
+  animation-play-state: paused !important;
+}
+
+/* 区块间连贯渐隐发丝分割线（取代割裂的通栏硬边框） */
+.verluma-home .vl-section-seam {
+  height: 1px;
+  width: 100%;
+  max-width: 72rem;
+  margin-inline: auto;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--color-fd-border) 22%,
+    rgba(var(--vl-accent-rgb), 0.28) 50%,
+    var(--color-fd-border) 78%,
+    transparent 100%
+  );
+  opacity: 0.72;
+}
+
+/* 鼠标微距聚光边框卡片 */
+.verluma-home .vl-spotlight-card {
+  position: relative;
+  isolation: isolate;
+  background: var(--vl-surface);
+  transition:
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.verluma-home .vl-spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: radial-gradient(
+    360px circle at var(--mx, -400px) var(--my, -400px),
+    rgba(var(--vl-accent-rgb), 0.52),
+    rgba(var(--vl-accent-2-rgb), 0.2) 38%,
+    transparent 70%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+  z-index: 2;
+}
+
+.verluma-home .vl-spotlight-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    400px circle at var(--mx, -400px) var(--my, -400px),
+    rgba(var(--vl-accent-rgb), var(--vl-spotlight-alpha)),
+    transparent 65%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+  z-index: 0;
+}
+
+.verluma-home .vl-spotlight-card:hover::before,
+.verluma-home .vl-spotlight-card:hover::after {
+  opacity: 1;
+}
+
+/* 信号脉冲沿 SVG 路径流动（舒缓节奏） */
+@keyframes vl-beam-dash {
+  from {
+    stroke-dashoffset: 140;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.verluma-home .vl-beam-flow {
+  stroke-dasharray: 22 118;
+  animation: vl-beam-dash 3.4s linear infinite;
+}
+
+.verluma-home .vl-beam-flow-fast {
+  stroke-dasharray: 18 102;
+  animation: vl-beam-dash 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .verluma-home .vl-beam-flow,
+  .verluma-home .vl-beam-flow-fast,
+  .verluma-home .vl-signal-beam-x,
+  .verluma-home .vl-signal-beam-y {
+    animation: none !important;
+  }
+
+  .verluma-home .vl-signal-beam-x,
+  .verluma-home .vl-signal-beam-y {
+    display: none;
+  }
+}
+
+/* 细滚动条美化（仅作用于首页代码块与面板内部滚动） */
+.verluma-home .vl-scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--vl-accent-rgb), 0.24) transparent;
+}
+
+.verluma-home .vl-scroll-thin::-webkit-scrollbar {
+  height: 5px;
+  width: 5px;
+}
+
+.verluma-home .vl-scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.verluma-home .vl-scroll-thin::-webkit-scrollbar-thumb {
+  background: rgba(var(--vl-accent-rgb), 0.26);
+  border-radius: 9999px;
+}

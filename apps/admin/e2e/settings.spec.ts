@@ -642,7 +642,6 @@ test('快捷搜索用方向键跨过可见区域时会完整滚出高亮项', as
   const list = page.getByRole('dialog', { name: '快捷搜索' }).getByRole('listbox')
   const options = list.getByRole('option')
   await expect(options.last()).not.toBeInViewport()
-  await page.keyboard.press('Home')
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')
   const count = await options.count()
 
@@ -661,11 +660,19 @@ test('快捷搜索用方向键跨过可见区域时会完整滚出高亮项', as
 })
 
 test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
   await installMockApi(page)
   await page.goto('/system/dicts')
   const palette = page.getByRole('dialog', { name: '快捷搜索' })
   await expect(page.locator('[data-slot="admin-shell"]')).toBeVisible()
+  const activeMenuLink = page.locator(
+    '[data-sidebar="sidebar"] a[href="/system/dicts"][data-active]',
+  )
+  function highlightColors(element: Element) {
+    const { backgroundColor, color } = getComputedStyle(element)
+    return [backgroundColor, color]
+  }
+  const lightHighlight = await activeMenuLink.evaluate(highlightColors)
   const trigger = page.getByRole('button', { name: '快捷指令和快捷搜索', exact: true })
   await expect(trigger).toHaveAttribute('title', '快捷指令和快捷搜索')
   await expect(trigger.locator('kbd')).toHaveText(/^(⌘K|Ctrl\+K)$/)
@@ -686,19 +693,6 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   await settings.getByRole('button', { name: '磨砂玻璃', exact: true }).click()
   await expect(settings).toHaveAttribute('data-settings-style', 'frosted')
   const glass = await settings.evaluate((el) => getComputedStyle(el).backdropFilter)
-  function highlightStyle(element: Element) {
-    const style = getComputedStyle(element)
-    return [
-      style.backgroundImage,
-      style.borderTopColor,
-      style.borderTopWidth,
-      style.boxShadow,
-      style.borderRadius,
-    ]
-  }
-  const highlight = await settings
-    .getByRole('button', { name: '界面外观', exact: true })
-    .evaluate(highlightStyle)
   await page.keyboard.press('Escape')
   await expect(settings).toBeHidden()
   await page.keyboard.press('Control+f')
@@ -706,13 +700,13 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   expect(glass).toContain('blur(')
   await expect(palette).toHaveCSS('backdrop-filter', glass)
   const options = palette.getByRole('option')
-  await options.first().hover()
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')
-  await expect.poll(() => options.first().evaluate(highlightStyle)).toEqual(highlight)
+  await expect.poll(() => options.first().evaluate(highlightColors)).toEqual(lightHighlight)
+  await expect(options.first()).toHaveCSS('background-image', 'none')
   await page.keyboard.press('ArrowDown')
   await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
-  await expect.poll(() => options.nth(1).evaluate(highlightStyle)).toEqual(highlight)
-  await expect(options.first()).toHaveCSS('box-shadow', 'none')
+  await expect.poll(() => options.nth(1).evaluate(highlightColors)).toEqual(lightHighlight)
+  await expect(options.first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await page.keyboard.press('Escape')
   await expect(palette).toBeHidden()
 
@@ -720,9 +714,11 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   await settings.getByRole('button', { name: '经典 shadcn', exact: true }).click()
   await page.keyboard.press('Escape')
   await expect(settings).toBeHidden()
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+  const darkHighlight = await activeMenuLink.evaluate(highlightColors)
   await page.keyboard.press('Meta+k')
   await expect(palette).toHaveCSS('backdrop-filter', 'none')
-  await options.first().hover()
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')
-  await expect(options.first()).toHaveCSS('background-image', 'none')
+  await expect.poll(() => options.first().evaluate(highlightColors)).toEqual(darkHighlight)
 })

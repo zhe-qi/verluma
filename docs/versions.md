@@ -27,7 +27,7 @@
 
 | 包线                                                                                                    | 版本            | 约束                             |
 | :------------------------------------------------------------------------------------------------------ | :-------------- | :------------------------------- |
-| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.0-beta.53` | 前后端经 `catalog:` 锁定同一版本 |
+| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.0-beta.54` | 前后端经 `catalog:` 锁定同一版本 |
 | `drizzle-orm` / `drizzle-kit`                                                                           | `1.0.0-rc.6`    | 严禁与 `0.45.x` 混用             |
 
 ## `0.x` 依赖单文件隔离边界

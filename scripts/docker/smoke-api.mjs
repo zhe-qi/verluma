@@ -169,8 +169,6 @@ async function main() {
       '-e',
       `DATABASE_URL=postgres://postgres:postgres@${postgres}:5432/verluma`,
       '-e',
-      `DATABASE_MIGRATE_URL=postgres://postgres:postgres@${postgres}:5432/verluma`,
-      '-e',
       `REDIS_URL=redis://${redis}:6379/0`,
       '-e',
       `BETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}`,

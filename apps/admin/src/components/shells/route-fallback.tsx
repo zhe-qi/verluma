@@ -6,6 +6,8 @@ import {
   TableLoadingIndicator,
   type ListPaginationState,
 } from '@/components/shells/list-page-shell'
+import { ListTableDisplayPlaceholder } from '@/components/shells/list-table-display'
+import { ResponsiveListToolbar } from '@/components/shells/responsive-list-toolbar'
 import {
   resolveListRouteShell,
   type ListRouteShellConfig,
@@ -34,6 +36,12 @@ import {
   RuntimeMetricsSkeleton,
   RuntimeRefreshControls,
 } from '@/features/system/ops-monitor/ops-skeleton'
+import {
+  isOptionalTableColumn,
+  readTableDisplayPreferences,
+  tableDensityStyles,
+  tableDisplayStorageKey,
+} from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -59,24 +67,55 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
   const { tableScrollMode } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
   const currentUser = useAuthStore((state) => state.auth.user)
+  const display = readTableDisplayPreferences(
+    tableDisplayStorageKey(currentUser?.id, config.tableView),
+  )
 
   const visibleActions = (config.actions ?? []).filter((action) =>
     evaluateUserPermission(currentUser, action.permission),
   )
-  const visibleColumns = config.columns.filter((col) =>
-    evaluateUserPermission(currentUser, col.permission),
+  const visibleColumns = config.columns.filter(
+    (col) =>
+      evaluateUserPermission(currentUser, col.permission) &&
+      !(isOptionalTableColumn(config.tableView, col.id) && display.hiddenColumns.includes(col.id)),
   )
   const visibleTabs = config.segmented
     ? config.segmented.tabs.filter((tab) => evaluateUserPermission(currentUser, tab.permission))
     : []
 
-  const hasFilters = Boolean(
-    visibleTabs.length > 0 ||
-    config.search ||
-    (config.selects && config.selects.length > 0) ||
-    config.hasFilterPanel,
-  )
-  const hasToolbar = hasFilters || visibleActions.length > 0
+  const displayControl = <ListTableDisplayPlaceholder />
+  const search = config.search ? (
+    <TableSearchInput
+      value=""
+      onChange={NOOP}
+      placeholder={config.search.placeholder()}
+      className={config.search.className}
+    />
+  ) : null
+  const filterControl = config.hasFilterPanel ? (
+    <Button type="button" variant="outline" title={m.filter_open_advanced()}>
+      <ListFilter className="size-4" />
+      <span className="@max-[20rem]/list-controls:sr-only">{m.filter_label()}</span>
+    </Button>
+  ) : null
+  const secondaryAction = visibleActions.find((action) => action.canOverflow)
+  const actions = visibleActions
+    .filter((action) => !action.canOverflow)
+    .map((action) => {
+      const Icon = action.icon
+      return (
+        <Button
+          key={action.key}
+          type="button"
+          variant={action.variant}
+          size={action.size}
+          aria-label={action.ariaLabel?.()}
+        >
+          <Icon className={action.iconClassName} />
+          {action.label?.()}
+        </Button>
+      )
+    })
 
   return (
     <Main
@@ -92,14 +131,26 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
           isCardScroll && 'flex min-h-0 flex-1 flex-col',
         )}
       >
-        {hasToolbar ? (
-          <div
-            inert
-            className={cn(
-              'pointer-events-none flex flex-col gap-3 px-4 py-3 select-none',
-              isCardScroll && 'shrink-0',
-            )}
-          >
+        <div
+          inert
+          className={cn(
+            'pointer-events-none flex flex-col gap-3 px-4 py-3 select-none',
+            isCardScroll && 'shrink-0',
+          )}
+        >
+          {config.responsiveToolbar ? (
+            <ResponsiveListToolbar
+              search={search}
+              filters={filterControl}
+              display={displayControl}
+              actions={actions.length > 0 ? actions : null}
+              secondaryAction={
+                secondaryAction?.label
+                  ? { label: secondaryAction.label(), icon: secondaryAction.icon, onClick: NOOP }
+                  : undefined
+              }
+            />
+          ) : (
             <div className="list-toolbar">
               <div className="list-toolbar-filters">
                 {config.segmented && visibleTabs.length > 0 ? (
@@ -136,14 +187,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
                   </div>
                 ) : null}
 
-                {config.search ? (
-                  <TableSearchInput
-                    value=""
-                    onChange={NOOP}
-                    placeholder={config.search.placeholder()}
-                    className={config.search.className}
-                  />
-                ) : null}
+                {search}
 
                 {config.selects?.map((select) => (
                   <button
@@ -161,48 +205,27 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
                   </button>
                 ))}
 
-                {config.hasFilterPanel ? (
-                  <Button type="button" variant="outline" title={m.filter_open_advanced()}>
-                    <ListFilter className="size-4" />
-                    {m.filter_label()}
-                  </Button>
-                ) : null}
+                {filterControl}
               </div>
 
-              {visibleActions.length > 0 ? (
-                <div className="list-toolbar-actions">
-                  {visibleActions.map((action) => {
-                    const Icon = action.icon
-                    return (
-                      <Button
-                        key={action.key}
-                        type="button"
-                        variant={action.variant}
-                        size={action.size}
-                        aria-label={action.ariaLabel?.()}
-                      >
-                        <Icon className={action.iconClassName} />
-                        {action.label ? action.label() : null}
-                      </Button>
-                    )
-                  })}
-                </div>
-              ) : null}
+              <div className="list-toolbar-actions">
+                {displayControl}
+                {actions}
+              </div>
             </div>
-          </div>
-        ) : null}
-
-        <div
-          className={cn(
-            hasToolbar && 'border-border border-t',
-            isCardScroll && 'min-h-0 flex-1 overflow-auto',
           )}
+        </div>
+        <div
+          className={cn('border-border border-t', isCardScroll && 'min-h-0 flex-1 overflow-auto')}
         >
-          <Table>
+          <Table data-density={display.density}>
             <TableHeader>
               <TableRow>
                 {visibleColumns.map((col) => (
-                  <TableHead key={col.id} className={col.className}>
+                  <TableHead
+                    key={col.id}
+                    className={cn(tableDensityStyles[display.density].head, col.className)}
+                  >
                     {col.kind === 'checkbox' ? (
                       <Checkbox disabled aria-label={col.label?.()} />
                     ) : (

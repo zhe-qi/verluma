@@ -24,13 +24,14 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDictName } from '@/lib/preset-labels'
 import { RECORD_STATUS_LABELS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -170,12 +171,13 @@ export function ExampleCrudPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('example', { data: items, columns })
 
   return (
     <ExampleWatermark>
       <div className="flex min-h-0 flex-1 flex-col">
         <ListPageShell
+          tableDisplay={display}
           actions={
             <Can permission="dict:write">
               <Button onClick={() => setCreateOpen(true)} data-testid="example-create-btn">

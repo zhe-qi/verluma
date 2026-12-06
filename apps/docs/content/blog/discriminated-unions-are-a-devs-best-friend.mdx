@@ -1,0 +1,63 @@
+---
+title: 判别联合类型（Discriminated Unions）是开发者的最佳拍档
+description: 解读 Matt Pocock 的《Discriminated Unions Are A Dev's Best Friend》，告别「可选属性大杂烩」，用穷尽匹配消除不可能状态。
+---
+
+> **原文来源**
+> - **作者**：Matt Pocock（[Total TypeScript](https://www.totaltypescript.com) / [AI Hero](https://www.aihero.dev) 创始人）
+> - **原文标题**：*Discriminated Unions Are A Dev's Best Friend*
+> - **原文链接**：[https://www.totaltypescript.com/discriminated-unions-are-a-devs-best-friend](https://www.totaltypescript.com/discriminated-unions-are-a-devs-best-friend)
+> - **整理说明**：本文基于 Matt Pocock 的原文观点进行中文编译与工程化解读，并结合 **Verluma** 的 FCIS 语义化联合类型规范补充说明。
+
+---
+
+## 反模式：「可选属性大杂烩（Bag of Optionals）」
+
+在建模请求状态或业务结果时，很多人习惯写出下面这样的接口：
+
+```ts
+interface FetchState<T> {
+  status: 'loading' | 'success' | 'error';
+  data?: T;
+  error?: Error;
+}
+```
+
+看起来很简洁，但这种写法允许了大量**不可能状态（Impossible States）**的存在：
+
+- `status` 是 `'loading'`，但 `error` 却有值；
+- `status` 是 `'success'`，但 `data` 却是 `undefined`。
+
+于是，消费端不得不到处写 `if (state.data)` 或非空断言 `!`，不仅心智负担重，还极易在需求变更时漏掉边界分支。
+
+---
+
+## 正解：用判别联合类型把数据绑定到状态上
+
+Matt Pocock 建议用共享字面量判别字段（Discriminant）把每个合法状态拆成独立分支：
+
+```ts
+type FetchState<T> =
+  | { status: 'loading' }
+  | { status: 'success'; data: T }
+  | { status: 'error'; error: Error };
+```
+
+这样做的威力在于：
+
+1. **让非法状态无法通过编译**：处于 `'success'` 分支时必然有 `data`，处于 `'loading'` 分支时绝不可能误读 `error`。
+2. **自动类型收窄**：一旦通过 `switch` 或 `match` 判定了 `status`，TypeScript 会自动把对应分支的专属字段暴露给你，完全不需要手写类型断言。
+3. **配合穷尽检查防遗漏**：新增一种状态分支时，编译器或穷尽匹配工具会立刻指出所有未处理的地方，避免静默落入默认成功路径。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 将判别联合类型与穷尽匹配作为核心架构纪律写进了工程规范与 Lint 门禁中：
+
+- **语义化 DU 返回值**：`repo.ts` 与 `logic.ts` 面对有限结果集时（如 `deleted | missing | has_children | has_members`），统一返回语义化判别联合类型，拒绝用 `boolean` 或一堆可选字段糊弄过去。
+- **强制 `.exhaustive()` 收口**：在 `logic.ts` 的多分支决策与 `service.ts` 映射 `ERROR_CATALOG` 时，统一使用 `ts-pattern` 的 `match(...).with(...).exhaustive()`，严禁对同一判别字段写连续 `if` 瀑布（由 `verluma/no-discriminant-if-chain` 自动拦截），从根本上杜绝「漏判分支导致静默成功」的隐患。
+
+---
+
+> **延伸阅读**：[原文链接 — Discriminated Unions Are A Dev's Best Friend (totaltypescript.com)](https://www.totaltypescript.com/discriminated-unions-are-a-devs-best-friend)

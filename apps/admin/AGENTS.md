@@ -14,8 +14,9 @@
 - **错误与表单回填**：表单提交与异步操作失败统一调用 `applyServerError(err, form?)`，自动将后端 `400/422` `issues` 回填到 `TanStack Form` 字段，覆盖 `413/503/504`，并在 Toast 中提供一键复制 `traceId`。
 - **界面与美学骨架**：
   - 优先复用 3 套透明骨架：`ListPageShell`、`DetailDrawerShell`、`DashboardShell`。列表查询状态用 `getListQueryState(query, itemCount)`；关键词筛选与分页联动时用 `useKeywordPagination()`，跨页勾选用 `updateSelectedIds`。
+  - 新增页面按 [管理台 CRUD Skill](../../.agents/skills/admin-crud-page/SKILL.md) 接入路由与加载骨架。列表用 `useListTable` 提供显示设置，真实列表和路由骨架使用同一个表格视图键。
   - 严禁硬编码 `#hex` 颜色，统一使用 [theme.css](src/styles/theme.css) 的 OKLCH 语义令牌。
   - 数字、金额、ID 与时间统一使用 `tabular-nums` 与 [formatDateTime](src/lib/format-date.ts)。
-  - 管理台通过 Paraglide JS v2 输出静态界面文案。在 `messages/zh-CN.json` 维护简体中文原文，在 `messages/en.json` 同步英文与同名参数。接口返回的预置名称和契约默认错误按稳定键与原文匹配翻译，编辑表单、用户自定义内容和原始诊断保留原值。
+  - 管理台通过 Paraglide JS v3 输出静态界面文案。在 `messages/zh-CN.json` 维护简体中文原文，在 `messages/en.json` 同步英文与同名参数。接口返回的预置名称和契约默认错误按稳定键与原文匹配翻译，编辑表单、用户自定义内容和原始诊断保留原值。
   - 浮层（Dialog / Sheet / AlertDialog）一律 `initialFocus={false}`，禁止 `autoFocus`，不得在打开时默认聚焦输入框；由 `verluma/no-default-focus` 机械拦截。
 - **黄金样板**：新增业务模块优先参考 [src/features/_example/index.tsx](src/features/_example/index.tsx) 与 [src/features/system/audit-logs/index.tsx](src/features/system/audit-logs/index.tsx)。

@@ -62,20 +62,11 @@ function OverviewMetric({
 export function CacheSection() {
   const queryClient = useQueryClient()
   const [namespace, setNamespace] = useState<OpsCacheNamespace>('authz:')
-  const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
   const [cursorStack, setCursorStack] = useState<string[]>([])
   const [invalidateOpen, setInvalidateOpen] = useState(false)
   const [purgeOpen, setPurgeOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<OpsCacheKeyItem | null>(null)
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setKeyword(keywordInput.trim())
-      setCursorStack([])
-    }, 300)
-    return () => window.clearTimeout(timer)
-  }, [keywordInput])
 
   const cursor = cursorStack[cursorStack.length - 1] ?? '0'
 
@@ -87,7 +78,7 @@ export function CacheSection() {
     ...orpc.ops.listCacheKeys.queryOptions({
       input: {
         namespace,
-        keyword: namespace !== 'captcha:' && keyword.length > 0 ? keyword : undefined,
+        keyword: namespace !== 'captcha:' ? keyword.trim() || undefined : undefined,
         cursor,
         limit: 30,
       },
@@ -154,7 +145,7 @@ export function CacheSection() {
   }
 
   function changeKeyword(nextKeyword: string) {
-    setKeywordInput(nextKeyword)
+    setKeyword(nextKeyword)
     setCursorStack([])
   }
 
@@ -276,7 +267,7 @@ export function CacheSection() {
             />
             {namespace !== 'captcha:' && (
               <TableSearchInput
-                value={keywordInput}
+                value={keyword}
                 onChange={changeKeyword}
                 placeholder={m.ops_cache_search_placeholder()}
                 className="w-56"

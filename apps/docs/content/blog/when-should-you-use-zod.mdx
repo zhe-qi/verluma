@@ -1,0 +1,49 @@
+---
+title: 什么时候该用 Zod？用「信任边界」划清运行时校验与编译期类型
+description: 编译解读 Matt Pocock 的《When Should You Use Zod?》，厘清内部可信代码与外部不可信边界的划分标准，对应 Verluma 的契约先行设计。
+---
+
+> **原文来源**
+> - **作者**：Matt Pocock（[Total TypeScript](https://www.totaltypescript.com) / [AI Hero](https://www.aihero.dev) 创始人）
+> - **原文标题**：*When Should You Use Zod?*
+> - **原文链接**：[https://www.totaltypescript.com/when-should-you-use-zod](https://www.totaltypescript.com/when-should-you-use-zod)
+> - **整理说明**：本文基于 Matt Pocock 的原文观点进行中文编译与工程化解读，并结合 **Verluma** 的 Zod v4 契约体系补充说明。
+
+---
+
+## TypeScript 的盲区：类型会在运行时消失
+
+TypeScript 只能在编译期提供静态保护。一旦代码编译成 JavaScript 运行起来，所有 `interface` 和 `type` 都会被擦除。
+
+因此，很多团队在引入 Zod 后容易走两个极端：要么完全不用，裸奔接收外部 JSON；要么在内部函数之间也层层 `parse`，带来不必要的性能损耗和心智负担。
+
+Matt Pocock 在《When Should You Use Zod?》中给出了一个非常清晰的判断法则——**看你有多信任你的输入源**：
+
+### 1. 完全不可信的输入：必须用 Zod
+
+凡是跨越系统外部边界的数据，都应当在入口处用 Zod 校验：
+
+- **公开 API 与 Webhook**：请求体（Body）、查询参数（Query）、路径参数与请求头；
+- **用户表单与浏览器存储**：用户随时可能绕过前端校验，或篡改 `localStorage` 中的旧数据；
+- **环境变量与 CLI 参数**：启动时尽早 Fail-Fast，避免服务运行到一半才因为缺失配置崩溃。
+
+### 2. 「半可信」的外部依赖：建议用 Zod
+
+例如第三方开放 API（支付回调、OAuth 提供商、外部微服务）。哪怕对方有文档，也不代表对方不会悄悄改字段或返回异常结构。在适配层用 Zod 校验，可以在数据结构漂移的第一时间抛出明确错误，而不是把 `undefined` 泄漏到业务深处。
+
+### 3. 完全内部可信的数据：不必重复用 Zod
+
+当数据已经通过边界校验，并在你完全掌控的内部模块之间流转时，直接信任 TypeScript 的静态类型即可，无需在每个内部函数里反复 `schema.parse()`。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 将这一「信任边界」原则固化到了全仓架构中：
+
+- **单一契约真理源**：全仓统一使用 **Zod v4**，所有对外接口的输入/输出 Schema 集中定义在 `libs/contract` 的纯 JSON 契约中；
+- **边界一次校验，内部纯类型流转**：Fastify / oRPC 入站适配器与环境变量模块（`EnvService`）在边界处完成运行时解析；进入 `service.ts` 与 `logic.ts` 后，直接基于契约推导出的 TypeScript 类型与 `Data.TaggedError` 线性编排，既保证了边界安全，又保持了核心逻辑的纯粹与高性能。
+
+---
+
+> **延伸阅读**：[原文链接 — When Should You Use Zod? (totaltypescript.com)](https://www.totaltypescript.com/when-should-you-use-zod)

@@ -1,0 +1,151 @@
+---
+title: 测试、排障与 AI 协作
+description: 五层测试体系与常用命令、机械门禁清单、Wide Events 排障路径，以及仓库内置的 AI 协作工具箱。
+icon: TestTube
+---
+
+Verluma 的验证策略只有一条主线：**能交给机器判定的规则，绝不依赖人工 Review 记忆**。测试负责守住行为，lint 与门禁负责守住结构，Wide Events 负责线上兜底定位。
+
+## 五层测试与常用命令
+
+| 层                | 工具                                        | 主要目标                                    |
+| :---------------- | :------------------------------------------ | :------------------------------------------ |
+| 契约原语 / 纯函数 | Vitest + `fast-check`                       | 不变量、边界输入、往返与幂等                |
+| `logic.ts` / 契约 | Stryker + `@stryker-mutator/vitest-runner`  | 增量变异，暴露"永远通过"的弱测试            |
+| 服务与仓库        | `@effect/vitest` + PGlite + Fastify `inject` | 事务、数据范围、错误码、SQL 次数            |
+| 管理台组件        | Vitest Browser Mode + Chromium              | 交互行为与截图视觉回归                      |
+| 管理台页面        | Playwright Smoke E2E（模拟 API）            | 登录、CRUD、错误映射、403 兜底              |
+
+### 契约与纯函数：属性测试 + 增量变异
+
+```bash
+pnpm test                                            # 全量单测；指定路径零匹配即失败
+pnpm mutation                                        # 仅变异相对 HEAD 变更的目标
+pnpm mutation -- --since origin/main                 # 对比主干增量
+pnpm mutation -- --files apps/api/src/features/users/logic.ts
+pnpm mutation -- --dry-run                           # 只看会跑哪些目标
+pnpm mutation:all                                    # 全量变异
+```
+
+- 属性测试命名为 `*.property.test.ts`，与源码同目录，**仅测纯函数**（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
+- 断言写不变量（往返一致、幂等、与 `*_TRANSITIONS` 表逐对一致），**禁止复制被测实现**来当断言。
+- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.mjs` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
+- `stryker.config.mjs` 故意把 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json`，用于绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，**这行不能删**。
+- 报告查看 `reports/mutation.html`；优先消灭 **Survived**，等价变异只在测试或 `logic.ts` 局部说明，禁止全局关规则。
+
+### 后端服务与仓库：Effect 测试 + PGlite
+
+- 统一用 `@effect/vitest` 的 `it.effect`，生产实现与 `layerStub()` 直接切换，无需全局 mock。
+- 仓库层测试跑在 PGlite 上，覆盖真实 SQL 行为；入站适配器用 Fastify `inject`，不监听端口。
+- 查询成本回归参考用例：`apps/api/src/features/users/query-cost.test.ts`。
+
+### 管理台：组件视觉回归 + Smoke E2E
+
+```bash
+pnpm --filter @verluma/admin test:browser:install      # 首次安装 Chromium
+pnpm --filter @verluma/admin test:browser              # 组件与截图测试（无需起服务）
+pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更新基线
+pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
+```
+
+- 命名 `*.browser.test.{ts,tsx}`，与组件同目录；用角色与可访问名称定位，`toMatchScreenshot()` 比对稳定态。
+- `__screenshots__/` 基线按操作系统随测试提交；Linux 基线基于 Playwright 官方镜像 + Node 26，跨平台差异属预期。
+- 失败现场与 Trace 在 `apps/admin/.vitest/index.html`。
+
+### 全量门禁：本地与 CI
+
+```bash
+pnpm check      # gen:check + typecheck + lint + format:check + test + knip
+pnpm check:ci   # check + db:check-ddl + authz:validate + template:check
+```
+
+<Callout type="info" title="提交前跑哪一条？">
+日常 PR 提交前跑 `pnpm check` 即可；改动迁移、Cedar 策略或模板生成器时，本地直接跑 `pnpm check:ci`，避免 CI 才发现门禁失败。
+</Callout>
+
+## 机械门禁一览
+
+| 门禁              | 命令                                              | 拦截内容                                                       |
+| :---------------- | :------------------------------------------------ | :------------------------------------------------------------- |
+| `oxlint` 自定义   | `pnpm lint`                                       | 架构越界、异步误用、时间与并发反模式                            |
+| `knip`            | `pnpm knip`                                       | 未使用导出、幽灵依赖与失效入口                                  |
+| 注册表一致性      | `pnpm gen:check`                                  | `domains.gen.ts` / `routers.gen.ts` / `tasks.gen.ts` 漂移        |
+| DDL 审查          | `pnpm --filter @verluma/db db:check-ddl`          | Squawk 拦截破坏性 DDL，豁免需写明原因                           |
+| Cedar 策略        | `pnpm --filter @verluma/authz authz:validate`     | 权限点与 `cedar.schema.json` 漂移、策略语法错误                 |
+| 密钥扫描          | `pnpm check:secrets`                              | `gitleaks` 阻断凭据入库                                         |
+
+`verluma/*` 规则是这套门禁的核心，按坏味道归类记忆即可：
+
+- **并发与时序**：`no-unbounded-concurrency`（无界并发）、`no-bare-date` / `no-temporal-now` / `no-hardcoded-timestamp`（裸时间与占位时间戳）。
+- **边界泄漏**：`no-cross-feature-repo`（跨切片导入 `repo.ts`）、`no-sql-in-service`、`no-io-in-logic`、`no-side-effects-in-repo`、`no-require-auth-in-feature`、`require-auth-middleware-on-router`。
+- **Effect 四类幻觉**：`no-promise-ignore`、`no-try-in-effect-gen`、`no-string-cause`、`no-nested-run-promise`。
+- **业务安全**：`require-drizzle-write-where`（无 `WHERE` 的写操作）、`no-discriminant-if-chain`（判别字段 `if` 瀑布）、`no-double-assertion`、`no-empty-catch`、`prefer-row-mapper`（手抄 1:1 映射）。
+
+<Callout type="warn" title="别关规则换速度">
+遇到规则报错先改结构，而不是加 `oxlint-disable`。确需忽略时只能单行忽略并写明原因：`oxlint-disable-next-line verluma/no-empty-catch -- 原因`。
+</Callout>
+
+## Wide Events 排障与性能核验
+
+开发态每个请求 / 任务输出一条结构化宽事件，同时落盘 `.logs/dev.ndjson`，并内置 `suspected N+1` 与 `slow transaction` 告警。
+
+```bash
+pnpm logs -- --trace <traceId> --verbose          # 按 traceId 还原单次请求全链路
+pnpm logs -- --warnings --limit 50                # 近期告警
+pnpm logs -- --errors --status 5xx --summary      # 5xx 错误聚合
+pnpm logs -- --job export-csv --follow            # 跟踪某个异步任务
+pnpm logs -- --min-duration 500 --json            # 慢请求，输出机读 JSON
+```
+
+可用过滤器：`--trace` / `--status 4xx,5xx` / `--path` / `--job` / `--kind` / `--min-db` / `--min-tx` / `--min-duration` / `--since`。
+
+宽事件里 `dbQueries > 10` 是**可疑信号而非结论**，按场景逐条核验：
+
+| 场景         | 核验方式                                                                                   |
+| :----------- | :----------------------------------------------------------------------------------------- |
+| 首屏 / 搜索  | 树折叠只拉根层、展开只拉对应子节点；分页核对页大小与游标。                                 |
+| 逐行读关联   | 对比 1 条与多条主记录的非空页，确认 SQL 次数不随主记录数线性增长。                          |
+| 写后回读     | 记录写路径 SQL，断言多余读取消失；需加锁或重鉴权时读取必须保留。                            |
+| 大表聚合     | 用代表性数据对比修复前后 `EXPLAIN (ANALYZE, BUFFERS)` 的实际行数、循环次数与缓冲块。        |
+
+跨层故障的定位顺序固定：前端请求 → 响应 `traceId` → `pnpm logs -- --trace <traceId> --verbose` → SQL / 业务错误码，找到**首次偏离预期**的环节再动手。
+
+## AI 协作工具箱
+
+### `AGENTS.md` 规范体系
+
+根目录 `AGENTS.md` 硬性控制在 150 行内，只写静态工具抓不到的红线；安全不变量、版本差异、测试细节分流到 `docs/`，由 Agent 按需深入。`apps/admin/AGENTS.md` 承载前端专属约定。改架构前先读对应 `docs/`，而不是在根文件里堆规则。
+
+### 内置技能速查（`.agents/skills/`）
+
+| 技能                 | 何时使用                                                       |
+| :------------------- | :------------------------------------------------------------- |
+| `new-vertical-slice` | 新增后端业务域或垂直切片：契约先行、四文件定责、脚手架与验收   |
+| `admin-crud-page`    | 新增管理台列表 / 详情抽屉 / 表单，含路由、权限、预取与双语文案 |
+| `extend-ai-capability` | 给管理台 AI 助手加查询工具、待审批写工具、页面上下文           |
+| `cedar-policy`       | 新增权限点、调整静态策略或排查 403                             |
+| `safe-db-migration`  | 改 Schema、生成或审查迁移、同步中文注释                        |
+| `enable-multi-tenant` | 开启 PG RLS 多租户或新增多租户切片                             |
+| `ast-codemod`        | 跨文件结构化搜索与批量改写                                     |
+| `adversarial-review` | 合并前只读对抗式审查（状态机、数据范围、事务外 IO、权限漂移）  |
+
+### 符号检索与 AST 改写
+
+```bash
+pnpm mcp:ts                                    # 本地 TypeScript 7 符号 MCP（定义/引用/诊断/重命名）
+pnpm codemod -- --pattern '<match>' --rewrite '<rewrite>'   # ast-grep 预览
+pnpm codemod -- --pattern '<match>' --rewrite '<rewrite>' --apply
+```
+
+- 语义级重命名走 `pnpm mcp:ts` 的 references / rename，别用正则硬替换。
+- 批量语法迁移用 `pnpm codemod`，**默认只预览**，确认 diff 后再 `--apply` 写盘。
+- 新增切片优先 `pnpm slice <name> --group <分组> --label "<中文名>" --wire`，生成后按 `params` / `roles` / `users` 扩展 DB-backed CRUD。
+
+## 相关章节
+
+<Cards>
+  <Card title="后端开发指南" href="/docs/backend-guide" description="FCIS 四文件定责与 Effect v4 约束" />
+  <Card title="架构总览" href="/docs/architecture" description="契约、注册表与依赖方向" />
+  <Card title="安全与权限" href="/docs/auth-and-permissions" description="Cedar 鉴权与数据范围" />
+  <Card title="生产部署" href="/docs/deployment" description="环境变量、镜像与日志外发" />
+</Cards>

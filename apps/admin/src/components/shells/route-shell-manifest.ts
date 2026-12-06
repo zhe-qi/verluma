@@ -1,4 +1,5 @@
 import { type AuthenticatedRouteId } from '@/lib/route-chunks'
+import { type ListTableView } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
 import {
   FileDown,
@@ -21,6 +22,7 @@ interface RouteShellAction {
   readonly variant?: 'default' | 'outline'
   readonly size?: 'default' | 'sm' | 'icon'
   readonly permission?: Permission
+  readonly canOverflow?: boolean
 }
 
 interface RouteShellFilterSelect {
@@ -51,6 +53,8 @@ interface RouteShellColumn {
 }
 
 export interface ListRouteShellConfig {
+  readonly tableView: ListTableView
+  readonly responsiveToolbar?: boolean
   readonly segmented?: RouteShellSegmentedControl
   readonly search?: {
     readonly placeholder: () => string
@@ -74,6 +78,7 @@ const EXPORT_CENTER_TABS: readonly RouteShellSegmentedTab[] = [
 ]
 
 const EXPORTS_TAB_SHELL: ListRouteShellConfig = {
+  tableView: 'exports',
   segmented: {
     ariaLabel: m.exports_tablist_label,
     style: 'regular',
@@ -113,6 +118,7 @@ const EXPORTS_TAB_SHELL: ListRouteShellConfig = {
 }
 
 const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
+  tableView: 'imports',
   segmented: {
     ariaLabel: m.exports_tablist_label,
     style: 'regular',
@@ -174,10 +180,12 @@ const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
  */
 const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConfig>> = {
   '/_authenticated/system/users': {
+    tableView: 'users',
+    responsiveToolbar: true,
     search: { placeholder: m.users_search_placeholder },
-    selects: [{ key: 'status', allLabel: m.users_all_status }],
     hasFilterPanel: true,
     actions: [
+      // #region template:import-export
       {
         key: 'batch-import',
         label: m.users_batch_import,
@@ -185,7 +193,9 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
         iconClassName: 'size-4',
         variant: 'outline',
         permission: 'import:create',
+        canOverflow: true,
       },
+      // #endregion template:import-export
       {
         key: 'create',
         label: m.users_create,
@@ -213,6 +223,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/roles': {
+    tableView: 'roles',
     search: { placeholder: m.roles_search_placeholder },
     actions: [
       {
@@ -235,6 +246,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/departments': {
+    tableView: 'departments',
     search: { placeholder: m.departments_search_placeholder },
     actions: [
       {
@@ -257,6 +269,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/dicts': {
+    tableView: 'dicts',
     search: { placeholder: m.dicts_search_placeholder },
     actions: [
       {
@@ -279,6 +292,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/params': {
+    tableView: 'params',
     search: { placeholder: m.params_search_placeholder },
     actions: [
       {
@@ -301,6 +315,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/resources': {
+    tableView: 'resources',
     search: { placeholder: m.resources_search_placeholder },
     actions: [
       {
@@ -322,6 +337,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/sessions': {
+    tableView: 'sessions',
     actions: [
       {
         key: 'refresh',
@@ -343,6 +359,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/audit-logs': {
+    tableView: 'audit-operations',
     segmented: {
       ariaLabel: m.audit_logs_tab_aria,
       style: 'compact',
@@ -364,6 +381,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   '/_authenticated/system/exports': EXPORTS_TAB_SHELL,
 
   '/_authenticated/system/notices': {
+    tableView: 'notices',
     search: { placeholder: m.notices_search_placeholder },
     selects: [
       { key: 'noticeType', allLabel: m.notices_all_types },
@@ -391,6 +409,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/system/webhooks': {
+    tableView: 'webhooks',
     search: { placeholder: m.webhooks_search_placeholder, className: 'sm:w-96' },
     selects: [
       { key: 'status', allLabel: m.webhooks_all_statuses },
@@ -429,6 +448,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
   },
 
   '/_authenticated/example': {
+    tableView: 'example',
     search: { placeholder: m.example_search },
     actions: [
       {

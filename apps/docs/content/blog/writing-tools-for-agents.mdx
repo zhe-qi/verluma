@@ -1,0 +1,37 @@
+---
+title: 为 Agent 编写工具：把 Tool Schema 当成面向非确定性调用方的契约
+description: 解读 Anthropic 官方文章《Writing tools for agents》，总结命名空间、Token 预算、语义化报错与契约设计原则，并对照 Verluma 的 MCP 与 oRPC 实践。
+---
+
+> **原文来源**
+> - **发布方**：Anthropic Engineering
+> - **原文标题**：*Writing tools for agents*
+> - **原文链接**：[https://www.anthropic.com/research/writing-tools-for-agents](https://www.anthropic.com/research/writing-tools-for-agents)
+> - **整理说明**：本文基于 Anthropic 官方工程指南进行中文编译与解读，并结合 **Verluma** 的 MCP 接口与契约体系补充说明。
+
+---
+
+## 工具不是给传统代码调用的 API
+
+传统函数调用是**确定性**的——写死的调用方传入固定参数，拿到固定结构。但 Agent 工具面对的是**非确定性**的推理模型：模型会根据工具名称、描述和参数 Schema 猜测用法，并在出错时尝试自我修正。
+
+Anthropic 在《Writing tools for agents》中提出了几条非常具体的工具设计准则：
+
+1. **少而精，拒绝工具泛滥**：不要把后端几百个 REST 接口原封不动全塞给 Agent。工具越多，模型的选择负担越重，误调用率越高；应当围绕高频任务合并成高内聚工具。
+2. **清晰的命名空间**：用一致的前缀划分能力域（例如 `order_list`、`dept_tree`），帮助模型快速建立功能边界。
+3. **保护上下文 Token**：列表类工具必须默认支持分页、过滤与字段精简，防止一次返回上千行 JSON 直接撑爆上下文窗口。
+4. **返回可自纠的语义化错误**：不要只甩给模型一个冰冷的 `500` 或 `INVALID_ARG`。明确告诉它**哪里错了、合法范围或格式是什么**，模型就能在下一轮自动修正参数。
+5. **把工具描述当成入职培训**：在 Schema 描述中明确写出边界条件、时间格式（如 ISO 字符串）与互斥参数。
+
+---
+
+## 在 Verluma 中的落地对照
+
+Verluma 的接口与 AI 能力底座天然具备高质量 Tool Contract 的基础：
+
+- **统一的 Zod v4 契约与错误目录（`libs/contract`）**：所有接口输入输出均为纯 JSON Zod v4 Schema，配合 `ERROR_CATALOG` 提供语义明确的简体中文错误提示，天然适合既给前端调用、又作为 AI 工具契约。
+- **内置 MCP 与 Scalar 文档（`apps/api/src/http/mcp.ts`）**：后端通过同一份契约同时暴露 oRPC、OpenAPI（`/doc`）与 MCP 能力，并由 `libs/registry-plugin` 自动生成 `ai-capabilities.gen.ts` 注册表，确保面向管理台 AI 助手暴露的查询与待审批写工具始终与后端契约同源、受 Cedar 权限点保护。
+
+---
+
+> **延伸阅读**：[原文链接 — Writing tools for agents (anthropic.com)](https://www.anthropic.com/research/writing-tools-for-agents)
