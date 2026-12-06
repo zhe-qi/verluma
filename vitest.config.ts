@@ -12,6 +12,7 @@ export default defineConfig({
     globalSetup: './apps/admin/vitest.setup.ts',
     exclude: [...configDefaults.exclude, 'apps/admin/src/**/*.browser.test.{ts,tsx}'],
     include: [
+      'scripts/ai-eval.test.mjs',
       'scripts/oxlint-verluma-plugin.test.mjs',
       'libs/*/src/**/*.test.ts',
       'apps/api/src/**/*.test.ts',

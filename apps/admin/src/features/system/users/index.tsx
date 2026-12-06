@@ -40,6 +40,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
+import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
@@ -133,6 +135,14 @@ export function UsersPage() {
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [status, setStatus] = useState<RecordStatus | undefined>(undefined)
   const [departmentId, setDepartmentId] = useState<string | undefined>(undefined)
+  useAiListSearch(
+    '/system/users',
+    (keyword, status) => {
+      changeKeyword(keyword ?? '')
+      setStatus(status)
+    },
+    { keyword, status, departmentId },
+  )
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
   const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
   const [departmentFilterFallback, setDepartmentFilterFallback] = useState('')
@@ -146,6 +156,7 @@ export function UsersPage() {
   const [roleKeyword, setRoleKeyword] = useState('')
   const [rolePage, setRolePage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  useAiPageSelection('/system/users', canWrite ? selectedIds : EMPTY_ARRAY)
   const [batchConfirm, setBatchConfirm] = useState<BatchConfirmKind | null>(null)
   const [resettingUser, setResettingUser] = useState<AdminUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<AdminUser | null>(null)

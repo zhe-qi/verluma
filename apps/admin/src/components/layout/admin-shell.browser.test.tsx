@@ -26,6 +26,7 @@ import { Main } from './main'
 
 vi.mock('@tanstack/react-router', () => {
   const location = { href: '/', pathname: '/' }
+  const matches = [{ pathname: '/' }]
   const navigate = () => Promise.resolve()
   return {
     Link: ({
@@ -38,6 +39,8 @@ vi.mock('@tanstack/react-router', () => {
     }) => <a href={to} {...props} />,
     useLocation: ({ select }: { select: (current: typeof location) => unknown }) =>
       select(location),
+    useMatches: ({ select }: { select?: (current: typeof matches) => unknown } = {}) =>
+      select ? select(matches) : matches,
     useNavigate: () => navigate,
   }
 })
@@ -138,6 +141,9 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
       </TooltipProvider>,
     )
   })
+  if (mode === 'full-content') {
+    flushSync(() => controls.current!.setLayoutMode(mode))
+  }
 
   return { host, controls }
 }

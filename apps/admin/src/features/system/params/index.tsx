@@ -24,13 +24,14 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayParamName } from '@/lib/preset-labels'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { startupConfigQuery } from '@/lib/startup-config'
+import { invalidateSystemParams } from '@/lib/startup-config'
 import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -40,12 +41,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import {
-  CreateParamInputSchema,
-  ParamValueTypeSchema,
-  SITE_NAME_PARAM_KEY,
-  type Param,
-} from '@verluma/contract'
+import { CreateParamInputSchema, ParamValueTypeSchema, type Param } from '@verluma/contract'
 
 const paramFormSchema = CreateParamInputSchema.pick({
   name: true,
@@ -63,6 +59,7 @@ type ParamFormValues = z.infer<typeof paramFormSchema>
 export function ParamsPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  useAiListSearch('/system/params', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingParam, setEditingParam] = useState<Param | null>(null)
   const [deletingParam, setDeletingParam] = useState<Param | null>(null)
@@ -151,10 +148,7 @@ export function ParamsPage() {
       toast.success(editingParam ? m.params_updated() : m.params_created())
       setDialogOpen(false)
       form.reset()
-      void queryClient.invalidateQueries({ queryKey: orpc.params.list.key() })
-      if (saved.key === SITE_NAME_PARAM_KEY) {
-        void queryClient.invalidateQueries({ queryKey: startupConfigQuery.queryKey })
-      }
+      invalidateSystemParams(queryClient, saved.key)
     },
     onError: (err) => applyServerError(err, form),
   })

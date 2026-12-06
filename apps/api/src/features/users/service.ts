@@ -14,7 +14,7 @@ import {
 import { appError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
+import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import {
   buildOffsetPage,
@@ -56,6 +56,8 @@ import {
   updateUserPasswordRepo,
   updateUserRepo,
   updateUsersStatusRepo,
+  proposalUserRepo,
+  visibleProposalUsersRepo,
 } from './repo.ts'
 
 const assertGrantableRoleIds = Effect.fnUntraced(function* (
@@ -621,3 +623,19 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
     }),
   )
 })
+
+export const getUserForAiProposal = Effect.fn('users.getUserForAiProposal')(function* (
+  id: string,
+  lock: boolean,
+) {
+  const actor = yield* CurrentActor
+  return yield* proposalUserRepo(id, resolveDataScope(actor), lock)
+})
+
+export const listVisibleUserIdsForAiAudit = Effect.fn('users.listVisibleUserIdsForAiAudit')(
+  function* (ids: readonly string[], scope: DataScopePlan) {
+    const rows = yield* visibleProposalUsersRepo(ids, scope)
+    const visibleIds: ReadonlySet<string> = new Set(rows.map(({ id }) => id))
+    return visibleIds
+  },
+)

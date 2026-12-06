@@ -1,5 +1,15 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": ["scripts/**", ".agents/skills/**"],
-  "ignoreDependencies": ["type-fest"]
+  "ignoreDependencies": ["type-fest"],
+  "workspaces": {
+    "apps/admin": {
+      "vitest": {
+        "config": ["vitest.browser.config.ts"]
+      }
+    },
+    "apps/api": {
+      "entry": ["src/migrate.ts"]
+    }
+  }
 }

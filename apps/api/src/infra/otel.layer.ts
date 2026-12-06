@@ -1,10 +1,12 @@
 import * as NodeSdk from '@effect/opentelemetry/NodeSdk'
+import * as OtelTracer from '@effect/opentelemetry/OtelTracer'
 import type { Resource } from '@effect/opentelemetry/Resource'
+import { context, trace } from '@opentelemetry/api'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace'
-import { type Layer } from 'effect'
+import { BatchSpanProcessor, StackContextManager } from '@opentelemetry/sdk-trace'
+import { Effect, Layer } from 'effect'
 
 import { isTest, type AppEnv } from './env.ts'
 
@@ -34,12 +36,34 @@ export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
     url: resolveSignalUrl(env.OTEL_EXPORTER_OTLP_ENDPOINT, LOGS_PATH),
   })
 
-  return NodeSdk.layer(() => ({
+  const resourceAndLogs = NodeSdk.layer(() => ({
     resource: {
       serviceName: env.OTEL_SERVICE_NAME,
       attributes: { 'deployment.environment': env.NODE_ENV },
     },
-    spanProcessor: new BatchSpanProcessor({ exporter: traceExporter }),
     logRecordProcessor: new BatchLogRecordProcessor({ exporter: logExporter }),
   }))
+  const provider = NodeSdk.layerTracerProvider(new BatchSpanProcessor({ exporter: traceExporter }))
+  const register = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const tracerProvider = yield* OtelTracer.OtelTracerProvider
+      // SDK 在 generate 调用栈中捕获父上下文，后续步骤显式传递父 Span。
+      const installedProvider = trace.setGlobalTracerProvider(tracerProvider)
+      const installedContext = context.setGlobalContextManager(new StackContextManager().enable())
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (installedContext) {
+            context.disable()
+          }
+          if (installedProvider) {
+            trace.disable()
+          }
+        }),
+      )
+    }),
+  )
+  return Layer.merge(OtelTracer.layer, register).pipe(
+    Layer.provide(provider),
+    Layer.provideMerge(resourceAndLogs),
+  )
 }

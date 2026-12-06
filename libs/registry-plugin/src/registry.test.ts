@@ -13,7 +13,8 @@ const featuresPath = 'apps/api/src/features'
 const domainsOutput = 'libs/contract/src/domains.gen.ts'
 const routersOutput = 'apps/api/src/composition/routers.gen.ts'
 const tasksOutput = 'apps/api/src/composition/tasks.gen.ts'
-const outputPaths = [domainsOutput, routersOutput, tasksOutput]
+const aiCapabilitiesOutput = 'apps/api/src/composition/ai-capabilities.gen.ts'
+const outputPaths = [domainsOutput, routersOutput, tasksOutput, aiCapabilitiesOutput]
 const scopeSource = [
   'export const SCOPE_DEFINITIONS = {',
   "  admin: { label: '管理端' },",
@@ -57,11 +58,16 @@ afterEach(async () => {
 })
 
 describe('注册表同步', () => {
-  it('按路径聚合平铺与分组切片，保留声明顺序并注册含任务的切片', async () => {
+  it('按路径聚合平铺与分组切片，保留声明顺序并注册任务和 AI 能力', async () => {
     await Promise.all([
-      addSlice('audit-logs', ['admin'], ['router.ts', 'tasks.ts']),
-      addSlice('acceptance/template-probe', ['client', 'admin'], ['router.ts', 'tasks.ts']),
+      addSlice('audit-logs', ['admin'], ['router.ts', 'tasks.ts', 'ai.ts']),
+      addSlice(
+        'acceptance/template-probe',
+        ['client', 'admin'],
+        ['router.ts', 'tasks.ts', 'ai.ts'],
+      ),
       addSlice('accounts', ['public']),
+      addFile(featuresPath + '/maintenance/cleanup/ai.ts'),
     ])
 
     await expect(syncRegistries({ rootDir })).resolves.toEqual({
@@ -70,12 +76,13 @@ describe('注册表同步', () => {
       driftedFiles: [],
       files: outputPaths,
     })
-    const [domains, routers, tasks] = await Promise.all([
+    const [domains, routers, tasks, aiCapabilities] = await Promise.all([
       read(domainsOutput),
       read(routersOutput),
       read(tasksOutput),
+      read(aiCapabilitiesOutput),
     ])
-    for (const output of [domains, routers, tasks]) {
+    for (const output of [domains, routers, tasks, aiCapabilities]) {
       expect(output).toMatch(/^\/\/ 此文件由 @verluma\/registry-plugin 自动生成，请勿手动修改。\n/)
     }
     expect(domains).toContain(
@@ -102,23 +109,43 @@ describe('注册表同步', () => {
       /\[\s*\.\.\.create_templateProbe_tasks\(\),\s*\.\.\.create_auditLogs_tasks\(\)/,
     )
     expect(tasks).not.toContain('accounts')
+    expect(aiCapabilities).toContain(
+      [
+        "import { createAiCapabilities as create_templateProbe_aiCapabilities } from '#features/acceptance/template-probe/ai'",
+        "import { createAiCapabilities as create_auditLogs_aiCapabilities } from '#features/audit-logs/ai'",
+        "import { createAiCapabilities as create_cleanup_aiCapabilities } from '#features/maintenance/cleanup/ai'",
+        '',
+        'export function createFeatureAiCapabilities() {',
+        '  return [',
+        '    create_templateProbe_aiCapabilities(),',
+        '    create_auditLogs_aiCapabilities(),',
+        '    create_cleanup_aiCapabilities(),',
+        '  ] as const',
+        '}',
+      ].join('\n'),
+    )
   })
 
-  it('生成空作用域和空任务集合', async () => {
+  it('生成空作用域、空任务集合和空 AI 能力集合', async () => {
     await addSlice('audit-logs', ['admin'])
 
     await syncRegistries({ rootDir })
 
-    const [domains, routers, tasks] = await Promise.all([
+    const [domains, routers, tasks, aiCapabilities] = await Promise.all([
       read(domainsOutput),
       read(routersOutput),
       read(tasksOutput),
+      read(aiCapabilitiesOutput),
     ])
     expect(domains).toContain('export const clientContract = {}')
     expect(routers).toContain('client: clientImpl.router({})')
     expect(routers).toContain('public: publicImpl.router({})')
     expect(tasks).toContain('return [] as const')
     expect(tasks).not.toContain('import ')
+    expect(aiCapabilities).toContain(
+      'export function createFeatureAiCapabilities() {\n  return [] as const\n}',
+    )
+    expect(aiCapabilities).not.toContain('import ')
   })
 
   it('仅注册无路由功能目录中的任务', async () => {
@@ -271,6 +298,31 @@ describe('注册表同步', () => {
     })
   })
 
+  it('校验模式识别缺失和滞后的 AI 能力注册表', async () => {
+    await addSlice('audit-logs', ['admin'])
+    await syncRegistries({ rootDir })
+    const original = await read(aiCapabilitiesOutput)
+    await rm(join(rootDir, aiCapabilitiesOutput))
+    const drift = { ok: false, driftedFiles: [aiCapabilitiesOutput], files: outputPaths }
+
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual(drift)
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    await Promise.all([
+      addFile(aiCapabilitiesOutput, original),
+      addFile(featuresPath + '/audit-logs/ai.ts'),
+    ])
+
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual(drift)
+    await expect(read(aiCapabilitiesOutput)).resolves.toBe(original)
+    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({
+      changedFiles: [aiCapabilitiesOutput],
+    })
+    await expect(read(aiCapabilitiesOutput)).resolves.toContain(
+      '  return [create_auditLogs_aiCapabilities()] as const',
+    )
+  })
+
   it('忽略功能根目录的测试文件及以下划线开头的目录', async () => {
     await Promise.all([
       addSlice('audit-logs', ['admin']),
@@ -303,8 +355,10 @@ describe('注册表源文件校验', () => {
     await expect(run).rejects.toMatchObject({
       violations: [
         expect.stringContaining('_not-a-directory.ts：根目录不允许'),
-        expect.stringMatching(/helper\.ts.*logic\.ts.*tasks\.ts.*README\.md/),
-        expect.stringMatching(/index\.ts.*胶水文件.*routers\.gen\.ts \/ tasks\.gen\.ts/),
+        expect.stringMatching(/helper\.ts.*logic\.ts.*tasks\.ts.*ai\.ts.*README\.md/),
+        expect.stringMatching(
+          /index\.ts.*胶水文件.*routers\.gen\.ts \/ tasks\.gen\.ts \/ ai-capabilities\.gen\.ts/,
+        ),
         expect.stringMatching(/index\.ts.*胶水文件.*domains\.gen\.ts/),
         expect.stringMatching(/partner\.ts.*schema\.ts.*admin\.ts.*client\.ts.*public\.ts/),
         expect.stringContaining('root.test.ts：根目录不允许'),
@@ -355,8 +409,8 @@ describe('注册表源文件校验', () => {
 
   it('按叶目录的 camelCase 键检查契约和功能目录的冲突', async () => {
     await Promise.all([
-      addSlice('group-a/probe-item', ['admin']),
-      addSlice('group-b/probe--item', ['public']),
+      addSlice('group-a/probe-item', ['admin'], ['router.ts', 'ai.ts']),
+      addSlice('group-b/probe--item', ['public'], ['router.ts', 'ai.ts']),
     ])
 
     await expect(syncRegistries({ rootDir })).rejects.toMatchObject({

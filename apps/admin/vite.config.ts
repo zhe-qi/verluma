@@ -109,6 +109,8 @@ export default defineConfig(({ command, mode }) => {
         '@': path.resolve(__dirname, './src'),
       },
     },
+    // 助手按需加载，预优化依赖避免首次打开时开发服务器重载页面。
+    optimizeDeps: { include: ['@ai-sdk/react', 'ai', 'streamdown'] },
     server: {
       port: 5173,
       proxy: apiProxy,

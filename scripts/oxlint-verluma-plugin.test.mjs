@@ -12,11 +12,15 @@ async function lintDiagnostics(filename, examples) {
   const file = join(dir, filename)
   try {
     await writeFile(file, examples.map(([code]) => code).join('\n'))
-    const cli = fileURLToPath(new URL('./bin/oxlint', import.meta.resolve('oxlint/package.json')))
-    const result = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '-f', 'json', file], {
-      cwd: dirname(import.meta.dirname),
-      encoding: 'utf8',
-    })
+    const cli = fileURLToPath(import.meta.resolve('vite-plus/bin'))
+    const result = spawnSync(
+      process.execPath,
+      [cli, 'lint', '-c', '.oxlintrc.json', '-f', 'json', file],
+      {
+        cwd: dirname(import.meta.dirname),
+        encoding: 'utf8',
+      },
+    )
     const { diagnostics } = JSON.parse(result.stdout)
     const actual = diagnostics.map(({ labels, code, severity }) => [
       labels[0].span.line,

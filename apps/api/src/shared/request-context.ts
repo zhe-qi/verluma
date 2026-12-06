@@ -7,7 +7,9 @@ interface AuthenticatedPrincipal {
   readonly id: string
   readonly email: string | null
   readonly name: string
+  readonly username?: string | null
   readonly departmentId: string | null
+  readonly departmentName?: string | null
   readonly isSuperAdmin: boolean
   readonly isDisabled: boolean
   /** 首次登录或管理员重置密码后强制修改密码；缺省视为无需强制修改 */

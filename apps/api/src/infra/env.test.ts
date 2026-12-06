@@ -149,3 +149,68 @@ describe('infra/env（Zod v4 Fail-Fast 与 .env.example 一致性守卫）', () 
     expect(() => parseEnv({ ...base, DATABASE_URL: '' })).toThrow(/DATABASE_URL/)
   })
 })
+
+describe('AI 服务端模型注册表', () => {
+  it('规范化端点及字段规则，凭证轮换不影响策略标识', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const model = {
+      AI_PROVIDER: 'openai-compatible',
+      AI_MODEL: 'custom',
+      AI_MODEL_CONTEXT_TOKENS: '8192',
+      AI_MODEL_MAX_OUTPUT_TOKENS: '1024',
+    }
+    const first = parseEnv({
+      ...base,
+      ...model,
+      AI_BASE_URL: 'https://EXAMPLE.test:443/v1/',
+      AI_API_KEY: 'secret-one',
+      AI_REDACT_FIELDS: 'email,name,email',
+    })
+    const second = parseEnv({
+      ...base,
+      ...model,
+      AI_BASE_URL: 'https://example.test/v1',
+      AI_API_KEY: 'secret-two',
+      AI_REDACT_FIELDS: 'name, email',
+    })
+    expect(first.aiRedactFields).toEqual(['email', 'name'])
+    expect(first.aiModels[0]?.egressPolicyId).toBe(second.aiModels[0]?.egressPolicyId)
+    expect(first.aiModels[0]?.baseUrl).toBe('https://example.test/v1')
+    expect(JSON.stringify({ first, second })).not.toMatch(/secret-one|secret-two/)
+    expect(Object.isFrozen(first.aiModels)).toBe(true)
+    expect(Object.isFrozen(first.aiModels[0])).toBe(true)
+  })
+
+  it('拒绝重复 ID、未知默认模型、非法地址、缺失密钥与无效容量', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const item = {
+      id: 'demo',
+      model: 'demo',
+      label: '测试模型',
+      provider: 'openai-compatible',
+      providerName: '测试供应商',
+      baseUrl: 'http://localhost:8080/v1',
+      apiKey: 'secret-sentinel',
+      contextWindowTokens: 8192,
+      maxOutputTokens: 1024,
+    }
+    for (const models of [
+      [item, item],
+      [{ ...item, baseUrl: 'http://%2A.example.test' }],
+      [{ ...item, apiKey: '' }],
+      [{ ...item, maxOutputTokens: 8192 }],
+    ]) {
+      const parse = () => parseEnv({ ...base, AI_MODELS_JSON: JSON.stringify(models) })
+      expect(parse).toThrow(/AI_MODELS_JSON/)
+      expect(parse).toThrow(/^(?![\s\S]*secret-sentinel)[\s\S]*$/)
+    }
+    expect(() =>
+      parseEnv({ ...base, AI_MODELS_JSON: JSON.stringify([item]), AI_DEFAULT_MODEL: 'unknown' }),
+    ).toThrow(/AI_DEFAULT_MODEL/)
+    expect(parseEnv(base).aiModels.map(({ id }) => id)).toEqual([
+      'stub-model',
+      'stub-fast',
+      'stub-reasoning',
+    ])
+  })
+})

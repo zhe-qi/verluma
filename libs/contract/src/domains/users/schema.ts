@@ -48,6 +48,10 @@ export const ListUsersInputSchema = createOffsetQuerySchema(USER_SORT_BY, {
   sortOrder: 'desc',
 }).extend({
   departmentId: UuidSchema.optional().meta({ description: '按所属部门 ID 筛选' }),
+  excludeDepartmentId: UuidSchema.optional().meta({
+    description: '只查询有归属部门且不属于指定部门的账号',
+  }),
+  roleId: UuidSchema.optional().meta({ description: '按已分配角色 ID 筛选' }),
   status: RecordStatusSchema.optional().meta({ description: '按账号启停状态筛选' }),
 })
 export type ListUsersInput = z.infer<typeof ListUsersInputSchema>

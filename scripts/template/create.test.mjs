@@ -60,6 +60,9 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
     'apps/admin/public/images/login-glass.webp',
     'docs/third-party-notices.md',
     '.github/workflows/ci.yml',
+    '.vite-hooks/pre-commit',
+    'apps/api/vite.config.ts',
+    'vite.config.ts',
   ]) {
     expect(existsSync(join(cwd, asset))).toBe(true)
   }
@@ -118,7 +121,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
     for (const command of [
       'pnpm typecheck',
       'pnpm --filter @verluma/authz authz:validate',
-      'pnpm exec vitest run template-probe',
+      'pnpm exec vp test run template-probe',
     ]) {
       execSync(command, { cwd, stdio: 'inherit' })
     }

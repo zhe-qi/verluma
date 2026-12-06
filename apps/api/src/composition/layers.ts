@@ -6,6 +6,7 @@ import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verlum
 
 import { findNoticeTargetUserIdsRepo } from '../features/notices/repo.ts'
 import { setBlindTileRenderer } from '../features/watermarks/service.ts'
+import { AiService } from '../infra/ai.layer.ts'
 import { AuditService } from '../infra/audit.layer.ts'
 import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
@@ -24,8 +25,10 @@ import {
   createHmacWebhookAdapter,
   type WebhookEventProcessor,
 } from '../infra/webhook.layer.ts'
+import { AiCapabilityRegistry } from '../shared/ai-capabilities.ts'
 import { SseHubService } from '../shared/sse-hub.ts'
 import { findWorkspaceRoot } from '../shared/workspace-path.ts'
+import { createFeatureAiCapabilities } from './ai-capabilities.gen.ts'
 
 export type CoreAppServices = Layer.Success<ReturnType<typeof buildCoreAppLayer>>
 
@@ -146,6 +149,8 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
 
   return Layer.mergeAll(
     envLayer,
+    AiService.layer(env),
+    AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
     resolvedHealthLayer,
     dbLayer,
     redisLayer,

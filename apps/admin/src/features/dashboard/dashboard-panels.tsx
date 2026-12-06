@@ -187,7 +187,7 @@ function Sparkline({ values }: { readonly values: readonly number[] }) {
   const points = values.map((value, index) => ({ index, value }))
 
   return (
-    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-4 w-full md:h-9">
+    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-4 w-full @[15rem]/kpi:h-9">
       <AreaChart data={points} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -216,37 +216,37 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
   const displayValue = COUNT_KPI_KEYS.has(kpi.key) ? formatCount(kpi.numericValue) : kpi.value
 
   return (
-    <Card className="border-border group/kpi flex flex-col gap-0 rounded-xl py-0 shadow-none">
-      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 md:grid-rows-[auto_auto_1fr_auto] md:gap-x-3 md:p-5">
-        <div className="col-span-2 flex items-center justify-between gap-1 md:col-span-1">
-          <span className="text-muted-foreground text-xs font-medium md:text-[0.6875rem] md:font-semibold md:tracking-[0.13em] md:uppercase">
+    <Card className="border-border group/kpi @container/kpi flex flex-col gap-0 rounded-xl py-0 shadow-none">
+      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 @[15rem]/kpi:grid-rows-[auto_auto_1fr_auto] @[15rem]/kpi:gap-x-3 @[15rem]/kpi:p-5">
+        <div className="col-span-2 flex items-center justify-between gap-1 @[15rem]/kpi:col-span-1">
+          <span className="text-muted-foreground text-xs font-medium @[15rem]/kpi:text-[0.6875rem] @[15rem]/kpi:font-semibold @[15rem]/kpi:tracking-[0.13em] @[15rem]/kpi:uppercase">
             {label()}
           </span>
           <Icon
             aria-hidden="true"
-            className="text-muted-foreground/75 size-4 shrink-0 stroke-[1.6] md:hidden"
+            className="text-muted-foreground/75 size-4 shrink-0 stroke-[1.6] @[15rem]/kpi:hidden"
           />
         </div>
-        <p className="col-span-2 row-start-2 mt-2 text-[1.75rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums md:mt-3.5 md:text-[1.875rem] md:font-bold">
+        <p className="col-span-2 row-start-2 mt-2 text-[1.75rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums @[15rem]/kpi:mt-3.5 @[15rem]/kpi:text-[1.875rem] @[15rem]/kpi:font-bold">
           {displayValue}
           {suffix && (
-            <span className="text-muted-foreground text-xs font-medium tracking-normal md:text-sm">
+            <span className="text-muted-foreground text-xs font-medium tracking-normal @[15rem]/kpi:text-sm">
               {'\u00a0'}
               {suffix}
             </span>
           )}
         </p>
-        <div className="col-span-2 row-start-3 mt-1.5 flex min-h-5 items-center justify-between gap-1.5 md:contents">
+        <div className="col-span-2 row-start-3 mt-1.5 flex min-h-5 flex-wrap items-center justify-between gap-1.5 @[15rem]/kpi:contents">
           <DeltaBadge
             delta={kpi.delta}
             unit={kpi.deltaUnit}
-            className="max-md:shrink-0 max-md:rounded-none max-md:border-0 max-md:p-0 max-md:font-medium md:col-start-2 md:row-start-1 md:self-start"
+            className="@max-[15rem]/kpi:shrink-0 @max-[15rem]/kpi:rounded-none @max-[15rem]/kpi:border-0 @max-[15rem]/kpi:p-0 @max-[15rem]/kpi:font-medium @[15rem]/kpi:col-start-2 @[15rem]/kpi:row-start-1 @[15rem]/kpi:self-start"
           />
-          <div className="w-11 min-w-0 opacity-55 md:col-span-2 md:row-start-4 md:w-full md:pt-3 md:opacity-100">
+          <div className="w-11 min-w-0 opacity-55 @[15rem]/kpi:col-span-2 @[15rem]/kpi:row-start-4 @[15rem]/kpi:w-full @[15rem]/kpi:pt-3 @[15rem]/kpi:opacity-100">
             <Sparkline values={kpi.spark} />
           </div>
         </div>
-        <p className="text-muted-foreground border-border/60 col-span-2 row-start-4 mt-2 border-t pt-2 text-[0.6875rem] leading-snug md:row-start-3 md:border-0 md:pt-0">
+        <p className="text-muted-foreground border-border/60 col-span-2 row-start-4 mt-2 border-t pt-2 text-[0.6875rem] leading-snug @[15rem]/kpi:row-start-3 @[15rem]/kpi:border-0 @[15rem]/kpi:pt-0">
           {hint()}
         </p>
       </div>

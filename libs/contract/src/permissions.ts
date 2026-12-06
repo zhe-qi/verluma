@@ -28,6 +28,13 @@ export const ACTIONS = {
   'session:read': { label: '查看在线登录会话', group: '安全治理', mutating: false },
   'session:revoke': { label: '强制踢出在线会话', group: '安全治理', mutating: true },
   'audit:read': { label: '查询审计日志与前后快照', group: '安全治理', mutating: false },
+  'ai:use': { label: '使用 AI 快捷助手查询与问答', group: 'AI 助手', mutating: false },
+  'ai:mutate': { label: '允许通过 AI 助手发起受控数据变更', group: 'AI 助手', mutating: true },
+  'ai:audit:read': {
+    label: '查看全员或部门范围内的 AI 交互审计记录',
+    group: '安全治理',
+    mutating: false,
+  },
   'watermark:read': { label: '查询与反查水印溯源记录', group: '安全治理', mutating: false },
   'export:read': { label: '查询异步导出任务', group: '数据导出', mutating: false },
   'export:create': { label: '发起异步数据导出任务', group: '数据导出', mutating: true },

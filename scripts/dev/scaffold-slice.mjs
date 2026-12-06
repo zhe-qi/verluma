@@ -14,9 +14,9 @@
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { validatePlannedSlice } from '../../libs/registry-plugin/src/generate.ts'
@@ -543,9 +543,6 @@ if (wiredFiles.length > 0) {
   }
 }
 
-const require = createRequire(import.meta.url)
-const oxfmtRoot = dirname(require.resolve('oxfmt/package.json'))
-const oxfmtBin = join(oxfmtRoot, 'bin', 'oxfmt')
 const formatTargets = [...generatedFiles.keys(), ...wiredFiles.map((entry) => entry.file)]
 
 if (values.wire) {
@@ -575,10 +572,12 @@ if (cedarSchemaFile) {
   formatTargets.push(cedarSchemaFile)
 }
 
-const formatResult = spawnSync(process.execPath, [oxfmtBin, '--write', ...formatTargets], {
-  cwd: process.cwd(),
-  stdio: 'inherit',
-})
+const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
+const formatResult = spawnSync(
+  process.execPath,
+  [vp, 'fmt', '-c', '.oxfmtrc.json', '--write', ...formatTargets],
+  { cwd: process.cwd(), stdio: 'inherit' },
+)
 if (formatResult.status !== 0) {
   console.error('! oxfmt 格式化失败，请手动运行 `pnpm format`。')
   process.exitCode = 1

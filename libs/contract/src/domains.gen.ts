@@ -2,6 +2,7 @@
 
 import { type ContractScope } from './scopes.ts'
 
+import { contract as ai_admin } from './domains/ai/admin.ts'
 import { contract as auditLogs_admin } from './domains/audit-logs/admin.ts'
 import { contract as auth_admin } from './domains/auth/admin.ts'
 import { contract as auth_client } from './domains/auth/client.ts'
@@ -25,6 +26,7 @@ import { contract as sessions_admin } from './domains/sessions/admin.ts'
 import { contract as users_admin } from './domains/users/admin.ts'
 import { contract as watermarks_admin } from './domains/watermarks/admin.ts'
 
+export * from './domains/ai/schema.ts'
 export * from './domains/audit-logs/schema.ts'
 export * from './domains/auth/schema.ts'
 export * from './domains/dashboard/schema.ts'
@@ -43,6 +45,7 @@ export * from './domains/users/schema.ts'
 export * from './domains/watermarks/schema.ts'
 
 export const adminContract = {
+  ai: ai_admin,
   auditLogs: auditLogs_admin,
   auth: auth_admin,
   dashboard: dashboard_admin,

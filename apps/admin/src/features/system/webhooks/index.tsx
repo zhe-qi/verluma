@@ -12,6 +12,7 @@ import { StatusBadge, type StatusTone } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
@@ -52,6 +53,11 @@ export function WebhooksPage() {
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [provider, setProvider] = useState<string | undefined>(undefined)
   const [status, setStatus] = useState<WebhookEventStatus | undefined>(undefined)
+  useAiListSearch('/system/webhooks', (keyword) => changeKeyword(keyword ?? ''), {
+    keyword,
+    provider,
+    status,
+  })
   const [pendingReplay, setPendingReplay] = useState<WebhookEventSummary | null>(null)
   const [reconcileOpen, setReconcileOpen] = useState(false)
   const detailDrawer = useDetailDrawer<WebhookEventSummary>()

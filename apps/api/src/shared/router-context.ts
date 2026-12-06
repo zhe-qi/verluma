@@ -1,18 +1,26 @@
 import { middlewareGen } from '@orpc/effect'
 import { Context, Option } from 'effect'
 
+import { type AiService } from '#infra/ai.layer'
 import { type AuditService } from '#infra/audit.layer'
 import { type AuthzService } from '#infra/authz.layer'
 import { type DbService } from '#infra/db.layer'
+import { type EnvService } from '#infra/env'
 import { type HatchetService } from '#infra/hatchet.layer'
+import { type IdempotencyService } from '#infra/idempotency.layer'
 import { type RedisService } from '#infra/redis.layer'
 import { type StorageService } from '#infra/storage.layer'
 import { type WebhookService } from '#infra/webhook.layer'
+import { type AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { requireAuthenticatedUser } from '#shared/data-scope'
 import { type OrpcHandlerContext } from '#shared/orpc'
 import { CurrentActor } from '#shared/request-context'
 
-type AppRouterServices =
+export type AppRouterServices =
+  | AiService
+  | AiCapabilityRegistry
+  | EnvService
+  | IdempotencyService
   | DbService
   | AuthzService
   | AuditService

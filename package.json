@@ -17,11 +17,12 @@
     "gen": "verluma-registry-gen",
     "gen:check": "verluma-registry-gen --check",
     "typecheck": "tsc --noEmit && pnpm --filter @verluma/admin typecheck",
-    "lint": "oxlint",
-    "lint:fix": "oxlint --fix",
-    "format": "oxfmt --write .",
-    "format:check": "oxfmt --check .",
-    "test": "vitest run",
+    "lint": "vp lint -c .oxlintrc.json",
+    "lint:fix": "vp lint -c .oxlintrc.json --fix",
+    "format": "vp fmt -c .oxfmtrc.json --write .",
+    "format:check": "vp fmt -c .oxfmtrc.json --check .",
+    "test": "vp test run",
+    "ai:eval": "node scripts/ai-eval.mjs",
     "mutation": "node scripts/codegen/mutation.mjs",
     "mutation:all": "node scripts/codegen/mutation.mjs --all",
     "knip": "knip",
@@ -34,11 +35,11 @@
     "setup": "node scripts/setup.mjs",
     "doctor": "node scripts/doctor.mjs",
     "template": "node scripts/template/create.mjs",
-    "template:check": "vitest run --config scripts/template/vitest.config.mjs",
+    "template:check": "vp test run --config scripts/template/vitest.config.mjs",
     "rename": "node scripts/codegen/rename.mjs",
     "check": "pnpm gen:check && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm knip",
     "check:ci": "pnpm check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
-    "prepare": "simple-git-hooks"
+    "prepare": "vp config --hooks --no-agent"
   },
   "devDependencies": {
     "@0xdeafcafe/tslsp-mcp": "catalog:",
@@ -49,27 +50,12 @@
     "@verluma/registry-plugin": "workspace:*",
     "fast-check": "catalog:",
     "knip": "catalog:",
-    "nano-staged": "catalog:",
-    "oxfmt": "catalog:",
-    "oxlint": "catalog:",
     "oxlint-plugin-boundaries": "catalog:",
-    "oxlint-tsgolint": "catalog:",
-    "simple-git-hooks": "catalog:",
     "squawk-cli": "catalog:",
-    "tsdown": "catalog:",
     "type-fest": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
-  },
-  "simple-git-hooks": {
-    "pre-commit": "pnpm gen:check --staged && pnpm exec nano-staged && pnpm typecheck && pnpm check:secrets"
-  },
-  "nano-staged": {
-    "*.{ts,tsx,mts,cts,js,mjs}": [
-      "pnpm exec oxlint",
-      "pnpm exec oxfmt --check"
-    ]
   },
   "devEngines": {
     "packageManager": {

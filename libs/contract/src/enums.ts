@@ -161,6 +161,53 @@ export const WatermarkTamperReasonSchema = z.enum(WATERMARK_TAMPER_REASONS).meta
 })
 export type WatermarkTamperReason = z.infer<typeof WatermarkTamperReasonSchema>
 
+export const AI_CONVERSATION_STATUSES = ['active', 'archived'] as const
+export const AiConversationStatusSchema = z
+  .enum(AI_CONVERSATION_STATUSES)
+  .meta({ description: 'AI 会话状态' })
+
+export const AI_MESSAGE_ROLES = ['user', 'assistant', 'system'] as const
+export const AiMessageRoleSchema = z.enum(AI_MESSAGE_ROLES).meta({ description: 'AI 消息角色' })
+
+export const AI_MESSAGE_FINISH_REASONS = [
+  'stop',
+  'tool_calls',
+  'length',
+  'content_filter',
+  'aborted',
+  'error',
+] as const
+export const AiMessageFinishReasonSchema = z
+  .enum(AI_MESSAGE_FINISH_REASONS)
+  .meta({ description: 'AI 消息结束原因' })
+
+export const AI_TOOL_RISK_TIERS = ['read', 'client', 'write'] as const
+export const AiToolRiskTierSchema = z
+  .enum(AI_TOOL_RISK_TIERS)
+  .meta({ description: 'AI 工具风险级别' })
+
+export const AI_APPROVAL_STATUSES = [
+  'not_required',
+  'pending',
+  'approved',
+  'rejected',
+  'expired',
+] as const
+export const AiApprovalStatusSchema = z
+  .enum(AI_APPROVAL_STATUSES)
+  .meta({ description: 'AI 工具审批状态' })
+
+export const AI_TOOL_EXECUTION_STATUSES = [
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const
+export const AiToolExecutionStatusSchema = z
+  .enum(AI_TOOL_EXECUTION_STATUSES)
+  .meta({ description: 'AI 工具执行状态' })
+
 /** 契约作用域枚举（单一真理源来自 `#scopes` 的 `CONTRACT_SCOPES`） */
 export const ContractScopeSchema = z
   .enum(CONTRACT_SCOPES)

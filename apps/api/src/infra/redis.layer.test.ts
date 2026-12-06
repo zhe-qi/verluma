@@ -293,6 +293,44 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
     }).pipe(Effect.provide(RedisService.layerStub())),
   )
 
+  it.effect('同一用户的鉴权版本和权限主体缓存按作用域隔离', () =>
+    Effect.gen(function* () {
+      const redis = yield* RedisService
+      const userId = 'u-1'
+      const tenantA = 'tenant-a'
+      const tenantB = 'tenant-b'
+      const cacheA = { key: buildPrincipalCacheKey(0, userId, 0, tenantA), raw: '{"tenant":"a"}' }
+      const cacheB = { key: buildPrincipalCacheKey(0, userId, 0, tenantB), raw: '{"tenant":"b"}' }
+      yield* redis.set(cacheA.key, cacheA.raw)
+      yield* redis.set(cacheB.key, cacheB.raw)
+
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantA), cacheA)
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantB), cacheB)
+
+      assert.strictEqual(yield* redis.bumpUserAuthzVersion(userId, tenantA), 1)
+      const refreshedCacheA = {
+        key: buildPrincipalCacheKey(0, userId, 1, tenantA),
+        raw: cacheA.raw,
+      }
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantA), {
+        key: refreshedCacheA.key,
+        raw: null,
+      })
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantB), cacheB)
+      yield* redis.set(refreshedCacheA.key, refreshedCacheA.raw)
+
+      assert.strictEqual(yield* redis.bumpAuthzVersion(tenantA), 1)
+      assert.strictEqual(yield* redis.getAuthzVersion(tenantA), 1)
+      assert.strictEqual(yield* redis.getAuthzVersion(tenantB), 0)
+      assert.strictEqual(yield* redis.getAuthzVersion(), 0)
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantA), {
+        key: buildPrincipalCacheKey(1, userId, 1, tenantA),
+        raw: null,
+      })
+      assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantB), cacheB)
+    }).pipe(Effect.provide(RedisService.layerStub())),
+  )
+
   it.effect('incrWithExpire 原子自增并每次刷新 TTL，过期后从 1 重新计数', () =>
     Effect.gen(function* () {
       const redis = yield* RedisService

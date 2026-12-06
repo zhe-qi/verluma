@@ -6,9 +6,11 @@
 - [AGENTS.md](./AGENTS.md): Root architectural rules, Effect v4 API signatures, FCIS boundaries, and reuse index.
 - [apps/admin/AGENTS.md](./apps/admin/AGENTS.md): Admin frontend conventions (Base UI, oRPC, `<Can />`, `applyServerError`, OKLCH shells).
 - [Scalar API reference](http://localhost:3000/doc): Non-production reference for admin RPC and public-facing REST, with admin permissions and request and response schemas.
+- [docs/security.md](./docs/security.md): HTTP/auth/CSRF/DBSC/DB/migration and supply-chain invariants.
 - [docs/testing.md](./docs/testing.md): `fast-check` property tests + incremental Stryker mutation for `logic.ts` and contract core.
-- [docs/ai-workflow.md](./docs/ai-workflow.md): Project-owned skills, `pnpm slice` scaffolding, and `pnpm logs` runtime checks.
-- [docs/versions.md](./docs/versions.md): Locked dependency baseline and 0.x single-file isolation boundaries.
+- [docs/ai-workflow.md](./docs/ai-workflow.md): `pnpm slice` scaffolding, `pnpm logs` runtime checks, `pnpm ai:eval`, and query-cost checks.
+- [docs/versions.md](./docs/versions.md): Dependency API quirks, pre-release pins, and 0.x single-file isolation boundaries.
+- [docs/glossary.md](./docs/glossary.md): Domain glossary and naming conventions mapped to source-of-truth files.
 
 ## Key Packages & Apps
 - `libs/contract`: Single source of truth for Zod v4 schemas, `ERROR_CATALOG`, pagination, and `admin`/`client`/`public` contracts.

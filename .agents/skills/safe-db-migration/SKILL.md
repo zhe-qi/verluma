@@ -9,7 +9,7 @@ description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查
 
 1. `libs/db/src/migrate.ts`（封装 Drizzle 官方迁移器 + `pg_advisory_lock` + `lock_timeout`/`statement_timeout`）。
 2. `.squawk.toml`（`squawk-cli` 原生 DDL 静态检查，由 `db:check-ddl` 调用）。
-3. `docs/adr/0002-security-and-migrations.md`。
+3. `docs/security.md`。
 4. `.agents/skills/drizzle/SKILL.md` 与 `.agents/skills/supabase-postgres-best-practices/SKILL.md`。
 
 ## 工作流

@@ -124,7 +124,7 @@ export function Dashboard() {
 
   return (
     <DashboardShell>
-      <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-4">
+      <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
         {isLoading ? (
           <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
         ) : data ? (
@@ -138,9 +138,9 @@ export function Dashboard() {
             )}
             <div
               className={cn(
-                'grid grid-cols-2 gap-2.5 sm:gap-4',
-                kpis.length === 3 && 'lg:grid-cols-3',
-                kpis.length === 4 && 'lg:grid-cols-4',
+                'grid grid-cols-1 gap-2.5 @[17rem]/dashboard:grid-cols-2 @[38rem]/dashboard:gap-4',
+                kpis.length === 3 && '@[64rem]/dashboard:grid-cols-3',
+                kpis.length === 4 && '@[64rem]/dashboard:grid-cols-4',
               )}
             >
               {kpis.map((kpi) => (
@@ -148,20 +148,21 @@ export function Dashboard() {
               ))}
             </div>
 
-            <div className="grid gap-4 lg:grid-cols-12">
-              <div className="min-w-0 lg:col-span-8">
-                <TrendCard
-                  trend={data.trend}
-                  scoped={Boolean(audit)}
-                  rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
-                />
-              </div>
-              <div className="min-w-0 lg:col-span-4">
-                <ClientDistributionCard distribution={data.clientDistribution} />
-              </div>
+            <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+              <TrendCard
+                trend={data.trend}
+                scoped={Boolean(audit)}
+                rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
+              />
+              <ClientDistributionCard distribution={data.clientDistribution} />
             </div>
 
-            <div className={cn('grid gap-4 md:grid-cols-2', ops && 'lg:grid-cols-3')}>
+            <div
+              className={cn(
+                'grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2',
+                ops && '@[64rem]/dashboard:grid-cols-3',
+              )}
+            >
               {ops && <HealthRadarCard dimensions={healthRadar} />}
               <ModuleRankCard activity={data.moduleActivity} />
               <ActivityFeedCard activities={recentActivities} />

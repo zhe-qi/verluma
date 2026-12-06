@@ -204,7 +204,7 @@ function hasDrizzleWriteWhere(node) {
   )
 }
 
-/** @type {import('oxlint').Plugin} */
+/** @type {import('vite-plus/lint/plugins').Plugin} */
 const plugin = {
   meta: {
     name: 'verluma',

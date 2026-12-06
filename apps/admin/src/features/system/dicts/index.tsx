@@ -27,9 +27,10 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
-import { dictQueryOptions } from '@/lib/dict-query'
+import { dictQueryOptions, invalidateDictItems } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -86,6 +87,7 @@ const defaultDictFormValues: z.input<typeof dictFormSchema> = {
 export function DictsPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  useAiListSearch('/system/dicts', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDict, setEditingDict] = useState<DictType | null>(null)
   const [deletingDict, setDeletingDict] = useState<DictType | null>(null)
@@ -165,13 +167,6 @@ export function DictsPage() {
 
   function invalidateDict(code: string) {
     void queryClient.invalidateQueries({ queryKey: dictQueryOptions(code).queryKey })
-  }
-
-  function invalidateDictItems(dictTypeId: string, code: string) {
-    void queryClient.invalidateQueries({
-      queryKey: orpc.dicts.listItems.key({ input: { dictTypeId } }),
-    })
-    invalidateDict(code)
   }
 
   function openCreateDialog(draft?: DictDraft) {
@@ -271,7 +266,7 @@ export function DictsPage() {
     onSuccess: (saved) => {
       toast.success(m.dicts_item_added())
       resetItemForm()
-      invalidateDictItems(saved.dictTypeId, saved.dictCode)
+      invalidateDictItems(queryClient, saved.dictTypeId, saved.dictCode)
     },
     onError: (err) => applyServerError(err, itemForm),
   })
@@ -284,7 +279,7 @@ export function DictsPage() {
       if (editingItem?.id === item.id) {
         resetItemForm()
       }
-      invalidateDictItems(item.dictTypeId, item.dictCode)
+      invalidateDictItems(queryClient, item.dictTypeId, item.dictCode)
     },
     onError: (err) => applyServerError(err),
   })

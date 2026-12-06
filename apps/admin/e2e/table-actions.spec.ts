@@ -47,6 +47,42 @@ test('手机用户表的搜索、筛选和写操作分别排版且可以点击',
 })
 // #endregion template:import-export
 
+test('部门筛选保留输入和删除，选中后回显部门名称', async ({ page }) => {
+  await installMockApi(page, 'admin')
+  await page.goto('/system/users')
+  await page.getByRole('button', { name: '筛选', exact: true }).click()
+
+  const department = page.getByRole('combobox', { name: '全部部门' })
+  const { code, name } = ADMIN_PROFILE.department
+  const selectedLabel = `${name}（${code}）`
+  await expect(department).toHaveValue('全部部门')
+  await department.click()
+  await department.press('End')
+  await department.press('Backspace')
+  await expect(department).toHaveValue('全部部')
+  await department.fill('')
+  await expect(department).toHaveValue('')
+
+  const results = page.waitForResponse((response) => {
+    if (!response.url().endsWith('/api/rpc/admin/departments/list')) {
+      return false
+    }
+    const body = response.request().postDataJSON() as { json: { keyword?: string } }
+    return body.json.keyword === code
+  })
+  await department.pressSequentially(code)
+  await results
+  await expect(department).toHaveValue(code)
+  await page.getByRole('option', { name: selectedLabel, exact: true }).click()
+  await expect(department).toHaveValue(selectedLabel)
+
+  await department.click()
+  await department.fill('')
+  await expect(department).toHaveValue('')
+  await department.press('Escape')
+  await expect(department).toHaveValue(selectedLabel)
+})
+
 test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示的列', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 900 })
   await installMockApi(page, 'admin')

@@ -167,6 +167,32 @@ describe('组织部门服务', () => {
     }).pipe(Effect.provide(harness.dbLayer), Effect.provideService(CurrentActor, makeActor())),
   )
 
+  it.effect('按层查询将可选条数下推到排序后的 SQL，省略时仍返回完整直属部门', () =>
+    Effect.gen(function* () {
+      const query = vi.spyOn(harness.pg, 'query')
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+      const input = { parentId: SEED_IDS.deptRd }
+      const full = yield* listDepartmentLevel(input)
+      assert.isAbove(full.items.length, 1)
+      assert.notMatch(
+        query.mock.calls.find(([sql]) => sql.includes('child_department'))?.[0] ?? '',
+        /limit/i,
+      )
+      query.mockClear()
+      const limited = yield* listDepartmentLevel({ ...input, limit: 1 })
+      assert.deepEqual(limited.items, full.items.slice(0, 1))
+      const [statement, params] = query.mock.calls.find(([sql]) =>
+        sql.includes('child_department'),
+      )!
+      assert.match(statement, /order by .+ limit \$\d+/i)
+      assert.deepEqual(params, [SEED_IDS.deptRd, 1])
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(harness.dbLayer),
+      Effect.provideService(CurrentActor, makeActor()),
+    ),
+  )
+
   it('父部门不存在时在事务内显式返回 NOT_FOUND', async () => {
     const exit = await runCreateDepartment(harness, randomUUID())
     expect(extractErrorCode(exit)).toBe('NOT_FOUND')

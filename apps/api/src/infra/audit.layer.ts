@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto'
+
 import { Context, Effect, Layer } from 'effect'
 import type { IsUnion } from 'type-fest'
 
 import { type AppError } from '#shared/errors'
 import { CurrentRequestContext } from '#shared/request-context'
+import { requireReturningRow } from '#shared/sql-filters'
 import type { AuditEvent, AuditResource } from '@verluma/db'
 import { auditLogs } from '@verluma/db/schema'
 
@@ -17,12 +20,18 @@ type AuditDetails<Resource extends AuditResource> = {
 
 export type AuditLogInput = AuditDetails<AuditResource> & { readonly resourceType: AuditResource }
 
+/** 每个工具执行作用域持有独立收集器，调用方在同一事务内持久化关联。 */
+export const CurrentAuditLogCollector = Context.Reference<string[] | undefined>(
+  '@verluma/api/CurrentAuditLogCollector',
+  { defaultValue: () => undefined },
+)
+
 export interface AuditServiceShape {
   /** 从首参推导可选动作；动态资源先收窄，以免将其他资源的动作写入日志。 */
   readonly record: <Resource extends AuditResource>(
     resourceType: Resource,
     details: IsUnion<Resource> extends true ? never : AuditDetails<NoInfer<Resource>>,
-  ) => Effect.Effect<void, AppError>
+  ) => Effect.Effect<string, AppError>
 }
 
 export class AuditService extends Context.Service<AuditService, AuditServiceShape>()(
@@ -38,21 +47,28 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
         entry: AuditDetails<Resource>,
       ) {
         const reqCtx = yield* CurrentRequestContext
-        yield* db.use((d) =>
-          d.insert(auditLogs).values({
-            actorId: reqCtx?.user?.id ?? null,
-            actorName: reqCtx?.user?.name ?? 'system',
-            departmentId: reqCtx?.user?.departmentId ?? null,
-            action: entry.action,
-            resourceType,
-            resourceId: entry.resourceId ?? null,
-            traceId: reqCtx?.traceId ?? 'system',
-            ipAddress: reqCtx?.ipAddress ?? null,
-            userAgent: reqCtx?.userAgent ?? null,
-            beforeSnapshot: entry.beforeSnapshot ?? null,
-            afterSnapshot: entry.afterSnapshot ?? null,
-          }),
+        const collector = yield* CurrentAuditLogCollector
+        const rows = yield* db.use((d) =>
+          d
+            .insert(auditLogs)
+            .values({
+              actorId: reqCtx?.user?.id ?? null,
+              actorName: reqCtx?.user?.name ?? 'system',
+              departmentId: reqCtx?.user?.departmentId ?? null,
+              action: entry.action,
+              resourceType,
+              resourceId: entry.resourceId ?? null,
+              traceId: reqCtx?.traceId ?? 'system',
+              ipAddress: reqCtx?.ipAddress ?? null,
+              userAgent: reqCtx?.userAgent ?? null,
+              beforeSnapshot: entry.beforeSnapshot ?? null,
+              afterSnapshot: entry.afterSnapshot ?? null,
+            })
+            .returning({ id: auditLogs.id }),
         )
+        const { id } = yield* requireReturningRow(rows, '写入业务审计日志')
+        collector?.push(id)
+        return id
       })
 
       return AuditService.of({ record })
@@ -64,8 +80,12 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
       AuditService,
       AuditService.of({
         record: (resourceType, entry) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            const collector = yield* CurrentAuditLogCollector
+            const id = randomUUID()
             sink?.push({ ...entry, resourceType })
+            collector?.push(id)
+            return id
           }),
       }),
     )

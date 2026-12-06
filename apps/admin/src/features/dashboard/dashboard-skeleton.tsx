@@ -8,18 +8,18 @@ import { useAuthStore } from '@/stores/auth-store'
 /** KPI 卡片骨架：与真实卡片的分区比例保持一致，避免首次加载时布局跳动。 */
 function KpiCardSkeleton() {
   return (
-    <Card className="border-border gap-0 rounded-xl py-0 shadow-none">
-      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 md:grid-rows-[auto_auto_1fr_auto] md:gap-x-3 md:p-5">
-        <div className="col-span-2 flex items-center justify-between gap-1 md:col-span-1">
+    <Card className="border-border @container/kpi gap-0 rounded-xl py-0 shadow-none">
+      <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 @[15rem]/kpi:grid-rows-[auto_auto_1fr_auto] @[15rem]/kpi:gap-x-3 @[15rem]/kpi:p-5">
+        <div className="col-span-2 flex items-center justify-between gap-1 @[15rem]/kpi:col-span-1">
           <Skeleton className="h-4 w-16 max-w-full" />
-          <Skeleton className="size-4 shrink-0 rounded-full md:hidden" />
+          <Skeleton className="size-4 shrink-0 rounded-full @[15rem]/kpi:hidden" />
         </div>
-        <Skeleton className="col-span-2 row-start-2 mt-2 h-7 w-16 md:mt-3.5 md:h-8 md:w-24" />
-        <div className="col-span-2 row-start-3 mt-1.5 flex h-5 items-center justify-between gap-1.5 md:contents">
-          <Skeleton className="h-3 w-11 md:col-start-2 md:row-start-1 md:h-4 md:rounded-full" />
-          <Skeleton className="h-4 w-11 md:col-span-2 md:row-start-4 md:mt-3 md:h-9 md:w-full" />
+        <Skeleton className="col-span-2 row-start-2 mt-2 h-7 w-16 @[15rem]/kpi:mt-3.5 @[15rem]/kpi:h-8 @[15rem]/kpi:w-24" />
+        <div className="col-span-2 row-start-3 mt-1.5 flex h-5 items-center justify-between gap-1.5 @[15rem]/kpi:contents">
+          <Skeleton className="h-3 w-11 @[15rem]/kpi:col-start-2 @[15rem]/kpi:row-start-1 @[15rem]/kpi:h-4 @[15rem]/kpi:rounded-full" />
+          <Skeleton className="h-4 w-11 @[15rem]/kpi:col-span-2 @[15rem]/kpi:row-start-4 @[15rem]/kpi:mt-3 @[15rem]/kpi:h-9 @[15rem]/kpi:w-full" />
         </div>
-        <Skeleton className="col-span-2 row-start-4 mt-4 h-7 w-full md:row-start-3 md:mt-2 md:h-3 md:max-w-36" />
+        <Skeleton className="col-span-2 row-start-4 mt-4 h-7 w-full @[15rem]/kpi:row-start-3 @[15rem]/kpi:mt-2 @[15rem]/kpi:h-3 @[15rem]/kpi:max-w-36" />
       </div>
     </Card>
   )
@@ -30,7 +30,7 @@ function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-2">
             <Skeleton className="h-3 w-24 max-w-full" />
             <Skeleton className="h-3 w-40 max-w-full" />
@@ -77,9 +77,9 @@ export function DashboardSkeleton({
     <div className="flex flex-col gap-4">
       <div
         className={cn(
-          'grid grid-cols-2 gap-2.5 sm:gap-4',
-          kpiCount === 3 && 'lg:grid-cols-3',
-          kpiCount === 4 && 'lg:grid-cols-4',
+          'grid grid-cols-1 gap-2.5 @[17rem]/dashboard:grid-cols-2 @[38rem]/dashboard:gap-4',
+          kpiCount === 3 && '@[64rem]/dashboard:grid-cols-3',
+          kpiCount === 4 && '@[64rem]/dashboard:grid-cols-4',
         )}
       >
         {canReadAudit && <KpiCardSkeleton />}
@@ -88,16 +88,17 @@ export function DashboardSkeleton({
         {canReadOps && <KpiCardSkeleton />}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-8">
-          <ChartCardSkeleton trend />
-        </div>
-        <div className="lg:col-span-4">
-          <ChartCardSkeleton />
-        </div>
+      <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <ChartCardSkeleton trend />
+        <ChartCardSkeleton />
       </div>
 
-      <div className={cn('grid gap-4 md:grid-cols-2', canReadOps && 'lg:grid-cols-3')}>
+      <div
+        className={cn(
+          'grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2',
+          canReadOps && '@[64rem]/dashboard:grid-cols-3',
+        )}
+      >
         {canReadOps && <PanelCardSkeleton />}
         <PanelCardSkeleton />
         <PanelCardSkeleton />
@@ -117,7 +118,7 @@ export function DashboardRouteFallback() {
 
   return (
     <DashboardShell>
-      <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-4">
+      <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
         <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
       </div>
     </DashboardShell>

@@ -1,5 +1,5 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "$schema": "https://unpkg.com/oxlint@1.96.0/configuration_schema.json",
   "options": { "typeAware": true },
   "plugins": ["typescript", "unicorn", "import", "promise", "vitest"],
   "jsPlugins": ["oxlint-plugin-boundaries", "./scripts/oxlint-verluma-plugin.mjs"],

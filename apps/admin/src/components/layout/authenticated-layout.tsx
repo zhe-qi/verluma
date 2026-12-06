@@ -5,17 +5,19 @@ import { RouteFallback } from '@/components/shells/route-fallback'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
+import { AiAssistantDrawer } from '@/features/ai/assistant-drawer'
 import { SettingsModalHost } from '@/features/settings/settings-modal-host'
 import { appHotkeys } from '@/lib/app-hotkeys'
 import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
 import { getStoredValue } from '@/lib/storage'
+import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { AppHotkeysProvider } from '@tanstack/react-hotkeys'
 import { Outlet, useLocation, useMatches } from '@tanstack/react-router'
-import { Activity, Suspense, useEffect } from 'react'
+import { Activity, Suspense, useEffect, type CSSProperties } from 'react'
 
 interface AuthenticatedLayoutProps {
   readonly children?: React.ReactNode
@@ -145,14 +147,17 @@ function LayoutSidebarBridge({
 }) {
   const { layoutMode } = useLayout()
   const { supportsSidebarCollapse } = getLayoutCapabilities(layoutMode)
+  const assistantWidth = useAiAssistantStore((state) => state.width)
 
   return (
     <SidebarProvider
       defaultOpen={defaultOpen}
       enableDesktopShortcut={supportsSidebarCollapse}
-      className="flex-col"
+      style={{ '--ai-panel-width': `min(${assistantWidth}px, 50dvw)` } as CSSProperties}
+      className="flex-col has-[[data-ai-dock]]:[--ai-drawer-width:var(--ai-panel-width)] lg:flex-row [&>[data-slot=admin-shell]]:min-w-0 [&>[data-slot=admin-shell]]:flex-1"
     >
       <AdminShell>{children}</AdminShell>
+      <AiAssistantDrawer />
       <SettingsModalHost />
     </SidebarProvider>
   )

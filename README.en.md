@@ -199,7 +199,7 @@ The system slices cover account security, organizational permissions, data gover
 
 Generate an independent random `BETTER_AUTH_SECRET` of at least 32 characters for production. Run `pnpm run setup` only against development or test databases because it writes demo data.
 
-- **API / Worker Image ([Dockerfile](./Dockerfile))**: Built with `tsdown` into standalone `dist/{server,worker,migrate}.js` entrypoints for independent scaling:
+- **API / Worker Image ([Dockerfile](./Dockerfile))**: Built with `vp pack` into standalone `dist/{server,worker,migrate}.js` entrypoints for independent scaling:
   - Pre-deploy migrations: `node apps/api/dist/migrate.js` (never auto-migrated on server boot)
   - API server: `APP_ROLE=api node apps/api/dist/server.js` (or `APP_ROLE=all` for single-process deployment)
   - Background worker: `docker build --target worker -t verluma-worker .` builds the dedicated worker image. The HTTP health check applies to the API image.
@@ -365,17 +365,12 @@ Ant Design is heavy and tightly coupled to its own styling system, making deep c
 
 - **Architecture & Conventions**: [AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
 - Open the Scalar API reference at the `docs` URL in the API startup banner and select **管理端（admin）** to see RPC routes, request and response schemas, and permissions. Scalar is available in non-production environments.
-- **Playbooks** [AI workflow](./docs/ai-workflow.md) · [Testing](./docs/testing.md) · [Version baseline](./docs/versions.md)
-- **Architecture Decision Records (ADRs)**:
-  - [ADR 0001: Core Architecture Baseline](./docs/adr/0001-architecture-baseline.md)
-  - [ADR 0002: Security Boundaries, Data Scope / Opt-in RLS, Supply Chain & Migration Gates](./docs/adr/0002-security-and-migrations.md)
-  - [ADR 0003: FCIS + Hexagonal Boundaries](./docs/adr/0003-fcis-hexagonal.md)
-  - [ADR 0004: Admin Frontend Authorization & UX Conventions](./docs/adr/0004-admin-frontend-authz.md)
+- **Engineering References**: [AI Workflow](./docs/ai-workflow.md) · [Testing](./docs/testing.md) · [Security Invariants](./docs/security.md) · [Version Constraints](./docs/versions.md) · [Glossary](./docs/glossary.md)
 
 <details>
 <summary>Optional external Agent Skills</summary>
 
-Daily development relies on the bundled `.agents/skills/`; the following external skills can be added selectively when needed (see [AI workflow](./docs/ai-workflow.md) for details):
+Daily development relies on the bundled `.agents/skills/`; the following external skills can be added selectively when needed:
 
 - **Pre-release repository security audit ([cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill))**: Keep daily PR reviews on the bundled `adversarial-review`. Before releases or after major changes to auth, Cedar policies, department data scopes, webhooks, or MCP/A2A endpoints, run Cloudflare's six-phase coverage-ledger and independent verifier pipeline inside an isolated sandbox, keeping generated audit artifacts out of the main branch.
 - **Selective workflow helpers ([mattpocock/skills](https://github.com/mattpocock/skills))**: Avoid installing the full repo or running its `setup` script; pick individual skills in your personal global directory as needed:

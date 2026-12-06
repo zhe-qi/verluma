@@ -142,7 +142,13 @@ const dashboardAudit = {
     { ...dashboardOverview.kpis[1], value: '96.5%', numericValue: 96.5, spark: [96, 97] },
   ],
   trend: { ...dashboardOverview.trend, totalOperations: 76, totalLogins: 200 },
-  clientDistribution: { ...dashboardOverview.clientDistribution, total: 200 },
+  clientDistribution: {
+    total: 200,
+    items: [
+      { key: 'desktop_web', count: 140, share: 70 },
+      { key: 'mobile', count: 60, share: 30 },
+    ],
+  },
   moduleActivity: { ...dashboardOverview.moduleActivity, total: 76 },
   loginSecurity: { current: 96.5, previous: 96.5 },
   recentActivities: [
@@ -464,25 +470,33 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
-    if (path === 'auditLogs/list') {
+    if (path === 'auditLogs/list' || path === 'auditLogs/getById') {
+      const auditLog = {
+        id: '0195b4e2-0000-7000-8000-000000000601',
+        actorId: ADMIN_PROFILE.user.id,
+        actorName: '系统超管',
+        departmentId: ADMIN_PROFILE.department.id,
+        action: 'dict.create',
+        resourceType: 'dict_type',
+        resourceId: '0195b4e2-0000-7000-8000-000000000301',
+        traceId: 'trace-audit-001',
+        ipAddress: '127.0.0.1',
+        userAgent: 'Playwright',
+        beforeSnapshot: { status: 'disabled' },
+        afterSnapshot: { status: 'active' },
+        createdAt: '2026-11-25T00:00:00Z',
+      }
+      if (path === 'auditLogs/getById') {
+        const input: { json: { id: string } } = route.request().postDataJSON()
+        if (currentRole === 'member' || input.json.id !== auditLog.id) {
+          await fail(403, 'FORBIDDEN', '无权查看该业务审计日志')
+          return
+        }
+        await ok(auditLog)
+        return
+      }
       await ok({
-        items: [
-          {
-            id: '0195b4e2-0000-7000-8000-000000000601',
-            actorId: ADMIN_PROFILE.user.id,
-            actorName: '系统超管',
-            departmentId: ADMIN_PROFILE.department.id,
-            action: 'dict.create',
-            resourceType: 'dict_type',
-            resourceId: '0195b4e2-0000-7000-8000-000000000301',
-            traceId: 'trace-audit-001',
-            ipAddress: '127.0.0.1',
-            userAgent: 'Playwright',
-            beforeSnapshot: { status: 'disabled' },
-            afterSnapshot: { status: 'active' },
-            createdAt: '2026-11-25T00:00:00Z',
-          },
-        ],
+        items: [auditLog],
         pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
       })
       return

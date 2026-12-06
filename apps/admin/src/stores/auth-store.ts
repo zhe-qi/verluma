@@ -1,3 +1,4 @@
+import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { create } from 'zustand'
 
 import { type AuthMeOutput, type Permission } from '@verluma/contract'
@@ -59,22 +60,28 @@ export function isSigningOut(): boolean {
   return signingOut
 }
 
-export const useAuthStore = create<AuthState>()((set) => ({
+export const useAuthStore = create<AuthState>()((set, get) => ({
   auth: {
     user: null,
-    setProfile: (profile) =>
+    setProfile: (profile) => {
+      if (get().auth.user?.id !== profile?.user.id) {
+        useAiAssistantStore.getState().reset()
+      }
       set((state) => ({
         auth: {
           ...state.auth,
           user: profile ? mapAuthMeToProfile(profile) : null,
         },
-      })),
-    reset: () =>
+      }))
+    },
+    reset: () => {
+      useAiAssistantStore.getState().reset()
       set((state) => ({
         auth: {
           ...state.auth,
           user: null,
         },
-      })),
+      }))
+    },
   },
 }))

@@ -14,6 +14,8 @@ const ROUTE_LOADERS = {
     import('@/features/dashboard').then((mod) => ({ default: mod.Dashboard })),
   '/_authenticated/example': () =>
     import('@/features/_example').then((mod) => ({ default: mod.ExampleCrudPage })),
+  '/_authenticated/audit/ai': () =>
+    import('@/features/ai-audit').then((mod) => ({ default: mod.AiAuditPage })),
   '/_authenticated/system/audit-logs': () =>
     import('@/features/system/audit-logs').then((mod) => ({ default: mod.AuditLogsPage })),
   '/_authenticated/system/departments': () =>
@@ -45,6 +47,7 @@ export type AuthenticatedRouteId = keyof typeof ROUTE_LOADERS
 const PATHNAME_TO_ROUTE_ID: Partial<Record<string, AuthenticatedRouteId>> = {
   '/': '/_authenticated/',
   '/example': '/_authenticated/example',
+  '/audit/ai': '/_authenticated/audit/ai',
   '/system/audit-logs': '/_authenticated/system/audit-logs',
   '/system/departments': '/_authenticated/system/departments',
   '/system/dicts': '/_authenticated/system/dicts',

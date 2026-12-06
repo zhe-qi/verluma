@@ -16,6 +16,7 @@ type SseSubscriber = (message: SseEventMessage) => void
 
 interface SseSubscribeOptions {
   readonly sessionId?: string | null
+  readonly scope?: string | null
   readonly onRecheck?: () => void
   readonly onDisconnect?: () => void
 }
@@ -48,15 +49,20 @@ export interface SseHubServiceShape {
   readonly publish: (userId: string, message: SseEventMessage) => Effect.Effect<void>
   /** 向全部在线 SSE 连接广播结构化通知事件（如全员公告发布），接入 Redis 时自动跨实例扇出 */
   readonly publishAll: (message: SseEventMessage) => Effect.Effect<void>
+  /** 向指定作用域的在线连接广播通知，接入 Redis 时自动跨实例扇出。 */
+  readonly publishScope: (scope: string, message: SseEventMessage) => Effect.Effect<void>
   /** 各实例只在自身在线用户中查询定向公告的接收者。 */
   readonly publishNotice: (
     audience: NoticeAudience,
     message: SseEventMessage,
+    options?: { readonly scope?: string },
   ) => Effect.Effect<void>
   /** 主动断开指定用户的全部在线 SSE 连接（用于禁用账号即时踢出），接入 Redis 时自动跨实例扇出 */
   readonly disconnectUser: (userId: string) => Effect.Effect<void>
   /** 主动断开指定会话的在线 SSE 连接（用于强制踢出单条会话），接入 Redis 时自动跨实例扇出 */
   readonly disconnectSession: (sessionId: string) => Effect.Effect<void>
+  /** 主动断开指定作用域的全部在线连接，接入 Redis 时自动跨实例扇出。 */
+  readonly disconnectScope: (scope: string) => Effect.Effect<void>
   /** 读取当前进程实时 SSE 在线连接与上限统计（供系统运维监控台只读展示） */
   readonly getStats: () => SseHubStats
 }
@@ -64,6 +70,7 @@ export interface SseHubServiceShape {
 interface SseConnectionEntry {
   readonly userId: string
   readonly sessionId: string | null
+  readonly scope: string | null
   readonly listener: SseSubscriber
   readonly onRecheck?: () => void
   readonly onDisconnect?: () => void
@@ -87,29 +94,34 @@ const SSE_BROADCAST_CHANNEL = 'verluma:sse:broadcast'
 const DEFAULT_MAX_CONNECTIONS_PER_USER = 5
 const DEFAULT_MAX_TOTAL_CONNECTIONS = 5_000
 const SAFE_SSE_EVENT_NAME = /^[a-zA-Z0-9._:-]{1,64}$/
+const SseEventMessageSchema = z.object({
+  event: z.string().regex(SAFE_SSE_EVENT_NAME),
+  data: z.record(z.string(), z.unknown()),
+})
 
 const SseBroadcastPayloadSchema = z.discriminatedUnion('kind', [
   z.object({
     originId: z.string().min(1),
     kind: z.literal('publish'),
     userId: z.string().min(1),
-    message: z.object({
-      event: z.string().regex(SAFE_SSE_EVENT_NAME),
-      data: z.record(z.string(), z.unknown()),
-    }),
+    message: SseEventMessageSchema,
   }),
   z.object({
     originId: z.string().min(1),
     kind: z.literal('publish_all'),
-    message: z.object({
-      event: z.string().regex(SAFE_SSE_EVENT_NAME),
-      data: z.record(z.string(), z.unknown()),
-    }),
+    message: SseEventMessageSchema,
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('publish_scope'),
+    scope: z.string().min(1),
+    message: SseEventMessageSchema,
   }),
   z.object({
     originId: z.string().min(1),
     kind: z.literal('publish_notice'),
     audience: NoticeAudienceSchema,
+    scope: z.string().min(1).optional(),
     message: z.object({
       event: z.literal('notice.published'),
       data: z.record(z.string(), z.unknown()),
@@ -124,6 +136,11 @@ const SseBroadcastPayloadSchema = z.discriminatedUnion('kind', [
     originId: z.string().min(1),
     kind: z.literal('disconnect_session'),
     sessionId: z.string().min(1),
+  }),
+  z.object({
+    originId: z.string().min(1),
+    kind: z.literal('disconnect_scope'),
+    scope: z.string().min(1),
   }),
 ])
 
@@ -153,6 +170,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
         const scope = yield* Effect.scope
         const channels = new Map<string, Set<SseConnectionEntry>>()
         const sessions = new Map<string, Set<SseConnectionEntry>>()
+        const scopes = new Map<string, Set<SseConnectionEntry>>()
         let totalConnections = 0
 
         const removeEntry = (entry: SseConnectionEntry) => {
@@ -171,10 +189,20 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
               sessions.delete(entry.sessionId)
             }
           }
+          if (entry.scope !== null) {
+            const entries = scopes.get(entry.scope)
+            entries?.delete(entry)
+            if (entries?.size === 0) {
+              scopes.delete(entry.scope)
+            }
+          }
           return true
         }
 
-        const deliverToEntries = (entries: Set<SseConnectionEntry>, message: SseEventMessage) => {
+        const deliverToEntries = (
+          entries: Iterable<SseConnectionEntry>,
+          message: SseEventMessage,
+        ) => {
           for (const entry of Array.from(entries)) {
             try {
               entry.listener(message)
@@ -220,15 +248,27 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
         }
 
         const deliverLocalNotice = Effect.fnUntraced(
-          function* (audience: NoticeAudience, message: SseEventMessage) {
-            if (channels.size === 0) {
+          function* (audience: NoticeAudience, message: SseEventMessage, noticeScope?: string) {
+            const onlineUserIds =
+              noticeScope === undefined
+                ? [...channels.keys()]
+                : [...new Set(Array.from(scopes.get(noticeScope) ?? [], (entry) => entry.userId))]
+            if (onlineUserIds.length === 0) {
               return
             }
             if (!options?.filterNoticeRecipients) {
               yield* Effect.logWarning('SSE 定向公告缺少受众筛选器，已跳过本机投递')
               return
             }
-            const recipients = yield* options.filterNoticeRecipients(audience, [...channels.keys()])
+            const recipients = yield* options.filterNoticeRecipients(audience, onlineUserIds)
+            if (noticeScope !== undefined) {
+              const recipientIds = new Set(recipients)
+              const entries = Array.from(scopes.get(noticeScope) ?? []).filter((entry) =>
+                recipientIds.has(entry.userId),
+              )
+              deliverToEntries(entries, message)
+              return
+            }
             for (const userId of recipients) {
               deliverLocalPublish(userId, message)
             }
@@ -263,14 +303,25 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
                   .with({ kind: 'publish_all' }, ({ message }) => {
                     deliverLocalPublishAll(message)
                   })
-                  .with({ kind: 'publish_notice' }, ({ audience, message }) => {
-                    runFork(Effect.forkIn(deliverLocalNotice(audience, message), scope))
+                  .with({ kind: 'publish_scope' }, ({ scope: targetScope, message }) => {
+                    const entries = scopes.get(targetScope)
+                    if (entries) {
+                      deliverToEntries(entries, message)
+                    }
+                  })
+                  .with({ kind: 'publish_notice' }, ({ audience, message, scope: noticeScope }) => {
+                    runFork(
+                      Effect.forkIn(deliverLocalNotice(audience, message, noticeScope), scope),
+                    )
                   })
                   .with({ kind: 'disconnect_user' }, ({ userId }) => {
                     disconnectEntries(channels.get(userId))
                   })
                   .with({ kind: 'disconnect_session' }, ({ sessionId }) => {
                     disconnectEntries(sessions.get(sessionId))
+                  })
+                  .with({ kind: 'disconnect_scope' }, ({ scope: targetScope }) => {
+                    disconnectEntries(scopes.get(targetScope))
                   })
                   .exhaustive()
               },
@@ -321,6 +372,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           const entry: SseConnectionEntry = {
             userId,
             sessionId: subOptions?.sessionId ?? null,
+            scope: subOptions?.scope || null,
             listener,
             ...(subOptions?.onRecheck ? { onRecheck: subOptions.onRecheck } : {}),
             ...(subOptions?.onDisconnect !== undefined
@@ -337,6 +389,11 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
             const entries = sessions.get(entry.sessionId) ?? new Set<SseConnectionEntry>()
             entries.add(entry)
             sessions.set(entry.sessionId, entries)
+          }
+          if (entry.scope !== null) {
+            const entries = scopes.get(entry.scope) ?? new Set<SseConnectionEntry>()
+            entries.add(entry)
+            scopes.set(entry.scope, entries)
           }
           totalConnections += 1
 
@@ -361,20 +418,42 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           yield* broadcast({ originId: instanceId, kind: 'publish_all', message })
         })
 
+        const publishScope = Effect.fnUntraced(function* (
+          targetScope: string,
+          message: SseEventMessage,
+        ) {
+          if (targetScope === '' || !SAFE_SSE_EVENT_NAME.test(message.event)) {
+            return
+          }
+          const entries = scopes.get(targetScope)
+          if (entries) {
+            deliverToEntries(entries, message)
+          }
+          yield* broadcast({
+            originId: instanceId,
+            kind: 'publish_scope',
+            scope: targetScope,
+            message,
+          })
+        })
+
         const publishNotice = Effect.fnUntraced(function* (
           audience: NoticeAudience,
           message: SseEventMessage,
+          noticeOptions?: { readonly scope?: string },
         ) {
-          if (message.event !== 'notice.published') {
+          const noticeScope = noticeOptions?.scope
+          if (message.event !== 'notice.published' || noticeScope === '') {
             return
           }
           yield* broadcast({
             originId: instanceId,
             kind: 'publish_notice',
             audience,
+            scope: noticeScope,
             message: { event: 'notice.published', data: message.data },
           })
-          yield* Effect.provideContext(deliverLocalNotice(audience, message), context)
+          yield* Effect.provideContext(deliverLocalNotice(audience, message, noticeScope), context)
         })
 
         const disconnectUser = Effect.fnUntraced(function* (userId: string) {
@@ -385,6 +464,14 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
         const disconnectSession = Effect.fnUntraced(function* (sessionId: string) {
           disconnectEntries(sessions.get(sessionId))
           yield* broadcast({ originId: instanceId, kind: 'disconnect_session', sessionId })
+        })
+
+        const disconnectScope = Effect.fnUntraced(function* (targetScope: string) {
+          if (targetScope === '') {
+            return
+          }
+          disconnectEntries(scopes.get(targetScope))
+          yield* broadcast({ originId: instanceId, kind: 'disconnect_scope', scope: targetScope })
         })
 
         const getStats: SseHubServiceShape['getStats'] = () => ({
@@ -398,9 +485,11 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           subscribe,
           publish,
           publishAll,
+          publishScope,
           publishNotice,
           disconnectUser,
           disconnectSession,
+          disconnectScope,
           getStats,
         })
       }),

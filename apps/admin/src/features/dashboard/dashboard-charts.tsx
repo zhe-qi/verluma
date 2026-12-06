@@ -147,8 +147,8 @@ export function TrendCard({
 
   return (
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 px-3.5 pt-4 md:flex md:flex-wrap md:justify-between md:gap-3 md:px-5 md:pt-5">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-2 px-3.5 pt-4 @[36rem]/dashboard:gap-3 @[36rem]/dashboard:px-5 @[36rem]/dashboard:pt-5">
+        <div className="min-w-0 flex-1 basis-24">
           <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
             {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
           </p>
@@ -255,7 +255,7 @@ export function ClientDistributionCard({
   }, {})
 
   return (
-    <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
+    <Card className="border-border @container/distribution flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="px-5 pt-5">
         <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
           {m.dashboard_client_distribution()}
@@ -267,7 +267,7 @@ export function ClientDistributionCard({
 
       <div className="flex flex-1 flex-col px-5 pt-4 pb-5">
         {hasData ? (
-          <>
+          <div className="flex flex-1 flex-col gap-5 @[30rem]/distribution:flex-row @[30rem]/distribution:items-center">
             <div className="relative mx-auto aspect-square w-full max-w-[196px]">
               <ChartContainer config={channelConfig} className="aspect-auto h-full w-full">
                 <PieChart>
@@ -281,8 +281,8 @@ export function ClientDistributionCard({
                     isAnimationActive={isAnimationActive}
                     dataKey="count"
                     nameKey="key"
-                    innerRadius={60}
-                    outerRadius={88}
+                    innerRadius="65%"
+                    outerRadius="95%"
                     paddingAngle={3}
                     cornerRadius={6}
                     strokeWidth={0}
@@ -303,17 +303,20 @@ export function ClientDistributionCard({
               </div>
             </div>
 
-            <div className="mt-5 flex flex-col gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-3">
               {distribution.items.map((item, index) => (
-                <div key={item.key} className="flex items-center gap-2.5 text-xs">
+                <div
+                  key={item.key}
+                  className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs"
+                >
                   <span
                     className="size-2 shrink-0 rounded-full"
                     style={{ backgroundColor: channelColor(index) }}
                   />
-                  <span className="text-muted-foreground w-16 shrink-0">
+                  <span className="text-muted-foreground min-w-14 flex-1 wrap-anywhere">
                     {channelConfig[item.key]?.label}
                   </span>
-                  <span className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
+                  <span className="bg-muted hidden h-1.5 flex-1 overflow-hidden rounded-full @[17rem]/distribution:block">
                     <span
                       className="block h-full rounded-full"
                       style={{
@@ -322,7 +325,7 @@ export function ClientDistributionCard({
                       }}
                     />
                   </span>
-                  <span className="w-12 shrink-0 text-right font-medium tabular-nums">
+                  <span className="min-w-8 text-right font-medium tabular-nums">
                     {formatCount(item.count)}
                   </span>
                   <span className="text-muted-foreground w-10 shrink-0 text-right text-[0.6875rem] tabular-nums">
@@ -331,7 +334,7 @@ export function ClientDistributionCard({
                 </div>
               ))}
             </div>
-          </>
+          </div>
         ) : (
           <ChartEmpty
             className="min-h-32 flex-1 sm:min-h-[280px]"

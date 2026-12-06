@@ -18,6 +18,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -175,6 +176,10 @@ export function DepartmentsPage() {
       setSearchExpanded(true)
     }
   }
+
+  useAiListSearch('/system/departments', (keyword) => changeKeyword(keyword ?? ''), {
+    keyword: searchKeyword,
+  })
 
   function toggleBranch(row: AdminRow<DepartmentNode>) {
     if (isSearching) {

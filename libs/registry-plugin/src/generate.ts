@@ -21,13 +21,22 @@ export const registryOutputPaths = [
   'libs/contract/src/domains.gen.ts',
   'apps/api/src/composition/routers.gen.ts',
   'apps/api/src/composition/tasks.gen.ts',
+  'apps/api/src/composition/ai-capabilities.gen.ts',
 ] as const
 
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
 const codegenOptions = { singleQuotes: true }
 const segmentPattern = /^[a-z][a-z0-9-]*$/
 const identifierPattern = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u
-const featureFiles = ['logic.ts', 'repo.ts', 'service.ts', 'router.ts', 'tasks.ts', 'README.md']
+const featureFiles = [
+  'logic.ts',
+  'repo.ts',
+  'service.ts',
+  'router.ts',
+  'tasks.ts',
+  'ai.ts',
+  'README.md',
+]
 
 const workspaceLocks = new Map<string, Promise<unknown>>()
 
@@ -263,7 +272,9 @@ async function scanSlices(
   const scopeFiles = scopes.map((scope) => `${scope}.ts`)
   const allowed = isDomain ? ['schema.ts', ...scopeFiles] : featureFiles
   const allowedLabel = [...allowed, '*.test.ts', '*.property.test.ts'].join('、')
-  const replacement = isDomain ? 'domains.gen.ts' : 'routers.gen.ts / tasks.gen.ts'
+  const replacement = isDomain
+    ? 'domains.gen.ts'
+    : 'routers.gen.ts / tasks.gen.ts / ai-capabilities.gen.ts'
 
   function validateFiles(path: string, files: readonly Dirent[]) {
     for (const file of files) {
@@ -525,6 +536,27 @@ function generateTasks(features: readonly Slice[]): string {
   )
 }
 
+function generateAiCapabilities(features: readonly Slice[]): string {
+  const capabilities = features.filter((feature) => feature.files.has('ai.ts'))
+  const allocate = createAliasAllocator(new Set(['createFeatureAiCapabilities']))
+  const entries = capabilities.map(({ key, relPath }) => ({
+    relPath,
+    alias: allocate(`create_${key}_aiCapabilities`),
+  }))
+  const calls = entries.map(({ alias }) => `${alias}()`)
+  const inlineReturn = `  return [${calls.join(', ')}] as const`
+  const returnLine =
+    inlineReturn.length <= 100
+      ? inlineReturn
+      : `  return ${genArrayFromRaw(calls, '  ').replace(/(\n *\])$/, ',$1')} as const`
+  return renderFile(
+    entries.map(({ alias, relPath }) =>
+      renderImport(`#features/${relPath}/ai`, [{ name: 'createAiCapabilities', as: alias }]),
+    ),
+    ['export function createFeatureAiCapabilities() {', returnLine, '}'],
+  )
+}
+
 async function writeRegistry(path: string, content: string) {
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.${randomUUID()}.tmp`
@@ -628,6 +660,7 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[0], content: generateDomains(scopes, domains) },
     { path: registryOutputPaths[1], content: generateRouters(scopes, domains) },
     { path: registryOutputPaths[2], content: generateTasks(features) },
+    { path: registryOutputPaths[3], content: generateAiCapabilities(features) },
   ]
   const files = generated.map(({ path }) => path)
   const current = await Promise.all(files.map((path) => readText(join(rootDir, path))))
@@ -643,7 +676,7 @@ async function runSyncRegistries(options: {
   return { ok: true, changedFiles: changed.map(({ path }) => path), driftedFiles: [], files }
 }
 
-/** 校验切片布局并同步契约、路由和任务注册表（同工作区串行化，防止旧扫描覆盖新结果）。 */
+/** 校验切片布局并同步契约、路由、任务和 AI 能力注册表（同工作区串行化，防止旧扫描覆盖新结果）。 */
 export function syncRegistries(options: {
   readonly rootDir: string
   readonly check?: false

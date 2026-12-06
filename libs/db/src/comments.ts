@@ -1,3 +1,4 @@
+import { aiComments } from './schema/ai.comments.ts'
 import { authComments } from './schema/auth.comments.ts'
 import { enumComments } from './schema/enums.comments.ts'
 import { noticesComments } from './schema/notices.comments.ts'
@@ -17,5 +18,6 @@ export const commentDescriptors = [
   ...platformComments,
   ...noticesComments,
   ...opsComments,
+  ...aiComments,
   ...rlsOptInComments,
 ] as const

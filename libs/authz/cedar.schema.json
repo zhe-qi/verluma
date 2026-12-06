@@ -316,6 +316,57 @@
           }
         }
       },
+      "ai:use": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "ai:mutate": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "ai:audit:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
       "watermark:read": {
         "appliesTo": {
           "principalTypes": ["User"],

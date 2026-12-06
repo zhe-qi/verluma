@@ -33,6 +33,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
@@ -142,6 +143,7 @@ export function RolesPage() {
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = evaluateUserPermission(currentUser, 'department:read')
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  useAiListSearch('/system/roles', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingRole, setEditingRole] = useState<Role | null>(null)
   const isEditingSystemRole = Boolean(editingRole?.isSystem)

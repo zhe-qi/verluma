@@ -29,6 +29,7 @@ import {
   deleteParamRepo,
   lockParamByIdRepo,
   findParamByKeyRepo,
+  findParamRepo,
   listParamsCursorRepo,
   listParamsOffsetRepo,
   listPublicParamsRepo,
@@ -85,13 +86,18 @@ export const listParamsCursor = Effect.fn('params.listCursor')(function* (
   }))
 })
 
-export const getParamByKey = Effect.fn('params.getByKey')(function* (key: string) {
-  const row = yield* findParamByKeyRepo(key)
+export const getParam = Effect.fn('params.get')(function* (
+  target: { id: string } | { key: string },
+  lock = false,
+) {
+  const row = yield* findParamRepo(target, lock)
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '系统参数' })
   }
   return toParam(row)
 })
+
+export const getParamByKey = (key: string) => getParam({ key })
 
 export const createParam = Effect.fn('params.create')(function* (input: CreateParamInput) {
   const user = yield* CurrentActor

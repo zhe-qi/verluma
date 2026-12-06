@@ -1,0 +1,1501 @@
+import { createHash } from 'node:crypto'
+
+import { Clock, Effect, Exit, Option } from 'effect'
+import { match } from 'ts-pattern'
+import { z } from 'zod'
+
+import { describeAiTools, aiToolTokens } from '#http/ai-tools'
+import { acquireAiStream } from '#infra/ai-quota'
+import { AiService } from '#infra/ai.layer'
+import { CurrentAuditLogCollector } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
+import { CurrentTx, DbService } from '#infra/db.layer'
+import { EnvService, type AppEnv } from '#infra/env'
+import { IdempotencyService } from '#infra/idempotency.layer'
+import { AiCapabilityRegistry, AI_TARGET_CHANGED_MESSAGE } from '#shared/ai-capabilities'
+import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
+import { publicProposal } from '#shared/ai-write-proposal'
+import { currentInstant } from '#shared/current-instant'
+import { authorizeAction, toAuthzPrincipalSlice } from '#shared/data-scope'
+import { appError, type AppError } from '#shared/errors'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
+import {
+  CurrentActor,
+  CurrentRequestContext,
+  type AuthenticatedUser,
+} from '#shared/request-context'
+import { createRowAccessCheck, resolveDataScope } from '#shared/scope-plan'
+import { GLOBAL_RESOURCE } from '@verluma/authz'
+import {
+  ALL_PERMISSIONS,
+  AI_PAGE_READ_TOOL,
+  type AiExecutionSnapshot,
+  type AiActionableToolError,
+  AiActionableToolErrorSchema,
+  type AiRouteContext,
+  type AiChatRequestSchema,
+  AiWriteProposalSchema,
+  AiRouteContextSchema,
+  buildCursorPage,
+  buildOffsetPage,
+  type ListAiAuditConversationsInput,
+  type ListAiAuditToolExecutionsInput,
+  type ListAiConversationsInput,
+  type ListAiMessagesInput,
+  type Permission,
+  type RenameAiConversationInput,
+} from '@verluma/contract'
+import { CurrentWideEvent } from '@verluma/runtime'
+
+import {
+  AI_APPROVAL_TRANSITIONS,
+  AI_SNAPSHOT_PROJECTION_VERSION,
+  LEGACY_PENDING_APPROVAL_NOTICE,
+  buildRuntimeContextData,
+  canAccessExecutionSnapshot,
+  hasAuditProposalReadScope,
+  projectReplayHistory,
+  canonicalRedactFieldsString,
+  toScopeSnapshot,
+  buildModelContextWindow,
+  makeAiUserContext,
+  redactAiFields,
+  summarizeAiToolProjection,
+  type AiJson,
+  type AiReplayDecision,
+  canonicalProjection,
+  currentToolCard,
+  groupAuditLogIds,
+  HIDDEN_HISTORY,
+  messageExecutionIds,
+  parseMessageCursor,
+  replayMessage,
+  toAuditConversation,
+  toAuditExecution,
+  toAuditMessage,
+  toConversation,
+} from './logic.ts'
+import {
+  archiveAiConversationRepo,
+  recordFailedToolRepo,
+  completeApprovalRepo,
+  decideApprovalRepo,
+  deleteExpiredAiConversationsBatchRepo,
+  findApprovalRepo,
+  finishAiTurnRepo,
+  insertPendingApprovalRepo,
+  insertToolExecutionRepo,
+  lockActiveConversationRepo,
+  startAiTurnRepo,
+  startAiContinuationRepo,
+  findConversationRepo,
+  listAuditExecutionsRepo,
+  listAuditLogLinksRepo,
+  listAuditMessageExecutionsRepo,
+  listConversationsRepo,
+  listMessagesRepo,
+  listPendingApprovalsRepo,
+  listReplayExecutionsRepo,
+  removeConversationRepo,
+  renameConversationRepo,
+} from './repo.ts'
+
+const JsonSchema = z.json()
+type Json = z.output<typeof JsonSchema>
+type ToolExecution = ReplayEntry['execution']
+
+function actionableReadFailure(error: AiActionableToolError, permission: Permission) {
+  const options = { cause: error, message: error.message }
+  return match(error.code)
+    .with('AMBIGUOUS_MATCH', 'INVALID_INPUT', () =>
+      appError('VALIDATION_ERROR', undefined, options),
+    )
+    .with('NOT_FOUND', () => appError('NOT_FOUND', { resource: '工具查询目标' }, options))
+    .with('PERMISSION_DENIED', () => appError('FORBIDDEN', { action: permission }, options))
+    .with('CONFLICT', () => appError('CONFLICT', { resource: '工具查询目标' }, options))
+    .with('IMMUTABLE_RESOURCE', () =>
+      appError('IMMUTABLE_RESOURCE', { resource: '工具查询目标', operation: '修改' }, options),
+    )
+    .with('UNAVAILABLE', () => appError('INTERNAL_SERVER_ERROR', undefined, options))
+    .exhaustive()
+}
+
+export function digestAiModelProjection(value: Json): string {
+  return createHash('sha256').update(canonicalProjection(value)).digest('hex')
+}
+
+type ReplayEntry = Effect.Success<ReturnType<typeof listReplayExecutionsRepo>>[number]
+
+const emptyReplayStats = () => ({
+  total: 0,
+  visible: 0,
+  hidden: 0,
+  permDenied: 0,
+  scopeShrunk: 0,
+  redactMismatch: 0,
+})
+
+// HTTP 共享上下文保留完整 Layer；缺失部署策略时拒绝回放，避免降级为无脱敏。
+const currentAiEnv = Effect.gen(function* () {
+  const env = yield* Effect.serviceOption(EnvService)
+  if (Option.isNone(env)) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '缺少 AI 外发策略配置' })
+  }
+  return env.value
+})
+
+function redactHash(fields: ReadonlySet<string>) {
+  return createHash('sha256').update(canonicalRedactFieldsString(fields)).digest('hex')
+}
+
+const allowedActions = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  permissions: readonly Permission[],
+) {
+  const authz = yield* AuthzService
+  return new Set(
+    yield* authz.evaluateAllowedActions(toAuthzPrincipalSlice(actor), GLOBAL_RESOURCE, [
+      ...new Set(permissions),
+    ]),
+  )
+})
+
+const replayExecutions = Effect.fnUntraced(function* (
+  entries: readonly ReplayEntry[],
+  policy: { modelId: string; egressPolicyId: string },
+  requestedIds: readonly string[] = [],
+  turnEnv?: AppEnv,
+) {
+  const actor = yield* CurrentActor
+  const registry = yield* AiCapabilityRegistry
+  const conversationId = entries[0]?.execution.conversationId
+  const byId = new Map(entries.map((entry) => [entry.execution.id, entry]))
+  const dependencies = (entry: ReplayEntry) =>
+    entry.execution.riskTier === 'write' ? (entry.sourceExecutionIds ?? []) : []
+  const missing = [...new Set(entries.flatMap(dependencies).filter((id) => !byId.has(id)))]
+  if (conversationId && missing.length) {
+    const closure = yield* listReplayExecutionsRepo(conversationId, actor.id, missing, true)
+    for (const entry of closure) {
+      byId.set(entry.execution.id, entry)
+    }
+  }
+  const allEntries = [...byId.values()]
+  const decisions = new Map<string, AiReplayDecision>()
+  const replayStats = emptyReplayStats()
+  replayStats.total = new Set([
+    ...byId.keys(),
+    ...requestedIds,
+    ...allEntries.flatMap(dependencies),
+  ]).size
+  if (!allEntries.length) {
+    replayStats.hidden = replayStats.total
+    return { decisions, replayStats, hiddenSources: replayStats.total }
+  }
+  const env = turnEnv ?? (yield* currentAiEnv)
+  const configuredPolicy = env.aiModels.find((model) => model.id === policy.modelId)?.egressPolicyId
+  const fields = new Set(env.aiRedactFields)
+  const currentRedactFieldsHash = redactHash(fields)
+  const currentScope = toScopeSnapshot(resolveDataScope(actor))
+  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
+  const now = yield* currentInstant
+  const pending = new Map<string, { decision: AiReplayDecision; sources: string[] }>()
+  for (const { execution, sourceExecutionIds, sourceMessageId } of allEntries) {
+    const write = execution.riskTier === 'write'
+    const writeTool = registry.getWriteTool(execution.toolName)
+    // 旧审批只公开取消入口，不将旧参数或未知来源传给模型。
+    if (write && writeTool && !execution.proposalJson && canClaimApproval(execution, now)) {
+      if (
+        execution.actorId === actor.id &&
+        execution.departmentId === actor.departmentId &&
+        execution.requiredPermission === writeTool.permission &&
+        (
+          [
+            'ai:use',
+            'ai:mutate',
+            writeTool.permission,
+            ...registry.writeToolReadPermissions(writeTool.name, execution.argsJson),
+          ] satisfies Permission[]
+        ).every((p) => allowed.has(p))
+      ) {
+        decisions.set(execution.id, {
+          card: currentToolCard(execution, null, null, {
+            legacyPendingNotice: LEGACY_PENDING_APPROVAL_NOTICE,
+            changeSummary: writeTool.description,
+          }),
+          requiresSourceProof: true,
+          sourceMatches: false,
+          model: null,
+        })
+      }
+      continue
+    }
+    const isCandidateSource =
+      !write &&
+      execution.executionStatus === 'failed' &&
+      execution.errorCode === 'AMBIGUOUS_MATCH' &&
+      execution.snapshotJson !== null
+    if (
+      configuredPolicy !== policy.egressPolicyId ||
+      sourceMessageId === null ||
+      (write && (!writeTool || sourceExecutionIds === null)) ||
+      (!write && execution.executionStatus !== 'succeeded' && !isCandidateSource)
+    ) {
+      continue
+    }
+    const gate = canAccessExecutionSnapshot({
+      actorId: actor.id,
+      actorDepartmentId: actor.departmentId,
+      executionActorId: execution.actorId,
+      executionDepartmentId: execution.departmentId,
+      currentScope,
+      capturedScope: execution.scopeSnapshot,
+      snapshot: execution.snapshotJson,
+      allowedPermissions: allowed,
+      currentRedactFields: fields,
+      currentRedactFieldsHash,
+      currentEgressPolicyId: configuredPolicy,
+    })
+    match(gate.status)
+      .with('denied', () => {
+        if (gate.reason === 'permission_denied') {
+          replayStats.permDenied++
+        }
+        if (gate.reason === 'scope_shrunk') {
+          replayStats.scopeShrunk++
+        }
+      })
+      .with('redacted_tightened', () => {
+        replayStats.redactMismatch++
+      })
+      .with('allowed', () => undefined)
+      .exhaustive()
+    if (gate.status === 'denied') {
+      continue
+    }
+    const proposal =
+      execution.proposalJson &&
+      publicProposal(execution, fields, !gate.proseAllowed, writeTool?.proposalSpec)
+    // 提案快照在发卡后不可变；终态回执由成功事务单独落库，受同一权限凭证保护。
+    const cardResult =
+      write && execution.executionStatus === 'succeeded'
+        ? redactAiFields(execution.resultSummary, fields)
+        : gate.cardResult
+    const decision = {
+      card: currentToolCard(execution, gate.cardArgs, cardResult, {
+        proposal: proposal ?? undefined,
+        changeSummary: writeTool?.description,
+      }),
+      requiresSourceProof: true,
+      sourceMatches: gate.proseAllowed,
+      model: gate.modelOutput,
+      modelArgs: gate.modelArgs,
+    }
+    if (write && sourceExecutionIds) {
+      pending.set(execution.id, { decision, sources: sourceExecutionIds })
+    } else {
+      decisions.set(execution.id, decision)
+    }
+  }
+  // 从已验证叶子向上解锁，缺失来源和环都无法得到凭证。
+  while (pending.size) {
+    const before = pending.size
+    for (const [id, { decision, sources }] of pending) {
+      if (sourcesMatch(sources, decisions)) {
+        decisions.set(id, decision)
+        pending.delete(id)
+      }
+    }
+    if (before === pending.size) {
+      break
+    }
+  }
+  replayStats.visible = decisions.size
+  replayStats.hidden = replayStats.total - decisions.size
+  const hiddenSources =
+    replayStats.total - [...decisions.values()].filter((d) => d.sourceMatches).length
+  return { decisions, replayStats, hiddenSources }
+})
+
+function sourcesMatch(
+  sourceIds: readonly string[] | null,
+  decisions: ReadonlyMap<string, { sourceMatches: boolean }>,
+) {
+  return sourceIds !== null && sourceIds.every((id) => decisions.get(id)?.sourceMatches)
+}
+
+const requireApprovalSources = Effect.fnUntraced(function* (
+  entry: ReplayEntry,
+  policy: { modelId: string; egressPolicyId: string },
+) {
+  const { execution, sourceExecutionIds } = entry
+  const sources = yield* listReplayExecutionsRepo(
+    execution.conversationId,
+    execution.actorId,
+    sourceExecutionIds ?? [],
+  )
+  if (
+    entry.sourceMessageId === null ||
+    !sourcesMatch(sourceExecutionIds, (yield* replayExecutions(sources, policy)).decisions)
+  ) {
+    return yield* appError(
+      'FORBIDDEN',
+      { action: 'ai:mutate' },
+      {
+        message: '无法核验审批参数所引用的来源',
+      },
+    )
+  }
+})
+
+export const listModels = Effect.fn('ai.listModels')(function* () {
+  yield* CurrentActor
+  const ai = yield* AiService
+  return ai.listPublicModels()
+})
+
+export const listConversations = Effect.fn('ai.listConversations')(function* (
+  input: ListAiConversationsInput,
+) {
+  const actor = yield* CurrentActor
+  const { rows, total } = yield* listConversationsRepo(input, { userId: actor.id })
+  return buildOffsetPage({
+    items: rows.map(toConversation),
+    total,
+    page: input.page,
+    pageSize: input.pageSize,
+  })
+})
+
+export const getConversation = Effect.fn('ai.getConversation')(function* (
+  id: string,
+  approvalExecutionIds: readonly string[] = [],
+) {
+  const actor = yield* CurrentActor
+  const conversation = yield* findConversationRepo(id, { userId: actor.id })
+  if (!conversation) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+  const pending =
+    conversation.status === 'active' && conversation.departmentId === actor.departmentId
+      ? yield* listPendingApprovalsRepo(id, actor.id)
+      : []
+  const pendingIds = new Set(pending.map(({ execution }) => execution.id))
+  const outcomes = (yield* listReplayExecutionsRepo(id, actor.id, approvalExecutionIds)).filter(
+    ({ execution }) => execution.riskTier === 'write' && !pendingIds.has(execution.id),
+  )
+  const { decisions: visible } = yield* replayExecutions([...pending, ...outcomes], conversation)
+  return {
+    ...toConversation(conversation),
+    pendingApprovals: pending.map(
+      ({ execution }) => visible.get(execution.id)?.card ?? HIDDEN_HISTORY,
+    ),
+    approvalOutcomes: outcomes.flatMap(({ execution }) => {
+      const card = visible.get(execution.id)?.card
+      return card
+        ? [
+            {
+              executionId: card.executionId,
+              executionStatus: card.executionStatus,
+              toolName: card.toolName,
+            },
+          ]
+        : []
+    }),
+  }
+})
+
+const messagePage = Effect.fnUntraced(function* (input: ListAiMessagesInput) {
+  const before = yield* match(parseMessageCursor(input.cursor, input.id))
+    .with({ kind: 'none' }, () => Effect.succeed(null))
+    .with({ kind: 'invalid' }, () => appError('INVALID_CURSOR'))
+    .with({ kind: 'decoded' }, ({ sequence }) => Effect.succeed(sequence))
+    .exhaustive()
+  const rows = yield* listMessagesRepo(input, before)
+  return buildCursorPage(rows, input.limit, ({ sequence }) => ({
+    sortByVal: sequence,
+    id: input.id,
+  }))
+})
+
+export const listMessages = Effect.fn('ai.listMessages')(function* (input: ListAiMessagesInput) {
+  const actor = yield* CurrentActor
+  const conversation = yield* findConversationRepo(input.id, { userId: actor.id })
+  if (!conversation) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+
+  const page = yield* messagePage(input)
+  const ids = [...new Set(page.items.flatMap(messageExecutionIds))]
+  const entries = yield* listReplayExecutionsRepo(input.id, actor.id, ids)
+  const { decisions } = yield* replayExecutions(entries, conversation, ids)
+  return { ...page, items: page.items.map((message) => replayMessage(message, decisions)) }
+})
+
+export const renameConversation = Effect.fn('ai.renameConversation')(function* (
+  input: RenameAiConversationInput,
+) {
+  const actor = yield* CurrentActor
+  const conversation = yield* renameConversationRepo(input, actor.id)
+  if (!conversation) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+  return toConversation(conversation)
+})
+
+export const removeConversation = Effect.fn('ai.removeConversation')(function* (id: string) {
+  const actor = yield* CurrentActor
+  const removed = yield* removeConversationRepo(id, actor.id)
+  if (!removed) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+  return { id: removed.id, deleted: true as const }
+})
+
+export const listAuditConversations = Effect.fn('ai.listAuditConversations')(function* (
+  input: ListAiAuditConversationsInput,
+) {
+  const actor = yield* CurrentActor
+  const { rows, total } = yield* listConversationsRepo(input, {
+    scope: resolveDataScope(actor),
+    filters: input,
+  })
+  return buildOffsetPage({
+    items: rows.map(toAuditConversation),
+    total,
+    page: input.page,
+    pageSize: input.pageSize,
+  })
+})
+
+export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
+  input: ListAiMessagesInput,
+) {
+  const actor = yield* CurrentActor
+  const conversation = yield* findConversationRepo(input.id, { scope: resolveDataScope(actor) })
+  if (!conversation) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+  const page = yield* messagePage(input)
+  const canRead = createRowAccessCheck(actor)
+  const visible = page.items.filter(({ departmentId }) =>
+    canRead({ departmentId, ownerId: conversation.userId }),
+  )
+  const visibleIds = new Set(visible.map(({ id }) => id))
+  const ids = [...new Set(visible.flatMap(messageExecutionIds))]
+  const executions = yield* listAuditMessageExecutionsRepo(input.id, [...visibleIds], ids)
+  const visibleExecutions = executions.filter(({ departmentId, actorId }) =>
+    canRead({ departmentId, ownerId: actorId }),
+  )
+  const visibleExecutionIds = new Set(visibleExecutions.map(({ id }) => id))
+  const linkedIds = groupAuditLogIds(yield* listAuditLogLinksRepo([...visibleExecutionIds]))
+  const executionsByMessage = Map.groupBy(executions, ({ messageId }) => messageId)
+
+  return {
+    ...page,
+    items: page.items.map((message) => {
+      const { id, sequence } = message
+      const attached = executionsByMessage.get(id) ?? []
+      const executionIds = new Set([
+        ...messageExecutionIds(message),
+        ...attached.map((entry) => entry.id),
+      ])
+      if (
+        !visibleIds.has(id) ||
+        [...executionIds].some((executionId) => !visibleExecutionIds.has(executionId))
+      ) {
+        return { id, sequence, ...HIDDEN_HISTORY }
+      }
+
+      const auditLogIds = [
+        ...new Set(attached.flatMap(({ id: executionId }) => linkedIds.get(executionId) ?? [])),
+      ]
+      return { ...toAuditMessage(message), visibility: 'visible' as const, auditLogIds }
+    }),
+  }
+})
+
+export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(function* (
+  input: ListAiAuditToolExecutionsInput,
+) {
+  const actor = yield* CurrentActor
+  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
+  if (!allowed.has('ai:audit:read')) {
+    return yield* appError('FORBIDDEN', { action: 'ai:audit:read' })
+  }
+  const registry = yield* AiCapabilityRegistry
+  const scope = resolveDataScope(actor)
+  if (input.auditLogId) {
+    yield* registry.verifyAuditLogAccess(input.auditLogId)
+  }
+  if (input.conversationId) {
+    const conversation = yield* findConversationRepo(input.conversationId, { scope })
+    if (!conversation) {
+      return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+    }
+  }
+  const canRead = createRowAccessCheck(actor)
+  const { rows, total } = yield* listAuditExecutionsRepo(input, scope)
+  const visibleIds = new Set(
+    rows
+      .filter(({ departmentId, actorId }) => canRead({ departmentId, ownerId: actorId }))
+      .map(({ id }) => id),
+  )
+  const linkedIds = groupAuditLogIds(yield* listAuditLogLinksRepo([...visibleIds]))
+  const env = yield* currentAiEnv
+  const fields = new Set(env.aiRedactFields)
+  const fieldHash = redactHash(fields)
+  const currentScope = toScopeSnapshot(scope)
+  const eligible = rows.flatMap((row) => {
+    if (!visibleIds.has(row.id)) {
+      return []
+    }
+    const tool = registry.getWriteTool(row.toolName)
+    return tool &&
+      hasAuditProposalReadScope(
+        row,
+        allowed,
+        currentScope,
+        registry.writeToolReadPermissions(tool.name, row.argsJson),
+      )
+      ? [{ row, tool }]
+      : []
+  })
+  const visibleTargets = new Map<string, ReadonlySet<string>>()
+  for (const [tool, entries] of Map.groupBy(eligible, ({ tool }) => tool)) {
+    if (!tool.filterVisibleAuditTargetIds) {
+      continue
+    }
+    const ids = [
+      ...new Set(
+        entries.flatMap(({ row }) =>
+          row.proposalJson?.kind === 'update' ? [row.proposalJson.target.resourceId] : [],
+        ),
+      ),
+    ]
+    if (ids.length) {
+      visibleTargets.set(tool.name, yield* tool.filterVisibleAuditTargetIds(ids, scope))
+    }
+  }
+  const proposals = new Map(
+    eligible.map(({ row, tool }) => {
+      const p = row.proposalJson
+      const targetVisible =
+        p?.kind !== 'update' ||
+        !tool.filterVisibleAuditTargetIds ||
+        visibleTargets.get(tool.name)?.has(p.target.resourceId)
+      return [
+        row.id,
+        targetVisible
+          ? publicProposal(
+              row,
+              fields,
+              row.snapshotJson?.redactFieldsHash !== fieldHash,
+              tool.proposalSpec,
+            )
+          : null,
+      ]
+    }),
+  )
+  return buildOffsetPage({
+    items: rows.map((execution) =>
+      visibleIds.has(execution.id)
+        ? {
+            ...toAuditExecution(execution),
+            ...(execution.riskTier === 'write' && {
+              proposal: proposals.get(execution.id) ?? null,
+              argsJson: proposals.get(execution.id)
+                ? redactAiFields(execution.snapshotJson?.cardArgs ?? null, fields)
+                : null,
+            }),
+            visibility: 'visible' as const,
+            auditLogIds: linkedIds.get(execution.id) ?? [],
+          }
+        : HIDDEN_HISTORY,
+    ),
+    total,
+    page: input.page,
+    pageSize: input.pageSize,
+  })
+})
+
+type ChatRequest = z.output<typeof AiChatRequestSchema>
+type TurnResult = Parameters<typeof finishAiTurnRepo>[2]
+const invalidChat = (message: string) => appError('VALIDATION_ERROR', undefined, { message })
+const conflictChat = (message: string) => appError('CONFLICT', { resource: 'AI 会话' }, { message })
+
+function aiAuthority(user: AuthenticatedUser) {
+  return canonicalProjection({
+    isSuperAdmin: user.isSuperAdmin,
+    dataScope: user.dataScope,
+    visibleDepartmentIds: [...user.visibleDepartmentIds].sort(),
+    subtreeDepartmentIds: [...(user.subtreeDepartmentIds ?? [])].sort(),
+    roles: user.roles
+      .map(({ id, code, permissions }) =>
+        canonicalProjection({ id, code, permissions: [...permissions].sort() }),
+      )
+      .sort(),
+  })
+}
+
+export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>) {
+  return Effect.gen(function* () {
+    const initial = yield* CurrentActor
+    const request = yield* CurrentRequestContext
+    const user = yield* loadPrincipalFromDb(initial.id)
+    if (!request) {
+      return yield* appError('INTERNAL_SERVER_ERROR')
+    }
+    if (user?.mustChangePassword) {
+      return yield* appError('PASSWORD_CHANGE_REQUIRED')
+    }
+    const currentRequest = { ...request, user }
+    const current = yield* authorizeAction('ai:use').pipe(
+      Effect.provideService(CurrentRequestContext, currentRequest),
+    )
+    // 已经交给模型的上下文绑定本轮权限。权限变化后终止本轮，防止再次传输旧数据。
+    if (
+      initial.departmentId !== current.departmentId ||
+      aiAuthority(initial) !== aiAuthority(current)
+    ) {
+      return yield* appError(
+        'FORBIDDEN',
+        { action: 'ai:use' },
+        {
+          message: '当前权限已变更，请重新发起对话',
+        },
+      )
+    }
+    return yield* program.pipe(
+      Effect.provideService(CurrentActor, current),
+      Effect.provideService(CurrentRequestContext, currentRequest),
+    )
+  })
+}
+
+const acquirePreparedStream = (actorId: string, env: AppEnv) =>
+  Effect.acquireRelease(
+    acquireAiStream(actorId, env.AI_STREAM_TIMEOUT_MS, env.AI_DAILY_TOKEN_BUDGET),
+    (settleQuota, exit) =>
+      Exit.isFailure(exit)
+        ? settleQuota(0).pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额')))
+        : Effect.void,
+  )
+
+const loadChatHistory = Effect.fnUntraced(function* (
+  conversationId: string,
+  env: AppEnv,
+  model: { id: string; egressPolicyId: string },
+  additionalSourceIds: readonly string[] = [],
+) {
+  const actor = yield* CurrentActor
+  const rows = yield* listMessagesRepo(
+    { id: conversationId, limit: env.AI_CONTEXT_MAX_MESSAGES },
+    null,
+  )
+  const ids = [...new Set([...additionalSourceIds, ...rows.flatMap(messageExecutionIds)])]
+  const entries = yield* listReplayExecutionsRepo(conversationId, actor.id, ids)
+  const { decisions, replayStats, hiddenSources } = yield* replayExecutions(
+    entries,
+    { modelId: model.id, egressPolicyId: model.egressPolicyId },
+    ids,
+    env,
+  )
+  return {
+    history: projectReplayHistory(rows, actor.departmentId, decisions),
+    replayStats,
+    hiddenSources,
+    decisions,
+  }
+})
+
+const requireActiveConversation = Effect.fnUntraced(function* (id: string) {
+  const actor = yield* CurrentActor
+  const conversation = yield* findConversationRepo(id, { userId: actor.id })
+  if (!conversation) {
+    return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
+  }
+  if (conversation.departmentId !== actor.departmentId) {
+    yield* archiveAiConversationRepo(conversation.id, actor.id).pipe(Effect.uninterruptible)
+    return yield* conflictChat('当前所属部门已变更，请新建对话继续')
+  }
+  if (conversation.status !== 'active') {
+    return yield* conflictChat('此会话已归档，请新建对话')
+  }
+  return conversation
+})
+
+type TurnPage = Pick<
+  Extract<ChatRequest, { trigger: 'submit-message' }>,
+  'routeContext' | 'pageContext' | 'browserPageRead'
+>
+
+const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
+  const actor = yield* CurrentActor
+  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
+  const redactions = new Set(env.aiRedactFields)
+  const registry = yield* AiCapabilityRegistry
+  const path = AiRouteContextSchema.safeParse(input.routeContext).data?.pathname
+  const page = path ? registry.getPage(path) : undefined
+  const sourcePathname = page && allowed.has(page.permission) ? page.pathname : null
+  const pageContext =
+    !input.routeContext && !input.browserPageRead
+      ? JsonSchema.parse(input.pageContext ?? null)
+      : null
+  const { block: runtimeContextBlock } = buildRuntimeContextData({
+    nowIso: (yield* currentInstant).toString(),
+    actor: { ...actor, roleCodes: actor.roles.map((role) => role.code) },
+    routePage: page ?? null,
+    allowedPermissions: allowed,
+    redactFields: redactions,
+  })
+  return { allowed, redactions, sourcePathname, pageContext, runtimeContextBlock }
+})
+
+export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
+  input: Extract<ChatRequest, { trigger: 'submit-message' }>,
+  env: AppEnv,
+  signal: AbortSignal,
+) {
+  const actor = yield* CurrentActor
+  const ai = yield* AiService
+  const explicitModel = input.modelId ? ai.resolveModel(input.modelId) : undefined
+  if (input.modelId && !explicitModel) {
+    return yield* invalidChat('所选模型不可用，请重新选择模型')
+  }
+  const conversation = input.conversationId
+    ? yield* requireActiveConversation(input.conversationId)
+    : null
+
+  const model = explicitModel ?? ai.resolveModel(conversation?.modelId) ?? ai.resolveModel()
+  if (!model) {
+    return yield* invalidChat('没有可用的 AI 模型')
+  }
+  if (conversation && model.egressPolicyId !== conversation.egressPolicyId) {
+    return yield* conflictChat('此模型需要新建对话')
+  }
+
+  const { allowed, redactions, runtimeContextBlock, sourcePathname, pageContext } =
+    yield* turnContext(input, env)
+  const current = makeAiUserContext(
+    input.message.text,
+    pageContext,
+    redactions,
+    runtimeContextBlock,
+  )
+  const registry = yield* AiCapabilityRegistry
+  const definitions = model.supportsTools
+    ? describeAiTools(registry, allowed, input.browserPageRead)
+    : []
+  const limits = {
+    current,
+    supportsTools: model.supportsTools,
+    contextWindowTokens: model.contextWindowTokens,
+    maxOutputTokens: model.maxOutputTokens,
+    maxInputTokens: env.AI_CONTEXT_MAX_TOKENS,
+    maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
+    toolTokens: aiToolTokens(definitions),
+  }
+  if (!buildModelContextWindow({ ...limits, history: [] })) {
+    return yield* invalidChat('当前请求超出模型上下文容量，请缩短输入或减少页面筛选条件')
+  }
+
+  const requestContext = yield* CurrentRequestContext
+  if (!requestContext) {
+    return yield* appError('INTERNAL_SERVER_ERROR')
+  }
+  if (signal.aborted) {
+    return yield* Effect.interrupt
+  }
+  const settleQuota = yield* acquirePreparedStream(actor.id, env)
+  const started = yield* Clock.currentTimeMillis
+  const { history, replayStats, hiddenSources } = conversation
+    ? yield* loadChatHistory(conversation.id, env, model)
+    : { history: [], replayStats: emptyReplayStats(), hiddenSources: 0 }
+  const window = buildModelContextWindow({ ...limits, history, hiddenSources })
+  if (!window) {
+    return yield* invalidChat('当前请求超出模型上下文容量')
+  }
+  const turn = yield* startAiTurnRepo({
+    conversationId: conversation?.id,
+    userId: actor.id,
+    departmentId: actor.departmentId,
+    modelId: model.id,
+    egressPolicyId: model.egressPolicyId,
+    title: Array.from(input.message.text).slice(0, 40).join(''),
+    entryRoute:
+      sourcePathname ??
+      (!input.routeContext && !input.browserPageRead
+        ? (input.pageContext?.pathname ?? null)
+        : null),
+    messageId: input.message.id,
+    text: input.message.text,
+    pageContext,
+    traceId: requestContext.traceId,
+  })
+  return {
+    ...turn,
+    model,
+    reasoningEffort: input.reasoningEffort,
+    definitions,
+    limits: { ...limits, hiddenSources },
+    windowStats: window.windowStats,
+    replayStats,
+    runtimeContextBlock,
+    sourcePathname,
+    redactRulesCount: redactions.size,
+    history,
+    started,
+    redactions,
+    settleQuota,
+  }
+}, Effect.scoped)
+
+export type AiChatTurn = Effect.Success<ReturnType<typeof prepareAiChat>>
+
+type LedgerTurn = Pick<AiChatTurn, 'conversation' | 'assistantId' | 'redactions' | 'model'>
+
+function captureSnapshot(
+  turn: LedgerTurn,
+  permissions: readonly Permission[],
+  values: Pick<AiExecutionSnapshot, 'cardArgs' | 'cardResult' | 'modelArgs' | 'modelOutput'>,
+) {
+  const projected = redactSnapshotValues(values, turn.redactions)
+  return {
+    snapshotJson: {
+      projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
+      requiredReadPermissions: [...new Set(permissions)],
+      redactFieldsHash: redactHash(turn.redactions),
+      egressPolicyId: turn.model.egressPolicyId,
+      ...projected.values,
+    } satisfies AiExecutionSnapshot,
+    redactHits: projected.redactHits,
+  }
+}
+
+const ledgerIdentity = Effect.fnUntraced(function* (turn: LedgerTurn, callId: string) {
+  const actor = yield* CurrentActor
+  const request = yield* CurrentRequestContext
+  if (!request) {
+    return yield* appError('INTERNAL_SERVER_ERROR')
+  }
+  return {
+    conversationId: turn.conversation.id,
+    messageId: turn.assistantId,
+    toolCallId: `${turn.assistantId}:${callId}`,
+    actorId: actor.id,
+    departmentId: actor.departmentId,
+    traceId: request.traceId,
+    scopeSnapshot: toScopeSnapshot(resolveDataScope(actor)),
+  }
+})
+
+export const recordAiPageReadCredential = Effect.fn('ai.recordPageReadCredential')(function* (
+  turn: LedgerTurn,
+  input: { pathname: AiRouteContext['pathname']; field: 'filters' | 'selection' },
+  callId: string,
+) {
+  const { pathname, field } = input
+  const registry = yield* AiCapabilityRegistry
+  const page = registry.getPage(pathname)
+  if (!page) {
+    return yield* appError('FORBIDDEN', { action: 'ai:use' })
+  }
+  const requiredPermission = page.permission
+  yield* authorizeAction(requiredPermission)
+  const metadata = { pathname, field }
+  const { snapshotJson } = captureSnapshot(turn, [requiredPermission], {
+    cardArgs: metadata,
+    cardResult: metadata,
+    modelArgs: metadata,
+    modelOutput: metadata,
+  })
+  const row = yield* insertToolExecutionRepo({
+    ...(yield* ledgerIdentity(turn, callId)),
+    riskTier: 'read',
+    toolName: AI_PAGE_READ_TOOL,
+    requiredPermission,
+    argsJson: metadata,
+    snapshotJson,
+    executionStatus: 'succeeded',
+    approvalStatus: 'not_required',
+  })
+  return row.id
+})
+
+export const recordAiFailedToolExecution = Effect.fn('ai.recordFailedToolExecution')(function* (
+  turn: LedgerTurn,
+  input: {
+    toolName: string
+    callId: string
+    riskTier: 'read' | 'write'
+    requiredPermission: Permission
+    errorCode: AiActionableToolError['code']
+    captureSource?: boolean
+    optionalReadPermissions?: readonly Permission[]
+  },
+) {
+  const { callId, captureSource, optionalReadPermissions, ...metadata } = input
+  let snapshotJson: AiExecutionSnapshot | undefined
+  if (captureSource) {
+    const optional = optionalReadPermissions ?? []
+    const allowed = optional.length
+      ? yield* allowedActions(yield* CurrentActor, optional)
+      : new Set<Permission>()
+    const permissions = [
+      ...new Set([
+        metadata.requiredPermission,
+        ...optional.filter((permission) => allowed.has(permission)),
+      ]),
+    ]
+    const minimal = { errorCode: metadata.errorCode }
+    snapshotJson = captureSnapshot(turn, permissions, {
+      cardArgs: {},
+      cardResult: minimal,
+      modelArgs: {},
+      modelOutput: minimal,
+    }).snapshotJson
+  }
+  return yield* recordFailedToolRepo({
+    ...(yield* ledgerIdentity(turn, callId)),
+    ...metadata,
+    argsJson: {},
+    ...(snapshotJson ? { snapshotJson } : {}),
+    executionStatus: 'failed',
+    approvalStatus: 'not_required',
+  })
+})
+
+export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
+  turn: AiChatTurn,
+  name: string,
+  input: unknown,
+  callId: string,
+  options?: { requiredReadPermissions?: readonly Permission[]; requiredPermission?: Permission },
+) {
+  const registry = yield* AiCapabilityRegistry
+  const tool = registry.getReadTool(name)
+  if (!tool || !turn.definitions.some((definition) => definition.name === name)) {
+    return yield* invalidChat('此只读工具不可用')
+  }
+  const requestContext = yield* CurrentRequestContext
+  const activeTx = yield* CurrentTx
+  if (activeTx || !requestContext) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: 'AI 业务读取必须从请求上下文在事务外执行',
+    })
+  }
+  const plan = yield* Effect.try({
+    try: () => tool.parse(input),
+    catch: (cause) =>
+      cause instanceof z.ZodError
+        ? invalidChat('工具参数无效')
+        : appError('INTERNAL_SERVER_ERROR', undefined, { cause }),
+  })
+  const permissions = [
+    ...new Set([
+      plan.permission,
+      ...plan.requiredReadPermissions,
+      ...(options?.requiredReadPermissions ?? []),
+      ...(options?.requiredPermission ? [options.requiredPermission] : []),
+    ]),
+  ]
+  for (const permission of permissions) {
+    yield* authorizeAction(permission)
+  }
+  const identity = yield* ledgerIdentity(turn, callId)
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const start = yield* Clock.currentTimeMillis
+      const read = yield* Effect.exit(
+        restore(
+          plan.execute().pipe(
+            Effect.flatMap((result) => {
+              if (
+                result &&
+                typeof result === 'object' &&
+                'kind' in result &&
+                result.kind === 'recoverable_error'
+              ) {
+                const error = AiActionableToolErrorSchema.safeParse(
+                  'error' in result ? result.error : undefined,
+                ).data
+                return error
+                  ? actionableReadFailure(error, plan.permission)
+                  : appError('INTERNAL_SERVER_ERROR')
+              }
+              const parsed = JsonSchema.safeParse(result)
+              return parsed.success
+                ? Effect.succeed(parsed.data)
+                : appError('INTERNAL_SERVER_ERROR', undefined, { message: '无法读取工具结果' })
+            }),
+          ),
+        ),
+      )
+      const end = yield* Clock.currentTimeMillis
+      const metadata = {
+        ...identity,
+        toolName: name,
+        riskTier: 'read',
+        requiredPermission: plan.permission,
+        approvalStatus: 'not_required',
+        durationMs: Math.max(0, end - start),
+      } as const
+      if (Exit.isFailure(read)) {
+        const failure = read.cause.reasons.find((reason) => reason._tag === 'Fail')?.error
+        const errorCode =
+          AiActionableToolErrorSchema.safeParse(failure?.cause).data?.code ??
+          failure?.code ??
+          'INTERNAL_SERVER_ERROR'
+        yield* insertToolExecutionRepo({
+          ...metadata,
+          argsJson: {},
+          executionStatus: Exit.hasInterrupts(read) ? 'cancelled' : 'failed',
+          errorCode: Exit.hasInterrupts(read) ? null : errorCode,
+        })
+        return yield* Effect.failCause(read.cause)
+      }
+      const { snapshotJson, redactHits } = captureSnapshot(turn, permissions, {
+        cardArgs: tool.projectCardArgs?.(plan.args) ?? null,
+        cardResult: read.value,
+        modelArgs: plan.args,
+        // 在快照层统一裁剪四种投影，保留模型结果中的脱敏命中计数。
+        modelOutput: tool.projectForModel(read.value, new Set()).value,
+      })
+      const execution = yield* insertToolExecutionRepo({
+        ...metadata,
+        argsJson: { toolVersion: 2, input: snapshotJson.modelArgs },
+        executionStatus: 'succeeded',
+        resultSummary: summarizeAiToolProjection(snapshotJson.modelOutput),
+        snapshotJson,
+      })
+      const { modelArgs, modelOutput } = snapshotJson
+      return {
+        card: currentToolCard(execution, snapshotJson.cardArgs, snapshotJson.cardResult),
+        modelArgs,
+        modelOutput,
+        redactHits,
+        part: {
+          type: `tool-${name}`,
+          executionId: execution.id,
+          requiredReadPermission: plan.permission,
+          projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
+          projectionDigest: digestAiModelProjection({ input: modelArgs, output: modelOutput }),
+        } satisfies AiJson,
+      }
+    }),
+  )
+})
+
+export const finishAiChat = Effect.fn('ai.finishChat')(function* (
+  turn: Pick<AiChatTurn, 'assistantId' | 'conversation' | 'model' | 'started' | 'settleQuota'>,
+  result: Omit<TurnResult, 'latencyMs'>,
+  cacheReadTokens: number | undefined,
+) {
+  const wide = yield* CurrentWideEvent
+  const end = yield* Clock.currentTimeMillis
+  const latencyMs = Math.max(0, end - turn.started)
+  wide?.addFields({
+    aiModelId: turn.model.id,
+    aiFinishReason: result.finishReason,
+    aiUsage: {
+      input: result.inputTokens,
+      output: result.outputTokens,
+      cacheRead: cacheReadTokens ?? null,
+    },
+    aiLatencyMs: latencyMs,
+  })
+  yield* finishAiTurnRepo(turn.assistantId, turn.conversation.id, { ...result, latencyMs }).pipe(
+    Effect.ensuring(
+      turn
+        .settleQuota(result.inputTokens + result.outputTokens)
+        .pipe(Effect.catch(() => Effect.logWarning('无法结算 AI 会话配额'))),
+    ),
+  )
+}, Effect.uninterruptible)
+
+function parseToolInput<S extends z.ZodType>(
+  schema: S,
+  input: unknown,
+): Effect.Effect<z.output<S>, AppError> {
+  const parsed = schema.safeParse(input)
+  return parsed.success
+    ? Effect.succeed(parsed.data)
+    : appError('VALIDATION_ERROR', undefined, { message: '工具参数无效' })
+}
+
+export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
+  turn: AiChatTurn,
+  name: string,
+  input: unknown,
+  callId: string,
+  sourceExecutionIds: string[],
+) {
+  const actor = yield* CurrentActor
+  const request = yield* CurrentRequestContext
+  const registry = yield* AiCapabilityRegistry
+  const tool = registry.getWriteTool(name)
+  if (!tool || !request || !turn.definitions.some((definition) => definition.name === name)) {
+    return yield* invalidChat('此写工具不可用')
+  }
+  yield* authorizeAction('ai:use')
+  yield* authorizeAction('ai:mutate')
+  yield* authorizeAction(tool.permission)
+  const parsed = yield* parseToolInput(tool.schema, input)
+  const permissions = registry.writeToolReadPermissions(tool.name, parsed)
+  for (const permission of permissions) {
+    yield* authorizeAction(permission)
+  }
+  const identity = yield* ledgerIdentity(turn, callId)
+  const db = yield* DbService
+  const execution = yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* lockActiveConversationRepo(turn.conversation.id, actor.id, actor.departmentId)
+      const original = yield* parseToolInput(z.record(z.string(), JsonSchema), parsed)
+      const proposalJson = yield* tool.buildProposal(original, {
+        redactFields: turn.redactions,
+        lock: false,
+      })
+      const args = tool.normalizeArgs?.(original, proposalJson) ?? original
+      const { snapshotJson } = captureSnapshot(turn, permissions, {
+        cardArgs: args,
+        cardResult: null,
+        modelArgs: args,
+        modelOutput: null,
+      })
+      const now = yield* Clock.currentTimeMillis
+      return yield* insertPendingApprovalRepo(
+        {
+          ...identity,
+          proposalJson,
+          snapshotJson,
+          toolName: tool.name,
+          riskTier: 'write',
+          requiredPermission: tool.permission,
+          argsJson: args,
+          approvalStatus: 'pending',
+          executionStatus: 'pending',
+          expiresAt: Temporal.Instant.fromEpochMilliseconds(now).add({ minutes: 15 }),
+          traceId: request.traceId,
+        },
+        {
+          requiredReadPermission: tool.readPermission,
+          projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
+          projectionDigest: digestAiModelProjection({
+            input: snapshotJson.modelArgs,
+            output: snapshotJson.modelOutput,
+          }),
+        },
+        sourceExecutionIds,
+      )
+    }),
+  )
+  return currentToolCard(execution, execution.snapshotJson?.cardArgs ?? null, null, {
+    proposal: publicProposal(execution, turn.redactions, false, tool.proposalSpec) ?? undefined,
+    changeSummary: tool.description,
+  })
+})
+
+type ApprovalRequest = Exclude<ChatRequest, { trigger: 'submit-message' }>
+
+const authorizeApproval = Effect.fnUntraced(function* (
+  execution: ToolExecution,
+  requireReadPermissions: boolean,
+) {
+  yield* authorizeAction('ai:mutate')
+  const registry = yield* AiCapabilityRegistry
+  const tool = registry.getWriteTool(execution.toolName)
+  if (!tool || tool.permission !== execution.requiredPermission) {
+    return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
+  }
+  yield* authorizeAction(tool.permission)
+  if (requireReadPermissions) {
+    for (const permission of registry.writeToolReadPermissions(tool.name, execution.argsJson)) {
+      yield* authorizeAction(permission)
+    }
+  }
+})
+
+function isCommittedApprovalReplay(execution: ToolExecution) {
+  return execution.approvalStatus === 'approved' && execution.executionStatus === 'succeeded'
+}
+
+function canClaimApproval(execution: ToolExecution, now: Temporal.Instant) {
+  return (
+    execution.approvalStatus === 'pending' &&
+    execution.executionStatus === 'pending' &&
+    execution.expiresAt !== null &&
+    Temporal.Instant.compare(execution.expiresAt, now) > 0
+  )
+}
+
+export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: ApprovalRequest) {
+  const actor = yield* CurrentActor
+  yield* authorizeAction('ai:use')
+  const conversation = yield* requireActiveConversation(input.conversationId)
+  const db = yield* DbService
+  const identity = {
+    conversationId: input.conversationId,
+    executionId: input.executionId,
+    actorId: actor.id,
+  }
+  let checkedSources: string[] | null = null
+  if (input.trigger === 'approve-tool') {
+    const entry = yield* findApprovalRepo(identity)
+    if (!entry || entry.execution.departmentId !== actor.departmentId) {
+      return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
+    }
+    yield* authorizeApproval(entry.execution, !isCommittedApprovalReplay(entry.execution))
+    if (canClaimApproval(entry.execution, yield* currentInstant)) {
+      if (entry.execution.proposalJson === null) {
+        return yield* conflictChat(LEGACY_PENDING_APPROVAL_NOTICE)
+      }
+      yield* requireApprovalSources(entry, conversation)
+      checkedSources = entry.sourceExecutionIds
+    }
+  }
+
+  const { execution, changed } = yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* lockActiveConversationRepo(conversation.id, actor.id, actor.departmentId)
+      return yield* withCurrentAiAuthority(
+        Effect.gen(function* () {
+          const entry = yield* findApprovalRepo(identity)
+          if (!entry || entry.execution.departmentId !== actor.departmentId) {
+            return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
+          }
+          if (input.trigger === 'approve-tool') {
+            yield* authorizeApproval(entry.execution, !isCommittedApprovalReplay(entry.execution))
+            if (
+              canClaimApproval(entry.execution, yield* currentInstant) &&
+              (checkedSources === null ||
+                canonicalProjection(checkedSources) !==
+                  canonicalProjection(entry.sourceExecutionIds))
+            ) {
+              return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
+            }
+          }
+
+          const claimed = yield* decideApprovalRepo({
+            ...identity,
+            trigger: input.trigger,
+            reason: input.trigger === 'reject-tool' ? input.reason : undefined,
+          })
+          if (!claimed) {
+            const current = yield* findApprovalRepo(identity)
+            if (!current) {
+              return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
+            }
+            const transition = AI_APPROVAL_TRANSITIONS[input.trigger]
+            if (
+              current.execution.approvalStatus !== transition.approvalStatus ||
+              current.execution.executionStatus !== transition.terminal
+            ) {
+              return yield* appError(
+                'CONFLICT',
+                { resource: 'AI 审批单' },
+                {
+                  message: '审批单已处理或已过期',
+                },
+              )
+            }
+            return { execution: current.execution, changed: false }
+          }
+          if (input.trigger === 'reject-tool') {
+            return { execution: claimed, changed: true }
+          }
+
+          const registry = yield* AiCapabilityRegistry
+          const tool = registry.getWriteTool(claimed.toolName)
+          if (!tool) {
+            return yield* invalidChat('工具参数无效')
+          }
+          const frozen = AiWriteProposalSchema.safeParse(claimed.proposalJson).data
+          if (!frozen) {
+            return yield* conflictChat(LEGACY_PENDING_APPROVAL_NOTICE)
+          }
+          const { decisions } = yield* replayExecutions([entry], conversation)
+          if (!decisions.get(claimed.id)?.sourceMatches) {
+            return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
+          }
+          const args = yield* parseToolInput(z.record(z.string(), JsonSchema), claimed.argsJson)
+          const live = yield* tool.buildProposal(args, { redactFields: new Set(), lock: true })
+          if (
+            live.kind !== frozen.kind ||
+            (live.kind === 'update' &&
+              frozen.kind === 'update' &&
+              (live.target.resourceId !== frozen.target.resourceId ||
+                canonicalProjection(live.precondition) !==
+                  canonicalProjection(frozen.precondition)))
+          ) {
+            return yield* conflictChat(AI_TARGET_CHANGED_MESSAGE)
+          }
+          const started = yield* Clock.currentTimeMillis
+          const idempotency = yield* IdempotencyService
+          const auditLogIds: string[] = []
+          const outcome = yield* idempotency.execute(
+            { scope: `ai:tool:${tool.name}`, key: claimed.id, payload: claimed.argsJson },
+            tool.execute(claimed.argsJson).pipe(
+              Effect.map(({ id }) => ({ status: 200, body: { resourceId: id } })),
+              Effect.provideService(CurrentAuditLogCollector, auditLogIds),
+            ),
+          )
+          if (auditLogIds.length === 0) {
+            return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+              why: '审批写入缺少同事务业务审计',
+            })
+          }
+          const ended = yield* Clock.currentTimeMillis
+          const execution = yield* completeApprovalRepo(
+            identity,
+            auditLogIds,
+            redactAiFields(outcome.response.body, new Set((yield* currentAiEnv).aiRedactFields)),
+            Math.max(0, ended - started),
+          )
+          return { execution, changed: true }
+        }),
+      )
+    }),
+  )
+  return { conversation, execution, changed }
+})
+
+export type AiDecision = Effect.Success<ReturnType<typeof decideAiTool>>
+
+export const aiDecisionReceipt = Effect.fn('ai.decisionReceipt')(function* (decision: AiDecision) {
+  const {
+    conversationId,
+    id: executionId,
+    toolName,
+    approvalStatus,
+    executionStatus,
+  } = decision.execution
+  const visibility =
+    executionStatus === 'succeeded'
+      ? (yield* replayExecutions(
+          yield* listReplayExecutionsRepo(conversationId, decision.execution.actorId, [
+            executionId,
+          ]),
+          decision.conversation,
+        )).decisions.get(executionId)
+      : undefined
+  const resultSummary = visibility?.sourceMatches ? visibility.card.result : null
+  return { conversationId, executionId, toolName, approvalStatus, executionStatus, resultSummary }
+})
+
+export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(function* (
+  decision: AiDecision,
+  receipt: Effect.Success<ReturnType<typeof aiDecisionReceipt>>,
+  options: Pick<ChatRequest, 'modelId' | 'reasoningEffort'> & TurnPage,
+  env: AppEnv,
+  signal: AbortSignal,
+) {
+  const { modelId, reasoningEffort } = options
+  const actor = yield* CurrentActor
+  const ai = yield* AiService
+  const { conversation } = decision
+  const model = modelId
+    ? ai.resolveModel(modelId)
+    : (ai.resolveModel(conversation.modelId) ?? ai.resolveModel())
+  if (!model) {
+    return yield* invalidChat('所选模型不可用，未续写回复')
+  }
+  if (model.egressPolicyId !== conversation.egressPolicyId) {
+    return yield* conflictChat('此模型需要新建对话，未续写回复')
+  }
+  const { history, replayStats, hiddenSources, decisions } = yield* loadChatHistory(
+    conversation.id,
+    env,
+    model,
+    [receipt.executionId],
+  )
+  const registry = yield* AiCapabilityRegistry
+  const writeTool = registry.getWriteTool(receipt.toolName)
+  const description =
+    receipt.resultSummary !== null && writeTool && decisions.get(receipt.executionId)?.sourceMatches
+      ? writeTool.description
+      : undefined
+  const text =
+    receipt.executionStatus === 'cancelled'
+      ? '用户已拒绝本次操作。'
+      : description
+        ? `用户已确认，操作已完成：${description}。`
+        : '用户已确认，操作已完成。'
+  const { redactions, runtimeContextBlock, sourcePathname, pageContext } = yield* turnContext(
+    options,
+    env,
+  )
+  const current = makeAiUserContext(
+    `请简短说明以下审批结果。\n${text}`,
+    pageContext,
+    redactions,
+    runtimeContextBlock,
+  )
+  const limits = {
+    current: { ...current, sourceIds: description ? [receipt.executionId] : [] },
+    hiddenSources,
+    supportsTools: false,
+    contextWindowTokens: model.contextWindowTokens,
+    maxOutputTokens: model.maxOutputTokens,
+    maxInputTokens: env.AI_CONTEXT_MAX_TOKENS,
+    maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
+    toolTokens: 0,
+  }
+  const window = buildModelContextWindow({ ...limits, history })
+  if (!window) {
+    return yield* invalidChat('模型上下文预算不足，未续写回复')
+  }
+  const request = yield* CurrentRequestContext
+  if (!request) {
+    return yield* appError('INTERNAL_SERVER_ERROR')
+  }
+  if (signal.aborted) {
+    return yield* Effect.interrupt
+  }
+  const settleQuota = yield* acquirePreparedStream(actor.id, env)
+  const started = yield* Clock.currentTimeMillis
+  const added = yield* startAiContinuationRepo(
+    conversation.id,
+    actor.id,
+    actor.departmentId,
+    model.id,
+    conversation.egressPolicyId,
+    request.traceId,
+  )
+  return {
+    ...added,
+    model,
+    reasoningEffort,
+    started,
+    settleQuota,
+    limits,
+    definitions: [],
+    history,
+    replayStats,
+    runtimeContextBlock,
+    sourcePathname,
+    windowStats: window.windowStats,
+    redactRulesCount: redactions.size,
+    redactions,
+  } satisfies AiChatTurn
+}, Effect.scoped)
+
+const CLEANUP_BATCH_LIMIT = 1_000
+const CLEANUP_MAX_BATCHES = 20
+
+export const cleanupExpiredAiConversations = Effect.fn('ai.cleanupRetention')(function* () {
+  const registry = yield* AiCapabilityRegistry
+  const retentionDays = yield* registry.resolveRetentionDays()
+  const now = yield* Clock.currentTimeMillis
+  const cutoff = Temporal.Instant.fromEpochMilliseconds(now).subtract({
+    hours: retentionDays * 24,
+  })
+  let deletedCount = 0
+  for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch += 1) {
+    const deleted = yield* deleteExpiredAiConversationsBatchRepo(cutoff, CLEANUP_BATCH_LIMIT)
+    deletedCount += deleted
+    if (deleted < CLEANUP_BATCH_LIMIT) {
+      break
+    }
+  }
+  return { retentionDays, deletedCount }
+})

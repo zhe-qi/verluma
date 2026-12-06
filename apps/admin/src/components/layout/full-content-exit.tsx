@@ -37,7 +37,7 @@ export function FullContentExit() {
   return (
     <div
       data-slot="full-content-exit"
-      className="fixed end-3 top-3 z-50 flex items-center gap-1.5 opacity-55 transition-opacity duration-150 focus-within:opacity-100 hover:opacity-100"
+      className="fixed end-[calc(0.75rem+var(--ai-drawer-width,0px))] top-3 z-50 flex items-center gap-1.5 opacity-55 transition-opacity duration-150 focus-within:opacity-100 hover:opacity-100"
     >
       <Button
         type="button"

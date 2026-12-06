@@ -16,10 +16,17 @@ import {
 } from './core/audit.ts'
 import { contractRoute, getAccessMeta, getOpenAPIMeta, scopedProcedure } from './core/meta.ts'
 import {
+  AiAuditToolExecutionSchema,
+  AiChatRequestSchema,
+  AiExecutionSnapshotSchema,
+  AiScopeSnapshotSchema,
+  AiToolExecutionOutputSchema,
+  AiWriteProposalSchema,
   AssignUserRolesInputSchema,
   CreateRoleInputSchema,
   CreateUserInputSchema,
   ListLoginLogsInputSchema,
+  ListUsersInputSchema,
   LoginLogSchema,
   MoveDictItemInputSchema,
   PresignDownloadInputSchema,
@@ -51,6 +58,149 @@ function collectProcedures(
   }
   return results
 }
+
+describe('AI 助手 v2 契约', () => {
+  const id = '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b50'
+
+  it('提问允许站内路径及旧页面字段，拒绝非法路径与附加路由标题', () => {
+    const legacy = {
+      trigger: 'submit-message',
+      message: { id, text: '查看当前页面' },
+      pageContext: { pathname: '/system/users', title: '用户管理' },
+      browserPageRead: true,
+    }
+    expect(AiChatRequestSchema.parse(legacy)).toEqual(legacy)
+    for (const pathname of ['/', '/system/users', '/custom/orders']) {
+      const input = { ...legacy, routeContext: { pathname } }
+      expect(AiChatRequestSchema.parse(input)).toEqual(input)
+    }
+    for (const pathname of [
+      '//example.com',
+      '../etc',
+      '/system/../etc',
+      'system/users',
+      '/system/users?a=1',
+      '/System/users',
+      '/system/user list',
+    ]) {
+      expect(AiChatRequestSchema.safeParse({ ...legacy, routeContext: { pathname } }).success).toBe(
+        false,
+      )
+    }
+    expect(
+      AiChatRequestSchema.safeParse({
+        ...legacy,
+        routeContext: { pathname: '/system/users', title: '用户管理' },
+      }).success,
+    ).toBe(false)
+  })
+
+  it('快照保留空部门集合，并校验版本、权限集合和脱敏指纹', () => {
+    const scope = { kind: 'DEPT_SET', departmentIds: [] }
+    expect(AiScopeSnapshotSchema.parse(scope)).toEqual(scope)
+    expect(AiScopeSnapshotSchema.safeParse({ kind: 'DEPT' }).success).toBe(false)
+
+    const snapshot = {
+      projectionVersion: 'v3',
+      requiredReadPermissions: ['user:read'],
+      redactFieldsHash: 'a'.repeat(64),
+      egressPolicyId: '默认策略',
+      cardArgs: {},
+      cardResult: [],
+      modelArgs: {},
+      modelOutput: null,
+    }
+    expect(AiExecutionSnapshotSchema.parse(snapshot)).toEqual(snapshot)
+    for (const invalid of [
+      { projectionVersion: 'v2' },
+      { requiredReadPermissions: [] },
+      { requiredReadPermissions: ['unknown:read'] },
+      { redactFieldsHash: 'A'.repeat(64) },
+    ]) {
+      expect(AiExecutionSnapshotSchema.safeParse({ ...snapshot, ...invalid }).success).toBe(false)
+    }
+  })
+
+  it('校验审批提案的两种分支，并区分审计投影与旧审批提示', () => {
+    const proposal = {
+      version: 1,
+      kind: 'update',
+      actionLabel: '停用用户',
+      target: { resourceType: 'user', resourceId: id, displayName: '示例用户' },
+      changes: [{ field: 'status', label: '状态', before: '启用', after: '停用' }],
+    }
+    expect(AiWriteProposalSchema.safeParse(proposal).success).toBe(false)
+    const update = {
+      ...proposal,
+      precondition: {
+        expectedUpdatedAt: '2026-12-05T00:00:00Z',
+        expectedValues: { status: 'active' },
+      },
+    }
+    expect(AiWriteProposalSchema.parse(update)).toEqual(update)
+    const create = {
+      version: 1,
+      kind: 'create',
+      actionLabel: '起草公告',
+      target: { resourceType: 'notice', parentResourceId: null, displayName: '示例草稿' },
+      previewFields: [{ field: 'title', label: '标题', value: '示例草稿' }],
+    }
+    expect(AiWriteProposalSchema.parse(create)).toEqual(create)
+    for (const proposal of [update, create]) {
+      const custom = { ...proposal, target: { ...proposal.target, resourceType: 'custom_order' } }
+      expect(AiWriteProposalSchema.parse(custom)).toEqual(custom)
+      for (const resourceType of ['', 'Invalid-Type', '123']) {
+        const invalid = { ...proposal, target: { ...proposal.target, resourceType } }
+        expect(AiWriteProposalSchema.safeParse(invalid).success).toBe(false)
+      }
+    }
+
+    const card = {
+      visibility: 'current',
+      notice: '当前可见结果',
+      executionId: id,
+      approvalStatus: 'pending',
+      executionStatus: 'pending',
+      expiresAt: null,
+      toolName: 'setUserStatus',
+      args: {},
+      result: null,
+    }
+    for (const fields of [
+      { proposal: update },
+      { legacyPendingNotice: '该审批单来自旧版本，请重新发起' },
+    ]) {
+      const output = { kind: 'card', card: { ...card, ...fields } }
+      expect(AiToolExecutionOutputSchema.parse(output)).toEqual(output)
+    }
+    const auditProposal = AiAuditToolExecutionSchema.pick({ proposal: true })
+    expect(auditProposal.parse({})).toEqual({})
+    expect(auditProposal.parse({ proposal: null })).toEqual({ proposal: null })
+    expect(auditProposal.parse({ proposal: update })).toEqual({ proposal: update })
+  })
+
+  it('可恢复错误只接受白名单候选字段和至多五项候选', () => {
+    const candidate = { id, label: '示例部门' }
+    const error = { code: 'AMBIGUOUS_MATCH', message: '匹配到多个部门', retryable: true }
+    const output = { kind: 'recoverable_error', error: { ...error, candidates: [candidate] } }
+    expect(AiToolExecutionOutputSchema.parse(output)).toEqual(output)
+    for (const candidates of [
+      Array.from({ length: 6 }, () => candidate),
+      [{ ...candidate, extra: '隐藏字段' }],
+    ]) {
+      expect(
+        AiToolExecutionOutputSchema.safeParse({ ...output, error: { ...error, candidates } })
+          .success,
+      ).toBe(false)
+    }
+  })
+
+  it('用户列表保留可选的角色 UUID 筛选', () => {
+    expect(ListUsersInputSchema.parse({ roleId: id }).roleId).toBe(id)
+    expect(ListUsersInputSchema.parse({}).roleId).toBeUndefined()
+    expect(ListUsersInputSchema.safeParse({ roleId: 'admin' }).success).toBe(false)
+  })
+})
 
 describe('contract routers & purity invariants', () => {
   it('字典项移动要求写权限，校验放置方向和参照项', () => {
@@ -126,7 +276,7 @@ describe('contract routers & purity invariants', () => {
           expect.objectContaining({
             auth: 'authenticated',
             scope,
-            permission: expect.stringMatching(/^(?:self|[a-z0-9_-]+:[a-z0-9_-]+)$/),
+            permission: expect.stringMatching(/^(?:self|[a-z0-9_-]+(?::[a-z0-9_-]+)+)$/),
           }),
         )
       }

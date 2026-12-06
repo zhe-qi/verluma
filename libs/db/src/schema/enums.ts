@@ -1,6 +1,12 @@
 import { pgEnum } from 'drizzle-orm/pg-core'
 
 import {
+  AI_APPROVAL_STATUSES,
+  AI_CONVERSATION_STATUSES,
+  AI_MESSAGE_FINISH_REASONS,
+  AI_MESSAGE_ROLES,
+  AI_TOOL_EXECUTION_STATUSES,
+  AI_TOOL_RISK_TIERS,
   DATA_SCOPE_TYPES,
   EXPORT_FILE_FORMATS,
   EXPORT_JOB_STATUSES,
@@ -36,6 +42,18 @@ export const noticeTargetScopeEnum = pgEnum('notice_target_scope', NOTICE_TARGET
 export const notificationCategoryEnum = pgEnum('notification_category', NOTIFICATION_CATEGORIES)
 export const webhookEventStatusEnum = pgEnum('webhook_event_status', WEBHOOK_EVENT_STATUSES)
 export const watermarkSceneEnum = pgEnum('watermark_scene', WATERMARK_SCENES)
+export const aiConversationStatusEnum = pgEnum('ai_conversation_status', AI_CONVERSATION_STATUSES)
+export const aiMessageRoleEnum = pgEnum('ai_message_role', AI_MESSAGE_ROLES)
+export const aiMessageFinishReasonEnum = pgEnum(
+  'ai_message_finish_reason',
+  AI_MESSAGE_FINISH_REASONS,
+)
+export const aiToolRiskTierEnum = pgEnum('ai_tool_risk_tier', AI_TOOL_RISK_TIERS)
+export const aiApprovalStatusEnum = pgEnum('ai_approval_status', AI_APPROVAL_STATUSES)
+export const aiToolExecutionStatusEnum = pgEnum(
+  'ai_tool_execution_status',
+  AI_TOOL_EXECUTION_STATUSES,
+)
 
 /** 仅限数据库与异步任务域内部使用的状态枚举 */
 export const idempotencyStatusEnum = pgEnum('idempotency_status', [

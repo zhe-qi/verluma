@@ -10,12 +10,16 @@ build/
 libs/watermark-wasm/target/
 libs/watermark-wasm/benchmark-output/
 
+# Vite+ 生成的 Git hook 分发器
+.vite-hooks/_/
+
 # Local dev & observability logs
 .logs/
 *.log
 
 # 本地工具缓存
 .cache/
+/apps/admin/project.inlang/cache/paraglide-js/
 
 # Environment files
 .env

@@ -2,7 +2,6 @@ import { CodeValue } from '@/components/code-value'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
-import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import {
   getListQueryState,
   ListPageShell,
@@ -11,20 +10,11 @@ import {
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockLine,
-  CodeBlockTitle,
-} from '@/components/ui/code-block'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
-import { computeSnapshotDiff } from '@/lib/snapshot-diff'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import {
   adminTableFeatures,
@@ -46,6 +36,8 @@ import {
   type LoginLogEvent,
   type LoginLogStatus,
 } from '@verluma/contract'
+
+import { AuditLogDetailDrawer } from './audit-log-detail-drawer'
 
 const LOGIN_EVENT_LABELS: Record<LoginLogEvent, () => string> = {
   login_success: m.audit_logs_event_login_success,
@@ -162,13 +154,10 @@ function AuditDiffCell({ row }: AdminCellContext<AuditLog, unknown>) {
 
 function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  useAiListSearch('/system/audit-logs', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const logDrawer = useDetailDrawer<AuditLog>()
   const selectedLog = logDrawer.selected
   const sharedLogId = logDrawer.open ? selectedLog?.id : undefined
-  const snapshotDiff = selectedLog
-    ? computeSnapshotDiff(selectedLog.beforeSnapshot, selectedLog.afterSnapshot)
-    : undefined
-
   const listQuery = useQuery({
     ...orpc.auditLogs.list.queryOptions({
       input: {
@@ -251,14 +240,12 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         </AuditDrawerContext>
       </ListPageShell>
 
-      <DetailDrawerShell
+      <AuditLogDetailDrawer
+        logId={selectedLog?.id}
         open={logDrawer.open}
         onOpenChange={(open) => startTransition(() => logDrawer.onOpenChange(open))}
         onOpenChangeComplete={logDrawer.onOpenChangeComplete}
-        contentClassName="sm:max-w-5xl"
-        title={m.audit_logs_drawer_title()}
-        keepMounted
-        description={
+        trace={
           selectedLog && (
             <>
               {m.audit_logs_trace_id_label()}
@@ -276,66 +263,8 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
             </>
           )
         }
-      >
-        {selectedLog && snapshotDiff && (
-          <div className="space-y-5">
-            <dl className="border-border bg-muted/30 grid grid-cols-2 gap-y-2 rounded-lg border p-3 text-xs">
-              <dt className="text-muted-foreground">{m.audit_logs_detail_actor()}</dt>
-              <dd className="font-medium">{selectedLog.actorName}</dd>
-              <dt className="text-muted-foreground">{m.audit_logs_detail_action_resource()}</dt>
-              <dd className="font-mono">
-                {selectedLog.action} · {selectedLog.resourceType}
-              </dd>
-              <dt className="text-muted-foreground">{m.audit_logs_detail_resource_id()}</dt>
-              <dd className="font-mono tabular-nums">{selectedLog.resourceId ?? '—'}</dd>
-              <dt className="text-muted-foreground">{m.audit_logs_detail_source_ip()}</dt>
-              <dd className="font-mono tabular-nums">{selectedLog.ipAddress ?? '—'}</dd>
-            </dl>
-
-            <div className="text-muted-foreground text-xs">
-              {snapshotDiff.removedCount === 0 && snapshotDiff.addedCount === 0
-                ? m.audit_logs_diff_identical()
-                : m.audit_logs_diff_summary({
-                    removed: snapshotDiff.removedCount,
-                    added: snapshotDiff.addedCount,
-                  })}
-            </div>
-
-            <div className="grid gap-4 lg:grid-cols-2">
-              <CodeBlock>
-                <CodeBlockHeader>
-                  <CodeBlockTitle>{m.audit_logs_before()}</CodeBlockTitle>
-                  <CodeBlockActions>
-                    <CodeBlockCopyButton value={snapshotDiff.beforeText} />
-                  </CodeBlockActions>
-                </CodeBlockHeader>
-                <CodeBlockContent lineNumbers wrap className="max-h-96">
-                  {snapshotDiff.before.map((line, index) => (
-                    <CodeBlockLine key={index} variant={line.changed ? 'removed' : 'default'}>
-                      {line.text}
-                    </CodeBlockLine>
-                  ))}
-                </CodeBlockContent>
-              </CodeBlock>
-              <CodeBlock>
-                <CodeBlockHeader>
-                  <CodeBlockTitle>{m.audit_logs_after()}</CodeBlockTitle>
-                  <CodeBlockActions>
-                    <CodeBlockCopyButton value={snapshotDiff.afterText} />
-                  </CodeBlockActions>
-                </CodeBlockHeader>
-                <CodeBlockContent lineNumbers wrap className="max-h-96">
-                  {snapshotDiff.after.map((line, index) => (
-                    <CodeBlockLine key={index} variant={line.changed ? 'added' : 'default'}>
-                      {line.text}
-                    </CodeBlockLine>
-                  ))}
-                </CodeBlockContent>
-              </CodeBlock>
-            </div>
-          </div>
-        )}
-      </DetailDrawerShell>
+        keepMounted
+      />
     </>
   )
 }

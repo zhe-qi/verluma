@@ -72,6 +72,7 @@ export type ListDepartmentsOutput = z.infer<typeof ListDepartmentsOutputSchema>
 
 export const ListDepartmentLevelInputSchema = z.object({
   parentId: UuidSchema.optional().meta({ description: '父部门 ID，省略时查询顶级部门' }),
+  limit: z.int().min(1).max(50).optional().meta({ description: '最多返回的直属部门数' }),
 })
 export type ListDepartmentLevelInput = z.infer<typeof ListDepartmentLevelInputSchema>
 

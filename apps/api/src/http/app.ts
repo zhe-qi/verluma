@@ -19,6 +19,7 @@ import { registerErrorHandlers } from './errors.ts'
 // #region template:import-export
 import { a2aPlugin } from './plugins/a2a.plugin.ts'
 // #endregion template:import-export
+import { aiPlugin } from './plugins/ai.plugin.ts'
 import { authPlugin } from './plugins/auth.plugin.ts'
 import { docsPlugin } from './plugins/docs.plugin.ts'
 import { healthPlugin } from './plugins/health.plugin.ts'
@@ -73,7 +74,12 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
   await app.register(fastifyCors, {
     origin: [options.env.ADMIN_ORIGIN, options.env.APP_PUBLIC_URL],
     credentials: true,
-    exposedHeaders: ['Content-Disposition', 'Standard-Server', 'X-Trace-Id'],
+    exposedHeaders: [
+      'Content-Disposition',
+      'Standard-Server',
+      'X-Trace-Id',
+      'X-Ai-Conversation-Id',
+    ],
   })
 
   await app.register(fastifyRateLimit, {
@@ -123,6 +129,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     onWebhook: options.onWebhook,
     getWideEvent: wideEvents.get,
   })
+  await app.register(aiPlugin, shared)
   await app.register(rpcPlugin, shared)
   await app.register(openApiPlugin, shared)
   // #region template:import-export

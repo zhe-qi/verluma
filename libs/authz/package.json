@@ -12,7 +12,7 @@
   },
   "scripts": {
     "authz:validate": "node ./src/validate.ts",
-    "authz:sync": "node ./src/validate.ts --write && oxfmt --write cedar.schema.json"
+    "authz:sync": "node ./src/validate.ts --write && pnpm -w exec vp fmt -c .oxfmtrc.json --write libs/authz/cedar.schema.json"
   },
   "dependencies": {
     "@cedar-policy/cedar-wasm": "catalog:",

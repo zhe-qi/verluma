@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { customType, timestamp, uuid } from 'drizzle-orm/pg-core'
+import { customType, pgPolicy, timestamp, uuid } from 'drizzle-orm/pg-core'
 
 import { EntityCreatedAtSchema, EntityIdSchema, EntityUpdatedAtSchema } from '@verluma/contract'
 import { extractSchemaComment } from '@verluma/db-comments'
@@ -76,6 +76,32 @@ export const softDeleteColumns = {
   deletedAt: pgInstant('deleted_at'),
 }
 
+/**
+ * 多租户 PG RLS 事务级会话变量名（唯一真理源）：
+ * 配合 `DbService.withTenant()` 参数化注入 `set_config('app.tenant_id', $1, true)` 与 `tenantRlsPolicy()` 使用。
+ */
+export const TENANT_SETTING_KEY = 'app.tenant_id' as const
+
+/** 按需 Opt-in 多租户表公共列（所有租户隔离表统一使用 `tenant_id uuid NOT NULL`） */
+export const tenantColumns = {
+  tenantId: uuid('tenant_id').notNull(),
+}
+
+/**
+ * 生成标准 Fail-Closed 租户 RLS 策略：
+ * - 未在当前事务设置 `app.tenant_id`（或为空串）时 `NULLIF(..., '')::uuid` 返回 `NULL`，读返回 0 行、写被拒绝；
+ * - 需配合 `pgTable.withRLS(...)`、非特权应用账号（`NOBYPASSRLS`）与 `DbService.withTenant()` 使用。
+ */
+export function tenantRlsPolicy(name: string) {
+  const predicate = sql`tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`
+  return pgPolicy(name, {
+    for: 'all',
+    to: 'public',
+    using: predicate,
+    withCheck: predicate,
+  })
+}
+
 /** 公共基础列中文注释模板，主键与时间戳复用 `@verluma/contract` 公共字段描述 */
 export const baseColumnComments = {
   id: extractSchemaComment(EntityIdSchema),
@@ -88,4 +114,9 @@ export const baseColumnComments = {
 /** 软删除列中文注释模板 */
 export const softDeleteColumnComments = {
   deletedAt: '软删除时间（UTC，NULL 表示未删除）',
+} as const
+
+/** 多租户列中文注释模板 */
+export const tenantColumnComments = {
+  tenantId: '所属租户 ID（用于 PostgreSQL RLS 行级隔离）',
 } as const

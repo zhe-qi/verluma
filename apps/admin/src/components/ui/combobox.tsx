@@ -2,6 +2,7 @@ import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { CheckIcon, ChevronDownIcon } from 'lucide-react'
+import { useState } from 'react'
 
 export interface ComboboxOption {
   readonly value: string
@@ -60,6 +61,8 @@ export function Combobox({
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
 }: ComboboxProps) {
+  // 搜索期间保留输入草稿，避免选项刷新时用已选标签覆盖正在编辑的文字。
+  const [searchQuery, setSearchQuery] = useState<string | null>(null)
   const selectedOption = options.find((option) => option.value === value) ?? null
   // 服务端搜索只返回一页结果时，选中项可能不在其中；用 fallbackLabel 维持回显。
   const resolvedOption =
@@ -71,21 +74,32 @@ export function Combobox({
     <ComboboxPrimitive.Root
       items={[...options]}
       value={resolvedOption}
-      onValueChange={(nextValue) => {
-        if (nextValue) {
-          onValueChange(nextValue.value)
-        }
-      }}
-      onInputValueChange={(query, details) => {
-        if (!onSearchChange) {
+      inputValue={searchable ? (searchQuery ?? resolvedOption?.label ?? '') : undefined}
+      onValueChange={(nextValue, details) => {
+        if (nextValue === null) {
+          // 清空搜索词时保留已选项，由用户显式选择新选项。
+          details.cancel()
           return
         }
-        // 仅在用户实际输入/清空时触发服务端搜索；选中项回填标签会改变输入值，需忽略。
-        if (details.reason === 'input-change' || details.reason === 'input-clear' || query === '') {
-          onSearchChange(query)
+        onValueChange(nextValue.value)
+      }}
+      onInputValueChange={(query, details) => {
+        if (!searchable || details.reason !== 'input-change') {
+          return
+        }
+        setSearchQuery(query)
+        onSearchChange?.(query)
+      }}
+      onOpenChange={(open) => {
+        if (open || searchQuery === null) {
+          return
+        }
+        setSearchQuery(null)
+        if (searchQuery !== '') {
+          onSearchChange?.('')
         }
       }}
-      autoComplete={onSearchChange ? 'none' : 'list'}
+      filter={onSearchChange ? null : undefined}
       itemToStringLabel={(option) => option.label}
       isItemEqualToValue={(option, selected) => option.value === selected.value}
       disabled={disabled}

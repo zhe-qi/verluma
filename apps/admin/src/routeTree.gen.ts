@@ -18,6 +18,7 @@ import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedExampleRouteImport } from './routes/_authenticated/example'
+import { Route as AuthenticatedAuditAiRouteImport } from './routes/_authenticated/audit/ai'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
 import { Route as AuthenticatedSystemAuditLogsRouteImport } from './routes/_authenticated/system/audit-logs'
 import { Route as AuthenticatedSystemDepartmentsRouteImport } from './routes/_authenticated/system/departments'
@@ -74,6 +75,11 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
 const AuthenticatedExampleRoute = AuthenticatedExampleRouteImport.update({
   id: '/example',
   path: '/example',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedAuditAiRoute = AuthenticatedAuditAiRouteImport.update({
+  id: '/audit/ai',
+  path: '/audit/ai',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSettingsIndexRoute =
@@ -164,6 +170,7 @@ export interface FileRoutesByFullPath {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/example': typeof AuthenticatedExampleRoute
+  '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -187,6 +194,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/example': typeof AuthenticatedExampleRoute
   '/': typeof AuthenticatedIndexRoute
+  '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -212,6 +220,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/example': typeof AuthenticatedExampleRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/_authenticated/audit/ai': typeof AuthenticatedAuditAiRoute
   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/_authenticated/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/_authenticated/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -237,6 +246,7 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/example'
+    | '/audit/ai'
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
@@ -260,6 +270,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/example'
     | '/'
+    | '/audit/ai'
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
@@ -284,6 +295,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/example'
     | '/_authenticated/'
+    | '/_authenticated/audit/ai'
     | '/_authenticated/system/audit-logs'
     | '/_authenticated/system/departments'
     | '/_authenticated/system/dicts'
@@ -372,6 +384,13 @@ declare module '@tanstack/react-router' {
       path: '/example'
       fullPath: '/example'
       preLoaderRoute: typeof AuthenticatedExampleRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/audit/ai': {
+      id: '/_authenticated/audit/ai'
+      path: '/audit/ai'
+      fullPath: '/audit/ai'
+      preLoaderRoute: typeof AuthenticatedAuditAiRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/': {
@@ -471,6 +490,7 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedExampleRoute: typeof AuthenticatedExampleRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
+  AuthenticatedAuditAiRoute: typeof AuthenticatedAuditAiRoute
   AuthenticatedSystemAuditLogsRoute: typeof AuthenticatedSystemAuditLogsRoute
   AuthenticatedSystemDepartmentsRoute: typeof AuthenticatedSystemDepartmentsRoute
   AuthenticatedSystemDictsRoute: typeof AuthenticatedSystemDictsRoute
@@ -489,6 +509,7 @@ interface AuthenticatedRouteRouteChildren {
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedExampleRoute: AuthenticatedExampleRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedAuditAiRoute: AuthenticatedAuditAiRoute,
   AuthenticatedSystemAuditLogsRoute: AuthenticatedSystemAuditLogsRoute,
   AuthenticatedSystemDepartmentsRoute: AuthenticatedSystemDepartmentsRoute,
   AuthenticatedSystemDictsRoute: AuthenticatedSystemDictsRoute,

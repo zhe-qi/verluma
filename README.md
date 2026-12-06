@@ -201,7 +201,7 @@ Verluma 的设计源于 [clhoria-template](https://github.com/zhe-qi/clhoria-tem
 
 生产环境请独立生成至少 32 字符的随机 `BETTER_AUTH_SECRET`。开发初始化命令 `pnpm run setup` 会写入演示数据，仅在开发或测试库运行。
 
-- **后端镜像（[Dockerfile](./Dockerfile)）**：通过 `tsdown` 构建独立产物 `dist/{server,worker,migrate}.js`，同一镜像可按角色拆分部署：
+- **后端镜像（[Dockerfile](./Dockerfile)）**：通过 `vp pack` 构建独立产物 `dist/{server,worker,migrate}.js`，同一镜像可按角色拆分部署：
   - 发布前置迁移：`node apps/api/dist/migrate.js`（严禁在 API 进程启动时自动执行迁移）
   - API 服务：`APP_ROLE=api node apps/api/dist/server.js`（或单实例 `APP_ROLE=all`）
   - 异步 Worker：`docker build --target worker -t verluma-worker .`，该镜像默认运行 Worker，仅 API 镜像使用 HTTP 健康探针
@@ -367,17 +367,12 @@ Ant Design 偏重且强绑定自身样式与交互体系，AI 二次魔改成本
 
 - **架构与规范**：[AGENTS.md](./AGENTS.md) · [apps/admin/AGENTS.md](./apps/admin/AGENTS.md) · [llms.txt](./llms.txt)
 - 从 API 启动输出的 `docs` 地址打开 Scalar，在下拉菜单选择「管理端（admin）」，查看 RPC 路径、请求、响应和权限点。Scalar 仅在非生产环境开放。
-- **工程手册** [AI 工作流](./docs/ai-workflow.md) · [测试策略](./docs/testing.md) · [版本基线](./docs/versions.md)
-- **架构决策记录（ADR）**：
-  - [ADR 0001：核心架构选型基线](./docs/adr/0001-architecture-baseline.md)
-  - [ADR 0002：安全边界、数据权限 / Opt-in RLS、供应链与迁移护栏](./docs/adr/0002-security-and-migrations.md)
-  - [ADR 0003：FCIS + 六边形边界](./docs/adr/0003-fcis-hexagonal.md)
-  - [ADR 0004：管理后台前端权限体系与体验规范](./docs/adr/0004-admin-frontend-authz.md)
+- **工程参考**：[AI 开发清单](./docs/ai-workflow.md) · [测试命令](./docs/testing.md) · [安全不变量](./docs/security.md) · [版本约束](./docs/versions.md) · [领域词汇表](./docs/glossary.md)
 
 <details>
 <summary>可选外部 Agent Skills</summary>
 
-日常开发以仓库自有 `.agents/skills/` 为主；以下外部技能适合按场景补充（详细用法见[AI 工作流](./docs/ai-workflow.md)）：
+日常开发以仓库自有 `.agents/skills/` 为主；以下外部技能适合按场景补充：
 
 - **发版前全仓安全审计（[cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)）**：日常 PR 继续走自有 `adversarial-review`；临近发版或大改认证、Cedar 鉴权、部门数据范围、Webhook、MCP/A2A 后，可在隔离沙箱内跑其六阶段覆盖账本 + 独立验证 Agent 证伪流水线，审计产物不直接提交主分支。
 - **按需单选工程辅助（[mattpocock/skills](https://github.com/mattpocock/skills)）**：不建议整仓安装或运行其 `setup` 脚本，可按需在个人全局目录单选：

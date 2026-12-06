@@ -55,9 +55,11 @@ function makeSseHarness(options?: { readonly failEvents?: readonly string[] }): 
         return Effect.void
       },
       publishAll: () => Effect.void,
+      publishScope: () => Effect.void,
       publishNotice: () => Effect.void,
       disconnectUser: () => Effect.void,
       disconnectSession: () => Effect.void,
+      disconnectScope: () => Effect.void,
       getStats: () => ({ totalConnections: 0, onlineUsers: 0, maxTotal: 5, maxPerUser: 5 }),
     }),
   )

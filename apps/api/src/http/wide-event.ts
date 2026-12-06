@@ -12,6 +12,29 @@ import {
 
 const SAFE_TRACE_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/
 
+interface RequestWideEvent {
+  readonly collector: WideEventCollector
+  readonly emit: () => Promise<void> | undefined
+  emitted: boolean
+}
+
+const requestEvents = new WeakMap<FastifyRequest, RequestWideEvent>()
+
+/** 流式请求可在断连后的收尾完成时主动刷出，和 onResponse 共用同一次输出。 */
+export function emitWideEventOnce(
+  request: FastifyRequest,
+  statusCode: number,
+): Promise<void> | undefined {
+  const event = requestEvents.get(request)
+  if (!event || event.emitted) {
+    return undefined
+  }
+  // 在调用 sink 前占用输出机会，覆盖异步输出还未完成的情况。
+  event.emitted = true
+  event.collector.set({ statusCode })
+  return event.emit()
+}
+
 /** 剥离 query string，避免重置密码 token / OAuth code 等敏感查询参数进入结构化日志 */
 function sanitizeRequestPath(rawUrl: string): string {
   const queryIndex = rawUrl.indexOf('?')
@@ -63,8 +86,6 @@ export function createWideEventHooks(
   effectRuntime?: EffectRuntimeLike,
   preloadedContext?: Context.Context<never>,
 ): WideEventHooks {
-  const collectors = new WeakMap<FastifyRequest, WideEventCollector>()
-
   let cachedContext: Context.Context<never> | undefined =
     preloadedContext ?? (effectRuntime ? undefined : Context.empty())
   let cachedClock: Clock.Clock | undefined = cachedContext
@@ -86,30 +107,6 @@ export function createWideEventHooks(
     return pendingContextPromise
   }
 
-  /** 热路径同步执行（0 Promise / 0 Fiber），仅在冷启动未预热 Context 或异步 sink 时回落 Promise */
-  const runWithContext = (
-    action: (ctx: Context.Context<never>, clock: Clock.Clock) => Promise<void> | undefined,
-    done: HookHandlerDoneFunction,
-  ): void => {
-    if (cachedContext && cachedClock) {
-      try {
-        const pending = action(cachedContext, cachedClock)
-        if (!pending) {
-          done()
-          return
-        }
-        void finishAsyncHook(() => pending, done)
-      } catch (err: unknown) {
-        done(toError(err))
-      }
-      return
-    }
-    void finishAsyncHook(async () => {
-      const ctx = await resolveContextOnce()
-      await action(ctx, Context.get(ctx, Clock.Clock))
-    }, done)
-  }
-
   return {
     onRequest: (request, reply, done) => {
       const incomingTrace = request.headers['x-trace-id']
@@ -117,43 +114,62 @@ export function createWideEventHooks(
       const traceId = SAFE_TRACE_ID_PATTERN.test(trimmedTrace) ? trimmedTrace : randomUUID()
       reply.header('X-Trace-Id', traceId)
 
-      runWithContext((_ctx, clock) => {
-        collectors.set(
-          request,
-          createWideEventCollector({
-            kind: 'http',
-            traceId,
-            startedAtMs: clock.currentTimeMillisUnsafe(),
-            startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
-            method: request.method,
-            path: sanitizeRequestPath(request.url),
-          }),
-        )
-        return undefined
+      const start = (ctx: Context.Context<never>, clock: Clock.Clock): void => {
+        const collector = createWideEventCollector({
+          kind: 'http',
+          traceId,
+          startedAtMs: clock.currentTimeMillisUnsafe(),
+          startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
+          method: request.method,
+          path: sanitizeRequestPath(request.url),
+        })
+        requestEvents.set(request, {
+          collector,
+          emitted: false,
+          emit: () => {
+            const payload = collector.finalize(
+              clock.currentTimeMillisUnsafe(),
+              clock.monotonicTimeNanosUnsafe(),
+            )
+            if (sink.emitSync) {
+              sink.emitSync(payload)
+              return undefined
+            }
+            return Effect.runPromiseWith(ctx)(sink.emit(payload))
+          },
+        })
+      }
+
+      if (cachedContext && cachedClock) {
+        try {
+          start(cachedContext, cachedClock)
+        } catch (err: unknown) {
+          done(toError(err))
+          return
+        }
+        done()
+        return
+      }
+      void finishAsyncHook(async () => {
+        const ctx = await resolveContextOnce()
+        start(ctx, Context.get(ctx, Clock.Clock))
       }, done)
     },
 
     onResponse: (request, reply, done) => {
-      const collector = collectors.get(request)
-      if (!collector) {
-        done()
+      try {
+        const pending = emitWideEventOnce(request, reply.statusCode)
+        if (pending) {
+          void finishAsyncHook(() => pending, done)
+          return
+        }
+      } catch (err: unknown) {
+        done(toError(err))
         return
       }
-      collector.set({ statusCode: reply.statusCode })
-
-      runWithContext((ctx, clock) => {
-        const payload = collector.finalize(
-          clock.currentTimeMillisUnsafe(),
-          clock.monotonicTimeNanosUnsafe(),
-        )
-        if (sink.emitSync) {
-          sink.emitSync(payload)
-          return undefined
-        }
-        return Effect.runPromiseWith(ctx)(sink.emit(payload))
-      }, done)
+      done()
     },
 
-    get: (request) => collectors.get(request),
+    get: (request) => requestEvents.get(request)?.collector,
   }
 }

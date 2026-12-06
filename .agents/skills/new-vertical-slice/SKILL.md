@@ -8,10 +8,9 @@ description: 在 Verluma 新增后端垂直切片或业务域时使用：契约�
 ## 先读
 
 1. `AGENTS.md` 的「不可妥协的规则」与「FCIS + 六边形边界」。
-2. `docs/adr/0003-fcis-hexagonal.md`。
-3. `apps/api/src/features/_template/README.md` 与 `template.test.ts`。
-4. 非生产 API 的 `/doc` 提供 Scalar 接口文档，按作用域查看已有过程。
-5. 真实黄金切片：
+2. `apps/api/src/features/_template/README.md` 与 `template.test.ts`。
+3. 非生产 API 的 `/doc` 提供 Scalar 接口文档，按作用域查看已有过程。
+4. 真实黄金切片：
    - 基础单表 + 分页：`domains/params` + `features/params`
    - 软删除 + 依赖检查：`domains/roles` + `features/roles`
    - 行级数据范围 + 薄事务审计：`domains/users` + `features/users`

@@ -1,3 +1,5 @@
+import { evaluateUserPermission } from '@/components/can'
+import { Badge } from '@/components/ui/badge'
 import {
   Command,
   CommandDialog,
@@ -10,16 +12,21 @@ import {
 } from '@/components/ui/command'
 import { useSearch, type PageCommandGroup } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
+import { getAiCommands } from '@/features/ai/commands'
 import { preloadRouteChunk } from '@/lib/route-chunks'
 import { m } from '@/paraglide/messages.js'
+import { useAiAssistantStore, type AiLaunch } from '@/stores/ai-assistant-store'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import { useNavigate } from '@tanstack/react-router'
-import { ArrowDown, ArrowUp, CornerDownLeft, Laptop, Moon, Sun } from 'lucide-react'
-import { useState } from 'react'
+import { useLocation, useNavigate } from '@tanstack/react-router'
+import { defaultFilter } from 'cmdk'
+import { Sparkles, ArrowDown, ArrowUp, CornerDownLeft, Laptop, Moon, Sun } from 'lucide-react'
+import { useRef, useState } from 'react'
 
 import { flattenNavLeaves, normalizeNavPath } from './layout/navigation'
 import { useNavigation } from './layout/use-navigation'
 
+const ASK_AI = 'ai:ask'
 const EMPTY_SELECTION = '__verluma_empty_selection__'
 const NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
 const VIM_NAVIGATION_KEYS = new Set(['j', 'k', 'n', 'p'])
@@ -34,11 +41,47 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
   const { open, setOpen } = useSearch()
   const openSettings = useSettingsModalStore((state) => state.openSettings)
   const { visibleGroups } = useNavigation()
+  const user = useAuthStore((state) => state.auth.user)
+  const pathname = useLocation({ select: (location) => normalizeNavPath(location.pathname) })
+  const canUseAi = evaluateUserPermission(user, 'ai:use')
+  const [search, setSearch] = useState('')
+  const question = search.trim()
+  const commands = getAiCommands(user, pathname)
+  const currentPageQuery = commands.find(
+    (command) => command.pathname === pathname && command.mode === 'submit',
+  )
+  const featuredCommands = commands.filter(
+    (command) => command === currentPageQuery || command.id === 'dashboard',
+  )
+  const moreCommands = commands.filter((command) => !featuredCommands.includes(command))
   const [selectedValue, setSelectedValue] = useState(EMPTY_SELECTION)
+
+  const launchAfterClose = useRef<(() => void) | null>(null)
+  function runAiCommand(launch?: AiLaunch) {
+    launchAfterClose.current = () => useAiAssistantStore.getState().show(launch)
+    setOpen(false)
+  }
 
   const runCommand = (command: () => unknown) => {
     setOpen(false)
     command()
+  }
+
+  function renderAiCommand({ id, label, mode, text }: (typeof commands)[number]) {
+    return (
+      <CommandItem
+        key={id}
+        value={`ai:${id}`}
+        keywords={[label(), mode === 'submit' ? m.ai_read() : m.ai_write()]}
+        onSelect={() => runAiCommand({ mode, text: text?.() ?? label() })}
+      >
+        <Sparkles />
+        <span>{label()}</span>
+        <Badge variant="secondary" className="ms-auto">
+          {mode === 'submit' ? m.ai_read() : m.ai_write()}
+        </Badge>
+      </CommandItem>
+    )
   }
 
   return (
@@ -48,7 +91,10 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
       onOpenChange={setOpen}
       onOpenChangeComplete={(nextOpen) => {
         if (!nextOpen) {
+          setSearch('')
           setSelectedValue(EMPTY_SELECTION)
+          launchAfterClose.current?.()
+          launchAfterClose.current = null
         }
       }}
       title={m.command_title()}
@@ -87,98 +133,148 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
               ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
           })
         }}
+        filter={(value, term, keywords) =>
+          value === ASK_AI ? 2 : defaultFilter(value, term, keywords)
+        }
         value={selectedValue}
         onValueChange={setSelectedValue}
       >
-        <CommandInput placeholder={m.command_input_placeholder()} />
-        <CommandList onMouseLeave={() => setSelectedValue(EMPTY_SELECTION)}>
+        <CommandInput
+          placeholder={m.command_input_placeholder()}
+          value={search}
+          onValueChange={(value) => {
+            setSearch(value)
+            if (canUseAi) {
+              setSelectedValue(value.trim() ? ASK_AI : EMPTY_SELECTION)
+            }
+          }}
+        />
+        <CommandList
+          onMouseLeave={() => setSelectedValue(canUseAi && question ? ASK_AI : EMPTY_SELECTION)}
+        >
           <CommandEmpty>{m.command_empty()}</CommandEmpty>
-          {pageCommands ? (
-            <CommandGroup heading={pageCommands.label}>
-              {pageCommands.commands.map(({ id, label, icon: Icon, shortcut, keywords, run }) => (
+          {/* cmdk 在搜索时会对同一容器内的分组重新排序。 */}
+          {canUseAi && (
+            <div>
+              <CommandGroup heading={m.ai_title()}>
+                {question && (
+                  <CommandItem
+                    value={ASK_AI}
+                    onSelect={() => runAiCommand({ mode: 'submit', text: question.slice(0, 8000) })}
+                  >
+                    <span className="truncate font-medium">{m.ai_ask({ search: question })}</span>
+                  </CommandItem>
+                )}
                 <CommandItem
-                  key={id}
-                  value={id}
-                  keywords={[label, ...(keywords ?? [])]}
-                  onSelect={() => runCommand(run)}
+                  value="ai:open"
+                  keywords={[m.ai_open()]}
+                  onSelect={() => runAiCommand()}
                 >
-                  <Icon />
-                  <span>{label}</span>
-                  {shortcut ? (
-                    <kbd
-                      aria-hidden="true"
-                      data-slot="command-shortcut"
-                      className="bg-muted text-muted-foreground ms-auto rounded border px-1.5 font-mono text-xs"
-                    >
-                      {shortcut}
-                    </kbd>
-                  ) : null}
+                  <Sparkles />
+                  <span>{m.ai_open()}</span>
                 </CommandItem>
-              ))}
-            </CommandGroup>
-          ) : null}
-          {visibleGroups.map((group) => {
-            const leaves = flattenNavLeaves([group])
-            return (
-              <CommandGroup key={group.id} heading={group.title}>
-                {leaves.map(({ parents, leaf }) => {
-                  const Icon = leaf.icon ?? parents.at(-1)?.icon
-                  const parentTitle = parents.map((parent) => parent.title).join(' / ')
-                  return (
-                    <CommandItem
-                      key={String(leaf.url)}
-                      value={`${group.title} ${parentTitle} ${leaf.title} ${String(leaf.url)}`}
-                      onPointerEnter={() => preloadRouteChunk(leaf.url)}
-                      onSelect={() => {
-                        runCommand(() => {
-                          if (normalizeNavPath(String(leaf.url)) === '/settings') {
-                            openSettings()
-                            return
-                          }
-                          void navigate({ to: leaf.url })
-                        })
-                      }}
-                    >
-                      {Icon && <Icon />}
-                      <span className="truncate font-medium">{leaf.title}</span>
-                      {parentTitle && (
-                        <span className="text-muted-foreground hidden truncate text-xs sm:inline">
-                          {parentTitle}
-                        </span>
-                      )}
-                      <span aria-hidden className="text-muted-foreground ms-auto shrink-0 text-xs">
-                        {m.command_page()}
-                      </span>
-                    </CommandItem>
-                  )
-                })}
+                {featuredCommands.map(renderAiCommand)}
               </CommandGroup>
-            )
-          })}
-          <CommandSeparator />
-          <CommandGroup heading={m.command_group_appearance()}>
-            <CommandItem
-              value={`${m.theme_light()} light`}
-              onSelect={() => runCommand(() => setTheme('light'))}
-            >
-              <Sun />
-              <span>{m.theme_light()}</span>
-            </CommandItem>
-            <CommandItem
-              value={`${m.theme_dark()} dark`}
-              onSelect={() => runCommand(() => setTheme('dark'))}
-            >
-              <Moon />
-              <span>{m.theme_dark()}</span>
-            </CommandItem>
-            <CommandItem
-              value={`${m.theme_system()} system`}
-              onSelect={() => runCommand(() => setTheme('system'))}
-            >
-              <Laptop />
-              <span>{m.theme_system()}</span>
-            </CommandItem>
-          </CommandGroup>
+            </div>
+          )}
+          <div>
+            {pageCommands ? (
+              <CommandGroup heading={pageCommands.label}>
+                {pageCommands.commands.map(({ id, label, icon: Icon, shortcut, keywords, run }) => (
+                  <CommandItem
+                    key={id}
+                    value={id}
+                    keywords={[label, ...(keywords ?? [])]}
+                    onSelect={() => runCommand(run)}
+                  >
+                    <Icon />
+                    <span>{label}</span>
+                    {shortcut ? (
+                      <kbd
+                        aria-hidden="true"
+                        data-slot="command-shortcut"
+                        className="bg-muted text-muted-foreground ms-auto rounded border px-1.5 font-mono text-xs"
+                      >
+                        {shortcut}
+                      </kbd>
+                    ) : null}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+            {visibleGroups.map((group) => {
+              const leaves = flattenNavLeaves([group])
+              return (
+                <CommandGroup key={group.id} heading={group.title}>
+                  {leaves.map(({ parents, leaf }) => {
+                    const Icon = leaf.icon ?? parents.at(-1)?.icon
+                    const parentTitle = parents.map((parent) => parent.title).join(' / ')
+                    return (
+                      <CommandItem
+                        key={String(leaf.url)}
+                        value={`${group.title} ${parentTitle} ${leaf.title} ${String(leaf.url)}`}
+                        onPointerEnter={() => preloadRouteChunk(leaf.url)}
+                        onSelect={() => {
+                          runCommand(() => {
+                            if (normalizeNavPath(String(leaf.url)) === '/settings') {
+                              openSettings()
+                              return
+                            }
+                            void navigate({ to: leaf.url })
+                          })
+                        }}
+                      >
+                        {Icon && <Icon />}
+                        <span className="truncate font-medium">{leaf.title}</span>
+                        {parentTitle && (
+                          <span className="text-muted-foreground hidden truncate text-xs sm:inline">
+                            {parentTitle}
+                          </span>
+                        )}
+                        <span
+                          aria-hidden
+                          className="text-muted-foreground ms-auto shrink-0 text-xs"
+                        >
+                          {m.command_page()}
+                        </span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
+              )
+            })}
+            <CommandSeparator />
+            <CommandGroup heading={m.command_group_appearance()}>
+              <CommandItem
+                value={`${m.theme_light()} light`}
+                onSelect={() => runCommand(() => setTheme('light'))}
+              >
+                <Sun />
+                <span>{m.theme_light()}</span>
+              </CommandItem>
+              <CommandItem
+                value={`${m.theme_dark()} dark`}
+                onSelect={() => runCommand(() => setTheme('dark'))}
+              >
+                <Moon />
+                <span>{m.theme_dark()}</span>
+              </CommandItem>
+              <CommandItem
+                value={`${m.theme_system()} system`}
+                onSelect={() => runCommand(() => setTheme('system'))}
+              >
+                <Laptop />
+                <span>{m.theme_system()}</span>
+              </CommandItem>
+            </CommandGroup>
+          </div>
+          {moreCommands.length > 0 && (
+            <div>
+              <CommandGroup heading={m.ai_more_commands()}>
+                {moreCommands.map(renderAiCommand)}
+              </CommandGroup>
+            </div>
+          )}
         </CommandList>
         <footer className="text-muted-foreground flex shrink-0 items-center justify-end gap-5 border-t border-(--lg-divider) px-5 py-2.5 text-xs">
           <span className="inline-flex items-center gap-1">

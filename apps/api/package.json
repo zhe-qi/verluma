@@ -10,7 +10,8 @@
     "#features/*": "./src/features/*.ts",
     "#http/*": "./src/http/*.ts",
     "#testing/*": "./src/testing/*.ts",
-    "#router": "./src/composition/routers.gen.ts"
+    "#router": "./src/composition/routers.gen.ts",
+    "#ai-capabilities": "./src/composition/ai-capabilities.gen.ts"
   },
   "exports": {
     "./env": "./src/infra/env.ts",
@@ -19,6 +20,7 @@
     "./hatchet": "./src/infra/hatchet.layer.ts",
     "./webhook": "./src/infra/webhook.layer.ts",
     "./errors": "./src/shared/errors.ts",
+    "./tenant": "./src/shared/tenant.ts",
     "./orpc": "./src/shared/orpc.ts",
     "./app": "./src/http/app.ts",
     "./runtime": "./src/runtime.ts"
@@ -31,9 +33,10 @@
     "start:dist": "node --env-file-if-exists=../../.env ./dist/server.js",
     "start:dist:worker": "node --env-file-if-exists=../../.env ./dist/worker.js",
     "migrate:dist": "node --env-file-if-exists=../../.env ./dist/migrate.js",
-    "build": "tsdown"
+    "build": "vp pack"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "catalog:",
     "@aws-sdk/client-s3": "catalog:",
     "@aws-sdk/s3-request-presigner": "catalog:",
     "@better-auth/drizzle-adapter": "catalog:",
@@ -66,6 +69,7 @@
     "@verluma/db": "workspace:*",
     "@verluma/runtime": "workspace:*",
     "@verluma/watermark-wasm": "workspace:*",
+    "ai": "catalog:",
     "better-auth": "catalog:",
     "content-disposition": "catalog:",
     "csv-parse": "catalog:",

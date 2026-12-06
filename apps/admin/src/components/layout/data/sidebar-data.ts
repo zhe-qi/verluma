@@ -97,12 +97,6 @@ export const sidebarData: SidebarData = {
           permission: 'session:read',
         },
         {
-          title: m.nav_audit_logs(),
-          url: '/system/audit-logs',
-          icon: FileCheck,
-          permission: 'audit:read',
-        },
-        {
           title: m.nav_exports(),
           url: '/system/exports',
           icon: Download,
@@ -113,6 +107,25 @@ export const sidebarData: SidebarData = {
           url: '/system/notices',
           icon: Megaphone,
           permission: 'notice:read',
+        },
+      ],
+    },
+    {
+      id: 'security',
+      title: m.nav_group_security(),
+      icon: ShieldCheck,
+      items: [
+        {
+          title: m.nav_audit_logs(),
+          url: '/system/audit-logs',
+          icon: FileCheck,
+          permission: 'audit:read',
+        },
+        {
+          title: m.nav_ai_audit(),
+          url: '/audit/ai',
+          icon: Sparkles,
+          permission: 'ai:audit:read',
         },
       ],
     },

@@ -52,7 +52,7 @@ export function AdminHeader({ className, children }: AdminHeaderProps) {
       data-slot="admin-header"
       data-header-theme={headerTheme}
       className={cn(
-        'bg-header/95 text-header-foreground border-header-border z-40 h-14 w-full shrink-0 border-b backdrop-blur-xs',
+        '@container/admin-header bg-header/95 text-header-foreground border-header-border z-40 h-14 w-full shrink-0 border-b backdrop-blur-xs',
         className,
       )}
     >

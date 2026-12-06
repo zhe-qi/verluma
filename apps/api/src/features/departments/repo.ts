@@ -1,15 +1,17 @@
-import { and, asc, eq, exists, getColumns, isNull, notExists, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, getColumns, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { outcome } from '#shared/outcome'
+import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, requireReturningRow } from '#shared/sql-filters'
 import {
   DEPARTMENT_PATCH_FIELDS,
   pickProvidedPatch,
   type CreateDepartmentInput,
+  type ListDepartmentLevelInput,
   type ListDepartmentsInput,
   type UpdateDepartmentInput,
 } from '@verluma/contract'
@@ -41,13 +43,16 @@ export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepar
   })
 })
 
-export const listDepartmentLevelRepo = Effect.fnUntraced(function* (parentId: string | undefined) {
+export const listDepartmentLevelRepo = Effect.fnUntraced(function* ({
+  parentId,
+  limit,
+}: ListDepartmentLevelInput) {
   const db = yield* DbService
   const parentFilter =
     parentId === undefined ? isNull(departments.parentId) : eq(departments.parentId, parentId)
 
-  return yield* db.use((d) =>
-    d
+  return yield* db.use((d) => {
+    const query = d
       .select({
         department: departments,
         leaderUserName: users.name,
@@ -63,8 +68,9 @@ export const listDepartmentLevelRepo = Effect.fnUntraced(function* (parentId: st
       .from(departments)
       .leftJoin(users, LEADER_JOIN)
       .where(and(isNull(departments.deletedAt), parentFilter))
-      .orderBy(asc(departments.sortOrder), asc(departments.id)),
-  )
+      .orderBy(asc(departments.sortOrder), asc(departments.id))
+    return limit === undefined ? query : query.limit(limit)
+  })
 })
 
 export const findDepartmentByIdRepo = Effect.fnUntraced(function* (id: string, lock = false) {
@@ -233,4 +239,44 @@ export const softDeleteDepartmentRepo = Effect.fnUntraced(function* (id: string,
   )
   const reason = yield* requireReturningRow(reasons, '组织部门')
   return outcome(reason.status)
+})
+
+function visibleUsers(scope: DataScopePlan) {
+  return and(
+    isNull(users.deletedAt),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: users.departmentId }),
+  )
+}
+
+export const semanticDepartmentsRepo = Effect.fnUntraced(function* (
+  keyword: string,
+  scope: DataScopePlan,
+  directory: boolean,
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ id: departments.id, name: departments.name, code: departments.code })
+      .from(departments)
+      .where(
+        and(
+          isNull(departments.deletedAt),
+          keywordFilter(keyword, [departments.name, departments.code]),
+          directory
+            ? toScopeSql(scope, { departmentIdCol: departments.id })
+            : exists(
+                d
+                  .select({ id: users.id })
+                  .from(users)
+                  .where(and(eq(users.departmentId, departments.id), visibleUsers(scope))),
+              ),
+        ),
+      )
+      .orderBy(
+        desc(or(eq(departments.name, keyword), eq(departments.code, keyword))!),
+        asc(departments.name),
+        asc(departments.id),
+      )
+      .limit(6),
+  )
 })

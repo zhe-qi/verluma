@@ -37,13 +37,19 @@ function fetchPrincipalFromDb(
           id: users.id,
           email: users.email,
           name: users.name,
+          username: users.username,
           departmentId: users.departmentId,
+          departmentName: departments.name,
           status: users.status,
           isSuperAdmin: users.isSuperAdmin,
           mustChangePassword: users.mustChangePassword,
           twoFactorEnabled: users.twoFactorEnabled,
         })
         .from(users)
+        .leftJoin(
+          departments,
+          and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
+        )
         .where(and(eq(users.id, userId), isNull(users.deletedAt)))
         .limit(1),
     )
@@ -182,7 +188,9 @@ function fetchPrincipalFromDb(
       id: userRow.id,
       email: userRow.email,
       name: userRow.name,
+      username: userRow.username,
       departmentId: deptId,
+      departmentName: userRow.departmentName,
       isSuperAdmin: userRow.isSuperAdmin,
       isDisabled: userRow.status === 'disabled',
       mustChangePassword: userRow.mustChangePassword,

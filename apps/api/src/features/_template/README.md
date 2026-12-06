@@ -12,7 +12,7 @@ features/<domain>/
 └─ *.test.ts     # 纯核心同步单测 + @effect/vitest + PGlite 非特权快照 + fastify.inject
 ```
 
-边界由 `verluma/no-io-in-logic` / `no-sql-in-service` / `no-side-effects-in-repo` 三条 lint 规则机械拦截，取舍见 `docs/adr/0003-fcis-hexagonal.md`。
+边界由 `verluma/no-io-in-logic` / `no-sql-in-service` / `no-side-effects-in-repo` 三条 lint 规则机械拦截，规则见 `AGENTS.md`。
 
 ## 完整 CRUD 参考切片（按复杂度直接抄）
 

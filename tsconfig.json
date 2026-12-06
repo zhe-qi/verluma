@@ -3,7 +3,7 @@
   "include": [
     "vitest.config.ts",
     "libs/*/drizzle.config.ts",
-    "apps/*/tsdown.config.ts",
+    "apps/api/vite.config.ts",
     "libs/*/src/**/*.ts",
     "apps/api/src/**/*.ts"
   ],

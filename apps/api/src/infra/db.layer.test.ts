@@ -7,7 +7,8 @@ import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { pgInstant, pgDateTimestamp, instantToDate } from '@verluma/db/columns'
+import { assertTenantIsolation } from '#testing/tenant-isolation'
+import { pgInstant, pgDateTimestamp, instantToDate, TENANT_SETTING_KEY } from '@verluma/db/columns'
 import { dictItems, params, rlsOptInRecords } from '@verluma/db/schema'
 import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
 
@@ -27,6 +28,8 @@ function requireFailureCause<A, E>(exit: Exit.Exit<A, E>): Cause.Cause<E> {
 
 describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截、SQLSTATE 与 Opt-in RLS）', () => {
   let harness: PgliteTestHarness
+  const tenantA = '0195b4e2-0000-7000-8000-aaaaaaaaaaaa'
+  const tenantB = '0195b4e2-0000-7000-8000-bbbbbbbbbbbb'
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
@@ -409,51 +412,116 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     }).pipe(Effect.provide(harness.dbLayer)),
   )
 
-  it.effect(
-    'Opt-in PG RLS 回归：非特权 app_user 未设 app.tenant_id 返 0 行，设置后严格租户隔离',
-    () =>
-      Effect.gen(function* () {
-        const db = yield* DbService
-        const tenantA = '0195b4e2-0000-7000-8000-aaaaaaaaaaaa'
-        const tenantB = '0195b4e2-0000-7000-8000-bbbbbbbbbbbb'
+  it.effect('Opt-in PG RLS 回归：未设置租户时返回空结果，并隔离租户读写', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
 
-        yield* Effect.gen(function* () {
-          // 以表 Owner 预置双租户夹具数据
-          yield* Effect.promise(() =>
-            harness.pg.exec(`
-            INSERT INTO "rls_opt_in_records" ("tenant_id", "label") VALUES
-              ('${tenantA}', '租户 A 机密'),
-              ('${tenantB}', '租户 B 机密');
-          `),
-          )
+      yield* assertTenantIsolation({
+        // 以表所有者预置夹具，业务读写由非特权角色执行。
+        seed: ({ tenantA, tenantB }) =>
+          Effect.tryPromise(() =>
+            harness.pg.query(
+              'INSERT INTO "rls_opt_in_records" ("tenant_id", "label") VALUES ($1, $2), ($3, $4)',
+              [tenantA, '租户 A 机密', tenantB, '租户 B 机密'],
+            ),
+          ).pipe(Effect.asVoid),
+        readVisible: () =>
+          db.use((d) => d.select({ label: rlsOptInRecords.label }).from(rlsOptInRecords)),
+        expectedA: [{ label: '租户 A 机密' }],
+        expectedB: [{ label: '租户 B 机密' }],
+        attemptCrossTenantWrite: ({ foreignTenantId }) =>
+          db.use((d) =>
+            d.insert(rlsOptInRecords).values({ tenantId: foreignTenantId, label: '跨租户写入' }),
+          ),
+      }).pipe(Effect.ensuring(Effect.promise(() => harness.truncateAllTables())))
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
 
-          // 1. 默认非特权 app_user 未注入 app.tenant_id -> Fail-Closed 返回 0 行
-          const noTenantRows = yield* db.withTransaction(
-            db.use((d) => d.select().from(rlsOptInRecords)),
-          )
-          assert.strictEqual(noTenantRows.length, 0)
+  it.effect('withTenant 拒绝空串和非法 UUID', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      for (const tenantId of ['', 'invalid-uuid']) {
+        const exit = yield* Effect.exit(db.withTenant(tenantId, Effect.die('租户程序不应执行')))
+        assert.include(Cause.squash(requireFailureCause(exit)), { code: 'VALIDATION_ERROR' })
+      }
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
 
-          // 2. 注入 tenantA -> 仅返回租户 A
-          const tenantARows = yield* db.withTransaction(
-            db.use((d) => d.select().from(rlsOptInRecords)),
-            { localSettings: { 'app.tenant_id': tenantA } },
-          )
-          assert.deepStrictEqual(
-            tenantARows.map((r) => r.label),
-            ['租户 A 机密'],
-          )
+  it.effect('withTenant 规范化大写 UUID，同租户保存点回滚后仍可提交外层写入', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const insert = (label: string) =>
+        db.use((d) => d.insert(rlsOptInRecords).values({ tenantId: tenantA, label }))
+      const read = db.use((d) =>
+        d
+          .select({ label: rlsOptInRecords.label })
+          .from(rlsOptInRecords)
+          .orderBy(rlsOptInRecords.label),
+      )
 
-          // 3. 注入 tenantB -> 仅返回租户 B
-          const tenantBRows = yield* db.withTransaction(
-            db.use((d) => d.select().from(rlsOptInRecords)),
-            { localSettings: { 'app.tenant_id': tenantB } },
+      yield* db.withTenant(
+        tenantA.toUpperCase(),
+        Effect.gen(function* () {
+          const settings = yield* db.executeRows(
+            sql`SELECT current_setting(${TENANT_SETTING_KEY}) AS tenant_id`,
           )
-          assert.deepStrictEqual(
-            tenantBRows.map((r) => r.label),
-            ['租户 B 机密'],
+          assert.deepStrictEqual(settings, [{ tenant_id: tenantA }])
+          yield* insert('outer')
+
+          const rolledBack = yield* Effect.exit(
+            db.withTenant(
+              tenantA,
+              insert('discarded').pipe(Effect.andThen(Effect.fail('子事务回滚'))),
+            ),
           )
-        }).pipe(Effect.ensuring(Effect.promise(() => harness.truncateAllTables())))
-      }).pipe(Effect.provide(harness.dbLayer)),
+          assert.strictEqual(Cause.squash(requireFailureCause(rolledBack)), '子事务回滚')
+          yield* db.withTenant(tenantA, insert('nested'))
+        }),
+      )
+
+      assert.deepStrictEqual(yield* db.withTransaction(read), [])
+      assert.deepStrictEqual(yield* db.withTenant(tenantA, read), [
+        { label: 'nested' },
+        { label: 'outer' },
+      ])
+    }).pipe(
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+      Effect.provide(harness.dbLayer),
+    ),
+  )
+
+  it.effect('withTenant 允许通过 localSettings 绑定的同租户事务重入', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const result = yield* db.withTransaction(db.withTenant(tenantA, Effect.succeed('同租户')), {
+        localSettings: { [TENANT_SETTING_KEY]: tenantA.toUpperCase() },
+      })
+      assert.strictEqual(result, '同租户')
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('withTenant 拒绝在租户事务中嵌套其他租户', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const inner = db.withTenant(tenantB, Effect.die('租户程序不应执行'))
+      const exit = yield* db.withTenant(tenantA, Effect.exit(inner))
+      assert.include(Cause.squash(requireFailureCause(exit)), {
+        code: 'UNPROCESSABLE_ENTITY',
+        message: '禁止在租户事务内嵌套其他租户事务',
+      })
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('withTenant 拒绝在普通事务中嵌套租户事务', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const inner = db.withTenant(tenantA, Effect.die('租户程序不应执行'))
+      const exit = yield* db.withTransaction(Effect.exit(inner))
+      assert.include(Cause.squash(requireFailureCause(exit)), {
+        code: 'UNPROCESSABLE_ENTITY',
+        message: '非租户事务内禁止开启租户事务',
+      })
+    }).pipe(Effect.provide(harness.dbLayer)),
   )
 
   it.effect('COMMIT 窗口收到 Fiber 中断时，事务仍落库且全部 onAfterCommit 钩子不得跳过', () =>

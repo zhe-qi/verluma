@@ -2,7 +2,9 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createAppRouters } from '#router'
+import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { isPermission } from '@verluma/authz/actions'
 import {
   ALL_PERMISSIONS,
@@ -14,11 +16,12 @@ import {
   RoleSchema,
   getAccessMeta,
 } from '@verluma/contract'
-import { departments, roles, userRoles, users } from '@verluma/db/schema'
+import { aiConversations, departments, roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
 import { createHttpApp } from './http/app.ts'
+import { AiService } from './infra/ai.layer.ts'
 import { AuditService } from './infra/audit.layer.ts'
 import { AuthService } from './infra/auth.layer.ts'
 import { AuthzService } from './infra/authz.layer.ts'
@@ -83,6 +86,8 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.notifications.markAllRead',
   'admin.notifications.listNotices',
   'admin.notifications.markNoticeRead',
+  'admin.watermarks.issue',
+  'admin.watermarks.reportTamper',
   'client.auth.me',
 ] as const
 
@@ -194,6 +199,8 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
     const redisLayer = RedisService.layerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
+      AiService.layer(env),
+      AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
@@ -272,14 +279,14 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
         isSuperAdmin: false,
       })
       .returning()
-    // 仅持有 user:read 且数据范围限定本部门的受限主管：用于验证跨部门数据范围隔离
+    // 数据范围限定本部门的受限主管：验证用户、个人会话和治理审计的隔离。
     const [scopedRole] = await pgDb
       .insert(roles)
       .values({
         code: 'rd_scoped_user_reader',
         name: '研发部受限用户查看',
         dataScope: 'DEPT_ONLY',
-        permissions: ['user:read'],
+        permissions: ['user:read', 'ai:use', 'ai:audit:read'],
         isSystem: false,
         status: 'active',
       })
@@ -298,10 +305,22 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       userId: scopedManager!.id,
       roleId: scopedRole!.id,
     })
+    const [isolatedConversation] = await pgDb
+      .insert(aiConversations)
+      .values({
+        userId: isolatedUser!.id,
+        departmentId: otherDept!.id,
+        title: '隔离部门会话',
+        modelId: 'default',
+        egressPolicyId: 'local-v1',
+      })
+      .returning({ id: aiConversations.id })
 
     const redisLayer = RedisService.layerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
+      AiService.layer(env),
+      AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
@@ -390,6 +409,13 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       app.inject({
         method: 'POST',
         url: `/api/rpc/${rpcPath}`,
+        // 各批模拟不同来源，避免路由增长后共享限流预算导致断言收到 429。
+        remoteAddress:
+          options.cookie === 'disabled-cookie'
+            ? '127.0.0.2'
+            : options.cookie
+              ? '127.0.0.3'
+              : '127.0.0.1',
         headers: {
           origin: 'http://localhost:5173',
           'content-type': 'application/json',
@@ -424,6 +450,33 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       })
       expect(crossDeptRes.statusCode, '跨部门读取用户详情必须返回 403（零跨部门数据泄漏）').toBe(
         403,
+      )
+      const models = await injectProtected('admin/ai/listModels', { cookie: 'scoped-cookie' })
+      expect(models.statusCode).toBe(200)
+      expect(models.json()).toMatchObject({
+        json: expect.arrayContaining([
+          {
+            id: env.AI_DEFAULT_MODEL,
+            isDefault: true,
+            label: expect.any(String),
+            providerName: expect.any(String),
+            contextWindowTokens: env.aiModels.find(({ id }) => id === env.AI_DEFAULT_MODEL)!
+              .contextWindowTokens,
+            supportsReasoning: expect.any(Boolean),
+            supportsTools: expect.any(Boolean),
+          },
+        ]),
+      })
+      await runInBatches(
+        ['admin/ai/getConversation', 'admin/ai/listAuditMessages'],
+        2,
+        async (path) => {
+          const hidden = await injectProtected(path, {
+            cookie: 'scoped-cookie',
+            input: { id: isolatedConversation!.id },
+          })
+          expect(hidden.statusCode).toBe(404)
+        },
       )
     } finally {
       await app.close()

@@ -12,6 +12,7 @@ import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { currentInstant } from './current-instant.ts'
 import { authorizeAction } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
 import { loadPrincipalFromDb } from './principal-loader.ts'
@@ -184,6 +185,41 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
       assert.strictEqual(principal?.dataScope, 'SELF_ONLY')
       assert.include(principal?.roles.map((r) => r.code) ?? [], 'member')
     }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('读取用户名，仅当归属部门未软删除时读取部门名', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const assigned = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+          assert.strictEqual(assigned?.username, 'member')
+          assert.strictEqual(assigned?.departmentName, '研发中心')
+
+          yield* db.use((d) =>
+            d.update(users).set({ departmentId: null }).where(eq(users.id, MEMBER_USER_ID)),
+          )
+          const unassigned = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+          assert.strictEqual(unassigned?.username, 'member')
+          assert.isNull(unassigned?.departmentName)
+
+          yield* db.use((d) =>
+            d
+              .update(users)
+              .set({ departmentId: SEED_IDS.deptRd })
+              .where(eq(users.id, MEMBER_USER_ID)),
+          )
+          const deletedAt = yield* currentInstant
+          yield* db.use((d) =>
+            d.update(departments).set({ deletedAt }).where(eq(departments.id, SEED_IDS.deptRd)),
+          )
+          const deletedDepartment = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+          assert.strictEqual(deletedDepartment?.username, 'member')
+          assert.strictEqual(deletedDepartment?.departmentId, SEED_IDS.deptRd)
+          assert.isNull(deletedDepartment?.departmentName)
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
   )
 
   it.effect('authorizeAction 保留为可拓展能力，非 oRPC 场景可显式调用校验动作权限', () => {

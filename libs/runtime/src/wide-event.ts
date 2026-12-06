@@ -1,7 +1,7 @@
 import process from 'node:process'
-import { styleText } from 'node:util'
+import { stripVTControlCharacters, styleText } from 'node:util'
 
-import { Context, Effect, Layer } from 'effect'
+import { Context, Effect, Layer, Predicate } from 'effect'
 import pino from 'pino'
 
 const SENSITIVE_KEY_PATTERN =
@@ -385,6 +385,86 @@ function paint(text: string, format: AnsiFormat, enabled: boolean): string {
   return enabled ? styleText(format, text, { validateStream: false }) : text
 }
 
+function readAiLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  // 自定义字段中的换行和控制字符不能改变终端日志的行结构。
+  return (
+    stripVTControlCharacters(value)
+      .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+      .trim() || undefined
+  )
+}
+
+function readAiCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function formatAiContext(context: Record<PropertyKey, unknown>, devMeta: unknown): string {
+  const included = readAiCount(context.included)
+  const dropped = readAiCount(context.dropped)
+  const total =
+    included !== undefined && dropped !== undefined ? readAiCount(included + dropped) : undefined
+  const folded = readAiCount(context.foldedTools)
+  const hidden = readAiCount(context.hiddenSources)
+  const estimated = readAiCount(context.estInput)
+  const budget = readAiCount(context.budget)
+  const meta = Predicate.isObject(devMeta) ? devMeta : undefined
+  const rules = readAiCount(meta?.redactRules)
+  const hits = readAiCount(meta?.redactHits)
+  const redact =
+    rules !== undefined && hits !== undefined ? ` redact=${rules}rules/${hits}hits` : ''
+
+  return `msg=${included ?? '-'}/${total ?? '-'} dropped=${dropped ?? '-'} folded=${folded ?? '-'} hidden=${hidden ?? '-'} est=${estimated ?? '-'}/${budget ?? '-'}${redact}`
+}
+
+function appendAiSummary(lines: string[], fields: Record<string, unknown>, color: boolean): void {
+  const model = readAiLabel(fields.aiModelId)
+  if (model === undefined) {
+    return
+  }
+
+  const stop = Predicate.isObject(fields.aiStop) ? fields.aiStop : undefined
+  const usage = Predicate.isObject(fields.aiUsage) ? fields.aiUsage : undefined
+  const steps = Array.isArray(fields.aiSteps) ? fields.aiSteps : []
+  const tools = new Set<string>()
+  let errorCount = 0
+  for (const step of steps) {
+    if (!Predicate.isObject(step)) {
+      continue
+    }
+    errorCount += Math.max(readAiCount(step.errs) ?? 0, step.outcome === 'failed' ? 1 : 0)
+    if (Array.isArray(step.tools)) {
+      for (const tool of step.tools) {
+        const label = readAiLabel(tool)
+        if (label !== undefined) {
+          tools.add(label)
+        }
+      }
+    }
+  }
+
+  const finish = readAiLabel(fields.aiFinishReason) ?? 'unknown'
+  const stepCount = readAiCount(stop?.steps) ?? '-'
+  const maxSteps = readAiCount(stop?.maxSteps)
+  const stepLimit = maxSteps === undefined ? '' : `/${maxSteps}`
+  const input = readAiCount(usage?.input) ?? '-'
+  const cacheRead = readAiCount(usage?.cacheRead) ?? '-'
+  const output = readAiCount(usage?.output) ?? '-'
+  const aborted = stop?.aborted === true ? ' aborted=true' : ''
+  const errors = errorCount > 0 ? ` errs=${errorCount}` : ''
+  lines.push(
+    `  ${paint('ai:', 'cyan', color)} model=${model} finish=${finish} steps=${stepCount}${stepLimit} tools=[${[...tools].join(',')}] usage=${input}(cache=${cacheRead})/${output}${aborted}${errors}`,
+  )
+
+  if (Predicate.isObject(fields.aiContext)) {
+    lines.push(
+      `  ${paint('ai.ctx:', 'cyan', color)} ${formatAiContext(fields.aiContext, fields.aiDevMeta)}`,
+    )
+  }
+}
+
 /**
  * 渲染本地开发态彩色可读终端宽事件摘要：
  * - `dbQueries > 10` 标黄 `⚠ suspected N+1`
@@ -393,9 +473,9 @@ function paint(text: string, format: AnsiFormat, enabled: boolean): string {
  */
 export function formatDevWideEvent(
   event: WideEventPayload,
-  options?: { readonly color?: boolean },
+  options?: { readonly color?: boolean; readonly colorize?: boolean },
 ): string {
-  const color = options?.color ?? true
+  const color = options?.colorize ?? options?.color ?? true
   const severity = resolveSeverity(event)
   const icon =
     severity === 'ERROR'
@@ -436,6 +516,8 @@ export function formatDevWideEvent(
       paint(metaParts.join(' '), 'dim', color),
     ].join(' '),
   ]
+
+  appendAiSummary(lines, event.fields, color)
 
   for (const warning of event.warnings) {
     lines.push(`  ${paint(`⚠ ${warning}`, 'yellow', color)}`)

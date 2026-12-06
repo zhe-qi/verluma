@@ -1,4 +1,4 @@
-import { Can } from '@/components/can'
+import { Can, evaluateUserPermission } from '@/components/can'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowActionList } from '@/components/row-actions'
@@ -11,15 +11,20 @@ import { StatusBadge, type StatusTone } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
+import { useAiListSearch } from '@/features/ai/use-ai-list-search'
+import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
+import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
+import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
 import { useState } from 'react'
@@ -80,9 +85,18 @@ function describeConfirm(action: PendingAction): string {
  */
 export function NoticesPage() {
   const queryClient = useQueryClient()
+  const user = useAuthStore((state) => state.auth.user)
+  const canUseAi = evaluateUserPermission(user, 'ai:use')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  useAiPageSelection('/system/notices', canUseAi ? selectedIds : EMPTY_ARRAY)
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [noticeType, setNoticeType] = useState<NoticeType | undefined>(undefined)
   const [status, setStatus] = useState<NoticeStatus | undefined>(undefined)
+  useAiListSearch('/system/notices', (keyword) => changeKeyword(keyword ?? ''), {
+    keyword,
+    noticeType,
+    status,
+  })
   const [formOpen, setFormOpen] = useState(false)
   const [editingNotice, setEditingNotice] = useState<Notice | null>(null)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
@@ -166,7 +180,37 @@ export function NoticesPage() {
     requestAction('revoke', notice)
   }
 
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const pageIds = items.map(({ id }) => id)
   const columns: AdminColumnDef<Notice>[] = [
+    ...(canUseAi
+      ? [
+          {
+            id: 'select',
+            header: () => (
+              <Checkbox
+                aria-label={m.ai_select_page()}
+                checked={pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))}
+                onCheckedChange={(checked) =>
+                  setSelectedIds((ids) => updateSelectedIds(ids, pageIds, Boolean(checked)))
+                }
+              />
+            ),
+            meta: { className: 'w-10 text-center' },
+            cell: ({ row }) => (
+              <Checkbox
+                aria-label={m.ai_select_row({ name: row.original.title })}
+                checked={selectedIds.includes(row.original.id)}
+                onCheckedChange={(checked) =>
+                  setSelectedIds((ids) =>
+                    updateSelectedIds(ids, [row.original.id], Boolean(checked)),
+                  )
+                }
+              />
+            ),
+          } satisfies AdminColumnDef<Notice>,
+        ]
+      : []),
     {
       accessorKey: 'title',
       header: m.notices_col_title(),
@@ -301,7 +345,6 @@ export function NoticesPage() {
     },
   ]
 
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
   const table = useTable({ features: adminTableFeatures, data: items, columns })
 
   const isActionPending =
@@ -361,6 +404,14 @@ export function NoticesPage() {
           </>
         }
         {...getListQueryState(listQuery, items.length)}
+        selectionActions={
+          canUseAi &&
+          selectedIds.length > 0 && (
+            <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
+              {m.users_clear_selection()}
+            </Button>
+          )
+        }
         emptyTitle={m.notices_empty_title()}
         emptyDescription={m.notices_empty_description()}
         pagination={toPaginationState(

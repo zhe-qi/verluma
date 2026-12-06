@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
@@ -134,6 +135,150 @@ describe('WideEventCollector & WideEventSink', () => {
     assert.strictEqual(parsed.attributes.kind, 'http')
     assert.strictEqual(parsed.attributes['enduser.id'], 'u-trusted')
     assert.strictEqual(parsed.attributes.amountFen, '9007199254740993')
+  })
+
+  it.effect('10 步 AI 宽事件保留汇总和步级指标，并在结构化输出中抹除硬凭证', () =>
+    Effect.gen(function* () {
+      const tools = [
+        'queryUsers',
+        'queryRoles',
+        'queryDepts',
+        'readPageContext',
+        'getUser',
+        'getRole',
+      ]
+      const aiFields = {
+        aiModelId: 'deepseek-chat',
+        aiFinishReason: 'stop',
+        aiUsage: { input: 1_420, output: 112, cacheRead: 896 },
+        aiStop: { steps: 10, maxSteps: 10, hitMax: true, guardStop: false, aborted: false },
+        aiContext: {
+          included: 5,
+          dropped: 3,
+          foldedTools: 1,
+          hiddenSources: 0,
+          estInput: 1_380,
+          budget: 24_000,
+          toolBudget: 320,
+        },
+        aiReplay: {
+          total: 8,
+          visible: 5,
+          hidden: 3,
+          permDenied: 1,
+          scopeShrunk: 1,
+          redactMismatch: 1,
+        },
+        aiDevMeta: { projVer: 1, redactRules: 2, redactHits: 4 },
+        aiSteps: Array.from({ length: 10 }, (_, index) => ({
+          i: index + 1,
+          outcome: 'completed',
+          finish: 'stop',
+          tools,
+          toolsTruncated: 1,
+          errs: 0,
+          in: 142,
+          cacheIn: 89,
+          out: 11,
+          ms: 180,
+        })),
+      }
+      const collector = createWideEventCollector({
+        kind: 'http',
+        traceId: 'trace-ai',
+        startedAtMs: 1_000,
+        method: 'POST',
+        path: '/api/ai/chat',
+      })
+      collector.set({ statusCode: 200 })
+      collector.addFields(aiFields)
+      collector.addField('requestHeaders', {
+        authorization: 'Bearer fixture-authorization',
+        apiKey: 'fixture-api-key',
+        accessToken: 'fixture-access-token',
+      })
+      const event = collector.finalize(2_842)
+      const expectedFields = {
+        ...aiFields,
+        requestHeaders: {
+          authorization: '[REDACTED]',
+          apiKey: '[REDACTED]',
+          accessToken: '[REDACTED]',
+        },
+      }
+      assert.deepStrictEqual(event.fields, expectedFields)
+
+      const plain = formatDevWideEvent(event, { colorize: false })
+      const colored = formatDevWideEvent(event, { colorize: true })
+      assert.deepStrictEqual(plain.split('\n'), [
+        '✓ POST /api/ai/chat 200 1842ms db=0 trace=trace-ai',
+        `  ai: model=deepseek-chat finish=stop steps=10/10 tools=[${tools.join(',')}] usage=1420(cache=896)/112`,
+        '  ai.ctx: msg=5/8 dropped=3 folded=1 hidden=0 est=1380/24000 redact=2rules/4hits',
+      ])
+      assert.strictEqual(stripVTControlCharacters(plain), plain)
+      assert.notStrictEqual(colored, plain)
+      assert.strictEqual(stripVTControlCharacters(colored), plain)
+
+      const prod = formatProdWideEventJson(event)
+      assert.notMatch(prod, /[\r\n]/)
+      assert.strictEqual(stripVTControlCharacters(prod), prod)
+      const parsed = JSON.parse(prod) as { attributes: Record<string, unknown> }
+      assert.deepStrictEqual(parsed.attributes, {
+        ...expectedFields,
+        kind: 'http',
+        'verluma.duration_ms': 1_842,
+        'verluma.db_queries': 0,
+        'verluma.tx_duration_ms': 0,
+        'http.method': 'POST',
+        'url.path': '/api/ai/chat',
+        'http.status_code': 200,
+      })
+
+      const tempDir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), 'verluma-runtime-ai-'))),
+        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+      )
+      const ndjsonPath = join(tempDir, 'dev.ndjson')
+      yield* Effect.gen(function* () {
+        const sink = yield* WideEventSink
+        yield* sink.emit(event)
+      }).pipe(
+        Effect.provide(
+          WideEventSink.layer({ mode: 'development', ndjsonPath, writeLine: () => undefined }),
+        ),
+      )
+      const ndjson = yield* Effect.promise(() => readFile(ndjsonPath, 'utf8'))
+      assert.lengthOf(ndjson.trimEnd().split('\n'), 1)
+      const record = JSON.parse(ndjson) as { fields: Record<string, unknown> }
+      assert.deepStrictEqual(record.fields, expectedFields)
+    }).pipe(Effect.scoped),
+  )
+
+  it('AI 摘要容忍缺失或类型异常的统计字段，并汇总失败步骤与断连', () => {
+    const collector = createWideEventCollector({
+      kind: 'http',
+      traceId: 'trace-ai-abort',
+      startedAtMs: 0,
+    })
+    collector.addFields({
+      aiModelId: ' \ndeepseek-chat ',
+      aiFinishReason: {},
+      aiStop: { steps: 3, maxSteps: '10', aborted: true },
+      aiSteps: [
+        null,
+        { outcome: 'failed' },
+        { outcome: 'completed', tools: ['queryUsers', 9, 'queryUsers', ''], errs: 2 },
+      ],
+      aiUsage: { input: 'unavailable', output: Number.NaN, cacheRead: 0 },
+      aiContext: [],
+    })
+    const plain = formatDevWideEvent(collector.finalize(1), { color: false })
+    assert.deepStrictEqual(plain.split('\n').slice(1), [
+      '  ai: model=deepseek-chat finish=unknown steps=3 tools=[queryUsers] usage=-(cache=0)/- aborted=true errs=3',
+    ])
+
+    collector.addField('aiModelId', 42)
+    assert.lengthOf(formatDevWideEvent(collector.finalize(2), { color: false }).split('\n'), 1)
   })
 
   it.effect('策略标签按首次出现的顺序记录', () =>

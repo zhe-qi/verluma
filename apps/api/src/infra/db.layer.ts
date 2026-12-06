@@ -9,6 +9,8 @@ import type { Base } from 'effect/sql/SqlClient'
 import { isSqlError } from 'effect/sql/SqlError'
 
 import { appError, AppError } from '#shared/errors'
+import { UuidSchema } from '@verluma/contract'
+import { TENANT_SETTING_KEY } from '@verluma/db/columns'
 import {
   CurrentWideEvent,
   HealthRegistry,
@@ -28,6 +30,7 @@ export type DrizzleDb = EffectPgDatabase<EmptyRelations>
  */
 interface ActiveTxState {
   readonly ownerFiberId: number
+  readonly tenantId?: string
   readonly savepointCounter: { current: number }
   readonly afterCommitHooks: Array<Effect.Effect<void, unknown>>
 }
@@ -83,6 +86,11 @@ export interface DbServiceShape {
   readonly withTransaction: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
     options?: TransactionOptions,
+  ) => Effect.Effect<A, E | AppError, R>
+  /** 开启租户事务，仅允许同一租户在当前 Fiber 内通过子保存点重入 */
+  readonly withTenant: <A, E, R>(
+    tenantId: string,
+    effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | AppError, R>
   /** 注册事务提交后副作用（外部 HTTP/SMS/S3/队列通知）；若回滚则丢弃，非事务环境立即执行 */
   readonly onAfterCommit: (effect: Effect.Effect<void, unknown>) => Effect.Effect<void>
@@ -308,8 +316,15 @@ function buildDbService(
 
       const startedAt = yield* Clock.currentTimeMillis
       let endedAt: number | undefined
+      const localSettings = Object.entries(options?.localSettings ?? {})
+      const tenantSetting = localSettings.find(([key]) => key === TENANT_SETTING_KEY)?.[1]
+      const tenantId =
+        tenantSetting === undefined
+          ? undefined
+          : (UuidSchema.safeParse(tenantSetting).data ?? tenantSetting)
       const tx: ActiveTxState = {
         ownerFiberId: yield* Effect.fiberId,
+        tenantId,
         savepointCounter: { current: 0 },
         afterCommitHooks: [],
       }
@@ -324,7 +339,7 @@ function buildDbService(
               })
               yield* control(`SET LOCAL ROLE "${name}"`)
             }
-            for (const [key, value] of Object.entries(options?.localSettings ?? {})) {
+            for (const [key, value] of localSettings) {
               yield* client.unsafe('SELECT set_config($1, $2, true)', [key, value])
             }
             const value = yield* Effect.provideService(effect, CurrentTx, tx)
@@ -348,6 +363,32 @@ function buildDbService(
         )
     })
 
+  const withTenant: DbServiceShape['withTenant'] = Effect.fnUntraced(function* <A, E, R>(
+    tenantId: string,
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const parsed = UuidSchema.safeParse(tenantId)
+    if (!parsed.success) {
+      return yield* appError('VALIDATION_ERROR', undefined, { why: '租户 ID 必须是合法的 UUID' })
+    }
+    const normalizedTenantId = parsed.data
+    const existingTx = yield* ensureSameFiber()
+    if (existingTx === undefined) {
+      return yield* withTransaction(effect, {
+        localSettings: { [TENANT_SETTING_KEY]: normalizedTenantId },
+      })
+    }
+    if (existingTx.tenantId !== normalizedTenantId) {
+      return yield* appError('UNPROCESSABLE_ENTITY', {
+        reason:
+          existingTx.tenantId === undefined
+            ? '非租户事务内禁止开启租户事务'
+            : '禁止在租户事务内嵌套其他租户事务',
+      })
+    }
+    return yield* withTransaction(effect)
+  })
+
   const onAfterCommit = (hook: Effect.Effect<void, unknown>): Effect.Effect<void> =>
     Effect.gen(function* () {
       const tx = yield* ensureSameFiber()
@@ -364,6 +405,7 @@ function buildDbService(
     use,
     executeRows,
     withTransaction,
+    withTenant,
     onAfterCommit,
   })
 }

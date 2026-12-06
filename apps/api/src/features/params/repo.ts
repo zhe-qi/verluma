@@ -155,17 +155,23 @@ export const listParamsCursorRepo = Effect.fnUntraced(function* (
   )
 })
 
-export const findParamByKeyRepo = Effect.fnUntraced(function* (key: string) {
+export const findParamRepo = Effect.fnUntraced(function* (
+  target: { id: string } | { key: string },
+  lock = false,
+) {
   const db = yield* DbService
-  const rows = yield* db.use((d) => d.select().from(params).where(eq(params.key, key)).limit(1))
-  return rows[0] ?? null
-})
-
-export const lockParamByIdRepo = Effect.fnUntraced(function* (id: string) {
-  const db = yield* DbService
-  const [row] = yield* db.use((d) => d.select().from(params).where(eq(params.id, id)).for('update'))
+  const [row] = yield* db.use((d) => {
+    const query = d
+      .select()
+      .from(params)
+      .where('id' in target ? eq(params.id, target.id) : eq(params.key, target.key))
+    return lock ? query.for('update') : query
+  })
   return row ?? null
 })
+
+export const findParamByKeyRepo = (key: string) => findParamRepo({ key })
+export const lockParamByIdRepo = (id: string) => findParamRepo({ id }, true)
 
 export const createParamRepo = Effect.fnUntraced(function* (
   input: CreateParamInput,

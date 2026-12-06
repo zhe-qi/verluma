@@ -1554,13 +1554,13 @@ index 951532c..eea06a4 100644
 -    saxes:
 -      specifier: 6.0.0
 -      version: 6.0.0
-     simple-git-hooks:
-       specifier: 2.14.0
-       version: 2.14.0
+     sonner:
+       specifier: ^2.0.8
+       version: 2.0.8
 @@ -493,9 +478,6 @@ catalogs:
-     squawk-cli:
-       specifier: 2.74.0
-       version: 2.74.0
+     streamdown:
+       specifier: 2.8.1
+       version: 2.8.1
 -    string-width:
 -      specifier: 9.0.0
 -      version: 9.0.0
@@ -1665,7 +1665,7 @@ index 951532c..eea06a4 100644
    scheduler@0.28.0:
      resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
  
-@@ -5738,18 +5681,10 @@ packages:
+@@ -5738,9 +5681,5 @@ packages:
      resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
      engines: {node: '>=8'}
  
@@ -1673,6 +1673,9 @@ index 951532c..eea06a4 100644
 -    resolution: {integrity: sha512-2MOboAIRIszVGZVPA2Zqwj0ujd0o+xAZ5y2ft4OcD4kuVQ4phZxq0Sv7YTY8yaDA2CSMXch1EWTkJw+tTJZTzA==}
 -    engines: {node: '>=22'}
 -
+   stringify-entities@4.0.5:
+     resolution: {integrity: sha512-jNuI2fNNw5ecxrWmgm90R3iH0Kc/94AQwoQWoSUYphWzvmUA2pjFG34H56Z7Z3FkvH3FpYwwewKAa97oQnPFhw==}
+@@ -5749,11 +5688,7 @@ packages:
    strip-ansi@6.0.1:
      resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
      engines: {node: '>=8'}
@@ -1743,7 +1746,7 @@ index 951532c..eea06a4 100644
    scheduler@0.28.0: {}
  
    secure-json-parse@4.1.1: {}
-@@ -10530,19 +10448,10 @@ snapshots:
+@@ -10530,11 +10448,6 @@ snapshots:
        is-fullwidth-code-point: 3.0.0
        strip-ansi: 6.0.1
  
@@ -1752,6 +1755,10 @@ index 951532c..eea06a4 100644
 -      get-east-asian-width: 1.7.0
 -      strip-ansi: 7.2.0
 -
+   stringify-entities@4.0.5:
+     dependencies:
+       character-entities-html4: 2.1.0
+@@ -10542,11 +10455,7 @@ snapshots:
    strip-ansi@6.0.1:
      dependencies:
        ansi-regex: 5.0.1

@@ -2,6 +2,7 @@
 
 import { implement, type AnyRouter } from '@orpc/server'
 
+import { adminRouter as ai_adminRouter } from '#features/ai/router'
 import { adminRouter as auditLogs_adminRouter } from '#features/audit-logs/router'
 import {
   adminRouter as auth_adminRouter,
@@ -47,6 +48,7 @@ export function createAppRouters() {
 
   return {
     admin: adminImpl.router({
+      ai: ai_adminRouter,
       auditLogs: auditLogs_adminRouter,
       auth: auth_adminRouter,
       dashboard: dashboard_adminRouter,

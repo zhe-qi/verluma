@@ -34,6 +34,7 @@ const rootFiles = new Set([
   '.oxfmtrc.json',
   '.oxlintrc.json',
   '.squawk.toml',
+  '.vite-hooks/pre-commit',
   'AGENTS.md',
   'Dockerfile',
   'LICENSE',
@@ -48,6 +49,7 @@ const rootFiles = new Set([
   'stryker.config.mjs',
   'tsconfig.base.json',
   'tsconfig.json',
+  'vite.config.ts',
   'vitest.config.ts',
 ])
 const exclusivePaths = [
@@ -58,7 +60,6 @@ const exclusivePaths = [
   'apps/api/src/features/exports/',
   'apps/api/src/features/imports/',
   'apps/api/src/http/plugins/a2a.plugin.ts',
-  'docs/agent-interop.md',
   'apps/api/src/infra/spreadsheet.ts',
   'apps/api/src/infra/spreadsheet.test.ts',
   'libs/contract/src/domains/exports/',
@@ -136,6 +137,9 @@ async function sourceFiles() {
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       file === '.github/workflows/ci.yml' ||
+      file === '.vite-hooks/pre-commit' ||
+      file === 'vite.config.ts' ||
+      file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||

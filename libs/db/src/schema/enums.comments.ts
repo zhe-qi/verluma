@@ -1,4 +1,10 @@
 import {
+  AiApprovalStatusSchema,
+  AiConversationStatusSchema,
+  AiMessageFinishReasonSchema,
+  AiMessageRoleSchema,
+  AiToolExecutionStatusSchema,
+  AiToolRiskTierSchema,
   DataScopeTypeSchema,
   ExportFileFormatSchema,
   ExportJobStatusSchema,
@@ -19,6 +25,12 @@ import {
 import { describeEnum, extractSchemaComment } from '@verluma/db-comments'
 
 import {
+  aiApprovalStatusEnum,
+  aiConversationStatusEnum,
+  aiMessageFinishReasonEnum,
+  aiMessageRoleEnum,
+  aiToolExecutionStatusEnum,
+  aiToolRiskTierEnum,
   dataScopeTypeEnum,
   exportFileFormatEnum,
   exportJobStatusEnum,
@@ -39,6 +51,12 @@ import {
 } from './enums.ts'
 
 export const enumComments = [
+  describeEnum(aiConversationStatusEnum, extractSchemaComment(AiConversationStatusSchema)),
+  describeEnum(aiMessageRoleEnum, extractSchemaComment(AiMessageRoleSchema)),
+  describeEnum(aiMessageFinishReasonEnum, extractSchemaComment(AiMessageFinishReasonSchema)),
+  describeEnum(aiToolRiskTierEnum, extractSchemaComment(AiToolRiskTierSchema)),
+  describeEnum(aiApprovalStatusEnum, extractSchemaComment(AiApprovalStatusSchema)),
+  describeEnum(aiToolExecutionStatusEnum, extractSchemaComment(AiToolExecutionStatusSchema)),
   describeEnum(recordStatusEnum, extractSchemaComment(RecordStatusSchema)),
   describeEnum(paramValueTypeEnum, extractSchemaComment(ParamValueTypeSchema)),
   describeEnum(dataScopeTypeEnum, extractSchemaComment(DataScopeTypeSchema)),

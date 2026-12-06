@@ -1,0 +1,121 @@
+import { create } from 'zustand'
+
+import type { AiReasoningEffort } from '@verluma/contract'
+
+interface PageSnapshot {
+  readonly activeFilters?: Readonly<Record<string, string>>
+  readonly selectedIds?: string[]
+}
+
+export interface AiLaunch {
+  readonly mode: 'submit' | 'prefill'
+  readonly text: string
+}
+
+interface AiAssistantState {
+  readonly open: boolean
+  readonly pinned: boolean
+  readonly width: number
+  readonly floatingHeight: number | undefined
+  readonly floatingPosition: { readonly right: number; readonly top: number }
+  readonly threadKey: number
+  /** undefined 表示首次打开，null 表示主动开启空会话。 */
+  readonly historyId: string | null | undefined
+  readonly activeConversationId: string | null
+  readonly selectedModelId: string | null
+  readonly selectedReasoningEffort: AiReasoningEffort | undefined
+  readonly pendingLaunch: AiLaunch | null
+  readonly pageSnapshots: Readonly<Partial<Record<string, PageSnapshot>>>
+  readonly observedApprovals: Readonly<Record<string, readonly string[]>>
+  readonly show: (launch?: AiLaunch) => void
+  readonly setOpen: (open: boolean) => void
+  readonly setPinned: (pinned: boolean) => void
+  readonly setWidth: (width: number) => void
+  readonly setFloatingPosition: (position: AiAssistantState['floatingPosition']) => void
+  readonly resizeFloating: (
+    size: Partial<Pick<AiAssistantState, 'width' | 'floatingHeight'>> &
+      Pick<AiAssistantState, 'floatingPosition'>,
+  ) => void
+  readonly selectConversation: (id: string | null, options?: { keepLaunch?: boolean }) => void
+  readonly acceptSession: (threadKey: number, id: string) => void
+  readonly selectModel: (id: string | null) => void
+  readonly selectReasoningEffort: (effort: AiReasoningEffort) => void
+  readonly consumeLaunch: () => void
+  readonly updatePageSnapshot: (pathname: string, snapshot: PageSnapshot) => void
+  readonly forgetPageSnapshots: (pathnames: readonly string[]) => void
+  readonly observeApprovals: (
+    id: string,
+    pending: readonly string[],
+    settled: ReadonlySet<string>,
+  ) => void
+  readonly reset: () => void
+}
+
+const initialState = {
+  open: false,
+  pinned: true,
+  width: 420,
+  floatingHeight: undefined,
+  floatingPosition: { right: 16, top: 56 },
+  historyId: undefined,
+  activeConversationId: null,
+  selectedModelId: null,
+  selectedReasoningEffort: undefined,
+  pendingLaunch: null,
+  pageSnapshots: {},
+  observedApprovals: {},
+}
+
+export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
+  ...initialState,
+  threadKey: 0,
+  show: (launch) => set({ open: true, pendingLaunch: launch ?? null }),
+  setOpen: (open) => set({ open }),
+  setPinned: (pinned) => set({ pinned }),
+  setWidth: (width) => set({ width }),
+  setFloatingPosition: (floatingPosition) => set({ floatingPosition }),
+  resizeFloating: (size) => set(size),
+  selectConversation: (id, options) =>
+    set((state) => ({
+      historyId: id,
+      activeConversationId: id,
+      threadKey: state.threadKey + 1,
+      pendingLaunch: options?.keepLaunch ? state.pendingLaunch : null,
+    })),
+  acceptSession: (threadKey, id) =>
+    set((state) =>
+      state.threadKey === threadKey && state.activeConversationId === null
+        ? { activeConversationId: id }
+        : state,
+    ),
+  selectModel: (id) => set({ selectedModelId: id }),
+  selectReasoningEffort: (effort) => set({ selectedReasoningEffort: effort }),
+  consumeLaunch: () => set({ pendingLaunch: null }),
+  updatePageSnapshot: (pathname, snapshot) =>
+    set((state) => ({
+      pageSnapshots: {
+        ...state.pageSnapshots,
+        [pathname]: { ...state.pageSnapshots[pathname], ...snapshot },
+      },
+    })),
+  forgetPageSnapshots: (pathnames) =>
+    set((state) => {
+      const pageSnapshots = { ...state.pageSnapshots }
+      for (const pathname of pathnames) {
+        delete pageSnapshots[pathname]
+      }
+      return { pageSnapshots }
+    }),
+  observeApprovals: (id, pending, settled) =>
+    set((state) => {
+      const previous = state.observedApprovals[id] ?? []
+      const next = [...new Set([...previous, ...pending])].filter(
+        (executionId) => !settled.has(executionId),
+      )
+      return next.length !== previous.length ||
+        next.some((executionId, index) => executionId !== previous[index])
+        ? { observedApprovals: { ...state.observedApprovals, [id]: next } }
+        : state
+    }),
+  reset: () => set((state) => ({ ...initialState, threadKey: state.threadKey + 1 })),
+}))

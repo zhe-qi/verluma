@@ -1,4 +1,17 @@
-import { and, asc, count, desc, eq, getColumns, inArray, isNull, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  getColumns,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -19,7 +32,7 @@ import {
   type RecordStatus,
   type UpdateUserInput,
 } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
+import { dateToInstant, instantToDate } from '@verluma/db/columns'
 import {
   accounts,
   departments,
@@ -38,6 +51,22 @@ const USER_SORT_COLUMNS = {
   updatedAt: users.updatedAt,
   createdAt: users.createdAt,
 } as const
+
+/**
+ * 按角色筛选用户的 `EXISTS` 半连接谓词：一人绑定多角色时主行仍只出现一次，
+ * 分页 `COUNT(*)` 与当页数据都不会被 `user_roles` 关联放大。
+ * 角色口径与列表装配角色时完全一致：关联表命中且角色未软删除、处于启用状态。
+ */
+const hasActiveRoleFilter = (roleId: string) =>
+  exists(
+    sql`(select 1
+         from ${userRoles}
+         inner join ${roles} on ${roles.id} = ${userRoles.roleId}
+         where ${userRoles.userId} = ${users.id}
+           and ${userRoles.roleId} = ${roleId}
+           and ${roles.status} = 'active'
+           and ${roles.deletedAt} is null)`,
+  )
 
 const loadUserRoleSummaries = Effect.fnUntraced(function* (userIds: string[]) {
   if (userIds.length === 0) {
@@ -77,7 +106,9 @@ export const listUsersRepo = Effect.fnUntraced(function* (
     scopeFilter,
     isNull(users.deletedAt),
     input.departmentId ? eq(users.departmentId, input.departmentId) : undefined,
+    input.excludeDepartmentId ? ne(users.departmentId, input.excludeDepartmentId) : undefined,
     input.status ? eq(users.status, input.status) : undefined,
+    input.roleId ? hasActiveRoleFilter(input.roleId) : undefined,
     keywordFilter(input.keyword, [users.name, users.email, users.username]),
   )
   const orderCol = USER_SORT_COLUMNS[input.sortBy ?? 'createdAt']
@@ -154,9 +185,21 @@ const loadActiveUserRoleBindingsRepo = Effect.fnUntraced(function* (userIds: rea
   }))
 })
 
-export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
+const selectUserDetails = Effect.fnUntraced(function* (
+  ids: readonly string[],
+  scope?: DataScopePlan,
+) {
+  if (ids.length === 0) {
+    return []
+  }
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
+  const scopeFilter =
+    scope &&
+    toScopeSql(scope, {
+      departmentIdCol: users.departmentId,
+      ownerIdCol: users.id,
+    })
+  return yield* db.use((d) =>
     d
       .select({
         user: users,
@@ -168,38 +211,32 @@ export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
         departments,
         and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
       )
-      .where(and(eq(users.id, id), isNull(users.deletedAt)))
-      .limit(1),
+      .where(and(inArray(users.id, [...new Set(ids)]), isNull(users.deletedAt), scopeFilter)),
   )
-  const found = rows[0]
-  if (!found) {
-    return null
-  }
-  const roleBindings = yield* loadUserRoleSummaries([id])
-  return { ...found, user: toDomainUser(found.user), roleBindings }
+})
+
+const findUserDetailsForReadRepo = Effect.fnUntraced(function* (
+  ids: readonly string[],
+  scope?: DataScopePlan,
+) {
+  const rows = yield* selectUserDetails(ids, scope)
+  const summaries = yield* loadUserRoleSummaries(rows.map(({ user }) => user.id))
+  const summariesByUser = Map.groupBy(summaries, ({ userId }) => userId)
+  return rows.map((row) => ({
+    ...row,
+    user: toDomainUser(row.user),
+    roleBindings: summariesByUser.get(row.user.id) ?? [],
+  }))
+})
+
+export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
+  const [found] = yield* findUserDetailsForReadRepo([id])
+  return found ?? null
 })
 
 /** 批量装载目标用户及其启用角色（含 CUSTOM 部门集合），消除批量操作的 N+1 查询 */
 export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
-  const db = yield* DbService
-  const uniqueIds = [...new Set(ids)]
-  if (uniqueIds.length === 0) {
-    return []
-  }
-  const rows = yield* db.use((d) =>
-    d
-      .select({
-        user: users,
-        departmentCode: departments.code,
-        departmentName: departments.name,
-      })
-      .from(users)
-      .leftJoin(
-        departments,
-        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
-      .where(and(inArray(users.id, uniqueIds), isNull(users.deletedAt))),
-  )
+  const rows = yield* selectUserDetails(ids)
   const roleBindings = yield* loadActiveUserRoleBindingsRepo(rows.map(({ user }) => user.id))
   const bindingsByUser = new Map<string, typeof roleBindings>()
   for (const binding of roleBindings) {
@@ -578,4 +615,49 @@ export const updateUsersStatusRepo = Effect.fnUntraced(function* (
       .returning({ id: users.id }),
   )
   return rows.map((row) => row.id)
+})
+
+function visibleUsers(scope: DataScopePlan) {
+  return and(
+    isNull(users.deletedAt),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: users.departmentId }),
+  )
+}
+
+export const proposalUserRepo = Effect.fnUntraced(function* (
+  id: string,
+  scope: DataScopePlan,
+  lock: boolean,
+) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) => {
+    const q = d
+      .select({
+        id: users.id,
+        name: users.name,
+        username: users.username,
+        status: users.status,
+        updatedAt: users.updatedAt,
+      })
+      .from(users)
+      .where(and(eq(users.id, id), visibleUsers(scope)))
+    return lock ? q.for('update') : q
+  })
+  return row && { ...row, updatedAt: dateToInstant(row.updatedAt).toString() }
+})
+
+export const visibleProposalUsersRepo = Effect.fnUntraced(function* (
+  ids: readonly string[],
+  scope: DataScopePlan,
+) {
+  if (!ids.length) {
+    return []
+  }
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ id: users.id })
+      .from(users)
+      .where(and(inArray(users.id, ids), visibleUsers(scope))),
+  )
 })
