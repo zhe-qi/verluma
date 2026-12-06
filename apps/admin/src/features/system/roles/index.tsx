@@ -199,15 +199,19 @@ export function RolesPage() {
     setEditingRole(role)
     setPermissionKeyword('')
     setDepartmentSearch('')
-    form.reset({
-      code: role.code,
-      name: role.name,
-      description: role.description ?? '',
-      dataScope: role.dataScope,
-      status: role.status,
-      permissions: [...role.permissions],
-      customDepartmentIds: [...role.customDepartmentIds],
-    })
+    // 保留新建模板作为默认值，避免下次渲染时覆盖编辑回填。
+    form.reset(
+      {
+        code: role.code,
+        name: role.name,
+        description: role.description ?? '',
+        dataScope: role.dataScope,
+        status: role.status,
+        permissions: [...role.permissions],
+        customDepartmentIds: [...role.customDepartmentIds],
+      },
+      { keepDefaultValues: true },
+    )
     setDialogOpen(true)
   }
 
@@ -401,7 +405,7 @@ export function RolesPage() {
         tableDisplay={display}
         actions={
           <Can permission="role:write">
-            <Button onClick={openCreateDialog}>
+            <Button size="lg" onClick={openCreateDialog}>
               <Plus className="size-4" />
               {m.roles_create()}
             </Button>

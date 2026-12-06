@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 // #region template:import-export
-test('用户表工具栏按容器收起批量导入，窄屏保留搜索和新建入口', async ({ page }) => {
+test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状态和新建入口', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证完整工具栏')
   await page.setViewportSize({ width: 1280, height: 720 })
   await installMockApi(page, 'admin')
@@ -26,6 +26,7 @@ test('用户表工具栏按容器收起批量导入，窄屏保留搜索和新�
   await page.goto('/system/users')
   const toolbar = page.locator('[data-slot="responsive-list-toolbar"]:not([inert] *)')
   const search = toolbar.getByRole('textbox', { name: /搜索姓名/ })
+  const status = toolbar.getByRole('combobox', { name: '全部状态' })
   const filter = toolbar.getByRole('button', { name: /^筛选/ })
   const display = toolbar.getByRole('button', { name: '显示设置' })
   const batchImport = toolbar.getByRole('button', { name: '批量导入' })
@@ -56,30 +57,29 @@ test('用户表工具栏按容器收起批量导入，窄屏保留搜索和新�
 
   await page.setViewportSize({ width: 320, height: 720 })
   await expect(more).toBeVisible()
-  const [searchBox, filterBox, displayBox, moreBox, createBox] = await Promise.all(
-    [search, filter, display, more, create].map((control) => control.boundingBox()),
+  await expect(status).toBeVisible()
+  const [searchBox, statusBox, filterBox, displayBox, moreBox, createBox] = await Promise.all(
+    [search, status, filter, display, more, create].map((control) => control.boundingBox()),
   )
+  expect(searchBox!.y).toBeCloseTo(statusBox!.y)
+  expect(searchBox!.x + searchBox!.width).toBeLessThan(statusBox!.x)
   expect(searchBox!.y + searchBox!.height).toBeLessThan(filterBox!.y)
   expect(filterBox!.y).toBeCloseTo(displayBox!.y)
   expect(filterBox!.y).toBeCloseTo(moreBox!.y)
   expect(moreBox!.y).toBeCloseTo(createBox!.y)
-  expect(searchBox!.width).toBeGreaterThanOrEqual(
-    createBox!.x + createBox!.width - searchBox!.x - 1,
-  )
+  expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(320)
 
-  const status = page.getByRole('combobox', { name: '全部状态' })
-  await expect(status).toBeHidden()
-  await filter.click()
   await status.click()
   await page.getByRole('option', { name: '正常使用' }).click()
-  await expect(filter).toHaveText('筛选1')
-  await page.getByRole('button', { name: '完成', exact: true }).click()
-  await expect(page.getByRole('button', { name: /移除.*正常使用/ })).toBeVisible()
-  await filter.click()
   await expect(status).toHaveText('正常使用')
+  await filter.click()
+  await page.getByRole('combobox', { name: '全部部门' }).click()
+  await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
+  await expect(filter).toHaveText('筛选1')
   await page.getByRole('button', { name: '清空', exact: true }).click()
   await expect(filter).toHaveText('筛选')
   await page.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(status).toHaveText('正常使用')
 
   await create.click()
   await expect(page.getByRole('dialog', { name: '新建用户' })).toBeVisible()
@@ -94,7 +94,6 @@ test('用户状态筛选选中后重新展开仍可直接切换状态', async ({
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定的状态字典验证筛选选项')
   await installMockApi(page, 'admin')
   await page.goto('/system/users')
-  await page.getByRole('button', { name: '筛选', exact: true }).click()
 
   const status = page.getByRole('combobox', { name: '全部状态' })
   await status.click()
@@ -241,10 +240,10 @@ for (const mode of ['card', 'page'] as const) {
     const pagination = page.getByRole('navigation', { name: '分页' })
     await expect(filterBar).toBeHidden()
     await page.getByRole('button', { name: '筛选', exact: true }).click()
-    await page.getByRole('combobox', { name: '全部状态' }).click()
-    await page.getByRole('option', { name: '正常使用', exact: true }).click()
+    await page.getByRole('combobox', { name: '全部部门' }).click()
+    await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
     await page.getByRole('button', { name: '完成', exact: true }).click()
-    const removeFilter = filterBar.getByRole('button', { name: '移除筛选：正常使用' })
+    const removeFilter = filterBar.getByRole('button', { name: /移除筛选：部门/ })
     await expect(removeFilter).toBeInViewport()
 
     const first = page.getByRole('checkbox', { name: '选择用户 测试用户 1', exact: true })

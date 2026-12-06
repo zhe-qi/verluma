@@ -1,8 +1,9 @@
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
-import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useRef, type PointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 const minWidth = 320
 const maxWidth = 720
@@ -89,10 +90,12 @@ function limitSize(size: number, min: number, max: number) {
 export function DrawerSurface({
   desktop,
   open,
+  tableTarget,
   children,
 }: {
   readonly desktop: boolean
   readonly open: boolean
+  readonly tableTarget: AiTableTarget | null
   readonly children: ReactNode
 }) {
   const pinned = useAiAssistantStore((state) => state.pinned)
@@ -203,6 +206,20 @@ export function DrawerSurface({
     if (drag.current?.pointerId === event.pointerId) {
       drag.current = null
     }
+  }
+
+  if (tableTarget) {
+    return createPortal(
+      <aside
+        data-slot="ai-assistant"
+        data-ai-mode="table"
+        aria-label={m.ai_title()}
+        className="bg-background flex size-full min-h-0 min-w-0 flex-col"
+      >
+        {children}
+      </aside>,
+      tableTarget.element,
+    )
   }
 
   return desktop ? (

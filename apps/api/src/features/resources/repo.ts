@@ -1,13 +1,14 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, like, notLike, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, ilike, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
+import { UPLOAD_MAX_MB_PARAM_KEY } from '#shared/upload-limit'
 import { escapeLike, type ListResourcesInput } from '@verluma/contract'
 import { type ResourceVisibility } from '@verluma/contract/enums'
-import { resources } from '@verluma/db/schema'
+import { params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
 
 import { resourceUploadSourcesFor } from './logic.ts'
 
@@ -28,21 +29,17 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
     departmentIdCol: resources.departmentId,
     ownerIdCol: resources.ownerId,
   })
-  // 导出/导入任务产物（exports/ 与 imports/ 前缀）严格按发起人隔离，
-  // 非超管禁止通过资源列表跨人查看他人导出的敏感 CSV 或含失败行数据的导入错误报告
-  const privateArtifactIsolationFilter = actor.isSuperAdmin
-    ? undefined
-    : or(
-        and(notLike(resources.objectKey, 'exports/%'), notLike(resources.objectKey, 'imports/%')),
-        eq(resources.ownerId, actor.id),
-      )
-
   const whereClause = and(
     isNull(resources.deletedAt),
-    notLike(resources.objectKey, 'imports/sources/%'),
-    notLike(resources.objectKey, 'avatars/%'),
     scopeFilter,
-    privateArtifactIsolationFilter,
+    or(
+      // 仅接受已知通用上传键，避免未回填的历史私有对象进入通用资源列表。
+      and(eq(resources.purpose, 'general'), like(resources.objectKey, 'uploads/%')),
+      and(
+        inArray(resources.purpose, ['export_artifact', 'import_error_report']),
+        actor.isSuperAdmin ? undefined : eq(resources.ownerId, actor.id),
+      ),
+    ),
     input.visibility ? eq(resources.visibility, input.visibility) : undefined,
     input.status ? eq(resources.status, input.status) : undefined,
     input.mimeTypePrefix
@@ -85,6 +82,19 @@ export const findResourceByIdRepo = Effect.fnUntraced(function* (id: string) {
   return rows[0] ?? null
 })
 
+/** 读取 `sys.upload_max_mb` 系统参数（缺失返回 `undefined`，已有行返回完整值与类型供 fail-closed 校验） */
+export const readUploadMaxMbParamRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ value: sysParams.value, valueType: sysParams.valueType })
+      .from(sysParams)
+      .where(eq(sysParams.key, UPLOAD_MAX_MB_PARAM_KEY))
+      .limit(1),
+  )
+  return row
+})
+
 export const createPendingResourceRepo = Effect.fnUntraced(function* (params: {
   readonly objectKey: string
   readonly originalName: string
@@ -107,6 +117,7 @@ export const createPendingResourceRepo = Effect.fnUntraced(function* (params: {
         sizeBytes: params.sizeBytes,
         visibility: params.visibility,
         status: 'pending',
+        purpose: 'general',
         checksumSha256: params.checksumSha256,
         ownerId: params.ownerId,
         departmentId: params.departmentId,
@@ -126,6 +137,7 @@ export const createPendingResourceRepo = Effect.fnUntraced(function* (params: {
 export const confirmResourceUploadAtomicRepo = Effect.fnUntraced(function* (params: {
   readonly id: string
   readonly etag: string | null
+  readonly versionId: string | null
   readonly actorId: string
 }) {
   const db = yield* DbService
@@ -136,6 +148,7 @@ export const confirmResourceUploadAtomicRepo = Effect.fnUntraced(function* (para
       .set({
         status: 'uploaded',
         etag: params.etag,
+        versionId: params.versionId,
         updatedBy: params.actorId,
         updatedAt: now,
       })
@@ -162,4 +175,110 @@ export const softDeleteResourceRepo = Effect.fnUntraced(function* (id: string, a
       .returning({ id: resources.id, objectKey: resources.objectKey }),
   )
   return rows[0] ?? null
+})
+
+export const enqueueStorageDeleteRepo = Effect.fnUntraced(function* (input: {
+  readonly objectKey: string
+  readonly reason: string
+  readonly resourceId: string
+  readonly nextRetryAt: Temporal.Instant
+}) {
+  const db = yield* DbService
+  yield* db.use((d) =>
+    d
+      .insert(storageDeleteQueue)
+      .values(input)
+      .onConflictDoNothing({ target: storageDeleteQueue.objectKey }),
+  )
+})
+
+export const deleteStorageQueueByKeyRepo = Effect.fnUntraced(function* (
+  objectKey: string,
+  claim?: StorageDeleteClaim,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  yield* db.use((d) =>
+    d
+      .delete(storageDeleteQueue)
+      .where(
+        and(
+          eq(storageDeleteQueue.objectKey, objectKey),
+          claim ? storageDeleteClaimFilter(claim) : lte(storageDeleteQueue.nextRetryAt, now),
+        ),
+      ),
+  )
+})
+
+interface StorageDeleteClaim {
+  readonly id: string
+  readonly objectKey: string
+  readonly leaseUntil: string
+}
+
+function storageDeleteClaimFilter(claim: StorageDeleteClaim) {
+  return and(
+    eq(storageDeleteQueue.id, claim.id),
+    sql`${storageDeleteQueue.nextRetryAt} = ${claim.leaseUntil}::timestamptz`,
+  )
+}
+
+/** 领取事务只更新租约，存储请求在提交后执行。进程退出时，租约到期后可重新领取。 */
+export const claimDueStorageDeletesRepo = Effect.fnUntraced(function* (limit: number) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const leaseUntil = now.add({ minutes: 5 }).toString()
+  return yield* db.executeRows<StorageDeleteClaim>(sql`
+    with candidates as (
+      select id from ${storageDeleteQueue}
+      where next_retry_at <= ${now.toString()}::timestamptz
+      order by next_retry_at, id limit ${limit} for update skip locked
+    )
+    update ${storageDeleteQueue} q set next_retry_at = ${leaseUntil}::timestamptz
+    from candidates c where q.id = c.id
+    returning q.id, q.object_key as "objectKey", ${leaseUntil}::text as "leaseUntil"
+  `)
+})
+
+export const markStorageDeleteRetryRepo = Effect.fnUntraced(function* (
+  claim: StorageDeleteClaim,
+  errorCode: string,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  yield* db.use((d) =>
+    d
+      .update(storageDeleteQueue)
+      .set({
+        attempts: sql`${storageDeleteQueue.attempts} + 1`,
+        nextRetryAt: sql`${now.toString()}::timestamptz + interval '1 minute' * power(2, least(${storageDeleteQueue.attempts}, 8))`,
+        // 只保存应用错误码，避免将对象存储响应、URL 或凭据写入数据库。
+        lastError: errorCode,
+      })
+      .where(storageDeleteClaimFilter(claim)),
+  )
+})
+
+export const reapOrphanPendingResourcesRepo = Effect.fnUntraced(function* (
+  before: Temporal.Instant,
+  limit: number,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  return yield* db.executeRows<{ id: string }>(sql`
+    with candidates as (
+      select id from ${resources}
+      where purpose = 'general' and status = 'pending' and deleted_at is null
+        and object_key like 'uploads/%' and created_at < ${before.toString()}::timestamptz
+      order by created_at, id limit ${limit} for update skip locked
+    ), reaped as (
+      update ${resources} r set deleted_at = ${now.toString()}::timestamptz
+      from candidates c where r.id = c.id returning r.id, r.object_key
+    ), queued as (
+      insert into ${storageDeleteQueue} (object_key, resource_id, reason, next_retry_at)
+      select object_key, id, 'expired_general_upload', ${now.toString()}::timestamptz from reaped
+      on conflict (object_key) do nothing
+    )
+    select id from reaped
+  `)
 })

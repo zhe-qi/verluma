@@ -6,7 +6,8 @@ import {
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
-  isPrivateJobArtifactKey,
+  resolveResourcePurpose,
+  parseUploadMaxBytes,
   resolveSafeDownloadDisposition,
   resourceUploadSourcesFor,
 } from './logic.ts'
@@ -46,10 +47,17 @@ describe('resources 纯函数核心', () => {
     expect(resolveSafeDownloadDisposition('image/png', 'attachment')).toBe('attachment')
   })
 
-  it('准确识别异步导出/导入任务产物 objectKey 前缀', () => {
-    expect(isPrivateJobArtifactKey('exports/2026/01/job.csv')).toBe(true)
-    expect(isPrivateJobArtifactKey('imports/2026/01/errors.xlsx')).toBe(true)
-    expect(isPrivateJobArtifactKey('uploads/2026/01/avatar.png')).toBe(false)
+  it('优先使用显式用途，历史或未知键按保守规则识别', () => {
+    expect(
+      resolveResourcePurpose({ purpose: 'export_artifact', objectKey: 'uploads/managed' }),
+    ).toBe('export_artifact')
+    expect(resolveResourcePurpose({ purpose: 'general', objectKey: 'exports/legacy' })).toBe(
+      'export_artifact',
+    )
+    expect(
+      resolveResourcePurpose({ purpose: 'general', objectKey: 'imports/sources/legacy' }),
+    ).toBe('import_source')
+    expect(resolveResourcePurpose({ purpose: 'general', objectKey: 'archives/unknown' })).toBeNull()
   })
 
   it('canConfirmResourceUpload 复用状态机：仅 pending 可确认上传', () => {
@@ -112,5 +120,31 @@ describe('resources 纯函数核心', () => {
     expect(
       evaluateClientResourceAccess(admin, { ...target, objectKey: 'uploads/file' }, 'confirm'),
     ).toEqual({ kind: 'deny_resource' })
+  })
+
+  it('parseUploadMaxBytes 解析合法正整数 MB，缺失时回退 20 MiB，已有非法配置时返回 null 触发 fail-closed', () => {
+    const mib = 1024 * 1024
+    expect(parseUploadMaxBytes(undefined)).toBe(20 * mib)
+    expect(parseUploadMaxBytes({ value: '1', valueType: 'number' })).toBe(1 * mib)
+    expect(parseUploadMaxBytes({ value: '2', valueType: 'number' })).toBe(2 * mib)
+    expect(parseUploadMaxBytes({ value: ' 40 ', valueType: 'number' })).toBe(40 * mib)
+    expect(parseUploadMaxBytes({ value: '1024', valueType: 'number' })).toBe(1024 * mib)
+    expect(parseUploadMaxBytes({ value: '20', valueType: 'string' })).toBeNull()
+
+    for (const invalid of [
+      '',
+      '   ',
+      '0',
+      '-5',
+      '1.5',
+      '1e2',
+      '0x10',
+      '1025',
+      '99999999999999999999',
+      '20MB',
+      'abc',
+    ]) {
+      expect(parseUploadMaxBytes({ value: invalid, valueType: 'number' })).toBeNull()
+    }
   })
 })

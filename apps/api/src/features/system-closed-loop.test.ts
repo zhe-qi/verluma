@@ -604,8 +604,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
     expect(loginLogsRes.items.some((item) => item.userId === MEMBER_USER_ID)).toBe(true)
 
-    // 插入过期（120天前）与近期（1天前）的审计日志与登录日志
-    const oldDate = Temporal.Instant.fromEpochMilliseconds(nowMs - 120 * 24 * 60 * 60 * 1000)
+    // 插入过期（200天前，超过审计默认 180 天与登录默认 90 天保留期）与近期（1天前）的审计日志与登录日志
+    const oldDate = Temporal.Instant.fromEpochMilliseconds(nowMs - 200 * 24 * 60 * 60 * 1000)
     const recentDate = Temporal.Instant.fromEpochMilliseconds(nowMs - 1 * 24 * 60 * 60 * 1000)
 
     const oldAuditId = randomUUID()

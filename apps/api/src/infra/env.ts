@@ -15,7 +15,7 @@ const ConcreteUrlSchema = z.url().pipe(
 const TRUST_PROXY_ALLOWED_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal'])
 const CIDR_MASK_PATTERN = /^\d{1,3}$/
 
-/** 用 `node:net` 的 `isIP` 精确校验单个 IP 或 CIDR（IPv4 掩码 0~32、IPv6 掩码 0~128） */
+/** 用 `node:net` 的 `isIP` 精确校验单个 IP 或 CIDR（IPv4 掩码 1~32、IPv6 掩码 1~128，`/0` 全网段一律拒绝） */
 function isValidIpOrCidr(token: string): boolean {
   const slashIndex = token.indexOf('/')
   const ipPart = slashIndex === -1 ? token : token.slice(0, slashIndex)
@@ -31,17 +31,20 @@ function isValidIpOrCidr(token: string): boolean {
     return false
   }
   const mask = Number(maskPart)
-  return family === 4 ? mask <= 32 : mask <= 128
+  // `proxy-addr` 拒绝 `/0` 全网段（等于信任任意来源），必须在启动前拦住。
+  return family === 4 ? mask >= 1 && mask <= 32 : mask >= 1 && mask <= 128
+}
+
+function normalizeTrustProxyToken(token: string): string {
+  const lowered = token.toLowerCase()
+  return TRUST_PROXY_ALLOWED_KEYWORDS.has(lowered) ? lowered : token
 }
 
 function isValidTrustProxyToken(token: string): boolean {
-  const lowered = token.toLowerCase()
-  if (lowered === '0.0.0.0/0' || lowered === '::/0') {
-    return false
-  }
-  if (TRUST_PROXY_ALLOWED_KEYWORDS.has(lowered)) {
+  if (TRUST_PROXY_ALLOWED_KEYWORDS.has(token.toLowerCase())) {
     return true
   }
+  // `/0` 全网段已由 `isValidIpOrCidr` 的掩码下界拦住，无需再单独枚举。
   return isValidIpOrCidr(token)
 }
 
@@ -79,7 +82,12 @@ const TrustProxySchema = z
         'APP_TRUST_PROXY 必须为 false、合法 IP/CIDR（禁止 0.0.0.0/0 与 ::/0）或 loopback/linklocal/uniquelocal',
     },
   )
-  .transform((val): string | false => (val.toLowerCase() === 'false' ? false : val))
+  .transform((val): string | false =>
+    // 输出归一化后的规范串：关键字转小写、去空白与空逗号段，直接交给 `proxy-addr` 也不会崩。
+    val.toLowerCase() === 'false'
+      ? false
+      : parseTrustProxyTokens(val).map(normalizeTrustProxyToken).join(','),
+  )
 
 const AiProviderSchema = z.enum(['stub', 'openai-compatible', 'openai', 'anthropic'])
 const AiIdSchema = z.string().trim().min(1).max(128)

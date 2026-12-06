@@ -15,6 +15,7 @@ import {
   AI_SYSTEM_PROMPT,
   AI_SNAPSHOT_PROJECTION_VERSION,
   classifyAiBoundaryError,
+  estimateAiTokens,
   type AiStepSummary,
   buildModelContextWindow,
   redactAiFieldsWithStats,
@@ -100,6 +101,11 @@ function storedFinishReason(reason: FinishReason) {
 
 type ExecutedRead = Effect.Success<ReturnType<typeof executeAiReadTool>>
 const json = z.json()
+
+/** 供应商用量与估算值统一收敛为有限非负整数，避免 NaN/小数污染日额度计数。 */
+function tokenCount(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0
+}
 
 function toolRounds(
   messages: readonly ModelMessage[],
@@ -250,6 +256,8 @@ function streamTurn(
     const steps: AiStepSummary[] = []
     let stepIndex = 0
     let stepStart = performance.now()
+    // 已开始与已回调 onStepEnd 的步数：中断或供应商错误时差值为未结算步，收尾需按估算补记。
+    const stepSettlement = { started: 0, settled: 0 }
     const elapsed = () => Math.max(0, Math.round(performance.now() - stepStart))
     function failStep(error: unknown, stage: BoundaryStage) {
       if (steps[stepIndex]?.outcome === 'failed') {
@@ -460,6 +468,7 @@ function streamTurn(
         prepareStep: async ({ stepNumber, responseMessages }) => {
           stepIndex = stepNumber
           stepStart = performance.now()
+          stepSettlement.started += 1
           try {
             await run(withCurrentAiAuthority(Effect.void), { signal })
             const followups = toolRounds(responseMessages, calls, recoverableErrors, pageSources)
@@ -542,8 +551,9 @@ function streamTurn(
               ms: elapsed(),
             }
           }
-          inputTokens += usage.inputTokens ?? 0
-          outputTokens += usage.outputTokens ?? 0
+          stepSettlement.settled += 1
+          inputTokens += tokenCount(usage.inputTokens)
+          outputTokens += tokenCount(usage.outputTokens)
           // 多步工具调用会反复计入历史输入，上下文只取最后一步。
           contextUsedTokens =
             reason === 'error' ||
@@ -666,6 +676,11 @@ function streamTurn(
       }
       const content = [...parts.values()]
       const stored: AiJson[] = [...content, ...[...calls.values()].map(({ part }) => part)]
+      if (stepSettlement.started > stepSettlement.settled) {
+        // 中断或供应商错误不会回调 onStepEnd：按本轮预测输入与已流出内容保守补记，避免整步零计费。
+        inputTokens += tokenCount(windowStats.estInput)
+        outputTokens += estimateAiTokens(content)
+      }
       if (contextUsedTokens !== undefined && !report.failed && !signal.aborted) {
         stored.push({
           type: 'context-usage',

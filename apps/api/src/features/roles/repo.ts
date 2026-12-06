@@ -79,25 +79,41 @@ export const listRolesRepo = Effect.fnUntraced(function* (input: ListRolesInput)
   }
 })
 
+/** 轻量无锁读取角色不可变的 `isSystem` 标记，供更新授权字段前早退拦截，避免先锁全量成员行。 */
+export const findRoleSystemFlagRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ isSystem: roles.isSystem })
+      .from(roles)
+      .where(and(eq(roles.id, id), isNull(roles.deletedAt)))
+      .limit(1),
+  )
+  return row ?? null
+})
+
 export const findRoleByIdRepo = Effect.fnUntraced(function* (
   id: string,
-  lock: 'share' | 'update' = 'share',
+  lock?: 'share' | 'update',
 ) {
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
-    d
+  const rows = yield* db.use((d) => {
+    const query = d
       .select()
       .from(roles)
       .where(and(eq(roles.id, id), isNull(roles.deletedAt)))
       .limit(1)
-      .for(lock),
-  )
+    return lock ? query.for(lock) : query
+  })
   const role = rows[0]
   if (!role) {
     return null
   }
-  const departmentIdsByRole = yield* loadRoleDepartmentIds([role.id])
-  return { role, customDepartmentIds: departmentIdsByRole.get(role.id) ?? [] }
+  const customDepartmentIds =
+    role.dataScope === 'CUSTOM'
+      ? ((yield* loadRoleDepartmentIds([role.id])).get(role.id) ?? [])
+      : []
+  return { role, customDepartmentIds }
 })
 
 /** 由外层 `service.ts` 统一持有事务边界，repo 内不重开嵌套 `SAVEPOINT` */
@@ -338,7 +354,8 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
   )
 })
 
-const loadActiveRoleBindingsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
+/** 装载目标用户的全部未软删角色绑定（含暂禁角色），仅对 `CUSTOM` 角色补齐自定义部门集合 */
+const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
   const db = yield* DbService
   if (userIds.length === 0) {
     return []
@@ -348,22 +365,18 @@ const loadActiveRoleBindingsRepo = Effect.fnUntraced(function* (userIds: readonl
       .select({
         userId: userRoles.userId,
         roleId: roles.id,
+        status: roles.status,
         dataScope: roles.dataScope,
         permissions: roles.permissions,
       })
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
-      .where(
-        and(
-          inArray(userRoles.userId, [...userIds]),
-          eq(roles.status, 'active'),
-          isNull(roles.deletedAt),
-        ),
-      ),
+      .where(and(inArray(userRoles.userId, [...userIds]), isNull(roles.deletedAt))),
   )
-  const departmentIdsByRole = yield* loadRoleDepartmentIds(
-    bindings.map((binding) => binding.roleId),
-  )
+  const customRoleIds = bindings
+    .filter((binding) => binding.dataScope === 'CUSTOM')
+    .map((binding) => binding.roleId)
+  const departmentIdsByRole = yield* loadRoleDepartmentIds(customRoleIds)
   return bindings.map((binding) => ({
     ...binding,
     customDepartmentIds: departmentIdsByRole.get(binding.roleId) ?? [],
@@ -400,7 +413,7 @@ export const lockMemberTargetsRepo = Effect.fnUntraced(function* (userIds: reado
   )
 })
 
-/** 装载目标用户及其启用角色，供双向防越级与行级数据范围校验使用 */
+/** 装载目标用户及其全部未软删角色（含暂禁角色），供双向防越级与行级数据范围校验使用 */
 export const findTargetUsersForRoleRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
   const db = yield* DbService
   const uniqueIds = [...new Set(userIds)]
@@ -417,11 +430,13 @@ export const findTargetUsersForRoleRepo = Effect.fnUntraced(function* (userIds: 
       .from(users)
       .where(and(inArray(users.id, uniqueIds), isNull(users.deletedAt))),
   )
-  const roleBindings = yield* loadActiveRoleBindingsRepo(uniqueIds)
+  const roleBindings = yield* loadRoleAuthorityBindingsRepo(uniqueIds)
   const bindingsByUser = Map.groupBy(roleBindings, (binding) => binding.userId)
   return baseUsers.map((user) => ({
     ...user,
-    roles: (bindingsByUser.get(user.id) ?? []).map((binding) => ({
+    authorityRoles: (bindingsByUser.get(user.id) ?? []).map((binding) => ({
+      id: binding.roleId,
+      status: binding.status,
       dataScope: binding.dataScope,
       permissions: binding.permissions,
       customDepartmentIds: binding.customDepartmentIds,

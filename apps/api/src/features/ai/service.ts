@@ -54,6 +54,7 @@ import {
   buildRuntimeContextData,
   canAccessExecutionSnapshot,
   hasAuditProposalReadScope,
+  hasAuditReadPayloadScope,
   projectReplayHistory,
   canonicalRedactFieldsString,
   toScopeSnapshot,
@@ -476,6 +477,8 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
     return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
   }
   const page = yield* messagePage(input)
+  const env = yield* currentAiEnv
+  const fields = new Set(env.aiRedactFields)
   const canRead = createRowAccessCheck(actor)
   const visible = page.items.filter(({ departmentId }) =>
     canRead({ departmentId, ownerId: conversation.userId }),
@@ -509,7 +512,13 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
       const auditLogIds = [
         ...new Set(attached.flatMap(({ id: executionId }) => linkedIds.get(executionId) ?? [])),
       ]
-      return { ...toAuditMessage(message), visibility: 'visible' as const, auditLogIds }
+      return {
+        ...toAuditMessage(message),
+        // 历史流水的页面上下文未在写入时裁剪，读取时按当前策略重新脱敏。
+        pageContext: redactAiFields(message.pageContext, fields),
+        visibility: 'visible' as const,
+        auditLogIds,
+      }
     }),
   }
 })
@@ -545,6 +554,16 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
   const fields = new Set(env.aiRedactFields)
   const fieldHash = redactHash(fields)
   const currentScope = toScopeSnapshot(scope)
+  // 只读流水的参数与结果等同业务数据：审计员的业务读权或数据范围被收回后必须整块隐去。
+  const readVisibleIds = new Set(
+    rows
+      .filter(
+        (row) =>
+          visibleIds.has(row.id) &&
+          hasAuditReadPayloadScope(row, allowed, currentScope, actor.isSuperAdmin),
+      )
+      .map(({ id }) => id),
+  )
   const eligible = rows.flatMap((row) => {
     if (!visibleIds.has(row.id)) {
       return []
@@ -597,21 +616,32 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
     }),
   )
   return buildOffsetPage({
-    items: rows.map((execution) =>
-      visibleIds.has(execution.id)
-        ? {
-            ...toAuditExecution(execution),
-            ...(execution.riskTier === 'write' && {
+    items: rows.map((execution) => {
+      if (!visibleIds.has(execution.id)) {
+        return HIDDEN_HISTORY
+      }
+      // 欠权时读工具的完整业务投影与写工具的结果回执都不得出现在审计响应中。
+      const readVisible = readVisibleIds.has(execution.id)
+      return {
+        ...toAuditExecution(execution),
+        ...(execution.riskTier === 'write'
+          ? {
               proposal: proposals.get(execution.id) ?? null,
               argsJson: proposals.get(execution.id)
                 ? redactAiFields(execution.snapshotJson?.cardArgs ?? null, fields)
                 : null,
+              resultSummary: proposals.get(execution.id)
+                ? redactAiFields(execution.resultSummary, fields)
+                : null,
+            }
+          : {
+              argsJson: readVisible ? redactAiFields(execution.argsJson, fields) : null,
+              resultSummary: readVisible ? redactAiFields(execution.resultSummary, fields) : null,
             }),
-            visibility: 'visible' as const,
-            auditLogIds: linkedIds.get(execution.id) ?? [],
-          }
-        : HIDDEN_HISTORY,
-    ),
+        visibility: 'visible' as const,
+        auditLogIds: linkedIds.get(execution.id) ?? [],
+      }
+    }),
     total,
     page: input.page,
     pageSize: input.pageSize,
@@ -672,9 +702,9 @@ export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>)
   })
 }
 
-const acquirePreparedStream = (actorId: string, env: AppEnv) =>
+const acquirePreparedStream = (actorId: string, env: AppEnv, estimatedTokens: number) =>
   Effect.acquireRelease(
-    acquireAiStream(actorId, env.AI_STREAM_TIMEOUT_MS, env.AI_DAILY_TOKEN_BUDGET),
+    acquireAiStream(actorId, env.AI_STREAM_TIMEOUT_MS, env.AI_DAILY_TOKEN_BUDGET, estimatedTokens),
     (settleQuota, exit) =>
       Exit.isFailure(exit)
         ? settleQuota(0).pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额')))
@@ -739,7 +769,8 @@ const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
   const sourcePathname = page && allowed.has(page.permission) ? page.pathname : null
   const pageContext =
     !input.routeContext && !input.browserPageRead
-      ? JsonSchema.parse(input.pageContext ?? null)
+      ? // 旧客户端的页面上下文同样落库，必须先按当前脱敏规则裁剪。
+        redactAiFields(JsonSchema.parse(input.pageContext ?? null), redactions)
       : null
   const { block: runtimeContextBlock } = buildRuntimeContextData({
     nowIso: (yield* currentInstant).toString(),
@@ -795,7 +826,8 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
     toolTokens: aiToolTokens(definitions),
   }
-  if (!buildModelContextWindow({ ...limits, history: [] })) {
+  const precheck = buildModelContextWindow({ ...limits, history: [] })
+  if (!precheck) {
     return yield* invalidChat('当前请求超出模型上下文容量，请缩短输入或减少页面筛选条件')
   }
 
@@ -806,7 +838,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   if (signal.aborted) {
     return yield* Effect.interrupt
   }
-  const settleQuota = yield* acquirePreparedStream(actor.id, env)
+  const settleQuota = yield* acquirePreparedStream(actor.id, env, precheck.windowStats.estInput)
   const started = yield* Clock.currentTimeMillis
   const { history, replayStats, hiddenSources } = conversation
     ? yield* loadChatHistory(conversation.id, env, model)
@@ -1451,7 +1483,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
   if (signal.aborted) {
     return yield* Effect.interrupt
   }
-  const settleQuota = yield* acquirePreparedStream(actor.id, env)
+  const settleQuota = yield* acquirePreparedStream(actor.id, env, window.windowStats.estInput)
   const started = yield* Clock.currentTimeMillis
   const added = yield* startAiContinuationRepo(
     conversation.id,

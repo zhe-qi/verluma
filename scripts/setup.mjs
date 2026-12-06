@@ -30,6 +30,8 @@ async function ensureS3Bucket(env) {
     endpoint,
     region: env.S3_REGION || 'us-east-1',
     forcePathStyle: env.S3_FORCE_PATH_STYLE !== 'false',
+    // 显式指定按需计算校验和，与运行时 StorageService 保持一致
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     credentials: { accessKeyId, secretAccessKey },
   })
 

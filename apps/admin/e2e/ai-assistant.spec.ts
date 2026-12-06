@@ -800,11 +800,96 @@ test('窄屏单模型也能在输入框底部选择思考深度并随消息发�
 
 test('无 AI 使用权限时命令面板隐藏助手及自由提问', async ({ page }) => {
   await installAiApi(page, ['ai:mutate', 'user:write'])
+  await page.addInitScript(() => localStorage.setItem('layout_table_ai', 'true'))
   await page.goto('/system/users')
+  await expect(page.getByRole('button', { name: '显示设置', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveCount(0)
   const dialog = await openCommands(page)
   await expect(dialog.getByText('AI 助手', { exact: true })).toHaveCount(0)
   await dialog.getByRole('combobox').fill('查询用户')
   await expect(dialog.getByRole('option', { name: /向 AI 助手提问/ })).toHaveCount(0)
+})
+
+test('表格助手跟随偏好设置，在内容区内复用命令入口的会话', async ({ page }) => {
+  await installAiApi(page, ['ai:use'])
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await page.goto('/system/users')
+  const display = page.getByRole('button', { name: '显示设置', exact: true })
+  const button = page.getByRole('button', { name: '打开 AI 助手', exact: true })
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  const preference = settings.getByRole('switch', { name: '在表格中显示 AI 助手' })
+  const panel = drawer(page)
+  const tableContent = page.locator('[data-active-route] [data-slot="list-table-content"]')
+
+  async function openTableSettings() {
+    await page.keyboard.press('Control+,')
+    await settings.getByRole('button', { name: '数据表格', exact: true }).click()
+  }
+
+  await expect(display).toBeVisible()
+  await expect(button).toHaveCount(0)
+  await openTableSettings()
+  await expect(preference).not.toBeChecked()
+  await preference.click()
+  await settings.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(button).toBeVisible()
+  expect(
+    await display.evaluate((element) => element.nextElementSibling?.getAttribute('aria-label')),
+  ).toBe('打开 AI 助手')
+
+  await button.click()
+  await expect(button).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel).toHaveAttribute('data-ai-mode', 'table')
+  await expect(page.locator('[data-ai-dock]')).toHaveCount(0)
+  const tableScroll = tableContent.locator('[data-slot="list-table-rows"]')
+  await expect(tableContent.locator('[data-ai-mode="table"]')).toBeVisible()
+  const tableBounds = (await tableScroll.boundingBox())!
+  const panelBounds = (await panel.boundingBox())!
+  expect(panelBounds.x).toBeGreaterThanOrEqual(tableBounds.x + tableBounds.width - 1)
+  expect(Math.abs(panelBounds.y - tableBounds.y)).toBeLessThanOrEqual(1)
+
+  await send(page, '从表格发起提问')
+  await expect(panel.getByText(/已回答 从表格发起提问/)).toBeVisible()
+  expect(mock.calls.at(-1)?.body.pageContext).toBeUndefined()
+  await openAssistant(page)
+  await expect(panel).toHaveAttribute('data-ai-mode', 'docked')
+  await expect(panel.getByText(/已回答 从表格发起提问/)).toBeVisible()
+  await button.click()
+  await expect(panel).toHaveAttribute('data-ai-mode', 'table')
+  await expect(panel.getByText(/已回答 从表格发起提问/)).toBeVisible()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(prompt(page)).toBeInViewport()
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await openTableSettings()
+  await settings.getByRole('button', { name: /页面滚动/ }).click()
+  await settings.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(panel).toHaveAttribute('data-ai-mode', 'table')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const narrowTableBounds = (await tableScroll.boundingBox())!
+  const narrowPanelBounds = (await panel.boundingBox())!
+  expect(narrowPanelBounds.y).toBeGreaterThanOrEqual(narrowTableBounds.y + narrowTableBounds.height)
+  expect(narrowPanelBounds.x + narrowPanelBounds.width).toBeLessThanOrEqual(390)
+  await closeAssistant(page)
+  await expect(button).toBeFocused()
+  await button.click()
+  await expect(panel).toBeInViewport()
+  await closeAssistant(page)
+
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await page.reload()
+  await expect(button).toBeVisible()
+  await button.click()
+  await page.getByRole('link', { name: '系统参数' }).click()
+  await expect(page).toHaveURL(/\/system\/params$/)
+  await expect(panel).toBeHidden()
+
+  await button.click()
+  await openTableSettings()
+  await preference.click()
+  await settings.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(button).toHaveCount(0)
+  await expect(panel).toBeHidden()
 })
 
 test('常用 AI 指令置顶，其余排在普通指令之后，写指令预填后聚焦', async ({ page }) => {
@@ -1488,11 +1573,9 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
   await page.goto('/system/users')
   const keyword = page.getByRole('textbox', { name: /搜索姓名/ })
   await keyword.fill('用户筛选')
-  await page.getByRole('button', { name: '筛选', exact: true }).click()
   const status = page.getByRole('combobox', { name: '全部状态' })
   await status.click()
   await page.getByRole('option', { name: /^(正常使用|启用)$/ }).click()
-  await page.getByRole('button', { name: '完成', exact: true }).click()
   await page.getByRole('checkbox', { name: '选择用户 研发成员' }).check()
   await openAssistant(page)
   const panel = drawer(page)

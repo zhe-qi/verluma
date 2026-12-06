@@ -12,7 +12,7 @@ import { SheetHeader } from '@/components/ui/sheet'
 import { orpc } from '@/lib/orpc'
 import { normalizeTabKey } from '@/lib/route-tabs'
 import { m } from '@/paraglide/messages.js'
-import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useChat } from '@ai-sdk/react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -77,6 +77,7 @@ interface ThreadProps {
   readonly historyId: string | null | undefined
   readonly open: boolean
   readonly desktop: boolean
+  readonly tableTarget: AiTableTarget | null
 }
 
 function canStartThread(key: number) {
@@ -91,7 +92,7 @@ function messageHistoryOptions(id: string) {
   })
 }
 
-export function AssistantThread({ threadKey, historyId, open, desktop }: ThreadProps) {
+export function AssistantThread({ threadKey, historyId, open, desktop, tableTarget }: ThreadProps) {
   const user = useAuthStore((state) => state.auth.user)
   const pinned = useAiAssistantStore((state) => state.pinned)
   const activeId = useAiAssistantStore((state) => state.activeConversationId)
@@ -156,7 +157,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop }: ThreadP
       return false
     }
     await navigateToAiPage(navigate, destination)
-    if (!desktop && canStartThread(threadKey)) {
+    if (!desktop && !tableTarget && canStartThread(threadKey)) {
       useAiAssistantStore.getState().setOpen(false)
     }
     return true
@@ -522,7 +523,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop }: ThreadP
   const pinLabel = pinned ? m.ai_float() : m.ai_dock()
 
   return (
-    <DrawerSurface desktop={desktop} open={open}>
+    <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
       <SheetHeader
         data-ai-move-handle=""
         className="min-w-0 shrink-0 flex-row items-center gap-1 border-b px-3 py-2 group-data-[ai-mode=floating]/assistant:cursor-grab group-data-[ai-mode=floating]/assistant:touch-none group-data-[ai-mode=floating]/assistant:select-none"
@@ -550,7 +551,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop }: ThreadP
         >
           <Plus />
         </Button>
-        {desktop && (
+        {desktop && !tableTarget && (
           <Button
             variant="ghost"
             size="icon-sm"
@@ -566,7 +567,10 @@ export function AssistantThread({ threadKey, historyId, open, desktop }: ThreadP
           size="icon-sm"
           aria-label={m.common_close()}
           title={m.common_close()}
-          onClick={() => useAiAssistantStore.getState().setOpen(false)}
+          onClick={() => {
+            useAiAssistantStore.getState().setOpen(false)
+            tableTarget?.trigger.focus()
+          }}
         >
           <X />
         </Button>

@@ -12,8 +12,14 @@ export interface AiLaunch {
   readonly text: string
 }
 
+export interface AiTableTarget {
+  readonly element: HTMLElement
+  readonly trigger: HTMLButtonElement
+}
+
 interface AiAssistantState {
   readonly open: boolean
+  readonly tableTarget: AiTableTarget | null
   readonly pinned: boolean
   readonly width: number
   readonly floatingHeight: number | undefined
@@ -28,6 +34,7 @@ interface AiAssistantState {
   readonly pageSnapshots: Readonly<Partial<Record<string, PageSnapshot>>>
   readonly observedApprovals: Readonly<Record<string, readonly string[]>>
   readonly show: (launch?: AiLaunch) => void
+  readonly showInTable: (target: AiTableTarget) => void
   readonly setOpen: (open: boolean) => void
   readonly setPinned: (pinned: boolean) => void
   readonly setWidth: (width: number) => void
@@ -53,6 +60,7 @@ interface AiAssistantState {
 
 const initialState = {
   open: false,
+  tableTarget: null,
   pinned: true,
   width: 420,
   floatingHeight: undefined,
@@ -69,8 +77,9 @@ const initialState = {
 export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
   ...initialState,
   threadKey: 0,
-  show: (launch) => set({ open: true, pendingLaunch: launch ?? null }),
-  setOpen: (open) => set({ open }),
+  show: (launch) => set({ open: true, tableTarget: null, pendingLaunch: launch ?? null }),
+  showInTable: (tableTarget) => set({ open: true, tableTarget, pendingLaunch: null }),
+  setOpen: (open) => set((state) => ({ open, tableTarget: open ? state.tableTarget : null })),
   setPinned: (pinned) => set({ pinned }),
   setWidth: (width) => set({ width }),
   setFloatingPosition: (floatingPosition) => set({ floatingPosition }),

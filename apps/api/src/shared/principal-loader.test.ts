@@ -17,6 +17,7 @@ import { authorizeAction } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
 import { loadPrincipalFromDb } from './principal-loader.ts'
 import { CurrentRequestContext, type RequestContext } from './request-context.ts'
+import { evaluateGrantAuthority, prepareGrantActor, resolveDataScope } from './scope-plan.ts'
 
 const MEMBER_USER_ID = SEED_IDS.userMember
 
@@ -431,6 +432,136 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
           }),
         )
         .pipe(Effect.provide(testLayer))
+    },
+  )
+
+  it.effect(
+    '归属部门为空或已软删除时，DEPT_ONLY 与 DEPT_AND_CHILDREN 均退化为 SELF_ONLY 且禁止维护独立本部门角色',
+    () => {
+      const DELETED_DEPT_ID = '0195b4e2-0000-7000-8000-000000000731'
+      const ROLE_DEPT_ONLY_ID = '0195b4e2-0000-7000-8000-000000000732'
+      const ROLE_TREE_ID = '0195b4e2-0000-7000-8000-000000000733'
+      const USER_NULL_DEPT_ONLY_ID = '0195b4e2-0000-7000-8000-000000000734'
+      const USER_NULL_TREE_ID = '0195b4e2-0000-7000-8000-000000000735'
+      const USER_DELETED_DEPT_ONLY_ID = '0195b4e2-0000-7000-8000-000000000736'
+      const USER_DELETED_TREE_ID = '0195b4e2-0000-7000-8000-000000000737'
+
+      return harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const deletedAt = yield* currentInstant
+
+            yield* db.use((d) =>
+              d.insert(departments).values({
+                id: DELETED_DEPT_ID,
+                parentId: SEED_IDS.deptHq,
+                code: 'PL_SOFT_DELETED_DEPT',
+                name: '已软删部门',
+                ancestors: `/${SEED_IDS.deptHq}`,
+                sortOrder: 90,
+                status: 'active',
+                deletedAt,
+              }),
+            )
+
+            yield* db.use((d) =>
+              d.insert(roles).values([
+                {
+                  id: ROLE_DEPT_ONLY_ID,
+                  code: 'pl_degrade_dept_only',
+                  name: '本部门角色',
+                  dataScope: 'DEPT_ONLY',
+                  permissions: ['role:write'],
+                  isSystem: false,
+                  status: 'active',
+                },
+                {
+                  id: ROLE_TREE_ID,
+                  code: 'pl_degrade_tree',
+                  name: '部门子树角色',
+                  dataScope: 'DEPT_AND_CHILDREN',
+                  permissions: ['role:write'],
+                  isSystem: false,
+                  status: 'active',
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(users).values([
+                {
+                  id: USER_NULL_DEPT_ONLY_ID,
+                  name: '无部门本部门角色用户',
+                  email: 'null-dept-only@verluma.dev',
+                  departmentId: null,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: USER_NULL_TREE_ID,
+                  name: '无部门子树角色用户',
+                  email: 'null-tree@verluma.dev',
+                  departmentId: null,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: USER_DELETED_DEPT_ONLY_ID,
+                  name: '软删部门本部门角色用户',
+                  email: 'deleted-dept-only@verluma.dev',
+                  departmentId: DELETED_DEPT_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: USER_DELETED_TREE_ID,
+                  name: '软删部门子树角色用户',
+                  email: 'deleted-tree@verluma.dev',
+                  departmentId: DELETED_DEPT_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(userRoles).values([
+                { userId: USER_NULL_DEPT_ONLY_ID, roleId: ROLE_DEPT_ONLY_ID },
+                { userId: USER_NULL_TREE_ID, roleId: ROLE_TREE_ID },
+                { userId: USER_DELETED_DEPT_ONLY_ID, roleId: ROLE_DEPT_ONLY_ID },
+                { userId: USER_DELETED_TREE_ID, roleId: ROLE_TREE_ID },
+              ]),
+            )
+
+            for (const userId of [
+              USER_NULL_DEPT_ONLY_ID,
+              USER_NULL_TREE_ID,
+              USER_DELETED_DEPT_ONLY_ID,
+              USER_DELETED_TREE_ID,
+            ]) {
+              const loaded = yield* loadPrincipalFromDb(userId)
+              assert.isNotNull(loaded)
+              assert.strictEqual(loaded.dataScope, 'SELF_ONLY')
+              assert.deepStrictEqual(loaded.visibleDepartmentIds, [])
+              assert.deepStrictEqual(loaded.subtreeDepartmentIds, [])
+              assert.deepStrictEqual(resolveDataScope(loaded), { kind: 'SELF', ownerId: userId })
+              assert.isFalse(
+                evaluateGrantAuthority(prepareGrantActor(loaded), {
+                  dataScope: 'DEPT_ONLY',
+                  permissions: ['role:write'],
+                }).allowed,
+              )
+              assert.isFalse(
+                evaluateGrantAuthority(prepareGrantActor(loaded), {
+                  dataScope: 'DEPT_AND_CHILDREN',
+                  permissions: ['role:write'],
+                }).allowed,
+              )
+            }
+          }),
+        )
+        .pipe(Effect.provide(harness.dbLayer))
     },
   )
 })

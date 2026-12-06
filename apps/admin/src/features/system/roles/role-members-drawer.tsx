@@ -2,6 +2,7 @@ import { Can } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { ListTableDisplayControl } from '@/components/shells/list-table-display'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
@@ -15,13 +16,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
-import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
+import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, UserMinus, UserPlus } from 'lucide-react'
@@ -180,11 +182,11 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     },
   ]
 
-  const table = useTable({ features: adminTableFeatures, data: items, columns })
+  const { table, display } = useListTable('role-members', { data: items, columns })
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div data-slot="list-toolbar" className="flex flex-wrap items-center justify-between gap-2">
         <TableSearchInput
           value={keyword}
           onChange={changeKeyword}
@@ -192,20 +194,21 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
           className="sm:w-64"
         />
         <div className="flex flex-wrap items-center gap-2">
+          <ListTableDisplayControl display={display} />
           <Can permission="role:write">
-            <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
-              <UserPlus className="size-3.5" />
+            <Button size="lg" variant="outline" onClick={() => setAddOpen(true)}>
+              <UserPlus />
               {m.roles_add_members()}
             </Button>
           </Can>
           <Can permission="role:write">
             <Button
-              size="sm"
+              size="lg"
               variant="destructive"
               disabled={selectedIds.length === 0 || removeMutation.isPending}
               onClick={() => removeMutation.mutate(selectedIds)}
             >
-              <UserMinus className="size-3.5" />
+              <UserMinus />
               {selectedIds.length > 0
                 ? m.roles_batch_remove_members_count({ count: selectedIds.length })
                 : m.roles_batch_remove_members()}
@@ -230,7 +233,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       ) : (
         <>
           <div className="border-border overflow-hidden rounded-md border">
-            <DataTable table={table} />
+            <DataTable table={table} display={display} />
           </div>
 
           <div className="flex items-center justify-between text-xs">

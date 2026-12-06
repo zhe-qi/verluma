@@ -8,6 +8,9 @@
 - OpenAPI REST（`/api/v1/client/*`）：使用 Better Auth `bearer`，调用 `getSession` 前必须剥离 `Cookie` 头。
 - Passkey：RP ID 取 `ADMIN_ORIGIN` 主机名（生产 HTTPS）；管理台增删凭证需 5 分钟内重登；变更主机名须重新注册。
 - DBSC：`AUTH_DBSC_ENABLED=true` 时须 `BETTER_AUTH_URL` 与 `ADMIN_ORIGIN` 同源且 HTTPS；反代透传 `Secure-Session-*`、`Sec-Secure-Session-Id`、`Set-Cookie`；已绑定会话须同时持有主 Cookie 与 5 分钟短效 Cookie，撤销会话同步清绑定；管理台 Cookie、Bearer 与 SSE 共用绑定状态。
+- 会话签发与凭据对称：所有会话签发入口（密码 / Passkey / 2FA）须统一执行活跃态核验与防并发锁，禁用/删除账号不得返回 500 或跳过锁定计数；`mustChangePassword` 须拦截所有认证后凭据管理（含 `two-factor/*` 与 `passkey/*`）；重置密码或停用用户须同步清理会话与待验证凭证。
+- 安全前置查询 Fail-Closed：登录锁定、主体加载等安全前置查库必须区分「查无此人」与「存储不可用（503）」，严禁 `catch(() => null)` 降级放行；运行时鉴权只读活跃角色，而防越级、目标管理与审计前快照须包含未软删的停用角色。
+- 历史投影二次门控：AI 审计与历史回放对读工具与写提案适用同一套“当前业务权限 + 当前数据范围 + 最新脱敏字段”二次过滤；S3 预签名客户端须显式设置 `requestChecksumCalculation` 避免空文件 CRC32 拒收上传。
 
 ## 数据库与迁移边界
 

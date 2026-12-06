@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3'
@@ -33,6 +35,7 @@ interface PresignUploadRequest {
   readonly mimeType: string
   readonly sizeBytes: number
   readonly maxSizeBytes?: number
+  readonly checksumSha256?: string
   readonly expiresInSeconds?: number
   readonly prefix?: StorageKeyPrefix
 }
@@ -52,6 +55,7 @@ interface PresignDownloadRequest {
   readonly filename?: string
   readonly disposition?: ResourceDownloadDisposition
   readonly responseContentType?: string
+  readonly versionId?: string
   readonly expiresInSeconds?: number
 }
 
@@ -64,6 +68,8 @@ interface StoredObjectHead {
   readonly contentLength: number
   readonly contentType: string | null
   readonly etag: string | null
+  readonly versionId?: string | null
+  readonly checksumSha256?: string | null
 }
 
 interface PutObjectRequest {
@@ -77,11 +83,14 @@ interface PutObjectResult {
   readonly objectKey: string
   readonly sizeBytes: number
   readonly etag: string | null
+  readonly versionId?: string | null
 }
 
 /** `getObject` 读取选项：提供 `maxBytes` 时在超限的第一时间中止，避免超大对象占满内存 */
 interface GetObjectOptions {
   readonly maxBytes?: number
+  readonly expectedEtag?: string
+  readonly expectedVersionId?: string
 }
 
 export interface StorageServiceShape {
@@ -102,10 +111,13 @@ export interface StorageServiceShape {
   readonly presignDownload: (
     req: PresignDownloadRequest,
   ) => Effect.Effect<PresignDownloadResult, AppError>
-  readonly deleteObject: (objectKey: string) => Effect.Effect<void, AppError>
+  readonly deleteObject: (
+    objectKey: string,
+    options?: { readonly purgeVersions?: boolean },
+  ) => Effect.Effect<void, AppError>
 }
 
-const DEFAULT_UPLOAD_TTL_SECONDS = 300
+export const DEFAULT_UPLOAD_TTL_SECONDS = 300
 const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
 const MIN_PRESIGN_TTL_SECONDS = 1
 const MAX_PRESIGN_TTL_SECONDS = 3_600
@@ -161,17 +173,84 @@ function buildContentDisposition(
   return createContentDisposition(filename, { type: disposition })
 }
 
-function isS3NotFoundError(cause: unknown): boolean {
-  if (!cause || typeof cause !== 'object') {
-    return false
+export function normalizeObjectEtag(etag: string): string {
+  return etag.replace(/^"|"$/g, '')
+}
+
+function encodeChecksumSha256(checksumSha256: string | undefined) {
+  if (checksumSha256 === undefined) {
+    return Effect.succeed(undefined)
   }
-  const err = cause as {
+  if (!/^[0-9a-f]{64}$/i.test(checksumSha256)) {
+    return appError('UNPROCESSABLE_ENTITY', { reason: '文件 SHA-256 校验和格式无效' })
+  }
+  return Effect.succeed(Buffer.from(checksumSha256, 'hex').toString('base64'))
+}
+
+function getS3Error(cause: unknown) {
+  if (!cause || typeof cause !== 'object') {
+    return undefined
+  }
+  return cause as {
     readonly name?: unknown
     readonly $metadata?: { readonly httpStatusCode?: unknown }
   }
+}
+
+function isS3NotFoundError(cause: unknown): boolean {
+  const err = getS3Error(cause)
   return (
-    err.name === 'NotFound' || err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404
+    err?.name === 'NotFound' ||
+    err?.name === 'NoSuchKey' ||
+    err?.name === 'NoSuchVersion' ||
+    err?.$metadata?.httpStatusCode === 404
   )
+}
+
+function objectVersionConflict() {
+  return appError('STATE_TRANSITION_CONFLICT', {
+    resource: '存储对象',
+    from: '已变更',
+    to: '预期版本',
+  })
+}
+
+function normalizeVersionId(versionId: string | undefined): string | null {
+  return versionId && versionId !== 'null' ? versionId : null
+}
+
+/** 删除指定键的版本和删除标记，避免已签发的版本 URL 在回收后仍能下载。 */
+async function purgeObjectVersions(
+  client: S3Client,
+  bucket: string,
+  key: string,
+  abortSignal: AbortSignal,
+) {
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- 每批删除后重新取第一页，避免已删除的版本充当分页游标
+    const page = await client.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key }), {
+      abortSignal,
+    })
+    const entries = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+    const objects = entries.flatMap((entry) =>
+      entry.Key === key && entry.VersionId ? [{ Key: key, VersionId: entry.VersionId }] : [],
+    )
+    if (objects.length === 0) {
+      return
+    }
+
+    // oxlint-disable-next-line no-await-in-loop -- 当前批次需要确认删除成功后才能继续
+    const result = await client.send(
+      new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects, Quiet: true } }),
+      { abortSignal },
+    )
+    if (result.Errors?.length) {
+      throw new Error('对象历史版本未能全部删除')
+    }
+    if (!page.IsTruncated) {
+      return
+    }
+  }
 }
 
 type StreamReadResult =
@@ -225,6 +304,10 @@ export class StorageService extends Context.Service<StorageService, StorageServi
               endpoint: env.S3_ENDPOINT,
               region: env.S3_REGION,
               forcePathStyle: env.S3_FORCE_PATH_STYLE,
+              // AWS SDK v3 默认对支持校验和的操作启用 `WHEN_SUPPORTED`，对无 Body 的
+              // `PutObjectCommand` 生成预签名 PUT URL 时会签入空内容 CRC32（`x-amz-checksum-crc32=AAAAAA==`），
+              // 导致真实 S3 / 兼容存储拒绝所有非空直传文件；改为仅在接口强制要求时计算请求校验和。
+              requestChecksumCalculation: 'WHEN_REQUIRED',
               credentials: {
                 accessKeyId: env.S3_ACCESS_KEY_ID,
                 secretAccessKey: env.S3_SECRET_ACCESS_KEY,
@@ -259,14 +342,22 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                 // 安全提示：预签名 PUT 的 `Content-Type` 不在 AWS S3 签名头范围内，上传方可任意改写，
                 // 因此 `headObject().contentType` 绝不能作为安全控制边界；服务端消费对象前必须
                 // 基于真实字节校验文件魔数（如 xlsx 的 ZIP 魔数）或文本编码，而不是信任该元数据。
+                const checksumHeader = yield* encodeChecksumSha256(req.checksumSha256)
                 const command = new PutObjectCommand({
                   Bucket: env.S3_BUCKET,
                   Key: objectKey,
                   ContentType: req.mimeType,
                   ContentLength: req.sizeBytes,
+                  ChecksumSHA256: checksumHeader,
+                  // 强制新建语义，阻止未开启版本控制时同一预签名 URL 在有效期内重复 PUT 覆盖已上传对象
+                  IfNoneMatch: '*',
                 })
                 const uploadUrl = yield* Effect.tryPromise({
-                  try: () => getSignedUrl(client, command, { expiresIn: ttl }),
+                  try: () =>
+                    getSignedUrl(client, command, {
+                      expiresIn: ttl,
+                      unhoistableHeaders: new Set(['x-amz-checksum-sha256', 'if-none-match']),
+                    }),
                   catch: (cause) =>
                     appError('INTERNAL_SERVER_ERROR', undefined, {
                       cause,
@@ -280,6 +371,8 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                   headers: {
                     'content-type': req.mimeType,
                     'content-length': String(req.sizeBytes),
+                    'if-none-match': '*',
+                    ...(checksumHeader ? { 'x-amz-checksum-sha256': checksumHeader } : {}),
                   },
                   minSizeBytes: 1,
                   maxSizeBytes,
@@ -313,7 +406,8 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                 return {
                   objectKey,
                   sizeBytes: req.body.byteLength,
-                  etag: res.ETag?.replaceAll('"', '') ?? null,
+                  etag: res.ETag ? normalizeObjectEtag(res.ETag) : null,
+                  versionId: normalizeVersionId(res.VersionId),
                 }
               }),
 
@@ -321,18 +415,28 @@ export class StorageService extends Context.Service<StorageService, StorageServi
               Effect.gen(function* () {
                 yield* assertSafeObjectKey(objectKey)
                 return yield* Effect.tryPromise({
-                  try: async (): Promise<StoredObjectHead | null> => {
+                  try: async (abortSignal): Promise<StoredObjectHead | null> => {
                     try {
                       const res = await client.send(
                         new HeadObjectCommand({
                           Bucket: env.S3_BUCKET,
                           Key: objectKey,
+                          ChecksumMode: 'ENABLED',
                         }),
+                        { abortSignal },
                       )
                       return {
                         contentLength: Number(res.ContentLength ?? 0),
                         contentType: res.ContentType ?? null,
-                        etag: res.ETag?.replaceAll('"', '') ?? null,
+                        etag: res.ETag ? normalizeObjectEtag(res.ETag) : null,
+                        versionId: normalizeVersionId(res.VersionId),
+                        // 分段上传的组合校验和不能与整个文件的 SHA-256 比较。
+                        checksumSha256:
+                          res.ChecksumSHA256 &&
+                          res.ChecksumType !== 'COMPOSITE' &&
+                          /^[A-Za-z0-9+/]{43}=$/.test(res.ChecksumSHA256)
+                            ? Buffer.from(res.ChecksumSHA256, 'base64').toString('hex')
+                            : null,
                       }
                     } catch (cause) {
                       if (isS3NotFoundError(cause)) {
@@ -363,7 +467,14 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                     try: async (abortSignal) => {
                       try {
                         const response = await client.send(
-                          new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
+                          new GetObjectCommand({
+                            Bucket: env.S3_BUCKET,
+                            Key: objectKey,
+                            IfMatch: options?.expectedEtag
+                              ? `"${normalizeObjectEtag(options.expectedEtag)}"`
+                              : undefined,
+                            VersionId: options?.expectedVersionId,
+                          }),
                           { abortSignal },
                         )
                         return {
@@ -372,13 +483,24 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                           reader: undefined as ReadableStreamDefaultReader<Uint8Array> | undefined,
                         }
                       } catch (cause) {
-                        if (isS3NotFoundError(cause)) {
+                        if (
+                          isS3NotFoundError(cause) &&
+                          !options?.expectedVersionId &&
+                          !options?.expectedEtag
+                        ) {
                           return null
                         }
                         throw cause
                       }
                     },
-                    catch: readError,
+                    catch: (cause) => {
+                      const error = getS3Error(cause)
+                      return error?.name === 'PreconditionFailed' ||
+                        error?.$metadata?.httpStatusCode === 412 ||
+                        isS3NotFoundError(cause)
+                        ? objectVersionConflict()
+                        : readError(cause)
+                    },
                   }),
                   Effect.fnUntraced(function* (object) {
                     if (!object?.body) {
@@ -438,6 +560,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                 const command = new GetObjectCommand({
                   Bucket: env.S3_BUCKET,
                   Key: req.objectKey,
+                  VersionId: req.versionId,
                   ResponseContentDisposition: buildContentDisposition(
                     req.disposition ?? 'attachment',
                     req.filename,
@@ -458,17 +581,21 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                 }
               }),
 
-            deleteObject: (objectKey) =>
+            deleteObject: (objectKey, options) =>
               Effect.gen(function* () {
                 yield* assertSafeObjectKey(objectKey)
                 yield* Effect.tryPromise({
-                  try: async () => {
-                    await client.send(
+                  try: async (abortSignal) => {
+                    const deleted = await client.send(
                       new DeleteObjectCommand({
                         Bucket: env.S3_BUCKET,
                         Key: objectKey,
                       }),
+                      { abortSignal },
                     )
+                    if (options?.purgeVersions && (deleted.DeleteMarker || deleted.VersionId)) {
+                      await purgeObjectVersions(client, env.S3_BUCKET, objectKey, abortSignal)
+                    }
                   },
                   catch: (cause) =>
                     appError('INTERNAL_SERVER_ERROR', undefined, {
@@ -484,10 +611,18 @@ export class StorageService extends Context.Service<StorageService, StorageServi
   }
 
   /** 对称 Stub Layer：本地测试与无 MinIO 环境下生成确定性签名 URL 并模拟对象元信息与删除 */
-  static layerStub(baseUrl = 'https://storage.verluma.local') {
-    const objects = new Map<string, StoredObjectHead>()
-    const objectBodies = new Map<string, Uint8Array>()
-    const deletedKeys: string[] = []
+  static layerStub(
+    baseUrl = 'https://storage.verluma.local',
+    options?: {
+      readonly versioned?: boolean
+      readonly shouldFailDelete?: (key: string) => boolean
+    },
+  ) {
+    const objects = new Map<string, StoredObjectHead & { readonly body?: Uint8Array }>()
+    const versions = new Map<
+      string,
+      Map<string, StoredObjectHead & { readonly body: Uint8Array }>
+    >()
     return Layer.succeed(
       StorageService,
       StorageService.of({
@@ -506,11 +641,13 @@ export class StorageService extends Context.Service<StorageService, StorageServi
             const ttl = yield* resolveValidatedTtl(req.expiresInSeconds, DEFAULT_UPLOAD_TTL_SECONDS)
             const nowMs = yield* Clock.currentTimeMillis
             const objectKey = buildRandomObjectKey(nowMs, req.prefix ?? 'uploads')
+            const checksumHeader = yield* encodeChecksumSha256(req.checksumSha256)
             // Stub 态预登记已就绪对象，便于无外部 MinIO 的集成测试验证 confirmUpload 闭环
             objects.set(objectKey, {
               contentLength: req.sizeBytes,
               contentType: req.mimeType,
               etag: `stub-etag-${objectKey.slice(-8)}`,
+              checksumSha256: req.checksumSha256 ?? null,
             })
             return {
               objectKey,
@@ -519,6 +656,8 @@ export class StorageService extends Context.Service<StorageService, StorageServi
               headers: {
                 'content-type': req.mimeType,
                 'content-length': String(req.sizeBytes),
+                'if-none-match': '*',
+                ...(checksumHeader ? { 'x-amz-checksum-sha256': checksumHeader } : {}),
               },
               minSizeBytes: 1,
               maxSizeBytes,
@@ -531,30 +670,53 @@ export class StorageService extends Context.Service<StorageService, StorageServi
             const objectKey =
               req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'exports'))
             yield* assertSafeObjectKey(objectKey)
-            const etag = `stub-etag-${objectKey.slice(-8)}`
-            objects.set(objectKey, {
-              contentLength: req.body.byteLength,
+            const body = Buffer.from(req.body)
+            const checksumSha256 = createHash('sha256').update(body).digest('hex')
+            const etag = checksumSha256
+            const versionId = options?.versioned === false ? null : randomUUID()
+            const stored = {
+              contentLength: body.byteLength,
               contentType: req.mimeType,
               etag,
-            })
-            objectBodies.set(objectKey, req.body)
-            return {
-              objectKey,
-              sizeBytes: req.body.byteLength,
-              etag,
+              versionId,
+              checksumSha256,
+              body,
             }
+            objects.set(objectKey, stored)
+            if (versionId) {
+              const objectVersions = versions.get(objectKey) ?? new Map()
+              objectVersions.set(versionId, stored)
+              versions.set(objectKey, objectVersions)
+            }
+            return { objectKey, sizeBytes: body.byteLength, etag, versionId }
           }),
 
         headObject: (objectKey) =>
           Effect.gen(function* () {
             yield* assertSafeObjectKey(objectKey)
-            return objects.get(objectKey) ?? null
+            const stored = objects.get(objectKey)
+            if (!stored) {
+              return null
+            }
+            const { body: _, ...head } = stored
+            return head
           }),
 
         getObject: (objectKey, options) =>
           Effect.gen(function* () {
             yield* assertSafeObjectKey(objectKey)
-            const body = objectBodies.get(objectKey) ?? null
+            const expectedVersionId = options?.expectedVersionId
+            const expectedEtag = options?.expectedEtag
+            const object = expectedVersionId
+              ? versions.get(objectKey)?.get(expectedVersionId)
+              : objects.get(objectKey)
+            if (
+              (expectedVersionId && !object) ||
+              (expectedEtag && object?.etag !== normalizeObjectEtag(expectedEtag))
+            ) {
+              return yield* objectVersionConflict()
+            }
+            const body = object?.body ?? null
             const maxBytes = options?.maxBytes
             if (body && maxBytes !== undefined && body.byteLength > maxBytes) {
               return yield* appError('UNPROCESSABLE_ENTITY', {
@@ -573,17 +735,23 @@ export class StorageService extends Context.Service<StorageService, StorageServi
             )
             const nowMs = yield* Clock.currentTimeMillis
             return {
-              downloadUrl: `${baseUrl}/${req.objectKey}?X-Stub-Sign=download`,
+              downloadUrl: `${baseUrl}/${req.objectKey}?X-Stub-Sign=download${req.versionId ? `&versionId=${encodeURIComponent(req.versionId)}` : ''}`,
               expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + ttl * 1_000).toString(),
             }
           }),
 
-        deleteObject: (objectKey) =>
+        deleteObject: (objectKey, deleteOptions) =>
           Effect.gen(function* () {
             yield* assertSafeObjectKey(objectKey)
+            if (options?.shouldFailDelete?.(objectKey)) {
+              return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+                why: '模拟删除对象失败',
+              })
+            }
             objects.delete(objectKey)
-            objectBodies.delete(objectKey)
-            deletedKeys.push(objectKey)
+            if (deleteOptions?.purgeVersions) {
+              versions.delete(objectKey)
+            }
           }),
       }),
     )

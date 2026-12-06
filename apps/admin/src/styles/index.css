@@ -157,6 +157,12 @@
   @apply flex min-w-0 flex-wrap items-center gap-2;
 }
 
+:is([data-slot='list-toolbar'], [data-slot='responsive-list-toolbar'])
+  [data-slot='table-search']
+  input {
+  @apply h-9;
+}
+
 .list-toolbar {
   container: list-toolbar / inline-size;
 }
@@ -199,21 +205,9 @@
     min-width: min(8rem, 100%);
   }
 
-  .list-toolbar-filters > button,
-  .list-toolbar-filters [data-slot='table-search'] input,
-  .list-toolbar-actions [data-slot='button'] {
-    min-height: 2.25rem;
-  }
-
-  .list-toolbar-actions [data-size^='icon'] {
-    min-width: 2.25rem;
-  }
-
   .list-toolbar-actions [data-slot='button']:not([data-size^='icon']) {
     flex: 1 1 auto;
-    height: auto;
     max-width: 100%;
-    white-space: normal;
   }
 }
 

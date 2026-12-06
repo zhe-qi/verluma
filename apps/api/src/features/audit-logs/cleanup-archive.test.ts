@@ -4,7 +4,7 @@ import { gunzip } from 'node:zlib'
 
 import { assert, it } from '@effect/vitest'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Effect, Layer } from 'effect'
+import { Effect, Layer, Logger } from 'effect'
 import { beforeAll, beforeEach } from 'vitest'
 
 import { AuditService, type AuditLogInput } from '#infra/audit.layer'
@@ -14,9 +14,19 @@ import { LogDrainService } from '#infra/log-drain.layer'
 import { StorageService } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { CurrentActor } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLogs, loginLogs } from '@verluma/db/schema'
+import {
+  aiConversations,
+  aiToolExecutionAuditLogs,
+  aiToolExecutions,
+  auditLogs,
+  loginLogs,
+  params,
+  users,
+} from '@verluma/db/schema'
 
+import { createParam } from '../params/service.ts'
 import { cleanupExpiredLogs } from './service.ts'
 
 const decompress = promisify(gunzip)
@@ -28,12 +38,12 @@ beforeAll(async () => {
   return harness.close
 })
 beforeEach(async () => {
-  await harness.pg.exec('DELETE FROM audit_logs; DELETE FROM login_logs')
+  await harness.pg.exec('DELETE FROM audit_logs; DELETE FROM login_logs; DELETE FROM params')
 })
 
-const seedLogs = Effect.fnUntraced(function* () {
+const seedLogs = Effect.fnUntraced(function* (days = 90) {
   const now = yield* currentInstant
-  const cutoff = now.subtract({ hours: 90 * 24 })
+  const cutoff = now.subtract({ hours: days * 24 })
   const expired = cutoff.subtract({ seconds: 1 })
   const audit = {
     id: randomUUID(),
@@ -164,6 +174,85 @@ it.effect('S3 回执可读出过期日志的完整 5W 事件，恰在保留边�
   )
 })
 
+it.effect('保存的 365 天配置按精确截止时间清理，损坏的登录日志配置跳过整表', () =>
+  Effect.gen(function* () {
+    const { login, keptAuditId, keptLoginId } = yield* seedLogs(365)
+    yield* createParam({
+      key: 'sys.audit_log_retention_days',
+      name: '审计日志保留天数',
+      value: '365',
+      valueType: 'number',
+      isPublic: false,
+      isReadonly: false,
+    })
+    const db = drizzle({ client: harness.pg })
+    yield* Effect.promise(() =>
+      db.insert(params).values({
+        key: 'sys.login_log_retention_days',
+        name: '登录日志保留天数',
+        value: '365.0',
+        valueType: 'number',
+      }),
+    )
+    const result = yield* cleanupExpiredLogs()
+    yield* assertRemaining([keptAuditId], [login.id, keptLoginId])
+    assert.include(result, {
+      auditRetentionDays: 365,
+      auditDeletedCount: 1,
+      loginRetentionDays: null,
+      loginDeletedCount: 0,
+    })
+  }).pipe(
+    Effect.provide(harness.dbLayer),
+    Effect.provide(AuditService.layerStub()),
+    Effect.provideService(CurrentActor, {
+      id: randomUUID(),
+      name: '管理员',
+      email: 'admin@example.test',
+      isSuperAdmin: true,
+      isDisabled: false,
+      departmentId: null,
+      dataScope: 'ALL',
+      visibleDepartmentIds: [],
+      roles: [],
+    }),
+  ),
+)
+
+it.effect('历史配置类型错误时告警并跳过审计归档，登录日志仍按默认期限归档', () =>
+  Effect.gen(function* () {
+    const { audit, keptAuditId, keptLoginId } = yield* seedLogs()
+    const db = drizzle({ client: harness.pg })
+    yield* Effect.promise(() =>
+      db.insert(params).values({
+        key: 'sys.audit_log_retention_days',
+        name: '审计日志保留天数',
+        value: '7',
+        valueType: 'string',
+      }),
+    )
+    const warnings: unknown[] = []
+    const logger = Logger.make(({ message, logLevel }) => {
+      if (logLevel === 'Warn') {
+        warnings.push(message)
+      }
+    })
+    const result = yield* cleanupExpiredLogs().pipe(Effect.provide(Logger.layer([logger])))
+    assert.deepEqual(warnings, [
+      ['日志保留天数配置无效，已跳过该表清理', { category: 'audit-logs' }],
+    ])
+    assert.include(result, {
+      auditRetentionDays: null,
+      auditArchivedCount: 0,
+      loginArchivedCount: 1,
+    })
+    yield* assertRemaining([audit.id, keptAuditId], [keptLoginId])
+  }).pipe(
+    Effect.provide(harness.dbLayer),
+    Effect.provide(LogArchiveService.layerS3.pipe(Layer.provide(StorageService.layerStub()))),
+  ),
+)
+
 it.effect('外部归档失败时透传错误，两类日志均保留', () => {
   const failure = appError('INTERNAL_SERVER_ERROR', undefined, { why: '归档存储不可用' })
   const adapter: LogArchiveAdapter = { name: '故障归档', archiveBatch: () => Effect.fail(failure) }
@@ -188,6 +277,107 @@ it.effect('关闭归档后直接删除过期日志，归档计数与位置为空
     })
     yield* assertRemaining([keptAuditId], [keptLoginId])
   }).pipe(Effect.provide(Layer.merge(harness.dbLayer, LogArchiveService.layerDisabled))),
+)
+
+it.effect('归档保留关联执行单 ID，在线清理保护仍处于更长 AI 保留期的证据', () =>
+  Effect.gen(function* () {
+    const { audit, keptAuditId, keptLoginId } = yield* seedLogs()
+    const activeAuditId = randomUUID()
+    const ownerId = randomUUID()
+    const activeConversationId = randomUUID()
+    const expiredConversationId = randomUUID()
+    const activeExecutionId = randomUUID()
+    const archivedExecutionIds = [randomUUID(), randomUUID()].sort()
+    const now = yield* currentInstant
+    const aiCutoff = now.subtract({ hours: 180 * 24 })
+    const db = drizzle({ client: harness.pg })
+    yield* Effect.promise(async () => {
+      await db.insert(params).values({
+        key: 'sys.ai_conversation_retention_days',
+        name: 'AI 会话保留天数',
+        value: '180',
+        valueType: 'number',
+      })
+      await db.insert(users).values({ id: ownerId, name: 'AI 测试用户' })
+      await db.insert(auditLogs).values({ ...audit, id: activeAuditId })
+      const conversation = {
+        userId: ownerId,
+        title: '测试',
+        modelId: 'test',
+        egressPolicyId: 'test',
+      }
+      await db.insert(aiConversations).values([
+        { ...conversation, id: activeConversationId, createdAt: aiCutoff },
+        {
+          ...conversation,
+          id: expiredConversationId,
+          createdAt: aiCutoff.subtract({ seconds: 1 }),
+        },
+      ])
+      const execution = {
+        actorId: ownerId,
+        toolName: '测试工具',
+        riskTier: 'write',
+        requiredPermission: 'role:write',
+        argsJson: {},
+        approvalStatus: 'approved',
+        executionStatus: 'succeeded',
+        traceId: 'trace-ai',
+      } as const
+      await db.insert(aiToolExecutions).values([
+        {
+          ...execution,
+          id: activeExecutionId,
+          conversationId: activeConversationId,
+          toolCallId: 'active',
+        },
+        ...archivedExecutionIds.map((id) => ({
+          ...execution,
+          id,
+          conversationId: expiredConversationId,
+          toolCallId: id,
+        })),
+      ])
+      await db
+        .insert(aiToolExecutionAuditLogs)
+        .values([
+          { executionId: activeExecutionId, auditLogId: activeAuditId },
+          ...archivedExecutionIds.map((executionId) => ({ executionId, auditLogId: audit.id })),
+        ])
+    })
+
+    const result = yield* cleanupExpiredLogs()
+    assert.strictEqual(result.auditDeletedCount, 1)
+    const [location] = result.archivedLocations
+    assert.isDefined(location)
+    const archive = yield* readArchive(location)
+    assert.lengthOf(archive, 1)
+    assert.deepInclude(archive[0], { eventId: audit.id, aiExecutionIds: archivedExecutionIds })
+    assert.strictEqual(
+      (yield* cleanupExpiredLogs().pipe(Effect.provide(LogArchiveService.layerDisabled)))
+        .auditDeletedCount,
+      0,
+    )
+    yield* assertRemaining([keptAuditId, activeAuditId], [keptLoginId])
+    assert.deepEqual(
+      yield* Effect.promise(() =>
+        db
+          .select({
+            executionId: aiToolExecutionAuditLogs.executionId,
+            auditLogId: aiToolExecutionAuditLogs.auditLogId,
+          })
+          .from(aiToolExecutionAuditLogs),
+      ),
+      [{ executionId: activeExecutionId, auditLogId: activeAuditId }],
+    )
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        harness.dbLayer,
+        LogArchiveService.layerS3.pipe(Layer.provideMerge(StorageService.layerStub())),
+      ),
+    ),
+  ),
 )
 
 it.effect('归档期间新增的过期记录不在回执对应的批次中，两类日志均按原 ID 删除', () =>

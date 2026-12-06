@@ -98,6 +98,12 @@ const MODAL_STYLE_OPTIONS = [
   { value: 'frosted', label: m.settings_modal_style_frosted(), icon: Sparkles },
 ] as const
 
+const TABLE_DENSITY_OPTIONS = [
+  { value: 'compact', label: m.list_display_compact() },
+  { value: 'standard', label: m.list_display_standard() },
+  { value: 'comfortable', label: m.list_display_comfortable() },
+] as const
+
 const SURFACE_THEME_OPTIONS = [
   { value: 'light', label: m.settings_surface_light(), icon: Sun },
   { value: 'dark', label: m.settings_surface_dark(), icon: Moon },
@@ -258,6 +264,12 @@ export function SettingsModal() {
     defaultContentPadding,
     tableScrollMode,
     setTableScrollMode,
+    tableDensity,
+    setTableDensity,
+    pinTableActions,
+    setPinTableActions,
+    showTableAi,
+    setShowTableAi,
     tabBarStyle,
     setTabBarStyle,
     settingsModalStyle,
@@ -933,6 +945,32 @@ export function SettingsModal() {
                 ],
                 tables: [
                   {
+                    title: m.settings_table_density(),
+                    description: m.settings_table_density_description(),
+                    control: (
+                      <FrostedSegmented
+                        ariaLabel={m.settings_table_density()}
+                        options={TABLE_DENSITY_OPTIONS}
+                        value={tableDensity}
+                        onChange={setTableDensity}
+                      />
+                    ),
+                  },
+                  {
+                    title: m.settings_table_pin_actions(),
+                    description: m.settings_table_pin_actions_description(),
+                    control: (
+                      <Switch.Root
+                        aria-label={m.settings_table_pin_actions()}
+                        checked={pinTableActions}
+                        onCheckedChange={setPinTableActions}
+                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                      >
+                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
+                      </Switch.Root>
+                    ),
+                  },
+                  {
                     title: m.settings_scroll_mode(),
                     description: m.settings_scroll_description(),
                     keywords: m.settings_scroll_keywords(),
@@ -957,6 +995,20 @@ export function SettingsModal() {
                           onClick={() => setTableScrollMode('card')}
                         />
                       </div>
+                    ),
+                  },
+                  {
+                    title: m.settings_table_ai(),
+                    description: m.settings_table_ai_description(),
+                    control: (
+                      <Switch.Root
+                        aria-label={m.settings_table_ai()}
+                        checked={showTableAi}
+                        onCheckedChange={setShowTableAi}
+                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                      >
+                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
+                      </Switch.Root>
                     ),
                   },
                 ],

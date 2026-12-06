@@ -1,10 +1,17 @@
-import { and, eq, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { instantToDate } from '@verluma/db/columns'
-import { accounts, departments, sessions, users, toDomainUser } from '@verluma/db/schema'
+import {
+  accounts,
+  departments,
+  sessions,
+  users,
+  verifications,
+  toDomainUser,
+} from '@verluma/db/schema'
 
 /** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
 const CREDENTIAL_PROVIDER_ID = 'credential'
@@ -144,6 +151,19 @@ export const updateUserMustChangePasswordRepo = Effect.fnUntraced(function* (
       .returning({ id: users.id }),
   )
   return rows.length > 0
+})
+
+/** 登录挑战保存用户 ID，配对的尝试计数通过挑战标识关联。 */
+export const deletePendingTwoFactorChallengesRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  yield* db.use((d) => {
+    const owned = and(eq(verifications.value, userId), like(verifications.identifier, '2fa-%'))
+    const attempts = d
+      .select({ identifier: sql<string>`'2fa-attempts-' || ${verifications.identifier}` })
+      .from(verifications)
+      .where(owned)
+    return d.delete(verifications).where(or(owned, inArray(verifications.identifier, attempts)))
+  })
 })
 
 /**

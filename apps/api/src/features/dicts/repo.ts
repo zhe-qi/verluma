@@ -80,6 +80,22 @@ export const findDictTypeByIdRepo = Effect.fnUntraced(function* (id: string) {
   return rows[0] ?? null
 })
 
+/**
+ * 写路径按主键读取未删除字典类型并加 `FOR NO KEY UPDATE` 行锁，
+ * 串行化并发更新/软删除以保证审计前值链连续；同时保持 `dictTypes` 在先的全局锁序避免死锁。
+ */
+export const findDictTypeForWriteRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select()
+      .from(dictTypes)
+      .where(and(eq(dictTypes.id, id), isNull(dictTypes.deletedAt)))
+      .for('no key update'),
+  )
+  return row ?? null
+})
+
 export const lockActiveDictTypeRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
   const [row] = yield* db.use((d) =>

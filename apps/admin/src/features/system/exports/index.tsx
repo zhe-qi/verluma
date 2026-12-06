@@ -57,7 +57,7 @@ function CenterTabBar({
     <div
       role="tablist"
       aria-label={m.exports_tablist_label()}
-      className="border-border bg-muted/40 inline-flex items-center gap-1 rounded-lg border p-0.5"
+      className="border-border bg-muted/40 inline-flex h-9 gap-1 rounded-lg border p-0.5"
     >
       {tabs.map((tab) => {
         const isActive = activeTab === tab
@@ -69,7 +69,7 @@ function CenterTabBar({
             aria-selected={isActive}
             onClick={() => onChange(tab)}
             className={cn(
-              'focus-visible:border-ring focus-visible:ring-ring/50 inline-flex h-7 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-3',
+              'focus-visible:border-ring focus-visible:ring-ring/50 inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-3',
               isActive
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',

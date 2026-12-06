@@ -93,6 +93,8 @@ export const USER_IMPORT_EXAMPLE_ROW = [
 ] as const
 
 /** 单次导入允许处理的最大数据行数（防止长事务与超大文件拖垮 Worker） */
+export const IMPORT_SOURCE_TICKET_TTL_MINUTES = 15
+
 export const IMPORT_MAX_ROWS = 2_000
 
 /** 模板中初始密码所在列索引（生成错误报告时需清空以保护敏感凭据） */

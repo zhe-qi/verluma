@@ -1,3 +1,4 @@
+import { scryptSync } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
@@ -13,6 +14,21 @@ import { dateToInstant, instantToDate } from './columns.ts'
 import { commentDescriptors } from './comments.ts'
 import * as schema from './schema/index.ts'
 import { assertDemoSeedCliAllowed, seedDatabase, SEED_IDS } from './seed.ts'
+
+/** 按 Better Auth scrypt 参数校验 `salt:derivedKey` 格式的密码哈希是否匹配明文 */
+function verifyScryptPassword(password: string, storedHash: string): boolean {
+  const [salt, derivedKey] = storedHash.split(':')
+  if (salt === undefined || derivedKey === undefined) {
+    return false
+  }
+  const candidate = scryptSync(password.normalize('NFKC'), salt, 64, {
+    N: 16384,
+    r: 16,
+    p: 1,
+    maxmem: 128 * 16384 * 16 * 2,
+  })
+  return candidate.toString('hex') === derivedKey
+}
 
 describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS 测试）', () => {
   const realMigrationsDir = resolve(dirname(import.meta.filename), '..', 'migrations')
@@ -255,14 +271,15 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       await migrate(db, { migrationsFolder: realMigrationsDir })
 
       const newIndexes = await pg.query<{ indexname: string }>(
-        `SELECT indexname FROM pg_indexes WHERE indexname IN ('import_jobs_error_resource_id_idx', 'login_logs_username_created_idx', 'login_logs_ip_address_created_idx', 'notices_status_pinned_published_idx', 'user_notifications_recipient_read_created_idx')`,
+        `SELECT indexname FROM pg_indexes WHERE indexname IN ('import_jobs_error_resource_id_idx', 'login_logs_username_created_idx', 'login_logs_ip_address_created_idx', 'notices_status_pinned_published_idx', 'user_notifications_recipient_created_idx', 'user_notifications_recipient_unread_idx')`,
       )
       expect(newIndexes.rows.map((row) => row.indexname).toSorted()).toEqual([
         'import_jobs_error_resource_id_idx',
         'login_logs_ip_address_created_idx',
         'login_logs_username_created_idx',
         'notices_status_pinned_published_idx',
-        'user_notifications_recipient_read_created_idx',
+        'user_notifications_recipient_created_idx',
+        'user_notifications_recipient_unread_idx',
       ])
 
       // 种子幂等纠正：旧库 SELF_ONLY sortOrder=4 会与 CUSTOM 冲突，重跑种子后应回到 5
@@ -284,6 +301,210 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .map((item) => item.sortOrder)
         .toSorted((a, b) => a - b)
       expect(dataScopeSortOrders).toEqual([1, 2, 3, 4, 5])
+    } finally {
+      await pg.close()
+    }
+  })
+
+  it('Schema 加固迁移落地 2FA 唯一性、passkey uint32 上界、DBSC 一致性与存储删除队列约束', async () => {
+    const pg = new PGlite()
+    try {
+      const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
+      await seedDatabase(db)
+
+      // 1. two_factor 单用户唯一：第二条记录必须被唯一索引拒绝
+      const twoFactorIndex = await pg.query<{ indexdef: string }>(
+        `SELECT indexdef FROM pg_indexes WHERE indexname = 'two_factor_user_id_uq'`,
+      )
+      expect(twoFactorIndex.rows[0]?.indexdef).toContain('UNIQUE')
+      await pg.query(
+        `INSERT INTO "two_factor" ("secret", "backup_codes", "user_id") VALUES ('totp-secret-1', '[]', $1)`,
+        [SEED_IDS.userSuperAdmin],
+      )
+      await expect(
+        pg.query(
+          `INSERT INTO "two_factor" ("secret", "backup_codes", "user_id") VALUES ('totp-secret-2', '[]', $1)`,
+          [SEED_IDS.userSuperAdmin],
+        ),
+      ).rejects.toThrow(/two_factor_user_id_uq/)
+
+      // 2. passkey.counter 升级为 bigint + uint32 上界：接受高半区值，拒绝越界与负数
+      const [highCounterPasskey] = await db
+        .insert(schema.passkeys)
+        .values({
+          publicKey: 'p256-public-key-high',
+          userId: SEED_IDS.userSuperAdmin,
+          credentialID: 'credential-high-counter',
+          counter: 3_000_000_000,
+          deviceType: 'singleDevice',
+          backedUp: false,
+        })
+        .returning()
+      expect(highCounterPasskey?.counter).toBe(3_000_000_000)
+      await expect(
+        pg.query(
+          `INSERT INTO "passkey" ("public_key", "user_id", "credential_id", "counter", "device_type", "backed_up") VALUES ('pk-out-of-range', $1, 'credential-out-of-range', 4294967296, 'singleDevice', false)`,
+          [SEED_IDS.userSuperAdmin],
+        ),
+      ).rejects.toThrow(/passkey_counter_non_negative/)
+      await expect(
+        pg.query(
+          `INSERT INTO "passkey" ("public_key", "user_id", "credential_id", "counter", "device_type", "backed_up") VALUES ('pk-negative', $1, 'credential-negative', -1, 'singleDevice', false)`,
+          [SEED_IDS.userSuperAdmin],
+        ),
+      ).rejects.toThrow(/passkey_counter_non_negative/)
+
+      // 3. session_dbsc_binding_consistent：device_bound=true 时公钥与刷新槽位必须同时存在
+      await expect(
+        pg.query(
+          `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_public_key") VALUES (now() + interval '1 day', 'dbsc-token-pk-only', $1, true, 'dbsc-public-key')`,
+          [SEED_IDS.userSuperAdmin],
+        ),
+      ).rejects.toThrow(/session_dbsc_binding_consistent/)
+      await expect(
+        pg.query(
+          `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_refresh_slot") VALUES (now() + interval '1 day', 'dbsc-token-slot-only', $1, true, 1)`,
+          [SEED_IDS.userSuperAdmin],
+        ),
+      ).rejects.toThrow(/session_dbsc_binding_consistent/)
+      // 两项齐备时允许写入，且 device_bound=false 不受约束限制
+      await pg.query(
+        `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_public_key", "device_refresh_slot") VALUES (now() + interval '1 day', 'dbsc-token-complete', $1, true, 'dbsc-public-key', 1)`,
+        [SEED_IDS.userSuperAdmin],
+      )
+      await db.insert(schema.sessions).values({
+        expiresAt: instantToDate(Temporal.Instant.from('2027-01-01T00:00:00Z')),
+        token: 'dbsc-token-unbound',
+        userId: SEED_IDS.userSuperAdmin,
+      })
+
+      // 4. storage_delete_queue：唯一对象键 + set_updated_at 触发器
+      const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
+      const [queued] = await db
+        .insert(schema.storageDeleteQueue)
+        .values({
+          objectKey: 'uploads/2026/11/orphan.bin',
+          reason: 'resource_deleted',
+          createdAt: fixed,
+          updatedAt: fixed,
+        })
+        .returning()
+      expect(queued?.attempts).toBe(0)
+      await expect(
+        pg.query(
+          `INSERT INTO "storage_delete_queue" ("object_key", "reason", "attempts") VALUES ('uploads/2026/11/orphan.bin', 'duplicate', 0)`,
+        ),
+      ).rejects.toThrow(/storage_delete_queue_object_key_uq/)
+      await db
+        .update(schema.storageDeleteQueue)
+        .set({ attempts: 1, lastError: 'S3 AccessDenied' })
+        .where(eq(schema.storageDeleteQueue.id, queued!.id))
+      const [requeued] = await db
+        .select()
+        .from(schema.storageDeleteQueue)
+        .where(eq(schema.storageDeleteQueue.id, queued!.id))
+      expect(requeued?.updatedAt.equals(fixed)).toBe(false)
+      expect(requeued?.attempts).toBe(1)
+    } finally {
+      await pg.close()
+    }
+  })
+
+  it('seedDatabase 支持拆分基础系统数据与演示账号，并可显式轮换超管密码', async () => {
+    const pg = new PGlite()
+    try {
+      const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
+
+      // 1. includeDemoAccounts=false 且未提供密码：仅落地基础系统数据，零账号、零凭据
+      await seedDatabase(db, { includeDemoAccounts: false })
+      expect(await db.select().from(schema.departments)).toHaveLength(11)
+      expect(await db.select().from(schema.roles)).toHaveLength(3)
+      expect(await db.select().from(schema.dictTypes)).toHaveLength(2)
+      expect(await db.select().from(schema.users)).toHaveLength(0)
+      expect(await db.select().from(schema.accounts)).toHaveLength(0)
+      expect(await db.select().from(schema.userRoles)).toHaveLength(0)
+
+      // 1b. 默认审计保留期与 AI 会话保留期对齐 180 天
+      const [retentionParam] = await db
+        .select()
+        .from(schema.params)
+        .where(eq(schema.params.key, 'sys.audit_log_retention_days'))
+      expect(retentionParam?.value).toBe('180')
+
+      // 1c. 开启轮换却未提供密码：必须 fail-closed 拒绝
+      await expect(
+        seedDatabase(db, { includeDemoAccounts: false, rotateSuperAdminPassword: true }),
+      ).rejects.toThrow(/superAdminPassword/)
+
+      // 2. 显式提供密码：只创建超管账号与凭据，仍不创建 member
+      await seedDatabase(db, {
+        includeDemoAccounts: false,
+        superAdminPassword: 'Initial!SuperAdmin-2026',
+      })
+      const usersAfterAdmin = await db.select().from(schema.users)
+      expect(usersAfterAdmin.map((user) => user.username)).toEqual(['admin'])
+      expect(usersAfterAdmin[0]?.mustChangePassword).toBe(false)
+      const accountsAfterAdmin = await db.select().from(schema.accounts)
+      expect(accountsAfterAdmin).toHaveLength(1)
+      expect(accountsAfterAdmin[0]?.userId).toBe(SEED_IDS.userSuperAdmin)
+      expect(accountsAfterAdmin[0]?.providerId).toBe('credential')
+      const initialHash = accountsAfterAdmin[0]?.password
+      expect(initialHash).toBeDefined()
+      expect(verifyScryptPassword('Initial!SuperAdmin-2026', initialHash!)).toBe(true)
+
+      // 3. 未开启轮换：重复执行不得覆写既有超管凭据
+      await seedDatabase(db, {
+        includeDemoAccounts: false,
+        superAdminPassword: 'Ignored!SuperAdmin-2026',
+      })
+      const [unrotatedAccount] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.userId, SEED_IDS.userSuperAdmin))
+      expect(unrotatedAccount?.password).toBe(initialHash)
+      const [adminBeforeRotate] = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
+      expect(adminBeforeRotate?.mustChangePassword).toBe(false)
+
+      // 4. rotateSuperAdminPassword=true：覆写哈希并强制下次登录改密
+      await seedDatabase(db, {
+        includeDemoAccounts: false,
+        superAdminPassword: 'Rotated!SuperAdmin-2026',
+        rotateSuperAdminPassword: true,
+      })
+      const [rotatedAccount] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.userId, SEED_IDS.userSuperAdmin))
+      expect(rotatedAccount?.password).not.toBe(initialHash)
+      expect(verifyScryptPassword('Rotated!SuperAdmin-2026', rotatedAccount!.password!)).toBe(true)
+      expect(verifyScryptPassword('Initial!SuperAdmin-2026', rotatedAccount!.password!)).toBe(false)
+      const [adminAfterRotate] = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
+      expect(adminAfterRotate?.mustChangePassword).toBe(true)
+
+      // 轮换后仍不得顺手创建 member 演示账号
+      const memberRows = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, SEED_IDS.userMember))
+      expect(memberRows).toHaveLength(0)
+      expect(await db.select().from(schema.accounts)).toHaveLength(1)
+
+      // 5. 默认行为保持不变：includeDemoAccounts 默认 true 时仍创建 admin 与 member
+      await seedDatabase(db)
+      const members = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, SEED_IDS.userMember))
+      expect(members).toHaveLength(1)
+      expect(await db.select().from(schema.accounts)).toHaveLength(2)
     } finally {
       await pg.close()
     }

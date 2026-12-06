@@ -5,8 +5,9 @@ import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { RedisService } from '#infra/redis.layer'
-import { WebhookService } from '#infra/webhook.layer'
-import { appError } from '#shared/errors'
+import { cleanupExpiredWebhookEvents, WebhookService } from '#infra/webhook.layer'
+import { currentInstant } from '#shared/current-instant'
+import { appError, type AppError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import {
@@ -30,7 +31,55 @@ import {
   toWebhookEventDetail,
   toWebhookEventSummary,
 } from './logic.ts'
-import { findWebhookEventByIdRepo, listWebhookEventsRepo } from './repo.ts'
+import {
+  deleteExpiredJobsBatchRepo,
+  deleteExpiredRowsBatchRepo,
+  findWebhookEventByIdRepo,
+  listWebhookEventsRepo,
+} from './repo.ts'
+
+const CLEANUP_BATCH_LIMIT = 500
+const CLEANUP_MAX_BATCHES = 20
+const JOB_AND_NOTIFICATION_RETENTION_HOURS = 90 * 24
+
+const drainExpired = Effect.fnUntraced(function* <R>(
+  deleteBatch: (limit: number) => Effect.Effect<number, AppError, R>,
+) {
+  let total = 0
+  for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch += 1) {
+    const deleted = yield* deleteBatch(CLEANUP_BATCH_LIMIT)
+    total += deleted
+    if (deleted < CLEANUP_BATCH_LIMIT) {
+      break
+    }
+  }
+  return total
+})
+
+/** 分批释放过期记录和任务产物，每个批次独立提交。 */
+export const cleanupExpiredOpsRecords = Effect.fn('ops.cleanupExpiredRecords')(function* () {
+  const now = yield* currentInstant
+  const cutoff = now.subtract({ hours: JOB_AND_NOTIFICATION_RETENTION_HOURS })
+  return {
+    idempotencyKeys: yield* drainExpired((limit) =>
+      deleteExpiredRowsBatchRepo('idempotencyKeys', now, limit),
+    ),
+    sessions: yield* drainExpired((limit) => deleteExpiredRowsBatchRepo('sessions', now, limit)),
+    verifications: yield* drainExpired((limit) =>
+      deleteExpiredRowsBatchRepo('verifications', now, limit),
+    ),
+    webhookEvents: yield* drainExpired((limit) => cleanupExpiredWebhookEvents(now, limit)),
+    notifications: yield* drainExpired((limit) =>
+      deleteExpiredRowsBatchRepo('notifications', cutoff, limit),
+    ),
+    exportJobs: yield* drainExpired((limit) =>
+      deleteExpiredJobsBatchRepo('exports', cutoff, now, limit),
+    ),
+    importJobs: yield* drainExpired((limit) =>
+      deleteExpiredJobsBatchRepo('imports', cutoff, now, limit),
+    ),
+  }
+})
 
 /**
  * Event Loop 延迟直方图全局单例：模块导入时不产生副作用，

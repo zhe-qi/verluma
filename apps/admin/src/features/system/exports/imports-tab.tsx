@@ -282,6 +282,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
             <Can permission="import:create">
               <Button
                 variant="outline"
+                size="lg"
                 disabled={templateMutation.isPending}
                 onClick={() => templateMutation.mutate('xlsx')}
               >
@@ -290,18 +291,19 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
               </Button>
               <Button
                 variant="outline"
+                size="lg"
                 disabled={templateMutation.isPending}
                 onClick={() => templateMutation.mutate('csv')}
               >
                 <FileDown className="size-4" />
                 {m.imports_download_csv()}
               </Button>
-              <Button onClick={() => setDialogOpen(true)}>
+              <Button size="lg" onClick={() => setDialogOpen(true)}>
                 <Upload className="size-4" />
                 {m.imports_create()}
               </Button>
             </Can>
-            <Button variant="outline" size="icon" onClick={() => void listQuery.refetch()}>
+            <Button variant="outline" size="icon-lg" onClick={() => void listQuery.refetch()}>
               <RefreshCw className="size-4" />
             </Button>
           </div>

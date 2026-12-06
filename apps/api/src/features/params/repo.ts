@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { LOG_RETENTION_KEYS } from '#shared/log-retention'
 import { outcome } from '#shared/outcome'
 import {
   keywordFilter,
@@ -27,8 +28,7 @@ import { type DecodedParamCursor } from './logic.ts'
 const REQUIRED_PRESET_PARAM_KEYS = [
   'sys.site_name',
   'sys.upload_max_mb',
-  'sys.audit_log_retention_days',
-  'sys.login_log_retention_days',
+  ...Object.values(LOG_RETENTION_KEYS),
   'sys.login_max_failures',
   'sys.login_lock_minutes',
 ]

@@ -20,7 +20,6 @@ interface RouteShellAction {
   readonly icon: LucideIcon
   readonly iconClassName?: string
   readonly variant?: 'default' | 'outline'
-  readonly size?: 'default' | 'sm' | 'icon'
   readonly permission?: Permission
   readonly canOverflow?: boolean
 }
@@ -102,7 +101,6 @@ const EXPORTS_TAB_SHELL: ListRouteShellConfig = {
       icon: RefreshCw,
       iconClassName: 'size-4',
       variant: 'outline',
-      size: 'icon',
     },
   ],
   columns: [
@@ -158,7 +156,6 @@ const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
       icon: RefreshCw,
       iconClassName: 'size-4',
       variant: 'outline',
-      size: 'icon',
     },
   ],
   columns: [
@@ -183,6 +180,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     tableView: 'users',
     responsiveToolbar: true,
     search: { placeholder: m.users_search_placeholder },
+    selects: [{ key: 'status', allLabel: m.users_all_status }],
     hasFilterPanel: true,
     actions: [
       // #region template:import-export
@@ -343,9 +341,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
         key: 'refresh',
         label: m.sessions_refresh,
         icon: RefreshCw,
-        iconClassName: 'size-3.5',
         variant: 'outline',
-        size: 'sm',
       },
     ],
     columns: [
@@ -420,16 +416,12 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
         key: 'refresh',
         label: m.webhooks_refresh,
         icon: RefreshCw,
-        iconClassName: 'size-3.5',
         variant: 'outline',
-        size: 'sm',
       },
       {
         key: 'reconcile',
         label: m.webhooks_reconcile,
         icon: ShieldCheck,
-        iconClassName: 'size-3.5',
-        size: 'sm',
         permission: 'ops:write',
       },
     ],

@@ -41,6 +41,7 @@ import {
   createRoleRepo,
   lockReferencedDepartments,
   findRoleMemberIdsRepo,
+  findRoleSystemFlagRepo,
   lockMemberTargetsRepo,
   findRoleByIdRepo,
   findTargetUsersForRoleRepo,
@@ -148,6 +149,24 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
   return yield* db.withTransaction(
     Effect.gen(function* () {
       const touchesAuthorization = hasProvidedField(input, ROLE_SYSTEM_LOCKED_FIELDS)
+      // `isSystem` 不可变：修改授权字段前先做轻量无锁检查，对缺失或系统内置角色提前早退，避免先锁全量成员行
+      if (touchesAuthorization) {
+        const probe = yield* findRoleSystemFlagRepo(input.id)
+        if (!probe) {
+          return yield* appError('NOT_FOUND', { resource: '角色' })
+        }
+        if (probe.isSystem && !user.isSuperAdmin) {
+          return yield* appError(
+            'FORBIDDEN',
+            { action: 'role:write' },
+            { why: '非超级管理员禁止修改系统内置角色' },
+          )
+        }
+        yield* match(evaluateSystemRoleUpdate(probe.isSystem, input))
+          .with({ kind: 'allow' }, () => Effect.void)
+          .with({ kind: 'immutable_authz_fields' }, immutableRoleAuthorization)
+          .exhaustive()
+      }
       const lockedMembers = touchesAuthorization
         ? new Set(yield* findRoleMemberIdsRepo(input.id, true))
         : undefined
@@ -283,7 +302,7 @@ const loadManageableUsers = Effect.fnUntraced(function* (
         id: target.id,
         isSuperAdmin: target.isSuperAdmin,
         departmentId: target.departmentId,
-        roles: target.roles,
+        roles: target.authorityRoles,
       },
       'role:write',
     )
@@ -419,7 +438,19 @@ export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
           { why: '禁止移除当前操作者自身所属角色' },
         )
       }
-      yield* loadManageableUsers(actor, userIds)
+      const targets = yield* loadManageableUsers(actor, userIds)
+      for (const target of targets) {
+        yield* assertCanGrantRole(
+          actor,
+          {
+            dataScope: role.role.dataScope,
+            permissions: role.role.permissions,
+            customDepartmentIds: role.customDepartmentIds,
+            targetDepartmentId: target.departmentId,
+          },
+          'role:write',
+        )
+      }
       const changedIds = yield* removeRoleMembersRepo(input.id, userIds)
       yield* audit.record('role', {
         action: 'role:remove-members',

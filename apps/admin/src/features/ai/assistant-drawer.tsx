@@ -30,6 +30,7 @@ function useDesktop() {
 export function AiAssistantDrawer() {
   const user = useAuthStore((state) => state.auth.user)
   const open = useAiAssistantStore((state) => state.open)
+  const tableTarget = useAiAssistantStore((state) => state.tableTarget)
   const threadKey = useAiAssistantStore((state) => state.threadKey)
   const historyId = useAiAssistantStore((state) => state.historyId)
   const desktop = useDesktop()
@@ -49,7 +50,7 @@ export function AiAssistantDrawer() {
   return (
     <Suspense
       fallback={
-        <DrawerSurface desktop={desktop} open={open}>
+        <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
           <p role="status" className="text-muted-foreground px-4 py-3 text-sm">
             {m.common_loading()}
           </p>
@@ -62,6 +63,7 @@ export function AiAssistantDrawer() {
         historyId={historyId}
         open={open}
         desktop={desktop}
+        tableTarget={tableTarget}
       />
     </Suspense>
   )

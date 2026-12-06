@@ -1465,6 +1465,80 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.effect('审计只读流水按当前业务读权、数据范围与脱敏策略重裁参数与结果', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const { id } = yield* conversation()
+          const row = yield* execution({
+            conversationId: id,
+            toolCallId: 'read-audit',
+            toolName: 'getUserDetail',
+            riskTier: 'read',
+            requiredPermission: 'user:read',
+            scopeSnapshot: { kind: 'ALL' },
+            argsJson: { id: userMember, username: 'audit-args-sentinel' },
+            resultSummary: { name: '研发成员', status: 'active' },
+            snapshotJson: snapshot({ requiredReadPermissions: ['user:read'] }),
+          })
+          const legacy = yield* execution({
+            conversationId: id,
+            toolCallId: 'read-legacy',
+            toolName: 'getUserDetail',
+            riskTier: 'read',
+            requiredPermission: 'user:read',
+            argsJson: { id: userMember },
+            resultSummary: { status: 'active' },
+          })
+          const listing = listAuditToolExecutions(
+            ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id }),
+          )
+          const withPermissions = (permissions: Permission[]) => ({
+            ...member,
+            roles: [{ id: roleMember, code: 'member', permissions }],
+          })
+          const denied = yield* asActor(listing, withPermissions(['ai:audit:read']))
+          expect(denied.items).toMatchObject(
+            expect.arrayContaining([
+              expect.objectContaining({ id: row.id, argsJson: null, resultSummary: null }),
+            ]),
+          )
+          expect(JSON.stringify(denied)).not.toContain('audit-args-sentinel')
+          const reader = withPermissions(['ai:audit:read', 'user:read'])
+          const visible = yield* asActor(listing, reader)
+          expect(visible.items).toMatchObject(
+            expect.arrayContaining([
+              expect.objectContaining({
+                id: row.id,
+                argsJson: { id: userMember, username: 'audit-args-sentinel' },
+                resultSummary: { name: '研发成员', status: 'active' },
+              }),
+            ]),
+          )
+          // 旧流水缺少范围快照：非超管一律隐藏载荷。
+          expect(visible.items.find((item) => 'id' in item && item.id === legacy.id)).toMatchObject(
+            { argsJson: null, resultSummary: null },
+          )
+          const tightened = yield* asActor(listing, reader).pipe(
+            Effect.provideService(EnvService, { ...env, aiRedactFields: ['name', 'username'] }),
+          )
+          expect(tightened.items.find((item) => 'id' in item && item.id === row.id)).toMatchObject({
+            argsJson: { id: userMember },
+            resultSummary: { status: 'active' },
+          })
+          expect(JSON.stringify(tightened)).not.toContain('研发成员')
+          expect(JSON.stringify(tightened)).not.toContain('audit-args-sentinel')
+          const narrowed = yield* asActor(listing, { ...reader, dataScope: 'DEPT_ONLY' as const })
+          expect(narrowed.items.find((item) => 'id' in item && item.id === row.id)).toMatchObject({
+            visibility: 'visible',
+            argsJson: null,
+            resultSummary: null,
+          })
+        }),
+      )
+      .pipe(Effect.provide(services())),
+  )
+
   it.effect('目录解析只在可见记录内判定唯一与歧义，四种聚合使用授权范围和独立统计单位', () =>
     harness
       .runInRollbackTx(() =>

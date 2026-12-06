@@ -9,7 +9,13 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { params } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
-import { getPublicStartupParams, listPublicParams, removeParam, updateParam } from './service.ts'
+import {
+  createParam,
+  getPublicStartupParams,
+  listPublicParams,
+  removeParam,
+  updateParam,
+} from './service.ts'
 
 const actor: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
@@ -32,6 +38,35 @@ describe('系统参数 PATCH 行锁回归', () => {
   afterAll(async () => {
     await harness.close()
   })
+
+  it.effect('两类日志保留参数创建和更新均拒绝非法天数与类型', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          for (const key of ['sys.audit_log_retention_days', 'sys.login_log_retention_days']) {
+            const input = {
+              key,
+              name: '保留天数',
+              isPublic: false,
+              isReadonly: false,
+              valueType: 'number',
+            } as const
+            for (const value of ['365.0', '1e3', '0', '6', '3651']) {
+              const error = yield* Effect.flip(createParam({ ...input, value }))
+              assert.include(error, { code: 'INVALID_PARAM_VALUE', status: 422 })
+            }
+            const param = yield* createParam({ ...input, value: '365' })
+            const error = yield* Effect.flip(updateParam({ id: param.id, valueType: 'string' }))
+            assert.include(error, { code: 'INVALID_PARAM_VALUE', status: 422 })
+          }
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(AuditService.layerStub()),
+      ),
+  )
 
   it.effect('启动接口只公开有效站名，保存后立即读取新值', () =>
     harness

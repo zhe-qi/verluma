@@ -31,7 +31,13 @@ import {
   finishFailedExportAttemptRepo,
   failStuckRunningExportJobsRepo,
 } from './repo.ts'
-import { createExportJob, executeExportCsvJob, presignExportDownload } from './service.ts'
+import {
+  createExportJob,
+  executeExportCsvJob,
+  getA2aExportJob,
+  listA2aExportJobs,
+  presignExportDownload,
+} from './service.ts'
 import { createTasks } from './tasks.ts'
 
 interface SseHarness {
@@ -138,6 +144,32 @@ describe('exports 服务失败路径回归', () => {
     )
     return { inbox, sse }
   }
+
+  effectIt.effect('A2A 列表及详情以来源列为准，兼容旧筛选字段', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const [admin, a2a] = yield* db.use((d) =>
+        d
+          .insert(exportJobs)
+          .values([
+            { ownerId: adminActor.id, jobType: 'dicts', source: 'admin', filters: { __a2a: true } },
+            { ownerId: adminActor.id, jobType: 'dicts', source: 'a2a', filters: null },
+          ])
+          .returning({ id: exportJobs.id }),
+      )
+      const denied = yield* Effect.flip(getA2aExportJob(admin!.id))
+      assert.strictEqual(denied.status, 404)
+      const visible = yield* getA2aExportJob(a2a!.id)
+      assert.strictEqual(visible.id, a2a!.id)
+      const adminPage = yield* listA2aExportJobs({ limit: 1, id: admin!.id }, false)
+      assert.isEmpty(adminPage.items)
+      const a2aPage = yield* listA2aExportJobs({ limit: 1, id: a2a!.id }, false)
+      assert.deepEqual(
+        a2aPage.items.map(({ job }) => job.id),
+        [a2a!.id],
+      )
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
 
   effectIt.effect('worker 拒绝已撤销 export:create 的任务，已生成文件也复核当前范围', () =>
     harness
@@ -395,6 +427,8 @@ describe('exports 服务失败路径回归', () => {
               d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
             )
             expect(row?.resourceId).not.toBeNull()
+            expect(row?.source).toBe('admin')
+            expect(row?.scopeEnforced).toBe(true)
 
             const [resource] = yield* db.use((d) =>
               d.select().from(resources).where(eq(resources.id, row!.resourceId!)),
@@ -411,6 +445,8 @@ describe('exports 服务失败路径回归', () => {
             expect(parsed.headers).toEqual(['编码', '名称', '状态', '排序号', '创建时间'])
             expect(parsed.rows).toHaveLength(result.rowCount)
             const checksumSha256 = createHash('sha256').update(uploaded!).digest('hex')
+            expect(resource?.purpose).toBe('export_artifact')
+            expect(resource?.versionId).toBeTruthy()
             expect(resource?.checksumSha256).toBe(checksumSha256)
 
             const completion = audits.find((entry) => entry.action === 'export:complete')

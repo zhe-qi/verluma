@@ -235,14 +235,45 @@ export type WebhookEventSummaryRow = WithInstant<WebhookEventSummary, 'receivedA
 /** Webhook 事件详情读模型行：契约 DTO 的时间字段替换为 `Temporal.Instant`。 */
 export type WebhookEventDetailRow = WithInstant<WebhookEventDetail, 'receivedAt' | 'processedAt'>
 
-/** 纯函数核心：Webhook 事件行 → 列表摘要 DTO（白名单投影 + 时间转 ISO）。 */
-export const toWebhookEventSummary = createRowMapper(WebhookEventSummarySchema, [
+const SAFE_WEBHOOK_ERROR_MESSAGES = new Set([
+  'Webhook 处理超时，已达到自动重试上限',
+  'Webhook 处理超时，等待重试',
+  'Webhook 业务处理失败，请查看服务端日志',
+])
+const SAFE_WEBHOOK_CODE_PATTERN = /^\[[A-Z0-9_]+\] 业务处理失败$/
+
+/** 读端兜底脱敏：仅透传已知安全错误摘要与超时标记，拦截历史遗留原始堆栈或诊断原文。 */
+function sanitizeWebhookDisplayError(lastError: string | null): string | null {
+  if (lastError === null) {
+    return null
+  }
+  if (SAFE_WEBHOOK_ERROR_MESSAGES.has(lastError) || SAFE_WEBHOOK_CODE_PATTERN.test(lastError)) {
+    return lastError
+  }
+  return 'Webhook 业务处理失败，请查看服务端日志'
+}
+
+const mapWebhookEventSummary = createRowMapper(WebhookEventSummarySchema, [
+  'receivedAt',
+  'processedAt',
+])
+const mapWebhookEventDetail = createRowMapper(WebhookEventDetailSchema, [
   'receivedAt',
   'processedAt',
 ])
 
-/** 纯函数核心：Webhook 事件行 → 详情 DTO（白名单投影 + 时间转 ISO）。 */
-export const toWebhookEventDetail = createRowMapper(WebhookEventDetailSchema, [
-  'receivedAt',
-  'processedAt',
-])
+/** 纯函数核心：Webhook 事件行 → 列表摘要 DTO（白名单投影 + 读端安全脱敏 + 时间转 ISO）。 */
+export function toWebhookEventSummary(row: WebhookEventSummaryRow): WebhookEventSummary {
+  return mapWebhookEventSummary({
+    ...row,
+    lastError: sanitizeWebhookDisplayError(row.lastError),
+  })
+}
+
+/** 纯函数核心：Webhook 事件行 → 详情 DTO（白名单投影 + 读端安全脱敏 + 时间转 ISO）。 */
+export function toWebhookEventDetail(row: WebhookEventDetailRow): WebhookEventDetail {
+  return mapWebhookEventDetail({
+    ...row,
+    lastError: sanitizeWebhookDisplayError(row.lastError),
+  })
+}

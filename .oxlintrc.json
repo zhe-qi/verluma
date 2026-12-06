@@ -104,6 +104,10 @@
     "verluma/no-discriminant-if-chain": "error",
     "verluma/prefer-row-mapper": "error",
     "verluma/no-default-focus": "error",
+    "verluma/no-broad-error-status-assert": "error",
+    "verluma/require-s3-checksum-policy": "error",
+    "verluma/require-spreadsheet-limits": "error",
+    "verluma/no-raw-cors-origin": "error",
     "no-restricted-imports": [
       "error",
       {
@@ -244,7 +248,8 @@
         "**/testing/**/*.ts"
       ],
       "rules": {
-        "verluma/no-hardcoded-timestamp": "off"
+        "verluma/no-hardcoded-timestamp": "off",
+        "verluma/require-spreadsheet-limits": "off"
       }
     }
   ]

@@ -1,3 +1,4 @@
+import { evaluateUserPermission } from '@/components/can'
 import { Main } from '@/components/layout/main'
 import { ListTableDisplayControl } from '@/components/shells/list-table-display'
 import {
@@ -22,12 +23,31 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useLayout } from '@/context/layout-provider'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
-import { type TableDensity } from '@/lib/table-display'
+import { DEFAULT_PIN_TABLE_ACTIONS, type TableDensity } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { useAuthStore } from '@/stores/auth-store'
 import { type UseQueryResult } from '@tanstack/react-query'
-import { AlertCircle, ChevronDownIcon, Inbox, ListFilter, RefreshCw, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import {
+  AlertCircle,
+  ChevronDownIcon,
+  Inbox,
+  ListFilter,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 
 import { type OffsetPaginationMeta } from '@verluma/contract/pagination'
 
@@ -54,12 +74,14 @@ interface ListLoadingState {
   readonly isLoading: boolean
   readonly isCardScroll: boolean
   readonly tableDensity: TableDensity
+  readonly pinActions: boolean
 }
 
 const DEFAULT_LIST_LOADING_STATE: ListLoadingState = {
   isLoading: false,
   isCardScroll: false,
   tableDensity: 'standard',
+  pinActions: DEFAULT_PIN_TABLE_ACTIONS,
 }
 
 const ListLoadingContext = createContext<ListLoadingState>(DEFAULT_LIST_LOADING_STATE)
@@ -344,9 +366,45 @@ export function ListPageShell({
   pagination,
   children,
 }: ListPageShellProps) {
-  const { tableScrollMode } = useLayout()
+  const { tableScrollMode, pinTableActions, showTableAi } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
   const [filterPanelOpen, setFilterPanelOpen] = useState(false)
+  const user = useAuthStore((state) => state.auth.user)
+  const tableAssistantId = useId()
+  const tableAssistantHost = useRef<HTMLDivElement>(null)
+  const canShowTableAssistant =
+    Boolean(tableDisplay) && showTableAi && evaluateUserPermission(user, 'ai:use')
+  const isTableAssistantOpen = useAiAssistantStore(
+    (state) => state.tableTarget?.element.id === tableAssistantId,
+  )
+
+  useLayoutEffect(() => {
+    const host = tableAssistantHost.current
+    if (canShowTableAssistant && host) {
+      // 隐藏缓存标签页也会清理布局副作用，只关闭当前表格持有的面板。
+      return () => {
+        const store = useAiAssistantStore.getState()
+        if (store.tableTarget?.element === host) {
+          store.setOpen(false)
+        }
+      }
+    }
+  }, [canShowTableAssistant])
+
+  useLayoutEffect(() => {
+    const host = tableAssistantHost.current
+    const rows = host?.previousElementSibling
+    if (
+      isTableAssistantOpen &&
+      !isCardScroll &&
+      host &&
+      rows &&
+      host.getBoundingClientRect().top > rows.getBoundingClientRect().top + 1
+    ) {
+      // 窄卡片中助手排在数据下方，打开时让面板进入可见区域。
+      host.scrollIntoView({ block: 'nearest' })
+    }
+  }, [isCardScroll, isTableAssistantOpen])
 
   // 首屏无数据加载期接入顶部导航进度条，与路由 chunk 加载无缝衔接；
   // 切换标签页（React 19 <Activity mode="hidden">）时自动清理计数。
@@ -358,7 +416,36 @@ export function ListPageShell({
     return () => endRouteProgress()
   }, [isLoading])
 
-  const displayControl = tableDisplay ? <ListTableDisplayControl display={tableDisplay} /> : null
+  const displayControl = tableDisplay ? (
+    canShowTableAssistant ? (
+      <div className="inline-flex shrink-0 items-center gap-2">
+        <ListTableDisplayControl display={tableDisplay} />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-lg"
+          aria-label={m.ai_open()}
+          title={m.ai_open()}
+          aria-expanded={isTableAssistantOpen}
+          aria-controls={tableAssistantId}
+          className="aria-expanded:bg-accent aria-expanded:text-accent-foreground"
+          onClick={(event) => {
+            const store = useAiAssistantStore.getState()
+            const element = tableAssistantHost.current
+            if (isTableAssistantOpen) {
+              store.setOpen(false)
+            } else if (element) {
+              store.showInTable({ element, trigger: event.currentTarget })
+            }
+          }}
+        >
+          <Sparkles aria-hidden />
+        </Button>
+      </div>
+    ) : (
+      <ListTableDisplayControl display={tableDisplay} />
+    )
+  ) : null
   const hasToolbar = Boolean(
     responsiveToolbar || filters || actions || filterPanel || displayControl,
   )
@@ -382,7 +469,7 @@ export function ListPageShell({
   const filterControl = filterPanel ? (
     <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>
       <PopoverTrigger
-        render={<Button type="button" variant="outline" />}
+        render={<Button type="button" variant="outline" size="lg" />}
         title={m.filter_open_advanced()}
       >
         <ListFilter className="size-4" />
@@ -431,6 +518,7 @@ export function ListPageShell({
             hasStickyFooter ? 'overflow-clip' : 'overflow-hidden',
             // 卡片滚动：卡片撑满内容区高度，表格在卡片内部滚动，分页固定在卡片底部
             isCardScroll && 'flex min-h-0 flex-1 flex-col',
+            isTableAssistantOpen && '@container/list-card',
           )}
         >
           {hasToolbar ? (
@@ -443,13 +531,11 @@ export function ListPageShell({
                   actions={actions}
                 />
               ) : (
-                <div className="list-toolbar">
-                  <div className="list-toolbar-filters">
-                    {filters}
-                    {filterControl}
-                  </div>
-                  {displayControl || actions ? (
+                <div className="list-toolbar" data-slot="list-toolbar">
+                  <div className="list-toolbar-filters">{filters}</div>
+                  {filterControl || displayControl || actions ? (
                     <div className="list-toolbar-actions">
+                      {filterControl}
                       {displayControl}
                       {actions}
                     </div>
@@ -460,57 +546,84 @@ export function ListPageShell({
           ) : null}
 
           <div
+            data-slot="list-table-content"
             className={cn(
               hasToolbar && 'border-border border-t',
-              // 卡片滚动：仅数据区滚动，工具栏与分页保持固定
-              isCardScroll && 'min-h-0 flex-1 overflow-auto',
+              isCardScroll && 'min-h-0 flex-1',
+              isCardScroll && !isTableAssistantOpen && 'flex flex-col',
+              isTableAssistantOpen &&
+                'grid @2xl/list-card:grid-cols-[minmax(0,1fr)_clamp(20rem,42cqw,32rem)]',
+              isCardScroll &&
+                isTableAssistantOpen &&
+                'grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @2xl/list-card:grid-rows-[minmax(0,1fr)]',
             )}
           >
-            {isError ? (
-              <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-                <div className="border-destructive/30 bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-full border">
-                  <AlertCircle className="size-5" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-foreground text-sm font-medium">{m.list_load_failed()}</p>
-                  <p className="text-muted-foreground text-xs">{errorMessage}</p>
-                </div>
-                {onRetry && (
-                  <Button variant="outline" size="sm" onClick={onRetry}>
-                    <RefreshCw className="size-3.5" />
-                    {m.list_reload()}
-                  </Button>
-                )}
-              </div>
-            ) : isEmpty ? (
-              <Empty className={cn('py-16', isCardScroll && 'min-h-full')}>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Inbox />
-                  </EmptyMedia>
-                  <EmptyTitle>{emptyTitle}</EmptyTitle>
-                  <EmptyDescription>{emptyDescription}</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <ListLoadingContext
-                value={{
-                  isLoading,
-                  isCardScroll,
-                  tableDensity: tableDisplay?.density ?? 'standard',
-                }}
-              >
-                <div
-                  aria-busy={isLoading || isRefreshing || undefined}
-                  className={cn(
-                    // 保留上一次数据并轻量降透明度；延迟 300ms 生效，快速请求不会产生闪烁
-                    isRefreshing &&
-                      'pointer-events-none opacity-60 transition-opacity duration-200 delay-300',
+            <div
+              data-slot="list-table-rows"
+              className={cn(
+                'min-w-0',
+                // 卡片滚动：数据与助手各自滚动，工具栏与分页保持固定。
+                isCardScroll && 'min-h-0 flex-1 overflow-auto',
+              )}
+            >
+              {isError ? (
+                <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+                  <div className="border-destructive/30 bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-full border">
+                    <AlertCircle className="size-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-foreground text-sm font-medium">{m.list_load_failed()}</p>
+                    <p className="text-muted-foreground text-xs">{errorMessage}</p>
+                  </div>
+                  {onRetry && (
+                    <Button variant="outline" size="sm" onClick={onRetry}>
+                      <RefreshCw className="size-3.5" />
+                      {m.list_reload()}
+                    </Button>
                   )}
-                >
-                  {children}
                 </div>
-              </ListLoadingContext>
+              ) : isEmpty ? (
+                <Empty className={cn('py-16', isCardScroll && 'min-h-full')}>
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Inbox />
+                    </EmptyMedia>
+                    <EmptyTitle>{emptyTitle}</EmptyTitle>
+                    <EmptyDescription>{emptyDescription}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <ListLoadingContext
+                  value={{
+                    isLoading,
+                    isCardScroll,
+                    tableDensity: tableDisplay?.density ?? 'standard',
+                    pinActions: tableDisplay?.pinActions ?? pinTableActions,
+                  }}
+                >
+                  <div
+                    aria-busy={isLoading || isRefreshing || undefined}
+                    className={cn(
+                      // 保留上一次数据并轻量降透明度；延迟 300ms 生效，快速请求不会产生闪烁
+                      isRefreshing &&
+                        'pointer-events-none opacity-60 transition-opacity duration-200 delay-300',
+                    )}
+                  >
+                    {children}
+                  </div>
+                </ListLoadingContext>
+              )}
+            </div>
+            {canShowTableAssistant && (
+              <div
+                ref={tableAssistantHost}
+                id={tableAssistantId}
+                hidden={!isTableAssistantOpen}
+                className={cn(
+                  'border-border min-h-0 min-w-0 overflow-hidden border-t @2xl/list-card:border-s @2xl/list-card:border-t-0',
+                  !isCardScroll && 'h-[min(36rem,70dvh)]',
+                )}
+              />
             )}
           </div>
 

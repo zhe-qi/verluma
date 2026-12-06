@@ -267,22 +267,29 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(cursorPage2.data?.items).toHaveLength(1)
       expect(cursorPage2.data!.items[0]!.key > cursorPage1.data!.items[0]!.key).toBe(true)
 
-      // 3. Resources 双预签名上传 + 原子 confirmUpload（重复确认必须 409）+ 私有下载
-      const presigned = await ctx.rpcCall<{ resourceId: string; uploadUrl: string }>(
-        'admin/resources/presignUpload',
-        {
-          originalName: '合同扫描件.pdf',
-          mimeType: 'application/pdf',
-          sizeBytes: 2048,
-          visibility: 'private',
-        },
-      )
+      // 3. Resources 双预签名上传 + 原子 confirmUpload（ETag 不匹配拒绝 422、重复确认必须 409）+ 私有下载
+      const presigned = await ctx.rpcCall<{
+        resourceId: string
+        objectKey: string
+        uploadUrl: string
+      }>('admin/resources/presignUpload', {
+        originalName: '合同扫描件.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2048,
+        visibility: 'private',
+      })
       expect(presigned.statusCode).toBe(200)
       expect(presigned.data?.uploadUrl).toContain('X-Stub-Sign=upload')
 
+      const wrongEtagConfirm = await ctx.rpcCall('admin/resources/confirmUpload', {
+        id: presigned.data!.resourceId,
+        etag: '"etag-mismatch"',
+      })
+      expect(wrongEtagConfirm.statusCode).toBe(422)
+
       const confirmed1 = await ctx.rpcCall<{ status: string }>('admin/resources/confirmUpload', {
         id: presigned.data!.resourceId,
-        etag: '"etag-1"',
+        etag: `"stub-etag-${presigned.data!.objectKey.slice(-8)}"`,
       })
       expect(confirmed1.statusCode).toBe(200)
       expect(confirmed1.data?.status).toBe('uploaded')

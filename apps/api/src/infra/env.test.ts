@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { parseEnv as parseDotEnvFile } from 'node:util'
 
+import Fastify from 'fastify'
 import { describe, expect, it } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
@@ -132,6 +133,36 @@ describe('infra/env（启动环境变量校验）', () => {
       /BETTER_AUTH_SECRET/,
     )
     expect(() => parseEnv({ ...base, DATABASE_URL: '' })).toThrow(/DATABASE_URL/)
+  })
+
+  it('APP_TRUST_PROXY 拒绝 /0 全网段，并将关键字与逗号段归一化为 Fastify 可接受的规范串', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+
+    // `proxy-addr` 对 `/0` 全网段与大小写关键字都不宽容，必须在启动前拒绝或归一化
+    for (const value of ['10.0.0.0/0', 'fe80::/0', '192.168.1.0/0']) {
+      expect(() => parseEnv({ ...base, APP_TRUST_PROXY: value })).toThrow(/APP_TRUST_PROXY/)
+    }
+
+    const cases: readonly (readonly [string, string])[] = [
+      ['LOOPBACK', 'loopback'],
+      ['loopback,', 'loopback'],
+      ['  LoopBack , 10.0.0.0/8 ,', 'loopback,10.0.0.0/8'],
+      ['LINKLOCAL,UNIQUELOCAL', 'linklocal,uniquelocal'],
+    ]
+    const normalized = cases.map(([input, expected]) => {
+      const { APP_TRUST_PROXY } = parseEnv({ ...base, APP_TRUST_PROXY: input })
+      expect(APP_TRUST_PROXY).toBe(expected)
+      return APP_TRUST_PROXY
+    })
+
+    // 归一化结果必须能直接交给 Fastify 建实例并通过 ready()，否则仍属启动期崩溃
+    await Promise.all(
+      normalized.map(async (trustProxy) => {
+        const app = Fastify({ trustProxy, logger: false })
+        await app.ready()
+        await app.close()
+      }),
+    )
   })
 })
 

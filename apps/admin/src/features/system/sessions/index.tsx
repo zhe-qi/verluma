@@ -126,8 +126,8 @@ export function SessionsPage() {
       <ListPageShell
         tableDisplay={display}
         actions={
-          <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
-            <RefreshCw className="size-3.5" />
+          <Button variant="outline" size="lg" onClick={() => void listQuery.refetch()}>
+            <RefreshCw />
             {m.sessions_refresh()}
           </Button>
         }

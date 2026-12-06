@@ -19,11 +19,9 @@ import {
   type NoticeTargetScope,
   type UpdateNoticeInput,
 } from '@verluma/contract'
-import { noticeReads, notices, roles, userRoles, users } from '@verluma/db/schema'
+import { departments, noticeReads, notices, roles, userRoles, users } from '@verluma/db/schema'
 
 import { NOTICE_TRANSITIONS, type NoticeRow } from './logic.ts'
-
-export { lockReferencedDepartments } from '#shared/department-references'
 
 const NOTICE_PUBLISH_SOURCES = NoticeStatusSchema.options.filter((status) =>
   NOTICE_TRANSITIONS[status].includes('published'),
@@ -160,6 +158,26 @@ function noticeReturning(d: DrizzleDb) {
 }
 
 /** 校验引用的角色均存在、未软删除且处于启用态，返回命中的有效角色行。 */
+export const findActiveDepartmentsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
+  if (ids.length === 0) {
+    return []
+  }
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ id: departments.id })
+      .from(departments)
+      .where(
+        and(
+          inArray(departments.id, [...ids]),
+          isNull(departments.deletedAt),
+          eq(departments.status, 'active'),
+        ),
+      )
+      .for('share'),
+  )
+})
+
 export const findActiveRolesByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
   if (ids.length === 0) {
     return []

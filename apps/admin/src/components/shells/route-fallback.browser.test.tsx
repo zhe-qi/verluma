@@ -86,6 +86,14 @@ test('用户页路由兜底在拥有写权限时直接展示新增/导入按钮�
   expect(container.querySelector('[role="checkbox"]')).not.toBeNull()
   expect(container.textContent).toContain(m.users_create())
   expect(container.textContent).toContain(m.users_batch_import())
+  const controls = container.querySelectorAll(
+    '[data-slot="responsive-list-toolbar"] :is(input, button)',
+  )
+  expect(controls[0]?.getAttribute('aria-label')).toBe(m.users_search_placeholder())
+  expect(controls[1]?.getAttribute('aria-label')).toBe(m.users_all_status())
+  expect(Array.from(controls, (control) => control.getBoundingClientRect().height)).toEqual([
+    36, 36, 36, 36, 36, 36, 36,
+  ])
 })
 
 test('部门页无分页时在卡片铺满模式下不展示底部分页占位栏，且页面滚动模式切换为 auto', async () => {
@@ -122,6 +130,18 @@ test('导入导出中心按 URL tab 与 import:read 权限切换表壳', async (
     .element(page.getByRole('columnheader', { name: m.imports_col_filename() }))
     .toBeVisible()
   expect(container.textContent).toContain(m.imports_create())
+  const controls = Array.from(
+    container.querySelectorAll(
+      '[data-slot="list-toolbar"] :is([role="tablist"], [data-slot="list-filter-placeholder"], [data-slot="button"])',
+    ),
+  )
+  for (const width of [1024, 390]) {
+    container.style.width = `${width}px`
+    expect(controls.map((control) => control.getBoundingClientRect().height)).toEqual(
+      Array(8).fill(36),
+    )
+    expect(controls.at(-1)?.getBoundingClientRect().width).toBe(36)
+  }
 })
 
 interface DemoRow {

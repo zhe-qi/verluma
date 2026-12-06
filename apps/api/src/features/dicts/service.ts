@@ -29,6 +29,7 @@ import {
   findDictCodeRepo,
   findDictItemForWriteRepo,
   findDictTypeByIdRepo,
+  findDictTypeForWriteRepo,
   findPublicDictByCodeRepo,
   lockActiveDictTypeRepo,
   lockDictTypeForMoveRepo,
@@ -95,7 +96,7 @@ export const updateDictType = Effect.fn('dicts.updateType')(function* (input: Up
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const before = yield* findDictTypeByIdRepo(input.id)
+      const before = yield* findDictTypeForWriteRepo(input.id)
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }
@@ -122,7 +123,7 @@ export const removeDictType = Effect.fn('dicts.removeType')(function* (id: strin
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const before = yield* findDictTypeByIdRepo(id)
+      const before = yield* findDictTypeForWriteRepo(id)
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }

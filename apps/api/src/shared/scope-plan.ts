@@ -263,6 +263,16 @@ export function evaluateGrantAuthority(actor: GrantActor, target: GrantTarget): 
           reason: `禁止授予超出当前账号数据范围（${actor.dataScope}）的权限：目标范围 ${target.dataScope}`,
         }
       }
+      // 显式传入空可见部门集合（如归属部门为空或已软删）时，即使维护独立本部门角色也按 fail-closed 拒绝
+      if (
+        actor.visibleDepartmentIds !== undefined &&
+        asSet(actor.visibleDepartmentIds).size === 0
+      ) {
+        return {
+          allowed: false,
+          reason: '当前账号缺少有效的可见部门，禁止授予或维护本部门数据范围角色',
+        }
+      }
       if (target.targetDepartmentId !== undefined) {
         const visible = asSet(actor.visibleDepartmentIds)
         if (

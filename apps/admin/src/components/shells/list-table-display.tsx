@@ -62,6 +62,17 @@ export function ListTableDisplayControl({ display }: { readonly display: ListTab
             ))}
           </div>
         </fieldset>
+        <div className="border-border border-t pt-2">
+          <label className="hover:bg-muted flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-1.5">
+            <input
+              type="checkbox"
+              className="accent-primary focus-visible:ring-ring size-4 shrink-0 focus-visible:ring-2"
+              checked={display.pinActions}
+              onChange={(event) => display.setPinActions(event.currentTarget.checked)}
+            />
+            {m.list_display_pin_actions()}
+          </label>
+        </div>
         {display.columns.length > 0 ? (
           <fieldset className="border-border min-w-0 border-t">
             <legend className="float-start mb-1 w-full pt-2 font-medium">

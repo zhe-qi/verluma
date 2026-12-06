@@ -1250,6 +1250,63 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it('中途取消的流按保守估算计费，不再记为 0 Token', async () => {
+    await setScope('ALL')
+    const marker = '中断估算哨兵'
+    const api = await build(
+      {},
+      {
+        // 只发一段正文后挂住流，确保客户端取消时该步始终不会回调 onStepEnd。
+        doStream: () =>
+          Promise.resolve({
+            stream: new ReadableStream<ProviderChunk>({
+              start(controller) {
+                controller.enqueue({ type: 'stream-start', warnings: [] })
+                controller.enqueue({ type: 'text-start', id: 'answer' })
+                controller.enqueue({ type: 'text-delta', id: 'answer', delta: marker })
+              },
+            }),
+          }),
+      },
+    )
+    try {
+      const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+      const controller = new AbortController()
+      const response = await fetch(address + '/api/ai/chat', {
+        method: 'POST',
+        headers: { ...api.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(aiRequest('中断计费')),
+        signal: controller.signal,
+      })
+      expect(response.status).toBe(200)
+      const id = response.headers.get('X-Ai-Conversation-Id')!
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      let received = ''
+      while (!received.includes(marker)) {
+        const chunk = await reader.read()
+        if (chunk.done) {
+          break
+        }
+        received += decoder.decode(chunk.value, { stream: true })
+      }
+      expect(received).toContain(marker)
+      controller.abort()
+      const db = await dbRuntime.runPromise(DbService)
+      await vi.waitFor(async () => {
+        const rows = await db.adapterDb
+          .select()
+          .from(aiMessages)
+          .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
+        expect(rows[0]).toMatchObject({ finishReason: 'aborted' })
+        expect(rows[0]?.inputTokens ?? 0).toBeGreaterThan(0)
+        expect(rows[0]?.outputTokens ?? 0).toBeGreaterThan(0)
+      })
+    } finally {
+      await api.close()
+    }
+  })
+
   it('按实际 Token 结算日额度，拒绝达到配额后的下一轮', async () => {
     await setScope('ALL')
     const historyQueries: string[] = []

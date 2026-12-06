@@ -5,6 +5,12 @@ import {
   type SurfaceTheme,
 } from '@/components/layout/layout-capabilities'
 import { getStoredValue, setStoredValue } from '@/lib/storage'
+import {
+  DEFAULT_PIN_TABLE_ACTIONS,
+  DEFAULT_TABLE_DENSITY,
+  tableDensitySchema,
+  type TableDensity,
+} from '@/lib/table-display'
 import { createContext, useContext, useState } from 'react'
 
 export type { LayoutMode, SurfaceTheme }
@@ -34,6 +40,9 @@ const LAYOUT_VARIANT_STORAGE_KEY = 'layout_variant'
 const LAYOUT_CONTENT_PADDING_STORAGE_KEY = 'layout_content_padding'
 const LAYOUT_NAV_MODE_STORAGE_KEY = 'layout_nav_mode'
 const LAYOUT_TABLE_SCROLL_STORAGE_KEY = 'layout_table_scroll'
+const LAYOUT_TABLE_DENSITY_STORAGE_KEY = 'layout_table_density'
+const LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY = 'layout_table_pin_actions'
+const LAYOUT_TABLE_AI_STORAGE_KEY = 'layout_table_ai'
 const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
 const LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY = 'layout_settings_modal_style'
 const LAYOUT_SIDEBAR_THEME_STORAGE_KEY = 'layout_sidebar_theme'
@@ -119,6 +128,15 @@ type LayoutContextType = {
   tableScrollMode: TableScrollMode
   setTableScrollMode: (tableScrollMode: TableScrollMode) => void
 
+  tableDensity: TableDensity
+  setTableDensity: (density: TableDensity) => void
+
+  pinTableActions: boolean
+  setPinTableActions: (pin: boolean) => void
+
+  showTableAi: boolean
+  setShowTableAi: (show: boolean) => void
+
   defaultTabBarStyle: TabBarStyle
   tabBarStyle: TabBarStyle
   setTabBarStyle: (tabBarStyle: TabBarStyle) => void
@@ -199,6 +217,20 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     return saved === 'card' || saved === 'page' ? saved : DEFAULT_TABLE_SCROLL_MODE
   })
 
+  const [tableDensity, _setTableDensity] = useState(() => {
+    const saved = tableDensitySchema.safeParse(getStoredValue(LAYOUT_TABLE_DENSITY_STORAGE_KEY))
+    return saved.data ?? DEFAULT_TABLE_DENSITY
+  })
+
+  const [pinTableActions, _setPinTableActions] = useState(() => {
+    const saved = getStoredValue(LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY)
+    return saved === 'true' || saved === 'false' ? saved === 'true' : DEFAULT_PIN_TABLE_ACTIONS
+  })
+
+  const [showTableAi, _setShowTableAi] = useState(
+    () => getStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY) === 'true',
+  )
+
   const [tabBarStyle, _setTabBarStyle] = useState<TabBarStyle>(() => {
     const saved = getStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY)
     return saved === 'fused' || saved === 'classic' ? saved : DEFAULT_TAB_BAR_STYLE
@@ -269,6 +301,21 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TABLE_SCROLL_STORAGE_KEY, newTableScrollMode)
   }
 
+  const setTableDensity = (density: TableDensity) => {
+    _setTableDensity(density)
+    setStoredValue(LAYOUT_TABLE_DENSITY_STORAGE_KEY, density)
+  }
+
+  const setPinTableActions = (pin: boolean) => {
+    _setPinTableActions(pin)
+    setStoredValue(LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY, String(pin))
+  }
+
+  const setShowTableAi = (show: boolean) => {
+    _setShowTableAi(show)
+    setStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY, String(show))
+  }
+
   const setTabBarStyle = (newTabBarStyle: TabBarStyle) => {
     _setTabBarStyle(newTabBarStyle)
     setStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY, newTabBarStyle)
@@ -289,6 +336,9 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setNavMode(DEFAULT_NAV_MODE)
     setContentPadding(DEFAULT_CONTENT_PADDING)
     setTableScrollMode(DEFAULT_TABLE_SCROLL_MODE)
+    setTableDensity(DEFAULT_TABLE_DENSITY)
+    setPinTableActions(DEFAULT_PIN_TABLE_ACTIONS)
+    setShowTableAi(false)
     setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
     setSettingsModalStyle(DEFAULT_SETTINGS_MODAL_STYLE)
   }
@@ -322,6 +372,12 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     defaultTableScrollMode: DEFAULT_TABLE_SCROLL_MODE,
     tableScrollMode,
     setTableScrollMode,
+    tableDensity,
+    setTableDensity,
+    pinTableActions,
+    setPinTableActions,
+    showTableAi,
+    setShowTableAi,
     defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,
     tabBarStyle,
     setTabBarStyle,

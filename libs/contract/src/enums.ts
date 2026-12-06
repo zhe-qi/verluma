@@ -50,6 +50,27 @@ export const ResourceUploadStatusSchema = z
   .meta({ description: '对象存储资源上传状态枚举（pending / uploaded）' })
 export type ResourceUploadStatus = z.infer<typeof ResourceUploadStatusSchema>
 
+/** 对象存储资源业务用途枚举（替代路径前缀承担列表过滤、访问控制与清理分流） */
+export const RESOURCE_PURPOSES = [
+  'general',
+  'avatar',
+  'export_artifact',
+  'import_source',
+  'import_error_report',
+] as const
+export const ResourcePurposeSchema = z.enum(RESOURCE_PURPOSES).meta({
+  description:
+    '对象存储资源业务用途枚举（general / avatar / export_artifact / import_source / import_error_report）',
+})
+export type ResourcePurpose = z.infer<typeof ResourcePurposeSchema>
+
+/** 异步导出任务调用来源枚举 */
+export const EXPORT_JOB_SOURCES = ['admin', 'a2a'] as const
+export const ExportJobSourceSchema = z
+  .enum(EXPORT_JOB_SOURCES)
+  .meta({ description: '异步导出任务调用来源枚举（admin / a2a）' })
+export type ExportJobSource = z.infer<typeof ExportJobSourceSchema>
+
 /** 对象存储资源预签名下载处置方式枚举 */
 export const RESOURCE_DOWNLOAD_DISPOSITIONS = ['inline', 'attachment'] as const
 export const ResourceDownloadDispositionSchema = z

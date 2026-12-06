@@ -537,27 +537,49 @@ export const listRecentPublishedNoticesRepo = Effect.fnUntraced(function* (
   )
 })
 
-/** 统计已发布公告数量与对应已读回执数量，两个标量子查询合并为单次查询。 */
+/** 以公告与当前未软删用户的组合为统计单位；全员公告复用用户总数。 */
 export const getNoticeReachStatsRepo = Effect.fnUntraced(function* () {
   const db = yield* DbService
-  const rows = yield* db.executeRows<{ publishedCount: number; readCount: number }>(sql`
-    select
-      (
-        select count(*)::int
-        from ${notices}
-        where ${notices.status} = 'published' and ${notices.deletedAt} is null
-      ) as "publishedCount",
-      (
-        select count(*)::int
-        from ${noticeReads}
-        inner join ${notices} on ${noticeReads.noticeId} = ${notices.id}
-        where ${notices.status} = 'published' and ${notices.deletedAt} is null
-      ) as "readCount"
+  const [row] = yield* db.executeRows<{
+    publishedCount: string
+    expectedReads: string
+    actualReads: string
+  }>(sql`
+    with published as (
+      select ${notices.id}, ${notices.targetScope}, ${notices.targetDepartmentIds}, ${notices.targetRoleIds}
+      from ${notices}
+      where ${notices.status} = 'published' and ${notices.deletedAt} is null
+    ), targeted as (
+      select p.id as notice_id, ${users.id} as user_id
+      from published p
+      join ${users} on ${users.departmentId} = any(p.target_department_ids)
+      where p.target_scope = 'departments' and ${users.deletedAt} is null
+      union all
+      select distinct p.id, ${users.id}
+      from published p
+      join ${roles} on ${roles.id} = any(p.target_role_ids)
+      join ${userRoles} on ${userRoles.roleId} = ${roles.id}
+      join ${users} on ${users.id} = ${userRoles.userId}
+      where p.target_scope = 'roles' and ${roles.status} = 'active'
+        and ${roles.deletedAt} is null and ${users.deletedAt} is null
+    ), targeted_counts as (
+      select count(*) as expected, count(${noticeReads.userId}) as actual
+      from targeted t
+      left join ${noticeReads} on ${noticeReads.noticeId} = t.notice_id and ${noticeReads.userId} = t.user_id
+    )
+    select (select count(*) from published) as "publishedCount",
+      (select count(*) from published where target_scope = 'all')
+        * (select count(*) from ${users} where ${users.deletedAt} is null) + expected as "expectedReads",
+      (select count(*) from ${noticeReads}
+        join published p on p.id = ${noticeReads.noticeId}
+        join ${users} on ${users.id} = ${noticeReads.userId}
+        where p.target_scope = 'all' and ${users.deletedAt} is null) + actual as "actualReads"
+    from targeted_counts
   `)
-  const row = rows[0]
   return {
-    publishedCount: Number(row?.publishedCount ?? 0),
-    readCount: Number(row?.readCount ?? 0),
+    publishedCount: Number(row!.publishedCount),
+    expectedReads: Number(row!.expectedReads),
+    actualReads: Number(row!.actualReads),
   } satisfies NoticeReachSnapshot
 })
 

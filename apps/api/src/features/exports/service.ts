@@ -28,6 +28,7 @@ import {
   type ListExportJobsInput,
 } from '@verluma/contract'
 
+import { resolveResourcePurpose } from '../resources/logic.ts'
 import {
   A2A_EXPORT_FILTER_KEY,
   EXPORT_JOB_READ_PERMISSION,
@@ -134,6 +135,7 @@ export const createExportJob = Effect.fn('exports.create')(function* (
         departmentId: actor.departmentId,
         jobType: input.jobType,
         format: input.format,
+        source: a2a ? 'a2a' : 'admin',
         filters: a2a ? { ...filters, [A2A_EXPORT_FILTER_KEY]: true } : filters,
       })
 
@@ -175,16 +177,20 @@ export const createExportJob = Effect.fn('exports.create')(function* (
 
 export const getA2aExportJob = Effect.fn('exports.getA2a')(function* (id: string) {
   const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION.dicts)
-  const job = yield* getExportJobById(id)
+  const job = yield* findExportJobByIdRepo(id)
+  if (!job) {
+    return yield* appError('NOT_FOUND', { resource: '导出任务' })
+  }
+  yield* assertExportOwnerAccess(actor, job.ownerId)
   if (
     job.ownerId !== actor.id ||
     job.jobType !== 'dicts' ||
     job.format !== 'csv' ||
-    job.filters?.[A2A_EXPORT_FILTER_KEY] !== true
+    job.source !== 'a2a'
   ) {
     return yield* appError('NOT_FOUND', { resource: '导出任务' })
   }
-  return job
+  return toExportJob(job)
 })
 
 export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
@@ -329,6 +335,8 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
                   mimeType,
                   sizeBytes: buffer.byteLength,
                   checksumSha256,
+                  etag: uploadExit.value.etag,
+                  versionId: uploadExit.value.versionId ?? null,
                   rowCount: rows.length,
                 })
                 if (Option.isSome(maybeAudit)) {
@@ -483,7 +491,7 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
           (job) =>
             hatchet
               .runNoWait(
-                job.filters?.[A2A_EXPORT_FILTER_KEY] === true
+                job.source === 'a2a'
                   ? A2A_EXPORT_GENERATE_CSV_TASK_DESC
                   : EXPORT_GENERATE_CSV_TASK_DESC,
                 { exportJobId: job.id },
@@ -512,7 +520,7 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
 type DownloadJob = Pick<
   ExportJob,
   'id' | 'ownerId' | 'status' | 'resourceId' | 'jobType' | 'filters'
->
+> & { readonly scopeEnforced: boolean }
 
 /** 单次签发请求内批量取文件、回源复核权限，逐文件校验生成时的数据范围。 */
 const presignExportJobs = Effect.fnUntraced(function* (
@@ -541,7 +549,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
   const files = []
   for (const { job, resourceId } of ready) {
     const resource = byId.get(resourceId)
-    if (!resource) {
+    if (!resource || resolveResourcePurpose(resource) !== 'export_artifact') {
       if (options?.skipMissing) {
         continue
       }
@@ -569,9 +577,9 @@ const presignExportJobs = Effect.fnUntraced(function* (
     yield* authz.authorize({ principal: cedarPrincipal, action, resource: GLOBAL_RESOURCE })
   }
   const scope = resolveDataScope(principal)
-  for (const { job, resource } of files) {
+  for (const { job } of files) {
     yield* assertExportOwnerAccess(principal, job.ownerId)
-    if (!canDownloadExport(job, resource.objectKey, scope)) {
+    if (!canDownloadExport(job, scope)) {
       return yield* appError('DATA_SCOPE_DENIED', { resource: '导出文件' })
     }
   }
@@ -584,6 +592,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
         objectKey: resource.objectKey,
         filename: resource.originalName,
         disposition: 'attachment',
+        ...(resource.versionId ? { versionId: resource.versionId } : {}),
       })
       return {
         jobId: job.id,

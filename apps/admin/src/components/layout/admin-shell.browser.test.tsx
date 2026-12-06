@@ -57,7 +57,7 @@ vi.mock('@/lib/route-chunks', () => ({ preloadRouteChunk: () => {} }))
 
 type LayoutControls = Pick<
   ReturnType<typeof useLayout>,
-  'setLayoutMode' | 'setSidebarTheme' | 'setHeaderTheme'
+  'setLayoutMode' | 'setSidebarTheme' | 'setHeaderTheme' | 'setVariant'
 >
 
 function LayoutHarness({
@@ -67,8 +67,13 @@ function LayoutHarness({
   controls: Ref<LayoutControls>
   children: ReactNode
 }) {
-  const { setLayoutMode, setSidebarTheme, setHeaderTheme } = useLayout()
-  useImperativeHandle(controls, () => ({ setLayoutMode, setSidebarTheme, setHeaderTheme }))
+  const { setLayoutMode, setSidebarTheme, setHeaderTheme, setVariant } = useLayout()
+  useImperativeHandle(controls, () => ({
+    setLayoutMode,
+    setSidebarTheme,
+    setHeaderTheme,
+    setVariant,
+  }))
 
   return (
     <SidebarProvider className="flex-col">
@@ -247,6 +252,26 @@ function backgroundLightness(element: Element) {
   return (0.2126 * red! + 0.7152 * green! + 0.0722 * blue!) / 255
 }
 
+test('暗色标准侧栏使用 1px 分隔线，内嵌布局使用内容卡片阴影', () => {
+  const root = document.documentElement
+  const wasDark = root.classList.contains('dark')
+  onTestFinished(() => {
+    root.classList.toggle('dark', wasDark)
+  })
+
+  const { host, controls } = renderShell(<div />)
+  const sidebar = host.querySelector('[data-slot="sidebar-container"]')!
+  const content = host.querySelector('[data-slot="admin-content-column"]')!
+
+  root.classList.add('dark')
+  expect(getComputedStyle(sidebar).borderRightWidth).toBe('0px')
+  expect(getComputedStyle(content).boxShadow).toContain('0px 0px 6px 1px')
+
+  flushSync(() => controls.current!.setVariant('sidebar'))
+  expect(getComputedStyle(sidebar).borderRightWidth).toBe('1px')
+  expect(getComputedStyle(content).boxShadow).toBe('none')
+})
+
 test('浅色模式下分别启用深色侧栏与顶栏时主内容区保持浅色', () => {
   const root = document.documentElement
   const wasDark = root.classList.contains('dark')
@@ -298,4 +323,34 @@ test('双列菜单可以取消固定和重新固定可见的子菜单面板', as
   await panel.getByRole('button', { name: m.nav_pin_sub_panel() }).click()
   await expect.element(panel).toHaveAttribute('data-pinned', 'true')
   await expect.element(overview).toBeVisible()
+})
+
+test('双列菜单顶栏可收起和展开第二列，收起后仍可悬停预览', async () => {
+  const { host } = renderShell(<div />, 'sidebar-mixed-nav')
+  const sidebar = host.querySelector('[data-slot="mixed-sidebar"]')!
+  const rail = sidebar.querySelector('[data-slot="mixed-sidebar-rail"]')!
+  const gap = sidebar.querySelector('[data-slot="mixed-sidebar-gap"]')!
+  const header = page.elementLocator(host.querySelector('[data-slot="admin-header"]')!)
+  const panel = () => sidebar.querySelector('[data-slot="mixed-sidebar-panel"]')
+  const expandedWidth = gap.getBoundingClientRect().width
+  const collapsedWidth = rail.getBoundingClientRect().width
+  expect(expandedWidth).toBeGreaterThan(collapsedWidth)
+
+  await header.getByRole('button', { name: '收起第二列导航' }).click()
+  await expect.poll(panel).toBeNull()
+  await expect.poll(() => gap.getBoundingClientRect().width).toBe(collapsedWidth)
+  expect(window.localStorage.getItem('layout_mixed_sidebar_fixed')).toBe('false')
+
+  await page.getByRole('button', { name: m.nav_group_workspace(), exact: true }).hover()
+  await expect.poll(() => panel()?.getAttribute('data-pinned')).toBe('false')
+  expect(gap.getBoundingClientRect().width).toBe(collapsedWidth)
+
+  const expand = header.getByRole('button', { name: '展开第二列导航' })
+  await expect.element(expand).toBeVisible()
+  await header.hover()
+  await expect.poll(panel).toBeNull()
+  await expand.click()
+  await expect.poll(() => panel()?.getAttribute('data-pinned')).toBe('true')
+  await expect.poll(() => gap.getBoundingClientRect().width).toBe(expandedWidth)
+  expect(window.localStorage.getItem('layout_mixed_sidebar_fixed')).toBe('true')
 })

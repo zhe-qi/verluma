@@ -503,7 +503,7 @@ export function DepartmentsPage() {
         tableDisplay={display}
         actions={
           <Can permission="department:write">
-            <Button onClick={() => openCreateDialog()}>
+            <Button size="lg" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               {m.departments_create()}
             </Button>

@@ -1,7 +1,6 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { parseRetentionDays } from '#features/audit-logs/logic'
 import {
   aiTargetChangedError,
   defineReadTool,
@@ -18,10 +17,10 @@ import {
   type UpdateParamInput,
 } from '@verluma/contract'
 
+import { parseAiConversationRetentionDays } from './logic.ts'
 import { getParam, getParamByKey, listParams, updateParam } from './service.ts'
 
 const ACTION_LABEL = '更新白名单内系统参数的值或说明'
-const RETENTION_DAYS_FALLBACK = 180
 const AI_CONVERSATION_RETENTION_DAYS_KEY = 'sys.ai_conversation_retention_days'
 
 // 仅纳入已评估的业务参数，登录策略和留存参数不进入白名单。
@@ -155,7 +154,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
             error.code === 'NOT_FOUND' ? Effect.succeed(null) : Effect.fail(error),
           ),
         )
-        return parseRetentionDays(param?.value, RETENTION_DAYS_FALLBACK)
+        return parseAiConversationRetentionDays(param?.value)
       }),
   }
 }

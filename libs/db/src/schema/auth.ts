@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -81,8 +82,8 @@ export const twoFactors = pgTable(
   },
   (table) => [
     check('two_factor_failed_count_non_negative', sql`${table.failedVerificationCount} >= 0`),
-    index('two_factor_secret_idx').on(table.secret),
-    index('two_factor_user_id_idx').on(table.userId),
+    // 单用户仅允许保留一条有效 TOTP 凭据，防止并发启用 2FA 时落入重复记录
+    uniqueIndex('two_factor_user_id_uq').on(table.userId),
   ],
 )
 
@@ -105,6 +106,10 @@ export const sessions = pgTable(
     updatedAt: pgDateTimestampNow('updated_at'),
   },
   (table) => [
+    check(
+      'session_dbsc_binding_consistent',
+      sql`NOT ${table.deviceBound} OR (${table.devicePublicKey} IS NOT NULL AND ${table.deviceRefreshSlot} IS NOT NULL)`,
+    ),
     uniqueIndex('session_token_uq').on(table.token),
     index('session_user_id_idx').on(table.userId),
     index('session_expires_at_idx').on(table.expiresAt),
@@ -122,7 +127,8 @@ export const passkeys = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     credentialID: text('credential_id').notNull(),
-    counter: integer('counter').notNull(),
+    // WebAuthn signCount 为无符号 32 位整数（0..4294967295），使用 bigint 承接防止 int32 溢出
+    counter: bigint('counter', { mode: 'number' }).notNull(),
     deviceType: text('device_type').notNull(),
     backedUp: boolean('backed_up').notNull(),
     transports: text('transports'),
@@ -130,7 +136,10 @@ export const passkeys = pgTable(
     aaguid: text('aaguid'),
   },
   (table) => [
-    check('passkey_counter_non_negative', sql`${table.counter} >= 0`),
+    check(
+      'passkey_counter_non_negative',
+      sql`${table.counter} >= 0 AND ${table.counter} <= 4294967295`,
+    ),
     index('passkey_user_id_idx').on(table.userId),
     uniqueIndex('passkey_credential_id_uq').on(table.credentialID),
   ],

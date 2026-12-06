@@ -12,6 +12,7 @@ import {
 import { currentInstant } from '#shared/current-instant'
 import { assertDataScopeAccess } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
+import { LOG_RETENTION_KEYS } from '#shared/log-retention'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import {
@@ -20,8 +21,10 @@ import {
   type ListLoginLogsInput,
 } from '@verluma/contract'
 
+import { parseAiConversationRetentionDays } from '../params/logic.ts'
 import { parseRetentionDays, toAuditLog, toLoginLog } from './logic.ts'
 import {
+  AI_RETENTION_KEY,
   deleteAuditLogsByIdsRepo,
   deleteExpiredAuditLogsBatchRepo,
   deleteExpiredLoginLogsBatchRepo,
@@ -38,9 +41,6 @@ import {
 const CLEANUP_BATCH_LIMIT = 1_000
 /** 单个清理周期内单表最多处理批次数（20 × 1000 = 20000 行） */
 const CLEANUP_MAX_BATCHES = 20
-/** 保留天数参数键 */
-const AUDIT_RETENTION_KEY = 'sys.audit_log_retention_days'
-const LOGIN_RETENTION_KEY = 'sys.login_log_retention_days'
 const MS_PER_DAY = 86_400_000
 
 export const listAuditLogs = Effect.fn('auditLogs.list')(function* (input: ListAuditLogsInput) {
@@ -105,11 +105,18 @@ function drainExpired<R>(
 /** 清理按表顺序执行，每一批的归档回执决定该批能否删除。 */
 export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(function* () {
   const retentionRows = yield* readLogRetentionDaysRepo()
-  const retentionMap = new Map(retentionRows.map((row) => [row.key, row.value]))
-  const auditRetentionDays = parseRetentionDays(retentionMap.get(AUDIT_RETENTION_KEY))
-  const loginRetentionDays = parseRetentionDays(retentionMap.get(LOGIN_RETENTION_KEY))
+  const retentionMap = new Map(retentionRows.map((row) => [row.key, row]))
+  const auditRetentionDays = parseRetentionDays(retentionMap.get(LOG_RETENTION_KEYS.audit))
+  const loginRetentionDays = parseRetentionDays(retentionMap.get(LOG_RETENTION_KEYS.login))
+  const aiRetentionDays = parseAiConversationRetentionDays(
+    retentionMap.get(AI_RETENTION_KEY)?.value,
+  )
 
   const now = yield* currentInstant
+  const aiCutoff =
+    auditRetentionDays !== null && aiRetentionDays > auditRetentionDays
+      ? now.subtract({ hours: aiRetentionDays * 24 })
+      : undefined
   const maybeArchive = yield* Effect.serviceOption(LogArchiveService)
   const maybeDrain = yield* Effect.serviceOption(LogDrainService)
   const source = Option.isSome(maybeDrain)
@@ -119,12 +126,18 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
 
   const cleanupTable = Effect.fnUntraced(function* <Row extends { id: string }, R>(options: {
     category: LogArchiveCategory
-    retentionDays: number
+    retentionDays: number | null
     deleteExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<number, AppError, R>
     selectExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<Row[], AppError, R>
     toEvent: (row: Row, source: SecurityLogSource) => SecurityLogEvent
     deleteByIds: (ids: readonly string[]) => Effect.Effect<number, AppError, R>
   }) {
+    if (options.retentionDays === null) {
+      yield* Effect.logWarning('日志保留天数配置无效，已跳过该表清理', {
+        category: options.category,
+      })
+      return { deleted: 0, archived: 0 }
+    }
     const cutoff = Temporal.Instant.fromEpochMilliseconds(
       now.epochMilliseconds - options.retentionDays * MS_PER_DAY,
     )
@@ -164,10 +177,11 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
   const audit = yield* cleanupTable({
     category: 'audit-logs',
     retentionDays: auditRetentionDays,
-    deleteExpired: deleteExpiredAuditLogsBatchRepo,
-    selectExpired: selectExpiredAuditLogsBatchRepo,
-    toEvent: toAuditSecurityLogEvent,
-    deleteByIds: deleteAuditLogsByIdsRepo,
+    deleteExpired: (cutoff, limit) => deleteExpiredAuditLogsBatchRepo(cutoff, limit, aiCutoff),
+    selectExpired: (cutoff, limit) => selectExpiredAuditLogsBatchRepo(cutoff, limit, aiCutoff),
+    toEvent: ({ row, aiExecutionIds }, source) =>
+      toAuditSecurityLogEvent(row, source, aiExecutionIds),
+    deleteByIds: (ids) => deleteAuditLogsByIdsRepo(ids, aiCutoff),
   })
   const login = yield* cleanupTable({
     category: 'login-logs',

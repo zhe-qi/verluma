@@ -682,6 +682,13 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
         { dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] },
       ).allowed,
     ).toBe(false)
+    // 显式空可见部门集合时，即使维护独立 DEPT_ONLY 角色定义也 fail-closed 拒绝
+    expect(
+      evaluateGrantAuthority(
+        { ...mixedActor, dataScope: 'DEPT_ONLY', visibleDepartmentIds: [] },
+        { dataScope: 'DEPT_ONLY', permissions: ['user:read'] },
+      ).allowed,
+    ).toBe(false)
   })
 
   it('向 CUSTOM 可见部门用户授予 DEPT_ONLY / SELF_ONLY / 范围内 CUSTOM 放行，超范围拒绝', () => {

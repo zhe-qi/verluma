@@ -88,7 +88,7 @@ export function AdminShell({ children }: AdminShellProps) {
           className={cn(
             '@container/content bg-background relative flex min-h-0 min-w-0 flex-1 flex-col',
             isInset &&
-              'md:m-2 md:ms-0 md:overflow-clip md:rounded-xl md:shadow-sm md:peer-data-[state=collapsed]:ms-2',
+              'md:m-2 md:ms-0 md:overflow-clip md:rounded-xl md:shadow-sm md:peer-data-[state=collapsed]:ms-2 dark:md:shadow-[0_0_6px_1px_var(--sidebar-border)]',
           )}
         >
           {isSidebarFirst ? (

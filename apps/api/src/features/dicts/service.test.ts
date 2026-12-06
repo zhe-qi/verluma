@@ -14,11 +14,14 @@ import { SEED_IDS } from '@verluma/db/seed'
 
 import {
   createDictItem,
+  getDictTypeById,
   getPublicDictByCode,
   listDictItems,
   moveDictItem,
   removeDictItem,
+  removeDictType,
   updateDictItem,
+  updateDictType,
 } from './service.ts'
 
 const actor: AuthenticatedUser = {
@@ -402,4 +405,93 @@ describe('字典可见性与子项写入回归', () => {
       )
       .pipe(Effect.provide(harness.dbLayer), Effect.provide(AuditService.layerStub())),
   )
+
+  it.effect('更新与删除字典类型在事务内加行锁读取前值，只读查询保持无锁', () => {
+    const audits: AuditLogInput[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const [created] = yield* db.use((d) =>
+            d.insert(dictTypes).values({ code: 'TYPE_WRITE_LOCK', name: '初始名称' }).returning(),
+          )
+          assert.isDefined(created)
+          const dictTypeId = created!.id
+
+          const recordedQueries: Array<{ readonly sql: string; readonly inTransaction: boolean }> =
+            []
+          const tracked = DbService.of({
+            ...db,
+            use: (run) =>
+              Effect.gen(function* () {
+                const inTransaction = (yield* CurrentTx) !== undefined
+                return yield* db.use((d) => {
+                  const query = run(d)
+                  if ('toSQL' in query && typeof query.toSQL === 'function') {
+                    recordedQueries.push({ sql: query.toSQL().sql, inTransaction })
+                  }
+                  return query
+                })
+              }),
+          })
+
+          // 1. 只读 getDictTypeById 不应加行锁
+          const read = yield* getDictTypeById(dictTypeId).pipe(
+            Effect.provideService(DbService, tracked),
+          )
+          assert.strictEqual(read.name, '初始名称')
+          assert.isFalse(recordedQueries.some((q) => /\bfor\s+(?:no key )?update\b/i.test(q.sql)))
+
+          // 2. updateDictType 在事务内用 FOR NO KEY UPDATE 锁定读取 before 并写入审计
+          recordedQueries.length = 0
+          const updated = yield* updateDictType({ id: dictTypeId, name: '变更后名称' }).pipe(
+            Effect.provideService(DbService, tracked),
+          )
+          assert.strictEqual(updated.name, '变更后名称')
+          assert.isTrue(
+            recordedQueries.some(
+              (q) =>
+                q.inTransaction &&
+                q.sql.includes('from "dict_types"') &&
+                q.sql.includes('for no key update'),
+            ),
+          )
+
+          // 3. removeDictType 在事务内用 FOR NO KEY UPDATE 锁定读取 before 并软删除
+          recordedQueries.length = 0
+          const removed = yield* removeDictType(dictTypeId).pipe(
+            Effect.provideService(DbService, tracked),
+          )
+          assert.deepStrictEqual(removed, { id: dictTypeId, deleted: true })
+          assert.isTrue(
+            recordedQueries.some(
+              (q) =>
+                q.inTransaction &&
+                q.sql.includes('from "dict_types"') &&
+                q.sql.includes('for no key update'),
+            ),
+          )
+
+          // 删除后只读/更新/删除均返回 NOT_FOUND
+          assert.strictEqual((yield* Effect.flip(getDictTypeById(dictTypeId))).code, 'NOT_FOUND')
+          assert.strictEqual(
+            (yield* Effect.flip(updateDictType({ id: dictTypeId, name: '再改' }))).code,
+            'NOT_FOUND',
+          )
+          assert.strictEqual((yield* Effect.flip(removeDictType(dictTypeId))).code, 'NOT_FOUND')
+
+          assert.lengthOf(audits, 2)
+          assert.strictEqual(audits[0]?.action, 'dict:update')
+          assert.include(audits[0]?.beforeSnapshot, { name: '初始名称' })
+          assert.include(audits[0]?.afterSnapshot, { name: '变更后名称' })
+          assert.strictEqual(audits[1]?.action, 'dict:delete')
+          assert.include(audits[1]?.beforeSnapshot, { name: '变更后名称' })
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(AuditService.layerStub(audits)),
+      )
+  })
 })

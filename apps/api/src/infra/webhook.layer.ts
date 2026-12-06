@@ -2,9 +2,10 @@ import { and, eq, sql } from 'drizzle-orm'
 import { Cause, Clock, Context, Effect, Exit, Layer } from 'effect'
 import { z } from 'zod'
 
-import { appError, type AppError } from '#shared/errors'
+import { currentInstant } from '#shared/current-instant'
+import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { buildHttpErrorResponse, type HttpErrorInput } from '#shared/http-error-response'
-import { webhookEvents, type WebhookEventStatus } from '@verluma/db/schema'
+import { webhookEventDedups, webhookEvents, type WebhookEventStatus } from '@verluma/db/schema'
 import { CurrentWideEvent } from '@verluma/runtime'
 
 import { WEBHOOK_REPLAY_ALLOWED_STATUSES } from '../features/ops/logic.ts'
@@ -35,6 +36,7 @@ const WEBHOOK_EVENT_STATUS = {
 
 const DEFAULT_MAX_ATTEMPTS = 5
 const DISPATCH_LEASE_MS = 30_000
+const WEBHOOK_RETENTION_HOURS = 30 * 24
 const PROCESSING_TIMEOUT_ERROR = 'Webhook 处理超时，已达到自动重试上限'
 const PROCESSING_DISABLED_REASON = 'Webhook 处理未启用，请先在 API 和 Worker 配置业务处理器'
 const REPLAY_SOURCE_SQL = sql.join(
@@ -70,9 +72,51 @@ export interface StoredWebhookEvent {
   readonly attempts: number
 }
 
+/** 巡检可能重投已提交副作用的事件，处理器须用稳定的事件 ID 持久去重。 */
 export type WebhookEventProcessor = (
   event: StoredWebhookEvent,
 ) => Effect.Effect<void, AppError | Error>
+
+function sanitizeWebhookErrorMessage(cause: Cause.Cause<unknown>): string {
+  const error = Cause.squash(cause)
+  return isAppErrorLike(error)
+    ? `[${error.code}] 业务处理失败`
+    : 'Webhook 业务处理失败，请查看服务端日志'
+}
+
+const canAutoRetrySql = (maxAttempts: number) =>
+  sql`attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR}`
+
+/** 每批仅删除超过去重窗口且不再参与自动补投的终态事件。 */
+export const cleanupExpiredWebhookEvents = Effect.fnUntraced(function* (
+  now: Temporal.Instant,
+  batchLimit: number,
+) {
+  const db = yield* DbService
+  const cutoff = now.subtract({ hours: WEBHOOK_RETENTION_HOURS }).toString()
+  const leaseCutoff = now.subtract({ milliseconds: DISPATCH_LEASE_MS }).toString()
+  const deleted = yield* db.executeRows<{ id: string }>(sql`
+    WITH victims AS (
+      SELECT id
+      FROM webhook_events
+      WHERE received_at < ${cutoff}::timestamptz
+        AND (
+          status = 'processed' OR (
+            status = 'failed'
+            AND NOT (${canAutoRetrySql(DEFAULT_MAX_ATTEMPTS)})
+            AND (processing_started_at IS NULL OR processing_started_at <= ${leaseCutoff}::timestamptz)
+          )
+        )
+      ORDER BY received_at, id
+      LIMIT ${batchLimit}
+      FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM webhook_events USING victims
+    WHERE webhook_events.id = victims.id
+    RETURNING webhook_events.id
+  `)
+  return deleted.length
+})
 
 function webhookErrorReply(error: HttpErrorInput, traceId: string): WebhookHttpReply {
   const { status, body } = buildHttpErrorResponse(error, traceId)
@@ -173,29 +217,55 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
               return verified.reply
             }
 
-            const inserted = yield* db.use((d) =>
-              d
-                .insert(webhookEvents)
-                .values({
-                  provider: params.provider,
-                  merchantAccount: verified.event.merchantAccount,
-                  eventId: verified.event.eventId,
-                  payload: verified.event.payload,
-                  status: WEBHOOK_EVENT_STATUS.received,
-                  attempts: 0,
-                  receivedAt: nowInstant,
-                })
-                .onConflictDoNothing({
-                  target: [
-                    webhookEvents.provider,
-                    webhookEvents.merchantAccount,
-                    webhookEvents.eventId,
-                  ],
-                })
-                .returning({ id: webhookEvents.id }),
+            // 先原子登记持久去重墓碑，再落事件表：即使 30 天后清理过期事件载荷，上游三元组重放仍被拦截
+            const created = yield* db.withTransaction(
+              Effect.gen(function* () {
+                const dedupInserted = yield* db.use((d) =>
+                  d
+                    .insert(webhookEventDedups)
+                    .values({
+                      provider: params.provider,
+                      merchantAccount: verified.event.merchantAccount,
+                      eventId: verified.event.eventId,
+                      receivedAt: nowInstant,
+                    })
+                    .onConflictDoNothing({
+                      target: [
+                        webhookEventDedups.provider,
+                        webhookEventDedups.merchantAccount,
+                        webhookEventDedups.eventId,
+                      ],
+                    })
+                    .returning({ eventId: webhookEventDedups.eventId }),
+                )
+                if (dedupInserted.length === 0) {
+                  return undefined
+                }
+                const inserted = yield* db.use((d) =>
+                  d
+                    .insert(webhookEvents)
+                    .values({
+                      provider: params.provider,
+                      merchantAccount: verified.event.merchantAccount,
+                      eventId: verified.event.eventId,
+                      payload: verified.event.payload,
+                      status: WEBHOOK_EVENT_STATUS.received,
+                      attempts: 0,
+                      receivedAt: nowInstant,
+                    })
+                    .onConflictDoNothing({
+                      target: [
+                        webhookEvents.provider,
+                        webhookEvents.merchantAccount,
+                        webhookEvents.eventId,
+                      ],
+                    })
+                    .returning({ id: webhookEvents.id }),
+                )
+                return inserted[0]
+              }),
             )
 
-            const created = inserted[0]
             if (created) {
               // 尽力即时投递到 Hatchet；若引擎临时抖动也不影响向渠道返回成功应答，后续由每分钟 reconcile 补漏
               yield* hatchet
@@ -215,127 +285,125 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           replay,
           maxAttempts = DEFAULT_MAX_ATTEMPTS,
         ) =>
-          Effect.gen(function* () {
-            const claimedAtMs = yield* Clock.currentTimeMillis
-            const claimedAtIso = Temporal.Instant.fromEpochMilliseconds(claimedAtMs).toString()
+          // 抢占与终态回写放在同一个不可中断区，业务处理本身仍可中断。
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const claimedAtMs = yield* Clock.currentTimeMillis
+              const claimedAtIso = Temporal.Instant.fromEpochMilliseconds(claimedAtMs).toString()
 
-            // 条件原子 SQL 抢占执行权并记录 processing_started_at，防止并发双消费与巡检误判刚抢占的重试任务
-            const claimedRows = yield* db.executeRows<{
-              readonly id: string
-              readonly provider: string
-              readonly merchant_account: string
-              readonly event_id: string
-              readonly payload: Record<string, unknown>
-              readonly attempts: number
-            }>(
-              sql`UPDATE webhook_events
-                  SET status = ${WEBHOOK_EVENT_STATUS.processing}::webhook_event_status,
-                      attempts = attempts + 1,
-                      processing_started_at = ${claimedAtIso}::timestamptz,
-                      last_error = NULL
-                  WHERE id = ${webhookEventId}::uuid
-                    AND status IN (${REPLAY_SOURCE_SQL})
-                    AND (
-                      (attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR})
-                      OR ${
-                        replay === undefined
-                          ? sql`FALSE`
-                          : sql`(
-                        attempts = ${replay.attempts}
-                        AND processing_started_at = ${replay.reservedAt}::timestamptz
-                      )`
-                      }
-                    )
-                  RETURNING id, provider, merchant_account, event_id, payload, attempts`,
-            )
+              // 条件原子 SQL 抢占执行权并记录 processing_started_at，防止并发双消费与巡检误判刚抢占的重试任务
+              const claimedRows = yield* db.executeRows<{
+                readonly id: string
+                readonly provider: string
+                readonly merchant_account: string
+                readonly event_id: string
+                readonly payload: Record<string, unknown>
+                readonly attempts: number
+              }>(
+                sql`UPDATE webhook_events
+                    SET status = ${WEBHOOK_EVENT_STATUS.processing}::webhook_event_status,
+                        attempts = attempts + 1,
+                        processing_started_at = ${claimedAtIso}::timestamptz,
+                        last_error = NULL
+                    WHERE id = ${webhookEventId}::uuid
+                      AND status IN (${REPLAY_SOURCE_SQL})
+                      AND (
+                        (${canAutoRetrySql(maxAttempts)})
+                        OR ${
+                          replay === undefined
+                            ? sql`FALSE`
+                            : sql`(
+                          attempts = ${replay.attempts}
+                          AND processing_started_at = ${replay.reservedAt}::timestamptz
+                        )`
+                        }
+                      )
+                    RETURNING id, provider, merchant_account, event_id, payload, attempts`,
+              )
 
-            const row = claimedRows[0]
-            if (!row) {
-              return { outcome: 'skipped' as const }
-            }
+              const row = claimedRows[0]
+              if (!row) {
+                return { outcome: 'skipped' as const }
+              }
 
-            const event: StoredWebhookEvent = {
-              id: row.id,
-              provider: row.provider,
-              merchantAccount: row.merchant_account,
-              eventId: row.event_id,
-              payload: row.payload,
-              attempts: row.attempts,
-            }
+              const event: StoredWebhookEvent = {
+                id: row.id,
+                provider: row.provider,
+                merchantAccount: row.merchant_account,
+                eventId: row.event_id,
+                payload: row.payload,
+                attempts: row.attempts,
+              }
 
-            const casFence = and(
-              eq(webhookEvents.id, event.id),
-              eq(webhookEvents.status, WEBHOOK_EVENT_STATUS.processing),
-              eq(webhookEvents.attempts, event.attempts),
-            )
+              const casFence = and(
+                eq(webhookEvents.id, event.id),
+                eq(webhookEvents.status, WEBHOOK_EVENT_STATUS.processing),
+                eq(webhookEvents.attempts, event.attempts),
+              )
 
-            // 使用 uninterruptibleMask 衔接业务消费与终态回写，杜绝消费完成与回写之间的中断空窗，
-            // 同时通过 (id, status='processing', attempts) 严格 CAS 围栏防止旧 worker 覆写已被回收的新尝试
-            return yield* Effect.uninterruptibleMask((restore) =>
-              Effect.gen(function* () {
-                const processExit = yield* Effect.exit(restore(processor(event)))
-                const finishedMs = yield* Clock.currentTimeMillis
-                const finishedInstant = Temporal.Instant.fromEpochMilliseconds(finishedMs)
-
-                if (Exit.isSuccess(processExit)) {
-                  const updated = yield* Effect.uninterruptible(
-                    db.use((d) =>
-                      d
-                        .update(webhookEvents)
-                        .set({
-                          status: WEBHOOK_EVENT_STATUS.processed,
-                          lastError: null,
-                          processingStartedAt: null,
-                          processedAt: finishedInstant,
-                        })
-                        .where(casFence)
-                        .returning({ id: webhookEvents.id }),
-                    ),
-                  )
-                  if (updated.length === 0) {
-                    const wideEvent = yield* CurrentWideEvent
-                    wideEvent?.addField('webhookTerminalWriteSkipped', true)
-                    yield* Effect.logWarning(
-                      `Webhook 完成终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
-                    )
-                    return { outcome: 'skipped' as const }
-                  }
-                  return { outcome: 'processed' as const }
-                }
-
-                const errorMessage = Cause.pretty(processExit.cause)
-                // 在不可中断区带严格 CAS 围栏回写 failed，防止 Fiber 中断卡死 processing 且不覆写新尝试
-                const failedUpdateExit = yield* Effect.uninterruptible(
-                  db
-                    .use((d) =>
-                      d
-                        .update(webhookEvents)
-                        .set({
-                          status: WEBHOOK_EVENT_STATUS.failed,
-                          processingStartedAt: null,
-                          lastError: errorMessage.slice(0, 1_000),
-                        })
-                        .where(casFence)
-                        .returning({ id: webhookEvents.id }),
-                    )
-                    .pipe(Effect.exit),
+              // 严格 CAS 围栏防止旧 Worker 覆写被回收后的新尝试。
+              const processExit = yield* Effect.exit(
+                restore(Effect.suspend(() => processor(event))),
+              )
+              if (Exit.isSuccess(processExit)) {
+                const finishedAt = yield* currentInstant
+                const updated = yield* db.use((d) =>
+                  d
+                    .update(webhookEvents)
+                    .set({
+                      status: WEBHOOK_EVENT_STATUS.processed,
+                      lastError: null,
+                      processingStartedAt: null,
+                      processedAt: finishedAt,
+                    })
+                    .where(casFence)
+                    .returning({ id: webhookEvents.id }),
                 )
-                if (Exit.isFailure(failedUpdateExit)) {
-                  yield* Effect.logWarning(
-                    `Webhook 失败终态回写异常（id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）：${Cause.pretty(failedUpdateExit.cause)}`,
-                  )
-                } else if (failedUpdateExit.value.length === 0) {
+                if (updated.length === 0) {
                   const wideEvent = yield* CurrentWideEvent
                   wideEvent?.addField('webhookTerminalWriteSkipped', true)
                   yield* Effect.logWarning(
-                    `Webhook 失败终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
+                    `Webhook 完成终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
                   )
+                  return { outcome: 'skipped' as const }
                 }
+                return { outcome: 'processed' as const }
+              }
 
-                return yield* Effect.failCause(processExit.cause)
-              }),
-            )
-          })
+              const failedUpdateExit = yield* db
+                .use((d) =>
+                  d
+                    .update(webhookEvents)
+                    .set({
+                      status: WEBHOOK_EVENT_STATUS.failed,
+                      processingStartedAt: null,
+                      lastError: sanitizeWebhookErrorMessage(processExit.cause),
+                    })
+                    .where(casFence)
+                    .returning({ id: webhookEvents.id }),
+                )
+                .pipe(Effect.exit)
+              if (Exit.isFailure(failedUpdateExit)) {
+                yield* Effect.logWarning(
+                  `Webhook 失败终态回写异常（id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）：${Cause.pretty(failedUpdateExit.cause)}`,
+                )
+              } else if (failedUpdateExit.value.length === 0) {
+                const wideEvent = yield* CurrentWideEvent
+                wideEvent?.addField('webhookTerminalWriteSkipped', true)
+                yield* Effect.logWarning(
+                  `Webhook 失败终态回写被 CAS 拒绝（记录已被回收或状态已变更，id=${event.id}, provider=${event.provider}, attempts=${event.attempts}）`,
+                )
+              }
+
+              yield* Effect.logWarning('Webhook 业务处理失败', {
+                eventId: event.id,
+                provider: event.provider,
+                attempts: event.attempts,
+                cause: Cause.pretty(processExit.cause),
+              })
+              return yield* Effect.failCause(processExit.cause)
+            }),
+          )
 
         // 未消费事件借用 processing_started_at 持有短派发租约；租约到期后允许再次补投。
         // processing 状态下同一字段表示 Worker 实际开始时间，按独立的执行超时阈值回收。
@@ -481,7 +549,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
               leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
                 nowMs - DISPATCH_LEASE_MS,
               ).toString(),
-              eligible: sql`received_at <= ${cutoffIso}::timestamptz AND attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR}`,
+              eligible: sql`received_at <= ${cutoffIso}::timestamptz AND ${canAutoRetrySql(maxAttempts)}`,
               processingCutoffIso,
               maxAttempts,
             })

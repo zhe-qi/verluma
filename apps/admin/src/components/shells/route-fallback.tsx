@@ -64,12 +64,13 @@ const PENDING_PAGINATION: ListPaginationState = {
  *   卡片铺满模式下第 0ms 即撑满视口且提前隐藏无权按钮与列，彻底消除骨架违和感与高度跳变。
  */
 function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }) {
-  const { tableScrollMode } = useLayout()
+  const { tableScrollMode, tableDensity } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
   const currentUser = useAuthStore((state) => state.auth.user)
   const display = readTableDisplayPreferences(
     tableDisplayStorageKey(currentUser?.id, config.tableView),
   )
+  const density = display.densityOverride ?? tableDensity
 
   const visibleActions = (config.actions ?? []).filter((action) =>
     evaluateUserPermission(currentUser, action.permission),
@@ -92,8 +93,23 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
       className={config.search.className}
     />
   ) : null
+  const selects = config.selects?.map((select) => (
+    <button
+      key={select.key}
+      data-slot="list-filter-placeholder"
+      type="button"
+      aria-label={select.allLabel()}
+      className={cn(
+        'border-input dark:bg-input/30 flex h-9 w-fit min-w-32 items-center justify-between gap-1.5 rounded-lg border bg-transparent py-2 ps-2.5 pe-2 text-sm whitespace-nowrap select-none',
+        select.className,
+      )}
+    >
+      <span className="line-clamp-1 flex-1 text-start">{select.allLabel()}</span>
+      <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
+    </button>
+  ))
   const filterControl = config.hasFilterPanel ? (
-    <Button type="button" variant="outline" title={m.filter_open_advanced()}>
+    <Button type="button" variant="outline" size="lg" title={m.filter_open_advanced()}>
       <ListFilter className="size-4" />
       <span className="@max-[20rem]/list-controls:sr-only">{m.filter_label()}</span>
     </Button>
@@ -108,7 +124,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
           key={action.key}
           type="button"
           variant={action.variant}
-          size={action.size}
+          size={action.label ? 'lg' : 'icon-lg'}
           aria-label={action.ariaLabel?.()}
         >
           <Icon className={action.iconClassName} />
@@ -141,6 +157,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
           {config.responsiveToolbar ? (
             <ResponsiveListToolbar
               search={search}
+              inlineFilters={selects?.length ? selects : undefined}
               filters={filterControl}
               display={displayControl}
               actions={actions.length > 0 ? actions : null}
@@ -151,14 +168,14 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
               }
             />
           ) : (
-            <div className="list-toolbar">
+            <div className="list-toolbar" data-slot="list-toolbar">
               <div className="list-toolbar-filters">
                 {config.segmented && visibleTabs.length > 0 ? (
                   <div
                     role="tablist"
                     aria-label={config.segmented.ariaLabel()}
                     className={cn(
-                      'border-border bg-muted/40 inline-flex items-center rounded-lg border p-0.5',
+                      'border-border bg-muted/40 inline-flex h-9 rounded-lg border p-0.5',
                       config.segmented.style === 'compact' ? 'gap-0.5' : 'gap-1',
                     )}
                   >
@@ -171,10 +188,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
                           role="tab"
                           aria-selected={active}
                           className={cn(
-                            'rounded-md px-3 font-medium whitespace-nowrap transition-colors',
-                            config.segmented?.style === 'compact'
-                              ? 'py-1 text-xs'
-                              : 'inline-flex h-7 items-center text-sm',
+                            'inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors',
                             active
                               ? 'bg-background text-foreground shadow-sm'
                               : 'text-muted-foreground',
@@ -189,21 +203,7 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
 
                 {search}
 
-                {config.selects?.map((select) => (
-                  <button
-                    key={select.key}
-                    data-slot="list-filter-placeholder"
-                    type="button"
-                    aria-label={select.allLabel()}
-                    className={cn(
-                      'border-input dark:bg-input/30 flex h-8 w-fit min-w-32 items-center justify-between gap-1.5 rounded-lg border bg-transparent py-2 ps-2.5 pe-2 text-sm whitespace-nowrap select-none',
-                      select.className,
-                    )}
-                  >
-                    <span className="line-clamp-1 flex-1 text-start">{select.allLabel()}</span>
-                    <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
-                  </button>
-                ))}
+                {selects}
 
                 {filterControl}
               </div>
@@ -218,13 +218,13 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
         <div
           className={cn('border-border border-t', isCardScroll && 'min-h-0 flex-1 overflow-auto')}
         >
-          <Table data-density={display.density}>
+          <Table data-density={density}>
             <TableHeader>
               <TableRow>
                 {visibleColumns.map((col) => (
                   <TableHead
                     key={col.id}
-                    className={cn(tableDensityStyles[display.density].head, col.className)}
+                    className={cn(tableDensityStyles[density].head, col.className)}
                   >
                     {col.kind === 'checkbox' ? (
                       <Checkbox disabled aria-label={col.label?.()} />

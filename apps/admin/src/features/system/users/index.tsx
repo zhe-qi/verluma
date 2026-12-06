@@ -593,6 +593,17 @@ export function UsersPage() {
               placeholder={m.users_search_placeholder()}
             />
           ),
+          inlineFilters: (
+            <ListFilterSelect<RecordStatus>
+              value={status}
+              onValueChange={(value) => {
+                setStatus(value)
+                listPagination.resetPage()
+              }}
+              options={statusOptions}
+              allLabel={m.users_all_status()}
+            />
+          ),
           // #region template:import-export
           secondaryAction: {
             label: m.users_batch_import(),
@@ -604,68 +615,41 @@ export function UsersPage() {
         }}
         actions={
           <Can permission="user:write">
-            <Button onClick={openCreateDialog}>
+            <Button size="lg" onClick={openCreateDialog}>
               <Plus className="size-4" />
               {m.users_create()}
             </Button>
           </Can>
         }
         filterPanel={
-          <>
-            <div className="space-y-1.5">
-              <p className="text-muted-foreground text-xs font-medium">{m.users_col_status()}</p>
-              <ListFilterSelect<RecordStatus>
-                value={status}
-                onValueChange={(value) => {
-                  setStatus(value)
-                  listPagination.resetPage()
-                }}
-                options={statusOptions}
-                allLabel={m.users_all_status()}
-                className="w-full"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-muted-foreground text-xs font-medium">
-                {m.users_department_label()}
-              </p>
-              <ListFilterSelect
-                value={departmentId}
-                onValueChange={(value) => {
-                  setDepartmentId(value)
-                  setDepartmentFilterSearch('')
-                  setDepartmentFilterFallback(
-                    value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
-                  )
-                  listPagination.resetPage()
-                }}
-                options={departmentOptions}
-                allLabel={m.users_all_departments()}
-                className="w-full"
-                searchable
-                onSearchChange={setDepartmentFilterSearch}
-                loading={filterDepartmentsQuery.isFetching}
-                fallbackLabel={departmentFilterFallback || undefined}
-                searchPlaceholder={m.users_search_department()}
-              />
-            </div>
-          </>
+          <div className="space-y-1.5">
+            <p className="text-muted-foreground text-xs font-medium">
+              {m.users_department_label()}
+            </p>
+            <ListFilterSelect
+              value={departmentId}
+              onValueChange={(value) => {
+                setDepartmentId(value)
+                setDepartmentFilterSearch('')
+                setDepartmentFilterFallback(
+                  value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
+                )
+                listPagination.resetPage()
+              }}
+              options={departmentOptions}
+              allLabel={m.users_all_departments()}
+              className="w-full"
+              searchable
+              onSearchChange={setDepartmentFilterSearch}
+              loading={filterDepartmentsQuery.isFetching}
+              fallbackLabel={departmentFilterFallback || undefined}
+              searchPlaceholder={m.users_search_department()}
+            />
+          </div>
         }
-        filterCount={Number(Boolean(status)) + Number(Boolean(departmentId))}
-        filterChips={[
-          ...(status
-            ? [
-                {
-                  key: 'status',
-                  label: statusOptions.find((option) => option.value === status)?.label ?? status,
-                  onRemove: () => {
-                    setStatus(undefined)
-                    listPagination.resetPage()
-                  },
-                },
-              ]
-            : []),
-          ...(departmentId
+        filterCount={Number(Boolean(departmentId))}
+        filterChips={
+          departmentId
             ? [
                 {
                   key: 'department',
@@ -683,10 +667,9 @@ export function UsersPage() {
                   },
                 },
               ]
-            : []),
-        ]}
+            : []
+        }
         onResetFilters={() => {
-          setStatus(undefined)
           setDepartmentId(undefined)
           setDepartmentFilterFallback('')
           setDepartmentFilterSearch('')

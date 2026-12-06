@@ -358,7 +358,7 @@ export function NoticesPage() {
         tableDisplay={display}
         actions={
           <Can permission="notice:write">
-            <Button onClick={openCreateDialog}>
+            <Button size="lg" onClick={openCreateDialog}>
               <Plus className="size-4" />
               {m.notices_new()}
             </Button>
@@ -372,6 +372,7 @@ export function NoticesPage() {
               placeholder={m.notices_search_placeholder()}
             />
             <Combobox
+              size="lg"
               value={noticeType ?? ALL_FILTER_VALUE}
               onValueChange={(value) => {
                 setNoticeType(value === ALL_FILTER_VALUE ? undefined : (value as NoticeType))
@@ -388,6 +389,7 @@ export function NoticesPage() {
               className="min-w-32"
             />
             <Combobox
+              size="lg"
               value={status ?? ALL_FILTER_VALUE}
               onValueChange={(value) => {
                 setStatus(value === ALL_FILTER_VALUE ? undefined : (value as NoticeStatus))

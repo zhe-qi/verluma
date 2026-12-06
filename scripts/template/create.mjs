@@ -120,6 +120,7 @@ function isProjectFile(file) {
         'apps/admin/components.json',
         'libs/authz/cedar.schema.json',
         'libs/db/skills-lock.json',
+        'scripts/ai-eval-cases.json',
       ].includes(file) ||
       /^libs\/db\/migrations\/[^/]+\/snapshot\.json$/.test(file)
     )
@@ -137,7 +138,7 @@ function gitFiles(args) {
 }
 
 async function sourceFiles() {
-  // 允许在工作树试生成新切片和管理台翻译，其他未跟踪配置、图片和数据文件不进入模板。
+  // 允许在工作树试生成新切片、管理台翻译和数据库迁移，防止新源码与数据库结构脱节。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       file === '.github/workflows/ci.yml' ||
@@ -147,6 +148,7 @@ async function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
+      /^libs\/db\/migrations\/[^/]+\/(?:migration\.sql|snapshot\.json)$/.test(file) ||
       /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|src\/.+\.(?:ts|tsx))|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
         file,
       ),

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -29,7 +31,7 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { roles } from '@verluma/db/schema'
+import { departments, roles, userNotifications } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { findNoticeTargetUserIdsRepo } from './repo.ts'
@@ -239,6 +241,98 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
         )
     }),
   )
+
+  it.effect('发布时拒绝已停用部门和已软删角色，公告仍为草稿且不产生发布审计', () => {
+    const admin = makeSuperAdmin()
+    const auditSink: AuditLogInput[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const draftInput = {
+            title: '定向草稿',
+            content: '发布时复核受众',
+            noticeType: 'announcement',
+            isPinned: false,
+            publishNow: false,
+          } as const
+          const departmentDraft = yield* createNotice({
+            ...draftInput,
+            targetScope: 'departments',
+            targetDepartmentIds: [SEED_IDS.deptRd],
+            targetRoleIds: [],
+          })
+          const roleDraft = yield* createNotice({
+            ...draftInput,
+            targetScope: 'roles',
+            targetDepartmentIds: [],
+            targetRoleIds: [SEED_IDS.roleMember],
+          })
+          const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+          yield* db.use((d) =>
+            d
+              .update(departments)
+              .set({ status: 'disabled' })
+              .where(eq(departments.id, SEED_IDS.deptRd)),
+          )
+          yield* db.use((d) =>
+            d.update(roles).set({ deletedAt: now }).where(eq(roles.id, SEED_IDS.roleMember)),
+          )
+          for (const [draft, resource] of [
+            [departmentDraft, '目标部门'],
+            [roleDraft, '目标角色'],
+          ] as const) {
+            const error = yield* Effect.flip(publishNotice(draft.id))
+            assert.strictEqual(error.status, 404)
+            assert.strictEqual(error.code, 'NOT_FOUND')
+            assert.deepEqual(error.params, { resource })
+            const persisted = yield* getNoticeById(draft.id)
+            assert.strictEqual(persisted.status, 'draft')
+            assert.isNull(persisted.publishedAt)
+          }
+          assert.deepEqual(
+            auditSink.map((entry) => entry.action),
+            ['notice:create', 'notice:create'],
+          )
+        }),
+      )
+      .pipe(Effect.provideService(CurrentActor, admin), Effect.provide(buildTestLayer(auditSink)))
+  })
+
+  it.effect('同一时刻的站内信按主键随时间排序方向分页', () => {
+    const member = makeMember()
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const createdAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+          const ids = [randomUUID(), randomUUID(), randomUUID()].sort()
+          yield* db.use((d) =>
+            d.insert(userNotifications).values(
+              ids.map((id) => ({
+                id,
+                recipientId: member.id,
+                title: '排序测试',
+                content: '发送时间相同',
+                createdAt,
+              })),
+            ),
+          )
+          const input = { page: 1, pageSize: 2, sortBy: 'createdAt' } as const
+          const ascending = yield* listMyNotifications({ ...input, sortOrder: 'asc' })
+          const descending = yield* listMyNotifications({ ...input, sortOrder: 'desc' })
+          assert.deepEqual(
+            ascending.items.map(({ id }) => id),
+            ids.slice(0, 2),
+          )
+          assert.deepEqual(
+            descending.items.map(({ id }) => id),
+            ids.toReversed().slice(0, 2),
+          )
+        }),
+      )
+      .pipe(Effect.provideService(CurrentActor, member), Effect.provide(harness.dbLayer))
+  })
 
   it.effect('提交后 SSE 排除已停用或已软删角色，纯内容 PATCH 保留既有受众', () => {
     const admin = makeSuperAdmin()

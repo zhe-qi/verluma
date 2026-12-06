@@ -1,9 +1,9 @@
-import { randomBytes, scrypt } from 'node:crypto'
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
-import { and, eq, isNull, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
 import { type PgAsyncDatabase, type PgQueryResultHKT } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
@@ -77,6 +77,45 @@ async function hashCredentialPassword(password: string): Promise<string> {
   return `${salt}:${derivedKey.toString('hex')}`
 }
 
+/** 校验给定明文密码是否匹配既有的 Better Auth `salt:derivedKey` scrypt 哈希 */
+async function verifyCredentialPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split(':')
+  if (parts.length !== 2) {
+    return false
+  }
+  const [salt, expectedHex] = parts
+  if (!salt || !expectedHex) {
+    return false
+  }
+  const derivedKey = await new Promise<Buffer>((resolveKey, rejectKey) => {
+    scrypt(
+      password.normalize('NFKC'),
+      salt,
+      SCRYPT_PARAMS.dkLen,
+      {
+        N: SCRYPT_PARAMS.N,
+        r: SCRYPT_PARAMS.r,
+        p: SCRYPT_PARAMS.p,
+        maxmem: SCRYPT_PARAMS.maxmem,
+      },
+      (err, key) => {
+        if (err) {
+          rejectKey(err)
+          return
+        }
+        resolveKey(key)
+      },
+    )
+  })
+  const expectedBuf = Buffer.from(expectedHex, 'hex')
+  return derivedKey.length === expectedBuf.length && timingSafeEqual(derivedKey, expectedBuf)
+}
+
+/** 仅限本地开发/测试的预置演示密码；共享库必须通过 `superAdminPassword` 显式注入 */
+const PRESET_SUPER_ADMIN_PASSWORD = 'VerlumaAdmin!2026'
+const PRESET_MEMBER_PASSWORD = 'VerlumaMember!2026'
+const PRESET_DEMO_PASSWORD = 'VerlumaDemo!2026'
+
 export interface SeedDatabaseOptions {
   /**
    * 是否同时灌入丰富的 90 天演示展示数据（供本地开发/演示查看饱满的 Dashboard 与运维台）。
@@ -86,26 +125,64 @@ export interface SeedDatabaseOptions {
   /** 可选基准时间（UTC 毫秒时间戳），用于演示数据时间分布的确定性测试 */
   readonly anchorEpochMs?: number
   /**
+   * 是否创建预置演示账号（`admin` 超管与 `member` 普通成员，含 Better Auth 凭据）。
+   * 默认 `true`，保持本地开发与全部 PGlite 集成测试的零破坏行为；
+   * 置为 `false` 时只初始化基础系统数据，「不创建」任何携带预置密码的 `member` 账号，
+   * 且仅在显式提供 `superAdminPassword` 时才创建超管 `admin` 账号及其凭据。
+   */
+  readonly includeDemoAccounts?: boolean
+  /**
    * 可选超管初始密码（供 CLI 通过环境变量外部引导）。
-   * 未传入时保留本地开发/测试默认密码，避免破坏既有测试与开箱体验。
+   * 未传入时仅在 `includeDemoAccounts !== false` 的本地开发/测试场景回退预置密码；
+   * `includeDemoAccounts: false` 时绝不使用硬编码默认密码。
    */
   readonly superAdminPassword?: string
+  /**
+   * 是否显式轮换既有超管密码（用于共享库/生产库显式凭据轮换）。
+   * 需同时提供 `superAdminPassword`；开启后覆写超管 `credential` 账号密码哈希，
+   * 并把 `user.must_change_password` 置为 `true`。未开启时保持 `onConflictDoNothing` 不覆写既有凭据。
+   */
+  readonly rotateSuperAdminPassword?: boolean
 }
 
 /**
- * 幂等中文演示初始化种子（全程采用 `onConflictDoNothing`，重复执行零副作用）。
- * 包含：部门树、角色体系、超管与普通演示账号（含 Better Auth 凭据）、基础字典与系统参数。
+ * 幂等中文初始化种子（全程采用 `onConflictDoNothing`，重复执行零副作用）。
+ * 基础系统数据：部门树、角色体系、基础字典与系统参数；
+ * 演示账号与 90 天展示数据受 `includeDemoAccounts` / `includeDemoData` 控制。
  */
 export async function seedDatabase<TRelations extends AnyRelations = EmptyRelations>(
   db: SeedDb<TRelations>,
   options?: SeedDatabaseOptions,
 ): Promise<void> {
   const includeDemoData = options?.includeDemoData ?? false
-  const [adminPasswordHash, memberPasswordHash, demoPasswordHash] = await Promise.all([
-    hashCredentialPassword(options?.superAdminPassword ?? 'VerlumaAdmin!2026'),
-    hashCredentialPassword('VerlumaMember!2026'),
-    includeDemoData ? hashCredentialPassword('VerlumaDemo!2026') : Promise.resolve(undefined),
-  ])
+  const includeDemoAccounts = options?.includeDemoAccounts ?? true
+  const superAdminPassword = options?.superAdminPassword
+  const rotateSuperAdminPassword = options?.rotateSuperAdminPassword ?? false
+
+  // 显式轮换必须携带真实密码，禁止悄悄回退预置默认密码
+  if (rotateSuperAdminPassword && superAdminPassword === undefined) {
+    throw new Error('开启超管密码轮换（rotateSuperAdminPassword）时必须显式提供 superAdminPassword')
+  }
+  // 显式注入的超管密码必须是强密码，避免空串/弱密码被写进共享库
+  if (superAdminPassword !== undefined && superAdminPassword.length < 12) {
+    throw new Error('superAdminPassword 长度必须不少于 12 位')
+  }
+
+  // 基础数据必然保留；演示账号仅在不要求「纯基础系统数据」时创建
+  // 超管凭据解析：显式密码优先，其次才在演示账号模式下回退本地预置密码
+  const resolvedSuperAdminPassword =
+    superAdminPassword ?? (includeDemoAccounts ? PRESET_SUPER_ADMIN_PASSWORD : undefined)
+  const superAdminPasswordHash =
+    resolvedSuperAdminPassword !== undefined
+      ? await hashCredentialPassword(resolvedSuperAdminPassword)
+      : undefined
+  const memberPasswordHash = includeDemoAccounts
+    ? await hashCredentialPassword(PRESET_MEMBER_PASSWORD)
+    : undefined
+  const demoPasswordHash =
+    includeDemoData && includeDemoAccounts
+      ? await hashCredentialPassword(PRESET_DEMO_PASSWORD)
+      : undefined
 
   await db.transaction(async (tx) => {
     // 1. 部门树（单租户 + 部门数据权限基础）
@@ -262,68 +339,173 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
     // 首次建库已通过上方 insert(onConflictDoNothing) 写入完整 ALL_PERMISSIONS；
     // 对已有部署应保留管理员既有授权配置，避免升级时静默重置授权。
 
-    // 3. 演示账号与 Better Auth 本地凭据（密码与 apps/admin DEV_QUICK_ACCOUNTS 一致）
-    await tx
-      .insert(schema.users)
-      .values([
-        {
-          id: SEED_IDS.userSuperAdmin,
-          name: '系统超管',
-          email: 'admin@verluma.dev',
-          emailVerified: true,
-          username: 'admin',
-          displayUsername: 'admin',
-          departmentId: SEED_IDS.deptHq,
-          status: 'active',
-          isSuperAdmin: true,
-        },
-        {
-          id: SEED_IDS.userMember,
-          name: '研发成员',
-          email: 'member@verluma.dev',
-          emailVerified: true,
-          username: 'member',
-          displayUsername: 'member',
-          departmentId: SEED_IDS.deptRd,
-          status: 'active',
-          isSuperAdmin: false,
-        },
-      ])
-      .onConflictDoNothing()
+    // 3. 账号与 Better Auth 本地凭据（预置密码仅在演示账号模式或显式注入密码时生效）
+    const seedUsers: (typeof schema.users.$inferInsert)[] = []
+    if (superAdminPasswordHash !== undefined) {
+      seedUsers.push({
+        id: SEED_IDS.userSuperAdmin,
+        name: '系统超管',
+        email: 'admin@verluma.dev',
+        emailVerified: true,
+        username: 'admin',
+        displayUsername: 'admin',
+        departmentId: SEED_IDS.deptHq,
+        status: 'active',
+        isSuperAdmin: true,
+      })
+    }
+    if (includeDemoAccounts) {
+      seedUsers.push({
+        id: SEED_IDS.userMember,
+        name: '研发成员',
+        email: 'member@verluma.dev',
+        emailVerified: true,
+        username: 'member',
+        displayUsername: 'member',
+        departmentId: SEED_IDS.deptRd,
+        status: 'active',
+        isSuperAdmin: false,
+      })
+    }
+    if (seedUsers.length > 0) {
+      await tx.insert(schema.users).values(seedUsers).onConflictDoNothing()
 
-    // 部门先于用户插入，故此处补偿回写总公司负责人为种子超管
-    await tx
-      .update(schema.departments)
-      .set({ leaderUserId: SEED_IDS.userSuperAdmin })
-      .where(
-        and(eq(schema.departments.id, SEED_IDS.deptHq), isNull(schema.departments.leaderUserId)),
-      )
+      // 部门先于用户插入，故此处补偿回写总公司负责人为种子超管
+      if (superAdminPasswordHash !== undefined) {
+        await tx
+          .update(schema.departments)
+          .set({ leaderUserId: SEED_IDS.userSuperAdmin })
+          .where(
+            and(
+              eq(schema.departments.id, SEED_IDS.deptHq),
+              isNull(schema.departments.leaderUserId),
+            ),
+          )
+      }
+    }
 
-    await tx
-      .insert(schema.accounts)
-      .values([
-        {
-          accountId: SEED_IDS.userSuperAdmin,
-          providerId: 'credential',
-          userId: SEED_IDS.userSuperAdmin,
-          password: adminPasswordHash,
-        },
-        {
+    if (superAdminPasswordHash !== undefined) {
+      if (rotateSuperAdminPassword) {
+        // 显式轮换：覆写既有 credential 哈希并强制下次登录改密；缺失凭据时补插一条
+        const rotated = await tx
+          .update(schema.accounts)
+          .set({ password: superAdminPasswordHash })
+          .where(
+            and(
+              eq(schema.accounts.userId, SEED_IDS.userSuperAdmin),
+              eq(schema.accounts.providerId, 'credential'),
+            ),
+          )
+          .returning({ id: schema.accounts.id })
+        if (rotated.length === 0) {
+          await tx
+            .insert(schema.accounts)
+            .values({
+              accountId: SEED_IDS.userSuperAdmin,
+              providerId: 'credential',
+              userId: SEED_IDS.userSuperAdmin,
+              password: superAdminPasswordHash,
+            })
+            .onConflictDoNothing()
+        }
+        await tx
+          .update(schema.users)
+          .set({ mustChangePassword: true })
+          .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
+        // 密码轮换后同步撤销超管既有活跃会话、2FA 凭据与待完成 2FA 挑战，防止旧会话或旧挑战继续生效
+        await tx.delete(schema.sessions).where(eq(schema.sessions.userId, SEED_IDS.userSuperAdmin))
+        await tx
+          .delete(schema.twoFactors)
+          .where(eq(schema.twoFactors.userId, SEED_IDS.userSuperAdmin))
+        await tx
+          .delete(schema.verifications)
+          .where(
+            and(
+              like(schema.verifications.identifier, '2fa-%'),
+              eq(schema.verifications.value, SEED_IDS.userSuperAdmin),
+            ),
+          )
+      } else {
+        await tx
+          .insert(schema.accounts)
+          .values({
+            accountId: SEED_IDS.userSuperAdmin,
+            providerId: 'credential',
+            userId: SEED_IDS.userSuperAdmin,
+            password: superAdminPasswordHash,
+          })
+          .onConflictDoNothing()
+      }
+    }
+
+    if (includeDemoAccounts && memberPasswordHash !== undefined) {
+      await tx
+        .insert(schema.accounts)
+        .values({
           accountId: SEED_IDS.userMember,
           providerId: 'credential',
           userId: SEED_IDS.userMember,
           password: memberPasswordHash,
-        },
-      ])
-      .onConflictDoNothing()
+        })
+        .onConflictDoNothing()
+    }
 
-    await tx
-      .insert(schema.userRoles)
-      .values([
-        { userId: SEED_IDS.userSuperAdmin, roleId: SEED_IDS.roleSuperAdmin },
-        { userId: SEED_IDS.userMember, roleId: SEED_IDS.roleMember },
-      ])
-      .onConflictDoNothing()
+    if (!includeDemoAccounts) {
+      // 共享库/非开发库安全门禁：检测既有启用种子账号是否仍持有预置演示密码，若存在则 fail-closed 要求显式轮换或停用
+      const presetCandidateIds = [
+        SEED_IDS.userMember,
+        ...(rotateSuperAdminPassword ? [] : [SEED_IDS.userSuperAdmin]),
+      ]
+      const existingPresetRows = await tx
+        .select({
+          userId: schema.users.id,
+          username: schema.users.username,
+          password: schema.accounts.password,
+        })
+        .from(schema.users)
+        .innerJoin(
+          schema.accounts,
+          and(
+            eq(schema.accounts.userId, schema.users.id),
+            eq(schema.accounts.providerId, 'credential'),
+          ),
+        )
+        .where(
+          and(
+            inArray(schema.users.id, presetCandidateIds),
+            eq(schema.users.status, 'active'),
+            isNull(schema.users.deletedAt),
+          ),
+        )
+      for (const row of existingPresetRows) {
+        if (!row.password) {
+          continue
+        }
+        const presetPassword =
+          row.userId === SEED_IDS.userSuperAdmin
+            ? PRESET_SUPER_ADMIN_PASSWORD
+            : PRESET_MEMBER_PASSWORD
+        // oxlint-disable-next-line no-await-in-loop -- 至多检查 2 个预置种子账号，串行 scrypt 避免峰值内存抖动
+        if (await verifyCredentialPassword(presetPassword, row.password)) {
+          throw new Error(
+            row.userId === SEED_IDS.userSuperAdmin
+              ? '检测到共享库既有超管账号仍使用预置默认密码，请通过 --rotate-super-admin-password 与 SEED_SUPER_ADMIN_PASSWORD 显式轮换凭据'
+              : `检测到共享库既有演示账号 ${row.username ?? row.userId} 仍启用且使用预置默认密码，请先停用/软删该账号或轮换密码`,
+          )
+        }
+      }
+    }
+
+    const seedUserRoles: (typeof schema.userRoles.$inferInsert)[] = []
+    if (superAdminPasswordHash !== undefined) {
+      seedUserRoles.push({ userId: SEED_IDS.userSuperAdmin, roleId: SEED_IDS.roleSuperAdmin })
+    }
+    if (includeDemoAccounts) {
+      seedUserRoles.push({ userId: SEED_IDS.userMember, roleId: SEED_IDS.roleMember })
+    }
+    if (seedUserRoles.length > 0) {
+      await tx.insert(schema.userRoles).values(seedUserRoles).onConflictDoNothing()
+    }
 
     // 4. 基础字典类型与字典项
     await tx
@@ -449,7 +631,8 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
         {
           key: 'sys.audit_log_retention_days',
           name: '审计日志保留天数',
-          value: '90',
+          // 与 sys.ai_conversation_retention_days 对齐 180 天，避免第 90 天先清理 audit_logs 级联切断 AI 审计关联
+          value: '180',
           valueType: 'number',
           description: '管理操作审计日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
           isPublic: false,
@@ -509,7 +692,8 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
       .where(eq(schema.params.key, 'sys.login_log_retention_days'))
   })
 
-  if (includeDemoData) {
+  // 展示数据强依赖演示账号（外键引用 member/超管），演示账号被关闭时一并跳过
+  if (includeDemoData && includeDemoAccounts) {
     await seedDemoShowcaseData(db, {
       ...(options?.anchorEpochMs !== undefined ? { anchorEpochMs: options.anchorEpochMs } : {}),
       ...(demoPasswordHash !== undefined ? { demoPasswordHash } : {}),
@@ -551,10 +735,19 @@ async function runFromCli(): Promise<void> {
   // 白名单 fail-closed：未设置 NODE_ENV 时也可能误连共享库，必须默认拒绝
   assertDemoSeedCliAllowed(process.env, process.argv)
   const minimalOnly = process.argv.includes('--minimal')
+  const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+  const rotateSuperAdminPassword = process.argv.includes('--rotate-super-admin-password')
   const externalAdminPassword = process.env.SEED_SUPER_ADMIN_PASSWORD
   if (externalAdminPassword !== undefined && externalAdminPassword.length < 12) {
     throw new Error('环境变量 SEED_SUPER_ADMIN_PASSWORD 长度必须不少于 12 位')
   }
+  if (rotateSuperAdminPassword && externalAdminPassword === undefined) {
+    throw new Error(
+      '--rotate-super-admin-password 必须同时提供环境变量 SEED_SUPER_ADMIN_PASSWORD（长度 >= 12），拒绝使用预置默认密码',
+    )
+  }
+  // 非开发/测试环境默认不创建任何预置演示账号，仅在显式 --include-demo-accounts 时开启
+  const includeDemoAccounts = isDevOrTest || process.argv.includes('--include-demo-accounts')
   const url = process.env.DATABASE_MIGRATE_URL ?? process.env.DATABASE_URL
   if (!url) {
     throw new Error('缺少数据库连接串：请配置 DATABASE_MIGRATE_URL 或 DATABASE_URL')
@@ -563,7 +756,10 @@ async function runFromCli(): Promise<void> {
   try {
     const db = drizzle({ client: sql })
     await seedDatabase(db, {
-      includeDemoData: !minimalOnly,
+      // 展示数据依赖演示账号，账号关闭时一并跳过
+      includeDemoData: !minimalOnly && includeDemoAccounts,
+      includeDemoAccounts,
+      rotateSuperAdminPassword,
       ...(externalAdminPassword !== undefined ? { superAdminPassword: externalAdminPassword } : {}),
     })
     process.stdout.write(

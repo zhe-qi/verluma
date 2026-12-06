@@ -37,6 +37,7 @@ export const listActiveSessionsRepo = Effect.fnUntraced(function* (
 
   const whereClause = and(
     gt(sessions.expiresAt, instantToDate(now)),
+    isNull(users.deletedAt),
     scopeFilter,
     input.userId ? eq(sessions.userId, input.userId) : undefined,
     keywordFilter(input.keyword, [
@@ -147,16 +148,13 @@ export const findSessionWithUserByIdRepo = Effect.fnUntraced(function* (id: stri
       })
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
-      .where(
-        and(
-          eq(userRoles.userId, found.session.userId),
-          eq(roles.status, 'active'),
-          isNull(roles.deletedAt),
-        ),
-      ),
+      .where(and(eq(userRoles.userId, found.session.userId), isNull(roles.deletedAt))),
   )
 
-  const departmentIdsByRole = yield* loadRoleDepartmentIds(roleRows.map((role) => role.id))
+  const customRoleIds = roleRows
+    .filter((role) => role.dataScope === 'CUSTOM')
+    .map((role) => role.id)
+  const departmentIdsByRole = yield* loadRoleDepartmentIds(customRoleIds)
 
   const targetRoles = roleRows.map((role) => ({
     ...role,

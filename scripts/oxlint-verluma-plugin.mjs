@@ -1744,6 +1744,257 @@ const plugin = {
         }
       },
     },
+
+    'no-broad-error-status-assert': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            '禁止在测试中用 >= 400 / > 399 宽泛断言 HTTP 错误状态码，防止把 500 服务端崩溃当成合法 4xx 拒绝放行。',
+        },
+        schema: [],
+      },
+      create(context) {
+        const isStatusExpr = (expr) => {
+          if (!expr) {
+            return false
+          }
+          if (expr.type === 'Identifier') {
+            return /^(?:status|statusCode|httpStatus)$/i.test(expr.name)
+          }
+          if (
+            expr.type === 'MemberExpression' &&
+            !expr.computed &&
+            expr.property.type === 'Identifier'
+          ) {
+            return /^(?:status|statusCode|httpStatus)$/i.test(expr.property.name)
+          }
+          return false
+        }
+
+        const numericLiteral = (expr) =>
+          expr && expr.type === 'Literal' && typeof expr.value === 'number' ? expr.value : null
+
+        return {
+          CallExpression(node) {
+            if (
+              node.callee.type !== 'MemberExpression' ||
+              node.callee.computed ||
+              node.callee.property.type !== 'Identifier'
+            ) {
+              return
+            }
+            const matcher = node.callee.property.name
+            const expectCall = node.callee.object
+            if (
+              expectCall.type !== 'CallExpression' ||
+              expectCall.callee.type !== 'Identifier' ||
+              expectCall.callee.name !== 'expect' ||
+              expectCall.arguments.length !== 1
+            ) {
+              return
+            }
+            const subject = expectCall.arguments[0]
+            const expectedVal = numericLiteral(node.arguments[0])
+
+            if (
+              isStatusExpr(subject) &&
+              ((matcher === 'toBeGreaterThanOrEqual' && expectedVal === 400) ||
+                (matcher === 'toBeGreaterThan' && expectedVal === 399))
+            ) {
+              context.report({
+                node,
+                message:
+                  '禁止用 >= 400 / > 399 宽泛断言 HTTP 错误状态码：会把 500 服务端崩溃当成合法 4xx 拒绝放行，请断言精确状态码（如 400/401/403/409/422）。',
+              })
+              return
+            }
+
+            if (
+              subject.type === 'BinaryExpression' &&
+              isStatusExpr(subject.left) &&
+              ((subject.operator === '>=' && numericLiteral(subject.right) === 400) ||
+                (subject.operator === '>' && numericLiteral(subject.right) === 399))
+            ) {
+              context.report({
+                node,
+                message:
+                  '禁止用 >= 400 / > 399 宽泛断言 HTTP 错误状态码：会把 500 服务端崩溃当成合法 4xx 拒绝放行，请断言精确状态码（如 400/401/403/409/422）。',
+              })
+            }
+          },
+        }
+      },
+    },
+
+    'require-s3-checksum-policy': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            '构造 AWS SDK v3 S3Client 时必须显式配置 requestChecksumCalculation，防止无 Body 预签名 PUT 签入空文件 CRC32。',
+        },
+        schema: [],
+      },
+      create(context) {
+        const hasProperty = (obj, name) =>
+          obj &&
+          obj.type === 'ObjectExpression' &&
+          obj.properties.some(
+            (prop) =>
+              prop.type === 'Property' &&
+              !prop.computed &&
+              ((prop.key.type === 'Identifier' && prop.key.name === name) ||
+                (prop.key.type === 'Literal' && prop.key.value === name)),
+          )
+
+        return {
+          NewExpression(node) {
+            if (node.callee.type !== 'Identifier' || node.callee.name !== 'S3Client') {
+              return
+            }
+            if (node.arguments.length === 0) {
+              context.report({
+                node,
+                message:
+                  "构造 S3Client 必须显式配置 requestChecksumCalculation（如 'WHEN_REQUIRED'），避免 AWS SDK v3 对无 Body 预签名 PUT 签入空文件 CRC32 导致真实存储拒收上传。",
+              })
+              return
+            }
+            const firstArg = node.arguments[0]
+            if (firstArg.type === 'ObjectExpression') {
+              if (!hasProperty(firstArg, 'requestChecksumCalculation')) {
+                context.report({
+                  node,
+                  message:
+                    "构造 S3Client 必须显式配置 requestChecksumCalculation（如 'WHEN_REQUIRED'），避免 AWS SDK v3 对无 Body 预签名 PUT 签入空文件 CRC32 导致真实存储拒收上传。",
+                })
+              }
+            }
+          },
+        }
+      },
+    },
+
+    'require-spreadsheet-limits': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            '生产代码调用 parseSpreadsheetBuffer 时必须显式传入领域 maxRows 上限，避免继承 50,000 行默认值导致内存放大。',
+        },
+        schema: [],
+      },
+      create(context) {
+        return {
+          CallExpression(node) {
+            if (
+              node.callee.type !== 'Identifier' ||
+              node.callee.name !== 'parseSpreadsheetBuffer'
+            ) {
+              return
+            }
+            if (node.arguments.length === 0) {
+              return
+            }
+            const firstArg = node.arguments[0]
+            if (firstArg.type !== 'ObjectExpression') {
+              return
+            }
+            const hasMaxRows = firstArg.properties.some(
+              (prop) =>
+                prop.type === 'SpreadElement' ||
+                (!prop.computed && prop.key.type === 'Identifier' && prop.key.name === 'maxRows'),
+            )
+            if (!hasMaxRows) {
+              context.report({
+                node,
+                message:
+                  '调用 parseSpreadsheetBuffer 必须显式传入领域 maxRows 上限，禁止静默继承解析器 50,000 行默认值造成内存放大。',
+              })
+            }
+          },
+        }
+      },
+    },
+
+    'no-raw-cors-origin': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            '注册 fastifyCors 时禁止直接传入未规范化的 ADMIN_ORIGIN / APP_PUBLIC_URL，避免末尾斜杠导致浏览器跨域失败。',
+        },
+        schema: [],
+      },
+      create(context) {
+        const RAW_ORIGIN_ENV_KEYS = new Set(['ADMIN_ORIGIN', 'APP_PUBLIC_URL'])
+
+        const isRawOriginMember = (expr) =>
+          expr &&
+          expr.type === 'MemberExpression' &&
+          !expr.computed &&
+          expr.property.type === 'Identifier' &&
+          RAW_ORIGIN_ENV_KEYS.has(expr.property.name)
+
+        const checkOriginValue = (expr) => {
+          if (!expr) {
+            return
+          }
+          if (isRawOriginMember(expr)) {
+            context.report({
+              node: expr,
+              message:
+                '注册 CORS origin 时必须先通过 normalizeOrigin(...) 规范化，禁止直接透传原始 ADMIN_ORIGIN / APP_PUBLIC_URL（带末尾斜杠会导致浏览器跨域匹配失败）。',
+            })
+            return
+          }
+          if (expr.type === 'ArrayExpression') {
+            for (const element of expr.elements) {
+              if (element && isRawOriginMember(element)) {
+                context.report({
+                  node: element,
+                  message:
+                    '注册 CORS origin 时必须先通过 normalizeOrigin(...) 规范化，禁止直接透传原始 ADMIN_ORIGIN / APP_PUBLIC_URL（带末尾斜杠会导致浏览器跨域匹配失败）。',
+                })
+              }
+            }
+          }
+        }
+
+        return {
+          CallExpression(node) {
+            if (
+              node.callee.type !== 'MemberExpression' ||
+              node.callee.computed ||
+              node.callee.property.type !== 'Identifier' ||
+              node.callee.property.name !== 'register' ||
+              node.arguments.length < 2
+            ) {
+              return
+            }
+            const pluginArg = node.arguments[0]
+            if (pluginArg.type !== 'Identifier' || pluginArg.name !== 'fastifyCors') {
+              return
+            }
+            const optionsArg = node.arguments[1]
+            if (optionsArg.type !== 'ObjectExpression') {
+              return
+            }
+            const originProp = optionsArg.properties.find(
+              (prop) =>
+                prop.type === 'Property' &&
+                !prop.computed &&
+                prop.key.type === 'Identifier' &&
+                prop.key.name === 'origin',
+            )
+            if (originProp && originProp.type === 'Property') {
+              checkOriginValue(originProp.value)
+            }
+          },
+        }
+      },
+    },
   },
 }
 

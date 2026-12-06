@@ -388,7 +388,7 @@ export function DictsPage() {
         tableDisplay={display}
         actions={
           <Can permission="dict:write">
-            <Button aria-keyshortcuts="C" onClick={() => openCreateDialog()}>
+            <Button size="lg" aria-keyshortcuts="C" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               {m.dicts_create()}
             </Button>

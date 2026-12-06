@@ -1,3 +1,4 @@
+import { useLayout } from '@/context/layout-provider'
 import { removeStoredValue, setStoredValue } from '@/lib/storage'
 import { adminTableFeatures, useTable } from '@/lib/table'
 import {
@@ -15,9 +16,11 @@ import { useState } from 'react'
 
 export interface ListTableDisplay {
   readonly density: TableDensity
+  readonly pinActions: boolean
   readonly columns: readonly { id: string; label: string; visible: boolean }[]
   readonly canReset: boolean
   readonly setDensity: (density: TableDensity) => void
+  readonly setPinActions: (pinActions: boolean) => void
   readonly setColumnVisible: (id: string, visible: boolean) => void
   readonly reset: () => void
 }
@@ -28,6 +31,7 @@ export function useListTable<TData extends RowData>(
 ) {
   // 表格实例引用稳定，但列模型会随可见性状态变化。
   'use no memo'
+  const { tableDensity, pinTableActions } = useLayout()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const key = tableDisplayStorageKey(userId, view)
   const [stored, setStored] = useState(() => ({
@@ -67,7 +71,11 @@ export function useListTable<TData extends RowData>(
   function save(next: DisplayPreferences) {
     setStored({ key, preferences: next })
     if (key) {
-      if (next.density === 'standard' && next.hiddenColumns.length === 0) {
+      if (
+        next.densityOverride === undefined &&
+        next.pinActionsOverride === undefined &&
+        next.hiddenColumns.length === 0
+      ) {
         removeStoredValue(key)
       } else {
         setStoredValue(key, JSON.stringify(next))
@@ -76,18 +84,24 @@ export function useListTable<TData extends RowData>(
   }
 
   const display: ListTableDisplay = {
-    density: preferences.density,
+    density: preferences.densityOverride ?? tableDensity,
+    pinActions: preferences.pinActionsOverride ?? pinTableActions,
     columns: table.getAllLeafColumns().flatMap((column) => {
       const label = column.columnDef.header
       return configurableIds.has(column.id) && typeof label === 'string'
         ? [{ id: column.id, label, visible: column.getIsVisible() }]
         : []
     }),
-    canReset: preferences.density !== 'standard' || hiddenColumns.length > 0,
-    setDensity: (density) => save({ density, hiddenColumns }),
+    canReset:
+      preferences.densityOverride !== undefined ||
+      preferences.pinActionsOverride !== undefined ||
+      hiddenColumns.length > 0,
+    setDensity: (densityOverride) => save({ ...preferences, densityOverride, hiddenColumns }),
+    setPinActions: (pinActionsOverride) =>
+      save({ ...preferences, pinActionsOverride, hiddenColumns }),
     setColumnVisible: (id, visible) =>
       save({
-        density: preferences.density,
+        ...preferences,
         hiddenColumns: visible
           ? hiddenColumns.filter((hidden) => hidden !== id)
           : [...hiddenColumns, id],

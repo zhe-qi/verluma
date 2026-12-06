@@ -259,7 +259,7 @@ export function ParamsPage() {
         tableDisplay={display}
         actions={
           <Can permission="param:write">
-            <Button onClick={openCreateDialog}>
+            <Button size="lg" onClick={openCreateDialog}>
               <Plus className="size-4" />
               {m.params_create()}
             </Button>

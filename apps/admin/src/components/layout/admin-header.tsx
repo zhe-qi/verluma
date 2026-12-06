@@ -7,6 +7,7 @@ import { LocaleSwitch } from '@/components/locale-switch'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
@@ -15,7 +16,9 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { preloadRouteChunk } from '@/lib/route-chunks'
 import { useSiteName } from '@/lib/startup-config'
 import { cn } from '@/lib/utils'
+import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
 interface AdminHeaderProps {
   readonly className?: string
@@ -42,10 +45,14 @@ function HeaderBrand() {
 }
 
 export function AdminHeader({ className, children }: AdminHeaderProps) {
-  const { layoutMode, headerTheme } = useLayout()
+  const { layoutMode, headerTheme, mixedSidebarFixed, setMixedSidebarFixed } = useLayout()
   const isMobile = useIsMobile()
   const capabilities = getLayoutCapabilities(layoutMode)
   const hasHorizontalNav = capabilities.headerNavKind !== 'none'
+  const showDesktopTrigger = capabilities.showSidebarTrigger || capabilities.isMixedDoubleSidebar
+  const mixedSidebarAction = mixedSidebarFixed
+    ? m.nav_collapse_sub_panel()
+    : m.nav_expand_sub_panel()
 
   return (
     <header
@@ -68,11 +75,28 @@ export function AdminHeader({ className, children }: AdminHeaderProps) {
           )}
         />
 
-        {capabilities.showSidebarTrigger ? (
-          <Separator orientation="vertical" className="h-5 shrink-0" />
-        ) : (
-          <Separator orientation="vertical" className="h-5 shrink-0 md:hidden" />
-        )}
+        {capabilities.isMixedDoubleSidebar ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            aria-label={mixedSidebarAction}
+            title={mixedSidebarAction}
+            className="hidden md:inline-flex"
+            onClick={() => setMixedSidebarFixed(!mixedSidebarFixed)}
+          >
+            {mixedSidebarFixed ? (
+              <PanelLeftClose className="rtl:rotate-180" />
+            ) : (
+              <PanelLeftOpen className="rtl:rotate-180" />
+            )}
+          </Button>
+        ) : null}
+
+        <Separator
+          orientation="vertical"
+          className={cn('h-5 shrink-0', !showDesktopTrigger && 'md:hidden')}
+        />
 
         {capabilities.showBreadcrumb ? <HeaderBreadcrumb /> : null}
 

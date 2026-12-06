@@ -28,6 +28,7 @@ import { openApiPlugin } from './plugins/openapi.plugin.ts'
 import { rpcPlugin } from './plugins/rpc.plugin.ts'
 import { ssePlugin } from './plugins/sse.plugin.ts'
 import { webhookPlugin, type WebhookProviderHandler } from './plugins/webhook.plugin.ts'
+import { normalizeOrigin } from './utils.ts'
 import { createWideEventHooks } from './wide-event.ts'
 
 export type { WebhookProviderHandler } from './plugins/webhook.plugin.ts'
@@ -72,7 +73,11 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
   })
 
   await app.register(fastifyCors, {
-    origin: [options.env.ADMIN_ORIGIN, options.env.APP_PUBLIC_URL],
+    // 浏览器 `Origin` 头从不携带结尾斜杠，白名单必须先归一化，否则配置带 `/` 时 CORS 全量失败。
+    origin: [
+      normalizeOrigin(options.env.ADMIN_ORIGIN),
+      normalizeOrigin(options.env.APP_PUBLIC_URL),
+    ],
     credentials: true,
     exposedHeaders: [
       'Content-Disposition',

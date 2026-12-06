@@ -41,6 +41,7 @@ import {
   createUserRepo,
   deleteUserRolesRepo,
   deleteUserSessionsRepo,
+  deleteUserTwoFactorVerificationsRepo,
   deleteUsersRolesRepo,
   deleteUsersSessionsRepo,
   lockReferencedDepartments,
@@ -99,7 +100,7 @@ const loadManageableUser = Effect.fnUntraced(function* (actor: AuthenticatedUser
       id: detail.user.id,
       isSuperAdmin: detail.user.isSuperAdmin,
       departmentId: detail.user.departmentId,
-      roles: detail.roleBindings,
+      roles: detail.authorityRoles,
     },
     'user:write',
   )
@@ -239,7 +240,7 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         // 持有 DEPT_AND_CHILDREN 角色的用户（含操作者自身）调动部门后会按新部门重新展开子树：
         // 禁止将其调入仅经由 CUSTOM 可见的部门，阻断“先在子树内赋权再换部门”与“自我调入 CUSTOM 部门”两条提权链。
         if (input.departmentId !== beforeDetail.user.departmentId) {
-          for (const role of beforeDetail.roleBindings) {
+          for (const role of beforeDetail.authorityRoles) {
             if (role.dataScope === 'DEPT_AND_CHILDREN') {
               yield* assertCanGrantRole(
                 actor,
@@ -267,9 +268,10 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
 
-      // 停用账号时同事务撤销该用户全部活跃会话，确保立即下线
+      // 停用账号时同事务撤销该用户全部活跃会话与挂起的两步验证令牌，确保立即下线
       if (input.status === 'disabled') {
         yield* deleteUserSessionsRepo(input.id)
+        yield* deleteUserTwoFactorVerificationsRepo([input.id])
       }
 
       yield* audit.record('user', {
@@ -318,7 +320,7 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
       yield* audit.record('user', {
         action: 'user:assign-roles',
         resourceId: nextDto.id,
-        beforeSnapshot: { roleIds: before.roleBindings.map((r) => r.roleId) },
+        beforeSnapshot: { roleIds: before.authorityRoles.map((r) => r.roleId) },
         afterSnapshot: { roleIds: nextDto.roleIds },
       })
       yield* db.onAfterCommit(authz.invalidateUserCache(nextDto.id).pipe(Effect.ignore))
@@ -357,6 +359,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
       yield* deleteUserSessionsRepo(detail.user.id)
+      yield* deleteUserTwoFactorVerificationsRepo([detail.user.id])
       if (Option.isSome(maybeInbox)) {
         yield* maybeInbox.value.deliver({
           recipientId: detail.user.id,
@@ -429,6 +432,7 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
       }
       yield* clearDepartmentsLeadersRepo([detail.user.id])
       yield* deleteUserSessionsRepo(detail.user.id)
+      yield* deleteUserTwoFactorVerificationsRepo([detail.user.id])
       // 同步解除角色引用，避免软删除用户继续阻塞角色删除
       yield* deleteUserRolesRepo(detail.user.id)
       yield* audit.record('user', {
@@ -484,7 +488,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
             id: detail.user.id,
             isSuperAdmin: detail.user.isSuperAdmin,
             departmentId: detail.user.departmentId,
-            roles: detail.roleBindings,
+            roles: detail.authorityRoles,
           },
           'user:write',
         )
@@ -510,6 +514,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
       }
       if (input.status === 'disabled') {
         yield* deleteUsersSessionsRepo(updatedIds)
+        yield* deleteUserTwoFactorVerificationsRepo(updatedIds)
       }
       yield* audit.record('user', {
         action: 'user:batch-status',
@@ -571,7 +576,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
             id: detail.user.id,
             isSuperAdmin: detail.user.isSuperAdmin,
             departmentId: detail.user.departmentId,
-            roles: detail.roleBindings,
+            roles: detail.authorityRoles,
           },
           'user:write',
         )
@@ -595,9 +600,10 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
       if (deletedIds.length !== uniqueIds.length) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
-      // 每个 inArray 仅 1 条 SQL：清负责人引用、撤销会话、解除角色绑定
+      // 每个 inArray 仅 1 条 SQL：清负责人引用、撤销会话、清理挂起 2FA 令牌、解除角色绑定
       yield* clearDepartmentsLeadersRepo(deletedIds)
       yield* deleteUsersSessionsRepo(deletedIds)
+      yield* deleteUserTwoFactorVerificationsRepo(deletedIds)
       yield* deleteUsersRolesRepo(deletedIds)
 
       yield* audit.record('user', {

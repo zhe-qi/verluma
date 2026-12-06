@@ -1,6 +1,8 @@
 import { match } from 'ts-pattern'
 
+import { LOG_RETENTION_KEYS, parseConfiguredRetentionDays } from '#shared/log-retention'
 import { createRowMapper } from '#shared/row-types'
+import { UPLOAD_MAX_MB_PARAM_KEY, parseConfiguredUploadMaxMb } from '#shared/upload-limit'
 import {
   decodeCursor,
   ParamSchema,
@@ -38,6 +40,16 @@ export function isValidParamValueForType(value: string, valueType: ParamValueTyp
     .exhaustive()
 }
 
+/** AI 会话保留期沿用独立策略，缺失或非法时取 180 天，正整数限制在允许区间。 */
+export function parseAiConversationRetentionDays(raw: string | undefined): number {
+  const value = raw?.trim()
+  const days = Number(value)
+  if (!value || !/^\d+$/.test(value) || !Number.isSafeInteger(days) || days < 1) {
+    return 180
+  }
+  return Math.min(3650, Math.max(7, days))
+}
+
 export function parseSiteName(value: string, valueType: ParamValueType): string | null {
   if (valueType !== 'string') {
     return null
@@ -48,6 +60,12 @@ export function parseSiteName(value: string, valueType: ParamValueType): string 
 export function isValidParamValue(key: string, value: string, valueType: ParamValueType): boolean {
   if (key === SITE_NAME_PARAM_KEY) {
     return parseSiteName(value, valueType) !== null
+  }
+  if (Object.values(LOG_RETENTION_KEYS).some((retentionKey) => key === retentionKey)) {
+    return parseConfiguredRetentionDays(value, valueType) !== null
+  }
+  if (key === UPLOAD_MAX_MB_PARAM_KEY) {
+    return parseConfiguredUploadMaxMb(value, valueType) !== null
   }
   return isValidParamValueForType(value, valueType)
 }

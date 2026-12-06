@@ -170,7 +170,7 @@ export function ResourcesPage() {
               className="hidden"
               onChange={(e) => void handleFileSelected(e)}
             />
-            <Button disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            <Button size="lg" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
               <Upload className="size-4" />
               {uploading ? m.resources_upload_pending() : m.resources_upload()}
             </Button>

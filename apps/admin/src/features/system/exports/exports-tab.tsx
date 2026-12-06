@@ -173,12 +173,12 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
         actions={
           <div className="flex items-center gap-2">
             <Can permission="export:create">
-              <Button onClick={() => setDialogOpen(true)}>
+              <Button size="lg" onClick={() => setDialogOpen(true)}>
                 <FileSpreadsheet className="size-4" />
                 {m.exports_create()}
               </Button>
             </Can>
-            <Button variant="outline" size="icon" onClick={() => void listQuery.refetch()}>
+            <Button variant="outline" size="icon-lg" onClick={() => void listQuery.refetch()}>
               <RefreshCw className="size-4" />
             </Button>
           </div>

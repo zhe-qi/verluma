@@ -1,9 +1,16 @@
-import { Cause, Effect } from 'effect'
+import { createHash } from 'node:crypto'
+
+import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
-import { StorageService } from '#infra/storage.layer'
+import {
+  DEFAULT_UPLOAD_TTL_SECONDS,
+  normalizeObjectEtag,
+  StorageService,
+} from '#infra/storage.layer'
+import { currentInstant } from '#shared/current-instant'
 import { assertDataScopeAccess, type AuthenticatedUser } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
@@ -16,7 +23,7 @@ import {
   type PresignUploadInput,
   type Resource,
 } from '@verluma/contract'
-import { CurrentWideEvent } from '@verluma/runtime'
+import { type ResourcePurpose } from '@verluma/contract/enums'
 
 import { presignExportResourceDownload } from '../exports/service.ts'
 import { presignImportResourceDownload } from '../imports/service.ts'
@@ -26,6 +33,8 @@ import {
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
+  parseUploadMaxBytes,
+  resolveResourcePurpose,
   toResource,
   type ResourceAccessAction,
   type ResourceSurface,
@@ -33,13 +42,17 @@ import {
 import {
   confirmResourceUploadAtomicRepo,
   createPendingResourceRepo,
+  enqueueStorageDeleteRepo,
   findResourceByIdRepo,
   listResourcesRepo,
+  readUploadMaxMbParamRepo,
   softDeleteResourceRepo,
 } from './repo.ts'
+import { deleteQueuedObjectImmediately } from './tasks.ts'
 
 /** 行级鉴权所需的资源切片：`objectKey` 取自契约 DTO，归属列是仅存在于 DB 的内部列 */
 type ResourceAccessRow = Pick<Resource, 'objectKey' | 'visibility'> & {
+  readonly purpose: ResourcePurpose
   readonly departmentId: string | null
   readonly ownerId: string | null
 }
@@ -103,10 +116,18 @@ export const presignResourceUpload = Effect.fn('resources.presignUpload')(functi
       reason: `不支持上传该文件类型：${input.mimeType}`,
     })
   }
+  const maxSizeBytes = parseUploadMaxBytes(yield* readUploadMaxMbParamRepo())
+  if (maxSizeBytes === null) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: '系统参数 sys.upload_max_mb 配置非法，已拒绝签发上传链接',
+    })
+  }
   const storage = yield* StorageService
   const signed = yield* storage.presignUpload({
     mimeType: input.mimeType,
     sizeBytes: input.sizeBytes,
+    maxSizeBytes,
+    checksumSha256: input.checksumSha256,
   })
   const created = yield* createPendingResourceRepo({
     objectKey: signed.objectKey,
@@ -142,6 +163,9 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
   yield* assertResourceAccess(user, existing, surface, 'confirm')
+  if (resolveResourcePurpose(existing) !== 'general') {
+    return yield* appError('DATA_SCOPE_DENIED', { resource: '文件资源' })
+  }
 
   // 先检查状态，避免已确认资源的二次请求浪费 S3 HeadObject 往返并确保返回 409 状态冲突
   if (!canConfirmResourceUpload(existing.status)) {
@@ -165,9 +189,34 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
     })
   }
 
+  const etag = head.etag ? normalizeObjectEtag(head.etag) : null
+  if (input.etag && etag && normalizeObjectEtag(input.etag) !== etag) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '对象存储文件 ETag 不匹配' })
+  }
+
+  if (existing.checksumSha256) {
+    let checksum = head.checksumSha256
+    if (!checksum) {
+      const content = yield* storage.getObject(existing.objectKey, {
+        maxBytes: existing.sizeBytes,
+        expectedEtag: etag ?? undefined,
+        expectedVersionId: head.versionId ?? undefined,
+      })
+      if (content?.byteLength === existing.sizeBytes) {
+        checksum = createHash('sha256').update(content).digest('hex')
+      }
+    }
+    if (checksum?.toLowerCase() !== existing.checksumSha256.toLowerCase()) {
+      return yield* appError('UNPROCESSABLE_ENTITY', {
+        reason: '对象存储文件 SHA-256 校验和不匹配',
+      })
+    }
+  }
+
   const updated = yield* confirmResourceUploadAtomicRepo({
     id: input.id,
-    etag: head.etag ?? input.etag ?? null,
+    etag,
+    versionId: head.versionId ?? null,
     actorId: user.id,
   })
   if (!updated) {
@@ -190,11 +239,12 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
   yield* assertResourceAccess(user, row, surface, 'download')
-  if (row.objectKey.startsWith('exports/')) {
+  const purpose = resolveResourcePurpose(row)
+  if (purpose === 'export_artifact') {
     const { resourceId, downloadUrl, expiresAt } = yield* presignExportResourceDownload(row.id)
     return { resourceId, downloadUrl, expiresAt }
   }
-  if (row.objectKey.startsWith('imports/reports/')) {
+  if (purpose === 'import_error_report') {
     const { resourceId, downloadUrl, expiresAt } = yield* presignImportResourceDownload(row.id)
     return { resourceId, downloadUrl, expiresAt }
   }
@@ -210,11 +260,23 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
     .exhaustive()
 
   const storage = yield* StorageService
+  // 未启用对象版本控制时，下载前通过 HeadObject 核对已确认的 ETag，防止无版本对象被覆盖后静默下发篡改内容
+  if (!row.versionId && row.etag) {
+    const head = yield* storage.headObject(row.objectKey)
+    if (head && head.etag && normalizeObjectEtag(head.etag) !== normalizeObjectEtag(row.etag)) {
+      return yield* appError('STATE_TRANSITION_CONFLICT', {
+        resource: '文件资源',
+        from: 'uploaded',
+        to: 'downloaded',
+      })
+    }
+  }
   const signed = yield* storage.presignDownload({
     objectKey: row.objectKey,
     filename: row.originalName,
     disposition: safeDisposition,
     responseContentType: 'application/octet-stream',
+    ...(row.versionId ? { versionId: row.versionId } : {}),
   })
   return {
     resourceId: row.id,
@@ -228,7 +290,6 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
   const db = yield* DbService
   const storage = yield* StorageService
   const audit = yield* AuditService
-  const wideEvent = yield* CurrentWideEvent
 
   yield* db.withTransaction(
     Effect.gen(function* () {
@@ -237,6 +298,12 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
         return yield* appError('NOT_FOUND', { resource: '文件资源' })
       }
       yield* assertResourceAccess(user, existing)
+      if (resolveResourcePurpose(existing) !== 'general') {
+        return yield* appError('DEPENDENCY_IN_USE', {
+          resource: '文件资源',
+          dependent: '导出或导入任务',
+        })
+      }
 
       const deleted = yield* softDeleteResourceRepo(id, user.id)
       if (!deleted) {
@@ -247,15 +314,19 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
         resourceId: id,
         beforeSnapshot: toResource(existing),
       })
-      // 薄事务原则：S3 删除移出事务，由提交后钩子异步清理；失败记录到宽事件便于后续巡检补偿
+      const now = yield* currentInstant
+      const uploadExpiresAt = existing.createdAt.add({ seconds: DEFAULT_UPLOAD_TTL_SECONDS })
+      yield* enqueueStorageDeleteRepo({
+        objectKey: deleted.objectKey,
+        resourceId: deleted.id,
+        reason: 'resource_removed',
+        // 预签名 PUT 仍有效时保留队列，防止即时删除后同一 URL 再次上传。
+        nextRetryAt: Temporal.Instant.compare(uploadExpiresAt, now) > 0 ? uploadExpiresAt : now,
+      })
       yield* db.onAfterCommit(
-        storage.deleteObject(deleted.objectKey).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() => {
-              wideEvent?.addField('s3CleanupFailedKey', deleted.objectKey)
-              wideEvent?.addField('s3CleanupError', Cause.pretty(cause))
-            }),
-          ),
+        deleteQueuedObjectImmediately(deleted.objectKey).pipe(
+          Effect.provideService(DbService, db),
+          Effect.provideService(StorageService, storage),
         ),
       )
     }),

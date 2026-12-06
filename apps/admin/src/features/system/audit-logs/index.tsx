@@ -81,7 +81,7 @@ function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
     <div
       role="tablist"
       aria-label={m.audit_logs_tab_aria()}
-      className="border-border bg-muted/40 inline-flex items-center gap-0.5 rounded-lg border p-0.5"
+      className="border-border bg-muted/40 inline-flex h-9 gap-0.5 rounded-lg border p-0.5"
     >
       {AUDIT_TABS.map((tab) => (
         <button
@@ -91,7 +91,7 @@ function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
           aria-selected={activeTab === tab.value}
           onClick={() => onTabChange(tab.value)}
           className={cn(
-            'focus-visible:ring-ring/50 rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-3',
+            'focus-visible:ring-ring/50 inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3',
             activeTab === tab.value
               ? 'bg-background text-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground',

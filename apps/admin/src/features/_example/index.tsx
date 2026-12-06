@@ -188,7 +188,11 @@ function ExampleCrudContent() {
           tableDisplay={display}
           actions={
             <Can permission="dict:write">
-              <Button onClick={() => setCreateOpen(true)} data-testid="example-create-btn">
+              <Button
+                size="lg"
+                onClick={() => setCreateOpen(true)}
+                data-testid="example-create-btn"
+              >
                 <Plus className="size-4" />
                 {m.example_create()}
               </Button>

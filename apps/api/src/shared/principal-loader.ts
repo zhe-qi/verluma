@@ -39,6 +39,7 @@ function fetchPrincipalFromDb(
           name: users.name,
           username: users.username,
           departmentId: users.departmentId,
+          activeDepartmentId: departments.id,
           departmentName: departments.name,
           status: users.status,
           isSuperAdmin: users.isSuperAdmin,
@@ -85,6 +86,7 @@ function fetchPrincipalFromDb(
     }))
 
     const deptId = userRow.departmentId
+    const activeDepartmentId = userRow.activeDepartmentId
     const roleScopes = roleRows.map((r) => r.dataScope)
     const hasDeptAndChildren = roleScopes.includes('DEPT_AND_CHILDREN')
     const hasDeptOnly = roleScopes.includes('DEPT_ONLY')
@@ -104,16 +106,16 @@ function fetchPrincipalFromDb(
       //   避免 DEPT_AND_CHILDREN + CUSTOM 组合击穿防提权与双向防越级守卫。
       const standardVisible = new Set<string>()
       const subtreeVisible = new Set<string>()
-      if (deptId !== null) {
-        if (hasDeptOnly) {
-          standardVisible.add(deptId)
+      if (activeDepartmentId !== null) {
+        if (hasDeptOnly && !hasDeptAndChildren) {
+          standardVisible.add(activeDepartmentId)
         }
         if (hasDeptAndChildren) {
           const currentDepts = yield* db.use((d) =>
             d
               .select({ id: departments.id, ancestors: departments.ancestors })
               .from(departments)
-              .where(and(eq(departments.id, deptId), isNull(departments.deletedAt)))
+              .where(and(eq(departments.id, activeDepartmentId), isNull(departments.deletedAt)))
               .limit(1),
           )
           const currentDept = currentDepts[0]
@@ -173,14 +175,18 @@ function fetchPrincipalFromDb(
           // 有效持有部门及子部门范围时，CUSTOM 部门仅做可见集合并集，子树闭合集合独立保留在 subtreeDepartmentIds
           dataScope = 'DEPT_AND_CHILDREN'
         } else {
-          // 归属部门为空或已软删导致无有效子树时，若仅有 CUSTOM 扁平部门则降级为 CUSTOM，避免虚高 DEPT_AND_CHILDREN
-          dataScope = hasCustom && customVisible.size > 0 ? 'CUSTOM' : 'DEPT_AND_CHILDREN'
+          // 归属部门为空或已软删导致无有效子树时，若有 CUSTOM 扁平部门则降级为 CUSTOM，否则退化为 SELF_ONLY
+          dataScope = hasCustom && customVisible.size > 0 ? 'CUSTOM' : 'SELF_ONLY'
         }
       } else {
         // 仅当 CUSTOM 部门确实带来标准范围之外的新部门时才提升为 CUSTOM；
-        // 自定义部门全部软删（customVisible 为空）时保持原标准范围，仅空 CUSTOM 角色回落 SELF_ONLY
+        // 自定义部门全部软删（customVisible 为空）时保持有效标准范围，无有效标准部门（归属部门为空或已软删）则回落 SELF_ONLY
+        const effectiveStandardScope: DataScopeType =
+          highestStandardScope === 'DEPT_ONLY' && standardVisible.size === 0
+            ? 'SELF_ONLY'
+            : highestStandardScope
         const customAddsExtra = [...customVisible].some((id) => !standardVisible.has(id))
-        dataScope = hasCustom && customAddsExtra ? 'CUSTOM' : highestStandardScope
+        dataScope = hasCustom && customAddsExtra ? 'CUSTOM' : effectiveStandardScope
       }
     }
 

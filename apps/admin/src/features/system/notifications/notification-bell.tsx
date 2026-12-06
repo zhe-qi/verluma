@@ -168,7 +168,9 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
           renderTrigger({ anchor, unreadCount: totalUnreadCount, openInbox: () => setOpen(true) })
         ) : (
           <PopoverTrigger
-            render={<Button type="button" variant="ghost" size="icon" className="relative" />}
+            render={
+              <Button type="button" variant="ghost" size="icon" className="relative rounded-full" />
+            }
             title={m.inbox_center()}
           >
             <Bell className="size-[1.2rem]" />

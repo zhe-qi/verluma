@@ -3,24 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { parseRetentionDays, toLoginLog } from './logic.ts'
 
 describe('audit-logs 纯函数核心', () => {
-  it('parseRetentionDays 对合法整数按 [7, 3650] 夹取', () => {
-    expect(parseRetentionDays('90')).toBe(90)
-    expect(parseRetentionDays('5')).toBe(7)
-    expect(parseRetentionDays('9999')).toBe(3650)
-    expect(parseRetentionDays(' 30 ')).toBe(30)
-  })
-
-  it('parseRetentionDays 对缺失、0、负数、非法进制与浮点一律回退默认值', () => {
+  it('仅未配置时使用 90 天；严格解析十进制天数与声明类型', () => {
     expect(parseRetentionDays(undefined)).toBe(90)
-    expect(parseRetentionDays('')).toBe(90)
-    expect(parseRetentionDays('abc')).toBe(90)
-    expect(parseRetentionDays('12.5')).toBe(90)
-    expect(parseRetentionDays('0')).toBe(90)
-    expect(parseRetentionDays('-5')).toBe(90)
-    expect(parseRetentionDays('0x10')).toBe(90)
-    expect(parseRetentionDays('1e3')).toBe(90)
-    expect(parseRetentionDays('7', 30)).toBe(7)
-    expect(parseRetentionDays(undefined, 180)).toBe(180)
+    for (const value of ['7', '0365', '3650']) {
+      expect(parseRetentionDays({ value, valueType: 'number' })).toBe(Number(value))
+    }
+    for (const value of ['0', '-5', '6', '3651', ' 30 ', '90\n', '365.0', '0x10', '1e3', '']) {
+      expect(parseRetentionDays({ value, valueType: 'number' })).toBeNull()
+    }
+    expect(parseRetentionDays({ value: '365', valueType: 'string' })).toBeNull()
   })
 
   it('toLoginLog 将 createdAt 转 ISO 8601 并保留可空字段', () => {

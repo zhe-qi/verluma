@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { currentInstant } from '#shared/current-instant'
 import { type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import {
@@ -17,7 +18,8 @@ import {
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
-import { accounts, users } from '@verluma/db/schema'
+import { instantToDate } from '@verluma/db/columns'
+import { accounts, users, verifications } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import {
@@ -249,6 +251,44 @@ describe('auth 密码重置与改密安全边界', () => {
   afterAll(async () => {
     await harness.close()
   })
+
+  effectIt.effect('保留其他会话时改密也撤销本用户的待验证登录挑战', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const expiresAt = instantToDate((yield* currentInstant).add({ minutes: 10 }))
+          yield* db.use((d) =>
+            d.insert(verifications).values([
+              { identifier: '2fa-member', value: MEMBER_USER_ID, expiresAt },
+              { identifier: '2fa-attempts-2fa-member', value: '1', expiresAt },
+              { identifier: '2fa-other', value: MISSING_USER_ID, expiresAt },
+              { identifier: 'trust-device-member', value: MEMBER_USER_ID, expiresAt },
+            ]),
+          )
+          yield* changePassword({
+            currentPassword: 'VerlumaMember!2026',
+            newPassword: 'NewPassword!2026',
+            revokeOtherSessions: false,
+          })
+          const rows = yield* db.use((d) =>
+            d
+              .select({ identifier: verifications.identifier })
+              .from(verifications)
+              .orderBy(verifications.identifier),
+          )
+          assert.deepStrictEqual(
+            rows.map((row) => row.identifier),
+            ['2fa-other', 'trust-device-member'],
+          )
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
+        Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, AuditService.layerStub())),
+      ),
+  )
 
   it('改密期间密码被管理员并发重置时条件原子更新拒绝覆盖并返回 CONFLICT', async () => {
     const pgDb = drizzle({ client: harness.pg })

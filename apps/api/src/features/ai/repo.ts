@@ -19,6 +19,7 @@ import {
   aiMessages,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
+  auditLogs,
 } from '@verluma/db/schema'
 
 import { AI_APPROVAL_TRANSITIONS, type AiApprovalTrigger } from './logic.ts'
@@ -480,12 +481,14 @@ export const finishAiTurnRepo = Effect.fnUntraced(function* (
           .returning({ conversationId: aiMessages.conversationId }),
       )
       if (message) {
+        const now = yield* currentInstant
         yield* db.use((d) =>
           d
             .update(aiConversations)
             .set({
               totalInputTokens: sql`${aiConversations.totalInputTokens} + ${result.inputTokens}`,
               totalOutputTokens: sql`${aiConversations.totalOutputTokens} + ${result.outputTokens}`,
+              updatedAt: now,
             })
             .where(eq(aiConversations.id, message.conversationId)),
         )
@@ -621,6 +624,19 @@ export const completeApprovalRepo = Effect.fnUntraced(function* (
         .insert(aiToolExecutionAuditLogs)
         .values(auditLogIds.map((auditLogId) => ({ executionId: input.executionId, auditLogId }))),
     )
+    // 同步持久化执行单 ID 到 audit_logs，避免 AI 会话先行按自身创建时间清理级联后丢失归档关联
+    yield* db.use((d) =>
+      d
+        .update(auditLogs)
+        .set({
+          aiExecutionIds: sql`CASE
+            WHEN ${input.executionId}::uuid = ANY(${auditLogs.aiExecutionIds})
+              THEN ${auditLogs.aiExecutionIds}
+            ELSE array_append(${auditLogs.aiExecutionIds}, ${input.executionId}::uuid)
+          END`,
+        })
+        .where(inArray(auditLogs.id, [...auditLogIds])),
+    )
   }
   const [row] = yield* db.use((d) =>
     d
@@ -725,6 +741,7 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
   input: typeof aiToolExecutions.$inferInsert,
 ) {
   const db = yield* DbService
+  const now = yield* currentInstant
   const [row] = yield* db.use((d) =>
     d
       .insert(aiToolExecutions)
@@ -733,6 +750,7 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
         target: [aiToolExecutions.conversationId, aiToolExecutions.toolCallId],
         set: {
           errorCode: input.errorCode,
+          updatedAt: now,
           ...(input.snapshotJson !== undefined ? { snapshotJson: input.snapshotJson } : {}),
         },
         setWhere: and(

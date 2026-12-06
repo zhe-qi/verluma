@@ -20,11 +20,18 @@ import type { LogDrainServiceShape } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log-event.ts'
 
-export const authRequestContext = new AsyncLocalStorage<Context.Context<never>>()
+export interface AuthRequestState {
+  readonly context: Context.Context<never>
+  sessionUserId?: string
+  twoFactorIdentifier?: string
+  twoFactorReadSecrets?: Map<string, string>
+  credential?: { kind: 'username' | 'two-factor'; hash?: string; userId?: string }
+}
+export const authRequestContext = new AsyncLocalStorage<AuthRequestState>()
 export const BETTER_AUTH_CLIENT_IP_HEADER = 'x-verluma-client-ip'
 
 function runHook<A, E>(request: Request | undefined, effect: Effect.Effect<A, E>) {
-  return Effect.runPromiseWith(authRequestContext.getStore() ?? Context.empty())(effect, {
+  return Effect.runPromiseWith(authRequestContext.getStore()?.context ?? Context.empty())(effect, {
     signal: request?.signal,
   })
 }
@@ -85,6 +92,14 @@ const passkeyWriteActions = new Map<string, PasskeyAction>([
 ] satisfies [PasskeyPath, PasskeyAction][])
 const PASSKEY_MANAGEMENT_FRESH_MS = 5 * 60 * 1000
 
+const credentialManagementPaths = new Set([
+  '/passkey/list-user-passkeys',
+  '/two-factor/enable',
+  '/two-factor/disable',
+  '/two-factor/get-totp-uri',
+  '/two-factor/generate-backup-codes',
+])
+
 const DEFAULT_LOCKOUT_SETTINGS: LockoutSettings = {
   maxFailures: LOGIN_MAX_FAILURES_DEFAULT,
   lockMinutes: LOGIN_LOCK_MINUTES_DEFAULT,
@@ -111,7 +126,15 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     if (!authz || (request && invalidatedRequests.has(request))) {
       return
     }
-    await runHook(request, authz.invalidateUserCache(userId))
+    await runHook(
+      request,
+      authz.invalidateUserCache(userId).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning('认证凭据已变更，用户权限缓存失效失败', { userId, code: error.code }),
+        ),
+        Effect.ignore,
+      ),
+    )
     if (request) {
       invalidatedRequests.add(request)
     }
@@ -241,11 +264,8 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     })
   }
 
-  const findUser = (
-    identifier: string,
-    field: 'username' | 'id',
-  ): Effect.Effect<LoginAuditUser | null> => {
-    return dbService
+  const findUserOrFail = (identifier: string, field: 'username' | 'id') =>
+    dbService
       .use((d) =>
         d
           .select({
@@ -263,10 +283,27 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
           )
           .limit(1),
       )
-      .pipe(
-        Effect.map((rows) => rows[0] ?? null),
-        Effect.catch(() => Effect.succeed(null)),
-      )
+      .pipe(Effect.map((rows) => rows[0] ?? null))
+
+  const findUser = (
+    identifier: string,
+    field: 'username' | 'id',
+  ): Effect.Effect<LoginAuditUser | null> =>
+    findUserOrFail(identifier, field).pipe(Effect.catch(() => Effect.succeed(null)))
+
+  async function findUserForAuth(
+    request: Request | undefined,
+    identifier: string,
+    field: 'username' | 'id',
+  ) {
+    const result = await runHook(request, findUserOrFail(identifier, field).pipe(Effect.result))
+    if (result._tag === 'Failure') {
+      throw new APIError('SERVICE_UNAVAILABLE', {
+        code: 'SERVICE_UNAVAILABLE',
+        message: '登录服务暂时不可用，请稍后重试',
+      })
+    }
+    return result.success
   }
 
   interface LoginLogInput {
@@ -329,16 +366,42 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     return typeof raw === 'string' ? raw.trim().toLowerCase() : ''
   }
   const before = createAuthMiddleware(async (ctx) => {
-    if (ctx.path === '/passkey/generate-register-options' || passkeyWriteActions.has(ctx.path)) {
+    const passkeyWrite =
+      ctx.path === '/passkey/generate-register-options' || passkeyWriteActions.has(ctx.path)
+    const state = authRequestContext.getStore()
+    const userId = state?.sessionUserId
+    if (
+      state &&
+      (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code')
+    ) {
+      const cookie = ctx.context.createAuthCookie('two_factor')
+      state.twoFactorIdentifier =
+        (await ctx.getSignedCookie(cookie.name, ctx.context.secret)) || undefined
+      if (!userId) {
+        state.credential = { kind: 'two-factor' }
+      }
+    }
+    const confirmEnrollment = ctx.path === '/two-factor/verify-totp' && userId !== undefined
+    if (passkeyWrite || credentialManagementPaths.has(ctx.path) || confirmEnrollment) {
+      if (!userId) {
+        throw new APIError('UNAUTHORIZED', { message: '请先登录' })
+      }
+      const user = await findUserForAuth(ctx.request, userId, 'id')
+      if (!user || user.status !== 'active' || user.deletedAt !== null) {
+        throw new APIError('FORBIDDEN', {
+          code: 'ACCOUNT_DISABLED',
+          message: '账号已被禁用或已删除',
+        })
+      }
+      if (user.mustChangePassword) {
+        const error = appError('PASSWORD_CHANGE_REQUIRED')
+        throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+      }
+    }
+    if (passkeyWrite) {
       const session = await getSessionFromCtx(ctx)
       if (!session || ctx.headers?.has('authorization')) {
         throw new APIError('UNAUTHORIZED', { message: '请使用管理台浏览器会话管理通行密钥' })
-      }
-      const user = await runHook(ctx.request, findUser(session.user.id, 'id'))
-      if (!user || user.status !== 'active' || user.deletedAt !== null || user.mustChangePassword) {
-        throw new APIError('FORBIDDEN', {
-          message: '当前账号无法管理通行密钥，请先完成账号初始化',
-        })
       }
       const now = await runHook(ctx.request, Clock.currentTimeMillis)
       if (now - session.session.createdAt.getTime() >= PASSKEY_MANAGEMENT_FRESH_MS) {
@@ -382,7 +445,11 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
         throw new APIError('BAD_REQUEST', { code: 'BAD_REQUEST', message: result.failure.message })
       }
     }
-    const user = await runHook(ctx.request, findUser(identifier, field))
+    // 安全前置校验必须区分「查无此人」与「数据库不可用」：DB 异常按 Fail-Closed 返回 503，防止退化到错误锁键绕过锁定
+    const user = await findUserForAuth(ctx.request, identifier, field)
+    if (state) {
+      state.credential = { kind: 'username' }
+    }
     const lock = await runHook(
       ctx.request,
       isLocked(lockSubjectFor(identifier, user)).pipe(Effect.result),
@@ -542,6 +609,12 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       return
     }
     if (field && user && (user.status === 'disabled' || user.deletedAt !== null)) {
+      // 禁用/已删除账号同样计入失败锁定窗口，与正常及不存在账号保持一致，避免暴露账号状态枚举
+      const settings = await runHook(ctx.request, readLockoutSettings())
+      await runHook(
+        ctx.request,
+        bumpFailure(subject, settings.lockMinutes * 60, settings.maxFailures),
+      )
       await runHook(
         ctx.request,
         writeLoginLog({
@@ -584,14 +657,6 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       },
     },
     session: {
-      create: {
-        before: async (session, ctx) => {
-          const user = await runHook(ctx?.request, findUser(session.userId, 'id'))
-          return user && user.status === 'active' && user.deletedAt === null
-            ? { data: session }
-            : false
-        },
-      },
       delete: {
         after: async (session, ctx) => {
           if (hub && ctx?.path !== '/revoke-sessions') {

@@ -219,13 +219,13 @@ export function WebhooksPage() {
         tableDisplay={display}
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}>
-              <RefreshCw className="size-3.5" />
+            <Button variant="outline" size="lg" onClick={() => void listQuery.refetch()}>
+              <RefreshCw />
               {m.webhooks_refresh()}
             </Button>
             <Can permission="ops:write">
-              <Button size="sm" onClick={() => setReconcileOpen(true)}>
-                <ShieldCheck className="size-3.5" />
+              <Button size="lg" onClick={() => setReconcileOpen(true)}>
+                <ShieldCheck />
                 {m.webhooks_reconcile()}
               </Button>
             </Can>

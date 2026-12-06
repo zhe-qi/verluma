@@ -19,7 +19,7 @@ import {
   updateRole,
 } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
-import { AuditService } from '#infra/audit.layer'
+import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
@@ -33,7 +33,15 @@ import {
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { instantToDate } from '@verluma/db/columns'
-import { departments, roleDepartments, roles, sessions, userRoles, users } from '@verluma/db/schema'
+import {
+  departments,
+  roleDepartments,
+  roles,
+  sessions,
+  userRoles,
+  users,
+  verifications,
+} from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import {
@@ -1277,6 +1285,413 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
           resetDa1TreePwdOk: true,
           revokeDa1TreeSessOk: true,
         })
+      })
+    },
+  )
+
+  it.effect(
+    '暂禁态高权角色仍计入双向防越级、部门调动守卫、成员移除守卫与 assignUserRoles 审计前快照',
+    () => {
+      const DISABLED_HIGH_ROLE_ID = '0195b4e2-0000-7000-8000-000000000841'
+      const DISABLED_TREE_ROLE_ID = '0195b4e2-0000-7000-8000-000000000842'
+      const ACTIVE_CUSTOM_X_ROLE_ID = '0195b4e2-0000-7000-8000-000000000843'
+      const ACTIVE_ACTOR_TREE_ROLE_ID = '0195b4e2-0000-7000-8000-000000000844'
+      const ACTIVE_LOW_ROLE_ID = '0195b4e2-0000-7000-8000-000000000845'
+      const DEPT_A_ID = '0195b4e2-0000-7000-8000-000000000851'
+      const DEPT_A1_ID = '0195b4e2-0000-7000-8000-000000000852'
+      const DEPT_X_ID = '0195b4e2-0000-7000-8000-000000000853'
+      const MIXED_ACTOR_ID = '0195b4e2-0000-7000-8000-000000000861'
+      const TARGET_DISABLED_HIGH_ID = '0195b4e2-0000-7000-8000-000000000862'
+      const TARGET_DISABLED_TREE_DA1_ID = '0195b4e2-0000-7000-8000-000000000863'
+      const TARGET_DISABLED_TREE_DX_ID = '0195b4e2-0000-7000-8000-000000000864'
+      const TARGET_HIGH_SESSION_ID = '0195b4e2-0000-7000-8000-000000000865'
+
+      const auditLogs: AuditLogInput[] = []
+      const testLayer = Layer.mergeAll(
+        harness.dbLayer,
+        AuthzService.layer,
+        AuditService.layerStub(auditLogs),
+        HatchetService.layerStub(),
+      )
+
+      return Effect.gen(function* () {
+        const exit = yield* Effect.exit(
+          harness
+            .runInRollbackTx(() =>
+              Effect.gen(function* () {
+                const db = yield* DbService
+                const expiresAt = Temporal.Instant.fromEpochMilliseconds(
+                  (yield* Clock.currentTimeMillis) + 3_600_000,
+                )
+
+                yield* db.use((d) =>
+                  d.insert(departments).values([
+                    {
+                      id: DEPT_A_ID,
+                      parentId: DEPT_OTHER_ID,
+                      code: 'DIS_DEPT_A',
+                      name: '暂禁测试事业部A',
+                      ancestors: `/${DEPT_OTHER_ID}`,
+                      sortOrder: 80,
+                      status: 'active',
+                    },
+                    {
+                      id: DEPT_A1_ID,
+                      parentId: DEPT_A_ID,
+                      code: 'DIS_DEPT_A1',
+                      name: '暂禁测试事业部A子组',
+                      ancestors: `/${DEPT_OTHER_ID}/${DEPT_A_ID}`,
+                      sortOrder: 81,
+                      status: 'active',
+                    },
+                    {
+                      id: DEPT_X_ID,
+                      parentId: DEPT_OTHER_ID,
+                      code: 'DIS_DEPT_X',
+                      name: '暂禁测试自定义部门X',
+                      ancestors: `/${DEPT_OTHER_ID}`,
+                      sortOrder: 82,
+                      status: 'active',
+                    },
+                  ]),
+                )
+
+                yield* db.use((d) =>
+                  d.insert(roles).values([
+                    {
+                      id: DISABLED_HIGH_ROLE_ID,
+                      code: 'disabled_global_auditor',
+                      name: '暂禁全局高权角色',
+                      dataScope: 'ALL',
+                      permissions: ['audit:read'],
+                      isSystem: false,
+                      status: 'disabled',
+                    },
+                    {
+                      id: DISABLED_TREE_ROLE_ID,
+                      code: 'disabled_dept_tree_role',
+                      name: '暂禁子树角色',
+                      dataScope: 'DEPT_AND_CHILDREN',
+                      permissions: ['user:read'],
+                      isSystem: false,
+                      status: 'disabled',
+                    },
+                    {
+                      id: ACTIVE_ACTOR_TREE_ROLE_ID,
+                      code: 'dis_actor_tree_role',
+                      name: '操作者启用子树角色',
+                      dataScope: 'DEPT_AND_CHILDREN',
+                      permissions: [
+                        'user:read',
+                        'user:write',
+                        'role:read',
+                        'role:write',
+                        'session:revoke',
+                      ],
+                      isSystem: false,
+                      status: 'active',
+                    },
+                    {
+                      id: ACTIVE_CUSTOM_X_ROLE_ID,
+                      code: 'dis_actor_custom_x',
+                      name: '操作者自定义X角色',
+                      dataScope: 'CUSTOM',
+                      permissions: ['user:read'],
+                      isSystem: false,
+                      status: 'active',
+                    },
+                    {
+                      id: ACTIVE_LOW_ROLE_ID,
+                      code: 'dis_active_low_role',
+                      name: '普通启用角色',
+                      dataScope: 'SELF_ONLY',
+                      permissions: ['user:read'],
+                      isSystem: false,
+                      status: 'active',
+                    },
+                  ]),
+                )
+
+                yield* db.use((d) =>
+                  d.insert(roleDepartments).values({
+                    roleId: ACTIVE_CUSTOM_X_ROLE_ID,
+                    departmentId: DEPT_X_ID,
+                  }),
+                )
+
+                yield* db.use((d) =>
+                  d.insert(users).values([
+                    {
+                      id: MIXED_ACTOR_ID,
+                      name: '暂禁测试操作者',
+                      email: 'dis-actor@verluma.dev',
+                      departmentId: DEPT_A_ID,
+                      status: 'active',
+                      isSuperAdmin: false,
+                    },
+                    {
+                      id: TARGET_DISABLED_HIGH_ID,
+                      name: '持暂禁高权角色目标',
+                      email: 'dis-high-target@verluma.dev',
+                      departmentId: DEPT_A1_ID,
+                      status: 'active',
+                      isSuperAdmin: false,
+                    },
+                    {
+                      id: TARGET_DISABLED_TREE_DA1_ID,
+                      name: '持暂禁子树角色DA1目标',
+                      email: 'dis-tree-da1@verluma.dev',
+                      departmentId: DEPT_A1_ID,
+                      status: 'active',
+                      isSuperAdmin: false,
+                    },
+                    {
+                      id: TARGET_DISABLED_TREE_DX_ID,
+                      name: '持暂禁子树角色DX目标',
+                      email: 'dis-tree-dx@verluma.dev',
+                      departmentId: DEPT_X_ID,
+                      status: 'active',
+                      isSuperAdmin: false,
+                    },
+                  ]),
+                )
+
+                yield* db.use((d) =>
+                  d.insert(userRoles).values([
+                    { userId: MIXED_ACTOR_ID, roleId: ACTIVE_ACTOR_TREE_ROLE_ID },
+                    { userId: MIXED_ACTOR_ID, roleId: ACTIVE_CUSTOM_X_ROLE_ID },
+                    { userId: TARGET_DISABLED_HIGH_ID, roleId: DISABLED_HIGH_ROLE_ID },
+                    { userId: TARGET_DISABLED_HIGH_ID, roleId: ACTIVE_LOW_ROLE_ID },
+                    { userId: TARGET_DISABLED_TREE_DA1_ID, roleId: DISABLED_TREE_ROLE_ID },
+                    { userId: TARGET_DISABLED_TREE_DX_ID, roleId: DISABLED_TREE_ROLE_ID },
+                  ]),
+                )
+
+                yield* db.use((d) =>
+                  d.insert(sessions).values({
+                    id: TARGET_HIGH_SESSION_ID,
+                    token: 'tok-disabled-high-role-target',
+                    userId: TARGET_DISABLED_HIGH_ID,
+                    expiresAt: instantToDate(expiresAt),
+                  }),
+                )
+
+                const loadedActor = yield* loadPrincipalFromDb(MIXED_ACTOR_ID)
+                assert.isNotNull(loadedActor)
+                const mixedActor = loadedActor!
+
+                const asMixed = <A>(
+                  eff: Effect.Effect<
+                    A,
+                    AppError,
+                    DbService | AuthzService | AuditService | HatchetService | CurrentActor
+                  >,
+                ) =>
+                  Effect.exit(
+                    eff.pipe(
+                      Effect.provideService(CurrentRequestContext, makeContext(mixedActor)),
+                      Effect.provideService(CurrentActor, mixedActor),
+                    ),
+                  )
+
+                // 1) 目标持有暂禁态高权角色：低权管理员禁止重置密码、调动部门、清空角色、停用、删除与踢会话
+                const resetHigh = yield* asMixed(
+                  resetUserPassword({
+                    id: TARGET_DISABLED_HIGH_ID,
+                    newPassword: 'Password123!',
+                    mustChangePassword: true,
+                  }),
+                )
+                const moveHigh = yield* asMixed(
+                  updateUser({ id: TARGET_DISABLED_HIGH_ID, departmentId: DEPT_A_ID }),
+                )
+                const stripHigh = yield* asMixed(
+                  assignUserRoles({ id: TARGET_DISABLED_HIGH_ID, roleIds: [] }),
+                )
+                const removeHighMember = yield* asMixed(
+                  removeRoleMembers({
+                    id: ACTIVE_LOW_ROLE_ID,
+                    userIds: [TARGET_DISABLED_HIGH_ID],
+                  }),
+                )
+                const revokeHighSession = yield* asMixed(
+                  revokeOnlineSession(TARGET_HIGH_SESSION_ID),
+                )
+
+                // 2) 暂禁态 DEPT_AND_CHILDREN 角色：禁止将子树成员调入仅 CUSTOM 可见的 DX，禁止从 DX 成员移除暂禁子树角色
+                const moveDisabledTreeToDx = yield* asMixed(
+                  updateUser({ id: TARGET_DISABLED_TREE_DA1_ID, departmentId: DEPT_X_ID }),
+                )
+                const stripDisabledTreeFromDx = yield* asMixed(
+                  removeRoleMembers({
+                    id: DISABLED_TREE_ROLE_ID,
+                    userIds: [TARGET_DISABLED_TREE_DX_ID],
+                  }),
+                )
+
+                // 3) 超管覆盖角色时，beforeSnapshot 必须包含暂禁角色与启用角色两者的 ID
+                const superActor = makeSuperAdminActor()
+                const replaced = yield* assignUserRoles({
+                  id: TARGET_DISABLED_HIGH_ID,
+                  roleIds: [ACTIVE_LOW_ROLE_ID],
+                }).pipe(
+                  Effect.provideService(CurrentRequestContext, makeContext(superActor)),
+                  Effect.provideService(CurrentActor, superActor),
+                )
+                const assignAudit = auditLogs.find((entry) => entry.action === 'user:assign-roles')
+                const beforeRoleIds = [
+                  ...((assignAudit?.beforeSnapshot as { roleIds?: string[] } | undefined)
+                    ?.roleIds ?? []),
+                ].sort()
+
+                return {
+                  resetHigh: extractErrorCode(resetHigh),
+                  moveHigh: extractErrorCode(moveHigh),
+                  stripHigh: extractErrorCode(stripHigh),
+                  removeHighMember: extractErrorCode(removeHighMember),
+                  revokeHighSession: extractErrorCode(revokeHighSession),
+                  moveDisabledTreeToDx: extractErrorCode(moveDisabledTreeToDx),
+                  stripDisabledTreeFromDx: extractErrorCode(stripDisabledTreeFromDx),
+                  beforeRoleIds,
+                  afterRoleIds: replaced.roleIds,
+                }
+              }),
+            )
+            .pipe(Effect.provide(testLayer)),
+        )
+
+        const value = Exit.isSuccess(exit) ? exit.value : null
+        assert.deepStrictEqual(value, {
+          resetHigh: 'FORBIDDEN',
+          moveHigh: 'FORBIDDEN',
+          stripHigh: 'FORBIDDEN',
+          removeHighMember: 'FORBIDDEN',
+          revokeHighSession: 'FORBIDDEN',
+          moveDisabledTreeToDx: 'FORBIDDEN',
+          stripDisabledTreeFromDx: 'FORBIDDEN',
+          beforeRoleIds: [DISABLED_HIGH_ROLE_ID, ACTIVE_LOW_ROLE_ID].sort(),
+          afterRoleIds: [ACTIVE_LOW_ROLE_ID],
+        })
+      })
+    },
+  )
+
+  it.effect(
+    '管理员重置密码、停用与软删除同事务清理挂起 2fa-* 验证令牌，不影响其他用户与非 2FA 记录',
+    () => {
+      const TARGET_A_ID = '0195b4e2-0000-7000-8000-000000000871'
+      const TARGET_B_ID = '0195b4e2-0000-7000-8000-000000000872'
+      const TARGET_C_ID = '0195b4e2-0000-7000-8000-000000000873'
+      const TARGET_D_ID = '0195b4e2-0000-7000-8000-000000000875'
+      const TARGET_E_ID = '0195b4e2-0000-7000-8000-000000000876'
+      const BYSTANDER_ID = '0195b4e2-0000-7000-8000-000000000874'
+
+      return Effect.gen(function* () {
+        const exit = yield* runAsSuperAdmin(
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const expiresAt = instantToDate(
+              Temporal.Instant.fromEpochMilliseconds((yield* Clock.currentTimeMillis) + 600_000),
+            )
+
+            yield* db.use((d) =>
+              d.insert(users).values([
+                {
+                  id: TARGET_A_ID,
+                  name: '2FA改密目标',
+                  email: '2fa-reset@verluma.dev',
+                  username: 'twofa_reset_target',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: TARGET_B_ID,
+                  name: '2FA停用目标',
+                  email: '2fa-disable@verluma.dev',
+                  username: 'twofa_disable_target',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: TARGET_C_ID,
+                  name: '2FA批量删除目标',
+                  email: '2fa-delete@verluma.dev',
+                  username: 'twofa_delete_target',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: TARGET_D_ID,
+                  name: '2FA批量停用目标',
+                  email: '2fa-batch-disable@verluma.dev',
+                  username: 'twofa_batch_disable_target',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: TARGET_E_ID,
+                  name: '2FA单条删除目标',
+                  email: '2fa-single-delete@verluma.dev',
+                  username: 'twofa_single_delete_target',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+                {
+                  id: BYSTANDER_ID,
+                  name: '2FA旁观用户',
+                  email: '2fa-bystander@verluma.dev',
+                  username: 'twofa_bystander',
+                  departmentId: DEPT_ENGINEERING_ID,
+                  status: 'active',
+                  isSuperAdmin: false,
+                },
+              ]),
+            )
+
+            yield* db.use((d) =>
+              d.insert(verifications).values([
+                { identifier: '2fa-token-a', value: TARGET_A_ID, expiresAt },
+                { identifier: '2fa-attempts-2fa-token-a', value: '0', expiresAt },
+                { identifier: 'email-verify-a', value: TARGET_A_ID, expiresAt },
+                { identifier: '2fa-token-b', value: TARGET_B_ID, expiresAt },
+                { identifier: '2fa-attempts-2fa-token-b', value: '0', expiresAt },
+                { identifier: '2fa-token-c', value: TARGET_C_ID, expiresAt },
+                { identifier: '2fa-otp-2fa-token-c', value: 'hash:0', expiresAt },
+                { identifier: '2fa-token-d', value: TARGET_D_ID, expiresAt },
+                { identifier: '2fa-token-e', value: TARGET_E_ID, expiresAt },
+                { identifier: '2fa-token-bystander', value: BYSTANDER_ID, expiresAt },
+              ]),
+            )
+
+            // 1) 重置密码清理 TARGET_A 的 2fa-* 及 attempts 记录，保留非 2FA 记录与旁观者令牌
+            yield* resetUserPassword({
+              id: TARGET_A_ID,
+              newPassword: 'Password123!',
+              mustChangePassword: true,
+            })
+            // 2) 单条停用清理 TARGET_B 的 2fa-*
+            yield* updateUser({ id: TARGET_B_ID, status: 'disabled' })
+            // 3) 批量软删除清理 TARGET_C 的 2fa-* 及 otp 关联记录
+            yield* batchRemoveUsers({ ids: [TARGET_C_ID] })
+            // 4) 批量停用清理 TARGET_D 的 2fa-*
+            yield* batchUpdateUserStatus({ ids: [TARGET_D_ID], status: 'disabled' })
+            // 5) 单条软删除清理 TARGET_E 的 2fa-*
+            yield* removeUser(TARGET_E_ID)
+
+            const remaining = yield* db.use((d) =>
+              d.select({ identifier: verifications.identifier }).from(verifications),
+            )
+            return remaining.map((row) => row.identifier).sort()
+          }),
+        )
+
+        const remaining = Exit.isSuccess(exit) ? exit.value : null
+        assert.deepStrictEqual(remaining, ['2fa-token-bystander', 'email-verify-a'])
       })
     },
   )

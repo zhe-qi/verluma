@@ -1,17 +1,19 @@
 import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer } from 'effect'
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
+import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { webhookEvents } from '@verluma/db/schema'
+import { idempotencyKeys, webhookEvents } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
 import { HatchetService } from './hatchet.layer.ts'
 import {
   WEBHOOK_PROCESS_TASK,
   WEBHOOK_PROCESS_TASK_DESC,
+  cleanupExpiredWebhookEvents,
   createWebhookHatchetTasks,
   WebhookService,
   type StoredWebhookEvent,
@@ -36,7 +38,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         Effect.gen(function* () {
           processedAttempts.push(event.attempts)
           if (event.attempts === 1) {
-            return yield* Effect.fail(new Error('模拟业务处理失败'))
+            return yield* Effect.fail(new Error('上游响应：private-response-body'))
           }
         }),
     }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
@@ -66,7 +68,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       )
       assert.strictEqual(failed?.status, 'failed')
       assert.strictEqual(failed?.attempts, 1)
-      assert.include(failed?.lastError, '模拟业务处理失败')
+      assert.strictEqual(failed?.lastError, 'Webhook 业务处理失败，请查看服务端日志')
       assert.isNull(failed?.processedAt)
 
       const dispatch = yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })
@@ -97,6 +99,150 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
     }).pipe(
       Effect.provide(layer),
       Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect('只持久化业务错误码与安全摘要，服务端日志保留完整诊断', () => {
+    const sensitive = 'SELECT private_column，响应体包含 private-response-body'
+    const failure = appError('INTERNAL_SERVER_ERROR', undefined, {
+      message: sensitive,
+      cause: new Error(sensitive),
+    })
+    const warnings: unknown[] = []
+    const logger = Logger.make(({ message, logLevel }) => {
+      if (logLevel === 'Warn') {
+        warnings.push(message)
+      }
+    })
+    const layer = WebhookService.layer({ onProcess: () => Effect.fail(failure) }).pipe(
+      Layer.provide(Layer.mergeAll(harness.dbLayer, HatchetService.layerStub())),
+    )
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const [event] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values({
+            provider: 'sensitive-error',
+            merchantAccount: 'm',
+            eventId: 'failure',
+            payload: {},
+          })
+          .returning({ id: webhookEvents.id }),
+      )
+      assert.isDefined(event)
+      assert.strictEqual(yield* Effect.flip(webhook.processEvent(event.id)), failure)
+      const [row] = yield* db.use((d) =>
+        d.select().from(webhookEvents).where(eq(webhookEvents.id, event.id)),
+      )
+      assert.strictEqual(row?.status, 'failed')
+      assert.strictEqual(row?.lastError, '[INTERNAL_SERVER_ERROR] 业务处理失败')
+      assert.include(JSON.stringify(warnings), sensitive)
+    }).pipe(
+      Effect.provide(Layer.mergeAll(layer, harness.dbLayer, Logger.layer([logger]))),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect('副作用提交后终态回写失败，巡检用同一事件 ID 重投且去重窗口内保留终态', () => {
+    const provider = 'terminal-write-failure'
+    const hatchet = HatchetService.createStub()
+    const attempts: number[] = []
+    const layer = WebhookService.layer({
+      adapters: [
+        {
+          provider,
+          verifyAndParse: () => ({
+            ok: true,
+            event: { merchantAccount: 'm', eventId: 'persistent-dedup', payload: {} },
+          }),
+          acceptedReply: () => ({ status: 204, body: '' }),
+        },
+      ],
+      onProcess: (event) =>
+        Effect.gen(function* () {
+          attempts.push(event.attempts)
+          const db = yield* DbService
+          const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+          // 模拟业务方按上游稳定三元组 (provider, merchantAccount, eventId) 持久去重，提交后重投也只能写入一份副作用。
+          yield* db.use((d) =>
+            d
+              .insert(idempotencyKeys)
+              .values({
+                scope: provider,
+                key: `${event.merchantAccount}:${event.eventId}`,
+                requestHash: event.eventId,
+                status: 'succeeded',
+                expiresAt: now.add({ hours: 60 * 24 }),
+              })
+              .onConflictDoNothing({ target: [idempotencyKeys.scope, idempotencyKeys.key] }),
+          )
+        }).pipe(Effect.provide(harness.dbLayer)),
+    }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
+
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const request = {
+        provider,
+        rawBody: Buffer.alloc(0),
+        headers: {},
+        traceId: 'terminal-failure',
+      }
+      assert.strictEqual((yield* webhook.handleIncoming(request)).status, 204)
+      const [event] = yield* db.use((d) => d.select().from(webhookEvents))
+      assert.isDefined(event)
+      const currentRow = () =>
+        db.use((d) => d.select().from(webhookEvents).where(eq(webhookEvents.id, event.id)))
+      yield* Effect.promise(() =>
+        harness.pg.exec(`
+        ALTER TABLE webhook_events ADD CONSTRAINT test_terminal_write_failure
+          CHECK (status <> 'processed')
+      `),
+      )
+      const error = yield* Effect.flip(webhook.processEvent(event.id)).pipe(
+        Effect.ensuring(
+          Effect.promise(() =>
+            harness.pg.exec(
+              'ALTER TABLE webhook_events DROP CONSTRAINT test_terminal_write_failure',
+            ),
+          ),
+        ),
+      )
+      assert.propertyVal(error, 'code', 'INTERNAL_SERVER_ERROR')
+      assert.strictEqual((yield* currentRow())[0]?.status, 'processing')
+      assert.lengthOf(yield* db.use((d) => d.select().from(idempotencyKeys)), 1)
+      assert.strictEqual((yield* webhook.reconcileStaleEvents()).requeued, 0)
+
+      yield* TestClock.adjust(5 * 60 * 1_000)
+      assert.deepStrictEqual((yield* webhook.reconcileStaleEvents()).eventIds, [event.id])
+      const queued = WEBHOOK_PROCESS_TASK_DESC.inputSchema.parse(
+        hatchet.controller.enqueued.at(-1)?.input,
+      )
+      assert.deepStrictEqual(
+        yield* webhook.processEvent(queued.webhookEventId, queued.replay, queued.maxAttempts),
+        { outcome: 'processed' },
+      )
+      assert.deepStrictEqual(attempts, [1, 2])
+      assert.lengthOf(yield* db.use((d) => d.select().from(idempotencyKeys)), 1)
+
+      const boundary = event.receivedAt.add({ hours: 30 * 24 })
+      assert.strictEqual(yield* cleanupExpiredWebhookEvents(boundary, 10), 0)
+      assert.strictEqual((yield* currentRow())[0]?.status, 'processed')
+      assert.strictEqual((yield* webhook.handleIncoming(request)).status, 204)
+      assert.lengthOf(hatchet.controller.enqueued, 2)
+      assert.deepStrictEqual(yield* webhook.processEvent(event.id), { outcome: 'skipped' })
+      assert.strictEqual(yield* cleanupExpiredWebhookEvents(boundary.add({ seconds: 1 }), 10), 1)
+      assert.isEmpty(yield* currentRow())
+      // 30 天清理删除事件载荷后，上游再次重放同一业务三元组仍应被持久墓碑表拦截，不产生新事件也不触发二次副作用
+      assert.strictEqual((yield* webhook.handleIncoming(request)).status, 204)
+      assert.isEmpty(yield* db.use((d) => d.select().from(webhookEvents)))
+      assert.lengthOf(hatchet.controller.enqueued, 2)
+      assert.lengthOf(yield* db.use((d) => d.select().from(idempotencyKeys)), 1)
+    }).pipe(
+      Effect.provide(Layer.merge(layer, harness.dbLayer)),
       Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
     )
   })
@@ -177,7 +323,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         d.select().from(webhookEvents).where(eq(webhookEvents.id, row!.id)),
       )
       assert.strictEqual(updated?.status, 'failed')
-      assert.include(updated?.lastError, '未配置 Webhook 业务处理器')
+      assert.strictEqual(updated?.lastError, '[INTERNAL_SERVER_ERROR] 业务处理失败')
     }).pipe(
       Effect.provide(layer),
       Effect.provide(harness.dbLayer),

@@ -22,6 +22,7 @@ import {
 
 import { parseStoredAvatarImage, toAuthMe, toAuthUser } from './logic.ts'
 import {
+  deletePendingTwoFactorChallengesRepo,
   deleteUserSessionsRepo,
   findAuthProfileRepo,
   lockProfileSnapshotRepo,
@@ -179,6 +180,7 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
       if (!updated) {
         return yield* appError('UNAUTHORIZED')
       }
+      yield* deletePendingTwoFactorChallengesRepo(actor.id)
       if (input.revokeOtherSessions) {
         const revoked = yield* deleteUserSessionsRepo(actor.id, keepSessionId)
         // 仅关闭被撤销会话的 SSE 连接，保留当前会话的实时通知长连接

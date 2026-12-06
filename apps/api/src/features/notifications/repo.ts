@@ -47,10 +47,7 @@ export const listUserNotificationsRepo = Effect.fnUntraced(function* (
     keywordFilter(input.keyword, [userNotifications.title, userNotifications.content]),
   )
 
-  const orderExpr =
-    input.sortOrder === 'desc'
-      ? desc(userNotifications.createdAt)
-      : asc(userNotifications.createdAt)
+  const order = input.sortOrder === 'desc' ? desc : asc
 
   const entries = yield* db.use((d) =>
     d
@@ -60,7 +57,7 @@ export const listUserNotificationsRepo = Effect.fnUntraced(function* (
       })
       .from(userNotifications)
       .where(whereClause)
-      .orderBy(orderExpr, desc(userNotifications.id))
+      .orderBy(order(userNotifications.createdAt), order(userNotifications.id))
       .limit(input.pageSize)
       .offset((input.page - 1) * input.pageSize),
   )

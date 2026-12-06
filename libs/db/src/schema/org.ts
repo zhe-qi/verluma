@@ -38,7 +38,9 @@ export const departments = pgTable(
   (table) => [
     uniqueIndex('departments_code_active_uq').on(table.code).where(isNull(table.deletedAt)),
     index('departments_parent_id_idx').on(table.parentId),
-    index('departments_ancestors_idx').on(table.ancestors),
+    index('departments_leader_user_id_idx')
+      .on(table.leaderUserId)
+      .where(sql`${table.leaderUserId} IS NOT NULL`),
     index('departments_list_order_idx')
       .on(table.ancestors, table.sortOrder, table.id)
       .where(isNull(table.deletedAt)),

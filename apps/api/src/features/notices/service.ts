@@ -18,7 +18,7 @@ import {
 import { normalizeNoticeTargetIds, toNotice } from './logic.ts'
 import {
   createNoticeRepo,
-  lockReferencedDepartments,
+  findActiveDepartmentsByIdsRepo,
   findActiveRolesByIdsRepo,
   findNoticeByIdRepo,
   listNoticesRepo,
@@ -49,7 +49,7 @@ const resolveTargets = Effect.fnUntraced(function* (
 })
 
 const assertDepartmentsExist = Effect.fnUntraced(function* (ids: readonly string[]) {
-  const found = yield* lockReferencedDepartments(ids)
+  const found = yield* findActiveDepartmentsByIdsRepo(ids)
   if (found.length !== ids.length) {
     return yield* appError('NOT_FOUND', { resource: '目标部门' })
   }
@@ -229,6 +229,23 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      const draft = yield* findNoticeByIdRepo(id, true)
+      if (!draft) {
+        return yield* appError('NOT_FOUND', { resource: '系统公告' })
+      }
+      if (draft.status !== 'draft') {
+        return yield* appError('STATE_TRANSITION_CONFLICT', {
+          resource: '系统公告',
+          from: draft.status,
+          to: 'published',
+        })
+      }
+      const targets = yield* resolveTargets(
+        draft.targetScope,
+        draft.targetDepartmentIds,
+        draft.targetRoleIds,
+      )
+      yield* assertTargetsExist(draft.targetScope, targets)
       const result = yield* publishNoticeAtomicRepo(id, user.id)
       const dto = yield* match(result)
         .with({ status: 'published' }, ({ row }) => Effect.succeed(toNotice(row)))

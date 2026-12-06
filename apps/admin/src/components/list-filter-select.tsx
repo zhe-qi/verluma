@@ -41,6 +41,7 @@ export function ListFilterSelect<TValue extends string>({
 }: ListFilterSelectProps<TValue>) {
   return (
     <Combobox
+      size="lg"
       value={value ?? ALL_VALUE}
       onValueChange={(nextValue) => {
         onValueChange(nextValue === ALL_VALUE ? undefined : (nextValue as TValue))

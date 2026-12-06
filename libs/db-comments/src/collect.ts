@@ -26,16 +26,39 @@ export interface DesiredComments {
   readonly enums: ReadonlyMap<string, DesiredEnumEntry>
 }
 
+/**
+ * 注释对象键编码：统一用 JSON 数组字面量，保证可逆且不受标识符内部的 `.`、引号干扰。
+ * 早期 `${schema}.${table}.${column}` 拼接会在 `"status.old"` 这类标识符上切错列，导致误删注释。
+ */
 export function tableKey(schema: string, tableName: string): string {
-  return `${schema}.${tableName}`
+  return JSON.stringify([schema, tableName])
 }
 
 export function columnKey(schema: string, tableName: string, columnName: string): string {
-  return `${schema}.${tableName}.${columnName}`
+  return JSON.stringify([schema, tableName, columnName])
 }
 
 export function enumKey(schema: string, enumName: string): string {
-  return `${schema}.${enumName}`
+  return JSON.stringify([schema, enumName])
+}
+
+/** 解码 `tableKey` / `columnKey` / `enumKey` 生成的键；非法键返回 `undefined`，由调用方跳过。 */
+export function parseCommentKey(key: string): readonly string[] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(key)
+    if (!Array.isArray(parsed) || parsed.length < 2) {
+      return undefined
+    }
+    const parts = parsed.filter((part): part is string => typeof part === 'string')
+    return parts.length === parsed.length ? parts : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 将解码后的键还原为人类可读的点号形式，仅供诊断消息使用（不参与 Map 查找）。 */
+export function formatCommentKey(parts: readonly string[]): string {
+  return parts.join('.')
 }
 
 /**
@@ -52,13 +75,14 @@ export function collectComments(descriptors: readonly CommentDescriptor[]): Desi
 
     if (descriptor.kind === 'enum') {
       const key = enumKey(descriptor.schema, descriptor.enumName)
+      const label = formatCommentKey([descriptor.schema, descriptor.enumName])
       const normalized = descriptor.comment.trim()
       if (normalized.length === 0) {
-        throw new Error(`枚举 "${key}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+        throw new Error(`枚举 "${label}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
       }
       const existing = enums.get(key)
       if (existing && existing.comment !== normalized) {
-        throw new Error(`枚举 "${key}" 存在冲突的注释声明`)
+        throw new Error(`枚举 "${label}" 存在冲突的注释声明`)
       }
       enums.set(key, {
         schema: descriptor.schema,
@@ -69,9 +93,10 @@ export function collectComments(descriptors: readonly CommentDescriptor[]): Desi
     }
 
     const tKey = tableKey(descriptor.schema, descriptor.tableName)
+    const tableLabel = formatCommentKey([descriptor.schema, descriptor.tableName])
     const normalizedTableComment = descriptor.comment?.trim()
     if (normalizedTableComment !== undefined && normalizedTableComment.length === 0) {
-      throw new Error(`表 "${tKey}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+      throw new Error(`表 "${tableLabel}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
     }
     const existingTable = tables.get(tKey)
     if (
@@ -79,7 +104,7 @@ export function collectComments(descriptors: readonly CommentDescriptor[]): Desi
       normalizedTableComment !== undefined &&
       existingTable.comment !== normalizedTableComment
     ) {
-      throw new Error(`表 "${tKey}" 存在冲突的注释声明`)
+      throw new Error(`表 "${tableLabel}" 存在冲突的注释声明`)
     }
     tables.set(tKey, {
       schema: descriptor.schema,
@@ -93,13 +118,14 @@ export function collectComments(descriptors: readonly CommentDescriptor[]): Desi
 
     for (const [columnName, rawComment] of Object.entries(descriptor.columns)) {
       const normalizedColComment = rawComment.trim()
+      const columnLabel = formatCommentKey([descriptor.schema, descriptor.tableName, columnName])
       if (normalizedColComment.length === 0) {
-        throw new Error(`列 "${tKey}.${columnName}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
+        throw new Error(`列 "${columnLabel}" 的注释不能为空字符串（PG 会视为空并破坏幂等）`)
       }
       const cKey = columnKey(descriptor.schema, descriptor.tableName, columnName)
       const existingCol = columns.get(cKey)
       if (existingCol && existingCol.comment !== normalizedColComment) {
-        throw new Error(`列 "${cKey}" 存在冲突的注释声明`)
+        throw new Error(`列 "${columnLabel}" 存在冲突的注释声明`)
       }
       columns.set(cKey, {
         schema: descriptor.schema,

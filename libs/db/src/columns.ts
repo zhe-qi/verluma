@@ -93,7 +93,8 @@ export const tenantColumns = {
  * - 需配合 `pgTable.withRLS(...)`、非特权应用账号（`NOBYPASSRLS`）与 `DbService.withTenant()` 使用。
  */
 export function tenantRlsPolicy(name: string) {
-  const predicate = sql`tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`
+  // 使用标量子查询包裹 current_setting，引导 PostgreSQL 优化器提升为每语句求值一次的 InitPlan
+  const predicate = sql`tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)`
   return pgPolicy(name, {
     for: 'all',
     to: 'public',

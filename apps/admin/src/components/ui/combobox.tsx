@@ -19,7 +19,7 @@ interface ComboboxProps {
   readonly emptyMessage?: string
   readonly className?: string
   readonly popupClassName?: string
-  readonly size?: 'sm' | 'default'
+  readonly size?: 'sm' | 'default' | 'lg'
   readonly disabled?: boolean
   readonly id?: string
   /** 展开为可输入搜索的组合框（输入即筛选）；默认保持原生 Select 般的触发器外观。 */
@@ -109,7 +109,7 @@ export function Combobox({
         <ComboboxPrimitive.InputGroup
           data-size={size}
           className={cn(
-            'flex w-full items-center gap-1.5 rounded-lg border border-input bg-transparent ps-2.5 pe-1.5 text-sm transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 data-[size=default]:h-8 data-[size=sm]:h-7 dark:bg-input/30 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20',
+            'flex w-full items-center gap-1.5 rounded-lg border border-input bg-transparent ps-2.5 pe-1.5 text-sm transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=lg]:h-9 dark:bg-input/30 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20',
             disabled && 'cursor-not-allowed opacity-50',
             className,
           )}
@@ -139,7 +139,7 @@ export function Combobox({
           aria-invalid={ariaInvalid}
           data-size={size}
           className={cn(
-            'flex w-fit items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pe-2 ps-2.5 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40',
+            'flex w-fit items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pe-2 ps-2.5 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=lg]:h-9 data-[size=sm]:rounded-[min(var(--radius-md),10px)] aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40',
             className,
           )}
         >

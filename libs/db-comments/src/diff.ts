@@ -1,4 +1,11 @@
-import { type DesiredComments, columnKey, enumKey, tableKey } from './collect.ts'
+import {
+  type DesiredComments,
+  columnKey,
+  enumKey,
+  formatCommentKey,
+  parseCommentKey,
+  tableKey,
+} from './collect.ts'
 import { type ActualComments } from './introspect.ts'
 
 export class MissingCommentTargetError extends Error {}
@@ -41,7 +48,9 @@ export function diffComments(
   for (const entry of desired.enums.values()) {
     const key = enumKey(entry.schema, entry.enumName)
     if (!actual.enums.has(key)) {
-      throw new MissingCommentTargetError(`数据库缺少受管枚举：${key}`)
+      throw new MissingCommentTargetError(
+        `数据库缺少受管枚举：${formatCommentKey([entry.schema, entry.enumName])}`,
+      )
     }
     const current = actual.enums.get(key) ?? null
     if (current !== entry.comment) {
@@ -59,7 +68,9 @@ export function diffComments(
   for (const entry of desired.tables.values()) {
     const key = tableKey(entry.schema, entry.tableName)
     if (!actual.tables.has(key)) {
-      throw new MissingCommentTargetError(`数据库缺少受管表：${key}`)
+      throw new MissingCommentTargetError(
+        `数据库缺少受管表：${formatCommentKey([entry.schema, entry.tableName])}`,
+      )
     }
     if (entry.comment === undefined) {
       continue
@@ -80,7 +91,9 @@ export function diffComments(
   for (const entry of desired.columns.values()) {
     const key = columnKey(entry.schema, entry.tableName, entry.columnName)
     if (!actual.columns.has(key)) {
-      throw new MissingCommentTargetError(`数据库缺少受管列：${key}`)
+      throw new MissingCommentTargetError(
+        `数据库缺少受管列：${formatCommentKey([entry.schema, entry.tableName, entry.columnName])}`,
+      )
     }
     const current = actual.columns.get(key) ?? null
     if (current !== entry.comment) {
@@ -101,7 +114,12 @@ export function diffComments(
       if (current === null || desired.columns.has(cKey)) {
         continue
       }
-      const [schema, objectName, columnName] = cKey.split('.')
+      // 键为 JSON 元组，必须解码而不能按 `.` 切分：`"status.old"` 这类标识符会让切分误命中外层列。
+      const parts = parseCommentKey(cKey)
+      if (parts === undefined || parts.length !== 3) {
+        continue
+      }
+      const [schema, objectName, columnName] = parts
       if (!schema || !objectName || !columnName) {
         continue
       }

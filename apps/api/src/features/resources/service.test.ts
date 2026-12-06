@@ -1,17 +1,28 @@
+import { createHash } from 'node:crypto'
+
 import { assert, describe, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, vi } from 'vitest'
 
+import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { StorageService } from '#infra/storage.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { resources, exportJobs } from '@verluma/db/schema'
+import { exportJobs, params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { confirmResourceUpload, presignResourceDownload, presignResourceUpload } from './service.ts'
+import {
+  confirmResourceUpload,
+  presignResourceDownload,
+  presignResourceUpload,
+  removeResource,
+} from './service.ts'
+import { collectStaleStorageObjects } from './tasks.ts'
 
 const owner: AuthenticatedUser = {
   id: SEED_IDS.userMember,
@@ -173,11 +184,225 @@ describe('资源服务访问与下载安全边界', () => {
         assert.strictEqual(denied.code, 'FORBIDDEN')
       }
       assert.lengthOf(sign.mock.calls, 0)
+      const deletion = yield* Effect.flip(removeResource(file!.id))
+      assert.strictEqual(deletion.code, 'DEPENDENCY_IN_USE')
+      const [persisted] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, file!.id)),
+      )
+      assert.isNull(persisted?.deletedAt)
+      const [job] = yield* db.use((d) =>
+        d.select().from(exportJobs).where(eq(exportJobs.resourceId, file!.id)),
+      )
+      assert.strictEqual(job?.status, 'succeeded')
+    }).pipe(
+      Effect.provideService(CurrentActor, owner),
+      Effect.provide(
+        Layer.mergeAll(
+          harness.dbLayer,
+          StorageService.layerStub(),
+          AuthzService.layer,
+          AuditService.layerStub(),
+        ),
+      ),
+    ),
+  )
+
+  it.effect('确认上传时校验 ETag 和回退 SHA-256，并按已确认版本签发下载', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const body = Buffer.from('abc')
+      const checksumSha256 = createHash('sha256').update(body).digest('hex')
+      const { objectKey, resourceId: id } = yield* presignResourceUpload({
+        originalName: 'test.txt',
+        mimeType: 'text/plain',
+        sizeBytes: body.byteLength,
+        visibility: 'private',
+        checksumSha256,
+      })
+      const headObject: typeof storage.headObject = (key) =>
+        storage
+          .headObject(key)
+          .pipe(Effect.map((head) => head && { ...head, checksumSha256: null }))
+      const put = (bytes: Uint8Array) =>
+        storage.putObject({ objectKey, mimeType: 'text/plain', body: bytes })
+      const confirm = (etag?: string) =>
+        confirmResourceUpload({ id, etag }).pipe(
+          Effect.provideService(StorageService, { ...storage, headObject }),
+        )
+      yield* put(Buffer.from('xyz'))
+      assert.strictEqual((yield* Effect.flip(confirm())).status, 422)
+      const uploaded = yield* put(body)
+      assert.strictEqual((yield* Effect.flip(confirm('wrong-etag'))).status, 422)
+      const db = yield* DbService
+      const readRow = db.use((d) => d.select().from(resources).where(eq(resources.id, id)))
+      const [pending] = yield* readRow
+      assert.strictEqual(pending?.status, 'pending')
+      assert.isNull(pending?.versionId)
+
+      const confirmed = yield* confirm(`"${uploaded.etag}"`)
+      assert.strictEqual(confirmed.status, 'uploaded')
+      const [persisted] = yield* readRow
+      assert.strictEqual(persisted?.versionId, uploaded.versionId)
+      assert.strictEqual(persisted?.etag, uploaded.etag)
+      const download = yield* presignResourceDownload({ id, disposition: 'attachment' })
+      assert.strictEqual(
+        new URL(download.downloadUrl).searchParams.get('versionId'),
+        uploaded.versionId,
+      )
     }).pipe(
       Effect.provideService(CurrentActor, owner),
       Effect.provide(
         Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
       ),
     ),
+  )
+
+  it.effect('通用资源软删与入队同事务提交，删除失败后回收同一对象', () => {
+    let failDelete = true
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const { resourceId, objectKey } = yield* upload('private')
+      yield* confirmResourceUpload({ id: resourceId })
+      const stored = yield* storage.headObject(objectKey)
+      assert.isNotNull(stored)
+      yield* removeResource(resourceId)
+      const [deleted] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, resourceId)),
+      )
+      assert.isNotNull(deleted?.deletedAt)
+
+      const readQueue = db.use((d) =>
+        d.select().from(storageDeleteQueue).where(eq(storageDeleteQueue.objectKey, objectKey)),
+      )
+      assert.lengthOf(yield* readQueue, 1)
+      assert.isNotNull(yield* storage.headObject(objectKey))
+      failDelete = false
+      yield* TestClock.adjust('5 minutes')
+      yield* collectStaleStorageObjects()
+      assert.lengthOf(yield* readQueue, 0)
+      assert.isNull(yield* storage.headObject(objectKey))
+    }).pipe(
+      Effect.provideService(CurrentActor, owner),
+      Effect.provide(
+        Layer.mergeAll(
+          harness.dbLayer,
+          StorageService.layerStub(undefined, { shouldFailDelete: () => failDelete }),
+          AuditService.layerStub(),
+        ),
+      ),
+    )
+  })
+
+  it.effect('巡检只回收超过一天未确认的通用上传', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const stale = yield* upload('private')
+      const avatar = yield* storage.presignUpload({
+        prefix: 'avatars',
+        mimeType: 'image/png',
+        sizeBytes: 12,
+      })
+      yield* db.use((d) =>
+        d.insert(resources).values({
+          objectKey: avatar.objectKey,
+          originalName: 'avatar.png',
+          mimeType: 'image/png',
+          sizeBytes: 12,
+          purpose: 'avatar',
+          ownerId: owner.id,
+        }),
+      )
+      yield* TestClock.adjust('25 hours')
+      const fresh = yield* upload('private')
+      yield* collectStaleStorageObjects()
+
+      const [expired] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, stale.resourceId)),
+      )
+      assert.instanceOf(expired?.deletedAt, Temporal.Instant)
+      assert.isNull(yield* storage.headObject(stale.objectKey))
+      assert.isNotNull(yield* storage.headObject(fresh.objectKey))
+      assert.isNotNull(yield* storage.headObject(avatar.objectKey))
+    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, StorageService.layerStub()))),
+  )
+
+  it.effect('上传预签名遵循 sys.upload_max_mb 参数上下调（管理端与客户端均生效）', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const mib = 1024 * 1024
+          const setUploadMaxMb = (value: string) =>
+            db.use((d) =>
+              d.update(sysParams).set({ value }).where(eq(sysParams.key, 'sys.upload_max_mb')),
+            )
+
+          // 下调上限为 2 MiB：5 MiB 上传在管理端与客户端流程均被拒
+          yield* setUploadMaxMb('2')
+          for (const actor of [manager, owner]) {
+            const rejected = yield* presignResourceUpload({
+              originalName: '超限文件.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 5 * mib,
+              visibility: 'private',
+            }).pipe(Effect.provideService(CurrentActor, actor), Effect.flip)
+            assert.strictEqual(rejected.code, 'UNPROCESSABLE_ENTITY')
+          }
+
+          // 上调上限为 40 MiB：25 MiB 上传在管理端与客户端流程均可签发并确认
+          yield* setUploadMaxMb('40')
+          for (const [surface, actor] of [
+            ['admin', manager],
+            ['client', owner],
+          ] as const) {
+            const signed = yield* presignResourceUpload({
+              originalName: `${surface}-大文件.pdf`,
+              mimeType: 'application/pdf',
+              sizeBytes: 25 * mib,
+              visibility: 'private',
+            }).pipe(Effect.provideService(CurrentActor, actor))
+            assert.strictEqual(signed.maxSizeBytes, 40 * mib)
+            const confirmed = yield* confirmResourceUpload({ id: signed.resourceId }, surface).pipe(
+              Effect.provideService(CurrentActor, actor),
+            )
+            assert.strictEqual(confirmed.status, 'uploaded')
+          }
+
+          // 已有参数值非法时 fail-closed 停止签发，防止损坏配置静默放宽上限
+          yield* setUploadMaxMb('invalid')
+          const invalidConfigError = yield* presignResourceUpload({
+            originalName: '损坏配置.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 1 * mib,
+            visibility: 'private',
+          }).pipe(Effect.provideService(CurrentActor, owner), Effect.flip)
+          assert.strictEqual(invalidConfigError.code, 'INTERNAL_SERVER_ERROR')
+
+          // 仅当参数记录缺失时回退默认 20 MiB
+          yield* db.use((d) => d.delete(sysParams).where(eq(sysParams.key, 'sys.upload_max_mb')))
+          const fallbackSigned = yield* presignResourceUpload({
+            originalName: '默认上限.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 20 * mib,
+            visibility: 'private',
+          }).pipe(Effect.provideService(CurrentActor, owner))
+          assert.strictEqual(fallbackSigned.maxSizeBytes, 20 * mib)
+
+          const overFallback = yield* presignResourceUpload({
+            originalName: '超默认上限.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 20 * mib + 1,
+            visibility: 'private',
+          }).pipe(Effect.provideService(CurrentActor, owner), Effect.flip)
+          assert.strictEqual(overFallback.code, 'UNPROCESSABLE_ENTITY')
+        }),
+      )
+      .pipe(
+        Effect.provide(
+          Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
+        ),
+      ),
   )
 })

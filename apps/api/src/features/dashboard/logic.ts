@@ -212,7 +212,8 @@ export interface PublishedNoticeRow {
 /** 公告已读触达快照。 */
 export interface NoticeReachSnapshot {
   readonly publishedCount: number
-  readonly readCount: number
+  readonly expectedReads: number
+  readonly actualReads: number
 }
 
 /** 操作与登录统计共用的 SQL 聚合结果。 */
@@ -688,11 +689,10 @@ function buildHealthRadar(
 ): DashboardHealthDimension[] {
   const activationRate =
     userCounts.total === 0 ? 100 : round1((userCounts.active / userCounts.total) * 100)
-  const reachDenominator = noticeReach.publishedCount * userCounts.total
   const reachRate =
-    noticeReach.publishedCount === 0 || reachDenominator === 0
+    noticeReach.publishedCount === 0 || noticeReach.expectedReads === 0
       ? 100
-      : round1(Math.min(100, (noticeReach.readCount / reachDenominator) * 100))
+      : round1(Math.min(100, (noticeReach.actualReads / noticeReach.expectedReads) * 100))
 
   return [
     ...ASYNC_TASK_SOURCES.map((source) => {

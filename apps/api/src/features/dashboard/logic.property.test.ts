@@ -29,6 +29,7 @@ import {
   type DashboardWindow,
   type LoginActivityRow,
   type LoginBucketStatRow,
+  type NoticeReachSnapshot,
   type PublishedNoticeRow,
 } from './logic.ts'
 
@@ -82,7 +83,7 @@ function makeSource(
   }>,
   noticeSpecs: readonly NoticeSpec[],
   userCounts: { readonly total: number; readonly active: number },
-  noticeReach: { readonly publishedCount: number; readonly readCount: number },
+  noticeReach: NoticeReachSnapshot,
 ) {
   const window = resolveDashboardWindow(NOW_MS, range)
   const toBucketIndex = (offset: number) => (offset < 0 ? -1 : offset % window.bucketCount)
@@ -216,7 +217,8 @@ const userCountArb = fc.record({
 })
 const noticeReachArb = fc.record({
   publishedCount: fc.integer({ min: 0, max: 50 }),
-  readCount: fc.integer({ min: 0, max: 500 }),
+  expectedReads: fc.integer({ min: 0, max: 500 }),
+  actualReads: fc.integer({ min: 0, max: 500 }),
 })
 
 describe('dashboard logic（property-based）', () => {
@@ -313,6 +315,14 @@ describe('dashboard logic（property-based）', () => {
             ),
           )
           expect(() => DashboardOpsStatsOutputSchema.parse(output)).not.toThrow()
+          const reachPercent =
+            noticeReach.expectedReads === 0 || noticeReach.publishedCount === 0
+              ? 100
+              : Math.min(100, (noticeReach.actualReads / noticeReach.expectedReads) * 100)
+          const displayedPercent = Math.round(reachPercent * 10) / 10
+          expect(
+            output.healthRadar.find((dimension) => dimension.key === 'notice_reach')?.current,
+          ).toBe(Math.round(displayedPercent))
           for (const dimension of output.healthRadar) {
             expect(Number.isInteger(dimension.current)).toBe(true)
             expect(Number.isInteger(dimension.baseline)).toBe(true)

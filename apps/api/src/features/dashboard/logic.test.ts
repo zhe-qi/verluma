@@ -56,7 +56,7 @@ function makeSource(
     recentFailedLoginRows: [],
     recentNotices: [],
     userCounts: { total: 0, active: 0 },
-    noticeReach: { publishedCount: 0, readCount: 0 },
+    noticeReach: { publishedCount: 0, expectedReads: 0, actualReads: 0 },
     ...overrides,
   }
 }
@@ -325,7 +325,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
         { source: 'import', bucketIndex: 3, successCount: 1, failureCount: 1 },
       ],
       userCounts: { total: 10, active: 8 },
-      noticeReach: { publishedCount: 2, readCount: 6 },
+      noticeReach: { publishedCount: 2, expectedReads: 8, actualReads: 6 },
     })
     const output = buildDashboardAuditStats(source)
     const ops = buildDashboardOpsStats(source)
@@ -356,7 +356,17 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
     expect(radarByKey.get('export_stability')?.current).toBe(100)
     expect(radarByKey.get('import_pass_rate')?.current).toBe(50)
     expect(radarByKey.get('account_activation')?.current).toBe(80)
-    expect(radarByKey.get('notice_reach')?.current).toBe(30)
+    expect(radarByKey.get('notice_reach')?.current).toBe(75)
+  })
+
+  it.each([
+    { publishedCount: 0, expectedReads: 0, actualReads: 0 },
+    { publishedCount: 2, expectedReads: 0, actualReads: 0 },
+  ])('无公告或无接收者时触达率为满分', (noticeReach) => {
+    const ops = buildDashboardOpsStats(
+      makeSource('7d', { noticeReach, userCounts: { total: 20, active: 10 } }),
+    )
+    expect(ops.healthRadar.find((dimension) => dimension.key === 'notice_reach')?.current).toBe(100)
   })
 
   it('运维雷达固定 5 维，极端数据下得分与基线仍钳制在 [0, 100] 整数', () => {
@@ -370,7 +380,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
           { source: 'import', bucketIndex: 10, successCount: 0, failureCount: 1 },
         ],
         userCounts: { total: 0, active: 0 },
-        noticeReach: { publishedCount: 0, readCount: 0 },
+        noticeReach: { publishedCount: 0, expectedReads: 0, actualReads: 0 },
       }),
     )
     expect(ops.healthRadar).toHaveLength(5)
@@ -447,7 +457,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
         ],
         recentNotices: [makeNoticeRow('n1', instantAt(window, 0.64))],
         userCounts: { total: 10, active: 8 },
-        noticeReach: { publishedCount: 2, readCount: 6 },
+        noticeReach: { publishedCount: 2, expectedReads: 8, actualReads: 6 },
       }),
     )
     expect(() => DashboardOverviewOutputSchema.parse(output)).not.toThrow()

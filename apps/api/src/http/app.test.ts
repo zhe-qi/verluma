@@ -14,7 +14,7 @@ import { AuditService } from '#infra/audit.layer'
 // #endregion template:import-export
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { parseEnv } from '#infra/env'
+import { parseEnv, type AppEnv } from '#infra/env'
 // #region template:import-export
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -138,6 +138,8 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     // #endregion template:import-export
     readonly liveAuth?: boolean
     readonly clock?: Clock.Clock
+    /** 覆盖模组级共享 env（仅用于验证启动期配置边界） */
+    readonly env?: AppEnv
   }) {
     const baseRuntimeLayer = Layer.merge(
       harness.dbLayer,
@@ -223,7 +225,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       : baseRouters
 
     const app = await createHttpApp({
-      env,
+      env: options?.env ?? env,
       health,
       wideEventSink,
       auth,
@@ -465,6 +467,43 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(allowed.statusCode).toBe(200)
     } finally {
       await pgDb.update(users).set({ mustChangePassword: false }).where(eq(users.id, adminUserId))
+      await close()
+    }
+  })
+
+  it('根级 CORS 白名单归一化结尾斜杠：ADMIN_ORIGIN 配置带 `/` 时浏览器 Origin 仍被放行', async () => {
+    // 浏览器 Origin 头从不带结尾 `/`，白名单必须归一化后再交给 @fastify/cors
+    const { app, close } = await buildTestApp({
+      env: {
+        ...env,
+        ADMIN_ORIGIN: 'https://admin.example.test/',
+        APP_PUBLIC_URL: 'https://app.example.test/',
+      },
+    })
+    try {
+      const adminRes = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: 'https://admin.example.test' },
+      })
+      expect(adminRes.statusCode).toBe(200)
+      expect(adminRes.headers['access-control-allow-origin']).toBe('https://admin.example.test')
+
+      const publicRes = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: 'https://app.example.test' },
+      })
+      expect(publicRes.headers['access-control-allow-origin']).toBe('https://app.example.test')
+
+      // 非白名单来源不得回显 allow-origin
+      const deniedRes = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: 'https://evil.example.test' },
+      })
+      expect(deniedRes.headers['access-control-allow-origin']).toBeUndefined()
+    } finally {
       await close()
     }
   })

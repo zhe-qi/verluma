@@ -8,6 +8,7 @@ import {
   getColumns,
   inArray,
   isNull,
+  like,
   ne,
   or,
   sql,
@@ -40,6 +41,7 @@ import {
   sessions,
   userRoles,
   users,
+  verifications,
   toDomainUser,
 } from '@verluma/db/schema'
 
@@ -153,8 +155,8 @@ export const listUsersRepo = Effect.fnUntraced(function* (
   return { rows, roleBindings, total }
 })
 
-/** 装载指定用户的启用角色绑定，并补齐 `CUSTOM` 数据范围的自定义部门集合 */
-const loadActiveUserRoleBindingsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
+/** 装载指定用户的全部未软删角色绑定（含暂禁角色），仅对 `CUSTOM` 角色补齐自定义部门集合 */
+const loadUserRoleBindingsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
   const db = yield* DbService
   if (userIds.length === 0) {
     return []
@@ -165,20 +167,18 @@ const loadActiveUserRoleBindingsRepo = Effect.fnUntraced(function* (userIds: rea
         userId: userRoles.userId,
         roleId: roles.id,
         roleCode: roles.code,
+        status: roles.status,
         dataScope: roles.dataScope,
         permissions: roles.permissions,
       })
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
-      .where(
-        and(
-          inArray(userRoles.userId, [...userIds]),
-          eq(roles.status, 'active'),
-          isNull(roles.deletedAt),
-        ),
-      ),
+      .where(and(inArray(userRoles.userId, [...userIds]), isNull(roles.deletedAt))),
   )
-  const departmentIdsByRole = yield* loadRoleDepartmentIds(bindings.map((b) => b.roleId))
+  const customRoleIds = bindings
+    .filter((binding) => binding.dataScope === 'CUSTOM')
+    .map((binding) => binding.roleId)
+  const departmentIdsByRole = yield* loadRoleDepartmentIds(customRoleIds)
   return bindings.map((binding) => ({
     ...binding,
     customDepartmentIds: departmentIdsByRole.get(binding.roleId) ?? [],
@@ -234,24 +234,24 @@ export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
   return found ?? null
 })
 
-/** 批量装载目标用户及其启用角色（含 CUSTOM 部门集合），消除批量操作的 N+1 查询 */
+/**
+ * 批量装载目标用户及其角色绑定（单次角色查询同时服务管理态校验与 DTO 展示）：
+ * - `authorityRoles` 包含全部未软删角色（启用 + 暂禁），用于防越级、部门调动守卫与角色替换前审计快照；
+ * - `roleBindings` 仅保留启用角色，用于 `AdminUser` 响应 DTO 展示。
+ */
 export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
   const rows = yield* selectUserDetails(ids)
-  const roleBindings = yield* loadActiveUserRoleBindingsRepo(rows.map(({ user }) => user.id))
-  const bindingsByUser = new Map<string, typeof roleBindings>()
-  for (const binding of roleBindings) {
-    const bucket = bindingsByUser.get(binding.userId)
-    if (bucket) {
-      bucket.push(binding)
-    } else {
-      bindingsByUser.set(binding.userId, [binding])
+  const allBindings = yield* loadUserRoleBindingsRepo(rows.map(({ user }) => user.id))
+  const bindingsByUser = Map.groupBy(allBindings, (binding) => binding.userId)
+  return rows.map((row) => {
+    const authorityRoles = bindingsByUser.get(row.user.id) ?? []
+    return {
+      ...row,
+      user: toDomainUser(row.user),
+      authorityRoles,
+      roleBindings: authorityRoles.filter((binding) => binding.status === 'active'),
     }
-  }
-  return rows.map((row) => ({
-    ...row,
-    user: toDomainUser(row.user),
-    roleBindings: bindingsByUser.get(row.user.id) ?? [],
-  }))
+  })
 })
 
 /** 由外层 `service.ts` 统一持有事务边界，repo 内不重开嵌套 `SAVEPOINT` */
@@ -365,6 +365,35 @@ export const deleteUserSessionsRepo = Effect.fnUntraced(function* (userId: strin
   yield* db.use((d) => d.delete(sessions).where(eq(sessions.userId, userId)))
 })
 
+/**
+ * 清理指定用户的待完成两步验证（`2fa-*`）一次性令牌及其尝试计数 / OTP 关联记录：
+ * 管理员重置密码、停用或软删除账号时必须同事务清理，避免仍可凭挂起的 2FA Cookie 换取新会话。
+ */
+export const deleteUserTwoFactorVerificationsRepo = Effect.fnUntraced(function* (
+  userIds: readonly string[],
+) {
+  const uniqueIds = [...new Set(userIds)]
+  if (uniqueIds.length === 0) {
+    return
+  }
+  const db = yield* DbService
+  const deleted = yield* db.use((d) =>
+    d
+      .delete(verifications)
+      .where(and(like(verifications.identifier, '2fa-%'), inArray(verifications.value, uniqueIds)))
+      .returning({ identifier: verifications.identifier }),
+  )
+  if (deleted.length > 0) {
+    const companionIdentifiers = deleted.flatMap(({ identifier }) => [
+      `2fa-attempts-${identifier}`,
+      `2fa-otp-${identifier}`,
+    ])
+    yield* db.use((d) =>
+      d.delete(verifications).where(inArray(verifications.identifier, companionIdentifiers)),
+    )
+  }
+})
+
 export const findRolesByIdsRepo = Effect.fnUntraced(function* (roleIds: readonly string[]) {
   if (roleIds.length === 0) {
     return []
@@ -384,7 +413,8 @@ export const findRolesByIdsRepo = Effect.fnUntraced(function* (roleIds: readonly
       .orderBy(asc(roles.id))
       .for('share'),
   )
-  const departmentIdsByRole = yield* loadRoleDepartmentIds(rows.map((role) => role.id))
+  const customRoleIds = rows.filter((role) => role.dataScope === 'CUSTOM').map((role) => role.id)
+  const departmentIdsByRole = yield* loadRoleDepartmentIds(customRoleIds)
   return rows.map((role) => ({
     ...role,
     customDepartmentIds: departmentIdsByRole.get(role.id) ?? [],

@@ -1530,15 +1530,12 @@ describe('安全与快照门禁', () => {
     expect(countSql(userPageSql)).toBe(0)
   })
 
-  it('空 DEPT_SET 和无部门 SELF 仅能读取本人，调岗隐藏原会话中的业务快照', async () => {
+  it('无部门的 DEPT_AND_CHILDREN 和 DEPT_ONLY 均降级为 SELF 仅能读取本人，调岗隐藏原会话中的业务快照', async () => {
     await db.update(users).set({ departmentId: null }).where(eq(users.id, userMember))
     const api = await build()
     await setScope('DEPT_AND_CHILDREN')
     const emptySet = await read(api, 'queryUsers', {})
-    expect(emptySet.row?.scopeSnapshot).toEqual({
-      kind: 'DEPT_SET',
-      departmentIds: [],
-    })
+    expect(emptySet.row?.scopeSnapshot).toEqual({ kind: 'SELF' })
     expect(emptySet.card.result).toMatchObject({
       items: [{ id: userMember }],
       pagination: { total: 1 },

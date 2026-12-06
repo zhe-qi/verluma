@@ -22,6 +22,7 @@ import {
   AiMessageTextPartSchema,
   AiStoredToolPartSchema,
   decodeCursor,
+  isPermission,
   type AiToolCard,
   type Permission,
 } from '@verluma/contract'
@@ -102,6 +103,41 @@ export function hasAuditProposalReadScope(
     reads.every((permission) => allowed.has(permission)) &&
     isScopeSubsumedBy(captured, currentScope)
   )
+}
+
+/**
+ * 判断审计员当前是否仍可读取只读工具的参数与结果：
+ * 同时要求业务读权未被撤销、数据范围未收缩；旧流水缺少范围快照时仅超级管理员可读。
+ */
+export function hasAuditReadPayloadScope(
+  row: {
+    riskTier: string
+    requiredPermission: string
+    scopeSnapshot: AiScopeSnapshot | null
+    snapshotJson: unknown
+  },
+  allowed: ReadonlySet<Permission>,
+  currentScope: AiScopeSnapshot,
+  isSuperAdmin: boolean,
+) {
+  if (row.riskTier !== 'read') {
+    return false
+  }
+  const snapshot = AiExecutionSnapshotSchema.safeParse(row.snapshotJson)
+  if (row.snapshotJson && !snapshot.success) {
+    return false
+  }
+  const reads =
+    snapshot.success && snapshot.data.requiredReadPermissions.length > 0
+      ? snapshot.data.requiredReadPermissions
+      : isPermission(row.requiredPermission)
+        ? [row.requiredPermission]
+        : []
+  if (!reads.length || !reads.every((permission) => allowed.has(permission))) {
+    return false
+  }
+  const captured = AiScopeSnapshotSchema.safeParse(row.scopeSnapshot)
+  return captured.success ? isScopeSubsumedBy(captured.data, currentScope) : isSuperAdmin
 }
 
 export const LEGACY_PENDING_APPROVAL_NOTICE = '该审批单来自旧版本，请重新发起' as const

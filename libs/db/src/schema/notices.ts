@@ -84,10 +84,13 @@ export const userNotifications = pgTable(
     readAt: pgInstant('read_at'),
   },
   (table) => [
-    index('user_notifications_recipient_read_created_idx').on(
+    index('user_notifications_recipient_created_idx').on(
       table.recipientId,
-      table.readAt,
-      table.createdAt,
+      table.createdAt.desc(),
+      table.id.desc(),
     ),
+    index('user_notifications_recipient_unread_idx')
+      .on(table.recipientId, table.createdAt.desc())
+      .where(isNull(table.readAt)),
   ],
 )

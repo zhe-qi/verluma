@@ -84,17 +84,17 @@ function AiAuditViews() {
   const toolbar = (
     <Tabs.List
       aria-label={m.nav_ai_audit()}
-      className="bg-muted/60 inline-flex max-w-full gap-1 rounded-lg p-1"
+      className="bg-muted/60 inline-flex h-9 max-w-full gap-1 rounded-lg p-1"
     >
       <Tabs.Tab
         value="conversations"
-        className="text-muted-foreground data-active:bg-background data-active:text-foreground rounded-md px-3 py-1 text-xs font-medium data-active:shadow-sm"
+        className="text-muted-foreground data-active:bg-background data-active:text-foreground inline-flex items-center rounded-md px-3 text-sm font-medium data-active:shadow-sm"
       >
         {m.ai_audit_tab_conversations()}
       </Tabs.Tab>
       <Tabs.Tab
         value="tools"
-        className="text-muted-foreground data-active:bg-background data-active:text-foreground rounded-md px-3 py-1 text-xs font-medium data-active:shadow-sm"
+        className="text-muted-foreground data-active:bg-background data-active:text-foreground inline-flex items-center rounded-md px-3 text-sm font-medium data-active:shadow-sm"
       >
         {m.ai_audit_tab_tools()}
       </Tabs.Tab>
@@ -381,6 +381,19 @@ function ToolsTab({
               }}
               placeholder={m.ai_audit_search_tool()}
             />
+            <ListFilterSelect
+              value={filters.approvalStatus}
+              onValueChange={(value) => filter('approvalStatus', value)}
+              allLabel={m.ai_audit_all_approvals()}
+              options={AI_APPROVAL_STATUSES.map((value) => ({
+                value,
+                label: approvalLabels[value](),
+              }))}
+            />
+          </>
+        }
+        filterPanel={
+          <>
             <Can permission="audit:read">
               <div>
                 <TableSearchInput
@@ -390,6 +403,7 @@ function ToolsTab({
                     resetPage()
                   }}
                   placeholder={m.ai_audit_search_log_id()}
+                  className="sm:w-full"
                 />
                 {invalidId && (
                   <p role="status" className="text-muted-foreground mt-1 text-xs">
@@ -403,15 +417,7 @@ function ToolsTab({
               onValueChange={(value) => filter('riskTier', value)}
               allLabel={m.ai_audit_all_risks()}
               options={AI_TOOL_RISK_TIERS.map((value) => ({ value, label: riskLabels[value]() }))}
-            />
-            <ListFilterSelect
-              value={filters.approvalStatus}
-              onValueChange={(value) => filter('approvalStatus', value)}
-              allLabel={m.ai_audit_all_approvals()}
-              options={AI_APPROVAL_STATUSES.map((value) => ({
-                value,
-                label: approvalLabels[value](),
-              }))}
+              className="w-full"
             />
             <ListFilterSelect
               value={filters.executionStatus}
@@ -421,9 +427,20 @@ function ToolsTab({
                 value,
                 label: executionLabels[value](),
               }))}
+              className="w-full"
             />
           </>
         }
+        filterCount={
+          Number(Boolean(auditLogId)) +
+          Number(Boolean(filters.riskTier)) +
+          Number(Boolean(filters.executionStatus))
+        }
+        onResetFilters={() => {
+          setAuditLogId('')
+          setFilters(({ approvalStatus }) => ({ approvalStatus }))
+          resetPage()
+        }}
         {...getListQueryState(query, items.length)}
         pagination={toPaginationState(query.data?.pagination, page, setPage, handlePageSizeChange)}
       >

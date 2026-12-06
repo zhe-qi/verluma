@@ -3,7 +3,7 @@ import { pgEnum, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 import { describe, expect, it } from 'vitest'
 
 import { runCommentsCommand } from './cli.ts'
-import { collectComments } from './collect.ts'
+import { collectComments, columnKey, parseCommentKey } from './collect.ts'
 import {
   describeEnum,
   describeTable,
@@ -146,6 +146,53 @@ describe('@verluma/db-comments（PGlite 闭环幂等测试）', () => {
       })
       expect(finalCheck.exitCode).toBe(0)
       expect(finalCheck.changeCount).toBe(0)
+    } finally {
+      await pg.close()
+    }
+  })
+
+  it('注释对象键为可逆 JSON 元组，含点号标识符不会碰撞', () => {
+    const legacy = columnKey('public', 'report', 'status.old')
+    const current = columnKey('public', 'report', 'status')
+    expect(legacy).not.toBe(current)
+    expect(parseCommentKey(legacy)).toEqual(['public', 'report', 'status.old'])
+    // 旧式 `${schema}.${table}.${column}` 拼接键无法解码，严禁再参与切分
+    expect(parseCommentKey('public.report.status')).toBeUndefined()
+  })
+
+  it('prune 清理含点号的列时不得下探到外层列（"status.old" 不得删 "status"）', async () => {
+    const reportTable = pgTable('report', {
+      status: text('status'),
+      legacyStatus: text('status.old'),
+    })
+    const pg = new PGlite()
+    try {
+      await pg.exec(`
+        CREATE TABLE "public"."report" (
+          "status" text,
+          "status.old" text
+        );
+        COMMENT ON COLUMN "public"."report"."status" IS '当前状态';
+        COMMENT ON COLUMN "public"."report"."status.old" IS '历史状态';
+      `)
+
+      const desired = collectComments([
+        describeTable(reportTable, { columns: { status: '当前状态' } }),
+      ])
+      const actual = await introspectPgComments(pg, desired.schemas)
+      const changes = diffComments(desired, actual, { prune: true })
+
+      expect(changes).toHaveLength(1)
+      expect(changes[0]).toMatchObject({
+        kind: 'column',
+        action: 'remove',
+        objectName: 'report',
+        columnName: 'status.old',
+      })
+      // 必须精确指向 "status.old"，绝不能误删受管列 "status" 的注释
+      expect(renderCommentSql(changes)).toBe(
+        'COMMENT ON COLUMN "public"."report"."status.old" IS NULL;\n',
+      )
     } finally {
       await pg.close()
     }

@@ -12,11 +12,12 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 
-import { baseColumns, softDeleteColumns } from '../columns.ts'
+import { baseColumns, pgInstantNow, softDeleteColumns, uuidV7PrimaryKey } from '../columns.ts'
 import { users } from './auth.ts'
 import {
   paramValueTypeEnum,
   recordStatusEnum,
+  resourcePurposeEnum,
   resourceUploadStatusEnum,
   resourceVisibilityEnum,
 } from './enums.ts'
@@ -101,8 +102,10 @@ export const resources = pgTable(
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
     visibility: resourceVisibilityEnum('visibility').notNull().default('private'),
     status: resourceUploadStatusEnum('status').notNull().default('pending'),
+    purpose: resourcePurposeEnum('purpose').notNull().default('general'),
     checksumSha256: text('checksum_sha256'),
     etag: text('etag'),
+    versionId: text('version_id'),
     ownerId: uuid('owner_id').references(() => users.id, { onDelete: 'set null' }),
     departmentId: uuid('department_id').references(() => departments.id, {
       onDelete: 'set null',
@@ -114,5 +117,27 @@ export const resources = pgTable(
     index('resources_owner_id_idx').on(table.ownerId),
     index('resources_department_id_idx').on(table.departmentId),
     index('resources_status_created_idx').on(table.status, table.createdAt),
+    index('resources_purpose_created_idx').on(table.purpose, table.createdAt),
+  ],
+)
+
+/** 对象存储待删除重试队列（持久化 S3 回收依据，避免删除失败或任务历史清理后遗留孤儿对象） */
+export const storageDeleteQueue = pgTable(
+  'storage_delete_queue',
+  {
+    id: uuidV7PrimaryKey(),
+    objectKey: text('object_key').notNull(),
+    reason: text('reason').notNull(),
+    resourceId: uuid('resource_id'),
+    attempts: integer('attempts').notNull().default(0),
+    nextRetryAt: pgInstantNow('next_retry_at'),
+    lastError: text('last_error'),
+    createdAt: pgInstantNow('created_at'),
+    updatedAt: pgInstantNow('updated_at'),
+  },
+  (table) => [
+    check('storage_delete_queue_attempts_non_negative', sql`${table.attempts} >= 0`),
+    uniqueIndex('storage_delete_queue_object_key_uq').on(table.objectKey),
+    index('storage_delete_queue_next_retry_idx').on(table.nextRetryAt),
   ],
 )

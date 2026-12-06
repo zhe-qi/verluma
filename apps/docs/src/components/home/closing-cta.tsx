@@ -3,8 +3,6 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
-  Check,
-  Copy,
   GitPullRequest,
   MessageSquare,
   Scale,
@@ -12,7 +10,7 @@ import {
   Star,
 } from 'lucide-react';
 import { appLogoUrl, appName, githubUrl } from '@/lib/shared';
-import { GitHubMark, SectionReveal, useCopyFeedback } from './motion';
+import { GitHubMark, SectionReveal } from './motion';
 
 const FOOTER_COLUMNS = [
   {
@@ -78,9 +76,6 @@ const GIVE_BACK_ITEMS = [
 ] as const;
 
 export function ClosingCta() {
-  const { copiedKey, copy } = useCopyFeedback();
-  const isCopied = copiedKey === 'ci-cmd';
-
   return (
     <div className="relative">
       {/* 单一精简收口区：整合 MIT 永久开源免费 + CTA + 社区共建回馈 */}
@@ -99,17 +94,7 @@ export function ClosingCta() {
             {/* 顶部精简一行式整合：左 永久免费与维护宣言 / 右 文档与源码按钮 */}
             <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
               <div className="max-w-2xl">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] px-2.5 py-1 font-mono text-[11px] font-medium text-fd-foreground">
-                    <Scale className="size-3 text-[var(--vl-accent)]" />
-                    <span>MIT 协议 · 永久开源免费</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-fd-muted-foreground">
-                    {OPEN_SOURCE_PLEDGES.join(' · ')}
-                  </span>
-                </div>
-
-                <h2 className="mt-3.5 text-2xl font-semibold tracking-tight text-fd-foreground sm:text-3xl">
+                <h2 className="text-2xl font-semibold tracking-tight text-fd-foreground sm:text-3xl">
                   长期免费，也长期有人维护
                 </h2>
                 <p className="mt-2.5 text-sm leading-relaxed text-fd-muted-foreground">
@@ -177,20 +162,14 @@ export function ClosingCta() {
               <p className="font-mono text-[11px]">
                 不需要写代码也能帮上忙：认真提一个可复现的 Issue，或分享给正在搭底座的朋友。
               </p>
-              <div className="inline-flex items-center gap-2">
-                <span>提交前全量门禁：</span>
-                <button
-                  type="button"
-                  onClick={() => void copy('pnpm check:ci', 'ci-cmd')}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-fd-border/80 bg-fd-card/85 px-2.5 py-1 font-mono text-[11px] text-fd-foreground transition-colors hover:border-[var(--vl-accent-border)] hover:text-[var(--vl-accent)] cursor-pointer"
-                >
-                  <span>pnpm check:ci</span>
-                  {isCopied ? (
-                    <Check className="size-3 text-[var(--vl-accent)]" />
-                  ) : (
-                    <Copy className="size-3 text-fd-muted-foreground" />
-                  )}
-                </button>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 lg:ml-auto lg:justify-end lg:text-right">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] px-2.5 py-1 font-mono text-[11px] font-medium text-fd-foreground">
+                  <Scale className="size-3 text-[var(--vl-accent)]" />
+                  <span>MIT 协议 · 永久开源免费</span>
+                </span>
+                <span className="font-mono text-[11px] text-fd-muted-foreground">
+                  {OPEN_SOURCE_PLEDGES.join(' · ')}
+                </span>
               </div>
             </div>
           </SectionReveal>

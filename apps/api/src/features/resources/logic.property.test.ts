@@ -7,7 +7,7 @@ import {
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
-  isPrivateJobArtifactKey,
+  resolveResourcePurpose,
   resolveSafeDownloadDisposition,
   resourceUploadSourcesFor,
   toResource,
@@ -85,14 +85,19 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('私有任务产物识别同时覆盖 exports/ 与 imports/ 前缀', () => {
+  it('仅已知的历史对象键可以映射到可访问用途', () => {
     fc.assert(
       fc.property(fc.string(), (rest) => {
-        expect(isPrivateJobArtifactKey(`exports/${rest}`)).toBe(true)
-        expect(isPrivateJobArtifactKey(`imports/${rest}`)).toBe(true)
-        expect(isPrivateJobArtifactKey(`uploads/${rest}`)).toBe(false)
-        expect(isPrivateJobArtifactKey(`export/${rest}`)).toBe(false)
-        expect(isPrivateJobArtifactKey(`Import/${rest}`)).toBe(false)
+        expect(resolveResourcePurpose({ objectKey: `exports/${rest}` })).toBe('export_artifact')
+        expect(resolveResourcePurpose({ objectKey: `imports/reports/${rest}` })).toBe(
+          'import_error_report',
+        )
+        expect(resolveResourcePurpose({ objectKey: `imports/sources/${rest}` })).toBe(
+          'import_source',
+        )
+        expect(resolveResourcePurpose({ objectKey: `uploads/${rest}` })).toBe('general')
+        expect(resolveResourcePurpose({ objectKey: `export/${rest}` })).toBeNull()
+        expect(resolveResourcePurpose({ objectKey: `Import/${rest}` })).toBeNull()
       }),
     )
   })

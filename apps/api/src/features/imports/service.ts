@@ -10,7 +10,7 @@ import { DbService } from '#infra/db.layer'
 import { HatchetService, defineTaskDescriptor } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
-import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
+import { StorageService, createStorageObjectKey, normalizeObjectEtag } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
@@ -30,8 +30,11 @@ import {
 } from '@verluma/contract'
 
 import { buildUtf8BomCsv } from '../exports/logic.ts'
+import { resolveResourcePurpose } from '../resources/logic.ts'
+import { deleteQueuedObjectImmediately } from '../resources/tasks.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
+  IMPORT_SOURCE_TICKET_TTL_MINUTES,
   IMPORT_MAX_ROWS,
   USER_IMPORT_EXAMPLE_ROW,
   USER_IMPORT_HEADERS,
@@ -54,8 +57,7 @@ import {
   failStuckRunningImportJobsRepo,
   findImportJobByIdRepo,
   findImportJobByReportIdRepo,
-  reserveImportSourceCleanupRepo,
-  finishImportSourceCleanupRepo,
+  reapExpiredImportSourcesRepo,
   findImportResourceRepo,
   findStalePendingImportJobsRepo,
   incrementImportSuccessRepo,
@@ -64,6 +66,7 @@ import {
   listImportJobsRepo,
   lockActiveImportDepartmentRepo,
   lockActiveRolesByCodesRepo,
+  lockImportOwnerStateRepo,
 } from './repo.ts'
 
 const IMPORT_PROCESS_TASK = 'system.import.process'
@@ -81,7 +84,6 @@ export const IMPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
 
 const CSV_MIME_TYPE = 'text/csv'
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-const IMPORT_SOURCE_TICKET_TTL_MINUTES = 15
 
 const DEFAULT_PENDING_STALE_MS = 60_000
 const DEFAULT_RUNNING_STUCK_MS = 10 * 60_000
@@ -330,6 +332,12 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
     })
   }
 
+  const sourceEtag = head.etag ? normalizeObjectEtag(head.etag) : null
+  const sourceVersionId = head.versionId ?? null
+  if (!sourceEtag && !sourceVersionId) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '无法绑定导入源文件的对象版本' })
+  }
+
   const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const hatchet = yield* HatchetService
@@ -341,6 +349,8 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
       const claimTime = yield* currentInstant
       const claim = yield* claimImportSourceTicketAtomicRepo({
         ...ticketLookup,
+        etag: sourceEtag,
+        versionId: sourceVersionId,
         notBefore: claimTime.subtract({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES }),
       })
       yield* match(claim.status)
@@ -354,6 +364,9 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
         jobType: input.jobType,
         originalFilename: input.originalFilename,
         sourceObjectKey: input.sourceObjectKey,
+        sourceResourceId: ticket.id,
+        sourceEtag,
+        sourceVersionId,
       })
 
       const dto = toImportJob(created)
@@ -374,15 +387,10 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
   )
 })
 
-/**
- * Hatchet Worker 执行异步用户导入一条龙：
- * 1. 条件原子抢占 `pending|failed -> running`；
- * 2. 复核触发者当前账号状态、导入/写用户权限，下载并解析 S3 源文件；
- * 3. 逐行用 `validateUserImportRow` 校验，校验部门可见性、角色存在性与防提权，单行事务写入使重复数据仅影响该行；
- * 4. 若存在失败行，生成脱敏错误报告 `.xlsx` 上传私有桶（DB 提交失败时补偿删除）；
- * 5. 回写任务统计与终态，并通过 SSE 推送完成/失败通知。
- */
-export const executeImportJob = Effect.fn('imports.executeJob')(function* (importJobId: string) {
+const runImportJobWithCleanup = Effect.fnUntraced(function* (
+  importJobId: string,
+  restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+) {
   const claimed = yield* claimImportJobAtomicRepo(importJobId)
   if (!claimed) {
     return {
@@ -415,6 +423,10 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         })
       }
 
+      if (principal.mustChangePassword) {
+        return yield* appError('PASSWORD_CHANGE_REQUIRED')
+      }
+
       const cedarPrincipal = toAuthzPrincipalSlice(principal)
       yield* authz.authorize({
         principal: cedarPrincipal,
@@ -427,8 +439,15 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         resource: GLOBAL_RESOURCE,
       })
 
+      if (!claimed.sourceEtag && !claimed.sourceVersionId) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: '导入任务缺少源文件的对象版本，请重新上传并发起任务',
+        })
+      }
       const sourceBuffer = yield* storage.getObject(claimed.sourceObjectKey, {
         maxBytes: IMPORT_MAX_FILE_BYTES,
+        expectedEtag: claimed.sourceEtag ?? undefined,
+        expectedVersionId: claimed.sourceVersionId ?? undefined,
       })
       if (!sourceBuffer) {
         return yield* appError('NOT_FOUND', { resource: '导入源文件' })
@@ -437,13 +456,21 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
       yield* assertImportContentMatchesFilename(claimed.originalFilename, sourceBuffer)
       const sheet = yield* Effect.tryPromise({
         try: () =>
-          parseSpreadsheetBuffer({ buffer: sourceBuffer, filename: claimed.originalFilename }),
+          parseSpreadsheetBuffer({
+            buffer: sourceBuffer,
+            filename: claimed.originalFilename,
+            maxBytes: IMPORT_MAX_FILE_BYTES,
+            maxRows: IMPORT_MAX_ROWS,
+            maxColumns: 32,
+          }),
         catch: (cause) =>
-          appError(
-            'UNPROCESSABLE_ENTITY',
-            { reason: '导入源文件解析失败，请确认文件格式与模板一致' },
-            { cause },
-          ),
+          isAppErrorLike(cause)
+            ? cause
+            : appError(
+                'UNPROCESSABLE_ENTITY',
+                { reason: '导入源文件解析失败，请确认文件格式与模板一致' },
+                { cause },
+              ),
       })
 
       // 表头不一致时立即失败且不生成错误报告，避免列错位时把明文初始密码写入错误文件
@@ -456,9 +483,6 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
           reason: `导入数据行数 ${sheet.rows.length} 超过单次上限 ${IMPORT_MAX_ROWS} 行`,
         })
       }
-
-      const actorSlice = prepareGrantActor(principal)
-      const canView = createRowAccessCheck(principal)
 
       let successRows = 0
       const failedRows: ImportFailedRow[] = []
@@ -481,12 +505,48 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         const rowExit = yield* Effect.exit(
           db.withTransaction(
             Effect.gen(function* () {
+              const owner = yield* lockImportOwnerStateRepo(claimed.ownerId)
+              if (!owner) {
+                return yield* appError('UNAUTHORIZED')
+              }
+              if (owner.status !== 'active') {
+                return yield* appError('ACCOUNT_DISABLED')
+              }
+              if (owner.mustChangePassword) {
+                return yield* appError('PASSWORD_CHANGE_REQUIRED')
+              }
+
+              // 逐行事务内重查最新角色、功能权限与数据范围，确保运行中被撤权后立即终止后续行写入
+              const rowPrincipal = yield* loadPrincipalFromDb(claimed.ownerId)
+              if (!rowPrincipal) {
+                return yield* appError('UNAUTHORIZED')
+              }
+              if (rowPrincipal.isDisabled) {
+                return yield* appError('ACCOUNT_DISABLED')
+              }
+              if (rowPrincipal.mustChangePassword) {
+                return yield* appError('PASSWORD_CHANGE_REQUIRED')
+              }
+              const rowCedarPrincipal = toAuthzPrincipalSlice(rowPrincipal)
+              yield* authz.authorize({
+                principal: rowCedarPrincipal,
+                action: 'import:create',
+                resource: GLOBAL_RESOURCE,
+              })
+              yield* authz.authorize({
+                principal: rowCedarPrincipal,
+                action: IMPORT_JOB_WRITE_PERMISSION[claimed.jobType],
+                resource: GLOBAL_RESOURCE,
+              })
+              const rowActorSlice = prepareGrantActor(rowPrincipal)
+              const rowCanView = createRowAccessCheck(rowPrincipal)
+
               const department = yield* lockActiveImportDepartmentRepo(data.departmentCode)
               if (!department) {
                 return `部门编码 ${data.departmentCode} 不存在或已停用`
               }
               const departmentId = department.id
-              if (!canView({ departmentId })) {
+              if (!rowCanView({ departmentId })) {
                 return `无权将用户导入到部门 ${data.departmentCode}`
               }
 
@@ -497,7 +557,7 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
                 return `角色编码 ${missingCode} 不存在或已停用`
               }
               for (const role of selectedRoles) {
-                const decision = evaluateGrantAuthority(actorSlice, {
+                const decision = evaluateGrantAuthority(rowActorSlice, {
                   dataScope: role.dataScope,
                   permissions: role.permissions,
                   customDepartmentIds: role.customDepartmentIds,
@@ -554,6 +614,8 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
             readonly mimeType: string
             readonly sizeBytes: number
             readonly checksumSha256: string
+            readonly etag: string | null
+            readonly versionId: string | null
           }
         | undefined
       if (failedRows.length > 0) {
@@ -578,13 +640,19 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
             const checksumSha256 = createHash('sha256').update(reportBuffer).digest('hex')
             const objectKey = yield* createStorageObjectKey('imports/reports')
             pendingReportKey = objectKey
-            yield* storage.putObject({ objectKey, mimeType: XLSX_MIME_TYPE, body: reportBuffer })
+            const stored = yield* storage.putObject({
+              objectKey,
+              mimeType: XLSX_MIME_TYPE,
+              body: reportBuffer,
+            })
             return {
               objectKey,
               filename: `${claimed.jobType}-import-errors-${claimed.id.slice(0, 8)}.xlsx`,
               mimeType: XLSX_MIME_TYPE,
               sizeBytes: reportBuffer.byteLength,
               checksumSha256,
+              etag: stored.etag,
+              versionId: stored.versionId ?? null,
             }
           }),
         )
@@ -660,10 +728,7 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         }),
       )
 
-      // 任务终态落库后以不可中断方式尽力删除含明文初始密码的源文件，避免私有桶长期留存敏感凭据
-      yield* Effect.uninterruptible(
-        storage.deleteObject(claimed.sourceObjectKey).pipe(Effect.ignore),
-      )
+      yield* Effect.uninterruptible(deleteQueuedObjectImmediately(claimed.sourceObjectKey))
 
       const event = match(status)
         .with('succeeded', () => 'import.completed' as const)
@@ -691,7 +756,7 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
         failedRows: failedRows.length,
         errorResourceId: completed.errorResourceId,
       }
-    }),
+    }).pipe(restore),
   )
 
   if (Exit.isSuccess(runResult)) {
@@ -708,16 +773,19 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
       if (pendingReportKey !== undefined) {
         yield* storage.deleteObject(pendingReportKey).pipe(Effect.ignore)
       }
-      // 失败或中断路径同样要尽力删除含明文初始密码的源文件，避免私有桶残留孤儿敏感对象
-      yield* storage.deleteObject(claimed.sourceObjectKey).pipe(Effect.ignore)
       const transitioned = yield* failImportJobRepo(claimed.id, safeErrorMessage).pipe(
-        Effect.catch(() => Effect.succeed(false)),
+        Effect.catch((error) =>
+          Effect.logWarning('导入失败状态回写失败，交给任务巡检', { code: error.code }).pipe(
+            Effect.as(false),
+          ),
+        ),
       )
       // 仅当真正从 running 跃迁为 failed 时才补发失败通知；已终态（0 行命中）说明
       // 事务内已发出成功通知，此时不得再发失败站内信/SSE 造成前后矛盾
       if (!transitioned) {
         return
       }
+      yield* deleteQueuedObjectImmediately(claimed.sourceObjectKey)
       if (Option.isSome(maybeInbox)) {
         yield* maybeInbox.value
           .deliver({
@@ -745,6 +813,18 @@ export const executeImportJob = Effect.fn('imports.executeJob')(function* (impor
 
   return yield* Effect.failCause(runResult.cause)
 })
+
+/**
+ * Hatchet Worker 执行异步用户导入一条龙：
+ * 1. 条件原子抢占 `pending -> running`；
+ * 2. 复核触发者当前账号状态、导入/写用户权限，下载并解析 S3 源文件；
+ * 3. 逐行用 `validateUserImportRow` 校验，校验部门可见性、角色存在性与防提权，单行事务写入使重复数据仅影响该行；
+ * 4. 若存在失败行，生成脱敏错误报告 `.xlsx` 上传私有桶（DB 提交失败时补偿删除）；
+ * 5. 回写任务统计与终态，并通过 SSE 推送完成/失败通知。
+ */
+export const executeImportJob = Effect.fn('imports.executeJob')((importJobId: string) =>
+  Effect.uninterruptibleMask((restore) => runImportJobWithCleanup(importJobId, restore)),
+)
 
 /**
  * 异步导入任务定时巡检兜底：
@@ -787,20 +867,16 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(func
     limit,
   )
 
-  const storage = yield* StorageService
   const expiredBefore = Temporal.Instant.fromEpochMilliseconds(nowMs).subtract({
     minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES,
   })
-  const tickets = yield* reserveImportSourceCleanupRepo(expiredBefore, limit)
+  const tickets = yield* reapExpiredImportSourcesRepo(expiredBefore, limit)
   yield* Effect.forEach(
-    tickets,
-    (ticket) =>
-      storage.deleteObject(ticket.objectKey).pipe(
-        Effect.andThen(finishImportSourceCleanupRepo(ticket.id)),
-        Effect.catch(() =>
-          Effect.logWarning('导入源文件清理失败，将在下轮巡检重试', { ticketId: ticket.id }),
-        ),
-      ),
+    [
+      ...failedStuck.map((job) => job.sourceObjectKey),
+      ...tickets.map((ticket) => ticket.objectKey),
+    ],
+    deleteQueuedObjectImmediately,
     { concurrency: 5, discard: true },
   )
 
@@ -843,7 +919,7 @@ const signImportReport = Effect.fnUntraced(function* (
     .exhaustive()
 
   const resource = yield* findImportResourceRepo(resourceId)
-  if (!resource) {
+  if (!resource || resolveResourcePurpose(resource) !== 'import_error_report') {
     return yield* appError('NOT_FOUND', { resource: '导入错误报告文件' })
   }
 
@@ -852,6 +928,7 @@ const signImportReport = Effect.fnUntraced(function* (
     objectKey: resource.objectKey,
     filename: resource.originalName,
     disposition: 'attachment',
+    ...(resource.versionId ? { versionId: resource.versionId } : {}),
   })
   return {
     jobId: job.id,

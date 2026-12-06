@@ -21,7 +21,7 @@ export function buildVisibleNoticeWhere(ctx: NoticeVisibilityContext): SQL {
       ctx.departmentId !== null
         ? and(
             eq(notices.targetScope, 'departments'),
-            sql`${ctx.departmentId}::uuid = ANY(${notices.targetDepartmentIds})`,
+            sql`${notices.targetDepartmentIds} @> ARRAY[${ctx.departmentId}::uuid]::uuid[]`,
           )
         : undefined,
       ctx.roleIds.length > 0

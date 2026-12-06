@@ -1,7 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { afterAll, beforeAll, vi } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -175,6 +175,39 @@ describe('内置角色的授权配置保护（PGlite）', () => {
           { status: 'missing' },
         )
       }),
+    ),
+  )
+
+  it.effect('getRoleById 保持无锁读取，修改内置角色授权字段前不锁定角色成员', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const query = vi.spyOn(harness.pg, 'query')
+        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+
+        const detail = yield* getRoleById(SEED_IDS.roleMember)
+        assert.strictEqual(detail.id, SEED_IDS.roleMember)
+        const getStatements = query.mock.calls.map(([sql]) => sql)
+        assert.isNotEmpty(getStatements)
+        assert.deepEqual(
+          getStatements.filter((sql) => /\bfor\s+(?:share|update)\b/i.test(sql)),
+          [],
+        )
+
+        query.mockClear()
+        const error = yield* Effect.flip(updateRole({ id: SEED_IDS.roleMember, permissions: [] }))
+        assert.include(error, { code: 'IMMUTABLE_RESOURCE', status: 409 })
+        const updateStatements = query.mock.calls.map(([sql]) => sql)
+        assert.isNotEmpty(updateStatements)
+        assert.deepEqual(
+          updateStatements.filter((sql) => /\bfor\s+update\b/i.test(sql)),
+          [],
+        )
+        assert.deepEqual(
+          updateStatements.filter((sql) => /\buser_roles\b/i.test(sql)),
+          [],
+        )
+      }).pipe(Effect.scoped),
     ),
   )
 })

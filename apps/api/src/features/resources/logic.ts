@@ -1,8 +1,18 @@
 import { match } from 'ts-pattern'
 
 import { createRowMapper } from '#shared/row-types'
-import { ResourceSchema, type Resource, type ResourceUploadStatus } from '@verluma/contract'
-import { type ResourceDownloadDisposition } from '@verluma/contract/enums'
+import {
+  BYTES_PER_MIB,
+  DEFAULT_UPLOAD_MAX_MB,
+  parseConfiguredUploadMaxMb,
+} from '#shared/upload-limit'
+import {
+  ResourceSchema,
+  type ParamValueType,
+  type Resource,
+  type ResourceUploadStatus,
+} from '@verluma/contract'
+import { type ResourceDownloadDisposition, type ResourcePurpose } from '@verluma/contract/enums'
 
 /** 纯函数核心：资源行 → 契约 DTO（时间统一转 ISO 8601 字符串） */
 export const toResource = createRowMapper(ResourceSchema, ['createdAt', 'updatedAt'])
@@ -63,6 +73,20 @@ export function isAllowedUploadMimeType(mimeType: string): boolean {
   return ALLOWED_UPLOAD_MIME_TYPES.has(normalized)
 }
 
+/**
+ * 纯函数核心：解析 `sys.upload_max_mb` 系统参数为允许上传的最大字节数。
+ * 仅在参数行缺失时回退默认 20 MiB；已有参数值非法或越界时返回 `null` 触发 fail-closed 拒绝签发。
+ */
+export function parseUploadMaxBytes(
+  param: { readonly value: string; readonly valueType: ParamValueType } | undefined,
+): number | null {
+  if (param === undefined) {
+    return DEFAULT_UPLOAD_MAX_MB * BYTES_PER_MIB
+  }
+  const mb = parseConfiguredUploadMaxMb(param.value, param.valueType)
+  return mb === null ? null : mb * BYTES_PER_MIB
+}
+
 export function resolveSafeDownloadDisposition(
   _mimeType: string,
   _requested: ResourceDownloadDisposition,
@@ -71,22 +95,28 @@ export function resolveSafeDownloadDisposition(
   return 'attachment'
 }
 
-/**
- * 识别由异步任务落库的私有产物资源（`exports/` 导出文件与 `imports/` 导入错误报告），
- * 严格限定仅发起人本人或超管可访问。
- */
-export function isPrivateJobArtifactKey(objectKey: string): boolean {
-  return objectKey.startsWith('exports/') || objectKey.startsWith('imports/')
-}
-
-function isInternalStorageKey(objectKey: string): boolean {
-  return objectKey.startsWith('imports/sources/') || objectKey.startsWith('avatars/')
-}
-
-/** 资源访问鉴权判定所需的纯输入（`objectKey` 取自契约 DTO，`ownerId` 为 DB 内部归属列） */
 export interface ResourceAccessTarget {
   readonly objectKey: string
   readonly ownerId: string | null
+  readonly purpose?: ResourcePurpose
+}
+
+/** 历史键只允许映射到已知用途，旧任务产物仍须经过任务下载鉴权。 */
+export function resolveResourcePurpose(
+  target: Pick<ResourceAccessTarget, 'objectKey' | 'purpose'>,
+): ResourcePurpose | null {
+  if (target.purpose && target.purpose !== 'general') {
+    return target.purpose
+  }
+  const [prefix, category] = target.objectKey.split('/', 2)
+  return match(prefix)
+    .with('uploads', () => 'general' as const)
+    .with('avatars', () => 'avatar' as const)
+    .with('exports', () => 'export_artifact' as const)
+    .with('imports', () =>
+      category === 'sources' ? ('import_source' as const) : ('import_error_report' as const),
+    )
+    .otherwise(() => null)
 }
 
 export type ResourceSurface = 'admin' | 'client'
@@ -107,10 +137,11 @@ export function evaluateResourceAccess(
   user: { readonly id: string; readonly isSuperAdmin: boolean },
   target: ResourceAccessTarget,
 ): ResourceAccessDecision {
-  if (isInternalStorageKey(target.objectKey)) {
+  const purpose = resolveResourcePurpose(target)
+  if (purpose === null || purpose === 'import_source' || purpose === 'avatar') {
     return { kind: 'deny_resource' }
   }
-  if (!isPrivateJobArtifactKey(target.objectKey)) {
+  if (purpose === 'general') {
     return { kind: 'data_scope' }
   }
   if (user.isSuperAdmin || target.ownerId === user.id) {
@@ -124,13 +155,14 @@ export function evaluateClientResourceAccess(
   target: ResourceAccessTarget & Pick<Resource, 'visibility'>,
   action: ResourceAccessAction,
 ): ResourceAccessDecision {
-  if (isInternalStorageKey(target.objectKey)) {
+  const purpose = resolveResourcePurpose(target)
+  if (purpose === null || purpose === 'import_source' || purpose === 'avatar') {
     return { kind: 'deny_resource' }
   }
   if (target.ownerId === user.id) {
     return { kind: 'allow' }
   }
-  if (isPrivateJobArtifactKey(target.objectKey)) {
+  if (purpose !== 'general') {
     return { kind: 'deny_private_artifact' }
   }
   if (action === 'download' && target.visibility === 'public') {

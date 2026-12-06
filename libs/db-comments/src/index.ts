@@ -3,6 +3,8 @@ export {
   collectComments,
   columnKey,
   enumKey,
+  formatCommentKey,
+  parseCommentKey,
   tableKey,
   type DesiredColumnEntry,
   type DesiredComments,

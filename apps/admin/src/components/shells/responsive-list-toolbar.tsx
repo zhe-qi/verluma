@@ -22,6 +22,7 @@ interface SecondaryAction {
 
 export interface ResponsiveListToolbarOptions {
   readonly search: ReactNode
+  readonly inlineFilters?: ReactNode
   readonly secondaryAction?: SecondaryAction
 }
 
@@ -44,6 +45,7 @@ export function ResponsiveListToolbar(props: ResponsiveListToolbarProps) {
 
 function ToolbarLayout({
   search,
+  inlineFilters,
   filters,
   display,
   actions,
@@ -51,6 +53,7 @@ function ToolbarLayout({
 }: ResponsiveListToolbarProps) {
   const toolbar = useRef<HTMLDivElement>(null)
   const searchArea = useRef<HTMLDivElement>(null)
+  const inlineFilterArea = useRef<HTMLDivElement>(null)
   const controls = useRef<HTMLDivElement>(null)
   const inlineAction = useRef<HTMLButtonElement>(null)
   const moreButton = useRef<HTMLButtonElement>(null)
@@ -61,6 +64,7 @@ function ToolbarLayout({
   const hasSecondaryAction = Boolean(secondaryAction)
   const hasActions = Boolean(actions)
   const hasFilters = Boolean(filters)
+  const hasInlineFilters = Boolean(inlineFilters)
   const hasDisplay = Boolean(display)
 
   useLayoutEffect(() => {
@@ -87,9 +91,11 @@ function ToolbarLayout({
       const groupGap = Number.parseFloat(getComputedStyle(group).columnGap)
       const rowGap = Number.parseFloat(getComputedStyle(row).columnGap)
       const searchMinWidth = Number.parseFloat(getComputedStyle(searchBox).flexBasis)
+      const inlineFilterWidth = inlineFilterArea.current?.getBoundingClientRect().width ?? 0
+      const searchGroupWidth = searchMinWidth + (inlineFilterWidth ? inlineFilterWidth + rowGap : 0)
       const fullWidth = widths.reduce((total, width) => total + width, 0)
       const nextOverflow =
-        searchMinWidth + rowGap + fullWidth + groupGap * (widths.length - 1) > availableWidth
+        searchGroupWidth + rowGap + fullWidth + groupGap * (widths.length - 1) > availableWidth
       if (nextOverflow !== overflow) {
         const active = row.ownerDocument.activeElement
         restoreFocus.current ||= active === (nextOverflow ? inline : more)
@@ -99,12 +105,15 @@ function ToolbarLayout({
 
     const observer = new ResizeObserver(measure)
     observer.observe(row)
+    if (inlineFilterArea.current) {
+      observer.observe(inlineFilterArea.current)
+    }
     for (const item of group.children) {
       observer.observe(item)
     }
     measure()
     return () => observer.disconnect()
-  }, [hasSecondaryAction, overflow, hasActions, hasFilters, hasDisplay])
+  }, [hasSecondaryAction, overflow, hasActions, hasFilters, hasInlineFilters, hasDisplay])
 
   useLayoutEffect(() => {
     if (!restoreFocus.current) {
@@ -124,15 +133,22 @@ function ToolbarLayout({
       className="@container/list-controls flex min-w-0 flex-wrap items-center gap-2"
       data-slot="responsive-list-toolbar"
     >
-      <div
-        ref={searchArea}
-        className="max-w-72 min-w-0 flex-[1_1_10rem] [&_[data-slot=table-search]]:w-full [&_input]:h-9"
-      >
-        {search}
+      <div className={hasInlineFilters ? 'flex min-w-0 flex-auto items-center gap-2' : 'contents'}>
+        <div
+          ref={searchArea}
+          className="w-40 max-w-72 min-w-0 flex-[1_1_10rem] [&_[data-slot=table-search]]:w-full"
+        >
+          {search}
+        </div>
+        {inlineFilters ? (
+          <div ref={inlineFilterArea} className="flex shrink-0 items-center gap-2">
+            {inlineFilters}
+          </div>
+        ) : null}
       </div>
       <div
         ref={controls}
-        className="relative ms-auto flex max-w-full flex-wrap items-center justify-end gap-2 @max-[20rem]/list-controls:gap-1 [&_button]:min-h-9"
+        className="relative ms-auto flex max-w-full flex-wrap items-center justify-end gap-2 @max-[20rem]/list-controls:gap-1"
       >
         {filters ? <div>{filters}</div> : null}
         {display ? <div>{display}</div> : null}
@@ -143,6 +159,7 @@ function ToolbarLayout({
                 ref={inlineAction}
                 type="button"
                 variant="outline"
+                size="lg"
                 className="transition-colors"
                 onClick={secondaryAction.onClick}
               >

@@ -21,9 +21,10 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { importJobs, roles, users } from '@verluma/db/schema'
+import { importJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { collectStaleStorageObjects } from '../resources/tasks.ts'
 import { USER_IMPORT_HEADERS } from './logic.ts'
 import { claimImportJobAtomicRepo, createImportSourceTicketRepo } from './repo.ts'
 import {
@@ -268,8 +269,34 @@ describe('imports 服务失败路径与内容校验回归', () => {
         ),
       )
       assert.isNotNull(yield* storage.headObject(signed.objectKey))
-      yield* reconcileStaleImportJobs()
+      const db = yield* DbService
+      const readQueue = db.use((d) =>
+        d
+          .select()
+          .from(storageDeleteQueue)
+          .where(eq(storageDeleteQueue.objectKey, signed.objectKey)),
+      )
+      assert.lengthOf(yield* readQueue, 1)
+      const [ticket] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.objectKey, signed.objectKey)),
+      )
+      assert.isNotNull(ticket?.deletedAt)
+
+      yield* collectStaleStorageObjects().pipe(
+        Effect.provideService(StorageService, {
+          ...storage,
+          deleteObject: () => appError('INTERNAL_SERVER_ERROR'),
+        }),
+      )
+      const [retry] = yield* readQueue
+      assert.strictEqual(retry?.attempts, 1)
+      assert.strictEqual(retry?.lastError, 'INTERNAL_SERVER_ERROR')
+      yield* collectStaleStorageObjects()
+      assert.isNotNull(yield* storage.headObject(signed.objectKey))
+      yield* TestClock.adjust('1 minute')
+      yield* collectStaleStorageObjects()
       assert.isNull(yield* storage.headObject(signed.objectKey))
+      assert.lengthOf(yield* readQueue, 0)
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
@@ -339,14 +366,88 @@ describe('imports 服务失败路径与内容校验回归', () => {
 
         const db = yield* DbService
         const [row] = yield* db.use((d) =>
-          d.select({ status: importJobs.status }).from(importJobs).where(eq(importJobs.id, job.id)),
+          d
+            .select({ status: importJobs.status, completedAt: importJobs.completedAt })
+            .from(importJobs)
+            .where(eq(importJobs.id, job.id)),
         )
         expect(row?.status).toBe('failed')
+        expect(row?.completedAt).toBeInstanceOf(Temporal.Instant)
       }),
     )
 
     expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
     expect(sse.events.some((event) => event.event === 'import.failed')).toBe(true)
+  })
+
+  it('未启用版本控制时拒绝预检后覆盖的导入源文件', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const storage = yield* StorageService
+        const { job, objectKey } = yield* uploadAndCreateJob(
+          'original.csv',
+          buildValidCsv('original'),
+          'text/csv',
+        )
+        yield* storage.putObject({
+          objectKey,
+          mimeType: 'text/csv',
+          body: buildValidCsv('replaced'),
+        })
+        const denied = yield* Effect.flip(executeImportJob(job.id))
+        expect(denied.status).toBe(409)
+        const db = yield* DbService
+        const [current] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(current?.status).toBe('failed')
+        expect(current?.completedAt).toBeInstanceOf(Temporal.Instant)
+        const inserted = yield* db.use((d) =>
+          d.select({ id: users.id }).from(users).where(eq(users.username, 'replaced')),
+        )
+        expect(inserted).toHaveLength(0)
+      }).pipe(Effect.provide(StorageService.layerStub(undefined, { versioned: false }))),
+    )
+  })
+
+  it.each([false, true])('禁止强制改密发起人的行写入（读取后改密标记=%s）', async (afterRead) => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const storage = yield* StorageService
+        const db = yield* DbService
+        const { job } = yield* uploadAndCreateJob(
+          'locked.csv',
+          buildValidCsv('locked_import'),
+          'text/csv',
+        )
+        const requirePasswordChange = db.use((d) =>
+          d.update(users).set({ mustChangePassword: true }).where(eq(users.id, adminActor.id)),
+        )
+        const getObject = vi.fn<typeof storage.getObject>((key, options) =>
+          storage
+            .getObject(key, options)
+            .pipe(Effect.tap(() => (afterRead ? requirePasswordChange : Effect.void))),
+        )
+        if (!afterRead) {
+          yield* requirePasswordChange
+        }
+        const rejected = yield* executeImportJob(job.id).pipe(
+          Effect.provideService(StorageService, { ...storage, getObject }),
+          Effect.flip,
+        )
+        expect(rejected.code).toBe('PASSWORD_CHANGE_REQUIRED')
+        expect(getObject).toHaveBeenCalledTimes(afterRead ? 1 : 0)
+        const [current] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(current?.status).toBe('failed')
+        expect(current?.completedAt).toBeInstanceOf(Temporal.Instant)
+        const inserted = yield* db.use((d) =>
+          d.select({ id: users.id }).from(users).where(eq(users.username, 'locked_import')),
+        )
+        expect(inserted).toHaveLength(0)
+      }),
+    )
   })
 
   it('合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入', async () => {

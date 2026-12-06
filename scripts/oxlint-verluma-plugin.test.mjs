@@ -104,3 +104,27 @@ it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', asy
   ]
   expect(await lintDiagnostics('queries.ts', examples)).toEqual(expectedLintErrors(examples))
 })
+
+it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策略、未传表格行数上限与原始 CORS origin', async () => {
+  const broadStatus = 'verluma(no-broad-error-status-assert)'
+  const s3Checksum = 'verluma(require-s3-checksum-policy)'
+  const sheetLimits = 'verluma(require-spreadsheet-limits)'
+  const rawCors = 'verluma(no-raw-cors-origin)'
+  const examples = [
+    [
+      'export function probe(expect, res, S3Client, parseSpreadsheetBuffer, app, fastifyCors, options, normalizeOrigin) {',
+    ],
+    ['expect(res.statusCode).toBeGreaterThanOrEqual(400)', broadStatus],
+    ['expect(res.status).toBeGreaterThan(399)', broadStatus],
+    ['expect(res.statusCode >= 400).toBe(true)', broadStatus],
+    ['expect(res.statusCode).toBe(401)'],
+    ['new S3Client({ region: "auto" })', s3Checksum],
+    ['new S3Client({ region: "auto", requestChecksumCalculation: "WHEN_REQUIRED" })'],
+    ['parseSpreadsheetBuffer({ buffer: new Uint8Array(), filename: "a.csv" })', sheetLimits],
+    ['parseSpreadsheetBuffer({ buffer: new Uint8Array(), filename: "a.csv", maxRows: 2000 })'],
+    ['app.register(fastifyCors, { origin: [options.env.ADMIN_ORIGIN] })', rawCors],
+    ['app.register(fastifyCors, { origin: [normalizeOrigin(options.env.ADMIN_ORIGIN)] })'],
+    ['}'],
+  ]
+  expect(await lintDiagnostics('guardrails.ts', examples)).toEqual(expectedLintErrors(examples))
+})

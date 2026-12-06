@@ -29,6 +29,7 @@ export interface SecurityLogEvent {
     readonly before: Readonly<Record<string, unknown>> | null
     readonly after: Readonly<Record<string, unknown>> | null
   }
+  readonly aiExecutionIds?: readonly string[]
   readonly source: SecurityLogSource
 }
 
@@ -43,6 +44,7 @@ function serializeInstant(value: Temporal.Instant | string): string {
 export function toAuditSecurityLogEvent(
   row: SecurityLogRow<AuditLog>,
   source: SecurityLogSource,
+  aiExecutionIds?: readonly string[],
 ): SecurityLogEvent {
   return {
     schemaVersion: '1.0',
@@ -58,6 +60,7 @@ export function toAuditSecurityLogEvent(
     ...(row.beforeSnapshot !== null || row.afterSnapshot !== null
       ? { changes: { before: row.beforeSnapshot, after: row.afterSnapshot } }
       : {}),
+    ...(aiExecutionIds?.length ? { aiExecutionIds } : {}),
     source,
   }
 }

@@ -1,5 +1,16 @@
 import { sql } from 'drizzle-orm'
-import { check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import {
+  boolean,
+  check,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core'
 
 import { type ExportJobType, type ImportJobType } from '@verluma/contract'
 
@@ -7,6 +18,7 @@ import { baseColumns, pgInstant, pgInstantNow, uuidV7PrimaryKey } from '../colum
 import { users } from './auth.ts'
 import {
   exportFileFormatEnum,
+  exportJobSourceEnum,
   exportJobStatusEnum,
   idempotencyStatusEnum,
   importJobStatusEnum,
@@ -37,6 +49,23 @@ export const webhookEvents = pgTable(
     check('webhook_events_attempts_non_negative', sql`${table.attempts} >= 0`),
     uniqueIndex('webhook_events_dedup_uq').on(table.provider, table.merchantAccount, table.eventId),
     index('webhook_events_reconcile_idx').on(table.status, table.receivedAt),
+  ],
+)
+
+/** 第三方 Webhook 持久去重墓碑表（清理过期载荷后仍保留上游三元组身份，防止超期重放触发重复副作用） */
+export const webhookEventDedups = pgTable(
+  'webhook_event_dedups',
+  {
+    provider: text('provider').notNull(),
+    merchantAccount: text('merchant_account').notNull(),
+    eventId: text('event_id').notNull(),
+    receivedAt: pgInstantNow('received_at'),
+  },
+  (table) => [
+    primaryKey({
+      name: 'webhook_event_dedups_pk',
+      columns: [table.provider, table.merchantAccount, table.eventId],
+    }),
   ],
 )
 
@@ -81,6 +110,10 @@ export const auditLogs = pgTable(
     userAgent: text('user_agent'),
     beforeSnapshot: jsonb('before_snapshot').$type<Record<string, unknown> | null>(),
     afterSnapshot: jsonb('after_snapshot').$type<Record<string, unknown> | null>(),
+    aiExecutionIds: uuid('ai_execution_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
     createdAt: pgInstantNow('created_at'),
   },
   (table) => [
@@ -134,6 +167,8 @@ export const exportJobs = pgTable(
       onDelete: 'set null',
     }),
     jobType: text('job_type').$type<ExportJobType>().notNull(),
+    source: exportJobSourceEnum('source').notNull().default('admin'),
+    scopeEnforced: boolean('scope_enforced').notNull().default(true),
     status: exportJobStatusEnum('status').notNull().default('pending'),
     format: exportFileFormatEnum('format').notNull().default('csv'),
     filters: jsonb('filters').$type<Record<string, unknown> | null>(),
@@ -151,6 +186,9 @@ export const exportJobs = pgTable(
     index('export_jobs_department_id_idx').on(table.departmentId),
     index('export_jobs_resource_id_idx').on(table.resourceId),
     index('export_jobs_status_created_idx').on(table.status, table.createdAt),
+    index('export_jobs_active_updated_idx')
+      .on(table.status, table.updatedAt)
+      .where(sql`${table.status} IN ('pending', 'running')`),
   ],
 )
 
@@ -169,6 +207,11 @@ export const importJobs = pgTable(
     status: importJobStatusEnum('status').notNull().default('pending'),
     originalFilename: text('original_filename').notNull(),
     sourceObjectKey: text('source_object_key').notNull(),
+    sourceResourceId: uuid('source_resource_id').references(() => resources.id, {
+      onDelete: 'set null',
+    }),
+    sourceEtag: text('source_etag'),
+    sourceVersionId: text('source_version_id'),
     totalRows: integer('total_rows'),
     successRows: integer('success_rows'),
     failedRows: integer('failed_rows'),
@@ -192,7 +235,12 @@ export const importJobs = pgTable(
     ),
     index('import_jobs_owner_id_idx').on(table.ownerId),
     index('import_jobs_department_id_idx').on(table.departmentId),
+    index('import_jobs_source_resource_id_idx').on(table.sourceResourceId),
+    index('import_jobs_source_object_key_idx').on(table.sourceObjectKey),
     index('import_jobs_error_resource_id_idx').on(table.errorResourceId),
     index('import_jobs_status_created_idx').on(table.status, table.createdAt),
+    index('import_jobs_active_updated_idx')
+      .on(table.status, table.updatedAt)
+      .where(sql`${table.status} IN ('pending', 'running')`),
   ],
 )

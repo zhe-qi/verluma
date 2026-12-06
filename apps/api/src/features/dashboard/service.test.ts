@@ -23,6 +23,8 @@ import {
   loginLogs,
   noticeReads,
   notices,
+  roles,
+  userRoles,
   sessions,
   users,
   webhookEvents,
@@ -30,7 +32,7 @@ import {
 
 import { listMyVisibleNotices } from '../notifications/service.ts'
 import { resolveDashboardWindow } from './logic.ts'
-import { getActiveUserCountsRepo } from './repo.ts'
+import { getActiveUserCountsRepo, getNoticeReachStatsRepo } from './repo.ts'
 import { getDashboardAuditStats, getDashboardOpsStats, getDashboardOverview } from './service.ts'
 
 const NOW_MS = 1_750_000_000_000
@@ -493,6 +495,86 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
     expect(radarByKey.get('export_stability')).toMatchObject({ current: 50, baseline: 50 })
     expect(radarByKey.get('import_pass_rate')).toMatchObject({ current: 50, baseline: 0 })
   })
+
+  it.effect('定向公告按当前受众去重，忽略受众以外的回执', () =>
+    Effect.gen(function* () {
+      const db = drizzle({ client: harness.pg })
+      const departmentNotice = randomUUID()
+      const roleNotice = randomUUID()
+      const secondRole = randomUUID()
+      const disabledRole = randomUUID()
+      const deletedRole = randomUUID()
+      const deletedUser = randomUUID()
+      yield* Effect.promise(async () => {
+        await db.insert(departments).values({ id: DEPT_A, code: 'a', name: '部门 A' })
+        await db.insert(users).values([
+          { id: USER_A, name: '成员 A', email: 'a@example.test', departmentId: DEPT_A },
+          {
+            id: USER_B,
+            name: '成员 B',
+            email: 'b@example.test',
+            departmentId: DEPT_A,
+            status: 'disabled',
+          },
+          { id: USER_C, name: '成员 C', email: 'c@example.test' },
+          {
+            id: deletedUser,
+            name: '已删除',
+            email: 'deleted@example.test',
+            departmentId: DEPT_A,
+            deletedAt: instantToDate(instantAt(NOW_MS)),
+          },
+        ])
+        await db.insert(roles).values([
+          { id: ROLE_B, code: 'one', name: '角色一' },
+          { id: secondRole, code: 'two', name: '角色二' },
+          { id: disabledRole, code: 'disabled', name: '停用角色', status: 'disabled' },
+          { id: deletedRole, code: 'deleted', name: '已删除角色', deletedAt: instantAt(NOW_MS) },
+        ])
+        await db.insert(userRoles).values([
+          { userId: USER_A, roleId: ROLE_B },
+          { userId: USER_A, roleId: secondRole },
+          { userId: USER_C, roleId: disabledRole },
+          { userId: USER_C, roleId: deletedRole },
+        ])
+        const base = { content: '内容', status: 'published' } as const
+        await db.insert(notices).values([
+          {
+            ...base,
+            id: departmentNotice,
+            title: '部门公告',
+            targetScope: 'departments',
+            targetDepartmentIds: [DEPT_A],
+          },
+          {
+            ...base,
+            id: roleNotice,
+            title: '角色公告',
+            targetScope: 'roles',
+            targetRoleIds: [ROLE_B, secondRole, disabledRole, deletedRole],
+          },
+          { ...base, title: '已删除公告', deletedAt: instantAt(NOW_MS) },
+          { ...base, title: '草稿', status: 'draft' },
+        ])
+        await db.insert(noticeReads).values([
+          { noticeId: departmentNotice, userId: USER_A },
+          { noticeId: roleNotice, userId: USER_A },
+          { noticeId: departmentNotice, userId: deletedUser },
+          { noticeId: roleNotice, userId: USER_C },
+        ])
+      })
+      assert.deepEqual(yield* asActor(getNoticeReachStatsRepo()), {
+        publishedCount: 2,
+        expectedReads: 3,
+        actualReads: 2,
+      })
+      yield* Effect.promise(() =>
+        db.insert(noticeReads).values({ noticeId: departmentNotice, userId: USER_B }),
+      )
+      const ops = yield* asActor(getDashboardOpsStats({ range: '7d' }))
+      assert.equal(ops.healthRadar.find((item) => item.key === 'notice_reach')?.current, 100)
+    }),
+  )
 
   it.effect('看板与收件箱对全员、部门、角色公告使用同一受众范围', () =>
     Effect.gen(function* () {

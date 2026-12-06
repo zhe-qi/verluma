@@ -17,6 +17,7 @@ import {
   type ExportJobType,
   type ListExportJobsInput,
 } from '@verluma/contract'
+import { type ExportJobSource } from '@verluma/contract/enums'
 import { dateToInstant } from '@verluma/db/columns'
 import {
   auditLogs,
@@ -28,12 +29,7 @@ import {
   users,
 } from '@verluma/db/schema'
 
-import {
-  A2A_EXPORT_FILTER_KEY,
-  exportJobSourcesFor,
-  type ExportDataset,
-  type ParsedExportFilter,
-} from './logic.ts'
+import { exportJobSourcesFor, type ExportDataset, type ParsedExportFilter } from './logic.ts'
 
 const EXPORT_JOB_SORT_COLUMNS = {
   status: exportJobs.status,
@@ -97,7 +93,7 @@ export const listA2aExportJobsRepo = Effect.fnUntraced(function* (
     eq(exportJobs.ownerId, ownerId),
     eq(exportJobs.jobType, 'dicts'),
     eq(exportJobs.format, 'csv'),
-    sql`${exportJobs.filters} @> ${JSON.stringify({ [A2A_EXPORT_FILTER_KEY]: true })}::jsonb`,
+    eq(exportJobs.source, 'a2a'),
     input.id ? eq(exportJobs.id, input.id) : undefined,
     input.status === null
       ? sql`false`
@@ -151,6 +147,7 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
   readonly jobType: ExportJobType
   readonly format: ExportFileFormat
   readonly filters: Record<string, unknown> | null
+  readonly source: ExportJobSource
 }) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -164,6 +161,8 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
         status: 'pending',
         format: input.format,
         filters: input.filters,
+        source: input.source,
+        scopeEnforced: true,
         createdBy: input.ownerId,
         updatedBy: input.ownerId,
         createdAt: now,
@@ -395,6 +394,8 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
   readonly mimeType: string
   readonly sizeBytes: number
   readonly checksumSha256: string
+  readonly etag: string | null
+  readonly versionId: string | null
   readonly rowCount: number
 }) {
   const db = yield* DbService
@@ -409,6 +410,9 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
         sizeBytes: input.sizeBytes,
         visibility: 'private',
         status: 'uploaded',
+        purpose: 'export_artifact',
+        etag: input.etag,
+        versionId: input.versionId,
         checksumSha256: input.checksumSha256,
         ownerId: input.ownerId,
         departmentId: input.departmentId,
@@ -427,6 +431,7 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
       .set({
         status: 'succeeded',
         resourceId: resource.id,
+        scopeEnforced: true,
         // 历史遗留任务在水印功能上线前无追踪码，由本次执行兜底补签后随终态一并回写
         filters: input.filters,
         rowCount: input.rowCount,
@@ -487,7 +492,7 @@ export const findStalePendingExportJobsRepo = Effect.fnUntraced(function* (
   const db = yield* DbService
   return yield* db.use((d) =>
     d
-      .select({ id: exportJobs.id, filters: exportJobs.filters })
+      .select({ id: exportJobs.id, source: exportJobs.source })
       .from(exportJobs)
       .where(and(eq(exportJobs.status, 'pending'), lt(exportJobs.updatedAt, staleBefore)))
       .orderBy(asc(exportJobs.updatedAt))
@@ -550,6 +555,8 @@ export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds:
       .select({
         id: resources.id,
         objectKey: resources.objectKey,
+        purpose: resources.purpose,
+        versionId: resources.versionId,
         originalName: resources.originalName,
       })
       .from(resources)

@@ -8,6 +8,7 @@ import {
   idempotencyKeys,
   importJobs,
   loginLogs,
+  webhookEventDedups,
   webhookEvents,
 } from './ops.ts'
 
@@ -26,6 +27,16 @@ export const opsComments = [
       receivedAt: '首次验签落库时间（UTC）',
       processingStartedAt: '最近一次抢占开始消费时间（UTC，用于僵尸任务超时判定）',
       processedAt: '最终消费完成时间（UTC）',
+    },
+  }),
+
+  describeTable(webhookEventDedups, {
+    table: '第三方 Webhook 持久去重墓碑表（清理过期载荷后保留上游三元组去重依据）',
+    columns: {
+      provider: '回调渠道标识',
+      merchantAccount: '商户账号标识',
+      eventId: '服务商侧全局事件 ID',
+      receivedAt: '首次验签落库时间（UTC）',
     },
   }),
 
@@ -51,6 +62,7 @@ export const opsComments = [
     table: '关键操作审计日志表（含变更前后快照）',
     columns: {
       ...extractSchemaComments(AuditLogSchema),
+      aiExecutionIds: '触发本条业务审计的 AI 工具执行单 ID 快照（AI 会话清理后仍保留归档追溯）',
     },
   }),
 
@@ -59,6 +71,8 @@ export const opsComments = [
     columns: {
       ...baseColumnComments,
       ...extractSchemaComments(ExportJobSchema),
+      source: '导出任务调用来源（admin / a2a）',
+      scopeEnforced: '产物生成时是否已冻结数据范围快照（供下载阶段校验数据范围漂移）',
     },
   }),
 
@@ -74,6 +88,9 @@ export const opsComments = [
     columns: {
       ...baseColumnComments,
       ...extractSchemaComments(ImportJobSchema),
+      sourceResourceId: '关联的导入源文件资源 ID（源文件清理删除后置空）',
+      sourceEtag: '创建任务预检时绑定的源文件 ETag（Worker 读取时强校验防替换）',
+      sourceVersionId: '创建任务预检时绑定的 S3 对象 VersionId（可选不可变版本标识）',
     },
   }),
 ] as const
