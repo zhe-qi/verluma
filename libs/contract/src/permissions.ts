@@ -35,7 +35,6 @@ export const ACTIONS = {
     group: '安全治理',
     mutating: false,
   },
-  'watermark:read': { label: '查询与反查水印溯源记录', group: '安全治理', mutating: false },
   'export:read': { label: '查询异步导出任务', group: '数据导出', mutating: false },
   'export:create': { label: '发起异步数据导出任务', group: '数据导出', mutating: true },
   'import:read': { label: '查询异步导入任务与错误报告', group: '数据导入', mutating: false },

@@ -1,3 +1,4 @@
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'fumadocs-ui/components/ui/tabs';
 import {
   AlertTriangle,
   Check,
@@ -6,7 +7,6 @@ import {
   FileCode2,
   Pause,
   Play,
-  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -15,10 +15,9 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { WORKBENCH_STAGES, type CodeTypeHint, type WorkbenchStageId } from './data';
 import { highlightLines, type HighlightToken } from './highlight';
-import { EASE_PRECISION, SPRING_SNAPPY, useCopyFeedback } from './motion';
+import { EASE_PRECISION, useAnimationInView, useCopyFeedback } from './motion';
 
-const AUTO_STEP_MS = 5400;
-const MANUAL_DWELL_MS = 14000;
+const DEMO_STEP_MS = 5400;
 
 interface HoveredHintState {
   readonly hint: CodeTypeHint;
@@ -35,26 +34,19 @@ function matchTokenHint(
   return hintMap.get(cleaned);
 }
 
-/**
- * Hero 核心交互舞台：全栈契约链路工作台
- * - 默认进入视口即缓慢自动脉冲轮播（5.4s/步），用阶段间连线显示进度；
- * - 鼠标悬停工作台或代码区自动暂停，离开后自然续播；手动点击某步停留更久（14s）或离屏再回到视口继续；
- * - 示例代码关键标识符支持 IDE 级悬停类型提示（Twoslash 风格弹窗）；
- * - 去掉高饱和绿底角标，改用克制中性灰/冰川青体系，并移除压在背景之上的高耗能 backdrop-blur。
- */
+/** 通过阶段标签切换契约、代码与门禁演练。 */
 export function ContractWorkbench() {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const workbench = useRef<HTMLDivElement>(null);
+  const playbackButton = useRef<HTMLButtonElement>(null);
   const [activeId, setActiveId] = useState<WorkbenchStageId>('contract');
   const [mode, setMode] = useState<'pass' | 'violation'>('pass');
-  const [autoEnabled, setAutoEnabled] = useState(true);
-  const [isHovered, setIsHovered] = useState(false);
-  const [isInView, setIsInView] = useState(true);
-  const [manualCooldown, setManualCooldown] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [isReading, setIsReading] = useState(false);
   const [hoveredHint, setHoveredHint] = useState<HoveredHintState | null>(null);
-  const [cycleEpoch, setCycleEpoch] = useState(0);
+  const visible = useAnimationInView(workbench);
   const { copiedKey, copy } = useCopyFeedback();
 
-  const activeIndex = WORKBENCH_STAGES.findIndex((s) => s.id === activeId);
+  const activeIndex = WORKBENCH_STAGES.findIndex((stage) => stage.id === activeId);
   const stage = WORKBENCH_STAGES[activeIndex] ?? WORKBENCH_STAGES[0];
   const isViolation = mode === 'violation';
 
@@ -77,192 +69,82 @@ export function ContractWorkbench() {
     return map;
   }, [isViolation, stage.typeHints]);
 
-  // 监测是否处于视口内：滚出时暂停脉冲并清除手动停留锁，滚回时自然续播
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!visible) {
+      setHoveredHint(null);
+    }
+  }, [visible]);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries[0]?.isIntersecting ?? true;
-        setIsInView(visible);
-        if (!visible) {
-          setManualCooldown(false);
-          setHoveredHint(null);
-        }
-      },
-      { threshold: 0.15 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  const shouldAutoAdvance = autoEnabled && isInView && !isHovered && !isViolation;
-  const currentInterval = manualCooldown ? MANUAL_DWELL_MS : AUTO_STEP_MS;
-
-  // 自动缓慢脉冲推进
   useEffect(() => {
-    if (!shouldAutoAdvance) return;
+    if (!playing || !visible || isReading || isViolation) return;
 
     const timer = window.setTimeout(() => {
-      setManualCooldown(false);
       setHoveredHint(null);
-      setActiveId((prev) => {
-        const idx = WORKBENCH_STAGES.findIndex((s) => s.id === prev);
-        const next = WORKBENCH_STAGES[(idx + 1) % WORKBENCH_STAGES.length];
-        return next ? next.id : WORKBENCH_STAGES[0].id;
-      });
-      setCycleEpoch((e) => e + 1);
-    }, currentInterval);
+      setActiveId(WORKBENCH_STAGES[(activeIndex + 1) % WORKBENCH_STAGES.length].id);
+    }, DEMO_STEP_MS);
 
     return () => window.clearTimeout(timer);
-  }, [shouldAutoAdvance, currentInterval, activeId, cycleEpoch]);
+  }, [playing, visible, isReading, isViolation, activeIndex]);
 
-  const handleSelectStage = (id: WorkbenchStageId) => {
-    setActiveId(id);
-    setHoveredHint(null);
-    setManualCooldown(true);
-    setCycleEpoch((e) => e + 1);
-  };
+  const handleSelectStage = (id: string) => {
+    const selected = WORKBENCH_STAGES.find((stage) => stage.id === id);
+    if (!selected) return;
 
-  const handleMouseLeaveWorkbench = () => {
-    setIsHovered(false);
+    setPlaying(false);
     setHoveredHint(null);
+    setActiveId(selected.id);
   };
 
   const checks = isViolation ? stage.violationChecks : stage.checks;
 
   return (
-    <div
-      ref={containerRef}
-      data-paused={!isInView ? 'true' : 'false'}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={handleMouseLeaveWorkbench}
-      className={`relative mx-auto w-full max-w-6xl rounded-2xl border transition-colors duration-300 shadow-[0_24px_64px_-32px_rgba(2,132,199,0.2)] dark:shadow-[0_28px_76px_-36px_rgba(0,0,0,0.72)] ${
-        isViolation
-          ? 'border-rose-500/40 bg-fd-card'
-          : 'border-fd-border/90 bg-fd-card'
+    <Tabs
+      ref={workbench}
+      value={activeId}
+      onValueChange={handleSelectStage}
+      onFocusCapture={(event) => {
+        if (!playbackButton.current?.contains(event.target)) setPlaying(false);
+      }}
+      className={`relative mx-auto w-full max-w-6xl overflow-hidden rounded-2xl border bg-fd-card shadow-[0_24px_64px_-32px_rgba(2,132,199,0.2)] transition-colors duration-300 dark:shadow-[0_28px_76px_-36px_rgba(0,0,0,0.72)] ${
+        isViolation ? 'border-rose-500/40' : 'border-fd-border/90'
       }`}
     >
-      {/* 顶部管线导航栏 */}
-      <div className="flex flex-col gap-3 border-b border-fd-border/80 px-3.5 py-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-        {/* 4 节点交互管线 */}
-        <div
-          role="tablist"
+      <div className="flex flex-col border-b border-fd-border/80 lg:flex-row">
+        <TabsList
           aria-label="契约驱动全栈流转阶段"
-          className="vl-scroll-thin flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5 lg:pb-0"
+          className="grid min-w-0 flex-1 grid-cols-2 gap-1 p-1.5 sm:grid-cols-4"
         >
-          {WORKBENCH_STAGES.map((item, index) => {
-            const isActive = item.id === activeId;
-            const isPassed = index < activeIndex;
-            const isLast = index === WORKBENCH_STAGES.length - 1;
-            return (
-              <div key={item.id} className="flex shrink-0 items-center">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onMouseEnter={() => {
-                    if (activeId !== item.id) handleSelectStage(item.id);
-                  }}
-                  onFocus={() => {
-                    if (activeId !== item.id) handleSelectStage(item.id);
-                  }}
-                  onClick={() => handleSelectStage(item.id)}
-                  className={`relative flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors duration-200 cursor-pointer ${
-                    isActive
-                      ? 'text-fd-foreground'
-                      : isPassed
-                        ? 'text-fd-foreground/75 hover:bg-fd-muted/50 hover:text-fd-foreground'
-                        : 'text-fd-muted-foreground hover:bg-fd-muted/50 hover:text-fd-foreground'
-                  }`}
-                >
-                  {isActive ? (
-                    <motion.span
-                      layoutId="workbench-active-tab"
-                      transition={SPRING_SNAPPY}
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute inset-0 rounded-xl border ${
-                        isViolation
-                          ? 'border-rose-500/35 bg-rose-500/10'
-                          : 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] shadow-[0_0_0_1px_rgba(var(--vl-accent-rgb),0.06)]'
-                      }`}
-                    />
-                  ) : null}
+          {WORKBENCH_STAGES.map((item) => (
+            <TabsTrigger
+              key={item.id}
+              value={item.id}
+              className="group flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-2 rounded-md px-2 text-sm font-medium text-fd-muted-foreground transition-colors hover:bg-fd-muted/50 hover:text-fd-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fd-ring data-[active]:bg-[var(--vl-accent-soft)] data-[active]:font-semibold data-[active]:text-fd-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="font-mono text-[11px] tabular-nums group-data-[active]:text-sky-700 dark:group-data-[active]:text-sky-300"
+              >
+                {item.step}
+              </span>
+              <span>{item.shortLabel}</span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
 
-                  {/* 克制中性编号徽章 */}
-                  <span
-                    className={`relative z-10 inline-flex size-5 items-center justify-center rounded-md font-mono text-[10px] font-semibold transition-all duration-300 ease-out ${
-                      isActive
-                        ? isViolation
-                          ? 'bg-rose-500 text-white'
-                          : 'bg-[var(--vl-accent)] text-white dark:text-slate-950'
-                        : isPassed
-                          ? 'border border-[var(--vl-accent-border)] bg-fd-background/90 text-[var(--vl-accent)]'
-                          : 'border border-fd-border/80 bg-fd-background/70 text-fd-muted-foreground'
-                    }`}
-                  >
-                    {item.step}
-                  </span>
-                  <span className="relative z-10 whitespace-nowrap">{item.shortLabel}</span>
-                </button>
-
-                <span aria-hidden="true" className="mx-1 flex shrink-0 items-center gap-1.5">
-                  <span
-                    className={`relative h-[2px] w-9 overflow-hidden rounded-full transition-colors duration-300 sm:w-12 ${
-                      isPassed
-                        ? isViolation
-                          ? 'bg-rose-500/80'
-                          : 'bg-[var(--vl-accent)]/80'
-                        : 'bg-fd-border/80'
-                    }`}
-                  >
-                    {isActive && shouldAutoAdvance ? (
-                      <motion.span
-                        key={`${activeId}-${cycleEpoch}-${currentInterval}`}
-                        initial={{ scaleX: 0 }}
-                        animate={{ scaleX: 1 }}
-                        transition={{ duration: currentInterval / 1000, ease: 'linear' }}
-                        style={{ transformOrigin: 'left center' }}
-                        className="absolute inset-0 rounded-full bg-[var(--vl-accent)]"
-                      />
-                    ) : null}
-                  </span>
-                  {isLast ? (
-                    <RotateCcw className="size-2.5 text-fd-muted-foreground/60" />
-                  ) : null}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* 右侧交互控制器：自动脉冲开关 + 门禁演练切换 */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-fd-border/80 px-3 py-2 lg:border-t-0 lg:border-l">
           <button
+            ref={playbackButton}
             type="button"
-            onClick={() => {
-              setAutoEnabled((v) => !v);
-              setManualCooldown(false);
-              setCycleEpoch((e) => e + 1);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-fd-border bg-fd-background/80 px-2.5 py-1.5 text-xs font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground cursor-pointer"
-            title={autoEnabled ? '悬停代码时会自动暂停，点击可手动关闭自动脉冲' : '恢复自动链路脉冲'}
+            disabled={isViolation}
+            onClick={() => setPlaying((value) => !value)}
+            className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-fd-muted-foreground transition-colors hover:bg-fd-muted hover:text-fd-foreground disabled:cursor-default disabled:opacity-50"
           >
-            {shouldAutoAdvance ? (
-              <Pause className="size-3 text-[var(--vl-accent)]" />
+            {playing ? (
+              <Pause aria-hidden="true" className="size-3.5" />
             ) : (
-              <Play className="size-3" />
+              <Play aria-hidden="true" className="size-3.5" />
             )}
-            <span>
-              {!autoEnabled
-                ? '继续脉冲'
-                : isHovered
-                  ? '已悬停暂停'
-                  : manualCooldown
-                    ? '深度阅览中'
-                    : '自动脉冲中'}
-            </span>
+            <span>{playing ? '暂停演示' : '播放演示'}</span>
           </button>
 
           <div
@@ -272,6 +154,7 @@ export function ContractWorkbench() {
           >
             <button
               type="button"
+              aria-pressed={!isViolation}
               onClick={() => setMode('pass')}
               className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
                 !isViolation
@@ -283,7 +166,9 @@ export function ContractWorkbench() {
             </button>
             <button
               type="button"
+              aria-pressed={isViolation}
               onClick={() => {
+                setPlaying(false);
                 setMode('violation');
                 setHoveredHint(null);
               }}
@@ -300,10 +185,22 @@ export function ContractWorkbench() {
       </div>
 
       {/* 主体双栏：固定最小高度避免切换时页面抖动 */}
-      <div className="grid grid-cols-1 lg:grid-cols-12">
+      {WORKBENCH_STAGES.filter((item) => item.id !== activeId).map((item) => (
+        <TabsContent key={item.id} value={item.id} keepMounted />
+      ))}
+      <TabsContent
+        key={stage.id}
+        value={stage.id}
+        onMouseEnter={() => setIsReading(true)}
+        onMouseLeave={() => {
+          setIsReading(false);
+          setHoveredHint(null);
+        }}
+        className="grid grid-cols-1 outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fd-ring lg:grid-cols-12"
+      >
         {/* 代码窗口 */}
         <div
-          className="relative flex min-h-[380px] flex-col border-b border-fd-border/80 lg:col-span-7 lg:border-r lg:border-b-0"
+          className="relative flex min-h-[380px] min-w-0 flex-col border-b border-fd-border/80 lg:col-span-7 lg:border-r lg:border-b-0"
           style={{ backgroundColor: 'var(--vl-code-bg)' }}
         >
           <div
@@ -313,18 +210,12 @@ export function ContractWorkbench() {
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <FileCode2 className="size-3.5 shrink-0 text-[var(--vl-accent)]" />
               <div className="grid min-w-0 grid-cols-1 grid-rows-1">
-                <AnimatePresence initial={false}>
-                  <motion.span
-                    key={stage.filePath}
-                    initial={{ opacity: 0, y: 3 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -3, pointerEvents: 'none' }}
-                    transition={{ duration: 0.2, ease: EASE_PRECISION }}
-                    className="col-start-1 row-start-1 truncate font-mono text-[11.5px] text-fd-foreground/90"
-                  >
-                    {stage.filePath}
-                  </motion.span>
-                </AnimatePresence>
+                <span
+                  key={stage.filePath}
+                  className="vl-stage-enter col-start-1 row-start-1 truncate font-mono text-[11.5px] text-fd-foreground/90"
+                >
+                  {stage.filePath}
+                </span>
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -355,77 +246,54 @@ export function ContractWorkbench() {
             </div>
           </div>
 
-          {/* 代码视口：同格层叠交叉淡入 + 恒定最小高度，消除空白闪烁与跳动 */}
           <div className="relative grid min-h-[384px] flex-1 grid-cols-1 grid-rows-1 overflow-hidden">
-            <AnimatePresence initial={false}>
-              <motion.div
-                key={`${stage.id}-${mode}`}
-                initial={{ opacity: 0, y: 6, filter: 'blur(2px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -6, filter: 'blur(2px)', pointerEvents: 'none' }}
-                transition={{ duration: 0.26, ease: EASE_PRECISION }}
-                className="vl-scroll-thin col-start-1 row-start-1 overflow-x-auto py-3.5 text-left font-mono text-[12.5px] leading-[1.72]"
-              >
-                <pre className="group/code m-0 min-w-full w-max bg-transparent p-0">
-                  <code>
-                    {highlightedLines.map((line) => {
-                      const isFocused = focusSet.has(line.lineNumber);
-                      return (
-                        <div
-                          key={line.lineNumber}
-                          className={`flex pr-6 transition-all duration-200 ${
-                            isFocused
-                              ? isViolation
-                                ? 'border-l-2 border-rose-500 bg-rose-500/[0.08] pl-[14px]'
-                                : 'border-l-2 border-[var(--vl-accent)] bg-[var(--vl-accent-soft)] pl-[14px]'
-                              : 'border-l-2 border-transparent pl-[14px] opacity-75 group-hover/code:opacity-100'
-                          }`}
-                        >
-                          <span className="mr-4 inline-block w-5 shrink-0 select-none text-right text-[11px] text-fd-muted-foreground/50">
-                            {line.lineNumber}
-                          </span>
-                          <span className="whitespace-pre">
-                            {line.tokens.length === 0 ? ' ' : null}
-                            {line.tokens.map((token, tIdx) => {
-                              const hint = matchTokenHint(token, hintMap);
-                              const isHintActive =
-                                hint &&
-                                hoveredHint?.hint.symbol === hint.symbol &&
-                                hoveredHint.lineNumber === line.lineNumber;
+            <div
+              key={`${stage.id}-${mode}`}
+              className="vl-stage-enter vl-scroll-thin col-start-1 row-start-1 overflow-x-auto py-3.5 text-left font-mono text-[12.5px] leading-[1.72]"
+            >
+              <pre className="group/code m-0 min-w-full w-max bg-transparent p-0">
+                <code>
+                  {highlightedLines.map((line) => {
+                    const isFocused = focusSet.has(line.lineNumber);
+                    return (
+                      <div
+                        key={line.lineNumber}
+                        className={`flex pr-6 transition-all duration-200 ${
+                          isFocused
+                            ? isViolation
+                              ? 'border-l-2 border-rose-500 bg-rose-500/[0.08] pl-[14px]'
+                              : 'border-l-2 border-[var(--vl-accent)] bg-[var(--vl-accent-soft)] pl-[14px]'
+                            : 'border-l-2 border-transparent pl-[14px] opacity-75 group-hover/code:opacity-100'
+                        }`}
+                      >
+                        <span className="mr-4 inline-block w-5 shrink-0 select-none text-right text-[11px] text-fd-muted-foreground/50">
+                          {line.lineNumber}
+                        </span>
+                        <span className="whitespace-pre">
+                          {line.tokens.length === 0 ? ' ' : null}
+                          {line.tokens.map((token, tIdx) => {
+                            const hint = matchTokenHint(token, hintMap);
+                            const isHintActive =
+                              hint &&
+                              hoveredHint?.hint.symbol === hint.symbol &&
+                              hoveredHint.lineNumber === line.lineNumber;
 
-                              if (hint) {
-                                return (
-                                  <span
-                                    key={tIdx}
-                                    tabIndex={0}
-                                    onMouseEnter={() =>
-                                      setHoveredHint({ hint, lineNumber: line.lineNumber })
-                                    }
-                                    onFocus={() =>
-                                      setHoveredHint({ hint, lineNumber: line.lineNumber })
-                                    }
-                                    className={`vl-shiki-token cursor-help rounded-xs underline decoration-dotted underline-offset-4 transition-colors ${
-                                      isHintActive
-                                        ? 'bg-[var(--vl-accent-soft)] decoration-[var(--vl-accent)]'
-                                        : 'decoration-[var(--vl-accent)]/55 hover:bg-[var(--vl-accent-soft)]'
-                                    }`}
-                                    style={
-                                      {
-                                        '--shiki-light': token.lightColor,
-                                        '--shiki-dark': token.darkColor,
-                                        fontStyle: token.fontStyle === 1 ? 'italic' : undefined,
-                                      } as React.CSSProperties
-                                    }
-                                  >
-                                    {token.content}
-                                  </span>
-                                );
-                              }
-
+                            if (hint) {
                               return (
                                 <span
                                   key={tIdx}
-                                  className="vl-shiki-token"
+                                  tabIndex={0}
+                                  onMouseEnter={() =>
+                                    setHoveredHint({ hint, lineNumber: line.lineNumber })
+                                  }
+                                  onFocus={() =>
+                                    setHoveredHint({ hint, lineNumber: line.lineNumber })
+                                  }
+                                  className={`vl-shiki-token cursor-help rounded-xs underline decoration-dotted underline-offset-4 transition-colors ${
+                                    isHintActive
+                                      ? 'bg-[var(--vl-accent-soft)] decoration-[var(--vl-accent)]'
+                                      : 'decoration-[var(--vl-accent)]/55 hover:bg-[var(--vl-accent-soft)]'
+                                  }`}
                                   style={
                                     {
                                       '--shiki-light': token.lightColor,
@@ -437,15 +305,31 @@ export function ContractWorkbench() {
                                   {token.content}
                                 </span>
                               );
-                            })}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </code>
-                </pre>
-              </motion.div>
-            </AnimatePresence>
+                            }
+
+                            return (
+                              <span
+                                key={tIdx}
+                                className="vl-shiki-token"
+                                style={
+                                  {
+                                    '--shiki-light': token.lightColor,
+                                    '--shiki-dark': token.darkColor,
+                                    fontStyle: token.fontStyle === 1 ? 'italic' : undefined,
+                                  } as React.CSSProperties
+                                }
+                              >
+                                {token.content}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </code>
+              </pre>
+            </div>
           </div>
 
           {/* 底部状态条：同格层叠交叉淡入，悬停类型提示零闪烁 */}
@@ -518,106 +402,100 @@ export function ContractWorkbench() {
           </div>
         </div>
 
-        {/* 右侧：推导遥测 + 机械门禁检查清单（同格层叠交叉淡入，无空白闪烁） */}
-        <div className="grid min-h-[380px] grid-cols-1 grid-rows-1 p-4 text-left sm:p-5 lg:col-span-5">
-          <AnimatePresence initial={false}>
-            <motion.div
-              key={`${stage.id}-${mode}-inspector`}
-              initial={{ opacity: 0, y: 5, filter: 'blur(1.5px)' }}
-              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, y: -5, filter: 'blur(1.5px)', pointerEvents: 'none' }}
-              transition={{ duration: 0.24, ease: EASE_PRECISION }}
-              className="col-start-1 row-start-1 space-y-4"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--vl-accent)]">
-                    Stage {stage.step} · {stage.shortLabel}
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium ${
-                      isViolation
-                        ? 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                        : 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
+        {/* 右侧：推导遥测 + 机械门禁检查清单 */}
+        <div className="grid min-h-[380px] min-w-0 grid-cols-1 grid-rows-1 p-4 text-left sm:p-5 lg:col-span-5">
+          <div
+            key={`${stage.id}-${mode}-inspector`}
+            className="vl-stage-enter col-start-1 row-start-1 space-y-4"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--vl-accent)]">
+                  Stage {stage.step} · {stage.shortLabel}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium ${
+                    isViolation
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                      : 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
+                  }`}
+                >
+                  {isViolation ? (
+                    <>
+                      <ShieldAlert className="size-3" />
+                      GATE BLOCKED
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="size-3" />
+                      VERIFIED
+                    </>
+                  )}
+                </span>
+              </div>
+              <h3 className="mt-1.5 text-base font-semibold tracking-tight text-fd-foreground">
+                {stage.title}
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-fd-muted-foreground">
+                {stage.summary}
+              </p>
+            </div>
+
+            {/* 实时推导输出 */}
+            <div className="rounded-xl border border-fd-border/80 bg-fd-background/70 p-3">
+              <p className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-fd-muted-foreground">
+                {stage.derivedTitle}
+              </p>
+              <dl className="mt-2.5 space-y-2">
+                {stage.derivedMeta.map((row) => (
+                  <div
+                    key={row.key}
+                    className="flex flex-col gap-0.5 border-b border-fd-border/50 pb-1.5 last:border-b-0 last:pb-0 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3"
+                  >
+                    <dt className="shrink-0 font-mono text-[11px] text-fd-muted-foreground">
+                      {row.key}
+                    </dt>
+                    <dd className="truncate font-mono text-[11px] font-medium text-fd-foreground">
+                      {row.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+
+            {/* 机械门禁检查状态 */}
+            <div className="space-y-2">
+              <p className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-fd-muted-foreground">
+                {isViolation ? '触发拦截的机械规则' : '实时通过的工程护栏'}
+              </p>
+              <ul className="space-y-1.5">
+                {checks.map((check) => (
+                  <li
+                    key={check.label}
+                    className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                      check.status === 'blocked'
+                        ? 'border-rose-500/25 bg-rose-500/[0.06]'
+                        : 'border-fd-border/75 bg-fd-background/55'
                     }`}
                   >
-                    {isViolation ? (
-                      <>
-                        <ShieldAlert className="size-3" />
-                        GATE BLOCKED
-                      </>
+                    {check.status === 'blocked' ? (
+                      <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
                     ) : (
-                      <>
-                        <ShieldCheck className="size-3" />
-                        VERIFIED
-                      </>
+                      <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-[var(--vl-accent)]" />
                     )}
-                  </span>
-                </div>
-                <h3 className="mt-1.5 text-base font-semibold tracking-tight text-fd-foreground">
-                  {stage.title}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-fd-muted-foreground">
-                  {stage.summary}
-                </p>
-              </div>
-
-              {/* 实时推导输出 */}
-              <div className="rounded-xl border border-fd-border/80 bg-fd-background/70 p-3">
-                <p className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-fd-muted-foreground">
-                  {stage.derivedTitle}
-                </p>
-                <dl className="mt-2.5 space-y-2">
-                  {stage.derivedMeta.map((row) => (
-                    <div
-                      key={row.key}
-                      className="flex flex-col gap-0.5 border-b border-fd-border/50 pb-1.5 last:border-b-0 last:pb-0 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3"
-                    >
-                      <dt className="shrink-0 font-mono text-[11px] text-fd-muted-foreground">
-                        {row.key}
-                      </dt>
-                      <dd className="truncate font-mono text-[11px] font-medium text-fd-foreground">
-                        {row.value}
-                      </dd>
+                    <div className="min-w-0">
+                      <p className="font-mono text-[11.5px] font-medium text-fd-foreground">
+                        {check.label}
+                      </p>
+                      <p className="text-[11px] text-fd-muted-foreground">{check.detail}</p>
                     </div>
-                  ))}
-                </dl>
-              </div>
-
-              {/* 机械门禁检查状态 */}
-              <div className="space-y-2">
-                <p className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-fd-muted-foreground">
-                  {isViolation ? '触发拦截的机械规则' : '实时通过的工程护栏'}
-                </p>
-                <ul className="space-y-1.5">
-                  {checks.map((check) => (
-                    <li
-                      key={check.label}
-                      className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
-                        check.status === 'blocked'
-                          ? 'border-rose-500/25 bg-rose-500/[0.06]'
-                          : 'border-fd-border/75 bg-fd-background/55'
-                      }`}
-                    >
-                      {check.status === 'blocked' ? (
-                        <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
-                      ) : (
-                        <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-[var(--vl-accent)]" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-mono text-[11.5px] font-medium text-fd-foreground">
-                          {check.label}
-                        </p>
-                        <p className="text-[11px] text-fd-muted-foreground">{check.detail}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </motion.div>
-          </AnimatePresence>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      </TabsContent>
+    </Tabs>
   );
 }

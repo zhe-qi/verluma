@@ -1245,7 +1245,6 @@
   "theme_color_eyedropper": "从屏幕选取{mode}主题色",
   "theme_color_options": "主题色选项",
   "theme_color_reset": "恢复{mode}主题色默认值",
-  "security_watermark_recovering": "水印完整性检查未通过，页面内容暂时遮挡。水印恢复后将自动解除。",
   "theme_dark": "深色模式",
   "theme_light": "浅色模式",
   "theme_switch_label": "切换主题",

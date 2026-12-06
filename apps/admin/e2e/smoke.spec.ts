@@ -415,12 +415,11 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await page.getByRole('button', { name: '表格示例', exact: true }).click()
     await page.getByRole('link', { name: '黄金 CRUD 样板' }).click()
     await expect(page.getByTestId('example-create-btn')).toBeVisible()
-    const watermark = page.locator('body > [data-slot="security-watermark"]')
+    const watermark = page.locator('body > [data-slot="example-watermark"]')
     await expect(watermark).toBeVisible()
     await expect(watermark).toHaveCSS('position', 'fixed')
     await expect(watermark).toHaveCSS('z-index', '60')
     await expect(watermark).toHaveCSS('pointer-events', 'none')
-    expect(await watermark.evaluate((host) => host.shadowRoot)).toBeNull()
     await expect(tabList.getByRole('tab', { name: /黄金 CRUD 样板/ })).toHaveAttribute(
       'aria-selected',
       'true',

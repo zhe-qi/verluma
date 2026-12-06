@@ -1,10 +1,4 @@
-import {
-  AuditLogSchema,
-  ExportJobSchema,
-  ImportJobSchema,
-  LoginLogSchema,
-  WatermarkRecordSchema,
-} from '@verluma/contract'
+import { AuditLogSchema, ExportJobSchema, ImportJobSchema, LoginLogSchema } from '@verluma/contract'
 import { describeTable, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments } from '../columns.ts'
@@ -14,7 +8,6 @@ import {
   idempotencyKeys,
   importJobs,
   loginLogs,
-  watermarkRecords,
   webhookEvents,
 } from './ops.ts'
 
@@ -81,13 +74,6 @@ export const opsComments = [
     columns: {
       ...baseColumnComments,
       ...extractSchemaComments(ImportJobSchema),
-    },
-  }),
-
-  describeTable(watermarkRecords, {
-    table: '水印签发与泄漏溯源记录表（映射追踪码、4 字节盲水印载荷与操作者上下文）',
-    columns: {
-      ...extractSchemaComments(WatermarkRecordSchema),
     },
   }),
 ] as const

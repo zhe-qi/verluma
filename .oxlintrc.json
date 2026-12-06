@@ -13,7 +13,6 @@
         { "type": "db", "pattern": "libs/db/**" },
         { "type": "db-comments", "pattern": "libs/db-comments/**" },
         { "type": "registry-plugin", "pattern": "libs/registry-plugin/**" },
-        { "type": "watermark-wasm", "pattern": "libs/watermark-wasm/**" },
         { "type": "api", "pattern": "apps/api/**" },
         { "type": "admin", "pattern": "apps/admin/**" }
       ],
@@ -24,7 +23,6 @@
         { "from": "db", "allow": ["db", "contract", "db-comments"] },
         { "from": "db-comments", "allow": ["db-comments"] },
         { "from": "registry-plugin", "allow": ["registry-plugin"] },
-        { "from": "watermark-wasm", "allow": ["watermark-wasm"] },
         {
           "from": "api",
           "allow": [
@@ -33,8 +31,7 @@
             "runtime",
             "authz",
             "db",
-            "registry-plugin",
-            "watermark-wasm"
+            "registry-plugin"
           ]
         },
         { "from": "admin", "allow": ["admin", "contract"] }
@@ -49,8 +46,6 @@
     "**/.logs/**",
     "**/coverage/**",
     "libs/db/migrations/**",
-    "libs/watermark-wasm/target/**",
-    "libs/watermark-wasm/wasm/*.wasm",
     "libs/contract/src/domains.gen.ts",
     "apps/api/src/composition/routers.gen.ts",
     "apps/api/src/composition/tasks.gen.ts",

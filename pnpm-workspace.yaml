@@ -187,3 +187,4 @@ catalog:
   saxes: 6.0.0
   string-width: 9.0.0
   pino: 10.4.0
+  watermark-js-plus: 1.6.8

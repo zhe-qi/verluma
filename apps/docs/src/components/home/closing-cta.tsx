@@ -94,7 +94,7 @@ export function ClosingCta() {
           }}
         />
 
-        <div className="relative z-1 mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-16">
+        <div className="relative z-1 mx-auto max-w-7xl px-4 pt-1 sm:px-6 lg:px-8 lg:pt-3 lg:pb-4">
           <SectionReveal>
             {/* 顶部精简一行式整合：左 永久免费与维护宣言 / 右 文档与源码按钮 */}
             <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
@@ -198,8 +198,8 @@ export function ClosingCta() {
       </section>
 
       {/* 精密多列官网 Footer */}
-      <footer className="border-t border-fd-border/65 bg-fd-background/60">
-        <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 lg:py-14">
+      <footer className="bg-fd-background/60">
+        <div className="mx-auto max-w-7xl px-4 pb-12 sm:px-6 lg:px-8 lg:pb-14">
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
             {/* 左侧品牌栏 */}
             <div className="space-y-4 lg:col-span-5">

@@ -55,6 +55,7 @@
     "tailwind-merge": "catalog:",
     "tailwindcss": "catalog:",
     "tw-animate-css": "catalog:",
+    "watermark-js-plus": "catalog:",
     "zod": "catalog:",
     "zustand": "catalog:"
   },

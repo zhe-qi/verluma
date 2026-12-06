@@ -1,6 +1,6 @@
 ---
 title: 常见问题与选型
-description: 21 个高频选型问答的精简版、关键版本与隔离约束速查、安全红线清单，以及 Rust + WASM 逃生舱的定位。
+description: 21 个高频选型问答的精简版、关键版本与隔离约束速查与安全红线清单。
 icon: CircleQuestionMark
 ---
 
@@ -26,7 +26,7 @@ icon: CircleQuestionMark
 
 - **全栈同构**：契约与数据模型前后端直接复用，消除上下文切换成本。
 - **AI 协同**：类型系统是编译期纠错护栏，能拦掉 AI 生成代码里绝大多数结构性错误。
-- **单线程不是问题**：业务瓶颈几乎都在 I/O；CPU 密集热点用 Worker Threads 隔离，或用 napi-rs / WASM 局部替换（见文末盲水印）。
+- **单线程不是问题**：业务瓶颈几乎都在 I/O；CPU 密集热点用 Worker Threads 隔离，或用 napi-rs / WASM 局部替换。
 
 #### 为什么是模块化单体，而不是微服务？
 
@@ -152,10 +152,6 @@ Ant Design 偏重且强绑定自身样式体系，AI 二次魔改成本高；Bas
 3. **迁移不随启动**：禁止 `server.ts` 启动时自动迁移，发布前独立执行迁移；演进走 Expand → Contract，生产迁移前强制快照 + PITR。
 4. **认证表永不开租户 RLS**：`user` / `session` / `account` / `verification` / `passkey` / `two_factor` 全局唯一。
 5. **日志与供应链**：安全日志外发只在事务提交后投递、归档成功后才删库；依赖走 `catalog:` + `trustPolicy: no-downgrade` + `blockExoticSubdeps`，提交前 `gitleaks` 扫描。
-
-## Rust + WASM 逃生舱
-
-`libs/watermark-wasm` 是"TypeScript 为主、Rust 兜底"的现成示范：服务端把 `payloadId` 编码渲染成 256×256 屏幕水印图块，由 Rust 编译为 `wasm32-unknown-unknown`（仓库内 `wasm/veilmark_screen.wasm` 可直接随 API 部署），并提供原生 CLI 做离线截图解码与基准验收。适用范围是纯计算型热点（图像渲染、编解码、加解密），**不要**把它当成权限判定或密钥托管等安全边界使用。
 
 ## 相关章节
 

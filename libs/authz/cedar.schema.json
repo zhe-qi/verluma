@@ -367,23 +367,6 @@
           }
         }
       },
-      "watermark:read": {
-        "appliesTo": {
-          "principalTypes": ["User"],
-          "resourceTypes": ["Resource"],
-          "context": {
-            "type": "Record",
-            "attributes": {
-              "actionKey": {
-                "type": "String"
-              },
-              "principalId": {
-                "type": "String"
-              }
-            }
-          }
-        }
-      },
       "export:read": {
         "appliesTo": {
           "principalTypes": ["User"],

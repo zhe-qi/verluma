@@ -19,5 +19,3 @@ test-results
 playwright-report
 e2e/.auth
 *.local
-libs/watermark-wasm/target
-libs/watermark-wasm/benchmark-output

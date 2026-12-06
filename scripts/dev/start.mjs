@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { on, once } from 'node:events'
 import process from 'node:process'
 import { emitKeypressEvents } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { styleText } from 'node:util'
+
+import { waitForDevApi } from './api-endpoint.ts'
 
 const { stdin, stdout } = process
 const api = { packageName: '@verluma/api', label: 'Verluma API 服务', color: 'cyan' }
@@ -74,32 +77,89 @@ async function start() {
 
   // 用 Node 直接执行项目本地的 vp，避免在 Windows 上经过 .cmd 转发终端输入。
   const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
-  const filters = target.apps.map(({ packageName }) => `--filter=${packageName}`)
   const taskArgs = args[0] === '--' ? args.slice(1) : args
-  const child = spawn(
-    process.execPath,
-    [
-      vp,
-      'run',
-      '--parallel',
-      '--no-cache',
-      '--fail-if-no-match',
-      '--log=labeled',
-      ...filters,
-      'dev',
-      ...taskArgs,
-    ],
-    { stdio: 'inherit' },
-  )
+  const run = (app, env = process.env) =>
+    spawn(
+      process.execPath,
+      [
+        vp,
+        'run',
+        '--parallel',
+        '--no-cache',
+        '--fail-if-no-match',
+        '--log=labeled',
+        `--filter=${app.packageName}`,
+        'dev',
+        ...taskArgs,
+      ],
+      { stdio: 'inherit', env },
+    )
+
+  if (target.name === 'all') {
+    return startTogether(run)
+  }
 
   // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本。
   const onInterrupt = () => {}
   process.on('SIGINT', onInterrupt)
   try {
-    const [code, signal] = await once(child, 'exit')
-    return code ?? (signal === 'SIGINT' ? 130 : 1)
+    return await exitCode(run(target.apps[0]))
   } finally {
     process.off('SIGINT', onInterrupt)
+  }
+}
+
+async function exitCode(child) {
+  const [code, signal] = await once(child, 'exit')
+  return code ?? (signal === 'SIGINT' ? 130 : 1)
+}
+
+async function startTogether(run) {
+  const session = randomUUID().replaceAll('-', '')
+  const stopped = new AbortController()
+  const timeout = AbortSignal.timeout(30_000)
+  const children = []
+  const exits = []
+  const launch = (app, env) => {
+    const child = run(app, env)
+    children.push(child)
+    const exited = exitCode(child)
+    exits.push(exited)
+    void exited.then(
+      () => stopped.abort(),
+      () => stopped.abort(),
+    )
+  }
+  const stop = (signal) => {
+    stopped.abort()
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill(signal)
+      }
+    }
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  try {
+    launch(api, { ...process.env, VERLUMA_DEV_SESSION: session })
+    try {
+      await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
+    } catch (error) {
+      if (stopped.signal.aborted) {
+        return (await exits[0]) || 1
+      }
+      if (timeout.aborted) {
+        throw new Error('等待 API 的 /readyz 就绪超时', { cause: error })
+      }
+      throw error
+    }
+    launch(admin)
+    return await Promise.race(exits)
+  } finally {
+    stop('SIGTERM')
+    await Promise.allSettled(exits)
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
   }
 }
 

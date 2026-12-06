@@ -23,7 +23,7 @@ export function QuickstartTerminal() {
   const isAllCopied = copiedKey === 'all-steps';
 
   return (
-    <section id="quickstart" className="relative scroll-mt-20 py-20 sm:py-24">
+    <section id="quickstart" className="relative scroll-mt-20 py-5 sm:py-9">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <SectionReveal>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">

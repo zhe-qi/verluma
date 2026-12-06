@@ -1,6 +1,6 @@
 import { motion, type Transition } from 'motion/react';
-import type { ReactNode } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 /**
  * 统一的首页动效曲线与弹簧参数：
@@ -29,6 +29,59 @@ export function useMounted(): boolean {
     setMounted(true);
   }, []);
   return mounted;
+}
+
+const reducedMotionQuery = '(prefers-reduced-motion: reduce)';
+
+function subscribeReducedMotion(notify: () => void) {
+  const query = window.matchMedia(reducedMotionQuery);
+  query.addEventListener('change', notify);
+  return () => query.removeEventListener('change', notify);
+}
+
+export function usePrefersReducedMotion() {
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    () => window.matchMedia(reducedMotionQuery).matches,
+    () => true,
+  );
+}
+
+/** 装饰动画只在对应图形进入视口且标签页位于前台时播放。 */
+export function useAnimationInView(ref: RefObject<Element | null>, threshold = 0): boolean {
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+
+    let inView = false;
+    const sync = () => setPlaying(inView && document.visibilityState === 'visible');
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = !!entry?.isIntersecting && entry.intersectionRatio >= threshold;
+      sync();
+    }, { threshold });
+    observer.observe(element);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [ref, threshold]);
+  return playing;
+}
+
+/** 两次信号之间让合成器休眠，真正播放时仍使用浏览器原生动画。 */
+export function useSignalPulse(ref: RefObject<Element | null>) {
+  const visible = useAnimationInView(ref);
+  const reducedMotion = usePrefersReducedMotion();
+  const playing = visible && !reducedMotion;
+  const [pulse, setPulse] = useState(0);
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => setPulse(value => value + 1), 32000);
+    return () => window.clearInterval(timer);
+  }, [playing]);
+  return playing ? pulse : null;
 }
 
 /** 轻量复制 Hook：在 HTTPS / localhost 环境下复制并展示带反馈的短暂成功态。 */

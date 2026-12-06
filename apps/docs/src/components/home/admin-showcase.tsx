@@ -2711,7 +2711,7 @@ export function AdminShowcase() {
   }[page];
 
   return (
-    <section id="showcase" className="relative scroll-mt-20 py-20 sm:py-24">
+    <section id="showcase" className="relative scroll-mt-20 py-5 sm:py-9">
       <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
         <SectionReveal>
           <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">

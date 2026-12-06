@@ -26,29 +26,16 @@ export const Route = createFileRoute('/')({
   component: Home,
 });
 
-function SectionSeam() {
-  return (
-    <div aria-hidden="true" className="px-4 sm:px-6 lg:px-8">
-      <div className="vl-section-seam" />
-    </div>
-  );
-}
-
 function Home() {
   return (
     <HomeLayout {...baseOptions()}>
       <MotionConfig reducedMotion="user">
         <main className="verluma-home relative flex-1 bg-fd-background text-fd-foreground antialiased selection:bg-[var(--vl-accent-soft)] selection:text-[var(--vl-accent)]">
           <HeroSection />
-          <SectionSeam />
           <AdminShowcase />
-          <SectionSeam />
           <ArchitectureMap />
-          <SectionSeam />
           <BentoGrid />
-          <SectionSeam />
           <QuickstartTerminal />
-          <SectionSeam />
           <ClosingCta />
         </main>
       </MotionConfig>

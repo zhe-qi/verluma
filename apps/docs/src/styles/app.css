@@ -38,7 +38,6 @@ html > body[data-scroll-locked] {
   --vl-hairline: rgba(15, 23, 42, 0.068);
   --vl-crosshair: rgba(2, 132, 199, 0.2);
   --vl-spotlight-alpha: 0.11;
-  --vl-pulse-opacity: 0.72;
 }
 
 .dark .verluma-home {
@@ -55,7 +54,6 @@ html > body[data-scroll-locked] {
   --vl-hairline: rgba(255, 255, 255, 0.062);
   --vl-crosshair: rgba(56, 189, 248, 0.24);
   --vl-spotlight-alpha: 0.16;
-  --vl-pulse-opacity: 0.85;
 }
 
 /* Shiki 双主题零闪烁切换（由 CSS 变量驱动） */
@@ -86,73 +84,70 @@ html > body[data-scroll-locked] {
   );
 }
 
-/* 纯 GPU 合成层信号脉冲（transform-only，零 CPU 重绘、零发热） */
-@keyframes vl-signal-x {
-  0% {
-    transform: translate3d(-160px, 0, 0);
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  82% {
-    opacity: 1;
-  }
-  100% {
-    transform: translate3d(115vw, 0, 0);
-    opacity: 0;
-  }
-}
-
-@keyframes vl-signal-y {
-  0% {
-    transform: translate3d(0, -140px, 0);
-    opacity: 0;
-  }
-  15% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translate3d(0, 760px, 0);
-    opacity: 0;
-  }
-}
-
-.verluma-home .vl-signal-beam-x {
-  animation: vl-signal-x var(--dur, 11s) linear var(--delay, 0s) infinite;
-  will-change: transform, opacity;
-}
-
-.verluma-home .vl-signal-beam-y {
-  animation: vl-signal-y var(--dur, 12s) linear var(--delay, 0s) infinite;
-  will-change: transform, opacity;
-}
-
-.verluma-home [data-paused='true'] .vl-signal-beam-x,
-.verluma-home [data-paused='true'] .vl-signal-beam-y,
-.verluma-home [data-paused='true'] .vl-beam-flow,
-.verluma-home [data-paused='true'] .vl-beam-flow-fast {
-  animation-play-state: paused !important;
-}
-
-/* 区块间连贯渐隐发丝分割线（取代割裂的通栏硬边框） */
-.verluma-home .vl-section-seam {
-  height: 1px;
-  width: 100%;
-  max-width: 72rem;
-  margin-inline: auto;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--color-fd-border) 22%,
-    rgba(var(--vl-accent-rgb), 0.28) 50%,
-    var(--color-fd-border) 78%,
-    transparent 100%
+/* 背景色的静态渐变保留原来的径向衰减，移动光束不再共用整屏遮罩。 */
+.vl-signal-fade {
+  --beam-center: 28%;
+  --beam-edge: 85.6%;
+  background: radial-gradient(
+    ellipse 85% 70% at 50% 24%,
+    color-mix(in srgb, var(--color-fd-background) var(--beam-center), transparent) 35%,
+    color-mix(in srgb, var(--color-fd-background) var(--beam-edge), transparent) 75%,
+    var(--color-fd-background) 100%
   );
-  opacity: 0.72;
+}
+
+.dark .vl-signal-fade {
+  --beam-center: 15%;
+  --beam-edge: 83%;
+}
+
+.vl-signal-x, .vl-signal-y {
+  position: absolute;
+  border-radius: 999px;
+  opacity: 0;
+  --beam-rgb: var(--vl-accent-rgb);
+}
+
+.vl-beams > :nth-child(even) {
+  --beam-rgb: var(--vl-accent-2-rgb);
+}
+
+.vl-signal-x {
+  left: 0;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(var(--beam-rgb), 0.55) 75%, rgba(var(--beam-rgb), 0.92));
+}
+
+.vl-signal-y {
+  top: 0;
+  width: 1.5px;
+  background: linear-gradient(180deg, transparent, rgba(var(--beam-rgb), 0.5) 75%, rgba(var(--beam-rgb), 0.88));
+}
+
+/* 光束进入视口时，顶部导航用同色实底，避免每帧重新采样背后的画面。 */
+#nd-nav:has(~ .verluma-home .vl-beams[data-playing='true']) > nav {
+  background-color: var(--color-fd-background);
+  backdrop-filter: none;
+}
+
+@keyframes vl-edge-pulse {
+  from { stroke-dashoffset: 140; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes vl-stage-enter {
+  from { opacity: 0.5; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .verluma-home .vl-stage-enter {
+    animation: vl-stage-enter 120ms ease-out;
+  }
+
+  .verluma-home [data-playing='true'] .vl-edge-pulse {
+    animation: vl-edge-pulse 750ms steps(14);
+  }
 }
 
 /* 鼠标微距聚光边框卡片 */
@@ -207,40 +202,6 @@ html > body[data-scroll-locked] {
 .verluma-home .vl-spotlight-card:hover::before,
 .verluma-home .vl-spotlight-card:hover::after {
   opacity: 1;
-}
-
-/* 信号脉冲沿 SVG 路径流动（舒缓节奏） */
-@keyframes vl-beam-dash {
-  from {
-    stroke-dashoffset: 140;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.verluma-home .vl-beam-flow {
-  stroke-dasharray: 22 118;
-  animation: vl-beam-dash 3.4s linear infinite;
-}
-
-.verluma-home .vl-beam-flow-fast {
-  stroke-dasharray: 18 102;
-  animation: vl-beam-dash 2.2s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .verluma-home .vl-beam-flow,
-  .verluma-home .vl-beam-flow-fast,
-  .verluma-home .vl-signal-beam-x,
-  .verluma-home .vl-signal-beam-y {
-    animation: none !important;
-  }
-
-  .verluma-home .vl-signal-beam-x,
-  .verluma-home .vl-signal-beam-y {
-    display: none;
-  }
 }
 
 /* 细滚动条美化（仅作用于首页代码块与面板内部滚动） */

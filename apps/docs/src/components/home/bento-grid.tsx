@@ -427,7 +427,7 @@ function PostgresGuardCard() {
 }
 
 /* ============================================================================
- * Card 5: Hatchet v1 工作流 + 17 大内置系统域
+ * Card 5: Hatchet v1 工作流 + 16 大内置系统域
  * ============================================================================ */
 
 function WorkflowsAndModulesCard() {
@@ -445,15 +445,15 @@ function WorkflowsAndModulesCard() {
         <div>
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--vl-accent)]">
             <Workflow className="size-3.5" />
-            <span>Hatchet v1 + 17 Production Slices</span>
+            <span>Hatchet v1 + 16 Production Slices</span>
           </span>
           <h3 className="mt-3 text-xl font-semibold tracking-tight text-fd-foreground">
-            异步工作流与 17 大前后端闭环业务域
+            异步工作流与 16 大前后端闭环业务域
           </h3>
           <p className="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
             Hatchet v1 任务状态直落 PostgreSQL，搭配 HMAC Webhook 验签与{' '}
             <code className="font-mono text-xs text-fd-foreground">SKIP LOCKED</code>{' '}
-            兜底；内置从认证、S3 直传到 Rust WASM 盲水印的完整业务闭环。
+            兜底，覆盖认证、S3 直传及异步导入导出。
           </p>
         </div>
 
@@ -580,7 +580,7 @@ function AiNativeHarnessCard() {
 
 export function BentoGrid() {
   return (
-    <section id="guardrails" className="relative scroll-mt-20 py-20 sm:py-24">
+    <section id="guardrails" className="relative scroll-mt-20 py-5 sm:py-9">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <SectionReveal>
           <div className="max-w-2xl">

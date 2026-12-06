@@ -1245,7 +1245,6 @@
   "theme_color_eyedropper": "Pick {mode} theme color from screen",
   "theme_color_options": "Theme color options",
   "theme_color_reset": "Reset {mode} theme color to default",
-  "security_watermark_recovering": "The watermark integrity check failed. Content is temporarily obscured and will reappear when the watermark is restored.",
   "theme_dark": "Dark",
   "theme_light": "Light",
   "theme_switch_label": "Switch theme",

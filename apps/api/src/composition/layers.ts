@@ -1,16 +1,14 @@
 import { join } from 'node:path'
 
-import { Effect, Layer } from 'effect'
+import { Layer } from 'effect'
 
 import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verluma/runtime'
 
 import { findNoticeTargetUserIdsRepo } from '../features/notices/repo.ts'
-import { setBlindTileRenderer } from '../features/watermarks/service.ts'
 import { AiService } from '../infra/ai.layer.ts'
 import { AuditService } from '../infra/audit.layer.ts'
 import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
-import { createBlindTileRenderer } from '../infra/blind-watermark.ts'
 import { CaptchaService } from '../infra/captcha.layer.ts'
 import { DbService } from '../infra/db.layer.ts'
 import { EnvService, isProduction, isTest, type AppEnv } from '../infra/env.ts'
@@ -182,20 +180,6 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
 
   const otelLayer = buildOtelLayer(env)
 
-  // 服务端盲水印渲染器生命周期绑定至 CoreAppLayer Scope：仅在配置 WATERMARK_BLIND_SECRET 时激活，
-  // 且遵循深浅色门禁结果默认关闭深色反色图块（enableDarkMode: false），退出时自动卸载。
-  const blindWatermarkLayer = Layer.effectDiscard(
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        setBlindTileRenderer(createBlindTileRenderer({ secret: env.WATERMARK_BLIND_SECRET }))
-      }),
-      () =>
-        Effect.sync(() => {
-          setBlindTileRenderer(null)
-        }),
-    ),
-  )
-
   return Layer.mergeAll(
     envLayer,
     AiService.layer(env),
@@ -217,6 +201,5 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     inboxLayer,
     sseHubLayer,
     otelLayer,
-    blindWatermarkLayer,
   )
 }

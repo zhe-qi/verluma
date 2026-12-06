@@ -86,8 +86,6 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.notifications.markAllRead',
   'admin.notifications.listNotices',
   'admin.notifications.markNoticeRead',
-  'admin.watermarks.issue',
-  'admin.watermarks.reportTamper',
   'client.auth.me',
 ] as const
 

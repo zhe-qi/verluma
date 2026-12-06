@@ -135,10 +135,6 @@ const exportJobRowArb = fc.record({
   status: fc.constantFrom(...JOB_STATUSES),
   filters: rawFiltersArb,
   resourceId: fc.option(fc.uuid(), { nil: null }),
-  watermarkRecordId: fc.option(fc.uuid(), { nil: null }),
-  traceCode: fc.option(fc.stringMatching(/^WM-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/), {
-    nil: null,
-  }),
   rowCount: fc.option(fc.nat(), { nil: null }),
   errorMessage: fc.option(fc.string(), { nil: null }),
   completedAt: fc.option(instantArb, { nil: null }),

@@ -59,6 +59,14 @@ type CreateExampleForm = z.infer<typeof createExampleSchema>
  * 演示 `ListPageShell` + `DetailDrawerShell` + `@tanstack/react-table` + `<Can />` + `applyServerError(err, form)`。
  */
 export function ExampleCrudPage() {
+  return (
+    <ExampleWatermark>
+      <ExampleCrudContent />
+    </ExampleWatermark>
+  )
+}
+
+function ExampleCrudContent() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [createOpen, setCreateOpen] = useState(false)
@@ -174,7 +182,7 @@ export function ExampleCrudPage() {
   const { table, display } = useListTable('example', { data: items, columns })
 
   return (
-    <ExampleWatermark>
+    <>
       <div className="flex min-h-0 flex-1 flex-col">
         <ListPageShell
           tableDisplay={display}
@@ -330,6 +338,6 @@ export function ExampleCrudPage() {
           </dl>
         )}
       </DetailDrawerShell>
-    </ExampleWatermark>
+    </>
   )
 }

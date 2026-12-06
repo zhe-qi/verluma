@@ -21,7 +21,6 @@ import {
   RECORD_STATUSES,
   RESOURCE_UPLOAD_STATUSES,
   RESOURCE_VISIBILITIES,
-  WATERMARK_SCENES,
   WEBHOOK_EVENT_STATUSES,
 } from '@verluma/contract/enums'
 
@@ -41,7 +40,6 @@ export const noticeStatusEnum = pgEnum('notice_status', NOTICE_STATUSES)
 export const noticeTargetScopeEnum = pgEnum('notice_target_scope', NOTICE_TARGET_SCOPES)
 export const notificationCategoryEnum = pgEnum('notification_category', NOTIFICATION_CATEGORIES)
 export const webhookEventStatusEnum = pgEnum('webhook_event_status', WEBHOOK_EVENT_STATUSES)
-export const watermarkSceneEnum = pgEnum('watermark_scene', WATERMARK_SCENES)
 export const aiConversationStatusEnum = pgEnum('ai_conversation_status', AI_CONVERSATION_STATUSES)
 export const aiMessageRoleEnum = pgEnum('ai_message_role', AI_MESSAGE_ROLES)
 export const aiMessageFinishReasonEnum = pgEnum(

@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Check, Copy, Terminal } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useState } from 'react';
 import { appLogoUrl, githubUrl } from '@/lib/shared';
 import { ContractWorkbench } from './contract-workbench';
 import { GridCanvas } from './grid-canvas';
@@ -21,15 +20,11 @@ const TEMPLATE_COMMAND =
   'git clone https://github.com/zhe-qi/verluma.git && cd verluma && pnpm template create --out ../my-app';
 
 export function HeroSection() {
-  const [preset, setPreset] = useState<'full' | 'slim'>('full');
   const { copiedKey, copy } = useCopyFeedback();
-
-  const command =
-    preset === 'slim' ? `${TEMPLATE_COMMAND} --preset without-import-export` : TEMPLATE_COMMAND;
-  const isCopied = copiedKey === preset;
+  const isCopied = copiedKey === TEMPLATE_COMMAND;
 
   return (
-    <section className="relative overflow-hidden pt-14 pb-16 sm:pt-20 sm:pb-22 lg:pt-24 lg:pb-24">
+    <section className="relative overflow-hidden pt-14 pb-3 sm:pt-20 sm:pb-7 lg:pt-24 lg:pb-9">
       <GridCanvas />
 
       <div className="relative z-1 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -87,66 +82,35 @@ export function HeroSection() {
           </div>
 
           {/* 模板生成命令 */}
-          <div className="mx-auto mt-6 flex max-w-2xl flex-col items-center gap-2.5">
-            <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-fd-border/90 bg-fd-card/95 px-4 py-3 text-left shadow-xs">
-              <div className="vl-scroll-thin min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs sm:text-[12.5px]">
-                <div className="inline-flex items-center gap-2">
-                  <Terminal aria-hidden="true" className="size-3.5 shrink-0 text-[var(--vl-accent)]" />
-                  <span aria-hidden="true" className="select-none text-fd-muted-foreground">$</span>
-                  <code className="font-medium text-fd-foreground">{command}</code>
-                </div>
+          <div className="mx-auto mt-6 flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-fd-border/90 bg-fd-card/95 px-3 py-3 text-left shadow-xs sm:px-4">
+            <div className="vl-scroll-thin min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs sm:text-[12.5px]">
+              <div className="inline-flex items-center gap-2">
+                <Terminal aria-hidden="true" className="size-3.5 shrink-0 text-[var(--vl-accent)]" />
+                <span aria-hidden="true" className="select-none text-fd-muted-foreground">$</span>
+                <code className="font-medium text-fd-foreground">{TEMPLATE_COMMAND}</code>
               </div>
-
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.94 }}
-                transition={SPRING_SNAPPY}
-                onClick={() => void copy(command, preset)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  isCopied
-                    ? 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
-                    : 'border-fd-border bg-fd-background/90 text-fd-muted-foreground hover:text-fd-foreground'
-                }`}
-                aria-label="一键复制克隆与生成命令"
-              >
-                {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                <span>{isCopied ? '已复制' : '一键复制'}</span>
-              </motion.button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2 text-[11.5px] text-fd-muted-foreground">
-              <span>模板预设：</span>
-              <button
-                type="button"
-                onClick={() => setPreset('full')}
-                className={`rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
-                  preset === 'full'
-                    ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
-                    : 'hover:text-fd-foreground'
-                }`}
-              >
-                完整 17 域（默认）
-              </button>
-              <span aria-hidden="true" className="text-fd-border">
-                /
-              </span>
-              <button
-                type="button"
-                onClick={() => setPreset('slim')}
-                className={`rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer ${
-                  preset === 'slim'
-                    ? 'bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
-                    : 'hover:text-fd-foreground'
-                }`}
-              >
-                精简预设（不含导入导出）
-              </button>
-            </div>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              transition={SPRING_SNAPPY}
+              onClick={() => void copy(TEMPLATE_COMMAND, TEMPLATE_COMMAND)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                isCopied
+                  ? 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
+                  : 'border-fd-border bg-fd-background/90 text-fd-muted-foreground hover:text-fd-foreground'
+              }`}
+              aria-label="一键复制克隆与生成命令"
+            >
+              {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              <span>{isCopied ? '已复制' : '一键复制'}</span>
+            </motion.button>
           </div>
         </div>
 
         {/* 核心交互舞台：契约驱动全链路工作台 */}
-        <div id="workbench" className="mt-12 scroll-mt-24 sm:mt-14">
+        <div id="workbench" className="mt-6 scroll-mt-24 sm:mt-8">
           <ContractWorkbench />
         </div>
       </div>

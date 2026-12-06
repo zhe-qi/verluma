@@ -25,7 +25,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env`, starts local services, runs migrations, and seeds demo data. Open the [admin console](http://localhost:5173) and use the test account shortcut on the sign-in page. The API startup log shows the API reference URL on its `docs` line. Run `pnpm doctor` to diagnose setup issues.
+Setup creates `.env`, starts local services, runs migrations, and seeds demo data. Open the [admin console](http://localhost:5173) and use the test account shortcut on the sign-in page. The API startup log includes the API reference URL. Run `pnpm doctor` to diagnose setup issues.
 
 <!-- template:start -->
 

@@ -5,58 +5,6 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* 宿主建立独立层叠上下文，由宿主将暗水印与页面背景混合。 */
-.dark {
-  --watermark-blend-mode: screen;
-}
-
-[data-slot='security-watermark-breaker'] {
-  position: fixed;
-  inset: 0;
-  z-index: 61;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  pointer-events: none;
-  color: var(--foreground);
-  background: var(--background);
-}
-
-[data-slot='security-watermark-breaker'][data-watermark-scope='container'] {
-  position: absolute;
-}
-
-@supports (backdrop-filter: blur(16px)) {
-  [data-slot='security-watermark-breaker'] {
-    background: color-mix(in oklch, var(--background) 96%, transparent);
-    backdrop-filter: blur(16px);
-  }
-}
-
-[data-slot='security-watermark-breaker'] > p {
-  max-width: 28rem;
-  padding: 0.75rem 1rem;
-  text-align: center;
-  background: var(--popover);
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-}
-
-@media print {
-  [data-slot='security-watermark'],
-  [data-slot='security-watermark-breaker'][data-watermark-scope] {
-    --watermark-print-ink: oklch(0.2 0 0);
-    position: fixed;
-    inset: 0;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-
-  [data-slot='security-watermark-breaker'][data-watermark-scope] {
-    background: var(--background);
-  }
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;

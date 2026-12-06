@@ -28,7 +28,6 @@ icon: Ship
 | `CAPTCHA_PROVIDER`                              | 生产必须 `cap`；`aliyun` 尚未接入生产适配器，禁止静默降级                   |
 | `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
 | `WEBHOOK_HMAC_SECRET`                           | 配置后至少 32 位，禁止复用 `BETTER_AUTH_SECRET`                             |
-| `WATERMARK_BLIND_SECRET`                        | 盲水印主密钥，留空则只下发明水印追踪码                                     |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接入点与 `service.name`，默认 `verluma-api`                     |
 | `LOG_DRAIN_MODE` / `LOG_ARCHIVE_ENABLED`        | 日志外发与冷归档开关，默认全关闭                                            |
 
@@ -61,6 +60,7 @@ node apps/api/dist/migrate.js
 ```
 
 - 只向该任务注入 `DATABASE_MIGRATE_URL`。
+- 合并后的模板初始迁移用于空库。已执行旧迁移的数据库需单独制定升级方案，避免对已有表重跑整套建表 SQL。
 - 迁移器自带单连接 `pg_advisory_lock`、`lock_timeout=5s`、`statement_timeout=30s`。
 - **严禁在 API 进程启动时自动迁移**；`CREATE INDEX CONCURRENTLY` 不能放进 Drizzle 事务迁移，需单独开窗口在事务外执行。
 - 生产迁移前强制快照 + PITR，快照失败直接中止发布；表结构演进走 Expand → Contract，不靠回滚数据库。
@@ -165,7 +165,7 @@ OTEL_SERVICE_NAME=verluma-api
 ## 发布检查清单
 
 - [ ] 迁移任务已用 `DATABASE_MIGRATE_URL` 独立执行成功，API 与 Worker 只持有 `DATABASE_URL`。
-- [ ] `BETTER_AUTH_SECRET`、`WEBHOOK_HMAC_SECRET`、`WATERMARK_BLIND_SECRET` 三者互不相同且均非 `dev-only-`。
+- [ ] `BETTER_AUTH_SECRET` 和 `WEBHOOK_HMAC_SECRET` 互不相同且均非 `dev-only-`。
 - [ ] `CAPTCHA_PROVIDER=cap`、`HATCHET_PROVIDER=real`、`HATCHET_CLIENT_TOKEN` 非空。
 - [ ] `APP_TRUST_PROXY` 为 `loopback` 或明确 CIDR，反代已透传真实客户端地址与 Secure-Session 头部。
 - [ ] `readinessProbe` 打 `/readyz`、`livenessProbe` 打 `/healthz`，停机窗口覆盖优雅停机耗时。

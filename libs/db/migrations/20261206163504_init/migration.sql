@@ -1,3 +1,9 @@
+CREATE TYPE "ai_approval_status" AS ENUM('not_required', 'pending', 'approved', 'rejected', 'expired');--> statement-breakpoint
+CREATE TYPE "ai_conversation_status" AS ENUM('active', 'archived');--> statement-breakpoint
+CREATE TYPE "ai_message_finish_reason" AS ENUM('stop', 'tool_calls', 'length', 'content_filter', 'aborted', 'error');--> statement-breakpoint
+CREATE TYPE "ai_message_role" AS ENUM('user', 'assistant', 'system');--> statement-breakpoint
+CREATE TYPE "ai_tool_execution_status" AS ENUM('pending', 'running', 'succeeded', 'failed', 'cancelled');--> statement-breakpoint
+CREATE TYPE "ai_tool_risk_tier" AS ENUM('read', 'client', 'write');--> statement-breakpoint
 CREATE TYPE "data_scope_type" AS ENUM('ALL', 'DEPT_AND_CHILDREN', 'DEPT_ONLY', 'CUSTOM', 'SELF_ONLY');--> statement-breakpoint
 CREATE TYPE "export_file_format" AS ENUM('csv', 'xlsx');--> statement-breakpoint
 CREATE TYPE "export_job_status" AS ENUM('pending', 'running', 'succeeded', 'failed');--> statement-breakpoint
@@ -14,6 +20,88 @@ CREATE TYPE "record_status" AS ENUM('active', 'disabled');--> statement-breakpoi
 CREATE TYPE "resource_upload_status" AS ENUM('pending', 'uploaded');--> statement-breakpoint
 CREATE TYPE "resource_visibility" AS ENUM('private', 'public');--> statement-breakpoint
 CREATE TYPE "webhook_event_status" AS ENUM('received', 'processing', 'processed', 'failed');--> statement-breakpoint
+CREATE TABLE "ai_conversations" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"user_id" uuid NOT NULL,
+	"department_id" uuid,
+	"title" text NOT NULL,
+	"status" "ai_conversation_status" DEFAULT 'active'::"ai_conversation_status" NOT NULL,
+	"model_id" text NOT NULL,
+	"egress_policy_id" text NOT NULL,
+	"entry_route" text,
+	"message_count" integer DEFAULT 0 NOT NULL,
+	"total_input_tokens" integer DEFAULT 0 NOT NULL,
+	"total_output_tokens" integer DEFAULT 0 NOT NULL,
+	"last_message_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"deleted_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_conversations_message_count_non_negative" CHECK ("message_count" >= 0),
+	CONSTRAINT "ai_conversations_input_tokens_non_negative" CHECK ("total_input_tokens" >= 0),
+	CONSTRAINT "ai_conversations_output_tokens_non_negative" CHECK ("total_output_tokens" >= 0)
+);
+--> statement-breakpoint
+CREATE TABLE "ai_messages" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"conversation_id" uuid NOT NULL,
+	"department_id" uuid,
+	"sequence" integer NOT NULL,
+	"role" "ai_message_role" NOT NULL,
+	"parts" jsonb NOT NULL,
+	"source_execution_ids" uuid[],
+	"search_text" text DEFAULT '' NOT NULL,
+	"page_context" jsonb,
+	"model_id" text,
+	"finish_reason" "ai_message_finish_reason",
+	"input_tokens" integer DEFAULT 0 NOT NULL,
+	"output_tokens" integer DEFAULT 0 NOT NULL,
+	"latency_ms" integer,
+	"trace_id" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_messages_conversation_sequence_uq" UNIQUE("conversation_id","sequence"),
+	CONSTRAINT "ai_messages_sequence_positive" CHECK ("sequence" >= 1),
+	CONSTRAINT "ai_messages_input_tokens_non_negative" CHECK ("input_tokens" >= 0),
+	CONSTRAINT "ai_messages_output_tokens_non_negative" CHECK ("output_tokens" >= 0),
+	CONSTRAINT "ai_messages_latency_ms_non_negative" CHECK ("latency_ms" >= 0)
+);
+--> statement-breakpoint
+CREATE TABLE "ai_tool_execution_audit_logs" (
+	"execution_id" uuid,
+	"audit_log_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_tool_execution_audit_logs_pkey" PRIMARY KEY("execution_id","audit_log_id")
+);
+--> statement-breakpoint
+CREATE TABLE "ai_tool_executions" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"conversation_id" uuid NOT NULL,
+	"message_id" uuid,
+	"tool_call_id" text NOT NULL,
+	"actor_id" uuid NOT NULL,
+	"department_id" uuid,
+	"tool_name" text NOT NULL,
+	"risk_tier" "ai_tool_risk_tier" NOT NULL,
+	"required_permission" text NOT NULL,
+	"args_json" jsonb NOT NULL,
+	"approval_status" "ai_approval_status" NOT NULL,
+	"approved_by" uuid,
+	"approved_at" timestamp with time zone,
+	"expires_at" timestamp with time zone,
+	"execution_status" "ai_tool_execution_status" NOT NULL,
+	"result_summary" jsonb,
+	"scope_snapshot" jsonb,
+	"snapshot_json" jsonb,
+	"proposal_json" jsonb,
+	"error_code" text,
+	"error_message" text,
+	"duration_ms" integer,
+	"trace_id" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_tool_executions_conversation_tool_call_uq" UNIQUE("conversation_id","tool_call_id"),
+	CONSTRAINT "ai_tool_executions_duration_ms_non_negative" CHECK ("duration_ms" >= 0)
+);
+--> statement-breakpoint
 CREATE TABLE "account" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"account_id" text NOT NULL,
@@ -73,7 +161,7 @@ CREATE TABLE "two_factor" (
 CREATE TABLE "user_roles" (
 	"user_id" uuid,
 	"role_id" uuid,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "user_roles_pk" PRIMARY KEY("user_id","role_id")
 );
 --> statement-breakpoint
@@ -108,17 +196,17 @@ CREATE TABLE "verification" (
 CREATE TABLE "notice_reads" (
 	"notice_id" uuid,
 	"user_id" uuid,
-	"read_at" timestamptz DEFAULT now() NOT NULL,
+	"read_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "notice_reads_pk" PRIMARY KEY("notice_id","user_id")
 );
 --> statement-breakpoint
 CREATE TABLE "notices" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"title" text NOT NULL,
 	"content" text NOT NULL,
 	"notice_type" "notice_type" DEFAULT 'announcement'::"notice_type" NOT NULL,
@@ -127,21 +215,21 @@ CREATE TABLE "notices" (
 	"target_department_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
 	"target_role_ids" uuid[] DEFAULT '{}'::uuid[] NOT NULL,
 	"is_pinned" boolean DEFAULT false NOT NULL,
-	"published_at" timestamptz,
-	"revoked_at" timestamptz,
+	"published_at" timestamp with time zone,
+	"revoked_at" timestamp with time zone,
 	"publisher_id" uuid
 );
 --> statement-breakpoint
 CREATE TABLE "user_notifications" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"recipient_id" uuid NOT NULL,
 	"category" "notification_category" DEFAULT 'system'::"notification_category" NOT NULL,
 	"title" text NOT NULL,
 	"content" text NOT NULL,
 	"action_url" text,
 	"meta" jsonb,
-	"read_at" timestamptz
+	"read_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE TABLE "audit_logs" (
@@ -157,13 +245,13 @@ CREATE TABLE "audit_logs" (
 	"user_agent" text,
 	"before_snapshot" jsonb,
 	"after_snapshot" jsonb,
-	"created_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "export_jobs" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
 	"owner_id" uuid NOT NULL,
@@ -175,7 +263,7 @@ CREATE TABLE "export_jobs" (
 	"resource_id" uuid,
 	"row_count" integer,
 	"error_message" text,
-	"completed_at" timestamptz,
+	"completed_at" timestamp with time zone,
 	CONSTRAINT "export_jobs_row_count_non_negative" CHECK ("row_count" IS NULL OR "row_count" >= 0)
 );
 --> statement-breakpoint
@@ -189,15 +277,15 @@ CREATE TABLE "idempotency_keys" (
 	"response_status" integer,
 	"response_headers" jsonb,
 	"response_body" jsonb,
-	"expires_at" timestamptz NOT NULL,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "import_jobs" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
 	"owner_id" uuid NOT NULL,
@@ -211,7 +299,7 @@ CREATE TABLE "import_jobs" (
 	"failed_rows" integer,
 	"error_resource_id" uuid,
 	"error_message" text,
-	"completed_at" timestamptz,
+	"completed_at" timestamp with time zone,
 	CONSTRAINT "import_jobs_rows_non_negative" CHECK (("total_rows" IS NULL OR "total_rows" >= 0)
         AND ("success_rows" IS NULL OR "success_rows" >= 0)
         AND ("failed_rows" IS NULL OR "failed_rows" >= 0)),
@@ -231,7 +319,7 @@ CREATE TABLE "login_logs" (
 	"ip_address" text,
 	"user_agent" text,
 	"trace_id" text NOT NULL,
-	"created_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "webhook_events" (
@@ -243,19 +331,19 @@ CREATE TABLE "webhook_events" (
 	"status" "webhook_event_status" DEFAULT 'received'::"webhook_event_status" NOT NULL,
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"last_error" text,
-	"received_at" timestamptz DEFAULT now() NOT NULL,
-	"processing_started_at" timestamptz,
-	"processed_at" timestamptz,
+	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"processing_started_at" timestamp with time zone,
+	"processed_at" timestamp with time zone,
 	CONSTRAINT "webhook_events_attempts_non_negative" CHECK ("attempts" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "departments" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"parent_id" uuid,
 	"code" text NOT NULL,
 	"name" text NOT NULL,
@@ -268,17 +356,17 @@ CREATE TABLE "departments" (
 CREATE TABLE "role_departments" (
 	"role_id" uuid,
 	"department_id" uuid,
-	"created_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "role_departments_pk" PRIMARY KEY("role_id","department_id")
 );
 --> statement-breakpoint
 CREATE TABLE "roles" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"code" text NOT NULL,
 	"name" text NOT NULL,
 	"description" text,
@@ -290,11 +378,11 @@ CREATE TABLE "roles" (
 --> statement-breakpoint
 CREATE TABLE "dict_items" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"dict_type_id" uuid NOT NULL,
 	"value" text NOT NULL,
 	"label" text NOT NULL,
@@ -307,11 +395,11 @@ CREATE TABLE "dict_items" (
 --> statement-breakpoint
 CREATE TABLE "dict_types" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"code" text NOT NULL,
 	"name" text NOT NULL,
 	"description" text,
@@ -322,8 +410,8 @@ CREATE TABLE "dict_types" (
 --> statement-breakpoint
 CREATE TABLE "params" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
 	"key" text NOT NULL,
@@ -337,11 +425,11 @@ CREATE TABLE "params" (
 --> statement-breakpoint
 CREATE TABLE "resources" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"created_at" timestamptz DEFAULT now() NOT NULL,
-	"updated_at" timestamptz DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_by" uuid,
 	"updated_by" uuid,
-	"deleted_at" timestamptz,
+	"deleted_at" timestamp with time zone,
 	"object_key" text NOT NULL,
 	"original_name" text NOT NULL,
 	"mime_type" text NOT NULL,
@@ -359,11 +447,21 @@ CREATE TABLE "rls_opt_in_records" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"tenant_id" uuid NOT NULL,
 	"label" text NOT NULL,
-	"created_at" timestamptz DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "rls_opt_in_records" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 ALTER TABLE "rls_opt_in_records" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE INDEX "ai_conversations_user_active_idx" ON "ai_conversations" ("user_id","last_message_at" DESC NULLS LAST) WHERE "deleted_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "ai_conversations_dept_created_idx" ON "ai_conversations" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_conversations_created_at_idx" ON "ai_conversations" ("created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_messages_trace_id_idx" ON "ai_messages" ("trace_id");--> statement-breakpoint
+CREATE INDEX "ai_messages_dept_created_idx" ON "ai_messages" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_tool_exec_audit_logs_audit_id_idx" ON "ai_tool_execution_audit_logs" ("audit_log_id");--> statement-breakpoint
+CREATE INDEX "ai_tool_executions_pending_idx" ON "ai_tool_executions" ("actor_id","approval_status","expires_at") WHERE "approval_status" = 'pending';--> statement-breakpoint
+CREATE INDEX "ai_tool_executions_dept_created_idx" ON "ai_tool_executions" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_tool_executions_tool_created_idx" ON "ai_tool_executions" ("tool_name","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_tool_executions_message_id_idx" ON "ai_tool_executions" ("message_id");--> statement-breakpoint
 CREATE INDEX "account_user_id_idx" ON "account" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "account_provider_account_uq" ON "account" ("provider_id","account_id");--> statement-breakpoint
 CREATE INDEX "passkey_user_id_idx" ON "passkey" ("user_id");--> statement-breakpoint
@@ -431,6 +529,17 @@ CREATE INDEX "resources_owner_id_idx" ON "resources" ("owner_id");--> statement-
 CREATE INDEX "resources_department_id_idx" ON "resources" ("department_id");--> statement-breakpoint
 CREATE INDEX "resources_status_created_idx" ON "resources" ("status","created_at");--> statement-breakpoint
 CREATE INDEX "rls_opt_in_records_tenant_id_idx" ON "rls_opt_in_records" ("tenant_id");--> statement-breakpoint
+ALTER TABLE "ai_conversations" ADD CONSTRAINT "ai_conversations_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "ai_conversations" ADD CONSTRAINT "ai_conversations_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "ai_messages" ADD CONSTRAINT "ai_messages_conversation_id_ai_conversations_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "ai_conversations"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "ai_messages" ADD CONSTRAINT "ai_messages_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "ai_tool_execution_audit_logs" ADD CONSTRAINT "ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey" FOREIGN KEY ("execution_id") REFERENCES "ai_tool_executions"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "ai_tool_execution_audit_logs" ADD CONSTRAINT "ai_tool_execution_audit_logs_audit_log_id_audit_logs_id_fkey" FOREIGN KEY ("audit_log_id") REFERENCES "audit_logs"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_conversation_id_ai_conversations_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "ai_conversations"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_message_id_ai_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "ai_messages"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_approved_by_user_id_fkey" FOREIGN KEY ("approved_by") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "account" ADD CONSTRAINT "account_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "passkey" ADD CONSTRAINT "passkey_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -476,6 +585,7 @@ BEGIN
   FOR t IN
     SELECT table_name FROM information_schema.columns
     WHERE table_schema = 'public' AND column_name = 'updated_at'
+      AND table_name NOT IN ('ai_conversations', 'ai_tool_executions')
   LOOP
     EXECUTE format(
       'CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION set_updated_at()',

@@ -32,7 +32,6 @@ import {
 import { adminRouter as roles_adminRouter } from '#features/roles/router'
 import { adminRouter as sessions_adminRouter } from '#features/sessions/router'
 import { adminRouter as users_adminRouter } from '#features/users/router'
-import { adminRouter as watermarks_adminRouter } from '#features/watermarks/router'
 import { type AppRouterContext } from '#shared/router-context'
 import {
   adminContract,
@@ -64,7 +63,6 @@ export function createAppRouters() {
       roles: roles_adminRouter,
       sessions: sessions_adminRouter,
       users: users_adminRouter,
-      watermarks: watermarks_adminRouter,
     }),
     client: clientImpl.router({
       auth: auth_clientRouter,

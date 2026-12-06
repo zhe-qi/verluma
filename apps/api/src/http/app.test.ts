@@ -39,7 +39,6 @@ import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
 import { createHttpApp } from './app.ts'
-import { formatStartupBanner } from './banner.ts'
 
 /**
  * 官方 MCP transport 对 Streamable HTTP 请求以 SSE 帧响应，
@@ -1110,7 +1109,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
   })
 
   // #endregion template:import-export
-  it('插件 webhook：保留原始字节体，并输出 WideEvent 与启动总览卡片', async () => {
+  it('插件 webhook：保留原始字节体，并输出 WideEvent', async () => {
     const webhookCalls: Array<{ provider: string; rawText: string }> = []
     const { app, close } = await buildTestApp({ webhookCalls })
     try {
@@ -1125,37 +1124,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(res.body).toBe('success')
       expect(webhookCalls).toEqual([{ provider: 'provider-a', rawText: rawPayload }])
       expect(emittedEvents.length).toBeGreaterThan(0)
-
-      const banner = formatStartupBanner(
-        {
-          env: 'development',
-          role: 'all',
-          baseUrl: 'http://localhost:3000',
-          docsEnabled: true,
-          hatchet: { provider: 'stub' },
-        },
-        { color: false, columns: 48 },
-      )
-      expect(banner).toContain('Verluma API')
-      expect(banner).toContain('/doc')
-      expect(banner).toContain('stub · 仅记录派发，任务不会自动执行')
-      expect(banner).toContain('APP_ROLE=all')
-      expect(banner).toContain('─'.repeat(48))
-      expect(banner).not.toContain('\x1b[')
-
-      const realBanner = formatStartupBanner(
-        {
-          env: 'production',
-          role: 'all',
-          baseUrl: 'https://api.example.com:8443/',
-          docsEnabled: false,
-          hatchet: { provider: 'real', dashboardUrl: 'http://localhost:8080' },
-        },
-        { color: true, columns: 48 },
-      )
-      expect(realBanner).toContain('http://localhost:8080')
-      expect(realBanner).toContain('\x1b[32mreal')
-      expect(realBanner).toContain('\x1b]8;;https://api.example.com:8443/healthz\x1b\\')
     } finally {
       await close()
     }

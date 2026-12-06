@@ -52,6 +52,8 @@ async function supervise() {
 }
 
 async function serve() {
+  process.env.HATCHET_CLIENT_LOG_LEVEL ??= 'WARN'
+  const session = process.env.VERLUMA_DEV_SESSION
   const [{ createServer: createViteServer, isRunnableDevEnvironment }, { verlumaRegistryPlugin }] =
     await Promise.all([import('vite'), import('@verluma/registry-plugin/vite')])
   const vite = await createViteServer({
@@ -114,9 +116,13 @@ async function serve() {
     }, requestRestart)
 
     const env = parseEnv()
+    if (session && env.APP_ROLE === 'worker') {
+      throw new Error('同时启动 API 和管理台需要设置 APP_ROLE=all 或 APP_ROLE=api')
+    }
     let routeRequest: RequestListener = (_req, res) => {
       res.writeHead(503).end()
     }
+    let activateHttp: (() => void) | undefined
     const createListener = () =>
       createServer({ requestTimeout: 30_000 }, (req, res) => routeRequest(req, res)).setTimeout(
         60_000,
@@ -168,10 +174,12 @@ async function serve() {
         const initialApp = latestApp
         let current = await openApp(initialApp)
         try {
-          routeRequest = (req, res) => current.route(req, res)
+          activateHttp = () => {
+            routeRequest = (req, res) => current.route(req, res)
+          }
           if (endpoint) {
             // 先撤下代理地址，再关闭监听器，避免停机期间凭证被转发给接手端口的程序。
-            listeners.defer(await publishDevApi(endpoint.origin))
+            listeners.defer(await publishDevApi(endpoint.origin, session))
           }
         } catch (error) {
           await current.close()
@@ -214,7 +222,15 @@ async function serve() {
           await Promise.all([closed, current.close(), ...retiring])
         }
       },
-      { drainDelayMs: 0 },
+      {
+        drainDelayMs: 0,
+        onStage: (stage) => {
+          // 等运行时和内嵌 Worker 完成启动，再让请求进入 Fastify。
+          if (stage === 'started') {
+            activateHttp?.()
+          }
+        },
+      },
     )
   } finally {
     process.off('disconnect', shutdown)

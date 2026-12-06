@@ -13,7 +13,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ARCH_EDGES,
   ARCH_NODES,
@@ -21,7 +21,7 @@ import {
   type ArchNode,
   type ArchNodeId,
 } from './data';
-import { EASE_PRECISION, SPRING_SNAPPY, SectionReveal } from './motion';
+import { EASE_PRECISION, SPRING_SNAPPY, SectionReveal, useSignalPulse } from './motion';
 
 const CANVAS_W = 820;
 const CANVAS_H = 384;
@@ -73,21 +73,10 @@ function buildEdgePath(from: ArchNode, to: ArchNode): string {
 }
 
 export function ArchitectureMap() {
-  const sectionRef = useRef<HTMLElement | null>(null);
+  const diagram = useRef<SVGSVGElement>(null);
+  const pulse = useSignalPulse(diagram);
   const [selectedId, setSelectedId] = useState<ArchNodeId>('contract');
   const [hoveredId, setHoveredId] = useState<ArchNodeId | null>(null);
-  const [inView, setInView] = useState(true);
-
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => setInView(entries[0]?.isIntersecting ?? true),
-      { threshold: 0.05 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   const activeId = hoveredId ?? selectedId;
   const nodeMap = new Map(ARCH_NODES.map((n) => [n.id, n]));
@@ -101,10 +90,8 @@ export function ArchitectureMap() {
 
   return (
     <section
-      ref={sectionRef}
       id="architecture"
-      data-paused={!inView ? 'true' : 'false'}
-      className="relative scroll-mt-20 py-20 sm:py-24"
+      className="relative scroll-mt-20 py-5 sm:py-9"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <SectionReveal>
@@ -159,6 +146,8 @@ export function ArchitectureMap() {
 
                   {/* SVG 信号连线层 */}
                   <svg
+                    ref={diagram}
+                    data-playing={pulse !== null}
                     viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
                     className="pointer-events-none absolute inset-0 size-full"
                     aria-hidden="true"
@@ -199,7 +188,9 @@ export function ArchitectureMap() {
                               stroke="url(#vl-edge-grad)"
                               strokeWidth="2.1"
                               strokeLinecap="round"
-                              className="vl-beam-flow"
+                              key={`${activeId}-${pulse}`}
+                              className="vl-edge-pulse"
+                              strokeDasharray="22 118"
                             />
                           ) : null}
                         </g>

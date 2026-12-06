@@ -14,7 +14,6 @@ import {
 } from '@verluma/runtime'
 
 import { type CreateHttpAppOptions } from '../http/app.ts'
-import { formatStartupBanner } from '../http/banner.ts'
 import { AuthService } from '../infra/auth.layer.ts'
 import { isProduction, parseEnv } from '../infra/env.ts'
 import { RedisService } from '../infra/redis.layer.ts'
@@ -91,21 +90,14 @@ function buildServerLayer(startHttp: HttpStarter): Layer.Layer<never, Error, Run
       }
 
       yield* Effect.sync(() => {
-        process.stdout.write(
-          formatStartupBanner({
-            env: env.NODE_ENV,
-            role: env.APP_ROLE,
-            baseUrl: env.APP_PUBLIC_URL,
-            docsEnabled: !isProduction(env),
-            startupMs: Math.round(performance.now() - startedAtMs),
-            hatchet: {
-              provider: env.HATCHET_PROVIDER,
-              ...(env.HATCHET_DASHBOARD_URL.length > 0
-                ? { dashboardUrl: env.HATCHET_DASHBOARD_URL }
-                : {}),
-            },
-          }),
-        )
+        const elapsedMs = Math.round(performance.now() - startedAtMs)
+        process.stdout.write(`Verluma API 已启动 ${env.APP_PUBLIC_URL} (${elapsedMs} ms)\n`)
+        if (!isProduction(env)) {
+          process.stdout.write(`API 文档 ${new URL('/doc', env.APP_PUBLIC_URL).href}\n`)
+        }
+        if (env.HATCHET_PROVIDER === 'real') {
+          process.stdout.write(`Hatchet ${env.HATCHET_DASHBOARD_URL || '已启用'}\n`)
+        }
       })
     }),
   )

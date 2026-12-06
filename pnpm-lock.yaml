@@ -525,6 +525,9 @@ catalogs:
     vite-plus:
       specifier: 1.9.0
       version: 1.9.0
+    watermark-js-plus:
+      specifier: 1.6.8
+      version: 1.6.8
     zod:
       specifier: 4.6.7
       version: 4.6.7
@@ -709,6 +712,9 @@ importers:
       tw-animate-css:
         specifier: 'catalog:'
         version: 1.4.0
+      watermark-js-plus:
+        specifier: 'catalog:'
+        version: 1.6.8
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -869,9 +875,6 @@ importers:
       '@verluma/runtime':
         specifier: workspace:*
         version: link:../../libs/runtime
-      '@verluma/watermark-wasm':
-        specifier: workspace:*
-        version: link:../../libs/watermark-wasm
       ai:
         specifier: 'catalog:'
         version: 7.1.1(zod@4.6.7)
@@ -1021,8 +1024,6 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(vitest@5.1.2)
-
-  libs/watermark-wasm: {}
 
 packages:
 
@@ -6704,6 +6705,9 @@ packages:
     resolution: {integrity: sha512-3hu+tD8YzSLGuFYtPRb48vdhKMi0KQV5sn+uWr8+7dMEq/2G/dtLrdDinkLjqq5TIbIBjYJ4Ax/n3YiaW7QM8A==}
     engines: {node: 20 || >=22}
 
+  watermark-js-plus@1.6.8:
+    resolution: {integrity: sha512-2bMCe5qMgj2QBxMhnmqWJ1XgHUVPjSP3GcQ7J77vPPw9/ZfCqqSA24Qdy9B/agAJAA4o2wvYxXWhC+Ud2RO2Pw==}
+
   weapon-regex@2.0.6:
     resolution: {integrity: sha512-iJC2vqYp+bh3r4X6zjuP0h65XqXjgUX3nJgmhj0PQMrdhAbUwCfN76CSTEEQqV3G7468kjOJ69PmytTG8l/8Gg==}
 
@@ -12375,6 +12379,8 @@ snapshots:
   w3c-keyname@2.2.8: {}
 
   walk-up-path@4.0.0: {}
+
+  watermark-js-plus@1.6.8: {}
 
   weapon-regex@2.0.6: {}
 

@@ -21,7 +21,6 @@ COPY libs/db/package.json libs/db/
 COPY libs/db-comments/package.json libs/db-comments/
 COPY libs/registry-plugin/package.json libs/registry-plugin/
 COPY libs/runtime/package.json libs/runtime/
-COPY libs/watermark-wasm/package.json libs/watermark-wasm/
 COPY apps/api/package.json apps/api/
 COPY apps/admin/package.json apps/admin/
 

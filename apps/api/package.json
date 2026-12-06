@@ -70,7 +70,6 @@
     "@verluma/contract": "workspace:*",
     "@verluma/db": "workspace:*",
     "@verluma/runtime": "workspace:*",
-    "@verluma/watermark-wasm": "workspace:*",
     "ai": "catalog:",
     "better-auth": "catalog:",
     "content-disposition": "catalog:",

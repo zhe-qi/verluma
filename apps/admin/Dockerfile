@@ -17,7 +17,6 @@ COPY libs/authz/package.json libs/authz/
 COPY libs/db/package.json libs/db/
 COPY libs/db-comments/package.json libs/db-comments/
 COPY libs/runtime/package.json libs/runtime/
-COPY libs/watermark-wasm/package.json libs/watermark-wasm/
 COPY apps/api/package.json apps/api/
 COPY apps/admin/package.json apps/admin/
 

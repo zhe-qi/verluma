@@ -421,11 +421,6 @@ describe('管理端契约审计', () => {
       { route: 'users.remove', resourceType: 'user', action: 'user:delete' },
       { route: 'users.resetPassword', resourceType: 'user', action: 'user:reset-password' },
       { route: 'users.update', resourceType: 'user', action: 'user:update' },
-      {
-        route: 'watermarks.reportTamper',
-        resourceType: 'watermark_record',
-        action: 'watermark:tamper-report',
-      },
     ] as const
     const nonRoute = [
       { resourceType: 'audit_log', action: 'audit:cleanup' },

@@ -542,7 +542,7 @@ export const ARCH_NODES: readonly ArchNode[] = [
     role: '服务端运行时',
     tagline: 'Fastify 5 + Effect 4 垂直切片 + Hatchet v1',
     description:
-      '8 个职责隔离的 Fastify 5 插件壳（health/auth/rpc/openapi/docs/mcp/sse/webhook）承载 17 大 FCIS 垂直业务域，内建 Better Auth、条件原子 SQL、SSE 推送与 Hatchet 异步任务。',
+      '8 个职责隔离的 Fastify 5 插件壳（health/auth/rpc/openapi/docs/mcp/sse/webhook）承载 16 大 FCIS 垂直业务域，内建 Better Auth、条件原子 SQL、SSE 推送与 Hatchet 异步任务。',
     coreFiles: [
       'apps/api/src/http/plugins/*.plugin.ts',
       'apps/api/src/features/<slice>/{logic,service,repo,router}.ts',
@@ -748,7 +748,6 @@ export const BUILTIN_MODULES = [
   { name: 'dashboard', label: '概览看板', group: '数据' },
   { name: 'ops', label: '运维中心', group: '运维' },
   { name: 'ai', label: 'AI 助手治理', group: 'AI' },
-  { name: 'watermarks', label: 'Rust 盲水印', group: '安全' },
 ] as const;
 
 /* ============================================================================

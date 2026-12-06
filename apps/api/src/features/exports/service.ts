@@ -12,7 +12,6 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
-import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -29,7 +28,6 @@ import {
   type ListExportJobsInput,
 } from '@verluma/contract'
 
-import { attachExportWatermarkFileHash, issueExportWatermarkRecord } from '../watermarks/service.ts'
 import {
   A2A_EXPORT_FILTER_KEY,
   EXPORT_JOB_READ_PERMISSION,
@@ -131,20 +129,12 @@ export const createExportJob = Effect.fn('exports.create')(function* (
 
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
-      // 水印记录与导出任务同事务落库，保证 `export:create` 审计快照与 DTO 携带同一追踪码
-      const watermark = yield* issueExportWatermarkRecord({
-        userId: actor.id,
-        departmentId: actor.departmentId,
-        jobType: input.jobType,
-      })
       const created = yield* createExportJobRepo({
         ownerId: actor.id,
         departmentId: actor.departmentId,
         jobType: input.jobType,
         format: input.format,
         filters: a2a ? { ...filters, [A2A_EXPORT_FILTER_KEY]: true } : filters,
-        watermarkRecordId: watermark.id,
-        traceCode: watermark.traceCode,
       })
 
       const dto = toExportJob(created)
@@ -223,30 +213,6 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
 })
 
 /**
- * 解析并确保导出任务持有水印追踪码：
- * - 新任务在创建事务内已签发，直接复用，避免同一文件出现两条追踪记录；
- * - 水印功能上线前创建的历史任务在执行时兜底补签，随终态回写任务行，
- *   使 `lookupWatermark({ traceCode })` 反查仍能定位到导出任务与导出者。
- */
-const ensureExportWatermark = Effect.fnUntraced(function* (job: {
-  readonly ownerId: string
-  readonly departmentId: string | null
-  readonly jobType: string
-  readonly watermarkRecordId: string | null
-  readonly traceCode: string | null
-}) {
-  if (job.watermarkRecordId !== null && job.traceCode !== null) {
-    return { watermarkRecordId: job.watermarkRecordId, traceCode: job.traceCode }
-  }
-  const issued = yield* issueExportWatermarkRecord({
-    userId: job.ownerId,
-    departmentId: job.departmentId,
-    jobType: job.jobType,
-  })
-  return { watermarkRecordId: issued.id, traceCode: issued.traceCode }
-})
-
-/**
  * Hatchet Worker 执行异步 CSV 导出一条龙：
  * 1. 条件原子抢占 `pending -> running`；
  * 2. 复核触发者当前账号状态、目标业务读权限与行级 DataScope（严禁导出超范围数据），并按 `filters` 白名单过滤；
@@ -271,9 +237,6 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
 
   const runResult = yield* Effect.exit(
     Effect.gen(function* () {
-      const watermark = yield* ensureExportWatermark(claimed)
-      const exportedAt = (yield* currentInstant).toString()
-
       const principal = yield* loadPrincipalFromDb(claimed.ownerId)
       if (!principal) {
         return yield* appError('UNAUTHORIZED', undefined, {
@@ -323,13 +286,6 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
                 sheetName: claimed.jobType,
                 headers,
                 rows,
-                // 页眉页脚与工作簿属性携带追踪码，仅用于溯源，不写入任何数据行
-                watermark: {
-                  traceCode: watermark.traceCode,
-                  exportedAt,
-                  jobId: claimed.id,
-                  jobType: claimed.jobType,
-                },
               }),
             catch: (cause) =>
               appError('INTERNAL_SERVER_ERROR', undefined, {
@@ -366,8 +322,6 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
                   jobId: claimed.id,
                   ownerId: claimed.ownerId,
                   departmentId: claimed.departmentId,
-                  watermarkRecordId: watermark.watermarkRecordId,
-                  traceCode: watermark.traceCode,
                   objectKey,
                   claimedAt: claimed.updatedAt,
                   filters: recordExportScope(claimed.filters, scopePlan),
@@ -377,18 +331,8 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
                   checksumSha256,
                   rowCount: rows.length,
                 })
-                // 回填文件指纹，使离线文件 SHA-256 可反查到导出者与导出任务
-                const hashAttached = yield* attachExportWatermarkFileHash(
-                  watermark.watermarkRecordId,
-                  checksumSha256,
-                )
-                if (!hashAttached) {
-                  return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-                    why: '导出水印追踪记录缺失，无法回填文件指纹',
-                  })
-                }
                 if (Option.isSome(maybeAudit)) {
-                  // Worker 无 HTTP 请求上下文时 AuditService 仍可落库，快照显式记录导出者与追踪码
+                  // Worker 无 HTTP 请求上下文时 AuditService 仍可落库，快照显式记录导出者与文件指纹
                   yield* maybeAudit.value.record('export_job', {
                     action: 'export:complete',
                     resourceId: claimed.id,
@@ -398,7 +342,6 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
                       jobType: claimed.jobType,
                       format: claimed.format,
                       resourceId,
-                      traceCode: watermark.traceCode,
                       checksumSha256,
                       rowCount: rows.length,
                     },

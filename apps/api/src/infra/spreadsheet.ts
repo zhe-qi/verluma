@@ -2,13 +2,7 @@ import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { CsvError, parse as parseCsvStream } from 'csv-parse'
-import {
-  init,
-  type Border,
-  type CustomProperty,
-  type HeaderFooterOptions,
-  type Style,
-} from 'excelize-wasm'
+import { init, type Border, type Style } from 'excelize-wasm'
 import { Unzip, UnzipInflate } from 'fflate'
 import { SaxesParser } from 'saxes'
 import stringWidth from 'string-width'
@@ -24,23 +18,10 @@ export interface SpreadsheetData {
   readonly rows: ReadonlyArray<readonly string[]>
 }
 
-/**
- * 导出文件水印元数据：仅追踪码、导出时间与任务标识，严禁携带姓名/手机号等 PII。
- * 追踪码由 `watermarks` 切片统一签发，离线文件凭此反查导出者与导出任务。
- */
-interface SpreadsheetWatermark {
-  readonly traceCode: string
-  readonly exportedAt: string
-  readonly jobId: string
-  readonly jobType: string
-}
-
 export interface BuildStyledXlsxParams {
   readonly sheetName?: string
   readonly headers: readonly string[]
   readonly rows: ReadonlyArray<readonly CellValue[]>
-  /** 可选导出水印：写入页眉/页脚与工作簿属性，缺省时不写入任何元数据 */
-  readonly watermark?: SpreadsheetWatermark
 }
 
 export interface ParseSpreadsheetBufferParams {
@@ -58,8 +39,6 @@ export interface ParseSpreadsheetBufferParams {
 }
 
 type ExcelizeModule = Awaited<ReturnType<typeof init>>
-
-type ExcelizeFile = InstanceType<ExcelizeModule['NewFile']>
 
 /** 表格文件字节上限（20 MiB），在解析入口即拒绝超大缓冲区 */
 const MAX_SPREADSHEET_BYTES = 20 * 1024 * 1024
@@ -159,71 +138,6 @@ function formatCellText(value: CellValue): string {
   return Number.isFinite(value) ? String(value) : ''
 }
 
-/**
- * Excel 页眉页脚以 `&` 作控制字符前缀（`&L`/`&C`/`&F` 等），
- * 内容中的 `&` 必须成对转义为 `&&`，否则追踪码可注入额外页眉指令。
- */
-function escapeHeaderFooterText(text: string): string {
-  return text.replaceAll('&', '&&')
-}
-
-/** 将 ISO 瞬时压缩为 `YYYY-MM-DD HH:mm:ssZ`，页眉页脚与文档属性统一使用该可读格式 */
-function formatWatermarkInstant(exportedAt: string): string {
-  return exportedAt.replace('T', ' ').replace(/\.\d+/, '')
-}
-
-/** 组装页眉/页脚：仅含追踪码与导出时间，保证打印件可肉眼溯源且零 PII */
-function buildWatermarkHeaderFooter(watermark: SpreadsheetWatermark): HeaderFooterOptions {
-  const traceCode = escapeHeaderFooterText(watermark.traceCode)
-  const exportedAt = escapeHeaderFooterText(formatWatermarkInstant(watermark.exportedAt))
-  const header = `&LVerluma 导出追踪码：${traceCode}&R导出时间：${exportedAt}`
-  const footer = `&C${traceCode} · ${exportedAt} · 内部资料请勿外传`
-  return {
-    DifferentOddEven: true,
-    ScaleWithDoc: true,
-    OddHeader: header,
-    OddFooter: footer,
-    EvenHeader: header,
-    EvenFooter: footer,
-  }
-}
-
-/**
- * 写入导出水印：页眉页脚负责纸质/打印可见，核心文档属性与自定义属性负责离线文件反查溯源。
- * 自定义属性名固定为 `Verluma*`，避免与业务列名或上游模板属性冲突。
- */
-function applyWatermarkToWorkbook(
-  file: ExcelizeFile,
-  sheetName: string,
-  watermark: SpreadsheetWatermark,
-): void {
-  assertNoExcelizeError(
-    file.SetHeaderFooter(sheetName, buildWatermarkHeaderFooter(watermark)).error,
-    '写入导出水印页眉页脚',
-  )
-
-  const exportedAt = formatWatermarkInstant(watermark.exportedAt)
-  assertNoExcelizeError(
-    file.SetDocProps({
-      Creator: 'Verluma',
-      Identifier: watermark.traceCode,
-      Keywords: `Verluma,${watermark.traceCode},${watermark.jobType}`,
-      Description: `导出追踪码 ${watermark.traceCode}，导出时间 ${exportedAt}，导出类型 ${watermark.jobType}`,
-    }).error,
-    '写入导出水印文档属性',
-  )
-
-  const customProps: CustomProperty[] = [
-    { Name: 'VerlumaTraceCode', Value: watermark.traceCode },
-    { Name: 'VerlumaExportedAt', Value: exportedAt },
-    { Name: 'VerlumaJobId', Value: watermark.jobId },
-    { Name: 'VerlumaJobType', Value: watermark.jobType },
-  ]
-  for (const prop of customProps) {
-    assertNoExcelizeError(file.SetCustomProps(prop).error, `写入自定义属性 ${prop.Name}`)
-  }
-}
-
 function sanitizeSheetName(name: string | undefined): string {
   if (!name) {
     return DEFAULT_SHEET_NAME
@@ -245,7 +159,6 @@ function sanitizeSheetName(name: string | undefined): string {
  * 基于 `excelize-wasm` 构建带样式的 OpenXML `.xlsx` 文件：
  * 表头加粗 + 浅色底 + 细边框 + 垂直居中，冻结首行，按 CJK 显示宽度自适应列宽；
  * 数据单元格统一按文本写入并应用 `@` 格式，避免 18 位 ID / 手机号被科学计数法改写。
- * 传入 `watermark` 时额外写入导出追踪码页眉页脚与工作簿属性，水印不占用任何单元格。
  */
 export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Uint8Array> {
   const { headers, rows } = params
@@ -328,10 +241,6 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
     }).error,
     '冻结首行',
   )
-
-  if (params.watermark) {
-    applyWatermarkToWorkbook(file, sheetName, params.watermark)
-  }
 
   const written = file.WriteToBuffer()
   assertNoExcelizeError(written.error, '序列化 Excel 缓冲区')

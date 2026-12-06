@@ -151,8 +151,6 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
   readonly jobType: ExportJobType
   readonly format: ExportFileFormat
   readonly filters: Record<string, unknown> | null
-  readonly watermarkRecordId: string | null
-  readonly traceCode: string | null
 }) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -166,8 +164,6 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
         status: 'pending',
         format: input.format,
         filters: input.filters,
-        watermarkRecordId: input.watermarkRecordId,
-        traceCode: input.traceCode,
         createdBy: input.ownerId,
         updatedBy: input.ownerId,
         createdAt: now,
@@ -394,8 +390,6 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
   readonly filters: Record<string, unknown>
   readonly ownerId: string
   readonly departmentId: string | null
-  readonly watermarkRecordId: string
-  readonly traceCode: string
   readonly objectKey: string
   readonly filename: string
   readonly mimeType: string
@@ -434,8 +428,6 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
         status: 'succeeded',
         resourceId: resource.id,
         // 历史遗留任务在水印功能上线前无追踪码，由本次执行兜底补签后随终态一并回写
-        watermarkRecordId: input.watermarkRecordId,
-        traceCode: input.traceCode,
         filters: input.filters,
         rowCount: input.rowCount,
         errorMessage: null,
