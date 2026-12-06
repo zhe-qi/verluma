@@ -25,14 +25,7 @@
         { "from": "registry-plugin", "allow": ["registry-plugin"] },
         {
           "from": "api",
-          "allow": [
-            "api",
-            "contract",
-            "runtime",
-            "authz",
-            "db",
-            "registry-plugin"
-          ]
+          "allow": ["api", "contract", "runtime", "authz", "db", "registry-plugin"]
         },
         { "from": "admin", "allow": ["admin", "contract"] }
       ],
