@@ -1,13 +1,15 @@
-import { and, eq, inArray, isNull, like, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
+import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService, type DbServiceShape } from '#infra/db.layer'
+import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
 import { type DataScopeType } from '@verluma/contract/enums'
 import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
 
-import { type AuthenticatedUser } from './data-scope.ts'
-import { type AppError } from './errors.ts'
+import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
+import { appError, type AppError } from './errors.ts'
 import { DATA_SCOPE_RANK } from './scope-plan.ts'
 
 function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeType {
@@ -20,18 +22,13 @@ function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeTyp
   return highest
 }
 
-/**
- * 回源 PostgreSQL 构建完整权限主体：
- * - 非事务路径下 `users` 与 `userRoles JOIN roles` 互不依赖，使用受界并发 `concurrency: 2` 合并为 1 次 DB RTT；
- * - 处于活跃 `CurrentTx` 事务内时退回串行查询，严格遵守单事务不跨 Fiber 并发红线。
- */
+/** 同一事务连接上的主体查询必须串行执行。 */
 function fetchPrincipalFromDb(
   db: DbServiceShape,
   userId: string,
-  allowConcurrentQueries: boolean,
 ): Effect.Effect<AuthenticatedUser | null, AppError> {
   return Effect.gen(function* () {
-    const fetchUser = db.use((d) =>
+    const [userRow] = yield* db.use((d) =>
       d
         .select({
           id: users.id,
@@ -55,7 +52,11 @@ function fetchPrincipalFromDb(
         .limit(1),
     )
 
-    const fetchRoles = db.use((d) =>
+    if (!userRow) {
+      return null
+    }
+
+    const roleRows = yield* db.use((d) =>
       d
         .select({
           id: roles.id,
@@ -70,20 +71,21 @@ function fetchPrincipalFromDb(
         ),
     )
 
-    const [userRows, roleRows] = allowConcurrentQueries
-      ? yield* Effect.all([fetchUser, fetchRoles], { concurrency: 2 })
-      : [yield* fetchUser, yield* fetchRoles]
-
-    const userRow = userRows[0]
-    if (!userRow) {
-      return null
+    const mappedRoles: AuthenticatedUser['roles'][number][] = []
+    for (const row of roleRows) {
+      if (
+        !Array.isArray(row.permissions) ||
+        !row.permissions.every(
+          (permission): permission is Permission =>
+            typeof permission === 'string' && isPermission(permission),
+        )
+      ) {
+        return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+          why: `角色 ${row.id} 的权限配置包含无效权限`,
+        })
+      }
+      mappedRoles.push({ id: row.id, code: row.code, permissions: row.permissions })
     }
-
-    const mappedRoles = roleRows.map((row) => ({
-      id: row.id,
-      code: row.code,
-      permissions: row.permissions.filter((p): p is Permission => isPermission(p)),
-    }))
 
     const deptId = userRow.departmentId
     const activeDepartmentId = userRow.activeDepartmentId
@@ -213,7 +215,47 @@ function fetchPrincipalFromDb(
 export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (userId: string) {
   const db = yield* DbService
   const activeTx = yield* CurrentTx
-  return yield* fetchPrincipalFromDb(db, userId, activeTx === undefined)
+  if (activeTx !== undefined) {
+    return yield* fetchPrincipalFromDb(db, userId)
+  }
+
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* db.executeRows(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`)
+      return yield* fetchPrincipalFromDb(db, userId)
+    }),
+  )
+})
+
+/** 写路径锁定操作者与目标行后，在同一事务内复核当前主体及功能权限。 */
+export const reauthorizeLockedActor = Effect.fn('authz.reauthorizeLockedActor')(function* (
+  userId: string,
+  action: Permission,
+) {
+  const tx = yield* CurrentTx
+  if (!tx) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: '复核写操作权限必须在持有操作者行锁的事务内执行',
+    })
+  }
+  const db = yield* DbService
+  const actor = yield* fetchPrincipalFromDb(db, userId)
+  if (!actor) {
+    return yield* appError('UNAUTHORIZED')
+  }
+  if (actor.isDisabled) {
+    return yield* appError('ACCOUNT_DISABLED')
+  }
+  if (actor.mustChangePassword) {
+    return yield* appError('PASSWORD_CHANGE_REQUIRED')
+  }
+  const authz = yield* AuthzService
+  yield* authz.authorize({
+    principal: toAuthzPrincipalSlice(actor),
+    action,
+    resource: GLOBAL_RESOURCE,
+  })
+  return actor
 })
 
 /** 长连接只复核账号能否继续收取事件，避免周期性展开角色和部门树。 */

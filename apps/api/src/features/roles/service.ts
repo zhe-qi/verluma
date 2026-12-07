@@ -15,6 +15,7 @@ import {
   type AuthenticatedUser,
 } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -109,7 +110,7 @@ export const getRoleById = Effect.fn('roles.getById')(function* (id: string) {
 })
 
 export const createRole = Effect.fn('roles.create')(function* (input: CreateRoleInput) {
-  const user = yield* CurrentActor
+  const { id: actorId } = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
 
@@ -118,14 +119,15 @@ export const createRole = Effect.fn('roles.create')(function* (input: CreateRole
     input.dataScope,
     input.customDepartmentIds,
   )
-  yield* assertCanGrantRole(
-    user,
-    { dataScope: input.dataScope, permissions: input.permissions, customDepartmentIds },
-    'role:write',
-  )
-
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      yield* lockMemberTargetsRepo([actorId])
+      const user = yield* reauthorizeLockedActor(actorId, 'role:write')
+      yield* assertCanGrantRole(
+        user,
+        { dataScope: input.dataScope, permissions: input.permissions, customDepartmentIds },
+        'role:write',
+      )
       // 部门有效性校验移入事务并使用 FOR SHARE，防止并发软删部门后写入悬空 role_departments
       yield* assertActiveCustomDepartments(customDepartmentIds)
       const created = yield* createRoleRepo(input, customDepartmentIds, user.id)
@@ -140,7 +142,7 @@ const immutableRoleAuthorization = () =>
   appError('IMMUTABLE_RESOURCE', { resource: '系统内置角色授权配置', operation: '修改' })
 
 export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRoleInput) {
-  const user = yield* CurrentActor
+  const { id: actorId } = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
@@ -149,27 +151,25 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
   return yield* db.withTransaction(
     Effect.gen(function* () {
       const touchesAuthorization = hasProvidedField(input, ROLE_SYSTEM_LOCKED_FIELDS)
-      // `isSystem` 不可变：修改授权字段前先做轻量无锁检查，对缺失或系统内置角色提前早退，避免先锁全量成员行
-      if (touchesAuthorization) {
-        const probe = yield* findRoleSystemFlagRepo(input.id)
-        if (!probe) {
-          return yield* appError('NOT_FOUND', { resource: '角色' })
-        }
-        if (probe.isSystem && !user.isSuperAdmin) {
+      const probe = touchesAuthorization ? yield* findRoleSystemFlagRepo(input.id) : undefined
+      // 内置角色授权不可修改，无需锁定其成员；操作者仍须在锁内复核。
+      // 先收集成员，再与操作者一起按用户 ID 加锁，所有用户锁都必须先于角色锁。
+      const lockedMembers =
+        touchesAuthorization && probe && !probe.isSystem
+          ? new Set(yield* findRoleMemberIdsRepo(input.id))
+          : undefined
+      yield* lockMemberTargetsRepo([actorId, ...(lockedMembers ?? [])])
+      const user = yield* reauthorizeLockedActor(actorId, 'role:write')
+      if (probe?.isSystem) {
+        if (!user.isSuperAdmin) {
           return yield* appError(
             'FORBIDDEN',
             { action: 'role:write' },
             { why: '非超级管理员禁止修改系统内置角色' },
           )
         }
-        yield* match(evaluateSystemRoleUpdate(probe.isSystem, input))
-          .with({ kind: 'allow' }, () => Effect.void)
-          .with({ kind: 'immutable_authz_fields' }, immutableRoleAuthorization)
-          .exhaustive()
+        return yield* immutableRoleAuthorization()
       }
-      const lockedMembers = touchesAuthorization
-        ? new Set(yield* findRoleMemberIdsRepo(input.id, true))
-        : undefined
       const before = yield* findRoleByIdRepo(input.id, 'update')
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '角色' })
@@ -245,13 +245,15 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
 })
 
 export const removeRole = Effect.fn('roles.remove')(function* (id: string) {
-  const user = yield* CurrentActor
+  const { id: actorId } = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      yield* lockMemberTargetsRepo([actorId])
+      const user = yield* reauthorizeLockedActor(actorId, 'role:write')
       const before = yield* findRoleByIdRepo(id, 'update')
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '角色' })
@@ -344,7 +346,7 @@ export const listRoleMembers = Effect.fn('roles.listMembers')(function* (
 export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
   input: RoleMemberIdsInput,
 ) {
-  const actor = yield* CurrentActor
+  const { id: actorId } = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
@@ -352,7 +354,8 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockMemberTargetsRepo(userIds)
+      yield* lockMemberTargetsRepo([actorId, ...userIds])
+      const actor = yield* reauthorizeLockedActor(actorId, 'role:write')
       const role = yield* findRoleByIdRepo(input.id, 'update')
       if (!role) {
         return yield* appError('NOT_FOUND', { resource: '角色' })
@@ -409,7 +412,7 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
 export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
   input: RoleMemberIdsInput,
 ) {
-  const actor = yield* CurrentActor
+  const { id: actorId } = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
@@ -417,7 +420,8 @@ export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockMemberTargetsRepo(userIds)
+      yield* lockMemberTargetsRepo([actorId, ...userIds])
+      const actor = yield* reauthorizeLockedActor(actorId, 'role:write')
       const role = yield* findRoleByIdRepo(input.id, 'update')
       if (!role) {
         return yield* appError('NOT_FOUND', { resource: '角色' })

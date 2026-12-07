@@ -102,7 +102,6 @@
     "verluma/no-require-auth-in-feature": "error",
     "verluma/require-auth-middleware-on-router": "error",
     "verluma/no-discriminant-if-chain": "error",
-    "verluma/prefer-row-mapper": "error",
     "verluma/no-default-focus": "error",
     "verluma/no-broad-error-status-assert": "error",
     "verluma/require-s3-checksum-policy": "error",

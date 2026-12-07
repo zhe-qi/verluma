@@ -17,6 +17,23 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: verluma_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d verluma_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: valkey/valkey:8.1-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,24 +50,19 @@ jobs:
           package-manager-cache: false
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
-      - name: 日常检查
-        if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
+      - name: 初始化并发测试数据库
+        env:
+          DATABASE_MIGRATE_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
+        run: pnpm --filter @verluma/db db:migrate
+      - name: 完整检查
+        env:
+          VITEST_MAX_WORKERS: '2'
+          VERLUMA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
+          VERLUMA_AI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
-          pnpm typecheck
-          pnpm lint
-          pnpm format:check
-          pnpm exec vp test run \
-            scripts/oxlint-verluma-plugin.test.mjs \
-            apps/api/src/infra/redis.layer.test.ts \
-            apps/api/src/infra/env.test.ts \
-            apps/api/src/features/crud-query-cost.test.ts \
-            apps/api/src/features/users/query-cost.test.ts \
-            apps/api/src/features/roles/service.test.ts
+          pnpm check
           pnpm --filter @verluma/db db:check-ddl
           pnpm --filter @verluma/authz authz:validate
-      - name: 完整发布检查
-        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        run: pnpm check:ci
       - name: 验证生产镜像入口与静态资源
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |

@@ -10,11 +10,18 @@ import { revokeOnlineSession } from '#features/sessions/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { instantToDate } from '@verluma/db/columns'
-import { departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
+import { accounts, departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
 
-import { assignUserRoles, batchRemoveUsers, batchUpdateUserStatus, updateUser } from './service.ts'
+import {
+  assignUserRoles,
+  batchRemoveUsers,
+  batchUpdateUserStatus,
+  resetUserPassword,
+  updateUser,
+} from './service.ts'
 
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
@@ -62,6 +69,8 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
       const db = yield* DbService
       const actorId = randomUUID()
       const userId = randomUUID()
+      const limitedActorId = randomUUID()
+      const writerRoleId = randomUUID()
       const deptId = randomUUID()
       const sessionId = randomUUID()
       const roleA = randomUUID()
@@ -105,6 +114,26 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
                 .insert(departments)
                 .values({ id: deptId, code: deptId, name: '测试部门', ancestors: '/' }),
             )
+            yield* db.use((d) =>
+              d.insert(users).values({
+                id: limitedActorId,
+                email: limitedActorId + '@example.test',
+                name: '受限操作者',
+                departmentId: deptId,
+              }),
+            )
+            yield* db.use((d) =>
+              d.insert(roles).values({
+                id: writerRoleId,
+                code: writerRoleId,
+                name: '用户管理测试角色',
+                dataScope: 'DEPT_ONLY',
+                permissions: ['user:write', 'session:revoke'],
+              }),
+            )
+            yield* db.use((d) =>
+              d.insert(userRoles).values({ userId: limitedActorId, roleId: writerRoleId }),
+            )
           }),
         ),
         () =>
@@ -134,13 +163,8 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               Effect.flip(removeDepartment(deptId)),
             )
             assert.equal(deptDeletion.code, 'DEPENDENCY_IN_USE')
-            const restricted = {
-              ...actor,
-              isSuperAdmin: false,
-              dataScope: 'DEPT_ONLY' as const,
-              departmentId: deptId,
-              visibleDepartmentIds: [deptId],
-            }
+            const restricted = yield* loadPrincipalFromDb(limitedActorId)
+            assert.isNotNull(restricted)
             const expiresAt = instantToDate(
               Temporal.Instant.fromEpochMilliseconds((yield* Clock.currentTimeMillis) + 60_000),
             )
@@ -151,7 +175,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               updateUser({ id: userId, departmentId: null }),
               Effect.flip(
                 revokeOnlineSession(sessionId).pipe(
-                  Effect.provideService(CurrentActor, restricted),
+                  Effect.provideService(CurrentActor, restricted!),
                 ),
               ),
             )
@@ -177,10 +201,57 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               yield* assign(roleA)
               const denied = yield* whileWriterHoldsLock(
                 assign(roleB),
-                Effect.flip(write.pipe(Effect.provideService(CurrentActor, restricted))),
+                Effect.flip(write.pipe(Effect.provideService(CurrentActor, restricted!))),
               )
               assert.equal(denied.code, 'FORBIDDEN')
             }
+            // 先提交操作者撤权，随后被行锁阻塞的写操作须按新权限拒绝。
+            yield* assign(roleA)
+            const passwordBefore = yield* db.use((d) =>
+              d
+                .select({ password: accounts.password })
+                .from(accounts)
+                .where(eq(accounts.userId, userId)),
+            )
+            const sensitiveWrites = [
+              assign(roleB).pipe(Effect.asVoid),
+              resetUserPassword({
+                id: userId,
+                newPassword: 'Test-password-123',
+                mustChangePassword: true,
+              }).pipe(Effect.asVoid),
+              batchUpdateUserStatus({ ids: [userId], status: 'disabled' }).pipe(Effect.asVoid),
+            ]
+            for (const write of sensitiveWrites) {
+              yield* updateRole({ id: writerRoleId, permissions: ['user:write', 'session:revoke'] })
+              const denied = yield* whileWriterHoldsLock(
+                updateRole({ id: writerRoleId, permissions: [] }),
+                Effect.flip(write.pipe(Effect.provideService(CurrentActor, restricted!))),
+              )
+              assert.include(denied, { code: 'FORBIDDEN', status: 403 })
+              const binding = yield* db.use((d) =>
+                d
+                  .select({ roleId: userRoles.roleId })
+                  .from(userRoles)
+                  .where(eq(userRoles.userId, userId)),
+              )
+              const passwordAfter = yield* db.use((d) =>
+                d
+                  .select({ password: accounts.password })
+                  .from(accounts)
+                  .where(eq(accounts.userId, userId)),
+              )
+              const [target] = yield* db.use((d) =>
+                d
+                  .select({ status: users.status, mustChangePassword: users.mustChangePassword })
+                  .from(users)
+                  .where(eq(users.id, userId)),
+              )
+              assert.deepEqual(binding, [{ roleId: roleA }])
+              assert.deepEqual(passwordAfter, passwordBefore)
+              assert.deepEqual(target, { status: 'active', mustChangePassword: false })
+            }
+
             const deletedLeader = yield* whileWriterHoldsLock(
               batchRemoveUsers({ ids: [userId] }),
               Effect.flip(updateDepartment({ id: deptId, leaderUserId: userId })),
@@ -199,9 +270,16 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
             .withTransaction(
               Effect.gen(function* () {
                 yield* db.use((d) => d.delete(sessions).where(eq(sessions.id, sessionId)))
-                yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, userId)))
-                yield* db.use((d) => d.delete(users).where(inArray(users.id, [actorId, userId])))
-                yield* db.use((d) => d.delete(roles).where(inArray(roles.id, [roleA, roleB])))
+                yield* db.use((d) =>
+                  d.delete(userRoles).where(inArray(userRoles.userId, [userId, limitedActorId])),
+                )
+                yield* db.use((d) => d.delete(accounts).where(eq(accounts.userId, userId)))
+                yield* db.use((d) =>
+                  d.delete(users).where(inArray(users.id, [actorId, userId, limitedActorId])),
+                )
+                yield* db.use((d) =>
+                  d.delete(roles).where(inArray(roles.id, [roleA, roleB, writerRoleId])),
+                )
                 yield* db.use((d) => d.delete(departments).where(eq(departments.id, deptId)))
               }),
             )

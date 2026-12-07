@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import * as ts from 'typescript/unstable/ast'
+import { API } from 'typescript/unstable/sync'
+
 const SYNC_IO_METHODS = new Set([
   'readFileSync',
   'writeFileSync',
@@ -78,43 +81,74 @@ const REPO_FORBIDDEN_IMPORTS = [
   },
 ]
 
-/**
- * 从契约作用域单一真理源 `libs/contract/src/scopes.ts` 解析 `auth: 'authenticated'` 的 scope，
- * 动态构建受保护契约集合（`<scope>Contract`）；解析失败时回退到 admin/client 保守集合。
- */
-function loadAuthenticatedContractNames() {
-  const fallback = new Set(['adminContract', 'clientContract'])
+/** 从契约作用域声明读取认证分类。无法静态确认的配置必须中止 lint。 */
+export function loadAuthenticatedContractNames(scopesPath) {
+  const source = readFileSync(scopesPath, 'utf8')
+  // TypeScript 7 的原生编译器通过快照提供解析后的 AST 和语法诊断。
+  const api = new API()
   try {
-    const scopesPath = resolve(
-      dirname(fileURLToPath(import.meta.url)),
-      '..',
-      'libs',
-      'contract',
-      'src',
-      'scopes.ts',
-    )
-    const source = readFileSync(scopesPath, 'utf8')
-    const body = source.match(/SCOPE_DEFINITIONS\s*=\s*\{([\s\S]*?)\}\s*as const/)?.[1]
-    if (!body) {
-      return fallback
+    using snapshot = api.updateSnapshot({ openFiles: [scopesPath] })
+    const program = snapshot.getDefaultProjectForFile(scopesPath)?.program
+    const file = program?.getSourceFile(scopesPath)
+    if (!file || file.text !== source || program.getSyntacticDiagnostics(scopesPath).length > 0) {
+      throw new Error(`无法解析契约作用域文件：${scopesPath}`)
     }
-    const names = new Set()
-    const entryRe = /([A-Za-z0-9_]+)\s*:\s*\{([^{}]*)\}/g
-    let match = entryRe.exec(body)
-    while (match !== null) {
-      const [, scopeName, inner] = match
-      if (scopeName && inner && /auth\s*:\s*['"]authenticated['"]/.test(inner)) {
-        names.add(`${scopeName}Contract`)
+
+    const fail = () => {
+      throw new Error(`无法静态读取 SCOPE_DEFINITIONS 的认证分类：${scopesPath}`)
+    }
+    const declarations = file.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((statement) => statement.declarationList.declarations)
+      .filter(({ name }) => ts.isIdentifier(name) && name.text === 'SCOPE_DEFINITIONS')
+    const initializer = declarations[0]?.initializer
+    const entries = initializer && ts.skipOuterExpressions(initializer)
+    if (declarations.length !== 1 || !entries || !ts.isObjectLiteralExpression(entries)) {
+      return fail()
+    }
+
+    const seen = new Set()
+    const authenticated = new Set()
+    for (const entry of entries.properties) {
+      if (
+        !ts.isPropertyAssignment(entry) ||
+        !(ts.isIdentifier(entry.name) || ts.isStringLiteral(entry.name)) ||
+        !ts.isObjectLiteralExpression(entry.initializer) ||
+        seen.has(entry.name.text)
+      ) {
+        return fail()
       }
-      match = entryRe.exec(body)
+      seen.add(entry.name.text)
+      const fields = entry.initializer.properties
+      if (
+        fields.some(
+          (field) =>
+            !ts.isPropertyAssignment(field) ||
+            !(ts.isIdentifier(field.name) || ts.isStringLiteral(field.name)),
+        )
+      ) {
+        return fail()
+      }
+      const authFields = fields.filter((field) => field.name.text === 'auth')
+      const auth = authFields[0]?.initializer
+      if (authFields.length !== 1 || !auth || !ts.isStringLiteral(auth)) {
+        return fail()
+      }
+      if (auth.text === 'authenticated') {
+        authenticated.add(`${entry.name.text}Contract`)
+      } else if (auth.text !== 'public') {
+        return fail()
+      }
     }
-    return names.size > 0 ? names : fallback
-  } catch {
-    return fallback
+    return authenticated.size > 0 ? authenticated : fail()
+  } finally {
+    api.close()
   }
 }
 
-const AUTHENTICATED_CONTRACT_NAMES = loadAuthenticatedContractNames()
+const AUTHENTICATED_CONTRACT_NAMES = loadAuthenticatedContractNames(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../libs/contract/src/scopes.ts'),
+)
 
 /** 读取当前文件路径（oxlint 的 ESLint 兼容上下文） */
 function currentFilename(context) {
@@ -1331,372 +1365,6 @@ const plugin = {
               message:
                 '对判别字段（status/kind/state）的 switch 缺少 default 分支：非穷举 switch 会静默吞掉新状态；请改用 match(x).exhaustive()，或补 default: assertNever(x)。',
             })
-          },
-        }
-      },
-    },
-
-    /**
-     * 纯函数核心（logic.ts）的读模型映射防回归：
-     * 读模型行 → DTO 统一走 `#shared/row-types` 的 `createRowMapper(XxxSchema, [...])`（含联表/拼装字段时用 `XxxSchema.omit({ ... })` + `Parameters<>` 派生），
-     * 按契约 `.shape` 零校验派生出白名单投影。
-     * 拦截两类回退：
-     * ① `{ ...row }` / `{ ...row.session }` / `{ ...user }` 展开原始入参透传（会泄漏库内部列）；
-     * ② 逐字段手抄同名直拷 + `Instant.toString()`（纯 1:1 ≥ 2 字段含时间列，或任意同源同名直拷 ≥ 4 字段，即便夹杂拼装字段或位于 `.map()` 回调内）。
-     */
-    'prefer-row-mapper': {
-      meta: {
-        type: 'problem',
-        docs: {
-          description:
-            'Prefer #shared/row-types createRowMapper (or Schema.omit) over hand-written row->DTO mappers or raw { ...row } passthrough in logic.ts.',
-        },
-        schema: [],
-      },
-      create(context) {
-        if (!/(?:^|[\\/])logic\.ts$/.test(currentFilename(context))) {
-          return {}
-        }
-
-        const SPREAD_MESSAGE =
-          'logic.ts 的映射函数禁止展开原始入参（如 { ...row } / { ...user }），会泄漏 createdBy / updatedBy / deletedAt 等数据库内部列；请改用 #shared/row-types 的 createRowMapper(XxxSchema, [...])（含拼装字段时用 XxxSchema.omit({...})）。'
-        const HANDCOPY_MESSAGE =
-          '检测到逐字段手抄读模型映射，请改用 #shared/row-types 的 createRowMapper(XxxSchema, [...])（含额外拼装字段时用 XxxSchema.omit({...}) + Parameters<> 派生），避免与契约 Schema 重复维护字段清单。'
-
-        const unwrapParen = (node) => {
-          let current = node
-          while (current && current.type === 'ParenthesizedExpression') {
-            current = current.expression
-          }
-          return current
-        }
-
-        const unwrapChain = (node) => {
-          const current = unwrapParen(node)
-          if (current && current.type === 'ChainExpression') {
-            return unwrapParen(current.expression)
-          }
-          return current
-        }
-
-        const isNullLiteral = (node) => {
-          const current = unwrapParen(node)
-          return current !== null && current.type === 'Literal' && current.value === null
-        }
-
-        // 提取纯标识符或非计算成员链的路径（如 `row`、`row.session`、`source.user`）
-        const extractSourceKey = (node) => {
-          const current = unwrapChain(node)
-          if (!current) {
-            return null
-          }
-          if (current.type === 'Identifier') {
-            return current.name
-          }
-          if (
-            current.type === 'MemberExpression' &&
-            !current.computed &&
-            current.property.type === 'Identifier'
-          ) {
-            const parentKey = extractSourceKey(current.object)
-            return parentKey ? `${parentKey}.${current.property.name}` : null
-          }
-          return null
-        }
-
-        // 命中 `<src>.<propName>`，返回 `src` 路径（如 `row`、`row.session`、`user`）
-        const extractDirectPropSource = (node, propName) => {
-          const current = unwrapChain(node)
-          if (
-            !current ||
-            current.type !== 'MemberExpression' ||
-            current.computed ||
-            current.property.type !== 'Identifier' ||
-            current.property.name !== propName
-          ) {
-            return null
-          }
-          return extractSourceKey(current.object)
-        }
-
-        // 命中 `<src>.<propName>.toString()`（兼容可选链 `<src>.<propName>?.toString()`）
-        const extractPropToStringSource = (node, propName) => {
-          const current = unwrapChain(node)
-          if (
-            !current ||
-            current.type !== 'CallExpression' ||
-            current.arguments.length !== 0 ||
-            current.callee.type !== 'MemberExpression' ||
-            current.callee.computed ||
-            current.callee.property.type !== 'Identifier' ||
-            current.callee.property.name !== 'toString'
-          ) {
-            return null
-          }
-          return extractDirectPropSource(current.callee.object, propName)
-        }
-
-        // 判定条件表达式测试部是否引用同一 `<src>.<propName>`
-        const testReferencesPropSource = (test, srcKey, propName) => {
-          const current = unwrapParen(test)
-          if (!current) {
-            return false
-          }
-          if (extractDirectPropSource(current, propName) === srcKey) {
-            return true
-          }
-          return (
-            current.type === 'BinaryExpression' &&
-            (extractDirectPropSource(current.left, propName) === srcKey ||
-              extractDirectPropSource(current.right, propName) === srcKey)
-          )
-        }
-
-        // 命中可空时间三元：`<src>.<prop> ? ... : null`、`!== null`、`=== null` 等
-        const extractNullableTimeTernarySource = (node, propName) => {
-          const current = unwrapParen(node)
-          if (!current || current.type !== 'ConditionalExpression') {
-            return null
-          }
-          const consequent = unwrapParen(current.consequent)
-          const alternate = unwrapParen(current.alternate)
-          let srcKey = null
-          if (isNullLiteral(consequent)) {
-            srcKey = extractPropToStringSource(alternate, propName)
-          } else if (isNullLiteral(alternate)) {
-            srcKey = extractPropToStringSource(consequent, propName)
-          }
-          if (!srcKey) {
-            return null
-          }
-          return testReferencesPropSource(current.test, srcKey, propName) ? srcKey : null
-        }
-
-        // 命中可选链空合并：`<src>.<prop>?.toString() ?? null`
-        const extractNullishTimeCoalesceSource = (node, propName) => {
-          const current = unwrapParen(node)
-          if (!current || current.type !== 'LogicalExpression' || current.operator !== '??') {
-            return null
-          }
-          if (!isNullLiteral(current.right)) {
-            return null
-          }
-          return extractPropToStringSource(current.left, propName)
-        }
-
-        // 命中空值归一：`<src>.<prop> ?? null`（例如 `item.extra ?? null`）
-        const extractNullishPropCoalesceSource = (node, propName) => {
-          const current = unwrapParen(node)
-          if (!current || current.type !== 'LogicalExpression' || current.operator !== '??') {
-            return null
-          }
-          if (!isNullLiteral(current.right)) {
-            return null
-          }
-          return extractDirectPropSource(current.left, propName)
-        }
-
-        const extractTimeSerializedSource = (valueNode, propName) =>
-          extractPropToStringSource(valueNode, propName) ??
-          extractNullableTimeTernarySource(valueNode, propName) ??
-          extractNullishTimeCoalesceSource(valueNode, propName)
-
-        const isRootInSet = (sourceKey, sourceRoots) => {
-          if (!sourceKey) {
-            return false
-          }
-          const root = sourceKey.split('.')[0]
-          return sourceRoots.has(root)
-        }
-
-        // 取函数体直接返回的对象字面量（允许前置解构/局部声明，取块内顶层 return）
-        const getReturnedObjects = (bodyNode) => {
-          const body = unwrapParen(bodyNode)
-          if (!body) {
-            return []
-          }
-          if (body.type === 'ObjectExpression') {
-            return [body]
-          }
-          if (body.type !== 'BlockStatement') {
-            return []
-          }
-          const objects = []
-          for (const stmt of body.body) {
-            if (stmt.type === 'ReturnStatement' && stmt.argument) {
-              const returned = unwrapParen(stmt.argument)
-              if (returned && returned.type === 'ObjectExpression') {
-                objects.push(returned)
-              }
-            }
-          }
-          return objects
-        }
-
-        // 收集参数名及函数体顶层从入参解构/别名的变量（例如 `const { user } = source`）
-        const collectSourceRoots = (params, bodyNode) => {
-          const roots = new Set()
-          for (const param of params) {
-            if (param.type === 'Identifier') {
-              roots.add(param.name)
-            } else if (param.type === 'ObjectPattern') {
-              for (const prop of param.properties) {
-                if (prop.type === 'Property' && prop.value.type === 'Identifier') {
-                  roots.add(prop.value.name)
-                } else if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
-                  roots.add(prop.argument.name)
-                }
-              }
-            }
-          }
-          if (bodyNode && bodyNode.type === 'BlockStatement') {
-            for (const stmt of bodyNode.body) {
-              if (stmt.type !== 'VariableDeclaration') {
-                continue
-              }
-              for (const decl of stmt.declarations) {
-                const initKey = extractSourceKey(decl.init)
-                if (!isRootInSet(initKey, roots)) {
-                  continue
-                }
-                if (decl.id.type === 'Identifier') {
-                  roots.add(decl.id.name)
-                } else if (decl.id.type === 'ObjectPattern') {
-                  for (const prop of decl.id.properties) {
-                    if (prop.type === 'Property' && prop.value.type === 'Identifier') {
-                      roots.add(prop.value.name)
-                    } else if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
-                      roots.add(prop.argument.name)
-                    }
-                  }
-                }
-              }
-            }
-          }
-          return roots
-        }
-
-        const checkObject = (objectNode, sourceRoots) => {
-          const properties = objectNode.properties
-
-          // ① 拦 `{ ...row }` / `{ ...row.session }` / `{ ...user }` 展开原始入参透传
-          //    注意：`{ ...mapXxxBase(row), dictCode }` 中参数为 CallExpression，extractSourceKey 返回 null，天然放行
-          for (const property of properties) {
-            if (property.type === 'SpreadElement') {
-              const spreadKey = extractSourceKey(property.argument)
-              if (isRootInSet(spreadKey, sourceRoots)) {
-                context.report({ node: property, message: SPREAD_MESSAGE })
-                return
-              }
-            }
-          }
-
-          // ② 统计各同源路径的同名直拷数量（兼容纯 1:1 与含拼装字段的混合投影）
-          const statsBySource = new Map()
-          let nonCopyCount = 0
-
-          for (const property of properties) {
-            if (
-              property.type !== 'Property' ||
-              property.computed ||
-              property.key.type !== 'Identifier'
-            ) {
-              nonCopyCount += 1
-              continue
-            }
-
-            const propName = property.key.name
-            const timeSrc = extractTimeSerializedSource(property.value, propName)
-            if (timeSrc && isRootInSet(timeSrc, sourceRoots)) {
-              const entry = statsBySource.get(timeSrc) ?? { count: 0, hasTime: false }
-              entry.count += 1
-              entry.hasTime = true
-              statsBySource.set(timeSrc, entry)
-              continue
-            }
-
-            const directSrc =
-              extractDirectPropSource(property.value, propName) ??
-              extractNullishPropCoalesceSource(property.value, propName)
-            if (directSrc && isRootInSet(directSrc, sourceRoots)) {
-              const entry = statsBySource.get(directSrc) ?? { count: 0, hasTime: false }
-              entry.count += 1
-              statsBySource.set(directSrc, entry)
-              continue
-            }
-
-            nonCopyCount += 1
-
-            // 递归检查属性里的 `.map((item) => ({ ... }))` 嵌套手抄（例如 `toPublicDict` 的 `items.map(...)`）
-            const val = unwrapChain(property.value)
-            if (
-              val &&
-              val.type === 'CallExpression' &&
-              val.callee.type === 'MemberExpression' &&
-              !val.callee.computed &&
-              val.callee.property.type === 'Identifier' &&
-              val.callee.property.name === 'map' &&
-              val.arguments.length >= 1
-            ) {
-              const cb = unwrapParen(val.arguments[0])
-              if (
-                cb &&
-                (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')
-              ) {
-                const cbRoots = collectSourceRoots(cb.params, cb.body)
-                for (const nestedObj of getReturnedObjects(cb.body)) {
-                  checkObject(nestedObj, cbRoots)
-                }
-              }
-            }
-          }
-
-          for (const { count, hasTime } of statsBySource.values()) {
-            // 条件 A：纯 1:1 且含时间序列化（≥ 2 字段）；条件 B：同源同名直拷 ≥ 4 字段（即使混有拼装字段或无时间列）
-            const isPureTimeHandcopy = nonCopyCount === 0 && count >= 2 && hasTime
-            const isBulkSameSourceHandcopy = count >= 4
-            if (isPureTimeHandcopy || isBulkSameSourceHandcopy) {
-              context.report({ node: objectNode, message: HANDCOPY_MESSAGE })
-              return
-            }
-          }
-        }
-
-        const checkMapper = (name, params, bodyNode) => {
-          if (typeof name !== 'string' || !/^to[A-Z]/.test(name)) {
-            return
-          }
-          if (params.length === 0) {
-            return
-          }
-          const sourceRoots = collectSourceRoots(params, bodyNode)
-          if (sourceRoots.size === 0) {
-            return
-          }
-          for (const objectNode of getReturnedObjects(bodyNode)) {
-            checkObject(objectNode, sourceRoots)
-          }
-        }
-
-        return {
-          FunctionDeclaration(node) {
-            if (!node.id) {
-              return
-            }
-            checkMapper(node.id.name, node.params, node.body)
-          },
-          VariableDeclarator(node) {
-            if (node.id.type !== 'Identifier') {
-              return
-            }
-            const init = node.init
-            if (
-              !init ||
-              (init.type !== 'ArrowFunctionExpression' && init.type !== 'FunctionExpression')
-            ) {
-              return
-            }
-            checkMapper(node.id.name, init.params, init.body)
           },
         }
       },

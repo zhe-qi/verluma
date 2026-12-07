@@ -13,6 +13,7 @@ import {
 } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
+import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
@@ -191,7 +192,7 @@ export const getUserById = Effect.fn('users.getById')(function* (id: string) {
 })
 
 export const createUser = Effect.fn('users.create')(function* (input: CreateUserInput) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
 
@@ -200,6 +201,8 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      yield* lockTargetUsersRepo([requestActor.id])
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       yield* assertTargetDepartmentAccessible(actor, input.departmentId, '用户所属部门')
       yield* assertGrantableRoleIds(actor, input.roleIds, input.departmentId ?? null)
       const createdId = yield* createUserRepo(input, passwordHash)
@@ -212,14 +215,14 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
 })
 
 export const updateUser = Effect.fn('users.update')(function* (input: UpdateUserInput) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   yield* match(
-    evaluateUserSelfMutation(actor, input.id, {
+    evaluateUserSelfMutation(requestActor, input.id, {
       kind: 'update_status',
       nextStatus: input.status,
     }),
@@ -231,9 +234,10 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
   const after = yield* db.withTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
-        [input.id],
-        actor.isSuperAdmin && input.status === 'disabled',
+        [requestActor.id, input.id],
+        input.status === 'disabled',
       )
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const beforeDetail = yield* loadManageableUser(actor, input.id)
       if (input.departmentId !== undefined) {
         yield* assertTargetDepartmentAccessible(actor, input.departmentId, '用户目标部门')
@@ -298,20 +302,22 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
 export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
   input: AssignUserRolesInput,
 ) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  yield* match(evaluateUserSelfMutation(actor, input.id, { kind: 'assign_roles' }))
-    .with({ kind: 'allow' }, () => Effect.void)
-    .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
-    .exhaustive()
-
   // 读取目标、防提权校验与角色替换收口到同一事务，消除角色权限变更并发 TOCTOU 窗口
   const dto = yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockTargetUsersRepo([input.id])
+      yield* lockTargetUsersRepo([requestActor.id, input.id])
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
+      yield* match(evaluateUserSelfMutation(actor, input.id, { kind: 'assign_roles' }))
+        .with({ kind: 'allow' }, () => Effect.void)
+        .with({ kind: 'deny' }, ({ why }) =>
+          appError('FORBIDDEN', { action: 'user:write' }, { why }),
+        )
+        .exhaustive()
       const before = yield* loadManageableUser(actor, input.id)
       yield* assertGrantableRoleIds(actor, input.roleIds, before.user.departmentId)
       yield* replaceUserRolesRepo(input.id, input.roleIds)
@@ -335,14 +341,14 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
 export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
   input: ResetUserPasswordInput,
 ) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
   const maybeInbox = yield* Effect.serviceOption(InboxService)
 
-  yield* match(evaluateUserSelfMutation(actor, input.id, { kind: 'reset_password' }))
+  yield* match(evaluateUserSelfMutation(requestActor, input.id, { kind: 'reset_password' }))
     .with({ kind: 'allow' }, () => Effect.void)
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
@@ -351,7 +357,8 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockTargetUsersRepo([input.id])
+      yield* lockTargetUsersRepo([requestActor.id, input.id])
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const detail = yield* loadManageableUser(actor, input.id)
       yield* updateUserPasswordRepo(input.id, passwordHash)
       const updated = yield* updateUserMustChangePasswordRepo(input.id, input.mustChangePassword)
@@ -392,20 +399,21 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
 
 /** 软删除指定用户：释放账号标识唯一索引、清空部门负责人引用并撤销全部会话 */
 export const removeUser = Effect.fn('users.remove')(function* (id: string) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
-  yield* match(evaluateUserSelfMutation(actor, id, { kind: 'remove' }))
+  yield* match(evaluateUserSelfMutation(requestActor, id, { kind: 'remove' }))
     .with({ kind: 'allow' }, () => Effect.void)
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockTargetUsersRepo([id])
+      yield* lockTargetUsersRepo([requestActor.id, id])
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const detail = yield* loadManageableUser(actor, id)
       if (detail.user.isSuperAdmin) {
         return yield* appError(
@@ -453,7 +461,7 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
 export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   input: BatchUserStatusInput,
 ) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
@@ -461,7 +469,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
   const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
-  if (input.status === 'disabled' && uniqueIds.includes(actor.id.toLowerCase())) {
+  if (input.status === 'disabled' && uniqueIds.includes(requestActor.id.toLowerCase())) {
     return yield* appError(
       'FORBIDDEN',
       { action: 'user:write' },
@@ -474,9 +482,10 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   return yield* db.withTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
-        uniqueIds,
-        actor.isSuperAdmin && input.status === 'disabled',
+        [requestActor.id, ...uniqueIds],
+        input.status === 'disabled',
       )
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const details = yield* findUserDetailsByIdsRepo(uniqueIds)
       if (details.length !== uniqueIds.length) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
@@ -544,7 +553,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
 export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
   input: BatchRemoveUsersInput,
 ) {
-  const actor = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
@@ -552,7 +561,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
   const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
-  if (uniqueIds.includes(actor.id.toLowerCase())) {
+  if (uniqueIds.includes(requestActor.id.toLowerCase())) {
     return yield* appError(
       'FORBIDDEN',
       { action: 'user:write' },
@@ -564,7 +573,8 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* lockTargetUsersRepo(uniqueIds)
+      yield* lockTargetUsersRepo([requestActor.id, ...uniqueIds])
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const details = yield* findUserDetailsByIdsRepo(uniqueIds)
       if (details.length !== uniqueIds.length) {
         return yield* appError('NOT_FOUND', { resource: '用户' })

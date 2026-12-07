@@ -164,7 +164,7 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
     }),
   )
 
-  it.effect('单条禁用最后一名启用超管被拒绝且不改动状态', () =>
+  it.effect('已停用超管持旧主体也无法禁用最后一名启用超管', () =>
     Effect.gen(function* () {
       // 以「已停用超管」作为操作者身份注入，构造全库仅剩一名启用超管的临界态
       const actor = makeSuperAdminActor(DISABLED_SUPER_ADMIN_ID)
@@ -181,23 +181,24 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
               isSuperAdmin: true,
             }),
           )
-          const result = yield* Effect.exit(
+          const error = yield* Effect.flip(
             updateUser({ id: SEED_SUPER_ADMIN_ID.toUpperCase(), status: 'disabled' }),
-          )
+          ).pipe(Effect.orDie)
+          assert.include(error, { code: 'ACCOUNT_DISABLED', status: 403 })
           const [target] = yield* db.use((d) =>
             d.select({ status: users.status }).from(users).where(eq(users.id, SEED_SUPER_ADMIN_ID)),
           )
-          return { code: extractErrorCode(result), targetStatus: target?.status }
+          return { targetStatus: target?.status }
         }),
       )
 
       assert.isTrue(Exit.isSuccess(exit))
       const value = Exit.isSuccess(exit) ? exit.value : null
-      assert.deepStrictEqual(value, { code: 'FORBIDDEN', targetStatus: 'active' })
+      assert.deepStrictEqual(value, { targetStatus: 'active' })
     }),
   )
 
-  it.effect('批量禁用会导致启用超管归零时整体拒绝', () =>
+  it.effect('已停用超管持旧主体提交批量禁用时不改动任何账号', () =>
     Effect.gen(function* () {
       const actor = makeSuperAdminActor(DISABLED_SUPER_ADMIN_ID)
       const exit = yield* runAs(
@@ -213,12 +214,13 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
               isSuperAdmin: true,
             }),
           )
-          const result = yield* Effect.exit(
+          const error = yield* Effect.flip(
             batchUpdateUserStatus({
               ids: [SEED_SUPER_ADMIN_ID.replace('b4e', 'B4e'), SEED_MEMBER_ID],
               status: 'disabled',
             }),
-          )
+          ).pipe(Effect.orDie)
+          assert.include(error, { code: 'ACCOUNT_DISABLED', status: 403 })
           const [target] = yield* db.use((d) =>
             d.select({ status: users.status }).from(users).where(eq(users.id, SEED_SUPER_ADMIN_ID)),
           )
@@ -226,7 +228,6 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
             d.select({ status: users.status }).from(users).where(eq(users.id, SEED_MEMBER_ID)),
           )
           return {
-            code: extractErrorCode(result),
             targetStatus: target?.status,
             memberStatus: member?.status,
           }
@@ -236,7 +237,6 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
       assert.isTrue(Exit.isSuccess(exit))
       const value = Exit.isSuccess(exit) ? exit.value : null
       assert.deepStrictEqual(value, {
-        code: 'FORBIDDEN',
         targetStatus: 'active',
         memberStatus: 'active',
       })

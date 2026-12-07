@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, it } from 'vitest'
 
+import { loadAuthenticatedContractNames } from './oxlint-verluma-plugin.mjs'
+
 async function lintDiagnostics(filename, examples) {
   const dir = await mkdtemp(join(tmpdir(), 'verluma-lint-'))
   const file = join(dir, filename)
   try {
+    await mkdir(dirname(file), { recursive: true })
     await writeFile(file, examples.map(([code]) => code).join('\n'))
     const cli = fileURLToPath(import.meta.resolve('vite-plus/bin'))
     const result = spawnSync(
@@ -127,4 +130,81 @@ it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策
     ['}'],
   ]
   expect(await lintDiagnostics('guardrails.ts', examples)).toEqual(expectedLintErrors(examples))
+})
+
+it('契约作用域缺失、语法损坏或无法识别认证类别时中止门禁', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-scopes-'))
+  const file = join(dir, 'scopes.ts')
+  try {
+    expect(() => loadAuthenticatedContractNames(file)).toThrow(/ENOENT/)
+    await writeFile(file, "export const SCOPE_DEFINITIONS = { admin: { auth: 'authenticated' }")
+    expect(() => loadAuthenticatedContractNames(file)).toThrow(/无法解析契约作用域文件/)
+    await writeFile(file, "export const BACKUP = { admin: { auth: 'authenticated' } }")
+    expect(() => loadAuthenticatedContractNames(file)).toThrow(/无法静态读取 SCOPE_DEFINITIONS/)
+    await writeFile(file, "export const SCOPE_DEFINITIONS = { admin: { auth: 'unknown' } }")
+    expect(() => loadAuthenticatedContractNames(file)).toThrow(/无法静态读取 SCOPE_DEFINITIONS/)
+    await writeFile(
+      file,
+      `export const SCOPE_DEFINITIONS = {
+        'admin': { label: "含括号 } 的文案", 'auth': 'authenticated' },
+        mobile: { metadata: { nested: true }, auth: "authenticated" },
+        public: { label: "auth: 'authenticated'", auth: 'public' },
+      } as const satisfies Record<string, object>`,
+    )
+    expect(loadAuthenticatedContractNames(file)).toEqual(
+      new Set(['adminContract', 'mobileContract']),
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('受保护契约的实现器必须挂认证中间件', async () => {
+  const missingAuth = 'verluma(require-auth-middleware-on-router)'
+  const examples = [
+    [
+      'export function probe(implement, adminContract, clientContract, publicContract, requireAuthMiddleware, middleware) {',
+    ],
+    ['return ['],
+    ['implement(adminContract.users),', missingAuth],
+    ['implement(clientContract).use(middleware),', missingAuth],
+    ['implement(adminContract).use(middleware).use(requireAuthMiddleware),'],
+    ['implement(publicContract),'],
+    [']'],
+    ['}'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/features/probe/router.ts', examples)).toEqual(
+    expectedLintErrors(examples),
+  )
+})
+
+it('Effect lint 拦截吞 Defect、生成器 try、Cause 序列化与嵌套运行时', async () => {
+  const promiseIgnore = 'verluma(no-promise-ignore)'
+  const tryInGen = 'verluma(no-try-in-effect-gen)'
+  const stringCause = 'verluma(no-string-cause)'
+  const nestedRun = 'verluma(no-nested-run-promise)'
+  const examples = [
+    ["import { Cause, Effect } from 'effect'"],
+    ['export function probe(run, effect, exit, error, runtime) {'],
+    ['return ['],
+    ['Effect.promise(run).pipe(Effect.ignore),', promiseIgnore],
+    ['Effect.ignore(Effect.promise(run)),', promiseIgnore],
+    ['Effect.tryPromise(run).pipe(Effect.ignore),'],
+    ['Effect.promise(run).pipe(Effect.ignoreCause),'],
+    ['Effect.gen(function* () { try { yield* effect } finally { run() } }),', tryInGen],
+    ['Effect.fnUntraced(function* () { try { yield* effect } finally { run() } }),', tryInGen],
+    ["Effect.fn('probe')(function* () { try { yield* effect } finally { run() } }),", tryInGen],
+    ['Effect.gen(function* () { return yield* Effect.ensuring(effect, Effect.sync(run)) }),'],
+    ['String(exit.cause),', stringCause],
+    ['String(error.cause),'],
+    ['Effect.catchCause((cause) => Effect.succeed(String(cause))),', stringCause],
+    ['Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause))),'],
+    ['Effect.gen(function* () { return yield* Effect.runPromise(effect) }),', nestedRun],
+    ['Effect.tryPromise({ try: () => runtime.runPromiseExit(effect), catch: String }),', nestedRun],
+    ['Effect.gen(function* () { return yield* runtime.contextEffect(effect) }),'],
+    ['Effect.runPromise(effect),'],
+    [']'],
+    ['}'],
+  ]
+  expect(await lintDiagnostics('effect-probe.ts', examples)).toEqual(expectedLintErrors(examples))
 })

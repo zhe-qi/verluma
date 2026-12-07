@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import process from 'node:process'
+
 import { assert, describe, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
@@ -186,6 +189,24 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
       assert.strictEqual(principal?.dataScope, 'SELF_ONLY')
       assert.include(principal?.roles.map((r) => r.code) ?? [], 'member')
     }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('角色同时含有效与未知权限时拒绝加载整个主体', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: sql`ARRAY['dict:read', 'retired:permission']` })
+              .where(eq(roles.id, SEED_IDS.roleMember)),
+          )
+          const error = yield* Effect.flip(loadPrincipalFromDb(MEMBER_USER_ID))
+          assert.include(error, { code: 'INTERNAL_SERVER_ERROR', status: 500 })
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
   )
 
   it.effect('读取用户名，仅当归属部门未软删除时读取部门名', () =>
@@ -563,5 +584,127 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         )
         .pipe(Effect.provide(harness.dbLayer))
     },
+  )
+})
+
+const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
+
+describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
+  it.effect('跨连接提交角色撤权与部门移动时，正在读取的主体只看到同一版数据', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const userId = randomUUID()
+      const roleId = randomUUID()
+      const departmentId = randomUUID()
+      const childId = randomUUID()
+
+      yield* Effect.acquireUseRelease(
+        db.withTransaction(
+          Effect.gen(function* () {
+            yield* db.use((d) =>
+              d.insert(departments).values([
+                { id: departmentId, code: departmentId, name: '部门', ancestors: '/' },
+                {
+                  id: childId,
+                  code: childId,
+                  name: '子部门',
+                  parentId: departmentId,
+                  ancestors: `/${departmentId}`,
+                },
+              ]),
+            )
+            yield* db.use((d) =>
+              d.insert(users).values({
+                id: userId,
+                email: `${userId}@example.test`,
+                name: '快照测试',
+                departmentId,
+              }),
+            )
+            yield* db.use((d) =>
+              d.insert(roles).values({
+                id: roleId,
+                code: roleId,
+                name: '快照测试角色',
+                dataScope: 'DEPT_AND_CHILDREN',
+                permissions: ['dict:read'],
+              }),
+            )
+            yield* db.use((d) => d.insert(userRoles).values({ userId, roleId }))
+          }),
+        ),
+        () =>
+          Effect.gen(function* () {
+            const firstRead = yield* Deferred.make<void>()
+            const resume = yield* Deferred.make<void>()
+            let isFirst = true
+            const gatedDb = DbService.of({
+              ...db,
+              use: (query) =>
+                Effect.gen(function* () {
+                  const first = isFirst
+                  isFirst = false
+                  if (first) {
+                    const [settings] = yield* db.executeRows<{
+                      isolation: string
+                      read_only: string
+                    }>(
+                      sql`SELECT current_setting('transaction_isolation') AS isolation,
+                                 current_setting('transaction_read_only') AS read_only`,
+                    )
+                    assert.deepEqual(settings, { isolation: 'repeatable read', read_only: 'on' })
+                  }
+                  const rows = yield* db.use(query)
+                  if (first) {
+                    yield* Deferred.succeed(firstRead, undefined)
+                    yield* Deferred.await(resume)
+                  }
+                  return rows
+                }),
+            })
+            const loading = yield* Effect.forkChild(
+              loadPrincipalFromDb(userId).pipe(
+                Effect.provideService(DbService, gatedDb),
+                Effect.onExit(() => Deferred.succeed(firstRead, undefined)),
+              ),
+            )
+            yield* Deferred.await(firstRead)
+            yield* db.withTransaction(
+              Effect.gen(function* () {
+                yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, userId)))
+                yield* db.use((d) =>
+                  d
+                    .update(departments)
+                    .set({ ancestors: '/', parentId: null })
+                    .where(eq(departments.id, childId)),
+                )
+              }),
+            )
+            yield* Deferred.succeed(resume, undefined)
+
+            const initial = yield* Fiber.join(loading)
+            assert.deepEqual(
+              initial?.roles.map((role) => role.permissions),
+              [['dict:read']],
+            )
+            assert.sameMembers([...(initial?.subtreeDepartmentIds ?? [])], [departmentId, childId])
+            const fresh = yield* loadPrincipalFromDb(userId)
+            assert.deepEqual(fresh?.roles, [])
+            assert.equal(fresh?.dataScope, 'SELF_ONLY')
+          }),
+        () =>
+          db
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, userId)))
+                yield* db.use((d) => d.delete(users).where(eq(users.id, userId)))
+                yield* db.use((d) => d.delete(roles).where(eq(roles.id, roleId)))
+                yield* db.use((d) => d.delete(departments).where(eq(departments.id, childId)))
+                yield* db.use((d) => d.delete(departments).where(eq(departments.id, departmentId)))
+              }),
+            )
+            .pipe(Effect.orDie),
+      )
+    }).pipe(Effect.provide(DbService.layerPostgres(pgUrl!))),
   )
 })

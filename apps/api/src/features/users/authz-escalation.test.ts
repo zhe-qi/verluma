@@ -60,6 +60,14 @@ const DEPT_ENGINEERING_ID = '0195b4e2-0000-7000-8000-000000000002'
 const DEPT_OTHER_ID = '0195b4e2-0000-7000-8000-000000000001'
 const ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000101'
 const DEPT_MANAGER_ROLE_ID = '0195b4e2-0000-7000-8000-000000000102'
+const TEST_DEPT_ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000198'
+const DEPT_ADMIN_PERMISSIONS = [
+  'user:read',
+  'user:write',
+  'role:read',
+  'role:write',
+  'session:revoke',
+] as const
 const HIGHER_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000298'
 const JUNIOR_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000299'
 const SUPER_SESSION_ID = '0195b4e2-0000-7000-8000-000000000901'
@@ -99,9 +107,9 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       visibleDepartmentIds: [DEPT_ENGINEERING_ID],
       roles: [
         {
-          id: DEPT_MANAGER_ROLE_ID,
+          id: TEST_DEPT_ADMIN_ROLE_ID,
           code: 'dept_admin',
-          permissions: ['user:read', 'user:write', 'role:read', 'role:write', 'session:revoke'],
+          permissions: DEPT_ADMIN_PERMISSIONS,
         },
       ],
     }
@@ -157,7 +165,28 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     )
     return Effect.exit(
       harness
-        .runInRollbackTx(() => effect)
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            // 角色与部门范围断言使用真实数据库主体，测试授权只在当前回滚事务生效。
+            if (actor.id === MEMBER_ID) {
+              const db = yield* DbService
+              yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, MEMBER_ID)))
+              yield* db.use((d) =>
+                d.insert(roles).values({
+                  id: TEST_DEPT_ADMIN_ROLE_ID,
+                  code: 'dept_admin',
+                  name: '测试部门管理员',
+                  dataScope: actor.dataScope,
+                  permissions: [...DEPT_ADMIN_PERMISSIONS],
+                }),
+              )
+              yield* db.use((d) =>
+                d.insert(userRoles).values({ userId: MEMBER_ID, roleId: TEST_DEPT_ADMIN_ROLE_ID }),
+              )
+            }
+            return yield* effect
+          }),
+        )
         .pipe(
           Effect.provideService(CurrentRequestContext, makeContext(actor)),
           Effect.provideService(CurrentActor, actor),

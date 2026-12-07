@@ -1,14 +1,19 @@
+import { randomUUID } from 'node:crypto'
+
 import { assert, describe, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { type DbService } from '#infra/db.layer'
+import { DbService } from '#infra/db.layer'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { type UpdateRoleInput } from '@verluma/contract'
+import { userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { updateRoleRepo } from './repo.ts'
@@ -178,6 +183,65 @@ describe('内置角色的授权配置保护（PGlite）', () => {
     ),
   )
 
+  it.effect('角色写权限撤销后，旧主体不能修改权限或增删绑定', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const actorRole = yield* createRole({
+          code: 'stale_role_writer',
+          name: '待撤角色写权限',
+          status: 'active',
+          customDepartmentIds: [],
+          dataScope: 'ALL',
+          permissions: ['role:write'],
+        })
+        const target = yield* createRole({
+          code: 'stale_role_target',
+          name: '待验证角色',
+          status: 'active',
+          customDepartmentIds: [],
+          dataScope: 'SELF_ONLY',
+          permissions: [],
+        })
+        const existingId = randomUUID()
+        const candidateId = randomUUID()
+        yield* db.use((d) =>
+          d.insert(users).values(
+            [existingId, candidateId].map((id) => ({
+              id,
+              name: '测试角色成员',
+              email: `${id}@example.test`,
+            })),
+          ),
+        )
+        yield* assignRoleMembers({ id: target.id, userIds: [existingId] })
+        yield* assignRoleMembers({ id: actorRole.id, userIds: [SEED_IDS.userMember] })
+        const actor = yield* loadPrincipalFromDb(SEED_IDS.userMember)
+        assert.isNotNull(actor)
+        yield* updateRole({ id: actorRole.id, permissions: [] })
+
+        const writes = [
+          updateRole({ id: target.id, permissions: ['role:write'] }).pipe(Effect.asVoid),
+          assignRoleMembers({ id: target.id, userIds: [candidateId] }).pipe(Effect.asVoid),
+          removeRoleMembers({ id: target.id, userIds: [existingId] }).pipe(Effect.asVoid),
+        ]
+        for (const write of writes) {
+          const error = yield* Effect.flip(write.pipe(Effect.provideService(CurrentActor, actor!)))
+          assert.include(error, { code: 'FORBIDDEN', status: 403 })
+        }
+        assert.deepEqual(yield* getRoleById(target.id), target)
+        const bindings = yield* db.use((d) =>
+          d
+            .select({ userId: userRoles.userId })
+            .from(userRoles)
+            .where(eq(userRoles.roleId, target.id)),
+        )
+        assert.deepEqual(bindings, [{ userId: existingId }])
+      }),
+    ),
+  )
+
   it.effect('getRoleById 保持无锁读取，修改内置角色授权字段前不锁定角色成员', () =>
     runAs(
       superAdmin,
@@ -199,14 +263,10 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         assert.include(error, { code: 'IMMUTABLE_RESOURCE', status: 409 })
         const updateStatements = query.mock.calls.map(([sql]) => sql)
         assert.isNotEmpty(updateStatements)
-        assert.deepEqual(
-          updateStatements.filter((sql) => /\bfor\s+update\b/i.test(sql)),
-          [],
-        )
-        assert.deepEqual(
-          updateStatements.filter((sql) => /\buser_roles\b/i.test(sql)),
-          [],
-        )
+        const locks = query.mock.calls.filter(([sql]) => /\bfor\s+update\b/i.test(sql))
+        assert.lengthOf(locks, 1)
+        assert.match(locks[0]![0], /from "user"/i)
+        assert.deepEqual(locks[0]![1], [superAdmin.id])
       }).pipe(Effect.scoped),
     ),
   )
