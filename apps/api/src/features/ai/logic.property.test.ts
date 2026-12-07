@@ -11,7 +11,10 @@ import {
   AI_SYSTEM_PROMPT,
   AI_SNAPSHOT_PROJECTION_VERSION,
   currentToolCard,
-  LEGACY_PENDING_APPROVAL_NOTICE,
+  hasAuditProposalReadScope,
+  hasAuditReadPayloadScope,
+  messageExecutionIds,
+  replayMessage,
   buildRuntimeContextData,
   canAccessExecutionSnapshot,
   canonicalRedactFieldsString,
@@ -99,11 +102,7 @@ describe('AI 出站窗口不变量', () => {
               i < names.length - 2,
             ),
           )
-          const current = makeAiUserContext(
-            '当前请求',
-            { activeFilters: { secret: '删除此字段' } },
-            new Set(['secret']),
-          )
+          const current = makeAiUserContext('当前请求')
           const maxOutputTokens = 128
           const maxMessages = 17
           const result = buildModelContextWindow({
@@ -167,7 +166,7 @@ describe('AI 出站窗口不变量', () => {
 
   it('过大的当前请求被拒绝且待审批数据不挤占窗口', () => {
     const options = {
-      current: makeAiUserContext('追问', null, new Set()),
+      current: makeAiUserContext('追问'),
       history: [],
       contextWindowTokens: 1024,
       maxOutputTokens: 128,
@@ -180,7 +179,7 @@ describe('AI 出站窗口不变量', () => {
     expect(
       buildModelContextWindow({
         ...options,
-        current: makeAiUserContext(tooLarge, null, new Set()),
+        current: makeAiUserContext(tooLarge),
       }),
     ).toBeNull()
     const pending = Array.from({ length: 40 }, (_, i) => ({ id: i, content: tooLarge }))
@@ -442,12 +441,9 @@ describe('AI 数据投影与上下文', () => {
             },
           })
           expect(capped.bytes).toBeLessThan(12000)
-          const fields = new Set<string>()
-          const original = makeAiUserContext(text, { filter: '<' }, fields)
-          const current = makeAiUserContext(text, { filter: '<' }, fields, block)
-          expect(current.messages[0]?.content).toBe(
-            text + '\n' + block + '\n<page_context>\n{"filter":"\\u003c"}\n</page_context>',
-          )
+          const original = makeAiUserContext(text)
+          const current = makeAiUserContext(text, block)
+          expect(current.messages[0]?.content).toBe(text + '\n' + block)
           const options = {
             history: [],
             maxInputTokens: estimateAiTokens(original.messages[0]) + 24,
@@ -467,7 +463,7 @@ describe('AI 数据投影与上下文', () => {
     )
   })
 
-  it('写卡支持结构化提案和旧版待审批提示，三参数调用保持兼容', () => {
+  it('写卡仅支持结构化提案，三参数调用不附带旧版兼容提示', () => {
     fc.assert(
       fc.property(fc.uuid(), fc.uuid(), fc.string(), (id, conversationId, displayName) => {
         const execution = {
@@ -493,15 +489,78 @@ describe('AI 数据投影与上下文', () => {
           proposal,
           changeSummary,
         })
-        expect(
-          currentToolCard(execution, {}, null, {
-            legacyPendingNotice: LEGACY_PENDING_APPROVAL_NOTICE,
-          }),
-        ).toEqual({ ...card, legacyPendingNotice: '该审批单来自旧版本，请重新发起' })
         expect(card).not.toHaveProperty('proposal')
         expect(card).not.toHaveProperty('changeSummary')
+        expect(card).not.toHaveProperty('legacyPendingNotice')
       }),
     )
+  })
+
+  it('存储工具引用必须携带完整投影元数据，审计与回放拒绝裸引用和缺快照', () => {
+    const executionId = '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b50'
+    const baseMessage = {
+      id: '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b51',
+      sequence: 1,
+      role: 'assistant' as const,
+      departmentId: null,
+      sourceExecutionIds: [],
+      searchText: '测试',
+      pageContext: null,
+      modelId: 'default',
+      finishReason: 'stop' as const,
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+      traceId: 'trace-1',
+      createdAt: Temporal.Instant.from('2026-12-06T00:00:00Z'),
+    }
+    for (const part of [
+      { type: 'tool', executionId },
+      { type: 'dynamic-tool', executionId },
+    ]) {
+      expect(messageExecutionIds({ ...baseMessage, parts: [part] })).toEqual([])
+    }
+    const incompleteToolPart = { ...baseMessage, parts: [{ type: 'tool-queryUsers', executionId }] }
+    expect(messageExecutionIds(incompleteToolPart)).toEqual([])
+    expect(replayMessage(incompleteToolPart, new Map())).toMatchObject({
+      content: { visibility: 'hidden', notice: '历史业务数据已隐藏' },
+      toolCards: [{ visibility: 'hidden', notice: '历史业务数据已隐藏' }],
+    })
+    const validPart = {
+      type: 'tool-queryUsers',
+      executionId,
+      requiredReadPermission: 'user:read',
+      projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
+      projectionDigest: 'a'.repeat(64),
+    }
+    expect(messageExecutionIds({ ...baseMessage, parts: [validPart] })).toEqual([executionId])
+    const allowed = new Set<Permission>(['user:read'])
+    expect(
+      hasAuditReadPayloadScope(
+        { riskTier: 'read', scopeSnapshot: null, snapshotJson: null },
+        allowed,
+        { kind: 'ALL' },
+      ),
+    ).toBe(false)
+    expect(
+      hasAuditProposalReadScope(
+        {
+          proposalJson: {
+            version: 1,
+            kind: 'create',
+            actionLabel: '新建',
+            target: { resourceType: 'notice', parentResourceId: null, displayName: 'x' },
+            previewFields: [],
+          },
+          scopeSnapshot: { kind: 'ALL' },
+          riskTier: 'write',
+          snapshotJson: null,
+        },
+        allowed,
+        { kind: 'ALL' },
+        ['user:read'],
+      ),
+    ).toBe(false)
   })
 
   it('指标与导出任务需要各自完整的复合读权限', () => {

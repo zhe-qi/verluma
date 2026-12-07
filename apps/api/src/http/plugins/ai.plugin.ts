@@ -34,6 +34,7 @@ import {
   proposeAiWriteTool,
   recordAiFailedToolExecution,
   recordAiPageReadCredential,
+  verifyAiSessionActive,
   withCurrentAiAuthority,
   type AiDecision,
   type AiChatTurn,
@@ -48,6 +49,7 @@ import { appError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
 import type { AppRouterServices } from '#shared/router-context'
+import { SseHubService } from '#shared/sse-hub'
 import {
   AI_PAGE_READ_TOOL,
   AiChatRequestSchema,
@@ -204,6 +206,7 @@ interface StreamLifecycle {
   wide: WideEventCollector | undefined
   disconnected: AbortSignal
   emitDisconnected: () => Promise<void> | undefined
+  onStreamDone?: () => void
 }
 
 function streamTurn(
@@ -258,6 +261,8 @@ function streamTurn(
     let stepStart = performance.now()
     // 已开始与已回调 onStepEnd 的步数：中断或供应商错误时差值为未结算步，收尾需按估算补记。
     const stepSettlement = { started: 0, settled: 0 }
+    const stepReserves = new Map<number, number>()
+    let usageEstimated = false
     const elapsed = () => Math.max(0, Math.round(performance.now() - stepStart))
     function failStep(error: unknown, stage: BoundaryStage) {
       if (steps[stepIndex]?.outcome === 'failed') {
@@ -468,7 +473,6 @@ function streamTurn(
         prepareStep: async ({ stepNumber, responseMessages }) => {
           stepIndex = stepNumber
           stepStart = performance.now()
-          stepSettlement.started += 1
           try {
             await run(withCurrentAiAuthority(Effect.void), { signal })
             const followups = toolRounds(responseMessages, calls, recoverableErrors, pageSources)
@@ -486,6 +490,16 @@ function streamTurn(
             ) {
               throw appError('VALIDATION_ERROR')
             }
+            const reserved = await run(
+              turn.quota.reserveStep(
+                stepNumber,
+                window.windowStats.estInput,
+                turn.model.maxOutputTokens,
+              ),
+              { signal },
+            )
+            stepReserves.set(stepNumber, reserved)
+            stepSettlement.started += 1
             windowStats = window.windowStats
             for (const id of window.sourceIds) {
               resultSources.add(id)
@@ -536,6 +550,27 @@ function streamTurn(
                 : [],
             ),
           )
+          const hasInput =
+            typeof usage.inputTokens === 'number' &&
+            Number.isFinite(usage.inputTokens) &&
+            usage.inputTokens >= 0
+          const hasOutput =
+            typeof usage.outputTokens === 'number' &&
+            Number.isFinite(usage.outputTokens) &&
+            usage.outputTokens >= 0
+          const stepEstimated = !hasInput || !hasOutput
+          const reserved =
+            stepReserves.get(stepNumber) ??
+            tokenCount(windowStats.estInput) + tokenCount(turn.model.maxOutputTokens)
+          const stepInput = hasInput
+            ? tokenCount(usage.inputTokens)
+            : tokenCount(windowStats.estInput)
+          const stepOutput = hasOutput
+            ? tokenCount(usage.outputTokens)
+            : Math.max(0, reserved - stepInput)
+          if (stepEstimated) {
+            usageEstimated = true
+          }
           const hit = aiCacheReadUsage(usage) ?? usage.inputTokenDetails.cacheReadTokens
           if (stepNumber < env.AI_MAX_STEPS) {
             steps[stepNumber] = {
@@ -545,22 +580,25 @@ function streamTurn(
               tools: toolNames.slice(0, 6),
               ...(toolNames.length > 6 && { toolsTruncated: toolNames.length - 6 }),
               errs: errors.size,
-              in: usage.inputTokens ?? null,
-              out: usage.outputTokens ?? null,
+              in: hasInput ? stepInput : null,
               cacheIn: hit ?? null,
+              out: hasOutput ? stepOutput : null,
+              ...(stepEstimated && { estimated: true }),
               ms: elapsed(),
             }
           }
           stepSettlement.settled += 1
-          inputTokens += tokenCount(usage.inputTokens)
-          outputTokens += tokenCount(usage.outputTokens)
+          inputTokens += stepInput
+          outputTokens += stepOutput
+          const settledExit = await Effect.runPromiseExitWith(context)(
+            turn.quota.settleStep(stepNumber, stepInput + stepOutput),
+          )
+          if (Exit.isFailure(settledExit)) {
+            recordBoundary(wide, Cause.squash(settledExit.cause), 'prepare')
+          }
           // 多步工具调用会反复计入历史输入，上下文只取最后一步。
           contextUsedTokens =
-            reason === 'error' ||
-            usage.inputTokens === undefined ||
-            usage.outputTokens === undefined
-              ? undefined
-              : usage.inputTokens + usage.outputTokens
+            reason === 'error' || !hasInput || !hasOutput ? undefined : stepInput + stepOutput
           if (hit !== undefined) {
             cacheReadTokens = (cacheReadTokens ?? 0) + hit
           }
@@ -678,8 +716,17 @@ function streamTurn(
       const stored: AiJson[] = [...content, ...[...calls.values()].map(({ part }) => part)]
       if (stepSettlement.started > stepSettlement.settled) {
         // 中断或供应商错误不会回调 onStepEnd：按本轮预测输入与已流出内容保守补记，避免整步零计费。
-        inputTokens += tokenCount(windowStats.estInput)
-        outputTokens += estimateAiTokens(content)
+        const fallbackIn = tokenCount(windowStats.estInput)
+        const fallbackOut = estimateAiTokens(content)
+        inputTokens += fallbackIn
+        outputTokens += fallbackOut
+        usageEstimated = true
+        const settledExit = await Effect.runPromiseExitWith(context)(
+          turn.quota.settleStep(stepIndex, fallbackIn + fallbackOut),
+        )
+        if (Exit.isFailure(settledExit)) {
+          recordBoundary(wide, Cause.squash(settledExit.cause), 'prepare')
+        }
       }
       if (contextUsedTokens !== undefined && !report.failed && !signal.aborted) {
         stored.push({
@@ -703,6 +750,7 @@ function streamTurn(
             outputTokens,
           },
           cacheReadTokens,
+          usageEstimated,
         ),
       )
       // finishAiChat 先写入模型、终态及用量；受限的步骤明细必须最后追加。
@@ -767,6 +815,7 @@ function streamTurn(
         try {
           await executeTurn(writer)
         } finally {
+          lifecycle.onStreamDone?.()
           span.end()
           if (lifecycle.disconnected.aborted) {
             await lifecycle.emitDisconnected()
@@ -791,59 +840,70 @@ function streamDecision(
       return providerErrorMessage
     },
     execute: async ({ writer }) => {
-      const receiptExit = await run(withCurrentAiAuthority(aiDecisionReceipt(decision)), {
-        signal: disconnected,
-      })
-      const {
-        conversationId,
-        id: executionId,
-        toolName,
-        approvalStatus,
-        executionStatus,
-      } = decision.execution
-      if (Exit.isFailure(receiptExit)) {
-        recordBoundary(wide, Cause.squash(receiptExit.cause), 'prepare')
-      }
-      const receipt = Exit.isSuccess(receiptExit)
-        ? receiptExit.value
-        : {
-            conversationId,
-            executionId,
-            toolName,
-            approvalStatus,
-            executionStatus,
-            resultSummary: null,
-          }
-      writer.write({ type: 'data-execution', data: receipt, transient: true })
-      if (!decision.changed || disconnected.aborted) {
-        writer.write({ type: 'finish' })
-        return
-      }
-
-      const signal = AbortSignal.any([disconnected, AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS)])
-      const prepared = await run(
-        prepareAiContinuation(decision, receipt, modelOptions, env, signal),
-        {
-          signal,
-        },
-      )
-      if (Exit.isFailure(prepared)) {
-        recordBoundary(wide, Cause.squash(prepared.cause), 'prepare')
-        const error = prepared.cause.reasons.find((reason) => reason._tag === 'Fail')?.error
-        writer.write({
-          type: 'data-continuation',
-          data: {
-            message:
-              error?.code === 'VALIDATION_ERROR' || error?.code === 'CONFLICT'
-                ? error.message
-                : '审批已提交，模型续写失败',
-          },
-          transient: true,
+      let merged = false
+      try {
+        const receiptExit = await run(withCurrentAiAuthority(aiDecisionReceipt(decision)), {
+          signal: disconnected,
         })
-        writer.write({ type: 'finish' })
-        return
+        const {
+          conversationId,
+          id: executionId,
+          toolName,
+          approvalStatus,
+          executionStatus,
+        } = decision.execution
+        if (Exit.isFailure(receiptExit)) {
+          recordBoundary(wide, Cause.squash(receiptExit.cause), 'prepare')
+        }
+        const receipt = Exit.isSuccess(receiptExit)
+          ? receiptExit.value
+          : {
+              conversationId,
+              executionId,
+              toolName,
+              approvalStatus,
+              executionStatus,
+              resultSummary: null,
+            }
+        writer.write({ type: 'data-execution', data: receipt, transient: true })
+        if (!decision.changed || disconnected.aborted) {
+          writer.write({ type: 'finish' })
+          return
+        }
+
+        const signal = AbortSignal.any([
+          disconnected,
+          AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS),
+        ])
+        const prepared = await run(
+          prepareAiContinuation(decision, receipt, modelOptions, env, signal),
+          {
+            signal,
+          },
+        )
+        if (Exit.isFailure(prepared)) {
+          recordBoundary(wide, Cause.squash(prepared.cause), 'prepare')
+          const error = prepared.cause.reasons.find((reason) => reason._tag === 'Fail')?.error
+          writer.write({
+            type: 'data-continuation',
+            data: {
+              message:
+                error?.code === 'VALIDATION_ERROR' || error?.code === 'CONFLICT'
+                  ? error.message
+                  : '审批已提交，模型续写失败',
+            },
+            transient: true,
+          })
+          writer.write({ type: 'finish' })
+          return
+        }
+        merged = true
+        writer.merge(streamTurn(prepared.value, ai, signal, context, lifecycle, true))
+      } finally {
+        if (!merged) {
+          lifecycle.onStreamDone?.()
+        }
       }
-      writer.merge(streamTurn(prepared.value, ai, signal, context, lifecycle, true))
     },
   })
 }
@@ -959,11 +1019,49 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       const provided = await run(provideAiBrowserPage(input), { signal: disconnected.signal })
       return Exit.isFailure(provided) ? reject(provided) : reply.code(204).send()
     }
-    const lifecycle = {
+
+    const maybeSseHub = Context.getOption(context, SseHubService)
+    let unsubscribeSession: (() => void) | undefined
+    if (Option.isSome(maybeSseHub)) {
+      const unsub = maybeSseHub.value.subscribe(actor.id, () => undefined, {
+        sessionId: requestContext.sessionId,
+        onDisconnect: () => {
+          disconnected.abort(new DOMException('会话已撤销', 'AbortError'))
+        },
+        onRecheck: () => {
+          void Effect.runPromiseExitWith(context)(verifyAiSessionActive()).then((exit) => {
+            if (Exit.isFailure(exit) || !exit.value) {
+              disconnected.abort(new DOMException('会话已撤销', 'AbortError'))
+            }
+          })
+        },
+      })
+      if (!unsub) {
+        return sendHttpError(reply, {
+          code: 'RATE_LIMITED',
+          message: '实时会话监听数已达上限，请关闭多余连接后重试',
+          traceId,
+        })
+      }
+      unsubscribeSession = unsub
+    }
+    // 登记 Hub 订阅后立即回库复核会话存活，关闭“撤会话广播已发、订阅刚建立”的竞态窗口。
+    const sessionCheckExit = await run(verifyAiSessionActive(), { signal: disconnected.signal })
+    if (Exit.isFailure(sessionCheckExit)) {
+      unsubscribeSession?.()
+      return reject(sessionCheckExit)
+    }
+    if (!sessionCheckExit.value) {
+      unsubscribeSession?.()
+      return sendHttpError(reply, { code: 'UNAUTHORIZED', traceId })
+    }
+
+    const lifecycle: StreamLifecycle = {
       env: options.env,
       wide,
       disconnected: disconnected.signal,
       emitDisconnected: () => emitWideEventOnce(request, reply.statusCode),
+      onStreamDone: unsubscribeSession,
     }
     let stream: ReturnType<typeof streamTurn>
     if (input.trigger === 'submit-message') {
@@ -973,6 +1071,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       ])
       const prepared = await run(prepareAiChat(input, options.env, signal), { signal })
       if (Exit.isFailure(prepared)) {
+        unsubscribeSession?.()
         return reject(prepared)
       }
       reply.header('X-Ai-Conversation-Id', prepared.value.conversation.id)
@@ -980,6 +1079,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
     } else {
       const decision = await run(decideAiTool(input), { signal: disconnected.signal })
       if (Exit.isFailure(decision)) {
+        unsubscribeSession?.()
         return reject(decision)
       }
       reply.header('X-Ai-Conversation-Id', decision.value.conversation.id)

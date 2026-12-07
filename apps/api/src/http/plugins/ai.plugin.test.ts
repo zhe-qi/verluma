@@ -21,12 +21,13 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import {
   AI_SYSTEM_PROMPT,
+  HIDDEN_HISTORY,
   buildModelContextWindow,
   estimateAiTokens,
   makeAiUserContext,
 } from '#features/ai/logic'
 import { createTasks as createAiTasks } from '#features/ai/tasks'
-import { acquireAiStream } from '#infra/ai-quota'
+import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai-quota'
 import { AiService, createAiService, type AiServiceShape } from '#infra/ai.layer'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
@@ -36,7 +37,7 @@ import { EnvService, parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { buildOtelLayer } from '#infra/otel.layer'
-import { RedisService } from '#infra/redis.layer'
+import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { createAppRouters } from '#router'
@@ -50,6 +51,7 @@ import {
   type AiChatRequestSchema,
   type Permission,
 } from '@verluma/contract'
+import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
@@ -63,6 +65,7 @@ import {
   notices,
   params,
   roles,
+  sessions,
   users,
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -80,7 +83,155 @@ const { userMember, userSuperAdmin, deptRd, deptOps, roleMember } = SEED_IDS
 const nonVisibleUser = '哨兵-仅全局可读姓名'
 const personalName = '哨兵-本人名字'
 const personalEmail = 'ai-email-sentinel@example.test'
-const oldPage = '旧页面筛选哨兵'
+
+function createQuotaStubRedisLayer() {
+  return Layer.effect(
+    RedisService,
+    Effect.gen(function* () {
+      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const strings = new Map<string, string>()
+      const hashes = new Map<string, Map<string, string>>()
+      const sets = new Map<string, Set<string>>()
+      const zsets = new Map<string, Map<string, number>>()
+      const prune = (inflightKey: string, now: number) => {
+        const map = hashes.get(inflightKey)
+        if (!map) {
+          return 0
+        }
+        let sum = 0
+        for (const [field, val] of map.entries()) {
+          const match = /^(\d+):(\d+)$/.exec(val)
+          if (!match || Number(match[2]) <= now) {
+            map.delete(field)
+          } else {
+            sum += Number(match[1])
+          }
+        }
+        return sum
+      }
+      const client = {
+        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
+          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
+            const [
+              activeKey,
+              rateKey,
+              quotaKey,
+              inflightKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              pre,
+            ] = args as [string, string, string, string, number, number, number, string, number]
+            const now = Number(rawNow)
+            const ttl = Number(rawTtl)
+            const budget = Number(rawBudget)
+            const used = Number(strings.get(quotaKey) ?? '0')
+            if (budget > 0 && used + prune(inflightKey, now) + (Number(pre) || 0) > budget) {
+              return 86_400
+            }
+            const active = zsets.get(activeKey) ?? new Map<string, number>()
+            for (const [id, score] of active.entries()) {
+              if (score <= now) {
+                active.delete(id)
+              }
+            }
+            if (active.size >= 2) {
+              return 1
+            }
+            active.set(String(reqId), now + ttl)
+            zsets.set(activeKey, active)
+            const rate = zsets.get(rateKey) ?? new Map<string, number>()
+            rate.set(String(reqId), now)
+            zsets.set(rateKey, rate)
+            if (budget > 0 && Number(pre) > 0) {
+              const map = hashes.get(inflightKey) ?? new Map<string, string>()
+              map.set(`${reqId}:precheck`, `${Number(pre)}:${now + ttl}`)
+              hashes.set(inflightKey, map)
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
+            const [
+              quotaKey,
+              inflightKey,
+              settledKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              stepId,
+              res,
+            ] = args as [string, string, string, number, number, number, string, string, number]
+            const now = Number(rawNow)
+            const budget = Number(rawBudget)
+            if (sets.get(settledKey)?.has(String(stepId))) {
+              return 0
+            }
+            const map = hashes.get(inflightKey) ?? new Map<string, string>()
+            map.delete(`${reqId}:precheck`)
+            hashes.set(inflightKey, map)
+            if (budget > 0) {
+              const used = Number(strings.get(quotaKey) ?? '0')
+              if (used + prune(inflightKey, now) + (Number(res) || 0) > budget) {
+                return 86_400
+              }
+              if (Number(res) > 0) {
+                map.set(String(stepId), `${Number(res)}:${now + Number(rawTtl)}`)
+              }
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
+            const [quotaKey, inflightKey, settledKey, stepId, actual, reqId] = args as [
+              string,
+              string,
+              string,
+              string,
+              number,
+              string,
+            ]
+            const settled = sets.get(settledKey) ?? new Set<string>()
+            if (settled.has(String(stepId))) {
+              return 0
+            }
+            hashes.get(inflightKey)?.delete(String(stepId))
+            hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
+            if (Number(actual) > 0) {
+              strings.set(quotaKey, String(Number(strings.get(quotaKey) ?? '0') + Number(actual)))
+            }
+            settled.add(String(stepId))
+            sets.set(settledKey, settled)
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
+            const [activeKey, inflightKey, reqId] = args as [string, string, string]
+            zsets.get(activeKey)?.delete(String(reqId))
+            const map = hashes.get(inflightKey)
+            if (map) {
+              for (const field of map.keys()) {
+                if (field.startsWith(`${reqId}:`)) {
+                  map.delete(field)
+                }
+              }
+            }
+            return 0
+          }
+          return 0
+        },
+      }
+      return {
+        ...base,
+        get: (key) => Effect.succeed(strings.get(key) ?? null),
+        set: (key, value) =>
+          Effect.sync(() => {
+            strings.set(key, value)
+          }),
+        rawClient: client as never,
+      } satisfies RedisServiceShape
+    }),
+  )
+}
 const sessionFrame = z.object({
   type: z.literal('data-session'),
   data: z.object({ conversationId: z.uuid(), title: z.string(), status: z.literal('active') }),
@@ -283,19 +434,50 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
             : query
         }),
     })
-    const redisLayer = RedisService.layerStub()
+    const redisLayer = createQuotaStubRedisLayer()
+    const memberSessionId = randomUUID()
+    const memberOtherSessionId = randomUUID()
+    const adminSessionId = randomUUID()
+    const sessionExpiry = instantToDate(Temporal.Instant.from('2099-01-01T00:00:00Z'))
+    await db.adapterDb.insert(sessions).values([
+      {
+        id: memberSessionId,
+        userId: userMember,
+        token: `tok-${memberSessionId}`,
+        expiresAt: sessionExpiry,
+      },
+      {
+        id: memberOtherSessionId,
+        userId: userMember,
+        token: `tok-${memberOtherSessionId}`,
+        expiresAt: sessionExpiry,
+      },
+      {
+        id: adminSessionId,
+        userId: userSuperAdmin,
+        token: `tok-${adminSessionId}`,
+        expiresAt: sessionExpiry,
+      },
+    ])
     const authLayer = AuthService.layerStub({
       sessionsByCookie: {
         'ai-member': {
           userId: userMember,
-          sessionId: 'member',
+          sessionId: memberSessionId,
+          name: '研发成员',
+          email: null,
+          expiresAt: '2099-01-01T00:00:00Z',
+        },
+        'ai-second-session': {
+          userId: userMember,
+          sessionId: memberOtherSessionId,
           name: '研发成员',
           email: null,
           expiresAt: '2099-01-01T00:00:00Z',
         },
         'ai-admin': {
           userId: userSuperAdmin,
-          sessionId: 'admin',
+          sessionId: adminSessionId,
           name: '超级管理员',
           email: null,
           expiresAt: '2099-01-01T00:00:00Z',
@@ -322,6 +504,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       ),
     )
     const context = await runtime.context()
+    const sseHub = Context.get(context, SseHubService)
     const app = await createHttpApp({
       env,
       health: Context.get(context, HealthRegistry),
@@ -342,18 +525,25 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       headers,
       visits,
       runtime,
+      sseHub,
+      memberSessionId,
+      memberOtherSessionId,
+      adminSessionId,
       chat: (
         payload: z.input<typeof AiChatRequestSchema>,
         requestHeaders: Record<string, string> = headers,
       ) => app.inject({ method: 'POST', url: '/api/ai/chat', headers: requestHeaders, payload }),
-      rpc: (method: string, json: unknown) =>
+      rpc: (method: string, json: unknown, requestHeaders: Record<string, string> = headers) =>
         app.inject({
           method: 'POST',
           url: '/api/rpc/admin/ai/' + method,
-          headers,
+          headers: requestHeaders,
           payload: { json },
         }),
       close: async () => {
+        await db.adapterDb
+          .delete(sessions)
+          .where(inArray(sessions.id, [memberSessionId, memberOtherSessionId, adminSessionId]))
         await app.close()
         await runtime.dispose()
       },
@@ -398,11 +588,6 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         api.chat({
           ...aiRequest(`/tool queryUsers ${JSON.stringify(input)}`),
           browserPageRead: true,
-          pageContext: {
-            pathname: '/system/users',
-            title: '用户管理',
-            activeFilters: { departmentId: deptHq },
-          },
         })
       const result = async (input: Record<string, unknown>) => {
         const response = await query(input)
@@ -467,14 +652,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       AI_MODELS_JSON: JSON.stringify(models.filter(({ id }) => id === 'other')),
     })
     try {
-      const first = await api.chat({
-        ...aiRequest('查用户，旧问题哨兵'),
-        pageContext: {
-          pathname: '/users',
-          title: '用户',
-          activeFilters: { query: oldPage, pageSecret: '过滤哨兵' },
-        },
-      })
+      const first = await api.chat(aiRequest('查用户，旧问题哨兵'))
       expect(first.statusCode).toBe(200)
       const id = sessionFrame.parse(frames(first.body)[0]).data.conversationId
       expect(first.headers['x-ai-conversation-id']).toBe(id)
@@ -484,13 +662,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(first.body).toContain('tool-output-available')
       expect(first.body).toContain('admin@verluma.dev')
       expect(JSON.stringify(api.visits)).not.toContain('admin@verluma.dev')
-      expect(JSON.stringify(api.visits)).not.toContain('过滤哨兵')
-      expect(JSON.stringify(api.visits)).toContain(oldPage)
 
       const second = await api.chat(aiRequest('本轮追问', id, 'reasoning'))
       expect(sessionFrame.parse(frames(second.body)[0]).data.conversationId).toBe(id)
       expect(second.body).toContain('reasoning-delta')
-      expect(JSON.stringify(api.visits.at(-1))).not.toContain(oldPage)
       const db = await dbRuntime.runPromise(DbService)
       const rows = await db.adapterDb
         .select()
@@ -511,7 +686,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const fresh = await api.chat(aiRequest('全新提问', undefined, 'other'))
       expect(sessionFrame.parse(frames(fresh.body)[0]).data.conversationId).not.toBe(id)
       const out = JSON.stringify(api.visits.at(-1)?.payload.prompt)
-      for (const sentinel of [oldPage, '旧问题哨兵', 'queryUsers']) {
+      for (const sentinel of ['旧问题哨兵', 'queryUsers']) {
         expect(out).not.toContain(sentinel)
       }
       await setMember({ departmentId: deptOps })
@@ -926,7 +1101,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
-  it('切到小窗口时仅保留经核验的文本，超限旧审批保留重发提示', async () => {
+  it('切到小窗口时仅保留经核验的文本，残缺待审批单统一隐藏', async () => {
     await setScope('ALL', true, true, ['ai:mutate', 'user:write'])
     const api = await build()
     try {
@@ -973,15 +1148,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(JSON.stringify(outbound)).not.toContain(executions[0]!.id)
       const session = await api.rpc('getConversation', { id })
       expect(session.statusCode).toBe(200)
-      const cards = session.json().json.pendingApprovals as Array<{
-        executionId: string
-        legacyPendingNotice?: string
-      }>
-      expect(
-        cards.every((card) => card.legacyPendingNotice === '该审批单来自旧版本，请重新发起'),
-      ).toBe(true)
-      expect(cards.map(({ executionId }) => executionId).toSorted()).toEqual(
-        executions.map(({ id }) => id).toSorted(),
+      const cards = session.json().json.pendingApprovals as Array<unknown>
+      expect(cards).toHaveLength(executions.length)
+      expect(cards.every((card) => JSON.stringify(card) === JSON.stringify(HIDDEN_HISTORY))).toBe(
+        true,
       )
       expect((await api.chat(aiRequest('太长'.repeat(2000), id, 'small'))).statusCode).toBe(400)
       expect(api.visits.filter(({ id }) => id === 'small')).toHaveLength(1)
@@ -1310,9 +1480,46 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   it('按实际 Token 结算日额度，拒绝达到配额后的下一轮', async () => {
     await setScope('ALL')
     const historyQueries: string[] = []
+    let callStep = 0
     const api = await build(
-      { AI_DAILY_TOKEN_BUDGET: '88' },
+      { AI_DAILY_TOKEN_BUDGET: '16000' },
       {
+        doStream: (_id, call) => {
+          callStep += 1
+          const invoke =
+            callStep === 1 &&
+            call.tools?.some((t) => t.type === 'function' && t.name === 'queryUsers')
+          return providerStream([
+            { type: 'stream-start', warnings: [] },
+            ...(invoke
+              ? [
+                  {
+                    type: 'tool-call' as const,
+                    toolCallId: 'budget-tool',
+                    toolName: 'queryUsers',
+                    input: '{}',
+                  },
+                ]
+              : [
+                  { type: 'text-start' as const, id: 'a' },
+                  { type: 'text-delta' as const, id: 'a', delta: '完成' },
+                  { type: 'text-end' as const, id: 'a' },
+                ]),
+            {
+              type: 'finish',
+              finishReason: { unified: invoke ? 'tool-calls' : 'stop', raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: 6000,
+                  noCache: 6000,
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                },
+                outputTokens: { total: 100, text: 100, reasoning: undefined },
+              },
+            },
+          ])
+        },
         beforeQuery: (sql) =>
           Effect.sync(() => {
             if (sql.includes('from "ai_messages"') || sql.includes('from "ai_tool_executions"')) {
@@ -1324,6 +1531,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     try {
       const first = await api.chat(aiRequest('查用户'))
       expect(first.statusCode).toBe(200)
+      expect(api.visits[0]?.payload.maxOutputTokens).toBe(256)
       const id = sessionFrame.parse(frames(first.body)[0]).data.conversationId
       historyQueries.length = 0
       const next = await api.chat(aiRequest('达到预算后再试', id))
@@ -1333,10 +1541,264 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(historyQueries).toEqual([])
       await vi.waitFor(() =>
         expect(events.findLast((event) => event.fields.aiUsage)?.fields).toMatchObject({
-          aiUsage: { input: 64, output: 24, cacheRead: null },
+          aiUsage: { input: 12000, output: 200, cacheRead: null },
         }),
       )
     } finally {
+      await api.close()
+    }
+  })
+
+  it('缺失供应商 usage 时保守保留步预留并标记 estimated，步前检查阻断超额续步', async () => {
+    await setScope('ALL')
+    let stepCalls = 0
+    const api = await build(
+      { AI_DAILY_TOKEN_BUDGET: '9000' },
+      {
+        doStream: (_id, call) => {
+          stepCalls += 1
+          const invoke =
+            stepCalls === 1 &&
+            call.tools?.some((t) => t.type === 'function' && t.name === 'queryUsers')
+          return providerStream([
+            { type: 'stream-start', warnings: [] },
+            ...(invoke
+              ? [
+                  {
+                    type: 'tool-call' as const,
+                    toolCallId: 'missing-usage-tool',
+                    toolName: 'queryUsers',
+                    input: '{}',
+                  },
+                ]
+              : [
+                  { type: 'text-start' as const, id: 'a' },
+                  { type: 'text-delta' as const, id: 'a', delta: '完成' },
+                  { type: 'text-end' as const, id: 'a' },
+                ]),
+            {
+              type: 'finish',
+              finishReason: { unified: invoke ? 'tool-calls' : 'stop', raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: undefined,
+                  noCache: undefined,
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                },
+                outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+              },
+            },
+          ])
+        },
+      },
+    )
+    try {
+      const response = await api.chat(aiRequest('查用户'))
+      expect(response.statusCode).toBe(200)
+      // Step 0 缺失 usage 保守扣留 estInput + maxOutputTokens（> 3000），Step 1 步前检查 5000 预算不足被立即阻断，绝不再调用模型
+      expect(api.visits).toHaveLength(1)
+      expect(frames(response.body)).toContainEqual(expect.objectContaining({ type: 'error' }))
+      const id = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+      const db = await dbRuntime.runPromise(DbService)
+      const [assistant] = await db.adapterDb
+        .select()
+        .from(aiMessages)
+        .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
+      expect(assistant?.inputTokens ?? 0).toBeGreaterThan(0)
+      expect(assistant?.outputTokens ?? 0).toBe(256)
+      await vi.waitFor(() => {
+        const event = events.findLast((item) => item.fields.aiUsage)
+        expect(event?.fields).toMatchObject({
+          aiUsage: { estimated: true },
+          aiSteps: [
+            expect.objectContaining({ outcome: 'completed', in: null, out: null, estimated: true }),
+            expect.objectContaining({ outcome: 'failed', stage: 'prepare', code: 'RATE_LIMITED' }),
+          ],
+        })
+      })
+      const redis = await api.runtime.runPromise(RedisService)
+      const now = await api.runtime.runPromise(Clock.currentTimeMillis)
+      const day = Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)
+      const settled = Number(
+        await api.runtime.runPromise(redis.get(`ai:quota:${userMember}:${day}`)),
+      )
+      expect(settled).toBe((assistant?.inputTokens ?? 0) + (assistant?.outputTokens ?? 0))
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('单会话撤销实时停流并保住同账号其他会话，步骤前 DB 复核失效会话', async () => {
+    await setScope('ALL')
+    const marker = '单会话实时停流哨兵'
+    const api = await build(
+      {},
+      {
+        doStream: (_id, call) => {
+          const text = JSON.stringify(call.prompt)
+          if (text.includes('挂起流')) {
+            return Promise.resolve({
+              stream: new ReadableStream<ProviderChunk>({
+                start(controller) {
+                  controller.enqueue({ type: 'stream-start', warnings: [] })
+                  controller.enqueue({ type: 'text-start', id: 'answer' })
+                  controller.enqueue({ type: 'text-delta', id: 'answer', delta: marker })
+                },
+              }),
+            })
+          }
+          return providerStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'answer' },
+            { type: 'text-delta', id: 'answer', delta: '另一会话仍可用' },
+            { type: 'text-end', id: 'answer' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: 10,
+                  noCache: 10,
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                },
+                outputTokens: { total: 5, text: 5, reasoning: undefined },
+              },
+            },
+          ])
+        },
+      },
+    )
+    const db = await dbRuntime.runPromise(DbService)
+    try {
+      const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+      const response = await fetch(address + '/api/ai/chat', {
+        method: 'POST',
+        headers: { ...api.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(aiRequest('挂起流')),
+      })
+      expect(response.status).toBe(200)
+      const convId = response.headers.get('X-Ai-Conversation-Id')!
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let received = ''
+      while (!received.includes(marker)) {
+        const chunk = await reader.read()
+        if (chunk.done) {
+          break
+        }
+        received += chunk.value
+      }
+      expect(received).toContain(marker)
+
+      // 撤销单条会话：删 DB 会话并广播 disconnectSession，不触及同用户的 memberOtherSessionId
+      await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+      await api.runtime.runPromise(api.sseHub.disconnectSession(api.memberSessionId))
+      for (;;) {
+        const chunk = await reader.read()
+        if (chunk.done) {
+          break
+        }
+        received += chunk.value
+      }
+      expect(received).toContain('"type":"abort"')
+      await vi.waitFor(async () => {
+        const rows = await db.adapterDb
+          .select()
+          .from(aiMessages)
+          .where(and(eq(aiMessages.conversationId, convId), eq(aiMessages.role, 'assistant')))
+        expect(rows[0]).toMatchObject({ finishReason: 'aborted' })
+      })
+
+      // 被撤销会话无法再发起新请求，但同用户的另一未撤销会话仍可正常对话
+      expect((await api.chat(aiRequest('已撤销会话'))).statusCode).toBe(401)
+      const otherResponse = await api.chat(aiRequest('其他会话正常', undefined, 'small'), {
+        ...api.headers,
+        cookie: 'better-auth.session_token=ai-second-session',
+      })
+      expect(otherResponse.statusCode).toBe(200)
+      expect(otherResponse.body).toContain('另一会话仍可用')
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('工具前与模型下一步前会话失效时立即拒绝继续', async () => {
+    await setScope('ALL')
+    const db = await dbRuntime.runPromise(DbService)
+    for (const boundary of ['beforeTool', 'beforeStep'] as const) {
+      let revoked = false
+      const api = await build(
+        {},
+        {
+          beforeTool: async () => {
+            if (boundary === 'beforeTool' && !revoked) {
+              revoked = true
+              await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+            }
+          },
+          beforeStep: async (step) => {
+            if (boundary === 'beforeStep' && step === 1 && !revoked) {
+              revoked = true
+              await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+            }
+          },
+        },
+      )
+      try {
+        const response = await api.chat(aiRequest('查用户'))
+        expect(response.statusCode).toBe(200)
+        expect(api.visits).toHaveLength(1)
+        expect(frames(response.body)).toContainEqual(expect.objectContaining({ type: 'error' }))
+        const convId = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+        const tools = await db.adapterDb
+          .select()
+          .from(aiToolExecutions)
+          .where(eq(aiToolExecutions.conversationId, convId))
+        expect(tools).toMatchObject([
+          { executionStatus: boundary === 'beforeTool' ? 'failed' : 'succeeded' },
+        ])
+      } finally {
+        await api.close()
+      }
+    }
+  })
+
+  it('HTTP 审计消息列表对欠权审计员隐藏派生正文、推理与 searchText', async () => {
+    await setScope('ALL')
+    const db = await dbRuntime.runPromise(DbService)
+    await db.adapterDb
+      .update(users)
+      .set({ name: nonVisibleUser })
+      .where(eq(users.id, userSuperAdmin))
+    const api = await build({ AI_REDACT_FIELDS: 'pageSecret' })
+    try {
+      const response = await api.chat(aiRequest('查用户', undefined, 'reasoning'))
+      expect(response.statusCode).toBe(200)
+      const convId = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+      const [assistant] = await db.adapterDb
+        .select()
+        .from(aiMessages)
+        .where(and(eq(aiMessages.conversationId, convId), eq(aiMessages.role, 'assistant')))
+      expect(assistant?.searchText).toContain(nonVisibleUser)
+
+      // 审计员在同部门拥有 ai:audit:read，但没有 user:read 来源读权
+      await db.adapterDb
+        .update(roles)
+        .set({ dataScope: 'DEPT_ONLY', permissions: ['ai:audit:read'] })
+        .where(eq(roles.id, roleMember))
+      const auditRes = await api.rpc('listAuditMessages', { id: convId })
+      expect(auditRes.statusCode).toBe(200)
+      expect(auditRes.json().json.items[0]).toMatchObject({
+        id: assistant!.id,
+        visibility: 'hidden',
+        notice: '历史业务数据已隐藏',
+      })
+      expect(auditRes.body).not.toContain(nonVisibleUser)
+      expect(auditRes.body).not.toContain('核对查询条件和可用工具')
+    } finally {
+      await db.adapterDb.update(users).set({ name: '系统超管' }).where(eq(users.id, userSuperAdmin))
+      await setScope('ALL')
       await api.close()
     }
   })
@@ -1386,9 +1848,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         Effect.gen(function* () {
           const first = yield* acquireAiStream(userMember, 1_000, 0)
           const second = yield* Effect.exit(acquireAiStream(userMember, 1_000, 0))
-          yield* first(0)
+          yield* first.release()
           if (Exit.isSuccess(second)) {
-            yield* second.value(0)
+            yield* second.value.release()
           }
           return second
         }),
@@ -1613,7 +2075,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   it('仅动态上下文使请求超出窗口时，普通请求不调用模型，已提交审批保留回执', async () => {
     await setScope('ALL', true, true, writePermissions)
     const text = '请简短说明以下审批结果。\n用户已确认，操作已完成：创建系统公告草稿。'
-    const staticCurrent = makeAiUserContext(text, null, new Set())
+    const staticCurrent = makeAiUserContext(text)
     const capacity =
       estimateAiTokens(AI_SYSTEM_PROMPT) +
       192 +
@@ -1930,7 +2392,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expect(decided.statusCode).toBe(409)
         expect(decided.json()).toMatchObject({
           code: 'CONFLICT',
-          message: '该审批单来自旧版本，请重新发起',
+          message: '审批提案快照缺失或已损坏，请重新发起',
         })
         const [row] = await db.adapterDb
           .select()
@@ -2257,7 +2719,34 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it('续写额度耗尽和真实连接丢失后仍重放成功终态', async () => {
     await setScope('ALL', true, true, writePermissions)
-    const quota = await build({ AI_DAILY_TOKEN_BUDGET: '44' })
+    const quota = await build(
+      { AI_DAILY_TOKEN_BUDGET: '25000' },
+      {
+        doStream: () =>
+          providerStream([
+            { type: 'stream-start', warnings: [] },
+            {
+              type: 'tool-call',
+              toolCallId: 'quota-write',
+              toolName: 'createNoticeDraft',
+              input: JSON.stringify({ title: '续写额度用尽', content: '等待人工审核的公告内容' }),
+            },
+            {
+              type: 'finish',
+              finishReason: { unified: 'tool-calls', raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: 24500,
+                  noCache: 24500,
+                  cacheRead: undefined,
+                  cacheWrite: undefined,
+                },
+                outputTokens: { total: 200, text: 200, reasoning: undefined },
+              },
+            },
+          ]),
+      },
+    )
     try {
       const card = approvalCard((await quota.chat(noticeProposal('续写额度用尽'))).body)
       const response = await quota.chat(approve(card))

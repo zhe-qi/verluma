@@ -79,27 +79,6 @@ describe('写提案预览', () => {
     ).toBeNull()
   })
 
-  it('旧版或未注册工具只回放原审批卡允许展示的字段和标签', () => {
-    const proposalJson = createPreview(
-      '添加字典项',
-      'dict_item',
-      id,
-      { label: '', value: '旧值' },
-      new Set(),
-      dictItemSpec,
-    )
-    expect(proposalJson.target.displayName).toBe('旧值')
-    const row = {
-      proposalJson,
-      snapshotJson: { cardArgs: { label: '隐藏标签', value: '冻结值', extra: { note: '隐藏' } } },
-    }
-    expect(publicProposal(row, new Set(['label', 'parentResourceId']), true)).toEqual({
-      ...proposalJson,
-      target: { resourceType: 'dict_item', parentResourceId: null, displayName: '添加字典项' },
-      previewFields: [{ field: 'value', label: '值', value: '冻结值' }],
-    })
-  })
-
   it('更新保留事务所需原值，同时对外裁剪目标、前置条件和差异', () => {
     const fields = new Set(['username', 'private'])
     const expectedValues = { status: 'active', private: '内部前值' }

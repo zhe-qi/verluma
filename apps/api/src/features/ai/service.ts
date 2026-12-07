@@ -24,16 +24,18 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { createRowAccessCheck, resolveDataScope } from '#shared/scope-plan'
+import { createRowAccessCheck, resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   ALL_PERMISSIONS,
   AI_PAGE_READ_TOOL,
   type AiExecutionSnapshot,
+  AiExecutionSnapshotSchema,
   type AiActionableToolError,
   AiActionableToolErrorSchema,
   type AiRouteContext,
   type AiChatRequestSchema,
+  AiScopeSnapshotSchema,
   AiWriteProposalSchema,
   AiRouteContextSchema,
   buildCursorPage,
@@ -50,9 +52,9 @@ import { CurrentWideEvent } from '@verluma/runtime'
 import {
   AI_APPROVAL_TRANSITIONS,
   AI_SNAPSHOT_PROJECTION_VERSION,
-  LEGACY_PENDING_APPROVAL_NOTICE,
   buildRuntimeContextData,
   canAccessExecutionSnapshot,
+  canShowAuditMessage,
   hasAuditProposalReadScope,
   hasAuditReadPayloadScope,
   projectReplayHistory,
@@ -84,12 +86,14 @@ import {
   deleteExpiredAiConversationsBatchRepo,
   findApprovalRepo,
   finishAiTurnRepo,
+  hasActiveSessionRepo,
   insertPendingApprovalRepo,
   insertToolExecutionRepo,
   lockActiveConversationRepo,
   startAiTurnRepo,
   startAiContinuationRepo,
   findConversationRepo,
+  listAuditExecutionClosureRepo,
   listAuditExecutionsRepo,
   listAuditLogLinksRepo,
   listAuditMessageExecutionsRepo,
@@ -161,10 +165,18 @@ const allowedActions = Effect.fnUntraced(function* (
   )
 })
 
-const replayExecutions = Effect.fnUntraced(function* (
+const replayExecutionEntries = Effect.fnUntraced(function* (
   entries: readonly ReplayEntry[],
   policy: { modelId: string; egressPolicyId: string },
-  requestedIds: readonly string[] = [],
+  requestedIds: readonly string[],
+  mode:
+    | { readonly kind: 'personal' }
+    | {
+        readonly kind: 'audit'
+        readonly allowed: ReadonlySet<Permission>
+        readonly scope: DataScopePlan
+        readonly canRead: (row: { departmentId: string | null; ownerId: string | null }) => boolean
+      },
   turnEnv?: AppEnv,
 ) {
   const actor = yield* CurrentActor
@@ -175,7 +187,10 @@ const replayExecutions = Effect.fnUntraced(function* (
     entry.execution.riskTier === 'write' ? (entry.sourceExecutionIds ?? []) : []
   const missing = [...new Set(entries.flatMap(dependencies).filter((id) => !byId.has(id)))]
   if (conversationId && missing.length) {
-    const closure = yield* listReplayExecutionsRepo(conversationId, actor.id, missing, true)
+    const closure =
+      mode.kind === 'audit'
+        ? yield* listAuditExecutionClosureRepo(conversationId, missing)
+        : yield* listReplayExecutionsRepo(conversationId, actor.id, missing, true)
     for (const entry of closure) {
       byId.set(entry.execution.id, entry)
     }
@@ -196,40 +211,45 @@ const replayExecutions = Effect.fnUntraced(function* (
   const configuredPolicy = env.aiModels.find((model) => model.id === policy.modelId)?.egressPolicyId
   const fields = new Set(env.aiRedactFields)
   const currentRedactFieldsHash = redactHash(fields)
-  const currentScope = toScopeSnapshot(resolveDataScope(actor))
-  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
-  const now = yield* currentInstant
+  const currentScope =
+    mode.kind === 'audit' ? toScopeSnapshot(mode.scope) : toScopeSnapshot(resolveDataScope(actor))
+  const allowed =
+    mode.kind === 'audit' ? mode.allowed : yield* allowedActions(actor, ALL_PERMISSIONS)
+  const visibleTargets = new Map<string, ReadonlySet<string>>()
+  if (mode.kind === 'audit') {
+    const writeEntries = allEntries.flatMap(({ execution }) => {
+      if (
+        execution.riskTier !== 'write' ||
+        execution.proposalJson?.kind !== 'update' ||
+        !mode.canRead({ departmentId: execution.departmentId, ownerId: execution.actorId })
+      ) {
+        return []
+      }
+      const writeTool = registry.getWriteTool(execution.toolName)
+      return writeTool?.filterVisibleAuditTargetIds
+        ? [{ tool: writeTool, targetId: execution.proposalJson.target.resourceId }]
+        : []
+    })
+    for (const [tool, toolEntries] of Map.groupBy(writeEntries, ({ tool }) => tool)) {
+      const targetIds = [...new Set(toolEntries.map(({ targetId }) => targetId))]
+      if (targetIds.length && tool.filterVisibleAuditTargetIds) {
+        visibleTargets.set(
+          tool.name,
+          yield* tool.filterVisibleAuditTargetIds(targetIds, mode.scope),
+        )
+      }
+    }
+  }
   const pending = new Map<string, { decision: AiReplayDecision; sources: string[] }>()
   for (const { execution, sourceExecutionIds, sourceMessageId } of allEntries) {
-    const write = execution.riskTier === 'write'
-    const writeTool = registry.getWriteTool(execution.toolName)
-    // 旧审批只公开取消入口，不将旧参数或未知来源传给模型。
-    if (write && writeTool && !execution.proposalJson && canClaimApproval(execution, now)) {
-      if (
-        execution.actorId === actor.id &&
-        execution.departmentId === actor.departmentId &&
-        execution.requiredPermission === writeTool.permission &&
-        (
-          [
-            'ai:use',
-            'ai:mutate',
-            writeTool.permission,
-            ...registry.writeToolReadPermissions(writeTool.name, execution.argsJson),
-          ] satisfies Permission[]
-        ).every((p) => allowed.has(p))
-      ) {
-        decisions.set(execution.id, {
-          card: currentToolCard(execution, null, null, {
-            legacyPendingNotice: LEGACY_PENDING_APPROVAL_NOTICE,
-            changeSummary: writeTool.description,
-          }),
-          requiresSourceProof: true,
-          sourceMatches: false,
-          model: null,
-        })
-      }
+    if (
+      mode.kind === 'audit' &&
+      !mode.canRead({ departmentId: execution.departmentId, ownerId: execution.actorId })
+    ) {
       continue
     }
+    const write = execution.riskTier === 'write'
+    const writeTool = write ? registry.getWriteTool(execution.toolName) : undefined
     const isCandidateSource =
       !write &&
       execution.executionStatus === 'failed' &&
@@ -243,9 +263,26 @@ const replayExecutions = Effect.fnUntraced(function* (
     ) {
       continue
     }
+    if (writeTool) {
+      const parsedProposal = AiWriteProposalSchema.safeParse(execution.proposalJson)
+      const readPermissions = registry.writeToolReadPermissions(writeTool.name, execution.argsJson)
+      const targetVisible =
+        mode.kind !== 'audit' ||
+        !parsedProposal.success ||
+        parsedProposal.data.kind !== 'update' ||
+        !writeTool.filterVisibleAuditTargetIds ||
+        visibleTargets.get(writeTool.name)?.has(parsedProposal.data.target.resourceId) === true
+      if (
+        !parsedProposal.success ||
+        !readPermissions.every((permission) => allowed.has(permission)) ||
+        !targetVisible
+      ) {
+        continue
+      }
+    }
     const gate = canAccessExecutionSnapshot({
-      actorId: actor.id,
-      actorDepartmentId: actor.departmentId,
+      actorId: mode.kind === 'audit' ? execution.actorId : actor.id,
+      actorDepartmentId: mode.kind === 'audit' ? execution.departmentId : actor.departmentId,
       executionActorId: execution.actorId,
       executionDepartmentId: execution.departmentId,
       currentScope,
@@ -274,8 +311,9 @@ const replayExecutions = Effect.fnUntraced(function* (
       continue
     }
     const proposal =
-      execution.proposalJson &&
-      publicProposal(execution, fields, !gate.proseAllowed, writeTool?.proposalSpec)
+      writeTool && execution.proposalJson
+        ? publicProposal(execution, fields, !gate.proseAllowed, writeTool.proposalSpec)
+        : null
     // 提案快照在发卡后不可变；终态回执由成功事务单独落库，受同一权限凭证保护。
     const cardResult =
       write && execution.executionStatus === 'succeeded'
@@ -316,6 +354,13 @@ const replayExecutions = Effect.fnUntraced(function* (
     replayStats.total - [...decisions.values()].filter((d) => d.sourceMatches).length
   return { decisions, replayStats, hiddenSources }
 })
+
+const replayExecutions = (
+  entries: readonly ReplayEntry[],
+  policy: { modelId: string; egressPolicyId: string },
+  requestedIds: readonly string[] = [],
+  turnEnv?: AppEnv,
+) => replayExecutionEntries(entries, policy, requestedIds, { kind: 'personal' }, turnEnv)
 
 function sourcesMatch(
   sourceIds: readonly string[] | null,
@@ -472,50 +517,58 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
   input: ListAiMessagesInput,
 ) {
   const actor = yield* CurrentActor
-  const conversation = yield* findConversationRepo(input.id, { scope: resolveDataScope(actor) })
+  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
+  if (!allowed.has('ai:audit:read')) {
+    return yield* appError('FORBIDDEN', { action: 'ai:audit:read' })
+  }
+  const scope = resolveDataScope(actor)
+  const conversation = yield* findConversationRepo(input.id, { scope })
   if (!conversation) {
     return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
   }
   const page = yield* messagePage(input)
-  const env = yield* currentAiEnv
-  const fields = new Set(env.aiRedactFields)
   const canRead = createRowAccessCheck(actor)
   const visible = page.items.filter(({ departmentId }) =>
     canRead({ departmentId, ownerId: conversation.userId }),
   )
   const visibleIds = new Set(visible.map(({ id }) => id))
   const ids = [...new Set(visible.flatMap(messageExecutionIds))]
-  const executions = yield* listAuditMessageExecutionsRepo(input.id, [...visibleIds], ids)
-  const visibleExecutions = executions.filter(({ departmentId, actorId }) =>
-    canRead({ departmentId, ownerId: actorId }),
-  )
-  const visibleExecutionIds = new Set(visibleExecutions.map(({ id }) => id))
-  const linkedIds = groupAuditLogIds(yield* listAuditLogLinksRepo([...visibleExecutionIds]))
-  const executionsByMessage = Map.groupBy(executions, ({ messageId }) => messageId)
+  const entries = yield* listAuditMessageExecutionsRepo(input.id, [...visibleIds], ids)
+  const { decisions } = yield* replayExecutionEntries(entries, conversation, ids, {
+    kind: 'audit',
+    allowed,
+    scope,
+    canRead,
+  })
+  const visibleExecutionIds = [...decisions.values()]
+    .filter((decision) => decision.sourceMatches)
+    .map((decision) => decision.card.executionId)
+  const linkedIds = groupAuditLogIds(yield* listAuditLogLinksRepo(visibleExecutionIds))
+  const executionsByMessage = Map.groupBy(entries, ({ execution }) => execution.messageId)
 
   return {
     ...page,
     items: page.items.map((message) => {
       const { id, sequence } = message
       const attached = executionsByMessage.get(id) ?? []
-      const executionIds = new Set([
-        ...messageExecutionIds(message),
-        ...attached.map((entry) => entry.id),
-      ])
       if (
         !visibleIds.has(id) ||
-        [...executionIds].some((executionId) => !visibleExecutionIds.has(executionId))
+        !canShowAuditMessage(
+          message,
+          attached.map(({ execution }) => execution),
+          decisions,
+          canRead,
+        )
       ) {
         return { id, sequence, ...HIDDEN_HISTORY }
       }
 
       const auditLogIds = [
-        ...new Set(attached.flatMap(({ id: executionId }) => linkedIds.get(executionId) ?? [])),
+        ...new Set(attached.flatMap(({ execution }) => linkedIds.get(execution.id) ?? [])),
       ]
       return {
         ...toAuditMessage(message),
-        // 历史流水的页面上下文未在写入时裁剪，读取时按当前策略重新脱敏。
-        pageContext: redactAiFields(message.pageContext, fields),
+        pageContext: null,
         visibility: 'visible' as const,
         auditLogIds,
       }
@@ -558,9 +611,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
   const readVisibleIds = new Set(
     rows
       .filter(
-        (row) =>
-          visibleIds.has(row.id) &&
-          hasAuditReadPayloadScope(row, allowed, currentScope, actor.isSuperAdmin),
+        (row) => visibleIds.has(row.id) && hasAuditReadPayloadScope(row, allowed, currentScope),
       )
       .map(({ id }) => id),
   )
@@ -667,14 +718,26 @@ function aiAuthority(user: AuthenticatedUser) {
   })
 }
 
+export const verifyAiSessionActive = Effect.fn('ai.verifySessionActive')(function* () {
+  const actor = yield* CurrentActor
+  const request = yield* CurrentRequestContext
+  if (!request?.sessionId) {
+    return false
+  }
+  return yield* hasActiveSessionRepo(request.sessionId, actor.id)
+})
+
 export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>) {
   return Effect.gen(function* () {
     const initial = yield* CurrentActor
     const request = yield* CurrentRequestContext
-    const user = yield* loadPrincipalFromDb(initial.id)
-    if (!request) {
-      return yield* appError('INTERNAL_SERVER_ERROR')
+    if (!request?.sessionId) {
+      return yield* appError('UNAUTHORIZED')
     }
+    if (!(yield* hasActiveSessionRepo(request.sessionId, initial.id))) {
+      return yield* appError('UNAUTHORIZED')
+    }
+    const user = yield* loadPrincipalFromDb(initial.id)
     if (user?.mustChangePassword) {
       return yield* appError('PASSWORD_CHANGE_REQUIRED')
     }
@@ -705,9 +768,9 @@ export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>)
 const acquirePreparedStream = (actorId: string, env: AppEnv, estimatedTokens: number) =>
   Effect.acquireRelease(
     acquireAiStream(actorId, env.AI_STREAM_TIMEOUT_MS, env.AI_DAILY_TOKEN_BUDGET, estimatedTokens),
-    (settleQuota, exit) =>
+    (quota, exit) =>
       Exit.isFailure(exit)
-        ? settleQuota(0).pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额')))
+        ? quota.release().pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额')))
         : Effect.void,
   )
 
@@ -756,7 +819,7 @@ const requireActiveConversation = Effect.fnUntraced(function* (id: string) {
 
 type TurnPage = Pick<
   Extract<ChatRequest, { trigger: 'submit-message' }>,
-  'routeContext' | 'pageContext' | 'browserPageRead'
+  'routeContext' | 'browserPageRead'
 >
 
 const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
@@ -767,11 +830,6 @@ const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
   const path = AiRouteContextSchema.safeParse(input.routeContext).data?.pathname
   const page = path ? registry.getPage(path) : undefined
   const sourcePathname = page && allowed.has(page.permission) ? page.pathname : null
-  const pageContext =
-    !input.routeContext && !input.browserPageRead
-      ? // 旧客户端的页面上下文同样落库，必须先按当前脱敏规则裁剪。
-        redactAiFields(JsonSchema.parse(input.pageContext ?? null), redactions)
-      : null
   const { block: runtimeContextBlock } = buildRuntimeContextData({
     nowIso: (yield* currentInstant).toString(),
     actor: { ...actor, roleCodes: actor.roles.map((role) => role.code) },
@@ -779,7 +837,7 @@ const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
     allowedPermissions: allowed,
     redactFields: redactions,
   })
-  return { allowed, redactions, sourcePathname, pageContext, runtimeContextBlock }
+  return { allowed, redactions, sourcePathname, runtimeContextBlock }
 })
 
 export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
@@ -805,14 +863,11 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     return yield* conflictChat('此模型需要新建对话')
   }
 
-  const { allowed, redactions, runtimeContextBlock, sourcePathname, pageContext } =
-    yield* turnContext(input, env)
-  const current = makeAiUserContext(
-    input.message.text,
-    pageContext,
-    redactions,
-    runtimeContextBlock,
+  const { allowed, redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(
+    input,
+    env,
   )
+  const current = makeAiUserContext(input.message.text, runtimeContextBlock)
   const registry = yield* AiCapabilityRegistry
   const definitions = model.supportsTools
     ? describeAiTools(registry, allowed, input.browserPageRead)
@@ -838,7 +893,11 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   if (signal.aborted) {
     return yield* Effect.interrupt
   }
-  const settleQuota = yield* acquirePreparedStream(actor.id, env, precheck.windowStats.estInput)
+  const quota = yield* acquirePreparedStream(
+    actor.id,
+    env,
+    precheck.windowStats.estInput + model.maxOutputTokens,
+  )
   const started = yield* Clock.currentTimeMillis
   const { history, replayStats, hiddenSources } = conversation
     ? yield* loadChatHistory(conversation.id, env, model)
@@ -854,14 +913,9 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     modelId: model.id,
     egressPolicyId: model.egressPolicyId,
     title: Array.from(input.message.text).slice(0, 40).join(''),
-    entryRoute:
-      sourcePathname ??
-      (!input.routeContext && !input.browserPageRead
-        ? (input.pageContext?.pathname ?? null)
-        : null),
+    entryRoute: sourcePathname,
     messageId: input.message.id,
     text: input.message.text,
-    pageContext,
     traceId: requestContext.traceId,
   })
   return {
@@ -878,7 +932,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     history,
     started,
     redactions,
-    settleQuota,
+    quota,
   }
 }, Effect.scoped)
 
@@ -1119,9 +1173,10 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
 })
 
 export const finishAiChat = Effect.fn('ai.finishChat')(function* (
-  turn: Pick<AiChatTurn, 'assistantId' | 'conversation' | 'model' | 'started' | 'settleQuota'>,
+  turn: Pick<AiChatTurn, 'assistantId' | 'conversation' | 'model' | 'started' | 'quota'>,
   result: Omit<TurnResult, 'latencyMs'>,
   cacheReadTokens: number | undefined,
+  usageEstimated = false,
 ) {
   const wide = yield* CurrentWideEvent
   const end = yield* Clock.currentTimeMillis
@@ -1133,14 +1188,13 @@ export const finishAiChat = Effect.fn('ai.finishChat')(function* (
       input: result.inputTokens,
       output: result.outputTokens,
       cacheRead: cacheReadTokens ?? null,
+      ...(usageEstimated && { estimated: true }),
     },
     aiLatencyMs: latencyMs,
   })
   yield* finishAiTurnRepo(turn.assistantId, turn.conversation.id, { ...result, latencyMs }).pipe(
     Effect.ensuring(
-      turn
-        .settleQuota(result.inputTokens + result.outputTokens)
-        .pipe(Effect.catch(() => Effect.logWarning('无法结算 AI 会话配额'))),
+      turn.quota.release().pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额'))),
     ),
   )
 }, Effect.uninterruptible)
@@ -1278,8 +1332,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
     }
     yield* authorizeApproval(entry.execution, !isCommittedApprovalReplay(entry.execution))
     if (canClaimApproval(entry.execution, yield* currentInstant)) {
-      if (entry.execution.proposalJson === null) {
-        return yield* conflictChat(LEGACY_PENDING_APPROVAL_NOTICE)
+      if (
+        !AiWriteProposalSchema.safeParse(entry.execution.proposalJson).success ||
+        !AiExecutionSnapshotSchema.safeParse(entry.execution.snapshotJson).success ||
+        !AiScopeSnapshotSchema.safeParse(entry.execution.scopeSnapshot).success
+      ) {
+        return yield* conflictChat('审批提案快照缺失或已损坏，请重新发起')
       }
       yield* requireApprovalSources(entry, conversation)
       checkedSources = entry.sourceExecutionIds
@@ -1342,8 +1400,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
             return yield* invalidChat('工具参数无效')
           }
           const frozen = AiWriteProposalSchema.safeParse(claimed.proposalJson).data
-          if (!frozen) {
-            return yield* conflictChat(LEGACY_PENDING_APPROVAL_NOTICE)
+          if (
+            !frozen ||
+            !AiExecutionSnapshotSchema.safeParse(claimed.snapshotJson).success ||
+            !AiScopeSnapshotSchema.safeParse(claimed.scopeSnapshot).success
+          ) {
+            return yield* conflictChat('审批提案快照缺失或已损坏，请重新发起')
           }
           const { decisions } = yield* replayExecutions([entry], conversation)
           if (!decisions.get(claimed.id)?.sourceMatches) {
@@ -1452,16 +1514,8 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
       : description
         ? `用户已确认，操作已完成：${description}。`
         : '用户已确认，操作已完成。'
-  const { redactions, runtimeContextBlock, sourcePathname, pageContext } = yield* turnContext(
-    options,
-    env,
-  )
-  const current = makeAiUserContext(
-    `请简短说明以下审批结果。\n${text}`,
-    pageContext,
-    redactions,
-    runtimeContextBlock,
-  )
+  const { redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(options, env)
+  const current = makeAiUserContext(`请简短说明以下审批结果。\n${text}`, runtimeContextBlock)
   const limits = {
     current: { ...current, sourceIds: description ? [receipt.executionId] : [] },
     hiddenSources,
@@ -1483,7 +1537,11 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
   if (signal.aborted) {
     return yield* Effect.interrupt
   }
-  const settleQuota = yield* acquirePreparedStream(actor.id, env, window.windowStats.estInput)
+  const quota = yield* acquirePreparedStream(
+    actor.id,
+    env,
+    window.windowStats.estInput + model.maxOutputTokens,
+  )
   const started = yield* Clock.currentTimeMillis
   const added = yield* startAiContinuationRepo(
     conversation.id,
@@ -1498,7 +1556,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     model,
     reasoningEffort,
     started,
-    settleQuota,
+    quota,
     limits,
     definitions: [],
     history,

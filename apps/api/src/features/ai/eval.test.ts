@@ -12,6 +12,7 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createHttpApp } from '#http/app'
+import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
@@ -20,7 +21,7 @@ import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
-import { RedisService } from '#infra/redis.layer'
+import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { SseHubService } from '#shared/sse-hub'
@@ -36,6 +37,7 @@ import {
   type AiChatRequestSchema,
   type Permission,
 } from '@verluma/contract'
+import { instantToDate } from '@verluma/db/columns'
 import {
   aiMessages,
   aiToolExecutionAuditLogs,
@@ -49,6 +51,7 @@ import {
   params,
   roleDepartments,
   roles,
+  sessions,
   userRoles,
   users,
 } from '@verluma/db/schema'
@@ -319,6 +322,128 @@ afterAll(async () => {
   await harness.close()
 })
 
+function createQuotaStubRedisLayer() {
+  return Layer.effect(
+    RedisService,
+    Effect.gen(function* () {
+      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const strings = new Map<string, string>()
+      const hashes = new Map<string, Map<string, string>>()
+      const sets = new Map<string, Set<string>>()
+      const zsets = new Map<string, Map<string, number>>()
+      const client = {
+        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
+          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
+            const [
+              activeKey,
+              rateKey,
+              quotaKey,
+              inflightKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              pre,
+            ] = args as [string, string, string, string, number, number, number, string, number]
+            const now = Number(rawNow)
+            const ttl = Number(rawTtl)
+            const budget = Number(rawBudget)
+            const active = zsets.get(activeKey) ?? new Map<string, number>()
+            for (const [id, score] of active.entries()) {
+              if (score <= now) {
+                active.delete(id)
+              }
+            }
+            if (budget > 0 && Number(strings.get(quotaKey) ?? '0') + (Number(pre) || 0) > budget) {
+              return 86_400
+            }
+            if (active.size >= 2) {
+              return 1
+            }
+            active.set(String(reqId), now + ttl)
+            zsets.set(activeKey, active)
+            const rate = zsets.get(rateKey) ?? new Map<string, number>()
+            rate.set(String(reqId), now)
+            zsets.set(rateKey, rate)
+            if (budget > 0 && Number(pre) > 0) {
+              const map = hashes.get(inflightKey) ?? new Map<string, string>()
+              map.set(`${reqId}:precheck`, `${Number(pre)}:${now + ttl}`)
+              hashes.set(inflightKey, map)
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
+            const [
+              quotaKey,
+              inflightKey,
+              settledKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              stepId,
+              res,
+            ] = args as [string, string, string, number, number, number, string, string, number]
+            if (sets.get(settledKey)?.has(String(stepId))) {
+              return 0
+            }
+            const map = hashes.get(inflightKey) ?? new Map<string, string>()
+            map.delete(`${reqId}:precheck`)
+            hashes.set(inflightKey, map)
+            if (Number(rawBudget) > 0) {
+              const used = Number(strings.get(quotaKey) ?? '0')
+              if (used + (Number(res) || 0) > Number(rawBudget)) {
+                return 86_400
+              }
+              if (Number(res) > 0) {
+                map.set(String(stepId), `${Number(res)}:${Number(rawNow) + Number(rawTtl)}`)
+              }
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
+            const [quotaKey, inflightKey, settledKey, stepId, actual, reqId] = args as [
+              string,
+              string,
+              string,
+              string,
+              number,
+              string,
+            ]
+            const settled = sets.get(settledKey) ?? new Set<string>()
+            if (settled.has(String(stepId))) {
+              return 0
+            }
+            hashes.get(inflightKey)?.delete(String(stepId))
+            hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
+            if (Number(actual) > 0) {
+              strings.set(quotaKey, String(Number(strings.get(quotaKey) ?? '0') + Number(actual)))
+            }
+            settled.add(String(stepId))
+            sets.set(settledKey, settled)
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
+            const [activeKey, inflightKey, reqId] = args as [string, string, string]
+            zsets.get(activeKey)?.delete(String(reqId))
+            const map = hashes.get(inflightKey)
+            if (map) {
+              for (const field of map.keys()) {
+                if (field.startsWith(`${reqId}:`)) {
+                  map.delete(field)
+                }
+              }
+            }
+            return 0
+          }
+          return 0
+        },
+      }
+      return { ...base, rawClient: client as never } satisfies RedisServiceShape
+    }),
+  )
+}
+
 async function build(
   options: { redact?: string; fixedNow?: Temporal.Instant; operatorId?: string } = {},
 ) {
@@ -342,7 +467,7 @@ async function build(
   const calls: ProviderCall[] = []
   const steps: ProviderStep[] = []
   const events: WideEventPayload[] = []
-  const redis = RedisService.layerStub()
+  const redis = createQuotaStubRedisLayer()
   const now = options.fixedNow
   const live = await dbRuntime.runPromise(Clock.Clock)
   const clock = now
@@ -356,11 +481,39 @@ async function build(
         sleep: (duration: Parameters<Clock.Clock['sleep']>[0]) => live.sleep(duration),
       }
     : live
+  const memberSessionId = randomUUID()
+  const operatorSessionId = randomUUID()
+  const adminSessionId = randomUUID()
+  const sessionExpiry = instantToDate(Temporal.Instant.from('2099-01-01T00:00:00Z'))
+  await db.insert(sessions).values([
+    {
+      id: memberSessionId,
+      userId: userMember,
+      token: `tok-${memberSessionId}`,
+      expiresAt: sessionExpiry,
+    },
+    ...(options.operatorId
+      ? [
+          {
+            id: operatorSessionId,
+            userId: options.operatorId,
+            token: `tok-${operatorSessionId}`,
+            expiresAt: sessionExpiry,
+          },
+        ]
+      : []),
+    {
+      id: adminSessionId,
+      userId: userSuperAdmin,
+      token: `tok-${adminSessionId}`,
+      expiresAt: sessionExpiry,
+    },
+  ])
   const auth = AuthService.layerStub({
     sessionsByCookie: {
       member: {
         userId: userMember,
-        sessionId: 'member',
+        sessionId: memberSessionId,
         name: '会话缓存名称',
         email: null,
         expiresAt: '2099-01-01T00:00:00Z',
@@ -368,7 +521,7 @@ async function build(
       ...(options.operatorId && {
         operator: {
           userId: options.operatorId,
-          sessionId: 'operator',
+          sessionId: operatorSessionId,
           name: '操作员缓存名称',
           email: null,
           expiresAt: '2099-01-01T00:00:00Z',
@@ -376,7 +529,7 @@ async function build(
       }),
       admin: {
         userId: userSuperAdmin,
-        sessionId: 'admin',
+        sessionId: adminSessionId,
         name: '管理员缓存名称',
         email: null,
         expiresAt: '2099-01-01T00:00:00Z',

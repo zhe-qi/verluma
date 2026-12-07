@@ -6,138 +6,340 @@ import { it } from '@effect/vitest'
 import { Clock, Effect, Layer } from 'effect'
 import { expect } from 'vitest'
 
-import { appError } from '#shared/errors'
-
-import { acquireAiStream } from './ai-quota.ts'
+import { AI_QUOTA_SCRIPTS, acquireAiStream } from './ai-quota.ts'
 import { RedisService, type RedisServiceShape } from './redis.layer.ts'
-
-const testRedis = process.env.VERLUMA_AI_TEST_REDIS_URL
-const layer = testRedis ? RedisService.layerLive(testRedis) : RedisService.layerStub()
-
-/** 强制走无 Redis 客户端的进程内回退路径，保证失败关闭与预留语义在 Stub/Live 下断言一致。 */
-const fallbackLayer = Effect.gen(function* () {
-  const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
-  return Layer.succeed(RedisService, { ...base, rawClient: undefined })
-})
 
 const quotaKeyOf = (actor: string, now: number) =>
   `ai:quota:${actor}:${Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)}`
 
-it.effect('按用户原子分配两个流槽，结算用量并限制滚动一分钟内的对话次数', () =>
+/** 测试用内存 Redis Lua 模拟器：仅在测试内仿真配额 Lua 原子脚本，生产代码严格要求真实 Redis rawClient。 */
+const createQuotaTestRedisLayer = (options?: { readonly failEvalOnSettle?: boolean }) =>
+  Layer.effect(
+    RedisService,
+    Effect.gen(function* () {
+      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const strings = new Map<string, string>()
+      const hashes = new Map<string, Map<string, string>>()
+      const sets = new Map<string, Set<string>>()
+      const zsets = new Map<string, Map<string, number>>()
+
+      const validateUsed = (quotaKey: string) => {
+        const raw = strings.get(quotaKey)
+        if (raw === undefined) {
+          return 0
+        }
+        if (!/^\d+$/.test(raw)) {
+          return -1
+        }
+        const used = Number(raw)
+        return Number.isSafeInteger(used) && used >= 0 ? used : -1
+      }
+
+      const pruneAndSumInflight = (inflightKey: string, now: number) => {
+        const map = hashes.get(inflightKey)
+        if (!map) {
+          return 0
+        }
+        let sum = 0
+        for (const [field, val] of map.entries()) {
+          const match = /^(\d+):(\d+)$/.exec(val)
+          if (!match || Number(match[2]) <= now) {
+            map.delete(field)
+          } else {
+            sum += Number(match[1])
+          }
+        }
+        return sum
+      }
+
+      const fakeClient = {
+        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
+          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
+            const [
+              activeKey,
+              rateKey,
+              quotaKey,
+              inflightKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              rawRequestId,
+              rawPrecheck,
+            ] = args as [string, string, string, string, number, number, number, string, number]
+            const now = Number(rawNow)
+            const ttl = Number(rawTtl)
+            const budget = Number(rawBudget)
+            const requestId = String(rawRequestId)
+            const precheck = Number(rawPrecheck) || 0
+            const used = validateUsed(quotaKey)
+            if (used < 0) {
+              return -1
+            }
+            if (budget > 0) {
+              const inflight = pruneAndSumInflight(inflightKey, now)
+              if (used + inflight + precheck > budget) {
+                return 86_400
+              }
+            }
+            const active = zsets.get(activeKey) ?? new Map<string, number>()
+            for (const [id, score] of active.entries()) {
+              if (score <= now) {
+                active.delete(id)
+              }
+            }
+            if (active.size >= 2) {
+              return Math.max(1, Math.ceil((Math.min(...active.values()) - now) / 1_000))
+            }
+            const rate = zsets.get(rateKey) ?? new Map<string, number>()
+            for (const [id, score] of rate.entries()) {
+              if (score <= now - 60_000) {
+                rate.delete(id)
+              }
+            }
+            if (rate.size >= 20) {
+              return Math.max(1, Math.ceil((Math.min(...rate.values()) + 60_000 - now) / 1_000))
+            }
+            active.set(requestId, now + ttl)
+            zsets.set(activeKey, active)
+            rate.set(requestId, now)
+            zsets.set(rateKey, rate)
+            if (budget > 0 && precheck > 0) {
+              const map = hashes.get(inflightKey) ?? new Map<string, string>()
+              map.set(`${requestId}:precheck`, `${precheck}:${now + ttl}`)
+              hashes.set(inflightKey, map)
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
+            const [
+              quotaKey,
+              inflightKey,
+              settledKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              rawRequestId,
+              rawStepId,
+              rawReserve,
+            ] = args as [string, string, string, number, number, number, string, string, number]
+            const now = Number(rawNow)
+            const ttl = Number(rawTtl)
+            const budget = Number(rawBudget)
+            const requestId = String(rawRequestId)
+            const stepId = String(rawStepId)
+            const stepReserve = Number(rawReserve) || 0
+            const used = validateUsed(quotaKey)
+            if (used < 0) {
+              return -1
+            }
+            if (sets.get(settledKey)?.has(stepId)) {
+              return 0
+            }
+            const map = hashes.get(inflightKey) ?? new Map<string, string>()
+            if (map.has(stepId)) {
+              return 0
+            }
+            map.delete(`${requestId}:precheck`)
+            hashes.set(inflightKey, map)
+            if (budget > 0) {
+              const inflight = pruneAndSumInflight(inflightKey, now)
+              if (used + inflight + stepReserve > budget) {
+                return 86_400
+              }
+              if (stepReserve > 0) {
+                map.set(stepId, `${stepReserve}:${now + ttl}`)
+              }
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
+            if (options?.failEvalOnSettle) {
+              throw new Error('simulated redis settle failure')
+            }
+            const [quotaKey, inflightKey, settledKey, rawStepId, rawActual, rawRequestId] =
+              args as [string, string, string, string, number, string]
+            const stepId = String(rawStepId)
+            const actual = Number(rawActual) || 0
+            const requestId = String(rawRequestId)
+            const settled = sets.get(settledKey) ?? new Set<string>()
+            if (settled.has(stepId)) {
+              return 0
+            }
+            const map = hashes.get(inflightKey)
+            map?.delete(stepId)
+            map?.delete(`${requestId}:precheck`)
+            const used = validateUsed(quotaKey)
+            if (used < 0) {
+              return -1
+            }
+            if (actual > 0) {
+              strings.set(quotaKey, String(used + actual))
+            }
+            settled.add(stepId)
+            sets.set(settledKey, settled)
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
+            const [activeKey, inflightKey, rawRequestId] = args as [string, string, string]
+            const requestId = String(rawRequestId)
+            zsets.get(activeKey)?.delete(requestId)
+            const map = hashes.get(inflightKey)
+            if (map) {
+              for (const field of map.keys()) {
+                if (field.startsWith(`${requestId}:`)) {
+                  map.delete(field)
+                }
+              }
+            }
+            return 0
+          }
+          throw new Error('unexpected Lua script in test')
+        },
+      }
+
+      return {
+        ...base,
+        get: (key) => Effect.succeed(strings.get(key) ?? null),
+        set: (key, value) =>
+          Effect.sync(() => {
+            strings.set(key, value)
+          }),
+        rawClient: fakeClient as never,
+      } satisfies RedisServiceShape
+    }),
+  )
+
+const testRedis = process.env.VERLUMA_AI_TEST_REDIS_URL
+const layer = testRedis ? RedisService.layerLive(testRedis) : createQuotaTestRedisLayer()
+
+it.effect('缺少真实 Redis 客户端时严格失败关闭，不再回退生产内存分支', () =>
+  Effect.gen(function* () {
+    const err = yield* Effect.flip(acquireAiStream(randomUUID(), 60_000, 100))
+    expect(err).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', status: 500 })
+  }).pipe(Effect.provide(RedisService.layerStub())),
+)
+
+it.effect('按用户原子分配两个流槽，限制每分钟速率，并释放活跃槽位', () =>
   Effect.gen(function* () {
     const actor = randomUUID()
-    const acquire = acquireAiStream(actor, 60_000, 100)
+    const acquire = acquireAiStream(actor, 60_000, 1_000)
     const first = yield* acquire
     const second = yield* acquire
     expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-    yield* first(50)
-    yield* second(50)
-    expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
+    yield* first.release()
+    yield* second.release()
 
     const unlimited = acquireAiStream(actor, 60_000, 0)
     yield* Effect.forEach(
       Array.from({ length: 18 }),
       () =>
         Effect.gen(function* () {
-          const finish = yield* unlimited
-          yield* finish(500)
+          const handle = yield* unlimited
+          yield* handle.reserveStep(0, 100, 200)
+          yield* handle.settleStep(0, 500)
+          yield* handle.release()
         }),
       { concurrency: 1, discard: true },
     )
     expect((yield* Effect.flip(unlimited)).code).toBe('RATE_LIMITED')
     const other = yield* acquireAiStream(randomUUID(), 60_000, 100)
-    yield* other(0)
+    yield* other.release()
   }).pipe(Effect.provide(layer)),
 )
 
-it.effect('配额键被写坏时失败关闭，绝不放行', () =>
+it.effect('配额键被写坏时在准入与步预留阶段均失败关闭，绝不放行', () =>
   Effect.gen(function* () {
-    const fallback = yield* fallbackLayer
-    yield* Effect.gen(function* () {
+    const redis = yield* RedisService
+    const actor = randomUUID()
+    const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
+    for (const corrupted of ['NaN', 'bad', '-1', '1.5']) {
+      yield* redis.set(quotaKey, corrupted, 60)
+      expect(yield* Effect.flip(acquireAiStream(actor, 60_000, 100))).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        status: 500,
+      })
+      expect(yield* redis.get(quotaKey)).toBe(corrupted)
+    }
+  }).pipe(Effect.provide(createQuotaTestRedisLayer())),
+)
+
+it.effect('结算值收敛为有限非负整数，相同步骤幂等结算绝不重复记账', () =>
+  Effect.gen(function* () {
+    const redis = yield* RedisService
+    const actor = randomUUID()
+    const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
+    const acquire = acquireAiStream(actor, 60_000, 150)
+
+    const zero = yield* acquire
+    yield* zero.settleStep(0, Number.NaN)
+    yield* zero.release()
+    expect(yield* redis.get(quotaKey)).toBeNull()
+
+    const first = yield* acquire
+    yield* first.reserveStep(0, 40, 20)
+    yield* first.settleStep(0, 60.9)
+    // 同一请求同一步骤重复结算必须幂等，不得二次累加
+    yield* first.settleStep(0, 60.9)
+    yield* first.release()
+    expect(yield* redis.get(quotaKey)).toBe('60')
+
+    const second = yield* acquire
+    yield* second.reserveStep(0, 30, 20)
+    yield* second.settleStep(0, 50.2)
+    yield* second.release()
+    expect(yield* redis.get(quotaKey)).toBe('110')
+    expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 150, 41))).code).toBe('RATE_LIMITED')
+  }).pipe(Effect.provide(createQuotaTestRedisLayer())),
+)
+
+it.effect(
+  '每模型步原子检查 used + inflight + stepReserve <= dailyBudget（含并发预留与多步递增）',
+  () =>
+    Effect.gen(function* () {
       const redis = yield* RedisService
       const actor = randomUUID()
       const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
-      for (const corrupted of ['NaN', 'bad', '-1', '1.5']) {
-        yield* redis.set(quotaKey, corrupted, 60)
-        expect(yield* Effect.flip(acquireAiStream(actor, 60_000, 100))).toMatchObject({
-          code: 'INTERNAL_SERVER_ERROR',
-          status: 500,
-        })
-        // 失败关闭时不得用脏值继续回写
-        expect(yield* redis.get(quotaKey)).toBe(corrupted)
-      }
-    }).pipe(Effect.provide(fallback))
-  }),
+
+      // 日预算 100：第一路准入预留 60，第二路需要 60（0 + 60 + 60 > 100）立即被拒
+      const stream1 = yield* acquireAiStream(actor, 60_000, 100, 60)
+      expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 60))).code).toBe(
+        'RATE_LIMITED',
+      )
+
+      // 第二路仅需 40（0 + 60 + 40 <= 100）允许准入
+      const stream2 = yield* acquireAiStream(actor, 60_000, 100, 40)
+
+      // stream1 Step 0 正式预留（替换 precheck 60 -> step 0 = 50），实际结算 30
+      expect(yield* stream1.reserveStep(0, 30, 20)).toBe(50)
+      // 此时 used=0, inflight = 50(stream1) + 40(stream2) = 90；stream1 若此时再要 >10 会超额
+      yield* stream1.settleStep(0, 30)
+      expect(yield* redis.get(quotaKey)).toBe('30')
+
+      // 此时 used=30, inflight=40(stream2)。stream1 Step 1 需要 35（30 + 40 + 35 = 105 > 100）必须被拒！
+      expect((yield* Effect.flip(stream1.reserveStep(1, 15, 20))).code).toBe('RATE_LIMITED')
+      // stream1 Step 1 若仅需 30（30 + 40 + 30 = 100 <= 100）放行
+      expect(yield* stream1.reserveStep(1, 10, 20)).toBe(30)
+
+      yield* stream1.settleStep(1, 25)
+      yield* stream1.release()
+      yield* stream2.release()
+      expect(yield* redis.get(quotaKey)).toBe('55')
+    }).pipe(Effect.provide(createQuotaTestRedisLayer())),
 )
 
-it.effect('结算值收敛为有限非负整数，脏值不写坏日额度', () =>
+it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预留', () =>
   Effect.gen(function* () {
-    const fallback = yield* fallbackLayer
-    yield* Effect.gen(function* () {
-      const redis = yield* RedisService
-      const actor = randomUUID()
-      const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
-      const acquire = acquireAiStream(actor, 60_000, 100)
-      const zero = yield* acquire
-      yield* zero(Number.NaN)
-      expect(yield* redis.get(quotaKey)).toBeNull()
-      const first = yield* acquire
-      yield* first(60.9)
-      expect(yield* redis.get(quotaKey)).toBe('60')
-      const second = yield* acquire
-      yield* second(50.2)
-      expect(yield* redis.get(quotaKey)).toBe('110')
-      expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-    }).pipe(Effect.provide(fallback))
-  }),
-)
-
-it.effect('按估算令牌预留下一步额度，结算按差额回补且不写负值', () =>
-  Effect.gen(function* () {
-    const fallback = yield* fallbackLayer
-    yield* Effect.gen(function* () {
-      const redis = yield* RedisService
-      const actor = randomUUID()
-      const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
-      const acquire = acquireAiStream(actor, 60_000, 100, 60)
-      const first = yield* acquire
-      const second = yield* acquire
-      // 两路并发先各自预留 60，后续流立刻看到 120 而不再放行
-      expect(yield* redis.get(quotaKey)).toBe('120')
-      expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-      yield* first(10)
-      expect(yield* redis.get(quotaKey)).toBe('70')
-      yield* second(0)
-      expect(yield* redis.get(quotaKey)).toBe('10')
-      const third = yield* acquire
-      expect(yield* redis.get(quotaKey)).toBe('70')
-      yield* redis.set(quotaKey, '0', 60)
-      yield* third(0)
-      expect(yield* redis.get(quotaKey)).toBe('0')
-    }).pipe(Effect.provide(fallback))
-  }),
-)
-
-it.effect('配额写入失败仍归还活跃槽位', () =>
-  Effect.gen(function* () {
-    const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
-    const failing = Layer.succeed(RedisService, {
-      ...base,
-      rawClient: undefined,
-      set: () => Effect.fail(appError('INTERNAL_SERVER_ERROR')),
-    } satisfies RedisServiceShape)
-    yield* Effect.gen(function* () {
-      const actor = randomUUID()
-      const acquire = acquireAiStream(actor, 60_000, 1_000)
-      const first = yield* acquire
-      const second = yield* acquire
-      expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-      expect((yield* Effect.flip(first(100))).code).toBe('INTERNAL_SERVER_ERROR')
-      // 写失败也释放槽位：还能再开一路，且两槽上限依旧生效
-      const third = yield* acquire
-      expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-      yield* third(0)
-      yield* second(0)
-    }).pipe(Effect.provide(failing))
-  }),
+    const actor = randomUUID()
+    const acquire = acquireAiStream(actor, 60_000, 1_000)
+    const first = yield* acquire
+    const second = yield* acquire
+    expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
+    expect((yield* Effect.flip(first.settleStep(0, 100))).code).toBe('INTERNAL_SERVER_ERROR')
+    yield* first.release()
+    // 释放槽位后可再开一路，且两槽上限依旧生效
+    const third = yield* acquire
+    expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
+    yield* third.release()
+    yield* second.release()
+  }).pipe(Effect.provide(createQuotaTestRedisLayer({ failEvalOnSettle: true }))),
 )

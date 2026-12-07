@@ -6,20 +6,23 @@ import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
-import type {
-  AiToolProjectionSourceSchema,
-  ListAiAuditConversationsInput,
-  ListAiAuditToolExecutionsInput,
-  ListAiConversationsInput,
-  ListAiMessagesInput,
-  RenameAiConversationInput,
+import {
+  UuidSchema,
+  type AiToolProjectionSourceSchema,
+  type ListAiAuditConversationsInput,
+  type ListAiAuditToolExecutionsInput,
+  type ListAiConversationsInput,
+  type ListAiMessagesInput,
+  type RenameAiConversationInput,
 } from '@verluma/contract'
+import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
   auditLogs,
+  sessions,
 } from '@verluma/db/schema'
 
 import { AI_APPROVAL_TRANSITIONS, type AiApprovalTrigger } from './logic.ts'
@@ -191,44 +194,72 @@ export const listPendingApprovalsRepo = Effect.fnUntraced(function* (
   )
 })
 
+function queryExecutionsWithSources(
+  conversationId: string,
+  executionIds: readonly string[],
+  options: { readonly actorId?: string; readonly includeSources: boolean },
+) {
+  return Effect.gen(function* () {
+    if (executionIds.length === 0) {
+      return []
+    }
+    const db = yield* DbService
+    const requested = inArray(aiToolExecutions.id, executionIds)
+    const actorFilter =
+      options.actorId !== undefined
+        ? sql` and ${aiToolExecutions.actorId} = ${options.actorId}`
+        : sql``
+    // UNION 对执行单 ID 去重并终止环；个人回放每一级都限制同会话、同操作者和触发消息。
+    const reachable = options.includeSources
+      ? sql`${aiToolExecutions.id} in (
+      with recursive sources(id) as (
+        select ${aiToolExecutions.id} from ${aiToolExecutions}
+        where ${requested} and ${aiToolExecutions.conversationId} = ${conversationId}${actorFilter}
+        union
+        select unnest(${aiMessages.sourceExecutionIds})
+        from sources join ${aiToolExecutions} on ${aiToolExecutions.id} = sources.id
+        join ${aiMessages} on ${assistantSource}
+        where ${aiToolExecutions.riskTier} = 'write' and ${aiToolExecutions.conversationId} = ${conversationId}${actorFilter}
+      ) select id from sources
+    )`
+      : requested
+    return yield* db.use((d) =>
+      d
+        .select(executionWithSource)
+        .from(aiToolExecutions)
+        .leftJoin(aiMessages, assistantSource)
+        .where(
+          and(
+            eq(aiToolExecutions.conversationId, conversationId),
+            options.actorId !== undefined
+              ? eq(aiToolExecutions.actorId, options.actorId)
+              : undefined,
+            reachable,
+          ),
+        ),
+    )
+  })
+}
+
 export const listReplayExecutionsRepo = Effect.fnUntraced(function* (
   conversationId: string,
   actorId: string,
   executionIds: readonly string[],
   includeSources = false,
 ) {
-  if (executionIds.length === 0) {
-    return []
-  }
-  const db = yield* DbService
-  const requested = inArray(aiToolExecutions.id, executionIds)
-  // UNION 对执行单 ID 去重并终止环。每一级都限制同会话、同操作者和触发消息。
-  const reachable = includeSources
-    ? sql`${aiToolExecutions.id} in (
-    with recursive sources(id) as (
-      select ${aiToolExecutions.id} from ${aiToolExecutions}
-      where ${requested} and ${aiToolExecutions.conversationId} = ${conversationId} and ${aiToolExecutions.actorId} = ${actorId}
-      union
-      select unnest(${aiMessages.sourceExecutionIds})
-      from sources join ${aiToolExecutions} on ${aiToolExecutions.id} = sources.id
-      join ${aiMessages} on ${assistantSource}
-      where ${aiToolExecutions.riskTier} = 'write' and ${aiToolExecutions.conversationId} = ${conversationId} and ${aiToolExecutions.actorId} = ${actorId}
-    ) select id from sources
-  )`
-    : requested
-  return yield* db.use((d) =>
-    d
-      .select(executionWithSource)
-      .from(aiToolExecutions)
-      .leftJoin(aiMessages, assistantSource)
-      .where(
-        and(
-          eq(aiToolExecutions.conversationId, conversationId),
-          eq(aiToolExecutions.actorId, actorId),
-          reachable,
-        ),
-      ),
-  )
+  return yield* queryExecutionsWithSources(conversationId, executionIds, {
+    actorId,
+    includeSources,
+  })
+})
+
+export const listAuditExecutionClosureRepo = Effect.fnUntraced(function* (
+  conversationId: string,
+  executionIds: readonly string[],
+) {
+  return yield* queryExecutionsWithSources(conversationId, executionIds, {
+    includeSources: true,
+  })
 })
 
 export const listAuditMessageExecutionsRepo = Effect.fnUntraced(function* (
@@ -242,13 +273,9 @@ export const listAuditMessageExecutionsRepo = Effect.fnUntraced(function* (
   const db = yield* DbService
   return yield* db.use((d) =>
     d
-      .select({
-        id: aiToolExecutions.id,
-        messageId: aiToolExecutions.messageId,
-        actorId: aiToolExecutions.actorId,
-        departmentId: aiToolExecutions.departmentId,
-      })
+      .select(executionWithSource)
       .from(aiToolExecutions)
+      .leftJoin(aiMessages, assistantSource)
       .where(
         and(
           eq(aiToolExecutions.conversationId, conversationId),
@@ -259,6 +286,31 @@ export const listAuditMessageExecutionsRepo = Effect.fnUntraced(function* (
         ),
       ),
   )
+})
+
+export const hasActiveSessionRepo = Effect.fnUntraced(function* (
+  sessionId: string,
+  userId: string,
+) {
+  if (!UuidSchema.safeParse(sessionId).success) {
+    return false
+  }
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const rows = yield* db.use((d) =>
+    d
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.userId, userId),
+          gt(sessions.expiresAt, instantToDate(now)),
+        ),
+      )
+      .limit(1),
+  )
+  return rows.length > 0
 })
 
 export const listAuditExecutionsRepo = Effect.fnUntraced(function* (
@@ -362,7 +414,6 @@ export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
   title: string
   messageId: string
   text: string
-  pageContext: typeof aiMessages.$inferInsert.pageContext
   traceId: string
 }) {
   const db = yield* DbService
@@ -426,7 +477,6 @@ export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
               sequence: conversation.messageCount - 1,
               parts: [{ type: 'text', text: input.text }],
               searchText: input.text,
-              pageContext: input.pageContext,
             },
             {
               ...common,

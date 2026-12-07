@@ -15,6 +15,7 @@ import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/service'
 import { resolveSemanticDepartmentForAi } from '#features/departments/service'
 import { resolveSemanticRoleForAi } from '#features/roles/service'
+import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -22,7 +23,7 @@ import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
-import { RedisService } from '#infra/redis.layer'
+import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import {
@@ -54,6 +55,7 @@ import {
   type AiExecutionSnapshot,
   type Permission,
 } from '@verluma/contract'
+import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
@@ -62,6 +64,7 @@ import {
   auditLogs,
   departments,
   roles,
+  sessions,
   userRoles,
   dictItems,
   params,
@@ -71,12 +74,7 @@ import {
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import {
-  AI_SNAPSHOT_PROJECTION_VERSION,
-  LEGACY_PENDING_APPROVAL_NOTICE,
-  HIDDEN_HISTORY,
-  buildModelContextWindow,
-} from './logic.ts'
+import { AI_SNAPSHOT_PROJECTION_VERSION, HIDDEN_HISTORY, buildModelContextWindow } from './logic.ts'
 import {
   digestAiModelProjection,
   decideAiTool,
@@ -206,18 +204,171 @@ function snapshot(overrides: Partial<AiExecutionSnapshot> = {}): AiExecutionSnap
   }
 }
 
-const authzLayer = AuthzService.layer.pipe(Layer.provide(RedisService.layerStub()))
-const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>
-  asActor(program, actor).pipe(
-    Effect.provideService(CurrentRequestContext, {
-      user: actor,
-      traceId: 'ai-integration',
-      authMode: 'cookie',
-      sessionId: null,
-      ipAddress: null,
-      userAgent: null,
+const createQuotaStubRedisLayer = () =>
+  Layer.effect(
+    RedisService,
+    Effect.gen(function* () {
+      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const strings = new Map<string, string>()
+      const hashes = new Map<string, Map<string, string>>()
+      const sets = new Map<string, Set<string>>()
+      const zsets = new Map<string, Map<string, number>>()
+      const prune = (inflightKey: string, now: number) => {
+        const map = hashes.get(inflightKey)
+        if (!map) {
+          return 0
+        }
+        let sum = 0
+        for (const [field, val] of map.entries()) {
+          const match = /^(\d+):(\d+)$/.exec(val)
+          if (!match || Number(match[2]) <= now) {
+            map.delete(field)
+          } else {
+            sum += Number(match[1])
+          }
+        }
+        return sum
+      }
+      const client = {
+        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
+          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
+            const [
+              activeKey,
+              rateKey,
+              quotaKey,
+              inflightKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              pre,
+            ] = args as [string, string, string, string, number, number, number, string, number]
+            const now = Number(rawNow)
+            const ttl = Number(rawTtl)
+            const budget = Number(rawBudget)
+            const used = Number(strings.get(quotaKey) ?? '0')
+            if (budget > 0 && used + prune(inflightKey, now) + (Number(pre) || 0) > budget) {
+              return 86_400
+            }
+            const active = zsets.get(activeKey) ?? new Map<string, number>()
+            for (const [id, score] of active.entries()) {
+              if (score <= now) {
+                active.delete(id)
+              }
+            }
+            if (active.size >= 2) {
+              return 1
+            }
+            const rate = zsets.get(rateKey) ?? new Map<string, number>()
+            active.set(String(reqId), now + ttl)
+            zsets.set(activeKey, active)
+            rate.set(String(reqId), now)
+            zsets.set(rateKey, rate)
+            if (budget > 0 && Number(pre) > 0) {
+              const map = hashes.get(inflightKey) ?? new Map<string, string>()
+              map.set(`${reqId}:precheck`, `${Number(pre)}:${now + ttl}`)
+              hashes.set(inflightKey, map)
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
+            const [
+              quotaKey,
+              inflightKey,
+              settledKey,
+              rawNow,
+              rawTtl,
+              rawBudget,
+              reqId,
+              stepId,
+              res,
+            ] = args as [string, string, string, number, number, number, string, string, number]
+            const now = Number(rawNow)
+            const budget = Number(rawBudget)
+            if (sets.get(settledKey)?.has(String(stepId))) {
+              return 0
+            }
+            const map = hashes.get(inflightKey) ?? new Map<string, string>()
+            map.delete(`${reqId}:precheck`)
+            hashes.set(inflightKey, map)
+            if (budget > 0) {
+              const used = Number(strings.get(quotaKey) ?? '0')
+              if (used + prune(inflightKey, now) + (Number(res) || 0) > budget) {
+                return 86_400
+              }
+              if (Number(res) > 0) {
+                map.set(String(stepId), `${Number(res)}:${now + Number(rawTtl)}`)
+              }
+            }
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
+            const [quotaKey, inflightKey, settledKey, stepId, actual, reqId] = args as [
+              string,
+              string,
+              string,
+              string,
+              number,
+              string,
+            ]
+            const settled = sets.get(settledKey) ?? new Set<string>()
+            if (settled.has(String(stepId))) {
+              return 0
+            }
+            hashes.get(inflightKey)?.delete(String(stepId))
+            hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
+            if (Number(actual) > 0) {
+              strings.set(quotaKey, String(Number(strings.get(quotaKey) ?? '0') + Number(actual)))
+            }
+            settled.add(String(stepId))
+            sets.set(settledKey, settled)
+            return 0
+          }
+          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
+            const [activeKey, inflightKey, reqId] = args as [string, string, string]
+            zsets.get(activeKey)?.delete(String(reqId))
+            const map = hashes.get(inflightKey)
+            if (map) {
+              for (const field of map.keys()) {
+                if (field.startsWith(`${reqId}:`)) {
+                  map.delete(field)
+                }
+              }
+            }
+            return 0
+          }
+          return 0
+        },
+      }
+      return { ...base, rawClient: client as never } satisfies RedisServiceShape
     }),
   )
+
+const authzLayer = AuthzService.layer.pipe(Layer.provide(RedisService.layerStub()))
+const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const sessionId = randomUUID()
+    const now = yield* currentInstant
+    yield* db.use((d) =>
+      d.insert(sessions).values({
+        id: sessionId,
+        userId: actor.id,
+        token: `tok-${sessionId}`,
+        expiresAt: instantToDate(now.add({ hours: 24 })),
+      }),
+    )
+    return yield* asActor(program, actor).pipe(
+      Effect.provideService(CurrentRequestContext, {
+        user: actor,
+        traceId: 'ai-integration',
+        authMode: 'cookie',
+        sessionId,
+        ipAddress: null,
+        userAgent: null,
+      }),
+    )
+  })
 
 const submit = (env: AppEnv, conversationId?: string) =>
   prepareAiChat(
@@ -227,7 +378,6 @@ const submit = (env: AppEnv, conversationId?: string) =>
       conversationId,
       routeContext: { pathname: '/system/users' },
       browserPageRead: true,
-      pageContext: { pathname: '/system/roles', title: '不应使用的旧页面标题' },
     },
     env,
     new AbortController().signal,
@@ -257,7 +407,7 @@ describe('AI 会话基础切片', () => {
     return Layer.mergeAll(
       harness.dbLayer,
       authzLayer,
-      RedisService.layerStub(),
+      createQuotaStubRedisLayer(),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
       hatchetLayer,
@@ -573,13 +723,31 @@ describe('AI 会话基础切片', () => {
             conversationId: id,
             messageId: old.id,
             toolCallId: 'old',
+            scopeSnapshot: { kind: 'ALL' },
+            snapshotJson: snapshot(),
           })
+          yield* db.use((d) =>
+            d
+              .update(aiMessages)
+              .set({
+                parts: [
+                  ...text('已生成的回答'),
+                  { type: 'reasoning', text: '敏感推理内容' },
+                  toolPart(oldExec.id),
+                ],
+                searchText: '已生成的回答 敏感检索内容',
+                sourceExecutionIds: [oldExec.id],
+              })
+              .where(eq(aiMessages.id, old.id)),
+          )
           const afterExec = yield* execution({
             conversationId: id,
             messageId: afterTransfer.id,
             departmentId: deptOps,
             toolCallId: 'after',
             toolName: '隐藏工具名',
+            scopeSnapshot: { kind: 'DEPT', departmentId: deptOps },
+            snapshotJson: snapshot(),
           })
           yield* message({
             conversationId: id,
@@ -632,12 +800,22 @@ describe('AI 会话基础切片', () => {
               { executionId: afterExec.id, auditLogId: newAuditId },
             ]),
           )
-          const auditor = {
+          const auditorNoBiz = {
             ...member,
             id: userSuperAdmin,
             dataScope: 'DEPT_ONLY',
             roles: [
               { id: roleMember, code: 'member', permissions: ['ai:audit:read'] as Permission[] },
+            ],
+          } as const
+          const auditor = {
+            ...auditorNoBiz,
+            roles: [
+              {
+                id: roleMember,
+                code: 'member',
+                permissions: ['ai:audit:read', 'user:read'] as Permission[],
+              },
             ],
           } as const
           const conversations = yield* asActor(
@@ -651,8 +829,54 @@ describe('AI 会话基础切片', () => {
           )
           expect(denied.status).toBe(404)
 
-          const audited = yield* asActor(listAuditMessages({ id, limit: 30 }), auditor)
+          // 欠权（缺少来源 user:read）或范围收窄（DEPT_ONLY 看 ALL 快照）的审计员必须隐藏派生消息正文、推理与 searchText
+          for (const restrictedAuditor of [auditorNoBiz, auditor]) {
+            const hiddenAudit = yield* asActor(
+              listAuditMessages({ id, limit: 30 }),
+              restrictedAuditor,
+            )
+            expect(ListAiAuditMessagesOutputSchema.parse(hiddenAudit).items).toEqual([
+              { id: afterTransfer.id, sequence: 3, ...HIDDEN_HISTORY },
+              { id: expect.any(String), sequence: 2, ...HIDDEN_HISTORY },
+              { id: old.id, sequence: 1, ...HIDDEN_HISTORY },
+            ])
+            expect(JSON.stringify(hiddenAudit)).not.toMatch(
+              /已生成的回答|敏感推理内容|敏感检索内容/,
+            )
+          }
+
+          const allAuditor = { ...auditor, dataScope: 'ALL' } as const
+          const audited = yield* asActor(listAuditMessages({ id, limit: 30 }), allAuditor)
           expect(ListAiAuditMessagesOutputSchema.parse(audited).items).toEqual([
+            expect.objectContaining({
+              id: afterTransfer.id,
+              sequence: 3,
+              visibility: 'visible',
+              auditLogIds: [newAuditId],
+              parts: text('调岗后内容'),
+            }),
+            expect.objectContaining({
+              sequence: 2,
+              visibility: 'visible',
+            }),
+            expect.objectContaining({
+              sequence: 1,
+              visibility: 'visible',
+              auditLogIds: [...oldCollector].sort(),
+            }),
+          ])
+          const deptReaderAuditor = { ...auditor, dataScope: 'DEPT_ONLY' } as const
+          yield* db.use((d) =>
+            d
+              .update(aiToolExecutions)
+              .set({ scopeSnapshot: { kind: 'DEPT', departmentId: deptRd } })
+              .where(eq(aiToolExecutions.id, oldExec.id)),
+          )
+          const deptAudited = yield* asActor(
+            listAuditMessages({ id, limit: 30 }),
+            deptReaderAuditor,
+          )
+          expect(ListAiAuditMessagesOutputSchema.parse(deptAudited).items).toEqual([
             { id: afterTransfer.id, sequence: 3, ...HIDDEN_HISTORY },
             expect.objectContaining({ sequence: 2, ...HIDDEN_HISTORY }),
             expect.objectContaining({
@@ -661,7 +885,18 @@ describe('AI 会话基础切片', () => {
               auditLogIds: [...oldCollector].sort(),
             }),
           ])
-          expect(JSON.stringify(audited)).not.toContain('跨部门间接引用')
+          expect(JSON.stringify(deptAudited)).not.toContain('跨部门间接引用')
+
+          // 策略脱敏收紧时，派生助手消息在审计视图同样统一隐藏
+          const tightenedAudited = yield* asActor(
+            listAuditMessages({ id, limit: 30 }),
+            allAuditor,
+          ).pipe(Effect.provideService(EnvService, { ...env, aiRedactFields: ['name'] }))
+          expect(tightenedAudited.items.find((item) => item.sequence === 1)).toEqual({
+            id: old.id,
+            sequence: 1,
+            ...HIDDEN_HISTORY,
+          })
 
           const executions = ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id })
           const details = yield* asActor(listAuditToolExecutions(executions), auditor)
@@ -770,11 +1005,10 @@ describe('AI 会话基础切片', () => {
             )
             expect(JSON.stringify(prepared.limits.current)).toContain('<runtime_context>')
             expect(prepared.replayStats).toMatchObject({ total: 2, hidden: 0 })
-            yield* prepared.settleQuota(0)
+            yield* prepared.quota.release()
           }
           expect(next.sourcePathname).toBe('/system/users')
           expect(next.runtimeContextBlock).toContain(admin.username)
-          expect(JSON.stringify(next.limits.current)).not.toContain('不应使用的旧页面标题')
           expect(
             query.mock.calls.filter(([q]) =>
               /(?:from|join) "(?:user|departments|user_roles|audit_logs|roles)"/i.test(q),
@@ -785,8 +1019,8 @@ describe('AI 会话基础切片', () => {
           ).toBeGreaterThan(0)
         }),
         admin,
-      ).pipe(Effect.scoped)
-    }).pipe(Effect.provide(services())),
+      )
+    }).pipe(Effect.scoped, Effect.provide(services())),
   )
 
   it.effect('成功读冻结四种投影和完整权限集合，缺失目标留下失败流水', () =>
@@ -976,66 +1210,63 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provideService(CurrentActor, member), Effect.provide(services())),
   )
 
-  it.effect('路由未经授权时省略页面，旧客户端降级条件与动态预算预检一致', () =>
+  it.effect('路由未经授权时省略页面，动态预算预检生效', () =>
     harness
       .runInRollbackTx(() =>
-        requestActor(
-          Effect.gen(function* () {
-            const message = { id: randomUUID(), text: '你好' }
-            const pageContext = { pathname: '/system/users', title: '旧客户端标题' }
-            const prepare = (
-              extra: Partial<
-                Extract<Parameters<typeof prepareAiChat>[0], { trigger: 'submit-message' }>
-              >,
-            ) =>
-              prepareAiChat(
-                {
-                  trigger: 'submit-message',
-                  message: { ...message, id: randomUUID() },
-                  pageContext,
-                  ...extra,
-                },
-                env,
-                new AbortController().signal,
-              )
-            const old = yield* prepare({})
-            expect(JSON.stringify(old.limits.current)).toContain('旧客户端标题')
-            yield* old.settleQuota(0)
-            const deep = yield* prepare({ browserPageRead: true })
-            expect(JSON.stringify(deep.limits.current)).not.toContain('旧客户端标题')
-            yield* deep.settleQuota(0)
-            const forbidden = yield* prepare({ routeContext: { pathname: '/system/roles' } })
-            expect(forbidden.sourcePathname).toBeNull()
-            expect(forbidden.runtimeContextBlock).not.toContain('/system/roles')
-            expect(JSON.stringify(forbidden.limits.current)).not.toContain('旧客户端标题')
-            yield* forbidden.settleQuota(0)
-            const minimal = {
-              ...forbidden.limits,
-              current: {
-                messages: [{ role: 'user' as const, content: message.text }],
-                sourceIds: [],
-              },
-              maxInputTokens: 100,
-              history: [],
-            }
-            expect(buildModelContextWindow(minimal)).not.toBeNull()
-            expect(
-              yield* Effect.flip(
+        Effect.scoped(
+          requestActor(
+            Effect.gen(function* () {
+              const message = { id: randomUUID(), text: '你好' }
+              const prepare = (
+                extra: Partial<
+                  Extract<Parameters<typeof prepareAiChat>[0], { trigger: 'submit-message' }>
+                >,
+              ) =>
                 prepareAiChat(
-                  { trigger: 'submit-message', message },
-                  { ...env, AI_CONTEXT_MAX_TOKENS: 100 },
+                  {
+                    trigger: 'submit-message',
+                    message: { ...message, id: randomUUID() },
+                    ...extra,
+                  },
+                  env,
                   new AbortController().signal,
+                )
+              const authorized = yield* prepare({ routeContext: { pathname: '/system/users' } })
+              expect(authorized.sourcePathname).toBe('/system/users')
+              expect(authorized.runtimeContextBlock).toContain('/system/users')
+              yield* authorized.quota.release()
+              const forbidden = yield* prepare({ routeContext: { pathname: '/system/roles' } })
+              expect(forbidden.sourcePathname).toBeNull()
+              expect(forbidden.runtimeContextBlock).not.toContain('/system/roles')
+              yield* forbidden.quota.release()
+              const minimal = {
+                ...forbidden.limits,
+                current: {
+                  messages: [{ role: 'user' as const, content: message.text }],
+                  sourceIds: [],
+                },
+                maxInputTokens: 100,
+                history: [],
+              }
+              expect(buildModelContextWindow(minimal)).not.toBeNull()
+              expect(
+                yield* Effect.flip(
+                  prepareAiChat(
+                    { trigger: 'submit-message', message },
+                    { ...env, AI_CONTEXT_MAX_TOKENS: 100 },
+                    new AbortController().signal,
+                  ),
                 ),
-              ),
-            ).toMatchObject({ code: 'VALIDATION_ERROR' })
-          }),
-          member,
+              ).toMatchObject({ code: 'VALIDATION_ERROR' })
+            }),
+            member,
+          ),
         ),
       )
       .pipe(Effect.provide(services())),
   )
 
-  it.effect('旧 pending 显示迁移提示，批准 409 且拒绝仍可取消；旧读记录隐藏', () =>
+  it.effect('缺失冻结提案或快照的审批单与旧读记录一律隐藏并拒绝确认', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -1049,8 +1280,8 @@ describe('AI 会话基础切片', () => {
               const card = yield* proposeAiWriteTool(
                 turn,
                 'createNoticeDraft',
-                { title: '旧单', content: '旧内容' },
-                'legacy',
+                { title: '残缺单', content: '内容' },
+                'missing-snapshot',
                 [],
               )
               yield* db.use((d) =>
@@ -1059,23 +1290,14 @@ describe('AI 会话基础切片', () => {
                   .set({ proposalJson: null, snapshotJson: null, scopeSnapshot: null })
                   .where(eq(aiToolExecutions.id, card.executionId)),
               )
-              expect((yield* getConversation(id)).pendingApprovals).toMatchObject([
-                { legacyPendingNotice: LEGACY_PENDING_APPROVAL_NOTICE },
-              ])
-              expect((yield* listMessages({ id, limit: 1 })).items[0]?.toolCards).toMatchObject([
-                { legacyPendingNotice: LEGACY_PENDING_APPROVAL_NOTICE },
+              expect((yield* getConversation(id)).pendingApprovals).toEqual([HIDDEN_HISTORY])
+              expect((yield* listMessages({ id, limit: 1 })).items[0]?.toolCards).toEqual([
+                HIDDEN_HISTORY,
               ])
               expect(yield* Effect.flip(approve(card, id))).toMatchObject({
                 status: 409,
-                message: LEGACY_PENDING_APPROVAL_NOTICE,
+                code: 'CONFLICT',
               })
-              expect(
-                (yield* decideAiTool({
-                  trigger: 'reject-tool',
-                  executionId: card.executionId,
-                  conversationId: id,
-                })).execution.executionStatus,
-              ).toBe('cancelled')
               const legacy = yield* execution({
                 conversationId: id,
                 messageId: turn.assistantId,
@@ -1515,10 +1737,15 @@ describe('AI 会话基础切片', () => {
               }),
             ]),
           )
-          // 旧流水缺少范围快照：非超管一律隐藏载荷。
-          expect(visible.items.find((item) => 'id' in item && item.id === legacy.id)).toMatchObject(
-            { argsJson: null, resultSummary: null },
-          )
+          // 缺少范围快照或执行快照的流水对包括超管在内的所有审计员一律隐藏载荷。
+          const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+          for (const viewer of [reader, admin]) {
+            const view = yield* asActor(listing, viewer)
+            expect(view.items.find((item) => 'id' in item && item.id === legacy.id)).toMatchObject({
+              argsJson: null,
+              resultSummary: null,
+            })
+          }
           const tightened = yield* asActor(listing, reader).pipe(
             Effect.provideService(EnvService, { ...env, aiRedactFields: ['name', 'username'] }),
           )

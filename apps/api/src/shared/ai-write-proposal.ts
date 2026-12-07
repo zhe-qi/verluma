@@ -114,7 +114,7 @@ export function publicProposal(
   execution: { proposalJson: unknown; snapshotJson: { cardArgs: Json } | null },
   fields: ReadonlySet<string>,
   policyChanged: boolean,
-  spec?: ProposalFormatSpec,
+  spec: ProposalFormatSpec,
 ): AiWriteProposal | null {
   const proposal = AiWriteProposalSchema.safeParse(execution.proposalJson).data
   if (!proposal) {
@@ -126,18 +126,14 @@ export function publicProposal(
   return match(proposal)
     .with({ kind: 'create' }, (p) => {
       const hideParent =
-        fields.has('parentResourceId') || spec?.parentResourceFields?.some((key) => fields.has(key))
+        fields.has('parentResourceId') || spec.parentResourceFields?.some((key) => fields.has(key))
       const preview = createPreview(
         p.actionLabel,
         p.target.resourceType,
         hideParent ? null : p.target.parentResourceId,
         args,
         fields,
-        spec ?? {
-          fieldLabels: Object.fromEntries(
-            p.previewFields.map(({ field, label }) => [field, label]),
-          ),
-        },
+        spec,
       )
       return {
         ...preview,
@@ -155,7 +151,7 @@ export function publicProposal(
         if (fields.has(change.field)) {
           return []
         }
-        if (policyChanged && spec?.nestedJsonFields?.includes(change.field)) {
+        if (policyChanged && spec.nestedJsonFields?.includes(change.field)) {
           // 重新裁剪冻结的嵌套差异，避免格式化字符串绕过字段规则。
           const clip = (value: string | null) =>
             value === null

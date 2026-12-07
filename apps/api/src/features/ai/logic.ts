@@ -21,8 +21,8 @@ import {
   AiMessageSchema,
   AiMessageTextPartSchema,
   AiStoredToolPartSchema,
+  AiWriteProposalSchema,
   decodeCursor,
-  isPermission,
   type AiToolCard,
   type Permission,
 } from '@verluma/contract'
@@ -73,7 +73,7 @@ type MessagePart = ReplayMessage['parts'][number]
 /** 判断冻结提案的业务读权及范围，调用方另行校验流水及提案目标的可见性。 */
 export function hasAuditProposalReadScope(
   row: {
-    proposalJson: AiWriteProposal | null
+    proposalJson: unknown
     scopeSnapshot: AiScopeSnapshot | null
     riskTier: string
     snapshotJson: unknown
@@ -82,65 +82,48 @@ export function hasAuditProposalReadScope(
   currentScope: AiScopeSnapshot,
   resolvedReadPermissions: readonly Permission[] | null,
 ) {
-  if (
-    !resolvedReadPermissions ||
-    !row.proposalJson ||
-    !row.scopeSnapshot ||
-    row.riskTier !== 'write'
-  ) {
+  if (!resolvedReadPermissions || row.riskTier !== 'write') {
     return false
   }
-  const captured = AiScopeSnapshotSchema.safeParse(row.scopeSnapshot).data
-  if (!captured) {
+  const proposal = AiWriteProposalSchema.safeParse(row.proposalJson)
+  const captured = AiScopeSnapshotSchema.safeParse(row.scopeSnapshot)
+  const snapshot = AiExecutionSnapshotSchema.safeParse(row.snapshotJson)
+  if (!proposal.success || !captured.success || !snapshot.success) {
     return false
   }
-  const snapshot = AiExecutionSnapshotSchema.safeParse(row.snapshotJson).data
-  if (row.snapshotJson && !snapshot) {
-    return false
-  }
-  const reads = snapshot?.requiredReadPermissions ?? resolvedReadPermissions
+  const reads = [...new Set([...snapshot.data.requiredReadPermissions, ...resolvedReadPermissions])]
   return (
     reads.every((permission) => allowed.has(permission)) &&
-    isScopeSubsumedBy(captured, currentScope)
+    isScopeSubsumedBy(captured.data, currentScope)
   )
 }
 
 /**
  * 判断审计员当前是否仍可读取只读工具的参数与结果：
- * 同时要求业务读权未被撤销、数据范围未收缩；旧流水缺少范围快照时仅超级管理员可读。
+ * 要求有效执行快照与范围快照均存在且未损坏，且业务读权未被撤销、数据范围未收缩。
  */
 export function hasAuditReadPayloadScope(
   row: {
     riskTier: string
-    requiredPermission: string
     scopeSnapshot: AiScopeSnapshot | null
     snapshotJson: unknown
   },
   allowed: ReadonlySet<Permission>,
   currentScope: AiScopeSnapshot,
-  isSuperAdmin: boolean,
 ) {
   if (row.riskTier !== 'read') {
     return false
   }
   const snapshot = AiExecutionSnapshotSchema.safeParse(row.snapshotJson)
-  if (row.snapshotJson && !snapshot.success) {
-    return false
-  }
-  const reads =
-    snapshot.success && snapshot.data.requiredReadPermissions.length > 0
-      ? snapshot.data.requiredReadPermissions
-      : isPermission(row.requiredPermission)
-        ? [row.requiredPermission]
-        : []
-  if (!reads.length || !reads.every((permission) => allowed.has(permission))) {
-    return false
-  }
   const captured = AiScopeSnapshotSchema.safeParse(row.scopeSnapshot)
-  return captured.success ? isScopeSubsumedBy(captured.data, currentScope) : isSuperAdmin
+  if (!snapshot.success || !captured.success) {
+    return false
+  }
+  return (
+    snapshot.data.requiredReadPermissions.every((permission) => allowed.has(permission)) &&
+    isScopeSubsumedBy(captured.data, currentScope)
+  )
 }
-
-export const LEGACY_PENDING_APPROVAL_NOTICE = '该审批单来自旧版本，请重新发起' as const
 
 export const AI_APPROVAL_TRANSITIONS = {
   'approve-tool': { approvalStatus: 'approved', executionStatus: 'running', terminal: 'succeeded' },
@@ -179,7 +162,7 @@ function isToolPart(part: MessagePart): boolean {
   if (part === null || typeof part !== 'object' || Array.isArray(part)) {
     return false
   }
-  return typeof part.type === 'string' && /^(?:tool(?:-.+)?|dynamic-tool)$/.test(part.type)
+  return typeof part.type === 'string' && /^tool-.+$/.test(part.type)
 }
 
 function toolReferences(parts: ReplayMessage['parts']) {
@@ -217,7 +200,7 @@ export function currentToolCard(
   execution: ReplayExecution,
   args: MessagePart,
   result: MessagePart,
-  options?: { proposal?: AiWriteProposal; legacyPendingNotice?: string; changeSummary?: string },
+  options?: { proposal?: AiWriteProposal; changeSummary?: string },
 ): Extract<AiToolCard, { visibility: 'current' }> {
   return {
     visibility: 'current',
@@ -232,7 +215,6 @@ export function currentToolCard(
     ...(execution.riskTier === 'write'
       ? {
           ...(options?.proposal && { proposal: options.proposal }),
-          ...(options?.legacyPendingNotice && { legacyPendingNotice: options.legacyPendingNotice }),
           conversationId: execution.conversationId,
           riskTier: execution.riskTier,
           ...(options?.changeSummary !== undefined && { changeSummary: options.changeSummary }),
@@ -295,6 +277,54 @@ export function replayMessage(
         }
       : HIDDEN_HISTORY
   return { ...toMessageMetadata(message), content, toolCards }
+}
+
+export function canShowAuditMessage(
+  message: ReplayMessage,
+  attached: readonly {
+    readonly id: string
+    readonly actorId: string
+    readonly departmentId: string | null
+    readonly riskTier: string
+    readonly approvalStatus: string
+    readonly executionStatus: string
+    readonly snapshotJson: unknown
+  }[],
+  decisions: ReadonlyMap<string, ReplayDecision>,
+  canRead: (row: { departmentId: string | null; ownerId: string | null }) => boolean,
+): boolean {
+  if (message.role === 'user') {
+    return attached.every((entry) =>
+      canRead({ departmentId: entry.departmentId, ownerId: entry.actorId }),
+    )
+  }
+  if (message.role !== 'assistant' || message.sourceExecutionIds === null) {
+    return false
+  }
+  const references = toolReferences(message.parts)
+  if (references.some((reference) => !reference.success)) {
+    return false
+  }
+  const referencedIds = new Set(messageExecutionIds(message))
+  for (const id of referencedIds) {
+    if (!decisions.get(id)?.sourceMatches) {
+      return false
+    }
+  }
+  for (const entry of attached) {
+    if (!canRead({ departmentId: entry.departmentId, ownerId: entry.actorId })) {
+      return false
+    }
+    const unreferencedFailedAttempt =
+      !referencedIds.has(entry.id) &&
+      (entry.executionStatus === 'failed' || entry.executionStatus === 'cancelled') &&
+      entry.approvalStatus === 'not_required' &&
+      entry.snapshotJson === null
+    if (!unreferencedFailedAttempt && !decisions.get(entry.id)?.sourceMatches) {
+      return false
+    }
+  }
+  return true
 }
 
 export function groupAuditLogIds(links: readonly { executionId: string; auditLogId: string }[]) {
@@ -410,6 +440,7 @@ export type AiStepSummary =
       readonly in: number | null
       readonly cacheIn: number | null
       readonly out: number | null
+      readonly estimated?: boolean
       readonly ms: number
     }
   | {
@@ -672,7 +703,7 @@ export function projectReplayHistory(
   return history.reverse()
 }
 
-function contextBlock(tag: 'runtime_context' | 'page_context', value: AiJson): string {
+function contextBlock(tag: 'runtime_context', value: AiJson): string {
   const escaped = JSON.stringify(value).replaceAll('<', '\\u003c')
   return `<${tag}>\n${escaped}\n</${tag}>`
 }
@@ -720,18 +751,7 @@ export function buildRuntimeContextData(input: {
   return { block, bytes: utf8.encode(block).length }
 }
 
-export function makeAiUserContext(
-  text: string,
-  pageContext: AiJson,
-  fields: ReadonlySet<string>,
-  runtimeContextBlock?: string,
-): AiContextGroup {
-  const page =
-    pageContext === null
-      ? undefined
-      : contextBlock('page_context', redactAiFields(pageContext, fields))
-  const content = [text, runtimeContextBlock, page]
-    .filter((value) => value !== undefined)
-    .join('\n')
+export function makeAiUserContext(text: string, runtimeContextBlock?: string): AiContextGroup {
+  const content = runtimeContextBlock !== undefined ? `${text}\n${runtimeContextBlock}` : text
   return { messages: [{ role: 'user', content }], sourceIds: [] }
 }

@@ -50,14 +50,6 @@ export const AiRouteContextSchema = z.strictObject({
 })
 export type AiRouteContext = z.infer<typeof AiRouteContextSchema>
 
-export const PageContextSchema = z.object({
-  pathname: z.string().max(256),
-  title: z.string().max(128),
-  selectedIds: z.array(UuidSchema).max(20).optional(),
-  activeFilters: z.record(z.string(), z.unknown()).optional(),
-})
-export type PageContext = z.infer<typeof PageContextSchema>
-
 export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
   z.object({
     trigger: z.literal('submit-message'),
@@ -68,7 +60,6 @@ export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
       text: z.string().trim().min(1).max(8000),
     }),
     routeContext: AiRouteContextSchema.optional(),
-    pageContext: PageContextSchema.optional(),
     browserPageRead: z.literal(true).optional(),
   }),
   z.object({
@@ -234,13 +225,8 @@ export const AiToolProjectionSourceSchema = z.object({
   projectionDigest: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
-export const AiStoredToolPartSchema = AiToolProjectionSourceSchema.pick({
-  executionId: true,
-}).extend({
-  type: z.string().regex(/^(?:tool(?:-.+)?|dynamic-tool)$/),
-  requiredReadPermission: PermissionSchema.optional(),
-  projectionVersion: z.string().optional(),
-  projectionDigest: AiToolProjectionSourceSchema.shape.projectionDigest.optional(),
+export const AiStoredToolPartSchema = AiToolProjectionSourceSchema.extend({
+  type: z.string().regex(/^tool-.+$/),
 })
 
 export const AiMessageTextPartSchema = z.object({
@@ -275,7 +261,6 @@ const AiVisibleToolCardSchema = AiToolExecutionStateSchema.extend({
   riskTier: z.literal('write').optional(),
   changeSummary: z.string().optional(),
   proposal: AiWriteProposalSchema.optional(),
-  legacyPendingNotice: z.string().optional(),
 })
 export const AiToolCardSchema = z.discriminatedUnion('visibility', [
   AiHiddenHistorySchema,
@@ -427,9 +412,9 @@ export const AiPageReadResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('available'),
     pathname: AiNavigationSchema.shape.pathname,
-    title: PageContextSchema.shape.title,
+    title: z.string().max(128),
     activeFilters: z.record(z.string().max(64), z.string().max(500)).optional(),
-    selectedIds: PageContextSchema.shape.selectedIds,
+    selectedIds: z.array(UuidSchema).max(20).optional(),
   }),
 ])
 export const AiPageReadResponseSchema = z.strictObject({
