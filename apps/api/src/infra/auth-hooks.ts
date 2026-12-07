@@ -1,12 +1,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import type { passkey } from '@better-auth/passkey'
-import { type BetterAuthOptions, type BetterAuthPlugin } from 'better-auth'
+import { type BetterAuthOptions, type BetterAuthPlugin, type DBAdapter } from 'better-auth'
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Context, Effect, Option } from 'effect'
 
 import { appError } from '#shared/errors'
+import {
+  LOGIN_MAX_FAILURES_KEY,
+  LOGIN_LOCK_MINUTES_KEY,
+  parseLoginLockoutValue,
+} from '#shared/login-lockout'
 import { SseHubService } from '#shared/sse-hub'
 import { UsernameSchema } from '@verluma/contract'
 import { type LoginLogEvent } from '@verluma/contract/enums'
@@ -22,10 +27,18 @@ import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log
 
 export interface AuthRequestState {
   readonly context: Context.Context<never>
+  sessionId?: string
+  readonly enrollment?: { adapter: DBAdapter; afterCommit: (() => Promise<void>)[] }
+  login?: { settings: LockoutSettings; subject: string }
   sessionUserId?: string
   twoFactorIdentifier?: string
   twoFactorReadSecrets?: Map<string, string>
-  credential?: { kind: 'username' | 'two-factor'; hash?: string; userId?: string }
+  credential?: {
+    kind: 'username' | 'two-factor'
+    hash?: string
+    userId?: string
+    twoFactorEnabled?: boolean
+  }
 }
 export const authRequestContext = new AsyncLocalStorage<AuthRequestState>()
 export const BETTER_AUTH_CLIENT_IP_HEADER = 'x-verluma-client-ip'
@@ -36,11 +49,16 @@ function runHook<A, E>(request: Request | undefined, effect: Effect.Effect<A, E>
   })
 }
 
-/** 登录失败锁定的安全默认值：连续 5 次失败锁定 15 分钟（可在 `params` 表覆盖） */
-const LOGIN_MAX_FAILURES_DEFAULT = 5
-const LOGIN_LOCK_MINUTES_DEFAULT = 15
-const LOGIN_MAX_FAILURES_PARAM_KEY = 'sys.login_max_failures'
-const LOGIN_LOCK_MINUTES_PARAM_KEY = 'sys.login_lock_minutes'
+const BUMP_FAILURE = `
+  local count = redis.call('INCR', KEYS[1])
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  if count >= tonumber(ARGV[2]) then
+    redis.call('SET', KEYS[2], count, 'EX', ARGV[1])
+  end
+  return count
+`
+
+const loginUnavailable = { code: 'SERVICE_UNAVAILABLE', message: '登录服务暂时不可用，请稍后重试' }
 
 /** 单测兜底锁定表的容量上限：先清理过期项，仍超限时淘汰最久未更新的键，防止无界内存增长 */
 const FALLBACK_LOCK_STORE_MAX_ENTRIES = 10_000
@@ -99,20 +117,6 @@ const credentialManagementPaths = new Set([
   '/two-factor/get-totp-uri',
   '/two-factor/generate-backup-codes',
 ])
-
-const DEFAULT_LOCKOUT_SETTINGS: LockoutSettings = {
-  maxFailures: LOGIN_MAX_FAILURES_DEFAULT,
-  lockMinutes: LOGIN_LOCK_MINUTES_DEFAULT,
-}
-
-/** 安全解析正整数配置，非法或缺失时回退默认值 */
-function readPositiveInt(value: string | undefined, fallback: number): number {
-  if (value === undefined) {
-    return fallback
-  }
-  const parsed = Number.parseInt(value.trim(), 10)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
 
 export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainServiceShape) {
   const dbService = yield* DbService
@@ -184,31 +188,26 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     }
   }
 
-  const readLockoutSettings = (): Effect.Effect<LockoutSettings> => {
-    return dbService
-      .use((d) =>
-        d
-          .select({ key: params.key, value: params.value })
-          .from(params)
-          .where(inArray(params.key, [LOGIN_MAX_FAILURES_PARAM_KEY, LOGIN_LOCK_MINUTES_PARAM_KEY])),
-      )
-      .pipe(
-        Effect.map((rows) => {
-          const byKey = new Map(rows.map((row) => [row.key, row.value]))
-          return {
-            maxFailures: readPositiveInt(
-              byKey.get(LOGIN_MAX_FAILURES_PARAM_KEY),
-              LOGIN_MAX_FAILURES_DEFAULT,
-            ),
-            lockMinutes: readPositiveInt(
-              byKey.get(LOGIN_LOCK_MINUTES_PARAM_KEY),
-              LOGIN_LOCK_MINUTES_DEFAULT,
-            ),
-          }
-        }),
-        Effect.catch(() => Effect.succeed(DEFAULT_LOCKOUT_SETTINGS)),
-      )
-  }
+  const readLockoutSettings = Effect.fnUntraced(function* () {
+    const rows = yield* dbService.use((d) =>
+      d
+        .select({ key: params.key, value: params.value, valueType: params.valueType })
+        .from(params)
+        .where(inArray(params.key, [LOGIN_MAX_FAILURES_KEY, LOGIN_LOCK_MINUTES_KEY])),
+    )
+    const settings = { maxFailures: 5, lockMinutes: 15 }
+    for (const row of rows) {
+      const key = row.key
+      if (key === LOGIN_MAX_FAILURES_KEY || key === LOGIN_LOCK_MINUTES_KEY) {
+        const parsed = parseLoginLockoutValue(key, row.value, row.valueType)
+        if (parsed === null) {
+          return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '登录锁定参数损坏' })
+        }
+        settings[key === LOGIN_MAX_FAILURES_KEY ? 'maxFailures' : 'lockMinutes'] = parsed
+      }
+    }
+    return settings
+  })
 
   const isLocked = (subject: string) => {
     const key = lockKeyFor(subject)
@@ -221,7 +220,13 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
   const clearFailureState = (subject: string): Effect.Effect<void> => {
     const keys = [failKeyFor(subject), lockKeyFor(subject)]
     if (redisService) {
-      return redisService.del(...keys).pipe(Effect.ignore)
+      return redisService
+        .del(...keys)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning('登录成功后清理锁定计数失败', { code: error.code }),
+          ),
+        )
     }
     return Effect.sync(() => {
       for (const key of keys) {
@@ -230,22 +235,26 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     })
   }
 
-  const bumpFailure = (
-    subject: string,
-    ttlSeconds: number,
-    maxFailures: number,
-  ): Effect.Effect<number> => {
+  const bumpFailure = (subject: string, ttlSeconds: number, maxFailures: number) => {
     const failKey = failKeyFor(subject)
     const lockKey = lockKeyFor(subject)
+    const client = redisService?.rawClient
+    if (client) {
+      return Effect.tryPromise({
+        try: async () =>
+          Number(await client.eval(BUMP_FAILURE, 2, failKey, lockKey, ttlSeconds, maxFailures)),
+        catch: (cause) =>
+          appError('INTERNAL_SERVER_ERROR', undefined, { cause, why: 'Redis 写登录失败计数失败' }),
+      })
+    }
     if (redisService) {
       return Effect.gen(function* () {
-        // 单 Lua 脚本原子完成 INCR + EXPIRE，避免两步之间进程崩溃导致计数键永不过期
         const count = yield* redisService.incrWithExpire(failKey, ttlSeconds)
         if (count >= maxFailures) {
           yield* redisService.set(lockKey, String(count), ttlSeconds)
         }
         return count
-      }).pipe(Effect.catch(() => Effect.succeed(0)))
+      })
     }
     return Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
@@ -298,10 +307,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
   ) {
     const result = await runHook(request, findUserOrFail(identifier, field).pipe(Effect.result))
     if (result._tag === 'Failure') {
-      throw new APIError('SERVICE_UNAVAILABLE', {
-        code: 'SERVICE_UNAVAILABLE',
-        message: '登录服务暂时不可用，请稍后重试',
-      })
+      throw new APIError('SERVICE_UNAVAILABLE', loginUnavailable)
     }
     return result.success
   }
@@ -381,7 +387,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
         state.credential = { kind: 'two-factor' }
       }
     }
-    const confirmEnrollment = ctx.path === '/two-factor/verify-totp' && userId !== undefined
+    const confirmEnrollment =
+      (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code') &&
+      userId !== undefined
     if (passkeyWrite || credentialManagementPaths.has(ctx.path) || confirmEnrollment) {
       if (!userId) {
         throw new APIError('UNAUTHORIZED', { message: '请先登录' })
@@ -447,21 +455,21 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     }
     // 安全前置校验必须区分「查无此人」与「数据库不可用」：DB 异常按 Fail-Closed 返回 503，防止退化到错误锁键绕过锁定
     const user = await findUserForAuth(ctx.request, identifier, field)
+    const config = await runHook(ctx.request, readLockoutSettings().pipe(Effect.result))
+    if (config._tag === 'Failure') {
+      throw new APIError('SERVICE_UNAVAILABLE', loginUnavailable)
+    }
+    const subject = lockSubjectFor(identifier, user)
     if (state) {
       state.credential = { kind: 'username' }
+      state.login = { settings: config.success, subject }
     }
-    const lock = await runHook(
-      ctx.request,
-      isLocked(lockSubjectFor(identifier, user)).pipe(Effect.result),
-    )
+    const lock = await runHook(ctx.request, isLocked(subject).pipe(Effect.result))
     if (lock._tag === 'Failure') {
-      throw new APIError('SERVICE_UNAVAILABLE', {
-        code: 'SERVICE_UNAVAILABLE',
-        message: '登录服务暂时不可用，请稍后重试',
-      })
+      throw new APIError('SERVICE_UNAVAILABLE', loginUnavailable)
     }
     if (lock.success) {
-      const settings = await runHook(ctx.request, readLockoutSettings())
+      const settings = config.success
       const error = appError('ACCOUNT_LOCKED', { retryAfterMinutes: settings.lockMinutes })
       await runHook(
         ctx.request,
@@ -537,6 +545,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       const userId = ctx.context.newSession?.user.id
       const user = userId ? await runHook(ctx.request, findUser(userId, 'id')) : null
       const success = !failed && userId !== undefined
+      if (success) {
+        await runHook(ctx.request, clearFailureState(`uid:${userId}`))
+      }
       await runHook(
         ctx.request,
         writeLoginLog({
@@ -589,13 +600,23 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     ) {
       return
     }
+    const state = authRequestContext.getStore()
+    // 已登录态校验或轮换凭据不代表再次登录。
+    if (verify && state?.sessionUserId) {
+      return
+    }
+    if (!failed && !ctx.context.newSession) {
+      return
+    }
     const identifier = field ? identifierFrom(ctx.body, field) : (principal?.id ?? 'two-factor')
     const user = principal
       ? await runHook(ctx.request, findUser(principal.id, 'id'))
       : field
         ? await runHook(ctx.request, findUser(identifier, field))
         : null
-    const subject = lockSubjectFor(identifier, user)
+    const subject =
+      state?.login?.subject ??
+      (principal ? `uid:${principal.id}` : lockSubjectFor(identifier, user))
     const audit = { headers: ctx.headers, identifier: user?.username ?? identifier, user }
     if (!failed && principal) {
       await runHook(ctx.request, clearFailureState(subject))
@@ -608,13 +629,26 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       }
       return
     }
-    if (field && user && (user.status === 'disabled' || user.deletedAt !== null)) {
-      // 禁用/已删除账号同样计入失败锁定窗口，与正常及不存在账号保持一致，避免暴露账号状态枚举
-      const settings = await runHook(ctx.request, readLockoutSettings())
-      await runHook(
+    let failureReason = '两步验证码校验失败'
+    if (field && failed && result.statusCode === 409) {
+      return
+    }
+    if (field && state?.login) {
+      const { settings } = state.login
+      const count = await runHook(
         ctx.request,
-        bumpFailure(subject, settings.lockMinutes * 60, settings.maxFailures),
+        bumpFailure(subject, settings.lockMinutes * 60, settings.maxFailures).pipe(Effect.result),
       )
+      if (count._tag === 'Failure') {
+        // 上游保留密码校验原始状态码，显式响应才能覆盖为风控故障。
+        return Response.json(loginUnavailable, { status: 503 })
+      }
+      failureReason =
+        count.success >= settings.maxFailures
+          ? '连续登录失败次数过多，账号已暂时锁定'
+          : '账号或密码错误'
+    }
+    if (field && user && (user.status === 'disabled' || user.deletedAt !== null)) {
       await runHook(
         ctx.request,
         writeLoginLog({
@@ -626,16 +660,6 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       )
       return
     }
-    let failureReason = '两步验证码校验失败'
-    if (field) {
-      const settings = await runHook(ctx.request, readLockoutSettings())
-      const count = await runHook(
-        ctx.request,
-        bumpFailure(subject, settings.lockMinutes * 60, settings.maxFailures),
-      )
-      failureReason =
-        count >= settings.maxFailures ? '连续登录失败次数过多，账号已暂时锁定' : '账号或密码错误'
-    }
     await runHook(
       ctx.request,
       writeLoginLog({
@@ -646,12 +670,20 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       }),
     )
   })
+  function afterCredentialCommit(action: () => Promise<void>) {
+    const pending = authRequestContext.getStore()?.enrollment?.afterCommit
+    if (pending) {
+      pending.push(action)
+      return
+    }
+    return action()
+  }
   const databaseHooks = {
     user: {
       update: {
         after: async (user, ctx) => {
           if (ctx?.path.startsWith('/two-factor/')) {
-            await invalidatePrincipal(ctx.request, user.id)
+            await afterCredentialCommit(() => invalidatePrincipal(ctx.request, user.id))
           }
         },
       },
@@ -660,7 +692,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       delete: {
         after: async (session, ctx) => {
           if (hub && ctx?.path !== '/revoke-sessions') {
-            await runHook(ctx?.request, hub.disconnectSession(session.id))
+            await afterCredentialCommit(() =>
+              runHook(ctx?.request, hub.disconnectSession(session.id)),
+            )
           }
           if (ctx?.path !== '/sign-out') {
             return

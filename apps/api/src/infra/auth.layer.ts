@@ -1,7 +1,12 @@
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { passkey } from '@better-auth/passkey'
-import { betterAuth, type BetterAuthPlugin } from 'better-auth'
-import { APIError, createAuthMiddleware } from 'better-auth/api'
+import {
+  betterAuth,
+  type BetterAuthOptions,
+  type BetterAuthPlugin,
+  type DBAdapter,
+} from 'better-auth'
+import { APIError, createAuthMiddleware, isAPIError } from 'better-auth/api'
 import { verifyPassword } from 'better-auth/crypto'
 import { bearer } from 'better-auth/plugins/bearer'
 import { openAPI } from 'better-auth/plugins/open-api'
@@ -226,12 +231,24 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             message: '账号或密码错误',
           })
         const adapterConfig = { provider: 'pg', schema: authSchema } as const
-        const database: ReturnType<typeof drizzleAdapter> = (options) => {
-          const adapter = drizzleAdapter(db, adapterConfig)(options)
-          const findOne: typeof adapter.findOne = async <T>(
-            input: Parameters<typeof adapter.findOne>[0],
+        type AuthDb = typeof db
+        function makeAdapter(options: BetterAuthOptions, connection: AuthDb): DBAdapter {
+          const base = drizzleAdapter(connection, adapterConfig)(options)
+          const findOne: typeof base.findOne = async <T>(
+            input: Parameters<typeof base.findOne>[0],
           ) => {
-            const found = await adapter.findOne<T>(input)
+            const found = await base.findOne<T>(input)
+            const credential = authRequestContext.getStore()?.credential
+            if (
+              input.model === 'user' &&
+              credential?.kind === 'username' &&
+              input.where.some((clause) => clause.field === 'username') &&
+              found &&
+              typeof found === 'object' &&
+              'twoFactorEnabled' in found
+            ) {
+              credential.twoFactorEnabled = found.twoFactorEnabled === true
+            }
             if (
               input.model === 'twoFactor' &&
               found &&
@@ -249,8 +266,8 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             }
             return found
           }
-          const update: typeof adapter.update = async <T>(
-            input: Parameters<typeof adapter.update>[0],
+          const update: typeof base.update = async <T>(
+            input: Parameters<typeof base.update>[0],
           ) => {
             if (input.model === 'twoFactor') {
               const idClause = input.where.find(
@@ -266,43 +283,37 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 const isReinitializing =
                   updateObj.verified === false && typeof updateObj.secret === 'string'
                 if (isActivating || isReinitializing) {
-                  return db.transaction(async (tx) => {
-                    await tx.execute(
-                      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`two_factor:${twoFactorId}`}, 0))`,
-                    )
-                    const [current] = await tx
-                      .select({ id: twoFactors.id })
-                      .from(twoFactors)
-                      .where(
-                        and(
-                          eq(twoFactors.id, twoFactorId),
-                          eq(twoFactors.verified, false),
-                          expectedSecret === undefined
-                            ? undefined
-                            : eq(twoFactors.secret, expectedSecret),
-                        ),
-                      )
-                      .limit(1)
-                    if (!current) {
-                      throw new APIError('CONFLICT', {
-                        message: '两步验证凭据已变更，请重新发起绑定与校验',
-                      })
-                    }
-                    return drizzleAdapter(tx, adapterConfig)(options).update<T>(input)
-                  })
+                  const updated =
+                    expectedSecret &&
+                    (await base.update<T>({
+                      ...input,
+                      where: [
+                        ...input.where,
+                        { field: 'verified', value: false },
+                        { field: 'secret', value: expectedSecret },
+                      ],
+                    }))
+                  if (!updated) {
+                    throw new APIError('CONFLICT', {
+                      message: '两步验证凭据已变更，请重新发起绑定与校验',
+                    })
+                  }
+                  return updated
                 }
               }
             }
-            return adapter.update<T>(input)
+            return base.update<T>(input)
           }
           return {
-            ...adapter,
+            ...base,
             findOne,
             update,
-            create: async (input) => {
+            create: async <T extends Record<string, unknown>, R = T>(
+              input: Parameters<typeof base.create<T, R>>[0],
+            ) => {
               if (input.model === 'twoFactor') {
                 try {
-                  return await adapter.create(input)
+                  return await base.create<T, R>(input)
                 } catch (error) {
                   if (
                     mapPgUniqueViolation(error)?.why ===
@@ -323,17 +334,20 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 typeof input.data.identifier === 'string' &&
                 input.data.identifier.startsWith('2fa-') &&
                 input.data.value === credential.userId
-              if (input.model !== 'session' && !loginChallenge) {
-                return adapter.create(input)
+              if (input.model !== 'session' && input.model !== 'passkey' && !loginChallenge) {
+                return base.create<T, R>(input)
               }
               const userId = loginChallenge ? input.data.value : input.data.userId
               if (typeof userId !== 'string') {
                 throw new APIError('UNAUTHORIZED')
               }
               // 与禁用、删除和改密统一先锁用户，持锁至会话或挑战写入完成。
-              return db.transaction(async (tx) => {
+              const persist = async (tx: AuthDb) => {
                 const [user] = await tx
-                  .select({ id: users.id })
+                  .select({
+                    twoFactorEnabled: users.twoFactorEnabled,
+                    mustChangePassword: users.mustChangePassword,
+                  })
                   .from(users)
                   .where(
                     and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)),
@@ -347,6 +361,20 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                     code: 'ACCOUNT_DISABLED',
                     message: '账号已被禁用或已删除',
                   })
+                }
+                if (input.model === 'passkey') {
+                  if (user.mustChangePassword) {
+                    const error = appError('PASSWORD_CHANGE_REQUIRED')
+                    throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+                  }
+                  await requireLiveSession(tx, userId)
+                }
+                if (
+                  credential?.kind === 'username' &&
+                  user.twoFactorEnabled &&
+                  !credential.twoFactorEnabled
+                ) {
+                  throw new APIError('CONFLICT', { message: '两步验证设置已变更，请重新登录' })
                 }
                 if (credential) {
                   const [account] = await tx
@@ -365,10 +393,84 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                   }
                   credential.userId = userId
                 }
-                return drizzleAdapter(tx, adapterConfig)(options).create(input)
-              })
+                return drizzleAdapter(tx, adapterConfig)(options).create<T, R>(input)
+              }
+              return connection === db ? db.transaction(persist) : persist(connection)
             },
           }
+        }
+        const database: ReturnType<typeof drizzleAdapter> = (options) => {
+          // 内部适配器在启动时捕获此引用；端点中的所有 SDK 数据操作都要使用同一事务连接。
+          return new Proxy(makeAdapter(options, db), {
+            get: (target, field) =>
+              Reflect.get(authRequestContext.getStore()?.enrollment?.adapter ?? target, field),
+          })
+        }
+        async function requireLiveSession(tx: AuthDb, userId: string) {
+          const sessionId = authRequestContext.getStore()?.sessionId
+          const [session] = sessionId
+            ? await tx
+                .select({ id: sessions.id })
+                .from(sessions)
+                .where(
+                  and(
+                    eq(sessions.id, sessionId),
+                    eq(sessions.userId, userId),
+                    sql`${sessions.expiresAt} > clock_timestamp()`,
+                  ),
+                )
+                .for('share')
+            : []
+          if (!session) {
+            throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
+          }
+        }
+
+        const secondFactor = twoFactor({ issuer: 'Verluma' })
+        const verifyTotp = secondFactor.endpoints.verifyTOTP
+        // 登录挑战由 SDK 独立核销。只有已登录的确认操作需要把凭据更新和会话轮换一起提交。
+        const verifyEnrollment = async (...args: Parameters<typeof verifyTotp>) => {
+          const state = authRequestContext.getStore()
+          const userId = state?.sessionUserId
+          if (!state || !userId) {
+            return verifyTotp(...args)
+          }
+          const ctx = args[0]?.context
+          if (!ctx) {
+            throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
+          }
+          const pending: (() => Promise<void>)[] = []
+          const result = await db
+            .transaction(async (tx) => {
+              const [allowed] = await tx
+                .select({ id: users.id })
+                .from(users)
+                .where(
+                  and(
+                    eq(users.id, userId),
+                    eq(users.status, 'active'),
+                    isNull(users.deletedAt),
+                    eq(users.mustChangePassword, false),
+                  ),
+                )
+                .for('update')
+              if (!allowed) {
+                throw new APIError('FORBIDDEN', { message: '当前账号不能管理两步验证' })
+              }
+              await requireLiveSession(tx, userId)
+              const enrollment = { adapter: makeAdapter(ctx.options, tx), afterCommit: pending }
+              return authRequestContext.run({ ...state, enrollment }, () => verifyTotp(...args))
+            })
+            .catch((error: unknown) => {
+              // SDK 可能已在待返回的错误上附加轮换 Cookie，回滚后必须丢弃。
+              ctx.setNewSession(null)
+              if (isAPIError(error)) {
+                throw new APIError(error.status, error.body)
+              }
+              throw error
+            })
+          await Promise.all(pending.map((action) => action()))
+          return result
         }
         const auth = betterAuth({
           appName: 'Verluma',
@@ -453,7 +555,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               usernameNormalization: (value) => value.trim().toLowerCase(),
               validationOrder: { username: 'post-normalization' },
             }),
-            twoFactor({ issuer: 'Verluma' }),
+            {
+              ...secondFactor,
+              endpoints: {
+                ...secondFactor.endpoints,
+                verifyTOTP: Object.assign(verifyEnrollment, {
+                  path: verifyTotp.path,
+                  options: verifyTotp.options,
+                }),
+              },
+            },
             passkey({
               rpID: adminUrl.hostname,
               rpName: 'Verluma',
@@ -589,6 +700,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 { status: 401, headers: { 'cache-control': 'no-store' } },
               )
             }
+            state.sessionId = session?.sessionId
             state.sessionUserId = session?.userId
           }
           return auth.handler(request)

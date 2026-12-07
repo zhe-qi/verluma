@@ -1,4 +1,5 @@
-import { createHmac, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
+import { createHmac, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
+import process from 'node:process'
 
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -6,11 +7,14 @@ import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
 import Fastify from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { adminRouter as paramsRouter } from '#features/params/router'
+import { AuditService } from '#infra/audit.layer'
 import { BETTER_AUTH_CLIENT_IP_HEADER } from '#infra/auth-hooks'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService, type AuthzServiceShape } from '#infra/authz.layer'
 import { CaptchaService, type CapChallenge } from '#infra/captcha.layer'
 import { DbService } from '#infra/db.layer'
+import { parseEnv } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
@@ -18,11 +22,13 @@ import { SseHubService } from '#shared/sse-hub'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { instantToDate } from '@verluma/db/columns'
-import { loginLogs, users, sessions, params, twoFactors } from '@verluma/db/schema'
+import { loginLogs, users, sessions, params, twoFactors, passkeys } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import { authPlugin } from './auth.plugin.ts'
+import { rpcPlugin } from './rpc.plugin.ts'
 
+const testRedisUrl = process.env.VERLUMA_AUTH_TEST_REDIS_URL
 const origin = 'http://localhost:3000'
 const admin = { username: 'admin', password: 'VerlumaAdmin!2026' }
 const member = { username: 'member', password: 'VerlumaMember!2026' }
@@ -71,9 +77,12 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     const authOrigin = useDbsc ? 'https://admin.example.test' : origin
     const baseClock = Context.get(Context.empty(), Clock.Clock)
     let nowOffset = 0
-    const redisLayer = RedisService.layerStub()
+    const redisLayer = testRedisUrl
+      ? RedisService.layerLive(testRedisUrl)
+      : RedisService.layerStub()
     const services = Layer.mergeAll(
       redisLayer,
+      AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       harness.dbLayer,
       AuthzService.layer,
       Layer.succeed(Clock.Clock, {
@@ -105,6 +114,10 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     const context = await runtime.context()
     const hub = Context.get(context, SseHubService)
     const redis = Context.get(context, RedisService)
+    const redisPrefix = `test:auth:${randomUUID()}:`
+    if (redis.rawClient) {
+      redis.rawClient.options.keyPrefix = redisPrefix
+    }
     const authz: AuthzServiceShape = Context.get(context, AuthzService)
     const invalidate = vi.spyOn(authz, 'invalidateUserCache')
     const app = Fastify()
@@ -135,6 +148,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
     return {
       app,
+      runtime,
       db,
       post,
       signIn,
@@ -157,7 +171,23 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
         ),
       close: async () => {
         await app.close()
-        await runtime.dispose()
+        try {
+          const client = redis.rawClient
+          if (client) {
+            let cursor = '0'
+            do {
+              // oxlint-disable-next-line no-await-in-loop -- 下一页游标由本页 SCAN 返回。
+              const [next, keys] = await client.scan(cursor, 'MATCH', redisPrefix + '*')
+              cursor = next
+              if (keys.length) {
+                // oxlint-disable-next-line no-await-in-loop -- 本页清理完成后再游标翻页，限制清理并发。
+                await client.unlink(...keys.map((key) => key.slice(redisPrefix.length)))
+              }
+            } while (cursor !== '0')
+          }
+        } finally {
+          await runtime.dispose()
+        }
       },
     }
   }
@@ -362,6 +392,306 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
+  it('参数管理端拒绝写入非法登录阈值和时长，保留数据库原值', async () => {
+    const { app, runtime, db, signIn, close } = await build()
+    try {
+      const context = await runtime.context()
+      await app.register(rpcPlugin, {
+        auth: Context.get(context, AuthService),
+        effectRuntime: runtime,
+        env: parseEnv({
+          NODE_ENV: 'test',
+          ADMIN_ORIGIN: origin,
+          APP_PUBLIC_URL: origin,
+          BETTER_AUTH_URL: origin,
+          BETTER_AUTH_SECRET: testSecret,
+          DATABASE_URL: 'postgres://localhost/test',
+          REDIS_URL: testRedisUrl ?? 'redis://localhost',
+          S3_ENDPOINT: origin,
+          S3_BUCKET: 'test',
+          S3_ACCESS_KEY_ID: 'test',
+          S3_SECRET_ACCESS_KEY: 'test',
+          OTEL_EXPORTER_OTLP_ENDPOINT: origin,
+        }),
+        maxBodySize: 65536,
+        routers: { admin: { params: paramsRouter }, client: {}, public: {} },
+      })
+      const headers = await signIn()
+      await Promise.all(
+        ['sys.login_max_failures', 'sys.login_lock_minutes'].map(async (key) => {
+          const read = () => db.select().from(params).where(eq(params.key, key))
+          const [original] = await read()
+          const update = (json: Record<string, unknown>) =>
+            app.inject({
+              method: 'POST',
+              url: '/api/rpc/admin/params/update',
+              headers,
+              payload: { json: { id: original!.id, ...json } },
+            })
+          const responses = await Promise.all([
+            update({ value: '5x' }),
+            update({ valueType: 'string' }),
+          ])
+          for (const response of responses) {
+            expect(response.statusCode).toBe(422)
+            expect(response.json().json.code).toBe('INVALID_PARAM_VALUE')
+          }
+          expect(await read()).toEqual([original])
+        }),
+      )
+    } finally {
+      await close()
+    }
+  })
+
+  it('登录参数损坏时阻止签发且保留失败计数', async () => {
+    const { post, db, failureCount, close } = await build()
+    const key = eq(params.key, 'sys.login_max_failures')
+    const [original] = await db.select().from(params).where(key)
+    try {
+      expect((await post('sign-in/username', { ...admin, password: 'wrong' })).statusCode).toBe(401)
+      const previous = await db.select().from(sessions).where(eq(sessions.userId, adminId))
+      await db.update(params).set({ value: '5x' }).where(key)
+      const response = await post('sign-in/username', admin)
+      expect(response.statusCode).toBe(503)
+      expect(await failureCount()).toBe('1')
+      expect(await db.select().from(sessions).where(eq(sessions.userId, adminId))).toEqual(previous)
+    } finally {
+      await db.update(params).set({ value: original!.value }).where(key)
+      await close()
+    }
+  })
+
+  it('参数查库故障返回 503，缺行时使用默认阈值', async () => {
+    const { post, db, failureCount, close } = await build()
+    const key = eq(params.key, 'sys.login_max_failures')
+    const [original] = await db.delete(params).where(key).returning()
+    try {
+      const previous = await db.select().from(sessions).where(eq(sessions.userId, adminId))
+      const fail = () => post('sign-in/username', { ...admin, password: 'wrong' })
+      // 使真实参数查询失败，用户与会话表仍可读写。
+      await harness.pg.exec('ALTER TABLE params RENAME TO unavailable_params')
+      try {
+        expect((await post('sign-in/username', admin)).statusCode).toBe(503)
+        expect(await failureCount()).toBeNull()
+        expect(await db.select().from(sessions).where(eq(sessions.userId, adminId))).toEqual(
+          previous,
+        )
+      } finally {
+        await harness.pg.exec('ALTER TABLE unavailable_params RENAME TO params')
+      }
+      const failures = await Promise.all(Array.from({ length: 5 }, fail))
+      expect(failures.map((response) => response.statusCode)).toEqual([401, 401, 401, 401, 401])
+      expect((await post('sign-in/username', admin)).statusCode).toBe(429)
+      expect(await failureCount()).toBe('5')
+    } finally {
+      await db.insert(params).values(original!)
+      await close()
+    }
+  })
+
+  it.runIf(testRedisUrl)('真实 Redis 计数与锁同时过期，写入异常返回 503', async () => {
+    const { post, db, redis, close } = await build()
+    const client = redis.rawClient!
+    const subject = 'uid:' + adminId
+    const failKey = 'auth:login:fail:' + subject
+    const lockKey = 'auth:login:lock:' + subject
+    const fail = () => post('sign-in/username', { ...admin, password: 'wrong' })
+    try {
+      const previous = await db.select().from(sessions).where(eq(sessions.userId, adminId))
+      await client.lpush(lockKey, 'invalid')
+      expect((await post('sign-in/username', admin)).statusCode).toBe(503)
+      expect(await client.lrange(lockKey, 0, -1)).toEqual(['invalid'])
+      expect(await client.get(failKey)).toBeNull()
+      await client.del(lockKey)
+      await client.set(failKey, 'invalid')
+      expect((await fail()).statusCode).toBe(503)
+      expect(await client.mget(failKey, lockKey)).toEqual(['invalid', null])
+      await client.set(failKey, '3')
+      expect((await Promise.all([fail(), fail()])).map((r) => r.statusCode)).toEqual([401, 401])
+      expect((await post('sign-in/username', admin)).statusCode).toBe(429)
+      expect(await client.mget(failKey, lockKey)).toEqual(['5', '5'])
+      for (const ttl of await Promise.all([client.ttl(failKey), client.ttl(lockKey)])) {
+        expect(ttl).toBeGreaterThan(0)
+        expect(ttl).toBeLessThanOrEqual(900)
+      }
+      expect(await db.select().from(sessions).where(eq(sessions.userId, adminId))).toEqual(previous)
+    } finally {
+      await close()
+    }
+  })
+
+  it('登录成功后锁定计数清理故障仍保留会话和成功审计', async () => {
+    const { post, db, redis, failureCount, close } = await build()
+    try {
+      expect((await post('sign-in/username', { ...admin, password: 'wrong' })).statusCode).toBe(401)
+      using cleanup = vi
+        .spyOn(redis, 'del')
+        .mockReturnValueOnce(Effect.fail(appError('INTERNAL_SERVER_ERROR')))
+      const login = await post('sign-in/username', admin)
+      expect(cleanup).toHaveBeenCalled()
+      expect(login.statusCode).toBe(200)
+      expect(
+        await db.select().from(sessions).where(eq(sessions.token, login.json().token)),
+      ).toHaveLength(1)
+      expect(
+        await db
+          .select()
+          .from(loginLogs)
+          .where(eq(loginLogs.traceId, String(login.headers['x-trace-id']))),
+      ).toContainEqual(expect.objectContaining({ eventType: 'login_success' }))
+      expect(await failureCount()).toBe('1')
+    } finally {
+      await close()
+    }
+  })
+
+  it.each(['有效', '会话撤销', '强制改密', '账号禁用'] as const)(
+    '通行密钥写入时复核%s状态',
+    async (state) => {
+      const { app, post, db, close } = await build()
+      const byUser = eq(passkeys.userId, adminId)
+      try {
+        const login = await post('sign-in/username', admin)
+        expect(login.statusCode).toBe(200)
+        const token = login.cookies.find((cookie) => cookie.name.endsWith('.session_token'))!
+        const cookie = token.name + '=' + token.value
+        const options = await app.inject({
+          url: '/api/auth/passkey/generate-register-options',
+          headers: { cookie, origin },
+        })
+        expect(options.statusCode).toBe(200)
+        const challenge = options.cookies.map((entry) => entry.name + '=' + entry.value).join('; ')
+        const original = await db.select().from(passkeys).where(byUser)
+        // 挑战核销发生在入口守卫之后。测试触发器在该边界提交预设的账号或会话变更。
+        const mutation = {
+          有效: null,
+          会话撤销: 'DELETE FROM session WHERE user_id = target_user',
+          强制改密: 'UPDATE "user" SET must_change_password = TRUE WHERE id = target_user',
+          账号禁用: `UPDATE "user" SET status = 'disabled' WHERE id = target_user`,
+        }[state]
+        if (mutation) {
+          await harness.pg.exec(`
+          CREATE FUNCTION change_registration_state() RETURNS trigger LANGUAGE plpgsql AS $$
+          DECLARE target_user uuid := (OLD.value::jsonb #>> '{userData,id}')::uuid;
+          BEGIN ${mutation}; RETURN OLD; END $$;
+          CREATE TRIGGER change_registration_state AFTER DELETE ON verification
+          FOR EACH ROW EXECUTE FUNCTION change_registration_state()
+        `)
+        }
+        // localhost、ES256 公钥及 UV/UP 标志的 WebAuthn none 证明，交由真实 SDK 解码验证。
+        const credentialId = 'YXV0aC1yZWdpc3RyYXRpb24tdGVzdA'
+        const response = await post(
+          'passkey/verify-registration',
+          {
+            response: {
+              type: 'public-key',
+              id: credentialId,
+              rawId: credentialId,
+              response: {
+                clientDataJSON: Buffer.from(
+                  JSON.stringify({
+                    type: 'webauthn.create',
+                    origin,
+                    challenge: options.json().challenge,
+                  }),
+                ).toString('base64url'),
+                attestationObject:
+                  'o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViaSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAAAAAAAAAAAAAAAAAAAAAAAAFmF1dGgtcmVnaXN0cmF0aW9uLXRlc3SlAQIDJiABIVggt1AjBopYUBlOSIeAhQfrGdw1Y_nKSVtJZfBrE353nQkiWCBnnfDtfvTZm7FgoQ9ckhZzYQvT-2TKxc6ay3LNFFH0Lw',
+              },
+              clientExtensionResults: {},
+            },
+          },
+          { cookie: cookie + '; ' + challenge },
+        )
+        const expectedStatus = { 有效: 200, 会话撤销: 401, 强制改密: 403, 账号禁用: 403 }[state]
+        expect(response.statusCode).toBe(expectedStatus)
+        const persisted = await db
+          .select({ credentialID: passkeys.credentialID })
+          .from(passkeys)
+          .where(byUser)
+        const expectedIds = original.map((key) => key.credentialID)
+        if (state === '有效') {
+          expectedIds.push(credentialId)
+        }
+        expect(persisted.map((key) => key.credentialID).sort()).toEqual(expectedIds.sort())
+      } finally {
+        await harness.pg.exec(
+          'DROP TRIGGER IF EXISTS change_registration_state ON verification; DROP FUNCTION IF EXISTS change_registration_state()',
+        )
+        await db
+          .update(users)
+          .set({ status: 'active', mustChangePassword: false })
+          .where(eq(users.id, adminId))
+        await db.delete(passkeys).where(byUser)
+        await close()
+      }
+    },
+  )
+
+  it('签发时发现双因素设置已变更则要求重新登录', async () => {
+    const { post, db, close } = await build()
+    try {
+      const previous = await db.select().from(sessions).where(eq(sessions.userId, adminId))
+      const transaction = harness.pg.transaction.bind(harness.pg)
+      using boundary = vi.spyOn(harness.pg, 'transaction').mockImplementationOnce(async (body) => {
+        await db.update(users).set({ twoFactorEnabled: true }).where(eq(users.id, adminId))
+        return transaction(body)
+      })
+      const login = await post('sign-in/username', admin)
+      expect(boundary).toHaveBeenCalled()
+      expect(login.statusCode).toBe(409)
+      expect(login.headers['set-auth-token']).toBeUndefined()
+      expect(await db.select().from(sessions).where(eq(sessions.userId, adminId))).toEqual(previous)
+    } finally {
+      await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
+      await close()
+    }
+  })
+
+  it('TOTP 确认冲突时保留旧会话、用户标志和待验证凭据', async () => {
+    const { post, signIn, db, invalidate, close } = await build()
+    try {
+      const headers = await signIn()
+      const enabled = await post('two-factor/enable', { password: admin.password }, headers)
+      expect(enabled.statusCode).toBe(200)
+      const previous = await db.select().from(sessions).where(eq(sessions.userId, adminId))
+      const factors = () => db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))
+      const original = await factors()
+      invalidate.mockClear()
+      // 在 SDK 轮换会话前改变凭据版本，强制最后的条件更新产生冲突。
+      await harness.pg.exec(`
+        CREATE FUNCTION change_pending_secret() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE two_factor SET secret = 'changed' WHERE user_id = NEW.id; RETURN NEW; END $$;
+        CREATE TRIGGER change_secret AFTER UPDATE OF two_factor_enabled ON "user"
+        FOR EACH ROW EXECUTE FUNCTION change_pending_secret()
+      `)
+      const response = await post(
+        'two-factor/verify-totp',
+        { code: await authenticatorCode(enabled.json().totpURI) },
+        headers,
+      )
+      expect(response.statusCode).toBe(409)
+      expect(response.headers['set-auth-token']).toBeUndefined()
+      expect(invalidate).not.toHaveBeenCalled()
+      expect(
+        await db
+          .select({ enabled: users.twoFactorEnabled })
+          .from(users)
+          .where(eq(users.id, adminId)),
+      ).toEqual([{ enabled: false }])
+      expect(await factors()).toEqual(original)
+      expect(await db.select().from(sessions).where(eq(sessions.userId, adminId))).toEqual(previous)
+    } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS change_secret ON "user"; DROP FUNCTION IF EXISTS change_pending_secret()',
+      )
+      await db.delete(twoFactors).where(eq(twoFactors.userId, adminId))
+      await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
+      await close()
+    }
+  })
+
   it('认证会话和登录审计均使用 Fastify 地址，覆盖客户端伪造的专用头', async () => {
     const { app, db, close } = await build()
     try {
@@ -533,10 +863,16 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
           state === '软删除' ? instantToDate(await Effect.runPromise(currentInstant)) : null,
       } as const
       await db.update(users).set(restricted).where(target)
-      const routes = ['enable', 'get-totp-uri', 'generate-backup-codes', 'disable']
+      const routes = [
+        'verify-backup-code',
+        'enable',
+        'get-totp-uri',
+        'generate-backup-codes',
+        'disable',
+      ]
       const responses = await Promise.all([
         ...routes.map((route) =>
-          post('two-factor/' + route, { password: admin.password }, headers),
+          post('two-factor/' + route, { password: admin.password, code: 'test' }, headers),
         ),
         app.inject({ method: 'GET', url: '/api/auth/passkey/list-user-passkeys', headers }),
       ])
@@ -572,12 +908,14 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       const invalidTotp = await post('two-factor/verify-totp', { code: 'invalid' }, current)
       expect(invalidTotp.statusCode).toBe(401)
       expect(invalidate).not.toHaveBeenCalled()
+      const successesBeforeEnrollment = (await successes()).length
       const verified = await post(
         'two-factor/verify-totp',
         { code: await authenticatorCode(totpURI) },
         current,
       )
       expect(verified.statusCode).toBe(200)
+      expect(await successes()).toHaveLength(successesBeforeEnrollment)
       expect(invalidate.mock.calls).toEqual([[adminId]])
       invalidate.mockClear()
       const rotated = { authorization: 'Bearer ' + verified.headers['set-auth-token'] }
@@ -586,6 +924,14 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(invalidate).not.toHaveBeenCalled()
       const before = (await successes()).length
       expect((await post('sign-in/username', { ...admin, password: 'wrong' })).statusCode).toBe(401)
+      expect(await failureCount()).toBe('1')
+      const selfCheck = await post(
+        'two-factor/verify-backup-code',
+        { code: backupCodes[1] },
+        rotated,
+      )
+      expect(selfCheck.statusCode).toBe(200)
+      expect(await successes()).toHaveLength(before)
       expect(await failureCount()).toBe('1')
       const first = await post('sign-in/username', admin)
       expect(first.json()).toMatchObject({ twoFactorRedirect: true })
@@ -628,6 +974,27 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       await db.update(users).set({ mustChangePassword: false }).where(eq(users.id, adminId))
       expect(await failureCount()).toBeNull()
       expect(await successes()).toHaveLength(before + 1)
+      const challenge = await post('sign-in/username', admin)
+      expect(challenge.statusCode).toBe(200)
+      const totpLogin = await post(
+        'two-factor/verify-totp',
+        { code: await authenticatorCode(totpURI) },
+        {
+          cookie: challenge.cookies
+            .filter((c) => c.value)
+            .map((c) => c.name + '=' + c.value)
+            .join('; '),
+        },
+      )
+      expect(totpLogin.statusCode).toBe(200)
+      expect(
+        await db
+          .select({ id: sessions.id })
+          .from(sessions)
+          .where(eq(sessions.token, totpLogin.json().token)),
+      ).toHaveLength(1)
+      expect(await successes()).toHaveLength(before + 2)
+      invalidate.mockClear()
       expect(
         (
           await post(

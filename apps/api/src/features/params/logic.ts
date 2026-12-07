@@ -1,6 +1,11 @@
 import { match } from 'ts-pattern'
 
 import { LOG_RETENTION_KEYS, parseConfiguredRetentionDays } from '#shared/log-retention'
+import {
+  LOGIN_MAX_FAILURES_KEY,
+  LOGIN_LOCK_MINUTES_KEY,
+  parseLoginLockoutValue,
+} from '#shared/login-lockout'
 import { createRowMapper } from '#shared/row-types'
 import { UPLOAD_MAX_MB_PARAM_KEY, parseConfiguredUploadMaxMb } from '#shared/upload-limit'
 import {
@@ -63,6 +68,9 @@ export function isValidParamValue(key: string, value: string, valueType: ParamVa
   }
   if (Object.values(LOG_RETENTION_KEYS).some((retentionKey) => key === retentionKey)) {
     return parseConfiguredRetentionDays(value, valueType) !== null
+  }
+  if (key === LOGIN_MAX_FAILURES_KEY || key === LOGIN_LOCK_MINUTES_KEY) {
+    return parseLoginLockoutValue(key, value, valueType) !== null
   }
   if (key === UPLOAD_MAX_MB_PARAM_KEY) {
     return parseConfiguredUploadMaxMb(value, valueType) !== null
