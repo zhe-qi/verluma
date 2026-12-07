@@ -116,3 +116,35 @@ export const ChangePasswordOutputSchema = z.object({
   changed: z.literal(true).meta({ description: '密码修改完成标记' }),
 })
 export type ChangePasswordOutput = z.infer<typeof ChangePasswordOutputSchema>
+
+export const OnlineSessionSchema = z.object({
+  id: EntityIdSchema,
+  ipAddress: z.string().max(128).nullable().meta({ description: '登录来源 IP 地址' }),
+  userAgent: z.string().max(512).nullable().meta({ description: '客户端 User-Agent' }),
+  deviceBound: z.boolean().meta({ description: '是否已完成 DBSC 设备绑定' }),
+  expiresAt: IsoDateTimeSchema.meta({ description: '会话过期时间（UTC）' }),
+  createdAt: EntityCreatedAtSchema,
+  isCurrent: z.boolean().meta({ description: '是否为当前请求所属会话' }),
+})
+export type OnlineSession = z.infer<typeof OnlineSessionSchema>
+
+export const ListOnlineSessionsOutputSchema = z.object({
+  items: z.array(OnlineSessionSchema).meta({ description: '活跃在线会话列表' }),
+})
+export type ListOnlineSessionsOutput = z.infer<typeof ListOnlineSessionsOutputSchema>
+
+export const AuthRevokeSessionInputSchema = z.object({
+  id: UuidSchema.meta({ description: '会话 ID' }),
+})
+export type AuthRevokeSessionInput = z.infer<typeof AuthRevokeSessionInputSchema>
+
+export const AuthRevokeSessionOutputSchema = z.object({
+  id: UuidSchema.meta({ description: '已下线的会话 ID' }),
+  revoked: z.literal(true).meta({ description: '下线确认标记' }),
+})
+export type AuthRevokeSessionOutput = z.infer<typeof AuthRevokeSessionOutputSchema>
+
+export const AuthRevokeOtherSessionsOutputSchema = z.object({
+  revokedCount: z.int().min(0).meta({ description: '已下线的其他设备会话数量' }),
+})
+export type AuthRevokeOtherSessionsOutput = z.infer<typeof AuthRevokeOtherSessionsOutputSchema>

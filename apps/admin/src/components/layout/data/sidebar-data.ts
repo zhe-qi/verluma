@@ -10,7 +10,6 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Megaphone,
-  MonitorSmartphone,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -94,12 +93,6 @@ export const sidebarData: SidebarData = {
           url: '/system/resources',
           icon: FolderOpen,
           permission: 'resource:read',
-        },
-        {
-          title: m.nav_sessions(),
-          url: '/system/sessions',
-          icon: MonitorSmartphone,
-          permission: 'session:read',
         },
         ...optionalItem('export:read', {
           title: m.nav_exports(),

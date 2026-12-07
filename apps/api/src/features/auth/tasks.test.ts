@@ -8,8 +8,6 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { instantToDate } from '@verluma/db/columns'
 import {
   idempotencyKeys,
-  sessions,
-  users,
   verifications,
   webhookEventDedups,
   webhookEvents,
@@ -29,7 +27,7 @@ function taskContext(taskName: string) {
 
 describe('核心过期记录清理任务', () => {
   let harness: PgliteTestHarness
-  const [sessionCleanup, idempotencyCleanup, webhookCleanup] = createTasks()
+  const [verificationCleanup, idempotencyCleanup, webhookCleanup] = createTasks()
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
@@ -38,48 +36,36 @@ describe('核心过期记录清理任务', () => {
     await harness.close()
   })
 
-  it.effect('会话和验证码仅清理严格早于当前时间的记录', () =>
+  it.effect('验证码仅清理严格早于当前时间的记录', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
           const now = yield* currentInstant
-          const [owner] = yield* db.use((d) =>
-            d.insert(users).values({ name: '清理测试用户', username: 'cleanup-user' }).returning(),
-          )
           const expiries = [
-            { token: 'expired', expiresAt: instantToDate(now.subtract({ seconds: 1 })) },
-            { token: 'boundary', expiresAt: instantToDate(now) },
-            { token: 'future', expiresAt: instantToDate(now.add({ seconds: 1 })) },
+            { identifier: 'expired', expiresAt: instantToDate(now.subtract({ seconds: 1 })) },
+            { identifier: 'boundary', expiresAt: instantToDate(now) },
+            { identifier: 'future', expiresAt: instantToDate(now.add({ seconds: 1 })) },
           ]
           yield* db.use((d) =>
-            d.insert(sessions).values(expiries.map((row) => ({ ...row, userId: owner!.id }))),
-          )
-          yield* db.use((d) =>
             d.insert(verifications).values(
-              expiries.map(({ token, expiresAt }) => ({
-                identifier: token,
+              expiries.map(({ identifier, expiresAt }) => ({
+                identifier,
                 value: 'challenge',
                 expiresAt,
               })),
             ),
           )
 
-          const run = sessionCleanup.execute({}, taskContext(sessionCleanup.name))
-          assert.deepEqual(yield* run, { sessions: 1, verifications: 1 })
-          assert.sameMembers(
-            yield* db
-              .use((d) => d.select({ token: sessions.token }).from(sessions))
-              .pipe(Effect.map((rows) => rows.map(({ token }) => token))),
-            ['boundary', 'future'],
-          )
+          const run = verificationCleanup.execute({}, taskContext(verificationCleanup.name))
+          assert.deepEqual(yield* run, { verifications: 1 })
           assert.sameMembers(
             yield* db
               .use((d) => d.select({ identifier: verifications.identifier }).from(verifications))
               .pipe(Effect.map((rows) => rows.map(({ identifier }) => identifier))),
             ['boundary', 'future'],
           )
-          assert.deepEqual(yield* run, { sessions: 0, verifications: 0 })
+          assert.deepEqual(yield* run, { verifications: 0 })
         }),
       )
       .pipe(Effect.provide(harness.dbLayer)),

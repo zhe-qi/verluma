@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { passkey } from '@better-auth/passkey'
 import {
@@ -12,12 +14,12 @@ import { bearer } from 'better-auth/plugins/bearer'
 import { openAPI } from 'better-auth/plugins/open-api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { username } from 'better-auth/plugins/username'
-import { and, defineRelations, eq, isNull, sql } from 'drizzle-orm'
+import { and, defineRelations, eq, isNull } from 'drizzle-orm'
 import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
 import { UsernameSchema } from '@verluma/contract'
-import { users, sessions, accounts, passkeys, twoFactors, verifications } from '@verluma/db/schema'
+import { users, accounts, passkeys, twoFactors, verifications } from '@verluma/db/schema'
 
 import {
   makeAuthHooks,
@@ -29,7 +31,9 @@ import { DbService, mapPgUniqueViolation } from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
 import { isProduction, type AppEnv } from './env.ts'
 import { LogDrainService } from './log-drain.layer.ts'
+import { RedisService } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
+import { makeSessionStore, SessionStoreService } from './session-store.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
@@ -163,7 +167,6 @@ function normalizeSessionResult(raw: unknown) {
 
 const authSchema = {
   user: users,
-  session: sessions,
   account: accounts,
   verification: verifications,
   twoFactor: twoFactors,
@@ -172,18 +175,13 @@ const authSchema = {
 
 /**
  * Better Auth Drizzle 1.0 Relations v2 关系映射：
- * 供 `@better-auth/drizzle-adapter/relations-v2` 与 `advanced.database.joins: true` 生成单条
- * `LEFT JOIN LATERAL` SQL（将 `getSession` 从 2 次 PG RTT 降为 1 次）。
+ * 供 `@better-auth/drizzle-adapter/relations-v2` 与 `advanced.database.joins: true` 复用关联查询。
  */
 const BETTER_AUTH_RELATIONS = defineRelations(authSchema, (r) => ({
   user: {
-    sessions: r.many.session({ from: r.user.id, to: r.session.userId }),
     accounts: r.many.account({ from: r.user.id, to: r.account.userId }),
     twoFactors: r.many.twoFactor({ from: r.user.id, to: r.twoFactor.userId }),
     passkeys: r.many.passkey({ from: r.user.id, to: r.passkey.userId }),
-  },
-  session: {
-    user: r.one.user({ from: r.session.userId, to: r.user.id }),
   },
   account: {
     user: r.one.user({ from: r.account.userId, to: r.user.id }),
@@ -216,11 +214,25 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         const dbService = yield* DbService
         const clock = yield* Clock.Clock
         const db = dbService.createAdapterDb(BETTER_AUTH_RELATIONS)
+        const maybeSessionStore = yield* Effect.serviceOption(SessionStoreService)
+        const maybeRedis = yield* Effect.serviceOption(RedisService)
+        if (Option.isNone(maybeSessionStore) && Option.isNone(maybeRedis) && isProduction(env)) {
+          return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+            why: '生产环境启用 Better Auth 必须注入 RedisService 或 SessionStoreService，禁止退化到进程内内存会话存储',
+          })
+        }
+        const sessionStore = Option.isSome(maybeSessionStore)
+          ? maybeSessionStore.value
+          : makeSessionStore(Option.getOrUndefined(maybeRedis), clock)
         const logDrain = Option.getOrUndefined(yield* Effect.serviceOption(LogDrainService))
-        const hooks = yield* makeAuthHooks(logDrain)
+        const hooks = yield* makeAuthHooks(sessionStore, logDrain)
         const adminUrl = new URL(env.ADMIN_ORIGIN)
-        const dbsc = createDbsc(dbService, adminUrl.origin, env.BETTER_AUTH_SECRET, () =>
-          clock.currentTimeMillisUnsafe(),
+        const dbsc = createDbsc(
+          dbService,
+          sessionStore,
+          adminUrl.origin,
+          env.BETTER_AUTH_SECRET,
+          () => clock.currentTimeMillisUnsafe(),
         )
         const credentialAccount = (userId: string) =>
           and(
@@ -235,6 +247,58 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           })
         const adapterConfig = { provider: 'pg', schema: authSchema } as const
         type AuthDb = typeof db
+        async function verifyCredentialAndLockUser(
+          tx: AuthDb,
+          userId: string,
+          verifyOptions?: { readonly checkPasskey?: boolean },
+        ) {
+          const credential = authRequestContext.getStore()?.credential
+          const [user] = await tx
+            .select({
+              twoFactorEnabled: users.twoFactorEnabled,
+              mustChangePassword: users.mustChangePassword,
+            })
+            .from(users)
+            .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
+            .for('share')
+          if (!user) {
+            if (credential?.kind === 'username') {
+              throw invalidPassword()
+            }
+            throw new APIError('FORBIDDEN', {
+              code: 'ACCOUNT_DISABLED',
+              message: '账号已被禁用或已删除',
+            })
+          }
+          if (verifyOptions?.checkPasskey && user.mustChangePassword) {
+            const error = appError('PASSWORD_CHANGE_REQUIRED')
+            throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+          }
+          if (
+            credential?.kind === 'username' &&
+            user.twoFactorEnabled &&
+            !credential.twoFactorEnabled
+          ) {
+            throw new APIError('CONFLICT', { message: '两步验证设置已变更，请重新登录' })
+          }
+          if (credential) {
+            const [account] = await tx
+              .select({ password: accounts.password })
+              .from(accounts)
+              .where(credentialAccount(userId))
+              .for('share')
+            if (!credential.hash || account?.password !== credential.hash) {
+              if (credential.kind === 'two-factor') {
+                throw new APIError('UNAUTHORIZED', {
+                  code: 'INVALID_TWO_FACTOR_COOKIE',
+                  message: '两步验证已失效，请重新登录',
+                })
+              }
+              throw invalidPassword()
+            }
+            credential.userId = userId
+          }
+        }
         function makeAdapter(options: BetterAuthOptions, connection: AuthDb): DBAdapter {
           const base = drizzleAdapter(connection, adapterConfig)(options)
           const findOne: typeof base.findOne = async <T>(
@@ -337,65 +401,21 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 typeof input.data.identifier === 'string' &&
                 input.data.identifier.startsWith('2fa-') &&
                 input.data.value === credential.userId
-              if (input.model !== 'session' && input.model !== 'passkey' && !loginChallenge) {
+              if (input.model !== 'passkey' && !loginChallenge) {
                 return base.create<T, R>(input)
               }
               const userId = loginChallenge ? input.data.value : input.data.userId
               if (typeof userId !== 'string') {
                 throw new APIError('UNAUTHORIZED')
               }
-              // 与禁用、删除和改密统一先锁用户，持锁至会话或挑战写入完成。
+              // Passkey 创建前的活跃会话复核放在 PG 事务与行锁之外，避免持锁期间执行 Redis IO
+              if (input.model === 'passkey') {
+                await requireLiveSession(userId)
+              }
               const persist = async (tx: AuthDb) => {
-                const [user] = await tx
-                  .select({
-                    twoFactorEnabled: users.twoFactorEnabled,
-                    mustChangePassword: users.mustChangePassword,
-                  })
-                  .from(users)
-                  .where(
-                    and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)),
-                  )
-                  .for('share')
-                if (!user) {
-                  if (credential?.kind === 'username') {
-                    throw invalidPassword()
-                  }
-                  throw new APIError('FORBIDDEN', {
-                    code: 'ACCOUNT_DISABLED',
-                    message: '账号已被禁用或已删除',
-                  })
-                }
-                if (input.model === 'passkey') {
-                  if (user.mustChangePassword) {
-                    const error = appError('PASSWORD_CHANGE_REQUIRED')
-                    throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
-                  }
-                  await requireLiveSession(tx, userId)
-                }
-                if (
-                  credential?.kind === 'username' &&
-                  user.twoFactorEnabled &&
-                  !credential.twoFactorEnabled
-                ) {
-                  throw new APIError('CONFLICT', { message: '两步验证设置已变更，请重新登录' })
-                }
-                if (credential) {
-                  const [account] = await tx
-                    .select({ password: accounts.password })
-                    .from(accounts)
-                    .where(credentialAccount(userId))
-                    .for('share')
-                  if (!credential.hash || account?.password !== credential.hash) {
-                    if (credential.kind === 'two-factor') {
-                      throw new APIError('UNAUTHORIZED', {
-                        code: 'INVALID_TWO_FACTOR_COOKIE',
-                        message: '两步验证已失效，请重新登录',
-                      })
-                    }
-                    throw invalidPassword()
-                  }
-                  credential.userId = userId
-                }
+                await verifyCredentialAndLockUser(tx, userId, {
+                  checkPasskey: input.model === 'passkey',
+                })
                 return drizzleAdapter(tx, adapterConfig)(options).create<T, R>(input)
               }
               return connection === db ? db.transaction(persist) : persist(connection)
@@ -409,22 +429,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               Reflect.get(authRequestContext.getStore()?.enrollment?.adapter ?? target, field),
           })
         }
-        async function requireLiveSession(tx: AuthDb, userId: string) {
-          const sessionId = authRequestContext.getStore()?.sessionId
-          const [session] = sessionId
-            ? await tx
-                .select({ id: sessions.id })
-                .from(sessions)
-                .where(
-                  and(
-                    eq(sessions.id, sessionId),
-                    eq(sessions.userId, userId),
-                    sql`${sessions.expiresAt} > clock_timestamp()`,
-                  ),
+        async function requireLiveSession(userId: string) {
+          const store = authRequestContext.getStore()
+          const sessionId = store?.sessionId
+          const live =
+            store && sessionId
+              ? await Effect.runPromiseWith(Context.add(store.context, Clock.Clock, clock))(
+                  sessionStore.hasActiveSession(sessionId, userId),
                 )
-                .for('share')
-            : []
-          if (!session) {
+              : false
+          if (!live) {
             throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
           }
         }
@@ -442,7 +456,10 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           if (!ctx) {
             throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
           }
+          // 在进入 PG FOR UPDATE 事务前先校验当前 Redis 会话存活，避免持锁做 Redis IO
+          await requireLiveSession(userId)
           const pending: (() => Promise<void>)[] = []
+          const sessionOverlay = new Map()
           const result = await db
             .transaction(async (tx) => {
               const [allowed] = await tx
@@ -460,8 +477,13 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               if (!allowed) {
                 throw new APIError('FORBIDDEN', { message: '当前账号不能管理两步验证' })
               }
-              await requireLiveSession(tx, userId)
-              const enrollment = { adapter: makeAdapter(ctx.options, tx), afterCommit: pending }
+              const enrollment = {
+                adapter: makeAdapter(ctx.options, tx),
+                afterCommit: pending,
+                sessionOverlay,
+                assertSessionCreatable: (targetUserId: string) =>
+                  verifyCredentialAndLockUser(tx, targetUserId),
+              }
               return authRequestContext.run({ ...state, enrollment }, () => verifyTotp(...args))
             })
             .catch((error: unknown) => {
@@ -472,6 +494,19 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               }
               throw error
             })
+          try {
+            await sessionStore.flushOverlay(sessionOverlay)
+          } catch (error) {
+            // 即使 Redis 刷盘失败也要执行权限缓存失效并丢弃轮换 Cookie，防止残留旧 twoFactorEnabled 状态
+            await Promise.allSettled(pending.map((action) => action()))
+            ctx.setNewSession(null)
+            if (isAPIError(error)) {
+              throw error
+            }
+            throw new APIError('INTERNAL_SERVER_ERROR', {
+              message: '会话轮换写入失败，请重新登录',
+            })
+          }
           await Promise.all(pending.map((action) => action()))
           return result
         }
@@ -495,21 +530,25 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             '/reset-password',
           ],
           database,
+          secondaryStorage: sessionStore.secondaryStorage,
           session: {
+            storeSessionInDatabase: false,
             expiresIn: SESSION_LIFETIME_SECONDS,
             updateAge: SESSION_UPDATE_AGE_SECONDS,
             additionalFields: {
               deviceBound: { type: 'boolean', required: false, defaultValue: false, input: false },
             },
           },
+          verification: {
+            storeInDatabase: true,
+          },
           advanced: {
             ipAddress: { ipAddressHeaders: [BETTER_AUTH_CLIENT_IP_HEADER], ipv6Subnet: 128 },
             useSecureCookies:
               isProduction(env) || new URL(env.BETTER_AUTH_URL).protocol === 'https:',
             database: {
-              // 交由 PostgreSQL 18 DEFAULT uuidv7() 生成主键；
-              // 配合 `@better-auth/drizzle-adapter/relations-v2` 与 `BETTER_AUTH_RELATIONS` 启用单 SQL JOIN
-              generateId: false,
+              // 会话存于 Redis（生成 UUID）；业务/认证 PG 表仍交由 PostgreSQL 18 DEFAULT uuidv7() 生成主键
+              generateId: ({ model }) => (model === 'session' ? randomUUID() : false),
               joins: true,
             },
           },
@@ -530,6 +569,59 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           },
           databaseHooks: {
             ...hooks.databaseHooks,
+            session: {
+              create: {
+                before: async (session) => {
+                  const state = authRequestContext.getStore()
+                  const enrollment = state?.enrollment
+                  if (enrollment?.assertSessionCreatable) {
+                    await enrollment.assertSessionCreatable(session.userId)
+                    return
+                  }
+                  const runCtx = Context.add(state?.context ?? Context.empty(), Clock.Clock, clock)
+                  const epochBefore = await Effect.runPromiseWith(runCtx)(
+                    sessionStore.getUserEpoch(session.userId),
+                  )
+                  if (state) {
+                    state.sessionCreateEpoch = epochBefore
+                  }
+                  await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
+                },
+                after: async (session) => {
+                  const state = authRequestContext.getStore()
+                  if (state?.enrollment) {
+                    return
+                  }
+                  const runCtx = Context.add(state?.context ?? Context.empty(), Clock.Clock, clock)
+                  const rollbackSession = () =>
+                    Effect.runPromiseWith(runCtx)(
+                      Effect.uninterruptible(
+                        sessionStore
+                          .revokeSessionById(session.id, session.userId)
+                          .pipe(Effect.ignore),
+                      ),
+                    )
+                  // 写入 Redis 后复核单调会话代次与 PG 凭据/状态，关闭并发改密/重置/全踢时的旧会话存活窗口
+                  try {
+                    const epochAfter = await Effect.runPromiseWith(runCtx)(
+                      sessionStore.getUserEpoch(session.userId),
+                    )
+                    if (
+                      state?.sessionCreateEpoch !== undefined &&
+                      epochAfter !== state.sessionCreateEpoch
+                    ) {
+                      throw new APIError('UNAUTHORIZED', {
+                        message: '会话状态已变更，请重新登录',
+                      })
+                    }
+                    await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
+                  } catch (error) {
+                    await rollbackSession()
+                    throw error
+                  }
+                },
+              },
+            },
             verification: {
               delete: {
                 before: async (verification) => {

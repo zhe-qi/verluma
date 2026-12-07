@@ -19,10 +19,11 @@ import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { DbService } from '#infra/db.layer'
+import { CurrentTx, DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
 import {
   AiCapabilityRegistry,
@@ -58,7 +59,6 @@ import {
   type AiExecutionSnapshot,
   type Permission,
 } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
@@ -67,7 +67,6 @@ import {
   auditLogs,
   departments,
   roles,
-  sessions,
   userRoles,
   dictItems,
   params,
@@ -351,17 +350,15 @@ const createQuotaStubRedisLayer = () =>
 const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayerStub()))
 const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>
   Effect.gen(function* () {
-    const db = yield* DbService
+    const sessionStore = yield* SessionStoreService
     const sessionId = randomUUID()
     const now = yield* currentInstant
-    yield* db.use((d) =>
-      d.insert(sessions).values({
-        id: sessionId,
-        userId: actor.id,
-        token: `tok-${sessionId}`,
-        expiresAt: instantToDate(now.add({ hours: 24 })),
-      }),
-    )
+    yield* sessionStore.seedSession({
+      id: sessionId,
+      userId: actor.id,
+      token: `tok-${sessionId}`,
+      expiresAt: now.add({ hours: 24 }),
+    })
     return yield* asActor(program, actor).pipe(
       Effect.provideService(CurrentRequestContext, {
         user: actor,
@@ -409,10 +406,12 @@ describe('AI 会话基础切片', () => {
     capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities(),
   ) => {
     const hatchetLayer = hatchetLayerStub()
+    const quotaRedisLayer = createQuotaStubRedisLayer()
     return Layer.mergeAll(
       harness.dbLayer,
       authzLayer,
-      createQuotaStubRedisLayer(),
+      quotaRedisLayer,
+      SessionStoreService.layer.pipe(Layer.provide(quotaRedisLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
       hatchetLayer,
@@ -1871,6 +1870,53 @@ describe('AI 会话基础切片', () => {
       )
       .pipe(Effect.provide(services())),
   )
+
+  it.effect('decideAiTool 在 PG 事务外检查 Redis 活跃会话（不持行锁做 Redis IO）', () => {
+    const txStates: boolean[] = []
+    const baseLayer = services()
+    const instrumentedSessionStore = Layer.effect(
+      SessionStoreService,
+      Effect.gen(function* () {
+        const base = yield* SessionStoreService
+        return SessionStoreService.of({
+          ...base,
+          hasActiveSession: (sessionId, userId) =>
+            Effect.gen(function* () {
+              // CurrentTx 是带默认值的 Context.Reference，未开启事务时读出 undefined
+              const currentTx = yield* CurrentTx
+              txStates.push(currentTx !== undefined)
+              return yield* base.hasActiveSession(sessionId, userId)
+            }),
+        })
+      }),
+    ).pipe(Layer.provide(baseLayer))
+
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const turn = yield* requestActor(submit(env), member)
+      txStates.length = 0
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const exit = yield* requestActor(
+            Effect.exit(
+              decideAiTool({
+                trigger: 'reject-tool',
+                conversationId: turn.conversation.id,
+                executionId: randomUUID(),
+              }),
+            ),
+            member,
+          )
+          expect(exit._tag).toBe('Failure')
+          expect(txStates.length).toBeGreaterThan(0)
+          expect(txStates.every((inTx) => inTx === false)).toBe(true)
+        }),
+        db
+          .use((d) => d.delete(aiConversations).where(eq(aiConversations.id, turn.conversation.id)))
+          .pipe(Effect.ignore),
+      )
+    }).pipe(Effect.provide(Layer.mergeAll(baseLayer, instrumentedSessionStore)))
+  })
 
   it.effect('默认模型仅返回公开元数据，审批契约要求会话与执行单 ID', () =>
     Effect.gen(function* () {

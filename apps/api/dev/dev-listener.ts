@@ -11,7 +11,7 @@ export interface DevEndpoint {
   readonly origin: string
 }
 
-export class PortInUseError extends Data.TaggedError('PortInUseError')<{
+class PortInUseError extends Data.TaggedError('PortInUseError')<{
   readonly port: number
   readonly cause: unknown
 }> {}

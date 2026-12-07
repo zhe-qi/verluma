@@ -34,8 +34,6 @@ const ROUTE_LOADERS: OptionalRouteLoaders = {
     import('@/features/system/resources').then((mod) => ({ default: mod.ResourcesPage })),
   '/_authenticated/system/roles': () =>
     import('@/features/system/roles').then((mod) => ({ default: mod.RolesPage })),
-  '/_authenticated/system/sessions': () =>
-    import('@/features/system/sessions').then((mod) => ({ default: mod.SessionsPage })),
   '/_authenticated/system/users': () =>
     import('@/features/system/users').then((mod) => ({ default: mod.UsersPage })),
 }

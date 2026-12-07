@@ -32,7 +32,6 @@ export const ADMIN_PROFILE = {
     'dict:write',
     'param:read',
     'param:write',
-    'session:read',
     'audit:read',
     'ops:read',
     'role:read',
@@ -426,31 +425,19 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
-    if (path === 'sessions/list') {
-      if (currentRole === 'member') {
-        await fail(403, 'FORBIDDEN', '无权执行操作：session:read', {
-          action: 'session:read',
-          traceId: 'trace-e2e-403',
-        })
-        return
-      }
+    if (path === 'users/listSessions' || path === 'auth/listSessions') {
       await ok({
         items: [
           {
             id: '0195b4e2-0000-7000-8000-000000000501',
-            userId: ADMIN_PROFILE.user.id,
-            userName: '系统超管',
-            username: 'admin',
-            userEmail: 'admin@verluma.dev',
-            departmentId: ADMIN_PROFILE.department.id,
             ipAddress: '127.0.0.1',
             userAgent: 'Playwright Chromium',
+            deviceBound: false,
             expiresAt: '2026-12-01T00:00:00Z',
             createdAt: '2026-11-25T00:00:00Z',
             isCurrent: true,
           },
         ],
-        pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
       })
       return
     }

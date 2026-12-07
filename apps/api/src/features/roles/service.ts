@@ -246,7 +246,7 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         beforeSnapshot: toRole(before),
         afterSnapshot: dto,
       })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
+      yield* db.onAfterCommit(authz.invalidatePolicyCache())
       return dto
     }),
   )
@@ -290,7 +290,7 @@ export const removeRole = Effect.fn('roles.remove')(function* (id: string) {
         resourceId: id,
         beforeSnapshot: toRole(before),
       })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
+      yield* db.onAfterCommit(authz.invalidatePolicyCache())
       return { id, deleted: true as const }
     }),
   )
@@ -325,12 +325,12 @@ const loadManageableUsers = Effect.fnUntraced(function* (
   return users
 })
 
-/** 事务提交后逐用户失效权限主体缓存（并发上限 5，避让外部 Redis 抖动） */
-const invalidateUsersCache = (
-  invalidate: (userId: string) => Effect.Effect<unknown, unknown>,
+/** 事务提交后逐用户失效权限主体缓存（并发上限 5，失败由 onAfterCommit 记录告警） */
+const invalidateUsersCache = <E>(
+  invalidate: (userId: string) => Effect.Effect<unknown, E>,
   userIds: readonly string[],
 ) =>
-  Effect.forEach(userIds, (userId) => invalidate(userId).pipe(Effect.ignore), {
+  Effect.forEach(userIds, (userId) => invalidate(userId), {
     concurrency: 5,
   }).pipe(Effect.asVoid)
 

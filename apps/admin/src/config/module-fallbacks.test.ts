@@ -9,7 +9,7 @@ import * as departments from './departments.absent'
 import * as exportsModule from './exports.absent'
 import * as ops from './ops.absent'
 
-it('卸载的管理台模块不提供页面、命令、操作和预取入口', () => {
+it('卸载的管理台模块不提供页面、命令、操作和预取入口', async () => {
   expect(ai.installed).toBe(false)
   expectTypeOf<ai.AiReasoningEffort>().toBeNever()
   const apply = vi.fn<() => void>()
@@ -36,6 +36,7 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', (
   expect(ops.OpsMonitorRouteFallback()).toBeNull()
   expect(ops.shells).toEqual({})
   expect(ops.useOpsStats('30d', true).data).toBeUndefined()
+  await expect(ops.prefetchOpsStats(new QueryClient(), '30d')).resolves.toBeUndefined()
 })
 
 it('只为已安装的管理台页面注册可预加载的标签路由', () => {

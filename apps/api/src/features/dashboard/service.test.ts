@@ -27,7 +27,6 @@ import {
   notices,
   roles,
   userRoles,
-  sessions,
   users,
   webhookEvents,
 } from '@verluma/db/schema'
@@ -123,15 +122,6 @@ const selfActor: AuthenticatedUser = {
 
 function instantAt(epochMs: number): Temporal.Instant {
   return Temporal.Instant.fromEpochMilliseconds(epochMs)
-}
-
-function sessionFor(userId: string, createdAtMs: number) {
-  return {
-    userId,
-    token: randomUUID(),
-    createdAt: instantToDate(instantAt(createdAtMs)),
-    expiresAt: instantToDate(instantAt(NOW_MS + MS_PER_DAY)),
-  }
 }
 
 describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () => {
@@ -371,24 +361,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       },
     ])
 
-    // 会话：
-    // - USER_A 的会话也在本期且仍有效（与 loginLogs 中的 USER_A 去重后只算 1 人）
-    // - USER_C 的会话创建于上期且仍有效（应计入本期 currentActiveUsers，但不计入本期新建会话桶，且计入上期 previousActiveUsers）
-    await pgDb.insert(sessions).values([
-      {
-        userId: USER_A,
-        token: randomUUID(),
-        createdAt: instantToDate(instantAt(bucket0Mid)),
-        expiresAt: instantToDate(instantAt(NOW_MS + MS_PER_DAY)),
-      },
-      {
-        userId: USER_C,
-        token: randomUUID(),
-        createdAt: instantToDate(instantAt(previousStart + MS_PER_DAY)),
-        expiresAt: instantToDate(instantAt(NOW_MS + MS_PER_DAY)),
-      },
-    ])
-
     // 异步任务：覆盖 Webhook / 导出 / 导入的成功、失败与进行中（pending/received 不计入分母）
     await pgDb.insert(webhookEvents).values([
       {
@@ -457,9 +429,9 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
 
     // KPI 验证
     const kpiByKey = new Map(output.kpis.map((kpi) => [kpi.key, kpi]))
-    // 本期活跃用户：{USER_A, USER_B, USER_C} = 3；上期：{USER_A, USER_C} = 2 => +50%
-    expect(kpiByKey.get('activeUsers')?.numericValue).toBe(3)
-    expect(kpiByKey.get('activeUsers')?.delta).toBe(50)
+    // 本期活跃用户（来自 loginLogs 成功登录去重）：{USER_A, USER_B} = 2；上期：{USER_A} = 1 => +100%
+    expect(kpiByKey.get('activeUsers')?.numericValue).toBe(2)
+    expect(kpiByKey.get('activeUsers')?.delta).toBe(100)
     // 本期登录尝试 3 次（2 成功 1 失败，logout 不计入）=> 66.7%；上期 2 次（1 成功 1 失败）=> 50.0% => +16.7pt
     expect(kpiByKey.get('loginSuccessRate')?.numericValue).toBe(66.7)
     expect(kpiByKey.get('loginSuccessRate')?.delta).toBe(16.7)
@@ -740,7 +712,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           username: '用户B',
           traceId: randomUUID(),
         })
-        await pgDb.insert(sessions).values(sessionFor(USER_B, NOW_MS - MS_PER_DAY))
         await pgDb.insert(exportJobs).values({
           ownerId: USER_B,
           jobType: 'users',
@@ -752,10 +723,9 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
     }),
   )
 
-  it.effect('部门主管能统计同部门成员，其他部门会话及登录不改变活跃人数与逐桶走势', () =>
+  it.effect('部门主管能统计同部门成员，其他部门成功登录不改变活跃人数与逐桶走势', () =>
     Effect.gen(function* () {
       const pgDb = drizzle({ client: harness.pg })
-      const deletedUserId = randomUUID()
       const range = '7d'
       const currentMs = NOW_MS - 2 * MS_PER_DAY
       const previousMs = NOW_MS - 8 * MS_PER_DAY
@@ -792,14 +762,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
             username: 'user-c',
             email: 'c@verluma.dev',
           },
-          {
-            id: deletedUserId,
-            departmentId: DEPT_A,
-            name: '已删除成员',
-            email: 'deleted@verluma.dev',
-            username: 'deleted',
-            deletedAt: instantToDate(instantAt(currentMs)),
-          },
         ])
         await pgDb.insert(auditLogs).values({
           actorId: USER_B,
@@ -829,14 +791,16 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
             traceId: randomUUID(),
             createdAt: instantAt(currentMs),
           },
+          {
+            userId: USER_A,
+            departmentId: DEPT_A,
+            username: '主管A',
+            eventType: 'login_success',
+            status: 'success',
+            traceId: randomUUID(),
+            createdAt: instantAt(currentMs),
+          },
         ])
-        await pgDb
-          .insert(sessions)
-          .values([
-            sessionFor(USER_A, currentMs),
-            sessionFor(deletedUserId, previousMs),
-            sessionFor(deletedUserId, currentMs),
-          ])
       })
 
       const stats = asActor(getDashboardAuditStats({ range }), actor)
@@ -849,16 +813,16 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       )
       const before = yield* stats
       const beforeTotals = yield* totals
-      // 上期只有一次失败登录。
+      // 上期只有一次失败登录；本期 主管A + 成员A 成功登录去重为 2 人。
       assert.deepStrictEqual(beforeTotals, { currentActiveUsers: 2, previousActiveUsers: 0 })
       assert.strictEqual(before.kpis[0].numericValue, 2)
       assert.strictEqual(before.kpis[0].delta, 100)
       assert.include(before.kpis[0].spark, 2)
       assert.strictEqual(Math.max(...before.kpis[0].spark), 2)
       assert.strictEqual(before.trend.totalOperations, 1)
-      assert.strictEqual(before.trend.totalLogins, 1)
+      assert.strictEqual(before.trend.totalLogins, 2)
       assert.deepStrictEqual(before.loginSecurity, { current: 100, previous: 0 })
-      assert.strictEqual(before.clientDistribution.total, 1)
+      assert.strictEqual(before.clientDistribution.total, 2)
       assert.deepStrictEqual(
         before.moduleActivity.items.map(({ resourceType, count }) => ({ resourceType, count })),
         [{ resourceType: 'user', count: 1 }],
@@ -869,9 +833,26 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       )
 
       yield* Effect.promise(() =>
-        pgDb
-          .insert(sessions)
-          .values([sessionFor(USER_C, previousMs), sessionFor(USER_C, currentMs)]),
+        pgDb.insert(loginLogs).values([
+          {
+            userId: USER_C,
+            departmentId: DEPT_B,
+            username: '成员B',
+            eventType: 'login_success',
+            status: 'success',
+            traceId: randomUUID(),
+            createdAt: instantAt(previousMs),
+          },
+          {
+            userId: USER_C,
+            departmentId: DEPT_B,
+            username: '成员B',
+            eventType: 'login_success',
+            status: 'success',
+            traceId: randomUUID(),
+            createdAt: instantAt(currentMs),
+          },
+        ]),
       )
       assert.deepStrictEqual(yield* totals, beforeTotals)
       assert.deepStrictEqual(yield* stats, before)

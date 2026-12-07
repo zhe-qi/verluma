@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
@@ -9,6 +11,7 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -18,8 +21,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { instantToDate } from '@verluma/db/columns'
-import { exportJobs, sessions, users } from '@verluma/db/schema'
+import { exportJobs, users } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
@@ -32,7 +34,7 @@ const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const DEPT_ROOT_ID = '0195b4e2-0000-7000-8000-000000000001'
 const DEPT_ENG_ID = '0195b4e2-0000-7000-8000-000000000002'
 
-describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/sessions/audit/exports）', () => {
+describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/audit/exports）', () => {
   let harness: PgliteTestHarness
 
   const env = parseEnv({
@@ -77,11 +79,13 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
     const auditLayer = AuditService.layerLive.pipe(Layer.provide(harness.dbLayer))
     const storageLayer = storageLayerStub()
+    const sessionStoreLayer = SessionStoreService.layer.pipe(Layer.provide(redisLayer))
     const sseHubLayer = SseHubService.layer()
 
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
       redisLayer,
+      sessionStoreLayer,
       authzLayer,
       auditLayer,
       storageLayer,
@@ -361,7 +365,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
         code: 'dept_lead',
         name: '部门主管',
         dataScope: 'DEPT_AND_CHILDREN',
-        permissions: ['user:read', 'session:read', 'audit:read', 'export:read', 'export:create'],
+        permissions: ['user:read', 'audit:read', 'export:read', 'export:create'],
       })
       expect(createdRole.statusCode).toBe(200)
 
@@ -457,43 +461,56 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(emails).toContain('arch@verluma.dev')
       expect(emails).not.toContain('finance@verluma.dev')
 
-      // 3. 在线会话管理：写入会话 → 查询列表 → 强制踢人下线
-      const [insertedSession] = await pgDb
-        .insert(sessions)
-        .values({
-          userId: financeUser.data!.id,
-          token: 'sess-token-finance-live',
-          ipAddress: '10.0.0.88',
-          userAgent: 'Chrome/131 Windows',
-          expiresAt: instantToDate(ctx.sessionExpiry),
-        })
-        .returning()
+      // 3. 在线会话管理：写入 Redis 会话 → 查询用户在线会话 → 管理员强制踢人下线
+      const seededSessionId = randomUUID()
+      await ctx.runtime.runPromise(
+        Effect.gen(function* () {
+          const sessionStore = yield* SessionStoreService
+          yield* sessionStore.seedSession({
+            id: seededSessionId,
+            userId: financeUser.data!.id,
+            token: 'sess-token-finance-live',
+            ipAddress: '10.0.0.88',
+            userAgent: 'Chrome/131 Windows',
+            expiresAt: ctx.sessionExpiry,
+          })
+        }),
+      )
 
       const sessionList = await ctx.rpcCall<{ items: Array<{ id: string; ipAddress: string }> }>(
-        'admin/sessions/list',
-        { page: 1, pageSize: 20 },
+        'admin/users/listSessions',
+        { id: financeUser.data!.id },
       )
       expect(sessionList.statusCode).toBe(200)
-      expect(sessionList.data!.items.some((s) => s.id === insertedSession!.id)).toBe(true)
+      expect(sessionList.data!.items.some((s) => s.id === seededSessionId)).toBe(true)
 
-      const kicked = await ctx.rpcCall<{ id: string; revoked: boolean }>('admin/sessions/revoke', {
-        id: insertedSession!.id,
-      })
+      const kicked = await ctx.rpcCall<{ id: string; revoked: boolean }>(
+        'admin/users/revokeSession',
+        {
+          id: financeUser.data!.id,
+          sessionId: seededSessionId,
+        },
+      )
       expect(kicked.statusCode).toBe(200)
-      expect(kicked.data).toEqual({ id: insertedSession!.id, revoked: true })
-      const remaining = await pgDb
-        .select({ id: sessions.id })
-        .from(sessions)
-        .where(eq(sessions.id, insertedSession!.id))
-      expect(remaining).toHaveLength(0)
+      expect(kicked.data).toEqual({ id: seededSessionId, revoked: true })
+      const remaining = await ctx.runtime.runPromise(
+        Effect.gen(function* () {
+          const sessionStore = yield* SessionStoreService
+          return yield* sessionStore.findSessionById(seededSessionId)
+        }),
+      )
+      expect(remaining).toBeNull()
 
-      // 4. 审计日志查询：可按 action 查到刚才的 session:revoke 及其前后快照
+      // 4. 审计日志查询：可按 action 查到刚才的 user:revoke-session 及其前后快照
       const audits = await ctx.rpcCall<{
         items: Array<{ id: string; action: string; beforeSnapshot: Record<string, unknown> | null }>
-      }>('admin/auditLogs/list', { page: 1, pageSize: 20, action: 'session:revoke' })
+      }>('admin/auditLogs/list', { page: 1, pageSize: 20, action: 'user:revoke-session' })
       expect(audits.statusCode).toBe(200)
       expect(audits.data!.items.length).toBeGreaterThanOrEqual(1)
-      expect(audits.data!.items[0]?.beforeSnapshot).toMatchObject({ ipAddress: '10.0.0.88' })
+      expect(audits.data!.items[0]?.beforeSnapshot).toMatchObject({
+        sessionId: seededSessionId,
+        ipAddress: '10.0.0.88',
+      })
 
       // 5. 异步 CSV 导出一条龙：create -> Hatchet 生成 UTF-8 BOM CSV -> 私有资源 -> SSE 推完成通知 -> 预签名下载
       const csvCheck = buildUtf8BomCsv(['标题', '公式'], [['中文', '=SUM(A1:A2)']])

@@ -335,8 +335,7 @@ async function seedAccounts<TRelations extends AnyRelations>(
         .update(schema.users)
         .set({ mustChangePassword: true })
         .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
-      // 密码轮换后同步撤销超管既有活跃会话、2FA 凭据与待完成 2FA 挑战，防止旧会话或旧挑战继续生效
-      await tx.delete(schema.sessions).where(eq(schema.sessions.userId, SEED_IDS.userSuperAdmin))
+      // 密码轮换后同步撤销超管 2FA 凭据与待完成 2FA 挑战（活跃会话由 Redis TTL / 吊销逻辑维护）
       await tx
         .delete(schema.twoFactors)
         .where(eq(schema.twoFactors.userId, SEED_IDS.userSuperAdmin))

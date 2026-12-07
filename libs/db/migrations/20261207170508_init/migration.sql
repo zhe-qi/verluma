@@ -165,21 +165,6 @@ CREATE TABLE "passkey" (
 	CONSTRAINT "passkey_counter_non_negative" CHECK ("counter" >= 0 AND "counter" <= 4294967295)
 );
 --> statement-breakpoint
-CREATE TABLE "session" (
-	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
-	"expires_at" timestamp with time zone NOT NULL,
-	"token" text NOT NULL,
-	"ip_address" text,
-	"user_agent" text,
-	"user_id" uuid NOT NULL,
-	"device_bound" boolean DEFAULT false NOT NULL,
-	"device_public_key" text,
-	"device_refresh_slot" integer,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "session_dbsc_binding_consistent" CHECK (NOT "device_bound" OR ("device_public_key" IS NOT NULL AND "device_refresh_slot" IS NOT NULL))
-);
---> statement-breakpoint
 CREATE TABLE "two_factor" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"secret" text NOT NULL,
@@ -513,9 +498,6 @@ CREATE INDEX "account_user_id_idx" ON "account" ("user_id");--> statement-breakp
 CREATE UNIQUE INDEX "account_provider_account_uq" ON "account" ("provider_id","account_id");--> statement-breakpoint
 CREATE INDEX "passkey_user_id_idx" ON "passkey" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "passkey_credential_id_uq" ON "passkey" ("credential_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "session_token_uq" ON "session" ("token");--> statement-breakpoint
-CREATE INDEX "session_user_id_idx" ON "session" ("user_id");--> statement-breakpoint
-CREATE INDEX "session_expires_at_idx" ON "session" ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "two_factor_user_id_uq" ON "two_factor" ("user_id");--> statement-breakpoint
 CREATE INDEX "user_roles_role_id_idx" ON "user_roles" ("role_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_email_uq" ON "user" ("email");--> statement-breakpoint
@@ -582,7 +564,6 @@ ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_actor_id_user_id_fkey" FOREI
 ALTER TABLE "login_logs" ADD CONSTRAINT "login_logs_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "account" ADD CONSTRAINT "account_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "passkey" ADD CONSTRAINT "passkey_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint

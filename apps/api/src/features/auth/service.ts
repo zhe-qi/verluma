@@ -3,6 +3,7 @@ import { Effect, Option } from 'effect'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
@@ -18,10 +19,9 @@ import {
   type UpdateProfileInput,
 } from '@verluma/contract'
 
-import { toAuthMe, toAuthUser } from './logic.ts'
+import { toAuthMe, toAuthUser, toOnlineSession } from './logic.ts'
 import {
   deletePendingTwoFactorChallengesRepo,
-  deleteUserSessionsRepo,
   findAuthProfileRepo,
   lockProfileSnapshotRepo,
   findCredentialAccountRepo,
@@ -93,7 +93,7 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
         afterSnapshot: { name: updated.name, email: updated.email },
       })
       if (Option.isSome(maybeAuthz)) {
-        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id).pipe(Effect.ignore))
+        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
       }
       return updated
     }),
@@ -110,6 +110,7 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
   const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const audit = yield* AuditService
+  const sessionStore = yield* SessionStoreService
   const maybeAuthz = yield* Effect.serviceOption(AuthzService)
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
@@ -154,25 +155,123 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
         return yield* appError('UNAUTHORIZED')
       }
       yield* deletePendingTwoFactorChallengesRepo(actor.id)
-      if (input.revokeOtherSessions) {
-        const revoked = yield* deleteUserSessionsRepo(actor.id, keepSessionId)
-        // 仅关闭被撤销会话的 SSE 连接，保留当前会话的实时通知长连接
-        if (Option.isSome(maybeSseHub) && revoked.length > 0) {
-          yield* db.onAfterCommit(
-            Effect.forEach(
-              revoked,
-              (session) => maybeSseHub.value.disconnectSession(session.id).pipe(Effect.ignore),
-              { discard: true },
-            ),
-          )
-        }
-      }
       yield* audit.record('user', { action: 'auth:change-password', resourceId: actor.id })
       if (Option.isSome(maybeAuthz)) {
-        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id).pipe(Effect.ignore))
+        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
       }
     }),
   )
 
+  // PG 提交后在主链路显式执行其他设备会话吊销，Redis 故障时直接向调用方报错而不静默返回 200
+  if (input.revokeOtherSessions) {
+    const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
+    if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
+      yield* Effect.forEach(
+        revokedIds,
+        (sessionId) => maybeSseHub.value.disconnectSession(sessionId).pipe(Effect.ignore),
+        { discard: true },
+      )
+    }
+  }
+
   return { changed: true as const }
+})
+
+/** 获取当前登录用户的活跃设备会话列表（从 Redis 读取） */
+export const listOwnSessions = Effect.fn('auth.listSessions')(function* () {
+  const actor = yield* CurrentActor
+  const reqCtx = yield* CurrentRequestContext
+  const sessionStore = yield* SessionStoreService
+  const records = yield* sessionStore.listUserSessions(actor.id)
+  return {
+    items: records.map(({ session }) => toOnlineSession(session, reqCtx?.sessionId ?? null)),
+  }
+})
+
+/** 下线当前登录用户的指定其他设备会话（先权威吊销 Redis 会话，再落审计与断连 SSE） */
+export const revokeOwnSession = Effect.fn('auth.revokeSession')(function* (id: string) {
+  const actor = yield* CurrentActor
+  const reqCtx = yield* CurrentRequestContext
+  const db = yield* DbService
+  const audit = yield* AuditService
+  const sessionStore = yield* SessionStoreService
+  const maybeAuthz = yield* Effect.serviceOption(AuthzService)
+  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
+
+  if (reqCtx?.sessionId === id) {
+    return yield* appError(
+      'FORBIDDEN',
+      { action: 'auth:revoke-session' },
+      { message: '无法在此下线当前登录会话，请使用退出登录' },
+    )
+  }
+
+  // 在 PG 事务外执行 Redis 权威吊销，Redis 故障显式报错且不写假审计
+  const target = yield* sessionStore.revokeSessionById(id, actor.id)
+  if (!target) {
+    return yield* appError('NOT_FOUND', { resource: '在线会话' })
+  }
+
+  yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* audit.record('user', {
+        action: 'auth:revoke-session',
+        resourceId: actor.id,
+        beforeSnapshot: {
+          sessionId: target.session.id,
+          ipAddress: target.session.ipAddress,
+          userAgent: target.session.userAgent,
+        },
+      })
+      if (Option.isSome(maybeAuthz)) {
+        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
+      }
+      if (Option.isSome(maybeSseHub)) {
+        yield* db.onAfterCommit(maybeSseHub.value.disconnectSession(target.session.id))
+      }
+    }),
+  )
+
+  return { id: target.session.id, revoked: true as const }
+})
+
+/** 下线当前登录用户的全部其他设备会话（先权威吊销 Redis，再以实际数量落审计与断连 SSE） */
+export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(function* () {
+  const actor = yield* CurrentActor
+  const reqCtx = yield* CurrentRequestContext
+  const db = yield* DbService
+  const audit = yield* AuditService
+  const sessionStore = yield* SessionStoreService
+  const maybeAuthz = yield* Effect.serviceOption(AuthzService)
+  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
+  const keepSessionId = reqCtx?.sessionId ?? null
+
+  const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
+
+  yield* db.withTransaction(
+    Effect.gen(function* () {
+      yield* audit.record('user', {
+        action: 'auth:revoke-other-sessions',
+        resourceId: actor.id,
+        afterSnapshot: { revokedCount: revokedIds.length },
+      })
+      if (Option.isSome(maybeAuthz)) {
+        yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
+      }
+      if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
+        const sseHub = maybeSseHub.value
+        yield* db.onAfterCommit(
+          Effect.forEach(
+            revokedIds,
+            (sessionId) => sseHub.disconnectSession(sessionId).pipe(Effect.ignore),
+            {
+              discard: true,
+            },
+          ),
+        )
+      }
+    }),
+  )
+
+  return { revokedCount: revokedIds.length }
 })

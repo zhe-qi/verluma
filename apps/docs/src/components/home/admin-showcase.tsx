@@ -26,7 +26,6 @@ import {
   LockKeyhole,
   Megaphone,
   Monitor,
-  MonitorSmartphone,
   Moon,
   Palette,
   PanelLeft,
@@ -101,7 +100,6 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
       { title: '字典管理', icon: BookOpen },
       { title: '系统参数', icon: SlidersHorizontal },
       { title: '资源文件', icon: FolderOpen },
-      { title: '在线会话', icon: MonitorSmartphone },
       { title: '导入导出', icon: Download },
       { title: '通知公告', icon: Megaphone, page: 'notices' },
     ],
@@ -1672,7 +1670,7 @@ const ROLES = [
     key: 'developer',
     scope: 'SELF_ONLY',
     detail: '仅本人',
-    permissions: ['notice:read', 'session:read'],
+    permissions: ['notice:read', 'dict:read'],
   },
 ] as const;
 

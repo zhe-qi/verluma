@@ -20,6 +20,7 @@ import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { type AppError } from '#shared/errors'
 import {
   CurrentActor,
@@ -123,6 +124,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       sseLayer,
       inboxLayer,
       AuthzService.layer,
+      SessionStoreService.layer,
       auditLayerStub(auditSink),
       hatchetLayerStub(),
       storageLayerStub(),

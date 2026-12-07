@@ -25,13 +25,22 @@ import { DbService } from './db.layer.ts'
 import type { LogDrainServiceShape } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log-event.ts'
+import type { SessionOverlayEntry, SessionStoreShape } from './session-store.ts'
 
 export interface AuthRequestState {
   readonly context: Context.Context<never>
   sessionId?: string
-  readonly enrollment?: { adapter: DBAdapter; afterCommit: (() => Promise<void>)[] }
+  readonly enrollment?: {
+    adapter: DBAdapter
+    afterCommit: (() => Promise<void>)[]
+    sessionOverlay: Map<string, SessionOverlayEntry>
+    assertSessionCreatable?: (userId: string) => Promise<void>
+  }
   login?: { settings: LockoutSettings; subject: string }
   sessionUserId?: string
+  revokedSessionId?: string
+  revokedSessionIds?: readonly string[]
+  sessionCreateEpoch?: number
   twoFactorIdentifier?: string
   twoFactorReadSecrets?: Map<string, string>
   credential?: {
@@ -119,7 +128,10 @@ const credentialManagementPaths = new Set([
   '/two-factor/generate-backup-codes',
 ])
 
-export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainServiceShape) {
+export const makeAuthHooks = Effect.fnUntraced(function* (
+  sessionStore: SessionStoreShape,
+  logDrain?: LogDrainServiceShape,
+) {
   const dbService = yield* DbService
   const redisService = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
   const captcha = Option.getOrUndefined(yield* Effect.serviceOption(CaptchaService))
@@ -377,6 +389,28 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
       ctx.path === '/passkey/generate-register-options' || passkeyWriteActions.has(ctx.path)
     const state = authRequestContext.getStore()
     const userId = state?.sessionUserId
+    if (state && ctx.path === '/revoke-session' && userId) {
+      const token =
+        ctx.body && typeof ctx.body === 'object' ? Reflect.get(ctx.body, 'token') : undefined
+      if (typeof token === 'string' && token.length > 0) {
+        const target = await runHook(
+          ctx.request,
+          sessionStore.findSessionByToken(token).pipe(Effect.catch(() => Effect.succeed(null))),
+        )
+        if (target && target.session.userId === userId) {
+          state.revokedSessionId = target.session.id
+        }
+      }
+    }
+    if (state && ctx.path === '/revoke-other-sessions' && userId && state.sessionId) {
+      const activeList = await runHook(
+        ctx.request,
+        sessionStore.listUserSessions(userId).pipe(Effect.catch(() => Effect.succeed([]))),
+      )
+      state.revokedSessionIds = activeList
+        .map((entry) => entry.session.id)
+        .filter((id) => id !== state.sessionId)
+    }
     if (
       state &&
       (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code')
@@ -564,8 +598,58 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     }
     const principal =
       ctx.context.newSession?.user ?? (field ? undefined : ctx.context.session?.user)
+    const state = authRequestContext.getStore()
+    if (ctx.path === '/sign-out' && !failed) {
+      const sessionId = state?.sessionId
+      const userId = state?.sessionUserId
+      if (hub && sessionId) {
+        await runHook(ctx.request, hub.disconnectSession(sessionId))
+      }
+      if (userId) {
+        const user = await runHook(ctx.request, findUser(userId, 'id'))
+        await runHook(
+          ctx.request,
+          writeLoginLog({
+            headers: ctx.headers,
+            user,
+            userId,
+            identifier: user?.username ?? userId,
+            eventType: 'logout',
+            status: 'success',
+          }),
+        )
+      }
+      return
+    }
+    if (ctx.path === '/revoke-session' && !failed) {
+      if (hub && state?.revokedSessionId) {
+        await runHook(ctx.request, hub.disconnectSession(state.revokedSessionId))
+      }
+      return
+    }
+    if (ctx.path === '/revoke-other-sessions' && !failed) {
+      if (hub && state?.revokedSessionIds?.length) {
+        await runHook(
+          ctx.request,
+          Effect.forEach(state.revokedSessionIds, (id) => hub.disconnectSession(id), {
+            discard: true,
+          }),
+        )
+      }
+      return
+    }
     if (ctx.path === '/revoke-sessions' && !failed && principal && hub) {
       await runHook(ctx.request, hub.disconnectUser(principal.id))
+    }
+    if (
+      ctx.context.newSession &&
+      state?.sessionId &&
+      state.sessionId !== ctx.context.newSession.session.id &&
+      hub
+    ) {
+      await afterCredentialCommit(() =>
+        runHook(ctx.request, hub.disconnectSession(state.sessionId!)),
+      )
     }
     if (ctx.path === '/two-factor/enable' && !failed && principal) {
       await invalidatePrincipal(ctx.request, principal.id)
@@ -601,9 +685,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     ) {
       return
     }
-    const state = authRequestContext.getStore()
+    const stateSnapshot = authRequestContext.getStore()
     // 已登录态校验或轮换凭据不代表再次登录。
-    if (verify && state?.sessionUserId) {
+    if (verify && stateSnapshot?.sessionUserId) {
       return
     }
     if (!failed && !ctx.context.newSession) {
@@ -616,7 +700,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
         ? await runHook(ctx.request, findUser(identifier, field))
         : null
     const subject =
-      state?.login?.subject ??
+      stateSnapshot?.login?.subject ??
       (principal ? `uid:${principal.id}` : lockSubjectFor(identifier, user))
     const audit = { headers: ctx.headers, identifier: user?.username ?? identifier, user }
     if (!failed && principal) {
@@ -634,8 +718,8 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
     if (field && failed && result.statusCode === 409) {
       return
     }
-    if (field && state?.login) {
-      const { settings } = state.login
+    if (field && stateSnapshot?.login) {
+      const { settings } = stateSnapshot.login
       const count = await runHook(
         ctx.request,
         bumpFailure(subject, settings.lockMinutes * 60, settings.maxFailures).pipe(Effect.result),
@@ -686,32 +770,6 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
           if (ctx?.path.startsWith('/two-factor/')) {
             await afterCredentialCommit(() => invalidatePrincipal(ctx.request, user.id))
           }
-        },
-      },
-    },
-    session: {
-      delete: {
-        after: async (session, ctx) => {
-          if (hub && ctx?.path !== '/revoke-sessions') {
-            await afterCredentialCommit(() =>
-              runHook(ctx?.request, hub.disconnectSession(session.id)),
-            )
-          }
-          if (ctx?.path !== '/sign-out') {
-            return
-          }
-          const user = await runHook(ctx.request, findUser(session.userId, 'id'))
-          await runHook(
-            ctx.request,
-            writeLoginLog({
-              headers: ctx.headers,
-              user,
-              userId: session.userId,
-              identifier: user?.username ?? session.userId,
-              eventType: 'logout',
-              status: 'success',
-            }),
-          )
         },
       },
     },

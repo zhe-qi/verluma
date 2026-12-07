@@ -22,6 +22,7 @@ import {
 } from '../infra/log-drain.layer.ts'
 import { buildOtelLayer } from '../infra/otel.layer.ts'
 import { RedisService } from '../infra/redis.layer.ts'
+import { SessionStoreService } from '../infra/session-store.ts'
 import { StorageService } from '../infra/storage.layer.ts'
 import {
   WebhookService,
@@ -183,9 +184,19 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     filterNoticeRecipients: moduleRegistry.sseNoticeAudience,
   }).pipe(Layer.provide(Layer.mergeAll(dbLayer, redisLayer)))
 
+  const sessionStoreLayer = SessionStoreService.layerLive.pipe(Layer.provide(redisLayer))
+
   const authLayer = AuthService.layerLive(env).pipe(
     Layer.provide(
-      Layer.mergeAll(dbLayer, redisLayer, captchaLayer, authzLayer, sseHubLayer, logDrainLayer),
+      Layer.mergeAll(
+        dbLayer,
+        redisLayer,
+        sessionStoreLayer,
+        captchaLayer,
+        authzLayer,
+        sseHubLayer,
+        logDrainLayer,
+      ),
     ),
   )
 
@@ -201,6 +212,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     resolvedHealthLayer,
     dbLayer,
     redisLayer,
+    sessionStoreLayer,
     wideEventSinkLayer,
     hatchetLayer,
     webhookLayer,

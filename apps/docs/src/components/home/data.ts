@@ -743,7 +743,6 @@ export const BUILTIN_MODULES = [
   { name: 'imports', label: '批量导入', group: '任务' },
   { name: 'notices', label: '系统公告', group: '消息' },
   { name: 'notifications', label: 'SSE 收件箱', group: '消息' },
-  { name: 'sessions', label: '在线会话', group: '安全' },
   { name: 'audit-logs', label: '审计日志', group: '安全' },
   { name: 'dashboard', label: '概览看板', group: '数据' },
   { name: 'ops', label: '运维中心', group: '运维' },

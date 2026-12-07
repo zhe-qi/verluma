@@ -1,13 +1,17 @@
+import { randomUUID } from 'node:crypto'
+
 import { assert, it as effectIt } from '@effect/vitest'
 import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Cause, Effect, Exit, Layer } from 'effect'
+import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
-import { type AppError } from '#shared/errors'
+import { appError, type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import {
   CurrentActor,
@@ -15,14 +19,23 @@ import {
   type AuthenticatedUser,
   type RequestContext,
 } from '#shared/request-context'
+import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLayerStub } from '#testing/stubs/index'
+import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
 import { instantToDate } from '@verluma/db/columns'
 import { accounts, users, verifications } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
-import { changePassword, getAuthMe, presignAvatarUpload, updateProfile } from './service.ts'
+import {
+  changePassword,
+  getAuthMe,
+  listOwnSessions,
+  presignAvatarUpload,
+  revokeOwnOtherSessions,
+  revokeOwnSession,
+  updateProfile,
+} from './service.ts'
 
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const MISSING_USER_ID = '0195b4e2-0000-7000-8000-000000009999'
@@ -255,7 +268,9 @@ describe('auth 密码重置与改密安全边界', () => {
       .pipe(
         Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
+        Effect.provide(
+          Layer.mergeAll(harness.dbLayer, auditLayerStub(), SessionStoreService.layer),
+        ),
       ),
   )
 
@@ -293,6 +308,7 @@ describe('auth 密码重置与改密安全边界', () => {
         }),
       ).pipe(Layer.provide(harness.dbLayer)),
       auditLayerStub(),
+      SessionStoreService.layer,
     )
 
     try {
@@ -332,7 +348,9 @@ describe('auth 密码重置与改密安全边界', () => {
       }).pipe(
         Effect.provideService(CurrentRequestContext, makeRequestContext(MISSING_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MISSING_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
+        Effect.provide(
+          Layer.mergeAll(harness.dbLayer, auditLayerStub(), SessionStoreService.layer),
+        ),
       ),
     )
 
@@ -360,4 +378,209 @@ describe('auth 密码重置与改密安全边界', () => {
         Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
       ),
   )
+
+  it('个人在线设备列表与单条/批量下线保持当前会话存活并清理 Redis 会话', async () => {
+    const logs: AuditLogInput[] = []
+    const redisLayer = redisLayerStub()
+    const layer = Layer.mergeAll(
+      harness.dbLayer,
+      redisLayer,
+      SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+      AuthzService.layer.pipe(Layer.provide(redisLayer)),
+      auditLayerStub(logs),
+      SseHubService.layer({ subscribeBroadcast: false }),
+    )
+    const currentId = randomUUID()
+    const otherIdA = randomUUID()
+    const otherIdB = randomUUID()
+    const foreignUserId = '0195b4e2-0000-7000-8000-000000000201'
+    const foreignSessionId = randomUUID()
+    const actor = makeActor(MEMBER_USER_ID)
+    const reqCtx: RequestContext = { ...makeRequestContext(MEMBER_USER_ID), sessionId: currentId }
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sessionStore = yield* SessionStoreService
+        const expiresAt = Temporal.Instant.fromEpochMilliseconds(
+          (yield* Clock.currentTimeMillis) + 3_600_000,
+        )
+        yield* sessionStore.seedSession({
+          id: currentId,
+          userId: MEMBER_USER_ID,
+          token: `tok-${currentId}`,
+          ipAddress: '10.0.0.1',
+          userAgent: 'Chrome',
+          expiresAt,
+        })
+        yield* sessionStore.seedSession({
+          id: otherIdA,
+          userId: MEMBER_USER_ID,
+          token: `tok-${otherIdA}`,
+          ipAddress: '10.0.0.2',
+          userAgent: 'Safari',
+          expiresAt,
+        })
+        yield* sessionStore.seedSession({
+          id: otherIdB,
+          userId: MEMBER_USER_ID,
+          token: `tok-${otherIdB}`,
+          ipAddress: '10.0.0.3',
+          userAgent: 'Firefox',
+          expiresAt,
+        })
+        yield* sessionStore.seedSession({
+          id: foreignSessionId,
+          userId: foreignUserId,
+          token: `tok-${foreignSessionId}`,
+          expiresAt,
+        })
+
+        const listed = yield* listOwnSessions()
+        expect(listed.items.map((item) => item.id).sort()).toEqual(
+          [currentId, otherIdA, otherIdB].sort(),
+        )
+        expect(listed.items.find((item) => item.id === currentId)?.isCurrent).toBe(true)
+        expect(listed.items.find((item) => item.id === otherIdA)?.isCurrent).toBe(false)
+
+        const selfRevoke = yield* Effect.exit(revokeOwnSession(currentId))
+        expect(extractErrorCode(selfRevoke)).toBe('FORBIDDEN')
+
+        const foreignRevoke = yield* Effect.exit(revokeOwnSession(foreignSessionId))
+        expect(extractErrorCode(foreignRevoke)).toBe('NOT_FOUND')
+
+        expect(yield* revokeOwnSession(otherIdA)).toEqual({ id: otherIdA, revoked: true })
+        expect(yield* sessionStore.findSessionById(otherIdA)).toBeNull()
+
+        expect(yield* revokeOwnOtherSessions()).toEqual({ revokedCount: 1 })
+        expect(yield* sessionStore.findSessionById(otherIdB)).toBeNull()
+        expect((yield* sessionStore.findSessionById(currentId))?.session.id).toBe(currentId)
+        expect(logs.map((entry) => entry.action)).toContain('auth:revoke-session')
+        expect(logs.map((entry) => entry.action)).toContain('auth:revoke-other-sessions')
+      }).pipe(
+        Effect.provideService(CurrentRequestContext, reqCtx),
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(layer),
+      ),
+    )
+  })
+
+  it('Redis 吊销故障时 auth 强退与改密下线显式报错且不写假审计，revokeOtherSessions=false 保留其他会话', async () => {
+    const pgDb = drizzle({ client: harness.pg })
+    const credentialWhere = and(
+      eq(accounts.userId, MEMBER_USER_ID),
+      eq(accounts.providerId, 'credential'),
+    )
+    const [original] = await pgDb
+      .select({ password: accounts.password })
+      .from(accounts)
+      .where(credentialWhere)
+    const startPassword = 'KeepOtherPass!2026'
+    const startHash = await Effect.runPromise(hashPasswordEffect(startPassword))
+    await pgDb.update(accounts).set({ password: startHash }).where(credentialWhere)
+
+    const logs: AuditLogInput[] = []
+    const currentId = randomUUID()
+    const otherId = randomUUID()
+    const actor = makeActor(MEMBER_USER_ID)
+    const reqCtx: RequestContext = { ...makeRequestContext(MEMBER_USER_ID), sessionId: currentId }
+
+    try {
+      // 1. revokeOtherSessions=false 保留其他设备会话
+      const okRedis = redisLayerStub()
+      const okLayer = Layer.mergeAll(
+        harness.dbLayer,
+        okRedis,
+        SessionStoreService.layer.pipe(Layer.provide(okRedis)),
+        auditLayerStub(logs),
+      )
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* SessionStoreService
+          const expiresAt = Temporal.Instant.fromEpochMilliseconds(
+            (yield* Clock.currentTimeMillis) + 3_600_000,
+          )
+          yield* store.seedSession({
+            id: currentId,
+            userId: MEMBER_USER_ID,
+            token: `tok-${currentId}`,
+            expiresAt,
+          })
+          yield* store.seedSession({
+            id: otherId,
+            userId: MEMBER_USER_ID,
+            token: `tok-${otherId}`,
+            expiresAt,
+          })
+          yield* changePassword({
+            currentPassword: startPassword,
+            newPassword: 'UpdatedPass#2026',
+            revokeOtherSessions: false,
+          })
+          expect(yield* store.findSessionById(otherId)).not.toBeNull()
+        }).pipe(
+          Effect.provideService(CurrentRequestContext, reqCtx),
+          Effect.provideService(CurrentActor, actor),
+          Effect.provide(okLayer),
+        ),
+      )
+
+      // 2. Redis 吊销失败时 revokeOwnSession / revokeOwnOtherSessions / changePassword(true) 必须显式报错且不写假审计
+      const failingLogs: AuditLogInput[] = []
+      const baseStore = await Effect.runPromise(
+        Effect.provide(
+          SessionStoreService,
+          SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+        ),
+      )
+      const failingStore = SessionStoreService.of({
+        ...baseStore,
+        revokeSessionById: () =>
+          Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
+        revokeUserSessions: () =>
+          Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
+      })
+      const failLayer = Layer.mergeAll(
+        harness.dbLayer,
+        Layer.succeed(SessionStoreService, failingStore),
+        auditLayerStub(failingLogs),
+      )
+
+      const revokeOneExit = await Effect.runPromiseExit(
+        revokeOwnSession(otherId).pipe(
+          Effect.provideService(CurrentRequestContext, reqCtx),
+          Effect.provideService(CurrentActor, actor),
+          Effect.provide(failLayer),
+        ),
+      )
+      expect(extractErrorCode(revokeOneExit)).toBe('INTERNAL_SERVER_ERROR')
+
+      const revokeOtherExit = await Effect.runPromiseExit(
+        revokeOwnOtherSessions().pipe(
+          Effect.provideService(CurrentRequestContext, reqCtx),
+          Effect.provideService(CurrentActor, actor),
+          Effect.provide(failLayer),
+        ),
+      )
+      expect(extractErrorCode(revokeOtherExit)).toBe('INTERNAL_SERVER_ERROR')
+      expect(failingLogs).toHaveLength(0)
+
+      const changeExit = await Effect.runPromiseExit(
+        changePassword({
+          currentPassword: 'UpdatedPass#2026',
+          newPassword: 'ThirdPass#2026',
+          revokeOtherSessions: true,
+        }).pipe(
+          Effect.provideService(CurrentRequestContext, reqCtx),
+          Effect.provideService(CurrentActor, actor),
+          Effect.provide(failLayer),
+        ),
+      )
+      expect(extractErrorCode(changeExit)).toBe('INTERNAL_SERVER_ERROR')
+    } finally {
+      await pgDb
+        .update(accounts)
+        .set({ password: original?.password ?? null })
+        .where(credentialWhere)
+    }
+  })
 })

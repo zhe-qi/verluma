@@ -12,7 +12,6 @@ import {
   removeRoleMembers,
   updateRole,
 } from '#features/roles/service'
-import { revokeOnlineSession } from '#features/sessions/service'
 import {
   assignUserRoles,
   batchRemoveUsers,
@@ -20,12 +19,14 @@ import {
   createUser,
   removeUser,
   resetUserPassword,
+  revokeUserSession,
   updateUser,
 } from '#features/users/service'
 import { type AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type HatchetService } from '#infra/hatchet.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { type AppError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
@@ -42,7 +43,6 @@ import {
   departments,
   roleDepartments,
   roles,
-  sessions,
   userRoles,
   users,
   verifications,
@@ -58,13 +58,7 @@ const DEPT_OTHER_ID = '0195b4e2-0000-7000-8000-000000000001'
 const ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000101'
 const DEPT_MANAGER_ROLE_ID = '0195b4e2-0000-7000-8000-000000000102'
 const TEST_DEPT_ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000198'
-const DEPT_ADMIN_PERMISSIONS = [
-  'user:read',
-  'user:write',
-  'role:read',
-  'role:write',
-  'session:revoke',
-] as const
+const DEPT_ADMIN_PERMISSIONS = ['user:read', 'user:write', 'role:read', 'role:write'] as const
 const HIGHER_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000298'
 const JUNIOR_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000299'
 const SUPER_SESSION_ID = '0195b4e2-0000-7000-8000-000000000901'
@@ -151,7 +145,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     effect: Effect.Effect<
       A,
       AppError,
-      DbService | AuthzService | AuditService | HatchetService | CurrentActor
+      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
     >,
   ) {
     const testLayer = Layer.mergeAll(
@@ -159,6 +153,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       AuthzService.layer,
       auditLayerStub(),
       hatchetLayerStub(),
+      SessionStoreService.layer,
     )
     return Effect.exit(
       harness
@@ -196,7 +191,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     effect: Effect.Effect<
       A,
       AppError,
-      DbService | AuthzService | AuditService | HatchetService | CurrentActor
+      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
     >,
   ) {
     return runAs(makeDeptAdminActor(), effect)
@@ -206,7 +201,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     effect: Effect.Effect<
       A,
       AppError,
-      DbService | AuthzService | AuditService | HatchetService | CurrentActor
+      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
     >,
   ) {
     return runAs(makeSuperAdminActor(), effect)
@@ -216,7 +211,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     effect: Effect.Effect<
       A,
       AppError,
-      DbService | AuthzService | AuditService | HatchetService | CurrentActor
+      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
     >,
   ) {
     return runAs(makeDeptTreeAdminActor(), effect)
@@ -482,32 +477,35 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               // 普通成员角色含 dict:read 等基础权限；先给无角色低权成员测试放行，再对比高权主管拦截
             ]),
           )
-          yield* db.use((d) =>
-            d.insert(sessions).values([
-              {
-                id: SUPER_SESSION_ID,
-                token: 'tok-super-session',
-                userId: SUPER_ADMIN_ID,
-                expiresAt: instantToDate(expiresAt),
-              },
-              {
-                id: HIGHER_SESSION_ID,
-                token: 'tok-higher-session',
-                userId: HIGHER_PEER_USER_ID,
-                expiresAt: instantToDate(expiresAt),
-              },
-              {
-                id: JUNIOR_SESSION_ID,
-                token: 'tok-junior-session',
-                userId: JUNIOR_PEER_USER_ID,
-                expiresAt: instantToDate(expiresAt),
-              },
-            ]),
-          )
+          const sessionStore = yield* SessionStoreService
+          yield* sessionStore.seedSession({
+            id: SUPER_SESSION_ID,
+            token: 'tok-super-session',
+            userId: SUPER_ADMIN_ID,
+            expiresAt,
+          })
+          yield* sessionStore.seedSession({
+            id: HIGHER_SESSION_ID,
+            token: 'tok-higher-session',
+            userId: HIGHER_PEER_USER_ID,
+            expiresAt,
+          })
+          yield* sessionStore.seedSession({
+            id: JUNIOR_SESSION_ID,
+            token: 'tok-junior-session',
+            userId: JUNIOR_PEER_USER_ID,
+            expiresAt,
+          })
 
-          const revokeSuperExit = yield* Effect.exit(revokeOnlineSession(SUPER_SESSION_ID))
-          const revokeHigherExit = yield* Effect.exit(revokeOnlineSession(HIGHER_SESSION_ID))
-          const revokeJuniorExit = yield* Effect.exit(revokeOnlineSession(JUNIOR_SESSION_ID))
+          const revokeSuperExit = yield* Effect.exit(
+            revokeUserSession({ id: SUPER_ADMIN_ID, sessionId: SUPER_SESSION_ID }),
+          )
+          const revokeHigherExit = yield* Effect.exit(
+            revokeUserSession({ id: HIGHER_PEER_USER_ID, sessionId: HIGHER_SESSION_ID }),
+          )
+          const revokeJuniorExit = yield* Effect.exit(
+            revokeUserSession({ id: JUNIOR_PEER_USER_ID, sessionId: JUNIOR_SESSION_ID }),
+          )
 
           return {
             revokeSuperCode: extractErrorCode(revokeSuperExit),
@@ -548,7 +546,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             updateUser({ id: MEMBER_ID, status: 'disabled' }),
           )
           const deleteHigherRoleExit = yield* Effect.exit(removeRole(higherRoleId))
-          // 部门管理员仅持有 user/role/session 权限，不含 param:read，发起 params 导出必须被拒
+          // 部门管理员仅持有 user/role 权限，不含 param:read，发起 params 导出必须被拒
           const exportParamsExit = yield* Effect.exit(
             createExportJob({ jobType: 'params', format: 'csv' }),
           )
@@ -892,6 +890,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         AuthzService.layer,
         auditLayerStub(),
         hatchetLayerStub(),
+        SessionStoreService.layer,
       )
 
       return Effect.gen(function* () {
@@ -962,13 +961,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                       code: 'mix_actor_tree',
                       name: '操作者子树主管角色',
                       dataScope: 'DEPT_AND_CHILDREN',
-                      permissions: [
-                        'user:read',
-                        'user:write',
-                        'role:read',
-                        'role:write',
-                        'session:revoke',
-                      ],
+                      permissions: ['user:read', 'user:write', 'role:read', 'role:write'],
                       isSystem: false,
                       status: 'active',
                     },
@@ -1095,28 +1088,25 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   ]),
                 )
 
-                yield* db.use((d) =>
-                  d.insert(sessions).values([
-                    {
-                      id: SESS_DX_TREE_ID,
-                      token: 'tok-mix-dx-tree',
-                      userId: USER_B_DX_TREE_ID,
-                      expiresAt: instantToDate(expiresAt),
-                    },
-                    {
-                      id: SESS_LEAF_TREE_ID,
-                      token: 'tok-mix-leaf-tree',
-                      userId: USER_B_LEAF_TREE_ID,
-                      expiresAt: instantToDate(expiresAt),
-                    },
-                    {
-                      id: SESS_DA1_TREE_ID,
-                      token: 'tok-mix-da1-tree',
-                      userId: USER_B_DA1_TREE_ID,
-                      expiresAt: instantToDate(expiresAt),
-                    },
-                  ]),
-                )
+                const sessionStore = yield* SessionStoreService
+                yield* sessionStore.seedSession({
+                  id: SESS_DX_TREE_ID,
+                  token: 'tok-mix-dx-tree',
+                  userId: USER_B_DX_TREE_ID,
+                  expiresAt,
+                })
+                yield* sessionStore.seedSession({
+                  id: SESS_LEAF_TREE_ID,
+                  token: 'tok-mix-leaf-tree',
+                  userId: USER_B_LEAF_TREE_ID,
+                  expiresAt,
+                })
+                yield* sessionStore.seedSession({
+                  id: SESS_DA1_TREE_ID,
+                  token: 'tok-mix-da1-tree',
+                  userId: USER_B_DA1_TREE_ID,
+                  expiresAt,
+                })
 
                 // 通过真实 loadPrincipalFromDb 加载操作者 A，验证全链路行为
                 const loadedActor = yield* loadPrincipalFromDb(ACTOR_A_ID)
@@ -1127,7 +1117,12 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   eff: Effect.Effect<
                     A,
                     AppError,
-                    DbService | AuthzService | AuditService | HatchetService | CurrentActor
+                    | DbService
+                    | AuthzService
+                    | AuditService
+                    | HatchetService
+                    | SessionStoreService
+                    | CurrentActor
                   >,
                 ) =>
                   Effect.exit(
@@ -1232,9 +1227,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                 const removeDxTreeRoleMember = yield* runAsActorA(
                   removeRoleMembers({ id: ROLE_GRANT_TREE_ID, userIds: [USER_B_DX_TREE_ID] }),
                 )
-                const revokeDxTreeSess = yield* runAsActorA(revokeOnlineSession(SESS_DX_TREE_ID))
+                const revokeDxTreeSess = yield* runAsActorA(
+                  revokeUserSession({ id: USER_B_DX_TREE_ID, sessionId: SESS_DX_TREE_ID }),
+                )
                 const revokeLeafTreeSess = yield* runAsActorA(
-                  revokeOnlineSession(SESS_LEAF_TREE_ID),
+                  revokeUserSession({ id: USER_B_LEAF_TREE_ID, sessionId: SESS_LEAF_TREE_ID }),
                 )
                 const resetLeafTreePwd = yield* runAsActorA(
                   resetUserPassword({
@@ -1246,7 +1243,9 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
 
                 // 正例：管理操作者自身子树内（D_A1）持有 DEPT_AND_CHILDREN 且权限为子集的用户放行
                 // 先测试踢出会话再重置密码（resetUserPassword 会顺带撤销该用户全部活跃会话）
-                const revokeDa1TreeSess = yield* runAsActorA(revokeOnlineSession(SESS_DA1_TREE_ID))
+                const revokeDa1TreeSess = yield* runAsActorA(
+                  revokeUserSession({ id: USER_B_DA1_TREE_ID, sessionId: SESS_DA1_TREE_ID }),
+                )
                 const resetDa1TreePwd = yield* runAsActorA(
                   resetUserPassword({
                     id: USER_B_DA1_TREE_ID,
@@ -1336,6 +1335,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         AuthzService.layer,
         auditLayerStub(auditLogs),
         hatchetLayerStub(),
+        SessionStoreService.layer,
       )
 
       return Effect.gen(function* () {
@@ -1405,13 +1405,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                       code: 'dis_actor_tree_role',
                       name: '操作者启用子树角色',
                       dataScope: 'DEPT_AND_CHILDREN',
-                      permissions: [
-                        'user:read',
-                        'user:write',
-                        'role:read',
-                        'role:write',
-                        'session:revoke',
-                      ],
+                      permissions: ['user:read', 'user:write', 'role:read', 'role:write'],
                       isSystem: false,
                       status: 'active',
                     },
@@ -1493,14 +1487,13 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   ]),
                 )
 
-                yield* db.use((d) =>
-                  d.insert(sessions).values({
-                    id: TARGET_HIGH_SESSION_ID,
-                    token: 'tok-disabled-high-role-target',
-                    userId: TARGET_DISABLED_HIGH_ID,
-                    expiresAt: instantToDate(expiresAt),
-                  }),
-                )
+                const sessionStore = yield* SessionStoreService
+                yield* sessionStore.seedSession({
+                  id: TARGET_HIGH_SESSION_ID,
+                  token: 'tok-disabled-high-role-target',
+                  userId: TARGET_DISABLED_HIGH_ID,
+                  expiresAt,
+                })
 
                 const loadedActor = yield* loadPrincipalFromDb(MIXED_ACTOR_ID)
                 assert.isNotNull(loadedActor)
@@ -1510,7 +1503,12 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   eff: Effect.Effect<
                     A,
                     AppError,
-                    DbService | AuthzService | AuditService | HatchetService | CurrentActor
+                    | DbService
+                    | AuthzService
+                    | AuditService
+                    | HatchetService
+                    | SessionStoreService
+                    | CurrentActor
                   >,
                 ) =>
                   Effect.exit(
@@ -1541,7 +1539,10 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   }),
                 )
                 const revokeHighSession = yield* asMixed(
-                  revokeOnlineSession(TARGET_HIGH_SESSION_ID),
+                  revokeUserSession({
+                    id: TARGET_DISABLED_HIGH_ID,
+                    sessionId: TARGET_HIGH_SESSION_ID,
+                  }),
                 )
 
                 // 2) 暂禁态 DEPT_AND_CHILDREN 角色：禁止将子树成员调入仅 CUSTOM 可见的 DX，禁止从 DX 成员移除暂禁子树角色

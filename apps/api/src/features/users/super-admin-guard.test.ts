@@ -9,6 +9,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type HatchetService } from '#infra/hatchet.layer'
 import type { DeliveredUserNotification } from '#infra/inbox.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { type AppError } from '#shared/errors'
 import {
   CurrentActor,
@@ -40,7 +41,13 @@ const DISABLED_SUPER_ADMIN_ID = '0195b4e2-0000-7000-8000-000000000205'
 const SOFT_DELETED_SUPER_ADMIN_ID = '0195b4e2-0000-7000-8000-000000000206'
 const DELETED_AT = Temporal.Instant.from('2026-01-01T00:00:00Z')
 
-type GuardEnv = DbService | AuthzService | AuditService | HatchetService | CurrentActor
+type GuardEnv =
+  | DbService
+  | AuthzService
+  | AuditService
+  | HatchetService
+  | SessionStoreService
+  | CurrentActor
 
 describe('超级管理员启用数不变量守卫（PGlite）', () => {
   let harness: PgliteTestHarness
@@ -83,6 +90,7 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
     const testLayer = Layer.mergeAll(
       harness.dbLayer,
       AuthzService.layer,
+      SessionStoreService.layer,
       auditLayerStub(),
       hatchetLayerStub(),
     )

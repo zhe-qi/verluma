@@ -5,7 +5,6 @@ import {
   countDistinct,
   desc,
   eq,
-  gt,
   gte,
   isNotNull,
   isNull,
@@ -20,8 +19,7 @@ import { DbService } from '#infra/db.layer'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { userDepartmentId } from '#shared/scope-strategy'
 import { type DashboardClientChannelKey } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
-import { auditLogs, roles, userRoles, loginLogs, sessions, users } from '@verluma/db/schema'
+import { auditLogs, roles, userRoles, loginLogs, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
@@ -271,8 +269,7 @@ export const listRecentFailedLoginRowsRepo = Effect.fnUntraced(function* (
 })
 
 /**
- * 在 SQL 侧跨 `login_logs` 与 `session` 两表做 `UNION` 去重，统计本期与上期活跃用户数。
- * 登录按事件部门、会话按用户当前部门应用同一数据范围，会话仅纳入未软删用户。
+ * 在 SQL 侧基于 PG 冷审计 `login_logs` 成功登录事件去重统计本期与上期活跃用户数。
  */
 export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
   scope: DataScopePlan,
@@ -282,9 +279,7 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
   const scopeFilter = loginScopeSql(scope)
   const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
-  const nowInstant = Temporal.Instant.fromEpochMilliseconds(window.nowMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
-  const sessionScopeFilter = userScopeSql(scope)
 
   const currentLoginWhere = and(
     scopeFilter,
@@ -302,16 +297,6 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
     eq(loginLogs.eventType, 'login_success'),
     eq(loginLogs.status, 'success'),
   )
-  const currentSessionWhere = and(
-    sessionScopeFilter,
-    gt(sessions.expiresAt, instantToDate(nowInstant)),
-    lt(sessions.createdAt, instantToDate(end)),
-  )
-  const previousSessionWhere = and(
-    sessionScopeFilter,
-    lt(sessions.createdAt, instantToDate(currentStart)),
-    gt(sessions.expiresAt, instantToDate(previousStart)),
-  )
 
   const rows = yield* db.executeRows<{
     currentActiveUsers: number
@@ -319,30 +304,14 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
   }>(sql`
     select
       (
-        select count(*)::int
-        from (
-          select ${loginLogs.userId} as user_id
-          from ${loginLogs}
-          where ${currentLoginWhere}
-          union
-          select ${sessions.userId} as user_id
-          from ${sessions}
-          inner join ${users} on ${eq(sessions.userId, users.id)}
-          where ${currentSessionWhere}
-        ) current_active_users
+        select count(distinct ${loginLogs.userId})::int
+        from ${loginLogs}
+        where ${currentLoginWhere}
       ) as "currentActiveUsers",
       (
-        select count(*)::int
-        from (
-          select ${loginLogs.userId} as user_id
-          from ${loginLogs}
-          where ${previousLoginWhere}
-          union
-          select ${sessions.userId} as user_id
-          from ${sessions}
-          inner join ${users} on ${eq(sessions.userId, users.id)}
-          where ${previousSessionWhere}
-        ) previous_active_users
+        select count(distinct ${loginLogs.userId})::int
+        from ${loginLogs}
+        where ${previousLoginWhere}
       ) as "previousActiveUsers"
   `)
   const row = rows[0]
@@ -352,19 +321,17 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
   }
 })
 
-/** 在 SQL 侧按本期时间桶统计去重活跃用户数（当期登录用户 ∪ 当期新建会话用户）。 */
+/** 在 SQL 侧按本期时间桶统计 `login_logs` 成功登录的去重活跃用户数。 */
 export const getActiveUserBucketCountsRepo = Effect.fnUntraced(function* (
   scope: DataScopePlan,
   window: DashboardWindow,
 ) {
   const db = yield* DbService
   const scopeFilter = loginScopeSql(scope)
-  const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
 
   const loginBucketExpr = currentBucketIndexSql(loginLogs.createdAt, window)
-  const sessionBucketExpr = currentBucketIndexSql(sessions.createdAt, window)
 
   const loginWhere = and(
     scopeFilter,
@@ -374,32 +341,14 @@ export const getActiveUserBucketCountsRepo = Effect.fnUntraced(function* (
     eq(loginLogs.eventType, 'login_success'),
     eq(loginLogs.status, 'success'),
   )
-  const sessionWhere = and(
-    userScopeSql(scope),
-    gt(sessions.expiresAt, instantToDate(previousStart)),
-    gte(sessions.createdAt, instantToDate(currentStart)),
-    lt(sessions.createdAt, instantToDate(end)),
-  )
 
   const rows = yield* db.executeRows<{ bucketIndex: number; count: number }>(sql`
     select
-      bucket_index as "bucketIndex",
-      count(distinct user_id)::int as "count"
-    from (
-      select
-        ${loginBucketExpr} as bucket_index,
-        ${loginLogs.userId} as user_id
-      from ${loginLogs}
-      where ${loginWhere}
-      union all
-      select
-        ${sessionBucketExpr} as bucket_index,
-        ${sessions.userId} as user_id
-      from ${sessions}
-      inner join ${users} on ${eq(sessions.userId, users.id)}
-      where ${sessionWhere}
-    ) active_user_buckets
-    group by bucket_index
+      ${loginBucketExpr} as "bucketIndex",
+      count(distinct ${loginLogs.userId})::int as "count"
+    from ${loginLogs}
+    where ${loginWhere}
+    group by 1
   `)
   return rows.map((row): ActiveUserBucketCountRow => ({
     bucketIndex: Number(row.bucketIndex),

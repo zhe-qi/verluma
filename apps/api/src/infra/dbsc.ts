@@ -1,13 +1,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-import { and, eq, exists, isNull, lt, sql } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { compactVerify, decodeJwt, decodeProtectedHeader, importJWK } from 'jose'
 import { z } from 'zod'
 
-import { sessions, users } from '@verluma/db/schema'
+import { users } from '@verluma/db/schema'
 
-import { type DbServiceShape, type DrizzleDb } from './db.layer.ts'
+import { type DbServiceShape } from './db.layer.ts'
+import { type SessionStoreShape } from './session-store.ts'
 
 export const DBSC_REGISTER_PATH = '/api/auth/dbsc/register'
 export const DBSC_REFRESH_PATH = '/api/auth/dbsc/refresh'
@@ -113,6 +114,7 @@ function readCookie(headers: Headers): string | undefined {
 
 export function createDbsc(
   dbService: DbServiceShape,
+  sessionStore: SessionStoreShape,
   adminOrigin: string,
   secret: string,
   nowMillis: () => number,
@@ -139,19 +141,16 @@ export function createDbsc(
     return `${COOKIE_NAME}=${signedValue('grant', sessionId, now() + GRANT_SECONDS)}; Max-Age=${GRANT_SECONDS}; ${COOKIE_ATTRIBUTES}`
   }
 
-  const activeSession = (db: DrizzleDb, sessionId: string) =>
-    and(
-      eq(sessions.id, sessionId),
-      sql`${sessions.expiresAt} > now()`,
-      exists(
+  const hasActiveUser = (userId: string) =>
+    dbService
+      .use((db) =>
         db
           .select({ id: users.id })
           .from(users)
-          .where(
-            and(eq(users.id, sessions.userId), eq(users.status, 'active'), isNull(users.deletedAt)),
-          ),
-      ),
-    )
+          .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
+          .limit(1),
+      )
+      .pipe(Effect.map((rows) => rows.length > 0))
 
   function authorize(sessionId: string, deviceBound: boolean, headers: Headers) {
     if (!deviceBound) {
@@ -184,17 +183,15 @@ export function createDbsc(
       return new Response(null, { status: 403 })
     }
 
-    const [bound] = yield* dbService.use((db) =>
-      db
-        .update(sessions)
-        .set({
-          deviceBound: true,
-          devicePublicKey: JSON.stringify(proof.key),
-          deviceRefreshSlot: 0,
-        })
-        .where(and(activeSession(db, sessionId), eq(sessions.deviceBound, false)))
-        .returning({ sessionId: sessions.id }),
+    const sessionRecord = yield* sessionStore.findSessionById(sessionId)
+    if (!sessionRecord || !(yield* hasActiveUser(sessionRecord.session.userId))) {
+      return new Response(null, { status: 403 })
+    }
+    const ttlSeconds = Math.max(
+      1,
+      Math.ceil((sessionRecord.session.expiresAt.epochMilliseconds - nowMillis()) / 1_000),
     )
+    const bound = yield* sessionStore.bindDevice(sessionId, JSON.stringify(proof.key), ttlSeconds)
     if (!bound) {
       return new Response(null, { status: 403 })
     }
@@ -215,12 +212,11 @@ export function createDbsc(
       return new Response(null, { status: 400 })
     }
     const sessionId = parsed.data
-    const [binding] = yield* dbService.use((db) =>
-      db
-        .select({ sessionId: sessions.id, publicKey: sessions.devicePublicKey })
-        .from(sessions)
-        .where(and(activeSession(db, sessionId), eq(sessions.deviceBound, true))),
-    )
+    const sessionRecord = yield* sessionStore.findSessionById(sessionId)
+    const binding =
+      sessionRecord && (yield* hasActiveUser(sessionRecord.session.userId))
+        ? yield* sessionStore.getDeviceBinding(sessionId)
+        : null
     if (!binding?.publicKey) {
       return Response.json(
         { session_identifier: sessionId, continue: false },
@@ -249,19 +245,7 @@ export function createDbsc(
     if (slot === null || slot > currentSlot || slot <= currentSlot - CHALLENGE_SLOTS) {
       return new Response(null, { status: 403 })
     }
-    const [accepted] = yield* dbService.use((db) =>
-      db
-        .update(sessions)
-        .set({ deviceRefreshSlot: slot })
-        .where(
-          and(
-            activeSession(db, sessionId),
-            eq(sessions.deviceBound, true),
-            lt(sessions.deviceRefreshSlot, slot),
-          ),
-        )
-        .returning({ sessionId: sessions.id }),
-    )
+    const accepted = yield* sessionStore.advanceDeviceRefreshSlot(sessionId, slot)
     if (!accepted) {
       return new Response(null, { status: 403 })
     }

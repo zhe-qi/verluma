@@ -3,6 +3,7 @@ import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
 
+import { ListOnlineSessionsOutputSchema } from '../auth/schema.ts'
 import {
   AdminUserSchema,
   AssignUserRolesInputSchema,
@@ -15,8 +16,11 @@ import {
   ListUsersOutputSchema,
   ResetUserPasswordInputSchema,
   ResetUserPasswordOutputSchema,
+  RevokeAllUserSessionsOutputSchema,
+  RevokeUserSessionOutputSchema,
   UpdateUserInputSchema,
   UserIdInputSchema,
+  UserSessionIdInputSchema,
 } from './schema.ts'
 
 const userWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION', 'UNPROCESSABLE_ENTITY'])
@@ -152,5 +156,45 @@ export const contract = {
       .input(BatchRemoveUsersInputSchema)
       .output(BatchRemoveUsersOutputSchema),
     { action: 'user:batch-delete' },
+  ),
+
+  listSessions: adminProcedure('user:read')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/users/{id}/sessions',
+        summary: '查询指定用户的活跃在线设备列表',
+        tags: ['用户管理'],
+      }),
+    )
+    .input(UserIdInputSchema)
+    .output(ListOnlineSessionsOutputSchema),
+
+  revokeSession: audited(
+    adminProcedure('user:write')
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/users/{id}/sessions/{sessionId}',
+          summary: '强制踢出指定用户的在线会话并记录安全日志',
+          tags: ['用户管理'],
+        }),
+      )
+      .input(UserSessionIdInputSchema)
+      .output(RevokeUserSessionOutputSchema),
+  ),
+
+  revokeAllSessions: audited(
+    adminProcedure('user:write')
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/users/{id}/sessions/revoke-all',
+          summary: '强制下线指定用户的全部在线会话并记录安全日志',
+          tags: ['用户管理'],
+        }),
+      )
+      .input(UserIdInputSchema)
+      .output(RevokeAllUserSessionsOutputSchema),
   ),
 }

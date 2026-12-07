@@ -1,4 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
+import { hashPassword } from 'better-auth/crypto'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, expectTypeOf } from 'vitest'
 
@@ -14,6 +15,7 @@ import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
 import { parseEnv } from './env.ts'
 import { IdempotencyService } from './idempotency.layer.ts'
+import { SessionStoreService } from './session-store.ts'
 import { StorageService } from './storage.layer.ts'
 
 describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
@@ -260,98 +262,115 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
     ),
   )
 
-  it.effect(
-    'AuthService.layerLive 启用 Relations v2 joins: true：getSession 仅执行 1 条 LEFT JOIN LATERAL SQL',
-    () => {
-      const testEnv = parseEnv({
-        NODE_ENV: 'development',
-        APP_ROLE: 'all',
-        APP_PORT: '3000',
-        APP_HOST: '127.0.0.1',
-        APP_TRUST_PROXY: 'loopback',
-        APP_PUBLIC_URL: 'http://localhost:3000',
-        ADMIN_ORIGIN: 'http://localhost:5173',
-        DATABASE_URL: 'postgres://verluma_app:dev@localhost:5432/verluma',
-        DATABASE_MIGRATE_URL: 'postgres://postgres:dev@localhost:5432/verluma',
-        REDIS_URL: 'redis://localhost:6379/0',
-        BETTER_AUTH_SECRET: 'test-only-secret-at-least-32-characters-long',
-        BETTER_AUTH_URL: 'http://localhost:3000',
-        S3_ENDPOINT: 'http://localhost:9000',
-        S3_REGION: 'us-east-1',
-        S3_BUCKET: 'verluma-private',
-        S3_ACCESS_KEY_ID: 'minioadmin',
-        S3_SECRET_ACCESS_KEY: 'minioadmin',
-        S3_FORCE_PATH_STYLE: 'true',
-        CAPTCHA_PROVIDER: 'stub',
-        HATCHET_PROVIDER: 'stub',
-        HATCHET_CLIENT_TOKEN: '',
-        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
-        OTEL_SERVICE_NAME: 'verluma-api',
-        LOG_LEVEL: 'info',
-      })
+  it.effect('AuthService.layerLive 启用 Redis secondaryStorage：getSession 不再打 PG SQL', () => {
+    const testEnv = parseEnv({
+      NODE_ENV: 'development',
+      APP_ROLE: 'all',
+      APP_PORT: '3000',
+      APP_HOST: '127.0.0.1',
+      APP_TRUST_PROXY: 'loopback',
+      APP_PUBLIC_URL: 'http://localhost:3000',
+      ADMIN_ORIGIN: 'http://localhost:5173',
+      DATABASE_URL: 'postgres://verluma_app:dev@localhost:5432/verluma',
+      DATABASE_MIGRATE_URL: 'postgres://postgres:dev@localhost:5432/verluma',
+      REDIS_URL: 'redis://localhost:6379/0',
+      BETTER_AUTH_SECRET: 'test-only-secret-at-least-32-characters-long',
+      BETTER_AUTH_URL: 'http://localhost:3000',
+      S3_ENDPOINT: 'http://localhost:9000',
+      S3_REGION: 'us-east-1',
+      S3_BUCKET: 'verluma-private',
+      S3_ACCESS_KEY_ID: 'minioadmin',
+      S3_SECRET_ACCESS_KEY: 'minioadmin',
+      S3_FORCE_PATH_STYLE: 'true',
+      CAPTCHA_PROVIDER: 'stub',
+      HATCHET_PROVIDER: 'stub',
+      HATCHET_CLIENT_TOKEN: '',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
+      OTEL_SERVICE_NAME: 'verluma-api',
+      LOG_LEVEL: 'info',
+    })
 
-      const authLayer = AuthService.layerLive(testEnv).pipe(Layer.provide(harness.dbLayer))
+    const authLayer = AuthService.layerLive(testEnv).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          harness.dbLayer,
+          SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+        ),
+      ),
+    )
 
-      return Effect.gen(function* () {
-        const auth = yield* AuthService
-        const token = 'test-joins-v2-session-token-12345'
+    return Effect.gen(function* () {
+      const auth = yield* AuthService
+      const passwordHash = yield* Effect.promise(() => hashPassword('Pass!123456'))
 
-        const insertedUser = yield* Effect.promise(() =>
-          harness.pg.query<{ id: string }>(
-            `INSERT INTO "user" (name, email, username, email_verified, status, is_super_admin)
-             VALUES ('JOIN验证用户', 'joins-v2@verluma.dev', 'joins-v2', true, 'active', false)
+      const insertedUser = yield* Effect.promise(() =>
+        harness.pg.query<{ id: string }>(
+          `INSERT INTO "user" (name, email, username, email_verified, status, is_super_admin)
+             VALUES ('Redis会话用户', 'redis-session@verluma.dev', 'redis-session', true, 'active', false)
              RETURNING id`,
-          ),
-        )
-        const userId = insertedUser.rows[0]?.id ?? ''
-        const insertedSession = yield* Effect.promise(() =>
-          harness.pg.query<{ id: string }>(
-            // 设为 7 天后过期（与 Better Auth 默认 expiresIn 对齐），避免触发 updateAge 滑动续期 UPDATE
-            `INSERT INTO "session" (token, user_id, expires_at)
-             VALUES ($1, $2, now() + interval '7 days')
-             RETURNING id`,
-            [token, userId],
-          ),
-        )
-        const sessionId = insertedSession.rows[0]?.id ?? ''
-
-        // 统计 Better Auth getSession 实际打到 PGlite 的 SQL 次数与语句内容
-        const executedSql: string[] = []
-        const originalQuery = harness.pg.query.bind(harness.pg)
-        const spiedQuery: typeof harness.pg.query = ((
-          queryText: string,
-          ...rest: readonly unknown[]
-        ) => {
-          executedSql.push(queryText)
-          return (originalQuery as (...args: readonly unknown[]) => unknown)(queryText, ...rest)
-        }) as typeof harness.pg.query
-        harness.pg.query = spiedQuery
-
-        const resolved = yield* auth
-          .getSessionBearerOnly(new Headers({ authorization: `Bearer ${token}` }))
-          .pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                harness.pg.query = originalQuery
-              }),
-            ),
-          )
-
-        assert.strictEqual(resolved?.sessionId, sessionId)
-        assert.strictEqual(resolved?.userId, userId)
-        assert.strictEqual(resolved?.email, 'joins-v2@verluma.dev')
-        assert.strictEqual(resolved?.name, 'JOIN验证用户')
-        assert.isString(resolved?.expiresAt)
-        assert.strictEqual(
-          executedSql.length,
-          1,
-          `期望 joins: true 将 getSession 合并为 1 条 SQL，实际执行了 ${executedSql.length} 条`,
-        )
-        assert.include(executedSql[0]?.toLowerCase() ?? '', 'left join lateral')
-      }).pipe(
-        Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
-        Effect.provide(authLayer),
+        ),
       )
-    },
-  )
+      const userId = insertedUser.rows[0]?.id ?? ''
+      yield* Effect.promise(() =>
+        harness.pg.query(
+          `INSERT INTO "account" (account_id, provider_id, user_id, password)
+             VALUES ($1, 'credential', $2, $3)`,
+          [userId, userId, passwordHash],
+        ),
+      )
+
+      const signInRes = yield* Effect.promise(() =>
+        auth.handler(
+          new Request('http://localhost:3000/api/auth/sign-in/username', {
+            method: 'POST',
+            headers: {
+              origin: 'http://localhost:3000',
+              'content-type': 'application/json',
+              'x-captcha-token': 'stub-captcha-token',
+            },
+            body: JSON.stringify({ username: 'redis-session', password: 'Pass!123456' }),
+          }),
+        ),
+      )
+      assert.strictEqual(signInRes.status, 200)
+      const token = signInRes.headers.get('set-auth-token') ?? ''
+      assert.isAbove(token.length, 0)
+
+      // 统计 Better Auth getSession 实际打到 PGlite 的 SQL 次数
+      const executedSql: string[] = []
+      const originalQuery = harness.pg.query.bind(harness.pg)
+      const spiedQuery: typeof harness.pg.query = ((
+        queryText: string,
+        ...rest: readonly unknown[]
+      ) => {
+        executedSql.push(queryText)
+        return (originalQuery as (...args: readonly unknown[]) => unknown)(queryText, ...rest)
+      }) as typeof harness.pg.query
+      harness.pg.query = spiedQuery
+
+      const resolved = yield* auth
+        .getSessionBearerOnly(new Headers({ authorization: `Bearer ${token}` }))
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              harness.pg.query = originalQuery
+            }),
+          ),
+        )
+
+      assert.isString(resolved?.sessionId)
+      assert.strictEqual(resolved?.userId, userId)
+      assert.strictEqual(resolved?.email, 'redis-session@verluma.dev')
+      assert.strictEqual(resolved?.name, 'Redis会话用户')
+      assert.isString(resolved?.expiresAt)
+      assert.strictEqual(
+        executedSql.length,
+        0,
+        `期望 Redis secondaryStorage 模式 getSession 执行 0 条 PG SQL，实际执行了 ${executedSql.length} 条`,
+      )
+    }).pipe(
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+      Effect.provide(authLayer),
+    )
+  })
 })

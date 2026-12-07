@@ -14,6 +14,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { ModuleRegistry, createModuleRegistry } from '#shared/module-manifest'
@@ -97,6 +98,7 @@ describe('资源服务访问与下载安全边界', () => {
       auditLayerStub(),
       hatchetLayer,
       redisLayerStub(),
+      SessionStoreService.layer,
       envLayer,
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
       WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),

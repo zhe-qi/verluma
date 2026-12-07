@@ -20,11 +20,11 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { auditLogs, loginLogs, sessions } from '@verluma/db/schema'
+import { auditLogs, loginLogs } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { buildCoreAppLayer, createDefaultLogDrainAdapters } from '../composition/layers.ts'
-import { revokeOnlineSession } from '../features/sessions/service.ts'
+import { revokeUserSession } from '../features/users/service.ts'
 import { AuditService } from './audit.layer.ts'
 import { AuthService } from './auth.layer.ts'
 import { DbService } from './db.layer.ts'
@@ -33,6 +33,7 @@ import { LogArchiveService, type LogArchiveAdapter } from './log-archive.layer.t
 import { LogDrainService, type LogDrainAdapter } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import type { SecurityLogEvent } from './security-log-event.ts'
+import { SessionStoreService } from './session-store.ts'
 
 const origin = 'http://localhost:3000'
 const env = parseEnv({
@@ -173,6 +174,7 @@ describe('安全日志写入与外发', () => {
         const auth = yield* AuthService
         const drain = yield* LogDrainService
         const archive = yield* LogArchiveService
+        const sessionStore = yield* SessionStoreService
         expect(drain.enabled).toBe(true)
         expect(drain.source).toEqual(source)
 
@@ -198,16 +200,14 @@ describe('安全日志写入与外发', () => {
             traceId: 'drain-sign-in',
           }),
         ])
-        const [session] = yield* db.use((d) =>
-          d.select().from(sessions).where(eq(sessions.userId, SEED_IDS.userMember)),
-        )
-        const sessionId = session!.id
+        const [record] = yield* sessionStore.listUserSessions(SEED_IDS.userMember)
+        const sessionId = record!.session.id
         deliver.mockClear()
         fetchLog.mockClear()
 
         const revoked = yield* db.withTransaction(
           Effect.gen(function* () {
-            const result = yield* revokeOnlineSession(sessionId)
+            const result = yield* revokeUserSession({ id: SEED_IDS.userMember, sessionId })
             expect(deliver).not.toHaveBeenCalled()
             expect(fetchLog).not.toHaveBeenCalled()
             return result
@@ -216,13 +216,13 @@ describe('安全日志写入与外发', () => {
         expect(revoked).toEqual({ id: sessionId, revoked: true })
 
         const [auditRow] = yield* db.use((d) =>
-          d.select().from(auditLogs).where(eq(auditLogs.resourceId, sessionId)),
+          d.select().from(auditLogs).where(eq(auditLogs.resourceId, SEED_IDS.userMember)),
         )
         const [loginRow] = yield* db.use((d) =>
           d.select().from(loginLogs).where(eq(loginLogs.traceId, 'drain-revoke')),
         )
         expect(deliver.mock.calls).toMatchObject([
-          [[{ category: 'audit', action: 'session:revoke', eventId: auditRow?.id, source }]],
+          [[{ category: 'audit', action: 'user:revoke-session', eventId: auditRow?.id, source }]],
           [[{ category: 'login', action: 'session_revoked', eventId: loginRow?.id, source }]],
         ])
         expect(fetchLog.mock.calls).toEqual(

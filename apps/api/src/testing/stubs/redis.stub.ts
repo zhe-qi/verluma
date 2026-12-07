@@ -61,6 +61,18 @@ export function redisLayerStub(options?: { readonly lockAdapter?: RedisAdapter }
             keyspaceMisses += 1
             return null
           }),
+        mget: (...keys) =>
+          Effect.forEach(keys, (key) =>
+            Effect.gen(function* () {
+              const entry = yield* getEntry(key)
+              if (entry) {
+                keyspaceHits += 1
+                return entry.value
+              }
+              keyspaceMisses += 1
+              return null
+            }),
+          ),
         getDel: (key) =>
           Effect.gen(function* () {
             const entry = yield* getEntry(key)

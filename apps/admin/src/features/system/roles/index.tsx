@@ -105,8 +105,6 @@ const permissionMessages: Readonly<
   'role:write': [m.permission_group_role, m.permission_role_write],
   'user:read': [m.permission_group_user, m.permission_user_read],
   'user:write': [m.permission_group_user, m.permission_user_write],
-  'session:read': [m.permission_group_session, m.permission_session_read],
-  'session:revoke': [m.permission_group_session, m.permission_session_revoke],
   'audit:read': [m.permission_group_session, m.permission_audit_read],
   'export:read': [m.permission_group_export, m.permission_export_read],
   'export:create': [m.permission_group_export, m.permission_export_create],

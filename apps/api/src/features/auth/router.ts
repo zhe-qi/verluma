@@ -4,7 +4,15 @@ import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract, clientContract } from '@verluma/contract'
 
-import { changePassword, getAuthMe, presignAvatarUpload, updateProfile } from './service.ts'
+import {
+  changePassword,
+  getAuthMe,
+  listOwnSessions,
+  presignAvatarUpload,
+  revokeOwnOtherSessions,
+  revokeOwnSession,
+  updateProfile,
+} from './service.ts'
 
 const admAuth = implement(adminContract.auth)
   .$context<AppRouterContext>()
@@ -32,6 +40,21 @@ export const adminRouter = admAuth.router({
   changePassword: admAuth.changePassword.handler(
     handlerGen(function* ({ input }) {
       return yield* changePassword(input)
+    }),
+  ),
+  listSessions: admAuth.listSessions.handler(
+    handlerGen(function* () {
+      return yield* listOwnSessions()
+    }),
+  ),
+  revokeSession: admAuth.revokeSession.handler(
+    handlerGen(function* ({ input }) {
+      return yield* revokeOwnSession(input.id)
+    }),
+  ),
+  revokeOtherSessions: admAuth.revokeOtherSessions.handler(
+    handlerGen(function* () {
+      return yield* revokeOwnOtherSessions()
     }),
   ),
 })

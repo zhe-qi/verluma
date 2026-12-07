@@ -29,7 +29,6 @@ import { Route as AuthenticatedSystemOpsMonitorRouteImport } from './routes/_aut
 import { Route as AuthenticatedSystemParamsRouteImport } from './routes/_authenticated/system/params'
 import { Route as AuthenticatedSystemResourcesRouteImport } from './routes/_authenticated/system/resources'
 import { Route as AuthenticatedSystemRolesRouteImport } from './routes/_authenticated/system/roles'
-import { Route as AuthenticatedSystemSessionsRouteImport } from './routes/_authenticated/system/sessions'
 import { Route as AuthenticatedSystemUsersRouteImport } from './routes/_authenticated/system/users'
 import { Route as AuthenticatedSystemWebhooksRouteImport } from './routes/_authenticated/system/webhooks'
 
@@ -142,12 +141,6 @@ const AuthenticatedSystemRolesRoute =
     path: '/system/roles',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedSystemSessionsRoute =
-  AuthenticatedSystemSessionsRouteImport.update({
-    id: '/system/sessions',
-    path: '/system/sessions',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedSystemUsersRoute =
   AuthenticatedSystemUsersRouteImport.update({
     id: '/system/users',
@@ -180,7 +173,6 @@ export interface FileRoutesByFullPath {
   '/system/params': typeof AuthenticatedSystemParamsRoute
   '/system/resources': typeof AuthenticatedSystemResourcesRoute
   '/system/roles': typeof AuthenticatedSystemRolesRoute
-  '/system/sessions': typeof AuthenticatedSystemSessionsRoute
   '/system/users': typeof AuthenticatedSystemUsersRoute
   '/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
@@ -204,7 +196,6 @@ export interface FileRoutesByTo {
   '/system/params': typeof AuthenticatedSystemParamsRoute
   '/system/resources': typeof AuthenticatedSystemResourcesRoute
   '/system/roles': typeof AuthenticatedSystemRolesRoute
-  '/system/sessions': typeof AuthenticatedSystemSessionsRoute
   '/system/users': typeof AuthenticatedSystemUsersRoute
   '/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
@@ -230,7 +221,6 @@ export interface FileRoutesById {
   '/_authenticated/system/params': typeof AuthenticatedSystemParamsRoute
   '/_authenticated/system/resources': typeof AuthenticatedSystemResourcesRoute
   '/_authenticated/system/roles': typeof AuthenticatedSystemRolesRoute
-  '/_authenticated/system/sessions': typeof AuthenticatedSystemSessionsRoute
   '/_authenticated/system/users': typeof AuthenticatedSystemUsersRoute
   '/_authenticated/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
@@ -256,7 +246,6 @@ export interface FileRouteTypes {
     | '/system/params'
     | '/system/resources'
     | '/system/roles'
-    | '/system/sessions'
     | '/system/users'
     | '/system/webhooks'
     | '/settings/'
@@ -280,7 +269,6 @@ export interface FileRouteTypes {
     | '/system/params'
     | '/system/resources'
     | '/system/roles'
-    | '/system/sessions'
     | '/system/users'
     | '/system/webhooks'
     | '/settings'
@@ -305,7 +293,6 @@ export interface FileRouteTypes {
     | '/_authenticated/system/params'
     | '/_authenticated/system/resources'
     | '/_authenticated/system/roles'
-    | '/_authenticated/system/sessions'
     | '/_authenticated/system/users'
     | '/_authenticated/system/webhooks'
     | '/_authenticated/settings/'
@@ -463,13 +450,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemRolesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/system/sessions': {
-      id: '/_authenticated/system/sessions'
-      path: '/system/sessions'
-      fullPath: '/system/sessions'
-      preLoaderRoute: typeof AuthenticatedSystemSessionsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/system/users': {
       id: '/_authenticated/system/users'
       path: '/system/users'
@@ -500,7 +480,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemParamsRoute: typeof AuthenticatedSystemParamsRoute
   AuthenticatedSystemResourcesRoute: typeof AuthenticatedSystemResourcesRoute
   AuthenticatedSystemRolesRoute: typeof AuthenticatedSystemRolesRoute
-  AuthenticatedSystemSessionsRoute: typeof AuthenticatedSystemSessionsRoute
   AuthenticatedSystemUsersRoute: typeof AuthenticatedSystemUsersRoute
   AuthenticatedSystemWebhooksRoute: typeof AuthenticatedSystemWebhooksRoute
   AuthenticatedSettingsIndexRoute: typeof AuthenticatedSettingsIndexRoute
@@ -519,7 +498,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemParamsRoute: AuthenticatedSystemParamsRoute,
   AuthenticatedSystemResourcesRoute: AuthenticatedSystemResourcesRoute,
   AuthenticatedSystemRolesRoute: AuthenticatedSystemRolesRoute,
-  AuthenticatedSystemSessionsRoute: AuthenticatedSystemSessionsRoute,
   AuthenticatedSystemUsersRoute: AuthenticatedSystemUsersRoute,
   AuthenticatedSystemWebhooksRoute: AuthenticatedSystemWebhooksRoute,
   AuthenticatedSettingsIndexRoute: AuthenticatedSettingsIndexRoute,

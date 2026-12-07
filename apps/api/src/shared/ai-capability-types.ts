@@ -27,7 +27,7 @@ export const aiRecordStatusSchema = RecordStatusSchema.optional().describe('启�
 export const aiRecordIdSchema = UuidSchema.describe('记录 ID')
 export const aiOptionalRecordIdSchema = aiRecordIdSchema.optional()
 
-export type AiPageSearchField = 'keyword' | 'status'
+type AiPageSearchField = 'keyword' | 'status'
 
 export type AiJson = z.output<ReturnType<typeof z.json>>
 

@@ -13,9 +13,10 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { useLayout } from '@/context/layout-provider'
 import { applyServerError } from '@/lib/error-handler'
 import { ChangePasswordFormSchema } from '@/lib/form-validation'
-import { orpcClient } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
+import { useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -32,6 +33,7 @@ interface ChangePasswordDialogProps {
 
 export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
   const { settingsModalStyle } = useLayout()
+  const queryClient = useQueryClient()
   const [isLoading, setIsLoading] = useState(false)
 
   const form = useForm({
@@ -54,6 +56,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
         newPassword: data.newPassword,
         revokeOtherSessions: data.revokeOtherSessions,
       })
+      if (data.revokeOtherSessions) {
+        void queryClient.invalidateQueries({ queryKey: orpc.auth.listSessions.key() })
+        void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
+      }
       toast.success(m.login_password_updated())
       form.reset()
       onOpenChange(false)

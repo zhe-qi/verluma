@@ -83,35 +83,6 @@ export const twoFactors = pgTable(
   ],
 )
 
-/** Better Auth 全局会话表（永不启用租户 RLS，支持在线会话查询与强制踢人下线） */
-export const sessions = pgTable(
-  'session',
-  {
-    id: uuidV7PrimaryKey(),
-    expiresAt: pgDateTimestamp('expires_at').notNull(),
-    token: text('token').notNull(),
-    ipAddress: text('ip_address'),
-    userAgent: text('user_agent'),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    deviceBound: boolean('device_bound').notNull().default(false),
-    devicePublicKey: text('device_public_key'),
-    deviceRefreshSlot: integer('device_refresh_slot'),
-    createdAt: pgDateTimestampNow('created_at'),
-    updatedAt: pgDateTimestampNow('updated_at'),
-  },
-  (table) => [
-    check(
-      'session_dbsc_binding_consistent',
-      sql`NOT ${table.deviceBound} OR (${table.devicePublicKey} IS NOT NULL AND ${table.deviceRefreshSlot} IS NOT NULL)`,
-    ),
-    uniqueIndex('session_token_uq').on(table.token),
-    index('session_user_id_idx').on(table.userId),
-    index('session_expires_at_idx').on(table.expiresAt),
-  ],
-)
-
 /** Better Auth WebAuthn 公钥凭证，认证器私钥留在客户端。 */
 export const passkeys = pgTable(
   'passkey',

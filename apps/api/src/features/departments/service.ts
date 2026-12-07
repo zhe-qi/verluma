@@ -171,15 +171,15 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
       if (!updated) {
         return yield* appError('NOT_FOUND', { resource: '组织部门' })
       }
-      const dto = toDepartment(updated)
+      const nextDto = toDepartment(updated)
       yield* audit.record('department', {
         action: 'department:update',
-        resourceId: dto.id,
+        resourceId: nextDto.id,
         beforeSnapshot: toDepartment(before),
-        afterSnapshot: dto,
+        afterSnapshot: nextDto,
       })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
-      return dto
+      yield* db.onAfterCommit(authz.invalidatePolicyCache())
+      return nextDto
     }),
   )
 })
@@ -215,7 +215,7 @@ export const removeDepartment = Effect.fn('departments.remove')(function* (id: s
         resourceId: id,
         beforeSnapshot: toDepartment(before),
       })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
+      yield* db.onAfterCommit(authz.invalidatePolicyCache())
       return { id, deleted: true as const }
     }),
   )

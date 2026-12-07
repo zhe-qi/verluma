@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { RedisService } from '#infra/redis.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
@@ -25,7 +27,6 @@ import {
   storageLayerStub,
 } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
-import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
   auditLogs,
@@ -34,7 +35,6 @@ import {
   resources,
   roleDepartments,
   roles,
-  sessions,
   userRoles,
   users,
 } from '@verluma/db/schema'
@@ -60,13 +60,13 @@ import {
   listRoleMembers,
   removeRoleMembers,
 } from './roles/service.ts'
-import { revokeOnlineSession } from './sessions/service.ts'
 import {
   batchRemoveUsers,
   batchUpdateUserStatus,
   createUser,
   removeUser,
   resetUserPassword,
+  revokeUserSession,
 } from './users/service.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
@@ -100,9 +100,20 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     { email: string | null; username: string | null }
   >()
   const storageLayer = storageLayerStub()
+  let redisLayer: Layer.Layer<RedisService>
+  let sessionStoreLayer: Layer.Layer<SessionStoreService>
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
+    const redis = await Effect.runPromise(Effect.provide(RedisService, redisLayerStub()))
+    redisLayer = Layer.succeed(RedisService, redis)
+    const sessionStore = await Effect.runPromise(
+      Effect.provide(
+        SessionStoreService,
+        SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+      ),
+    )
+    sessionStoreLayer = Layer.succeed(SessionStoreService, sessionStore)
     const pgDb = drizzle({ client: harness.pg })
     await seedDatabase(pgDb)
 
@@ -188,7 +199,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       harness.dbLayer,
       auditLayerStub(),
       AuthzService.layer,
-      redisLayerStub(),
+      redisLayer,
+      sessionStoreLayer,
       storageLayer,
       hatchetLayerStub(),
       SseHubService.layer({ subscribeBroadcast: false }),
@@ -325,25 +337,28 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       await verifyPassword({ password: 'InitPassword#123', hash: accountRow!.password! }),
     ).toBe(true)
 
-    // 插入两条活跃会话，验证 changePassword 会吊销其他会话
+    // 写入两条活跃会话，验证 changePassword 会吊销其他会话
     const currentSessionId = randomUUID()
     const otherSessionId = randomUUID()
     const nowMs = await runWithLayer(Clock.currentTimeMillis)
     const futureInstant = Temporal.Instant.fromEpochMilliseconds(nowMs + 3_600_000)
-    await pgDb.insert(sessions).values([
-      {
-        id: currentSessionId,
-        userId: created.id,
-        token: `tok-${currentSessionId}`,
-        expiresAt: instantToDate(futureInstant),
-      },
-      {
-        id: otherSessionId,
-        userId: created.id,
-        token: `tok-${otherSessionId}`,
-        expiresAt: instantToDate(futureInstant),
-      },
-    ])
+    await runWithLayer(
+      Effect.gen(function* () {
+        const sessionStore = yield* SessionStoreService
+        yield* sessionStore.seedSession({
+          id: currentSessionId,
+          userId: created.id,
+          token: `tok-${currentSessionId}`,
+          expiresAt: futureInstant,
+        })
+        yield* sessionStore.seedSession({
+          id: otherSessionId,
+          userId: created.id,
+          token: `tok-${otherSessionId}`,
+          expiresAt: futureInstant,
+        })
+      }),
+    )
 
     const userActor: AuthenticatedUser = {
       id: created.id,
@@ -377,11 +392,13 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(await verifyPassword({ password: 'ChangedPass#456', hash: changedHash })).toBe(true)
     expect(await verifyPassword({ password: 'InitPassword#123', hash: changedHash })).toBe(false)
 
-    const remainingSessionsAfterChange = await pgDb
-      .select()
-      .from(sessions)
-      .where(eq(sessions.userId, created.id))
-    expect(remainingSessionsAfterChange.map((s) => s.id)).toEqual([currentSessionId])
+    const remainingSessionsAfterChange = await runWithLayer(
+      Effect.gen(function* () {
+        const sessionStore = yield* SessionStoreService
+        return yield* sessionStore.listUserSessions(created.id)
+      }),
+    )
+    expect(remainingSessionsAfterChange.map((s) => s.session.id)).toEqual([currentSessionId])
 
     // 管理员重置密码 -> 置回 mustChangePassword = true 并吊销全部会话
     await runWithLayer(
@@ -394,10 +411,12 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
 
     const [afterResetUser] = await pgDb.select().from(users).where(eq(users.id, created.id))
     expect(afterResetUser?.mustChangePassword).toBe(true)
-    const remainingAfterReset = await pgDb
-      .select()
-      .from(sessions)
-      .where(eq(sessions.userId, created.id))
+    const remainingAfterReset = await runWithLayer(
+      Effect.gen(function* () {
+        const sessionStore = yield* SessionStoreService
+        return yield* sessionStore.listUserSessions(created.id)
+      }),
+    )
     expect(remainingAfterReset).toHaveLength(0)
 
     // 使用管理员重置后的密码通过真实认证入口登录，并核对业务会话适配器。
@@ -411,7 +430,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
             ADMIN_ORIGIN: origin,
             BETTER_AUTH_URL: origin,
             BETTER_AUTH_SECRET: 'test-only-secret-at-least-32-characters-long',
-          }).pipe(Layer.provide(harness.dbLayer)),
+          }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, sessionStoreLayer))),
         ),
       ),
     )
@@ -581,14 +600,19 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const pgDb = drizzle({ client: harness.pg })
     const targetSessionId = randomUUID()
     const nowMs = await runWithLayer(Clock.currentTimeMillis)
-    await pgDb.insert(sessions).values({
-      id: targetSessionId,
-      userId: MEMBER_USER_ID,
-      token: `tok-${targetSessionId}`,
-      expiresAt: instantToDate(Temporal.Instant.fromEpochMilliseconds(nowMs + 3_600_000)),
-    })
+    await runWithLayer(
+      Effect.gen(function* () {
+        const sessionStore = yield* SessionStoreService
+        yield* sessionStore.seedSession({
+          id: targetSessionId,
+          userId: MEMBER_USER_ID,
+          token: `tok-${targetSessionId}`,
+          expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + 3_600_000),
+        })
+      }),
+    )
 
-    await runWithLayer(revokeOnlineSession(targetSessionId))
+    await runWithLayer(revokeUserSession({ id: MEMBER_USER_ID, sessionId: targetSessionId }))
 
     const loginLogsRes = await runWithLayer(
       listLoginLogs({

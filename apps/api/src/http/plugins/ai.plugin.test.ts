@@ -38,6 +38,7 @@ import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { buildOtelLayer } from '#infra/otel.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
@@ -58,7 +59,6 @@ import {
   type AiChatRequestSchema,
   type Permission,
 } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
@@ -72,7 +72,6 @@ import {
   notices,
   params,
   roles,
-  sessions,
   users,
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -231,9 +230,26 @@ function createQuotaStubRedisLayer() {
       return {
         ...base,
         get: (key) => Effect.succeed(strings.get(key) ?? null),
+        mget: (...keys) => Effect.succeed(keys.map((key) => strings.get(key) ?? null)),
+        getDel: (key) =>
+          Effect.sync(() => {
+            const val = strings.get(key) ?? null
+            strings.delete(key)
+            return val
+          }),
         set: (key, value) =>
           Effect.sync(() => {
             strings.set(key, value)
+          }),
+        del: (...keys) =>
+          Effect.sync(() => {
+            let deleted = 0
+            for (const key of keys) {
+              if (strings.delete(key)) {
+                deleted += 1
+              }
+            }
+            return deleted
           }),
         rawClient: client as never,
       } satisfies RedisServiceShape
@@ -457,27 +473,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const memberSessionId = randomUUID()
     const memberOtherSessionId = randomUUID()
     const adminSessionId = randomUUID()
-    const sessionExpiry = instantToDate(Temporal.Instant.from('2099-01-01T00:00:00Z'))
-    await db.adapterDb.insert(sessions).values([
-      {
-        id: memberSessionId,
-        userId: userMember,
-        token: `tok-${memberSessionId}`,
-        expiresAt: sessionExpiry,
-      },
-      {
-        id: memberOtherSessionId,
-        userId: userMember,
-        token: `tok-${memberOtherSessionId}`,
-        expiresAt: sessionExpiry,
-      },
-      {
-        id: adminSessionId,
-        userId: userSuperAdmin,
-        token: `tok-${adminSessionId}`,
-        expiresAt: sessionExpiry,
-      },
-    ])
+    const sessionExpiry = Temporal.Instant.from('2099-01-01T00:00:00Z')
     const authLayer = authLayerStub({
       sessionsByCookie: {
         'ai-member': {
@@ -508,6 +504,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       Layer.mergeAll(
         dbLayer,
         redisLayer,
+        SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
         AuthzService.layer.pipe(Layer.provide(redisLayer)),
         AuditService.layerLive.pipe(Layer.provide(dbLayer)),
         IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
@@ -525,6 +522,29 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       ),
     )
     const context = await runtime.context()
+    const sessionStore = Context.get(context, SessionStoreService)
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        yield* sessionStore.seedSession({
+          id: memberSessionId,
+          userId: userMember,
+          token: `tok-${memberSessionId}`,
+          expiresAt: sessionExpiry,
+        })
+        yield* sessionStore.seedSession({
+          id: memberOtherSessionId,
+          userId: userMember,
+          token: `tok-${memberOtherSessionId}`,
+          expiresAt: sessionExpiry,
+        })
+        yield* sessionStore.seedSession({
+          id: adminSessionId,
+          userId: userSuperAdmin,
+          token: `tok-${adminSessionId}`,
+          expiresAt: sessionExpiry,
+        })
+      }),
+    )
     const sseHub = Context.get(context, SseHubService)
     const app = await createHttpApp({
       env,
@@ -547,6 +567,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       visits,
       runtime,
       sseHub,
+      sessionStore,
       memberSessionId,
       memberOtherSessionId,
       adminSessionId,
@@ -562,9 +583,6 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           payload: { json },
         }),
       close: async () => {
-        await db.adapterDb
-          .delete(sessions)
-          .where(inArray(sessions.id, [memberSessionId, memberOtherSessionId, adminSessionId]))
         await app.close()
         await runtime.dispose()
       },
@@ -1714,8 +1732,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       }
       expect(received).toContain(marker)
 
-      // 撤销单条会话：删 DB 会话并广播 disconnectSession，不触及同用户的 memberOtherSessionId
-      await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+      // 撤销单条会话：从 SessionStore 移除并广播 disconnectSession，不触及同用户的 memberOtherSessionId
+      await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
       await api.runtime.runPromise(api.sseHub.disconnectSession(api.memberSessionId))
       for (;;) {
         const chunk = await reader.read()
@@ -1757,13 +1775,13 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           beforeTool: async () => {
             if (boundary === 'beforeTool' && !revoked) {
               revoked = true
-              await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+              await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
             }
           },
           beforeStep: async (step) => {
             if (boundary === 'beforeStep' && step === 1 && !revoked) {
               revoked = true
-              await db.adapterDb.delete(sessions).where(eq(sessions.id, api.memberSessionId))
+              await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
             }
           },
         },

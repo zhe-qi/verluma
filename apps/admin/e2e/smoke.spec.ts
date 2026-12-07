@@ -229,7 +229,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(diffButton).toBeFocused()
   })
 
-  test('4. 低权限成员隐藏写入按钮并拒绝直达在线会话页', async ({ browser }) => {
+  test('4. 低权限成员隐藏写入按钮并拒绝直达审计日志页', async ({ browser }) => {
     const context = await browser.newContext({ storageState: { cookies: [], origins: [] } })
     const page = await context.newPage()
     await installMockApi(page, 'member')
@@ -245,18 +245,18 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(page.getByRole('button', { name: '新建记录' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '删除' })).toHaveCount(0)
 
-    // 路由守卫在无权用户触发会话请求前跳转到 403。
-    let sessionRequests = 0
+    // 路由守卫在无权用户触发受限请求前跳转到 403。
+    let auditRequests = 0
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname.endsWith('/api/rpc/admin/sessions/list')) {
-        sessionRequests += 1
+      if (new URL(request.url()).pathname.endsWith('/api/rpc/admin/auditLogs/list')) {
+        auditRequests += 1
       }
     })
-    await page.goto('/system/sessions')
+    await page.goto('/system/audit-logs')
     await expect(page).toHaveURL(/\/403$/)
     await expect(page.getByRole('heading', { name: '403' })).toBeVisible()
     await expect(page.getByText('无权访问当前页面')).toBeVisible()
-    expect(sessionRequests).toBe(0)
+    expect(auditRequests).toBe(0)
 
     await context.close()
   })

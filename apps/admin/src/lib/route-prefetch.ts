@@ -68,10 +68,6 @@ export function prefetchRolesPage(queryClient: QueryClient) {
   return queryClient.query(orpc.roles.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }
 
-export function prefetchSessionsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.sessions.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
-}
-
 export function prefetchNoticesPage(queryClient: QueryClient) {
   return queryClient.query(orpc.notices.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }

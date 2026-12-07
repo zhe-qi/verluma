@@ -1,16 +1,8 @@
-import { AdminUserSchema, OnlineSessionSchema } from '@verluma/contract'
+import { AdminUserSchema } from '@verluma/contract'
 import { describeTable, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
-import {
-  accounts,
-  passkeys,
-  sessions,
-  twoFactors,
-  userRoles,
-  users,
-  verifications,
-} from './auth.ts'
+import { accounts, passkeys, twoFactors, userRoles, users, verifications } from './auth.ts'
 
 export const authComments = [
   describeTable(users, {
@@ -37,20 +29,6 @@ export const authComments = [
       verified: '当前两步验证是否已激活',
       failedVerificationCount: '连续校验失败次数（用于锁定阈值判断）',
       lockedUntil: '两步验证锁定到期时间（UTC）',
-    },
-  }),
-
-  describeTable(sessions, {
-    table: 'Better Auth 全局登录会话表（支持在线会话查询与强踢）',
-    columns: {
-      ...extractSchemaComments(OnlineSessionSchema, {
-        omit: ['userName', 'username', 'userEmail', 'departmentId', 'isCurrent'],
-      }),
-      token: '会话令牌（唯一）',
-      deviceBound: '当前会话是否完成设备绑定（DBSC）',
-      devicePublicKey: '浏览器会话公钥（JWK）',
-      deviceRefreshSlot: '已使用的最近设备刷新挑战时间片',
-      updatedAt: baseColumnComments.updatedAt,
     },
   }),
 

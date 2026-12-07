@@ -426,40 +426,6 @@
           }
         }
       },
-      "session:read": {
-        "appliesTo": {
-          "principalTypes": ["User"],
-          "resourceTypes": ["Resource"],
-          "context": {
-            "type": "Record",
-            "attributes": {
-              "actionKey": {
-                "type": "String"
-              },
-              "principalId": {
-                "type": "String"
-              }
-            }
-          }
-        }
-      },
-      "session:revoke": {
-        "appliesTo": {
-          "principalTypes": ["User"],
-          "resourceTypes": ["Resource"],
-          "context": {
-            "type": "Record",
-            "attributes": {
-              "actionKey": {
-                "type": "String"
-              },
-              "principalId": {
-                "type": "String"
-              }
-            }
-          }
-        }
-      },
       "user:read": {
         "appliesTo": {
           "principalTypes": ["User"],

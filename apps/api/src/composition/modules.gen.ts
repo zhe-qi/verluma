@@ -32,7 +32,6 @@ const installedModuleIds = [
   'params',
   'resources',
   'roles',
-  'sessions',
   'users',
 ] as const
 

@@ -10,6 +10,7 @@ import type { HatchetService, RegisteredEffectTask } from '#infra/hatchet.layer'
 import type { IdempotencyService } from '#infra/idempotency.layer'
 import type { RedisService } from '#infra/redis.layer'
 import type { SecurityLogEvent } from '#infra/security-log-event'
+import type { SessionStoreService } from '#infra/session-store'
 import type { StorageService } from '#infra/storage.layer'
 import type { WebhookService } from '#infra/webhook.layer'
 import type { AppError } from '#shared/errors'
@@ -28,6 +29,7 @@ export type CoreRouterServices =
   | HatchetService
   | IdempotencyService
   | RedisService
+  | SessionStoreService
   | StorageService
   | WebhookService
 

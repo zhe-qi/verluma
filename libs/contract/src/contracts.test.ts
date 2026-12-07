@@ -384,6 +384,12 @@ describe('管理端契约审计', () => {
   it('管理端审计路由和非路由事件保留历史键与资源归属', () => {
     const expected = [
       { route: 'auth.changePassword', resourceType: 'user', action: 'auth:change-password' },
+      {
+        route: 'auth.revokeOtherSessions',
+        resourceType: 'user',
+        action: 'auth:revoke-other-sessions',
+      },
+      { route: 'auth.revokeSession', resourceType: 'user', action: 'auth:revoke-session' },
       { route: 'auth.updateProfile', resourceType: 'user', action: 'auth:update-profile' },
       { route: 'departments.create', resourceType: 'department', action: 'department:create' },
       { route: 'departments.remove', resourceType: 'department', action: 'department:delete' },
@@ -427,13 +433,18 @@ describe('管理端契约审计', () => {
       { route: 'roles.remove', resourceType: 'role', action: 'role:delete' },
       { route: 'roles.removeMembers', resourceType: 'role', action: 'role:remove-members' },
       { route: 'roles.update', resourceType: 'role', action: 'role:update' },
-      { route: 'sessions.revoke', resourceType: 'session', action: 'session:revoke' },
       { route: 'users.assignRoles', resourceType: 'user', action: 'user:assign-roles' },
       { route: 'users.batchRemove', resourceType: 'user', action: 'user:batch-delete' },
       { route: 'users.batchStatus', resourceType: 'user', action: 'user:batch-status' },
       { route: 'users.create', resourceType: 'user', action: 'user:create' },
       { route: 'users.remove', resourceType: 'user', action: 'user:delete' },
       { route: 'users.resetPassword', resourceType: 'user', action: 'user:reset-password' },
+      {
+        route: 'users.revokeAllSessions',
+        resourceType: 'user',
+        action: 'user:revoke-all-sessions',
+      },
+      { route: 'users.revokeSession', resourceType: 'user', action: 'user:revoke-session' },
       { route: 'users.update', resourceType: 'user', action: 'user:update' },
     ] as const
     const nonRoute = [

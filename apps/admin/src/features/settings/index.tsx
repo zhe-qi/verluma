@@ -52,6 +52,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 
+import { ActiveSessionsSettings } from './active-sessions-settings'
 import { ChangePasswordDialog } from './change-password-dialog'
 import {
   FrostedBackgroundPicker,
@@ -1083,6 +1084,12 @@ export function SettingsModal() {
                         </Button>
                       </div>
                     ),
+                  },
+                  {
+                    title: m.settings_active_sessions(),
+                    description: m.settings_active_sessions_description(),
+                    keywords: m.settings_active_sessions_keywords(),
+                    detail: <ActiveSessionsSettings />,
                   },
                 ],
                 access: [

@@ -21,7 +21,6 @@ import { appError } from '#shared/errors'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
-  UuidSchema,
   type AiToolProjectionSourceSchema,
   type ListAiAuditConversationsInput,
   type ListAiAuditToolExecutionsInput,
@@ -29,14 +28,12 @@ import {
   type ListAiMessagesInput,
   type RenameAiConversationInput,
 } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
 import {
   aiConversations,
   aiMessages,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
   auditLogs,
-  sessions,
 } from '@verluma/db/schema'
 
 import { AI_APPROVAL_TRANSITIONS, type AiApprovalTrigger } from './logic.ts'
@@ -300,31 +297,6 @@ export const listAuditMessageExecutionsRepo = Effect.fnUntraced(function* (
         ),
       ),
   )
-})
-
-export const hasActiveSessionRepo = Effect.fnUntraced(function* (
-  sessionId: string,
-  userId: string,
-) {
-  if (!UuidSchema.safeParse(sessionId).success) {
-    return false
-  }
-  const db = yield* DbService
-  const now = yield* currentInstant
-  const rows = yield* db.use((d) =>
-    d
-      .select({ id: sessions.id })
-      .from(sessions)
-      .where(
-        and(
-          eq(sessions.id, sessionId),
-          eq(sessions.userId, userId),
-          gt(sessions.expiresAt, instantToDate(now)),
-        ),
-      )
-      .limit(1),
-  )
-  return rows.length > 0
 })
 
 export const listAuditExecutionsRepo = Effect.fnUntraced(function* (

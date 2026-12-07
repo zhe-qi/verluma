@@ -14,6 +14,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { parseEnv, type AppEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
 import { createOrpcEffectContextFromBase } from '#shared/orpc'
 import { type AppRouterContext } from '#shared/router-context'
@@ -23,6 +24,7 @@ import {
   auditLayerStub,
   authLayerStub,
   createHatchetStub,
+  redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
 import {
@@ -139,9 +141,18 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     /** 覆盖模组级共享 env（仅用于验证启动期配置边界） */
     readonly env?: AppEnv
   }) {
-    const baseRuntimeLayer = Layer.merge(
+    const sessionStore = options?.liveAuth
+      ? await Effect.runPromise(
+          Effect.provide(
+            SessionStoreService,
+            SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+          ),
+        )
+      : undefined
+    const baseRuntimeLayer = Layer.mergeAll(
       harness.dbLayer,
       SseHubService.layer({ subscribeBroadcast: false }),
+      ...(sessionStore ? [Layer.succeed(SessionStoreService, sessionStore)] : []),
     )
     const runtimeLayer = options?.includeAuthz
       ? Layer.merge(baseRuntimeLayer, AuthzService.layer)
@@ -169,7 +180,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       Effect.provide(
         AuthService,
         options?.liveAuth
-          ? AuthService.layerLive(env).pipe(Layer.provide(harness.dbLayer))
+          ? AuthService.layerLive(env).pipe(Layer.provide(baseRuntimeLayer))
           : authLayerStub({
               sessionsByCookie: {
                 'session-cookie-ok': {
@@ -239,6 +250,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       health,
       runtime: dbRuntime,
       a2aRuntime,
+      sessionStore,
       stubHatchet,
       wideEventSink,
       close: async () => {
@@ -1479,7 +1491,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
   })
 
   it('业务 RPC 将滑动续期的持久 Cookie 返回给浏览器', async () => {
-    const { app, close } = await buildTestApp({ liveAuth: true, includeAuthz: true })
+    const { app, runtime, sessionStore, close } = await buildTestApp({
+      liveAuth: true,
+      includeAuthz: true,
+    })
     try {
       const login = await app.inject({
         method: 'POST',
@@ -1490,11 +1505,25 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(login.statusCode).toBe(200)
       const cookie = login.cookies.find((item) => item.name.endsWith('session_token'))!
       const token = login.json<{ token: string }>().token
-      const old = await harness.pg.query<{ expires_at: Date }>(
-        "UPDATE session SET expires_at = now() + interval '1 day' WHERE token = $1 RETURNING expires_at",
-        [token],
+      const storedBefore = await sessionStore!.secondaryStorage.get(token)
+      if (typeof storedBefore !== 'string') {
+        throw new Error('expected serialized session string in secondaryStorage')
+      }
+      const parsedBefore = JSON.parse(storedBefore) as {
+        session: Record<string, unknown> & { expiresAt: string }
+        user: Record<string, unknown>
+      }
+      const nowMs = await runtime.runPromise(Clock.currentTimeMillis)
+      const shortExpiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 86_400_000).toString()
+      await sessionStore!.secondaryStorage.set(
+        token,
+        JSON.stringify({
+          ...parsedBefore,
+          session: { ...parsedBefore.session, expiresAt: shortExpiresAt },
+        }),
+        86_400,
       )
-      expect(old.rows).toHaveLength(1)
+
       const result = await app.inject({
         method: 'POST',
         url: '/api/rpc/admin/auth/me',
@@ -1503,13 +1532,14 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       })
       expect(result.statusCode).toBe(200)
       expect(result.cookies.find((item) => item.name === cookie.name)?.maxAge).toBe(7 * 86400)
-      const current = await harness.pg.query<{ expires_at: Date }>(
-        'SELECT expires_at FROM session WHERE token = $1',
-        [token],
-      )
-      expect(current.rows[0]!.expires_at.valueOf()).toBeGreaterThan(
-        old.rows[0]!.expires_at.valueOf(),
-      )
+      const storedAfter = await sessionStore!.secondaryStorage.get(token)
+      if (typeof storedAfter !== 'string') {
+        throw new Error('expected renewed session string in secondaryStorage')
+      }
+      const parsedAfter = JSON.parse(storedAfter) as { session: { expiresAt: string } }
+      expect(
+        Temporal.Instant.from(parsedAfter.session.expiresAt).epochMilliseconds,
+      ).toBeGreaterThan(Temporal.Instant.from(shortExpiresAt).epochMilliseconds)
     } finally {
       await close()
     }

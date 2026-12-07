@@ -8,6 +8,7 @@ import { listUsers, updateUser } from '#features/users/service'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { loadRoleDepartmentIds } from '#shared/scope-strategy'
@@ -146,7 +147,14 @@ describe('用户查询成本（PGlite）', () => {
       )
       .pipe(
         Effect.provideService(CurrentActor, actor),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, AuthzService.layer, auditLayerStub(audit))),
+        Effect.provide(
+          Layer.mergeAll(
+            harness.dbLayer,
+            AuthzService.layer,
+            auditLayerStub(audit),
+            SessionStoreService.layer,
+          ),
+        ),
       )
   })
 })

@@ -1,11 +1,11 @@
-import { and, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { userDepartment } from '#shared/scope-strategy'
 import { instantToDate } from '@verluma/db/columns'
-import { accounts, sessions, users, verifications, toDomainUser } from '@verluma/db/schema'
+import { accounts, users, verifications, toDomainUser } from '@verluma/db/schema'
 
 /** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
 const CREDENTIAL_PROVIDER_ID = 'credential'
@@ -137,22 +137,6 @@ export const deletePendingTwoFactorChallengesRepo = Effect.fnUntraced(function* 
       .where(owned)
     return d.delete(verifications).where(or(owned, inArray(verifications.identifier, attempts)))
   })
-})
-
-/**
- * 删除指定用户的登录会话；传入 `keepSessionId` 时保留该会话（当前登录会话不强制下线）。
- * 返回被删除的会话 ID，供壳层在事务提交后精准关闭对应 SSE 连接。
- */
-export const deleteUserSessionsRepo = Effect.fnUntraced(function* (
-  userId: string,
-  keepSessionId?: string | null,
-) {
-  const db = yield* DbService
-  const whereClause =
-    keepSessionId == null
-      ? eq(sessions.userId, userId)
-      : and(eq(sessions.userId, userId), ne(sessions.id, keepSessionId))
-  return yield* db.use((d) => d.delete(sessions).where(whereClause).returning({ id: sessions.id }))
 })
 
 export const lockActiveUserByIdRepo = Effect.fnUntraced(function* (userId: string) {

@@ -54,6 +54,7 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
     onSuccess: () => {
       toast.success(m.users_reset_success())
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
+      void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
       onOpenChange(false)
     },
     onError: (err) => applyServerError(err),

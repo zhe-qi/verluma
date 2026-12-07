@@ -22,6 +22,7 @@ import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { SseHubService } from '#shared/sse-hub'
@@ -40,7 +41,6 @@ import {
   type AiChatRequestSchema,
   type Permission,
 } from '@verluma/contract'
-import { instantToDate } from '@verluma/db/columns'
 import {
   aiMessages,
   aiToolExecutionAuditLogs,
@@ -54,7 +54,6 @@ import {
   params,
   roleDepartments,
   roles,
-  sessions,
   userRoles,
   users,
 } from '@verluma/db/schema'
@@ -500,31 +499,7 @@ async function build(
   const memberSessionId = randomUUID()
   const operatorSessionId = randomUUID()
   const adminSessionId = randomUUID()
-  const sessionExpiry = instantToDate(Temporal.Instant.from('2099-01-01T00:00:00Z'))
-  await db.insert(sessions).values([
-    {
-      id: memberSessionId,
-      userId: userMember,
-      token: `tok-${memberSessionId}`,
-      expiresAt: sessionExpiry,
-    },
-    ...(options.operatorId
-      ? [
-          {
-            id: operatorSessionId,
-            userId: options.operatorId,
-            token: `tok-${operatorSessionId}`,
-            expiresAt: sessionExpiry,
-          },
-        ]
-      : []),
-    {
-      id: adminSessionId,
-      userId: userSuperAdmin,
-      token: `tok-${adminSessionId}`,
-      expiresAt: sessionExpiry,
-    },
-  ])
+  const sessionExpiry = Temporal.Instant.from('2099-01-01T00:00:00Z')
   const auth = authLayerStub({
     sessionsByCookie: {
       member: {
@@ -557,6 +532,7 @@ async function build(
     Layer.mergeAll(
       dbLayer,
       redis,
+      SessionStoreService.layer.pipe(Layer.provide(redis)),
       auth,
       AuthzService.layer.pipe(Layer.provide(redis)),
       AuditService.layerLive.pipe(Layer.provide(dbLayer)),
@@ -585,6 +561,31 @@ async function build(
   )
   cleanup.push(() => runtime.dispose())
   const context = await runtime.context()
+  const sessionStore = Context.get(context, SessionStoreService)
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      yield* sessionStore.seedSession({
+        id: memberSessionId,
+        userId: userMember,
+        token: `tok-${memberSessionId}`,
+        expiresAt: sessionExpiry,
+      })
+      if (options.operatorId) {
+        yield* sessionStore.seedSession({
+          id: operatorSessionId,
+          userId: options.operatorId,
+          token: `tok-${operatorSessionId}`,
+          expiresAt: sessionExpiry,
+        })
+      }
+      yield* sessionStore.seedSession({
+        id: adminSessionId,
+        userId: userSuperAdmin,
+        token: `tok-${adminSessionId}`,
+        expiresAt: sessionExpiry,
+      })
+    }),
+  )
   activeRedis = Context.get(context, RedisService)
   const app = await createHttpApp({
     env,

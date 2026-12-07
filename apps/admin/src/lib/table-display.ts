@@ -51,7 +51,6 @@ const primaryColumns = {
   resources: 'originalName',
   'role-members': 'name',
   roles: 'code',
-  sessions: 'userName',
   users: 'name',
   webhooks: 'eventId',
 } as const

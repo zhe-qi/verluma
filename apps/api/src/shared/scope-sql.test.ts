@@ -248,7 +248,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
           id: MEMBER_ID,
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
-          permissions: ['user:read', 'user:write', 'session:revoke'],
+          permissions: ['user:read', 'user:write', 'role:write'],
         },
         { id: 'user-empty', isSuperAdmin: false, roles: [] },
       ),
@@ -260,7 +260,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
           id: MEMBER_ID,
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
-          permissions: ['user:read', 'user:write', 'session:revoke'],
+          permissions: ['user:read', 'user:write', 'role:write'],
         },
         {
           id: 'user-junior',
@@ -615,7 +615,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
     id: MEMBER_ID,
     isSuperAdmin: false,
     dataScope: 'DEPT_AND_CHILDREN' as const,
-    permissions: ['user:read', 'user:write', 'role:write', 'session:revoke'] as const,
+    permissions: ['user:read', 'user:write', 'role:write', 'role:read'] as const,
     visibleDepartmentIds: [DEPT_A, DEPT_A1, DEPT_X, DEPT_LEAF_X],
     subtreeDepartmentIds: [DEPT_A, DEPT_A1],
   }

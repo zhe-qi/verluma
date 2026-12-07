@@ -1,16 +1,18 @@
+import { randomUUID } from 'node:crypto'
+
 import { assert, describe, it } from '@effect/vitest'
-import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Effect } from 'effect'
+import { Clock, Effect, Layer } from 'effect'
 import { CompactSign, exportJWK, generateKeyPair, type CompactJWSHeaderParameters } from 'jose'
 import { afterAll, beforeAll } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { sessions } from '@verluma/db/schema'
+import { redisLayerStub } from '#testing/stubs/index'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { DbService } from './db.layer.ts'
 import { DBSC_REFRESH_PATH, DBSC_REGISTER_PATH, createDbsc } from './dbsc.ts'
+import { SessionStoreService } from './session-store.ts'
 
 const origin = 'https://admin.example.test'
 const encoder = new TextEncoder()
@@ -41,18 +43,22 @@ describe('DBSC 设备证明', () => {
         .runInRollbackTx(() =>
           Effect.gen(function* () {
             const db = yield* DbService
-            const [session] = yield* db.use((d) =>
-              d
-                .insert(sessions)
-                .values({
-                  userId: SEED_IDS.userSuperAdmin,
-                  token: `dbsc-test-${alg}`,
-                  expiresAt: sql`now() + interval '1 hour'`,
-                })
-                .returning({ id: sessions.id }),
+            const sessionStore = yield* SessionStoreService
+            const nowMs = yield* Clock.currentTimeMillis
+            const id = randomUUID()
+            yield* sessionStore.seedSession({
+              id,
+              userId: SEED_IDS.userSuperAdmin,
+              token: `dbsc-test-${alg}`,
+              expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + 3_600_000),
+            })
+            const dbsc = createDbsc(
+              db,
+              sessionStore,
+              origin,
+              'dbsc-test-only-secret',
+              () => 120_000,
             )
-            const id = session!.id
-            const dbsc = createDbsc(db, origin, 'dbsc-test-only-secret', () => 120_000)
             const keyPair = yield* Effect.tryPromise(() => generateKeyPair(alg))
             const jwk = yield* Effect.tryPromise(() => exportJWK(keyPair.publicKey))
             const otherPair = yield* Effect.tryPromise(() => generateKeyPair(alg))
@@ -66,16 +72,15 @@ describe('DBSC 设备证明', () => {
               aud: origin + DBSC_REGISTER_PATH,
               ...(alg === 'RS256' ? { key: jwk } : {}),
             }
-            const readBinding = db.use((d) =>
-              d
-                .select({
-                  bound: sessions.deviceBound,
-                  key: sessions.devicePublicKey,
-                  slot: sessions.deviceRefreshSlot,
-                })
-                .from(sessions)
-                .where(eq(sessions.id, id)),
-            )
+            const readBinding = Effect.gen(function* () {
+              const session = yield* sessionStore.findSessionById(id)
+              const binding = yield* sessionStore.getDeviceBinding(id)
+              return {
+                bound: session?.session.deviceBound ?? false,
+                key: binding?.publicKey ?? null,
+                slot: binding?.refreshSlot ?? null,
+              }
+            })
             const invalidProofs = yield* Effect.tryPromise(() =>
               Promise.all([
                 signProof(otherPair.privateKey, header, payload),
@@ -100,7 +105,7 @@ describe('DBSC 设备证明', () => {
               )
               assert.strictEqual(denied.status, 403)
             }
-            assert.deepEqual(yield* readBinding, [{ bound: false, key: null, slot: null }])
+            assert.deepEqual(yield* readBinding, { bound: false, key: null, slot: null })
 
             const jwt = yield* Effect.tryPromise(() =>
               signProof(keyPair.privateKey, header, payload),
@@ -110,9 +115,9 @@ describe('DBSC 设备证明', () => {
               new Headers({ 'secure-session-response': jwt }),
             )
             assert.strictEqual(registered.status, 200)
-            const [binding] = yield* readBinding
-            assert.isTrue(binding?.bound)
-            assert.deepEqual(JSON.parse(binding!.key!), jwk)
+            const binding = yield* readBinding
+            assert.isTrue(binding.bound)
+            assert.deepEqual(JSON.parse(binding.key!), jwk)
 
             const refreshHeaders = new Headers({ 'sec-secure-session-id': id })
             const challenged = yield* dbsc.refresh(refreshHeaders)
@@ -127,7 +132,7 @@ describe('DBSC 设备证明', () => {
             )
             refreshHeaders.set('secure-session-response', wrongKey)
             assert.strictEqual((yield* dbsc.refresh(refreshHeaders)).status, 403)
-            assert.strictEqual((yield* readBinding)[0]?.slot, 0)
+            assert.strictEqual((yield* readBinding).slot, 0)
 
             const refresh = yield* Effect.tryPromise(() =>
               signProof(keyPair.privateKey, refreshHeader, refreshPayload),
@@ -135,10 +140,17 @@ describe('DBSC 设备证明', () => {
             refreshHeaders.set('secure-session-response', refresh)
             assert.strictEqual((yield* dbsc.refresh(refreshHeaders)).status, 200)
             assert.strictEqual((yield* dbsc.refresh(refreshHeaders)).status, 403)
-            assert.strictEqual((yield* readBinding)[0]?.slot, 12)
+            assert.strictEqual((yield* readBinding).slot, 12)
           }),
         )
-        .pipe(Effect.provide(harness.dbLayer)),
+        .pipe(
+          Effect.provide(
+            Layer.merge(
+              harness.dbLayer,
+              SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+            ),
+          ),
+        ),
     )
   }
 })

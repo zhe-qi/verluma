@@ -42,8 +42,8 @@ import {
 import { dateToInstant, instantToDate } from '@verluma/db/columns'
 import {
   accounts,
+  loginLogs,
   roles,
-  sessions,
   userRoles,
   users,
   verifications,
@@ -234,6 +234,19 @@ export const findUserDetailByIdRepo = Effect.fnUntraced(function* (id: string) {
   return found ?? null
 })
 
+/** 轻量查询单个未软删用户的主键与所属部门（用于在线会话列表数据范围校验，避免多余角色联表查询） */
+export const findUserScopeTargetByIdRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: users.id, departmentId: userDepartmentId })
+      .from(users)
+      .where(and(eq(users.id, id), isNull(users.deletedAt)))
+      .limit(1),
+  )
+  return row ?? null
+})
+
 /**
  * 批量装载目标用户及其角色绑定（单次角色查询同时服务管理态校验与 DTO 展示）：
  * - `authorityRoles` 包含全部未软删角色（启用 + 暂禁），用于防越级、部门调动守卫与角色替换前审计快照；
@@ -358,9 +371,54 @@ export const updateUserRepo = Effect.fnUntraced(function* (
   }
 })
 
-export const deleteUserSessionsRepo = Effect.fnUntraced(function* (userId: string) {
+const LOGIN_LOG_LIMITS = {
+  username: 254,
+  userName: 100,
+  ipAddress: 128,
+  userAgent: 512,
+  traceId: 128,
+} as const
+
+function truncateNullableText(value: string | null, maxLength: number): string | null {
+  if (value === null) {
+    return null
+  }
+  return value.length > maxLength ? value.slice(0, maxLength) : value
+}
+
+function truncateText(value: string, maxLength: number): string {
+  return value.length > maxLength ? value.slice(0, maxLength) : value
+}
+
+/** 记录管理员强制踢出下线事件到专用 `login_logs` 表（按 `LoginLogSchema` 上限截断字段，避免超长头污染审计查询） */
+export const insertSessionRevokedLoginLogRepo = Effect.fnUntraced(function* (entry: {
+  readonly userId: string
+  readonly username: string
+  readonly userName: string
+  readonly departmentId: string | null
+  readonly ipAddress: string | null
+  readonly userAgent: string | null
+  readonly traceId: string
+}) {
   const db = yield* DbService
-  yield* db.use((d) => d.delete(sessions).where(eq(sessions.userId, userId)))
+  const [inserted] = yield* db.use((d) =>
+    d
+      .insert(loginLogs)
+      .values({
+        userId: entry.userId,
+        username: truncateText(entry.username, LOGIN_LOG_LIMITS.username),
+        userName: truncateText(entry.userName, LOGIN_LOG_LIMITS.userName),
+        departmentId: entry.departmentId,
+        eventType: 'session_revoked',
+        status: 'success',
+        failureReason: '管理员强制踢出下线',
+        ipAddress: truncateNullableText(entry.ipAddress, LOGIN_LOG_LIMITS.ipAddress),
+        userAgent: truncateNullableText(entry.userAgent, LOGIN_LOG_LIMITS.userAgent),
+        traceId: truncateText(entry.traceId, LOGIN_LOG_LIMITS.traceId),
+      })
+      .returning(),
+  )
+  return inserted ?? null
 })
 
 /**
@@ -548,15 +606,6 @@ export const softDeleteUsersRepo = Effect.fnUntraced(function* (
       .returning({ id: users.id }),
   )
   return rows.map((row) => row.id)
-})
-
-/** 批量撤销用户全部活跃会话 */
-export const deleteUsersSessionsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
-  if (userIds.length === 0) {
-    return
-  }
-  const db = yield* DbService
-  yield* db.use((d) => d.delete(sessions).where(inArray(sessions.userId, [...userIds])))
 })
 
 /** 删除指定用户的全部角色绑定（软删除用户后同步解除角色引用） */

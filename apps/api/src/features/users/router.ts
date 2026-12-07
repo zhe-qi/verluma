@@ -11,8 +11,11 @@ import {
   createUser,
   getUserById,
   listUsers,
+  listUserSessions,
   removeUser,
   resetUserPassword,
+  revokeAllUserSessions,
+  revokeUserSession,
   updateUser,
 } from './service.ts'
 
@@ -64,6 +67,21 @@ export const adminRouter = admUsers.router({
   batchRemove: admUsers.batchRemove.handler(
     handlerGen(function* ({ input }) {
       return yield* batchRemoveUsers(input)
+    }),
+  ),
+  listSessions: admUsers.listSessions.handler(
+    handlerGen(function* ({ input }) {
+      return yield* listUserSessions(input.id)
+    }),
+  ),
+  revokeSession: admUsers.revokeSession.handler(
+    handlerGen(function* ({ input }) {
+      return yield* revokeUserSession(input)
+    }),
+  ),
+  revokeAllSessions: admUsers.revokeAllSessions.handler(
+    handlerGen(function* ({ input }) {
+      return yield* revokeAllUserSessions(input.id)
     }),
   ),
 })

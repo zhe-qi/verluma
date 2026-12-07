@@ -10,7 +10,7 @@ icon: ShieldCheck
 
 认证配置在 `apps/api/src/infra/auth.layer.ts`。密码使用 `scrypt` 哈希，`username()` 提供用户名登录，`bearer()` 支持开放 REST 的令牌认证。插件的通用用法可参考 [Better Auth Bearer 文档](https://better-auth.com/docs/plugins/bearer)。
 
-认证数据使用 PostgreSQL 18。配置 `advanced.database.generateId: false` 后由数据库生成 UUIDv7 主键，`@better-auth/drizzle-adapter/relations-v2` 配合 `defineRelations(authSchema, ...)` 与 `joins: true`，让 `getSession` 的会话与用户查询合为一条 `LEFT JOIN LATERAL` SQL。
+用户、凭证与验证记录使用 PostgreSQL 18（`advanced.database.generateId` 对 `session` 由服务端生成 UUIDv7，其余表由数据库 `DEFAULT uuidv7()` 生成）。活跃会话、索引、单用户批量失效标记及 DBSC 设备绑定态统一由 Redis 权威维护（`secondaryStorage` + `session.storeSessionInDatabase: false`），并经 PG 冷审计表（`login_logs` / `audit_logs`）留存登录与强退记录。
 
 ### Cookie 与 Bearer 的边界
 

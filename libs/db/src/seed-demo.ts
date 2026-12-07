@@ -228,8 +228,8 @@ const AUDIT_TEMPLATES = [
   extraSeeds.exportsAuditExample,
   extraSeeds.importsAuditExample,
   {
-    resourceType: 'session',
-    action: 'session:revoke',
+    resourceType: 'user',
+    action: 'user:revoke-session',
     before: { active: true },
     after: { active: false },
   },
@@ -335,11 +335,9 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
           id: DEMO_SEED_IDS.roleSecurityAuditor,
           code: 'security_auditor',
           name: '安全审计员',
-          description: '只读审阅审计日志、登录安全日志、在线会话与系统运维状态',
+          description: '只读审阅审计日志、登录安全日志、用户列表与系统运维状态',
           dataScope: 'ALL',
-          permissions: ['audit:read', 'ops:read', 'session:read', 'notice:read'].filter(
-            isPermission,
-          ),
+          permissions: ['audit:read', 'ops:read', 'user:read', 'notice:read'].filter(isPermission),
           isSystem: false,
           status: 'active',
         },
@@ -479,8 +477,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
       ])
       .onConflictDoNothing()
 
-    // 安全红线：演示种子严禁向 session 表写入可认证会话（尤其是超管确定性令牌），
-    // 避免与 Better Auth bearer() 组合产生固定后门。在线会话数请由真实登录行为产生。
+    // 安全红线：演示种子严禁预置可认证会话令牌（在线会话存于 Redis，由真实登录产生）。
 
     // 3. 过去 90 天自然波形审计日志（约 220 条：工作日高峰、周末低谷、近 30 天稳步上升）
     const auditRows: Array<typeof schema.auditLogs.$inferInsert> = []

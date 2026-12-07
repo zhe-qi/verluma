@@ -30,7 +30,6 @@ import {
   clientRouter as resources_clientRouter,
 } from '#features/resources/router'
 import { adminRouter as roles_adminRouter } from '#features/roles/router'
-import { adminRouter as sessions_adminRouter } from '#features/sessions/router'
 import { adminRouter as users_adminRouter } from '#features/users/router'
 import { type AppRouterContext } from '#shared/router-context'
 import {
@@ -61,7 +60,6 @@ export function createAppRouters() {
       params: params_adminRouter,
       resources: resources_adminRouter,
       roles: roles_adminRouter,
-      sessions: sessions_adminRouter,
       users: users_adminRouter,
     }),
     client: clientImpl.router({

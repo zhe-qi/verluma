@@ -145,3 +145,21 @@ export const BatchRemoveUsersOutputSchema = z.object({
   deletedCount: z.int().min(0).meta({ description: '实际删除条数' }),
 })
 export type BatchRemoveUsersOutput = z.infer<typeof BatchRemoveUsersOutputSchema>
+
+export const UserSessionIdInputSchema = z.object({
+  id: UuidSchema.meta({ description: '用户 ID' }),
+  sessionId: UuidSchema.meta({ description: '在线会话 ID' }),
+})
+export type UserSessionIdInput = z.infer<typeof UserSessionIdInputSchema>
+
+export const RevokeUserSessionOutputSchema = z.object({
+  id: UuidSchema.meta({ description: '已强制下线的会话 ID' }),
+  revoked: z.literal(true).meta({ description: '下线确认标记' }),
+})
+export type RevokeUserSessionOutput = z.infer<typeof RevokeUserSessionOutputSchema>
+
+export const RevokeAllUserSessionsOutputSchema = z.object({
+  userId: UuidSchema.meta({ description: '目标用户 ID' }),
+  revokedCount: z.int().min(0).meta({ description: '已强制下线的会话数量' }),
+})
+export type RevokeAllUserSessionsOutput = z.infer<typeof RevokeAllUserSessionsOutputSchema>

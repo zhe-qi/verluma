@@ -4,11 +4,15 @@ import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
   AuthMeOutputSchema,
+  AuthRevokeOtherSessionsOutputSchema,
+  AuthRevokeSessionInputSchema,
+  AuthRevokeSessionOutputSchema,
   AuthUserSchema,
   AvatarPresignUploadInputSchema,
   AvatarPresignUploadOutputSchema,
   ChangePasswordInputSchema,
   ChangePasswordOutputSchema,
+  ListOnlineSessionsOutputSchema,
   UpdateProfileInputSchema,
 } from './schema.ts'
 
@@ -70,6 +74,46 @@ export const contract = {
       )
       .input(ChangePasswordInputSchema)
       .output(ChangePasswordOutputSchema),
+    { resource: 'user' },
+  ),
+
+  listSessions: adminProcedure('self')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/auth/sessions',
+        summary: '获取当前登录用户的活跃设备会话列表',
+        tags: ['认证'],
+      }),
+    )
+    .output(ListOnlineSessionsOutputSchema),
+
+  revokeSession: audited(
+    adminProcedure('self')
+      .meta(
+        contractRoute({
+          method: 'DELETE',
+          path: '/auth/sessions/{id}',
+          summary: '下线当前登录用户的指定其他设备会话',
+          tags: ['认证'],
+        }),
+      )
+      .input(AuthRevokeSessionInputSchema)
+      .output(AuthRevokeSessionOutputSchema),
+    { resource: 'user' },
+  ),
+
+  revokeOtherSessions: audited(
+    adminProcedure('self')
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/auth/sessions/revoke-other',
+          summary: '下线当前登录用户的全部其他设备会话',
+          tags: ['认证'],
+        }),
+      )
+      .output(AuthRevokeOtherSessionsOutputSchema),
     { resource: 'user' },
   ),
 }

@@ -73,6 +73,7 @@ export interface RedisUnlinkByPrefixResult {
 
 export interface RedisServiceShape {
   readonly get: (key: string) => Effect.Effect<string | null, AppError>
+  readonly mget: (...keys: readonly string[]) => Effect.Effect<readonly (string | null)[], AppError>
   /** 原子读取并删除（用于一次性人机验证 challenge / 票据核销，防止并发重放） */
   readonly getDel: (key: string) => Effect.Effect<string | null, AppError>
   readonly set: (key: string, value: string, ttlSeconds?: number) => Effect.Effect<void, AppError>
@@ -141,8 +142,36 @@ export interface RedisServiceShape {
   ) => Effect.Effect<A, E | AppError, R>
 }
 
+const SENSITIVE_REDIS_KEY_PREFIXES = ['session:', 'verification:', 'captcha:', 'dbsc:'] as const
+
+/** 日志/错误诊断专用键名脱敏：严禁把会话令牌、验证码或设备绑定凭据写入日志/OTEL */
+export function redactRedisKeyForLog(key: string): string {
+  for (const prefix of SENSITIVE_REDIS_KEY_PREFIXES) {
+    if (key.startsWith(prefix)) {
+      return `${prefix}[REDACTED]`
+    }
+  }
+  return key
+}
+
+function sanitizeRedisCause(cause: unknown): unknown {
+  if (!(cause instanceof Error)) {
+    return cause
+  }
+  const sanitized = new Error(cause.message)
+  sanitized.name = cause.name
+  // 剥离 ioredis 异常对象附带的 command.args，防止明文会话令牌或完整会话 JSON 随 Cause 落盘
+  if ('code' in cause && typeof (cause as { code?: unknown }).code === 'string') {
+    ;(sanitized as { code?: string }).code = (cause as { code: string }).code
+  }
+  return sanitized
+}
+
 function mapRedisError(cause: unknown, why: string): AppError {
-  return appError('INTERNAL_SERVER_ERROR', undefined, { cause, why })
+  return appError('INTERNAL_SERVER_ERROR', undefined, {
+    cause: sanitizeRedisCause(cause),
+    why,
+  })
 }
 
 /** 鉴权缓存版本号 Redis key：全局维度 `authz:ver`，租户/作用域维度 `authz:ver:{scope}` */
@@ -503,6 +532,7 @@ function makeLockHelper(adapter: RedisAdapter) {
 
 export function makeCommonRedisHelpers(base: {
   readonly get: RedisServiceShape['get']
+  readonly mget?: RedisServiceShape['mget']
   readonly getDel: RedisServiceShape['getDel']
   readonly set: RedisServiceShape['set']
   readonly del: RedisServiceShape['del']
@@ -571,6 +601,10 @@ export function makeCommonRedisHelpers(base: {
 
   return RedisService.of({
     get: base.get,
+    mget:
+      base.mget ??
+      ((...keys) =>
+        keys.length === 0 ? Effect.succeed([]) : Effect.forEach(keys, (key) => base.get(key))),
     getDel: base.getDel,
     set: base.set,
     del: base.del,
@@ -672,12 +706,19 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
           get: (key) =>
             Effect.tryPromise({
               try: () => client.get(key),
-              catch: (cause) => mapRedisError(cause, `Redis GET(${key}) 失败`),
+              catch: (cause) =>
+                mapRedisError(cause, `Redis GET(${redactRedisKeyForLog(key)}) 失败`),
+            }),
+          mget: (...keys) =>
+            Effect.tryPromise({
+              try: () => (keys.length === 0 ? Promise.resolve([]) : client.mget(...keys)),
+              catch: (cause) => mapRedisError(cause, 'Redis MGET 失败'),
             }),
           getDel: (key) =>
             Effect.tryPromise({
               try: () => client.getdel(key),
-              catch: (cause) => mapRedisError(cause, `Redis GETDEL(${key}) 失败`),
+              catch: (cause) =>
+                mapRedisError(cause, `Redis GETDEL(${redactRedisKeyForLog(key)}) 失败`),
             }),
           set: (key, value, ttlSeconds) =>
             Effect.tryPromise({
@@ -688,7 +729,8 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                   await client.set(key, value)
                 }
               },
-              catch: (cause) => mapRedisError(cause, `Redis SET(${key}) 失败`),
+              catch: (cause) =>
+                mapRedisError(cause, `Redis SET(${redactRedisKeyForLog(key)}) 失败`),
             }),
           del: (...keys) =>
             Effect.tryPromise({
@@ -698,7 +740,8 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
           incr: (key) =>
             Effect.tryPromise({
               try: () => client.incr(key),
-              catch: (cause) => mapRedisError(cause, `Redis INCR(${key}) 失败`),
+              catch: (cause) =>
+                mapRedisError(cause, `Redis INCR(${redactRedisKeyForLog(key)}) 失败`),
             }),
           incrWithExpire: (key, ttlSeconds) =>
             Effect.tryPromise({
@@ -707,7 +750,8 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                 const parsed = typeof raw === 'number' ? raw : Number(raw)
                 return Number.isFinite(parsed) ? parsed : 0
               },
-              catch: (cause) => mapRedisError(cause, `Redis INCR+EXPIRE(${key}) 失败`),
+              catch: (cause) =>
+                mapRedisError(cause, `Redis INCR+EXPIRE(${redactRedisKeyForLog(key)}) 失败`),
             }),
           getPrincipalCache: (userId, scope) =>
             Effect.tryPromise({

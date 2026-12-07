@@ -22,7 +22,6 @@ import { contract as params_public } from './domains/params/public.ts'
 import { contract as resources_admin } from './domains/resources/admin.ts'
 import { contract as resources_client } from './domains/resources/client.ts'
 import { contract as roles_admin } from './domains/roles/admin.ts'
-import { contract as sessions_admin } from './domains/sessions/admin.ts'
 import { contract as users_admin } from './domains/users/admin.ts'
 
 export * from './domains/ai/schema.ts'
@@ -39,7 +38,6 @@ export * from './domains/ops/schema.ts'
 export * from './domains/params/schema.ts'
 export * from './domains/resources/schema.ts'
 export * from './domains/roles/schema.ts'
-export * from './domains/sessions/schema.ts'
 export * from './domains/users/schema.ts'
 
 export const adminContract = {
@@ -57,7 +55,6 @@ export const adminContract = {
   params: params_admin,
   resources: resources_admin,
   roles: roles_admin,
-  sessions: sessions_admin,
   users: users_admin,
 }
 export type AdminContract = typeof adminContract

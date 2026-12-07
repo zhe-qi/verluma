@@ -121,7 +121,7 @@ function fetchPrincipalFromDb(
   })
 }
 
-const PRINCIPAL_CACHE_TTL_SECONDS = 300
+const PRINCIPAL_CACHE_TTL_SECONDS = 60
 
 const CachedPermissionSchema = z.custom<Permission>(
   (value) => typeof value === 'string' && isPermission(value),

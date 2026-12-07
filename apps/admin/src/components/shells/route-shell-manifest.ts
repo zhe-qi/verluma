@@ -7,7 +7,7 @@ import { shells as opsShells } from '@/config/ops.gen'
 import { type AuthenticatedRouteId } from '@/lib/route-chunks'
 import { type ListTableView } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
-import { type LucideIcon, Plus, RefreshCw, Upload } from 'lucide-react'
+import { type LucideIcon, Plus, Upload } from 'lucide-react'
 
 import { type Permission } from '@verluma/contract/permissions'
 
@@ -199,26 +199,6 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
       { id: 'sizeBytes', label: m.resources_col_size, className: 'w-32 text-end' },
       { id: 'status', label: m.resources_col_status, className: 'w-28 text-center' },
       { id: 'actions', label: m.resources_col_actions, className: 'w-0 text-end' },
-    ],
-    hasPagination: true,
-  },
-
-  '/_authenticated/system/sessions': {
-    tableView: 'sessions',
-    actions: [
-      {
-        key: 'refresh',
-        label: m.sessions_refresh,
-        icon: RefreshCw,
-        variant: 'outline',
-      },
-    ],
-    columns: [
-      { id: 'userName', label: m.sessions_col_user, className: 'min-w-48' },
-      { id: 'ipAddress', label: m.sessions_col_ip, className: 'w-36' },
-      { id: 'userAgent', label: m.sessions_col_device, className: 'w-64' },
-      { id: 'expiresAt', label: m.sessions_col_expires_at, className: 'w-[168px] text-center' },
-      { id: 'actions', label: m.sessions_col_actions, className: 'w-0 text-end' },
     ],
     hasPagination: true,
   },

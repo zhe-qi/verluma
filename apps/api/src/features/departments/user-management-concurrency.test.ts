@@ -5,22 +5,22 @@ import { eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Deferred, Effect, Fiber, Layer } from 'effect'
 
 import { removeRole, updateRole } from '#features/roles/service'
-import { revokeOnlineSession } from '#features/sessions/service'
 import {
   assignUserRoles,
   batchRemoveUsers,
   batchUpdateUserStatus,
   resetUserPassword,
+  revokeUserSession,
   updateUser,
 } from '#features/users/service'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
-import { instantToDate } from '@verluma/db/columns'
-import { accounts, departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
+import { accounts, departments, roles, userRoles, users } from '@verluma/db/schema'
 
 import { removeDepartment, updateDepartment } from './service.ts'
 
@@ -129,7 +129,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
                 code: writerRoleId,
                 name: '用户管理测试角色',
                 dataScope: 'DEPT_ONLY',
-                permissions: ['user:write', 'session:revoke'],
+                permissions: ['user:write'],
               }),
             )
             yield* db.use((d) =>
@@ -166,25 +166,27 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
             assert.equal(deptDeletion.code, 'DEPENDENCY_IN_USE')
             const restricted = yield* loadPrincipalFromDb(limitedActorId)
             assert.isNotNull(restricted)
-            const expiresAt = instantToDate(
-              Temporal.Instant.fromEpochMilliseconds((yield* Clock.currentTimeMillis) + 60_000),
+            const sessionStore = yield* SessionStoreService
+            const expiresAt = Temporal.Instant.fromEpochMilliseconds(
+              (yield* Clock.currentTimeMillis) + 60_000,
             )
-            yield* db.use((d) =>
-              d.insert(sessions).values({ id: sessionId, userId, token: randomUUID(), expiresAt }),
-            )
+            yield* sessionStore.seedSession({
+              id: sessionId,
+              userId,
+              token: randomUUID(),
+              expiresAt,
+            })
             const revoked = yield* whileWriterHoldsLock(
               updateUser({ id: userId, departmentId: null }),
               Effect.flip(
-                revokeOnlineSession(sessionId).pipe(
+                revokeUserSession({ id: userId, sessionId }).pipe(
                   Effect.provideService(CurrentActor, restricted!),
                 ),
               ),
             )
             assert.equal(revoked.code, 'DATA_SCOPE_DENIED')
-            const remaining = yield* db.use((d) =>
-              d.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)),
-            )
-            assert.deepStrictEqual(remaining, [{ id: sessionId }])
+            const remaining = yield* sessionStore.findSessionById(sessionId)
+            assert.equal(remaining?.session.id, sessionId)
             const moved = yield* updateUser({ id: userId, departmentId: deptId })
             assert.equal(moved.departmentId, deptId)
             assert.equal(moved.departmentCode, deptId)
@@ -224,7 +226,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               batchUpdateUserStatus({ ids: [userId], status: 'disabled' }).pipe(Effect.asVoid),
             ]
             for (const write of sensitiveWrites) {
-              yield* updateRole({ id: writerRoleId, permissions: ['user:write', 'session:revoke'] })
+              yield* updateRole({ id: writerRoleId, permissions: ['user:write'] })
               const denied = yield* whileWriterHoldsLock(
                 updateRole({ id: writerRoleId, permissions: [] }),
                 Effect.flip(write.pipe(Effect.provideService(CurrentActor, restricted!))),
@@ -270,7 +272,6 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
           db
             .withTransaction(
               Effect.gen(function* () {
-                yield* db.use((d) => d.delete(sessions).where(eq(sessions.id, sessionId)))
                 yield* db.use((d) =>
                   d.delete(userRoles).where(inArray(userRoles.userId, [userId, limitedActorId])),
                 )
@@ -288,7 +289,12 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
       )
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(DbService.layerPostgres(pgUrl!), auditLayerStub(), AuthzService.layer),
+        Layer.mergeAll(
+          DbService.layerPostgres(pgUrl!),
+          auditLayerStub(),
+          AuthzService.layer,
+          SessionStoreService.layer,
+        ),
       ),
     ),
   )

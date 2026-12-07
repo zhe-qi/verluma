@@ -384,31 +384,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         ),
       ).rejects.toThrow(/passkey_counter_non_negative/)
 
-      // 3. session_dbsc_binding_consistent：device_bound=true 时公钥与刷新槽位必须同时存在
-      await expect(
-        pg.query(
-          `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_public_key") VALUES (now() + interval '1 day', 'dbsc-token-pk-only', $1, true, 'dbsc-public-key')`,
-          [SEED_IDS.userSuperAdmin],
-        ),
-      ).rejects.toThrow(/session_dbsc_binding_consistent/)
-      await expect(
-        pg.query(
-          `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_refresh_slot") VALUES (now() + interval '1 day', 'dbsc-token-slot-only', $1, true, 1)`,
-          [SEED_IDS.userSuperAdmin],
-        ),
-      ).rejects.toThrow(/session_dbsc_binding_consistent/)
-      // 两项齐备时允许写入，且 device_bound=false 不受约束限制
-      await pg.query(
-        `INSERT INTO "session" ("expires_at", "token", "user_id", "device_bound", "device_public_key", "device_refresh_slot") VALUES (now() + interval '1 day', 'dbsc-token-complete', $1, true, 'dbsc-public-key', 1)`,
-        [SEED_IDS.userSuperAdmin],
-      )
-      await db.insert(schema.sessions).values({
-        expiresAt: instantToDate(Temporal.Instant.from('2027-01-01T00:00:00Z')),
-        token: 'dbsc-token-unbound',
-        userId: SEED_IDS.userSuperAdmin,
-      })
-
-      // 4. storage_delete_queue：唯一对象键 + set_updated_at 触发器
+      // 3. storage_delete_queue：唯一对象键 + set_updated_at 触发器
       const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
       const [queued] = await db
         .insert(schema.storageDeleteQueue)
@@ -594,17 +570,13 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     }
   })
 
-  it('演示种子不预置可认证会话，且重复执行不覆写既有内置角色权限', async () => {
+  it('seedDatabase 重复执行不覆写既有内置角色权限', async () => {
     const pg = new PGlite()
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
 
       await seedDatabase(db, { includeDemoData: true })
-
-      // 安全红线：session 表严禁写入演示可认证令牌（否则配合 bearer() 成为固定后门）
-      const sessions = await db.select().from(schema.sessions)
-      expect(sessions).toHaveLength(0)
 
       // 模拟管理员对内置 super_admin 权限做过定制，重跑种子后必须保留其现有值
       await db

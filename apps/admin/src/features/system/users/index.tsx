@@ -44,6 +44,7 @@ import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { batchImportAction } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
@@ -72,7 +73,16 @@ import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2 } from 'lucide-react'
+import {
+  KeyRound,
+  MonitorSmartphone,
+  Pencil,
+  Plus,
+  Power,
+  PowerOff,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -86,6 +96,7 @@ import {
 
 import { PasswordActions } from './password-field'
 import { ResetPasswordDialog } from './reset-password-dialog'
+import { UserSessionsDrawer } from './user-sessions-drawer'
 
 const NONE_DEPT_VALUE = '__none__'
 
@@ -163,6 +174,7 @@ export function UsersPage() {
   const [batchConfirm, setBatchConfirm] = useState<BatchConfirmKind | null>(null)
   const [resettingUser, setResettingUser] = useState<AdminUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<AdminUser | null>(null)
+  const sessionsDrawer = useDetailDrawer<AdminUser>()
 
   const listQuery = useQuery({
     ...orpc.users.list.queryOptions({
@@ -307,10 +319,13 @@ export function UsersPage() {
         roleIds: [],
       })
     },
-    onSuccess: () => {
+    onSuccess: (_data, values) => {
       toast.success(editingUser ? m.users_updated() : m.users_created())
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
+      if (editingUser && values.status === 'disabled') {
+        void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
+      }
     },
     onError: (err) => applyServerError(err, form),
   })
@@ -345,6 +360,9 @@ export function UsersPage() {
       setSelectedIds([])
       setBatchConfirm(null)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
+      if (input.status === 'disabled') {
+        void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
+      }
     },
     onError: (err) => applyServerError(err),
   })
@@ -356,6 +374,7 @@ export function UsersPage() {
       setSelectedIds([])
       setBatchConfirm(null)
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
+      void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
     },
     onError: (err) => applyServerError(err),
   })
@@ -367,6 +386,7 @@ export function UsersPage() {
       setDeletingUser(null)
       setSelectedIds([])
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
+      void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
     },
     onError: (err) => applyServerError(err),
   })
@@ -516,6 +536,11 @@ export function UsersPage() {
               return (
                 <RowActionList
                   actions={[
+                    {
+                      label: m.users_online_sessions(),
+                      icon: MonitorSmartphone,
+                      onClick: () => sessionsDrawer.show(user),
+                    },
                     ...(allowed
                       ? [
                           {
@@ -1079,6 +1104,13 @@ export function UsersPage() {
             setResettingUser(null)
           }
         }}
+      />
+
+      <UserSessionsDrawer
+        user={sessionsDrawer.selected}
+        open={sessionsDrawer.open}
+        onOpenChange={sessionsDrawer.onOpenChange}
+        onOpenChangeComplete={sessionsDrawer.onOpenChangeComplete}
       />
 
       <AlertDialog

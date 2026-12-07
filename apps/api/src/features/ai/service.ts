@@ -12,6 +12,7 @@ import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { AiCapabilityRegistry, AI_TARGET_CHANGED_MESSAGE } from '#shared/ai-capabilities'
 import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
 import { publicProposal } from '#shared/ai-write-proposal'
@@ -46,6 +47,7 @@ import {
   type ListAiMessagesInput,
   type Permission,
   type RenameAiConversationInput,
+  UuidSchema,
 } from '@verluma/contract'
 import { CurrentWideEvent } from '@verluma/runtime'
 
@@ -86,7 +88,6 @@ import {
   deleteExpiredAiConversationsBatchRepo,
   findApprovalRepo,
   finishAiTurnRepo,
-  hasActiveSessionRepo,
   insertPendingApprovalRepo,
   insertToolExecutionRepo,
   lockActiveConversationRepo,
@@ -717,23 +718,40 @@ function aiAuthority(user: AuthenticatedUser) {
   })
 }
 
+const hasActiveSession = Effect.fnUntraced(function* (sessionId: string, userId: string) {
+  if (!UuidSchema.safeParse(sessionId).success) {
+    return false
+  }
+  const sessionStore = yield* Effect.serviceOption(SessionStoreService)
+  if (Option.isNone(sessionStore)) {
+    return false
+  }
+  return yield* sessionStore.value.hasActiveSession(sessionId, userId)
+})
+
 export const verifyAiSessionActive = Effect.fn('ai.verifySessionActive')(function* () {
   const actor = yield* CurrentActor
   const request = yield* CurrentRequestContext
   if (!request?.sessionId) {
     return false
   }
-  return yield* hasActiveSessionRepo(request.sessionId, actor.id)
+  return yield* hasActiveSession(request.sessionId, actor.id)
 })
 
-export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>) {
+export function withCurrentAiAuthority<A, E, R>(
+  program: Effect.Effect<A, E, R>,
+  options?: { readonly verifySession?: boolean },
+) {
   return Effect.gen(function* () {
     const initial = yield* CurrentActor
     const request = yield* CurrentRequestContext
     if (!request?.sessionId) {
       return yield* appError('UNAUTHORIZED')
     }
-    if (!(yield* hasActiveSessionRepo(request.sessionId, initial.id))) {
+    if (
+      options?.verifySession !== false &&
+      !(yield* hasActiveSession(request.sessionId, initial.id))
+    ) {
       return yield* appError('UNAUTHORIZED')
     }
     const user = yield* loadPrincipalFromDb(initial.id)
@@ -1343,6 +1361,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
     }
   }
 
+  // 在进入 PG FOR UPDATE 事务前先完成 Redis 会话存活复核，避免持锁期间执行 Redis 网络 IO
+  const request = yield* CurrentRequestContext
+  if (!request?.sessionId || !(yield* hasActiveSession(request.sessionId, actor.id))) {
+    return yield* appError('UNAUTHORIZED')
+  }
+
   const { execution, changed } = yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockActiveConversationRepo(conversation.id, actor.id, actor.departmentId)
@@ -1446,6 +1470,7 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
           )
           return { execution, changed: true }
         }),
+        { verifySession: false },
       )
     }),
   )

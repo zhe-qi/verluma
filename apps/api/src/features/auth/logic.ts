@@ -1,5 +1,11 @@
 import { createRowMapper } from '#shared/row-types'
-import { type AuthMeOutput, type AuthUser, AuthUserSchema } from '@verluma/contract'
+import {
+  type AuthMeOutput,
+  type AuthUser,
+  AuthUserSchema,
+  type OnlineSession,
+  OnlineSessionSchema,
+} from '@verluma/contract'
 
 /** `findAuthProfileRepo` 返回的跨表聚合读模型（用户 + 所属部门） */
 export interface AuthMeProfileSource {
@@ -67,5 +73,23 @@ export function toAuthMe(
         ? [...evaluatedPermissions]
         : [...new Set(actor.roles.flatMap((role) => [...role.permissions]))],
     isSuperAdmin: actor.isSuperAdmin,
+  }
+}
+
+const mapOnlineSessionBase = createRowMapper(OnlineSessionSchema.omit({ isCurrent: true }), [
+  'expiresAt',
+  'createdAt',
+])
+
+type OnlineSessionSource = Parameters<typeof mapOnlineSessionBase>[0]
+
+/** 纯函数核心：Redis 在线会话记录 → 契约 DTO。 */
+export function toOnlineSession(
+  session: OnlineSessionSource,
+  currentSessionId: string | null,
+): OnlineSession {
+  return {
+    ...mapOnlineSessionBase(session),
+    isCurrent: currentSessionId === session.id,
   }
 }
