@@ -63,17 +63,17 @@ describe('users 纯函数核心', () => {
     })
   })
 
-  it('toAdminUser 保留契约允许的空值（未分配部门 / 用户名 / 角色）', () => {
+  it('toAdminUser 保留契约允许的空值（邮箱 / 未分配部门 / 角色）', () => {
     const dto = toAdminUser(
       source({
-        user: { ...BASE_USER, username: null, departmentId: null },
+        user: { ...BASE_USER, email: null, departmentId: null },
         departmentCode: null,
         departmentName: null,
         roleBindings: [],
       }),
     )
 
-    expect(dto.username).toBeNull()
+    expect(dto.email).toBeNull()
     expect(dto.departmentId).toBeNull()
     expect(dto.departmentCode).toBeNull()
     expect(dto.departmentName).toBeNull()
@@ -173,7 +173,7 @@ describe('users 纯函数核心', () => {
     expect(firstIdentity.email).not.toBe(secondIdentity.email)
     expect(firstIdentity.username).not.toBe(secondIdentity.username)
     // 取尾段后即使 UUIDv7 时间戳前缀完全相同，软删除标识也保持唯一
-    expect(buildSoftDeletedIdentity('member@verluma.dev', null, first).username).toBeNull()
+    expect(buildSoftDeletedIdentity(null, 'member', first).email).toBeNull()
   })
 
   it('canManageUnassignedDepartmentUser 仅放行超管或 ALL 数据范围', () => {

@@ -22,7 +22,9 @@ import {
   AiScopeSnapshotSchema,
   AiToolExecutionOutputSchema,
   AiWriteProposalSchema,
+  AdminUserSchema,
   AssignUserRolesInputSchema,
+  AuthUserSchema,
   CreateRoleInputSchema,
   CreateUserInputSchema,
   ListLoginLogsInputSchema,
@@ -209,6 +211,14 @@ describe('AI 助手 v2 契约', () => {
 })
 
 describe('contract routers & purity invariants', () => {
+  it('认证与管理端用户契约均要求提供用户名', () => {
+    for (const schema of [AuthUserSchema.shape.username, AdminUserSchema.shape.username]) {
+      expect(schema.safeParse('member').success).toBe(true)
+      expect(schema.safeParse(null).success).toBe(false)
+      expect(schema.safeParse(undefined).success).toBe(false)
+    }
+  })
+
   it('字典项移动要求写权限，校验放置方向和参照项', () => {
     const input = {
       dictTypeId: '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b50',

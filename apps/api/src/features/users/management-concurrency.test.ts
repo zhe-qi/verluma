@@ -94,6 +94,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
                 [actorId, userId].map((id) => ({
                   id,
                   email: id + '@example.test',
+                  username: id.replaceAll('-', ''),
                   name: '锁测试',
                   isSuperAdmin: id === actorId,
                 })),
@@ -118,6 +119,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               d.insert(users).values({
                 id: limitedActorId,
                 email: limitedActorId + '@example.test',
+                username: limitedActorId.replaceAll('-', ''),
                 name: '受限操作者',
                 departmentId: deptId,
               }),

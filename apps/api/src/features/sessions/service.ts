@@ -78,7 +78,7 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
       })
       const loginRow = yield* insertSessionRevokedLoginLogRepo({
         userId: existing.session.userId,
-        username: existing.username ?? existing.session.userId,
+        username: existing.username,
         userName: existing.userName,
         departmentId: existing.departmentId,
         ipAddress: existing.session.ipAddress,

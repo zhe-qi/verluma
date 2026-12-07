@@ -489,7 +489,7 @@ export const softDeleteUserRepo = Effect.fnUntraced(function* (params: {
   readonly userId: string
   readonly deletedBy: string
   readonly email: string | null
-  readonly username: string | null
+  readonly username: string
 }) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -498,9 +498,8 @@ export const softDeleteUserRepo = Effect.fnUntraced(function* (params: {
       .update(users)
       .set({
         email: params.email,
-        ...(params.username === null
-          ? {}
-          : { username: params.username, displayUsername: params.username }),
+        username: params.username,
+        displayUsername: params.username,
         status: 'disabled',
         deletedAt: instantToDate(now),
         deletedBy: params.deletedBy,
@@ -534,8 +533,8 @@ export const softDeleteUsersRepo = Effect.fnUntraced(function* (
       .update(users)
       .set({
         email: sql`${users.email} || '.deleted.' || ${suffix}`,
-        username: sql`case when ${users.username} is null then null else ${deletedUsernameSuffix} end`,
-        displayUsername: sql`case when ${users.username} is null then ${users.displayUsername} else ${deletedUsernameSuffix} end`,
+        username: deletedUsernameSuffix,
+        displayUsername: deletedUsernameSuffix,
         status: 'disabled',
         deletedAt: instantToDate(now),
         deletedBy,

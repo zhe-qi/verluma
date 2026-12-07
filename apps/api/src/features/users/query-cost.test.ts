@@ -98,6 +98,7 @@ describe('用户查询成本（PGlite）', () => {
                 Array.from({ length: 19 }, (_, i) => ({
                   name: `成员${i}`,
                   email: `member-${i}@example.test`,
+                  username: `query-member-${i}`,
                   departmentId: SEED_IDS.deptRd,
                 })),
               )

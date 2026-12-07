@@ -20,7 +20,9 @@ import {
 } from '@verluma/contract'
 
 import { baseColumns, pgInstant, pgInstantNow, softDeleteColumns } from '../columns.ts'
+import { auditLogs } from './audit-logs.ts'
 import { users } from './auth.ts'
+import { departments } from './departments.ts'
 import {
   aiApprovalStatusEnum,
   aiConversationStatusEnum,
@@ -29,8 +31,6 @@ import {
   aiToolExecutionStatusEnum,
   aiToolRiskTierEnum,
 } from './enums.ts'
-import { auditLogs } from './ops.ts'
-import { departments } from './org.ts'
 
 export const aiConversations = pgTable(
   'ai_conversations',

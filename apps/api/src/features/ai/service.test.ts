@@ -929,7 +929,7 @@ describe('AI 会话基础切片', () => {
       const [target] = yield* db.use((d) =>
         d
           .insert(users)
-          .values({ name: '一次性用户', departmentId: deptRd })
+          .values({ name: '一次性用户', username: 'temporary-user', departmentId: deptRd })
           .returning({ id: users.id }),
       )
       yield* Effect.addFinalizer(() =>

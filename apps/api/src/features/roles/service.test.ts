@@ -209,6 +209,7 @@ describe('内置角色的授权配置保护（PGlite）', () => {
               id,
               name: '测试角色成员',
               email: `${id}@example.test`,
+              username: id.replaceAll('-', ''),
             })),
           ),
         )

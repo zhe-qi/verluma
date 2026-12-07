@@ -19,8 +19,9 @@ import {
   pgInstantNow,
   uuidV7PrimaryKey,
 } from '../columns.ts'
+import { departments } from './departments.ts'
 import { recordStatusEnum } from './enums.ts'
-import { departments, roles } from './org.ts'
+import { roles } from './roles.ts'
 
 /**
  * Better Auth 全局用户表（表名 `user` 对齐 Better Auth 默认约定，永不启用租户 RLS）。
@@ -34,7 +35,7 @@ export const users = pgTable(
     email: text('email'),
     emailVerified: boolean('email_verified').notNull().default(false),
     image: text('image'),
-    username: text('username'),
+    username: text('username').notNull(),
     displayUsername: text('display_username'),
     departmentId: uuid('department_id').references(() => departments.id, {
       onDelete: 'set null',

@@ -133,12 +133,11 @@ async function runFromCli(): Promise<void> {
   }
 
   const imported = (await import(pathToFileURL(resolve(args.modulePath)).href)) as {
-    readonly default?: readonly CommentDescriptor[]
     readonly commentDescriptors?: readonly CommentDescriptor[]
   }
-  const descriptors = imported.commentDescriptors ?? imported.default
+  const descriptors = imported.commentDescriptors
   if (!Array.isArray(descriptors)) {
-    throw new Error('目标模块必须默认导出或命名导出 commentDescriptors: CommentDescriptor[]')
+    throw new Error('目标模块必须命名导出 commentDescriptors: CommentDescriptor[]')
   }
 
   const sql = postgres(args.url, { max: 1 })

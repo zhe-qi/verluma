@@ -123,13 +123,13 @@ export function evaluateUserSelfMutation(
  */
 export function buildSoftDeletedIdentity(
   email: string | null,
-  username: string | null,
+  username: string,
   id: string,
-): { readonly email: string | null; readonly username: string | null } {
+): { readonly email: string | null; readonly username: string } {
   const suffix = id.slice(-12)
   return {
     email: email === null ? null : `${email}.deleted.${suffix}`,
-    username: username === null ? null : `${username}__del_${suffix}`,
+    username: `${username}__del_${suffix}`,
   }
 }
 

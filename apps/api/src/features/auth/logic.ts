@@ -6,7 +6,7 @@ export interface AuthMeProfileSource {
   readonly user: {
     readonly id: string
     readonly email: string | null
-    readonly username: string | null
+    readonly username: string
     readonly name: string
     readonly status: AuthMeOutput['user']['status']
     readonly mustChangePassword: boolean

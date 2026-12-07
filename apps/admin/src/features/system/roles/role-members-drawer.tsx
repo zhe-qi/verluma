@@ -135,9 +135,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       cell: ({ row }) => (
         <div className="space-y-0.5">
           <div className="font-medium">{row.original.name}</div>
-          <div className="text-muted-foreground font-mono text-xs">
-            {row.original.username ?? m.roles_no_username()}
-          </div>
+          <div className="text-muted-foreground font-mono text-xs">{row.original.username}</div>
         </div>
       ),
     },
@@ -376,7 +374,7 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                       <div className="min-w-0">
                         <p className="truncate font-medium">{user.name}</p>
                         <p className="text-muted-foreground truncate font-mono text-xs">
-                          {user.username ?? m.roles_no_username()}
+                          {user.username}
                         </p>
                       </div>
                     </div>

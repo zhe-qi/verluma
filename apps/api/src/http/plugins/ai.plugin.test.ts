@@ -587,7 +587,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const { deptHq } = SEED_IDS
     const unassignedId = randomUUID()
     try {
-      await db.adapterDb.insert(users).values({ id: unassignedId, name: '未分配部门账号' })
+      await db.adapterDb
+        .insert(users)
+        .values({ id: unassignedId, name: '未分配部门账号', username: 'unassigned-user' })
       const query = (input: Record<string, unknown>) =>
         api.chat({
           ...aiRequest(`/tool queryUsers ${JSON.stringify(input)}`),

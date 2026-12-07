@@ -298,8 +298,8 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
 
         const insertedUser = yield* Effect.promise(() =>
           harness.pg.query<{ id: string }>(
-            `INSERT INTO "user" (name, email, email_verified, status, is_super_admin)
-             VALUES ('JOIN验证用户', 'joins-v2@verluma.dev', true, 'active', false)
+            `INSERT INTO "user" (name, email, username, email_verified, status, is_super_admin)
+             VALUES ('JOIN验证用户', 'joins-v2@verluma.dev', 'joins-v2', true, 'active', false)
              RETURNING id`,
           ),
         )

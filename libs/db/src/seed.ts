@@ -185,511 +185,19 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
       : undefined
 
   await db.transaction(async (tx) => {
-    // 1. 部门树（单租户 + 部门数据权限基础）
-    await tx
-      .insert(schema.departments)
-      .values([
-        {
-          id: SEED_IDS.deptHq,
-          parentId: null,
-          code: 'HQ',
-          name: '总公司',
-          ancestors: '/',
-          sortOrder: 0,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptRd,
-          parentId: SEED_IDS.deptHq,
-          code: 'RD',
-          name: '研发中心',
-          ancestors: `/${SEED_IDS.deptHq}`,
-          sortOrder: 1,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptRdBackend,
-          parentId: SEED_IDS.deptRd,
-          code: 'RD_BACKEND',
-          name: '后端研发组',
-          ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-          sortOrder: 1,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptRdFrontend,
-          parentId: SEED_IDS.deptRd,
-          code: 'RD_FRONTEND',
-          name: '前端研发组',
-          ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-          sortOrder: 2,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptRdQa,
-          parentId: SEED_IDS.deptRd,
-          code: 'RD_QA',
-          name: '质量保障组',
-          ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-          sortOrder: 3,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptOps,
-          parentId: SEED_IDS.deptHq,
-          code: 'OPS',
-          name: '运营中心',
-          ancestors: `/${SEED_IDS.deptHq}`,
-          sortOrder: 2,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptOpsMarketing,
-          parentId: SEED_IDS.deptOps,
-          code: 'OPS_MARKETING',
-          name: '市场推广部',
-          ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
-          sortOrder: 1,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptOpsService,
-          parentId: SEED_IDS.deptOps,
-          code: 'OPS_SERVICE',
-          name: '客户服务部',
-          ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
-          sortOrder: 2,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptFinance,
-          parentId: SEED_IDS.deptHq,
-          code: 'FIN',
-          name: '财务部',
-          ancestors: `/${SEED_IDS.deptHq}`,
-          sortOrder: 3,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptHr,
-          parentId: SEED_IDS.deptHq,
-          code: 'HR',
-          name: '人力资源部',
-          ancestors: `/${SEED_IDS.deptHq}`,
-          sortOrder: 4,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.deptLegal,
-          parentId: SEED_IDS.deptHq,
-          code: 'LEGAL',
-          name: '法务合规部',
-          ancestors: `/${SEED_IDS.deptHq}`,
-          sortOrder: 5,
-          status: 'active',
-        },
-      ])
-      .onConflictDoNothing()
-
-    // 2. 预置角色与数据权限范围（super_admin 权限点始终与 @verluma/contract/permissions 保持同步）
-    await tx
-      .insert(schema.roles)
-      .values([
-        {
-          id: SEED_IDS.roleSuperAdmin,
-          code: 'super_admin',
-          name: '超级管理员',
-          description: '拥有平台全部功能权限与全量数据范围',
-          dataScope: 'ALL',
-          permissions: [...ALL_PERMISSIONS],
-          isSystem: true,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.roleDeptManager,
-          code: 'dept_manager',
-          name: '部门主管',
-          description: '可管理本部门及下级部门数据',
-          dataScope: 'DEPT_AND_CHILDREN',
-          permissions: [
-            'dict:read',
-            'param:read',
-            'resource:read',
-            'resource:write',
-            'notice:read',
-            'ai:use',
-          ],
-          isSystem: true,
-          status: 'active',
-        },
-        {
-          id: SEED_IDS.roleMember,
-          code: 'member',
-          name: '普通成员',
-          description: '仅可访问个人归属数据与只读基础配置',
-          dataScope: 'SELF_ONLY',
-          permissions: ['dict:read', 'param:read', 'resource:read'],
-          isSystem: true,
-          status: 'active',
-        },
-      ])
-      .onConflictDoNothing()
-
-    // 2b. 已移除“升级既有库时无条件覆写内置 super_admin 权限列表”的旧逻辑。
-    // 首次建库已通过上方 insert(onConflictDoNothing) 写入完整 ALL_PERMISSIONS；
-    // 对已有部署应保留管理员既有授权配置，避免升级时静默重置授权。
-
-    // 3. 账号与 Better Auth 本地凭据（预置密码仅在演示账号模式或显式注入密码时生效）
-    const seedUsers: (typeof schema.users.$inferInsert)[] = []
+    await seedDepartments(tx)
+    await seedRoles(tx)
+    await seedAccounts(tx, {
+      includeDemoAccounts,
+      superAdminPasswordHash,
+      memberPasswordHash,
+      rotateSuperAdminPassword,
+    })
     if (superAdminPasswordHash !== undefined) {
-      seedUsers.push({
-        id: SEED_IDS.userSuperAdmin,
-        name: '系统超管',
-        email: 'admin@verluma.dev',
-        emailVerified: true,
-        username: 'admin',
-        displayUsername: 'admin',
-        departmentId: SEED_IDS.deptHq,
-        status: 'active',
-        isSuperAdmin: true,
-      })
+      await seedDepartmentLeader(tx)
     }
-    if (includeDemoAccounts) {
-      seedUsers.push({
-        id: SEED_IDS.userMember,
-        name: '研发成员',
-        email: 'member@verluma.dev',
-        emailVerified: true,
-        username: 'member',
-        displayUsername: 'member',
-        departmentId: SEED_IDS.deptRd,
-        status: 'active',
-        isSuperAdmin: false,
-      })
-    }
-    if (seedUsers.length > 0) {
-      await tx.insert(schema.users).values(seedUsers).onConflictDoNothing()
-
-      // 部门先于用户插入，故此处补偿回写总公司负责人为种子超管
-      if (superAdminPasswordHash !== undefined) {
-        await tx
-          .update(schema.departments)
-          .set({ leaderUserId: SEED_IDS.userSuperAdmin })
-          .where(
-            and(
-              eq(schema.departments.id, SEED_IDS.deptHq),
-              isNull(schema.departments.leaderUserId),
-            ),
-          )
-      }
-    }
-
-    if (superAdminPasswordHash !== undefined) {
-      if (rotateSuperAdminPassword) {
-        // 显式轮换：覆写既有 credential 哈希并强制下次登录改密；缺失凭据时补插一条
-        const rotated = await tx
-          .update(schema.accounts)
-          .set({ password: superAdminPasswordHash })
-          .where(
-            and(
-              eq(schema.accounts.userId, SEED_IDS.userSuperAdmin),
-              eq(schema.accounts.providerId, 'credential'),
-            ),
-          )
-          .returning({ id: schema.accounts.id })
-        if (rotated.length === 0) {
-          await tx
-            .insert(schema.accounts)
-            .values({
-              accountId: SEED_IDS.userSuperAdmin,
-              providerId: 'credential',
-              userId: SEED_IDS.userSuperAdmin,
-              password: superAdminPasswordHash,
-            })
-            .onConflictDoNothing()
-        }
-        await tx
-          .update(schema.users)
-          .set({ mustChangePassword: true })
-          .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
-        // 密码轮换后同步撤销超管既有活跃会话、2FA 凭据与待完成 2FA 挑战，防止旧会话或旧挑战继续生效
-        await tx.delete(schema.sessions).where(eq(schema.sessions.userId, SEED_IDS.userSuperAdmin))
-        await tx
-          .delete(schema.twoFactors)
-          .where(eq(schema.twoFactors.userId, SEED_IDS.userSuperAdmin))
-        await tx
-          .delete(schema.verifications)
-          .where(
-            and(
-              like(schema.verifications.identifier, '2fa-%'),
-              eq(schema.verifications.value, SEED_IDS.userSuperAdmin),
-            ),
-          )
-      } else {
-        await tx
-          .insert(schema.accounts)
-          .values({
-            accountId: SEED_IDS.userSuperAdmin,
-            providerId: 'credential',
-            userId: SEED_IDS.userSuperAdmin,
-            password: superAdminPasswordHash,
-          })
-          .onConflictDoNothing()
-      }
-    }
-
-    if (includeDemoAccounts && memberPasswordHash !== undefined) {
-      await tx
-        .insert(schema.accounts)
-        .values({
-          accountId: SEED_IDS.userMember,
-          providerId: 'credential',
-          userId: SEED_IDS.userMember,
-          password: memberPasswordHash,
-        })
-        .onConflictDoNothing()
-    }
-
-    if (!includeDemoAccounts) {
-      // 共享库/非开发库安全门禁：检测既有启用种子账号是否仍持有预置演示密码，若存在则 fail-closed 要求显式轮换或停用
-      const presetCandidateIds = [
-        SEED_IDS.userMember,
-        ...(rotateSuperAdminPassword ? [] : [SEED_IDS.userSuperAdmin]),
-      ]
-      const existingPresetRows = await tx
-        .select({
-          userId: schema.users.id,
-          username: schema.users.username,
-          password: schema.accounts.password,
-        })
-        .from(schema.users)
-        .innerJoin(
-          schema.accounts,
-          and(
-            eq(schema.accounts.userId, schema.users.id),
-            eq(schema.accounts.providerId, 'credential'),
-          ),
-        )
-        .where(
-          and(
-            inArray(schema.users.id, presetCandidateIds),
-            eq(schema.users.status, 'active'),
-            isNull(schema.users.deletedAt),
-          ),
-        )
-      for (const row of existingPresetRows) {
-        if (!row.password) {
-          continue
-        }
-        const presetPassword =
-          row.userId === SEED_IDS.userSuperAdmin
-            ? PRESET_SUPER_ADMIN_PASSWORD
-            : PRESET_MEMBER_PASSWORD
-        // oxlint-disable-next-line no-await-in-loop -- 至多检查 2 个预置种子账号，串行 scrypt 避免峰值内存抖动
-        if (await verifyCredentialPassword(presetPassword, row.password)) {
-          throw new Error(
-            row.userId === SEED_IDS.userSuperAdmin
-              ? '检测到共享库既有超管账号仍使用预置默认密码，请通过 --rotate-super-admin-password 与 SEED_SUPER_ADMIN_PASSWORD 显式轮换凭据'
-              : `检测到共享库既有演示账号 ${row.username ?? row.userId} 仍启用且使用预置默认密码，请先停用/软删该账号或轮换密码`,
-          )
-        }
-      }
-    }
-
-    const seedUserRoles: (typeof schema.userRoles.$inferInsert)[] = []
-    if (superAdminPasswordHash !== undefined) {
-      seedUserRoles.push({ userId: SEED_IDS.userSuperAdmin, roleId: SEED_IDS.roleSuperAdmin })
-    }
-    if (includeDemoAccounts) {
-      seedUserRoles.push({ userId: SEED_IDS.userMember, roleId: SEED_IDS.roleMember })
-    }
-    if (seedUserRoles.length > 0) {
-      await tx.insert(schema.userRoles).values(seedUserRoles).onConflictDoNothing()
-    }
-
-    // 4. 基础字典类型与字典项
-    await tx
-      .insert(schema.dictTypes)
-      .values([
-        {
-          id: SEED_IDS.dictUserStatus,
-          code: 'record_status',
-          name: '通用启停状态',
-          description: '系统内通用的启用/禁用状态字典',
-          isPublic: true,
-          status: 'active',
-          sortOrder: 1,
-        },
-        {
-          id: SEED_IDS.dictDataScope,
-          code: 'data_scope',
-          name: '数据权限范围',
-          description: '单租户部门树行级可见性范围选项',
-          isPublic: false,
-          status: 'active',
-          sortOrder: 2,
-        },
-      ])
-      .onConflictDoNothing()
-
-    await tx
-      .insert(schema.dictItems)
-      .values([
-        {
-          dictTypeId: SEED_IDS.dictUserStatus,
-          value: 'active',
-          label: '启用',
-          sortOrder: 1,
-          isDefault: true,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictUserStatus,
-          value: 'disabled',
-          label: '禁用',
-          sortOrder: 2,
-          isDefault: false,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictDataScope,
-          value: 'ALL',
-          label: '全部数据',
-          sortOrder: 1,
-          isDefault: false,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictDataScope,
-          value: 'DEPT_AND_CHILDREN',
-          label: '本部门及下级部门',
-          sortOrder: 2,
-          isDefault: false,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictDataScope,
-          value: 'DEPT_ONLY',
-          label: '仅本部门',
-          sortOrder: 3,
-          isDefault: false,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictDataScope,
-          value: 'CUSTOM',
-          label: '自定义部门',
-          sortOrder: 4,
-          isDefault: false,
-          status: 'active',
-        },
-        {
-          dictTypeId: SEED_IDS.dictDataScope,
-          value: 'SELF_ONLY',
-          label: '仅本人',
-          sortOrder: 5,
-          isDefault: true,
-          status: 'active',
-        },
-      ])
-      .onConflictDoNothing()
-
-    // 4b. 升级既有库：旧版种子把 SELF_ONLY 写成 sortOrder=4，会与新增 CUSTOM 冲突，幂等纠正为 5
-    await tx
-      .update(schema.dictItems)
-      .set({ sortOrder: 5 })
-      .where(
-        and(
-          eq(schema.dictItems.dictTypeId, SEED_IDS.dictDataScope),
-          eq(schema.dictItems.value, 'SELF_ONLY'),
-          eq(schema.dictItems.sortOrder, 4),
-        ),
-      )
-
-    // 5. 基础系统参数
-    await tx
-      .insert(schema.params)
-      .values([
-        {
-          key: 'sys.site_name',
-          name: '平台名称',
-          value: 'Verluma 管理平台',
-          valueType: 'string',
-          description: '前台与管理后台展示的系统标题',
-          isPublic: true,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.upload_max_mb',
-          name: '单文件上传上限（MB）',
-          value: '20',
-          valueType: 'number',
-          description: 'S3 直传预签名允许的最大单文件体积',
-          isPublic: false,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.audit_log_retention_days',
-          name: '审计日志保留天数',
-          // 与 sys.ai_conversation_retention_days 对齐 180 天，避免第 90 天先清理 audit_logs 级联切断 AI 审计关联
-          value: '180',
-          valueType: 'number',
-          description: '管理操作审计日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
-          isPublic: false,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.login_log_retention_days',
-          name: '登录日志保留天数',
-          value: '90',
-          valueType: 'number',
-          description: '登录安全日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
-          isPublic: false,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.ai_conversation_retention_days',
-          name: 'AI 会话保留天数',
-          value: '180',
-          valueType: 'number',
-          description: 'AI 会话及其消息和工具执行记录的保留天数，超期由定时任务分批物理清理删除',
-          isPublic: false,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.login_max_failures',
-          name: '登录失败锁定阈值',
-          value: '5',
-          valueType: 'number',
-          description: '同一账号连续登录失败达到该次数后临时锁定',
-          isPublic: false,
-          isReadonly: false,
-        },
-        {
-          key: 'sys.login_lock_minutes',
-          name: '账号锁定时长（分钟）',
-          value: '15',
-          valueType: 'number',
-          description: '账号因登录失败被锁定后的自动解锁等待分钟数',
-          isPublic: false,
-          isReadonly: false,
-        },
-      ])
-      .onConflictDoNothing()
-
-    // 5b. 升级既有库：纠正旧版“归档删除”的误导性描述，明确为定时分批物理清理
-    await tx
-      .update(schema.params)
-      .set({
-        description: '管理操作审计日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
-      })
-      .where(eq(schema.params.key, 'sys.audit_log_retention_days'))
-    await tx
-      .update(schema.params)
-      .set({
-        description: '登录安全日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
-      })
-      .where(eq(schema.params.key, 'sys.login_log_retention_days'))
+    await seedDicts(tx)
+    await seedParams(tx)
   })
 
   // 展示数据强依赖演示账号（外键引用 member/超管），演示账号被关闭时一并跳过
@@ -701,12 +209,509 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
   }
 }
 
+async function seedDepartments<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+): Promise<void> {
+  // 部门树（单租户 + 部门数据权限基础）
+  await tx
+    .insert(schema.departments)
+    .values([
+      {
+        id: SEED_IDS.deptHq,
+        parentId: null,
+        code: 'HQ',
+        name: '总公司',
+        ancestors: '/',
+        sortOrder: 0,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptRd,
+        parentId: SEED_IDS.deptHq,
+        code: 'RD',
+        name: '研发中心',
+        ancestors: `/${SEED_IDS.deptHq}`,
+        sortOrder: 1,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptRdBackend,
+        parentId: SEED_IDS.deptRd,
+        code: 'RD_BACKEND',
+        name: '后端研发组',
+        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
+        sortOrder: 1,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptRdFrontend,
+        parentId: SEED_IDS.deptRd,
+        code: 'RD_FRONTEND',
+        name: '前端研发组',
+        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
+        sortOrder: 2,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptRdQa,
+        parentId: SEED_IDS.deptRd,
+        code: 'RD_QA',
+        name: '质量保障组',
+        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
+        sortOrder: 3,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptOps,
+        parentId: SEED_IDS.deptHq,
+        code: 'OPS',
+        name: '运营中心',
+        ancestors: `/${SEED_IDS.deptHq}`,
+        sortOrder: 2,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptOpsMarketing,
+        parentId: SEED_IDS.deptOps,
+        code: 'OPS_MARKETING',
+        name: '市场推广部',
+        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
+        sortOrder: 1,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptOpsService,
+        parentId: SEED_IDS.deptOps,
+        code: 'OPS_SERVICE',
+        name: '客户服务部',
+        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
+        sortOrder: 2,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptFinance,
+        parentId: SEED_IDS.deptHq,
+        code: 'FIN',
+        name: '财务部',
+        ancestors: `/${SEED_IDS.deptHq}`,
+        sortOrder: 3,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptHr,
+        parentId: SEED_IDS.deptHq,
+        code: 'HR',
+        name: '人力资源部',
+        ancestors: `/${SEED_IDS.deptHq}`,
+        sortOrder: 4,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.deptLegal,
+        parentId: SEED_IDS.deptHq,
+        code: 'LEGAL',
+        name: '法务合规部',
+        ancestors: `/${SEED_IDS.deptHq}`,
+        sortOrder: 5,
+        status: 'active',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
+async function seedRoles<TRelations extends AnyRelations>(tx: SeedDb<TRelations>): Promise<void> {
+  // 预置角色与数据权限范围（super_admin 权限点初始化时与 @verluma/contract/permissions 保持同步）
+  await tx
+    .insert(schema.roles)
+    .values([
+      {
+        id: SEED_IDS.roleSuperAdmin,
+        code: 'super_admin',
+        name: '超级管理员',
+        description: '拥有平台全部功能权限与全量数据范围',
+        dataScope: 'ALL',
+        permissions: [...ALL_PERMISSIONS],
+        isSystem: true,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.roleDeptManager,
+        code: 'dept_manager',
+        name: '部门主管',
+        description: '可管理本部门及下级部门数据',
+        dataScope: 'DEPT_AND_CHILDREN',
+        permissions: [
+          'dict:read',
+          'param:read',
+          'resource:read',
+          'resource:write',
+          'notice:read',
+          'ai:use',
+        ],
+        isSystem: true,
+        status: 'active',
+      },
+      {
+        id: SEED_IDS.roleMember,
+        code: 'member',
+        name: '普通成员',
+        description: '仅可访问个人归属数据与只读基础配置',
+        dataScope: 'SELF_ONLY',
+        permissions: ['dict:read', 'param:read', 'resource:read'],
+        isSystem: true,
+        status: 'active',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
+async function seedAccounts<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+  {
+    includeDemoAccounts,
+    superAdminPasswordHash,
+    memberPasswordHash,
+    rotateSuperAdminPassword,
+  }: {
+    readonly includeDemoAccounts: boolean
+    readonly superAdminPasswordHash: string | undefined
+    readonly memberPasswordHash: string | undefined
+    readonly rotateSuperAdminPassword: boolean
+  },
+): Promise<void> {
+  // 账号与 Better Auth 本地凭据（预置密码仅在演示账号模式或显式注入密码时生效）
+  const seedUsers: (typeof schema.users.$inferInsert)[] = []
+  if (superAdminPasswordHash !== undefined) {
+    seedUsers.push({
+      id: SEED_IDS.userSuperAdmin,
+      name: '系统超管',
+      email: 'admin@verluma.dev',
+      emailVerified: true,
+      username: 'admin',
+      displayUsername: 'admin',
+      departmentId: SEED_IDS.deptHq,
+      status: 'active',
+      isSuperAdmin: true,
+    })
+  }
+  if (includeDemoAccounts) {
+    seedUsers.push({
+      id: SEED_IDS.userMember,
+      name: '研发成员',
+      email: 'member@verluma.dev',
+      emailVerified: true,
+      username: 'member',
+      displayUsername: 'member',
+      departmentId: SEED_IDS.deptRd,
+      status: 'active',
+      isSuperAdmin: false,
+    })
+  }
+  if (seedUsers.length > 0) {
+    await tx.insert(schema.users).values(seedUsers).onConflictDoNothing()
+  }
+
+  if (superAdminPasswordHash !== undefined) {
+    if (rotateSuperAdminPassword) {
+      // 显式轮换：覆写既有 credential 哈希并强制下次登录改密；缺失凭据时补插一条
+      const rotated = await tx
+        .update(schema.accounts)
+        .set({ password: superAdminPasswordHash })
+        .where(
+          and(
+            eq(schema.accounts.userId, SEED_IDS.userSuperAdmin),
+            eq(schema.accounts.providerId, 'credential'),
+          ),
+        )
+        .returning({ id: schema.accounts.id })
+      if (rotated.length === 0) {
+        await tx
+          .insert(schema.accounts)
+          .values({
+            accountId: SEED_IDS.userSuperAdmin,
+            providerId: 'credential',
+            userId: SEED_IDS.userSuperAdmin,
+            password: superAdminPasswordHash,
+          })
+          .onConflictDoNothing()
+      }
+      await tx
+        .update(schema.users)
+        .set({ mustChangePassword: true })
+        .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
+      // 密码轮换后同步撤销超管既有活跃会话、2FA 凭据与待完成 2FA 挑战，防止旧会话或旧挑战继续生效
+      await tx.delete(schema.sessions).where(eq(schema.sessions.userId, SEED_IDS.userSuperAdmin))
+      await tx
+        .delete(schema.twoFactors)
+        .where(eq(schema.twoFactors.userId, SEED_IDS.userSuperAdmin))
+      await tx
+        .delete(schema.verifications)
+        .where(
+          and(
+            like(schema.verifications.identifier, '2fa-%'),
+            eq(schema.verifications.value, SEED_IDS.userSuperAdmin),
+          ),
+        )
+    } else {
+      await tx
+        .insert(schema.accounts)
+        .values({
+          accountId: SEED_IDS.userSuperAdmin,
+          providerId: 'credential',
+          userId: SEED_IDS.userSuperAdmin,
+          password: superAdminPasswordHash,
+        })
+        .onConflictDoNothing()
+    }
+  }
+
+  if (includeDemoAccounts && memberPasswordHash !== undefined) {
+    await tx
+      .insert(schema.accounts)
+      .values({
+        accountId: SEED_IDS.userMember,
+        providerId: 'credential',
+        userId: SEED_IDS.userMember,
+        password: memberPasswordHash,
+      })
+      .onConflictDoNothing()
+  }
+
+  if (!includeDemoAccounts) {
+    // 共享库/非开发库安全门禁：检测既有启用种子账号是否仍持有预置演示密码，若存在则 fail-closed 要求显式轮换或停用
+    const presetCandidateIds = [
+      SEED_IDS.userMember,
+      ...(rotateSuperAdminPassword ? [] : [SEED_IDS.userSuperAdmin]),
+    ]
+    const existingPresetRows = await tx
+      .select({
+        userId: schema.users.id,
+        username: schema.users.username,
+        password: schema.accounts.password,
+      })
+      .from(schema.users)
+      .innerJoin(
+        schema.accounts,
+        and(
+          eq(schema.accounts.userId, schema.users.id),
+          eq(schema.accounts.providerId, 'credential'),
+        ),
+      )
+      .where(
+        and(
+          inArray(schema.users.id, presetCandidateIds),
+          eq(schema.users.status, 'active'),
+          isNull(schema.users.deletedAt),
+        ),
+      )
+    for (const row of existingPresetRows) {
+      if (!row.password) {
+        continue
+      }
+      const presetPassword =
+        row.userId === SEED_IDS.userSuperAdmin
+          ? PRESET_SUPER_ADMIN_PASSWORD
+          : PRESET_MEMBER_PASSWORD
+      // oxlint-disable-next-line no-await-in-loop -- 至多检查 2 个预置种子账号，串行 scrypt 避免峰值内存抖动
+      if (await verifyCredentialPassword(presetPassword, row.password)) {
+        throw new Error(
+          row.userId === SEED_IDS.userSuperAdmin
+            ? '检测到共享库既有超管账号仍使用预置默认密码，请通过 --rotate-super-admin-password 与 SEED_SUPER_ADMIN_PASSWORD 显式轮换凭据'
+            : `检测到共享库既有演示账号 ${row.username} 仍启用且使用预置默认密码，请先停用/软删该账号或轮换密码`,
+        )
+      }
+    }
+  }
+
+  const seedUserRoles: (typeof schema.userRoles.$inferInsert)[] = []
+  if (superAdminPasswordHash !== undefined) {
+    seedUserRoles.push({ userId: SEED_IDS.userSuperAdmin, roleId: SEED_IDS.roleSuperAdmin })
+  }
+  if (includeDemoAccounts) {
+    seedUserRoles.push({ userId: SEED_IDS.userMember, roleId: SEED_IDS.roleMember })
+  }
+  if (seedUserRoles.length > 0) {
+    await tx.insert(schema.userRoles).values(seedUserRoles).onConflictDoNothing()
+  }
+}
+
+async function seedDepartmentLeader<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+): Promise<void> {
+  await tx
+    .update(schema.departments)
+    .set({ leaderUserId: SEED_IDS.userSuperAdmin })
+    .where(and(eq(schema.departments.id, SEED_IDS.deptHq), isNull(schema.departments.leaderUserId)))
+}
+
+async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>): Promise<void> {
+  // 基础字典类型与字典项
+  await tx
+    .insert(schema.dictTypes)
+    .values([
+      {
+        id: SEED_IDS.dictUserStatus,
+        code: 'record_status',
+        name: '通用启停状态',
+        description: '系统内通用的启用/禁用状态字典',
+        isPublic: true,
+        status: 'active',
+        sortOrder: 1,
+      },
+      {
+        id: SEED_IDS.dictDataScope,
+        code: 'data_scope',
+        name: '数据权限范围',
+        description: '单租户部门树行级可见性范围选项',
+        isPublic: false,
+        status: 'active',
+        sortOrder: 2,
+      },
+    ])
+    .onConflictDoNothing()
+
+  await tx
+    .insert(schema.dictItems)
+    .values([
+      {
+        dictTypeId: SEED_IDS.dictUserStatus,
+        value: 'active',
+        label: '启用',
+        sortOrder: 1,
+        isDefault: true,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictUserStatus,
+        value: 'disabled',
+        label: '禁用',
+        sortOrder: 2,
+        isDefault: false,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictDataScope,
+        value: 'ALL',
+        label: '全部数据',
+        sortOrder: 1,
+        isDefault: false,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictDataScope,
+        value: 'DEPT_AND_CHILDREN',
+        label: '本部门及下级部门',
+        sortOrder: 2,
+        isDefault: false,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictDataScope,
+        value: 'DEPT_ONLY',
+        label: '仅本部门',
+        sortOrder: 3,
+        isDefault: false,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictDataScope,
+        value: 'CUSTOM',
+        label: '自定义部门',
+        sortOrder: 4,
+        isDefault: false,
+        status: 'active',
+      },
+      {
+        dictTypeId: SEED_IDS.dictDataScope,
+        value: 'SELF_ONLY',
+        label: '仅本人',
+        sortOrder: 5,
+        isDefault: true,
+        status: 'active',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
+async function seedParams<TRelations extends AnyRelations>(tx: SeedDb<TRelations>): Promise<void> {
+  // 基础系统参数
+  await tx
+    .insert(schema.params)
+    .values([
+      {
+        key: 'sys.site_name',
+        name: '平台名称',
+        value: 'Verluma 管理平台',
+        valueType: 'string',
+        description: '前台与管理后台展示的系统标题',
+        isPublic: true,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.upload_max_mb',
+        name: '单文件上传上限（MB）',
+        value: '20',
+        valueType: 'number',
+        description: 'S3 直传预签名允许的最大单文件体积',
+        isPublic: false,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.audit_log_retention_days',
+        name: '审计日志保留天数',
+        // 与 sys.ai_conversation_retention_days 对齐 180 天，避免第 90 天先清理 audit_logs 级联切断 AI 审计关联
+        value: '180',
+        valueType: 'number',
+        description: '管理操作审计日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
+        isPublic: false,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.login_log_retention_days',
+        name: '登录日志保留天数',
+        value: '90',
+        valueType: 'number',
+        description: '登录安全日志的保留天数，超期由定时任务分批物理清理删除（不归档）',
+        isPublic: false,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.ai_conversation_retention_days',
+        name: 'AI 会话保留天数',
+        value: '180',
+        valueType: 'number',
+        description: 'AI 会话及其消息和工具执行记录的保留天数，超期由定时任务分批物理清理删除',
+        isPublic: false,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.login_max_failures',
+        name: '登录失败锁定阈值',
+        value: '5',
+        valueType: 'number',
+        description: '同一账号连续登录失败达到该次数后临时锁定',
+        isPublic: false,
+        isReadonly: false,
+      },
+      {
+        key: 'sys.login_lock_minutes',
+        name: '账号锁定时长（分钟）',
+        value: '15',
+        valueType: 'number',
+        description: '账号因登录失败被锁定后的自动解锁等待分钟数',
+        isPublic: false,
+        isReadonly: false,
+      },
+    ])
+    .onConflictDoNothing()
+}
+
 /**
  * 演示种子 CLI 环境白名单守卫（纯函数，便于单测）：
  * 仅当 `NODE_ENV` 为 `development` 或 `test` 时允许直接执行；
  * 未设置、`production` 或其他值一律 fail-closed 拒绝，
- * 除非显式传入 `--allow-demo-seed`（或兼容旧参数 `--allow-production`），
- * 或设置环境变量 `ALLOW_DEMO_SEED=true`（兼容 `ALLOW_PRODUCTION_SEED=true`）。
+ * 除非显式传入 `--allow-demo-seed`，
+ * 或设置环境变量 `ALLOW_DEMO_SEED=true`。
  */
 export function assertDemoSeedCliAllowed(
   env: Readonly<Record<string, string | undefined>>,
@@ -716,17 +721,13 @@ export function assertDemoSeedCliAllowed(
   if (nodeEnv === 'development' || nodeEnv === 'test') {
     return
   }
-  const explicitlyAllowed =
-    argv.includes('--allow-demo-seed') ||
-    argv.includes('--allow-production') ||
-    env.ALLOW_DEMO_SEED === 'true' ||
-    env.ALLOW_PRODUCTION_SEED === 'true'
+  const explicitlyAllowed = argv.includes('--allow-demo-seed') || env.ALLOW_DEMO_SEED === 'true'
   if (explicitlyAllowed) {
     return
   }
   throw new Error(
     `演示种子脚本默认仅允许在 NODE_ENV=development 或 test 下执行（当前 NODE_ENV=${nodeEnv ?? '未设置'}）；` +
-      '如确需向非开发库写入演示数据，请显式传入 --allow-demo-seed（或兼容的 --allow-production），' +
+      '如确需向非开发库写入演示数据，请显式传入 --allow-demo-seed，' +
       '或设置环境变量 ALLOW_DEMO_SEED=true。',
   )
 }

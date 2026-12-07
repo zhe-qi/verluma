@@ -659,313 +659,341 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
     await tx.insert(schema.webhookEvents).values(webhookRows).onConflictDoNothing()
 
     // #region template:import-export
-    // 7. 异步导出任务（10 条：8 succeeded + 1 failed + 1 running）
-    const exportTypes: readonly ExportJobType[] = [
-      'audit_logs',
-      'users',
-      'login_logs',
-      'dicts',
-      'params',
-    ]
-    const exportRows: Array<typeof schema.exportJobs.$inferInsert> = Array.from(
-      { length: 10 },
-      (_, idx) => {
-        const seq = idx + 1
-        const actor = DEMO_ACTORS[idx % 4]!
-        const createdMs = nowMs - (10 - idx) * 4.5 * MS_PER_DAY
-        const isFailed = seq === 4
-        const isRunning = seq === 10
-        const status = isFailed ? 'failed' : isRunning ? 'running' : 'succeeded'
-        return {
-          id: demoUuid('1005', seq),
-          ownerId: actor.id,
-          departmentId: actor.departmentId,
-          jobType: exportTypes[idx % exportTypes.length]!,
-          status,
-          format: seq % 3 === 0 ? ('xlsx' as const) : ('csv' as const),
-          filters: { days: seq % 2 === 0 ? 30 : 7 },
-          resourceId: null,
-          rowCount: status === 'succeeded' ? 240 + seq * 315 : null,
-          errorMessage: isFailed ? '导出时间窗超过单次上限，已中止生成' : null,
-          createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
-          updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
-          completedAt:
-            status === 'running'
-              ? null
-              : Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
-        }
-      },
-    )
-    await tx.insert(schema.exportJobs).values(exportRows).onConflictDoNothing()
-
-    // 8. 异步导入任务（10 条：7 succeeded + 2 partial_failed + 1 failed）
-    const importRows: Array<typeof schema.importJobs.$inferInsert> = Array.from(
-      { length: 10 },
-      (_, idx) => {
-        const seq = idx + 1
-        const actor = DEMO_ACTORS[idx % 3]!
-        const createdMs = nowMs - (10 - idx) * 5.2 * MS_PER_DAY
-        const status =
-          seq === 3
-            ? ('failed' as const)
-            : seq === 6 || seq === 9
-              ? ('partial_failed' as const)
-              : ('succeeded' as const)
-        const totalRows = 30 + seq * 12
-        const failedRows = status === 'succeeded' ? 0 : status === 'partial_failed' ? 3 : totalRows
-        const successRows = Math.max(0, totalRows - failedRows)
-        return {
-          id: demoUuid('1006', seq),
-          ownerId: actor.id,
-          departmentId: actor.departmentId,
-          jobType: 'users' as const,
-          status,
-          originalFilename: `成员批量导入_第${seq}批.xlsx`,
-          sourceObjectKey: `imports/demo/users-batch-${String(seq).padStart(2, '0')}.xlsx`,
-          totalRows,
-          successRows,
-          failedRows,
-          errorResourceId: null,
-          errorMessage:
-            status === 'failed'
-              ? '表头缺少必填列「部门编码」，请下载最新模板重新上传'
-              : status === 'partial_failed'
-                ? '3 行邮箱格式不合法，其余记录已入库'
-                : null,
-          createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
-          updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
-          completedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
-        }
-      },
-    )
-    await tx.insert(schema.importJobs).values(importRows).onConflictDoNothing()
+    await seedDemoExports(tx, nowMs)
+    await seedDemoImports(tx, nowMs)
     // #endregion template:import-export
 
-    // 9. 系统公告（5 条：置顶已发布、维护公告、安全公告、草稿、已撤回）+ 已读回执
-    const demoNotices: Array<{
-      readonly id: string
-      readonly title: string
-      readonly content: string
-      readonly noticeType: NoticeType
-      readonly status: NoticeStatus
-      readonly isPinned: boolean
-      readonly hoursAgo: number
-    }> = [
-      {
-        id: demoUuid('1007', 1),
-        title: 'Verluma 运维工作台正式上线：支持缓存治理与 Webhook 重放',
-        content:
-          '管理后台现已开放系统运维模块，支持实时查看 Node.js 事件循环与健康探针、按命名空间安全扫描 Redis 缓存以及手工重放失败回调事件。',
-        noticeType: 'announcement',
-        status: 'published',
-        isPinned: true,
-        hoursAgo: 4,
-      },
-      {
-        id: demoUuid('1007', 2),
-        title: '本周末例行数据库维护窗口预告（02:00 - 02:30）',
-        content:
-          '将于本周日凌晨执行 PostgreSQL 18 索引维护与统计信息刷新，预计影响极短，异步任务将自动平滑重试。',
-        noticeType: 'maintenance',
-        status: 'published',
-        isPinned: false,
-        hoursAgo: 28,
-      },
-      {
-        id: demoUuid('1007', 3),
-        title: '安全治理提醒：请管理员尽快开启两步验证（TOTP）',
-        content:
-          '为提升后台账户安全等级，请拥有系统管理与运维权限的账号在「偏好设置」中绑定两步验证器。',
-        noticeType: 'security',
-        status: 'published',
-        isPinned: false,
-        hoursAgo: 76,
-      },
-      {
-        id: demoUuid('1007', 4),
-        title: '下季度组织权限年度复核计划（草稿）',
-        content: '待各部门主管确认复核时间表后对外发布。',
-        noticeType: 'announcement',
-        status: 'draft',
-        isPinned: false,
-        hoursAgo: 120,
-      },
-      {
-        id: demoUuid('1007', 5),
-        title: '临时测试回调切换通知（已撤回）',
-        content: '历史演练通知，已撤回归档。',
-        noticeType: 'maintenance',
-        status: 'revoked',
-        isPinned: false,
-        hoursAgo: 240,
-      },
-    ]
-
-    await tx
-      .insert(schema.notices)
-      .values(
-        demoNotices.map((item) => {
-          const ts = Temporal.Instant.fromEpochMilliseconds(nowMs - item.hoursAgo * MS_PER_HOUR)
-          return {
-            id: item.id,
-            title: item.title,
-            content: item.content,
-            noticeType: item.noticeType,
-            status: item.status,
-            targetScope: 'all' as const,
-            targetDepartmentIds: [],
-            targetRoleIds: [],
-            isPinned: item.isPinned,
-            publishedAt: item.status === 'published' || item.status === 'revoked' ? ts : null,
-            revokedAt:
-              item.status === 'revoked'
-                ? Temporal.Instant.fromEpochMilliseconds(nowMs - (item.hoursAgo - 2) * MS_PER_HOUR)
-                : null,
-            publisherId: BASE_IDS.userSuperAdmin,
-            createdAt: ts,
-            updatedAt: ts,
-          }
-        }),
-      )
-      .onConflictDoNothing()
-
-    // 为已发布公告补齐部分已读回执（支撑健康雷达中的通知触达率维度）
-    const publishedNoticeIds = [demoUuid('1007', 1), demoUuid('1007', 2), demoUuid('1007', 3)]
-    const readReceivers = [
-      BASE_IDS.userSuperAdmin,
-      BASE_IDS.userMember,
-      DEMO_SEED_IDS.userRdLead,
-      DEMO_SEED_IDS.userOpsLead,
-      DEMO_SEED_IDS.userSecAuditor,
-      DEMO_SEED_IDS.userRdBackend,
-    ]
-    const noticeReadRows: Array<typeof schema.noticeReads.$inferInsert> = []
-    for (const noticeId of publishedNoticeIds) {
-      for (const userId of readReceivers) {
-        noticeReadRows.push({
-          noticeId,
-          userId,
-          readAt: Temporal.Instant.fromEpochMilliseconds(nowMs - 2 * MS_PER_HOUR),
-        })
-      }
-    }
-    await tx.insert(schema.noticeReads).values(noticeReadRows).onConflictDoNothing()
-
-    // 10. 个人站内信（8 条，覆盖已读/未读与 4 个分类）
-    const demoNotifications: Array<{
-      readonly idx: number
-      readonly recipientId: string
-      readonly category: NotificationCategory
-      readonly title: string
-      readonly content: string
-      readonly actionUrl: string
-      readonly read: boolean
-      readonly hoursAgo: number
-    }> = [
-      {
-        idx: 1,
-        recipientId: BASE_IDS.userSuperAdmin,
-        category: 'security',
-        title: '检测到停用账号尝试登录',
-        content: '账号 former_ops 在内网出口尝试登录已被自动拦截，请确认是否为误操作。',
-        actionUrl: '/system/audit-logs',
-        read: false,
-        hoursAgo: 2,
-      },
-      {
-        idx: 2,
-        recipientId: BASE_IDS.userSuperAdmin,
-        category: 'system',
-        title: '存在 4 条失败 Webhook 待排查',
-        content: 'Stripe / 微信支付等渠道近期产生 4 条失败回调事件，可前往运维台查看载荷并重放。',
-        actionUrl: '/system/webhooks',
-        read: false,
-        hoursAgo: 5,
-      },
-      {
-        idx: 3,
-        recipientId: BASE_IDS.userSuperAdmin,
-        category: 'export',
-        title: '审计日志导出任务已完成',
-        content: '共导出 3,075 行审计记录（CSV UTF-8 BOM），可前往导出中心下载。',
-        actionUrl: '/system/exports',
-        read: true,
-        hoursAgo: 18,
-      },
-      {
-        idx: 4,
-        recipientId: BASE_IDS.userSuperAdmin,
-        category: 'import',
-        title: '成员批量导入存在 3 条校验失败',
-        content: '成员批量导入_第9批.xlsx 已完成解析，其中 3 行因邮箱格式问题跳过。',
-        actionUrl: '/system/exports',
-        read: true,
-        hoursAgo: 32,
-      },
-      {
-        idx: 5,
-        recipientId: DEMO_SEED_IDS.userRdLead,
-        category: 'system',
-        title: '权限缓存版本号已刷新',
-        content: '全局 authz:ver 已递增，各节点主体权限切片已自动失效重建。',
-        actionUrl: '/system/ops-monitor',
-        read: true,
-        hoursAgo: 46,
-      },
-      {
-        idx: 6,
-        recipientId: DEMO_SEED_IDS.userOpsLead,
-        category: 'export',
-        title: '用户清单导出已完成',
-        content: '已生成最新部门成员导出报表，请及时下载保存。',
-        actionUrl: '/system/exports',
-        read: true,
-        hoursAgo: 60,
-      },
-      {
-        idx: 7,
-        recipientId: DEMO_SEED_IDS.userSecAuditor,
-        category: 'security',
-        title: '周度安全审计摘要已归档',
-        content: '过去 7 天整体登录成功率保持在 93% 以上，无越权访问告警。',
-        actionUrl: '/system/audit-logs',
-        read: true,
-        hoursAgo: 84,
-      },
-      {
-        idx: 8,
-        recipientId: BASE_IDS.userMember,
-        category: 'system',
-        title: '欢迎使用 Verluma 管理平台',
-        content: '您可以从顶部导航快速访问概览看板与系统通知中心。',
-        actionUrl: '/',
-        read: true,
-        hoursAgo: 96,
-      },
-    ]
-
-    await tx
-      .insert(schema.userNotifications)
-      .values(
-        demoNotifications.map((item) => {
-          const ts = Temporal.Instant.fromEpochMilliseconds(nowMs - item.hoursAgo * MS_PER_HOUR)
-          return {
-            id: demoUuid('1008', item.idx),
-            recipientId: item.recipientId,
-            category: item.category,
-            title: item.title,
-            content: item.content,
-            actionUrl: item.actionUrl,
-            meta: { source: 'demo_seed' },
-            createdAt: ts,
-            readAt: item.read
-              ? Temporal.Instant.fromEpochMilliseconds(
-                  nowMs - Math.max(0, item.hoursAgo - 1) * MS_PER_HOUR,
-                )
-              : null,
-          }
-        }),
-      )
-      .onConflictDoNothing()
+    await seedDemoNotices(tx, nowMs)
+    await seedDemoNotifications(tx, nowMs)
   })
+}
+
+// #region template:import-export
+async function seedDemoExports<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+  nowMs: number,
+): Promise<void> {
+  // 异步导出任务（10 条：8 succeeded + 1 failed + 1 running）
+  const exportTypes: readonly ExportJobType[] = [
+    'audit_logs',
+    'users',
+    'login_logs',
+    'dicts',
+    'params',
+  ]
+  const exportRows: Array<typeof schema.exportJobs.$inferInsert> = Array.from(
+    { length: 10 },
+    (_, idx) => {
+      const seq = idx + 1
+      const actor = DEMO_ACTORS[idx % 4]!
+      const createdMs = nowMs - (10 - idx) * 4.5 * MS_PER_DAY
+      const isFailed = seq === 4
+      const isRunning = seq === 10
+      const status = isFailed ? 'failed' : isRunning ? 'running' : 'succeeded'
+      return {
+        id: demoUuid('1005', seq),
+        ownerId: actor.id,
+        departmentId: actor.departmentId,
+        jobType: exportTypes[idx % exportTypes.length]!,
+        status,
+        format: seq % 3 === 0 ? ('xlsx' as const) : ('csv' as const),
+        filters: { days: seq % 2 === 0 ? 30 : 7 },
+        resourceId: null,
+        rowCount: status === 'succeeded' ? 240 + seq * 315 : null,
+        errorMessage: isFailed ? '导出时间窗超过单次上限，已中止生成' : null,
+        createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
+        updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
+        completedAt:
+          status === 'running' ? null : Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
+      }
+    },
+  )
+  await tx.insert(schema.exportJobs).values(exportRows).onConflictDoNothing()
+}
+
+async function seedDemoImports<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+  nowMs: number,
+): Promise<void> {
+  // 异步导入任务（10 条：7 succeeded + 2 partial_failed + 1 failed）
+  const importRows: Array<typeof schema.importJobs.$inferInsert> = Array.from(
+    { length: 10 },
+    (_, idx) => {
+      const seq = idx + 1
+      const actor = DEMO_ACTORS[idx % 3]!
+      const createdMs = nowMs - (10 - idx) * 5.2 * MS_PER_DAY
+      const status =
+        seq === 3
+          ? ('failed' as const)
+          : seq === 6 || seq === 9
+            ? ('partial_failed' as const)
+            : ('succeeded' as const)
+      const totalRows = 30 + seq * 12
+      const failedRows = status === 'succeeded' ? 0 : status === 'partial_failed' ? 3 : totalRows
+      const successRows = Math.max(0, totalRows - failedRows)
+      return {
+        id: demoUuid('1006', seq),
+        ownerId: actor.id,
+        departmentId: actor.departmentId,
+        jobType: 'users' as const,
+        status,
+        originalFilename: `成员批量导入_第${seq}批.xlsx`,
+        sourceObjectKey: `imports/demo/users-batch-${String(seq).padStart(2, '0')}.xlsx`,
+        // 演示导入任务仅展示历史结果，使用固定的演示对象版本。
+        sourceVersionId: `demo-version-${seq}`,
+        totalRows,
+        successRows,
+        failedRows,
+        errorResourceId: null,
+        errorMessage:
+          status === 'failed'
+            ? '表头缺少必填列「部门编码」，请下载最新模板重新上传'
+            : status === 'partial_failed'
+              ? '3 行邮箱格式不合法，其余记录已入库'
+              : null,
+        createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
+        updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
+        completedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
+      }
+    },
+  )
+  await tx.insert(schema.importJobs).values(importRows).onConflictDoNothing()
+}
+// #endregion template:import-export
+
+async function seedDemoNotices<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+  nowMs: number,
+): Promise<void> {
+  // 系统公告（5 条：置顶已发布、维护公告、安全公告、草稿、已撤回）+ 已读回执
+  const demoNotices: Array<{
+    readonly id: string
+    readonly title: string
+    readonly content: string
+    readonly noticeType: NoticeType
+    readonly status: NoticeStatus
+    readonly isPinned: boolean
+    readonly hoursAgo: number
+  }> = [
+    {
+      id: demoUuid('1007', 1),
+      title: 'Verluma 运维工作台正式上线：支持缓存治理与 Webhook 重放',
+      content:
+        '管理后台现已开放系统运维模块，支持实时查看 Node.js 事件循环与健康探针、按命名空间安全扫描 Redis 缓存以及手工重放失败回调事件。',
+      noticeType: 'announcement',
+      status: 'published',
+      isPinned: true,
+      hoursAgo: 4,
+    },
+    {
+      id: demoUuid('1007', 2),
+      title: '本周末例行数据库维护窗口预告（02:00 - 02:30）',
+      content:
+        '将于本周日凌晨执行 PostgreSQL 18 索引维护与统计信息刷新，预计影响极短，异步任务将自动平滑重试。',
+      noticeType: 'maintenance',
+      status: 'published',
+      isPinned: false,
+      hoursAgo: 28,
+    },
+    {
+      id: demoUuid('1007', 3),
+      title: '安全治理提醒：请管理员尽快开启两步验证（TOTP）',
+      content:
+        '为提升后台账户安全等级，请拥有系统管理与运维权限的账号在「偏好设置」中绑定两步验证器。',
+      noticeType: 'security',
+      status: 'published',
+      isPinned: false,
+      hoursAgo: 76,
+    },
+    {
+      id: demoUuid('1007', 4),
+      title: '下季度组织权限年度复核计划（草稿）',
+      content: '待各部门主管确认复核时间表后对外发布。',
+      noticeType: 'announcement',
+      status: 'draft',
+      isPinned: false,
+      hoursAgo: 120,
+    },
+    {
+      id: demoUuid('1007', 5),
+      title: '临时测试回调切换通知（已撤回）',
+      content: '历史演练通知，已撤回归档。',
+      noticeType: 'maintenance',
+      status: 'revoked',
+      isPinned: false,
+      hoursAgo: 240,
+    },
+  ]
+
+  await tx
+    .insert(schema.notices)
+    .values(
+      demoNotices.map((item) => {
+        const ts = Temporal.Instant.fromEpochMilliseconds(nowMs - item.hoursAgo * MS_PER_HOUR)
+        return {
+          id: item.id,
+          title: item.title,
+          content: item.content,
+          noticeType: item.noticeType,
+          status: item.status,
+          targetScope: 'all' as const,
+          targetDepartmentIds: [],
+          targetRoleIds: [],
+          isPinned: item.isPinned,
+          publishedAt: item.status === 'published' || item.status === 'revoked' ? ts : null,
+          revokedAt:
+            item.status === 'revoked'
+              ? Temporal.Instant.fromEpochMilliseconds(nowMs - (item.hoursAgo - 2) * MS_PER_HOUR)
+              : null,
+          publisherId: BASE_IDS.userSuperAdmin,
+          createdAt: ts,
+          updatedAt: ts,
+        }
+      }),
+    )
+    .onConflictDoNothing()
+
+  // 为已发布公告补齐部分已读回执（支撑健康雷达中的通知触达率维度）
+  const publishedNoticeIds = [demoUuid('1007', 1), demoUuid('1007', 2), demoUuid('1007', 3)]
+  const readReceivers = [
+    BASE_IDS.userSuperAdmin,
+    BASE_IDS.userMember,
+    DEMO_SEED_IDS.userRdLead,
+    DEMO_SEED_IDS.userOpsLead,
+    DEMO_SEED_IDS.userSecAuditor,
+    DEMO_SEED_IDS.userRdBackend,
+  ]
+  const noticeReadRows: Array<typeof schema.noticeReads.$inferInsert> = []
+  for (const noticeId of publishedNoticeIds) {
+    for (const userId of readReceivers) {
+      noticeReadRows.push({
+        noticeId,
+        userId,
+        readAt: Temporal.Instant.fromEpochMilliseconds(nowMs - 2 * MS_PER_HOUR),
+      })
+    }
+  }
+  await tx.insert(schema.noticeReads).values(noticeReadRows).onConflictDoNothing()
+}
+
+async function seedDemoNotifications<TRelations extends AnyRelations>(
+  tx: SeedDb<TRelations>,
+  nowMs: number,
+): Promise<void> {
+  // 个人站内信（8 条，覆盖已读/未读与 4 个分类）
+  const demoNotifications: Array<{
+    readonly idx: number
+    readonly recipientId: string
+    readonly category: NotificationCategory
+    readonly title: string
+    readonly content: string
+    readonly actionUrl: string
+    readonly read: boolean
+    readonly hoursAgo: number
+  }> = [
+    {
+      idx: 1,
+      recipientId: BASE_IDS.userSuperAdmin,
+      category: 'security',
+      title: '检测到停用账号尝试登录',
+      content: '账号 former_ops 在内网出口尝试登录已被自动拦截，请确认是否为误操作。',
+      actionUrl: '/system/audit-logs',
+      read: false,
+      hoursAgo: 2,
+    },
+    {
+      idx: 2,
+      recipientId: BASE_IDS.userSuperAdmin,
+      category: 'system',
+      title: '存在 4 条失败 Webhook 待排查',
+      content: 'Stripe / 微信支付等渠道近期产生 4 条失败回调事件，可前往运维台查看载荷并重放。',
+      actionUrl: '/system/webhooks',
+      read: false,
+      hoursAgo: 5,
+    },
+    {
+      idx: 3,
+      recipientId: BASE_IDS.userSuperAdmin,
+      category: 'export',
+      title: '审计日志导出任务已完成',
+      content: '共导出 3,075 行审计记录（CSV UTF-8 BOM），可前往导出中心下载。',
+      actionUrl: '/system/exports',
+      read: true,
+      hoursAgo: 18,
+    },
+    {
+      idx: 4,
+      recipientId: BASE_IDS.userSuperAdmin,
+      category: 'import',
+      title: '成员批量导入存在 3 条校验失败',
+      content: '成员批量导入_第9批.xlsx 已完成解析，其中 3 行因邮箱格式问题跳过。',
+      actionUrl: '/system/exports',
+      read: true,
+      hoursAgo: 32,
+    },
+    {
+      idx: 5,
+      recipientId: DEMO_SEED_IDS.userRdLead,
+      category: 'system',
+      title: '权限缓存版本号已刷新',
+      content: '全局 authz:ver 已递增，各节点主体权限切片已自动失效重建。',
+      actionUrl: '/system/ops-monitor',
+      read: true,
+      hoursAgo: 46,
+    },
+    {
+      idx: 6,
+      recipientId: DEMO_SEED_IDS.userOpsLead,
+      category: 'export',
+      title: '用户清单导出已完成',
+      content: '已生成最新部门成员导出报表，请及时下载保存。',
+      actionUrl: '/system/exports',
+      read: true,
+      hoursAgo: 60,
+    },
+    {
+      idx: 7,
+      recipientId: DEMO_SEED_IDS.userSecAuditor,
+      category: 'security',
+      title: '周度安全审计摘要已归档',
+      content: '过去 7 天整体登录成功率保持在 93% 以上，无越权访问告警。',
+      actionUrl: '/system/audit-logs',
+      read: true,
+      hoursAgo: 84,
+    },
+    {
+      idx: 8,
+      recipientId: BASE_IDS.userMember,
+      category: 'system',
+      title: '欢迎使用 Verluma 管理平台',
+      content: '您可以从顶部导航快速访问概览看板与系统通知中心。',
+      actionUrl: '/',
+      read: true,
+      hoursAgo: 96,
+    },
+  ]
+
+  await tx
+    .insert(schema.userNotifications)
+    .values(
+      demoNotifications.map((item) => {
+        const ts = Temporal.Instant.fromEpochMilliseconds(nowMs - item.hoursAgo * MS_PER_HOUR)
+        return {
+          id: demoUuid('1008', item.idx),
+          recipientId: item.recipientId,
+          category: item.category,
+          title: item.title,
+          content: item.content,
+          actionUrl: item.actionUrl,
+          meta: { source: 'demo_seed' },
+          createdAt: ts,
+          readAt: item.read
+            ? Temporal.Instant.fromEpochMilliseconds(
+                nowMs - Math.max(0, item.hoursAgo - 1) * MS_PER_HOUR,
+              )
+            : null,
+        }
+      }),
+    )
+    .onConflictDoNothing()
 }

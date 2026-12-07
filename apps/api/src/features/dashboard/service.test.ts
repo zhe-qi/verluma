@@ -171,8 +171,8 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
   it('精确覆盖半开区间边界 [previousStart, currentStart) 与 [currentStart, end) 及末桶夹取', async () => {
     const pgDb = drizzle({ client: harness.pg })
     await pgDb.insert(users).values([
-      { id: USER_A, name: '用户A', email: 'a@verluma.dev', status: 'active' },
-      { id: USER_B, name: '用户B', email: 'b@verluma.dev', status: 'disabled' },
+      { id: USER_A, name: '用户A', username: 'user-a', email: 'a@verluma.dev', status: 'active' },
+      { id: USER_B, name: '用户B', username: 'user-b', email: 'b@verluma.dev', status: 'disabled' },
     ])
 
     const currentStart = NOW_MS - 7 * MS_PER_DAY
@@ -240,9 +240,9 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
   it('跨表活跃用户去重、UA 终端优先级、登录成功率、Top-5 排序与异步任务统计完全等价', async () => {
     const pgDb = drizzle({ client: harness.pg })
     await pgDb.insert(users).values([
-      { id: USER_A, name: '用户A', email: 'a@verluma.dev', status: 'active' },
-      { id: USER_B, name: '用户B', email: 'b@verluma.dev', status: 'active' },
-      { id: USER_C, name: '用户C', email: 'c@verluma.dev', status: 'disabled' },
+      { id: USER_A, name: '用户A', username: 'user-a', email: 'a@verluma.dev', status: 'active' },
+      { id: USER_B, name: '用户B', username: 'user-b', email: 'b@verluma.dev', status: 'active' },
+      { id: USER_C, name: '用户C', username: 'user-c', email: 'c@verluma.dev', status: 'disabled' },
     ])
 
     const currentStart = NOW_MS - 91 * MS_PER_DAY
@@ -412,6 +412,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         status: 'failed',
         originalFilename: 'previous.csv',
         sourceObjectKey: 'previous',
+        sourceEtag: 'previous-etag',
         createdAt: instantAt(previousStart + MS_PER_DAY),
       },
       {
@@ -420,6 +421,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         status: 'partial_failed',
         originalFilename: 'a.csv',
         sourceObjectKey: 'k1',
+        sourceEtag: 'k1-etag',
         createdAt: instantAt(bucket12Mid),
       },
       {
@@ -428,6 +430,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         status: 'succeeded',
         originalFilename: 'b.csv',
         sourceObjectKey: 'k2',
+        sourceEtag: 'k2-etag',
         createdAt: instantAt(bucket12Mid),
       },
     ])
@@ -509,19 +512,27 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       yield* Effect.promise(async () => {
         await db.insert(departments).values({ id: DEPT_A, code: 'a', name: '部门 A' })
         await db.insert(users).values([
-          { id: USER_A, name: '成员 A', email: 'a@example.test', departmentId: DEPT_A },
+          {
+            id: USER_A,
+            name: '成员 A',
+            username: 'user-a',
+            email: 'a@example.test',
+            departmentId: DEPT_A,
+          },
           {
             id: USER_B,
             name: '成员 B',
             email: 'b@example.test',
+            username: 'user-b',
             departmentId: DEPT_A,
             status: 'disabled',
           },
-          { id: USER_C, name: '成员 C', email: 'c@example.test' },
+          { id: USER_C, name: '成员 C', username: 'user-c', email: 'c@example.test' },
           {
             id: deletedUser,
             name: '已删除',
             email: 'deleted@example.test',
+            username: 'deleted',
             departmentId: DEPT_A,
             deletedAt: instantToDate(instantAt(NOW_MS)),
           },
@@ -649,8 +660,8 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       const login = { eventType: 'login_failed', status: 'failed', createdAt } as const
       yield* Effect.promise(async () => {
         await pgDb.insert(users).values([
-          { id: USER_A, name: '用户A', email: 'a@verluma.dev' },
-          { id: USER_B, name: '用户B', email: 'b@verluma.dev' },
+          { id: USER_A, name: '用户A', username: 'user-a', email: 'a@verluma.dev' },
+          { id: USER_B, name: '用户B', username: 'user-b', email: 'b@verluma.dev' },
         ])
         await pgDb.insert(auditLogs).values({
           ...audit,
@@ -724,14 +735,33 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           { id: DEPT_B, name: '部门B', code: 'b' },
         ])
         await pgDb.insert(users).values([
-          { id: USER_A, departmentId: DEPT_A, name: '主管A', email: 'a@verluma.dev' },
-          { id: USER_B, departmentId: DEPT_A, name: '成员A', email: 'b@verluma.dev' },
-          { id: USER_C, departmentId: DEPT_B, name: '成员B', email: 'c@verluma.dev' },
+          {
+            id: USER_A,
+            departmentId: DEPT_A,
+            name: '主管A',
+            username: 'user-a',
+            email: 'a@verluma.dev',
+          },
+          {
+            id: USER_B,
+            departmentId: DEPT_A,
+            name: '成员A',
+            username: 'user-b',
+            email: 'b@verluma.dev',
+          },
+          {
+            id: USER_C,
+            departmentId: DEPT_B,
+            name: '成员B',
+            username: 'user-c',
+            email: 'c@verluma.dev',
+          },
           {
             id: deletedUserId,
             departmentId: DEPT_A,
             name: '已删除成员',
             email: 'deleted@verluma.dev',
+            username: 'deleted',
             deletedAt: instantToDate(instantAt(currentMs)),
           },
         ])

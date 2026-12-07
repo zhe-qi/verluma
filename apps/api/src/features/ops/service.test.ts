@@ -145,7 +145,9 @@ describe('管理运维服务', () => {
         const expiredAt = now.subtract({ seconds: 1 })
         const webhookCutoff = now.subtract({ hours: 30 * 24 })
         const ownerId = SEED_IDS.userSuperAdmin
-        yield* db.use((d) => d.insert(users).values({ id: ownerId, name: '清理测试用户' }))
+        yield* db.use((d) =>
+          d.insert(users).values({ id: ownerId, name: '清理测试用户', username: 'cleanup-user' }),
+        )
         yield* db.use((d) =>
           d.insert(idempotencyKeys).values([
             ...Array.from({ length: 501 }, (_, i) => ({
@@ -231,6 +233,7 @@ describe('管理运维服务', () => {
           jobType: 'users',
           originalFilename: 'test.csv',
           sourceObjectKey: sourceFile.objectKey,
+          sourceEtag: 'cleanup-test-etag',
           sourceResourceId: sourceFile.id,
         } as const
         yield* db.use((d) =>
@@ -334,7 +337,9 @@ describe('管理运维服务', () => {
         const db = yield* DbService
         const now = yield* currentInstant
         const ownerId = SEED_IDS.userSuperAdmin
-        yield* db.use((d) => d.insert(users).values({ id: ownerId, name: '清理测试用户' }))
+        yield* db.use((d) =>
+          d.insert(users).values({ id: ownerId, name: '清理测试用户', username: 'cleanup-user' }),
+        )
         const [file] = yield* db.use((d) =>
           d
             .insert(resources)

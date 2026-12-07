@@ -162,7 +162,6 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
         format: input.format,
         filters: input.filters,
         source: input.source,
-        scopeEnforced: true,
         createdBy: input.ownerId,
         updatedBy: input.ownerId,
         createdAt: now,
@@ -431,7 +430,6 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
       .set({
         status: 'succeeded',
         resourceId: resource.id,
-        scopeEnforced: true,
         // 历史遗留任务在水印功能上线前无追踪码，由本次执行兜底补签后随终态一并回写
         filters: input.filters,
         rowCount: input.rowCount,

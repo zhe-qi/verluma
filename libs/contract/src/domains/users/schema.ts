@@ -19,7 +19,7 @@ import { RecordStatusSchema } from '#enums'
 const userFields = {
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
   email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
-  username: UsernameSchema.meta({ description: '登录用户名（全局唯一，历史账号可能为空）' }),
+  username: UsernameSchema.meta({ description: '登录用户名（全局唯一，必填）' }),
   departmentId: UuidSchema.meta({ description: '所属部门 ID' }),
   status: RecordStatusSchema.meta({ description: '账号启停状态' }),
 } as const
@@ -28,7 +28,7 @@ export const AdminUserSchema = z.object({
   ...entityBaseFields,
   name: userFields.name,
   email: userFields.email,
-  username: nullableField(userFields.username),
+  username: userFields.username,
   departmentId: nullableField(userFields.departmentId),
   departmentCode: CodeKeySchema.nullable().meta({ description: '所属部门编码' }),
   departmentName: z.string().max(100).nullable().meta({ description: '所属部门名称' }),

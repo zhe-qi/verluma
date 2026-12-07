@@ -521,7 +521,7 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
 type DownloadJob = Pick<
   ExportJob,
   'id' | 'ownerId' | 'status' | 'resourceId' | 'jobType' | 'filters'
-> & { readonly scopeEnforced: boolean }
+>
 
 /** 单次签发请求内批量取文件、回源复核权限，逐文件校验生成时的数据范围。 */
 const presignExportJobs = Effect.fnUntraced(function* (

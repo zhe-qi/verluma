@@ -2,8 +2,8 @@ import { scryptSync } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
-import { and, eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
-import { isPgEnum } from 'drizzle-orm/pg-core'
+import { eq, getTableColumns, getTableName, isTable, sql } from 'drizzle-orm'
+import { getTableConfig, isPgEnum } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { describe, expect, it } from 'vitest'
@@ -70,6 +70,45 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .toSorted(),
     ).toEqual(enumNames.toSorted())
   })
+
+  it('用户名在 Schema 中必填，导入任务要求提供 ETag 或对象版本', async () => {
+    expect(schema.users.username.notNull).toBe(true)
+    const constraint = getTableConfig(schema.importJobs).checks.find(
+      (check) => check.name === 'import_jobs_source_identity_required',
+    )
+    expect(constraint).toBeDefined()
+
+    const pg = new PGlite()
+    try {
+      const db = drizzle({ client: pg })
+      await migrate(db, { migrationsFolder: realMigrationsDir })
+      // 合并后才生成该迁移，此处在临时库中执行 Schema 声明的约束。
+      await db.execute(
+        sql`ALTER TABLE ${schema.importJobs} ADD CONSTRAINT ${sql.identifier(constraint!.name)} CHECK (${constraint!.value})`,
+      )
+      await seedDatabase(db, { includeDemoData: true })
+      const insertJob = (etag: string | null, versionId: string | null) =>
+        pg.query(
+          `INSERT INTO import_jobs
+            (owner_id, job_type, original_filename, source_object_key, source_etag, source_version_id)
+            VALUES ($1, 'users', 'test.csv', 'imports/test.csv', $2, $3)
+            RETURNING id`,
+          [SEED_IDS.userSuperAdmin, etag, versionId],
+        )
+      await expect(insertJob('etag', null)).resolves.toMatchObject({ affectedRows: 1 })
+      await expect(insertJob(null, 'version')).resolves.toMatchObject({ affectedRows: 1 })
+      await expect(insertJob(null, null)).rejects.toMatchObject({
+        code: '23514',
+        constraint: constraint!.name,
+      })
+      await expect(insertJob('', '')).rejects.toMatchObject({
+        code: '23514',
+        constraint: constraint!.name,
+      })
+    } finally {
+      await pg.close()
+    }
+  }, 10_000)
 
   it('Drizzle 官方迁移幂等执行真实迁移、pgInstant 严禁返回 Date，且 seedDatabase 重复执行严格幂等', async () => {
     const pg = new PGlite()
@@ -191,7 +230,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(allDictTypes).toHaveLength(2)
       expect(allDictItems).toHaveLength(7)
 
-      // 3b. display_username 回填后非空，data_scope 字典排序严格为 1~5（CUSTOM=4、SELF_ONLY=5）
+      // 3b. 种子账号的 display_username 非空，data_scope 字典排序严格为 1~5（CUSTOM=4、SELF_ONLY=5）
       expect(
         allUsers.every((user) => user.displayUsername !== null && user.displayUsername.length > 0),
       ).toBe(true)
@@ -264,7 +303,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     }
   })
 
-  it('迁移链落地导入导出、登录日志与通知公告索引，且种子幂等纠正 SELF_ONLY 排序', async () => {
+  it('迁移链落地导入导出、登录日志与通知公告索引', async () => {
     const pg = new PGlite()
     try {
       const db = drizzle({ client: pg })
@@ -281,26 +320,6 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         'user_notifications_recipient_created_idx',
         'user_notifications_recipient_unread_idx',
       ])
-
-      // 种子幂等纠正：旧库 SELF_ONLY sortOrder=4 会与 CUSTOM 冲突，重跑种子后应回到 5
-      await seedDatabase(db)
-      await db
-        .update(schema.dictItems)
-        .set({ sortOrder: 4 })
-        .where(
-          and(
-            eq(schema.dictItems.dictTypeId, SEED_IDS.dictDataScope),
-            eq(schema.dictItems.value, 'SELF_ONLY'),
-          ),
-        )
-      await seedDatabase(db)
-
-      const dictItems = await db.select().from(schema.dictItems)
-      const dataScopeSortOrders = dictItems
-        .filter((item) => item.dictTypeId === SEED_IDS.dictDataScope)
-        .map((item) => item.sortOrder)
-        .toSorted((a, b) => a - b)
-      expect(dataScopeSortOrders).toEqual([1, 2, 3, 4, 5])
     } finally {
       await pg.close()
     }
@@ -609,7 +628,10 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     expect(() =>
       assertDemoSeedCliAllowed({ NODE_ENV: 'production' }, ['--allow-demo-seed']),
     ).not.toThrow()
-    expect(() => assertDemoSeedCliAllowed({}, ['--allow-production'])).not.toThrow()
+    expect(() => assertDemoSeedCliAllowed({}, ['--allow-production'])).toThrow(/NODE_ENV/)
+    expect(() => assertDemoSeedCliAllowed({ ALLOW_PRODUCTION_SEED: 'true' }, [])).toThrow(
+      /NODE_ENV/,
+    )
     expect(() => assertDemoSeedCliAllowed({ ALLOW_DEMO_SEED: 'true' }, [])).not.toThrow()
   })
 })

@@ -495,7 +495,6 @@ describe('exports 服务失败路径回归', () => {
             )
             expect(row?.resourceId).not.toBeNull()
             expect(row?.source).toBe('admin')
-            expect(row?.scopeEnforced).toBe(true)
 
             const [resource] = yield* db.use((d) =>
               d.select().from(resources).where(eq(resources.id, row!.resourceId!)),

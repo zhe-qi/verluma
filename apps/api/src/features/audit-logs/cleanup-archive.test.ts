@@ -299,7 +299,7 @@ it.effect('归档保留关联执行单 ID，在线清理保护仍处于更长 AI
         value: '180',
         valueType: 'number',
       })
-      await db.insert(users).values({ id: ownerId, name: 'AI 测试用户' })
+      await db.insert(users).values({ id: ownerId, name: 'AI 测试用户', username: 'ai-test-user' })
       await db.insert(auditLogs).values({ ...audit, id: activeAuditId })
       const conversation = {
         userId: ownerId,

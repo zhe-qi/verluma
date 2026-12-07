@@ -278,17 +278,14 @@ export function recordExportScope(filters: ExportJob['filters'], scope: DataScop
 
 /** 重签时当前范围必须覆盖生成文件时使用的完整查询范围。 */
 export function canDownloadExport(
-  job: Pick<ExportJob, 'jobType' | 'filters'> & { readonly scopeEnforced: boolean },
+  job: Pick<ExportJob, 'jobType' | 'filters'>,
   currentScope: DataScopePlan,
 ): boolean {
   if (job.jobType === 'dicts' || job.jobType === 'params' || currentScope.kind === 'ALL') {
     return true
   }
 
-  // 仅信任 Worker 已冻结的范围快照，历史未记录范围的文件需要完整数据权限。
-  if (!job.scopeEnforced) {
-    return false
-  }
+  // 受限用户下载时必须校验 Worker 冻结的范围快照。
   const recorded = ExportScopeSchema.safeParse(job.filters?.[EXPORT_SCOPE_FIELD])
   if (
     !recorded.success ||

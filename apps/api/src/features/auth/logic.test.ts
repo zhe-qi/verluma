@@ -11,7 +11,7 @@ describe('auth toAuthMe 纯函数核心', () => {
         user: {
           id: 'user-1',
           email: 'member@verluma.dev',
-          username: null,
+          username: 'member',
           name: '研发成员',
           status: 'active',
           mustChangePassword: false,

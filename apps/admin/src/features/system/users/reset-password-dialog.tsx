@@ -78,7 +78,7 @@ function ResetPasswordContent({ user, onOpenChange }: ResetPasswordContentProps)
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="border-border bg-muted/50 text-muted-foreground rounded-md border px-3 py-2 text-xs">
           {m.users_reset_account_label()}
-          <span className="text-foreground font-mono">{user.username ?? user.name}</span>
+          <span className="text-foreground font-mono">{user.username}</span>
         </div>
         <div className="space-y-2">
           <label htmlFor="reset-new-password" className="text-sm font-medium">

@@ -29,7 +29,7 @@ const adminUserSourceArbitrary = fc.record({
     id: fc.uuid(),
     name: fc.string(),
     email: fc.emailAddress(),
-    username: fc.option(fc.string({ maxLength: 32 }), { nil: null }),
+    username: fc.string({ minLength: 3, maxLength: 32 }),
     departmentId: fc.option(fc.uuid(), { nil: null }),
     status: fc.constantFrom('active', 'disabled'),
     isSuperAdmin: fc.boolean(),
@@ -134,7 +134,7 @@ describe('users logic（property-based）', () => {
     fc.assert(
       fc.property(
         fc.emailAddress(),
-        fc.option(fc.string({ maxLength: 32 }), { nil: null }),
+        fc.string({ minLength: 3, maxLength: 32 }),
         fc
           .tuple(
             fc.integer({ min: 0, max: 999_999_999_999 }),
@@ -150,7 +150,7 @@ describe('users logic（property-based）', () => {
           const second = buildSoftDeletedIdentity(email, username, secondId)
 
           expect(first.email).not.toBe(second.email)
-          expect(first.username !== second.username).toBe(username !== null)
+          expect(first.username).not.toBe(second.username)
           expect(first.email?.endsWith(firstId.slice(-12))).toBe(true)
         },
       ),

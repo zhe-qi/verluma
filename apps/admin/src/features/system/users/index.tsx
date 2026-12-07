@@ -272,7 +272,7 @@ export function UsersPage() {
         mode: 'edit',
         name: user.name,
         email: user.email ?? '',
-        username: user.username ?? '',
+        username: user.username,
         password: '',
         mustChangePassword: user.mustChangePassword,
         departmentId: user.departmentId ?? NONE_DEPT_VALUE,

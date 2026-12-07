@@ -265,6 +265,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       .values({
         name: '销售隔离用户',
         email: 'sales.isolated@verluma.dev',
+        username: 'sales.isolated',
         departmentId: otherDept!.id,
         status: 'active',
         isSuperAdmin: false,
@@ -275,6 +276,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       .values({
         name: '已禁用账号',
         email: 'disabled.user@verluma.dev',
+        username: 'disabled.user',
         status: 'disabled',
         isSuperAdmin: false,
       })
@@ -296,6 +298,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       .values({
         name: '研发部受限主管',
         email: 'rd.scoped.manager@verluma.dev',
+        username: 'rd.scoped.manager',
         departmentId: SEED_IDS.deptRd,
         status: 'active',
         isSuperAdmin: false,

@@ -32,9 +32,7 @@ export const AvatarMimeTypeSchema = z
 export const AuthUserSchema = z.object({
   id: EntityIdSchema,
   email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
-  username: UsernameSchema.nullable().meta({
-    description: '登录用户名（全局唯一，历史账号可能为空）',
-  }),
+  username: UsernameSchema.meta({ description: '登录用户名（全局唯一）' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
   avatarUrl: z.url().nullable().meta({ description: '头像地址' }),
   status: RecordStatusSchema.meta({ description: '账号启停状态' }),
