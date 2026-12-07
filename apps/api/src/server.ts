@@ -1,26 +1,30 @@
-import { resolve } from 'node:path'
-import process from 'node:process'
-import { pathToFileURL } from 'node:url'
+import { Effect } from 'effect'
 
 import { createAppRouters } from '#router'
 
 import { runServer, type HttpStarter } from './composition/server.ts'
 import { createHttpApp } from './http/app.ts'
 
-const listenHttp: HttpStarter = async (options) => {
-  const app = await createHttpApp({ ...options, routers: createAppRouters() })
-  try {
-    await app.listen({ port: options.env.APP_PORT, host: options.env.APP_HOST })
-  } catch (error) {
-    await app.close()
-    throw error
-  }
+const toError = (cause: unknown): Error =>
+  cause instanceof Error ? cause : new Error(String(cause))
+
+const listenHttpEffect = Effect.fn('listenHttp')(function* (options: Parameters<HttpStarter>[0]) {
+  const app = yield* Effect.tryPromise({
+    try: () => createHttpApp({ ...options, routers: createAppRouters() }),
+    catch: toError,
+  })
+  yield* Effect.tryPromise({
+    try: () => app.listen({ port: options.env.APP_PORT, host: options.env.APP_HOST }),
+    catch: toError,
+  }).pipe(Effect.onError(() => Effect.tryPromise(() => app.close()).pipe(Effect.ignore)))
   return () => app.close()
-}
+})
 
-const isDirectExecution =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+const listenHttp: HttpStarter = (options) => Effect.runPromise(listenHttpEffect(options))
 
-if (isDirectExecution) {
-  void runServer(listenHttp)
-}
+const main = Effect.tryPromise({
+  try: () => runServer(listenHttp),
+  catch: toError,
+}).pipe(Effect.when(Effect.sync(() => import.meta.main)))
+
+void Effect.runPromise(main)

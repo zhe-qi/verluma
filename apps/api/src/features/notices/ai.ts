@@ -28,7 +28,14 @@ const proposalSpec = {
  */
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/system/notices', title: '通知公告', permission: 'notice:read' }],
+    pages: [
+      {
+        pathname: '/system/notices',
+        title: '通知公告',
+        permission: 'notice:read',
+        search: ['keyword'],
+      },
+    ],
     writeTools: [
       defineWriteTool({
         name: 'createNoticeDraft',

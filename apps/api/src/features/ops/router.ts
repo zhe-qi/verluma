@@ -1,6 +1,7 @@
-import { handlerGen } from '@orpc/effect'
 import { implement } from '@orpc/server'
 
+import { getDashboardOpsStats } from '#features/dashboard/service'
+import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
@@ -62,6 +63,11 @@ export const adminRouter = admOps.router({
   reconcileWebhooks: admOps.reconcileWebhooks.handler(
     handlerGen(function* ({ input }) {
       return yield* reconcileWebhooks(input)
+    }),
+  ),
+  dashboardStats: admOps.dashboardStats.handler(
+    handlerGen(function* ({ input }) {
+      return yield* getDashboardOpsStats(input)
     }),
   ),
 })

@@ -1,8 +1,8 @@
-import { middlewareGen } from '@orpc/effect'
 import { Context, Option, type Layer } from 'effect'
 
 import { requireAuthenticatedUser } from '#shared/data-scope'
 import type { CoreRouterServices, ModuleRegistry } from '#shared/module-manifest'
+import { middlewareGen } from '#shared/orpc'
 import type { OrpcHandlerContext } from '#shared/orpc'
 import { CurrentActor } from '#shared/request-context'
 

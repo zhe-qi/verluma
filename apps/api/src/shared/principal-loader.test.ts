@@ -154,7 +154,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         })
         assert.strictEqual(p1?.email, 'member@verluma.dev')
         assert.strictEqual(p2?.email, 'member@verluma.dev')
-        assert.isAtLeast(dbUseCalls, 5)
+        assert.strictEqual(dbUseCalls, 3)
       }).pipe(Effect.provide(scopedLayer))
     }).pipe(Effect.provide(harness.dbLayer)),
   )
@@ -177,7 +177,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         const second = yield* loadPrincipalFromDb(MEMBER_USER_ID)
         assert.strictEqual(first?.email, 'member@verluma.dev')
         assert.strictEqual(second?.email, 'member@verluma.dev')
-        assert.strictEqual(dbUseCalls, 4)
+        assert.strictEqual(dbUseCalls, 2)
       }).pipe(Effect.provide(Layer.succeed(DbService, countingDb)))
     }).pipe(Effect.provide(harness.dbLayer)),
   )
@@ -638,16 +638,6 @@ describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
                 Effect.gen(function* () {
                   const first = isFirst
                   isFirst = false
-                  if (first) {
-                    const [settings] = yield* db.executeRows<{
-                      isolation: string
-                      read_only: string
-                    }>(
-                      sql`SELECT current_setting('transaction_isolation') AS isolation,
-                                 current_setting('transaction_read_only') AS read_only`,
-                    )
-                    assert.deepEqual(settings, { isolation: 'repeatable read', read_only: 'on' })
-                  }
                   const rows = yield* db.use(query)
                   if (first) {
                     yield* Deferred.succeed(firstRead, undefined)

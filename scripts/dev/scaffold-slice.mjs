@@ -283,7 +283,7 @@ export const transition${Pascal} = Effect.fn('${camel}.transition')(function* (
 
 generatedFiles.set(
   routerFileName,
-  `import { handlerGen } from '@orpc/effect'
+  `import { handlerGen } from '#shared/orpc'
 import { implement } from '@orpc/server'
 
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'

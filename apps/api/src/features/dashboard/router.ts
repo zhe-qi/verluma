@@ -1,10 +1,9 @@
-import { handlerGen } from '@orpc/effect'
 import { implement } from '@orpc/server'
 
+import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
-import { dashboardOpsRouter } from '../../composition/dashboard-ops.gen.ts'
 import { getDashboardAuditStats, getDashboardOverview } from './service.ts'
 
 const admDashboard = implement(adminContract.dashboard)
@@ -22,5 +21,4 @@ export const adminRouter = admDashboard.router({
       return yield* getDashboardAuditStats(input)
     }),
   ),
-  ...dashboardOpsRouter,
 })

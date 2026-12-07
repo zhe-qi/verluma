@@ -8,8 +8,26 @@ import { appError, type AppError } from '#shared/errors'
 import type { CoreRouterServices, ModuleRegistry } from '#shared/module-manifest'
 import type { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import type { DataScopePlan } from '#shared/scope-plan'
-import type { AiActionableToolError, AiWriteProposal, Permission } from '@verluma/contract'
+import {
+  type AiActionableToolError,
+  type AiWriteProposal,
+  type Permission,
+  RecordStatusSchema,
+  UuidSchema,
+} from '@verluma/contract'
 import type { CurrentWideEvent } from '@verluma/runtime'
+
+/** 模型可见的分页参数：与人工页面解耦，收窄到 50 条以内以控制上下文预算。 */
+export const aiPaginationShape = {
+  page: z.int().min(1).default(1).describe('页码，默认 1'),
+  pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
+}
+export const aiKeywordSchema = z.string().trim().max(100).optional().describe('搜索关键词')
+export const aiRecordStatusSchema = RecordStatusSchema.optional().describe('启用或停用状态')
+export const aiRecordIdSchema = UuidSchema.describe('记录 ID')
+export const aiOptionalRecordIdSchema = aiRecordIdSchema.optional()
+
+export type AiPageSearchField = 'keyword' | 'status'
 
 export type AiJson = z.output<ReturnType<typeof z.json>>
 
@@ -29,6 +47,7 @@ export interface AiPageCapability {
   readonly pathname: string
   readonly title: string
   readonly permission: Permission
+  readonly search?: readonly AiPageSearchField[]
 }
 
 interface AiReadToolPlan {

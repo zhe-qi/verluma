@@ -106,7 +106,11 @@ export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): 
           file.endsWith('.gen.ts') ||
           (file !== scopesPath &&
             !(structureChanged && isSlicePath) &&
-            !(event === 'change' && isSlicePath && /(module|permissions|comments)\.ts$/.test(file)))
+            !(
+              event === 'change' &&
+              isSlicePath &&
+              /(module|permissions|comments|ai)\.ts$/.test(file)
+            ))
         ) {
           return
         }

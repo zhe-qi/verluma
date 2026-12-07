@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { Clock, Context, Effect } from 'effect'
+import { Cause, Clock, Context, Effect, Exit } from 'effect'
 import { type FastifyReply, type FastifyRequest, type HookHandlerDoneFunction } from 'fastify'
 
 import {
@@ -45,17 +45,59 @@ function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err))
 }
 
-/** 将偶发异步分支（冷启动懒加载 Context 或开发态异步落盘）桥接到 Fastify 回调钩子，同步热路径零 Promise */
-async function finishAsyncHook(
-  task: () => Promise<void>,
-  finish: HookHandlerDoneFunction,
-): Promise<void> {
+function runSyncHook(fn: () => void, done: HookHandlerDoneFunction): void {
   try {
-    await task()
-    finish()
+    fn()
   } catch (err: unknown) {
-    finish(toError(err))
+    done(toError(err))
   }
+}
+
+function runHookEffect<A, E>(effect: Effect.Effect<A, E>, done: HookHandlerDoneFunction): void {
+  Effect.runCallback(effect, {
+    onExit: Exit.match({
+      onSuccess: () => done(),
+      onFailure: (cause) => done(toError(Cause.squash(cause))),
+    }),
+  })
+}
+
+function resolveTraceId(request: FastifyRequest): string {
+  const incomingTrace = request.headers['x-trace-id']
+  const trimmedTrace = typeof incomingTrace === 'string' ? incomingTrace.trim() : ''
+  return SAFE_TRACE_ID_PATTERN.test(trimmedTrace) ? trimmedTrace : randomUUID()
+}
+
+function attachRequestEvent(
+  request: FastifyRequest,
+  traceId: string,
+  ctx: Context.Context<never>,
+  sink: WideEventSinkShape,
+): void {
+  const clock = Context.get(ctx, Clock.Clock)
+  const collector = createWideEventCollector({
+    kind: 'http',
+    traceId,
+    startedAtMs: clock.currentTimeMillisUnsafe(),
+    startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
+    method: request.method,
+    path: sanitizeRequestPath(request.url),
+  })
+  requestEvents.set(request, {
+    collector,
+    emitted: false,
+    emit: () => {
+      const payload = collector.finalize(
+        clock.currentTimeMillisUnsafe(),
+        clock.monotonicTimeNanosUnsafe(),
+      )
+      if (sink.emitSync) {
+        sink.emitSync(payload)
+        return undefined
+      }
+      return Effect.runPromiseWith(ctx)(sink.emit(payload))
+    },
+  })
 }
 
 export interface WideEventHooks {
@@ -88,86 +130,60 @@ export function createWideEventHooks(
 ): WideEventHooks {
   let cachedContext: Context.Context<never> | undefined =
     preloadedContext ?? (effectRuntime ? undefined : Context.empty())
-  let cachedClock: Clock.Clock | undefined = cachedContext
-    ? Context.get(cachedContext, Clock.Clock)
-    : undefined
-  let pendingContextPromise: Promise<Context.Context<never>> | undefined
 
-  const resolveContextOnce = (): Promise<Context.Context<never>> => {
-    if (cachedContext) {
-      return Promise.resolve(cachedContext)
-    }
-    pendingContextPromise ??= (
-      effectRuntime ? effectRuntime.context() : Promise.resolve(Context.empty())
-    ).then((ctx) => {
-      cachedContext = ctx
-      cachedClock = Context.get(ctx, Clock.Clock)
-      return ctx
-    })
-    return pendingContextPromise
-  }
+  // 冷启动未预加载 Context 时，用 Effect.cached 保证并发首请求仅解析一次并回填同步快路径。
+  const resolveContextOnce: Effect.Effect<Context.Context<never>> = effectRuntime
+    ? Effect.runSync(
+        Effect.cached(
+          Effect.promise(() => effectRuntime.context()).pipe(
+            Effect.tap((ctx) =>
+              Effect.sync(() => {
+                cachedContext = ctx
+              }),
+            ),
+          ),
+        ),
+      )
+    : Effect.succeed(Context.empty())
 
   return {
     onRequest: (request, reply, done) => {
-      const incomingTrace = request.headers['x-trace-id']
-      const trimmedTrace = typeof incomingTrace === 'string' ? incomingTrace.trim() : ''
-      const traceId = SAFE_TRACE_ID_PATTERN.test(trimmedTrace) ? trimmedTrace : randomUUID()
+      const traceId = resolveTraceId(request)
       reply.header('X-Trace-Id', traceId)
 
-      const start = (ctx: Context.Context<never>, clock: Clock.Clock): void => {
-        const collector = createWideEventCollector({
-          kind: 'http',
-          traceId,
-          startedAtMs: clock.currentTimeMillisUnsafe(),
-          startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
-          method: request.method,
-          path: sanitizeRequestPath(request.url),
-        })
-        requestEvents.set(request, {
-          collector,
-          emitted: false,
-          emit: () => {
-            const payload = collector.finalize(
-              clock.currentTimeMillisUnsafe(),
-              clock.monotonicTimeNanosUnsafe(),
-            )
-            if (sink.emitSync) {
-              sink.emitSync(payload)
-              return undefined
-            }
-            return Effect.runPromiseWith(ctx)(sink.emit(payload))
-          },
-        })
-      }
-
-      if (cachedContext && cachedClock) {
-        try {
-          start(cachedContext, cachedClock)
-        } catch (err: unknown) {
-          done(toError(err))
-          return
-        }
-        done()
+      if (cachedContext) {
+        const ctx = cachedContext
+        runSyncHook(() => {
+          attachRequestEvent(request, traceId, ctx, sink)
+          done()
+        }, done)
         return
       }
-      void finishAsyncHook(async () => {
-        const ctx = await resolveContextOnce()
-        start(ctx, Context.get(ctx, Clock.Clock))
-      }, done)
+
+      runHookEffect(
+        resolveContextOnce.pipe(
+          Effect.flatMap((ctx) =>
+            Effect.sync(() => {
+              attachRequestEvent(request, traceId, ctx, sink)
+            }),
+          ),
+        ),
+        done,
+      )
     },
 
     onResponse: (request, reply, done) => {
-      try {
+      runSyncHook(() => {
         const pending = emitWideEventOnce(request, reply.statusCode)
         if (pending) {
-          void finishAsyncHook(() => pending, done)
+          runHookEffect(
+            Effect.promise(() => pending),
+            done,
+          )
           return
         }
-      } catch (err: unknown) {
-        done(toError(err))
-        return
-      }
-      done()
+        done()
+      }, done)
     },
 
     get: (request) => requestEvents.get(request)?.collector,

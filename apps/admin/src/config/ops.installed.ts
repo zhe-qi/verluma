@@ -47,7 +47,7 @@ export { OpsMonitorRouteFallback } from '@/features/system/ops-monitor/route-fal
 
 export function useOpsStats(range: DashboardRange, enabled: boolean) {
   return useQuery({
-    ...orpc.dashboard.opsStats.queryOptions({ input: { range } }),
+    ...orpc.ops.dashboardStats.queryOptions({ input: { range } }),
     enabled,
     placeholderData: keepPreviousData,
   })

@@ -352,7 +352,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
-    if (path === 'dashboard/opsStats') {
+    if (path === 'ops/dashboardStats') {
       await ok(dashboardOps)
       return
     }

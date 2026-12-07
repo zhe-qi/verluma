@@ -1,6 +1,6 @@
-import { handlerGen } from '@orpc/effect'
 import { implement } from '@orpc/server'
 
+import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 

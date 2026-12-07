@@ -1,0 +1,356 @@
+import { type ChildProcess, fork } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer, type RequestListener } from 'node:http'
+import { resolve } from 'node:path'
+import process from 'node:process'
+
+import { Deferred, Effect, Exit, Queue, Ref, Scope } from 'effect'
+
+import { publishDevApi } from '../../../scripts/dev/api-endpoint.ts'
+import type * as serverModule from '../src/composition/server.ts'
+import type * as envModule from '../src/infra/env.ts'
+import { resolveWorkspacePath } from '../src/shared/workspace-path.ts'
+import type * as captchaStubModule from '../src/testing/stubs/captcha.stub.ts'
+import type * as hatchetStubModule from '../src/testing/stubs/hatchet.stub.ts'
+import type * as devAppModule from './dev-app.ts'
+import { listenDevApi, localDevUrl } from './dev-listener.ts'
+
+const restart = 'restart'
+const stop = 'stop'
+const serveFlag = '--serve'
+const envFile = resolveWorkspacePath('.env')
+
+const runChild = Effect.fnUntraced(function* (activeChildRef: Ref.Ref<ChildProcess | undefined>) {
+  const child = fork(import.meta.filename, [serveFlag], {
+    execArgv: [...process.execArgv, `--env-file-if-exists=${envFile}`],
+  })
+  let reload = false
+  const onMessage = (message: unknown) => {
+    if (message === restart) {
+      reload = true
+    }
+  }
+  child.on('message', onMessage)
+  yield* Ref.set(activeChildRef, child)
+  const [code, signal] = yield* Effect.ensuring(
+    Effect.promise(() => once(child, 'exit') as Promise<[number | null, NodeJS.Signals | null]>),
+    Effect.sync(() => {
+      child.off('message', onMessage)
+    }),
+  )
+  return { code, signal, reload } as const
+})
+
+const supervise = Effect.scoped(
+  Effect.gen(function* () {
+    const stoppingRef = yield* Ref.make(false)
+    const activeChildRef = yield* Ref.make<ChildProcess | undefined>(undefined)
+
+    const shutdown = () => {
+      Effect.runSync(
+        Effect.gen(function* () {
+          yield* Ref.set(stoppingRef, true)
+          const child = yield* Ref.get(activeChildRef)
+          if (child?.connected) {
+            child.send(stop, () => {})
+          }
+        }),
+      )
+    }
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.on('SIGINT', shutdown)
+        process.on('SIGTERM', shutdown)
+      }),
+      () =>
+        Effect.sync(() => {
+          process.off('SIGINT', shutdown)
+          process.off('SIGTERM', shutdown)
+        }),
+    )
+
+    // 同一个端口只允许一个 API 子进程持有。
+    const loop = (): Effect.Effect<number> =>
+      Effect.gen(function* () {
+        const { code, signal, reload } = yield* runChild(activeChildRef)
+        const stopping = yield* Ref.get(stoppingRef)
+        if (!reload || stopping) {
+          return code ?? (signal === 'SIGINT' ? 130 : 1)
+        }
+        return yield* loop()
+      })
+
+    return yield* loop()
+  }),
+)
+
+const serve = Effect.scoped(
+  Effect.gen(function* () {
+    process.env.HATCHET_CLIENT_LOG_LEVEL ??= 'WARN'
+    const session = process.env.VERLUMA_DEV_SESSION
+
+    const [
+      { createServer: createViteServer, isRunnableDevEnvironment },
+      { verlumaRegistryPlugin },
+    ] = yield* Effect.all(
+      [
+        Effect.promise(() => import('vite')),
+        Effect.promise(() => import('@verluma/registry-plugin/vite')),
+      ],
+      { concurrency: 2 },
+    )
+
+    const vite = yield* Effect.acquireRelease(
+      Effect.promise(() =>
+        createViteServer({
+          root: resolve(import.meta.dirname, '..'),
+          configFile: false,
+          envDir: false,
+          appType: 'custom',
+          plugins: [verlumaRegistryPlugin({ rootDir: resolve(import.meta.dirname, '../../..') })],
+          // 数据库注释包的 CLI 通过文件路径加载模块，交给 Node 解析。
+          ssr: { external: ['@verluma/db-comments'] },
+          server: { middlewareMode: true, ws: false },
+        }),
+      ),
+      (server) =>
+        Effect.tryPromise({ try: () => server.close(), catch: () => undefined }).pipe(
+          Effect.ignore,
+        ),
+    )
+
+    const stoppingRef = yield* Ref.make(false)
+    const shutdown = () => {
+      Effect.runSync(Ref.set(stoppingRef, true))
+      process.emit('SIGTERM', 'SIGTERM')
+    }
+    const onMessage = (message: unknown) => {
+      if (message === stop) {
+        shutdown()
+      }
+    }
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.on('message', onMessage)
+        process.on('disconnect', shutdown)
+      }),
+      () =>
+        Effect.sync(() => {
+          process.off('disconnect', shutdown)
+          process.off('message', onMessage)
+          if (process.connected) {
+            process.disconnect?.()
+          }
+        }),
+    )
+
+    const environment = vite.environments.ssr
+    if (!isRunnableDevEnvironment(environment)) {
+      return yield* Effect.fail(new Error('Vite SSR 环境无法运行 API 模块'))
+    }
+
+    const { runner } = environment
+    const requestRestart = () => {
+      if (Effect.runSync(Ref.get(stoppingRef))) {
+        return
+      }
+      vite.config.logger.info('[API] 运行时文件已更新，正在重启')
+      process.send?.(restart, () => {})
+      shutdown()
+    }
+    vite.watcher.add(envFile)
+    vite.watcher.on('all', (_, file) => {
+      if (resolve(file) === envFile) {
+        requestRestart()
+      }
+    })
+
+    const [{ runServer }, { parseEnv }, { createDevApp, watchDevApp }] = yield* Effect.all(
+      [
+        Effect.promise(() => runner.import<typeof serverModule>('/src/composition/server.ts')),
+        Effect.promise(() => runner.import<typeof envModule>('/src/infra/env.ts')),
+        Effect.promise(() => runner.import<typeof devAppModule>('/dev/dev-app.ts')),
+      ],
+      { concurrency: 3 },
+    )
+    if (yield* Ref.get(stoppingRef)) {
+      return
+    }
+
+    let latestApp = createDevApp
+    const updateQueue = yield* Queue.unbounded<typeof createDevApp>()
+    watchDevApp((createApp) => {
+      latestApp = createApp
+      Queue.offerUnsafe(updateQueue, createApp)
+    }, requestRestart)
+
+    const env = parseEnv()
+    if (session && env.APP_ROLE === 'worker') {
+      return yield* Effect.fail(
+        new Error('同时启动 API 和管理台需要设置 APP_ROLE=all 或 APP_ROLE=api'),
+      )
+    }
+
+    let routeRequest: RequestListener = (_req, res) => {
+      res.writeHead(503).end()
+    }
+    let activateHttp: (() => void) | undefined
+    const createListener = () =>
+      createServer({ requestTimeout: 30_000 }, (req, res) => routeRequest(req, res)).setTimeout(
+        60_000,
+      )
+    const listener = createListener()
+    const loopback = createListener()
+
+    const httpScope = yield* Effect.acquireRelease(Scope.make('sequential'), (scope, exit) =>
+      Scope.close(scope, exit).pipe(Effect.ignore),
+    )
+
+    const endpoint =
+      env.APP_ROLE === 'worker'
+        ? undefined
+        : yield* listenDevApi(listener, loopback, env.APP_HOST, env.APP_PORT).pipe(
+            Scope.provide(httpScope),
+          )
+    if (endpoint && endpoint.port !== env.APP_PORT) {
+      vite.config.logger.info(`[API] 端口 ${env.APP_PORT} 已占用，使用 ${endpoint.origin}`)
+      process.env.APP_PORT = String(endpoint.port)
+      for (const key of ['APP_PUBLIC_URL', 'BETTER_AUTH_URL'] as const) {
+        process.env[key] = localDevUrl(env[key], env.APP_PORT, endpoint.port, env.APP_HOST)
+      }
+    }
+
+    const [hatchetLayer, captchaLayer] = yield* Effect.all(
+      [
+        env.HATCHET_PROVIDER === 'stub'
+          ? Effect.promise(() =>
+              runner.import<typeof hatchetStubModule>('/src/testing/stubs/hatchet.stub.ts'),
+            ).pipe(Effect.map((m) => m.hatchetLayerStub()))
+          : Effect.succeed(undefined),
+        env.CAPTCHA_PROVIDER === 'stub'
+          ? Effect.promise(() =>
+              runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts'),
+            ).pipe(Effect.map((m) => m.captchaLayerStub()))
+          : Effect.succeed(undefined),
+      ],
+      { concurrency: 2 },
+    )
+    const devLayerOptions = {
+      ...(hatchetLayer ? { hatchetLayer } : {}),
+      ...(captchaLayer ? { captchaLayer } : {}),
+    }
+
+    yield* Effect.promise(() =>
+      runServer(
+        (options) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const openApp = Effect.fnUntraced(function* (createApp: typeof createDevApp) {
+                const app = yield* Effect.promise(() => createApp(options))
+                let requests = 0
+                const drained = yield* Deferred.make<void>()
+                const route: RequestListener = (request, response) => {
+                  requests++
+                  response.once('close', () => {
+                    requests--
+                    if (requests === 0) {
+                      Deferred.doneUnsafe(drained, Exit.void)
+                    }
+                  })
+                  app.routing(request, response)
+                }
+                const close = Effect.gen(function* () {
+                  if (requests > 0) {
+                    yield* Deferred.await(drained)
+                  }
+                  yield* Effect.promise(() => app.close())
+                })
+                return { route, close } as const
+              })
+
+              const initialApp = latestApp
+              let current = yield* openApp(initialApp)
+              yield* Scope.provide(httpScope)(
+                Effect.addFinalizer(() => current.close.pipe(Effect.ignore)),
+              )
+
+              activateHttp = () => {
+                routeRequest = (req, res) => current.route(req, res)
+              }
+
+              if (endpoint) {
+                // 先撤下代理地址，再关闭监听器，避免停机期间凭证被转发给接手端口的程序。
+                const unpublish = yield* Effect.promise(() =>
+                  publishDevApi(endpoint.origin, session),
+                )
+                yield* Scope.provide(httpScope)(
+                  Effect.addFinalizer(() =>
+                    Effect.tryPromise({ try: () => unpublish(), catch: () => undefined }).pipe(
+                      Effect.ignore,
+                    ),
+                  ),
+                )
+              }
+
+              const report = (error: unknown) => {
+                vite.config.logger.error(
+                  `[API] 热更新失败：${error instanceof Error ? error.message : String(error)}`,
+                )
+              }
+
+              yield* Effect.forever(
+                Effect.gen(function* () {
+                  const createApp = yield* Queue.take(updateQueue)
+                  if (yield* Ref.get(stoppingRef)) {
+                    return
+                  }
+                  const next = yield* openApp(createApp)
+                  const previous = current
+                  current = next
+                  yield* previous.close.pipe(
+                    Effect.catch((error) => Effect.sync(() => report(error))),
+                    Effect.forkIn(httpScope),
+                  )
+                  vite.config.logger.info('[API] 热更新完成')
+                }).pipe(Effect.catch((error) => Effect.sync(() => report(error)))),
+              ).pipe(Effect.forkIn(httpScope))
+
+              if (initialApp !== latestApp) {
+                yield* Queue.offer(updateQueue, latestApp)
+              }
+
+              return () => {
+                Effect.runSync(Ref.set(stoppingRef, true))
+                return Effect.runPromise(Scope.close(httpScope, Exit.void))
+              }
+            }),
+          ),
+        {
+          drainDelayMs: 0,
+          layerOptions: devLayerOptions,
+          onStage: (stage) => {
+            // 等运行时和内嵌 Worker 完成启动，再让请求进入 Fastify。
+            if (stage === 'started') {
+              activateHttp?.()
+            }
+          },
+        },
+      ),
+    )
+  }),
+)
+
+const runSupervise = supervise.pipe(
+  Effect.tap((code) =>
+    Effect.sync(() => {
+      process.exitCode = code
+    }),
+  ),
+  Effect.asVoid,
+)
+
+const main = Effect.suspend(() => (process.argv[2] === serveFlag ? serve : runSupervise))
+
+await Effect.runPromise(main)

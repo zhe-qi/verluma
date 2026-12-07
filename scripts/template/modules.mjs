@@ -20,8 +20,6 @@ const extras = {
   ],
   imports: [],
   ops: [
-    'libs/contract/src/extensions/dashboard-ops.installed.ts',
-    'apps/api/src/composition/dashboard-ops.installed.ts',
     'apps/admin/src/features/system/{ops-monitor,webhooks}/**',
     'apps/admin/src/routes/_authenticated/system/{ops-monitor,webhooks}.tsx',
   ],

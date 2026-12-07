@@ -4,6 +4,11 @@ import { z } from 'zod'
 
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import {
+  aiKeywordSchema,
+  aiOptionalRecordIdSchema,
+  aiPaginationShape,
+  aiRecordIdSchema,
+  aiRecordStatusSchema,
   defineReadTool,
   defineWriteTool,
   aiTargetChangedError,
@@ -21,7 +26,6 @@ import {
   RecordStatusSchema,
   UpdateUserInputSchema,
   UserIdInputSchema,
-  UuidSchema,
   type Permission,
 } from '@verluma/contract'
 
@@ -33,14 +37,6 @@ import {
   updateUser,
 } from './service.ts'
 
-const pagination = {
-  page: z.int().min(1).default(1).describe('页码，默认 1'),
-  pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
-}
-const keyword = z.string().trim().max(100).optional().describe('搜索关键词')
-const status = RecordStatusSchema.optional().describe('启用或停用状态')
-const id = UuidSchema.describe('记录 ID')
-const optionalId = id.optional()
 const semanticName = z.string().trim().min(1).max(100).optional()
 const statusActionLabel = '启用或停用单个用户'
 const proposalSpec = {
@@ -50,12 +46,19 @@ const proposalSpec = {
 
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/system/users', title: '用户管理', permission: 'user:read' }],
+    pages: [
+      {
+        pathname: '/system/users',
+        title: '用户管理',
+        permission: 'user:read',
+        search: ['keyword', 'status'],
+      },
+    ],
     readTools: [
       defineReadTool({
         name: 'getUserDetail',
         description: '按 ID 查询单个用户及已分配角色。仅在需要列表未提供的详情时使用。',
-        shape: { id },
+        shape: { id: aiRecordIdSchema },
         required: 'user:read',
         modelFields: [
           'id',
@@ -76,18 +79,18 @@ export function createAiCapabilities(): AiCapabilityContribution {
         description:
           '分页查询用户。「其他部门」未指定参照时用 excludeDepartmentId=current，无需先查部门树或页面。指定部门可用名称或 ID，角色可用编码或名称。返回 department_required 时询问要排除哪个部门。总数为 0 时说明当前权限范围内没有符合条件的用户。查前 N 条设 pageSize=N（最多 50），姓名和用户名由卡片展示，无需查详情。',
         shape: {
-          ...pagination,
-          keyword,
-          departmentId: optionalId.describe('部门 ID'),
+          ...aiPaginationShape,
+          keyword: aiKeywordSchema,
+          departmentId: aiOptionalRecordIdSchema.describe('部门 ID'),
           departmentName: semanticName,
           excludeDepartmentName: semanticName,
           roleCode: z.string().trim().min(1).max(64).optional(),
           roleName: semanticName,
           excludeDepartmentId: z
-            .union([id, z.literal('current')])
+            .union([aiRecordIdSchema, z.literal('current')])
             .optional()
             .describe('排除的部门 ID，current 表示当前登录人的部门'),
-          status,
+          status: aiRecordStatusSchema,
         },
         required: 'user:read',
         modelFields: [

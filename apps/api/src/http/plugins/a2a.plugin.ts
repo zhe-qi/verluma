@@ -1,5 +1,4 @@
 import { ORPCError } from '@orpc/client'
-import { handlerGen } from '@orpc/effect'
 import { createRouterClient, implement } from '@orpc/server'
 import { type Context } from 'effect'
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
@@ -8,7 +7,7 @@ import { z } from 'zod'
 import { adminRouter as exportsAdminRouter } from '#features/exports/router'
 import { createExportJob, getA2aExportJob, listA2aExportJobs } from '#features/exports/service'
 import { appError } from '#shared/errors'
-import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor } from '#shared/orpc'
+import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor, handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import {
   ExportDownloadOutputSchema,

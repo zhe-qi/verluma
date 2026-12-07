@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
+import {
+  aiKeywordSchema,
+  aiPaginationShape,
+  defineReadTool,
+  type AiCapabilityContribution,
+} from '#shared/ai-capability-types'
 import { ListWebhookEventsInputSchema } from '@verluma/contract'
 
 import { getCacheOverview, getRuntimeStatus, listWebhookEvents } from './service.ts'
@@ -9,20 +14,24 @@ export function createAiCapabilities(): AiCapabilityContribution {
   return {
     pages: [
       { pathname: '/system/ops-monitor', title: '运行与缓存监控', permission: 'ops:read' },
-      { pathname: '/system/webhooks', title: 'Webhook 回调', permission: 'ops:read' },
+      {
+        pathname: '/system/webhooks',
+        title: 'Webhook 回调',
+        permission: 'ops:read',
+        search: ['keyword'],
+      },
     ],
     readTools: [
       defineReadTool({
         name: 'queryOpsStatus',
         description: '查询运行态、缓存概览或 Webhook 事件',
         shape: {
-          page: z.int().min(1).default(1).describe('页码，默认 1'),
-          pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
+          ...aiPaginationShape,
           kind: z
             .enum(['runtime', 'cache', 'webhooks'])
             .default('runtime')
             .describe('运维查询类型'),
-          keyword: z.string().trim().max(100).optional().describe('搜索关键词'),
+          keyword: aiKeywordSchema,
         },
         required: 'ops:read',
         modelFields: [

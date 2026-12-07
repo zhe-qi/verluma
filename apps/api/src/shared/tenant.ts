@@ -1,5 +1,4 @@
 import { type JsonObject } from '@hatchet-dev/typescript-sdk/v1'
-import { middlewareGen, type MiddlewareGenOptions } from '@orpc/effect'
 import { Context, Effect, Option } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -12,7 +11,7 @@ import { UuidSchema } from '@verluma/contract/primitives'
 import { CurrentWideEvent } from '@verluma/runtime'
 
 import { appError, type AppError } from './errors.ts'
-import { type OrpcHandlerContext } from './orpc.ts'
+import { middlewareGen, type MiddlewareGenOptions, type OrpcHandlerContext } from './orpc.ts'
 
 /** 经请求或任务入口确认的租户身份。 */
 export interface TenantContext {

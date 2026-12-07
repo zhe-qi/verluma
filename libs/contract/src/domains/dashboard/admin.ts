@@ -1,9 +1,7 @@
 import { adminProcedure, contractRoute } from '#core/meta'
 
-import { dashboardOpsContract } from '../../extensions/dashboard-ops.gen.ts'
 import {
   DashboardAuditStatsOutputSchema,
-  DashboardOpsStatsOutputSchema,
   DashboardOverviewInputSchema,
   DashboardOverviewOutputSchema,
 } from './schema.ts'
@@ -31,5 +29,4 @@ export const contract = {
     )
     .input(DashboardOverviewInputSchema)
     .output(DashboardAuditStatsOutputSchema),
-  ...dashboardOpsContract(DashboardOverviewInputSchema, DashboardOpsStatsOutputSchema),
 }

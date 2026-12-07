@@ -14,6 +14,7 @@ const domainsOutput = 'libs/contract/src/domains.gen.ts'
 const routersOutput = 'apps/api/src/composition/routers.gen.ts'
 const tasksOutput = 'apps/api/src/composition/tasks.gen.ts'
 const aiCapabilitiesOutput = 'apps/api/src/composition/ai-capabilities.gen.ts'
+const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
 const outputPaths = [
   domainsOutput,
   routersOutput,
@@ -29,10 +30,9 @@ const outputPaths = [
   'apps/admin/src/config/departments.gen.ts',
   'apps/admin/src/config/exports.gen.ts',
   'apps/admin/src/config/ops.gen.ts',
-  'libs/contract/src/extensions/dashboard-ops.gen.ts',
-  'apps/api/src/composition/dashboard-ops.gen.ts',
   'libs/contract/src/extensions/export-audit.gen.ts',
 ]
+const outputPathsWithAi = [...outputPaths.slice(0, 4), aiNavigationOutput, ...outputPaths.slice(4)]
 const scopeSource = [
   'export const SCOPE_DEFINITIONS = {',
   "  admin: { label: '管理端' },",
@@ -93,9 +93,9 @@ describe('注册表同步', () => {
 
     await expect(syncRegistries({ rootDir })).resolves.toEqual({
       ok: true,
-      changedFiles: outputPaths,
+      changedFiles: outputPathsWithAi,
       driftedFiles: [],
-      files: outputPaths,
+      files: outputPathsWithAi,
     })
     const [domains, routers, tasks, aiCapabilities] = await Promise.all([
       read(domainsOutput),
@@ -325,7 +325,7 @@ describe('注册表同步', () => {
     await syncRegistries({ rootDir })
     const original = await read(aiCapabilitiesOutput)
     await rm(join(rootDir, aiCapabilitiesOutput))
-    const drift = { ok: false, driftedFiles: [aiCapabilitiesOutput], files: outputPaths }
+    const drift = { ok: false, driftedFiles: [aiCapabilitiesOutput], files: outputPathsWithAi }
 
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual(drift)
     await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -343,6 +343,39 @@ describe('注册表同步', () => {
     await expect(read(aiCapabilitiesOutput)).resolves.toContain(
       '  return [create_auditLogs_aiCapabilities()] as const',
     )
+  })
+
+  it('从各切片 ai.ts 的 pages 派生前端 navigation.gen.ts', async () => {
+    await Promise.all([
+      addFile(featuresPath + '/ai/service.ts'),
+      addFile(
+        featuresPath + '/users/ai.ts',
+        [
+          'export function createAiCapabilities() {',
+          '  return {',
+          "    pages: [{ pathname: '/system/users', title: '用户管理', permission: 'user:read', search: ['keyword', 'status'] }],",
+          '  }',
+          '}',
+        ].join('\n'),
+      ),
+      addFile(
+        featuresPath + '/dashboard/ai.ts',
+        [
+          'export function createAiCapabilities() {',
+          '  return {',
+          "    pages: [{ pathname: '/', title: '概览看板', permission: 'ai:use' }],",
+          '  }',
+          '}',
+        ].join('\n'),
+      ),
+    ])
+
+    await syncRegistries({ rootDir })
+    const nav = await read(aiNavigationOutput)
+    expect(nav).toContain("'/': 'ai:use'")
+    expect(nav).toContain("'/system/users': 'user:read'")
+    expect(nav).toContain('AI_KEYWORD_SEARCH_PATHNAMES')
+    expect(nav).toContain('AI_STATUS_SEARCH_PATHNAMES')
   })
 
   it('忽略功能根目录的测试文件及以下划线开头的目录', async () => {

@@ -1,6 +1,23 @@
 import { COMMON_ERROR_STATUSES, ORPCError, type AnyORPCError } from '@orpc/client'
-import { type WithEffectContext } from '@orpc/effect'
-import { ValidationError, type ProcedureClientInterceptor } from '@orpc/server'
+import {
+  handlerGen as orpcHandlerGen,
+  middlewareGen as orpcMiddlewareGen,
+  type InferEffectServices,
+  type MiddlewareGenOptions,
+  type WithEffectContext,
+} from '@orpc/effect'
+import {
+  ValidationError,
+  type Context as OrpcContext,
+  type ErrorMap,
+  type Middleware,
+  type MiddlewareDone,
+  type MiddlewareResult,
+  type ORPCErrorConstructorMap,
+  type ProcedureClientInterceptor,
+  type ProcedureHandler,
+  type ProcedureHandlerOptions,
+} from '@orpc/server'
 import { Cause, Context, Effect, Exit, Option } from 'effect'
 
 import { AuthzService } from '#infra/authz.layer'
@@ -59,6 +76,107 @@ export interface OrpcHandlerContext<Services = never> extends WithEffectContext<
    * 与 Cedar RBAC 守卫在同一次 Effect Fiber 内连续求值；`public` / 404 / 413 / 缺凭证头请求全程零开销。
    */
   readonly resolveIdentity?: () => Effect.Effect<ResolvedIdentity, AppError>
+}
+
+export type { MiddlewareGenOptions }
+
+/**
+ * Verluma 过程处理器可 yield 的 Effect 约束：除契约声明的 `ORPCError` 外，允许直接 yield `AppError`，
+ * 由 `createOrpcEffectContextFromBase` 注入的 `'effect/wrap'`（`wrapEffectWithWideEvent`）统一翻译为 `ORPCError`。
+ */
+export type AppHandlerGenYield<
+  TCurrentContext extends OrpcContext,
+  // oxlint-disable-next-line typescript/no-explicit-any
+  TErrorConstructorMap extends ORPCErrorConstructorMap<any>,
+> = Effect.Effect<
+  unknown,
+  AppError | ReturnType<TErrorConstructorMap[keyof TErrorConstructorMap]>,
+  InferEffectServices<TCurrentContext>
+>
+
+export interface AppHandlerGen<
+  TCurrentContext extends OrpcContext,
+  TInput,
+  TReturn,
+  // oxlint-disable-next-line typescript/no-explicit-any
+  TErrorConstructorMap extends ORPCErrorConstructorMap<any>,
+  TYield extends AppHandlerGenYield<TCurrentContext, TErrorConstructorMap>,
+> {
+  (
+    opts: ProcedureHandlerOptions<TCurrentContext, TInput, TErrorConstructorMap>,
+    input: TInput,
+  ): Generator<TYield, TReturn, never>
+}
+
+/**
+ * 对 `@orpc/effect` `handlerGen` 的项目级薄封装：
+ * `@orpc/effect` 2.0.0-beta.55 起收紧了 `HandlerGenYield` 只允许 `ORPCError`，
+ * 而 Verluma 通过 `'effect/wrap'` 在执行边界统一将 `AppError` 转为 `ORPCError`。
+ */
+export function handlerGen<
+  TCurrentContext extends OrpcContext,
+  TInput = unknown,
+  TReturn = unknown,
+  // oxlint-disable-next-line typescript/no-explicit-any
+  TErrorConstructorMap extends ORPCErrorConstructorMap<any> = ORPCErrorConstructorMap<{}>,
+  TYield extends AppHandlerGenYield<TCurrentContext, TErrorConstructorMap> = AppHandlerGenYield<
+    TCurrentContext,
+    TErrorConstructorMap
+  >,
+>(
+  handler: AppHandlerGen<TCurrentContext, TInput, TReturn, TErrorConstructorMap, TYield>,
+): ProcedureHandler<TCurrentContext, TInput, TReturn, TErrorConstructorMap> {
+  return orpcHandlerGen(handler as never)
+}
+
+/**
+ * Verluma 中间件可 yield 的 Effect 约束：允许 yield `AppError` 或 `ORPCError`，
+ * 由 `'effect/wrap'` 在执行边界统一翻译并记录宽事件。
+ */
+export type AppMiddlewareGenYield<TInContext extends OrpcContext> = Effect.Effect<
+  unknown,
+  AppError | AnyORPCError,
+  InferEffectServices<TInContext>
+>
+
+export interface AppMiddlewareGen<
+  TInContext extends OrpcContext,
+  TOutContext extends OrpcContext,
+  TInput,
+  TOutput,
+  // oxlint-disable-next-line typescript/no-explicit-any
+  TErrorConstructorMap extends ORPCErrorConstructorMap<any>,
+  TYield extends AppMiddlewareGenYield<TInContext>,
+> {
+  (
+    opts: MiddlewareGenOptions<TInContext, TOutput, TErrorConstructorMap>,
+    input: TInput,
+    done: MiddlewareDone<TOutput>,
+  ): Generator<TYield, MiddlewareResult<TOutContext, TOutput>, never>
+}
+
+/**
+ * 对 `@orpc/effect` `middlewareGen` 的项目级薄封装，允许中间件直接 yield `AppError`。
+ */
+export function middlewareGen<
+  TInContext extends OrpcContext,
+  TOutContext extends OrpcContext = object,
+  TInput = unknown,
+  // oxlint-disable-next-line typescript/no-explicit-any
+  TOutput = any,
+  TErrorMap extends ErrorMap = {},
+  TYield extends AppMiddlewareGenYield<TInContext> = AppMiddlewareGenYield<TInContext>,
+>(
+  middleware: AppMiddlewareGen<
+    TInContext,
+    TOutContext,
+    TInput,
+    TOutput,
+    ORPCErrorConstructorMap<TErrorMap>,
+    TYield
+  >,
+): Middleware<TInContext, TOutContext, TInput, TOutput, TErrorMap> {
+  return orpcMiddlewareGen(middleware as never)
 }
 
 function mapValidationIssues(error: ValidationError): ErrorIssue[] {

@@ -30,8 +30,6 @@ const moduleBindings = [
   { module: 'departments', path: 'apps/admin/src/config/departments' },
   { module: 'exports', path: 'apps/admin/src/config/exports' },
   { module: 'ops', path: 'apps/admin/src/config/ops' },
-  { module: 'ops', path: 'libs/contract/src/extensions/dashboard-ops' },
-  { module: 'ops', path: 'apps/api/src/composition/dashboard-ops' },
   { module: 'exports', path: 'libs/contract/src/extensions/export-audit' },
 ] as const
 
@@ -49,6 +47,7 @@ export const registryOutputPaths = [
   ...moduleBindings.map(({ path }) => `${path}.gen.ts`),
 ] as const
 
+const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
 const codegenOptions = { singleQuotes: true }
 const segmentPattern = /^[a-z][a-z0-9-]*$/
@@ -518,6 +517,139 @@ function generateAiCapabilities(features: readonly Slice[]): string {
   )
 }
 
+interface ParsedAiPage {
+  readonly pathname: string
+  readonly permission: string
+  readonly search: readonly ('keyword' | 'status')[]
+}
+
+function findCreateAiCapabilitiesReturn(
+  file: ts.SourceFile,
+): ts.ObjectLiteralExpression | undefined {
+  for (const stmt of file.statements) {
+    const isExportedFn =
+      ts.isFunctionDeclaration(stmt) &&
+      stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) &&
+      stmt.name?.text === 'createAiCapabilities'
+    if (isExportedFn && stmt.body) {
+      const ret = stmt.body.statements.find(ts.isReturnStatement)
+      const expr = ret?.expression && ts.skipOuterExpressions(ret.expression)
+      return expr && ts.isObjectLiteralExpression(expr) ? expr : undefined
+    }
+  }
+  const exported = exportedConstants(file).find(
+    (d) => ts.isIdentifier(d.name) && d.name.text === 'createAiCapabilities',
+  )
+  const init = exported?.initializer && ts.skipOuterExpressions(exported.initializer)
+  if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
+    const expr = ts.isBlock(init.body)
+      ? init.body.statements.find(ts.isReturnStatement)?.expression
+      : init.body
+    const obj = expr && ts.skipOuterExpressions(expr)
+    return obj && ts.isObjectLiteralExpression(obj) ? obj : undefined
+  }
+  return undefined
+}
+
+function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
+  const obj = findCreateAiCapabilitiesReturn(file)
+  if (!obj) {
+    return []
+  }
+  const pagesExpr = literalProperties(file, obj).get('pages')
+  const pagesArray = pagesExpr && ts.skipOuterExpressions(pagesExpr)
+  if (!pagesArray) {
+    return []
+  }
+  if (!ts.isArrayLiteralExpression(pagesArray)) {
+    throw new RegistryValidationError([`${path}：pages 须为数组字面量。`])
+  }
+  return pagesArray.elements.map((element) => {
+    const item = ts.skipOuterExpressions(element)
+    if (!ts.isObjectLiteralExpression(item)) {
+      throw new RegistryValidationError([`${path}：pages 元素须为对象字面量。`])
+    }
+    const props = literalProperties(file, item)
+    const pathnameExpr = props.get('pathname')
+    const permissionExpr = props.get('permission')
+    const pathnameNode = pathnameExpr && ts.skipOuterExpressions(pathnameExpr)
+    const permissionNode = permissionExpr && ts.skipOuterExpressions(permissionExpr)
+    if (
+      !pathnameNode ||
+      !ts.isStringLiteral(pathnameNode) ||
+      !permissionNode ||
+      !ts.isStringLiteral(permissionNode)
+    ) {
+      throw new RegistryValidationError([
+        `${path}：pages 条目的 pathname 和 permission 须为字符串字面量。`,
+      ])
+    }
+    const searchExpr = props.get('search')
+    const searchNode = searchExpr && ts.skipOuterExpressions(searchExpr)
+    const search: ('keyword' | 'status')[] = []
+    if (searchNode) {
+      if (!ts.isArrayLiteralExpression(searchNode)) {
+        throw new RegistryValidationError([`${path}：pages.search 须为字符串字面量数组。`])
+      }
+      for (const el of searchNode.elements) {
+        const s = ts.skipOuterExpressions(el)
+        if (!ts.isStringLiteral(s) || (s.text !== 'keyword' && s.text !== 'status')) {
+          throw new RegistryValidationError([
+            `${path}：pages.search 只支持 'keyword' 或 'status'。`,
+          ])
+        }
+        search.push(s.text)
+      }
+    }
+    return {
+      pathname: pathnameNode.text,
+      permission: permissionNode.text,
+      search,
+    }
+  })
+}
+
+function generateAiNavigation(
+  features: readonly Slice[],
+  declarations: ReadonlyMap<string, ts.SourceFile>,
+): string {
+  const byPath = new Map<string, ParsedAiPage>()
+  for (const feature of features) {
+    if (!feature.files.has('ai.ts')) {
+      continue
+    }
+    const filePath = `${registrySourcePaths.features}/${feature.relPath}/ai.ts`
+    const file = declarations.get(filePath)
+    if (!file) {
+      continue
+    }
+    for (const page of parseAiPages(file, filePath)) {
+      if (byPath.has(page.pathname)) {
+        throw new RegistryValidationError([`${filePath}：AI 页面路径重复注册：${page.pathname}`])
+      }
+      byPath.set(page.pathname, page)
+    }
+  }
+  const pages = [...byPath.values()].sort((a, b) => compareAscii(a.pathname, b.pathname))
+  const pathnames = pages.map((p) => JSON.stringify(p.pathname))
+  const permissionEntries: [string, string][] = pages.map((p) => [
+    p.pathname,
+    JSON.stringify(p.permission),
+  ])
+  const keywordPaths = pages
+    .filter((p) => p.search.includes('keyword'))
+    .map((p) => JSON.stringify(p.pathname))
+  const statusPaths = pages
+    .filter((p) => p.search.includes('status'))
+    .map((p) => JSON.stringify(p.pathname))
+  return renderFile([
+    `export const AI_PAGE_PATHNAMES = ${genArrayFromRaw(pathnames)} as const`,
+    `export const AI_PAGE_PERMISSIONS = ${genObjectFromRawEntries(permissionEntries)} as const`,
+    `export const AI_KEYWORD_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(keywordPaths)})`,
+    `export const AI_STATUS_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(statusPaths)})`,
+  ])
+}
+
 function constantObject(file: ts.SourceFile, name: string) {
   const declarations = exportedConstants(file).filter(
     (d) => ts.isIdentifier(d.name) && d.name.text === name,
@@ -859,7 +991,10 @@ async function runSyncRegistries(options: {
   const permissionFiles = domains
     .filter((d) => d.files.has('permissions.ts'))
     .map((d) => `${registrySourcePaths.domains}/${d.relPath}/permissions.ts`)
-  const filesToParse = [...permissionFiles, ...moduleFiles.map((m) => m.path)]
+  const aiFiles = installedFeatures
+    .filter((f) => f.files.has('ai.ts'))
+    .map((f) => `${registrySourcePaths.features}/${f.relPath}/ai.ts`)
+  const filesToParse = [...permissionFiles, ...moduleFiles.map((m) => m.path), ...aiFiles]
   const declarations = filesToParse.length
     ? await readSourceFiles(rootDir, filesToParse, violations)
     : new Map<string, ts.SourceFile>()
@@ -879,16 +1014,18 @@ async function runSyncRegistries(options: {
   )
   const activePaths = new Set(activeFeatures.map((f) => f.relPath))
   const activeDomains = domains.filter((d) => activePaths.has(d.relPath))
+  const aiEnabled = activeFeatures.some((f) => f.relPath === 'ai')
   const registries: RegistryFile[] = [
     { path: registryOutputPaths[0], content: generateDomains(scopes, activeDomains, domains) },
     { path: registryOutputPaths[1], content: generateRouters(scopes, activeDomains) },
     { path: registryOutputPaths[2], content: generateTasks(activeFeatures) },
     {
       path: registryOutputPaths[3],
-      content: generateAiCapabilities(
-        activeFeatures.some((f) => f.relPath === 'ai') ? activeFeatures : [],
-      ),
+      content: generateAiCapabilities(aiEnabled ? activeFeatures : []),
     },
+    ...(aiEnabled
+      ? [{ path: aiNavigationOutput, content: generateAiNavigation(activeFeatures, declarations) }]
+      : []),
     {
       path: registryOutputPaths[4],
       content: renderFile(

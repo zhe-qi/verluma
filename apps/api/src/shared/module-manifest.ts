@@ -4,7 +4,7 @@ import { Context, type Layer, type Effect } from 'effect'
 
 import type { AuditService } from '#infra/audit.layer'
 import type { AuthzService } from '#infra/authz.layer'
-import type { DbService, DrizzleDb, DbServiceShape } from '#infra/db.layer'
+import type { DbService, DrizzleDb } from '#infra/db.layer'
 import type { AppEnv, EnvService } from '#infra/env'
 import type { HatchetService, RegisteredEffectTask } from '#infra/hatchet.layer'
 import type { IdempotencyService } from '#infra/idempotency.layer'
@@ -40,12 +40,22 @@ type ScopeFields = Pick<
 
 /** 归属查询、锁和写入均复用调用方事务。SQL 表达式可直接参与分页与行级过滤。 */
 export interface ScopeStrategy {
-  readonly loadPrincipal: (
-    db: DbServiceShape,
+  readonly principalScopeSql: (
+    userId: SQL,
+    isSuperAdmin: SQL,
+  ) => {
+    readonly subtreeDeptIds: SQL<readonly string[]>
+    readonly customDeptIds: SQL<readonly string[]>
+  }
+  readonly resolvePrincipalScope: (
     membership: { departmentId: string | null; department: { id: string; name: string } | null },
     isSuperAdmin: boolean,
     roles: readonly { id: string; dataScope: DataScopeType }[],
-  ) => Effect.Effect<ScopeFields, AppError>
+    scopeIds: {
+      readonly subtreeDeptIds: readonly string[]
+      readonly customDeptIds: readonly string[]
+    },
+  ) => ScopeFields
   readonly membership: (userId: SQL) => {
     userDepartmentId: SQL<string | null>
     userDepartment: SQL<{ id: string; code: string; name: string } | null>

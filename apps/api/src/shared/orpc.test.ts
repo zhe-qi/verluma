@@ -1,5 +1,4 @@
 import { ORPCError } from '@orpc/client'
-import { handlerGen } from '@orpc/effect'
 import { call, os } from '@orpc/server'
 import { Context, Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
@@ -8,8 +7,8 @@ import { mapPgError } from '#infra/db.layer'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { createWideEventCollector, type WideEventCollector } from '@verluma/runtime'
 
-import { appError } from './errors.ts'
-import { createOrpcEffectContextFromBase } from './orpc.ts'
+import { appError, type AppError } from './errors.ts'
+import { createOrpcEffectContextFromBase, handlerGen } from './orpc.ts'
 import { CurrentActor, type AuthenticatedUser } from './request-context.ts'
 
 const USER: AuthenticatedUser = {
@@ -90,7 +89,7 @@ describe('wrapEffectWithWideEvent 双层包裹', () => {
       })
       const wrapped = new Error(`查询参数：${value}`, { cause: pgError })
       const procedure = createProcedure(function* () {
-        return yield* Effect.fail(mapped ? mapPgError(wrapped) : wrapped)
+        return yield* Effect.fail((mapped ? mapPgError(wrapped) : wrapped) as AppError)
       })
       const error = await callAndCatch(procedure, createContext(collector))
       expect(error).toBeInstanceOf(ORPCError)

@@ -2,6 +2,10 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import {
+  aiKeywordSchema,
+  aiOptionalRecordIdSchema,
+  aiPaginationShape,
+  aiRecordStatusSchema,
   aiTargetChangedError,
   defineReadTool,
   defineWriteTool,
@@ -13,7 +17,6 @@ import {
   CreateDictItemInputSchema,
   ListDictItemsInputSchema,
   ListDictTypesInputSchema,
-  RecordStatusSchema,
   UpdateDictItemInputSchema,
   UuidSchema,
 } from '@verluma/contract'
@@ -31,14 +34,6 @@ import {
 const JsonSchema = z.json()
 
 const ACTION_LABEL = '按字典项 ID 更新，或按字典类型 ID 新增字典项'
-
-/** 模型可见的分页参数：与人工页面解耦，收窄到 50 条以内以控制上下文预算。 */
-const pagination = {
-  page: z.int().min(1).default(1).describe('页码，默认 1'),
-  pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
-}
-const keyword = z.string().trim().max(100).optional().describe('搜索关键词')
-const status = RecordStatusSchema.optional().describe('启用或停用状态')
 
 /** 字典项提案的展示规则：字段中文标签同时充当创建卡的展示白名单。 */
 const proposalSpec = {
@@ -73,16 +68,23 @@ const upsertDictItemSchema = z.union([
  */
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/system/dicts', title: '字典管理', permission: 'dict:read' }],
+    pages: [
+      {
+        pathname: '/system/dicts',
+        title: '字典管理',
+        permission: 'dict:read',
+        search: ['keyword'],
+      },
+    ],
     readTools: [
       defineReadTool({
         name: 'queryDictItems',
         description: '分页查询指定字典类型下的字典项',
         shape: {
-          ...pagination,
+          ...aiPaginationShape,
           dictTypeId: UuidSchema.describe('字典类型 ID'),
-          keyword,
-          status,
+          keyword: aiKeywordSchema,
+          status: aiRecordStatusSchema,
         },
         required: 'dict:read',
         modelFields: ['id', 'dictTypeId', 'label', 'value', 'sortOrder', 'status'],
@@ -92,10 +94,10 @@ export function createAiCapabilities(): AiCapabilityContribution {
         name: 'queryDictTypes',
         description: '查询字典类型列表，传 ID 时查询详情',
         shape: {
-          ...pagination,
-          id: UuidSchema.describe('记录 ID').optional(),
-          keyword,
-          status,
+          ...aiPaginationShape,
+          id: aiOptionalRecordIdSchema,
+          keyword: aiKeywordSchema,
+          status: aiRecordStatusSchema,
         },
         required: 'dict:read',
         modelFields: ['id', 'code', 'name', 'status'],

@@ -1,7 +1,12 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
+import {
+  aiKeywordSchema,
+  aiPaginationShape,
+  defineReadTool,
+  type AiCapabilityContribution,
+} from '#shared/ai-capability-types'
 import { authorizeAction } from '#shared/data-scope'
 import { ListAuditLogsInputSchema, ListLoginLogsInputSchema } from '@verluma/contract'
 
@@ -9,19 +14,25 @@ import { getAuditLogById, listAuditLogs, listLoginLogs } from './service.ts'
 
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/system/audit-logs', title: '审计日志', permission: 'audit:read' }],
+    pages: [
+      {
+        pathname: '/system/audit-logs',
+        title: '审计日志',
+        permission: 'audit:read',
+        search: ['keyword'],
+      },
+    ],
     readTools: [
       defineReadTool({
         name: 'queryAuditLogs',
         description: '分页查询操作审计或登录安全日志',
         shape: {
-          page: z.int().min(1).default(1).describe('页码，默认 1'),
-          pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
+          ...aiPaginationShape,
           kind: z
             .enum(['operation', 'login'])
             .default('operation')
             .describe('日志类型，默认操作审计'),
-          keyword: z.string().trim().max(100).optional().describe('搜索关键词'),
+          keyword: aiKeywordSchema,
           action: ListAuditLogsInputSchema.shape.action,
           resourceType: ListAuditLogsInputSchema.shape.resourceType,
           eventType: ListLoginLogsInputSchema.shape.eventType,

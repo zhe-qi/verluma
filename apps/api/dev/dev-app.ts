@@ -1,8 +1,9 @@
+import { Effect } from 'effect'
 import type { ViteHotContext } from 'vite/types/hot.js'
 
 import { createAppRouters } from '#router'
 
-import { createHttpApp, type CreateHttpAppOptions } from './app.ts'
+import { createHttpApp, type CreateHttpAppOptions } from '../src/http/app.ts'
 
 declare global {
   interface ImportMeta {
@@ -15,15 +16,20 @@ interface HotData {
   restart?: () => void
 }
 
-export async function createDevApp(options: Omit<CreateHttpAppOptions, 'routers'>) {
-  const app = await createHttpApp({ ...options, routers: createAppRouters() })
-  try {
-    await app.ready()
-    return app
-  } catch (error) {
-    await app.close()
-    throw error
-  }
+const createDevAppEffect = Effect.fn('createDevApp')(function* (
+  options: Omit<CreateHttpAppOptions, 'routers'>,
+) {
+  const app = yield* Effect.tryPromise(() =>
+    createHttpApp({ ...options, routers: createAppRouters() }),
+  )
+  yield* Effect.tryPromise(() => app.ready()).pipe(
+    Effect.onError(() => Effect.tryPromise(() => app.close()).pipe(Effect.ignore)),
+  )
+  return app
+})
+
+export function createDevApp(options: Omit<CreateHttpAppOptions, 'routers'>) {
+  return Effect.runPromise(createDevAppEffect(options))
 }
 
 export function watchDevApp(update: (createApp: typeof createDevApp) => void, restart: () => void) {

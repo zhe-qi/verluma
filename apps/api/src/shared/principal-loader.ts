@@ -5,6 +5,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService, type DbServiceShape } from '#infra/db.layer'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
+import { type DataScopeType } from '@verluma/contract/enums'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
@@ -13,12 +14,27 @@ import { appError, type AppError } from './errors.ts'
 import { resolveBaseScope } from './scope-plan.ts'
 import { userDepartment, userDepartmentId } from './scope-strategy.ts'
 
-/** 同一事务连接上的主体查询必须串行执行。 */
+interface PrincipalRoleRow {
+  readonly id: string
+  readonly code: string
+  readonly dataScope: DataScopeType
+  readonly permissions: unknown
+}
+
+/** 单条 SQL 语句加载主体、活跃角色及部门范围，由 PostgreSQL 语句级快照保证一致性。 */
 function fetchPrincipalFromDb(
   db: DbServiceShape,
   userId: string,
 ): Effect.Effect<AuthenticatedUser | null, AppError> {
   return Effect.gen(function* () {
+    const scopeSql = scopeStrategy?.principalScopeSql(
+      sql`${userId}`,
+      sql`${users.isSuperAdmin}`,
+    ) ?? {
+      subtreeDeptIds: sql<readonly string[]>`'[]'::jsonb`,
+      customDeptIds: sql<readonly string[]>`'[]'::jsonb`,
+    }
+
     const [userRow] = yield* db.use((d) =>
       d
         .select({
@@ -32,6 +48,22 @@ function fetchPrincipalFromDb(
           isSuperAdmin: users.isSuperAdmin,
           mustChangePassword: users.mustChangePassword,
           twoFactorEnabled: users.twoFactorEnabled,
+          roles: sql<readonly PrincipalRoleRow[]>`coalesce(
+            (select jsonb_agg(jsonb_build_object(
+              'id', r.id,
+              'code', r.code,
+              'dataScope', r.data_scope,
+              'permissions', r.permissions
+            ))
+            from ${userRoles} ur
+            inner join ${roles} r on ur.role_id = r.id
+            where ur.user_id = ${userId}
+              and r.status = 'active'
+              and r.deleted_at is null),
+            '[]'::jsonb
+          )`,
+          subtreeDeptIds: scopeSql.subtreeDeptIds,
+          customDeptIds: scopeSql.customDeptIds,
         })
         .from(users)
         .where(and(eq(users.id, userId), isNull(users.deletedAt)))
@@ -42,21 +74,7 @@ function fetchPrincipalFromDb(
       return null
     }
 
-    const roleRows = yield* db.use((d) =>
-      d
-        .select({
-          id: roles.id,
-          code: roles.code,
-          dataScope: roles.dataScope,
-          permissions: roles.permissions,
-        })
-        .from(userRoles)
-        .innerJoin(roles, eq(userRoles.roleId, roles.id))
-        .where(
-          and(eq(userRoles.userId, userId), eq(roles.status, 'active'), isNull(roles.deletedAt)),
-        ),
-    )
-
+    const roleRows = userRow.roles
     const mappedRoles: AuthenticatedUser['roles'][number][] = []
     for (const row of roleRows) {
       if (
@@ -74,7 +92,10 @@ function fetchPrincipalFromDb(
     }
 
     const scope = scopeStrategy
-      ? yield* scopeStrategy.loadPrincipal(db, userRow, userRow.isSuperAdmin, roleRows)
+      ? scopeStrategy.resolvePrincipalScope(userRow, userRow.isSuperAdmin, roleRows, {
+          subtreeDeptIds: userRow.subtreeDeptIds,
+          customDeptIds: userRow.customDeptIds,
+        })
       : {
           departmentId: null,
           departmentName: null,
@@ -98,20 +119,10 @@ function fetchPrincipalFromDb(
   })
 }
 
-/** 每次鉴权独立读取 PG，避免提交后版本递增失败或复用撤权前正在读取的主体。 */
+/** 每次鉴权独立读取 PG（单条语句级快照），避免提交后版本递增失败或复用撤权前正在读取的主体。 */
 export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (userId: string) {
   const db = yield* DbService
-  const activeTx = yield* CurrentTx
-  if (activeTx !== undefined) {
-    return yield* fetchPrincipalFromDb(db, userId)
-  }
-
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      yield* db.executeRows(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`)
-      return yield* fetchPrincipalFromDb(db, userId)
-    }),
-  )
+  return yield* fetchPrincipalFromDb(db, userId)
 })
 
 /** 写路径锁定操作者与目标行后，在同一事务内复核当前主体及功能权限。 */

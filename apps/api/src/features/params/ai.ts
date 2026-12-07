@@ -2,6 +2,8 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import {
+  aiKeywordSchema,
+  aiPaginationShape,
   aiTargetChangedError,
   defineReadTool,
   defineWriteTool,
@@ -25,13 +27,6 @@ const AI_CONVERSATION_RETENTION_DAYS_KEY = 'sys.ai_conversation_retention_days'
 
 // 仅纳入已评估的业务参数，登录策略和留存参数不进入白名单。
 const AI_MUTABLE_PARAM_KEYS: ReadonlySet<string> = new Set(['sys.site_name', 'sys.upload_max_mb'])
-
-/** 模型可见的分页参数：与人工页面解耦，收窄到 50 条以内以控制上下文预算。 */
-const pagination = {
-  page: z.int().min(1).default(1).describe('页码，默认 1'),
-  pageSize: z.int().min(1).max(50).default(20).describe('分页条数，默认 20，最多 50'),
-}
-const keyword = z.string().trim().max(100).optional().describe('搜索关键词')
 
 const aiParamPatchFields = {
   value: UpdateParamInputSchema.shape.value,
@@ -72,15 +67,22 @@ function parseUpdateParam(input: unknown): Effect.Effect<UpdateParamInput, AppEr
  */
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/system/params', title: '系统参数', permission: 'param:read' }],
+    pages: [
+      {
+        pathname: '/system/params',
+        title: '系统参数',
+        permission: 'param:read',
+        search: ['keyword'],
+      },
+    ],
     readTools: [
       defineReadTool({
         name: 'queryParams',
         description: '查询系统参数列表，传键名时精确查询详情',
         shape: {
-          ...pagination,
+          ...aiPaginationShape,
           key: z.string().max(128).optional().describe('参数键名'),
-          keyword,
+          keyword: aiKeywordSchema,
         },
         required: 'param:read',
         modelFields: [

@@ -1,12 +1,19 @@
-import { and, asc, countDistinct, desc, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm'
+import { and, asc, countDistinct, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { DbService, type DbServiceShape } from '#infra/db.layer'
+import { DbService } from '#infra/db.layer'
 import type { ScopeStrategy } from '#shared/module-manifest'
 import { DATA_SCOPE_RANK } from '#shared/scope-plan'
 import { toScopeSql } from '#shared/scope-sql'
 import { type DataScopeType } from '@verluma/contract/enums'
-import { departments, userDepartments, roleDepartments, users } from '@verluma/db/schema'
+import {
+  departments,
+  roleDepartments,
+  roles,
+  userDepartments,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 
 function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeType {
   let highest: DataScopeType = 'SELF_ONLY'
@@ -18,18 +25,74 @@ function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeTyp
   return highest
 }
 
-const loadPrincipal = Effect.fnUntraced(function* (
-  db: DbServiceShape,
-  membership: { departmentId: string | null; department: { id: string; name: string } | null },
-  isSuperAdmin: boolean,
-  roleRows: readonly { id: string; dataScope: DataScopeType }[],
-) {
+const principalScopeSql: ScopeStrategy['principalScopeSql'] = (userId, isSuperAdmin) => ({
+  subtreeDeptIds: sql<readonly string[]>`coalesce(
+    (select jsonb_agg(desc_d.id)
+     from ${userDepartments} ud
+     inner join ${departments} cur_d
+       on cur_d.id = ud.department_id and cur_d.deleted_at is null
+     inner join ${departments} desc_d
+       on desc_d.deleted_at is null
+      and (
+        desc_d.id = cur_d.id
+        or desc_d.ancestors = (case when cur_d.ancestors = '/' then '/' || cur_d.id::text else cur_d.ancestors || '/' || cur_d.id::text end)
+        or desc_d.ancestors like (case when cur_d.ancestors = '/' then '/' || cur_d.id::text else cur_d.ancestors || '/' || cur_d.id::text end) || '/%'
+      )
+     where ud.user_id = ${userId}
+       and not ${isSuperAdmin}
+       and exists (
+         select 1 from ${userRoles} ur
+         inner join ${roles} r on r.id = ur.role_id
+         where ur.user_id = ${userId}
+           and r.status = 'active'
+           and r.deleted_at is null
+           and r.data_scope = 'DEPT_AND_CHILDREN'
+       )
+       and not exists (
+         select 1 from ${userRoles} ur
+         inner join ${roles} r on r.id = ur.role_id
+         where ur.user_id = ${userId}
+           and r.status = 'active'
+           and r.deleted_at is null
+           and r.data_scope = 'ALL'
+       )),
+    '[]'::jsonb
+  )`,
+  customDeptIds: sql<readonly string[]>`coalesce(
+    (select jsonb_agg(distinct rd.department_id)
+     from ${userRoles} ur
+     inner join ${roles} r on r.id = ur.role_id
+     inner join ${roleDepartments} rd on rd.role_id = r.id
+     inner join ${departments} d on d.id = rd.department_id
+     where ur.user_id = ${userId}
+       and r.status = 'active'
+       and r.deleted_at is null
+       and r.data_scope = 'CUSTOM'
+       and d.deleted_at is null
+       and not ${isSuperAdmin}
+       and not exists (
+         select 1 from ${userRoles} ur2
+         inner join ${roles} r2 on r2.id = ur2.role_id
+         where ur2.user_id = ${userId}
+           and r2.status = 'active'
+           and r2.deleted_at is null
+           and r2.data_scope = 'ALL'
+       )),
+    '[]'::jsonb
+  )`,
+})
+
+const resolvePrincipalScope: ScopeStrategy['resolvePrincipalScope'] = (
+  membership,
+  isSuperAdmin,
+  roleRows,
+  scopeIds,
+) => {
   const activeDepartmentId = membership.department?.id ?? null
   const roleScopes = roleRows.map((r) => r.dataScope)
   const hasDeptAndChildren = roleScopes.includes('DEPT_AND_CHILDREN')
   const hasDeptOnly = roleScopes.includes('DEPT_ONLY')
-  const customRoleIds = roleRows.filter((r) => r.dataScope === 'CUSTOM').map((r) => r.id)
-  const hasCustom = customRoleIds.length > 0
+  const hasCustom = roleScopes.includes('CUSTOM')
 
   let dataScope: DataScopeType = isSuperAdmin ? 'ALL' : resolveHighestDataScope(roleScopes)
   let visibleDepartmentIds: string[] = []
@@ -47,57 +110,14 @@ const loadPrincipal = Effect.fnUntraced(function* (
         standardVisible.add(activeDepartmentId)
       }
       if (hasDeptAndChildren) {
-        const currentDepts = yield* db.use((d) =>
-          d
-            .select({ id: departments.id, ancestors: departments.ancestors })
-            .from(departments)
-            .where(and(eq(departments.id, activeDepartmentId), isNull(departments.deletedAt)))
-            .limit(1),
-        )
-        const currentDept = currentDepts[0]
-        if (currentDept) {
-          const descendantPrefix =
-            currentDept.ancestors === '/'
-              ? `/${currentDept.id}`
-              : `${currentDept.ancestors}/${currentDept.id}`
-          const matchedDepts = yield* db.use((d) =>
-            d
-              .select({ id: departments.id })
-              .from(departments)
-              .where(
-                and(
-                  isNull(departments.deletedAt),
-                  or(
-                    eq(departments.id, currentDept.id),
-                    eq(departments.ancestors, descendantPrefix),
-                    like(departments.ancestors, `${descendantPrefix}/%`),
-                  ),
-                ),
-              ),
-          )
-          for (const dept of matchedDepts) {
-            standardVisible.add(dept.id)
-            subtreeVisible.add(dept.id)
-          }
+        for (const deptId of scopeIds.subtreeDeptIds) {
+          standardVisible.add(deptId)
+          subtreeVisible.add(deptId)
         }
       }
     }
 
-    const customVisible = new Set<string>()
-    if (hasCustom) {
-      const customDepts = yield* db.use((d) =>
-        d
-          .select({ departmentId: roleDepartments.departmentId })
-          .from(roleDepartments)
-          .innerJoin(departments, eq(roleDepartments.departmentId, departments.id))
-          .where(
-            and(inArray(roleDepartments.roleId, customRoleIds), isNull(departments.deletedAt)),
-          ),
-      )
-      for (const row of customDepts) {
-        customVisible.add(row.departmentId)
-      }
-    }
+    const customVisible = new Set<string>(hasCustom ? scopeIds.customDeptIds : [])
 
     visibleDepartmentIds = [...new Set([...standardVisible, ...customVisible])]
     subtreeDepartmentIds = [...subtreeVisible]
@@ -133,7 +153,7 @@ const loadPrincipal = Effect.fnUntraced(function* (
     departmentId: membership.departmentId,
     departmentName: membership.department?.name ?? null,
   }
-})
+}
 
 /** 在调用方的写事务中持有共享行锁，避免校验后的部门在提交前被软删除。 */
 const lockDepartments = Effect.fnUntraced(function* (ids: readonly string[], activeOnly = false) {
@@ -216,7 +236,8 @@ const lockActiveImportDepartmentRepo = Effect.fnUntraced(function* (code: string
 })
 
 export const departmentScopeStrategy: ScopeStrategy = {
-  loadPrincipal,
+  principalScopeSql,
+  resolvePrincipalScope,
   filterUsers: (include, exclude) => sql`${users.id} in (
     select ${userDepartments.userId} from ${userDepartments}
     where ${and(include ? eq(userDepartments.departmentId, include) : undefined, exclude ? ne(userDepartments.departmentId, exclude) : undefined)}

@@ -2,6 +2,7 @@ import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
+import { DashboardOpsStatsOutputSchema, DashboardOverviewInputSchema } from '../dashboard/schema.ts'
 import {
   InvalidateAuthzCacheOutputSchema,
   ListOpsCacheKeysInputSchema,
@@ -139,4 +140,16 @@ export const contract = {
       .output(ReconcileWebhooksOutputSchema),
     { resource: 'webhook_event', action: 'ops:webhook_reconcile' },
   ),
+
+  dashboardStats: adminProcedure('ops:read')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/ops/dashboard-stats',
+        summary: '获取全站异步任务健康度与平台治理指标',
+        tags: ['系统运维'],
+      }),
+    )
+    .input(DashboardOverviewInputSchema)
+    .output(DashboardOpsStatsOutputSchema),
 }

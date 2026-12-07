@@ -1,6 +1,5 @@
 import { assert, describe, expect, expectTypeOf, it, vi } from '@effect/vitest'
 import { NonRetryableError } from '@hatchet-dev/typescript-sdk/v1'
-import { handlerGen } from '@orpc/effect'
 import { call, os } from '@orpc/server'
 import { Context, Effect } from 'effect'
 import { z } from 'zod'
@@ -14,7 +13,7 @@ import {
 import { CurrentWideEvent, createWideEventCollector } from '@verluma/runtime'
 
 import { appError } from './errors.ts'
-import { createOrpcEffectContextFromBase, type OrpcHandlerContext } from './orpc.ts'
+import { createOrpcEffectContextFromBase, handlerGen, type OrpcHandlerContext } from './orpc.ts'
 import {
   createTenantMiddleware,
   CurrentTenant,
