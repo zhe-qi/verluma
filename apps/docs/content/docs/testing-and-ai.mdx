@@ -37,7 +37,7 @@ pnpm mutation:all                                    # 全量变异
 
 - 统一用 `@effect/vitest` 的 `it.effect`，生产实现与 `layerStub()` 直接切换，无需全局 mock。
 - 仓库层测试跑在 PGlite 上，覆盖真实 SQL 行为；入站适配器用 Fastify `inject`，不监听端口。
-- 查询成本回归参考用例：`apps/api/src/features/users/query-cost.test.ts`。
+- 查询成本回归参考用例：`apps/api/src/features/departments/user-query-cost.test.ts`。
 
 ### 管理台：组件视觉回归 + Smoke E2E
 

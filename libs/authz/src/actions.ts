@@ -58,8 +58,6 @@ export function buildCedarSchemaJson(): CedarSchemaJson {
             attributes: {
               isSuperAdmin: { type: 'Boolean' },
               isDisabled: { type: 'Boolean' },
-              departmentId: { type: 'String' },
-              dataScope: { type: 'String' },
               permissions: {
                 type: 'Set',
                 element: { type: 'String' },
@@ -73,7 +71,6 @@ export function buildCedarSchemaJson(): CedarSchemaJson {
             attributes: {
               resourceType: { type: 'String' },
               ownerId: { type: 'String' },
-              departmentId: { type: 'String' },
             },
           },
         },

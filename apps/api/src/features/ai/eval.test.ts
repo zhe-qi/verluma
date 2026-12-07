@@ -28,6 +28,7 @@ import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, hatchetLayerStub, redisLayerStub } from '#testing/stubs/index'
+import { insertTestUsersAsync, setTestDepartmentAsync } from '#testing/user-membership'
 import {
   AiActionableToolErrorSchema,
   AiPageReadRequestSchema,
@@ -250,16 +251,13 @@ async function member() {
 }
 
 async function addUser(username: string, name: string) {
-  const [row] = await db
-    .insert(users)
-    .values({
-      username,
-      email: `${username}@example.test`,
-      name,
-      departmentId: deptRd,
-      status: 'active',
-    })
-    .returning()
+  const [row] = await insertTestUsersAsync(db, {
+    username,
+    email: `${username}@example.test`,
+    name,
+    departmentId: deptRd,
+    status: 'active',
+  })
   return row!
 }
 
@@ -1666,7 +1664,7 @@ describe('安全与快照门禁', () => {
     await setScope('DEPT_ONLY')
     const result = await expectHidden(api, global.id, globalAssistant.id, derivedText)
     expect(result.calls[0]?.prompt.some(({ role }) => role === 'tool')).toBe(false)
-    await db.update(users).set({ departmentId: deptOps }).where(eq(users.id, userSuperAdmin))
+    await setTestDepartmentAsync(db, userSuperAdmin, deptOps)
     await db.insert(roleDepartments).values([
       { roleId: roleMember, departmentId: deptRd },
       { roleId: roleMember, departmentId: deptOps },
@@ -1687,7 +1685,7 @@ describe('安全与快照门禁', () => {
   })
 
   it('无部门的 DEPT_AND_CHILDREN 和 DEPT_ONLY 均降级为 SELF 仅能读取本人，调岗隐藏原会话中的业务快照', async () => {
-    await db.update(users).set({ departmentId: null }).where(eq(users.id, userMember))
+    await setTestDepartmentAsync(db, userMember, null)
     const api = await build()
     await setScope('DEPT_AND_CHILDREN')
     const emptySet = await read(api, 'queryUsers', {})
@@ -1701,7 +1699,7 @@ describe('安全与快照门禁', () => {
     expect(self.row?.scopeSnapshot).toEqual({ kind: 'SELF' })
     expect(self.card.result).toEqual(emptySet.card.result)
     const assistant = (await storedAnswer(self.id))!
-    await db.update(users).set({ departmentId: deptOps }).where(eq(users.id, userMember))
+    await setTestDepartmentAsync(db, userMember, deptOps)
     sqlSpy.mockClear()
     const original = (await api.history(self.id)).find(({ id }) => id === assistant.id)
     expect(original).toMatchObject({ content: HIDDEN_HISTORY, toolCards: [HIDDEN_HISTORY] })
@@ -1787,7 +1785,7 @@ describe('安全与快照门禁', () => {
 
   it('歧义候选是正文来源，撤回目录读权限后历史和续聊同时隐藏正文', async () => {
     const labels = await renameAmbiguousDepartments()
-    await db.update(users).set({ departmentId: deptHq }).where(eq(users.id, userMember))
+    await setTestDepartmentAsync(db, userMember, deptHq)
     const api = await build()
     const run = await api.turn(submit('请列出叫研发的候选部门'), [
       tool('queryUsers', { departmentName: '研发' }),

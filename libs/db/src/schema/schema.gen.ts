@@ -3,6 +3,7 @@
 export * from './ai.ts'
 export * from './audit-logs.ts'
 export * from './auth.ts'
+export * from './departments.seed.ts'
 export * from './departments.ts'
 export * from './dicts.ts'
 export * from './enums.ts'

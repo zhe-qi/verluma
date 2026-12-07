@@ -34,6 +34,8 @@ export const registryOutputPaths = [
   'libs/db/src/comments.gen.ts',
   'libs/contract/src/permissions.gen.ts',
   'apps/api/src/composition/modules.gen.ts',
+  'apps/api/src/composition/scope-strategy.gen.ts',
+  'apps/api/src/composition/scope-mode.gen.ts',
 ] as const
 
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
@@ -50,6 +52,7 @@ const featureFiles = [
   'module.ts',
   'mcp.ts',
   'provisioning.ts',
+  'scope-strategy.ts',
   'README.md',
 ]
 
@@ -520,13 +523,13 @@ function literalProperties(file: ts.SourceFile, object: ts.ObjectLiteralExpressi
   const result = new Map<string, ts.Expression>()
   for (const p of object.properties) {
     if (
-      !ts.isPropertyAssignment(p) ||
+      !(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) ||
       !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ||
       result.has(p.name.text)
     ) {
       throw new RegistryValidationError([`${file.fileName}：需要唯一且静态的属性名称。`])
     }
-    result.set(p.name.text, p.initializer)
+    result.set(p.name.text, ts.isPropertyAssignment(p) ? p.initializer : p.name)
   }
   return result
 }
@@ -547,7 +550,20 @@ function parseManifest(file: ts.SourceFile, path: string, id: string) {
   if (list && (!ts.isArrayLiteralExpression(list) || !list.elements.every(ts.isStringLiteral))) {
     throw new RegistryValidationError([`${path}：模块依赖必须是字符串字面量数组。`])
   }
-  return { path, id, deps: list ? list.elements.filter(ts.isStringLiteral).map((e) => e.text) : [] }
+  // 策略在核心查询装载前同步选择，生成独立入口可避免核心导入完整插件图。
+  const contributionValue = props.get('contributes')
+  const contributions = contributionValue && ts.skipOuterExpressions(contributionValue)
+  if (contributions && !ts.isObjectLiteralExpression(contributions)) {
+    throw new RegistryValidationError([`${path}：contributes 须为对象字面量`])
+  }
+  const hasScopeStrategy =
+    contributions && literalProperties(file, contributions).has('scopeStrategy')
+  return {
+    path,
+    id,
+    hasScopeStrategy,
+    deps: list ? list.elements.filter(ts.isStringLiteral).map((e) => e.text) : [],
+  }
 }
 
 function generateModules(
@@ -557,13 +573,27 @@ function generateModules(
   const active = resolveActiveModules(manifests, installedIds)
   const allocate = createAliasAllocator()
   const entries = active.map((m) => ({
+    hasScopeStrategy: m.hasScopeStrategy,
     alias: allocate(routeKey(m.id) + 'Module'),
     source: m.path.startsWith(registrySourcePaths.features + '/')
       ? '#features/' + m.path.slice(registrySourcePaths.features.length + 1, -3)
       : '../http/plugins/' + m.path.slice(registrySourcePaths.plugins.length + 1),
   }))
+  const providers = entries.filter((e) => e.hasScopeStrategy)
+  if (providers.length > 1) {
+    throw new RegistryValidationError(['只能有一个模块注册 scopeStrategy'])
+  }
+  const provider = providers[0]
   const aliases = entries.map((e) => e.alias)
   return {
+    mode: renderFile([`export const scopeStrategyInstalled: boolean = ${Boolean(provider)}`]),
+    scope: renderFile(
+      [
+        renderImport('#shared/module-manifest', ['moduleScopeStrategy']),
+        ...(provider ? [renderImport(provider.source, ['moduleManifest'])] : []),
+      ],
+      [`export const scopeStrategy = moduleScopeStrategy(${provider ? 'moduleManifest' : ''})`],
+    ),
     ids: new Set(active.map((m) => m.id)),
     content: renderFile(
       ["import { Layer } from 'effect'"],
@@ -859,6 +889,8 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[5], content: generateComments(comments, sources) },
     { path: registryOutputPaths[6], content: generatePermissions(activeDomains, declarations) },
     { path: registryOutputPaths[7], content: modules.content },
+    { path: registryOutputPaths[8], content: modules.scope },
+    { path: registryOutputPaths[9], content: modules.mode },
   ]
   const generated = await Promise.all(
     registries.map(async (entry, index) => {

@@ -30,6 +30,7 @@ import {
   type UpdateRoleInput,
 } from '@verluma/contract'
 
+import { scopeStrategyInstalled } from '../../composition/scope-mode.gen.ts'
 import {
   evaluateSystemRoleUpdate,
   findUnknownPermissions,
@@ -54,6 +55,13 @@ import {
   updateRoleRepo,
   semanticRolesRepo,
 } from './repo.ts'
+
+function validateScopeMode(scope: CreateRoleInput['dataScope'] | undefined) {
+  if (!scopeStrategyInstalled && scope !== undefined && scope !== 'ALL' && scope !== 'SELF_ONLY') {
+    return appError('UNPROCESSABLE_ENTITY', { reason: '未安装部门模块，角色范围仅支持本人或全部' })
+  }
+  return Effect.void
+}
 
 function validatePermissions(permissions: readonly string[]) {
   const unknown = findUnknownPermissions(permissions)
@@ -114,6 +122,7 @@ export const createRole = Effect.fn('roles.create')(function* (input: CreateRole
   const db = yield* DbService
   const audit = yield* AuditService
 
+  yield* validateScopeMode(input.dataScope)
   yield* validatePermissions(input.permissions)
   const customDepartmentIds = yield* resolveCustomDepartments(
     input.dataScope,
@@ -186,6 +195,7 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         .with({ kind: 'immutable_authz_fields' }, immutableRoleAuthorization)
         .exhaustive()
       if (!before.role.isSystem) {
+        yield* validateScopeMode(input.dataScope)
         if (input.permissions) {
           yield* validatePermissions(input.permissions)
         }
@@ -195,7 +205,11 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
           customDepartmentIds: before.customDepartmentIds,
         }
         yield* assertCanGrantRole(user, previousGrant, 'role:write')
-        const nextDataScope = input.dataScope ?? before.role.dataScope
+        const nextDataScope =
+          input.dataScope ??
+          (scopeStrategyInstalled || before.role.dataScope === 'ALL'
+            ? before.role.dataScope
+            : 'SELF_ONLY')
         const nextCustomDepartmentIds = yield* resolveCustomDepartments(
           nextDataScope,
           input.customDepartmentIds ?? before.customDepartmentIds,

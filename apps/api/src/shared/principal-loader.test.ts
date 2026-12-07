@@ -10,8 +10,10 @@ import { afterAll, beforeAll } from 'vitest'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { buildPrincipalCacheKey, RedisService } from '#infra/redis.layer'
+import { setUserDepartment } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
+import { insertTestUsers } from '#testing/user-membership'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -216,19 +218,12 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
           assert.strictEqual(assigned?.username, 'member')
           assert.strictEqual(assigned?.departmentName, '研发中心')
 
-          yield* db.use((d) =>
-            d.update(users).set({ departmentId: null }).where(eq(users.id, MEMBER_USER_ID)),
-          )
+          yield* setUserDepartment(MEMBER_USER_ID, null)
           const unassigned = yield* loadPrincipalFromDb(MEMBER_USER_ID)
           assert.strictEqual(unassigned?.username, 'member')
           assert.isNull(unassigned?.departmentName)
 
-          yield* db.use((d) =>
-            d
-              .update(users)
-              .set({ departmentId: SEED_IDS.deptRd })
-              .where(eq(users.id, MEMBER_USER_ID)),
-          )
+          yield* setUserDepartment(MEMBER_USER_ID, SEED_IDS.deptRd)
           const deletedAt = yield* currentInstant
           yield* db.use((d) =>
             d.update(departments).set({ deletedAt }).where(eq(departments.id, SEED_IDS.deptRd)),
@@ -380,28 +375,26 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
               }),
             )
 
-            yield* db.use((d) =>
-              d.insert(users).values([
-                {
-                  id: MIXED_USER_ID,
-                  name: '复合范围主管',
-                  email: 'mixed-scope@verluma.dev',
-                  username: 'mixed-scope',
-                  departmentId: DEPT_A_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: UNASSIGNED_MIXED_USER_ID,
-                  name: '无部门复合范围用户',
-                  email: 'unassigned-mixed@verluma.dev',
-                  username: 'unassigned-mixed',
-                  departmentId: null,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-              ]),
-            )
+            yield* insertTestUsers([
+              {
+                id: MIXED_USER_ID,
+                name: '复合范围主管',
+                email: 'mixed-scope@verluma.dev',
+                username: 'mixed-scope',
+                departmentId: DEPT_A_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: UNASSIGNED_MIXED_USER_ID,
+                name: '无部门复合范围用户',
+                email: 'unassigned-mixed@verluma.dev',
+                username: 'unassigned-mixed',
+                departmentId: null,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+            ])
 
             yield* db.use((d) =>
               d.insert(userRoles).values([
@@ -509,46 +502,44 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
               ]),
             )
 
-            yield* db.use((d) =>
-              d.insert(users).values([
-                {
-                  id: USER_NULL_DEPT_ONLY_ID,
-                  name: '无部门本部门角色用户',
-                  email: 'null-dept-only@verluma.dev',
-                  username: 'null-dept-only',
-                  departmentId: null,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: USER_NULL_TREE_ID,
-                  name: '无部门子树角色用户',
-                  email: 'null-tree@verluma.dev',
-                  username: 'null-tree',
-                  departmentId: null,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: USER_DELETED_DEPT_ONLY_ID,
-                  name: '软删部门本部门角色用户',
-                  email: 'deleted-dept-only@verluma.dev',
-                  username: 'deleted-dept-only',
-                  departmentId: DELETED_DEPT_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: USER_DELETED_TREE_ID,
-                  name: '软删部门子树角色用户',
-                  email: 'deleted-tree@verluma.dev',
-                  username: 'deleted-tree',
-                  departmentId: DELETED_DEPT_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-              ]),
-            )
+            yield* insertTestUsers([
+              {
+                id: USER_NULL_DEPT_ONLY_ID,
+                name: '无部门本部门角色用户',
+                email: 'null-dept-only@verluma.dev',
+                username: 'null-dept-only',
+                departmentId: null,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: USER_NULL_TREE_ID,
+                name: '无部门子树角色用户',
+                email: 'null-tree@verluma.dev',
+                username: 'null-tree',
+                departmentId: null,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: USER_DELETED_DEPT_ONLY_ID,
+                name: '软删部门本部门角色用户',
+                email: 'deleted-dept-only@verluma.dev',
+                username: 'deleted-dept-only',
+                departmentId: DELETED_DEPT_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: USER_DELETED_TREE_ID,
+                name: '软删部门子树角色用户',
+                email: 'deleted-tree@verluma.dev',
+                username: 'deleted-tree',
+                departmentId: DELETED_DEPT_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+            ])
 
             yield* db.use((d) =>
               d.insert(userRoles).values([
@@ -617,15 +608,13 @@ describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
                 },
               ]),
             )
-            yield* db.use((d) =>
-              d.insert(users).values({
-                id: userId,
-                email: `${userId}@example.test`,
-                username: userId.replaceAll('-', ''),
-                name: '快照测试',
-                departmentId,
-              }),
-            )
+            yield* insertTestUsers({
+              id: userId,
+              email: `${userId}@example.test`,
+              username: userId.replaceAll('-', ''),
+              name: '快照测试',
+              departmentId,
+            })
             yield* db.use((d) =>
               d.insert(roles).values({
                 id: roleId,

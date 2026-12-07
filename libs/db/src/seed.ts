@@ -11,7 +11,7 @@ import postgres from 'postgres'
 import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
 
 import * as schema from './schema/index.ts'
-import { seedDemoShowcaseData } from './seed-demo.ts'
+import { departmentSeeds, seedDemoShowcaseData } from './seed-demo.ts'
 
 export { DEMO_SEED_IDS, seedDemoShowcaseData } from './seed-demo.ts'
 
@@ -185,7 +185,7 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
       : undefined
 
   await db.transaction(async (tx) => {
-    await seedDepartments(tx)
+    await departmentSeeds.seedDepartments?.(tx, SEED_IDS)
     await seedRoles(tx)
     await seedAccounts(tx, {
       includeDemoAccounts,
@@ -194,7 +194,7 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
       rotateSuperAdminPassword,
     })
     if (superAdminPasswordHash !== undefined) {
-      await seedDepartmentLeader(tx)
+      await departmentSeeds.seedDepartmentLeader?.(tx, SEED_IDS.deptHq, SEED_IDS.userSuperAdmin)
     }
     await seedDicts(tx)
     await seedParams(tx)
@@ -207,116 +207,6 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
       ...(demoPasswordHash !== undefined ? { demoPasswordHash } : {}),
     })
   }
-}
-
-async function seedDepartments<TRelations extends AnyRelations>(
-  tx: SeedDb<TRelations>,
-): Promise<void> {
-  // 部门树（单租户 + 部门数据权限基础）
-  await tx
-    .insert(schema.departments)
-    .values([
-      {
-        id: SEED_IDS.deptHq,
-        parentId: null,
-        code: 'HQ',
-        name: '总公司',
-        ancestors: '/',
-        sortOrder: 0,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptRd,
-        parentId: SEED_IDS.deptHq,
-        code: 'RD',
-        name: '研发中心',
-        ancestors: `/${SEED_IDS.deptHq}`,
-        sortOrder: 1,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptRdBackend,
-        parentId: SEED_IDS.deptRd,
-        code: 'RD_BACKEND',
-        name: '后端研发组',
-        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-        sortOrder: 1,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptRdFrontend,
-        parentId: SEED_IDS.deptRd,
-        code: 'RD_FRONTEND',
-        name: '前端研发组',
-        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-        sortOrder: 2,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptRdQa,
-        parentId: SEED_IDS.deptRd,
-        code: 'RD_QA',
-        name: '质量保障组',
-        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptRd}`,
-        sortOrder: 3,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptOps,
-        parentId: SEED_IDS.deptHq,
-        code: 'OPS',
-        name: '运营中心',
-        ancestors: `/${SEED_IDS.deptHq}`,
-        sortOrder: 2,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptOpsMarketing,
-        parentId: SEED_IDS.deptOps,
-        code: 'OPS_MARKETING',
-        name: '市场推广部',
-        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
-        sortOrder: 1,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptOpsService,
-        parentId: SEED_IDS.deptOps,
-        code: 'OPS_SERVICE',
-        name: '客户服务部',
-        ancestors: `/${SEED_IDS.deptHq}/${SEED_IDS.deptOps}`,
-        sortOrder: 2,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptFinance,
-        parentId: SEED_IDS.deptHq,
-        code: 'FIN',
-        name: '财务部',
-        ancestors: `/${SEED_IDS.deptHq}`,
-        sortOrder: 3,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptHr,
-        parentId: SEED_IDS.deptHq,
-        code: 'HR',
-        name: '人力资源部',
-        ancestors: `/${SEED_IDS.deptHq}`,
-        sortOrder: 4,
-        status: 'active',
-      },
-      {
-        id: SEED_IDS.deptLegal,
-        parentId: SEED_IDS.deptHq,
-        code: 'LEGAL',
-        name: '法务合规部',
-        ancestors: `/${SEED_IDS.deptHq}`,
-        sortOrder: 5,
-        status: 'active',
-      },
-    ])
-    .onConflictDoNothing()
 }
 
 async function seedRoles<TRelations extends AnyRelations>(tx: SeedDb<TRelations>): Promise<void> {
@@ -380,7 +270,7 @@ async function seedAccounts<TRelations extends AnyRelations>(
   },
 ): Promise<void> {
   // 账号与 Better Auth 本地凭据（预置密码仅在演示账号模式或显式注入密码时生效）
-  const seedUsers: (typeof schema.users.$inferInsert)[] = []
+  const seedUsers: (typeof schema.users.$inferInsert & { id: string; departmentId: string })[] = []
   if (superAdminPasswordHash !== undefined) {
     seedUsers.push({
       id: SEED_IDS.userSuperAdmin,
@@ -408,7 +298,18 @@ async function seedAccounts<TRelations extends AnyRelations>(
     })
   }
   if (seedUsers.length > 0) {
-    await tx.insert(schema.users).values(seedUsers).onConflictDoNothing()
+    const inserted = await tx
+      .insert(schema.users)
+      .values(seedUsers.map(({ departmentId: _departmentId, ...user }) => user))
+      .onConflictDoNothing()
+      .returning({ id: schema.users.id })
+    const insertedIds = new Set(inserted.map((user) => user.id))
+    await departmentSeeds.seedMemberships?.(
+      tx,
+      seedUsers
+        .filter((user) => insertedIds.has(user.id))
+        .map((user) => ({ userId: user.id, departmentId: user.departmentId })),
+    )
   }
 
   if (superAdminPasswordHash !== undefined) {
@@ -533,15 +434,6 @@ async function seedAccounts<TRelations extends AnyRelations>(
   if (seedUserRoles.length > 0) {
     await tx.insert(schema.userRoles).values(seedUserRoles).onConflictDoNothing()
   }
-}
-
-async function seedDepartmentLeader<TRelations extends AnyRelations>(
-  tx: SeedDb<TRelations>,
-): Promise<void> {
-  await tx
-    .update(schema.departments)
-    .set({ leaderUserId: SEED_IDS.userSuperAdmin })
-    .where(and(eq(schema.departments.id, SEED_IDS.deptHq), isNull(schema.departments.leaderUserId)))
 }
 
 async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>): Promise<void> {

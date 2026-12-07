@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
+import { sql, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
 import { type PgAsyncDatabase, type PgQueryResultHKT } from 'drizzle-orm/pg-core'
 
 import {
@@ -14,11 +14,31 @@ import {
 import type { AuditEvent } from './audit-event.ts'
 import { instantToDate } from './columns.ts'
 import * as schema from './schema/index.ts'
+import type { SEED_IDS } from './seed.ts'
 
 export type SeedDb<TRelations extends AnyRelations = EmptyRelations> = PgAsyncDatabase<
   PgQueryResultHKT,
   TRelations
 >
+
+/** 注册表裁剪部门 Schema 时，一并移除其种子贡献。 */
+export const departmentSeeds: {
+  users: typeof schema.users
+  departmentAuditExample?: AuditEvent & {
+    before: { sortOrder: number }
+    after: { sortOrder: number }
+  }
+  seedDepartments?: <R extends AnyRelations>(tx: SeedDb<R>, ids: typeof SEED_IDS) => Promise<void>
+  seedMemberships?: <R extends AnyRelations>(
+    tx: SeedDb<R>,
+    rows: { userId: string; departmentId: string }[],
+  ) => Promise<void>
+  seedDepartmentLeader?: <R extends AnyRelations>(
+    tx: SeedDb<R>,
+    id: string,
+    userId: string,
+  ) => Promise<void>
+} = schema
 
 /** 基础种子固定 ID 引用（避免与 seed.ts 循环依赖，保持数值完全一致） */
 const BASE_IDS = {
@@ -171,12 +191,7 @@ const AUDIT_TEMPLATES = [
     before: { dataScope: 'DEPT_ONLY' },
     after: { dataScope: 'DEPT_AND_CHILDREN' },
   },
-  {
-    resourceType: 'department',
-    action: 'department:update',
-    before: { sortOrder: 2 },
-    after: { sortOrder: 1 },
-  },
+  departmentSeeds.departmentAuditExample,
   {
     resourceType: 'dict_item',
     action: 'dict:item-update',
@@ -227,10 +242,13 @@ const AUDIT_TEMPLATES = [
     before: { authzVer: 3 },
     after: { authzVer: 4 },
   },
-] as const satisfies readonly (AuditEvent & {
-  before: Record<string, unknown> | null
-  after: Record<string, unknown> | null
-})[]
+] as const satisfies readonly (
+  | undefined
+  | (AuditEvent & {
+      before: Record<string, unknown> | null
+      after: Record<string, unknown> | null
+    })
+)[]
 
 /** 按业务真实权重选择审计模块，确保热门模块 Top 5 呈现清晰的阶梯分布 */
 const WEIGHTED_AUDIT_INDICES = [
@@ -422,21 +440,22 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
       },
     ]
 
-    await tx.insert(schema.users).values(demoUsers).onConflictDoNothing()
+    const inserted = await tx
+      .insert(schema.users)
+      .values(demoUsers.map(({ departmentId: _departmentId, ...user }) => user))
+      .onConflictDoNothing()
+      .returning({ id: schema.users.id })
+    const insertedIds = new Set(inserted.map((user) => user.id))
+    await departmentSeeds.seedMemberships?.(
+      tx,
+      demoUsers
+        .filter((user) => insertedIds.has(user.id))
+        .map((user) => ({ userId: user.id, departmentId: user.departmentId })),
+    )
 
     // 补偿设置研发中心与运营中心负责人（仅在原为空时更新）
-    await tx
-      .update(schema.departments)
-      .set({ leaderUserId: DEMO_SEED_IDS.userRdLead })
-      .where(
-        and(eq(schema.departments.id, BASE_IDS.deptRd), isNull(schema.departments.leaderUserId)),
-      )
-    await tx
-      .update(schema.departments)
-      .set({ leaderUserId: DEMO_SEED_IDS.userOpsLead })
-      .where(
-        and(eq(schema.departments.id, BASE_IDS.deptOps), isNull(schema.departments.leaderUserId)),
-      )
+    await departmentSeeds.seedDepartmentLeader?.(tx, BASE_IDS.deptRd, DEMO_SEED_IDS.userRdLead)
+    await departmentSeeds.seedDepartmentLeader?.(tx, BASE_IDS.deptOps, DEMO_SEED_IDS.userOpsLead)
 
     if (options?.demoPasswordHash) {
       await tx
@@ -489,7 +508,10 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
         auditSeq += 1
         const actor = pick(DEMO_ACTORS, rng)
         const tplIndex = pick(WEIGHTED_AUDIT_INDICES, rng)
-        const tpl = AUDIT_TEMPLATES[tplIndex]!
+        const tpl = AUDIT_TEMPLATES[tplIndex]
+        if (!tpl) {
+          continue
+        }
         const hourOffset = 9 + Math.floor(rng() * 10)
         const minuteOffset = Math.floor(rng() * 60)
         const candidateMs =
@@ -503,7 +525,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
           id: demoUuid('1002', auditSeq),
           actorId: actor.id,
           actorName: actor.name,
-          departmentId: actor.departmentId,
+          departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
           action: tpl.action,
           resourceType: tpl.resourceType,
           resourceId: demoUuid('2000', auditSeq),
@@ -572,7 +594,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
           userId,
           username,
           userName,
-          departmentId: actor.departmentId,
+          departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
           eventType,
           status,
           failureReason,
@@ -693,7 +715,7 @@ async function seedDemoExports<TRelations extends AnyRelations>(
       return {
         id: demoUuid('1005', seq),
         ownerId: actor.id,
-        departmentId: actor.departmentId,
+        departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
         jobType: exportTypes[idx % exportTypes.length]!,
         status,
         format: seq % 3 === 0 ? ('xlsx' as const) : ('csv' as const),
@@ -734,7 +756,7 @@ async function seedDemoImports<TRelations extends AnyRelations>(
       return {
         id: demoUuid('1006', seq),
         ownerId: actor.id,
-        departmentId: actor.departmentId,
+        departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
         jobType: 'users' as const,
         status,
         originalFilename: `成员批量导入_第${seq}批.xlsx`,

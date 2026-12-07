@@ -21,7 +21,10 @@ const roleFields = {
   code: CodeKeySchema.meta({ description: '角色唯一编码' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '角色名称' }),
   description: z.string().trim().max(500).meta({ description: '角色说明' }),
-  dataScope: DataScopeTypeSchema.meta({ description: '默认行级数据权限范围' }),
+  dataScope: DataScopeTypeSchema.meta({
+    description:
+      '角色配置的行级数据权限范围，未安装部门模块时仅可设置 SELF_ONLY 或 ALL，已有部门范围按仅本人执行',
+  }),
   permissions: z
     .array(PermissionSchema)
     .max(100)

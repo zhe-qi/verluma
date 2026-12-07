@@ -4,8 +4,6 @@ import { dirname, resolve } from 'node:path'
 
 import * as cedar from '@cedar-policy/cedar-wasm/nodejs'
 
-import { type DataScopeType } from '@verluma/contract/enums'
-
 import {
   CEDAR_NAMESPACE,
   buildCedarSchemaJson,
@@ -18,8 +16,6 @@ export interface AuthzPrincipalSlice {
   readonly id: string
   readonly isSuperAdmin: boolean
   readonly isDisabled?: boolean
-  readonly departmentId?: string | null
-  readonly dataScope: DataScopeType
   /**
    * 角色切片：实体 uid 必须用不可变主键 `id`（UUIDv7），
    * `code` 仅作为可读属性，严禁进策略作用域（Cedar 安全要求：禁止可变标识符）。
@@ -36,7 +32,6 @@ export interface AuthzResourceSlice {
   readonly id: string
   readonly resourceType: string
   readonly ownerId?: string | null
-  readonly departmentId?: string | null
 }
 
 /**
@@ -260,8 +255,6 @@ function buildSliceEntities(
     attrs: {
       isSuperAdmin: principal.isSuperAdmin,
       isDisabled: principal.isDisabled ?? false,
-      departmentId: principal.departmentId ?? '',
-      dataScope: principal.dataScope,
       permissions: [...effectivePermissions],
     },
     parents: [...uniqueRoleIds].map((roleId) => ({
@@ -275,7 +268,6 @@ function buildSliceEntities(
     attrs: {
       resourceType: resource.resourceType,
       ownerId: resource.ownerId ?? '',
-      departmentId: resource.departmentId ?? '',
     },
     parents: [],
   }

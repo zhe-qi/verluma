@@ -6,6 +6,7 @@ import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { outcome } from '#shared/outcome'
+import { setUserDepartment, loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
   type ImportJobStatus,
@@ -16,16 +17,15 @@ import {
 import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
-  departments,
   importJobs,
   resources,
-  roleDepartments,
   roles,
   storageDeleteQueue,
   userRoles,
   users,
 } from '@verluma/db/schema'
 
+import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { type prepareUserProvisioning } from '../users/provisioning.ts'
 import { IMPORT_SOURCE_TICKET_TTL_MINUTES, importJobSourcesFor } from './logic.ts'
 
@@ -521,23 +521,8 @@ export const lockImportOwnerStateRepo = Effect.fnUntraced(function* (ownerId: st
   return owner ?? null
 })
 
-export const lockActiveImportDepartmentRepo = Effect.fnUntraced(function* (code: string) {
-  const db = yield* DbService
-  const [department] = yield* db.use((d) =>
-    d
-      .select({ id: departments.id })
-      .from(departments)
-      .where(
-        and(
-          eq(departments.code, code),
-          eq(departments.status, 'active'),
-          isNull(departments.deletedAt),
-        ),
-      )
-      .for('share'),
-  )
-  return department ?? null
-})
+export const lockActiveImportDepartmentRepo = (code: string) =>
+  scopeStrategy?.lockDepartmentByCode(code) ?? Effect.succeed(null)
 
 /**
  * 按角色编码批量加载启用中的角色（含数据范围、权限点及其 CUSTOM 部门集合，供 Worker 防提权校验）。
@@ -568,28 +553,9 @@ export const lockActiveRolesByCodesRepo = Effect.fnUntraced(function* (codes: re
     return []
   }
 
-  const departmentRows = yield* db.use((d) =>
-    d
-      .select({ roleId: roleDepartments.roleId, departmentId: roleDepartments.departmentId })
-      .from(roleDepartments)
-      .innerJoin(departments, eq(roleDepartments.departmentId, departments.id))
-      .where(
-        and(
-          inArray(
-            roleDepartments.roleId,
-            roleRows.map((row) => row.id),
-          ),
-          isNull(departments.deletedAt),
-        ),
-      ),
+  const customDepartmentsByRole = yield* loadRoleDepartmentIds(
+    roleRows.filter((row) => row.dataScope === 'CUSTOM').map((row) => row.id),
   )
-  const customDepartmentsByRole = new Map<string, string[]>()
-  for (const row of departmentRows) {
-    const bucket = customDepartmentsByRole.get(row.roleId) ?? []
-    bucket.push(row.departmentId)
-    customDepartmentsByRole.set(row.roleId, bucket)
-  }
-
   return roleRows.map((row) => ({
     ...row,
     customDepartmentIds: customDepartmentsByRole.get(row.id) ?? [],
@@ -640,7 +606,6 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
       .values({
         ...input.provisioning.user,
         name: input.name,
-        departmentId: input.departmentId,
         status: input.status,
         createdAt: instantToDate(now),
         updatedAt: instantToDate(now),
@@ -648,6 +613,9 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
       .returning({ id: users.id }),
   )
   const user = yield* requireReturningRow(userRows, '导入用户')
+  if (input.departmentId) {
+    yield* setUserDepartment(user.id, input.departmentId)
+  }
 
   yield* db.use((d) =>
     d.insert(accounts).values({

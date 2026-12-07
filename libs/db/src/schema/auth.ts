@@ -19,7 +19,6 @@ import {
   pgInstantNow,
   uuidV7PrimaryKey,
 } from '../columns.ts'
-import { departments } from './departments.ts'
 import { recordStatusEnum } from './enums.ts'
 import { roles } from './roles.ts'
 
@@ -37,9 +36,6 @@ export const users = pgTable(
     image: text('image'),
     username: text('username').notNull(),
     displayUsername: text('display_username'),
-    departmentId: uuid('department_id').references(() => departments.id, {
-      onDelete: 'set null',
-    }),
     status: recordStatusEnum('status').notNull().default('active'),
     isSuperAdmin: boolean('is_super_admin').notNull().default(false),
     twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
@@ -52,7 +48,6 @@ export const users = pgTable(
   (table) => [
     uniqueIndex('user_email_uq').on(table.email),
     uniqueIndex('user_username_uq').on(table.username),
-    index('user_department_id_idx').on(table.departmentId),
     index('user_status_idx').on(table.status),
   ],
 )

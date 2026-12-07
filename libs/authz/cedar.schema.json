@@ -28,12 +28,6 @@
             "isDisabled": {
               "type": "Boolean"
             },
-            "departmentId": {
-              "type": "String"
-            },
-            "dataScope": {
-              "type": "String"
-            },
             "permissions": {
               "type": "Set",
               "element": {
@@ -51,9 +45,6 @@
               "type": "String"
             },
             "ownerId": {
-              "type": "String"
-            },
-            "departmentId": {
               "type": "String"
             }
           }

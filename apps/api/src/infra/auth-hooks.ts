@@ -12,6 +12,7 @@ import {
   LOGIN_LOCK_MINUTES_KEY,
   parseLoginLockoutValue,
 } from '#shared/login-lockout'
+import { userDepartmentId } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
 import { UsernameSchema } from '@verluma/contract'
 import { type LoginLogEvent } from '@verluma/contract/enums'
@@ -281,7 +282,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (logDrain?: LogDrainSer
             id: users.id,
             username: users.username,
             name: users.name,
-            departmentId: users.departmentId,
+            departmentId: userDepartmentId,
             status: users.status,
             deletedAt: users.deletedAt,
             mustChangePassword: users.mustChangePassword,

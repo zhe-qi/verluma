@@ -4,7 +4,7 @@ import { Context, type Layer, type Effect } from 'effect'
 
 import type { AuditService } from '#infra/audit.layer'
 import type { AuthzService } from '#infra/authz.layer'
-import type { DbService, DrizzleDb } from '#infra/db.layer'
+import type { DbService, DrizzleDb, DbServiceShape } from '#infra/db.layer'
 import type { AppEnv, EnvService } from '#infra/env'
 import type { HatchetService, RegisteredEffectTask } from '#infra/hatchet.layer'
 import type { IdempotencyService } from '#infra/idempotency.layer'
@@ -13,9 +13,10 @@ import type { SecurityLogEvent } from '#infra/security-log-event'
 import type { StorageService } from '#infra/storage.layer'
 import type { WebhookService } from '#infra/webhook.layer'
 import type { AppError } from '#shared/errors'
-import type { CurrentActor } from '#shared/request-context'
+import type { CurrentActor, AuthenticatedUser } from '#shared/request-context'
+import type { DataScopePlan } from '#shared/scope-plan'
 import type { SseHubLayerOptions } from '#shared/sse-hub'
-import type { NoticeType, ResourcePurpose } from '@verluma/contract/enums'
+import type { DataScopeType, NoticeType, ResourcePurpose } from '@verluma/contract/enums'
 
 import type { ModuleHttpPlugin } from '../http/app.ts'
 
@@ -31,6 +32,47 @@ export type CoreRouterServices =
   | WebhookService
 
 type DbRead<A> = Effect.Effect<A, AppError, DbService>
+
+type ScopeFields = Pick<
+  AuthenticatedUser,
+  'departmentId' | 'departmentName' | 'dataScope' | 'visibleDepartmentIds' | 'subtreeDepartmentIds'
+>
+
+/** 归属查询、锁和写入均复用调用方事务。SQL 表达式可直接参与分页与行级过滤。 */
+export interface ScopeStrategy {
+  readonly loadPrincipal: (
+    db: DbServiceShape,
+    membership: { departmentId: string | null; department: { id: string; name: string } | null },
+    isSuperAdmin: boolean,
+    roles: readonly { id: string; dataScope: DataScopeType }[],
+  ) => Effect.Effect<ScopeFields, AppError>
+  readonly membership: (userId: SQL) => {
+    userDepartmentId: SQL<string | null>
+    userDepartment: SQL<{ id: string; code: string; name: string } | null>
+  }
+  readonly filterUsers: (include: string | undefined, exclude: string | undefined) => SQL
+  readonly countMembers: (
+    scope: DataScopePlan,
+  ) => DbRead<{ key: string; label: string; code: string; count: number; total: number }[]>
+  readonly lockDepartments: (
+    ids: readonly string[],
+    activeOnly?: boolean,
+  ) => DbRead<{ id: string }[]>
+  readonly lockDepartmentByCode: (code: string) => DbRead<{ id: string } | null>
+  readonly loadRoleDepartments: (ids: readonly string[]) => DbRead<Map<string, string[]>>
+  readonly setRoleDepartments: (roleId: string, ids: readonly string[]) => DbRead<void>
+  readonly setUserDepartment: (id: string, departmentId: string | null) => DbRead<void>
+  readonly removeUsers: (ids: readonly string[]) => DbRead<void>
+  readonly resolveDepartmentName: (
+    keyword: string,
+  ) => Effect.Effect<
+    | { kind: 'resolved'; department: { id: string } }
+    | { kind: 'not_found' }
+    | { kind: 'ambiguous'; candidates: { id: string; label: string; code?: string }[] },
+    AppError,
+    DbService | CurrentActor | AuthzService
+  >
+}
 
 /** 先按配置生成留存条件，选择归档候选与最终删除时均在当前 SQL 中复验。 */
 interface AuditRetention {
@@ -105,6 +147,7 @@ export interface ModuleManifest<Services = never> {
       CoreRouterServices | ModuleRegistry | Services
     >[]
     readonly resourceDownloaders?: readonly ResourceDownloader[]
+    readonly scopeStrategy?: ScopeStrategy
     readonly auditRetention?: AuditRetention
     readonly mcpEnhancers?: readonly ((
       server: McpServer,
@@ -115,6 +158,12 @@ export interface ModuleManifest<Services = never> {
     >
     readonly dashboardMetrics?: DashboardMetrics
   }
+}
+
+export function moduleScopeStrategy(manifest?: {
+  readonly contributes?: { readonly scopeStrategy?: ScopeStrategy }
+}): ScopeStrategy | undefined {
+  return manifest?.contributes?.scopeStrategy
 }
 
 export function moduleLayers<S = never>(manifest: ModuleManifest<S>, env: AppEnv) {

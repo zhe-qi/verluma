@@ -5,7 +5,6 @@ import { type ExportJobType } from '@verluma/contract'
 
 import { baseColumns, pgInstant } from '../columns.ts'
 import { users } from './auth.ts'
-import { departments } from './departments.ts'
 import { exportFileFormatEnum, exportJobSourceEnum, exportJobStatusEnum } from './enums.ts'
 import { resources } from './resources.ts'
 
@@ -17,9 +16,7 @@ export const exportJobs = pgTable(
     ownerId: uuid('owner_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    departmentId: uuid('department_id').references(() => departments.id, {
-      onDelete: 'set null',
-    }),
+    departmentId: uuid('department_id'),
     jobType: text('job_type').$type<ExportJobType>().notNull(),
     source: exportJobSourceEnum('source').notNull().default('admin'),
     status: exportJobStatusEnum('status').notNull().default('pending'),

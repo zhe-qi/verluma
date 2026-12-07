@@ -55,7 +55,7 @@ Wide Event 的 `dbQueries > 10` 为可疑信号，逐场景核验：
 | 写后回读     | 记录写路径（含缓存回退）SQL，断言多余读取消失并核对响应与审计快照；需加锁/重鉴权时保留。 |
 | 大表扫描聚合 | 用代表性数据与同参数对比修复前后 `EXPLAIN (ANALYZE, BUFFERS)` 的实际行数、循环与缓冲块。 |
 
-参考用例：[query-cost.test.ts](../apps/api/src/features/users/query-cost.test.ts)。
+参考用例：[query-cost.test.ts](../apps/api/src/features/departments/user-query-cost.test.ts)。
 
 ## 缺陷与排障验证
 

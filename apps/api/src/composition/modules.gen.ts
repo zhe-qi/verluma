@@ -3,6 +3,7 @@
 import { Layer } from 'effect'
 
 import { moduleManifest as aiModule } from '#features/ai/module'
+import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
 import { moduleManifest as importsModule } from '#features/imports/module'
@@ -37,6 +38,7 @@ const installedModuleIds = [
 
 const activeModules = [
   aiModule,
+  departmentsModule,
   dictsModule,
   exportsModule,
   importsModule,
@@ -51,6 +53,7 @@ export function buildModuleLayers(env: AppEnv) {
   return Layer.mergeAll(
     Layer.empty,
     ...moduleLayers(aiModule, env),
+    ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(exportsModule, env),
     ...moduleLayers(importsModule, env),
@@ -64,6 +67,7 @@ export function buildModuleLayers(env: AppEnv) {
 export function createModuleTasks() {
   return [
     ...moduleTasks(aiModule),
+    ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
     ...moduleTasks(exportsModule),
     ...moduleTasks(importsModule),

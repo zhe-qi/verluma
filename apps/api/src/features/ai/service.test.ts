@@ -41,9 +41,11 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
+import { setUserDepartment } from '#shared/scope-strategy'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
+import { insertTestUsers } from '#testing/user-membership'
 import {
   AiChatRequestSchema,
   AiModelsSchema,
@@ -761,9 +763,7 @@ describe('AI 会话基础切片', () => {
             sourceExecutionIds: [afterExec.id],
             parts: text('跨部门间接引用'),
           })
-          yield* db.use((d) =>
-            d.update(users).set({ departmentId: deptOps }).where(eq(users.id, userMember)),
-          )
+          yield* setUserDepartment(userMember, deptOps)
 
           const audit = yield* AuditService
           const trace = {
@@ -933,12 +933,11 @@ describe('AI 会话基础切片', () => {
       yield* syncClockToDatabase
       const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
       const db = yield* DbService
-      const [target] = yield* db.use((d) =>
-        d
-          .insert(users)
-          .values({ name: '一次性用户', username: 'temporary-user', departmentId: deptRd })
-          .returning({ id: users.id }),
-      )
+      const [target] = yield* insertTestUsers({
+        name: '一次性用户',
+        username: 'temporary-user',
+        departmentId: deptRd,
+      })
       yield* Effect.addFinalizer(() =>
         db.use((d) => d.delete(users).where(eq(users.id, target!.id))).pipe(Effect.orDie),
       )
@@ -1622,9 +1621,7 @@ describe('AI 会话基础切片', () => {
               admin,
             ),
           ]
-          yield* db.use((d) =>
-            d.update(users).set({ departmentId: deptOps }).where(eq(users.id, userSuperAdmin)),
-          )
+          yield* setUserDepartment(userSuperAdmin, deptOps)
           const moved = (yield* loadPrincipalFromDb(userSuperAdmin))!
           for (const card of cards) {
             expect(

@@ -4,8 +4,13 @@ import { Effect } from 'effect'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { outcome } from '#shared/outcome'
-import { loadRoleDepartmentIds } from '#shared/role-departments'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import {
+  loadRoleDepartmentIds,
+  setRoleDepartments,
+  userDepartmentId,
+  userDepartment,
+} from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
@@ -22,9 +27,9 @@ import {
   type ListRolesInput,
   type UpdateRoleInput,
 } from '@verluma/contract'
-import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
+import { roles, userRoles, users } from '@verluma/db/schema'
 
-export { lockReferencedDepartments } from '#shared/department-references'
+export { lockReferencedDepartments } from '#shared/scope-strategy'
 
 const ROLE_SORT_COLUMNS = {
   code: roles.code,
@@ -144,15 +149,7 @@ export const createRoleRepo = Effect.fnUntraced(function* (
   )
   const role = yield* requireReturningRow(rows, '角色')
   if (role.dataScope === 'CUSTOM' && customDepartmentIds.length > 0) {
-    yield* db.use((d) =>
-      d.insert(roleDepartments).values(
-        customDepartmentIds.map((departmentId) => ({
-          roleId: role.id,
-          departmentId,
-          createdAt: now,
-        })),
-      ),
-    )
+    yield* setRoleDepartments(role.id, customDepartmentIds)
   }
   return { role, customDepartmentIds }
 })
@@ -212,7 +209,7 @@ export const updateRoleRepo = Effect.fnUntraced(function* (
 
   if (!updated.isSystem && updated.dataScope !== 'CUSTOM') {
     // 退出自定义范围时清除历史关联，避免脏数据残留
-    yield* db.use((d) => d.delete(roleDepartments).where(eq(roleDepartments.roleId, input.id)))
+    yield* setRoleDepartments(input.id, [])
     return {
       status: 'updated' as const,
       role: updated,
@@ -222,18 +219,7 @@ export const updateRoleRepo = Effect.fnUntraced(function* (
 
   if (input.customDepartmentIds !== undefined) {
     const departmentIds = [...new Set(input.customDepartmentIds)]
-    yield* db.use((d) => d.delete(roleDepartments).where(eq(roleDepartments.roleId, input.id)))
-    if (departmentIds.length > 0) {
-      yield* db.use((d) =>
-        d.insert(roleDepartments).values(
-          departmentIds.map((departmentId) => ({
-            roleId: input.id,
-            departmentId,
-            createdAt: now,
-          })),
-        ),
-      )
-    }
+    yield* setRoleDepartments(input.id, departmentIds)
     return { status: 'updated' as const, role: updated, customDepartmentIds: departmentIds }
   }
 
@@ -269,7 +255,11 @@ export const softDeleteRoleRepo = Effect.fnUntraced(function* (id: string, actor
       )
       .returning({ id: roles.id }),
   )
-  return rows.length > 0
+  if (!rows.length) {
+    return false
+  }
+  yield* setRoleDepartments(id, [])
+  return true
 })
 
 export const roleExistsRepo = Effect.fnUntraced(function* (id: string) {
@@ -289,7 +279,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: users.departmentId,
+    departmentIdCol: userDepartmentId,
     ownerIdCol: users.id,
   })
   const whereClause = and(
@@ -308,18 +298,14 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
         name: users.name,
         username: users.username,
         email: users.email,
-        departmentId: users.departmentId,
-        departmentName: departments.name,
+        departmentId: userDepartmentId,
+        department: userDepartment,
         status: users.status,
         assignedAt: userRoles.createdAt,
         totalCount: windowTotalCountSql(),
       })
       .from(userRoles)
       .innerJoin(users, eq(userRoles.userId, users.id))
-      .leftJoin(
-        departments,
-        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
       .where(whereClause)
       .orderBy(orderExpr, asc(users.id))
       .limit(input.pageSize)
@@ -334,7 +320,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
         username: entry.username,
         email: entry.email,
         departmentId: entry.departmentId,
-        departmentName: entry.departmentName,
+        departmentName: entry.department?.name ?? null,
         status: entry.status,
         assignedAt: entry.assignedAt,
       },
@@ -424,7 +410,7 @@ export const findTargetUsersForRoleRepo = Effect.fnUntraced(function* (userIds: 
     d
       .select({
         id: users.id,
-        departmentId: users.departmentId,
+        departmentId: userDepartmentId,
         isSuperAdmin: users.isSuperAdmin,
       })
       .from(users)
@@ -483,7 +469,7 @@ export const removeRoleMembersRepo = Effect.fnUntraced(function* (
 function visibleUsers(scope: DataScopePlan) {
   return and(
     isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: users.departmentId }),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartmentId }),
   )
 }
 

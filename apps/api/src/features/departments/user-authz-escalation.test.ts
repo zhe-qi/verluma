@@ -4,12 +4,6 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
-import {
-  createDepartment,
-  listDepartments,
-  removeDepartment,
-  updateDepartment,
-} from '#features/departments/service'
 import { createExportJob } from '#features/exports/service'
 import {
   assignRoleMembers,
@@ -19,6 +13,15 @@ import {
   updateRole,
 } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
+import {
+  assignUserRoles,
+  batchRemoveUsers,
+  batchUpdateUserStatus,
+  createUser,
+  removeUser,
+  resetUserPassword,
+  updateUser,
+} from '#features/users/service'
 import { type AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
@@ -33,6 +36,7 @@ import {
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
+import { insertTestUsers } from '#testing/user-membership'
 import { instantToDate } from '@verluma/db/columns'
 import {
   departments,
@@ -45,15 +49,7 @@ import {
 } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
-import {
-  assignUserRoles,
-  batchRemoveUsers,
-  batchUpdateUserStatus,
-  createUser,
-  removeUser,
-  resetUserPassword,
-  updateUser,
-} from './service.ts'
+import { createDepartment, listDepartments, removeDepartment, updateDepartment } from './service.ts'
 
 const SUPER_ADMIN_ID = '0195b4e2-0000-7000-8000-000000000201'
 const MEMBER_ID = '0195b4e2-0000-7000-8000-000000000202'
@@ -280,15 +276,13 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             dataScope: 'SELF_ONLY',
             status: 'active',
           })
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: JUNIOR_PEER_USER_ID,
-              name: '其他部门成员',
-              email: 'other-dept@example.test',
-              username: 'other-dept',
-              departmentId: DEPT_OTHER_ID,
-            }),
-          )
+          yield* insertTestUsers({
+            id: JUNIOR_PEER_USER_ID,
+            name: '其他部门成员',
+            email: 'other-dept@example.test',
+            username: 'other-dept',
+            departmentId: DEPT_OTHER_ID,
+          })
           yield* db.use((d) =>
             d.insert(userRoles).values({ roleId: role.id, userId: JUNIOR_PEER_USER_ID }),
           )
@@ -415,17 +409,15 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         Effect.gen(function* () {
           const db = yield* DbService
           // 在同部门插入一名非超管但持有更高数据范围与权限点（dept_manager）的用户
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: HIGHER_PEER_USER_ID,
-              name: '同部门高权主管',
-              email: 'senior-peer@verluma.dev',
-              username: 'senior-peer',
-              departmentId: DEPT_ENGINEERING_ID,
-              status: 'active',
-              isSuperAdmin: false,
-            }),
-          )
+          yield* insertTestUsers({
+            id: HIGHER_PEER_USER_ID,
+            name: '同部门高权主管',
+            email: 'senior-peer@verluma.dev',
+            username: 'senior-peer',
+            departmentId: DEPT_ENGINEERING_ID,
+            status: 'active',
+            isSuperAdmin: false,
+          })
           yield* db.use((d) =>
             d.insert(userRoles).values({
               userId: HIGHER_PEER_USER_ID,
@@ -464,28 +456,26 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             (yield* Clock.currentTimeMillis) + 3_600_000,
           )
 
-          yield* db.use((d) =>
-            d.insert(users).values([
-              {
-                id: HIGHER_PEER_USER_ID,
-                name: '同部门高权主管',
-                email: 'senior-session@verluma.dev',
-                username: 'senior-session',
-                departmentId: DEPT_ENGINEERING_ID,
-                status: 'active',
-                isSuperAdmin: false,
-              },
-              {
-                id: JUNIOR_PEER_USER_ID,
-                name: '同部门普通成员',
-                email: 'junior-session@verluma.dev',
-                username: 'junior-session',
-                departmentId: DEPT_ENGINEERING_ID,
-                status: 'active',
-                isSuperAdmin: false,
-              },
-            ]),
-          )
+          yield* insertTestUsers([
+            {
+              id: HIGHER_PEER_USER_ID,
+              name: '同部门高权主管',
+              email: 'senior-session@verluma.dev',
+              username: 'senior-session',
+              departmentId: DEPT_ENGINEERING_ID,
+              status: 'active',
+              isSuperAdmin: false,
+            },
+            {
+              id: JUNIOR_PEER_USER_ID,
+              name: '同部门普通成员',
+              email: 'junior-session@verluma.dev',
+              username: 'junior-session',
+              departmentId: DEPT_ENGINEERING_ID,
+              status: 'active',
+              isSuperAdmin: false,
+            },
+          ])
           yield* db.use((d) =>
             d.insert(userRoles).values([
               { userId: HIGHER_PEER_USER_ID, roleId: DEPT_MANAGER_ROLE_ID },
@@ -635,17 +625,15 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               departmentId: DEPT_OTHER_ID,
             }),
           )
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: CUSTOM_TARGET_USER_ID,
-              name: '越权自定义目标用户',
-              email: 'custom-target@verluma.dev',
-              username: 'custom-target',
-              departmentId: DEPT_ENGINEERING_ID,
-              status: 'active',
-              isSuperAdmin: false,
-            }),
-          )
+          yield* insertTestUsers({
+            id: CUSTOM_TARGET_USER_ID,
+            name: '越权自定义目标用户',
+            email: 'custom-target@verluma.dev',
+            username: 'custom-target',
+            departmentId: DEPT_ENGINEERING_ID,
+            status: 'active',
+            isSuperAdmin: false,
+          })
           yield* db.use((d) =>
             d.insert(userRoles).values({
               userId: CUSTOM_TARGET_USER_ID,
@@ -756,17 +744,15 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               },
             ]),
           )
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: SOFT_DELETED_USER_ID,
-              name: '软删除成员',
-              email: 'soft-deleted-user@verluma.dev',
-              username: 'soft-deleted-user',
-              departmentId: SOFT_DELETED_DEPT_ID,
-              status: 'active',
-              isSuperAdmin: false,
-            }),
-          )
+          yield* insertTestUsers({
+            id: SOFT_DELETED_USER_ID,
+            name: '软删除成员',
+            email: 'soft-deleted-user@verluma.dev',
+            username: 'soft-deleted-user',
+            departmentId: SOFT_DELETED_DEPT_ID,
+            status: 'active',
+            isSuperAdmin: false,
+          })
           yield* db.use((d) =>
             d.insert(userRoles).values({
               userId: SOFT_DELETED_USER_ID,
@@ -838,18 +824,15 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     Effect.gen(function* () {
       const exit = yield* runAsDeptTreeAdmin(
         Effect.gen(function* () {
-          const db = yield* DbService
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: OUT_OF_SCOPE_LEADER_ID,
-              name: '范围外负责人',
-              email: 'out-scope-leader@verluma.dev',
-              username: 'out-scope-leader',
-              departmentId: DEPT_OTHER_ID,
-              status: 'active',
-              isSuperAdmin: false,
-            }),
-          )
+          yield* insertTestUsers({
+            id: OUT_OF_SCOPE_LEADER_ID,
+            name: '范围外负责人',
+            email: 'out-scope-leader@verluma.dev',
+            username: 'out-scope-leader',
+            departmentId: DEPT_OTHER_ID,
+            status: 'active',
+            isSuperAdmin: false,
+          })
 
           const createExit = yield* Effect.exit(
             createDepartment({
@@ -1044,64 +1027,62 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   ]),
                 )
 
-                yield* db.use((d) =>
-                  d.insert(users).values([
-                    {
-                      id: ACTOR_A_ID,
-                      name: '复合范围操作者A',
-                      email: 'mix-actor-a@verluma.dev',
-                      username: 'mix-actor-a',
-                      departmentId: DEPT_A_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: USER_B_DX_PLAIN_ID,
-                      name: 'DX普通成员',
-                      email: 'mix-dx-plain@verluma.dev',
-                      username: 'mix-dx-plain',
-                      departmentId: DEPT_X_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: USER_B_DX_TREE_ID,
-                      name: 'DX子树主管',
-                      email: 'mix-dx-tree@verluma.dev',
-                      username: 'mix-dx-tree',
-                      departmentId: DEPT_X_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: USER_B_LEAF_TREE_ID,
-                      name: '叶节点X子树主管',
-                      email: 'mix-leaf-tree@verluma.dev',
-                      username: 'mix-leaf-tree',
-                      departmentId: DEPT_LEAF_X_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: USER_B_DA1_TREE_ID,
-                      name: 'DA1子树主管',
-                      email: 'mix-da1-tree@verluma.dev',
-                      username: 'mix-da1-tree',
-                      departmentId: DEPT_A1_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: USER_B_DA1_PLAIN_ID,
-                      name: 'DA1普通成员',
-                      email: 'mix-da1-plain@verluma.dev',
-                      username: 'mix-da1-plain',
-                      departmentId: DEPT_A1_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                  ]),
-                )
+                yield* insertTestUsers([
+                  {
+                    id: ACTOR_A_ID,
+                    name: '复合范围操作者A',
+                    email: 'mix-actor-a@verluma.dev',
+                    username: 'mix-actor-a',
+                    departmentId: DEPT_A_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: USER_B_DX_PLAIN_ID,
+                    name: 'DX普通成员',
+                    email: 'mix-dx-plain@verluma.dev',
+                    username: 'mix-dx-plain',
+                    departmentId: DEPT_X_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: USER_B_DX_TREE_ID,
+                    name: 'DX子树主管',
+                    email: 'mix-dx-tree@verluma.dev',
+                    username: 'mix-dx-tree',
+                    departmentId: DEPT_X_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: USER_B_LEAF_TREE_ID,
+                    name: '叶节点X子树主管',
+                    email: 'mix-leaf-tree@verluma.dev',
+                    username: 'mix-leaf-tree',
+                    departmentId: DEPT_LEAF_X_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: USER_B_DA1_TREE_ID,
+                    name: 'DA1子树主管',
+                    email: 'mix-da1-tree@verluma.dev',
+                    username: 'mix-da1-tree',
+                    departmentId: DEPT_A1_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: USER_B_DA1_PLAIN_ID,
+                    name: 'DA1普通成员',
+                    email: 'mix-da1-plain@verluma.dev',
+                    username: 'mix-da1-plain',
+                    departmentId: DEPT_A1_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                ])
 
                 yield* db.use((d) =>
                   d.insert(userRoles).values([
@@ -1462,46 +1443,44 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   }),
                 )
 
-                yield* db.use((d) =>
-                  d.insert(users).values([
-                    {
-                      id: MIXED_ACTOR_ID,
-                      name: '暂禁测试操作者',
-                      email: 'dis-actor@verluma.dev',
-                      username: 'dis-actor',
-                      departmentId: DEPT_A_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: TARGET_DISABLED_HIGH_ID,
-                      name: '持暂禁高权角色目标',
-                      email: 'dis-high-target@verluma.dev',
-                      username: 'dis-high-target',
-                      departmentId: DEPT_A1_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: TARGET_DISABLED_TREE_DA1_ID,
-                      name: '持暂禁子树角色DA1目标',
-                      email: 'dis-tree-da1@verluma.dev',
-                      username: 'dis-tree-da1',
-                      departmentId: DEPT_A1_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                    {
-                      id: TARGET_DISABLED_TREE_DX_ID,
-                      name: '持暂禁子树角色DX目标',
-                      email: 'dis-tree-dx@verluma.dev',
-                      username: 'dis-tree-dx',
-                      departmentId: DEPT_X_ID,
-                      status: 'active',
-                      isSuperAdmin: false,
-                    },
-                  ]),
-                )
+                yield* insertTestUsers([
+                  {
+                    id: MIXED_ACTOR_ID,
+                    name: '暂禁测试操作者',
+                    email: 'dis-actor@verluma.dev',
+                    username: 'dis-actor',
+                    departmentId: DEPT_A_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: TARGET_DISABLED_HIGH_ID,
+                    name: '持暂禁高权角色目标',
+                    email: 'dis-high-target@verluma.dev',
+                    username: 'dis-high-target',
+                    departmentId: DEPT_A1_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: TARGET_DISABLED_TREE_DA1_ID,
+                    name: '持暂禁子树角色DA1目标',
+                    email: 'dis-tree-da1@verluma.dev',
+                    username: 'dis-tree-da1',
+                    departmentId: DEPT_A1_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                  {
+                    id: TARGET_DISABLED_TREE_DX_ID,
+                    name: '持暂禁子树角色DX目标',
+                    email: 'dis-tree-dx@verluma.dev',
+                    username: 'dis-tree-dx',
+                    departmentId: DEPT_X_ID,
+                    status: 'active',
+                    isSuperAdmin: false,
+                  },
+                ])
 
                 yield* db.use((d) =>
                   d.insert(userRoles).values([
@@ -1641,64 +1620,62 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               Temporal.Instant.fromEpochMilliseconds((yield* Clock.currentTimeMillis) + 600_000),
             )
 
-            yield* db.use((d) =>
-              d.insert(users).values([
-                {
-                  id: TARGET_A_ID,
-                  name: '2FA改密目标',
-                  email: '2fa-reset@verluma.dev',
-                  username: 'twofa_reset_target',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: TARGET_B_ID,
-                  name: '2FA停用目标',
-                  email: '2fa-disable@verluma.dev',
-                  username: 'twofa_disable_target',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: TARGET_C_ID,
-                  name: '2FA批量删除目标',
-                  email: '2fa-delete@verluma.dev',
-                  username: 'twofa_delete_target',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: TARGET_D_ID,
-                  name: '2FA批量停用目标',
-                  email: '2fa-batch-disable@verluma.dev',
-                  username: 'twofa_batch_disable_target',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: TARGET_E_ID,
-                  name: '2FA单条删除目标',
-                  email: '2fa-single-delete@verluma.dev',
-                  username: 'twofa_single_delete_target',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-                {
-                  id: BYSTANDER_ID,
-                  name: '2FA旁观用户',
-                  email: '2fa-bystander@verluma.dev',
-                  username: 'twofa_bystander',
-                  departmentId: DEPT_ENGINEERING_ID,
-                  status: 'active',
-                  isSuperAdmin: false,
-                },
-              ]),
-            )
+            yield* insertTestUsers([
+              {
+                id: TARGET_A_ID,
+                name: '2FA改密目标',
+                email: '2fa-reset@verluma.dev',
+                username: 'twofa_reset_target',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: TARGET_B_ID,
+                name: '2FA停用目标',
+                email: '2fa-disable@verluma.dev',
+                username: 'twofa_disable_target',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: TARGET_C_ID,
+                name: '2FA批量删除目标',
+                email: '2fa-delete@verluma.dev',
+                username: 'twofa_delete_target',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: TARGET_D_ID,
+                name: '2FA批量停用目标',
+                email: '2fa-batch-disable@verluma.dev',
+                username: 'twofa_batch_disable_target',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: TARGET_E_ID,
+                name: '2FA单条删除目标',
+                email: '2fa-single-delete@verluma.dev',
+                username: 'twofa_single_delete_target',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+              {
+                id: BYSTANDER_ID,
+                name: '2FA旁观用户',
+                email: '2fa-bystander@verluma.dev',
+                username: 'twofa_bystander',
+                departmentId: DEPT_ENGINEERING_ID,
+                status: 'active',
+                isSuperAdmin: false,
+              },
+            ])
 
             yield* db.use((d) =>
               d.insert(verifications).values([

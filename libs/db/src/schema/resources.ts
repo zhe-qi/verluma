@@ -12,7 +12,6 @@ import {
 
 import { baseColumns, pgInstantNow, softDeleteColumns, uuidV7PrimaryKey } from '../columns.ts'
 import { users } from './auth.ts'
-import { departments } from './departments.ts'
 import { resourcePurposeEnum, resourceUploadStatusEnum, resourceVisibilityEnum } from './enums.ts'
 
 /** 对象存储文件资源表（S3 上传与私有下载双预签名底座） */
@@ -32,9 +31,7 @@ export const resources = pgTable(
     etag: text('etag'),
     versionId: text('version_id'),
     ownerId: uuid('owner_id').references(() => users.id, { onDelete: 'set null' }),
-    departmentId: uuid('department_id').references(() => departments.id, {
-      onDelete: 'set null',
-    }),
+    departmentId: uuid('department_id'),
   },
   (table) => [
     check('resources_size_bytes_non_negative', sql`${table.sizeBytes} >= 0`),

@@ -24,6 +24,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
+import { insertTestUsersAsync } from '#testing/user-membership'
 import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
@@ -143,7 +144,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     await pgDb
       .insert(roleDepartments)
       .values({ roleId: crossDeptCustomRoleId, departmentId: DEPT_OPS_ID })
-    await pgDb.insert(users).values({
+    await insertTestUsersAsync(pgDb, {
       id: rdImportManagerId,
       name: '研发导入主管',
       email: 'rd_import_manager@verluma.dev',

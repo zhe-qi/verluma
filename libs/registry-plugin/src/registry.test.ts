@@ -23,6 +23,8 @@ const outputPaths = [
   'libs/db/src/comments.gen.ts',
   'libs/contract/src/permissions.gen.ts',
   'apps/api/src/composition/modules.gen.ts',
+  'apps/api/src/composition/scope-strategy.gen.ts',
+  'apps/api/src/composition/scope-mode.gen.ts',
 ]
 const scopeSource = [
   'export const SCOPE_DEFINITIONS = {',
@@ -482,6 +484,18 @@ describe('注册表源文件校验', () => {
 })
 
 describe('模块裁剪与数据库聚合', () => {
+  it('仅允许一个生效模块提供范围策略，缺依赖的贡献不占用槽位', async () => {
+    const pluginDir = 'apps/api/src/http/plugins'
+    const manifest = (id: string, deps: string[]) =>
+      `const scopeStrategy = {}; export const moduleManifest = {id:'${id}',deps:${JSON.stringify(deps)},contributes:{scopeStrategy}}`
+    await addFile(pluginDir + '/first.module.ts', manifest('first', []))
+    await addFile(pluginDir + '/second.module.ts', manifest('second', ['missing']))
+    await syncRegistries({ rootDir })
+    await expect(read(outputPaths[8]!)).resolves.toContain('first.module.ts')
+    await addFile(pluginDir + '/second.module.ts', manifest('second', []))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('只能有一个模块注册 scopeStrategy')
+  })
+
   it('新旧数据库入口导出相同的表、枚举和注释', async () => {
     const [schema, generated, comments, generatedComments] = await Promise.all([
       import('../../db/src/schema/index.ts'),

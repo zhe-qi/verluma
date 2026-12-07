@@ -11,6 +11,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
+import { insertTestUsersAsync } from '#testing/user-membership'
 import { isPermission } from '@verluma/authz/actions'
 import {
   ALL_PERMISSIONS,
@@ -263,17 +264,14 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
         ancestors: '/0195b4e2-0000-7000-8000-000000000001',
       })
       .returning()
-    const [isolatedUser] = await pgDb
-      .insert(users)
-      .values({
-        name: '销售隔离用户',
-        email: 'sales.isolated@verluma.dev',
-        username: 'sales.isolated',
-        departmentId: otherDept!.id,
-        status: 'active',
-        isSuperAdmin: false,
-      })
-      .returning()
+    const [isolatedUser] = await insertTestUsersAsync(pgDb, {
+      name: '销售隔离用户',
+      email: 'sales.isolated@verluma.dev',
+      username: 'sales.isolated',
+      departmentId: otherDept!.id,
+      status: 'active',
+      isSuperAdmin: false,
+    })
     const [disabledUser] = await pgDb
       .insert(users)
       .values({
@@ -296,17 +294,14 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
         status: 'active',
       })
       .returning()
-    const [scopedManager] = await pgDb
-      .insert(users)
-      .values({
-        name: '研发部受限主管',
-        email: 'rd.scoped.manager@verluma.dev',
-        username: 'rd.scoped.manager',
-        departmentId: SEED_IDS.deptRd,
-        status: 'active',
-        isSuperAdmin: false,
-      })
-      .returning()
+    const [scopedManager] = await insertTestUsersAsync(pgDb, {
+      name: '研发部受限主管',
+      email: 'rd.scoped.manager@verluma.dev',
+      username: 'rd.scoped.manager',
+      departmentId: SEED_IDS.deptRd,
+      status: 'active',
+      isSuperAdmin: false,
+    })
     await pgDb.insert(userRoles).values({
       userId: scopedManager!.id,
       roleId: scopedRole!.id,

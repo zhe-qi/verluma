@@ -30,6 +30,7 @@ import {
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
+import { insertTestUsers } from '#testing/user-membership'
 import { instantToDate } from '@verluma/db/columns'
 import {
   departments,
@@ -604,14 +605,12 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
             delivered.set(actor.id, messages)
             hub.subscribe(actor.id, (message) => messages.push(message))
           }
-          yield* db.use((d) =>
-            d.insert(users).values({
-              id: deletedUser.id,
-              name: '软删除账号',
-              username: 'deleted-recipient',
-              departmentId: deletedUser.departmentId,
-            }),
-          )
+          yield* insertTestUsers({
+            id: deletedUser.id,
+            name: '软删除账号',
+            username: 'deleted-recipient',
+            departmentId: deletedUser.departmentId,
+          })
           yield* db.use((d) =>
             d.insert(userRoles).values({ userId: deletedUser.id, roleId: SEED_IDS.roleMember }),
           )

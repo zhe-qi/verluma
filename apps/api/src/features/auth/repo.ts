@@ -3,15 +3,9 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { userDepartment } from '#shared/scope-strategy'
 import { instantToDate } from '@verluma/db/columns'
-import {
-  accounts,
-  departments,
-  sessions,
-  users,
-  verifications,
-  toDomainUser,
-} from '@verluma/db/schema'
+import { accounts, sessions, users, verifications, toDomainUser } from '@verluma/db/schema'
 
 /** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
 const CREDENTIAL_PROVIDER_ID = 'credential'
@@ -27,13 +21,9 @@ export const findAuthProfileRepo = Effect.fnUntraced(function* (userId: string) 
     d
       .select({
         user: users,
-        department: departments,
+        department: userDepartment,
       })
       .from(users)
-      .leftJoin(
-        departments,
-        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
       .where(and(eq(users.id, userId), isNull(users.deletedAt)))
       .limit(1),
   )

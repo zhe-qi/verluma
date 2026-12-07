@@ -37,6 +37,7 @@ import {
   shouldInvalidateAuthzCacheOnUserUpdate,
   toAdminUser,
 } from './logic.ts'
+import { prepareUserProvisioning } from './provisioning.ts'
 import {
   clearDepartmentsLeadersRepo,
   createUserRepo,
@@ -197,7 +198,7 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
   const audit = yield* AuditService
 
   // 密码哈希（异步 scrypt）在进入数据库事务前完成，避免长时间占用事务连接
-  const passwordHash = yield* hashPasswordEffect(input.password)
+  const provisioning = yield* prepareUserProvisioning(input)
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
@@ -205,7 +206,7 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       yield* assertTargetDepartmentAccessible(actor, input.departmentId, '用户所属部门')
       yield* assertGrantableRoleIds(actor, input.roleIds, input.departmentId ?? null)
-      const createdId = yield* createUserRepo(input, passwordHash)
+      const createdId = yield* createUserRepo(input, provisioning)
       const detail = yield* requireUserDetailById(createdId)
       const dto = toAdminUser(detail)
       yield* audit.record('user', { action: 'user:create', resourceId: dto.id, afterSnapshot: dto })

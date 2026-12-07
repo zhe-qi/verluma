@@ -2,7 +2,7 @@ import { DepartmentSchema } from '@verluma/contract'
 import { describeTable, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
-import { departments, roleDepartments } from './departments.ts'
+import { departments, userDepartments, roleDepartments } from './departments.ts'
 
 export const departmentsComments = [
   describeTable(departments, {
@@ -12,6 +12,11 @@ export const departmentsComments = [
       ...softDeleteColumnComments,
       ...extractSchemaComments(DepartmentSchema, { omit: ['leaderUserName'] }),
     },
+  }),
+
+  describeTable(userDepartments, {
+    table: '用户当前部门归属',
+    columns: { userId: '用户 ID，每人至多一个部门', departmentId: '所属部门 ID' },
   }),
 
   describeTable(roleDepartments, {

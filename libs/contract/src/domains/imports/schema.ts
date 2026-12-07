@@ -20,7 +20,7 @@ export type ImportJobType = z.infer<typeof ImportJobTypeSchema>
 export const ImportJobSchema = z.object({
   ...entityBaseFields,
   ownerId: UuidSchema.meta({ description: '任务发起人用户 ID' }),
-  departmentId: UuidSchema.nullable().meta({ description: '归属部门 ID' }),
+  departmentId: UuidSchema.nullable().meta({ description: '创建任务时的归属部门 ID 快照' }),
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
   status: ImportJobStatusSchema.meta({ description: '任务执行状态' }),
   originalFilename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),

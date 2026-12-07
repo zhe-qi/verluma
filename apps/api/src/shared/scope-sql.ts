@@ -2,6 +2,7 @@ import { eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { match } from 'ts-pattern'
 
+import { scopeStrategyInstalled } from '../composition/scope-mode.gen.ts'
 import { type DataScopePlan } from './scope-plan.ts'
 
 export type { DataScopePlan } from './scope-plan.ts'
@@ -15,16 +16,18 @@ export type { DataScopePlan } from './scope-plan.ts'
 export function toScopeSql(
   plan: DataScopePlan,
   columns: {
-    readonly departmentIdCol?: AnyPgColumn
+    readonly departmentIdCol?: AnyPgColumn | SQL<string | null>
     readonly ownerIdCol?: AnyPgColumn
   },
 ): SQL | undefined {
+  // 裁剪后即使接收到历史部门计划，也只能按归属人查询。
+  const departmentIdCol = scopeStrategyInstalled ? columns.departmentIdCol : undefined
   return match(plan)
     .with({ kind: 'ALL' }, () => undefined)
     .with({ kind: 'DEPT_SET' }, ({ departmentIds, ownerId }) => {
       const deptFilter =
-        columns.departmentIdCol && departmentIds.length > 0
-          ? inArray(columns.departmentIdCol, [...departmentIds])
+        departmentIdCol && departmentIds.length > 0
+          ? inArray(sql<string>`${departmentIdCol}`, [...departmentIds])
           : undefined
       const ownerFilter = columns.ownerIdCol ? eq(columns.ownerIdCol, ownerId) : undefined
       if (deptFilter && ownerFilter) {
@@ -33,8 +36,8 @@ export function toScopeSql(
       return deptFilter ?? ownerFilter ?? sql`false`
     })
     .with({ kind: 'DEPT' }, ({ departmentId, ownerId }) => {
-      const deptFilter = columns.departmentIdCol
-        ? eq(columns.departmentIdCol, departmentId)
+      const deptFilter = departmentIdCol
+        ? eq(sql<string>`${departmentIdCol}`, departmentId)
         : undefined
       const ownerFilter = columns.ownerIdCol ? eq(columns.ownerIdCol, ownerId) : undefined
       if (deptFilter && ownerFilter) {

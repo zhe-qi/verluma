@@ -18,18 +18,12 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { userDepartmentId } from '#shared/scope-strategy'
 import { type DashboardClientChannelKey } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
-import {
-  auditLogs,
-  departments,
-  roles,
-  userRoles,
-  loginLogs,
-  sessions,
-  users,
-} from '@verluma/db/schema'
+import { auditLogs, roles, userRoles, loginLogs, sessions, users } from '@verluma/db/schema'
 
+import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
   DESKTOP_KEYWORDS,
   MOBILE_KEYWORDS,
@@ -62,7 +56,7 @@ function loginScopeSql(scope: DataScopePlan) {
 function userScopeSql(scope: DataScopePlan) {
   return and(
     isNull(users.deletedAt),
-    toScopeSql(scope, { departmentIdCol: users.departmentId, ownerIdCol: users.id }),
+    toScopeSql(scope, { departmentIdCol: userDepartmentId, ownerIdCol: users.id }),
   )
 }
 
@@ -457,30 +451,7 @@ export const queryOrgMetricsRepo = Effect.fnUntraced(function* (
           .orderBy(desc(groupCount), asc(users.status)),
       ),
     )
-    .with('users_by_department', () =>
-      db.use((d) =>
-        d
-          .select({
-            key: departments.id,
-            label: departments.name,
-            code: departments.code,
-            count: distinctUsers,
-            total,
-          })
-          .from(users)
-          .innerJoin(departments, eq(departments.id, users.departmentId))
-          .where(
-            and(
-              userScopeSql(scope),
-              isNull(departments.deletedAt),
-              toScopeSql(scope, { departmentIdCol: departments.id }),
-            ),
-          )
-          .groupBy(departments.id)
-          .orderBy(desc(distinctUsers), asc(departments.id))
-          .limit(50),
-      ),
-    )
+    .with('users_by_department', () => scopeStrategy?.countMembers(scope) ?? Effect.succeed([]))
     .with('audit_by_action', () =>
       db.use((d) =>
         d

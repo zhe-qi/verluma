@@ -3,8 +3,8 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { loadRoleDepartmentIds } from '#shared/role-departments'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { userDepartmentId, loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { type ListSessionsInput } from '@verluma/contract'
 import { instantToDate, dateToInstant } from '@verluma/db/columns'
@@ -30,7 +30,7 @@ export const listActiveSessionsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: users.departmentId,
+    departmentIdCol: userDepartmentId,
     ownerIdCol: users.id,
   })
   const now = yield* currentInstant
@@ -58,7 +58,7 @@ export const listActiveSessionsRepo = Effect.fnUntraced(function* (
         userName: users.name,
         username: users.username,
         userEmail: users.email,
-        departmentId: users.departmentId,
+        departmentId: userDepartmentId,
         totalCount: windowTotalCountSql(),
       })
       .from(sessions)
@@ -120,7 +120,7 @@ export const findSessionWithUserByIdRepo = Effect.fnUntraced(function* (id: stri
         session: sessions,
         userName: users.name,
         username: users.username,
-        departmentId: users.departmentId,
+        departmentId: userDepartmentId,
         isSuperAdmin: users.isSuperAdmin,
       })
       .from(sessions)

@@ -1,12 +1,14 @@
 import { assert, describe, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { setUserDepartment } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -66,6 +68,59 @@ describe('用户列表按角色筛选（PGlite）', () => {
     )
     return userId
   })
+
+  it.effect('按已安装的 Schema 验证部门范围；未安装时所有非 ALL 角色只能看到本人', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const [schema] = yield* db.executeRows<{ installed: boolean }>(
+            sql`select to_regclass('public.user_departments') is not null as installed`,
+          )
+          const installed = schema!.installed
+          const peerId = yield* createDualRoleUser
+          if (installed) {
+            yield* setUserDepartment(peerId, SEED_IDS.deptRd)
+          }
+          for (const scope of [
+            'DEPT_ONLY',
+            'DEPT_AND_CHILDREN',
+            'CUSTOM',
+            'SELF_ONLY',
+            'ALL',
+          ] as const) {
+            yield* db.use((d) =>
+              d.update(roles).set({ dataScope: scope }).where(eq(roles.id, SEED_IDS.roleMember)),
+            )
+            const member = yield* loadPrincipalFromDb(SEED_IDS.userMember)
+            assert.isNotNull(member)
+            const effective =
+              scope === 'ALL'
+                ? 'ALL'
+                : installed && (scope === 'DEPT_ONLY' || scope === 'DEPT_AND_CHILDREN')
+                  ? scope
+                  : 'SELF_ONLY'
+            assert.equal(member!.dataScope, effective)
+            assert.equal(member!.departmentId, installed ? SEED_IDS.deptRd : null)
+            const result = yield* listUsers(baseListInput).pipe(
+              Effect.provideService(CurrentActor, member!),
+            )
+            const expected =
+              effective === 'ALL'
+                ? [SEED_IDS.userMember, SEED_IDS.userSuperAdmin, peerId]
+                : effective === 'SELF_ONLY'
+                  ? [SEED_IDS.userMember]
+                  : [SEED_IDS.userMember, peerId]
+            assert.sameMembers(
+              result.items.map((user) => user.id),
+              expected,
+            )
+            assert.equal(result.pagination.total, expected.length)
+          }
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 
   it.effect('同一用户拥有 2 个角色时按共享角色筛选，total 与行数均不膨胀', () =>
     harness

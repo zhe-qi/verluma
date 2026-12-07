@@ -6,6 +6,7 @@ import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { userDepartmentFilter, userDepartmentId } from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
@@ -337,14 +338,14 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: users.departmentId,
+    departmentIdCol: userDepartmentId,
     ownerIdCol: users.id,
   })
   const whereClause = and(
     scopeFilter,
     // 软删用户不得出现在导出结果中
     isNull(users.deletedAt),
-    filter.departmentId ? eq(users.departmentId, filter.departmentId) : undefined,
+    userDepartmentFilter(filter.departmentId),
     filter.status ? eq(users.status, filter.status) : undefined,
     keywordFilter(filter.keyword, [users.name, users.email, users.username]),
   )

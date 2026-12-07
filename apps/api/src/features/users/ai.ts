@@ -2,7 +2,6 @@ import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { resolveSemanticDepartmentForAi } from '#features/departments/service'
 import { resolveSemanticRoleForAi } from '#features/roles/service'
 import {
   defineReadTool,
@@ -14,6 +13,7 @@ import {
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
+import { isPermission } from '@verluma/authz/actions'
 import {
   buildOffsetPage,
   ListUsersInputSchema,
@@ -24,6 +24,7 @@ import {
   type Permission,
 } from '@verluma/contract'
 
+import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
   getUserById,
   getUserForAiProposal,
@@ -103,7 +104,10 @@ export function createAiCapabilities(): AiCapabilityContribution {
           const permissions: Permission[] = []
           if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
             if ('departmentName' in input || 'excludeDepartmentName' in input) {
-              permissions.push('department:read')
+              const permission: string = 'department:read'
+              if (isPermission(permission)) {
+                permissions.push(permission)
+              }
             }
             if ('roleCode' in input || 'roleName' in input) {
               permissions.push('role:read')
@@ -135,7 +139,12 @@ export function createAiCapabilities(): AiCapabilityContribution {
               name: string,
               field: 'departmentId' | 'excludeDepartmentId',
             ) {
-              return match(yield* resolveSemanticDepartmentForAi(name))
+              return match(
+                yield* (
+                  scopeStrategy?.resolveDepartmentName(name) ??
+                  Effect.succeed({ kind: 'not_found' } as const)
+                ),
+              )
                 .with({ kind: 'not_found' }, empty)
                 .with({ kind: 'resolved' }, ({ department }) => department.id)
                 .with({ kind: 'ambiguous' }, ({ candidates }) =>

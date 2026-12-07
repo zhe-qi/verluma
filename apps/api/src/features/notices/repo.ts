@@ -10,6 +10,7 @@ import {
   type NoticeVisibilityContext,
 } from '#shared/notice-visibility'
 import { outcome } from '#shared/outcome'
+import { userDepartmentId, lockReferencedDepartments } from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
@@ -24,7 +25,7 @@ import {
   type NoticeTargetScope,
   type UpdateNoticeInput,
 } from '@verluma/contract'
-import { departments, noticeReads, notices, roles, userRoles, users } from '@verluma/db/schema'
+import { noticeReads, notices, roles, userRoles, users } from '@verluma/db/schema'
 
 import { NOTICE_TRANSITIONS, type NoticeRow } from './logic.ts'
 
@@ -163,25 +164,8 @@ function noticeReturning(d: DrizzleDb) {
 }
 
 /** 校验引用的角色均存在、未软删除且处于启用态，返回命中的有效角色行。 */
-export const findActiveDepartmentsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
-  if (ids.length === 0) {
-    return []
-  }
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .select({ id: departments.id })
-      .from(departments)
-      .where(
-        and(
-          inArray(departments.id, [...ids]),
-          isNull(departments.deletedAt),
-          eq(departments.status, 'active'),
-        ),
-      )
-      .for('share'),
-  )
-})
+export const findActiveDepartmentsByIdsRepo = (ids: readonly string[]) =>
+  lockReferencedDepartments(ids, true)
 
 export const findActiveRolesByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
   if (ids.length === 0) {
@@ -421,7 +405,7 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
           d
             .select({ id: users.id })
             .from(users)
-            .where(and(online, inArray(users.departmentId, [...targetDepartmentIds]))),
+            .where(and(online, inArray(userDepartmentId, [...targetDepartmentIds]))),
         )
         .pipe(Effect.map((rows) => [...new Set(rows.map((row) => row.id))]))
     })
@@ -487,7 +471,7 @@ export const getNoticeReachStatsRepo = Effect.fnUntraced(function* () {
     ), targeted as (
       select p.id as notice_id, ${users.id} as user_id
       from published p
-      join ${users} on ${users.departmentId} = any(p.target_department_ids)
+      join ${users} on ${userDepartmentId} = any(p.target_department_ids)
       where p.target_scope = 'departments' and ${activeNoticeRecipientWhere}
       union all
       select distinct p.id, ${users.id}

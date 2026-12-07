@@ -73,7 +73,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     })
     const principal: AuthzPrincipalSlice = {
       id: 'user',
-      dataScope: 'SELF_ONLY',
       isSuperAdmin: false,
       roles: [],
     }
@@ -93,7 +92,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     const superAdmin: AuthzPrincipalSlice = {
       id: 'user-admin',
       isSuperAdmin: true,
-      dataScope: 'ALL',
       roles: [],
     }
     const disabledAdmin: AuthzPrincipalSlice = {
@@ -124,7 +122,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
       id: 'ai-member',
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'SELF_ONLY',
       roles: [{ id: 'ai-role', code: 'member', permissions: ['ai:use'] }],
     }
     const actions = ['ai:use', 'ai:mutate', 'ai:audit:read'] as const
@@ -151,8 +148,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     const member: AuthzPrincipalSlice = {
       id: 'user-member',
       isSuperAdmin: false,
-      departmentId: 'dept-rd',
-      dataScope: 'SELF_ONLY',
       roles: [
         { id: '0195b4e2-0000-7000-8000-0000000000a4', code: 'member', permissions: ['dict:read'] },
       ],
@@ -186,8 +181,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     const member: AuthzPrincipalSlice = {
       id: 'user-member',
       isSuperAdmin: false,
-      departmentId: 'dept-rd',
-      dataScope: 'SELF_ONLY',
       roles: [
         {
           id: '0195b4e2-0000-7000-8000-0000000000a1',
@@ -236,8 +229,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     const opsMember: AuthzPrincipalSlice = {
       id: 'user-ops',
       isSuperAdmin: false,
-      departmentId: 'dept-ops',
-      dataScope: 'SELF_ONLY',
       roles: [
         {
           id: '0195b4e2-0000-7000-8000-0000000000a3',
@@ -250,7 +241,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
       id: 'res-rd-1',
       resourceType: 'resource',
       ownerId: 'user-rd',
-      departmentId: 'dept-rd',
     }
 
     const shareLink = {
@@ -328,7 +318,6 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
     const roleMember: AuthzPrincipalSlice = {
       id: 'user-role-parent',
       isSuperAdmin: false,
-      dataScope: 'SELF_ONLY',
       roles: [
         { id: roleId, code: 'auditor', permissions: [] },
         // 刻意传重复 role.id，验证去重与父节点层级语义
@@ -357,7 +346,7 @@ describe('@verluma/authz（AWS Cedar WASM 鉴权闭环测试）', () => {
       createAuthzEvaluator({
         schema: buildCedarSchemaJson(),
         staticPolicies: {
-          [`dummy_${i}`]: `forbid (principal, action, resource) when { principal.departmentId == "d_${i}" };`,
+          [`dummy_${i}`]: `forbid (principal, action, resource) when { resource.ownerId == "d_${i}" };`,
         },
         templates: {},
       })

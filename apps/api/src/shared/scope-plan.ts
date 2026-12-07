@@ -3,6 +3,7 @@ import { P, match } from 'ts-pattern'
 import { type Permission } from '@verluma/authz/actions'
 import { type DataScopeType } from '@verluma/contract/enums'
 
+import { scopeStrategyInstalled } from '../composition/scope-mode.gen.ts'
 import { type AuthenticatedUser } from './request-context.ts'
 
 /**
@@ -16,6 +17,14 @@ export const DATA_SCOPE_RANK: Readonly<Record<DataScopeType, number>> = {
   CUSTOM: 3,
   DEPT_AND_CHILDREN: 4,
   ALL: 5,
+}
+
+/** 未注册范围策略时，只有超管或持有显式 ALL 的角色可以读取全量。 */
+export function resolveBaseScope(
+  isSuperAdmin: boolean,
+  roles: readonly { dataScope: DataScopeType }[],
+): 'ALL' | 'SELF_ONLY' {
+  return isSuperAdmin || roles.some((role) => role.dataScope === 'ALL') ? 'ALL' : 'SELF_ONLY'
 }
 
 /**
@@ -46,6 +55,11 @@ export type DataScopePlan =
  * `DEPT_ONLY` 缺少归属部门时退化为仅本人，与历史数据范围兜底行为逐条对齐。
  */
 export function resolveDataScope(principal: DataScopePrincipal): DataScopePlan {
+  if (!scopeStrategyInstalled) {
+    return principal.isSuperAdmin || principal.dataScope === 'ALL'
+      ? { kind: 'ALL' }
+      : { kind: 'SELF', ownerId: principal.id }
+  }
   return match(principal)
     .with({ isSuperAdmin: true }, () => ({ kind: 'ALL' }) as const)
     .with({ dataScope: 'ALL' }, () => ({ kind: 'ALL' }) as const)

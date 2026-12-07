@@ -15,7 +15,7 @@ import {
   type ListDepartmentsInput,
   type UpdateDepartmentInput,
 } from '@verluma/contract'
-import { departments, roleDepartments, roles, users } from '@verluma/db/schema'
+import { departments, roleDepartments, roles, userDepartments, users } from '@verluma/db/schema'
 
 const LEADER_JOIN = and(eq(departments.leaderUserId, users.id), isNull(users.deletedAt))
 const childDepartment = alias(departments, 'child_department')
@@ -113,13 +113,14 @@ export const findActiveUserByIdRepo = Effect.fnUntraced(function* (userId: strin
       .select({
         id: users.id,
         name: users.name,
-        departmentId: users.departmentId,
+        departmentId: userDepartments.departmentId,
         status: users.status,
       })
       .from(users)
+      .leftJoin(userDepartments, eq(userDepartments.userId, users.id))
       .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
       .limit(1)
-      .for('share'),
+      .for('share', { of: users }),
   )
   return rows[0] ?? null
 })
@@ -214,8 +215,9 @@ export const softDeleteDepartmentRepo = Effect.fnUntraced(function* (id: string,
           notExists(
             d
               .select({ id: users.id })
-              .from(users)
-              .where(and(eq(users.departmentId, id), isNull(users.deletedAt))),
+              .from(userDepartments)
+              .innerJoin(users, eq(users.id, userDepartments.userId))
+              .where(and(eq(userDepartments.departmentId, id), isNull(users.deletedAt))),
           ),
           notExists(roleReferences(d, id)),
         ),
@@ -244,7 +246,7 @@ export const softDeleteDepartmentRepo = Effect.fnUntraced(function* (id: string,
 function visibleUsers(scope: DataScopePlan) {
   return and(
     isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: users.departmentId }),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartments.departmentId }),
   )
 }
 
@@ -267,8 +269,11 @@ export const semanticDepartmentsRepo = Effect.fnUntraced(function* (
             : exists(
                 d
                   .select({ id: users.id })
-                  .from(users)
-                  .where(and(eq(users.departmentId, departments.id), visibleUsers(scope))),
+                  .from(userDepartments)
+                  .innerJoin(users, eq(users.id, userDepartments.userId))
+                  .where(
+                    and(eq(userDepartments.departmentId, departments.id), visibleUsers(scope)),
+                  ),
               ),
         ),
       )

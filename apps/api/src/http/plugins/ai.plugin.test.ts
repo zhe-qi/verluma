@@ -51,6 +51,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
+import { setTestDepartmentAsync } from '#testing/user-membership'
 import {
   AiToolExecutionOutputSchema,
   AiPageReadRequestSchema,
@@ -365,9 +366,19 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       .where(eq(roles.id, roleMember))
   }
 
-  async function setMember(update: Partial<typeof users.$inferInsert>) {
+  async function setMember(
+    update: Partial<typeof users.$inferInsert> & { departmentId?: string | null },
+  ) {
     const db = await dbRuntime.runPromise(DbService)
-    await db.adapterDb.update(users).set(update).where(eq(users.id, userMember))
+    const { departmentId, ...account } = update
+    await db.adapterDb.transaction(async (tx) => {
+      if (Object.keys(account).length) {
+        await tx.update(users).set(account).where(eq(users.id, userMember))
+      }
+      if (departmentId !== undefined) {
+        await setTestDepartmentAsync(tx, userMember, departmentId)
+      }
+    })
   }
 
   async function build(

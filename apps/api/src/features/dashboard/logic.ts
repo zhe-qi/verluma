@@ -20,6 +20,7 @@ import {
   type NoticeType,
   type Permission,
 } from '@verluma/contract'
+import { isPermission } from '@verluma/contract/permissions'
 
 /** 一天的毫秒数（仅用于纯计算，不读取系统时间）。 */
 const MS_PER_DAY = 86_400_000
@@ -921,7 +922,7 @@ export const AI_ORG_METRICS = {
     label: '按状态统计用户',
   },
   users_by_department: {
-    requiredPermissions: ['user:read', 'department:read'],
+    requiredPermissions: ['user:read', ...['department:read'].filter(isPermission)],
     countUnit: '按部门去重用户数（Top 50）',
     label: '按部门统计用户',
   },
@@ -944,8 +945,10 @@ export const AiOrgMetricSchema = z.keyof(z.object(AI_ORG_METRICS))
 export type AiOrgMetric = z.infer<typeof AiOrgMetricSchema>
 
 export function allowedOrgMetrics(allowed: ReadonlySet<Permission>): AiOrgMetric[] {
-  return AiOrgMetricSchema.options.filter((metric) =>
-    AI_ORG_METRICS[metric].requiredPermissions.every((p) => allowed.has(p)),
+  return AiOrgMetricSchema.options.filter(
+    (metric) =>
+      (metric !== 'users_by_department' || isPermission('department:read')) &&
+      AI_ORG_METRICS[metric].requiredPermissions.every((p) => allowed.has(p)),
   )
 }
 

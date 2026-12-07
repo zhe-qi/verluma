@@ -11,6 +11,7 @@ import {
 } from 'drizzle-orm/pg-core'
 
 import { baseColumns, pgInstantNow, softDeleteColumns } from '../columns.ts'
+import { users } from './auth.ts'
 import { recordStatusEnum } from './enums.ts'
 import { roles } from './roles.ts'
 
@@ -45,6 +46,19 @@ export const departments = pgTable(
     index('departments_ancestors_pattern_idx').on(table.ancestors.op('text_pattern_ops')),
     index('departments_status_sort_idx').on(table.status, table.sortOrder),
   ],
+)
+
+export const userDepartments = pgTable(
+  'user_departments',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    departmentId: uuid('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'restrict' }),
+  },
+  (table) => [index('user_departments_department_id_idx').on(table.departmentId)],
 )
 
 /** 角色自定义数据范围（dataScope=CUSTOM）关联部门表 */

@@ -11,6 +11,7 @@ import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { DashboardOpsStatsOutputSchema, type DashboardOverviewInput } from '@verluma/contract'
+import { isPermission } from '@verluma/contract/permissions'
 
 import {
   AI_ORG_METRICS,
@@ -167,6 +168,9 @@ export const queryOrgMetricsForAi = Effect.fn('ai.queryOrgMetrics')(function* (
     return yield* appError('VALIDATION_ERROR', undefined, { message: '工具参数无效' })
   }
   const { metric, range } = parsed.data
+  if (metric === 'users_by_department' && !isPermission('department:read')) {
+    return yield* appError('NOT_FOUND', { resource: '部门统计' })
+  }
   const definition = AI_ORG_METRICS[metric]
   const actor = yield* CurrentActor
   const authz = yield* AuthzService

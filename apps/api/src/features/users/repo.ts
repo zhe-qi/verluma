@@ -9,7 +9,6 @@ import {
   inArray,
   isNull,
   like,
-  ne,
   or,
   sql,
 } from 'drizzle-orm'
@@ -17,8 +16,15 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { loadRoleDepartmentIds } from '#shared/role-departments'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import {
+  userDepartmentFilter,
+  projectMembership,
+  userDepartmentId,
+  userDepartment,
+  setUserDepartment,
+  loadRoleDepartmentIds,
+} from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
@@ -36,7 +42,6 @@ import {
 import { dateToInstant, instantToDate } from '@verluma/db/columns'
 import {
   accounts,
-  departments,
   roles,
   sessions,
   userRoles,
@@ -45,7 +50,9 @@ import {
   toDomainUser,
 } from '@verluma/db/schema'
 
-export { lockReferencedDepartments } from '#shared/department-references'
+import type { prepareUserProvisioning } from './provisioning.ts'
+
+export { lockReferencedDepartments, clearDepartmentsLeadersRepo } from '#shared/scope-strategy'
 
 const USER_SORT_COLUMNS = {
   name: users.name,
@@ -100,15 +107,14 @@ export const listUsersRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: users.departmentId,
+    departmentIdCol: userDepartmentId,
     ownerIdCol: users.id,
   })
 
   const whereClause = and(
     scopeFilter,
     isNull(users.deletedAt),
-    input.departmentId ? eq(users.departmentId, input.departmentId) : undefined,
-    input.excludeDepartmentId ? ne(users.departmentId, input.excludeDepartmentId) : undefined,
+    userDepartmentFilter(input.departmentId, input.excludeDepartmentId),
     input.status ? eq(users.status, input.status) : undefined,
     input.roleId ? hasActiveRoleFilter(input.roleId) : undefined,
     keywordFilter(input.keyword, [users.name, users.email, users.username]),
@@ -120,15 +126,11 @@ export const listUsersRepo = Effect.fnUntraced(function* (
     d
       .select({
         user: users,
-        departmentCode: departments.code,
-        departmentName: departments.name,
+        department: userDepartment,
+        departmentId: userDepartmentId,
         totalCount: windowTotalCountSql(),
       })
       .from(users)
-      .leftJoin(
-        departments,
-        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
       .where(whereClause)
       .orderBy(orderExpr, asc(users.id))
       .limit(input.pageSize)
@@ -138,9 +140,9 @@ export const listUsersRepo = Effect.fnUntraced(function* (
   const { rows, total } = yield* resolveWindowPage(
     rawEntries.map((entry) => ({
       row: {
-        user: toDomainUser(entry.user),
-        departmentCode: entry.departmentCode,
-        departmentName: entry.departmentName,
+        user: { ...toDomainUser(entry.user), departmentId: entry.departmentId },
+        departmentCode: entry.department?.code ?? null,
+        departmentName: entry.department?.name ?? null,
       },
       totalCount: entry.totalCount,
     })),
@@ -196,21 +198,17 @@ const selectUserDetails = Effect.fnUntraced(function* (
   const scopeFilter =
     scope &&
     toScopeSql(scope, {
-      departmentIdCol: users.departmentId,
+      departmentIdCol: userDepartmentId,
       ownerIdCol: users.id,
     })
   return yield* db.use((d) =>
     d
       .select({
         user: users,
-        departmentCode: departments.code,
-        departmentName: departments.name,
+        department: userDepartment,
+        departmentId: userDepartmentId,
       })
       .from(users)
-      .leftJoin(
-        departments,
-        and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
       .where(and(inArray(users.id, [...new Set(ids)]), isNull(users.deletedAt), scopeFilter)),
   )
 })
@@ -224,7 +222,9 @@ const findUserDetailsForReadRepo = Effect.fnUntraced(function* (
   const summariesByUser = Map.groupBy(summaries, ({ userId }) => userId)
   return rows.map((row) => ({
     ...row,
-    user: toDomainUser(row.user),
+    user: { ...toDomainUser(row.user), departmentId: row.departmentId },
+    departmentName: row.department?.name ?? null,
+    departmentCode: row.department?.code ?? null,
     roleBindings: summariesByUser.get(row.user.id) ?? [],
   }))
 })
@@ -247,7 +247,9 @@ export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readon
     const authorityRoles = bindingsByUser.get(row.user.id) ?? []
     return {
       ...row,
-      user: toDomainUser(row.user),
+      user: { ...toDomainUser(row.user), departmentId: row.departmentId },
+      departmentName: row.department?.name ?? null,
+      departmentCode: row.department?.code ?? null,
       authorityRoles,
       roleBindings: authorityRoles.filter((binding) => binding.status === 'active'),
     }
@@ -257,7 +259,7 @@ export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readon
 /** 由外层 `service.ts` 统一持有事务边界，repo 内不重开嵌套 `SAVEPOINT` */
 export const createUserRepo = Effect.fnUntraced(function* (
   input: CreateUserInput,
-  passwordHash: string,
+  provisioning: Effect.Success<ReturnType<typeof prepareUserProvisioning>>,
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -265,15 +267,9 @@ export const createUserRepo = Effect.fnUntraced(function* (
     d
       .insert(users)
       .values({
+        ...provisioning.user,
         name: input.name,
-        email: input.email ?? null,
-        username: input.username,
-        displayUsername: input.username,
-        departmentId: input.departmentId ?? null,
         status: input.status,
-        isSuperAdmin: false,
-        mustChangePassword: input.mustChangePassword,
-        emailVerified: false,
         createdAt: instantToDate(now),
         updatedAt: instantToDate(now),
       })
@@ -281,13 +277,15 @@ export const createUserRepo = Effect.fnUntraced(function* (
   )
   const created = yield* requireReturningRow(createdRows, '用户')
   const userId = created.id
+  if (input.departmentId) {
+    yield* setUserDepartment(userId, input.departmentId)
+  }
   // 同事务写入凭据登录账号，密码哈希已在进入事务前用异步 scrypt 计算完成
   yield* db.use((d) =>
     d.insert(accounts).values({
       accountId: userId,
-      providerId: 'credential',
+      ...provisioning.credential,
       userId,
-      password: passwordHash,
       createdAt: instantToDate(now),
       updatedAt: instantToDate(now),
     }),
@@ -310,7 +308,7 @@ export const updateUserRepo = Effect.fnUntraced(function* (
   const db = yield* DbService
   const now = yield* currentInstant
   // 字段白名单由 USER_PATCH_FIELDS 单点维护（与契约 .refine 共用）；undefined 缺席、null 保留用于清空可空列
-  const provided = pickProvidedPatch(input, USER_PATCH_FIELDS)
+  const { departmentId, ...provided } = pickProvidedPatch(input, USER_PATCH_FIELDS)
   // 用户名变更时同步 Better Auth 展示用户名，避免两列漂移
   const patch = {
     ...provided,
@@ -324,7 +322,11 @@ export const updateUserRepo = Effect.fnUntraced(function* (
   const whereClause = options?.allowSuperAdminTarget
     ? and(eq(users.id, input.id), isNull(users.deletedAt))
     : and(eq(users.id, input.id), eq(users.isSuperAdmin, false), isNull(users.deletedAt))
-  // 直接使用写入后的用户行，部门和启用角色在同一条语句内组成返回值与审计快照。
+  // 调用方已锁定目标并验证可管理性，未命中更新时整个事务回滚。
+  if (departmentId !== undefined) {
+    yield* setUserDepartment(input.id, departmentId)
+  }
+  const membership = projectMembership(sql`${input.id}::uuid`)
   const rows = yield* db.use((d) => {
     const updated = d
       .$with('updated_user')
@@ -333,15 +335,11 @@ export const updateUserRepo = Effect.fnUntraced(function* (
       .with(updated)
       .select({
         user: getColumns(updated),
-        departmentCode: departments.code,
-        departmentName: departments.name,
+        departmentId: membership.userDepartmentId,
+        department: membership.userDepartment,
         binding: { roleId: roles.id, roleCode: roles.code },
       })
       .from(updated)
-      .leftJoin(
-        departments,
-        and(eq(updated.departmentId, departments.id), isNull(departments.deletedAt)),
-      )
       .leftJoin(userRoles, eq(userRoles.userId, updated.id))
       .leftJoin(
         roles,
@@ -353,9 +351,9 @@ export const updateUserRepo = Effect.fnUntraced(function* (
     return null
   }
   return {
-    user: toDomainUser(first.user),
-    departmentCode: first.departmentCode,
-    departmentName: first.departmentName,
+    user: { ...toDomainUser(first.user), departmentId: first.departmentId },
+    departmentCode: first.department?.code ?? null,
+    departmentName: first.department?.name ?? null,
     roleBindings: rows.flatMap(({ binding }) => (binding ? [binding] : [])),
   }
 })
@@ -576,22 +574,6 @@ export const deleteUsersRolesRepo = Effect.fnUntraced(function* (userIds: readon
   yield* db.use((d) => d.delete(userRoles).where(inArray(userRoles.userId, [...userIds])))
 })
 
-/** 批量清空用户担任负责人的部门引用，解除外键阻塞 */
-export const clearDepartmentsLeadersRepo = Effect.fnUntraced(function* (
-  userIds: readonly string[],
-) {
-  if (userIds.length === 0) {
-    return
-  }
-  const db = yield* DbService
-  yield* db.use((d) =>
-    d
-      .update(departments)
-      .set({ leaderUserId: null })
-      .where(inArray(departments.leaderUserId, [...userIds])),
-  )
-})
-
 /**
  * 先按用户 ID 升序锁定全部目标，再由调用方在新快照下读取授权信息。
  * 超管禁用账号时把启用超管一起排序加锁，返回其 ID 供存活校验使用。
@@ -649,7 +631,7 @@ export const updateUsersStatusRepo = Effect.fnUntraced(function* (
 function visibleUsers(scope: DataScopePlan) {
   return and(
     isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: users.departmentId }),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartmentId }),
   )
 }
 

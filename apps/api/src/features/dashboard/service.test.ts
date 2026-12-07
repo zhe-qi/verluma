@@ -11,6 +11,7 @@ import { createModuleRegistry, ModuleRegistry, type ModuleManifest } from '#shar
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
+import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   DashboardAuditStatsOutputSchema,
   DashboardOpsStatsOutputSchema,
@@ -490,7 +491,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       const deletedUser = randomUUID()
       yield* Effect.promise(async () => {
         await db.insert(departments).values({ id: DEPT_A, code: 'a', name: '部门 A' })
-        await db.insert(users).values([
+        await insertTestUsersAsync(db, [
           {
             id: USER_A,
             name: '成员 A',
@@ -769,7 +770,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           { id: DEPT_A, name: '部门A', code: 'a' },
           { id: DEPT_B, name: '部门B', code: 'b' },
         ])
-        await pgDb.insert(users).values([
+        await insertTestUsersAsync(pgDb, [
           {
             id: USER_A,
             departmentId: DEPT_A,

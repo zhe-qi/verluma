@@ -4,24 +4,25 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Deferred, Effect, Fiber, Layer } from 'effect'
 
-import { removeDepartment, updateDepartment } from '#features/departments/service'
 import { removeRole, updateRole } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
-import { AuthzService } from '#infra/authz.layer'
-import { DbService } from '#infra/db.layer'
-import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
-import { auditLayerStub } from '#testing/stubs/index'
-import { instantToDate } from '@verluma/db/columns'
-import { accounts, departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
-
 import {
   assignUserRoles,
   batchRemoveUsers,
   batchUpdateUserStatus,
   resetUserPassword,
   updateUser,
-} from './service.ts'
+} from '#features/users/service'
+import { AuthzService } from '#infra/authz.layer'
+import { DbService } from '#infra/db.layer'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { auditLayerStub } from '#testing/stubs/index'
+import { insertTestUsers } from '#testing/user-membership'
+import { instantToDate } from '@verluma/db/columns'
+import { accounts, departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
+
+import { removeDepartment, updateDepartment } from './service.ts'
 
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
@@ -115,15 +116,13 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
                 .insert(departments)
                 .values({ id: deptId, code: deptId, name: '测试部门', ancestors: '/' }),
             )
-            yield* db.use((d) =>
-              d.insert(users).values({
-                id: limitedActorId,
-                email: limitedActorId + '@example.test',
-                username: limitedActorId.replaceAll('-', ''),
-                name: '受限操作者',
-                departmentId: deptId,
-              }),
-            )
+            yield* insertTestUsers({
+              id: limitedActorId,
+              email: limitedActorId + '@example.test',
+              username: limitedActorId.replaceAll('-', ''),
+              name: '受限操作者',
+              departmentId: deptId,
+            })
             yield* db.use((d) =>
               d.insert(roles).values({
                 id: writerRoleId,

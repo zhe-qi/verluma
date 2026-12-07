@@ -1,26 +1,17 @@
-import { and, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService, type DbServiceShape } from '#infra/db.layer'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
-import { type DataScopeType } from '@verluma/contract/enums'
-import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
+import { roles, userRoles, users } from '@verluma/db/schema'
 
+import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
-import { DATA_SCOPE_RANK } from './scope-plan.ts'
-
-function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeType {
-  let highest: DataScopeType = 'SELF_ONLY'
-  for (const scope of scopes) {
-    if (DATA_SCOPE_RANK[scope] > DATA_SCOPE_RANK[highest]) {
-      highest = scope
-    }
-  }
-  return highest
-}
+import { resolveBaseScope } from './scope-plan.ts'
+import { userDepartment, userDepartmentId } from './scope-strategy.ts'
 
 /** 同一事务连接上的主体查询必须串行执行。 */
 function fetchPrincipalFromDb(
@@ -35,19 +26,14 @@ function fetchPrincipalFromDb(
           email: users.email,
           name: users.name,
           username: users.username,
-          departmentId: users.departmentId,
-          activeDepartmentId: departments.id,
-          departmentName: departments.name,
+          departmentId: userDepartmentId,
+          department: userDepartment,
           status: users.status,
           isSuperAdmin: users.isSuperAdmin,
           mustChangePassword: users.mustChangePassword,
           twoFactorEnabled: users.twoFactorEnabled,
         })
         .from(users)
-        .leftJoin(
-          departments,
-          and(eq(users.departmentId, departments.id), isNull(departments.deletedAt)),
-        )
         .where(and(eq(users.id, userId), isNull(users.deletedAt)))
         .limit(1),
     )
@@ -87,125 +73,26 @@ function fetchPrincipalFromDb(
       mappedRoles.push({ id: row.id, code: row.code, permissions: row.permissions })
     }
 
-    const deptId = userRow.departmentId
-    const activeDepartmentId = userRow.activeDepartmentId
-    const roleScopes = roleRows.map((r) => r.dataScope)
-    const hasDeptAndChildren = roleScopes.includes('DEPT_AND_CHILDREN')
-    const hasDeptOnly = roleScopes.includes('DEPT_ONLY')
-    const customRoleIds = roleRows.filter((r) => r.dataScope === 'CUSTOM').map((r) => r.id)
-    const hasCustom = customRoleIds.length > 0
-
-    let dataScope: DataScopeType = userRow.isSuperAdmin
-      ? 'ALL'
-      : resolveHighestDataScope(roleScopes)
-    let visibleDepartmentIds: string[] = []
-    let subtreeDepartmentIds: string[] = []
-
-    if (dataScope !== 'ALL') {
-      // 区分「子树闭合可见部门（仅 DEPT_AND_CHILDREN 展开）」与「标准可见部门 / CUSTOM 扁平可见部门」：
-      // - visibleDepartmentIds = standardVisible ∪ customVisible，供列表/单行行级可见性判定；
-      // - subtreeDepartmentIds 仅保留 DEPT_AND_CHILDREN 展开的本部门及全部后代，严禁混入 CUSTOM 扁平部门，
-      //   避免 DEPT_AND_CHILDREN + CUSTOM 组合击穿防提权与双向防越级守卫。
-      const standardVisible = new Set<string>()
-      const subtreeVisible = new Set<string>()
-      if (activeDepartmentId !== null) {
-        if (hasDeptOnly && !hasDeptAndChildren) {
-          standardVisible.add(activeDepartmentId)
+    const scope = scopeStrategy
+      ? yield* scopeStrategy.loadPrincipal(db, userRow, userRow.isSuperAdmin, roleRows)
+      : {
+          departmentId: null,
+          departmentName: null,
+          dataScope: resolveBaseScope(userRow.isSuperAdmin, roleRows),
+          visibleDepartmentIds: [],
+          subtreeDepartmentIds: [],
         }
-        if (hasDeptAndChildren) {
-          const currentDepts = yield* db.use((d) =>
-            d
-              .select({ id: departments.id, ancestors: departments.ancestors })
-              .from(departments)
-              .where(and(eq(departments.id, activeDepartmentId), isNull(departments.deletedAt)))
-              .limit(1),
-          )
-          const currentDept = currentDepts[0]
-          if (currentDept) {
-            const descendantPrefix =
-              currentDept.ancestors === '/'
-                ? `/${currentDept.id}`
-                : `${currentDept.ancestors}/${currentDept.id}`
-            const matchedDepts = yield* db.use((d) =>
-              d
-                .select({ id: departments.id })
-                .from(departments)
-                .where(
-                  and(
-                    isNull(departments.deletedAt),
-                    or(
-                      eq(departments.id, currentDept.id),
-                      eq(departments.ancestors, descendantPrefix),
-                      like(departments.ancestors, `${descendantPrefix}/%`),
-                    ),
-                  ),
-                ),
-            )
-            for (const dept of matchedDepts) {
-              standardVisible.add(dept.id)
-              subtreeVisible.add(dept.id)
-            }
-          }
-        }
-      }
-
-      const customVisible = new Set<string>()
-      if (hasCustom) {
-        const customDepts = yield* db.use((d) =>
-          d
-            .select({ departmentId: roleDepartments.departmentId })
-            .from(roleDepartments)
-            .innerJoin(departments, eq(roleDepartments.departmentId, departments.id))
-            .where(
-              and(inArray(roleDepartments.roleId, customRoleIds), isNull(departments.deletedAt)),
-            ),
-        )
-        for (const row of customDepts) {
-          customVisible.add(row.departmentId)
-        }
-      }
-
-      visibleDepartmentIds = [...new Set([...standardVisible, ...customVisible])]
-      subtreeDepartmentIds = [...subtreeVisible]
-
-      // 标准部门范围（不含 CUSTOM）单独求最高值，避免 CUSTOM 绑定额外部门把更高标准范围反向降级
-      const highestStandardScope = resolveHighestDataScope(
-        roleScopes.filter((scope) => scope !== 'CUSTOM'),
-      )
-      if (highestStandardScope === 'DEPT_AND_CHILDREN') {
-        if (subtreeVisible.size > 0) {
-          // 有效持有部门及子部门范围时，CUSTOM 部门仅做可见集合并集，子树闭合集合独立保留在 subtreeDepartmentIds
-          dataScope = 'DEPT_AND_CHILDREN'
-        } else {
-          // 归属部门为空或已软删导致无有效子树时，若有 CUSTOM 扁平部门则降级为 CUSTOM，否则退化为 SELF_ONLY
-          dataScope = hasCustom && customVisible.size > 0 ? 'CUSTOM' : 'SELF_ONLY'
-        }
-      } else {
-        // 仅当 CUSTOM 部门确实带来标准范围之外的新部门时才提升为 CUSTOM；
-        // 自定义部门全部软删（customVisible 为空）时保持有效标准范围，无有效标准部门（归属部门为空或已软删）则回落 SELF_ONLY
-        const effectiveStandardScope: DataScopeType =
-          highestStandardScope === 'DEPT_ONLY' && standardVisible.size === 0
-            ? 'SELF_ONLY'
-            : highestStandardScope
-        const customAddsExtra = [...customVisible].some((id) => !standardVisible.has(id))
-        dataScope = hasCustom && customAddsExtra ? 'CUSTOM' : effectiveStandardScope
-      }
-    }
 
     return {
       id: userRow.id,
       email: userRow.email,
       name: userRow.name,
       username: userRow.username,
-      departmentId: deptId,
-      departmentName: userRow.departmentName,
+      ...scope,
       isSuperAdmin: userRow.isSuperAdmin,
       isDisabled: userRow.status === 'disabled',
       mustChangePassword: userRow.mustChangePassword,
       twoFactorEnabled: userRow.twoFactorEnabled,
-      dataScope,
-      visibleDepartmentIds,
-      subtreeDepartmentIds,
       roles: mappedRoles,
     }
   })

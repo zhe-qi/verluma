@@ -22,7 +22,6 @@ import {
 import { baseColumns, pgInstant, pgInstantNow, softDeleteColumns } from '../columns.ts'
 import { auditLogs } from './audit-logs.ts'
 import { users } from './auth.ts'
-import { departments } from './departments.ts'
 import {
   aiApprovalStatusEnum,
   aiConversationStatusEnum,
@@ -39,7 +38,7 @@ export const aiConversations = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
-    departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }),
+    departmentId: uuid('department_id'),
     title: text('title').notNull(),
     status: aiConversationStatusEnum('status').notNull().default('active'),
     modelId: text('model_id').notNull(),
@@ -74,7 +73,7 @@ export const aiMessages = pgTable(
     conversationId: uuid('conversation_id')
       .notNull()
       .references(() => aiConversations.id, { onDelete: 'cascade' }),
-    departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }),
+    departmentId: uuid('department_id'),
     sequence: integer('sequence').notNull(),
     role: aiMessageRoleEnum('role').notNull(),
     parts: jsonb('parts').$type<AuditMessage['parts']>().notNull(),
@@ -113,7 +112,7 @@ export const aiToolExecutions = pgTable(
     actorId: uuid('actor_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
-    departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }),
+    departmentId: uuid('department_id'),
     toolName: text('tool_name').notNull(),
     riskTier: aiToolRiskTierEnum('risk_tier').notNull(),
     requiredPermission: text('required_permission').notNull(),

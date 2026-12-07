@@ -23,7 +23,7 @@ const exportJobFields = {
 export const ExportJobSchema = z.object({
   ...entityBaseFields,
   ownerId: UuidSchema.meta({ description: '任务发起人用户 ID' }),
-  departmentId: UuidSchema.nullable().meta({ description: '归属部门 ID' }),
+  departmentId: UuidSchema.nullable().meta({ description: '创建任务时的归属部门 ID 快照' }),
   jobType: exportJobFields.jobType,
   status: ExportJobStatusSchema.meta({ description: '任务执行状态' }),
   format: ExportFileFormatSchema.meta({ description: '导出文件格式（csv / xlsx）' }),

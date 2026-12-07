@@ -20,7 +20,7 @@ const userFields = {
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
   email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
   username: UsernameSchema.meta({ description: '登录用户名（全局唯一，必填）' }),
-  departmentId: UuidSchema.meta({ description: '所属部门 ID' }),
+  departmentId: UuidSchema.meta({ description: '所属部门 ID，未安装部门模块时无归属' }),
   status: RecordStatusSchema.meta({ description: '账号启停状态' }),
 } as const
 

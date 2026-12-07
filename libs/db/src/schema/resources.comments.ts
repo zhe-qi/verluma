@@ -16,7 +16,7 @@ export const resourcesComments = [
       etag: extractSchemaComment(ConfirmUploadInputSchema.shape.etag),
       versionId: '对象存储不可变版本标识（S3 VersionId）',
       ownerId: '上传人用户 ID',
-      departmentId: '归属部门 ID',
+      departmentId: '创建资源时的归属部门 ID 快照',
     },
   }),
 

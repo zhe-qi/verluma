@@ -133,7 +133,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
       yield* withWideEvent(
         wideEvent,
         authz.authorize({
-          principal: { id: 'u1', isSuperAdmin: true, dataScope: 'ALL', roles: [] },
+          principal: { id: 'u1', isSuperAdmin: true, roles: [] },
           action: 'dict:write',
           resource: { id: 'd1', resourceType: 'dict' },
         }),
@@ -142,7 +142,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
         wideEvent,
         Effect.flip(
           authz.authorize({
-            principal: { id: 'u1', isSuperAdmin: false, dataScope: 'ALL', roles: [] },
+            principal: { id: 'u1', isSuperAdmin: false, roles: [] },
             action: 'dict:write',
             resource: { id: 'd1', resourceType: 'dict' },
           }),

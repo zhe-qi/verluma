@@ -55,8 +55,6 @@ export function toAuthzPrincipalSlice(user: AuthenticatedUser): AuthzPrincipalSl
     id: user.id,
     isSuperAdmin: user.isSuperAdmin,
     isDisabled: user.isDisabled,
-    departmentId: user.departmentId,
-    dataScope: user.dataScope,
     roles: user.roles,
   }
 }

@@ -4,18 +4,18 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
 
+import { listUsers, updateUser } from '#features/users/service'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
-import { loadRoleDepartmentIds } from '#shared/role-departments'
+import { loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
-import { departments, roleDepartments, userRoles, users } from '@verluma/db/schema'
+import { insertTestUsers } from '#testing/user-membership'
+import { departments, roleDepartments, userRoles } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
-
-import { listUsers, updateUser } from './service.ts'
 
 const actor: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
@@ -91,18 +91,13 @@ describe('用户查询成本（PGlite）', () => {
           const baseline = query.mock.calls.length
           assert.isAbove(baseline, 0)
 
-          const members = yield* db.use((d) =>
-            d
-              .insert(users)
-              .values(
-                Array.from({ length: 19 }, (_, i) => ({
-                  name: `成员${i}`,
-                  email: `member-${i}@example.test`,
-                  username: `query-member-${i}`,
-                  departmentId: SEED_IDS.deptRd,
-                })),
-              )
-              .returning({ id: users.id }),
+          const members = yield* insertTestUsers(
+            Array.from({ length: 19 }, (_, i) => ({
+              name: `成员${i}`,
+              email: `member-${i}@example.test`,
+              username: `query-member-${i}`,
+              departmentId: SEED_IDS.deptRd,
+            })),
           )
           yield* db.use((d) =>
             d

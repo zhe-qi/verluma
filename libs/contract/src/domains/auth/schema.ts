@@ -42,7 +42,7 @@ export const AuthUserSchema = z.object({
 })
 export type AuthUser = z.infer<typeof AuthUserSchema>
 
-/** 当前登录用户所属部门摘要（单租户 + 部门数据权限默认模型） */
+/** 当前登录用户所属部门摘要，未安装部门模块时为 null（单租户 + 部门数据权限默认模型） */
 export const AuthDepartmentSchema = z.object({
   id: UuidSchema.meta({ description: '部门 ID' }),
   code: CodeKeySchema.meta({ description: '部门唯一编码' }),
@@ -52,7 +52,9 @@ export type AuthDepartment = z.infer<typeof AuthDepartmentSchema>
 
 export const AuthMeOutputSchema = z.object({
   user: AuthUserSchema.meta({ description: '当前登录用户信息' }),
-  department: AuthDepartmentSchema.nullable().meta({ description: '所属部门摘要' }),
+  department: AuthDepartmentSchema.nullable().meta({
+    description: '所属部门摘要，未安装部门模块时为 null',
+  }),
   dataScope: DataScopeTypeSchema.meta({ description: '当前生效的数据权限范围' }),
   roles: z.array(CodeKeySchema).meta({ description: '已分配角色编码列表' }),
   permissions: z.array(PermissionSchema).meta({ description: '已授权权限动作键列表' }),

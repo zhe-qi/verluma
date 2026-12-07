@@ -2,7 +2,6 @@ import { index, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 
 import { pgInstantNow, uuidV7PrimaryKey } from '../columns.ts'
 import { users } from './auth.ts'
-import { departments } from './departments.ts'
 import { loginLogEventEnum, loginLogStatusEnum } from './enums.ts'
 
 /** 关键管理操作审计日志表（记录操作前后值快照与链路 traceId） */
@@ -12,9 +11,7 @@ export const auditLogs = pgTable(
     id: uuidV7PrimaryKey(),
     actorId: uuid('actor_id').references(() => users.id, { onDelete: 'set null' }),
     actorName: text('actor_name').notNull(),
-    departmentId: uuid('department_id').references(() => departments.id, {
-      onDelete: 'set null',
-    }),
+    departmentId: uuid('department_id'),
     action: text('action').notNull(),
     resourceType: text('resource_type').notNull(),
     resourceId: text('resource_id'),
@@ -42,9 +39,7 @@ export const loginLogs = pgTable(
     userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
     username: text('username').notNull(),
     userName: text('user_name'),
-    departmentId: uuid('department_id').references(() => departments.id, {
-      onDelete: 'set null',
-    }),
+    departmentId: uuid('department_id'),
     eventType: loginLogEventEnum('event_type').notNull(),
     status: loginLogStatusEnum('status').notNull(),
     failureReason: text('failure_reason'),
