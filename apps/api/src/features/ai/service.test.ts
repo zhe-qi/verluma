@@ -15,6 +15,7 @@ import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/service'
 import { resolveSemanticDepartmentForAi } from '#features/departments/service'
 import { resolveSemanticRoleForAi } from '#features/roles/service'
+import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
 import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
@@ -371,7 +372,7 @@ const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: Authentic
     )
   })
 
-const submit = (env: AppEnv, conversationId?: string) =>
+const submit = (env: AiEnv, conversationId?: string) =>
   prepareAiChat(
     {
       trigger: 'submit-message',
@@ -400,7 +401,8 @@ const syncClockToDatabase = Effect.gen(function* () {
 
 describe('AI 会话基础切片', () => {
   let harness: PgliteTestHarness
-  let env: AppEnv
+  let coreEnv: AppEnv
+  let env: AiEnv
   const services = (
     capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities(),
   ) => {
@@ -417,13 +419,15 @@ describe('AI 会话基础切片', () => {
       AiService.layer(env),
       AiCapabilityRegistry.layer(capabilities),
       Layer.succeed(ModuleRegistry, moduleRegistry),
-      Layer.succeed(EnvService, env),
+      Layer.succeed(EnvService, coreEnv),
+      Layer.succeed(AiEnvService, env),
     )
   }
 
   beforeAll(async () => {
     const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
-    env = parseEnv({
+    coreEnv = parseEnv(defaults)
+    env = parseAiEnv({
       ...defaults,
       AI_MODELS_JSON: JSON.stringify([
         {
@@ -614,7 +618,7 @@ describe('AI 会话基础切片', () => {
       )
     }).pipe(
       Effect.scoped,
-      Effect.provideService(EnvService, customEnv),
+      Effect.provideService(AiEnvService, customEnv),
       Effect.provide(services([capabilities])),
     )
   })
@@ -893,7 +897,7 @@ describe('AI 会话基础切片', () => {
           const tightenedAudited = yield* asActor(
             listAuditMessages({ id, limit: 30 }),
             allAuditor,
-          ).pipe(Effect.provideService(EnvService, { ...env, aiRedactFields: ['name'] }))
+          ).pipe(Effect.provideService(AiEnvService, { ...env, aiRedactFields: ['name'] }))
           expect(tightenedAudited.items.find((item) => item.sequence === 1)).toEqual({
             id: old.id,
             sequence: 1,
@@ -1098,12 +1102,12 @@ describe('AI 会话基础切片', () => {
           }
           expect(
             (yield* listMessages({ id: turn.conversation.id, limit: 1 }).pipe(
-              Effect.provideService(EnvService, changedPolicy),
+              Effect.provideService(AiEnvService, changedPolicy),
             )).items[0]?.toolCards,
           ).toEqual([HIDDEN_HISTORY])
         }),
         actor,
-      ).pipe(Effect.provideService(EnvService, protectedEnv))
+      ).pipe(Effect.provideService(AiEnvService, protectedEnv))
     }).pipe(Effect.provide(services())),
   )
 
@@ -1194,7 +1198,7 @@ describe('AI 会话基础切片', () => {
           )
           const tightened = { ...env, aiRedactFields: ['name'] }
           const clipped = yield* listMessages({ id, limit: 1 }).pipe(
-            Effect.provideService(EnvService, tightened),
+            Effect.provideService(AiEnvService, tightened),
           )
           expect(clipped.items[0]).toMatchObject({
             content: HIDDEN_HISTORY,
@@ -1202,7 +1206,7 @@ describe('AI 会话基础切片', () => {
           })
           expect(JSON.stringify(clipped)).not.toContain('冻结的姓名')
           const next = yield* requestActor(submit(tightened, id), member).pipe(
-            Effect.provideService(EnvService, tightened),
+            Effect.provideService(AiEnvService, tightened),
           )
           expect(next.replayStats.redactMismatch).toBeGreaterThan(0)
           expect(next.windowStats.hiddenSources).toBe(next.replayStats.total)
@@ -1542,7 +1546,7 @@ describe('AI 会话基础切片', () => {
           const tightened = { ...env, aiRedactFields: ['actorName'] }
           expect(
             yield* requestActor(Effect.flip(approve(first, turn.conversation.id)), actor).pipe(
-              Effect.provideService(EnvService, tightened),
+              Effect.provideService(AiEnvService, tightened),
             ),
           ).toMatchObject({ status: 403 })
           for (const sourceExecutionIds of [[job.executionId], [randomUUID()], null]) {
@@ -1674,7 +1678,7 @@ describe('AI 会话基础切片', () => {
             { proposal: { kind: 'update', changes: [{ field: 'status', after: 'disabled' }] } },
           ])
           const clipped = yield* asActor(listing, reader).pipe(
-            Effect.provideService(EnvService, {
+            Effect.provideService(AiEnvService, {
               ...env,
               aiRedactFields: ['username', 'name', 'status'],
             }),
@@ -1749,7 +1753,7 @@ describe('AI 会话基础切片', () => {
             })
           }
           const tightened = yield* asActor(listing, reader).pipe(
-            Effect.provideService(EnvService, { ...env, aiRedactFields: ['name', 'username'] }),
+            Effect.provideService(AiEnvService, { ...env, aiRedactFields: ['name', 'username'] }),
           )
           expect(tightened.items.find((item) => 'id' in item && item.id === row.id)).toMatchObject({
             argsJson: { id: userMember },
@@ -1791,7 +1795,7 @@ describe('AI 会话基础切片', () => {
           ).toMatchObject({ kind: 'resolved', role: { id: roleMember } })
           const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
           const ambiguity = yield* asActor(resolveSemanticDepartmentForAi('研发中心'), admin).pipe(
-            Effect.provideService(EnvService, { ...env, aiRedactFields: ['name'] }),
+            Effect.provideService(AiEnvService, { ...env, aiRedactFields: ['name'] }),
           )
           expect(ambiguity).toMatchObject({
             kind: 'ambiguous',

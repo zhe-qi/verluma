@@ -80,7 +80,6 @@ export const aiMessages = pgTable(
     parts: jsonb('parts').$type<AuditMessage['parts']>().notNull(),
     sourceExecutionIds: uuid('source_execution_ids').array(),
     searchText: text('search_text').notNull().default(''),
-    pageContext: jsonb('page_context').$type<AuditMessage['pageContext']>(),
     modelId: text('model_id'),
     finishReason: aiMessageFinishReasonEnum('finish_reason'),
     inputTokens: integer('input_tokens').notNull().default(0),
@@ -157,9 +156,8 @@ export const aiToolExecutions = pgTable(
 export const aiToolExecutionAuditLogs = pgTable(
   'ai_tool_execution_audit_logs',
   {
-    executionId: uuid('execution_id')
-      .notNull()
-      .references(() => aiToolExecutions.id, { onDelete: 'cascade' }),
+    // 执行单可随会话先行清理，审计日志保留这份 ID 快照直至自身归档。
+    executionId: uuid('execution_id').notNull(),
     auditLogId: uuid('audit_log_id')
       .notNull()
       .references(() => auditLogs.id, { onDelete: 'cascade' }),

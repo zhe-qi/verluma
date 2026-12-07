@@ -27,6 +27,7 @@ import {
   makeAiUserContext,
 } from '#features/ai/logic'
 import { createTasks as createAiTasks } from '#features/ai/tasks'
+import { AiEnvService, parseAiEnv } from '#infra/ai-env'
 import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai-quota'
 import { AiService, createAiService, type AiServiceShape } from '#infra/ai.layer'
 import { AuditService } from '#infra/audit.layer'
@@ -376,7 +377,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       beforeQuery?: (sql: string) => Effect.Effect<void>
     } = {},
   ) {
-    const env = parseEnv({
+    const env = parseEnv(defaults)
+    const aiEnv = parseAiEnv({
       ...defaults,
       AI_MODELS_JSON: JSON.stringify(models),
       AI_REDACT_FIELDS: 'name,pageSecret',
@@ -388,7 +390,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         NonNullable<NonNullable<Parameters<typeof createAiService>[1]>['onCall']>
       >[1]
     }> = []
-    const stub = createAiService(env, {
+    const stub = createAiService(aiEnv, {
       doStream: hooks.doStream,
       delayMs: (id) => (id === 'slow' ? 900 : undefined),
       onCall: (id, payload) => visits.push({ id, payload }),
@@ -503,6 +505,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         Layer.succeed(AiService, ai),
         AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
         Layer.succeed(EnvService, env),
+        Layer.succeed(AiEnvService, aiEnv),
         HealthRegistry.layer,
         SseHubService.layer({ subscribeBroadcast: false }),
       ),

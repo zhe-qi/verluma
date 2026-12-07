@@ -39,6 +39,7 @@ import {
   type AiDecision,
   type AiChatTurn,
 } from '#features/ai/service'
+import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { AiService, aiCacheReadUsage, type AiServiceShape } from '#infra/ai.layer'
 import type { AuthServiceShape } from '#infra/auth.layer'
 import { DbService } from '#infra/db.layer'
@@ -202,7 +203,7 @@ function recordBoundary(
 }
 
 interface StreamLifecycle {
-  env: AppEnv
+  env: AiEnv
   wide: WideEventCollector | undefined
   disconnected: AbortSignal
   emitDisconnected: () => Promise<void> | undefined
@@ -1009,6 +1010,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       requestContext,
     )
     const ai = Context.get(context, AiService)
+    const env = Context.get(context, AiEnvService)
     if (typeof reply.raw.socket?.setTimeout === 'function') {
       reply.raw.socket.setTimeout(0)
     }
@@ -1057,7 +1059,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
     }
 
     const lifecycle: StreamLifecycle = {
-      env: options.env,
+      env,
       wide,
       disconnected: disconnected.signal,
       emitDisconnected: () => emitWideEventOnce(request, reply.statusCode),
@@ -1067,9 +1069,9 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
     if (input.trigger === 'submit-message') {
       const signal = AbortSignal.any([
         disconnected.signal,
-        AbortSignal.timeout(options.env.AI_STREAM_TIMEOUT_MS),
+        AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS),
       ])
-      const prepared = await run(prepareAiChat(input, options.env, signal), { signal })
+      const prepared = await run(prepareAiChat(input, env, signal), { signal })
       if (Exit.isFailure(prepared)) {
         unsubscribeSession?.()
         return reject(prepared)

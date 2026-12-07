@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm'
 import { index, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 
 import { pgInstantNow, uuidV7PrimaryKey } from '../columns.ts'
@@ -24,10 +23,6 @@ export const auditLogs = pgTable(
     userAgent: text('user_agent'),
     beforeSnapshot: jsonb('before_snapshot').$type<Record<string, unknown> | null>(),
     afterSnapshot: jsonb('after_snapshot').$type<Record<string, unknown> | null>(),
-    aiExecutionIds: uuid('ai_execution_ids')
-      .array()
-      .notNull()
-      .default(sql`'{}'::uuid[]`),
     createdAt: pgInstantNow('created_at'),
   },
   (table) => [

@@ -8,8 +8,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
+import { parseAiEnv } from './ai-env.ts'
 import { createAiService } from './ai.layer.ts'
-import { parseEnv } from './env.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 type GenerationInput = Parameters<ReturnType<typeof createAiService>['generate']>[0]
@@ -17,7 +17,7 @@ type GenerationInput = Parameters<ReturnType<typeof createAiService>['generate']
 async function stubGeneration(options?: Parameters<typeof createAiService>[1]) {
   const base = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
   const ai = createAiService(
-    parseEnv({ ...base, AI_PROVIDER: 'stub', AI_MODEL: 'stub-model' }),
+    parseAiEnv({ ...base, AI_PROVIDER: 'stub', AI_MODEL: 'stub-model' }),
     options,
   )
   const model = ai.resolveModel()
@@ -43,7 +43,7 @@ it.each([undefined, 'off', 'low', 'high', 'max'] as const)(
   async (reasoningEffort) => {
     const base = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
     const ai = createAiService(
-      parseEnv({
+      parseAiEnv({
         ...base,
         AI_PROVIDER: 'openai-compatible',
         AI_BASE_URL: 'https://api.deepseek.com',

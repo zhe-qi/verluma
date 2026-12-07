@@ -10,6 +10,7 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -657,7 +658,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       },
     ])
 
-    const cleanupRes = await runWithLayer(cleanupExpiredLogs())
+    const cleanupRes = await runWithLayer(
+      cleanupExpiredLogs().pipe(
+        Effect.provideService(ModuleRegistry, createModuleRegistry([], [])),
+      ),
+    )
     expect(cleanupRes.auditDeletedCount).toBeGreaterThanOrEqual(1)
     expect(cleanupRes.loginDeletedCount).toBeGreaterThanOrEqual(1)
 

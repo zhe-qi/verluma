@@ -38,7 +38,6 @@ export const aiComments = [
       parts: '结构化消息片段，工具片段记录执行单与模型投影凭证',
       sourceExecutionIds: '模型输入的直接及传递来源执行单 ID，空数组表示无来源，NULL 表示来源未知',
       searchText: '从消息片段提取的纯文本摘要',
-      pageContext: '提问时附带的页面上下文',
       modelId: '实际生成消息的模型注册 ID',
       finishReason: '消息生成结束原因',
       inputTokens: '本轮输入 Token 数',
@@ -80,7 +79,7 @@ export const aiComments = [
   describeTable(aiToolExecutionAuditLogs, {
     table: 'AI 工具执行与业务审计日志关联表',
     columns: {
-      executionId: '工具执行单 ID',
+      executionId: '工具执行单 ID 快照，会话清理后仍保留至审计日志删除',
       auditLogId: '业务操作产生的精确审计日志 ID',
       createdAt: '建立关联的时间（UTC）',
     },

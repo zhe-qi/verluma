@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
+import { parseAiEnv } from './ai-env.ts'
 import { EnvSchema, parseEnv } from './env.ts'
 
 const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
@@ -40,7 +41,11 @@ describe('infra/env（启动环境变量校验）', () => {
       const env = parseEnv({ ...base, NODE_ENV: mode })
       expect(env.CAPTCHA_PROVIDER).toBe('stub')
       expect(env.HATCHET_PROVIDER).toBe('stub')
-      expect(env.aiModels.every((model) => model.provider === 'stub')).toBe(true)
+      expect(
+        parseAiEnv({ ...base, NODE_ENV: mode }).aiModels.every(
+          (model) => model.provider === 'stub',
+        ),
+      ).toBe(true)
     }
   })
 
@@ -48,11 +53,22 @@ describe('infra/env（启动环境变量校验）', () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     const prod = { ...base, ...productionOverrides }
     const stub = { ...liveAi, id: 'mock', label: '模拟', model: 'mock', provider: 'stub' }
-    expect(() => parseEnv({ ...prod, AI_MODELS_JSON: JSON.stringify([liveAi, stub]) })).toThrow(
+    expect(() => parseAiEnv({ ...prod, AI_MODELS_JSON: JSON.stringify([liveAi, stub]) })).toThrow(
       /AI_MODELS_JSON\.1\.provider/,
     )
-    expect(() => parseEnv({ ...prod, AI_MODELS_JSON: '' })).toThrow(/AI_PROVIDER/)
-    expect(parseEnv(prod).aiModels.map((model) => model.provider)).toEqual(['openai-compatible'])
+    expect(() => parseAiEnv({ ...prod, AI_MODELS_JSON: '' })).toThrow(/AI_PROVIDER/)
+    expect(parseAiEnv(prod).aiModels.map((model) => model.provider)).toEqual(['openai-compatible'])
+  })
+
+  it('基础配置忽略未安装模块的所有 AI 配置', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const env = parseEnv({
+      ...base,
+      ...productionOverrides,
+      AI_MODELS_JSON: '{',
+      AI_MAX_STEPS: 'invalid',
+    })
+    expect(Object.keys(env).filter((key) => /^(AI_|ai)/.test(key))).toEqual([])
   })
 
   it('人机验证仅允许 stub 和 cap，生产环境分别拒绝人机验证与 Hatchet 的 Stub', async () => {
@@ -340,14 +356,14 @@ describe('AI 服务端模型注册表', () => {
       AI_MODEL_CONTEXT_TOKENS: '8192',
       AI_MODEL_MAX_OUTPUT_TOKENS: '1024',
     }
-    const first = parseEnv({
+    const first = parseAiEnv({
       ...base,
       ...model,
       AI_BASE_URL: 'https://EXAMPLE.test:443/v1/',
       AI_API_KEY: 'secret-one',
       AI_REDACT_FIELDS: 'email,name,email',
     })
-    const second = parseEnv({
+    const second = parseAiEnv({
       ...base,
       ...model,
       AI_BASE_URL: 'https://example.test/v1',
@@ -381,14 +397,14 @@ describe('AI 服务端模型注册表', () => {
       [{ ...item, apiKey: '' }],
       [{ ...item, maxOutputTokens: 8192 }],
     ]) {
-      const parse = () => parseEnv({ ...base, AI_MODELS_JSON: JSON.stringify(models) })
+      const parse = () => parseAiEnv({ ...base, AI_MODELS_JSON: JSON.stringify(models) })
       expect(parse).toThrow(/AI_MODELS_JSON/)
       expect(parse).toThrow(/^(?![\s\S]*secret-sentinel)[\s\S]*$/)
     }
     expect(() =>
-      parseEnv({ ...base, AI_MODELS_JSON: JSON.stringify([item]), AI_DEFAULT_MODEL: 'unknown' }),
+      parseAiEnv({ ...base, AI_MODELS_JSON: JSON.stringify([item]), AI_DEFAULT_MODEL: 'unknown' }),
     ).toThrow(/AI_DEFAULT_MODEL/)
-    expect(parseEnv(base).aiModels.map(({ id }) => id)).toEqual([
+    expect(parseAiEnv(base).aiModels.map(({ id }) => id)).toEqual([
       'stub-model',
       'stub-fast',
       'stub-reasoning',

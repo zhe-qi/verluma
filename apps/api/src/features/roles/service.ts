@@ -2,10 +2,10 @@ import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
+import { AiEnvService } from '#infra/ai-env'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { EnvService } from '#infra/env'
 import { semanticMatch } from '#shared/ai-capabilities'
 import {
   assertCanGrantRole,
@@ -498,7 +498,7 @@ export const resolveSemanticRoleForAi = Effect.fn('ai.resolveSemanticRole')(func
     resolveDataScope(actor),
     allowed.includes('role:read'),
   )
-  const env = yield* Effect.serviceOption(EnvService)
+  const env = yield* Effect.serviceOption(AiEnvService)
   if (Option.isNone(env)) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '缺少 AI 外发策略配置' })
   }

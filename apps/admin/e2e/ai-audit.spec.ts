@@ -156,7 +156,6 @@ async function installAuditApi(
         ],
         sourceExecutionIds: [tool.id],
         searchText: '',
-        pageContext: null,
         modelId: 'test',
         finishReason: 'stop',
         inputTokens: 0,

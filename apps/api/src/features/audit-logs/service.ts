@@ -7,12 +7,12 @@ import {
   toAuditSecurityLogEvent,
   toLoginSecurityLogEvent,
   type SecurityLogEvent,
-  type SecurityLogSource,
 } from '#infra/security-log-event'
 import { currentInstant } from '#shared/current-instant'
 import { assertDataScopeAccess } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
 import { LOG_RETENTION_KEYS } from '#shared/log-retention'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import {
@@ -21,10 +21,8 @@ import {
   type ListLoginLogsInput,
 } from '@verluma/contract'
 
-import { parseAiConversationRetentionDays } from '../params/logic.ts'
 import { parseRetentionDays, toAuditLog, toLoginLog } from './logic.ts'
 import {
-  AI_RETENTION_KEY,
   deleteAuditLogsByIdsRepo,
   deleteExpiredAuditLogsBatchRepo,
   deleteExpiredLoginLogsBatchRepo,
@@ -102,21 +100,36 @@ function drainExpired<R>(
   })
 }
 
+/** 不同模块可给同一归档字段贡献多个关联 ID，按字段去重并保持确定顺序。 */
+function mergeArchiveFields(
+  id: string,
+  fields: readonly ReadonlyMap<string, Readonly<Record<string, readonly string[]>>>[],
+) {
+  const merged = new Map<string, string[]>()
+  for (const byId of fields) {
+    for (const [field, ids] of Object.entries(byId.get(id) ?? {})) {
+      merged.set(field, [...(merged.get(field) ?? []), ...ids])
+    }
+  }
+  return Object.fromEntries(
+    Array.from(merged, ([field, ids]) => [field, [...new Set(ids)].toSorted()]),
+  )
+}
+
 /** 清理按表顺序执行，每一批的归档回执决定该批能否删除。 */
 export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(function* () {
   const retentionRows = yield* readLogRetentionDaysRepo()
   const retentionMap = new Map(retentionRows.map((row) => [row.key, row]))
   const auditRetentionDays = parseRetentionDays(retentionMap.get(LOG_RETENTION_KEYS.audit))
   const loginRetentionDays = parseRetentionDays(retentionMap.get(LOG_RETENTION_KEYS.login))
-  const aiRetentionDays = parseAiConversationRetentionDays(
-    retentionMap.get(AI_RETENTION_KEY)?.value,
-  )
-
+  const registry = yield* ModuleRegistry
   const now = yield* currentInstant
-  const aiCutoff =
-    auditRetentionDays !== null && aiRetentionDays > auditRetentionDays
-      ? now.subtract({ hours: aiRetentionDays * 24 })
-      : undefined
+  const predicates =
+    auditRetentionDays === null
+      ? []
+      : yield* Effect.forEach(registry.auditRetention, (contribution) =>
+          contribution.eligibleForDeletion(now),
+        )
   const maybeArchive = yield* Effect.serviceOption(LogArchiveService)
   const maybeDrain = yield* Effect.serviceOption(LogDrainService)
   const source = Option.isSome(maybeDrain)
@@ -129,7 +142,7 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
     retentionDays: number | null
     deleteExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<number, AppError, R>
     selectExpired: (cutoff: Temporal.Instant, limit: number) => Effect.Effect<Row[], AppError, R>
-    toEvent: (row: Row, source: SecurityLogSource) => SecurityLogEvent
+    toEvents: (rows: Row[]) => Effect.Effect<SecurityLogEvent[], AppError, R>
     deleteByIds: (ids: readonly string[]) => Effect.Effect<number, AppError, R>
   }) {
     if (options.retentionDays === null) {
@@ -155,7 +168,7 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
 
       const receipt = yield* maybeArchive.value.archiveBatch({
         category: options.category,
-        records: rows.map((row) => ({ ...options.toEvent(row, source) })),
+        records: (yield* options.toEvents(rows)).map((event) => ({ ...event })),
         archivedAt: now,
       })
       if (receipt === null || receipt.recordCount !== rows.length) {
@@ -177,18 +190,28 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
   const audit = yield* cleanupTable({
     category: 'audit-logs',
     retentionDays: auditRetentionDays,
-    deleteExpired: (cutoff, limit) => deleteExpiredAuditLogsBatchRepo(cutoff, limit, aiCutoff),
-    selectExpired: (cutoff, limit) => selectExpiredAuditLogsBatchRepo(cutoff, limit, aiCutoff),
-    toEvent: ({ row, aiExecutionIds }, source) =>
-      toAuditSecurityLogEvent(row, source, aiExecutionIds),
-    deleteByIds: (ids) => deleteAuditLogsByIdsRepo(ids, aiCutoff),
+    deleteExpired: (cutoff, limit) => deleteExpiredAuditLogsBatchRepo(cutoff, limit, predicates),
+    selectExpired: (cutoff, limit) => selectExpiredAuditLogsBatchRepo(cutoff, limit, predicates),
+    toEvents: (rows) =>
+      Effect.gen(function* () {
+        const ids = rows.map((row) => row.id)
+        const fields = yield* Effect.forEach(
+          registry.auditRetention.flatMap((entry) => entry.archiveFields ?? []),
+          (archiveFields) => archiveFields(ids),
+        )
+        return rows.map((row) => ({
+          ...toAuditSecurityLogEvent(row, source),
+          ...mergeArchiveFields(row.id, fields),
+        }))
+      }),
+    deleteByIds: (ids) => deleteAuditLogsByIdsRepo(ids, predicates),
   })
   const login = yield* cleanupTable({
     category: 'login-logs',
     retentionDays: loginRetentionDays,
     deleteExpired: deleteExpiredLoginLogsBatchRepo,
     selectExpired: selectExpiredLoginLogsBatchRepo,
-    toEvent: toLoginSecurityLogEvent,
+    toEvents: (rows) => Effect.succeed(rows.map((row) => toLoginSecurityLogEvent(row, source))),
     deleteByIds: deleteLoginLogsByIdsRepo,
   })
 

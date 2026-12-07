@@ -1,6 +1,7 @@
 import { type Context, Effect } from 'effect'
 import { z } from 'zod'
 
+import type { DbService } from '#infra/db.layer'
 import { redactAiFieldsWithStats, redactAiRecord } from '#shared/ai-snapshot-projection'
 import type { ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError, type AppError } from '#shared/errors'
@@ -85,7 +86,7 @@ export interface AiCapabilityContribution {
   readonly verifyAuditLogAccess?: (
     auditLogId: string,
   ) => Effect.Effect<void, AppError, AiToolServices>
-  readonly resolveRetentionDays?: () => Effect.Effect<number, AppError, CoreRouterServices>
+  readonly resolveRetentionDays?: () => Effect.Effect<number, AppError, DbService>
 }
 
 function pickModelFields(value: AiJson, keys: readonly string[]): AiJson {

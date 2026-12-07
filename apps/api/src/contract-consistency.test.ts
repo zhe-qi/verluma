@@ -27,6 +27,7 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
 import { createHttpApp } from './http/app.ts'
+import { AiEnvService, parseAiEnv } from './infra/ai-env.ts'
 import { AiService } from './infra/ai.layer.ts'
 import { AuditService } from './infra/audit.layer.ts'
 import { AuthService } from './infra/auth.layer.ts'
@@ -109,6 +110,7 @@ async function runInBatches<T>(
 describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
   let harness: PgliteTestHarness
 
+  const aiEnv = parseAiEnv({ NODE_ENV: 'development' })
   const env = parseEnv({
     NODE_ENV: 'development',
     APP_ROLE: 'all',
@@ -199,7 +201,8 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
     const redisLayer = redisLayerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
-      AiService.layer(env),
+      AiService.layer(aiEnv),
+      Layer.succeed(AiEnvService, aiEnv),
       AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
@@ -322,7 +325,8 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
     const redisLayer = redisLayerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
-      AiService.layer(env),
+      AiService.layer(aiEnv),
+      Layer.succeed(AiEnvService, aiEnv),
       AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
@@ -459,11 +463,11 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       expect(models.json()).toMatchObject({
         json: expect.arrayContaining([
           {
-            id: env.AI_DEFAULT_MODEL,
+            id: aiEnv.AI_DEFAULT_MODEL,
             isDefault: true,
             label: expect.any(String),
             providerName: expect.any(String),
-            contextWindowTokens: env.aiModels.find(({ id }) => id === env.AI_DEFAULT_MODEL)!
+            contextWindowTokens: aiEnv.aiModels.find(({ id }) => id === aiEnv.AI_DEFAULT_MODEL)!
               .contextWindowTokens,
             supportsReasoning: expect.any(Boolean),
             supportsTools: expect.any(Boolean),

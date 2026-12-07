@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from 'effect'
 
+import type { DbService } from '#infra/db.layer'
 import {
   type AiCapabilityContribution,
   type AiPageCapability,
@@ -8,7 +9,6 @@ import {
   type AiWriteToolCapability,
 } from '#shared/ai-capability-types'
 import { type AppError } from '#shared/errors'
-import { type CoreRouterServices } from '#shared/module-manifest'
 import { type Permission } from '@verluma/contract'
 
 export * from './ai-capability-types.ts'
@@ -24,7 +24,7 @@ export interface AiCapabilityRegistryShape {
   readonly verifyAuditLogAccess: (
     auditLogId: string,
   ) => Effect.Effect<void, AppError, AiToolServices>
-  readonly resolveRetentionDays: () => Effect.Effect<number, AppError, CoreRouterServices>
+  readonly resolveRetentionDays: () => Effect.Effect<number, AppError, DbService>
 }
 
 export function createAiCapabilityRegistry(

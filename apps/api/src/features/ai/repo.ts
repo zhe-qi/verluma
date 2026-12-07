@@ -1,7 +1,21 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { DbService } from '#infra/db.layer'
+import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
@@ -674,19 +688,6 @@ export const completeApprovalRepo = Effect.fnUntraced(function* (
         .insert(aiToolExecutionAuditLogs)
         .values(auditLogIds.map((auditLogId) => ({ executionId: input.executionId, auditLogId }))),
     )
-    // 同步持久化执行单 ID 到 audit_logs，避免 AI 会话先行按自身创建时间清理级联后丢失归档关联
-    yield* db.use((d) =>
-      d
-        .update(auditLogs)
-        .set({
-          aiExecutionIds: sql`CASE
-            WHEN ${input.executionId}::uuid = ANY(${auditLogs.aiExecutionIds})
-              THEN ${auditLogs.aiExecutionIds}
-            ELSE array_append(${auditLogs.aiExecutionIds}, ${input.executionId}::uuid)
-          END`,
-        })
-        .where(inArray(auditLogs.id, [...auditLogIds])),
-    )
   }
   const [row] = yield* db.use((d) =>
     d
@@ -812,4 +813,42 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
       .returning({ id: aiToolExecutions.id }),
   )
   return row?.id ?? null
+})
+
+/** 保护仍处于 AI 会话保留期内的业务审计证据，截止边界与会话清理一致。 */
+export function outsideAiRetention(cutoff: Temporal.Instant) {
+  return (db: DrizzleDb) =>
+    notExists(
+      db
+        .select({ id: aiToolExecutionAuditLogs.auditLogId })
+        .from(aiToolExecutionAuditLogs)
+        .innerJoin(aiToolExecutions, eq(aiToolExecutions.id, aiToolExecutionAuditLogs.executionId))
+        .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
+        .where(
+          and(
+            eq(aiToolExecutionAuditLogs.auditLogId, auditLogs.id),
+            gte(aiConversations.createdAt, cutoff),
+          ),
+        ),
+    )
+}
+
+export const auditArchiveFields = Effect.fnUntraced(function* (auditIds: readonly string[]) {
+  const db = yield* DbService
+  const links = yield* db.use((d) =>
+    d
+      .select({
+        auditLogId: aiToolExecutionAuditLogs.auditLogId,
+        executionId: aiToolExecutionAuditLogs.executionId,
+      })
+      .from(aiToolExecutionAuditLogs)
+      .where(inArray(aiToolExecutionAuditLogs.auditLogId, auditIds))
+      .orderBy(asc(aiToolExecutionAuditLogs.executionId)),
+  )
+  return new Map(
+    Array.from(
+      Map.groupBy(links, (link) => link.auditLogId),
+      ([id, group]) => [id, { aiExecutionIds: group.map((link) => link.executionId) }] as const,
+    ),
+  )
 })

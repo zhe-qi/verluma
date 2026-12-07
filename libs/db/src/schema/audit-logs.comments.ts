@@ -8,7 +8,6 @@ export const auditLogsComments = [
     table: '关键操作审计日志表（含变更前后快照）',
     columns: {
       ...extractSchemaComments(AuditLogSchema),
-      aiExecutionIds: '触发本条业务审计的 AI 工具执行单 ID 快照（AI 会话清理后仍保留归档追溯）',
     },
   }),
 

@@ -335,7 +335,6 @@ export const AiAuditMessageSchema = AiMessageMetadataSchema.extend({
   parts: z.array(JsonSchema),
   sourceExecutionIds: z.array(UuidSchema).nullable(),
   searchText: z.string(),
-  pageContext: JsonSchema.nullable(),
   modelId: z.string().nullable(),
   finishReason: AiMessageFinishReasonSchema.nullable(),
   inputTokens: z.int().nonnegative(),

@@ -12,6 +12,7 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createHttpApp } from '#http/app'
+import { AiEnvService, parseAiEnv } from '#infra/ai-env'
 import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService } from '#infra/audit.layer'
@@ -458,7 +459,8 @@ async function build(
     maxOutputTokens: 256,
     egressPolicyId: 'eval-local',
   }))
-  const env = parseEnv({
+  const env = parseEnv(defaults)
+  const aiEnv = parseAiEnv({
     ...defaults,
     AI_MODELS_JSON: JSON.stringify(models),
     AI_MAX_STEPS: '4',
@@ -550,10 +552,11 @@ async function build(
       SseHubService.layer({ subscribeBroadcast: false }),
       Layer.succeed(Clock.Clock, clock),
       Layer.succeed(EnvService, env),
+      Layer.succeed(AiEnvService, aiEnv),
       AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
       Layer.succeed(
         AiService,
-        createAiService(env, {
+        createAiService(aiEnv, {
           onCall: (_id, call) => calls.push(call),
           doStream: (_id, call) => {
             const step = steps.shift()

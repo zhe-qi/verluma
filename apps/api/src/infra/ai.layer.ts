@@ -16,8 +16,8 @@ import { Context, Layer, Redacted } from 'effect'
 
 import type { AiReasoningEffort } from '@verluma/contract'
 
+import { isDeepSeekReasoningModel, type AiModelConfig, type AiEnv } from './ai-env.ts'
 import { createAiTelemetryIntegration } from './ai-telemetry.ts'
-import { isDeepSeekReasoningModel, type AiModelConfig, type AppEnv } from './env.ts'
 
 export { aiCacheReadUsage } from './ai-telemetry.ts'
 
@@ -169,7 +169,7 @@ export interface AiServiceShape {
 }
 
 export function createAiService(
-  env: Pick<AppEnv, 'aiModels' | 'AI_DEFAULT_MODEL' | 'AI_MAX_STEPS'>,
+  env: Pick<AiEnv, 'aiModels' | 'AI_DEFAULT_MODEL' | 'AI_MAX_STEPS'>,
   stub?: StubOptions,
 ): AiServiceShape {
   const models = new Map(
@@ -261,7 +261,7 @@ export function createAiService(
 export class AiService extends Context.Service<AiService, AiServiceShape>()(
   '@verluma/api/AiService',
 ) {
-  static layer(env: AppEnv) {
+  static layer(env: AiEnv) {
     return Layer.sync(AiService, () => createAiService(env))
   }
 }

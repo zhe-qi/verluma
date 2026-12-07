@@ -1,0 +1,167 @@
+import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
+
+import { assert, it } from '@effect/vitest'
+import { drizzle } from 'drizzle-orm/pglite'
+import { Effect, Layer } from 'effect'
+import { beforeAll, beforeEach } from 'vitest'
+
+import { LogArchiveService } from '#infra/log-archive.layer'
+import { StorageService } from '#infra/storage.layer'
+import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { currentInstant } from '#shared/current-instant'
+import { ModuleRegistry } from '#shared/module-manifest'
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { storageLayerStub } from '#testing/stubs/index'
+import {
+  aiConversations,
+  aiToolExecutionAuditLogs,
+  aiToolExecutions,
+  auditLogs,
+  params,
+  users,
+} from '@verluma/db/schema'
+
+import { createFeatureAiCapabilities } from '../../composition/ai-capabilities.gen.ts'
+import { moduleRegistry } from '../../composition/modules.gen.ts'
+import { cleanupExpiredLogs } from '../audit-logs/service.ts'
+import { cleanupExpiredAiConversations } from './service.ts'
+
+const decompress = promisify(gunzip)
+let harness: PgliteTestHarness
+
+beforeAll(async () => {
+  harness = await createPgliteTestHarness()
+  return harness.close
+})
+beforeEach(() => harness.truncateAllTables())
+
+it.effect.each([false, true])(
+  '会话先清理 %s 时保留归档执行单 ID，并保护未到期会话',
+  (cleanupAiFirst) =>
+    Effect.gen(function* () {
+      const audit = {
+        id: randomUUID(),
+        actorName: '测试管理员',
+        action: 'role:update',
+        resourceType: 'role',
+        traceId: 'trace-audit',
+        createdAt: (yield* currentInstant).subtract({ hours: 91 * 24 }),
+      }
+      const activeAuditId = randomUUID()
+      const ownerId = randomUUID()
+      const activeConversationId = randomUUID()
+      const expiredConversationId = randomUUID()
+      const activeExecutionId = randomUUID()
+      const archivedExecutionIds = [randomUUID(), randomUUID()].sort()
+      const now = yield* currentInstant
+      const aiCutoff = now.subtract({ hours: 180 * 24 })
+      const db = drizzle({ client: harness.pg })
+      yield* Effect.promise(async () => {
+        await db.insert(params).values({
+          key: 'sys.ai_conversation_retention_days',
+          name: 'AI 会话保留天数',
+          value: '180',
+          valueType: 'number',
+        })
+        await db
+          .insert(users)
+          .values({ id: ownerId, name: 'AI 测试用户', username: 'ai-test-user' })
+        await db.insert(auditLogs).values([audit, { ...audit, id: activeAuditId }])
+        const conversation = {
+          userId: ownerId,
+          title: '测试',
+          modelId: 'test',
+          egressPolicyId: 'test',
+        }
+        await db.insert(aiConversations).values([
+          { ...conversation, id: activeConversationId, createdAt: aiCutoff },
+          {
+            ...conversation,
+            id: expiredConversationId,
+            createdAt: aiCutoff.subtract({ seconds: 1 }),
+          },
+        ])
+        const execution = {
+          actorId: ownerId,
+          toolName: '测试工具',
+          riskTier: 'write',
+          requiredPermission: 'role:write',
+          argsJson: {},
+          approvalStatus: 'approved',
+          executionStatus: 'succeeded',
+          traceId: 'trace-ai',
+        } as const
+        await db.insert(aiToolExecutions).values([
+          {
+            ...execution,
+            id: activeExecutionId,
+            conversationId: activeConversationId,
+            toolCallId: 'active',
+          },
+          ...archivedExecutionIds.map((id) => ({
+            ...execution,
+            id,
+            conversationId: expiredConversationId,
+            toolCallId: id,
+          })),
+        ])
+        await db
+          .insert(aiToolExecutionAuditLogs)
+          .values([
+            { executionId: activeExecutionId, auditLogId: activeAuditId },
+            ...archivedExecutionIds.map((executionId) => ({ executionId, auditLogId: audit.id })),
+          ])
+      })
+
+      if (cleanupAiFirst) {
+        const result = yield* cleanupExpiredAiConversations()
+        assert.strictEqual(result.deletedCount, 1)
+      }
+      const result = yield* cleanupExpiredLogs()
+      assert.strictEqual(result.auditDeletedCount, 1)
+      const [location] = result.archivedLocations
+      assert.isDefined(location)
+      const storage = yield* StorageService
+      const bytes = yield* storage.getObject(location)
+      assert.isNotNull(bytes)
+      const data = yield* Effect.promise(() => decompress(bytes))
+      const archive = data
+        .toString('utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line): unknown => JSON.parse(line))
+      assert.lengthOf(archive, 1)
+      assert.deepInclude(archive[0], { eventId: audit.id, aiExecutionIds: archivedExecutionIds })
+      assert.strictEqual(
+        (yield* cleanupExpiredLogs().pipe(Effect.provide(LogArchiveService.layerDisabled)))
+          .auditDeletedCount,
+        0,
+      )
+      assert.deepEqual(
+        yield* Effect.promise(() => db.select({ id: auditLogs.id }).from(auditLogs)),
+        [{ id: activeAuditId }],
+      )
+      assert.deepEqual(
+        yield* Effect.promise(() =>
+          db
+            .select({
+              executionId: aiToolExecutionAuditLogs.executionId,
+              auditLogId: aiToolExecutionAuditLogs.auditLogId,
+            })
+            .from(aiToolExecutionAuditLogs),
+        ),
+        [{ executionId: activeExecutionId, auditLogId: activeAuditId }],
+      )
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          harness.dbLayer,
+          AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
+          Layer.succeed(ModuleRegistry, moduleRegistry),
+          LogArchiveService.layerS3.pipe(Layer.provideMerge(storageLayerStub())),
+        ),
+      ),
+    ),
+)

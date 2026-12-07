@@ -5,12 +5,12 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import { describeAiTools, aiToolTokens } from '#http/ai-tools'
+import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { acquireAiStream } from '#infra/ai-quota'
 import { AiService } from '#infra/ai.layer'
 import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
-import { EnvService, type AppEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { AiCapabilityRegistry, AI_TARGET_CHANGED_MESSAGE } from '#shared/ai-capabilities'
 import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
@@ -142,7 +142,7 @@ const emptyReplayStats = () => ({
 
 // HTTP 共享上下文保留完整 Layer；缺失部署策略时拒绝回放，避免降级为无脱敏。
 const currentAiEnv = Effect.gen(function* () {
-  const env = yield* Effect.serviceOption(EnvService)
+  const env = yield* Effect.serviceOption(AiEnvService)
   if (Option.isNone(env)) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '缺少 AI 外发策略配置' })
   }
@@ -177,7 +177,7 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
         readonly scope: DataScopePlan
         readonly canRead: (row: { departmentId: string | null; ownerId: string | null }) => boolean
       },
-  turnEnv?: AppEnv,
+  turnEnv?: AiEnv,
 ) {
   const actor = yield* CurrentActor
   const registry = yield* AiCapabilityRegistry
@@ -359,7 +359,7 @@ const replayExecutions = (
   entries: readonly ReplayEntry[],
   policy: { modelId: string; egressPolicyId: string },
   requestedIds: readonly string[] = [],
-  turnEnv?: AppEnv,
+  turnEnv?: AiEnv,
 ) => replayExecutionEntries(entries, policy, requestedIds, { kind: 'personal' }, turnEnv)
 
 function sourcesMatch(
@@ -568,7 +568,6 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
       ]
       return {
         ...toAuditMessage(message),
-        pageContext: null,
         visibility: 'visible' as const,
         auditLogIds,
       }
@@ -765,7 +764,7 @@ export function withCurrentAiAuthority<A, E, R>(program: Effect.Effect<A, E, R>)
   })
 }
 
-const acquirePreparedStream = (actorId: string, env: AppEnv, estimatedTokens: number) =>
+const acquirePreparedStream = (actorId: string, env: AiEnv, estimatedTokens: number) =>
   Effect.acquireRelease(
     acquireAiStream(actorId, env.AI_STREAM_TIMEOUT_MS, env.AI_DAILY_TOKEN_BUDGET, estimatedTokens),
     (quota, exit) =>
@@ -776,7 +775,7 @@ const acquirePreparedStream = (actorId: string, env: AppEnv, estimatedTokens: nu
 
 const loadChatHistory = Effect.fnUntraced(function* (
   conversationId: string,
-  env: AppEnv,
+  env: AiEnv,
   model: { id: string; egressPolicyId: string },
   additionalSourceIds: readonly string[] = [],
 ) {
@@ -822,7 +821,7 @@ type TurnPage = Pick<
   'routeContext' | 'browserPageRead'
 >
 
-const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
+const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AiEnv) {
   const actor = yield* CurrentActor
   const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
   const redactions = new Set(env.aiRedactFields)
@@ -842,7 +841,7 @@ const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: AppEnv) {
 
 export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   input: Extract<ChatRequest, { trigger: 'submit-message' }>,
-  env: AppEnv,
+  env: AiEnv,
   signal: AbortSignal,
 ) {
   const actor = yield* CurrentActor
@@ -1480,7 +1479,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
   decision: AiDecision,
   receipt: Effect.Success<ReturnType<typeof aiDecisionReceipt>>,
   options: Pick<ChatRequest, 'modelId' | 'reasoningEffort'> & TurnPage,
-  env: AppEnv,
+  env: AiEnv,
   signal: AbortSignal,
 ) {
   const { modelId, reasoningEffort } = options

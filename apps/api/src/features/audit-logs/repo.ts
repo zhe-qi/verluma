@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, lt, notExists } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, inArray, lt, type SQL } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
@@ -6,16 +6,9 @@ import { LOG_RETENTION_KEYS } from '#shared/log-retention'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { type ListAuditLogsInput, type ListLoginLogsInput } from '@verluma/contract'
-import {
-  aiConversations,
-  aiToolExecutionAuditLogs,
-  aiToolExecutions,
-  auditLogs,
-  loginLogs,
-  params,
-} from '@verluma/db/schema'
+import { auditLogs, loginLogs, params } from '@verluma/db/schema'
 
-export const AI_RETENTION_KEY = 'sys.ai_conversation_retention_days'
+type RetentionPredicate = (db: DrizzleDb) => SQL | undefined
 
 const AUDIT_LOG_SORT_COLUMNS = {
   action: auditLogs.action,
@@ -144,35 +137,15 @@ export const readLogRetentionDaysRepo = Effect.fnUntraced(function* () {
     d
       .select({ key: params.key, value: params.value, valueType: params.valueType })
       .from(params)
-      .where(inArray(params.key, [...Object.values(LOG_RETENTION_KEYS), AI_RETENTION_KEY])),
+      .where(inArray(params.key, Object.values(LOG_RETENTION_KEYS))),
   )
 })
-
-/** 保护仍处于 AI 会话保留期内的业务审计证据，截止边界与会话清理一致。 */
-function outsideAiRetention(db: DrizzleDb, cutoff: Temporal.Instant | undefined) {
-  if (cutoff === undefined) {
-    return undefined
-  }
-  return notExists(
-    db
-      .select({ id: aiToolExecutionAuditLogs.auditLogId })
-      .from(aiToolExecutionAuditLogs)
-      .innerJoin(aiToolExecutions, eq(aiToolExecutions.id, aiToolExecutionAuditLogs.executionId))
-      .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
-      .where(
-        and(
-          eq(aiToolExecutionAuditLogs.auditLogId, auditLogs.id),
-          gte(aiConversations.createdAt, cutoff),
-        ),
-      ),
-  )
-}
 
 /** 分批删除早于 `cutoff` 的审计日志，单批最多 `batchLimit` 行，返回本批删除行数 */
 export const deleteExpiredAuditLogsBatchRepo = Effect.fnUntraced(function* (
   cutoff: Temporal.Instant,
   batchLimit: number,
-  aiCutoff: Temporal.Instant | undefined,
+  predicates: readonly RetentionPredicate[],
 ) {
   const db = yield* DbService
   const result = yield* db.use((d) => {
@@ -180,7 +153,7 @@ export const deleteExpiredAuditLogsBatchRepo = Effect.fnUntraced(function* (
     const victims = d
       .select({ id: auditLogs.id })
       .from(auditLogs)
-      .where(and(lt(auditLogs.createdAt, cutoff), outsideAiRetention(d, aiCutoff)))
+      .where(and(lt(auditLogs.createdAt, cutoff), ...predicates.map((predicate) => predicate(d))))
       .orderBy(asc(auditLogs.createdAt))
       .limit(batchLimit)
       .for('update', { skipLocked: true })
@@ -212,55 +185,22 @@ export const deleteExpiredLoginLogsBatchRepo = Effect.fnUntraced(function* (
 export const selectExpiredAuditLogsBatchRepo = Effect.fnUntraced(function* (
   cutoff: Temporal.Instant,
   batchLimit: number,
-  aiCutoff: Temporal.Instant | undefined,
+  predicates: readonly RetentionPredicate[],
 ) {
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
+  return yield* db.use((d) =>
     d
       .select()
       .from(auditLogs)
-      .where(and(lt(auditLogs.createdAt, cutoff), outsideAiRetention(d, aiCutoff)))
+      .where(and(lt(auditLogs.createdAt, cutoff), ...predicates.map((predicate) => predicate(d))))
       .orderBy(asc(auditLogs.createdAt), asc(auditLogs.id))
       .limit(batchLimit),
   )
-  if (rows.length === 0) {
-    return []
-  }
-
-  const links = yield* db.use((d) =>
-    d
-      .select({
-        auditLogId: aiToolExecutionAuditLogs.auditLogId,
-        executionId: aiToolExecutionAuditLogs.executionId,
-      })
-      .from(aiToolExecutionAuditLogs)
-      .where(
-        inArray(
-          aiToolExecutionAuditLogs.auditLogId,
-          rows.map((row) => row.id),
-        ),
-      )
-      .orderBy(asc(aiToolExecutionAuditLogs.executionId)),
-  )
-  const executionIds = Map.groupBy(links, (link) => link.auditLogId)
-  return rows.map((row) => {
-    const merged = [
-      ...new Set([
-        ...row.aiExecutionIds,
-        ...(executionIds.get(row.id)?.map((link) => link.executionId) ?? []),
-      ]),
-    ].toSorted()
-    return {
-      id: row.id,
-      row,
-      aiExecutionIds: merged.length > 0 ? merged : undefined,
-    }
-  })
 })
 
 export const deleteAuditLogsByIdsRepo = Effect.fnUntraced(function* (
   ids: readonly string[],
-  aiCutoff: Temporal.Instant | undefined,
+  predicates: readonly RetentionPredicate[],
 ) {
   if (ids.length === 0) {
     return 0
@@ -269,7 +209,7 @@ export const deleteAuditLogsByIdsRepo = Effect.fnUntraced(function* (
   const result = yield* db.use((d) =>
     d
       .delete(auditLogs)
-      .where(and(inArray(auditLogs.id, [...ids]), outsideAiRetention(d, aiCutoff))),
+      .where(and(inArray(auditLogs.id, [...ids]), ...predicates.map((predicate) => predicate(d)))),
   )
   return result.rowCount
 })

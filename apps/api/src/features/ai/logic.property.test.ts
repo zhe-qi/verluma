@@ -505,7 +505,6 @@ describe('AI 数据投影与上下文', () => {
       departmentId: null,
       sourceExecutionIds: [],
       searchText: '测试',
-      pageContext: null,
       modelId: 'default',
       finishReason: 'stop' as const,
       inputTokens: 1,
