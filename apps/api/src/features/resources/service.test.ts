@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnv } from 'node:util'
 
 import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
@@ -10,13 +12,35 @@ import { afterAll, beforeAll, vi } from 'vitest'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
+import { IdempotencyService } from '#infra/idempotency.layer'
 import { StorageService } from '#infra/storage.layer'
-import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { WebhookService } from '#infra/webhook.layer'
+import { ModuleRegistry, createModuleRegistry } from '#shared/module-manifest'
+import {
+  CurrentActor,
+  CurrentRequestContext,
+  type AuthenticatedUser,
+} from '#shared/request-context'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLayerStub, storageLayerStub } from '#testing/stubs/index'
-import { exportJobs, params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
+import {
+  auditLayerStub,
+  hatchetLayerStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
+import {
+  exportJobs,
+  importJobs,
+  params as sysParams,
+  resources,
+  storageDeleteQueue,
+} from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { moduleManifest as exportsManifest } from '../exports/module.ts'
+import { moduleManifest as importsManifest } from '../imports/module.ts'
 import {
   confirmResourceUpload,
   presignResourceDownload,
@@ -45,6 +69,13 @@ const manager: AuthenticatedUser = {
   dataScope: 'DEPT_ONLY',
 }
 
+const downloadAdmin = { ...manager, isSuperAdmin: true }
+
+const downloadRegistry = Layer.succeed(
+  ModuleRegistry,
+  createModuleRegistry([exportsManifest, importsManifest], ['resources', 'exports', 'imports']),
+)
+
 const upload = (visibility: 'private' | 'public') =>
   presignResourceUpload({
     originalName: '示例.png',
@@ -55,8 +86,27 @@ const upload = (visibility: 'private' | 'public') =>
 
 describe('资源服务访问与下载安全边界', () => {
   let harness: PgliteTestHarness
+  let envLayer: ReturnType<typeof EnvService.layer>
+
+  function downloadServices(storageLayer = storageLayerStub()) {
+    const hatchetLayer = hatchetLayerStub()
+    return Layer.mergeAll(
+      harness.dbLayer,
+      storageLayer,
+      AuthzService.layer,
+      auditLayerStub(),
+      hatchetLayer,
+      redisLayerStub(),
+      envLayer,
+      IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
+      WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),
+      downloadRegistry,
+    )
+  }
 
   beforeAll(async () => {
+    const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
+    envLayer = EnvService.layer({ ...defaults, NODE_ENV: 'test' })
     harness = await createPgliteTestHarness()
     await seedDatabase(drizzle({ client: harness.pg }))
   })
@@ -81,10 +131,7 @@ describe('资源服务访问与下载安全边界', () => {
         presignResourceDownload({ id, disposition: 'inline' }, 'client'),
       )
       assert.strictEqual(rejectedDownload.code, 'DATA_SCOPE_DENIED')
-    }).pipe(
-      Effect.provideService(CurrentActor, manager),
-      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
-    ),
+    }).pipe(Effect.provideService(CurrentActor, manager), Effect.provide(downloadServices())),
   )
 
   it.effect('客户端能下载他人已确认的公开资源，两端均以附件和二进制 MIME 签名', () => {
@@ -127,7 +174,7 @@ describe('资源服务访问与下载安全边界', () => {
       ])
     }).pipe(
       Effect.provideService(CurrentActor, manager),
-      Effect.provide(Layer.mergeAll(harness.dbLayer, storageStub, AuthzService.layer)),
+      Effect.provide(downloadServices(storageStub)),
     )
   })
 
@@ -138,10 +185,87 @@ describe('资源服务访问与下载安全边界', () => {
       const download = yield* presignResourceDownload({ id, disposition: 'attachment' }, 'admin')
       assert.strictEqual(confirmed.status, 'uploaded')
       assert.strictEqual(download.resourceId, id)
-    }).pipe(
-      Effect.provideService(CurrentActor, manager),
-      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
-    ),
+    }).pipe(Effect.provideService(CurrentActor, manager), Effect.provide(downloadServices())),
+  )
+
+  it.effect.each(['export_artifact', 'import_error_report'] as const)(
+    '按用途分派 %s，缺少所属模块时拒绝签名',
+    (purpose) =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
+        const objectKey = `objects/${purpose}`
+        const [file] = yield* db.use((d) =>
+          d
+            .insert(resources)
+            .values({
+              ownerId: manager.id,
+              purpose,
+              objectKey,
+              originalName: '产物.csv',
+              mimeType: 'text/csv',
+              sizeBytes: 12,
+              status: 'uploaded',
+            })
+            .returning({ id: resources.id }),
+        )
+        const resourceId = file!.id
+        if (purpose === 'export_artifact') {
+          yield* db.use((d) =>
+            d.insert(exportJobs).values({
+              ownerId: manager.id,
+              jobType: 'dicts',
+              resourceId,
+              status: 'succeeded',
+            }),
+          )
+        } else {
+          yield* db.use((d) =>
+            d.insert(importJobs).values({
+              ownerId: manager.id,
+              jobType: 'users',
+              errorResourceId: resourceId,
+              sourceObjectKey: 'objects/import-source-fixture',
+              sourceEtag: 'fixture-etag',
+              originalFilename: '用户.csv',
+              status: 'partial_failed',
+            }),
+          )
+        }
+
+        const download = presignResourceDownload({
+          id: resourceId,
+          disposition: 'attachment',
+        }).pipe(Effect.provideService(StorageService, { ...storage, presignDownload: sign }))
+        const installed = purpose === 'export_artifact' ? importsManifest : exportsManifest
+        const denied = yield* download.pipe(
+          Effect.provideService(
+            ModuleRegistry,
+            createModuleRegistry([installed], ['resources', installed.id]),
+          ),
+          Effect.flip,
+        )
+        assert.strictEqual(denied.status, 403)
+        assert.strictEqual(denied.code, 'FORBIDDEN')
+        assert.lengthOf(sign.mock.calls, 0)
+        const result = yield* download
+        assert.strictEqual(result.resourceId, resourceId)
+        assert.include(result.downloadUrl, 'X-Stub-Sign=download')
+        assert.lengthOf(sign.mock.calls, 1)
+        assert.strictEqual(sign.mock.calls[0]?.[0].objectKey, objectKey)
+      }).pipe(
+        Effect.provideService(CurrentActor, downloadAdmin),
+        Effect.provideService(CurrentRequestContext, {
+          authMode: 'cookie',
+          ipAddress: null,
+          userAgent: null,
+          sessionId: 'resource-download-session',
+          traceId: 'resource-download-trace',
+          user: downloadAdmin,
+        }),
+        Effect.provide(downloadServices()),
+      ),
   )
 
   it.effect('导出文件所有者缺少读取权限时，两端通用资源入口均拒绝重签', () =>
@@ -152,7 +276,8 @@ describe('资源服务访问与下载安全边界', () => {
           .insert(resources)
           .values({
             ownerId: owner.id,
-            objectKey: 'exports/scoped/users-test',
+            objectKey: 'objects/users-test',
+            purpose: 'export_artifact',
             originalName: '用户.csv',
             mimeType: 'text/csv',
             sizeBytes: 12,
@@ -191,12 +316,7 @@ describe('资源服务访问与下载安全边界', () => {
         d.select().from(exportJobs).where(eq(exportJobs.resourceId, file!.id)),
       )
       assert.strictEqual(job?.status, 'succeeded')
-    }).pipe(
-      Effect.provideService(CurrentActor, owner),
-      Effect.provide(
-        Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer, auditLayerStub()),
-      ),
-    ),
+    }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
   it.effect('确认上传时校验 ETag 和回退 SHA-256，并按已确认版本签发下载', () =>
@@ -241,10 +361,7 @@ describe('资源服务访问与下载安全边界', () => {
         new URL(download.downloadUrl).searchParams.get('versionId'),
         uploaded.versionId,
       )
-    }).pipe(
-      Effect.provideService(CurrentActor, owner),
-      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
-    ),
+    }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
   it.effect('通用资源锁定审计前值并在同一事务软删入队，删除失败后回收对象', () => {
@@ -410,8 +527,6 @@ describe('资源服务访问与下载安全边界', () => {
           assert.strictEqual(overFallback.code, 'UNPROCESSABLE_ENTITY')
         }),
       )
-      .pipe(
-        Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
-      ),
+      .pipe(Effect.provide(downloadServices())),
   )
 })

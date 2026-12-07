@@ -107,6 +107,16 @@ it.effect('S3 预签名上传 URL 不签入空内容 CRC32 校验和参数', () 
   }),
 )
 
+it.effect('服务端写入默认生成 objects 键并可重新读取', () =>
+  Effect.gen(function* () {
+    const storage = yield* StorageService
+    const body = new TextEncoder().encode('测试对象')
+    const stored = yield* storage.putObject({ mimeType: 'text/plain', body })
+    assert.match(stored.objectKey, /^objects\//)
+    assert.deepStrictEqual(yield* storage.getObject(stored.objectKey), body)
+  }).pipe(Effect.provide(storageLayerStub())),
+)
+
 it.effect('归档键支持多段扩展名并能读取写入的内容', () =>
   Effect.gen(function* () {
     const storage = yield* StorageService
@@ -132,6 +142,8 @@ it.effect.each([
   'avatars/file.gz',
   'exports/file.gz',
   'imports/file.gz',
+  'objects/file.gz',
+  'objects/../file',
 ])('对象存储拒绝非法对象键 %s', (objectKey) =>
   Effect.gen(function* () {
     const storage = yield* StorageService

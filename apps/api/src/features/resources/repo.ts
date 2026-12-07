@@ -33,8 +33,7 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
     isNull(resources.deletedAt),
     scopeFilter,
     or(
-      // 仅接受已知通用上传键，避免未回填的历史私有对象进入通用资源列表。
-      and(eq(resources.purpose, 'general'), like(resources.objectKey, 'uploads/%')),
+      eq(resources.purpose, 'general'),
       and(
         inArray(resources.purpose, ['export_artifact', 'import_error_report']),
         actor.isSuperAdmin ? undefined : eq(resources.ownerId, actor.id),
@@ -273,7 +272,7 @@ export const reapOrphanPendingResourcesRepo = Effect.fnUntraced(function* (
     with candidates as (
       select id from ${resources}
       where purpose = 'general' and status = 'pending' and deleted_at is null
-        and object_key like 'uploads/%' and created_at < ${before.toString()}::timestamptz
+        and created_at < ${before.toString()}::timestamptz
       order by created_at, id limit ${limit} for update skip locked
     ), reaped as (
       update ${resources} r set deleted_at = ${now.toString()}::timestamptz

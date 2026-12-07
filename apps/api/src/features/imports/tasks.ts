@@ -1,11 +1,37 @@
-import { defineEffectTask } from '#infra/hatchet.layer'
+import { ConcurrencyLimitStrategy } from '@hatchet-dev/typescript-sdk/v1'
+import { Effect } from 'effect'
+import { z } from 'zod'
 
+import { defineEffectTask, defineTaskDescriptor } from '#infra/hatchet.layer'
+import { currentInstant } from '#shared/current-instant'
+
+import { deleteExpiredImportJobsBatchRepo } from './repo.ts'
 import {
   IMPORT_PROCESS_TASK_DESC,
   IMPORT_RECONCILE_TASK_DESC,
   executeImportJob,
   reconcileStaleImportJobs,
 } from './service.ts'
+
+const cleanupTask = defineTaskDescriptor(
+  'system.imports.cleanup-expired-jobs',
+  z.record(z.string(), z.json()),
+)
+
+const cleanupExpiredJobs = Effect.fn('imports.cleanupExpiredJobs')(function* () {
+  const now = yield* currentInstant
+  const cutoff = now.subtract({ hours: 90 * 24 })
+  const batchLimit = 500
+  let total = 0
+  for (let batch = 0; batch < 20; batch += 1) {
+    const deleted = yield* deleteExpiredImportJobsBatchRepo(cutoff, now, batchLimit)
+    total += deleted
+    if (deleted < batchLimit) {
+      break
+    }
+  }
+  return { importJobs: total }
+})
 
 /**
  * 异步用户导入 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
@@ -29,5 +55,19 @@ export function createTasks() {
     run: () => reconcileStaleImportJobs(),
   })
 
-  return [processTask, reconcileTask] as const
+  const cleanupExpiredJobsTask = defineEffectTask({
+    ...cleanupTask,
+    description: '分批清理过期导入终态任务及其产物',
+    onCrons: ['30 3 * * *'],
+    retries: 1,
+    executionTimeout: '300s',
+    concurrency: {
+      expression: "'imports-expired-jobs-cleanup'",
+      maxRuns: 1,
+      limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
+    },
+    run: () => cleanupExpiredJobs(),
+  })
+
+  return [processTask, reconcileTask, cleanupExpiredJobsTask] as const
 }

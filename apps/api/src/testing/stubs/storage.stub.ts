@@ -73,7 +73,7 @@ export function storageLayerStub(
       putObject: (req) =>
         Effect.gen(function* () {
           const objectKey =
-            req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'exports'))
+            req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'objects'))
           yield* assertSafeObjectKey(objectKey)
           const body = Buffer.from(req.body)
           const checksumSha256 = createHash('sha256').update(body).digest('hex')

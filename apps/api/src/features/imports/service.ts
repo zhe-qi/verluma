@@ -11,10 +11,10 @@ import { HatchetService, defineTaskDescriptor } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey, normalizeObjectEtag } from '#infra/storage.layer'
+import { buildUtf8BomCsv } from '#shared/csv'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
-import { hashPasswordEffect } from '#shared/password'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
@@ -29,10 +29,9 @@ import {
   type PresignImportUploadInput,
 } from '@verluma/contract'
 
-import { buildUtf8BomCsv } from '../exports/logic.ts'
-import { resolveResourcePurpose } from '../resources/logic.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import { deleteQueuedObjectImmediately } from '../resources/tasks.ts'
+import { prepareUserProvisioning } from '../users/provisioning.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
@@ -298,10 +297,6 @@ export const presignImportUpload = Effect.fn('imports.presignUpload')(function* 
 
 export const createImportJob = Effect.fn('imports.create')(function* (input: CreateImportJobInput) {
   const actor = yield* authorizeAction(IMPORT_JOB_WRITE_PERMISSION[input.jobType])
-  if (!input.sourceObjectKey.startsWith('imports/sources/')) {
-    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导入源文件对象键非法' })
-  }
-
   const now = yield* currentInstant
   const ticketLookup = {
     objectKey: input.sourceObjectKey,
@@ -440,11 +435,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         resource: GLOBAL_RESOURCE,
       })
 
-      if (!claimed.sourceEtag && !claimed.sourceVersionId) {
-        return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: '导入任务缺少源文件的对象版本，请重新上传并发起任务',
-        })
-      }
+      // 入库时已约束 ETag 或版本，读取时绑定认领凭证确认的对象身份。
       const sourceBuffer = yield* storage.getObject(claimed.sourceObjectKey, {
         maxBytes: IMPORT_MAX_FILE_BYTES,
         expectedEtag: claimed.sourceEtag ?? undefined,
@@ -502,7 +493,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         }
 
         const data = validated.data
-        const passwordHash = yield* hashPasswordEffect(data.password)
+        const provisioning = yield* prepareUserProvisioning(data)
         const rowExit = yield* Effect.exit(
           db.withTransaction(
             Effect.gen(function* () {
@@ -571,10 +562,8 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
 
               yield* incrementImportSuccessRepo(claimed.id)
               yield* insertImportedUserRepo({
-                username: data.username,
+                provisioning,
                 name: data.name,
-                email: data.email,
-                passwordHash,
                 departmentId,
                 roleIds: selectedRoles.map((role) => role.id),
                 status: data.status,
@@ -729,7 +718,9 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         }),
       )
 
-      yield* Effect.uninterruptible(deleteQueuedObjectImmediately(claimed.sourceObjectKey))
+      if (completed.queuedSourceKey !== undefined) {
+        yield* Effect.uninterruptible(deleteQueuedObjectImmediately(completed.queuedSourceKey))
+      }
 
       const event = match(status)
         .with('succeeded', () => 'import.completed' as const)
@@ -777,7 +768,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
       const transitioned = yield* failImportJobRepo(claimed.id, safeErrorMessage).pipe(
         Effect.catch((error) =>
           Effect.logWarning('导入失败状态回写失败，交给任务巡检', { code: error.code }).pipe(
-            Effect.as(false),
+            Effect.as(null),
           ),
         ),
       )
@@ -786,7 +777,9 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
       if (!transitioned) {
         return
       }
-      yield* deleteQueuedObjectImmediately(claimed.sourceObjectKey)
+      if (transitioned.queuedSourceKey !== undefined) {
+        yield* deleteQueuedObjectImmediately(transitioned.queuedSourceKey)
+      }
       if (Option.isSome(maybeInbox)) {
         yield* maybeInbox.value
           .deliver({
@@ -873,17 +866,14 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(func
   })
   const tickets = yield* reapExpiredImportSourcesRepo(expiredBefore, limit)
   yield* Effect.forEach(
-    [
-      ...failedStuck.map((job) => job.sourceObjectKey),
-      ...tickets.map((ticket) => ticket.objectKey),
-    ],
+    [...failedStuck.queuedSourceKeys, ...tickets.map((ticket) => ticket.objectKey)],
     deleteQueuedObjectImmediately,
     { concurrency: 5, discard: true },
   )
 
   return {
     redispatchedCount,
-    failedStuckCount: failedStuck.length,
+    failedStuckCount: failedStuck.count,
   }
 })
 
@@ -920,7 +910,7 @@ const signImportReport = Effect.fnUntraced(function* (
     .exhaustive()
 
   const resource = yield* findImportResourceRepo(resourceId)
-  if (!resource || resolveResourcePurpose(resource) !== 'import_error_report') {
+  if (!resource || resource.purpose !== 'import_error_report') {
     return yield* appError('NOT_FOUND', { resource: '导入错误报告文件' })
   }
 

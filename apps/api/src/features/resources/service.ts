@@ -13,6 +13,7 @@ import {
 import { currentInstant } from '#shared/current-instant'
 import { assertDataScopeAccess, type AuthenticatedUser } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import {
@@ -25,8 +26,6 @@ import {
 } from '@verluma/contract'
 import { type ResourcePurpose } from '@verluma/contract/enums'
 
-import { presignExportResourceDownload } from '../exports/service.ts'
-import { presignImportResourceDownload } from '../imports/service.ts'
 import {
   canConfirmResourceUpload,
   evaluateClientResourceAccess,
@@ -34,7 +33,6 @@ import {
   evaluateResourceDownload,
   isAllowedUploadMimeType,
   parseUploadMaxBytes,
-  resolveResourcePurpose,
   toResource,
   type ResourceAccessAction,
   type ResourceSurface,
@@ -50,8 +48,8 @@ import {
 } from './repo.ts'
 import { deleteQueuedObjectImmediately } from './tasks.ts'
 
-/** 行级鉴权所需的资源切片：`objectKey` 取自契约 DTO，归属列是仅存在于 DB 的内部列 */
-type ResourceAccessRow = Pick<Resource, 'objectKey' | 'visibility'> & {
+/** 行级鉴权所需的用途、可见性与归属列。 */
+type ResourceAccessRow = Pick<Resource, 'visibility'> & {
   readonly purpose: ResourcePurpose
   readonly departmentId: string | null
   readonly ownerId: string | null
@@ -163,7 +161,7 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
   yield* assertResourceAccess(user, existing, surface, 'confirm')
-  if (resolveResourcePurpose(existing) !== 'general') {
+  if (existing.purpose !== 'general') {
     return yield* appError('DATA_SCOPE_DENIED', { resource: '文件资源' })
   }
 
@@ -239,13 +237,13 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
   yield* assertResourceAccess(user, row, surface, 'download')
-  const purpose = resolveResourcePurpose(row)
-  if (purpose === 'export_artifact') {
-    const { resourceId, downloadUrl, expiresAt } = yield* presignExportResourceDownload(row.id)
-    return { resourceId, downloadUrl, expiresAt }
-  }
-  if (purpose === 'import_error_report') {
-    const { resourceId, downloadUrl, expiresAt } = yield* presignImportResourceDownload(row.id)
+  if (row.purpose !== 'general') {
+    const registry = yield* ModuleRegistry
+    const download = registry.resourceDownloaders.get(row.purpose)
+    if (!download) {
+      return yield* appError('FORBIDDEN', { action: 'resource:read' })
+    }
+    const { resourceId, downloadUrl, expiresAt } = yield* download(row.id)
     return { resourceId, downloadUrl, expiresAt }
   }
   const safeDisposition = yield* match(evaluateResourceDownload(row, input.disposition))
@@ -319,7 +317,7 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
         return yield* appError('NOT_FOUND', { resource: '文件资源' })
       }
       yield* assertResourceAccess(user, existing)
-      if (resolveResourcePurpose(existing) !== 'general') {
+      if (existing.purpose !== 'general') {
         return yield* appError('DEPENDENCY_IN_USE', {
           resource: '文件资源',
           dependent: '导出或导入任务',

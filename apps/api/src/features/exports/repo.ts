@@ -4,6 +4,7 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { type ModuleManifest } from '#shared/module-manifest'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import {
   keywordFilter,
@@ -26,6 +27,7 @@ import {
   loginLogs,
   params,
   resources,
+  storageDeleteQueue,
   users,
 } from '@verluma/db/schema'
 
@@ -430,7 +432,6 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
       .set({
         status: 'succeeded',
         resourceId: resource.id,
-        // 历史遗留任务在水印功能上线前无追踪码，由本次执行兜底补签后随终态一并回写
         filters: input.filters,
         rowCount: input.rowCount,
         errorMessage: null,
@@ -468,6 +469,7 @@ export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
       .set({
         status: result.status,
         errorMessage: result.status === 'failed' ? result.errorMessage.slice(0, 1_000) : null,
+        completedAt: result.status === 'failed' ? now : null,
         updatedAt: nextExportUpdatedAt(now),
       })
       .where(
@@ -529,6 +531,7 @@ export const failStuckRunningExportJobsRepo = Effect.fnUntraced(function* (
       .set({
         status: 'failed',
         errorMessage: errorMessage.slice(0, 1_000),
+        completedAt: now,
         updatedAt: nextExportUpdatedAt(now),
       })
       .where(
@@ -560,4 +563,68 @@ export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds:
       .from(resources)
       .where(and(inArray(resources.id, resourceIds), isNull(resources.deletedAt))),
   )
+})
+
+/** 按完成时间分批删除终态任务，同步封存该任务的产物并加入对象回收队列。 */
+export const deleteExpiredExportJobsBatchRepo = Effect.fnUntraced(function* (
+  cutoff: Temporal.Instant,
+  now: Temporal.Instant,
+  limit: number,
+) {
+  const db = yield* DbService
+  const deleted = yield* db.executeRows<{ id: string }>(sql`
+    with candidates as (
+      select id from ${exportJobs}
+      where completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'failed')
+      order by completed_at, id
+      limit ${limit}
+      for update skip locked
+    ), removed as (
+      delete from ${exportJobs} j using candidates c
+      where j.id = c.id
+      returning j.id, j.resource_id
+    ), retired as (
+      update ${resources} r
+      set deleted_at = ${now.toString()}::timestamptz, updated_at = ${now.toString()}::timestamptz
+      where r.id in (select resource_id from removed)
+        and r.purpose = 'export_artifact' and r.deleted_at is null
+      returning r.id, r.object_key
+    ), queued as (
+      insert into ${storageDeleteQueue} (object_key, resource_id, reason)
+      select object_key, id, 'job_retention' from retired
+      on conflict (object_key) do nothing
+    )
+    select id from removed
+  `)
+  return deleted.length
+})
+
+type AsyncTasksMetric = NonNullable<
+  NonNullable<NonNullable<ModuleManifest['contributes']>['dashboardMetrics']>['asyncTasks']
+>
+
+/** 上期汇总到 -1，本期按创建时间分桶。 */
+export const getExportTaskBucketsRepo: AsyncTasksMetric = Effect.fnUntraced(function* (window) {
+  const db = yield* DbService
+  const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
+  const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs).toString()
+  const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
+  const bucketIndex = sql<number>`(case
+    when ${exportJobs.createdAt} < ${currentStart}::timestamptz then -1
+    else least(${window.bucketCount - 1},
+      floor(extract(epoch from (${exportJobs.createdAt} - ${currentStart}::timestamptz)) * 1000 / ${window.bucketMs}::numeric))
+  end)::int`.as('bucket_index')
+
+  const rows = yield* db.use((d) =>
+    d
+      .select({
+        bucketIndex,
+        successCount: sql<number>`(count(*) filter (where ${exportJobs.status} = 'succeeded'))::int`,
+        failureCount: sql<number>`(count(*) filter (where ${exportJobs.status} = 'failed'))::int`,
+      })
+      .from(exportJobs)
+      .where(and(gte(exportJobs.createdAt, previousStart), lt(exportJobs.createdAt, end)))
+      .groupBy(bucketIndex),
+  )
+  return rows.map((row) => ({ source: 'export' as const, ...row }))
 })

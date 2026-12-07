@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
+import { type ResourcePurpose } from '@verluma/contract/enums'
+
 import {
   canConfirmResourceUpload,
   evaluateClientResourceAccess,
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
-  resolveResourcePurpose,
   parseUploadMaxBytes,
   resolveSafeDownloadDisposition,
   resourceUploadSourcesFor,
@@ -47,17 +48,17 @@ describe('resources 纯函数核心', () => {
     expect(resolveSafeDownloadDisposition('image/png', 'attachment')).toBe('attachment')
   })
 
-  it('优先使用显式用途，历史或未知键按保守规则识别', () => {
-    expect(
-      resolveResourcePurpose({ purpose: 'export_artifact', objectKey: 'uploads/managed' }),
-    ).toBe('export_artifact')
-    expect(resolveResourcePurpose({ purpose: 'general', objectKey: 'exports/legacy' })).toBe(
-      'export_artifact',
-    )
-    expect(
-      resolveResourcePurpose({ purpose: 'general', objectKey: 'imports/sources/legacy' }),
-    ).toBe('import_source')
-    expect(resolveResourcePurpose({ purpose: 'general', objectKey: 'archives/unknown' })).toBeNull()
+  it('拒绝未知用途的资源', () => {
+    const actor = { id: 'user-1', isSuperAdmin: true }
+    const target = {
+      purpose: 'future-purpose' as ResourcePurpose,
+      ownerId: actor.id,
+      visibility: 'public' as const,
+    }
+    expect(evaluateResourceAccess(actor, target)).toEqual({ kind: 'deny_resource' })
+    expect(evaluateClientResourceAccess(actor, target, 'download')).toEqual({
+      kind: 'deny_resource',
+    })
   })
 
   it('canConfirmResourceUpload 复用状态机：仅 pending 可确认上传', () => {
@@ -68,25 +69,25 @@ describe('resources 纯函数核心', () => {
   it('evaluateResourceAccess：普通资源交给数据范围，导出/导入产物仅发起人或超管放行', () => {
     const member = { id: 'user-1', isSuperAdmin: false }
 
+    expect(evaluateResourceAccess(member, { purpose: 'general', ownerId: 'user-2' })).toEqual({
+      kind: 'data_scope',
+    })
     expect(
-      evaluateResourceAccess(member, { objectKey: 'uploads/avatar.png', ownerId: 'user-2' }),
-    ).toEqual({ kind: 'data_scope' })
-    expect(
-      evaluateResourceAccess(member, { objectKey: 'exports/job.csv', ownerId: 'user-1' }),
+      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-1' }),
     ).toEqual({ kind: 'allow' })
     expect(
-      evaluateResourceAccess(member, { objectKey: 'exports/job.csv', ownerId: 'user-2' }),
+      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-2' }),
     ).toEqual({ kind: 'deny_private_artifact' })
     expect(
-      evaluateResourceAccess(member, { objectKey: 'imports/errors.xlsx', ownerId: 'user-1' }),
+      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-1' }),
     ).toEqual({ kind: 'allow' })
     expect(
-      evaluateResourceAccess(member, { objectKey: 'imports/errors.xlsx', ownerId: 'user-2' }),
+      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-2' }),
     ).toEqual({ kind: 'deny_private_artifact' })
     expect(
       evaluateResourceAccess(
         { id: 'admin-1', isSuperAdmin: true },
-        { objectKey: 'imports/errors.xlsx', ownerId: 'user-2' },
+        { purpose: 'import_error_report', ownerId: 'user-2' },
       ),
     ).toEqual({ kind: 'allow' })
   })
@@ -94,7 +95,7 @@ describe('resources 纯函数核心', () => {
   it('内部导入凭证在两端均禁止通用资源访问，包括超管及凭证所有人', () => {
     const admin = { id: 'user-1', isSuperAdmin: true }
     const ticket = {
-      objectKey: 'imports/sources/file',
+      purpose: 'import_source' as const,
       ownerId: admin.id,
       visibility: 'private' as const,
     }
@@ -110,7 +111,7 @@ describe('resources 纯函数核心', () => {
   it('客户端的公开下载规则不适用于他人的任务产物或上传确认', () => {
     const admin = { id: 'user-1', isSuperAdmin: true }
     const target = {
-      objectKey: 'imports/reports/report',
+      purpose: 'import_error_report' as const,
       ownerId: 'user-2',
       visibility: 'public' as const,
     }
@@ -118,7 +119,7 @@ describe('resources 纯函数核心', () => {
       kind: 'deny_private_artifact',
     })
     expect(
-      evaluateClientResourceAccess(admin, { ...target, objectKey: 'uploads/file' }, 'confirm'),
+      evaluateClientResourceAccess(admin, { ...target, purpose: 'general' }, 'confirm'),
     ).toEqual({ kind: 'deny_resource' })
   })
 

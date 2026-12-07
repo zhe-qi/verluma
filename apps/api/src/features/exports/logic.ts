@@ -1,4 +1,3 @@
-import { stringify } from 'csv-stringify/sync'
 import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
@@ -17,6 +16,8 @@ import {
   type Permission,
 } from '@verluma/contract'
 
+export { buildUtf8BomCsv } from '#shared/csv'
+
 /** 各导出任务类型对应的目标业务读权限（创建与 Worker 执行双端强制校验） */
 export const EXPORT_JOB_READ_PERMISSION = {
   users: 'user:read',
@@ -25,9 +26,6 @@ export const EXPORT_JOB_READ_PERMISSION = {
   params: 'param:read',
   login_logs: 'audit:read',
 } as const satisfies Record<ExportJobType, Permission>
-
-// 来源保存在筛选快照中，供提交后重派发及任务读取使用。普通导出创建时会移除此保留字段。
-export const A2A_EXPORT_FILTER_KEY = '_verlumaA2a'
 
 const OptionalKeywordSchema = z.string().trim().min(1).max(128).optional().catch(undefined)
 
@@ -99,31 +97,6 @@ export function parseExportFilters(
       filter: LoginLogsExportFilterSchema.parse(input),
     }))
     .exhaustive()
-}
-
-type CsvCell = string | number | boolean | bigint | null | undefined
-
-/**
- * 公式注入中和：`=`, `+`, `-`, `@` 及带前导空白/控制符的公式单元格前置单引号。
- * RFC 4180 的引号包裹与换行拼接交由 `csv-stringify/sync` 完成。
- */
-function neutralizeCsvFormula(raw: CsvCell): string {
-  const str = raw == null ? '' : String(raw)
-  return /^[\t\r\n ]*[=+\-@]/.test(str) ? `'${str}` : str
-}
-
-export function buildUtf8BomCsv(
-  headers: readonly string[],
-  rows: ReadonlyArray<readonly CsvCell[]>,
-): Uint8Array {
-  const records = [
-    headers.map(neutralizeCsvFormula),
-    ...rows.map((row) => row.map(neutralizeCsvFormula)),
-  ]
-  // `record_delimiter` 固定 CRLF，`eof` 默认 true 自动补齐末行换行；BOM 单独前置
-  const body = stringify(records, { record_delimiter: '\r\n' })
-  // 使用标准 `TextEncoder` 返回 `Uint8Array`，避免纯核心依赖 Node 全局 `Buffer`
-  return new TextEncoder().encode(`\uFEFF${body}`)
 }
 
 /** 导出任务的原始投影行（不做表头拼装与展示格式化，时间保留 `Temporal.Instant` 交由纯核心统一序列化） */

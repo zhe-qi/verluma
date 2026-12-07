@@ -21,6 +21,7 @@ import { type AppEnv } from './env.ts'
 
 type StorageKeyPrefix =
   | 'uploads'
+  | 'objects'
   | 'avatars'
   | 'exports'
   | 'exports/scoped'
@@ -124,7 +125,7 @@ const MAX_PRESIGN_TTL_SECONDS = 3_600
 export const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 // 仅归档键允许扩展名，每个分隔符两侧都必须有合法字符。
 const SAFE_OBJECT_KEY_PATTERN =
-  /^(?:(?:uploads|avatars|exports|imports)\/[\w-]+(?:\/[\w-]+)*|archives\/[\w-]+(?:[/.][\w-]+)*)$/
+  /^(?:(?:uploads|avatars|exports|imports|objects)\/[\w-]+(?:\/[\w-]+)*|archives\/[\w-]+(?:[/.][\w-]+)*)$/
 
 export function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads'): string {
   const datePart = Temporal.Instant.fromEpochMilliseconds(nowMs)
@@ -383,7 +384,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
             putObject: (req) =>
               Effect.gen(function* () {
                 const objectKey =
-                  req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'exports'))
+                  req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'objects'))
                 yield* assertSafeObjectKey(objectKey)
                 const res = yield* Effect.tryPromise({
                   try: (abortSignal) =>

@@ -95,28 +95,9 @@ export function resolveSafeDownloadDisposition(
   return 'attachment'
 }
 
-export interface ResourceAccessTarget {
-  readonly objectKey: string
+interface ResourceAccessTarget {
   readonly ownerId: string | null
-  readonly purpose?: ResourcePurpose
-}
-
-/** 历史键只允许映射到已知用途，旧任务产物仍须经过任务下载鉴权。 */
-export function resolveResourcePurpose(
-  target: Pick<ResourceAccessTarget, 'objectKey' | 'purpose'>,
-): ResourcePurpose | null {
-  if (target.purpose && target.purpose !== 'general') {
-    return target.purpose
-  }
-  const [prefix, category] = target.objectKey.split('/', 2)
-  return match(prefix)
-    .with('uploads', () => 'general' as const)
-    .with('avatars', () => 'avatar' as const)
-    .with('exports', () => 'export_artifact' as const)
-    .with('imports', () =>
-      category === 'sources' ? ('import_source' as const) : ('import_error_report' as const),
-    )
-    .otherwise(() => null)
+  readonly purpose: ResourcePurpose
 }
 
 export type ResourceSurface = 'admin' | 'client'
@@ -137,8 +118,8 @@ export function evaluateResourceAccess(
   user: { readonly id: string; readonly isSuperAdmin: boolean },
   target: ResourceAccessTarget,
 ): ResourceAccessDecision {
-  const purpose = resolveResourcePurpose(target)
-  if (purpose === null || purpose === 'import_source' || purpose === 'avatar') {
+  const { purpose } = target
+  if (purpose !== 'general' && purpose !== 'export_artifact' && purpose !== 'import_error_report') {
     return { kind: 'deny_resource' }
   }
   if (purpose === 'general') {
@@ -155,8 +136,8 @@ export function evaluateClientResourceAccess(
   target: ResourceAccessTarget & Pick<Resource, 'visibility'>,
   action: ResourceAccessAction,
 ): ResourceAccessDecision {
-  const purpose = resolveResourcePurpose(target)
-  if (purpose === null || purpose === 'import_source' || purpose === 'avatar') {
+  const { purpose } = target
+  if (purpose !== 'general' && purpose !== 'export_artifact' && purpose !== 'import_error_report') {
     return { kind: 'deny_resource' }
   }
   if (target.ownerId === user.id) {

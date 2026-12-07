@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { type ModuleManifest } from '#shared/module-manifest'
 import { outcome } from '#shared/outcome'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
@@ -25,6 +26,7 @@ import {
   users,
 } from '@verluma/db/schema'
 
+import { type prepareUserProvisioning } from '../users/provisioning.ts'
 import { IMPORT_SOURCE_TICKET_TTL_MINUTES, importJobSourcesFor } from './logic.ts'
 
 const IMPORT_JOB_SORT_COLUMNS = {
@@ -83,107 +85,77 @@ export const findImportJobByReportIdRepo = Effect.fnUntraced(function* (id: stri
   return job ?? null
 })
 
-/**
- * 封存过期未消费的凭证和历史孤儿源文件，同事务两阶段复核后入队：
- * 在 READ COMMITTED 下，先锁资源行再在新语句快照复核任务引用与状态，
- * 避免与并发认领凭证创建任务产生竞态导致误删刚被认领的对象。
- */
+/** 认领与回收均锁定同一资源行；只有仍待认领的过期凭证可被回收。 */
 export const reapExpiredImportSourcesRepo = Effect.fnUntraced(function* (
   before: Temporal.Instant,
   limit: number,
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      const locked = yield* db.executeRows<{ id: string }>(sql`
-        select r.id from ${resources} r
-        where r.purpose = 'import_source' and r.deleted_at is null
-          and r.created_at < ${before.toString()}::timestamptz
-          and (
-            r.status = 'pending'
-            or not exists (
-              select 1 from ${importJobs} j
-              where j.source_object_key = r.object_key
-                and j.status in ('pending', 'running')
-            )
-          )
-        order by r.created_at, r.id
-        limit ${limit}
-        for update of r skip locked
-      `)
-      if (locked.length === 0) {
-        return []
-      }
-      const lockedIds = locked.map((row) => row.id)
-      // 持有行锁后的下一条语句可见最新已提交的 import_jobs 与资源 status，复核无并发认领再封存入队
-      return yield* db.executeRows<{ objectKey: string }>(sql`
-        with reaped as (
-          update ${resources} r
-          set deleted_at = ${now.toString()}::timestamptz, updated_at = ${now.toString()}::timestamptz
-          where r.id in (${sql.join(
-            lockedIds.map((id) => sql`${id}::uuid`),
-            sql`, `,
-          )})
-            and r.deleted_at is null
-            and not exists (
-              select 1 from ${importJobs} j
-              where j.source_object_key = r.object_key
-                and j.status in ('pending', 'running')
-            )
-          returning r.id, r.object_key
-        )
-        insert into ${storageDeleteQueue} (object_key, resource_id, reason, next_retry_at)
-        select object_key, id, 'expired_import_source', ${now.toString()}::timestamptz from reaped
-        on conflict (object_key) do nothing
-        returning object_key as "objectKey"
-      `)
-    }),
-  )
+  return yield* db.executeRows<{ objectKey: string }>(sql`
+    with candidates as (
+      select id from ${resources}
+      where purpose = 'import_source' and status = 'pending' and deleted_at is null
+        and created_at < ${before.toString()}::timestamptz
+      order by created_at, id
+      limit ${limit}
+      for update skip locked
+    ), reaped as (
+      update ${resources} r
+      set deleted_at = ${now.toString()}::timestamptz, updated_at = ${now.toString()}::timestamptz
+      from candidates c
+      where r.id = c.id
+      returning r.id, r.object_key
+    )
+    insert into ${storageDeleteQueue} (object_key, resource_id, reason, next_retry_at)
+    select object_key, id, 'expired_import_source', ${now.toString()}::timestamptz from reaped
+    on conflict (object_key) do nothing
+    returning object_key as "objectKey"
+  `)
 })
 
-interface ImportSourceResource {
-  readonly sourceObjectKey: string
-  readonly sourceResourceId: string | null
-}
-
-const queueImportJobSources = Effect.fnUntraced(function* (jobs: readonly ImportSourceResource[]) {
-  if (jobs.length === 0) {
-    return
+const queueImportJobSources = Effect.fnUntraced(function* (
+  jobs: readonly { readonly sourceResourceId: string | null }[],
+) {
+  const resourceIds = jobs.flatMap(({ sourceResourceId }) =>
+    sourceResourceId === null ? [] : [sourceResourceId],
+  )
+  if (resourceIds.length === 0) {
+    return []
   }
+
   const db = yield* DbService
   const now = yield* currentInstant
-  const sourceKeys = jobs.map((job) => job.sourceObjectKey)
-  const rows = yield* db.use((d) =>
+  const retired = yield* db.use((d) =>
     d
       .update(resources)
-      .set({ deletedAt: now })
+      .set({ deletedAt: now, updatedAt: now })
       .where(
         and(
-          inArray(resources.objectKey, sourceKeys),
+          inArray(resources.id, resourceIds),
           eq(resources.purpose, 'import_source'),
           isNull(resources.deletedAt),
         ),
       )
       .returning({
-        id: resources.id,
+        resourceId: resources.id,
         objectKey: resources.objectKey,
         createdAt: resources.createdAt,
       }),
   )
-  const sourcesByKey = new Map(rows.map((row) => [row.objectKey, row]))
+  if (retired.length === 0) {
+    return []
+  }
+
   yield* db.use((d) =>
     d
       .insert(storageDeleteQueue)
       .values(
-        jobs.map((job) => {
-          const source = sourcesByKey.get(job.sourceObjectKey)
-          const uploadExpiresAt = (source?.createdAt ?? now).add({
-            minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES,
-          })
+        retired.map(({ resourceId, objectKey, createdAt }) => {
+          const uploadExpiresAt = createdAt.add({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES })
           return {
-            objectKey: job.sourceObjectKey,
-            resourceId: source?.id ?? job.sourceResourceId,
+            objectKey,
+            resourceId,
             reason: 'import_terminal',
             nextRetryAt: Temporal.Instant.compare(uploadExpiresAt, now) > 0 ? uploadExpiresAt : now,
           }
@@ -191,6 +163,7 @@ const queueImportJobSources = Effect.fnUntraced(function* (jobs: readonly Import
       )
       .onConflictDoNothing({ target: storageDeleteQueue.objectKey }),
   )
+  return retired.map(({ objectKey }) => objectKey)
 })
 
 export const createImportSourceTicketRepo = Effect.fnUntraced(function* (input: {
@@ -429,13 +402,13 @@ export const completeImportJobRepo = Effect.fnUntraced(function* (input: {
       .returning(),
   )
   const job = yield* requireReturningRow(jobRows, '导入任务状态回写')
-  yield* queueImportJobSources([job])
-  return { job, errorResourceId }
+  const [queuedSourceKey] = yield* queueImportJobSources([job])
+  return { job, errorResourceId, queuedSourceKey }
 })
 
 /**
  * 条件原子回写导入任务失败态（仅 `running -> failed`）。
- * 返回是否真正发生状态跃迁：已进入终态（0 行命中）返回 `false`，
+ * 已进入终态（0 行命中）返回 `null`，
  * 调用方据此避免重复补发失败站内信与 SSE，防止与事务内已发出的成功通知自相矛盾。
  */
 export const failImportJobRepo = Effect.fnUntraced(function* (jobId: string, errorMessage: string) {
@@ -459,12 +432,14 @@ export const failImportJobRepo = Effect.fnUntraced(function* (jobId: string, err
             ),
           )
           .returning({
-            sourceObjectKey: importJobs.sourceObjectKey,
             sourceResourceId: importJobs.sourceResourceId,
           }),
       )
-      yield* queueImportJobSources(rows)
-      return rows.length > 0
+      if (rows.length === 0) {
+        return null
+      }
+      const [queuedSourceKey] = yield* queueImportJobSources(rows)
+      return { queuedSourceKey }
     }),
   )
 })
@@ -525,12 +500,11 @@ export const failStuckRunningImportJobsRepo = Effect.fnUntraced(function* (
           })
           .where(inArray(importJobs.id, candidates))
           .returning({
-            sourceObjectKey: importJobs.sourceObjectKey,
             sourceResourceId: importJobs.sourceResourceId,
           })
       })
-      yield* queueImportJobSources(rows)
-      return rows
+      const queuedSourceKeys = yield* queueImportJobSources(rows)
+      return { count: rows.length, queuedSourceKeys }
     }),
   )
 })
@@ -652,10 +626,8 @@ export const incrementImportSuccessRepo = Effect.fnUntraced(function* (jobId: st
  * 由外层 `service.ts` 为每一行单独开事务，使重复邮箱/用户名仅让该行失败而非整批回滚。
  */
 export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
-  readonly username: string
+  readonly provisioning: Effect.Success<ReturnType<typeof prepareUserProvisioning>>
   readonly name: string
-  readonly email: string | null
-  readonly passwordHash: string
   readonly departmentId: string | null
   readonly roleIds: readonly string[]
   readonly status: RecordStatus
@@ -666,15 +638,10 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
     d
       .insert(users)
       .values({
-        username: input.username,
-        displayUsername: input.username,
+        ...input.provisioning.user,
         name: input.name,
-        email: input.email,
         departmentId: input.departmentId,
         status: input.status,
-        isSuperAdmin: false,
-        mustChangePassword: true,
-        emailVerified: false,
         createdAt: instantToDate(now),
         updatedAt: instantToDate(now),
       })
@@ -685,9 +652,8 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
   yield* db.use((d) =>
     d.insert(accounts).values({
       accountId: user.id,
-      providerId: 'credential',
       userId: user.id,
-      password: input.passwordHash,
+      ...input.provisioning.credential,
       createdAt: instantToDate(now),
       updatedAt: instantToDate(now),
     }),
@@ -703,4 +669,68 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
   }
 
   return user.id
+})
+
+/** 按完成时间分批删除终态任务，同步封存该任务的产物并加入对象回收队列。 */
+export const deleteExpiredImportJobsBatchRepo = Effect.fnUntraced(function* (
+  cutoff: Temporal.Instant,
+  now: Temporal.Instant,
+  limit: number,
+) {
+  const db = yield* DbService
+  const deleted = yield* db.executeRows<{ id: string }>(sql`
+    with candidates as (
+      select id from ${importJobs}
+      where completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'partial_failed', 'failed')
+      order by completed_at, id
+      limit ${limit}
+      for update skip locked
+    ), removed as (
+      delete from ${importJobs} j using candidates c
+      where j.id = c.id
+      returning j.id, j.error_resource_id
+    ), retired as (
+      update ${resources} r
+      set deleted_at = ${now.toString()}::timestamptz, updated_at = ${now.toString()}::timestamptz
+      where r.id in (select error_resource_id from removed)
+        and r.purpose = 'import_error_report' and r.deleted_at is null
+      returning r.id, r.object_key
+    ), queued as (
+      insert into ${storageDeleteQueue} (object_key, resource_id, reason)
+      select object_key, id, 'job_retention' from retired
+      on conflict (object_key) do nothing
+    )
+    select id from removed
+  `)
+  return deleted.length
+})
+
+type AsyncTasksMetric = NonNullable<
+  NonNullable<NonNullable<ModuleManifest['contributes']>['dashboardMetrics']>['asyncTasks']
+>
+
+/** 上期汇总到 -1，本期按创建时间分桶。 */
+export const getImportTaskBucketsRepo: AsyncTasksMetric = Effect.fnUntraced(function* (window) {
+  const db = yield* DbService
+  const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
+  const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs).toString()
+  const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
+  const bucketIndex = sql<number>`(case
+    when ${importJobs.createdAt} < ${currentStart}::timestamptz then -1
+    else least(${window.bucketCount - 1},
+      floor(extract(epoch from (${importJobs.createdAt} - ${currentStart}::timestamptz)) * 1000 / ${window.bucketMs}::numeric))
+  end)::int`.as('bucket_index')
+
+  const rows = yield* db.use((d) =>
+    d
+      .select({
+        bucketIndex,
+        successCount: sql<number>`(count(*) filter (where ${importJobs.status} = 'succeeded'))::int`,
+        failureCount: sql<number>`(count(*) filter (where ${importJobs.status} in ('failed', 'partial_failed')))::int`,
+      })
+      .from(importJobs)
+      .where(and(gte(importJobs.createdAt, previousStart), lt(importJobs.createdAt, end)))
+      .groupBy(bucketIndex),
+  )
+  return rows.map((row) => ({ source: 'import' as const, ...row }))
 })

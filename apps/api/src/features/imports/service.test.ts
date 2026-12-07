@@ -10,6 +10,7 @@ import { DbService } from '#infra/db.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import {
   CurrentActor,
@@ -30,6 +31,7 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { collectStaleStorageObjects } from '../resources/tasks.ts'
 import { USER_IMPORT_HEADERS } from './logic.ts'
+import { moduleManifest } from './module.ts'
 import { claimImportJobAtomicRepo, createImportSourceTicketRepo } from './repo.ts'
 import {
   createImportJob,
@@ -37,6 +39,7 @@ import {
   presignImportUpload,
   reconcileStaleImportJobs,
 } from './service.ts'
+import { createTasks } from './tasks.ts'
 
 const IMPORT_PASSWORD = 'ImportPass#123'
 
@@ -111,6 +114,14 @@ function buildValidCsv(username: string): Uint8Array {
     `${username},集成测试用户,${username}@verluma.dev,${IMPORT_PASSWORD},RD,,active`,
   ].join('\n')
   return new Uint8Array(Buffer.from(`\uFEFF${content}`, 'utf8'))
+}
+
+const moduleJobInput = {
+  ownerId: SEED_IDS.userSuperAdmin,
+  jobType: 'users' as const,
+  sourceObjectKey: 'objects/source-fixture',
+  sourceEtag: 'fixture-etag',
+  originalFilename: '用户.csv',
 }
 
 describe('imports 服务失败路径与内容校验回归', () => {
@@ -206,12 +217,24 @@ describe('imports 服务失败路径与内容校验回归', () => {
 
   effectIt.effect('拒绝将导入错误报告作为源文件，且不访问或删除报告对象', () =>
     Effect.gen(function* () {
+      const db = yield* DbService
       const storage = yield* StorageService
       const report = yield* storage.putObject({
-        prefix: 'imports/reports',
+        prefix: 'imports/sources',
         mimeType: 'text/csv',
         body: buildValidCsv('report_fixture'),
       })
+      yield* db.use((d) =>
+        d.insert(resources).values({
+          objectKey: report.objectKey,
+          originalName: 'report.csv',
+          mimeType: 'text/csv',
+          sizeBytes: 10,
+          ownerId: adminActor.id,
+          purpose: 'import_error_report',
+          status: 'uploaded',
+        }),
+      )
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
       const rejected = yield* createImportJob({
         jobType: 'users',
@@ -221,22 +244,57 @@ describe('imports 服务失败路径与内容校验回归', () => {
         Effect.provideService(StorageService, StorageService.of({ ...storage, headObject: head })),
         Effect.flip,
       )
-      assert.strictEqual(rejected.code, 'UNPROCESSABLE_ENTITY')
+      assert.strictEqual(rejected.code, 'DATA_SCOPE_DENIED')
       assert.lengthOf(head.mock.calls, 0)
       assert.isNotNull(yield* storage.headObject(report.objectKey))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  effectIt.effect('巡检保留仍在排队的源文件，回收已超时终结的任务源文件', () =>
+  effectIt.effect('巡检保留已消费凭证，仅按绑定的资源回收超时任务源文件', () =>
     Effect.gen(function* () {
+      const db = yield* DbService
       const storage = yield* StorageService
       const pending = yield* uploadAndCreateJob('pending.csv', buildValidCsv('pending'), 'text/csv')
       const stuck = yield* uploadAndCreateJob('stuck.csv', buildValidCsv('stuck'), 'text/csv')
+      const orphan = yield* storage.putObject({
+        mimeType: 'text/csv',
+        body: buildValidCsv('orphan'),
+      })
+      yield* db.use((d) =>
+        d.insert(resources).values({
+          objectKey: orphan.objectKey,
+          originalName: 'orphan.csv',
+          mimeType: 'text/csv',
+          sizeBytes: 10,
+          ownerId: adminActor.id,
+          purpose: 'import_source',
+          status: 'uploaded',
+          createdAt: Temporal.Instant.fromEpochMilliseconds(0),
+        }),
+      )
       yield* TestClock.adjust('1 second')
-      assert.isNotNull(yield* claimImportJobAtomicRepo(stuck.job.id))
+      const claimed = yield* claimImportJobAtomicRepo(stuck.job.id)
+      assert.isString(claimed?.sourceResourceId)
+      // 显式更新时间，避免测试时钟与数据库的自动更新时间混用。
+      const updatedAt = claimed!.updatedAt.add({ milliseconds: 1 })
+      const [updated] = yield* db.use((d) =>
+        d
+          .update(importJobs)
+          .set({ sourceObjectKey: orphan.objectKey, updatedAt })
+          .where(eq(importJobs.id, stuck.job.id))
+          .returning({ updatedAt: importJobs.updatedAt }),
+      )
+      assert.deepEqual(updated?.updatedAt, updatedAt)
       yield* TestClock.adjust('16 minutes')
-      yield* reconcileStaleImportJobs()
+      const reconciled = yield* reconcileStaleImportJobs()
+      assert.strictEqual(reconciled.failedStuckCount, 1)
+      const [retired] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, claimed!.sourceResourceId!)),
+      )
+      assert.strictEqual(retired?.objectKey, stuck.objectKey)
+      assert.instanceOf(retired?.deletedAt, Temporal.Instant)
       assert.isNotNull(yield* storage.headObject(pending.objectKey))
+      assert.isNotNull(yield* storage.headObject(orphan.objectKey))
       assert.isNull(yield* storage.headObject(stuck.objectKey))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
@@ -633,4 +691,112 @@ describe('imports 服务失败路径与内容校验回归', () => {
     expect(inbox.some((item) => item.title === '异步导入已完成')).toBe(true)
     expect(sse.events.some((event) => event.event === 'import.failed')).toBe(false)
   })
+
+  effectIt.effect('定时清理只删除超过保留期的终态任务并为对应产物入队', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const now = yield* currentInstant
+          const db = yield* DbService
+          const objectKey = 'objects/import-retention-fixture'
+          const [artifact] = yield* db.use((d) =>
+            d
+              .insert(resources)
+              .values({
+                objectKey,
+                ownerId: moduleJobInput.ownerId,
+                originalName: '产物.csv',
+                mimeType: 'text/csv',
+                sizeBytes: 12,
+                purpose: 'import_error_report',
+                status: 'uploaded',
+              })
+              .returning({ id: resources.id }),
+          )
+          const old = now.subtract({ hours: 91 * 24 })
+          const cutoff = now.subtract({ hours: 90 * 24 })
+          const [expired, current, running] = yield* db.use((d) =>
+            d
+              .insert(importJobs)
+              .values([
+                {
+                  ...moduleJobInput,
+                  status: 'partial_failed',
+                  completedAt: old,
+                  errorResourceId: artifact!.id,
+                },
+                { ...moduleJobInput, status: 'succeeded', completedAt: cutoff },
+                { ...moduleJobInput, status: 'running', completedAt: old },
+              ])
+              .returning({ id: importJobs.id }),
+          )
+          const [, , task] = createTasks()
+          assert.strictEqual(task.name, 'system.imports.cleanup-expired-jobs')
+          assert.deepEqual(task.onCrons, ['30 3 * * *'])
+          const context = {
+            runId: 'retention-run',
+            taskName: task.name,
+            attempt: 1,
+            traceId: 'retention-trace',
+            signal: new AbortController().signal,
+          }
+          assert.deepEqual(yield* task.execute({}, context), { importJobs: 1 })
+          const remaining = yield* db.use((d) => d.select({ id: importJobs.id }).from(importJobs))
+          assert.notIncludeDeepMembers(remaining, [expired])
+          assert.includeDeepMembers(remaining, [current, running])
+
+          const [retired] = yield* db.use((d) =>
+            d.select().from(resources).where(eq(resources.id, artifact!.id)),
+          )
+          assert.deepEqual(retired?.deletedAt, now)
+          const [queued] = yield* db.use((d) =>
+            d.select().from(storageDeleteQueue).where(eq(storageDeleteQueue.objectKey, objectKey)),
+          )
+          assert.strictEqual(queued?.resourceId, artifact!.id)
+          assert.strictEqual(queued?.reason, 'job_retention')
+          assert.deepEqual(yield* task.execute({}, context), { importJobs: 0 })
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  effectIt.effect('以创建时间统计本期各桶与上期终态，窗口结束边界不计入', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const at = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
+          const window = {
+            previousStartMs: 1_000,
+            currentStartMs: 3_000,
+            endMs: 5_000,
+            bucketMs: 1_000,
+            bucketCount: 2,
+          }
+          yield* db.use((d) =>
+            d.insert(importJobs).values([
+              { ...moduleJobInput, status: 'partial_failed', createdAt: at(999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(1_000) },
+              { ...moduleJobInput, status: 'partial_failed', createdAt: at(2_999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(3_000) },
+              { ...moduleJobInput, status: 'running', createdAt: at(3_999) },
+              { ...moduleJobInput, status: 'partial_failed', createdAt: at(4_000) },
+              { ...moduleJobInput, status: 'partial_failed', createdAt: at(4_999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(5_000) },
+            ]),
+          )
+          const rows = yield* moduleManifest.contributes.dashboardMetrics.asyncTasks(window)
+          const source = 'import'
+          assert.sameDeepMembers(
+            [...rows],
+            [
+              { source, bucketIndex: -1, successCount: 1, failureCount: 1 },
+              { source, bucketIndex: 0, successCount: 1, failureCount: 0 },
+              { source, bucketIndex: 1, successCount: 0, failureCount: 2 },
+            ],
+          )
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 })

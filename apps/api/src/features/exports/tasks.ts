@@ -1,5 +1,11 @@
-import { defineEffectTask } from '#infra/hatchet.layer'
+import { ConcurrencyLimitStrategy } from '@hatchet-dev/typescript-sdk/v1'
+import { Effect } from 'effect'
+import { z } from 'zod'
 
+import { defineEffectTask, defineTaskDescriptor } from '#infra/hatchet.layer'
+import { currentInstant } from '#shared/current-instant'
+
+import { deleteExpiredExportJobsBatchRepo } from './repo.ts'
 import {
   A2A_EXPORT_GENERATE_CSV_TASK_DESC,
   EXPORT_GENERATE_CSV_TASK_DESC,
@@ -9,6 +15,26 @@ import {
 } from './service.ts'
 
 const EXPORT_RETRIES = 2
+
+const cleanupTask = defineTaskDescriptor(
+  'system.exports.cleanup-expired-jobs',
+  z.record(z.string(), z.json()),
+)
+
+const cleanupExpiredJobs = Effect.fn('exports.cleanupExpiredJobs')(function* () {
+  const now = yield* currentInstant
+  const cutoff = now.subtract({ hours: 90 * 24 })
+  const batchLimit = 500
+  let total = 0
+  for (let batch = 0; batch < 20; batch += 1) {
+    const deleted = yield* deleteExpiredExportJobsBatchRepo(cutoff, now, batchLimit)
+    total += deleted
+    if (deleted < batchLimit) {
+      break
+    }
+  }
+  return { exportJobs: total }
+})
 
 /**
  * 异步 CSV 导出 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
@@ -38,5 +64,19 @@ export function createTasks() {
     executionTimeout: '120s',
     run: (input) => executeExportCsvJob(input.exportJobId),
   })
-  return [generateCsvTask, reconcileTask, generateA2aCsvTask] as const
+  const cleanupExpiredJobsTask = defineEffectTask({
+    ...cleanupTask,
+    description: '分批清理过期导出终态任务及其产物',
+    onCrons: ['30 3 * * *'],
+    retries: 1,
+    executionTimeout: '300s',
+    concurrency: {
+      expression: "'exports-expired-jobs-cleanup'",
+      maxRuns: 1,
+      limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
+    },
+    run: () => cleanupExpiredJobs(),
+  })
+
+  return [generateCsvTask, reconcileTask, generateA2aCsvTask, cleanupExpiredJobsTask] as const
 }

@@ -12,6 +12,7 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
+import { buildUtf8BomCsv } from '#shared/csv'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -28,12 +29,9 @@ import {
   type ListExportJobsInput,
 } from '@verluma/contract'
 
-import { resolveResourcePurpose } from '../resources/logic.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
-  A2A_EXPORT_FILTER_KEY,
   EXPORT_JOB_READ_PERMISSION,
-  buildUtf8BomCsv,
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
@@ -124,10 +122,8 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
-  const filters = input.filters === undefined ? null : { ...input.filters }
-  if (filters !== null) {
-    delete filters[A2A_EXPORT_FILTER_KEY]
-  }
+  const filters =
+    input.filters === undefined ? null : parseExportFilters(input.jobType, input.filters).filter
 
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
@@ -137,7 +133,7 @@ export const createExportJob = Effect.fn('exports.create')(function* (
         jobType: input.jobType,
         format: input.format,
         source: a2a ? 'a2a' : 'admin',
-        filters: a2a ? { ...filters, [A2A_EXPORT_FILTER_KEY]: true } : filters,
+        filters,
       })
 
       const dto = toExportJob(created)
@@ -550,7 +546,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
   const files = []
   for (const { job, resourceId } of ready) {
     const resource = byId.get(resourceId)
-    if (!resource || resolveResourcePurpose(resource) !== 'export_artifact') {
+    if (!resource || resource.purpose !== 'export_artifact') {
       if (options?.skipMissing) {
         continue
       }

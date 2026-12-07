@@ -7,7 +7,6 @@ import {
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
-  resolveResourcePurpose,
   resolveSafeDownloadDisposition,
   resourceUploadSourcesFor,
   toResource,
@@ -85,34 +84,16 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('仅已知的历史对象键可以映射到可访问用途', () => {
-    fc.assert(
-      fc.property(fc.string(), (rest) => {
-        expect(resolveResourcePurpose({ objectKey: `exports/${rest}` })).toBe('export_artifact')
-        expect(resolveResourcePurpose({ objectKey: `imports/reports/${rest}` })).toBe(
-          'import_error_report',
-        )
-        expect(resolveResourcePurpose({ objectKey: `imports/sources/${rest}` })).toBe(
-          'import_source',
-        )
-        expect(resolveResourcePurpose({ objectKey: `uploads/${rest}` })).toBe('general')
-        expect(resolveResourcePurpose({ objectKey: `export/${rest}` })).toBeNull()
-        expect(resolveResourcePurpose({ objectKey: `Import/${rest}` })).toBeNull()
-      }),
-    )
-  })
-
   it('非超管仅能访问自己名下的私有任务产物，其余一律拒绝', () => {
     fc.assert(
       fc.property(
-        fc.constantFrom('exports', 'imports'),
-        fc.string(),
+        fc.constantFrom('export_artifact', 'import_error_report'),
         fc.constantFrom('user-a', 'user-b'),
         fc.boolean(),
-        (prefix, rest, ownerId, isSuperAdmin) => {
+        (purpose, ownerId, isSuperAdmin) => {
           const decision = evaluateResourceAccess(
             { id: 'user-a', isSuperAdmin },
-            { objectKey: `${prefix}/${rest}`, ownerId },
+            { purpose, ownerId },
           )
           const allowed = isSuperAdmin || ownerId === 'user-a'
           expect(decision).toEqual(allowed ? { kind: 'allow' } : { kind: 'deny_private_artifact' })

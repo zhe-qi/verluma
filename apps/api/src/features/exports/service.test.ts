@@ -12,6 +12,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { StorageService } from '#infra/storage.layer'
+import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import {
   CurrentActor,
@@ -31,6 +32,7 @@ import { exportJobs, resources, roles, storageDeleteQueue, users } from '@verlum
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
+import { moduleManifest } from './module.ts'
 import {
   claimExportJobAtomicRepo,
   finishFailedExportAttemptRepo,
@@ -103,6 +105,11 @@ function squashFailure<A, E>(exit: Exit.Exit<A, E>): unknown {
   return Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
 }
 
+const moduleJobInput = {
+  ownerId: SEED_IDS.userSuperAdmin,
+  jobType: 'dicts' as const,
+}
+
 describe('exports 服务失败路径回归', () => {
   let harness: PgliteTestHarness
 
@@ -150,14 +157,19 @@ describe('exports 服务失败路径回归', () => {
     return { inbox, sse }
   }
 
-  effectIt.effect('A2A 列表及详情以来源列为准，兼容旧筛选字段', () =>
+  effectIt.effect('A2A 列表及详情以来源列为准', () =>
     Effect.gen(function* () {
       const db = yield* DbService
       const [admin, a2a] = yield* db.use((d) =>
         d
           .insert(exportJobs)
           .values([
-            { ownerId: adminActor.id, jobType: 'dicts', source: 'admin', filters: { __a2a: true } },
+            {
+              ownerId: adminActor.id,
+              jobType: 'dicts',
+              source: 'admin',
+              filters: { keyword: '字典' },
+            },
             { ownerId: adminActor.id, jobType: 'dicts', source: 'a2a', filters: null },
           ])
           .returning({ id: exportJobs.id }),
@@ -594,4 +606,107 @@ describe('exports 服务失败路径回归', () => {
       >,
     )
   })
+
+  effectIt.effect('定时清理只删除超过保留期的终态任务并为对应产物入队', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const now = yield* currentInstant
+          const db = yield* DbService
+          const objectKey = 'objects/export-retention-fixture'
+          const [artifact] = yield* db.use((d) =>
+            d
+              .insert(resources)
+              .values({
+                objectKey,
+                ownerId: moduleJobInput.ownerId,
+                originalName: '产物.csv',
+                mimeType: 'text/csv',
+                sizeBytes: 12,
+                purpose: 'export_artifact',
+                status: 'uploaded',
+              })
+              .returning({ id: resources.id }),
+          )
+          const old = now.subtract({ hours: 91 * 24 })
+          const cutoff = now.subtract({ hours: 90 * 24 })
+          const [expired, current, running] = yield* db.use((d) =>
+            d
+              .insert(exportJobs)
+              .values([
+                { ...moduleJobInput, status: 'failed', completedAt: old, resourceId: artifact!.id },
+                { ...moduleJobInput, status: 'succeeded', completedAt: cutoff },
+                { ...moduleJobInput, status: 'running', completedAt: old },
+              ])
+              .returning({ id: exportJobs.id }),
+          )
+          const [, , , task] = createTasks()
+          assert.strictEqual(task.name, 'system.exports.cleanup-expired-jobs')
+          assert.deepEqual(task.onCrons, ['30 3 * * *'])
+          const context = {
+            runId: 'retention-run',
+            taskName: task.name,
+            attempt: 1,
+            traceId: 'retention-trace',
+            signal: new AbortController().signal,
+          }
+          assert.deepEqual(yield* task.execute({}, context), { exportJobs: 1 })
+          const remaining = yield* db.use((d) => d.select({ id: exportJobs.id }).from(exportJobs))
+          assert.notIncludeDeepMembers(remaining, [expired])
+          assert.includeDeepMembers(remaining, [current, running])
+
+          const [retired] = yield* db.use((d) =>
+            d.select().from(resources).where(eq(resources.id, artifact!.id)),
+          )
+          assert.deepEqual(retired?.deletedAt, now)
+          const [queued] = yield* db.use((d) =>
+            d.select().from(storageDeleteQueue).where(eq(storageDeleteQueue.objectKey, objectKey)),
+          )
+          assert.strictEqual(queued?.resourceId, artifact!.id)
+          assert.strictEqual(queued?.reason, 'job_retention')
+          assert.deepEqual(yield* task.execute({}, context), { exportJobs: 0 })
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  effectIt.effect('以创建时间统计本期各桶与上期终态，窗口结束边界不计入', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const at = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
+          const window = {
+            previousStartMs: 1_000,
+            currentStartMs: 3_000,
+            endMs: 5_000,
+            bucketMs: 1_000,
+            bucketCount: 2,
+          }
+          yield* db.use((d) =>
+            d.insert(exportJobs).values([
+              { ...moduleJobInput, status: 'failed', createdAt: at(999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(1_000) },
+              { ...moduleJobInput, status: 'failed', createdAt: at(2_999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(3_000) },
+              { ...moduleJobInput, status: 'running', createdAt: at(3_999) },
+              { ...moduleJobInput, status: 'failed', createdAt: at(4_000) },
+              { ...moduleJobInput, status: 'failed', createdAt: at(4_999) },
+              { ...moduleJobInput, status: 'succeeded', createdAt: at(5_000) },
+            ]),
+          )
+          const rows = yield* moduleManifest.contributes.dashboardMetrics.asyncTasks(window)
+          const source = 'export'
+          assert.sameDeepMembers(
+            [...rows],
+            [
+              { source, bucketIndex: -1, successCount: 1, failureCount: 1 },
+              { source, bucketIndex: 0, successCount: 1, failureCount: 0 },
+              { source, bucketIndex: 1, successCount: 0, failureCount: 2 },
+            ],
+          )
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 })
