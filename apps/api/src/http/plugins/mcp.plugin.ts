@@ -7,6 +7,7 @@ import { type FastifyInstance } from 'fastify'
 import { MCP_CONTRACT_SCOPES, type ContractScope } from '@verluma/contract'
 import { type EffectRuntimeLike } from '@verluma/runtime'
 
+import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { createPublicContextFromBase, toWebHeaders } from '../context.ts'
 import { createPublicMcpHandler } from '../mcp.ts'
 
@@ -19,23 +20,27 @@ export interface McpPluginOptions {
 /**
  * 作用域 5（`/api/mcp`）：把声明了 `mcp: true` 的契约过程暴露为 MCP 工具（无状态 JSON-RPC over HTTP）。
  * 使用官方 `@modelcontextprotocol/server` 的 `createMcpHandler`，通过 `AsyncLocalStorage` 透传当前请求的 `X-Trace-Id`。
- * 当仅有一个 MCP 作用域时直接传入该 router，保持既有工具名（如 `dicts_getByCode`、`params_list`）稳定不变。
+ * 工具名直接取自契约路径（如 `dicts_getByCode`、`params_list`），因此单 MCP 作用域下必须原样传入该 router，
+ * 不得再包一层作用域前缀；业务专属增强由注册表中各模块的 `mcpEnhancers` 追加。
  */
 export async function mcpPlugin(app: FastifyInstance, options: McpPluginOptions): Promise<void> {
-  const [firstScope, ...restScopes] = MCP_CONTRACT_SCOPES
-  if (firstScope === undefined) {
+  const [mcpScope, ...extraScopes] = MCP_CONTRACT_SCOPES
+  if (mcpScope === undefined) {
     return
+  }
+  if (extraScopes.length > 0) {
+    // 多作用域会让工具名与契约路径脱钩（`<scope>_<path>`），必须先显式设计命名前缀再开放。
+    throw new Error(`MCP 仅支持单一契约作用域，额外声明：${extraScopes.join('、')}`)
   }
 
   const baseContext = options.baseContext ?? (await options.effectRuntime.context())
-  const mcpRouter: AnyRouter =
-    restScopes.length === 0
-      ? options.routers[firstScope]
-      : Object.fromEntries(MCP_CONTRACT_SCOPES.map((scope) => [scope, options.routers[scope]]))
+  const mcpRouter: AnyRouter = options.routers[mcpScope]
 
   const traceIdStore = new AsyncLocalStorage<string>()
-  const handler = createPublicMcpHandler(mcpRouter, () =>
-    createPublicContextFromBase(baseContext, traceIdStore.getStore() ?? 'mcp-call'),
+  const handler = createPublicMcpHandler(
+    mcpRouter,
+    () => createPublicContextFromBase(baseContext, traceIdStore.getStore() ?? 'mcp-call'),
+    moduleRegistry.mcpEnhancers,
   )
 
   app.addHook('onClose', async () => {

@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { appError } from '#shared/errors'
 import {
   keywordFilter,
   requireReturningRow,
@@ -36,6 +37,23 @@ const DICT_ITEM_SORT_COLUMNS = {
   createdAt: dictItems.createdAt,
   sortOrder: dictItems.sortOrder,
 } as const
+
+/**
+ * 公开字典匿名入口的护栏上限：公开读取既无认证也无分页，海量字典项会同时撑爆 PG 内存、进程堆与响应体。
+ * 条数上限在 SQL 层直接截断；字节预算兜住单条超大的扩展 JSON，模板使用者可按自有字典规模调整。
+ */
+export const PUBLIC_DICT_MAX_ITEMS = 200
+export const PUBLIC_DICT_MAX_BYTES = 256 * 1024
+
+const utf8Encoder = new TextEncoder()
+
+/**
+ * 按 UTF-8 计算字典项的序列化体积。入参是数据库行而非最终 DTO，行字段是公开投影的超集，
+ * 因此该值只会高估响应体，不会把已经超限的字典放行。
+ */
+function utf8Bytes(value: unknown): number {
+  return utf8Encoder.encode(JSON.stringify(value)).byteLength
+}
 
 export const listDictTypesRepo = Effect.fnUntraced(function* (input: ListDictTypesInput) {
   const db = yield* DbService
@@ -142,10 +160,28 @@ export const findPublicDictByCodeRepo = Effect.fnUntraced(function* (code: strin
           isNull(dictTypes.deletedAt),
         ),
       )
-      .orderBy(asc(dictItems.sortOrder), asc(dictItems.id)),
+      .orderBy(asc(dictItems.sortOrder), asc(dictItems.id))
+      // 多取一行用于判定是否超出条数上限，避免为判定再发一次 COUNT 查询
+      .limit(PUBLIC_DICT_MAX_ITEMS + 1),
   )
-  const dict = rows[0]?.dict
-  return dict ? { dict, items: rows.flatMap(({ item }) => (item ? [item] : [])) } : null
+  if (rows.length > PUBLIC_DICT_MAX_ITEMS) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: `公开字典「${code}」的启用字典项超过 ${PUBLIC_DICT_MAX_ITEMS} 条上限`,
+    })
+  }
+
+  const declared = rows[0]?.dict
+  if (!declared) {
+    return null
+  }
+  const items = rows.flatMap(({ item }) => (item ? [item] : []))
+  const bytes = utf8Bytes(items)
+  if (bytes > PUBLIC_DICT_MAX_BYTES) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: `公开字典「${code}」序列化后约 ${bytes} 字节，超过 ${PUBLIC_DICT_MAX_BYTES} 字节上限`,
+    })
+  }
+  return { dict: declared, items }
 })
 
 export const createDictTypeRepo = Effect.fnUntraced(function* (
