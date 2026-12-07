@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { CreateNoticeBaseSchema, CreateNoticeInputSchema } from '@verluma/contract'
 

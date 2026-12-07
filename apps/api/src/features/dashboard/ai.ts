@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution, type AiJson } from '#shared/ai-capabilities'
+import {
+  defineReadTool,
+  type AiCapabilityContribution,
+  type AiJson,
+} from '#shared/ai-capability-types'
 import { redactAiFieldsWithStats } from '#shared/ai-snapshot-projection'
 import { DashboardOverviewInputSchema } from '@verluma/contract'
 

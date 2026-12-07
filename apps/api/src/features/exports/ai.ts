@@ -1,9 +1,9 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
-import { CreateExportJobInputSchema, type Permission } from '@verluma/contract'
+import { CreateExportJobInputSchema } from '@verluma/contract'
 
 import { EXPORT_JOB_READ_PERMISSION } from './logic.ts'
 import { createExportJob } from './service.ts'
@@ -34,20 +34,8 @@ export function createAiCapabilities(): AiCapabilityContribution {
         schema: z.strictObject(CreateExportJobInputSchema.shape),
         proposalSpec,
         readPermissions: (args) => {
-          const jobType = CreateExportJobInputSchema.shape.jobType.safeParse(
-            typeof args === 'object' && args !== null && 'jobType' in args
-              ? args.jobType
-              : undefined,
-          )
-          // 缺失或非法任务类型时覆盖全部导出子权限，避免旧记录把审批读权限降级为仅 `export:read`。
-          return jobType.success
-            ? ['export:read', EXPORT_JOB_READ_PERMISSION[jobType.data]]
-            : [
-                ...new Set<Permission>([
-                  'export:read',
-                  ...Object.values(EXPORT_JOB_READ_PERMISSION),
-                ]),
-              ]
+          const { jobType } = CreateExportJobInputSchema.pick({ jobType: true }).parse(args)
+          return ['export:read', EXPORT_JOB_READ_PERMISSION[jobType]]
         },
         buildProposal: (_input, rawArgs, options) =>
           Effect.succeed(

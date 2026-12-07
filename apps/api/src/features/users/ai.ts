@@ -10,7 +10,7 @@ import {
   aiTargetChangedError,
   ambiguousMatchError,
   type AiCapabilityContribution,
-} from '#shared/ai-capabilities'
+} from '#shared/ai-capability-types'
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'

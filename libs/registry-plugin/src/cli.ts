@@ -16,12 +16,7 @@ const execFileAsync = promisify(execFile)
 
 async function findUnstagedRegistryPaths(rootDir: string): Promise<readonly string[]> {
   try {
-    const trackedPaths = [
-      registrySourcePaths.scopes,
-      registrySourcePaths.domains,
-      registrySourcePaths.features,
-      ...registryOutputPaths,
-    ]
+    const trackedPaths = [...Object.values(registrySourcePaths), ...registryOutputPaths]
     const { stdout } = await execFileAsync(
       'git',
       ['status', '--porcelain', '--untracked-files=all', '--', ...trackedPaths],

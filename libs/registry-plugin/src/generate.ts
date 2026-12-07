@@ -10,8 +10,16 @@ import {
   genObjectFromRawEntries,
   type ESMImport,
 } from 'knitwork'
+import * as ts from 'typescript/unstable/ast'
+import { format } from 'vite-plus/fmt'
+
+import formatConfig from '../../../.oxfmtrc.json' with { type: 'json' }
+import { resolveActiveModules } from './resolve-modules.ts'
+import { exportedConstants, readSourceFiles } from './source.ts'
 
 export const registrySourcePaths = {
+  schema: 'libs/db/src/schema',
+  plugins: 'apps/api/src/http/plugins',
   scopes: 'libs/contract/src/scopes.ts',
   domains: 'libs/contract/src/domains',
   features: 'apps/api/src/features',
@@ -22,6 +30,10 @@ export const registryOutputPaths = [
   'apps/api/src/composition/routers.gen.ts',
   'apps/api/src/composition/tasks.gen.ts',
   'apps/api/src/composition/ai-capabilities.gen.ts',
+  'libs/db/src/schema/schema.gen.ts',
+  'libs/db/src/comments.gen.ts',
+  'libs/contract/src/permissions.gen.ts',
+  'apps/api/src/composition/modules.gen.ts',
 ] as const
 
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
@@ -35,6 +47,9 @@ const featureFiles = [
   'router.ts',
   'tasks.ts',
   'ai.ts',
+  'module.ts',
+  'mcp.ts',
+  'provisioning.ts',
   'README.md',
 ]
 
@@ -126,119 +141,47 @@ function serializeByWorkspace<T>(rootDir: string, task: () => Promise<T>): Promi
   return run
 }
 
-/** 只读取作用域对象的顶层属性，校验属性间逗号分隔与声明名唯一性。 */
-function parseScopes(source: string, violations: string[]): string[] {
+function parseScopes(file: ts.SourceFile | undefined, violations: string[]): string[] {
+  if (!file) {
+    return []
+  }
   const path = registrySourcePaths.scopes
-  const tokens =
-    source
-      .match(
-        /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|[$\u200c\u200d\p{ID_Continue}]+|\S/gu,
-      )
-      ?.filter((token) => !token.startsWith('//') && !token.startsWith('/*')) ?? []
-  const start = tokens.findIndex(
-    (token, index) =>
-      token === 'SCOPE_DEFINITIONS' &&
-      tokens[index - 1] === 'const' &&
-      tokens[index + 1] === '=' &&
-      tokens[index + 2] === '{',
+  const declarations = exportedConstants(file).filter(
+    (d) => ts.isIdentifier(d.name) && d.name.text === 'SCOPE_DEFINITIONS',
   )
-  const closingDelimiters = new Map([
-    ['{', '}'],
-    ['[', ']'],
-    ['(', ')'],
-  ])
+  const init = declarations[0]?.initializer
+  const assertion = init && ts.isSatisfiesExpression(init) ? init.expression : init
+  if (
+    declarations.length !== 1 ||
+    !assertion ||
+    !ts.isAsExpression(assertion) ||
+    !ts.isTypeReferenceNode(assertion.type) ||
+    !ts.isIdentifier(assertion.type.typeName) ||
+    assertion.type.typeName.text !== 'const' ||
+    !ts.isObjectLiteralExpression(assertion.expression)
+  ) {
+    violations.push(`${path}：应声明 SCOPE_DEFINITIONS = { ... } as const。`)
+    return []
+  }
   const scopes = new Set<string>()
-  const typeNames = new Map<string, string>()
-  const stack = ['}']
-  let angleDepth = 0
-  let entry: string[] = []
-  let sawValueEnd = false
-  let syntaxError = false
-
-  function flushEntry(isComma: boolean) {
-    if (entry.length === 0 && !isComma) {
-      return
-    }
-    const [rawName = '', colon, value] = entry
-    const name = rawName.startsWith("'") || rawName.startsWith('"') ? rawName.slice(1, -1) : rawName
-    if (
-      colon !== ':' ||
-      value === undefined ||
-      !identifierPattern.test(name) ||
-      name === '__proto__'
-    ) {
-      const key = entry.slice(0, Math.max(1, entry.indexOf(':'))).join('')
-      violations.push(`${path}：作用域名称必须是有效的标识符，收到「${key}」。`)
-      return
-    }
-    if (scopes.has(name)) {
+  const types = new Set<string>()
+  for (const prop of assertion.expression.properties) {
+    const name =
+      ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isIdentifier(prop.name))
+        ? prop.name.text
+        : ''
+    if (!identifierPattern.test(name) || name === '__proto__') {
+      violations.push(`${path}：作用域名称必须是有效的标识符。`)
+    } else if (scopes.has(name)) {
       violations.push(`${path}：重复声明作用域「${name}」。`)
-      return
-    }
-    const typeName = `${pascalCase(name)}Contract`
-    const existingType = typeNames.get(typeName)
-    if (existingType !== undefined) {
-      violations.push(
-        `${path}：作用域「${name}」与「${existingType}」首字母大写后导出类型名「${typeName}」冲突。`,
-      )
-      return
+    } else if (types.has(pascalCase(name))) {
+      violations.push(`${path}：导出类型名「${pascalCase(name)}Contract」冲突。`)
     }
     scopes.add(name)
-    typeNames.set(typeName, name)
+    types.add(pascalCase(name))
   }
-
-  for (let index = start === -1 ? tokens.length : start + 3; index < tokens.length; index += 1) {
-    const token = tokens[index]
-    if (token === undefined) {
-      break
-    }
-    if (stack.length === 1 && angleDepth === 0 && (token === ',' || token === '}')) {
-      flushEntry(token === ',')
-      if (token === '}') {
-        if (tokens[index + 1] === 'as' && tokens[index + 2] === 'const') {
-          if (scopes.size === 0) {
-            violations.push(`${path}：SCOPE_DEFINITIONS 至少需要声明一个作用域。`)
-          }
-          return [...scopes]
-        }
-        break
-      }
-      entry = []
-      sawValueEnd = false
-      continue
-    }
-    if (stack.length === 1) {
-      if (sawValueEnd && token !== 'as' && token !== 'satisfies' && token !== '.') {
-        violations.push(
-          `${path}：SCOPE_DEFINITIONS 顶层属性之间缺少逗号分隔（在「${token}」之前）。`,
-        )
-        syntaxError = true
-        break
-      }
-      if (token === '<') {
-        angleDepth += 1
-      } else if (token === '>' && angleDepth > 0) {
-        angleDepth -= 1
-      } else if (angleDepth === 0) {
-        entry.push(token)
-      }
-    }
-    const closing = closingDelimiters.get(token)
-    if (closing !== undefined) {
-      stack.push(closing)
-    } else if (token === '}' || token === ']' || token === ')') {
-      if (stack.pop() !== token) {
-        syntaxError = true
-        break
-      }
-      if (stack.length === 1 && entry.length >= 3 && entry[1] === ':') {
-        sawValueEnd = true
-      }
-    }
-  }
-
-  if (!syntaxError) {
-    violations.push(`${path}：应声明 SCOPE_DEFINITIONS = { ... } as const。`)
+  if (!scopes.size) {
+    violations.push(`${path}：SCOPE_DEFINITIONS 至少需要声明一个作用域。`)
   }
   return [...scopes]
 }
@@ -270,7 +213,7 @@ async function scanSlices(
   const sourcePath = registrySourcePaths[kind]
   const isDomain = kind === 'domains'
   const scopeFiles = scopes.map((scope) => `${scope}.ts`)
-  const allowed = isDomain ? ['schema.ts', ...scopeFiles] : featureFiles
+  const allowed = isDomain ? ['schema.ts', 'permissions.ts', ...scopeFiles] : featureFiles
   const allowedLabel = [...allowed, '*.test.ts', '*.property.test.ts'].join('、')
   const replacement = isDomain
     ? 'domains.gen.ts'
@@ -407,7 +350,11 @@ function createAliasAllocator(reserved: ReadonlySet<string> = new Set()) {
   }
 }
 
-function generateDomains(scopes: readonly string[], domains: readonly Slice[]): string {
+function generateDomains(
+  scopes: readonly string[],
+  domains: readonly Slice[],
+  schemaDomains: readonly Slice[],
+): string {
   const reserved = new Set<string>([
     'CONTRACT_ROUTERS',
     'ContractScope',
@@ -433,7 +380,7 @@ function generateDomains(scopes: readonly string[], domains: readonly Slice[]): 
   return renderFile(
     [renderImport('./scopes.ts', ['type ContractScope'])],
     contractImports,
-    domains.map(({ relPath }) =>
+    schemaDomains.map(({ relPath }) =>
       genExport(`./domains/${relPath}/schema.ts`, '*', codegenOptions).slice(0, -1),
     ),
     ...scopes.map((scope) => {
@@ -557,6 +504,179 @@ function generateAiCapabilities(features: readonly Slice[]): string {
   )
 }
 
+function constantObject(file: ts.SourceFile, name: string) {
+  const declarations = exportedConstants(file).filter(
+    (d) => ts.isIdentifier(d.name) && d.name.text === name,
+  )
+  const value = declarations[0]?.initializer
+  const object = value && ts.skipOuterExpressions(value)
+  if (declarations.length !== 1 || !object || !ts.isObjectLiteralExpression(object)) {
+    throw new RegistryValidationError([`${file.fileName}：须以对象字面量导出 ${name}。`])
+  }
+  return object
+}
+
+function literalProperties(file: ts.SourceFile, object: ts.ObjectLiteralExpression) {
+  const result = new Map<string, ts.Expression>()
+  for (const p of object.properties) {
+    if (
+      !ts.isPropertyAssignment(p) ||
+      !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ||
+      result.has(p.name.text)
+    ) {
+      throw new RegistryValidationError([`${file.fileName}：需要唯一且静态的属性名称。`])
+    }
+    result.set(p.name.text, p.initializer)
+  }
+  return result
+}
+
+function parseManifest(file: ts.SourceFile, path: string, id: string) {
+  const props = literalProperties(file, constantObject(file, 'moduleManifest'))
+  const declaredId = props.get('id')
+  const dependencies = props.get('deps')
+  const list = dependencies && ts.skipOuterExpressions(dependencies)
+  if (
+    !declaredId ||
+    !ts.isStringLiteral(declaredId) ||
+    declaredId.text !== id ||
+    !segmentPattern.test(id)
+  ) {
+    throw new RegistryValidationError([`${path}：模块 id 必须与目录或插件名称「${id}」一致。`])
+  }
+  if (list && (!ts.isArrayLiteralExpression(list) || !list.elements.every(ts.isStringLiteral))) {
+    throw new RegistryValidationError([`${path}：模块依赖必须是字符串字面量数组。`])
+  }
+  return { path, id, deps: list ? list.elements.filter(ts.isStringLiteral).map((e) => e.text) : [] }
+}
+
+function generateModules(
+  manifests: ReturnType<typeof parseManifest>[],
+  installedIds: ReadonlySet<string>,
+) {
+  const active = resolveActiveModules(manifests, installedIds)
+  const allocate = createAliasAllocator()
+  const entries = active.map((m) => ({
+    alias: allocate(routeKey(m.id) + 'Module'),
+    source: m.path.startsWith(registrySourcePaths.features + '/')
+      ? '#features/' + m.path.slice(registrySourcePaths.features.length + 1, -3)
+      : '../http/plugins/' + m.path.slice(registrySourcePaths.plugins.length + 1),
+  }))
+  const aliases = entries.map((e) => e.alias)
+  return {
+    ids: new Set(active.map((m) => m.id)),
+    content: renderFile(
+      ["import { Layer } from 'effect'"],
+      [
+        ...entries
+          .filter((e) => e.source.startsWith('#'))
+          .map((e) => renderImport(e.source, [{ name: 'moduleManifest', as: e.alias }])),
+        renderImport('#infra/env', ['type AppEnv']),
+        renderImport('#shared/module-manifest', [
+          'createModuleRegistry',
+          ...(entries.length ? ['moduleLayers', 'moduleTasks'] : []),
+        ]),
+      ],
+      entries
+        .filter((e) => e.source.startsWith('.'))
+        .map((e) => renderImport(e.source, [{ name: 'moduleManifest', as: e.alias }])),
+      [
+        `const installedModuleIds = ${stringArray([...installedIds].sort(compareAscii).map((id) => `'${id}'`))} as const`,
+      ],
+      [
+        `const activeModules = ${stringArray(aliases)} as const`,
+        'export const moduleRegistry = createModuleRegistry(activeModules, installedModuleIds)',
+      ],
+      [
+        `export function buildModuleLayers(${entries.length ? 'env' : '_env'}: AppEnv) {`,
+        ...(entries.length
+          ? [
+              '  return Layer.mergeAll(',
+              '    Layer.empty,',
+              ...aliases.map((a) => `    ...moduleLayers(${a}, env),`),
+              '  )',
+            ]
+          : ['  return Layer.empty']),
+        '}',
+      ],
+      [
+        'export function createModuleTasks() {',
+        `  return ${stringArray(
+          aliases.map((a) => `...moduleTasks(${a})`),
+          '  ',
+        )}`,
+        '}',
+      ],
+    ),
+  }
+}
+
+function stringArray(items: string[], indent = '') {
+  return items.length
+    ? '[\n' + items.map((i) => indent + '  ' + i + ',').join('\n') + '\n' + indent + ']'
+    : '[]'
+}
+
+function generatePermissions(
+  domains: readonly Slice[],
+  sources: ReadonlyMap<string, ts.SourceFile>,
+) {
+  const entries = domains.filter((d) => d.files.has('permissions.ts'))
+  const names = new Set<string>()
+  for (const d of entries) {
+    const file = sources.get(`${registrySourcePaths.domains}/${d.relPath}/permissions.ts`)!
+    for (const name of literalProperties(file, constantObject(file, 'permissions')).keys()) {
+      if (names.has(name)) {
+        throw new RegistryValidationError([`${file.fileName}：权限点重复注册：${name}`])
+      }
+      names.add(name)
+    }
+  }
+  return renderFile(
+    entries.length
+      ? ['/* oxlint-disable no-restricted-imports -- 生成器按已安装域静态聚合权限。 */']
+      : [],
+    entries.map((d) =>
+      renderImport(`./domains/${d.relPath}/permissions.ts`, [
+        { name: 'permissions', as: d.key + 'Permissions' },
+      ]),
+    ),
+    entries.length
+      ? [
+          'export const domainPermissions = {',
+          ...entries.map((d) => `  ...${d.key}Permissions,`),
+          '} as const',
+        ]
+      : ['export const domainPermissions = {} as const'],
+  )
+}
+
+function generateComments(names: readonly string[], sources: ReadonlyMap<string, ts.SourceFile>) {
+  const imports: string[] = []
+  const spreads: string[] = []
+  const allocate = createAliasAllocator()
+  for (const name of names) {
+    const path = `${registrySourcePaths.schema}/${name}`
+    const declarations = exportedConstants(sources.get(path)!).filter(
+      (d) => ts.isIdentifier(d.name) && d.name.text.endsWith('Comments'),
+    )
+    if (!declarations.length) {
+      throw new RegistryValidationError([`${path}：须导出 *Comments 数组。`])
+    }
+    const symbols = declarations.map((d) => {
+      const array = d.initializer && ts.skipOuterExpressions(d.initializer)
+      if (!ts.isIdentifier(d.name) || !array || !ts.isArrayLiteralExpression(array)) {
+        throw new RegistryValidationError([`${path}：注释声明必须是数组。`])
+      }
+      const alias = allocate(d.name.text)
+      spreads.push('...' + alias)
+      return { name: d.name.text, as: alias }
+    })
+    imports.push(renderImport('./schema/' + name, symbols))
+  }
+  return renderFile(imports, [`export const commentDescriptors = ${stringArray(spreads)} as const`])
+}
+
 async function writeRegistry(path: string, content: string) {
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.${randomUUID()}.tmp`
@@ -586,8 +706,8 @@ export async function validatePlannedSlice(options: {
     violations.push(`分组目录名「${group}」必须匹配 /^[a-z][a-z0-9-]*$/。`)
   }
 
-  const source = await readText(join(rootDir, registrySourcePaths.scopes))
-  const scopes = source === undefined ? [] : parseScopes(source, violations)
+  const files = await readSourceFiles(rootDir, [registrySourcePaths.scopes], violations)
+  const scopes = parseScopes(files.get(registrySourcePaths.scopes), violations)
   const [domains, features] = await Promise.all([
     scanSlices(rootDir, 'domains', scopes, violations),
     scanSlices(rootDir, 'features', scopes, violations),
@@ -627,41 +747,135 @@ async function runSyncRegistries(options: {
 }): Promise<RegistryCheckResult | RegistryWriteResult> {
   const { rootDir, check } = options
   const violations: string[] = []
-  const source = await readText(join(rootDir, registrySourcePaths.scopes))
-  if (source === undefined) {
-    violations.push(`${registrySourcePaths.scopes}：文件不存在。`)
-  }
-  const scopes = source === undefined ? [] : parseScopes(source, violations)
+  const { schema, plugins, scopes: scopePath } = registrySourcePaths
+  const [schemaDir, pluginDir] = await Promise.all(
+    [schema, plugins].map((path) => readDirectory(rootDir, path, violations)),
+  )
+  const schemaFiles = (schemaDir ?? [])
+    .filter(
+      (f) =>
+        f.isFile() &&
+        f.name.endsWith('.ts') &&
+        !f.name.endsWith('.gen.ts') &&
+        f.name !== 'index.ts',
+    )
+    .map((f) => f.name)
+    .sort(compareAscii)
+  const comments = schemaFiles.filter((name) => name.endsWith('.comments.ts'))
+  const pluginModules = (pluginDir ?? [])
+    .filter((f) => f.isFile() && f.name.endsWith('.module.ts'))
+    .map((f) => `${plugins}/${f.name}`)
+    .sort(compareAscii)
+  const sources = await readSourceFiles(
+    rootDir,
+    [scopePath, ...comments.map((name) => `${schema}/${name}`)],
+    violations,
+  )
+  const scopes = parseScopes(sources.get(scopePath), violations)
   const [domains, features] = await Promise.all([
     scanSlices(rootDir, 'domains', scopes, violations),
     scanSlices(rootDir, 'features', scopes, violations),
   ])
 
-  const routerPaths = new Set(
-    features.filter((feature) => feature.files.has('router.ts')).map((feature) => feature.relPath),
-  )
-  for (const { relPath } of domains) {
-    if (!routerPaths.delete(relPath)) {
+  // 单侧整域删除表示裁剪。两侧同名仍须位于相同分组，并提供完整路由实现。
+  const featuresByPath = new Map(features.map((f) => [f.relPath, f]))
+  const featureKeys = new Set(features.map((f) => f.key))
+  const domainKeys = new Set(domains.map((d) => d.key))
+  const domainsByPath = new Set(domains.map((d) => d.relPath))
+  for (const { relPath, key } of domains) {
+    if (featureKeys.has(key) && !featuresByPath.get(relPath)?.files.has('router.ts')) {
       violations.push(
         `${registrySourcePaths.features}/${relPath}/router.ts：缺少契约对应的路由文件。`,
       )
     }
   }
-  for (const relPath of routerPaths) {
-    violations.push(
-      `${registrySourcePaths.features}/${relPath}/router.ts：缺少对应的契约目录 ${registrySourcePaths.domains}/${relPath}。`,
-    )
+  for (const { relPath, key, files } of features) {
+    if (files.has('router.ts') && domainKeys.has(key) && !domainsByPath.has(relPath)) {
+      violations.push(
+        `${registrySourcePaths.features}/${relPath}/router.ts：缺少对应的契约目录 ${registrySourcePaths.domains}/${relPath}。`,
+      )
+    }
   }
+  const installedFeatures = features.filter(
+    (f) => !f.files.has('router.ts') || domainsByPath.has(f.relPath),
+  )
   if (violations.length > 0) {
     throw new RegistryValidationError(violations.sort(compareAscii))
   }
 
-  const generated: RegistryFile[] = [
-    { path: registryOutputPaths[0], content: generateDomains(scopes, domains) },
-    { path: registryOutputPaths[1], content: generateRouters(scopes, domains) },
-    { path: registryOutputPaths[2], content: generateTasks(features) },
-    { path: registryOutputPaths[3], content: generateAiCapabilities(features) },
+  const moduleFiles = [
+    ...installedFeatures
+      .filter((f) => f.files.has('module.ts'))
+      .map((f) => ({
+        path: `${registrySourcePaths.features}/${f.relPath}/module.ts`,
+        id: f.relPath.split('/').at(-1)!,
+      })),
+    ...pluginModules.map((path) => ({
+      path,
+      id: path.slice(plugins.length + 1, -'.module.ts'.length),
+    })),
   ]
+  const permissionFiles = domains
+    .filter((d) => d.files.has('permissions.ts'))
+    .map((d) => `${registrySourcePaths.domains}/${d.relPath}/permissions.ts`)
+  const filesToParse = [...permissionFiles, ...moduleFiles.map((m) => m.path)]
+  const declarations = filesToParse.length
+    ? await readSourceFiles(rootDir, filesToParse, violations)
+    : new Map<string, ts.SourceFile>()
+  if (violations.length > 0) {
+    throw new RegistryValidationError(violations.sort(compareAscii))
+  }
+  const manifests = moduleFiles.map(({ path, id }) =>
+    parseManifest(declarations.get(path)!, path, id),
+  )
+  const installed = new Set([
+    ...installedFeatures.map((f) => f.relPath.split('/').at(-1)!),
+    ...manifests.map((m) => m.id),
+  ])
+  const modules = generateModules(manifests, installed)
+  const activeFeatures = installedFeatures.filter(
+    (f) => !f.files.has('module.ts') || modules.ids.has(f.relPath.split('/').at(-1)!),
+  )
+  const activePaths = new Set(activeFeatures.map((f) => f.relPath))
+  const activeDomains = domains.filter((d) => activePaths.has(d.relPath))
+  const registries: RegistryFile[] = [
+    { path: registryOutputPaths[0], content: generateDomains(scopes, activeDomains, domains) },
+    { path: registryOutputPaths[1], content: generateRouters(scopes, activeDomains) },
+    { path: registryOutputPaths[2], content: generateTasks(activeFeatures) },
+    {
+      path: registryOutputPaths[3],
+      content: generateAiCapabilities(
+        activeFeatures.some((f) => f.relPath === 'ai') ? activeFeatures : [],
+      ),
+    },
+    {
+      path: registryOutputPaths[4],
+      content: renderFile(
+        schemaFiles
+          .filter((name) => !name.endsWith('.comments.ts'))
+          .map((name) => `export * from './${name}'`),
+      ),
+    },
+    { path: registryOutputPaths[5], content: generateComments(comments, sources) },
+    { path: registryOutputPaths[6], content: generatePermissions(activeDomains, declarations) },
+    { path: registryOutputPaths[7], content: modules.content },
+  ]
+  const generated = await Promise.all(
+    registries.map(async (entry, index) => {
+      if (index < 4) {
+        return entry
+      }
+      const output = await format(
+        entry.path,
+        entry.content,
+        formatConfig as Parameters<typeof format>[2],
+      )
+      if (output.errors.length) {
+        throw new RegistryValidationError(output.errors.map((e) => `${entry.path}：${e.message}`))
+      }
+      return { path: entry.path, content: output.code }
+    }),
+  )
   const files = generated.map(({ path }) => path)
   const current = await Promise.all(files.map((path) => readText(join(rootDir, path))))
   const changed = generated.filter(

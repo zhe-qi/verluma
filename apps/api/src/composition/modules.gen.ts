@@ -1,0 +1,54 @@
+// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
+
+import { Layer } from 'effect'
+
+import { moduleManifest as aiModule } from '#features/ai/module'
+import { moduleManifest as noticesModule } from '#features/notices/module'
+import { type AppEnv } from '#infra/env'
+import { createModuleRegistry, moduleLayers, moduleTasks } from '#shared/module-manifest'
+
+import { moduleManifest as a2aModule } from '../http/plugins/a2a.module.ts'
+import { moduleManifest as mcpModule } from '../http/plugins/mcp.module.ts'
+
+const installedModuleIds = [
+  'a2a',
+  'ai',
+  'audit-logs',
+  'auth',
+  'dashboard',
+  'departments',
+  'dicts',
+  'exports',
+  'imports',
+  'mcp',
+  'notices',
+  'notifications',
+  'ops',
+  'params',
+  'resources',
+  'roles',
+  'sessions',
+  'users',
+] as const
+
+const activeModules = [aiModule, noticesModule, a2aModule, mcpModule] as const
+export const moduleRegistry = createModuleRegistry(activeModules, installedModuleIds)
+
+export function buildModuleLayers(env: AppEnv) {
+  return Layer.mergeAll(
+    Layer.empty,
+    ...moduleLayers(aiModule, env),
+    ...moduleLayers(noticesModule, env),
+    ...moduleLayers(a2aModule, env),
+    ...moduleLayers(mcpModule, env),
+  )
+}
+
+export function createModuleTasks() {
+  return [
+    ...moduleTasks(aiModule),
+    ...moduleTasks(noticesModule),
+    ...moduleTasks(a2aModule),
+    ...moduleTasks(mcpModule),
+  ]
+}

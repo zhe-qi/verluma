@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { ListWebhookEventsInputSchema } from '@verluma/contract'
 
 import { getCacheOverview, getRuntimeStatus, listWebhookEvents } from './service.ts'

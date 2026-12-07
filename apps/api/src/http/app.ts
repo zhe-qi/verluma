@@ -2,7 +2,7 @@ import fastifyCors from '@fastify/cors'
 import fastifyHelmet from '@fastify/helmet'
 import fastifyRateLimit from '@fastify/rate-limit'
 import { type AnyRouter } from '@orpc/server'
-import Fastify, { LogController, type FastifyInstance } from 'fastify'
+import Fastify, { LogController, type FastifyInstance, type FastifyPluginAsync } from 'fastify'
 import { type Redis } from 'ioredis'
 
 import { type AuthServiceShape } from '#infra/auth.layer'
@@ -15,15 +15,11 @@ import {
   type WideEventSinkShape,
 } from '@verluma/runtime'
 
+import { moduleRegistry } from '../composition/modules.gen.ts'
 import { registerErrorHandlers } from './errors.ts'
-// #region template:import-export
-import { a2aPlugin } from './plugins/a2a.plugin.ts'
-// #endregion template:import-export
-import { aiPlugin } from './plugins/ai.plugin.ts'
 import { authPlugin } from './plugins/auth.plugin.ts'
 import { docsPlugin } from './plugins/docs.plugin.ts'
 import { healthPlugin } from './plugins/health.plugin.ts'
-import { mcpPlugin } from './plugins/mcp.plugin.ts'
 import { openApiPlugin } from './plugins/openapi.plugin.ts'
 import { rpcPlugin } from './plugins/rpc.plugin.ts'
 import { ssePlugin } from './plugins/sse.plugin.ts'
@@ -48,6 +44,15 @@ export interface CreateHttpAppOptions {
   readonly maxBodySize?: number
   readonly onWebhook?: WebhookProviderHandler
 }
+
+export type ModuleHttpPlugin = FastifyPluginAsync<
+  Pick<CreateHttpAppOptions, 'env' | 'effectRuntime' | 'routers' | 'auth'> & {
+    readonly baseContext: Awaited<ReturnType<EffectRuntimeLike['context']>>
+    readonly getWideEvent: ReturnType<typeof createWideEventHooks>['get']
+    readonly publicUrl: string
+    readonly maxBodySize: number
+  }
+>
 
 /**
  * 构建 Fastify 5 HTTP 入口壳：全局中间件与每请求宽事件在此装配，具体路由按职责拆成独立插件：
@@ -110,6 +115,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
 
   const shared = {
     env: options.env,
+    publicUrl: options.env.APP_PUBLIC_URL,
     auth: options.auth,
     effectRuntime: options.effectRuntime,
     baseContext,
@@ -134,22 +140,11 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     onWebhook: options.onWebhook,
     getWideEvent: wideEvents.get,
   })
-  await app.register(aiPlugin, shared)
+  for (const plugin of moduleRegistry.httpPlugins) {
+    app.register(plugin, shared)
+  }
   await app.register(rpcPlugin, shared)
   await app.register(openApiPlugin, shared)
-  // #region template:import-export
-  await app.register(a2aPlugin, {
-    auth: options.auth,
-    publicUrl: options.env.APP_PUBLIC_URL,
-    baseContext,
-    getWideEvent: wideEvents.get,
-  })
-  // #endregion template:import-export
-  await app.register(mcpPlugin, {
-    routers: options.routers,
-    effectRuntime: options.effectRuntime,
-    baseContext,
-  })
   await app.register(ssePlugin, {
     auth: options.auth,
     effectRuntime: options.effectRuntime,

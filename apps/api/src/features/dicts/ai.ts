@@ -6,7 +6,7 @@ import {
   defineReadTool,
   defineWriteTool,
   type AiCapabilityContribution,
-} from '#shared/ai-capabilities'
+} from '#shared/ai-capability-types'
 import { createPreview, updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError } from '#shared/errors'
 import {

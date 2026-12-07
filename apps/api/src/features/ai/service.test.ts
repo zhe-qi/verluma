@@ -33,6 +33,7 @@ import {
 } from '#shared/ai-capabilities'
 import { updatePreview } from '#shared/ai-write-proposal'
 import { currentInstant } from '#shared/current-instant'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
@@ -73,6 +74,7 @@ import {
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { AI_SNAPSHOT_PROJECTION_VERSION, HIDDEN_HISTORY, buildModelContextWindow } from './logic.ts'
 import {
   digestAiModelProjection,
@@ -414,6 +416,7 @@ describe('AI 会话基础切片', () => {
       WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),
       AiService.layer(env),
       AiCapabilityRegistry.layer(capabilities),
+      Layer.succeed(ModuleRegistry, moduleRegistry),
       Layer.succeed(EnvService, env),
     )
   }

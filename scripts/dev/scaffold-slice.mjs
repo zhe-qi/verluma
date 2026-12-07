@@ -19,6 +19,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
+import { isPermission } from '../../libs/contract/src/permissions.ts'
 import { validatePlannedSlice } from '../../libs/registry-plugin/src/generate.ts'
 
 const { values, positionals } = parseArgs({
@@ -378,8 +379,15 @@ describe('${name} logic（property-based）', () => {
 `,
 )
 
-const wiring = {
-  permissionLine: permissionEntry,
+const permissionFile = join(contractDir, 'permissions.ts')
+const permissionSource = `import { type ActionMetadata } from '#permissions'
+
+export const permissions = {
+${permissionEntry}
+} as const satisfies Record<string, ActionMetadata>
+`
+if (values.wire && !isPermission(permission) && !existsSync(permissionFile)) {
+  generatedFiles.set(permissionFile, permissionSource)
 }
 
 generatedFiles.set(
@@ -398,10 +406,10 @@ generatedFiles.set(
 
 ### 1. 注册权限点
 
-在 \`libs/contract/src/permissions.ts\` 的 \`ACTIONS\` 增加：
+在 \`libs/contract/src/domains/${domainSubpath}/permissions.ts\` 声明本域权限（已有权限可直接复用）：
 
 \`\`\`ts
-${wiring.permissionLine}
+${permissionSource.trimEnd()}
 \`\`\`
 
 ### 2. 自动刷新契约与路由注册表
@@ -481,9 +489,9 @@ function wireFile(file, transform) {
   }
 }
 
-if (values.wire) {
+if (values.wire && !isPermission(permission) && existsSync(permissionFile)) {
   try {
-    wireFile('libs/contract/src/permissions.ts', (content) => {
+    wireFile(permissionFile, (content) => {
       if (content.includes(`${quote(permission)}:`)) {
         return content
       }
@@ -507,6 +515,7 @@ if (values['dry-run']) {
     console.log(`  ${existingFiles.includes(file) ? '~' : '+'} ${file}`)
   }
   if (values.wire) {
+    console.log('  ~ libs/contract/src/permissions.gen.ts（自动生成）')
     console.log('  ~ libs/contract/src/domains.gen.ts（自动生成）')
     console.log('  ~ apps/api/src/composition/routers.gen.ts（自动生成）')
     console.log('  ~ apps/api/src/composition/tasks.gen.ts（自动生成）')

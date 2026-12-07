@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { ListRolesInputSchema, RecordStatusSchema, UuidSchema } from '@verluma/contract'
 
 import { getRoleById, listRoles } from './service.ts'

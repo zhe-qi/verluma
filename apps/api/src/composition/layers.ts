@@ -4,8 +4,6 @@ import { Effect, Layer } from 'effect'
 
 import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verluma/runtime'
 
-import { findNoticeTargetUserIdsRepo } from '../features/notices/repo.ts'
-import { AiService } from '../infra/ai.layer.ts'
 import { AuditService } from '../infra/audit.layer.ts'
 import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
@@ -30,10 +28,10 @@ import {
   createHmacWebhookAdapter,
   type WebhookEventProcessor,
 } from '../infra/webhook.layer.ts'
-import { AiCapabilityRegistry } from '../shared/ai-capabilities.ts'
+import { ModuleRegistry } from '../shared/module-manifest.ts'
 import { SseHubService } from '../shared/sse-hub.ts'
 import { findWorkspaceRoot } from '../shared/workspace-path.ts'
-import { createFeatureAiCapabilities } from './ai-capabilities.gen.ts'
+import { buildModuleLayers, moduleRegistry } from './modules.gen.ts'
 
 export type CoreAppServices = Layer.Success<ReturnType<typeof buildCoreAppLayer>>
 
@@ -182,13 +180,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
 
   const sseHubLayer = SseHubService.layer({
     subscribeBroadcast: env.APP_ROLE !== 'worker',
-    filterNoticeRecipients: (audience, ids) =>
-      findNoticeTargetUserIdsRepo(
-        audience.targetScope,
-        audience.targetDepartmentIds,
-        audience.targetRoleIds,
-        ids,
-      ),
+    filterNoticeRecipients: moduleRegistry.sseNoticeAudience,
   }).pipe(Layer.provide(Layer.mergeAll(dbLayer, redisLayer)))
 
   const authLayer = AuthService.layerLive(env).pipe(
@@ -203,10 +195,9 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
 
   const otelLayer = buildOtelLayer(env)
 
-  return Layer.mergeAll(
+  const core = Layer.mergeAll(
     envLayer,
-    AiService.layer(env),
-    AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
+    Layer.succeed(ModuleRegistry, moduleRegistry),
     resolvedHealthLayer,
     dbLayer,
     redisLayer,
@@ -225,4 +216,5 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     sseHubLayer,
     otelLayer,
   )
+  return buildModuleLayers(env).pipe(Layer.provideMerge(core))
 }

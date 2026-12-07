@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { defineReadTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { authorizeAction } from '#shared/data-scope'
 import { ListAuditLogsInputSchema, ListLoginLogsInputSchema } from '@verluma/contract'
 

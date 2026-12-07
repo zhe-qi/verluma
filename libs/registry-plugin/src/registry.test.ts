@@ -14,7 +14,16 @@ const domainsOutput = 'libs/contract/src/domains.gen.ts'
 const routersOutput = 'apps/api/src/composition/routers.gen.ts'
 const tasksOutput = 'apps/api/src/composition/tasks.gen.ts'
 const aiCapabilitiesOutput = 'apps/api/src/composition/ai-capabilities.gen.ts'
-const outputPaths = [domainsOutput, routersOutput, tasksOutput, aiCapabilitiesOutput]
+const outputPaths = [
+  domainsOutput,
+  routersOutput,
+  tasksOutput,
+  aiCapabilitiesOutput,
+  'libs/db/src/schema/schema.gen.ts',
+  'libs/db/src/comments.gen.ts',
+  'libs/contract/src/permissions.gen.ts',
+  'apps/api/src/composition/modules.gen.ts',
+]
 const scopeSource = [
   'export const SCOPE_DEFINITIONS = {',
   "  admin: { label: '管理端' },",
@@ -48,6 +57,8 @@ beforeEach(async () => {
   rootDir = await mkdtemp(join(tmpdir(), 'verluma-registry-'))
   await Promise.all([
     addFile(scopesPath, scopeSource),
+    mkdir(join(rootDir, 'libs/db/src/schema'), { recursive: true }),
+    mkdir(join(rootDir, 'apps/api/src/http/plugins'), { recursive: true }),
     mkdir(join(rootDir, domainsPath), { recursive: true }),
     mkdir(join(rootDir, featuresPath), { recursive: true }),
   ])
@@ -67,6 +78,7 @@ describe('注册表同步', () => {
         ['router.ts', 'tasks.ts', 'ai.ts'],
       ),
       addSlice('accounts', ['public']),
+      addFile(featuresPath + '/ai/service.ts'),
       addFile(featuresPath + '/maintenance/cleanup/ai.ts'),
     ])
 
@@ -300,6 +312,7 @@ describe('注册表同步', () => {
 
   it('校验模式识别缺失和滞后的 AI 能力注册表', async () => {
     await addSlice('audit-logs', ['admin'])
+    await addFile(featuresPath + '/ai/service.ts')
     await syncRegistries({ rootDir })
     const original = await read(aiCapabilitiesOutput)
     await rm(join(rootDir, aiCapabilitiesOutput))
@@ -452,7 +465,7 @@ describe('注册表源文件校验', () => {
     [
       '顶层属性缺少逗号',
       'export const SCOPE_DEFINITIONS = { admin: {} client: {} } as const',
-      '缺少逗号分隔',
+      'TypeScript 语法错误',
     ],
     [
       '首字母大写导出类型名冲突',
@@ -465,5 +478,65 @@ describe('注册表源文件校验', () => {
     await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
       violations: expect.arrayContaining([expect.stringContaining(message)]),
     })
+  })
+})
+
+describe('模块裁剪与数据库聚合', () => {
+  it('新旧数据库入口导出相同的表、枚举和注释', async () => {
+    const [schema, generated, comments, generatedComments] = await Promise.all([
+      import('../../db/src/schema/index.ts'),
+      import('../../db/src/schema/schema.gen.ts'),
+      import('../../db/src/comments.ts'),
+      import('../../db/src/comments.gen.ts'),
+    ])
+    expect(Object.entries(generated)).toEqual(Object.entries(schema))
+    expect(generatedComments.commentDescriptors).toHaveLength(comments.commentDescriptors.length)
+    expect(new Set(generatedComments.commentDescriptors)).toEqual(
+      new Set(comments.commentDescriptors),
+    )
+  })
+
+  it('移除可选域后清理权限、AI 工具及缺少依赖的整个模块导入', async () => {
+    const pluginDir = 'apps/api/src/http/plugins'
+    const manifest = (id: string, deps: string[]) =>
+      `export const moduleManifest = { id: '${id}', deps: ${JSON.stringify(deps)} }`
+    await Promise.all([
+      addSlice('dicts', ['public'], ['router.ts', 'ai.ts']),
+      addFile(
+        domainsPath + '/dicts/permissions.ts',
+        "export const permissions = {'dict:read': {}}",
+      ),
+      addSlice('ai', ['admin']),
+      addFile(pluginDir + '/a2a.module.ts', manifest('a2a', ['dicts'])),
+      addFile(pluginDir + '/consumer.module.ts', manifest('consumer', ['a2a'])),
+    ])
+    await syncRegistries({ rootDir })
+    await expect(read(outputPaths[6]!)).resolves.toContain("from './domains/dicts/permissions.ts'")
+    await expect(read(outputPaths[7]!)).resolves.toContain(
+      "from '../http/plugins/consumer.module.ts'",
+    )
+    await expect(read(aiCapabilitiesOutput)).resolves.toContain("from '#features/dicts/ai'")
+
+    await rm(join(rootDir, featuresPath, 'ai'), { recursive: true })
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain('import ')
+    await expect(read(domainsOutput)).resolves.not.toContain('ai_admin')
+    await expect(read(routersOutput)).resolves.not.toContain('#features/ai/router')
+    await rm(join(rootDir, domainsPath, 'dicts'), { recursive: true })
+    await syncRegistries({ rootDir })
+    await expect(read(outputPaths[6]!)).resolves.not.toContain('dict')
+    await expect(read(outputPaths[7]!)).resolves.not.toContain("from '../http/plugins/")
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toMatchObject({ ok: true })
+  })
+
+  it.each([
+    ['libs/db/src/schema/bad.comments.ts', 'export const missing = []', '须导出 *Comments'],
+    ['libs/db/src/schema/bad.comments.ts', 'export const badComments = [', 'TypeScript 语法错误'],
+    [scopesPath, 'export const OTHER = {} as const', '应声明 SCOPE_DEFINITIONS'],
+    [scopesPath, scopeSource + '\nconst broken = (', 'TypeScript 语法错误'],
+  ])('声明破损时不改写产物 %s', async (path, source, message) => {
+    await addFile(path, source)
+    await expect(syncRegistries({ rootDir })).rejects.toThrow(message)
+    await expect(read(domainsOutput)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })

@@ -8,9 +8,12 @@ import { RegistryValidationError, registrySourcePaths, syncRegistries } from './
 export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): Plugin {
   const rootDir = resolve(options?.rootDir ?? resolve(import.meta.dirname, '../../..'))
   const scopesPath = resolve(rootDir, registrySourcePaths.scopes)
-  const slicePaths = [registrySourcePaths.domains, registrySourcePaths.features].map((path) =>
-    resolve(rootDir, path),
-  )
+  const slicePaths = [
+    registrySourcePaths.domains,
+    registrySourcePaths.features,
+    registrySourcePaths.plugins,
+    registrySourcePaths.schema,
+  ].map((path) => resolve(rootDir, path))
   let logger: Logger | undefined
   let isServe = false
   let inFlight: Promise<void> | undefined
@@ -19,7 +22,8 @@ export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): 
   function isWatchedSource(filePath: string): boolean {
     const file = resolve(filePath)
     return (
-      file === scopesPath || slicePaths.some((dir) => file === dir || file.startsWith(dir + sep))
+      !file.endsWith('.gen.ts') &&
+      (file === scopesPath || slicePaths.some((dir) => file === dir || file.startsWith(dir + sep)))
     )
   }
 
@@ -98,7 +102,12 @@ export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): 
         const structureChanged =
           event === 'add' || event === 'unlink' || event === 'addDir' || event === 'unlinkDir'
         const isSlicePath = slicePaths.some((dir) => file === dir || file.startsWith(dir + sep))
-        if (file !== scopesPath && !(structureChanged && isSlicePath)) {
+        if (
+          file.endsWith('.gen.ts') ||
+          (file !== scopesPath &&
+            !(structureChanged && isSlicePath) &&
+            !(event === 'change' && isSlicePath && /(module|permissions|comments)\.ts$/.test(file)))
+        ) {
           return
         }
 
