@@ -2,7 +2,7 @@ import { scryptSync } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
-import { eq, getTableColumns, getTableName, isTable, sql } from 'drizzle-orm'
+import { eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
 import { getTableConfig, isPgEnum } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
@@ -82,11 +82,21 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
-      // 合并后才生成该迁移，此处在临时库中执行 Schema 声明的约束。
-      await db.execute(
-        sql`ALTER TABLE ${schema.importJobs} ADD CONSTRAINT ${sql.identifier(constraint!.name)} CHECK (${constraint!.value})`,
-      )
       await seedDatabase(db, { includeDemoData: true })
+      const schemaColumns = await pg.query<{
+        table_name: string
+        column_name: string
+        is_nullable: string
+      }>(`
+        SELECT table_name, column_name, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND ((table_name = 'user' AND column_name = 'username')
+            OR (table_name = 'export_jobs' AND column_name = 'scope_enforced'))
+      `)
+      expect(schemaColumns.rows).toEqual([
+        { table_name: 'user', column_name: 'username', is_nullable: 'NO' },
+      ])
       const insertJob = (etag: string | null, versionId: string | null) =>
         pg.query(
           `INSERT INTO import_jobs

@@ -1,21 +1,37 @@
 // 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
 
 import { aiComments } from './schema/ai.comments.ts'
+import { auditLogsComments } from './schema/audit-logs.comments.ts'
 import { authComments } from './schema/auth.comments.ts'
+import { departmentsComments } from './schema/departments.comments.ts'
+import { dictsComments } from './schema/dicts.comments.ts'
 import { enumComments } from './schema/enums.comments.ts'
+import { exportsComments } from './schema/exports.comments.ts'
+import { idempotencyComments } from './schema/idempotency.comments.ts'
+import { importsComments } from './schema/imports.comments.ts'
 import { noticesComments } from './schema/notices.comments.ts'
-import { opsComments } from './schema/ops.comments.ts'
-import { orgComments } from './schema/org.comments.ts'
-import { platformComments } from './schema/platform.comments.ts'
+import { notificationsComments } from './schema/notifications.comments.ts'
+import { paramsComments } from './schema/params.comments.ts'
+import { resourcesComments } from './schema/resources.comments.ts'
 import { rlsOptInComments } from './schema/rls-opt-in.comments.ts'
+import { rolesComments } from './schema/roles.comments.ts'
+import { webhooksComments } from './schema/webhooks.comments.ts'
 
 export const commentDescriptors = [
   ...aiComments,
+  ...auditLogsComments,
   ...authComments,
+  ...departmentsComments,
+  ...dictsComments,
   ...enumComments,
+  ...exportsComments,
+  ...idempotencyComments,
+  ...importsComments,
   ...noticesComments,
-  ...opsComments,
-  ...orgComments,
-  ...platformComments,
+  ...notificationsComments,
+  ...paramsComments,
+  ...resourcesComments,
   ...rlsOptInComments,
+  ...rolesComments,
+  ...webhooksComments,
 ] as const

@@ -1,0 +1,90 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b57b77cf-d393-4020-acd5-9fb9265d8444",
+  "prevIds": [
+    "dbe8d1a1-57e4-4769-bfb4-c27154420455"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "export_jobs",
+        "scope_enforced"
+      ],
+      "writes": [
+        "s|col|public.export_jobs.scope_enforced",
+        "n|col|public.export_jobs.scope_enforced",
+        "e|col|public.export_jobs.scope_enforced"
+      ],
+      "reads": [
+        "n|tbl|public.export_jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "user",
+        "username"
+      ],
+      "writes": [
+        "s|colprop|public.user.username.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.user.username"
+      ],
+      "sqlHash": "dc55206013524b08"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "import_jobs"
+      ],
+      "writes": [
+        "s|ck|public.import_jobs.import_jobs_source_identity_required",
+        "n|ck|public.import_jobs.import_jobs_source_identity_required",
+        "e|ck|public.import_jobs.import_jobs_source_identity_required",
+        "n|con|public.import_jobs.import_jobs_source_identity_required"
+      ],
+      "reads": [
+        "n|tbl|public.import_jobs",
+        "n|sch|public",
+        "n|col|public.import_jobs.source_etag",
+        "n|col|public.import_jobs.source_version_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "import_jobs",
+        "name": "import_jobs_source_identity_required",
+        "value": "COALESCE(NULLIF(\"source_etag\", ''), NULLIF(\"source_version_id\", '')) IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"export_jobs\",\"scope_enforced\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"user\",\"username\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}
