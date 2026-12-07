@@ -6,7 +6,7 @@ import {
   type AiJson,
 } from '#shared/ai-capability-types'
 import { redactAiFieldsWithStats } from '#shared/ai-snapshot-projection'
-import { DashboardOverviewInputSchema } from '@verluma/contract'
+import { DashboardOverviewInputSchema, PermissionSchema, isPermission } from '@verluma/contract'
 
 import {
   AI_ORG_METRICS,
@@ -22,7 +22,11 @@ import {
 } from './service.ts'
 
 const dashboardAccess = { personal: 'ai:use', audit: 'audit:read', ops: 'ops:read' } as const
-const dashboardScopes = ['personal', 'audit', 'ops'] as const
+const dashboardScopes = [
+  'personal',
+  'audit',
+  ...(isPermission('ops:read') ? ['ops' as const] : []),
+] as const
 const metricRange = AiOrgMetricRangeSchema.optional()
 
 function projectMetricItem(item: AiJson): AiJson {
@@ -45,9 +49,11 @@ export function createAiCapabilities(): AiCapabilityContribution {
           scope: z.enum(dashboardScopes).default('personal').describe('统计范围'),
           range: DashboardOverviewInputSchema.shape.range,
         },
-        required: ({ scope }) => dashboardAccess[scope],
+        required: ({ scope }) => PermissionSchema.parse(dashboardAccess[scope]),
         inputSchema(allowed, baseSchema) {
-          const scopes = dashboardScopes.filter((scope) => allowed.has(dashboardAccess[scope]))
+          const scopes = dashboardScopes.filter((scope) =>
+            allowed.has(PermissionSchema.parse(dashboardAccess[scope])),
+          )
           if (scopes.length === 0) {
             return null
           }

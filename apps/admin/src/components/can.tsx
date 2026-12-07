@@ -3,7 +3,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { type ReactNode } from 'react'
 
-import { type Permission } from '@verluma/contract/permissions'
+import { isPermission, type Permission } from '@verluma/contract/permissions'
 
 export interface AuthzSubject {
   readonly isSuperAdmin?: boolean
@@ -47,6 +47,10 @@ export function evaluateUserPermission(
   return mode === 'all'
     ? required.every((perm) => user.permissions.includes(perm))
     : required.some((perm) => user.permissions.includes(perm))
+}
+
+export function canUseOptionalAction(user: AuthzSubject | null, action: string) {
+  return isPermission(action) && evaluateUserPermission(user, action)
 }
 
 /**

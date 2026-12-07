@@ -95,12 +95,10 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   let harness: PgliteTestHarness
   let rdImportManagerId = ''
   let rdImportManagerActor: AuthenticatedUser
-  // #region template:import-export
   const identitiesBeforeDelete = new Map<
     string,
     { email: string | null; username: string | null }
   >()
-  // #endregion template:import-export
   const storageLayer = storageLayerStub()
 
   beforeAll(async () => {
@@ -108,7 +106,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const pgDb = drizzle({ client: harness.pg })
     await seedDatabase(pgDb)
 
-    // #region template:import-export
     // 预置研发部导入主管（DEPT_AND_CHILDREN 仅可见 RD）与一个绑定 OPS 的越权 CUSTOM 角色，
     // 供「同部门低权隔离」与「非超管越权授予自定义部门」两组闭环断言复用
     const managerRoleId = randomUUID()
@@ -180,7 +177,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         },
       ],
     }
-    // #endregion template:import-export
   })
 
   afterAll(async () => {
@@ -219,7 +215,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
   }
 
-  // #region template:import-export
   function buildImportCsv(rows: readonly string[]): string {
     return [USER_IMPORT_HEADERS.join(','), ...rows].join('\n')
   }
@@ -299,7 +294,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     })
     return { headers: [...parsed.headers], rows: parsed.rows.map((row) => [...row]) }
   }
-  // #endregion template:import-export
 
   it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料与软删释放', async () => {
     const pgDb = drizzle({ client: harness.pg })
@@ -453,12 +447,10 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       .set({ leaderUserId: created.id })
       .where(eq(departments.id, DEPT_OPS_ID))
 
-    // #region template:import-export
     identitiesBeforeDelete.set(created.id, {
       email: updatedProfile.email,
       username: created.username,
     })
-    // #endregion template:import-export
     await runWithLayer(removeUser(created.id))
 
     const [deletedUser] = await pgDb.select().from(users).where(eq(users.id, created.id))
@@ -500,10 +492,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
     expect(batchStatusRes.updatedCount).toBe(2)
 
-    // #region template:import-export
     identitiesBeforeDelete.set(u1.id, u1)
     identitiesBeforeDelete.set(u2.id, u2)
-    // #endregion template:import-export
     const batchRemoveRes = await runWithLayer(batchRemoveUsers({ ids: [u1.id, u2.id] }))
     expect(batchRemoveRes.deletedCount).toBe(2)
   })
@@ -692,7 +682,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(remainingRecentLogin).toHaveLength(1)
   })
 
-  // #region template:import-export
   it('Excel (.xlsx) 导出与对称异步导入闭环：模板下载、部分成功/部分失败、错误报告下载', async () => {
     const pgDb = drizzle({ client: harness.pg })
 
@@ -938,7 +927,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(failedRow?.[3]).toBe('')
     expect(failedRow?.at(-1)).toContain('禁止授予超出当前账号可见范围的自定义部门')
   })
-  // #endregion template:import-export
 
   it('登录日志半开区间 [startAt, endAt)：结束边界排除、起始边界包含', async () => {
     const pgDb = drizzle({ client: harness.pg })

@@ -34,6 +34,7 @@ it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () =
   for (const invalid of [root, join(root, 'nested-template')]) {
     expect(() => create('--out', invalid)).toThrow(/输出目录必须位于模板仓库之外/)
   }
+  expect(() => create('--out', preview, '--without', 'unknown')).toThrow(/未知的可选模块/)
   const occupied = join(workspace, 'occupied')
   await mkdir(occupied)
   await writeFile(join(occupied, 'keep'), '用户文件')
@@ -41,7 +42,7 @@ it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () =
   expect(await readFile(join(occupied, 'keep'), 'utf8')).toBe('用户文件')
 })
 
-it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校验和构建', async (preset) => {
+it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生成并校验', async (preset) => {
   const cwd = join(workspace, preset)
   await mkdir(cwd)
   create('--out', cwd, '--preset', preset)
@@ -62,6 +63,8 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
     '.github/workflows/ci.yml',
     '.vite-hooks/pre-commit',
     'apps/api/vite.config.ts',
+    '.gitleaksignore',
+    'apps/admin/project.inlang/cache/plugins/xf4mth017lm1',
     'vite.config.ts',
   ]) {
     expect(existsSync(join(cwd, asset))).toBe(true)
@@ -86,6 +89,9 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
   for (const policy of ['baseline.cedar', 'templates.cedar']) {
     expect(existsSync(join(cwd, 'apps/api/dist/policies', policy))).toBe(true)
   }
+  expect(await readFile(join(cwd, 'pnpm-lock.yaml'), 'utf8')).toEqual(
+    await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'),
+  )
   const probe = `
     import {adminContract, ACTIONS} from './libs/contract/src/index.ts'
     import {createAppHatchetTasks} from './apps/api/src/composition/tasks.ts'
@@ -108,7 +114,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
     full.permissions.filter((name) => !slim || !/^(import|export):/.test(name)),
   )
   expect(retained.tasks).toEqual(
-    full.tasks.filter((name) => !slim || !/^system\.(import|export)\./.test(name)),
+    full.tasks.filter((name) => !slim || !/^system\.(imports?|exports?)\./.test(name)),
   )
   for (const name of ['imports', 'exports']) {
     expect(existsSync(join(cwd, 'apps/api/src/features', name))).toBe(!slim)
@@ -119,6 +125,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、校
       stdio: 'inherit',
     })
     for (const command of [
+      'pnpm gen:check',
       'pnpm typecheck',
       'pnpm --filter @verluma/authz authz:validate',
       'pnpm exec vp test run template-probe',

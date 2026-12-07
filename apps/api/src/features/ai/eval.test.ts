@@ -26,9 +26,10 @@ import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, hatchetLayerStub, redisLayerStub } from '#testing/stubs/index'
-import { insertTestUsersAsync, setTestDepartmentAsync } from '#testing/user-membership'
+import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   AiActionableToolErrorSchema,
   AiPageReadRequestSchema,

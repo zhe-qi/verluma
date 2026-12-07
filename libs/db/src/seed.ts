@@ -4,14 +4,14 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 import { and, eq, inArray, isNull, like, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
-import { type PgAsyncDatabase, type PgQueryResultHKT } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 
-import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
+import { ALL_PERMISSIONS, isPermission } from '@verluma/contract/permissions'
 
 import * as schema from './schema/index.ts'
 import { departmentSeeds, seedDemoShowcaseData } from './seed-demo.ts'
+import type { SeedDb } from './seed-types.ts'
 
 export { DEMO_SEED_IDS, seedDemoShowcaseData } from './seed-demo.ts'
 
@@ -36,11 +36,6 @@ export const SEED_IDS = {
   dictUserStatus: '0195b4e2-0000-7000-8000-000000000301',
   dictDataScope: '0195b4e2-0000-7000-8000-000000000302',
 } as const
-
-type SeedDb<TRelations extends AnyRelations = EmptyRelations> = PgAsyncDatabase<
-  PgQueryResultHKT,
-  TRelations
->
 
 /** 与 Better Auth `@better-auth/utils/password` 保持一致的异步 scrypt 哈希参数 */
 const SCRYPT_PARAMS = {
@@ -237,7 +232,7 @@ async function seedRoles<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
           'resource:write',
           'notice:read',
           'ai:use',
-        ],
+        ].filter(isPermission),
         isSystem: true,
         status: 'active',
       },

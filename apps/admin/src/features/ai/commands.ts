@@ -1,13 +1,13 @@
 import { evaluateUserPermission, type AuthzSubject } from '@/components/can'
 import { m } from '@/paraglide/messages.js'
 
-import type { Permission } from '@verluma/contract/permissions'
+import { isPermission } from '@verluma/contract/permissions'
 
 type Command = {
   readonly id: string
   readonly pathname: string
   readonly label: () => string
-  readonly permission: Permission | readonly Permission[]
+  readonly permission: string | readonly string[]
   readonly mode: 'submit' | 'prefill'
   readonly text?: () => string
   readonly followUp?: () => string
@@ -120,6 +120,11 @@ export function getAiCommands(user: AuthzSubject | null, pathname: string) {
     return []
   }
   return commands
-    .filter(({ permission }) => evaluateUserPermission(user, permission, 'all'))
+    .filter(({ permission }) => {
+      const required = typeof permission === 'string' ? [permission] : permission
+      return required.every(
+        (action) => isPermission(action) && evaluateUserPermission(user, action),
+      )
+    })
     .toSorted((a, b) => Number(b.pathname === pathname) - Number(a.pathname === pathname))
 }

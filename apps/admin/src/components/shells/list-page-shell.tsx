@@ -1,4 +1,4 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction } from '@/components/can'
 import { Main } from '@/components/layout/main'
 import { ListTableDisplayControl } from '@/components/shells/list-table-display'
 import {
@@ -373,7 +373,7 @@ export function ListPageShell({
   const tableAssistantId = useId()
   const tableAssistantHost = useRef<HTMLDivElement>(null)
   const canShowTableAssistant =
-    Boolean(tableDisplay) && showTableAi && evaluateUserPermission(user, 'ai:use')
+    Boolean(tableDisplay) && showTableAi && canUseOptionalAction(user, 'ai:use')
   const isTableAssistantOpen = useAiAssistantStore(
     (state) => state.tableTarget?.element.id === tableAssistantId,
   )

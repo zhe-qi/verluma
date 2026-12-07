@@ -24,7 +24,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch } from '@/features/ai/use-ai-list-search'
+import { useAiListSearch } from '@/config/ai.gen'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'

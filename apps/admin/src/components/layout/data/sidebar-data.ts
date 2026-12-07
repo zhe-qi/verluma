@@ -20,7 +20,13 @@ import {
   Webhook,
 } from 'lucide-react'
 
-import { type SidebarData } from '../types'
+import { isPermission } from '@verluma/contract/permissions'
+
+import { type NavLink, type SidebarData } from '../types'
+
+function optionalItem(permission: string, item: Omit<NavLink, 'permission'>): NavLink[] {
+  return isPermission(permission) ? [{ ...item, permission }] : []
+}
 
 export const sidebarData: SidebarData = {
   user: {
@@ -59,12 +65,11 @@ export const sidebarData: SidebarData = {
           icon: Shield,
           permission: 'role:read',
         },
-        {
+        ...optionalItem('department:read', {
           title: m.nav_departments(),
           url: '/system/departments',
           icon: Building2,
-          permission: 'department:read',
-        },
+        }),
       ],
     },
     {
@@ -96,12 +101,11 @@ export const sidebarData: SidebarData = {
           icon: MonitorSmartphone,
           permission: 'session:read',
         },
-        {
+        ...optionalItem('export:read', {
           title: m.nav_exports(),
           url: '/system/exports',
           icon: Download,
-          permission: 'export:read',
-        },
+        }),
         {
           title: m.nav_notices(),
           url: '/system/notices',
@@ -121,12 +125,11 @@ export const sidebarData: SidebarData = {
           icon: FileCheck,
           permission: 'audit:read',
         },
-        {
+        ...optionalItem('ai:audit:read', {
           title: m.nav_ai_audit(),
           url: '/audit/ai',
           icon: Sparkles,
-          permission: 'ai:audit:read',
-        },
+        }),
       ],
     },
     {
@@ -134,18 +137,16 @@ export const sidebarData: SidebarData = {
       title: m.nav_group_operations(),
       icon: Activity,
       items: [
-        {
+        ...optionalItem('ops:read', {
           title: m.nav_ops_monitor(),
           url: '/system/ops-monitor',
           icon: Activity,
-          permission: 'ops:read',
-        },
-        {
+        }),
+        ...optionalItem('ops:read', {
           title: m.nav_webhooks(),
           url: '/system/webhooks',
           icon: Webhook,
-          permission: 'ops:read',
-        },
+        }),
       ],
     },
     {

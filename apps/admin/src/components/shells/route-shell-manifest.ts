@@ -1,15 +1,13 @@
+import {
+  installed as departmentsInstalled,
+  shells as departmentsShells,
+} from '@/config/departments.gen'
+import { exportShell, batchImportActions } from '@/config/exports.gen'
+import { shells as opsShells } from '@/config/ops.gen'
 import { type AuthenticatedRouteId } from '@/lib/route-chunks'
 import { type ListTableView } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
-import {
-  FileDown,
-  FileSpreadsheet,
-  type LucideIcon,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  Upload,
-} from 'lucide-react'
+import { type LucideIcon, Plus, RefreshCw, Upload } from 'lucide-react'
 
 import { type Permission } from '@verluma/contract/permissions'
 
@@ -71,106 +69,6 @@ const AUDIT_TABS: readonly RouteShellSegmentedTab[] = [
   { value: 'login', label: m.audit_logs_tab_login },
 ]
 
-const EXPORT_CENTER_TABS: readonly RouteShellSegmentedTab[] = [
-  { value: 'exports', label: m.exports_tab_exports },
-  { value: 'imports', label: m.exports_tab_imports, permission: 'import:read' },
-]
-
-const EXPORTS_TAB_SHELL: ListRouteShellConfig = {
-  tableView: 'exports',
-  segmented: {
-    ariaLabel: m.exports_tablist_label,
-    style: 'regular',
-    activeValue: 'exports',
-    tabs: EXPORT_CENTER_TABS,
-  },
-  selects: [
-    { key: 'jobType', allLabel: m.exports_all_job_types },
-    { key: 'status', allLabel: m.exports_all_statuses },
-  ],
-  actions: [
-    {
-      key: 'create',
-      label: m.exports_create,
-      icon: FileSpreadsheet,
-      iconClassName: 'size-4',
-      permission: 'export:create',
-    },
-    {
-      key: 'refresh',
-      icon: RefreshCw,
-      iconClassName: 'size-4',
-      variant: 'outline',
-    },
-  ],
-  columns: [
-    { id: 'jobType', label: m.exports_col_job_type, className: 'min-w-24' },
-    { id: 'format', label: m.exports_col_format, className: 'w-24 text-center' },
-    { id: 'status', label: m.exports_col_status, className: 'w-24 text-center' },
-    { id: 'rowCount', label: m.exports_col_row_count, className: 'w-32 text-end' },
-    { id: 'createdAt', label: m.exports_col_created_at, className: 'w-[168px] text-center' },
-    { id: 'completedAt', label: m.exports_col_completed_at, className: 'w-[168px] text-center' },
-    { id: 'actions', label: m.exports_col_actions, className: 'w-0 text-end' },
-  ],
-  hasPagination: true,
-}
-
-const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
-  tableView: 'imports',
-  segmented: {
-    ariaLabel: m.exports_tablist_label,
-    style: 'regular',
-    activeValue: 'imports',
-    tabs: EXPORT_CENTER_TABS,
-  },
-  selects: [
-    { key: 'jobType', allLabel: m.imports_all_job_types },
-    { key: 'status', allLabel: m.imports_all_statuses },
-  ],
-  actions: [
-    {
-      key: 'download-xlsx',
-      label: m.imports_download_xlsx,
-      icon: FileDown,
-      iconClassName: 'size-4',
-      variant: 'outline',
-      permission: 'import:create',
-    },
-    {
-      key: 'download-csv',
-      label: m.imports_download_csv,
-      icon: FileDown,
-      iconClassName: 'size-4',
-      variant: 'outline',
-      permission: 'import:create',
-    },
-    {
-      key: 'create',
-      label: m.imports_create,
-      icon: Upload,
-      iconClassName: 'size-4',
-      permission: 'import:create',
-    },
-    {
-      key: 'refresh',
-      icon: RefreshCw,
-      iconClassName: 'size-4',
-      variant: 'outline',
-    },
-  ],
-  columns: [
-    { id: 'jobType', label: m.imports_col_job_type, className: 'w-40' },
-    { id: 'originalFilename', label: m.imports_col_filename, className: 'min-w-48' },
-    { id: 'status', label: m.imports_col_status, className: 'w-28 text-center' },
-    { id: 'stats', label: m.imports_col_stats, className: 'w-48 text-end' },
-    { id: 'errorMessage', label: m.imports_col_error, className: 'w-64' },
-    { id: 'createdAt', label: m.imports_col_created_at, className: 'w-[168px] text-center' },
-    { id: 'completedAt', label: m.imports_col_completed_at, className: 'w-[168px] text-center' },
-    { id: 'actions', label: m.imports_col_actions, className: 'w-0 text-end' },
-  ],
-  hasPagination: true,
-}
-
 /**
  * 列表页静态外壳配置：与真实页面的工具栏、筛选、权限按钮、表头列宽和分页开关对齐，
  * 在页面 JS chunk 尚未就绪时直接绘制真实表格页面壳子，避免灰块骨架与高度跳变。
@@ -181,19 +79,9 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     responsiveToolbar: true,
     search: { placeholder: m.users_search_placeholder },
     selects: [{ key: 'status', allLabel: m.users_all_status }],
-    hasFilterPanel: true,
+    hasFilterPanel: departmentsInstalled,
     actions: [
-      // #region template:import-export
-      {
-        key: 'batch-import',
-        label: m.users_batch_import,
-        icon: Upload,
-        iconClassName: 'size-4',
-        variant: 'outline',
-        permission: 'import:create',
-        canOverflow: true,
-      },
-      // #endregion template:import-export
+      ...batchImportActions,
       {
         key: 'create',
         label: m.users_create,
@@ -211,7 +99,9 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
         permission: 'user:write',
       },
       { id: 'name', label: m.users_col_identity, className: 'min-w-56' },
-      { id: 'departmentName', label: m.users_department_label, className: 'w-40' },
+      ...(departmentsInstalled
+        ? [{ id: 'departmentName', label: m.users_department_label, className: 'w-40' }]
+        : []),
       { id: 'roleCodes', label: m.users_col_roles, className: 'w-44 text-center' },
       { id: 'status', label: m.users_col_status, className: 'w-24 text-center' },
       { id: 'createdAt', label: m.users_col_created, className: 'w-[168px] text-center' },
@@ -243,28 +133,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     hasPagination: true,
   },
 
-  '/_authenticated/system/departments': {
-    tableView: 'departments',
-    search: { placeholder: m.departments_search_placeholder },
-    actions: [
-      {
-        key: 'create',
-        label: m.departments_create,
-        icon: Plus,
-        iconClassName: 'size-4',
-        permission: 'department:write',
-      },
-    ],
-    columns: [
-      { id: 'name', label: m.departments_col_name, className: 'min-w-56' },
-      { id: 'code', label: m.departments_col_code, className: 'w-48' },
-      { id: 'sortOrder', label: m.departments_col_sort, className: 'w-20 text-end' },
-      { id: 'status', label: m.departments_col_status, className: 'w-24 text-center' },
-      { id: 'leaderUserName', label: m.departments_col_leader, className: 'w-40' },
-      { id: 'actions', label: m.departments_col_actions, className: 'w-0 text-end' },
-    ],
-    hasPagination: false,
-  },
+  ...departmentsShells,
 
   '/_authenticated/system/dicts': {
     tableView: 'dicts',
@@ -374,8 +243,6 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     hasPagination: true,
   },
 
-  '/_authenticated/system/exports': EXPORTS_TAB_SHELL,
-
   '/_authenticated/system/notices': {
     tableView: 'notices',
     search: { placeholder: m.notices_search_placeholder },
@@ -404,40 +271,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     hasPagination: true,
   },
 
-  '/_authenticated/system/webhooks': {
-    tableView: 'webhooks',
-    search: { placeholder: m.webhooks_search_placeholder, className: 'sm:w-96' },
-    selects: [
-      { key: 'status', allLabel: m.webhooks_all_statuses },
-      { key: 'provider', allLabel: m.webhooks_all_providers },
-    ],
-    actions: [
-      {
-        key: 'refresh',
-        label: m.webhooks_refresh,
-        icon: RefreshCw,
-        variant: 'outline',
-      },
-      {
-        key: 'reconcile',
-        label: m.webhooks_reconcile,
-        icon: ShieldCheck,
-        permission: 'ops:write',
-      },
-    ],
-    columns: [
-      { id: 'provider', label: m.webhooks_col_provider, className: 'w-28 text-center' },
-      { id: 'merchantAccount', label: m.webhooks_col_merchant, className: 'w-44' },
-      { id: 'eventId', label: m.webhooks_col_event_id, className: 'w-56' },
-      { id: 'status', label: m.webhooks_col_status, className: 'w-24 text-center' },
-      { id: 'attempts', label: m.webhooks_col_attempts, className: 'w-24 text-end' },
-      { id: 'lastError', label: m.webhooks_col_last_error, className: 'w-64' },
-      { id: 'receivedAt', label: m.webhooks_col_received_at, className: 'w-[168px] text-center' },
-      { id: 'processedAt', label: m.webhooks_col_processed_at, className: 'w-[168px] text-center' },
-      { id: 'actions', label: m.webhooks_col_actions, className: 'w-0 text-end' },
-    ],
-    hasPagination: true,
-  },
+  ...opsShells,
 
   '/_authenticated/example': {
     tableView: 'example',
@@ -472,14 +306,7 @@ export function resolveListRouteShell(
   canReadImports: boolean,
 ): ListRouteShellConfig | undefined {
   if (routeId === '/_authenticated/system/exports') {
-    const queryIndex = href.indexOf('?')
-    if (queryIndex !== -1 && canReadImports) {
-      const tab = new URLSearchParams(href.slice(queryIndex + 1)).get('tab')
-      if (tab === 'imports') {
-        return IMPORTS_TAB_SHELL
-      }
-    }
-    return EXPORTS_TAB_SHELL
+    return exportShell(href, canReadImports)
   }
   return LIST_ROUTE_SHELLS[routeId as AuthenticatedRouteId]
 }

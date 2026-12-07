@@ -25,6 +25,13 @@ const outputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
+  'apps/admin/src/config/ai.gen.ts',
+  'apps/admin/src/config/departments.gen.ts',
+  'apps/admin/src/config/exports.gen.ts',
+  'apps/admin/src/config/ops.gen.ts',
+  'libs/contract/src/extensions/dashboard-ops.gen.ts',
+  'apps/api/src/composition/dashboard-ops.gen.ts',
+  'libs/contract/src/extensions/export-audit.gen.ts',
 ]
 const scopeSource = [
   'export const SCOPE_DEFINITIONS = {',

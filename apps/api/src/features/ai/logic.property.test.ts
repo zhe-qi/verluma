@@ -5,7 +5,13 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { allowedOrgMetrics } from '#features/dashboard/logic'
 import { createAiCapabilityRegistry, projectModelFields } from '#shared/ai-capabilities'
-import { encodeCursor, type AiScopeSnapshot, type Permission } from '@verluma/contract'
+import {
+  adminContract,
+  isPermission,
+  encodeCursor,
+  type AiScopeSnapshot,
+  type Permission,
+} from '@verluma/contract'
 
 import {
   AI_SYSTEM_PROMPT,
@@ -30,6 +36,7 @@ import {
   makeAiUserContext,
   parseMessageCursor,
 } from './logic.ts'
+import { digestAiModelProjection } from './service.ts'
 
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
 
@@ -58,6 +65,9 @@ describe('AI 会话消息纯逻辑', () => {
           canonicalProjection(z.json().parse(reordered)),
         )
       }),
+    )
+    expect(digestAiModelProjection({ first: 1, second: 2 })).toEqual(
+      digestAiModelProjection({ second: 2, first: 1 }),
     )
     expect(canonicalProjection([1, 2])).not.toBe(canonicalProjection([2, 1]))
   })
@@ -351,7 +361,10 @@ describe('AI 数据投影与上下文', () => {
     fc.assert(
       fc.property(json, fc.array(key), (child, extraKeys) => {
         const fields = new Set(['secret', 'username', ...extraKeys])
-        const value = { rows: [child, { secret: { username: '已随父字段裁剪' } }], username: child }
+        const value = {
+          rows: [child, { secret: { username: '已随父字段裁剪' } }],
+          username: child,
+        }
         let expectedHits = 0
         let root = true
         const expected = JSON.stringify(value, function (this: unknown, key, item: unknown) {
@@ -519,7 +532,10 @@ describe('AI 数据投影与上下文', () => {
     ]) {
       expect(messageExecutionIds({ ...baseMessage, parts: [part] })).toEqual([])
     }
-    const incompleteToolPart = { ...baseMessage, parts: [{ type: 'tool-queryUsers', executionId }] }
+    const incompleteToolPart = {
+      ...baseMessage,
+      parts: [{ type: 'tool-queryUsers', executionId }],
+    }
     expect(messageExecutionIds(incompleteToolPart)).toEqual([])
     expect(replayMessage(incompleteToolPart, new Map())).toMatchObject({
       content: { visibility: 'hidden', notice: '历史业务数据已隐藏' },
@@ -563,23 +579,26 @@ describe('AI 数据投影与上下文', () => {
   })
 
   it('指标与导出任务需要各自完整的复合读权限', () => {
-    const permissions: Permission[] = ['user:read', 'department:read', 'role:read', 'audit:read']
+    const permissions = ['user:read', 'department:read', 'role:read', 'audit:read'].filter(
+      isPermission,
+    )
     fc.assert(
       fc.property(fc.subarray(permissions), (grants) => {
         const allowed = new Set(grants)
         const metrics = allowedOrgMetrics(allowed)
+        const granted: readonly string[] = grants
         expect(metrics.includes('users_by_status')).toBe(allowed.has('user:read'))
         expect(metrics.includes('users_by_role')).toBe(
           allowed.has('user:read') && allowed.has('role:read'),
         )
         expect(metrics.includes('users_by_department')).toBe(
-          allowed.has('user:read') && allowed.has('department:read'),
+          allowed.has('user:read') && granted.includes('department:read'),
         )
         expect(metrics.includes('audit_by_action')).toBe(allowed.has('audit:read'))
       }),
     )
     expect(registry.writeToolReadPermissions('createExportJob', { jobType: 'audit_logs' })).toEqual(
-      ['export:read', 'audit:read'],
+      Object.hasOwn(adminContract, 'exports') ? ['export:read', 'audit:read'] : [],
     )
     expect(registry.writeToolReadPermissions('setUserStatus')).toEqual(['user:read'])
   })

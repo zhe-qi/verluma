@@ -1,4 +1,4 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -114,7 +114,7 @@ export function DashboardSkeleton({
 export function DashboardRouteFallback() {
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadAudit = evaluateUserPermission(currentUser, 'audit:read')
-  const canReadOps = evaluateUserPermission(currentUser, 'ops:read')
+  const canReadOps = canUseOptionalAction(currentUser, 'ops:read')
 
   return (
     <DashboardShell>

@@ -1,4 +1,4 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { RichTextEditor } from '@/components/rich-text/rich-text-editor'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -84,7 +85,7 @@ interface NoticeFormDialogProps {
 export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialogProps) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canReadDepartments = evaluateUserPermission(currentUser, 'department:read')
+  const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const canReadRoles = evaluateUserPermission(currentUser, 'role:read')
   const isEditing = notice !== null
   const [departmentSearch, setDepartmentSearch] = useState('')
@@ -128,16 +129,10 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
     }
   }, [open, notice, form])
 
-  const departmentQuery = useQuery({
-    ...orpc.departments.list.queryOptions({
-      input: {
-        status: 'active',
-        keyword: debouncedDepartmentSearch || undefined,
-      },
-    }),
-    enabled: open && targetScope === 'departments' && canReadDepartments,
-    placeholderData: keepPreviousData,
-  })
+  const departmentQuery = useDepartmentOptions(
+    debouncedDepartmentSearch || undefined,
+    open && targetScope === 'departments' && canReadDepartments,
+  )
 
   const roleQuery = useQuery({
     ...orpc.roles.list.queryOptions({
@@ -281,10 +276,12 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
                     <Combobox
                       value={field.state.value}
                       onValueChange={field.handleChange}
-                      options={getNoticeTargetScopeOptions().map((option) => ({
-                        value: option.value,
-                        label: option.label,
-                      }))}
+                      options={getNoticeTargetScopeOptions()
+                        .filter(({ value }) => departmentsInstalled || value !== 'departments')
+                        .map((option) => ({
+                          value: option.value,
+                          label: option.label,
+                        }))}
                       className="w-full"
                       aria-label={m.notices_form_scope_label()}
                     />
@@ -332,7 +329,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
             )}
           />
 
-          {targetScope === 'departments' && (
+          {departmentsInstalled && targetScope === 'departments' && (
             <FormField
               form={form}
               name="targetDepartmentIds"

@@ -34,9 +34,9 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
    - PATCH 白名单单点声明 `*_PATCH_FIELDS`，契约 `.refine(hasProvidedField)` 与 repo 共用。
    - 路由 `.errors()` 只挂该路由实际会抛的错误码。
    - 权限字段：涉及权限点数组一律用 `PermissionSchema`（禁止退化为 `z.array(z.string())` 或 `NonEmptyStringSchema`）；DB 表对应列只加类型 `.$type<Permission[]>()`。
-2. **权限点**：`libs/contract/src/permissions.ts` 的 `ACTIONS` 增加 `<resource>:<action>`，再跑 `pnpm --filter @verluma/authz authz:validate`。
+2. **权限点**：在领域的 `permissions.ts` 登记 `<resource>:<action>`，再跑 `pnpm --filter @verluma/authz authz:validate`。
 3. **数据库**：按 `safe-db-migration` Skill 新增表，先 `drizzle-kit generate`，不要 `push`。
-4. **logic.ts**：纯函数核心（禁 `effect` / `#infra/*` / `@verluma/db*` / `node:*`）。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, ['createdAt', ...])`（零校验开销白名单投影）；仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口），严禁 `{ ...row }` 展开透传（已由 `verluma/prefer-row-mapper` 机械拦截）。
+4. **logic.ts**：纯函数核心（禁 `effect` / `#infra/*` / `@verluma/db*` / `node:*`）。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, ['createdAt', ...])`（零校验开销白名单投影）；仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口），严禁 `{ ...row }` 展开透传。
    - 枚举与状态字面量：禁止手写与 `@verluma/contract/enums` 或 `@verluma/db` 枚举重合的字符串字面量联合类型，必须直接导入对应枚举类型（DB-only 枚举从 `pgEnum.enumValues` 导出 TS union）。
    - 端口类型派生：禁止手抄与契约 DTO 大面积重叠的 `interface`——复杂/JOIN 行端口统一基于 `WithInstant<Omit<Dto, ...>, ...>` 派生（参考 `dicts/logic.ts` / `users/logic.ts`），子集参数用 `Pick`，适配器包装优先 `Parameters<>`/`ReturnType<>`。
    - 壳层拼装字段：当读模型仅需额外拼装 1~3 个联表/壳层字段（如 `dictCode`、`departmentName`、`isCurrent`）时，同样优先用 `createRowMapper(XxxSchema.omit({ ... }), [...])` 投影本体字段，再用 `Parameters<typeof mapBase>[0]` 派生入站端口——严禁因多 1 个拼装字段就整段手抄其余字段；纯判定函数的局部实体入参优先 `Pick<Dto, ...>`（参考 `dicts/logic.ts` 的 `toDictItem`、`users/logic.ts` 的 `toAdminUser`、`sessions/logic.ts` 的 `toOnlineSession`）。
@@ -62,3 +62,10 @@ pnpm --filter @verluma/authz authz:validate
 - 新增 `logic.ts` 后补 property test，并确认 `pnpm mutation` 能覆盖到该文件。
 - 修复重复读写时，在对应行为用例中核对结果和查询次数上限。涉及批量操作时验证查询次数随数据量的变化，涉及缓存时验证实际失效的对象。示例见[查询成本回归](../../../docs/ai-workflow.md#查询成本回归)。
 - 不要新增 npm 依赖；需要时先问用户。
+
+## 可选模块接线
+
+切片在 `module.ts` 导出满足 `ModuleManifest` 的 `moduleManifest`，声明 `id`、可选 `deps` 及 `contributes`。
+扩展类型见 `apps/api/src/shared/module-manifest.ts`。运行 `pnpm gen` 后，运行时只装配依赖齐备的模块。
+领域权限在契约侧 `domains/<domain>/permissions.ts` 声明，随后运行 `authz:sync`。
+部门归属与可见范围由部门模块的 `scopeStrategy` 提供。测试替身从 `#testing/stubs/index` 导入。

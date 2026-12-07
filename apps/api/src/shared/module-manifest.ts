@@ -63,12 +63,10 @@ export interface ScopeStrategy {
   readonly setRoleDepartments: (roleId: string, ids: readonly string[]) => DbRead<void>
   readonly setUserDepartment: (id: string, departmentId: string | null) => DbRead<void>
   readonly removeUsers: (ids: readonly string[]) => DbRead<void>
-  readonly resolveDepartmentName: (
+  readonly findVisibleDepartmentCandidates: (
     keyword: string,
   ) => Effect.Effect<
-    | { kind: 'resolved'; department: { id: string } }
-    | { kind: 'not_found' }
-    | { kind: 'ambiguous'; candidates: { id: string; label: string; code?: string }[] },
+    { id: string; code: string; name: string }[],
     AppError,
     DbService | CurrentActor | AuthzService
   >

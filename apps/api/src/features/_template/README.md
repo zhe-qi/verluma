@@ -8,7 +8,7 @@ features/<domain>/
 ├─ repo.ts       # Drizzle 查询与条件原子 SQL（只依赖 DbService；严禁跨 feature 导入）
 ├─ service.ts    # Effect.fn("name") 线性编排 + Guard Clauses + 行级数据范围 + AuditService（禁 drizzle / schema；需要主体时 yield* CurrentActor）
 ├─ router.ts     # 极薄绑定 @orpc/effect handlerGen；admin/client 挂 requireAuthMiddleware 注入 CurrentActor
-├─ index.ts      # 唯一对外出口（export * from './router.ts' / './service.ts'）
+├─ module.ts     # 可选：声明模块依赖及对运行时的贡献
 └─ *.test.ts     # 纯核心同步单测 + @effect/vitest + PGlite 非特权快照 + fastify.inject
 ```
 
@@ -40,8 +40,15 @@ features/<domain>/
 4. **状态跃迁与原子写**：
    - 金额/库存/状态跃迁一律走条件原子 `UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`，0 行返回 `409`；状态字符串从 `logic.ts` 的 `*_TRANSITIONS` 表推导，禁止在 SQL 与 409 两处各写一份。
 5. **编排、事务与审计**：
-   - 新写 `service.ts` 统一优先使用 `Effect.fn("domain.action")`（保留清晰 span 追踪名，减少样板）；DTO 映射（含 `Temporal` → ISO 字符串）一律放 `logic.ts`。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, [...])`（零校验开销白名单投影），仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口）；严禁 `{ ...row }` 展开透传（已由 `verluma/prefer-row-mapper` 机械拦截）。
+   - 新写 `service.ts` 统一优先使用 `Effect.fn("domain.action")`（保留清晰 span 追踪名，减少样板）；DTO 映射（含 `Temporal` → ISO 字符串）一律放 `logic.ts`。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, [...])`（零校验开销白名单投影），仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口）；严禁 `{ ...row }` 展开透传。
    - 写审计是两处协作：契约 `admin.ts` 用 `#core/audit` 的 `audited(procedure, options?)` 声明该路由允许产生的审计事件（`Singular` 仅适用于规则复数，多表/不规则复数主资源显式传 `resource`，已发布路由重命名时传 `action` 固定旧动作名）；`service.ts` 负责在与写操作相同的事务内调用 `audit.record(resource, { action, resourceId, beforeSnapshot, afterSnapshot })`（例如 `audit.record('user', { action: 'user:assign-roles', ... })`），涉及关联对象时在快照中记录关联 ID。对一致性要求高的多步写与审计放在同一个 `db.withTransaction`，外部副作用（缓存失效 / S3 / SSE / Hatchet）挂 `db.onAfterCommit` 或移出事务外。
    - 若引入全新的 `resourceType`，按需同步更新管理台看板的 `MODULE_LABELS`（`apps/admin/src/features/dashboard/dashboard-panels.tsx`）。
 6. **前端表单同源**：
    - `apps/admin` 表单直接复用 `@verluma/contract` 的原子 Schema（如 `CodeKeySchema`、枚举 Schema），防止前后端校验口径漂移。
+
+## 可选模块接线
+
+切片在 `module.ts` 导出满足 `ModuleManifest` 的 `moduleManifest`，声明 `id`、可选 `deps` 及 `contributes`。
+扩展类型见 `apps/api/src/shared/module-manifest.ts`。运行 `pnpm gen` 后，运行时只装配依赖齐备的模块。
+领域权限在契约侧 `domains/<domain>/permissions.ts` 声明，随后运行 `authz:sync`。
+部门归属与可见范围由部门模块的 `scopeStrategy` 提供。测试替身从 `#testing/stubs/index` 导入。

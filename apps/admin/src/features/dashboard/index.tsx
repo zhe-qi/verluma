@@ -1,7 +1,8 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { useOpsStats } from '@/config/ops.gen'
 import {
   ClientDistributionCard,
   HealthRadarCard,
@@ -46,7 +47,7 @@ export function Dashboard() {
   const [range, setRange] = useState<DashboardRange>('30d')
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadAudit = evaluateUserPermission(currentUser, 'audit:read')
-  const canReadOps = evaluateUserPermission(currentUser, 'ops:read')
+  const canReadOps = canUseOptionalAction(currentUser, 'ops:read')
 
   const overviewQuery = useQuery({
     ...orpc.dashboard.overview.queryOptions({ input: { range } }),
@@ -57,11 +58,7 @@ export function Dashboard() {
     enabled: canReadAudit,
     placeholderData: keepPreviousData,
   })
-  const opsQuery = useQuery({
-    ...orpc.dashboard.opsStats.queryOptions({ input: { range } }),
-    enabled: canReadOps,
-    placeholderData: keepPreviousData,
-  })
+  const opsQuery = useOpsStats(range, canReadOps)
 
   const overview = overviewQuery.data
   const audit =

@@ -1,0 +1,6 @@
+import type { OptionalRouteLoaders } from '@/lib/route-chunks'
+
+export const routeLoaders = {
+  '/_authenticated/system/departments': () =>
+    import('@/features/system/departments').then((mod) => ({ default: mod.DepartmentsPage })),
+} as const satisfies OptionalRouteLoaders

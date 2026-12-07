@@ -1,5 +1,6 @@
+import { orpc } from '@/lib/orpc'
 import { requireRoutePermission } from '@/lib/route-guard'
-import { prefetchDepartmentsPage } from '@/lib/route-prefetch'
+import { type QueryClient, noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/system/departments')({
@@ -8,3 +9,7 @@ export const Route = createFileRoute('/_authenticated/system/departments')({
     void prefetchDepartmentsPage(context.queryClient)
   },
 })
+
+function prefetchDepartmentsPage(queryClient: QueryClient) {
+  return queryClient.query(orpc.departments.listLevel.queryOptions({ input: {} })).then(noop, noop)
+}

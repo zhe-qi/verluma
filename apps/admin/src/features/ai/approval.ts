@@ -1,3 +1,4 @@
+import { exportListKeys } from '@/config/exports.gen'
 import { invalidateDictItems } from '@/lib/dict-query'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { invalidateSystemParams } from '@/lib/startup-config'
@@ -12,7 +13,7 @@ import {
   UuidSchema,
   type AiToolCard,
 } from '@verluma/contract'
-import type { Permission } from '@verluma/contract/permissions'
+import { isPermission } from '@verluma/contract/permissions'
 
 export type ApprovalCard = Extract<AiToolCard, { visibility: 'current' }>
 export type ApprovalTrigger = 'approve-tool' | 'reject-tool'
@@ -33,10 +34,11 @@ const toolInvalidators = {
     void client.invalidateQueries({ queryKey: orpc.notices.list.key() }),
   upsertDictItem: invalidateDictItems,
   updateSystemParam: invalidateSystemParams,
-  createExportJob: (client) => void client.invalidateQueries({ queryKey: orpc.exports.list.key() }),
+  createExportJob: (client) =>
+    exportListKeys().forEach((queryKey) => void client.invalidateQueries({ queryKey })),
 } satisfies Record<string, (client: QueryClient) => void>
 
-const APPROVAL_PERMISSIONS: Record<keyof typeof toolInvalidators, Permission> = {
+const APPROVAL_PERMISSIONS: Record<keyof typeof toolInvalidators, string> = {
   setUserStatus: 'user:write',
   createNoticeDraft: 'notice:write',
   upsertDictItem: 'dict:write',
@@ -45,9 +47,10 @@ const APPROVAL_PERMISSIONS: Record<keyof typeof toolInvalidators, Permission> = 
 }
 
 export function getApprovalPermission(toolName: string) {
-  return Object.hasOwn(APPROVAL_PERMISSIONS, toolName)
+  const permission = Object.hasOwn(APPROVAL_PERMISSIONS, toolName)
     ? APPROVAL_PERMISSIONS[toolName as keyof typeof APPROVAL_PERMISSIONS]
     : undefined
+  return permission && isPermission(permission) ? permission : undefined
 }
 
 export function isPendingApproval(card: ApprovalCard) {

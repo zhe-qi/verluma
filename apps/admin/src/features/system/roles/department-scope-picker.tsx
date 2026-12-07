@@ -3,10 +3,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { displayDepartmentName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 
-import { type Department } from '@verluma/contract'
+type DepartmentOption = { id: string; name: string; code: string; ancestors: string }
 
 interface DepartmentScopePickerProps {
-  readonly departments: readonly Department[]
+  readonly departments: readonly DepartmentOption[]
   readonly selectedIds: readonly string[]
   readonly onToggle: (departmentId: string, checked: boolean) => void
   readonly disabled?: boolean

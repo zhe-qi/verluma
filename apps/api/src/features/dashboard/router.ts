@@ -4,7 +4,8 @@ import { implement } from '@orpc/server'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
-import { getDashboardAuditStats, getDashboardOpsStats, getDashboardOverview } from './service.ts'
+import { dashboardOpsRouter } from '../../composition/dashboard-ops.gen.ts'
+import { getDashboardAuditStats, getDashboardOverview } from './service.ts'
 
 const admDashboard = implement(adminContract.dashboard)
   .$context<AppRouterContext>()
@@ -21,9 +22,5 @@ export const adminRouter = admDashboard.router({
       return yield* getDashboardAuditStats(input)
     }),
   ),
-  opsStats: admDashboard.opsStats.handler(
-    handlerGen(function* ({ input }) {
-      return yield* getDashboardOpsStats(input)
-    }),
-  ),
+  ...dashboardOpsRouter,
 })

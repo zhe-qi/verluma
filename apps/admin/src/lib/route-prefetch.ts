@@ -23,10 +23,6 @@ export function prefetchAuditLogsPage(queryClient: QueryClient) {
   return queryClient.query(orpc.auditLogs.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }
 
-export function prefetchDepartmentsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.departments.listLevel.queryOptions({ input: {} })).then(noop, noop)
-}
-
 export function prefetchDictsPage(queryClient: QueryClient) {
   return queryClient.query(orpc.dicts.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }
@@ -47,23 +43,6 @@ export function prefetchSessionsPage(queryClient: QueryClient) {
   return queryClient.query(orpc.sessions.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }
 
-export function prefetchExportsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.exports.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
-}
-
 export function prefetchNoticesPage(queryClient: QueryClient) {
   return queryClient.query(orpc.notices.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
-}
-
-export function prefetchOpsMonitorPage(queryClient: QueryClient) {
-  return Promise.all([
-    queryClient.query(orpc.ops.runtimeStatus.queryOptions()).then(noop, noop),
-    queryClient.query(orpc.ops.cacheOverview.queryOptions()).then(noop, noop),
-  ])
-}
-
-export function prefetchWebhooksPage(queryClient: QueryClient) {
-  return queryClient
-    .query(orpc.ops.listWebhookEvents.queryOptions({ input: FIRST_PAGE }))
-    .then(noop, noop)
 }

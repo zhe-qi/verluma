@@ -1,8 +1,7 @@
 import { sql, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
-import { type PgAsyncDatabase, type PgQueryResultHKT } from 'drizzle-orm/pg-core'
 
 import {
-  type ExportJobType,
+  isPermission,
   type LoginLogEvent,
   type LoginLogStatus,
   type NoticeStatus,
@@ -14,12 +13,8 @@ import {
 import type { AuditEvent } from './audit-event.ts'
 import { instantToDate } from './columns.ts'
 import * as schema from './schema/index.ts'
+import type { DemoJobSeedInput, SeedDb } from './seed-types.ts'
 import type { SEED_IDS } from './seed.ts'
-
-export type SeedDb<TRelations extends AnyRelations = EmptyRelations> = PgAsyncDatabase<
-  PgQueryResultHKT,
-  TRelations
->
 
 /** 注册表裁剪部门 Schema 时，一并移除其种子贡献。 */
 export const departmentSeeds: {
@@ -172,6 +167,20 @@ const DEMO_ACTORS: readonly DemoActor[] = [
   },
 ] as const
 
+type DemoJobSeed = <R extends AnyRelations>(tx: SeedDb<R>, input: DemoJobSeedInput) => Promise<void>
+type AuditExample = AuditEvent & {
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+}
+const extraSeeds: {
+  users: typeof schema.users
+  exportsAuditExample?: AuditExample
+  importsAuditExample?: AuditExample
+  opsAuditExample?: AuditExample
+  seedDemoExports?: DemoJobSeed
+  seedDemoImports?: DemoJobSeed
+} = schema
+
 const AUDIT_TEMPLATES = [
   {
     resourceType: 'user',
@@ -216,32 +225,15 @@ const AUDIT_TEMPLATES = [
     before: { visibility: 'private', sizeKb: 384 },
     after: null,
   },
-  // #region template:import-export
-  {
-    resourceType: 'export_job',
-    action: 'export:create',
-    before: null,
-    after: { format: 'csv', jobType: 'audit_logs' },
-  },
-  {
-    resourceType: 'import_job',
-    action: 'import:create',
-    before: null,
-    after: { jobType: 'users', rows: 45 },
-  },
-  // #endregion template:import-export
+  extraSeeds.exportsAuditExample,
+  extraSeeds.importsAuditExample,
   {
     resourceType: 'session',
     action: 'session:revoke',
     before: { active: true },
     after: { active: false },
   },
-  {
-    resourceType: 'ops_cache',
-    action: 'ops:cache_invalidate',
-    before: { authzVer: 3 },
-    after: { authzVer: 4 },
-  },
+  extraSeeds.opsAuditExample,
 ] as const satisfies readonly (
   | undefined
   | (AuditEvent & {
@@ -345,7 +337,9 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
           name: '安全审计员',
           description: '只读审阅审计日志、登录安全日志、在线会话与系统运维状态',
           dataScope: 'ALL',
-          permissions: ['audit:read', 'ops:read', 'session:read', 'notice:read'],
+          permissions: ['audit:read', 'ops:read', 'session:read', 'notice:read'].filter(
+            isPermission,
+          ),
           isSystem: false,
           status: 'active',
         },
@@ -680,108 +674,20 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
     }
     await tx.insert(schema.webhookEvents).values(webhookRows).onConflictDoNothing()
 
-    // #region template:import-export
-    await seedDemoExports(tx, nowMs)
-    await seedDemoImports(tx, nowMs)
-    // #endregion template:import-export
+    const jobInput = {
+      nowMs,
+      actors: DEMO_ACTORS,
+      hasDepartments: Boolean(departmentSeeds.seedMemberships),
+      demoUuid,
+      dayMs: MS_PER_DAY,
+    }
+    await extraSeeds.seedDemoExports?.(tx, jobInput)
+    await extraSeeds.seedDemoImports?.(tx, jobInput)
 
     await seedDemoNotices(tx, nowMs)
     await seedDemoNotifications(tx, nowMs)
   })
 }
-
-// #region template:import-export
-async function seedDemoExports<TRelations extends AnyRelations>(
-  tx: SeedDb<TRelations>,
-  nowMs: number,
-): Promise<void> {
-  // 异步导出任务（10 条：8 succeeded + 1 failed + 1 running）
-  const exportTypes: readonly ExportJobType[] = [
-    'audit_logs',
-    'users',
-    'login_logs',
-    'dicts',
-    'params',
-  ]
-  const exportRows: Array<typeof schema.exportJobs.$inferInsert> = Array.from(
-    { length: 10 },
-    (_, idx) => {
-      const seq = idx + 1
-      const actor = DEMO_ACTORS[idx % 4]!
-      const createdMs = nowMs - (10 - idx) * 4.5 * MS_PER_DAY
-      const isFailed = seq === 4
-      const isRunning = seq === 10
-      const status = isFailed ? 'failed' : isRunning ? 'running' : 'succeeded'
-      return {
-        id: demoUuid('1005', seq),
-        ownerId: actor.id,
-        departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
-        jobType: exportTypes[idx % exportTypes.length]!,
-        status,
-        format: seq % 3 === 0 ? ('xlsx' as const) : ('csv' as const),
-        filters: { days: seq % 2 === 0 ? 30 : 7 },
-        resourceId: null,
-        rowCount: status === 'succeeded' ? 240 + seq * 315 : null,
-        errorMessage: isFailed ? '导出时间窗超过单次上限，已中止生成' : null,
-        createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
-        updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
-        completedAt:
-          status === 'running' ? null : Temporal.Instant.fromEpochMilliseconds(createdMs + 14_000),
-      }
-    },
-  )
-  await tx.insert(schema.exportJobs).values(exportRows).onConflictDoNothing()
-}
-
-async function seedDemoImports<TRelations extends AnyRelations>(
-  tx: SeedDb<TRelations>,
-  nowMs: number,
-): Promise<void> {
-  // 异步导入任务（10 条：7 succeeded + 2 partial_failed + 1 failed）
-  const importRows: Array<typeof schema.importJobs.$inferInsert> = Array.from(
-    { length: 10 },
-    (_, idx) => {
-      const seq = idx + 1
-      const actor = DEMO_ACTORS[idx % 3]!
-      const createdMs = nowMs - (10 - idx) * 5.2 * MS_PER_DAY
-      const status =
-        seq === 3
-          ? ('failed' as const)
-          : seq === 6 || seq === 9
-            ? ('partial_failed' as const)
-            : ('succeeded' as const)
-      const totalRows = 30 + seq * 12
-      const failedRows = status === 'succeeded' ? 0 : status === 'partial_failed' ? 3 : totalRows
-      const successRows = Math.max(0, totalRows - failedRows)
-      return {
-        id: demoUuid('1006', seq),
-        ownerId: actor.id,
-        departmentId: departmentSeeds.seedMemberships ? actor.departmentId : null,
-        jobType: 'users' as const,
-        status,
-        originalFilename: `成员批量导入_第${seq}批.xlsx`,
-        sourceObjectKey: `imports/demo/users-batch-${String(seq).padStart(2, '0')}.xlsx`,
-        // 演示导入任务仅展示历史结果，使用固定的演示对象版本。
-        sourceVersionId: `demo-version-${seq}`,
-        totalRows,
-        successRows,
-        failedRows,
-        errorResourceId: null,
-        errorMessage:
-          status === 'failed'
-            ? '表头缺少必填列「部门编码」，请下载最新模板重新上传'
-            : status === 'partial_failed'
-              ? '3 行邮箱格式不合法，其余记录已入库'
-              : null,
-        createdAt: Temporal.Instant.fromEpochMilliseconds(createdMs),
-        updatedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
-        completedAt: Temporal.Instant.fromEpochMilliseconds(createdMs + 22_000),
-      }
-    },
-  )
-  await tx.insert(schema.importJobs).values(importRows).onConflictDoNothing()
-}
-// #endregion template:import-export
 
 async function seedDemoNotices<TRelations extends AnyRelations>(
   tx: SeedDb<TRelations>,

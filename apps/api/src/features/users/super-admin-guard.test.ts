@@ -8,6 +8,7 @@ import { type AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type HatchetService } from '#infra/hatchet.layer'
+import type { DeliveredUserNotification } from '#infra/inbox.layer'
 import { type AppError } from '#shared/errors'
 import {
   CurrentActor,
@@ -16,7 +17,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
+import { auditLayerStub, hatchetLayerStub, inboxLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -107,6 +108,7 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
     Effect.gen(function* () {
       const actor = { ...makeSuperAdminActor(SEED_MEMBER_ID), isSuperAdmin: false }
       const id = SEED_MEMBER_ID.toUpperCase()
+      const notifications: DeliveredUserNotification[] = []
       const result = yield* runAs(
         actor,
         Effect.gen(function* () {
@@ -121,8 +123,9 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
             yield* Effect.flip(assignUserRoles({ id, roleIds: [] })),
           ]
           return denied.map((error) => error.code)
-        }).pipe(Effect.orDie),
+        }).pipe(Effect.provide(inboxLayerStub(notifications)), Effect.orDie),
       )
+      assert.lengthOf(notifications, 0)
       assert.deepStrictEqual(
         Exit.isSuccess(result) ? result.value : null,
         Array(6).fill('FORBIDDEN'),

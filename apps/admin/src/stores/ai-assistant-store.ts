@@ -1,6 +1,5 @@
+import type { AiReasoningEffort } from '@/config/ai.gen'
 import { create } from 'zustand'
-
-import type { AiReasoningEffort } from '@verluma/contract'
 
 interface PageSnapshot {
   readonly activeFilters?: Readonly<Record<string, string>>

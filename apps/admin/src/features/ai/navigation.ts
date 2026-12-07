@@ -1,22 +1,25 @@
 import { evaluateUserPermission, type AuthzSubject } from '@/components/can'
+import { isInstalledPage } from '@/lib/route-chunks'
 import { type NavigateFn } from '@tanstack/react-router'
 import { z } from 'zod'
 
-import { AiNavigationSchema, type Permission } from '@verluma/contract'
+import { AiNavigationSchema, isPermission } from '@verluma/contract'
 
-export const AdminAiPathnameSchema = z.enum([
-  '/',
-  '/system/users',
-  '/system/roles',
-  '/system/departments',
-  '/system/dicts',
-  '/system/params',
-  '/system/audit-logs',
-  '/system/ops-monitor',
-  '/system/webhooks',
-  '/system/notices',
-  '/system/exports',
-])
+export const AdminAiPathnameSchema = z
+  .enum([
+    '/',
+    '/system/users',
+    '/system/roles',
+    '/system/departments',
+    '/system/dicts',
+    '/system/params',
+    '/system/audit-logs',
+    '/system/ops-monitor',
+    '/system/webhooks',
+    '/system/notices',
+    '/system/exports',
+  ])
+  .refine((path): boolean => isInstalledPage(path))
 export const AdminAiRouteContextSchema = z.strictObject({ pathname: AdminAiPathnameSchema })
 export type AiNavigationPath = z.infer<typeof AdminAiPathnameSchema>
 
@@ -32,7 +35,7 @@ const ADMIN_AI_PAGE_PERMISSIONS = {
   '/system/webhooks': 'ops:read',
   '/system/notices': 'notice:read',
   '/system/exports': 'export:read',
-} satisfies Record<AiNavigationPath, Permission>
+} as const satisfies Record<AiNavigationPath, string>
 
 const AdminAiNavigationSchema = AdminAiRouteContextSchema.extend({
   search: AiNavigationSchema.shape.search,
@@ -52,14 +55,11 @@ const keywordRoutes: ReadonlySet<AiNavigationPath> = new Set([
 
 export function resolveAiNavigation(user: AuthzSubject | null, input: unknown): Target | null {
   const parsed = AdminAiNavigationSchema.safeParse(input)
-  if (
-    !parsed.success ||
-    !evaluateUserPermission(
-      user,
-      ['ai:use', ADMIN_AI_PAGE_PERMISSIONS[parsed.data.pathname]],
-      'all',
-    )
-  ) {
+  if (!parsed.success) {
+    return null
+  }
+  const action = ADMIN_AI_PAGE_PERMISSIONS[parsed.data.pathname]
+  if (!isPermission(action) || !evaluateUserPermission(user, ['ai:use', action], 'all')) {
     return null
   }
   const { pathname, search } = parsed.data
@@ -73,6 +73,9 @@ export function resolveAiNavigation(user: AuthzSubject | null, input: unknown): 
 }
 
 export function navigateToAiPage(navigate: NavigateFn, target: Target) {
+  if (!isInstalledPage(target.pathname)) {
+    return
+  }
   return navigate({
     to: target.pathname,
     search: () => target.search ?? {},

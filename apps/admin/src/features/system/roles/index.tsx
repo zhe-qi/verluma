@@ -1,4 +1,4 @@
-import { Can, evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
@@ -33,7 +33,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch } from '@/features/ai/use-ai-list-search'
+import { useAiListSearch } from '@/config/ai.gen'
+import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -141,7 +142,7 @@ const EMPTY_ROLE_FORM: RoleFormValues = {
 export function RolesPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canReadDepartments = evaluateUserPermission(currentUser, 'department:read')
+  const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   useAiListSearch('/system/roles', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -176,16 +177,10 @@ export function RolesPage() {
     (state) => state.values.customDepartmentIds,
   )
 
-  const departmentQuery = useQuery({
-    ...orpc.departments.list.queryOptions({
-      input: {
-        status: 'active',
-        keyword: departmentSearch.trim() || undefined,
-      },
-    }),
-    enabled: dialogOpen && dataScope === 'CUSTOM' && canReadDepartments,
-    placeholderData: keepPreviousData,
-  })
+  const departmentQuery = useDepartmentOptions(
+    departmentSearch.trim() || undefined,
+    dialogOpen && dataScope === 'CUSTOM' && canReadDepartments,
+  )
 
   function openCreateDialog() {
     setEditingRole(null)
@@ -205,7 +200,7 @@ export function RolesPage() {
         code: role.code,
         name: role.name,
         description: role.description ?? '',
-        dataScope: role.dataScope,
+        dataScope: departmentsInstalled || role.dataScope === 'ALL' ? role.dataScope : 'SELF_ONLY',
         status: role.status,
         permissions: [...role.permissions],
         customDepartmentIds: [...role.customDepartmentIds],
@@ -294,7 +289,7 @@ export function RolesPage() {
       cell: ({ row }) => (
         <div className="flex flex-wrap items-center justify-center gap-1">
           <Badge variant="outline">{DATA_SCOPE_LABELS[row.original.dataScope]}</Badge>
-          {row.original.dataScope === 'CUSTOM' && (
+          {departmentsInstalled && row.original.dataScope === 'CUSTOM' && (
             <Badge variant="secondary">
               {m.roles_custom_dept_count({ count: row.original.customDepartmentIds.length })}
             </Badge>
@@ -496,10 +491,15 @@ export function RolesPage() {
                         disabled={isEditingSystemRole}
                         value={field.state.value}
                         onValueChange={field.handleChange}
-                        options={Object.entries(DATA_SCOPE_LABELS).map(([value, label]) => ({
-                          value,
-                          label,
-                        }))}
+                        options={Object.entries(DATA_SCOPE_LABELS)
+                          .filter(
+                            ([value]) =>
+                              departmentsInstalled || value === 'ALL' || value === 'SELF_ONLY',
+                          )
+                          .map(([value, label]) => ({
+                            value,
+                            label,
+                          }))}
                         className="w-full"
                       />
                     </FormControl>
@@ -531,7 +531,7 @@ export function RolesPage() {
               />
             </div>
 
-            {dataScope === 'CUSTOM' && (
+            {departmentsInstalled && dataScope === 'CUSTOM' && (
               <FormField
                 form={form}
                 name="customDepartmentIds"

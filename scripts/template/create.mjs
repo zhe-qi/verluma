@@ -1,14 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { constants, copyFileSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import {
-  constants,
-  copyFileSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs'
-import {
+  appendFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -20,9 +13,11 @@ import {
   rmdir,
   writeFile,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, matchesGlob, join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
+
+import { excludedModules, exclusionPatterns } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
 const rootFiles = new Set([
@@ -31,6 +26,7 @@ const rootFiles = new Set([
   '.editorconfig',
   '.env.example',
   '.gitignore',
+  '.gitleaksignore',
   '.oxfmtrc.json',
   '.oxlintrc.json',
   '.squawk.toml',
@@ -52,30 +48,14 @@ const rootFiles = new Set([
   'vite.config.ts',
   'vitest.config.ts',
 ])
-const exclusivePaths = [
-  'scripts/dev/smoke-export.mjs',
-  'apps/admin/src/features/system/exports/',
-  'apps/admin/src/features/system/imports/',
-  'apps/admin/src/routes/_authenticated/system/exports.tsx',
-  'apps/api/src/features/exports/',
-  'apps/api/src/features/imports/',
-  'apps/api/src/http/plugins/a2a.plugin.ts',
-  'apps/api/src/infra/spreadsheet.ts',
-  'apps/api/src/infra/spreadsheet.test.ts',
-  'libs/contract/src/domains/exports/',
-  'libs/contract/src/domains/imports/',
-]
 const adminLocaleFiles = new Set([
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/project.inlang/paraglide.config.ts',
   'apps/admin/project.inlang/settings.json',
+  'apps/admin/project.inlang/cache/plugins/xf4mth017lm1',
   'apps/admin/vitest.setup.ts',
 ])
-
-function isExclusive(file) {
-  return exclusivePaths.some((path) => (path.endsWith('/') ? file.startsWith(path) : file === path))
-}
 
 function isProjectFile(file) {
   if (rootFiles.has(file) || adminLocaleFiles.has(file)) {
@@ -121,8 +101,7 @@ function isProjectFile(file) {
         'libs/authz/cedar.schema.json',
         'libs/db/skills-lock.json',
         'scripts/ai-eval-cases.json',
-      ].includes(file) ||
-      /^libs\/db\/migrations\/[^/]+\/snapshot\.json$/.test(file)
+      ].includes(file)
     )
   }
   return (
@@ -138,7 +117,7 @@ function gitFiles(args) {
 }
 
 async function sourceFiles() {
-  // 允许在工作树试生成新切片、管理台翻译和数据库迁移，防止新源码与数据库结构脱节。
+  // 只收录受支持的未跟踪源码与公开配置，避免收集开发机上的私有文件。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       file === '.github/workflows/ci.yml' ||
@@ -148,7 +127,6 @@ async function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
-      /^libs\/db\/migrations\/[^/]+\/(?:migration\.sql|snapshot\.json)$/.test(file) ||
       /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|src\/.+\.(?:ts|tsx))|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
         file,
       ),
@@ -183,43 +161,19 @@ async function canonicalTarget(path) {
   return join(await canonicalTarget(dirname(path)), basename(path))
 }
 
-// 共享文件中的大段专属流程随能力一起裁剪，保持函数体和集成测试只有一份源码。
-function renderSource(text, slim, file) {
-  let optional = false
-  const lines = []
-  for (const line of text.split('\n')) {
-    if (line.trim() === '// #region template:import-export') {
-      if (optional) {
-        throw new Error(`模板区块嵌套：${file}`)
-      }
-      optional = true
-    } else if (line.trim() === '// #endregion template:import-export') {
-      if (!optional) {
-        throw new Error(`模板区块结束标记多余：${file}`)
-      }
-      optional = false
-    } else if (!slim || !optional) {
-      lines.push(line)
-    }
-  }
-  if (optional) {
-    throw new Error(`模板区块缺少结束标记：${file}`)
-  }
-  return lines.join('\n')
-}
-
 async function create() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       preset: { type: 'string', default: 'full' },
       out: { type: 'string' },
+      without: { type: 'string' },
       'dry-run': { type: 'boolean' },
     },
   })
   if (positionals.length !== 1 || positionals[0] !== 'create' || !values.out?.trim()) {
     throw new Error(
-      '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--dry-run]',
+      '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without ai,ops,departments,exports,imports] [--dry-run]',
     )
   }
   if (!['full', 'without-import-export'].includes(values.preset)) {
@@ -233,12 +187,16 @@ async function create() {
   if (existing && (await readdir(target)).length) {
     throw new Error('目标目录非空')
   }
-  const slim = values.preset === 'without-import-export'
-  const files = (await sourceFiles()).filter((file) => !slim || !isExclusive(file))
-  console.log(`预设 ${values.preset}\n目标 ${target}\n复制项目文件，保留文件存储、审计与 Webhook。`)
-  if (slim) {
-    console.log('裁剪业务导入导出的源码、路由、权限、任务、页面和依赖，沿用既有数据库迁移。')
-  }
+  const excluded = excludedModules(values.without, values.preset)
+  const patterns = exclusionPatterns(excluded)
+  const files = (await sourceFiles()).filter(
+    (file) =>
+      !file.startsWith('libs/db/migrations/') &&
+      !patterns.some((pattern) => matchesGlob(file, pattern)),
+  )
+  console.log(
+    `预设 ${values.preset}，排除模块：${[...excluded].join(', ') || '无'}\n目标 ${target}`,
+  )
   if (values['dry-run']) {
     return
   }
@@ -257,21 +215,14 @@ async function create() {
       }
       const dest = join(stage, file)
       mkdirSync(dirname(dest), { recursive: true })
-      if (/\.(?:ts|tsx|mjs|md|json|yaml)$/.test(file)) {
-        writeFileSync(
-          dest,
-          renderSource(readFileSync(from, 'utf8').replaceAll('\r\n', '\n'), slim, file),
-          {
-            flag: 'wx',
-          },
-        )
-      } else {
-        copyFileSync(from, dest, constants.COPYFILE_EXCL)
-      }
+      copyFileSync(from, dest, constants.COPYFILE_EXCL)
     }
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
     const pkgPath = join(stage, 'package.json')
     const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+    if (excluded.has('ai')) {
+      delete pkg.scripts['ai:eval']
+    }
     delete pkg.scripts.template
     delete pkg.scripts['template:check']
     pkg.scripts['check:ci'] = pkg.scripts['check:ci'].replace(' && pnpm template:check', '')
@@ -291,33 +242,35 @@ async function create() {
       join(stage, '.mcp.json'),
       '{\n  "mcpServers": {\n    "verluma-ts-symbols": {\n      "command": "node",\n      "args": ["scripts/mcp/ts-lsp-mcp.mjs"]\n    }\n  }\n}\n',
     )
-    if (slim) {
-      execFileSync(
-        'git',
-        [
-          '-c',
-          'core.autocrlf=false',
-          '-c',
-          'core.eol=lf',
-          '-c',
-          'apply.whitespace=nowarn',
-          'apply',
-          '--no-index',
-          join(import.meta.dirname, 'without-import-export.patch'),
-        ],
-        {
-          cwd: stage,
-          stdio: 'inherit',
-          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(stage) },
-        },
-      )
-      // 裁剪 imports/exports 目录后重算自动生成注册表，避免补丁手工维护 .gen.ts 胶水。
-      execFileSync(
-        process.execPath,
-        [join(source, 'libs/registry-plugin/src/cli.ts'), '--root', stage],
-        { cwd: source, stdio: 'inherit' },
-      )
-    }
+    // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
+    const run = (...args) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
+    run('install', '--frozen-lockfile')
+    run('gen')
+    run('--filter', '@verluma/authz', 'authz:sync')
+    run('--filter', '@verluma/db', 'db:generate', '--name', 'initial')
+    // Drizzle 未表达 FORCE RLS 与 updated_at 触发器。仅给这份新工程的初始迁移追加原生 SQL。
+    const migrations = join(stage, 'libs/db/migrations')
+    const [initial] = await readdir(migrations)
+    const guards = await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8')
+    await appendFile(
+      join(migrations, initial, 'migration.sql'),
+      '\n--> statement-breakpoint\n' + guards,
+    )
+    run('--filter', '@verluma/admin', 'routes:generate')
+    // pnpm 的本地 bin 与缓存记录了暂存路径，只交付可独立安装的源码。
+    const dependencyDirs = [
+      'node_modules',
+      ...(
+        await Promise.all(
+          ['apps', 'libs'].map(async (dir) =>
+            (await readdir(join(stage, dir))).map((pkg) => join(dir, pkg, 'node_modules')),
+          ),
+        )
+      ).flat(),
+    ]
+    await Promise.all(
+      dependencyDirs.map((dir) => rm(join(stage, dir), { recursive: true, force: true })),
+    )
     if (existing) {
       await rmdir(target)
     } // 仅在交付时移除空目录；并发写入将导致此操作失败。

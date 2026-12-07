@@ -1,5 +1,6 @@
 import { adminProcedure, contractRoute } from '#core/meta'
 
+import { dashboardOpsContract } from '../../extensions/dashboard-ops.gen.ts'
 import {
   DashboardAuditStatsOutputSchema,
   DashboardOpsStatsOutputSchema,
@@ -30,15 +31,5 @@ export const contract = {
     )
     .input(DashboardOverviewInputSchema)
     .output(DashboardAuditStatsOutputSchema),
-  opsStats: adminProcedure('ops:read')
-    .meta(
-      contractRoute({
-        method: 'GET',
-        path: '/dashboard/ops-stats',
-        summary: '获取全站异步任务健康度与平台治理指标',
-        tags: ['概览看板'],
-      }),
-    )
-    .input(DashboardOverviewInputSchema)
-    .output(DashboardOpsStatsOutputSchema),
+  ...dashboardOpsContract(DashboardOverviewInputSchema, DashboardOpsStatsOutputSchema),
 }

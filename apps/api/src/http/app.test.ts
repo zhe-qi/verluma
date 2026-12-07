@@ -7,17 +7,13 @@ import { Redis } from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
-// #region template:import-export
 import { A2A_EXPORT_GENERATE_CSV_TASK, executeExportCsvJob } from '#features/exports/service'
 import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
-// #endregion template:import-export
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { parseEnv, type AppEnv } from '#infra/env'
-// #region template:import-export
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
-// #endregion template:import-export
 import { createAppRouters } from '#router'
 import { createOrpcEffectContextFromBase } from '#shared/orpc'
 import { type AppRouterContext } from '#shared/router-context'
@@ -137,9 +133,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     readonly webhookCalls?: Array<{ provider: string; rawText: string }>
     readonly extraPublicRouter?: Record<string, unknown>
     readonly includeAuthz?: boolean
-    // #region template:import-export
     readonly includeA2aExport?: boolean
-    // #endregion template:import-export
     readonly liveAuth?: boolean
     readonly clock?: Clock.Clock
     /** 覆盖模组级共享 env（仅用于验证启动期配置边界） */
@@ -152,7 +146,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     const runtimeLayer = options?.includeAuthz
       ? Layer.merge(baseRuntimeLayer, AuthzService.layer)
       : baseRuntimeLayer
-    // #region template:import-export
     const stubHatchet = createHatchetStub()
     const a2aRuntime = options?.includeA2aExport
       ? ManagedRuntime.make(
@@ -166,7 +159,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
           ),
         )
       : undefined
-    // #endregion template:import-export
     const dbRuntime = ManagedRuntime.make(
       options?.clock
         ? Layer.merge(runtimeLayer, Layer.succeed(Clock.Clock, options.clock))
@@ -189,7 +181,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
                 },
               },
               sessionsByBearer: {
-                // #region template:import-export
                 'bearer-admin-ok': {
                   sessionId: 'sess-bearer-admin',
                   userId: '0195b4e2-0000-7000-8000-000000000201',
@@ -197,7 +188,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
                   name: '系统超管',
                   expiresAt: '2099-12-31T23:59:59Z',
                 },
-                // #endregion template:import-export
                 'bearer-token-ok': {
                   sessionId: 'sess-bearer-1',
                   userId: '0195b4e2-0000-7000-8000-000000000202',
@@ -234,9 +224,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       wideEventSink,
       auth,
       effectRuntime: dbRuntime,
-      // #region template:import-export
       ...(a2aRuntime !== undefined ? { effectRuntime: a2aRuntime } : {}),
-      // #endregion template:import-export
       routers,
       rateLimitRedis: options?.rateLimitRedis,
       maxBodySize: options?.maxBodySize,
@@ -250,16 +238,12 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       app,
       health,
       runtime: dbRuntime,
-      // #region template:import-export
       a2aRuntime,
       stubHatchet,
       wideEventSink,
-      // #endregion template:import-export
       close: async () => {
         await app.close()
-        // #region template:import-export
         await a2aRuntime?.dispose()
-        // #endregion template:import-export
         await dbRuntime.dispose()
       },
     }
@@ -979,7 +963,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     }
   })
 
-  // #region template:import-export
   it('A2A：发现、Bearer 授权、提交重放、导出任务结果与取消边界', async () => {
     const { app, close, a2aRuntime, stubHatchet, wideEventSink } = await buildTestApp({
       includeAuthz: true,
@@ -1151,7 +1134,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     }
   })
 
-  // #endregion template:import-export
   it('插件 webhook：保留原始字节体，并输出 WideEvent', async () => {
     const webhookCalls: Array<{ provider: string; rawText: string }> = []
     const { app, close } = await buildTestApp({ webhookCalls })

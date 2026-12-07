@@ -1,3 +1,4 @@
+import { exportListKeys } from '@/config/exports.gen'
 import { orpc, orpcPublic } from '@/lib/orpc'
 import { startupConfigQuery } from '@/lib/startup-config'
 import { QueryClient } from '@tanstack/react-query'
@@ -59,7 +60,7 @@ it.each([
   ['createNoticeDraft', [orpc.notices.list.key()]],
   ['upsertDictItem', [orpc.dicts.listItems.key(), orpcPublic.dicts.getByCode.key()]],
   ['updateSystemParam', [orpc.params.list.key(), startupConfigQuery.queryKey]],
-  ['createExportJob', [orpc.exports.list.key()]],
+  ...(exportListKeys().length ? [['createExportJob', exportListKeys()] as const] : []),
 ] as const)('只为 %s 的新成功终态失效对应查询', (toolName, queryKeys) => {
   const client = new QueryClient()
   const invalidate = vi.spyOn(client, 'invalidateQueries')

@@ -5,6 +5,7 @@ import { ChartContainer, type ChartConfig } from '@/components/ui/chart'
 import { DeltaBadge } from '@/features/dashboard/dashboard-charts'
 import { formatCount } from '@/features/dashboard/dashboard-format'
 import { formatDateTime } from '@/lib/format-date'
+import { isInstalledPage } from '@/lib/route-chunks'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
@@ -29,7 +30,7 @@ import type {
   DashboardKpiKey,
   DashboardModuleActivity,
 } from '@verluma/contract'
-import type { Permission } from '@verluma/contract/permissions'
+import { isPermission } from '@verluma/contract/permissions'
 
 const MODULE_TONES = [1, 0.74, 0.52, 0.34, 0.2] as const
 
@@ -67,12 +68,10 @@ const MODULE_LABELS = new Map<string, () => string>([
   ['notice', m.inbox_tab_notices],
   ['notification', m.dashboard_module_notifications],
   ['resource', m.nav_resources],
-  // #region template:import-export
   ['export', m.permission_group_export],
   ['export_job', m.permission_group_export],
   ['import', m.permission_group_import],
   ['import_job', m.permission_group_import],
-  // #endregion template:import-export
   ['session', m.dashboard_module_sessions],
   ['passkey', m.settings_passkey],
   ['webhook_event', m.dashboard_module_webhook_events],
@@ -118,7 +117,7 @@ const ACTIVITY_ROUTE_PERMISSIONS = {
   '/system/dicts': 'dict:read',
   '/system/params': 'param:read',
   '/system/exports': 'export:read',
-} satisfies Record<ActivityRoute, Permission>
+} as const satisfies Record<ActivityRoute, string>
 
 const ACTIVITY_SEVERITY: Readonly<Record<DashboardActivityKind, ActivitySeverity>> = {
   audit: 'info',
@@ -357,6 +356,7 @@ export function ActivityFeedCard({
               const Icon = ACTIVITY_ICON[item.kind]
               const severity = SEVERITY_META[ACTIVITY_SEVERITY[item.kind]]
               const route = resolveActivityRoute(item.actionPath)
+              const permission = route && ACTIVITY_ROUTE_PERMISSIONS[route]
               const title = (
                 <span className="block text-sm font-medium wrap-anywhere sm:truncate sm:text-xs">
                   {item.title}
@@ -375,8 +375,8 @@ export function ActivityFeedCard({
                     <Icon className="size-3.5" />
                   </span>
                   <div className="min-w-0 flex-1 space-y-1 pt-0.5">
-                    {route ? (
-                      <Can permission={ACTIVITY_ROUTE_PERMISSIONS[route]} fallback={title}>
+                    {route && isInstalledPage(route) && permission && isPermission(permission) ? (
+                      <Can permission={permission} fallback={title}>
                         <Link
                           to={route}
                           className="hover:text-foreground block text-sm font-medium wrap-anywhere underline-offset-2 hover:underline sm:truncate sm:text-xs"

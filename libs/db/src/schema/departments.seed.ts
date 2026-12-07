@@ -1,6 +1,6 @@
 import { and, eq, isNull, type AnyRelations } from 'drizzle-orm'
 
-import type { SeedDb } from '../seed-demo.ts'
+import type { SeedDb } from '../seed-types.ts'
 import type { SEED_IDS } from '../seed.ts'
 import { departments, userDepartments } from './departments.ts'
 

@@ -84,12 +84,10 @@ const MODULE_LABELS: Readonly<Record<string, string>> = {
   notice: '系统公告',
   notification: '站内信',
   resource: '资源文件',
-  // #region template:import-export
   export: '数据导出',
   export_job: '数据导出',
   import: '数据导入',
   import_job: '数据导入',
-  // #endregion template:import-export
   session: '会话管理',
   passkey: '通行密钥',
   webhook_event: '回调事件',

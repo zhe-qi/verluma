@@ -20,6 +20,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { installed as aiInstalled } from '@/config/ai.gen'
 import { useLayout } from '@/context/layout-provider'
 import { useTheme } from '@/context/theme-provider'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
@@ -965,20 +966,24 @@ export function SettingsModal() {
                       </div>
                     ),
                   },
-                  {
-                    title: m.settings_table_ai(),
-                    description: m.settings_table_ai_description(),
-                    control: (
-                      <Switch.Root
-                        aria-label={m.settings_table_ai()}
-                        checked={showTableAi}
-                        onCheckedChange={setShowTableAi}
-                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                      >
-                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
-                      </Switch.Root>
-                    ),
-                  },
+                  ...(aiInstalled
+                    ? [
+                        {
+                          title: m.settings_table_ai(),
+                          description: m.settings_table_ai_description(),
+                          control: (
+                            <Switch.Root
+                              aria-label={m.settings_table_ai()}
+                              checked={showTableAi}
+                              onCheckedChange={setShowTableAi}
+                              className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                            >
+                              <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
+                            </Switch.Root>
+                          ),
+                        },
+                      ]
+                    : []),
                 ],
                 profile: [
                   {

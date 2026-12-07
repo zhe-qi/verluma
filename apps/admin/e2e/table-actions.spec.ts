@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test'
 
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
-// #region template:import-export
 test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状态和新建入口', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证完整工具栏')
   await page.setViewportSize({ width: 1280, height: 720 })
@@ -88,7 +87,6 @@ test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状�
   await importItem.click()
   await expect(page).toHaveURL(/system\/exports.*tab=imports/)
 })
-// #endregion template:import-export
 
 test('用户状态筛选选中后重新展开仍可直接切换状态', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定的状态字典验证筛选选项')

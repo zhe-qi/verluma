@@ -279,9 +279,9 @@ export const departmentScopeStrategy: ScopeStrategy = {
       )
     }
   }),
-  resolveDepartmentName: (keyword) =>
+  findVisibleDepartmentCandidates: (keyword) =>
     Effect.flatMap(
       Effect.promise(() => import('./service.ts')),
-      (service) => service.resolveSemanticDepartmentForAi(keyword),
+      (service) => service.findVisibleDepartmentCandidates(keyword),
     ),
 }

@@ -1,7 +1,10 @@
 import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
 import { normalizeTabKey } from '@/lib/route-tabs'
+import type { FileRoutesByFullPath, FileRoutesById } from '@/routeTree.gen'
 import { type ComponentType, lazy, type LazyExoticComponent } from 'react'
 
+export type AuthenticatedRouteId = Extract<keyof FileRoutesById, `/_authenticated/${string}`>
+export type OptionalRouteLoaders = Partial<Record<AuthenticatedRouteId, RouteModuleLoader>>
 type RouteModuleLoader = () => Promise<{ default: ComponentType }>
 
 /**
@@ -9,25 +12,22 @@ type RouteModuleLoader = () => Promise<{ default: ComponentType }>
  * - 供 `CachedRouteOutlet` 搭配 React 19 `<Activity>` 渲染并缓存标签页；
  * - 供侧边栏/快捷入口在 hover/focus 时仅预加载 JS chunk，不触发任何业务接口请求。
  */
-const ROUTE_LOADERS = {
+const optionalLoaders = import.meta.glob<OptionalRouteLoaders>('../features/**/route-loaders.ts', {
+  eager: true,
+  import: 'routeLoaders',
+})
+const ROUTE_LOADERS: OptionalRouteLoaders = {
+  ...Object.fromEntries(Object.values(optionalLoaders).flatMap(Object.entries)),
   '/_authenticated/': () =>
     import('@/features/dashboard').then((mod) => ({ default: mod.Dashboard })),
   '/_authenticated/example': () =>
     import('@/features/_example').then((mod) => ({ default: mod.ExampleCrudPage })),
-  '/_authenticated/audit/ai': () =>
-    import('@/features/ai-audit').then((mod) => ({ default: mod.AiAuditPage })),
   '/_authenticated/system/audit-logs': () =>
     import('@/features/system/audit-logs').then((mod) => ({ default: mod.AuditLogsPage })),
-  '/_authenticated/system/departments': () =>
-    import('@/features/system/departments').then((mod) => ({ default: mod.DepartmentsPage })),
   '/_authenticated/system/dicts': () =>
     import('@/features/system/dicts').then((mod) => ({ default: mod.DictsPage })),
-  '/_authenticated/system/exports': () =>
-    import('@/features/system/exports').then((mod) => ({ default: mod.ExportsPage })),
   '/_authenticated/system/notices': () =>
     import('@/features/system/notices').then((mod) => ({ default: mod.NoticesPage })),
-  '/_authenticated/system/ops-monitor': () =>
-    import('@/features/system/ops-monitor').then((mod) => ({ default: mod.OpsMonitorPage })),
   '/_authenticated/system/params': () =>
     import('@/features/system/params').then((mod) => ({ default: mod.ParamsPage })),
   '/_authenticated/system/resources': () =>
@@ -38,32 +38,17 @@ const ROUTE_LOADERS = {
     import('@/features/system/sessions').then((mod) => ({ default: mod.SessionsPage })),
   '/_authenticated/system/users': () =>
     import('@/features/system/users').then((mod) => ({ default: mod.UsersPage })),
-  '/_authenticated/system/webhooks': () =>
-    import('@/features/system/webhooks').then((mod) => ({ default: mod.WebhooksPage })),
-} as const satisfies Record<string, RouteModuleLoader>
-
-export type AuthenticatedRouteId = keyof typeof ROUTE_LOADERS
-
-const PATHNAME_TO_ROUTE_ID: Partial<Record<string, AuthenticatedRouteId>> = {
-  '/': '/_authenticated/',
-  '/example': '/_authenticated/example',
-  '/audit/ai': '/_authenticated/audit/ai',
-  '/system/audit-logs': '/_authenticated/system/audit-logs',
-  '/system/departments': '/_authenticated/system/departments',
-  '/system/dicts': '/_authenticated/system/dicts',
-  '/system/exports': '/_authenticated/system/exports',
-  '/system/notices': '/_authenticated/system/notices',
-  '/system/ops-monitor': '/_authenticated/system/ops-monitor',
-  '/system/params': '/_authenticated/system/params',
-  '/system/resources': '/_authenticated/system/resources',
-  '/system/roles': '/_authenticated/system/roles',
-  '/system/sessions': '/_authenticated/system/sessions',
-  '/system/users': '/_authenticated/system/users',
-  '/system/webhooks': '/_authenticated/system/webhooks',
 }
 
+const PATHNAME_TO_ROUTE_ID = new Map(
+  (Object.keys(ROUTE_LOADERS) as AuthenticatedRouteId[]).map((id) => [
+    id.slice('/_authenticated'.length),
+    id,
+  ]),
+)
+
 export function getTabRouteId(key: string): AuthenticatedRouteId | undefined {
-  return Object.hasOwn(PATHNAME_TO_ROUTE_ID, key) ? PATHNAME_TO_ROUTE_ID[key] : undefined
+  return PATHNAME_TO_ROUTE_ID.get(key)
 }
 
 const ROUTE_COMPONENTS: Record<
@@ -103,7 +88,11 @@ export function preloadRouteChunk(href: string | undefined) {
     return
   }
   preloadedRouteIds.add(routeId)
-  void ROUTE_LOADERS[routeId]().catch(() => {
+  void ROUTE_LOADERS[routeId]?.().catch(() => {
     preloadedRouteIds.delete(routeId)
   })
+}
+
+export function isInstalledPage(path: string): path is keyof FileRoutesByFullPath {
+  return PATHNAME_TO_ROUTE_ID.has(path)
 }

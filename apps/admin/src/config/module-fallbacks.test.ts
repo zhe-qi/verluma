@@ -1,0 +1,53 @@
+import { getTabRouteId } from '@/lib/route-chunks'
+import { QueryClient } from '@tanstack/react-query'
+import { expect, expectTypeOf, it, vi } from 'vitest'
+
+import { adminContract } from '@verluma/contract'
+
+import * as ai from './ai.absent'
+import * as departments from './departments.absent'
+import * as exportsModule from './exports.absent'
+import * as ops from './ops.absent'
+
+it('卸载的管理台模块不提供页面、命令、操作和预取入口', () => {
+  expect(ai.installed).toBe(false)
+  expectTypeOf<ai.AiReasoningEffort>().toBeNever()
+  const apply = vi.fn<() => void>()
+  ai.useAiListSearch('/system/users', apply, { keyword: '研发' })
+  ai.useAiPageSelection('/system/users', ['user'])
+  expect(apply).not.toHaveBeenCalled()
+  expect(ai.getAiCommands({ isSuperAdmin: true, permissions: [] }, '/')).toEqual([])
+  expect(ai.AiAssistantDrawer()).toBeNull()
+  expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
+  expect(departments.installed).toBe(false)
+  expect(departments.shells).toEqual({})
+  expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
+  expect(exportsModule.exportShell('/system/exports?tab=imports', true)).toBeUndefined()
+  expect(exportsModule.batchImportActions).toEqual([])
+  const navigate = vi.fn<() => Promise<void>>()
+  expect(exportsModule.batchImportAction(navigate)).toBeUndefined()
+  expect(navigate).not.toHaveBeenCalled()
+  expect(exportsModule.exportListKeys()).toEqual([])
+  const source = new EventTarget()
+  const subscribe = vi.spyOn(source, 'addEventListener')
+  const unsubscribe = exportsModule.subscribeJobEvents(source, new QueryClient())
+  unsubscribe()
+  expect(subscribe).not.toHaveBeenCalled()
+  expect(ops.OpsMonitorRouteFallback()).toBeNull()
+  expect(ops.shells).toEqual({})
+  expect(ops.useOpsStats('30d', true).data).toBeUndefined()
+})
+
+it('只为已安装的管理台页面注册可预加载的标签路由', () => {
+  for (const [id, path] of [
+    ['departments', '/system/departments'],
+    ['ai', '/audit/ai'],
+    ['ops', '/system/webhooks'],
+    ['ops', '/system/ops-monitor'],
+    ['exports', '/system/exports'],
+  ]) {
+    expect(getTabRouteId(path)).toBe(
+      Object.hasOwn(adminContract, id) ? '/_authenticated' + path : undefined,
+    )
+  }
+})

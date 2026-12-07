@@ -73,7 +73,7 @@ FCIS 把业务判断放进纯函数核心，把 IO 和运行环境留在外层�
 - `logic.ts` 禁止导入 `effect`、基础设施、数据库包与 Node 内置模块。纯判定可直接用普通输入测试。
 - `service.ts` 禁止导入 `drizzle-orm` 和数据库 Schema。SQL 细节由 `repo.ts` 收口，切片间通过 Service 复用业务。
 - `verluma/no-discriminant-if-chain` 检查对同一判别字段的连续 `if`。
-- `verluma/prefer-row-mapper` 检查重复手写映射和整行透传。单表投影优先复用 `createRowMapper` 保留契约声明的字段。
+- 单表投影优先复用 `createRowMapper` 保留契约声明的字段。
 
 项目自定义规则集中在 `scripts/oxlint-verluma-plugin.mjs`。
 

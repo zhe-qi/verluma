@@ -3,6 +3,7 @@ import { getOpenAPIMeta, type OpenAPIMeta } from '@orpc/openapi'
 import type { IsStringLiteral, IsUnion, KebabCase } from 'type-fest'
 
 import type { AdminContract } from '../domains.gen.ts'
+import { exportAuditEvents } from '../extensions/export-audit.gen.ts'
 
 const MAX_AUDIT_KEY_LENGTH = 100
 
@@ -129,7 +130,7 @@ export type AuditedRouteEvent = {
 /** 清理任务和通行密钥钩子独立于管理端契约。 */
 export const NON_ROUTE_AUDIT_EVENTS = [
   { resourceType: 'audit_log', action: 'audit:cleanup' },
-  { resourceType: 'export_job', action: 'export:complete' },
+  ...exportAuditEvents,
   { resourceType: 'passkey', action: 'passkey:register' },
   { resourceType: 'passkey', action: 'passkey:update' },
   { resourceType: 'passkey', action: 'passkey:delete' },

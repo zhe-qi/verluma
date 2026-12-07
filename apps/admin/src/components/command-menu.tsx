@@ -1,4 +1,4 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction } from '@/components/can'
 import { Badge } from '@/components/ui/badge'
 import {
   Command,
@@ -10,9 +10,9 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command'
+import { getAiCommands } from '@/config/ai.gen'
 import { useSearch, type PageCommandGroup } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
-import { getAiCommands } from '@/features/ai/commands'
 import { preloadRouteChunk } from '@/lib/route-chunks'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore, type AiLaunch } from '@/stores/ai-assistant-store'
@@ -43,7 +43,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
   const { visibleGroups } = useNavigation()
   const user = useAuthStore((state) => state.auth.user)
   const pathname = useLocation({ select: (location) => normalizeNavPath(location.pathname) })
-  const canUseAi = evaluateUserPermission(user, 'ai:use')
+  const canUseAi = canUseOptionalAction(user, 'ai:use')
   const [search, setSearch] = useState('')
   const question = search.trim()
   const commands = getAiCommands(user, pathname)

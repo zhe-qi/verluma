@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
@@ -139,12 +140,16 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
         </div>
       ),
     },
-    {
-      accessorKey: 'departmentName',
-      header: m.roles_department_col(),
-      meta: { className: 'w-40' },
-      cell: ({ row }) => row.original.departmentName ?? '—',
-    },
+    ...(departmentsInstalled
+      ? [
+          {
+            accessorKey: 'departmentName',
+            header: m.roles_department_col(),
+            meta: { className: 'w-40' },
+            cell: ({ row }) => row.original.departmentName ?? '—',
+          } satisfies AdminColumnDef<RoleMember>,
+        ]
+      : []),
     {
       accessorKey: 'status',
       header: m.roles_col_status(),
@@ -383,9 +388,11 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                         {m.roles_already_member()}
                       </Badge>
                     ) : (
-                      <span className="text-muted-foreground shrink-0 text-xs">
-                        {user.departmentName ?? m.roles_no_department()}
-                      </span>
+                      departmentsInstalled && (
+                        <span className="text-muted-foreground shrink-0 text-xs">
+                          {user.departmentName ?? m.roles_no_department()}
+                        </span>
+                      )
                     )}
                   </label>
                 )

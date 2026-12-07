@@ -1,12 +1,9 @@
-import { Effect, Option } from 'effect'
+import { Effect } from 'effect'
 import { match } from 'ts-pattern'
-import { z } from 'zod'
 
-import { AiEnvService } from '#infra/ai-env'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { semanticMatch } from '#shared/ai-capabilities'
 import {
   assertDataScopeAccess,
   toAuthzPrincipalSlice,
@@ -224,42 +221,22 @@ export const removeDepartment = Effect.fn('departments.remove')(function* (id: s
   )
 })
 
-const semanticKeyword = z.string().trim().min(1).max(100)
-
-export const resolveSemanticDepartmentForAi = Effect.fn('ai.resolveSemanticDepartment')(function* (
-  keyword: string,
-) {
-  const parsed = semanticKeyword.safeParse(keyword)
-  if (!parsed.success) {
-    return yield* appError('VALIDATION_ERROR', undefined, { message: '工具参数无效' })
-  }
-  const term = parsed.data
-  const actor = yield* CurrentActor
-  const authz = yield* AuthzService
-  const allowed = yield* authz.evaluateAllowedActions(
-    toAuthzPrincipalSlice(actor),
-    GLOBAL_RESOURCE,
-    ['user:read', 'department:read'],
-  )
-  if (!allowed.includes('department:read') && !allowed.includes('user:read')) {
-    return { kind: 'not_found' } as const
-  }
-  const rows = yield* semanticDepartmentsRepo(
-    term,
-    resolveDataScope(actor),
-    allowed.includes('department:read'),
-  )
-  const env = yield* Effect.serviceOption(AiEnvService)
-  if (Option.isNone(env)) {
-    return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '缺少 AI 外发策略配置' })
-  }
-  const result = semanticMatch(
-    rows,
-    (row) => row.name === term || row.code === term,
-    new Set(env.value.aiRedactFields),
-  )
-  return match(result)
-    .with({ kind: 'resolved' }, ({ row }) => ({ kind: 'resolved', department: row }) as const)
-    .with({ kind: 'not_found' }, { kind: 'ambiguous' }, (value) => value)
-    .exhaustive()
-})
+export const findVisibleDepartmentCandidates = Effect.fn('departments.findVisibleCandidates')(
+  function* (term: string) {
+    const actor = yield* CurrentActor
+    const authz = yield* AuthzService
+    const allowed = yield* authz.evaluateAllowedActions(
+      toAuthzPrincipalSlice(actor),
+      GLOBAL_RESOURCE,
+      ['user:read', 'department:read'],
+    )
+    if (!allowed.includes('department:read') && !allowed.includes('user:read')) {
+      return []
+    }
+    return yield* semanticDepartmentsRepo(
+      term,
+      resolveDataScope(actor),
+      allowed.includes('department:read'),
+    )
+  },
+)

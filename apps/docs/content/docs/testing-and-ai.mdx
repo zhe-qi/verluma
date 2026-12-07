@@ -79,7 +79,7 @@ pnpm check:ci   # check + db:check-ddl + authz:validate + template:check
 - **并发与时序**：`no-unbounded-concurrency`（无界并发）、`no-bare-date` / `no-temporal-now` / `no-hardcoded-timestamp`（裸时间与占位时间戳）。
 - **边界泄漏**：`no-cross-feature-repo`（跨切片导入 `repo.ts`）、`no-sql-in-service`、`no-io-in-logic`、`no-side-effects-in-repo`、`no-require-auth-in-feature`、`require-auth-middleware-on-router`。
 - **Effect 四类幻觉**：`no-promise-ignore`、`no-try-in-effect-gen`、`no-string-cause`、`no-nested-run-promise`。
-- **业务安全**：`require-drizzle-write-where`（无 `WHERE` 的写操作）、`no-discriminant-if-chain`（判别字段 `if` 瀑布）、`no-double-assertion`、`no-empty-catch`、`prefer-row-mapper`（手抄 1:1 映射）。
+- **业务安全**：`require-drizzle-write-where`（无 `WHERE` 的写操作）、`no-discriminant-if-chain`（判别字段 `if` 瀑布）、`no-double-assertion`、`no-empty-catch`。
 
 <Callout type="warn" title="别关规则换速度">
 遇到规则报错先改结构，而不是加 `oxlint-disable`。确需忽略时只能单行忽略并写明原因：`oxlint-disable-next-line verluma/no-empty-catch -- 原因`。

@@ -13,8 +13,7 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/service'
-import { resolveSemanticDepartmentForAi } from '#features/departments/service'
-import { resolveSemanticRoleForAi } from '#features/roles/service'
+import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
 import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
@@ -32,6 +31,7 @@ import {
   type AiCapabilityContribution,
   type AiWriteToolCapability,
 } from '#shared/ai-capabilities'
+import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
 import { updatePreview } from '#shared/ai-write-proposal'
 import { currentInstant } from '#shared/current-instant'
 import { ModuleRegistry } from '#shared/module-manifest'

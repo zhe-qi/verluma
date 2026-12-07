@@ -2,7 +2,7 @@ import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { resolveSemanticRoleForAi } from '#features/roles/service'
+import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import {
   defineReadTool,
   defineWriteTool,
@@ -10,6 +10,7 @@ import {
   ambiguousMatchError,
   type AiCapabilityContribution,
 } from '#shared/ai-capability-types'
+import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
@@ -24,7 +25,6 @@ import {
   type Permission,
 } from '@verluma/contract'
 
-import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
   getUserById,
   getUserForAiProposal,
@@ -139,12 +139,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
               name: string,
               field: 'departmentId' | 'excludeDepartmentId',
             ) {
-              return match(
-                yield* (
-                  scopeStrategy?.resolveDepartmentName(name) ??
-                  Effect.succeed({ kind: 'not_found' } as const)
-                ),
-              )
+              return match(yield* resolveSemanticDepartmentForAi(name))
                 .with({ kind: 'not_found' }, empty)
                 .with({ kind: 'resolved' }, ({ department }) => department.id)
                 .with({ kind: 'ambiguous' }, ({ candidates }) =>

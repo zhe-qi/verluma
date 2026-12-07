@@ -44,6 +44,7 @@ import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   authLayerStub,
@@ -51,7 +52,6 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { setTestDepartmentAsync } from '#testing/user-membership'
 import {
   AiToolExecutionOutputSchema,
   AiPageReadRequestSchema,

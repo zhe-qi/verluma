@@ -40,8 +40,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useAiListSearch } from '@/features/ai/use-ai-list-search'
-import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
+import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
+import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
+import { batchImportAction } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -71,7 +72,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { KeyRound, Pencil, Plus, Power, PowerOff, ShieldCheck, Trash2 } from 'lucide-react'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -174,27 +175,16 @@ export function UsersPage() {
     }),
     placeholderData: keepPreviousData,
   })
-  const filterDepartmentsQuery = useQuery({
-    ...orpc.departments.list.queryOptions({
-      input: {
-        status: 'active',
-        keyword: debouncedDepartmentFilterSearch || undefined,
-        limit: 50,
-      },
-    }),
-    placeholderData: keepPreviousData,
-  })
-  const formDepartmentsQuery = useQuery({
-    ...orpc.departments.list.queryOptions({
-      input: {
-        status: 'active',
-        keyword: debouncedDepartmentSearch || undefined,
-        limit: 50,
-      },
-    }),
-    enabled: dialogOpen,
-    placeholderData: keepPreviousData,
-  })
+  const filterDepartmentsQuery = useDepartmentOptions(
+    debouncedDepartmentFilterSearch || undefined,
+    true,
+    50,
+  )
+  const formDepartmentsQuery = useDepartmentOptions(
+    debouncedDepartmentSearch || undefined,
+    dialogOpen,
+    50,
+  )
   const statusDictQuery = useQuery(dictQueryOptions(RECORD_STATUS_DICT_CODE))
   const rolesQuery = useQuery(
     orpc.roles.list.queryOptions({
@@ -457,12 +447,16 @@ export function UsersPage() {
         </div>
       ),
     },
-    {
-      accessorKey: 'departmentName',
-      header: m.users_department_label(),
-      meta: { className: 'w-40' },
-      cell: ({ row }) => displayUserDepartment(row.original) ?? m.users_unassigned(),
-    },
+    ...(departmentsInstalled
+      ? [
+          {
+            accessorKey: 'departmentName',
+            header: m.users_department_label(),
+            meta: { className: 'w-40' },
+            cell: ({ row }) => displayUserDepartment(row.original) ?? m.users_unassigned(),
+          } satisfies AdminColumnDef<AdminUser>,
+        ]
+      : []),
     {
       accessorKey: 'roleCodes',
       header: m.users_col_roles(),
@@ -604,14 +598,7 @@ export function UsersPage() {
               allLabel={m.users_all_status()}
             />
           ),
-          // #region template:import-export
-          secondaryAction: {
-            label: m.users_batch_import(),
-            icon: Upload,
-            permission: 'import:create',
-            onClick: () => void navigate({ to: '/system/exports', search: { tab: 'imports' } }),
-          },
-          // #endregion template:import-export
+          secondaryAction: batchImportAction(navigate),
         }}
         actions={
           <Can permission="user:write">
@@ -622,30 +609,32 @@ export function UsersPage() {
           </Can>
         }
         filterPanel={
-          <div className="space-y-1.5">
-            <p className="text-muted-foreground text-xs font-medium">
-              {m.users_department_label()}
-            </p>
-            <ListFilterSelect
-              value={departmentId}
-              onValueChange={(value) => {
-                setDepartmentId(value)
-                setDepartmentFilterSearch('')
-                setDepartmentFilterFallback(
-                  value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
-                )
-                listPagination.resetPage()
-              }}
-              options={departmentOptions}
-              allLabel={m.users_all_departments()}
-              className="w-full"
-              searchable
-              onSearchChange={setDepartmentFilterSearch}
-              loading={filterDepartmentsQuery.isFetching}
-              fallbackLabel={departmentFilterFallback || undefined}
-              searchPlaceholder={m.users_search_department()}
-            />
-          </div>
+          departmentsInstalled && (
+            <div className="space-y-1.5">
+              <p className="text-muted-foreground text-xs font-medium">
+                {m.users_department_label()}
+              </p>
+              <ListFilterSelect
+                value={departmentId}
+                onValueChange={(value) => {
+                  setDepartmentId(value)
+                  setDepartmentFilterSearch('')
+                  setDepartmentFilterFallback(
+                    value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
+                  )
+                  listPagination.resetPage()
+                }}
+                options={departmentOptions}
+                allLabel={m.users_all_departments()}
+                className="w-full"
+                searchable
+                onSearchChange={setDepartmentFilterSearch}
+                loading={filterDepartmentsQuery.isFetching}
+                fallbackLabel={departmentFilterFallback || undefined}
+                searchPlaceholder={m.users_search_department()}
+              />
+            </div>
+          )
         }
         filterCount={Number(Boolean(departmentId))}
         filterChips={
@@ -847,46 +836,48 @@ export function UsersPage() {
                 />
               </>
             ) : null}
-            <FormField
-              form={form}
-              name="departmentId"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_department_label()}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      value={field.state.value ?? NONE_DEPT_VALUE}
-                      onValueChange={(next) => {
-                        field.handleChange(next)
-                        setDepartmentSearch('')
-                        setDepartmentFallback(
-                          next === NONE_DEPT_VALUE
-                            ? ''
-                            : (formDepartmentOptions.find((option) => option.value === next)
-                                ?.label ?? ''),
-                        )
-                      }}
-                      options={[
-                        { value: NONE_DEPT_VALUE, label: m.users_no_department() },
-                        ...formDepartmentOptions,
-                      ]}
-                      searchable
-                      onSearchChange={setDepartmentSearch}
-                      loading={formDepartmentsQuery.isFetching}
-                      fallbackLabel={
-                        field.state.value !== NONE_DEPT_VALUE
-                          ? departmentFallback || undefined
-                          : undefined
-                      }
-                      placeholder={m.users_search_own_department()}
-                      emptyMessage={m.users_no_matching_department()}
-                      className="w-full"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+            {departmentsInstalled && (
+              <FormField
+                form={form}
+                name="departmentId"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{m.users_department_label()}</FormLabel>
+                    <FormControl>
+                      <Combobox
+                        value={field.state.value ?? NONE_DEPT_VALUE}
+                        onValueChange={(next) => {
+                          field.handleChange(next)
+                          setDepartmentSearch('')
+                          setDepartmentFallback(
+                            next === NONE_DEPT_VALUE
+                              ? ''
+                              : (formDepartmentOptions.find((option) => option.value === next)
+                                  ?.label ?? ''),
+                          )
+                        }}
+                        options={[
+                          { value: NONE_DEPT_VALUE, label: m.users_no_department() },
+                          ...formDepartmentOptions,
+                        ]}
+                        searchable
+                        onSearchChange={setDepartmentSearch}
+                        loading={formDepartmentsQuery.isFetching}
+                        fallbackLabel={
+                          field.state.value !== NONE_DEPT_VALUE
+                            ? departmentFallback || undefined
+                            : undefined
+                        }
+                        placeholder={m.users_search_own_department()}
+                        emptyMessage={m.users_no_matching_department()}
+                        className="w-full"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
             <FormField
               form={form}
               name="status"

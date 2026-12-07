@@ -1,6 +1,5 @@
-import { Can, evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { Main } from '@/components/layout/main'
-import { DashboardShell } from '@/components/shells/dashboard-shell'
 import {
   ListPaginationBar,
   TableLoadingIndicator,
@@ -15,7 +14,6 @@ import {
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -24,18 +22,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { OpsMonitorRouteFallback } from '@/config/ops.gen'
 import { useLayout } from '@/context/layout-provider'
 import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
-import {
-  CacheKeysPanel,
-  CacheKeysTable,
-  CacheOverviewPanel,
-  CacheOverviewSkeleton,
-  HealthProbePanel,
-  HealthProbeSkeleton,
-  RuntimeMetricsSkeleton,
-  RuntimeRefreshControls,
-} from '@/features/system/ops-monitor/ops-skeleton'
 import {
   isOptionalTableColumn,
   readTableDisplayPreferences,
@@ -45,7 +34,7 @@ import {
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { ChevronDownIcon, ListFilter, RefreshCw, Trash2 } from 'lucide-react'
+import { ChevronDownIcon, ListFilter } from 'lucide-react'
 
 const NOOP = () => {}
 
@@ -257,71 +246,6 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
 /**
  * 运行监控页路由级同构外壳：直接呈现运行态与缓存治理分区标题、权限操作按钮与表壳。
  */
-function OpsMonitorRouteFallback() {
-  return (
-    <DashboardShell>
-      <div
-        role="status"
-        aria-label={m.route_loading()}
-        inert
-        className="pointer-events-none flex flex-col gap-4 select-none"
-      >
-        <section className="flex flex-col gap-3">
-          <HealthProbePanel actions={<RuntimeRefreshControls />}>
-            <HealthProbeSkeleton />
-          </HealthProbePanel>
-          <RuntimeMetricsSkeleton />
-        </section>
-
-        <section className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-medium">{m.ops_cache_title()}</h2>
-            <span className="text-muted-foreground text-xs">{m.ops_cache_subtitle()}</span>
-          </div>
-
-          <CacheOverviewPanel
-            actions={
-              <Can permission="ops:write">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled>
-                    <RefreshCw />
-                    {m.ops_cache_refresh_authz()}
-                  </Button>
-                  <Button type="button" variant="destructive" size="sm" disabled>
-                    <Trash2 />
-                    {m.ops_cache_purge()}
-                  </Button>
-                </div>
-              </Can>
-            }
-          >
-            <CacheOverviewSkeleton />
-          </CacheOverviewPanel>
-
-          <CacheKeysPanel
-            controls={
-              <div className="flex flex-wrap items-center gap-2" aria-hidden="true">
-                <Skeleton className="h-8 w-40" />
-                <Skeleton className="h-8 w-56 max-w-full" />
-                <Button type="button" variant="outline" size="sm" disabled>
-                  <RefreshCw />
-                  {m.ops_cache_refresh()}
-                </Button>
-              </div>
-            }
-          >
-            <CacheKeysTable loading />
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
-              <Skeleton className="h-3 w-28" />
-              <Skeleton className="h-7 w-40" />
-            </div>
-          </CacheKeysPanel>
-        </section>
-      </div>
-    </DashboardShell>
-  )
-}
-
 /** 兜底通用壳（仅用于尚未声明专属外壳的新增路由，保持布局铺满模式一致）。 */
 function GenericRouteFallback() {
   const { tableScrollMode } = useLayout()
@@ -367,7 +291,7 @@ export function RouteFallback({
     return <OpsMonitorRouteFallback />
   }
 
-  const canReadImports = evaluateUserPermission(currentUser, 'import:read')
+  const canReadImports = canUseOptionalAction(currentUser, 'import:read')
   const listConfig = resolveListRouteShell(routeId, href, canReadImports)
   if (listConfig) {
     return <ListRouteFallback config={listConfig} />

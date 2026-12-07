@@ -495,7 +495,6 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(audits.data!.items.length).toBeGreaterThanOrEqual(1)
       expect(audits.data!.items[0]?.beforeSnapshot).toMatchObject({ ipAddress: '10.0.0.88' })
 
-      // #region template:import-export
       // 5. 异步 CSV 导出一条龙：create -> Hatchet 生成 UTF-8 BOM CSV -> 私有资源 -> SSE 推完成通知 -> 预签名下载
       const csvCheck = buildUtf8BomCsv(['标题', '公式'], [['中文', '=SUM(A1:A2)']])
       expect([...csvCheck.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
@@ -631,7 +630,6 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       )
 
       unsubscribe?.()
-      // #endregion template:import-export
     } finally {
       await ctx.close()
     }

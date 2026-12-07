@@ -1,4 +1,4 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction } from '@/components/can'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -88,7 +88,7 @@ function CenterTabBar({
  */
 export function ExportsPage() {
   const user = useAuthStore((state) => state.auth.user)
-  const canReadImports = evaluateUserPermission(user, 'import:read')
+  const canReadImports = canUseOptionalAction(user, 'import:read')
   const [activeTab, setActiveTab] = useState<CenterTabKey>(readInitialTab)
 
   const effectiveTab: CenterTabKey =

@@ -25,6 +25,16 @@ export const registrySourcePaths = {
   features: 'apps/api/src/features',
 } as const
 
+const moduleBindings = [
+  { module: 'ai', path: 'apps/admin/src/config/ai' },
+  { module: 'departments', path: 'apps/admin/src/config/departments' },
+  { module: 'exports', path: 'apps/admin/src/config/exports' },
+  { module: 'ops', path: 'apps/admin/src/config/ops' },
+  { module: 'ops', path: 'libs/contract/src/extensions/dashboard-ops' },
+  { module: 'ops', path: 'apps/api/src/composition/dashboard-ops' },
+  { module: 'exports', path: 'libs/contract/src/extensions/export-audit' },
+] as const
+
 export const registryOutputPaths = [
   'libs/contract/src/domains.gen.ts',
   'apps/api/src/composition/routers.gen.ts',
@@ -36,6 +46,7 @@ export const registryOutputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
+  ...moduleBindings.map(({ path }) => `${path}.gen.ts`),
 ] as const
 
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
@@ -891,6 +902,12 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[7], content: modules.content },
     { path: registryOutputPaths[8], content: modules.scope },
     { path: registryOutputPaths[9], content: modules.mode },
+    ...moduleBindings.map(({ module, path }) => ({
+      path: `${path}.gen.ts`,
+      content: renderFile([
+        `export * from './${path.split('/').at(-1)}.${modules.ids.has(module) ? 'installed' : 'absent'}.ts'`,
+      ]),
+    })),
   ]
   const generated = await Promise.all(
     registries.map(async (entry, index) => {

@@ -1,99 +1,73 @@
-# AGENTS.md — Verluma 架构地图与 Agent 规范
+# Verluma 架构与开发约定
 
-> 本文件死守 **< 150 行**。安全与迁移不变量见 `docs/security.md`，版本差异见 `docs/versions.md`。可被 `oxlint` / `tsc` / `knip` / 单测拦截的规则不在此重复。
+本文件保持少于 150 行。仓库使用 TypeScript、pnpm、PostgreSQL 18。依赖版本与预发布 API 见 [版本基线](docs/versions.md)。
 
 ## 架构地图
 
-```text
-libs/contract        # 契约唯一真理源：core/（底座）、permissions.ts、enums.ts、domains/<domain>/、domains.gen.ts（自动聚合）
-libs/authz           # @verluma/contract/permissions -> cedar.schema.json、静态 .cedar 策略、WASM 求值
-libs/db              # PG 18 + Drizzle 1.0 RC、baseColumns（uuidv7 + pgInstant）、migrate.ts
-libs/runtime         # Effect v4 bootstrap(Layer) 优雅停机、HealthRegistry、WideEventCollector
-libs/db-comments     # 零 AST PG COMMENT ON 元数据增量同步 CLI
-libs/registry-plugin # 约定驱动的契约/路由/任务注册表生成器、Vite 8 插件与目录白名单门禁（pnpm gen / gen:check）
-apps/api             # Fastify 5（8 个职责插件）+ Effect v4 垂直切片（FCIS：logic/service/repo）+ oRPC + Better Auth + Hatchet v1
-apps/admin           # React 19 + Vite 8 + Base UI (@base-ui/react) + @orpc/tanstack-query + <Can />
-```
+- `libs/contract` 的 `domains/<domain>` 声明 Zod v4 契约与权限点。注册表聚合得到 `adminContract` 和 `ACTIONS`。
+- `libs/authz` 用 Cedar WASM 求值。静态策略和策略模板独立加载，权限变更后同步生成的 Cedar Schema。
+- `libs/db/src/schema` 按领域维护表、约束、中文注释与种子贡献。共享时间与主键规则见 `columns.ts`。
+- `libs/db-comments` 比对 PostgreSQL 注释，`libs/runtime` 提供 Effect 引导、健康探针、Wide Events 与优雅停机。
+- `apps/api` 以 Fastify、oRPC、Better Auth、Effect 和 Hatchet 实现垂直切片。
+- `apps/admin` 使用 React、TanStack Router/Query/Form/Table 与 Base UI。默认界面文案为简体中文。
+- `libs/registry-plugin` 按已安装领域生成契约、权限、Schema、路由、任务、AI 能力及可选模块的接入点。
 
-## 不可妥协的规则（静态工具抓不到的红线）
+## 模块边界
 
-1. **Effect v4 API 与防幻觉红线**：编写任何 Effect 代码前，先完整阅读工作包安装的 Effect 指南。从仓库根目录可读 `apps/api/node_modules/effect/AGENTS.md`。v4 核心变化：
-   - 服务声明：`Context.Service<Self, Shape>()("id")`（泛型参数在 ID 之前，与 v3 `Context.Tag` 相反）；请求/Fiber 上下文用 `Context.Reference`（已移除 `FiberRef`/`Context.Tag`）；资源型 Layer 用 `Layer.effect`/`Layer.effectDiscard`；信号量用 `Semaphore.make`。
-   - **严禁 4 类 Effect 语义幻觉**（已由 `verluma/*` lint 机械拦截）：① `Effect.promise` reject 为 Defect，`Effect.ignore` 不会吞掉——需吞错一律用 `Effect.tryPromise(...).pipe(Effect.ignore)` 或 `Effect.ignoreCause`；② `Effect.gen`/`Effect.fn` 内严禁用 JS `try/catch/finally` 包裹 `yield*`（改用 `Effect.exit`/`Effect.ensuring`/`Effect.acquireUseRelease`）；③ `Cause` 序列化统一用 `Cause.pretty(cause)`（禁 `String(cause)`）；④ Effect 内严禁嵌套调用 `runPromise*`（用 `yield*` 或 `runtime.contextEffect`）。
-   - **补偿与边界规范**：失败回写/补偿删对象必须包 `Effect.uninterruptible`；HTTP/Worker 边界执行 Effect 必须透传完整 `Context`（含 `CurrentWideEvent` 与 `AbortSignal`）；可复用 Effect 函数优先 `Effect.fn("name")`/`Effect.fnUntraced`，Effect 单测统一用 `@effect/vitest` 的 `it.effect`。
-2. **线性 Effect 风格**：统一用 `Effect.gen` 自上而下线性编排 + 早返回（Guard Clause），`pipe` 嵌套不超过 2 层。Service 内严禁 `try/catch` 吞错或裸 `throw`，预期业务错误一律走基于 `ERROR_CATALOG` 的 `Data.TaggedError`；**严禁在生产代码中用硬编码占位值（如假时间戳/假 ID）静默兜底缺失记录**，查无记录一律早返回显式错误。
-3. **状态跃迁与薄事务**：金额/库存/状态流转必须用条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`，0 行抛 `409`），严禁先查后改。`db.withTransaction` 内仅放纯 DB 读写，外部 HTTP/SMS/S3/队列通知移出事务或走 `db.onAfterCommit`。
-4. **单租户默认与数据权限**：主干默认**单租户**，行级可见性通过部门树 + `resolveDataScope()`（`ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `SELF_ONLY`）产出纯计划、再由 `repo.ts` 的 `toScopeSql()` 投影为 SQL 实现；多租户 PG RLS（`SET LOCAL app.tenant_id`）保留为**按需 Opt-in 能力**。任何已开启的 `CurrentTx` 事务严禁跨并发 Fiber 共享（会触发 fail-fast Defect）；互不依赖的外部/Redis/S3 或非事务只读查询用 `Effect.all([...], { concurrency: 5 })`。
-5. **契约纯度**：`@verluma/contract` 只写相对路径与纯 JSON Zod v4 Schema，严禁硬编码 `/api` 或 `/v1`，严禁 `.transform()` 成 `Temporal` 实例。
-6. **PII 人工闸门**：遇疑似敏感字段（手机号、身份证、真实姓名等）严禁擅自加加密或脱敏代码，先暂停询问用户决策。
-7. **最小 Diff 与受保护文件**：严禁静默修改 `tsconfig*.json`、`.oxlintrc.json`、`.oxfmtrc.json`、`knip.json`、静态 `.cedar` 底线或迁移门禁脚本；未经用户确认严禁新增 npm 依赖。修复可稳定复现的 Bug 时，用同一条行为断言核对修复前后的结果。同一 Bug 连修 2～3 轮未根治，保留已有改动与失败证据，沿调用链定位首次偏离预期的环节，再调整方案。验证示例见[验证清单](docs/ai-workflow.md#缺陷与排障验证)。撤销时仅反向应用本次改动。
-8. **导入与导出**：相对路径必须带显式 `.ts` 后缀，禁用 `tsconfig` `paths` 别名；workspace 内部包通过 `package.json` `exports` 或 `#subpath` 解析。上述约束对 `libs/*` 与 `apps/api` 强制生效；`apps/admin` 由 Vite 打包，例外允许使用 `@/*` 路径别名（定义于 `apps/admin/tsconfig.app.json`）。
-9. **全中文约定**：代码标识符（变量/函数/类型/文件名）、错误码 Key、路由路径、环境变量名与 Conventional Commits 前缀保持英文；**代码内 `Why` 注释 / JSDoc、文档（`AGENTS.md` / `docs/` / `README.md`）、`ERROR_CATALOG` 提示语、Scalar 文档、PG 表/列注释与 `apps/admin` 的默认界面文案一律使用简体中文**。
-10. **FCIS + 六边形边界**：每个切片四文件定责 —— `logic.ts` 纯函数核心（禁 `effect` / `#infra/*` / `@verluma/db*` / `node:*`，只返回普通值或语义化 DU，多分支决策用 `ts-pattern` `.exhaustive()` 收口，不返回 `Effect`）；`service.ts` Effect 壳（禁 `drizzle-orm` 与 `@verluma/db/schema`，用 Guard Clause 或 `match(...).exhaustive()` 映射 `ERROR_CATALOG`）；`repo.ts` 出站适配器（只依赖 `DbService`）；`router.ts` / `tasks.ts` 入站适配器。`admin`/`client` 的 `router.ts` 统一挂 `requireAuthMiddleware` 注入 `CurrentActor`，`service.ts` 用 `yield* CurrentActor` 取已认证主体，`public` 路由不挂认证中间件。状态机用 `*_TRANSITIONS` 表让条件原子 SQL 谓词与壳层 `409` 判定共用真理源。三条 `verluma/no-*` lint 规则已机械拦截。
+- 核心包含账号、会话、角色、Cedar 动作鉴权和审计写入。
+- `apps/api/src/shared/module-manifest.ts` 定义 `ModuleManifest`。
+  切片在 `features/<domain>/module.ts` 导出 `moduleManifest`。
+- 用 `id`、`deps` 和 `contributes` 声明依赖及扩展。按需贡献 Layer、HTTP 插件、任务、下载处理器、审计留存、看板指标或范围策略。
+- 运行 `pnpm gen` 更新注册表，`pnpm gen:check` 校验。调整权限后运行 `pnpm --filter @verluma/authz authz:sync`。
+- 部门模块拥有用户归属、角色部门范围与子树查询。核心通过生成的 `scopeStrategy` 访问这些能力。
+- 无部门时，超管或显式全量角色可访问全量数据，其余部门范围收窄为本人。历史部门计划投影 SQL 时也按 owner 约束。
+- 管理台的可选入口由 `apps/admin/src/config/*.gen.ts` 装配。文件路由、预取、表单、菜单与页面骨架须与安装结果一致。
+- 生成派生项目时，按安装结果重建注册表、路由树、Cedar Schema 和干净初始迁移。
+- 测试用服务替身在 `apps/api/src/testing/stubs/`。生产配置必须拒绝测试提供方，包括最终解析出的 AI 模型。
 
-11. **语义化 DU 消费端**：当 `repo.ts` / `logic.ts` 返回有限状态集（如 `deleted | missing | has_children | has_members`）时，`service.ts` 一律用 `match(x).with(...).exhaustive()` 映射 `ERROR_CATALOG`；严禁对同一判别字段（`status` / `kind` / `state`）写连续 `if` 瀑布——`if` 缺省会静默落到成功分支，已由 `verluma/no-discriminant-if-chain` 机械拦截。
+## 核心工程约定
 
-12. **关联与查询**：跨表引用需要保证目标存在时，默认使用物理外键并明确删除行为。按用例显式校验软删除状态、启停状态和数据权限。嵌套读取或适配器需要关系元数据时，优先复用已有的 `defineRelations` 声明，按需新增。分页或聚合涉及一对多、多对多关联时，先明确分页和统计单位，并验证同一主记录关联多条记录时的结果。
+1. 编写 Effect 代码前完整阅读 `apps/api/node_modules/effect/AGENTS.md`。
+   使用 `Context.Service`、`Context.Reference` 和 `Effect.fn`。服务按 Guard Clause 线性编排。
+   预期错误使用 `ERROR_CATALOG` 的 TaggedError。缺失记录显式返回错误，禁止伪造 ID 或时间兜底。
+2. `Effect.promise` 拒绝会产生 Defect。需忽略预期错误时使用 `tryPromise` 与 `ignore`。
+   在生成器中用 Effect 组合子处理异常和资源回收，使用 `Cause.pretty` 记录失败原因。
+   失败回写与补偿删除使用 `uninterruptible`。HTTP 和 Worker 执行边界透传完整 Context 与 AbortSignal。
+3. 状态跃迁、库存或金额使用带旧状态条件的原子更新与 `RETURNING`。零行按业务语义返回冲突。
+   事务仅执行数据库操作。外部通知、队列与缓存失效移到提交后。禁止跨并发 Fiber 共享 `CurrentTx`。
+4. 默认单租户。列表依次用 `resolveDataScope`、`toScopeSql` 投影行权限，单行操作显式检查可见性。
+   多租户按需启用 PostgreSQL RLS、`withTenant` 与租户维度的 Redis、SSE、S3 键。
+5. 契约路径相对，输出纯 JSON。日期在契约中传 ISO 字符串，后端使用 Effect Clock 和 Temporal。
+   `libs/*` 与 API 的相对导入带 `.ts` 后缀，内部包通过 exports 或子路径访问。管理台支持 `@/`。
+6. 遇疑似手机号、身份证或真实姓名等字段，先与用户确认加密或脱敏需求。
+7. 保持最小 Diff。修改 TS、lint、format、knip 配置、静态 Cedar 策略及迁移门禁须明确授权，新增 npm 依赖先确认。
+   可复现缺陷用同一行为断言验证修复前后。连续修复仍失败时，保留证据并定位调用链首次偏离点。
+8. 标识符、路径、环境变量和提交前缀用英文。Why 注释、文档、错误提示、Scalar 文档、PG 注释与默认文案用简体中文。
+9. `logic.ts` 只做纯计算。有限状态用语义化判别联合，消费端用 `match(...).exhaustive()` 收口。
+   `repo.ts` 只依赖 DbService。`service.ts` 负责 Effect 编排。
+   `router.ts` 和 `tasks.ts` 为入站适配器。admin/client 通过认证中间件注入 `CurrentActor`。
+10. 外键明确删除语义，按用例检查软删除、启停和访问范围。分页和聚合先明确单位，避免连接导致重复计数。
+    列表按页取，树按层取。查询成本回归检查实际请求范围、SQL 次数与代表性数据执行计划。
 
-13. **查询成本**：沿一次用户操作从页面预取追到实际 SQL。列表按页取，树按层取，逐行加载关联时优先批量查询。写后回读或重复聚合前，核对能否在相同权限、事务和时效要求下复用已有结果。修复多余请求时验证请求范围，修复重复 SQL 时验证查询次数，优化大表扫描时对比代表性数据上的执行计划。示例见[查询成本回归](docs/ai-workflow.md#查询成本回归)。
+## 安全与验证
 
-14. **机械护栏拦不住的高危边界**：下列 5 类问题静态工具无法拦截，编写与审查时必须逐项核对（细则见 `docs/security.md` 与 `docs/testing.md`）：
-    - **配置读写同源与 Fail-Closed**：系统参数/环境变量的写入校验与消费解析共用同一纯规则源（含规范化输出）；安全前置查库与高风险配置读取必须区分「缺失」与「异常/损坏」，严禁静默回退默认值或 `catch(() => null)` 降级放行。
-    - **旁路与历史投影对称**：主路径（密码登录、写提案、导出）的事务行锁、禁用态、`mustChangePassword` 与二次脱敏，必须同步覆盖旁路（Passkey/2FA、AI 读工具审计、资源上传上限透传）。
-    - **运行时权限 vs 管理态绑定**：运行时 Cedar 求值只装载活跃角色与未软删部门；防越级、目标管理、绑定替换与审计前快照必须包含未软删的 `disabled` 角色，且修改/删除读取审计前值须在事务内加行锁。
-    - **两阶段中断与真实 SDK 边界**：`claim -> execute -> finish` 的 DB 领取提交须与清理回写同处 `Effect.uninterruptibleMask`；外部 SDK（S3 预签名、AI SDK `onAbort`、Fastify `trustProxy`/CORS、表格解析）必须保留真实 SDK 窄测试，不得仅凭 `layerStub()` 验收。
-    - **标识符边界与负例双断言**：禁止用 `.` 等字符拼接后再 `split()` 还原可能含分隔符的标识符（改用可逆元组编码）；认证/鉴权负例须同时断言精确状态码与持久化副作用，禁止镜像复制实现的假测试。
+- 配置读写复用同一校验与规范化规则。高风险配置和认证前置查询区分缺失、损坏及异常，失败时关闭访问。
+- 密码、Passkey、2FA 等入口对齐禁用态、强制改密及行锁。AI 工具审计、历史回放和资源上传沿用权限与限额。
+- 运行态仅加载活跃角色和有效部门。管理态防越级、绑定替换和审计前值包含未软删的停用角色，并在事务内锁定。
+- 两阶段领取与清理回写同处中断掩码。外部 SDK 边界保留真实窄测试，认证负例同时断言精确状态码与持久化副作用。
+- 可包含分隔符的复合标识符使用可逆元组编码。异常应提供诊断、隔离故障或执行恢复；确需忽略时就地说明原因。
+- 个人可重建库可用 `db:push`，共享库使用版本化迁移和官方迁移器，核对锁、超时及增量升级。
+- 服务单测使用 Vitest 与 `@effect/vitest`。安全与并发测试需要真实 PostgreSQL、Valkey 时配置对应测试 URL。
 
-捕获异常时应能恢复、隔离故障或提供诊断。确需忽略时用 `oxlint-disable-next-line verluma/no-empty-catch -- 原因` 在对应行说明原因。
+## 资产索引
 
-## 上游 Skill 冲突覆盖（项目规则优先）
-
-上游官方 Skill 位于 `.agents/skills/`（引入 `drizzle-kit` 与 `hatchet` 后按步骤同步安装对应 Skill）：
-
-- **校验库**：全仓统一 **Zod v4**（覆盖 Effect Schema / Fastify JSON Schema / TypeBox）。
-- **测试框架**：全仓统一 **Vitest + `@effect/vitest`**（覆盖 `node:test`）。
-- **数据库迁移**：个人可重建库可用 `db:push` 迭代表结构。定稿后用 `db:generate` 生成迁移，在上一版数据库上验证。共享环境通过 `migrate.ts` 调用 Drizzle 官方迁移器并附加会话锁与超时护栏。
-- **请求日志**：`Fastify({ logController: new LogController({ disableRequestLogging: true }) })` + Effect Wide Events 单一出口（覆盖 Pino 默认请求日志）。
-- **认证主键与查询**：`advanced.database.generateId: false` 交由 PG 18 `DEFAULT uuidv7()` 生成；通过 `@better-auth/drizzle-adapter/relations-v2` + `defineRelations(authSchema, ...)` 启用 `joins: true`，使 `getSession` 合并为单条 `LEFT JOIN LATERAL` SQL。
-- **大体积上游 Skill 按需检索**：上游大体积 Skill（如 `fastify` ~198KB、`vitest` ~115KB、`node` ~85KB）请按需检索章节，避免一次性全量注入上下文。
-
-## 禁手搓映射表（Do Not Reinvent）
-
-| 通用能力               | 强制选型                                                                     |
-| :--------------------- | :--------------------------------------------------------------------------- |
-| 认证 / 鉴权            | Better Auth（`scrypt` + `bearer`）/ AWS Cedar（`@cedar-policy/cedar-wasm`）  |
-| 异步队列 / 工作流      | Hatchet v1（`@hatchet-dev/typescript-sdk`）                                  |
-| 限流 / 分布式锁 / 重试 | `@fastify/rate-limit` / `redlock-universal` / Effect `Schedule`              |
-| 日期与时区             | 后端：Effect `Clock` + 原生 `Temporal`；前端：`date-fns` v4 + `@date-fns/tz` |
-| 校验 / 表格 / 表单     | Zod v4 / TanStack Table / TanStack Form + shadcn/ui                          |
-| 符号检索 / AST 改写    | 本地 MCP `scripts/mcp/ts-lsp-mcp.mjs` / `@ast-grep/cli`（`pnpm codemod`）    |
-
-## 可复用资产索引（Reuse Index — 先查后写，Rule of Three）
-
-> 垂直切片间允许 1～2 次局部相似，严禁抽万能 `BaseCrudService`；同类模式出现第 3 次再提炼并登记于此（≤ 15 行）。
-
-| 资产         | 路径                                                                                                                                                            | 用途                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| :----------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 版本基线     | `docs/versions.md`                                                                                                                                              | 依赖 API 差异、预发布线与 `0.x` 单文件隔离边界                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 安全不变量   | `docs/security.md`                                                                                                                                              | HTTP/CSRF/Passkey/DBSC、双账号与迁移护栏、供应链门禁                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| 领域词汇表   | `docs/glossary.md`                                                                                                                                              | 统一英文标识符、中文规范名、禁用混用与源码真理源                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 多租户原语   | `@verluma/db/columns` + `#infra/db.layer` + `#shared/tenant` + `#shared/sse-hub` + `#testing/tenant-isolation`                                                  | `tenantColumns`/`tenantRlsPolicy`（Fail-Closed 租户策略）、`DbService.withTenant`、`CurrentTenant`/`withCurrentTenant`/`createTenantMiddleware`/`tenantScopedKey`/`tenantObjectKey`/`defineTenantEffectTask`、`publishScope`/`disconnectScope`、`assertTenantIsolation`                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 自定义规则   | `scripts/oxlint-verluma-plugin.mjs`                                                                                                                             | 强禁无界并发、裸 `Date`/`Temporal.Now`、硬编码 ISO 时间戳（`no-hardcoded-timestamp`）、`*Sync` 阻塞 IO、跨 feature `repo.ts`、`if + conditions.push`、双重断言（`no-double-assertion`）、`logic/service/repo` 越界导入、切片直调 `requireAuthenticatedUser` / 漏挂 `requireAuthMiddleware`、手抄 1:1 映射与 `{ ...row }` 透传（`prefer-row-mapper`）、宽泛 `>= 400` 断言（`no-broad-error-status-assert`）、未配 S3 校验和策略（`require-s3-checksum-policy`）、未传表格 `maxRows`（`require-spreadsheet-limits`）、CORS 透传原始环境变量 URL（`no-raw-cors-origin`），以及 Effect 防幻觉规则（`no-promise-ignore` / `no-try-in-effect-gen` / `no-string-cause` / `no-nested-run-promise`） |
-| 密钥扫描钩子 | `scripts/check-secrets.mjs`                                                                                                                                     | 提交前 `gitleaks` 拦截（CI fail-closed）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 接口文档     | 非生产 API 的 `/doc`                                                                                                                                            | Scalar 按作用域展示接口，选择「管理端（admin）」可查看 RPC 路径、请求、响应与权限点                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 契约基础原语 | `libs/contract/src/core/primitives.ts`                                                                                                                          | 纯 JSON Zod v4 原语：`Cents`、`numeric(18,6)`、`BigIntString`、ISO `[start,end)`、`escapeLike`、PATCH 辅助                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 分页与错误码 | `libs/contract/src/core/{pagination,errors}.ts`                                                                                                                 | Offset（`{ items, pagination }`）与 Cursor（`(sortByVal,id)`）编解码、`ERROR_CATALOG`（8 业务码 + 5 设施码）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| 契约构造器   | `libs/contract/src/core/meta.ts` + `permissions.ts`                                                                                                             | `ACTIONS`/`Permission` 唯一真理源、`adminProcedure`/`clientProcedure`/`publicProcedure` + `contractRoute`（编译期强校验）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 运行时底座   | `libs/runtime/src/{bootstrap,health,wide-event}.ts`                                                                                                             | Effect v4 `bootstrap` 逆序优雅停机、`HealthRegistry` 探针注册、`WideEventCollector` 与硬凭证脱敏                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 数据与迁移   | `libs/db/src/{columns,migrate,seed}.ts` + `.squawk.toml`                                                                                                        | `baseColumns`（PG 18 `uuidv7` + `pgInstant`）、官方迁移封装（锁/超时）、Squawk DDL 检查与幂等中文种子                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 零 AST 注释  | `libs/db-comments/src/{define,cli}.ts`                                                                                                                          | `describeTable`/`describeEnum` + `pg_description` 增量 Diff 与 `check`/`diff`/`apply`/`emit` CLI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 注册表生成   | `libs/registry-plugin/src/{generate,vite-plugin,cli}.ts`                                                                                                        | 基于 `knitwork` 扫描 `domains/` 与 `features/` 自动生成 `domains.gen.ts` / `routers.gen.ts` / `tasks.gen.ts` / `ai-capabilities.gen.ts`（禁胶水 `index.ts`，`pnpm gen:check` 门禁）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 鉴权闭环     | `libs/authz/src/{actions,evaluator,validate}.ts`                                                                                                                | `ACTIONS`/`Permission` 真理源、Cedar WASM 按需切片求值、Policy Templates 校验与 `cedar validate` 传感器                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 核心 Infra   | `apps/api/src/{shared/errors,infra/{env,db,redis}}*.ts`                                                                                                         | `shared/current-instant.ts`（Effect 时钟）、`defineAppError`、`EnvService`、`DbService`（Fiber `CurrentTx`/`SAVEPOINT`/`onAfterCommit`）、`RedisService`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| HTTP 与适配  | `apps/api/src/http/{app,errors,context,wide-event,openapi,mcp}.ts` + `http/plugins/*.plugin.ts`                                                                 | Fastify 5 职责插件壳（health/auth/rpc/openapi/docs/mcp/sse/webhook）、根级错误信封、oRPC/OpenAPI/MCP、Better Auth                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 异步与回调   | `apps/api/src/{infra/{hatchet,webhook}.layer,runtime,worker}.ts`                                                                                                | `defineEffectTask`、`HatchetService`、`WebhookService`（验签落库/SKIP LOCKED 兜底）、共享 `CoreAppLayer`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 权限与切片   | `apps/api/src/{shared/{request-context,router-context,data-scope,scope-plan,scope-sql,sql-filters,sse-hub,row-types},features/{_template,<slice>}}`             | `shared/role-departments.ts`（角色部门范围）、`shared/department-references.ts`（引用部门共享锁）、`CurrentActor`（`requireAuthMiddleware` 注入）/`resolveDataScope()`（`scope-plan.ts` 纯核心）/`toScopeSql()`（`scope-sql.ts` SQL 适配器）/`authorizeAction`（可拓展）、`createRowMapper`（单表 1:1 映射）与 `WithInstant<Dto, ...>`（复杂投影行端口派生）、SSE 实时通知、`features/_template/` 样板与 `features/` 下的系统切片                                                                                                                                                                                                                                                           |
-| 测试与变异   | `docs/testing.md` + `stryker.config.mjs` + `scripts/codegen/mutation.mjs`                                                                                       | `fast-check` 不变量测试（`*.property.test.ts`）+ Stryker 增量变异，仅打 `logic.ts` / `contract core`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| AI 工作流    | `.agents/skills/{new-vertical-slice,safe-db-migration,cedar-policy,enable-multi-tenant,admin-crud-page,adversarial-review,ast-codemod}` + `docs/ai-workflow.md` | 页面与切片接线、[AI 能力接入](.agents/skills/extend-ai-capability/SKILL.md)与评估、开发态 `.logs/dev.ndjson` 查询、符号级 MCP 与对抗审查清单                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| 脚手架/日志  | `scripts/dev/{scaffold-slice,logs}.mjs`                                                                                                                         | `pnpm slice` 生成纯规则切片（`--wire`/`--dry-run`）；`pnpm logs` 按 trace / N+1 / 慢事务查宽事件                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 符号/AST     | `scripts/mcp/ts-lsp-mcp.mjs` + `scripts/codegen/ast-codemod.mjs` + `.mcp.json`                                                                                  | TypeScript 7 符号/引用/诊断/重命名 MCP；`pnpm codemod` 包装 ast-grep 预览与安全写盘                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+- [安全不变量](docs/security.md)、[测试指南](docs/testing.md)、[领域词汇](docs/glossary.md)、
+  [开发与排障](docs/ai-workflow.md)。
+- `libs/contract/src/core` 提供分页、游标、纯 JSON 原语、路由与审计声明。非生产 API 的 `/doc` 展示各作用域。
+- `apps/api/src/shared` 提供认证主体、范围计划与 SQL 投影、SSE、错误映射和 DTO 投影。
+- `apps/api/src/infra` 提供 DB 事务、Redis、存储与任务适配。
+  限流用 Fastify 插件，分布式锁用 redlock-universal，重试用 Effect Schedule。
+- `apps/api/src/features/_template` 与 `.agents/skills/new-vertical-slice` 提供切片样板。
+  优先复用已有资产，同类用例达到三处再提炼。
+- `pnpm slice` 生成切片，`pnpm logs` 查询开发宽事件。符号引用和重命名使用本地 TypeScript MCP，批量语法迁移用 `pnpm codemod`。
+- `pnpm check:ci` 检查完整工程。`node scripts/template/verify-matrix.mjs` 在四份独立工程中验证真实模块删除。

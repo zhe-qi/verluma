@@ -3,9 +3,7 @@ import { expect, test } from '@playwright/test'
 import { installMockApi } from './fixtures/mock-api'
 
 const pages = [{ path: '/system/resources', slice: 'resources' }]
-// #region template:import-export
 pages.push({ path: '/system/exports?tab=imports', slice: 'imports' })
-// #endregion template:import-export
 
 for (const { path, slice } of pages) {
   test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {
@@ -25,11 +23,9 @@ for (const { path, slice } of pages) {
       }),
     )
     await page.goto(path)
-    // #region template:import-export
     if (slice === 'imports') {
       await page.getByRole('button', { name: '发起批量导入' }).click()
     }
-    // #endregion template:import-export
     await page.locator('input[type=file]').setInputFiles({
       name: 'empty.csv',
       mimeType: 'text/csv',

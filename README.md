@@ -36,7 +36,7 @@ pnpm template create --out ../my-app
 cd ../my-app
 ```
 
-目标需为仓库外的新目录或空目录。可加 `--preset without-import-export` 生成精简版，或加 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
+目标需为仓库外的新目录或空目录。用 `--without ai`、`--without exports,imports`、`--without ops` 或 `--without departments` 排除模块。生成器按所选模块重建初始迁移；可用 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
 
 <!-- template:end -->
 

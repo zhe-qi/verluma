@@ -1,4 +1,4 @@
-import { Can, evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, Can } from '@/components/can'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { RowActionList } from '@/components/row-actions'
@@ -13,8 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
-import { useAiListSearch } from '@/features/ai/use-ai-list-search'
-import { useAiPageSelection } from '@/features/ai/use-ai-page-selection'
+import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -87,7 +86,7 @@ function describeConfirm(action: PendingAction): string {
 export function NoticesPage() {
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
-  const canUseAi = evaluateUserPermission(user, 'ai:use')
+  const canUseAi = canUseOptionalAction(user, 'ai:use')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   useAiPageSelection('/system/notices', canUseAi ? selectedIds : EMPTY_ARRAY)
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()

@@ -1,5 +1,6 @@
+import { orpc } from '@/lib/orpc'
 import { requireRoutePermission } from '@/lib/route-guard'
-import { prefetchWebhooksPage } from '@/lib/route-prefetch'
+import { type QueryClient, noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/system/webhooks')({
@@ -8,3 +9,9 @@ export const Route = createFileRoute('/_authenticated/system/webhooks')({
     void prefetchWebhooksPage(context.queryClient)
   },
 })
+
+function prefetchWebhooksPage(queryClient: QueryClient) {
+  return queryClient
+    .query(orpc.ops.listWebhookEvents.queryOptions({ input: { page: 1, pageSize: 20 } }))
+    .then(noop, noop)
+}

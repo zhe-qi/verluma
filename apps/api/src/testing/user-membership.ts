@@ -45,17 +45,3 @@ export async function insertTestUsersAsync<R extends AnyRelations>(
     return rows
   })
 }
-
-export async function setTestDepartmentAsync<R extends AnyRelations>(
-  db: PgAsyncDatabase<PgQueryResultHKT, R>,
-  userId: string,
-  departmentId: string | null,
-) {
-  if (departmentId === null) {
-    await db.execute(sql`delete from user_departments where user_id = ${userId}`)
-    return
-  }
-  await db.execute(sql`insert into user_departments (user_id,department_id)
-    values (${userId},${departmentId})
-    on conflict(user_id) do update set department_id=excluded.department_id`)
-}
