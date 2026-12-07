@@ -21,6 +21,7 @@ import { appError } from '#shared/errors'
 import { SseHubService } from '#shared/sse-hub'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { redisLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { loginLogs, users, sessions, params, twoFactors, passkeys } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
@@ -77,9 +78,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     const authOrigin = useDbsc ? 'https://admin.example.test' : origin
     const baseClock = Context.get(Context.empty(), Clock.Clock)
     let nowOffset = 0
-    const redisLayer = testRedisUrl
-      ? RedisService.layerLive(testRedisUrl)
-      : RedisService.layerStub()
+    const redisLayer = testRedisUrl ? RedisService.layerLive(testRedisUrl) : redisLayerStub()
     const services = Layer.mergeAll(
       redisLayer,
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),

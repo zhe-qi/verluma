@@ -6,6 +6,8 @@ import { it } from '@effect/vitest'
 import { Clock, Effect, Layer } from 'effect'
 import { expect } from 'vitest'
 
+import { redisLayerStub } from '#testing/stubs/index'
+
 import { AI_QUOTA_SCRIPTS, acquireAiStream } from './ai-quota.ts'
 import { RedisService, type RedisServiceShape } from './redis.layer.ts'
 
@@ -17,7 +19,7 @@ const createQuotaTestRedisLayer = (options?: { readonly failEvalOnSettle?: boole
   Layer.effect(
     RedisService,
     Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
       const strings = new Map<string, string>()
       const hashes = new Map<string, Map<string, string>>()
       const sets = new Map<string, Set<string>>()
@@ -216,7 +218,7 @@ it.effect('缺少真实 Redis 客户端时严格失败关闭，不再回退生�
   Effect.gen(function* () {
     const err = yield* Effect.flip(acquireAiStream(randomUUID(), 60_000, 100))
     expect(err).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', status: 500 })
-  }).pipe(Effect.provide(RedisService.layerStub())),
+  }).pipe(Effect.provide(redisLayerStub())),
 )
 
 it.effect('按用户原子分配两个流槽，限制每分钟速率，并释放活跃槽位', () =>

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { type DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
+import { type HatchetService } from '#infra/hatchet.layer'
 import { RedisService } from '#infra/redis.layer'
 import { WEBHOOK_PROCESS_TASK, WebhookService, type StoredWebhookEvent } from '#infra/webhook.layer'
 import {
@@ -17,6 +17,7 @@ import {
 } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { createHatchetStub, redisLayerStub } from '#testing/stubs/index'
 import {
   DashboardAuditStatsOutputSchema,
   DashboardOpsStatsOutputSchema,
@@ -97,11 +98,11 @@ function makeRequestContextLayer(actor: AuthenticatedUser) {
 
 describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环（PGlite）', () => {
   let harness: PgliteTestHarness
-  const hatchetStub = HatchetService.createStub()
+  const hatchetStub = createHatchetStub()
   const processedWebhookEvents: StoredWebhookEvent[] = []
 
   const healthLayer = HealthRegistry.layer
-  const redisLayer = RedisService.layerStub()
+  const redisLayer = redisLayerStub()
   const hatchetLayer = hatchetStub.layer
   const sseHubLayer = SseHubService.layer({ subscribeBroadcast: false }).pipe(
     Layer.provide(redisLayer),

@@ -8,6 +8,7 @@ import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import type { MoveDictItemInput } from '@verluma/contract'
 import { dictItems, dictTypes } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
@@ -85,7 +86,7 @@ describe('字典可见性与子项写入回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub(audits)),
+        Effect.provide(auditLayerStub(audits)),
       )
   })
 
@@ -244,7 +245,7 @@ describe('字典可见性与子项写入回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub(audits)),
+        Effect.provide(auditLayerStub(audits)),
       )
   })
 
@@ -338,7 +339,7 @@ describe('字典可见性与子项写入回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub(audits)),
+        Effect.provide(auditLayerStub(audits)),
       )
   })
 
@@ -403,7 +404,7 @@ describe('字典可见性与子项写入回归', () => {
           )
         }),
       )
-      .pipe(Effect.provide(harness.dbLayer), Effect.provide(AuditService.layerStub())),
+      .pipe(Effect.provide(harness.dbLayer), Effect.provide(auditLayerStub())),
   )
 
   it.effect('更新与删除字典类型在事务内加行锁读取前值，只读查询保持无锁', () => {
@@ -491,7 +492,7 @@ describe('字典可见性与子项写入回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub(audits)),
+        Effect.provide(auditLayerStub(audits)),
       )
   })
 })

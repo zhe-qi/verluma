@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer, Logger } from 'effect'
 import { beforeAll, beforeEach } from 'vitest'
 
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { CurrentTx } from '#infra/db.layer'
 import { LogArchiveService, type LogArchiveAdapter } from '#infra/log-archive.layer'
 import { LogDrainService } from '#infra/log-drain.layer'
@@ -16,6 +16,7 @@ import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, storageLayerStub } from '#testing/stubs/index'
 import {
   aiConversations,
   aiToolExecutionAuditLogs,
@@ -166,9 +167,9 @@ it.effect('S3 回执可读出过期日志的完整 5W 事件，恰在保留边�
     Effect.provide(
       Layer.mergeAll(
         harness.dbLayer,
-        AuditService.layerStub(summaries),
+        auditLayerStub(summaries),
         LogDrainService.layerNoop(source),
-        LogArchiveService.layerS3.pipe(Layer.provideMerge(StorageService.layerStub())),
+        LogArchiveService.layerS3.pipe(Layer.provideMerge(storageLayerStub())),
       ),
     ),
   )
@@ -204,7 +205,7 @@ it.effect('保存的 365 天配置按精确截止时间清理，损坏的登录�
     })
   }).pipe(
     Effect.provide(harness.dbLayer),
-    Effect.provide(AuditService.layerStub()),
+    Effect.provide(auditLayerStub()),
     Effect.provideService(CurrentActor, {
       id: randomUUID(),
       name: '管理员',
@@ -249,7 +250,7 @@ it.effect('历史配置类型错误时告警并跳过审计归档，登录日志
     yield* assertRemaining([audit.id, keptAuditId], [keptLoginId])
   }).pipe(
     Effect.provide(harness.dbLayer),
-    Effect.provide(LogArchiveService.layerS3.pipe(Layer.provide(StorageService.layerStub()))),
+    Effect.provide(LogArchiveService.layerS3.pipe(Layer.provide(storageLayerStub()))),
   ),
 )
 
@@ -374,7 +375,7 @@ it.effect('归档保留关联执行单 ID，在线清理保护仍处于更长 AI
     Effect.provide(
       Layer.mergeAll(
         harness.dbLayer,
-        LogArchiveService.layerS3.pipe(Layer.provideMerge(StorageService.layerStub())),
+        LogArchiveService.layerS3.pipe(Layer.provideMerge(storageLayerStub())),
       ),
     ),
   ),

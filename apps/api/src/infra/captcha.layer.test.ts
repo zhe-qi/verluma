@@ -6,6 +6,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Cause, Context, Effect, Exit, Layer } from 'effect'
 
 import { isAppErrorLike } from '#shared/errors'
+import { redisLayerStub } from '#testing/stubs/index'
 
 import { CaptchaService, type CapChallenge, type CaptchaServiceShape } from './captcha.layer.ts'
 import { RedisService } from './redis.layer.ts'
@@ -283,9 +284,7 @@ describe('infra/captcha.layer（一次性票据原子核销与并发重放拦截
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Layer.build(
-            CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(
-              Layer.provide(RedisService.layerStub()),
-            ),
+            CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(Layer.provide(redisLayerStub())),
           )
           for (const event of ['SIGINT', 'SIGTERM'] as const) {
             assert.deepStrictEqual(process.listeners(event), original.get(event))
@@ -306,7 +305,7 @@ describe('infra/captcha.layer（一次性票据原子核销与并发重放拦截
       yield* runConcurrentReplayScenario(captcha)
     }).pipe(
       Effect.provide(
-        CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(Layer.provide(RedisService.layerStub())),
+        CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(Layer.provide(redisLayerStub())),
       ),
     ),
   )

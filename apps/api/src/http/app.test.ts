@@ -10,7 +10,6 @@ import { z } from 'zod'
 // #region template:import-export
 import { A2A_EXPORT_GENERATE_CSV_TASK, executeExportCsvJob } from '#features/exports/service'
 import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
-import { AuditService } from '#infra/audit.layer'
 // #endregion template:import-export
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -18,13 +17,18 @@ import { parseEnv, type AppEnv } from '#infra/env'
 // #region template:import-export
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
-import { StorageService } from '#infra/storage.layer'
 // #endregion template:import-export
 import { createAppRouters } from '#router'
 import { createOrpcEffectContextFromBase } from '#shared/orpc'
 import { type AppRouterContext } from '#shared/router-context'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  auditLayerStub,
+  authLayerStub,
+  createHatchetStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import {
   ALL_PERMISSIONS,
   OPENAPI_CONTRACT_SCOPES,
@@ -149,15 +153,15 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       ? Layer.merge(baseRuntimeLayer, AuthzService.layer)
       : baseRuntimeLayer
     // #region template:import-export
-    const stubHatchet = HatchetService.createStub()
+    const stubHatchet = createHatchetStub()
     const a2aRuntime = options?.includeA2aExport
       ? ManagedRuntime.make(
           Layer.mergeAll(
             baseRuntimeLayer,
             AuthzService.layer,
-            AuditService.layerStub(),
+            auditLayerStub(),
             stubHatchet.layer,
-            StorageService.layerStub(),
+            storageLayerStub(),
             IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
           ),
         )
@@ -174,7 +178,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         AuthService,
         options?.liveAuth
           ? AuthService.layerLive(env).pipe(Layer.provide(harness.dbLayer))
-          : AuthService.layerStub({
+          : authLayerStub({
               sessionsByCookie: {
                 'session-cookie-ok': {
                   sessionId: 'sess-cookie-1',
@@ -1312,7 +1316,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     const baseAuth = await Effect.runPromise(
       Effect.provide(
         AuthService,
-        AuthService.layerStub({
+        authLayerStub({
           sessionsByCookie: {
             'session-cookie-ok': {
               sessionId: 'sess-cookie-1',

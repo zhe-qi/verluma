@@ -7,11 +7,11 @@ import { Clock, Deferred, Effect, Fiber, Layer } from 'effect'
 import { removeDepartment, updateDepartment } from '#features/departments/service'
 import { removeRole, updateRole } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
-import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { auditLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { accounts, departments, roles, sessions, userRoles, users } from '@verluma/db/schema'
 
@@ -287,11 +287,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
       )
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          DbService.layerPostgres(pgUrl!),
-          AuditService.layerStub(),
-          AuthzService.layer,
-        ),
+        Layer.mergeAll(DbService.layerPostgres(pgUrl!), auditLayerStub(), AuthzService.layer),
       ),
     ),
   )

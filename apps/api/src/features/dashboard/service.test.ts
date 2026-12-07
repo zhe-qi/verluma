@@ -6,9 +6,10 @@ import { Clock, Duration, Effect, Layer } from 'effect'
 import { afterAll, beforeAll, beforeEach, describe, expect } from 'vitest'
 
 import { type DbService } from '#infra/db.layer'
-import { RedisService } from '#infra/redis.layer'
+import { type RedisService } from '#infra/redis.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { redisLayerStub } from '#testing/stubs/index'
 import {
   DashboardAuditStatsOutputSchema,
   DashboardOpsStatsOutputSchema,
@@ -120,7 +121,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
-          RedisService.layerStub(),
+          redisLayerStub(),
           Layer.succeed(CurrentActor, actor),
           Layer.succeed(Clock.Clock, makeFixedClock(NOW_MS)),
         ),

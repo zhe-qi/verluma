@@ -7,12 +7,13 @@ import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, vi } from 'vitest'
 
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { StorageService } from '#infra/storage.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { exportJobs, params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -82,14 +83,12 @@ describe('资源服务访问与下载安全边界', () => {
       assert.strictEqual(rejectedDownload.code, 'DATA_SCOPE_DENIED')
     }).pipe(
       Effect.provideService(CurrentActor, manager),
-      Effect.provide(
-        Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
-      ),
+      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
     ),
   )
 
   it.effect('客户端能下载他人已确认的公开资源，两端均以附件和二进制 MIME 签名', () => {
-    const storageStub = StorageService.layerStub()
+    const storageStub = storageLayerStub()
     return Effect.gen(function* () {
       const storage = yield* StorageService
       const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
@@ -141,9 +140,7 @@ describe('资源服务访问与下载安全边界', () => {
       assert.strictEqual(download.resourceId, id)
     }).pipe(
       Effect.provideService(CurrentActor, manager),
-      Effect.provide(
-        Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
-      ),
+      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
     ),
   )
 
@@ -197,12 +194,7 @@ describe('资源服务访问与下载安全边界', () => {
     }).pipe(
       Effect.provideService(CurrentActor, owner),
       Effect.provide(
-        Layer.mergeAll(
-          harness.dbLayer,
-          StorageService.layerStub(),
-          AuthzService.layer,
-          AuditService.layerStub(),
-        ),
+        Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer, auditLayerStub()),
       ),
     ),
   )
@@ -251,9 +243,7 @@ describe('资源服务访问与下载安全边界', () => {
       )
     }).pipe(
       Effect.provideService(CurrentActor, owner),
-      Effect.provide(
-        Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
-      ),
+      Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
     ),
   )
 
@@ -308,8 +298,8 @@ describe('资源服务访问与下载安全边界', () => {
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
-          StorageService.layerStub(undefined, { shouldFailDelete: () => failDelete }),
-          AuditService.layerStub(audits),
+          storageLayerStub(undefined, { shouldFailDelete: () => failDelete }),
+          auditLayerStub(audits),
         ),
       ),
     )
@@ -346,7 +336,7 @@ describe('资源服务访问与下载安全边界', () => {
       assert.isNull(yield* storage.headObject(stale.objectKey))
       assert.isNotNull(yield* storage.headObject(fresh.objectKey))
       assert.isNotNull(yield* storage.headObject(avatar.objectKey))
-    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, StorageService.layerStub()))),
+    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub()))),
   )
 
   it.effect('上传预签名遵循 sys.upload_max_mb 参数上下调（管理端与客户端均生效）', () =>
@@ -421,9 +411,7 @@ describe('资源服务访问与下载安全边界', () => {
         }),
       )
       .pipe(
-        Effect.provide(
-          Layer.mergeAll(harness.dbLayer, StorageService.layerStub(), AuthzService.layer),
-        ),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, storageLayerStub(), AuthzService.layer)),
       ),
   )
 })

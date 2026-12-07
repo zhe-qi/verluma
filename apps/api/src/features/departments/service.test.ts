@@ -6,12 +6,12 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type AppError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import { ListDepartmentsInputSchema, ListDepartmentsOutputSchema } from '@verluma/contract'
 import { departments } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -56,7 +56,7 @@ async function runCreateDepartment(harness: PgliteTestHarness, parentId: string)
   return Effect.runPromiseExit(
     createDepartment(makeInput(parentId)).pipe(
       Effect.provideService(CurrentActor, makeActor()),
-      Effect.provide(Layer.mergeAll(harness.dbLayer, AuditService.layerStub(), AuthzService.layer)),
+      Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub(), AuthzService.layer)),
     ),
   )
 }

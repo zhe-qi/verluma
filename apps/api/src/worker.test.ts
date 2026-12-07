@@ -1,6 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Context, Deferred, Effect, Exit, Layer, ManagedRuntime } from 'effect'
 
+import { createHatchetStub } from '#testing/stubs/index'
 import { HealthRegistry, WideEventSink, type ShutdownSignal } from '@verluma/runtime'
 
 import { parseEnv } from './infra/env.ts'
@@ -36,7 +37,7 @@ const testEnv = parseEnv({
 })
 
 function makeStubRuntimeHarness() {
-  const stubHatchet = HatchetService.createStub()
+  const stubHatchet = createHatchetStub()
   let runtimeDisposed = false
 
   const acquireRuntime: NonNullable<WorkerLayerOptions<WorkerRuntimeServices>['acquireRuntime']> = (

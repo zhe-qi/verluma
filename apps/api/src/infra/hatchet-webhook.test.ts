@@ -11,6 +11,7 @@ import { createHttpApp } from '#http/app'
 import { createAppRouters } from '#router'
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { authLayerStub, createHatchetStub } from '#testing/stubs/index'
 import { webhookEvents } from '@verluma/db/schema'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
@@ -203,7 +204,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
         }),
     })
 
-    const stubHatchet = HatchetService.createStub()
+    const stubHatchet = createHatchetStub()
     const webhookLayer = WebhookService.layer({
       adapters: [
         createHmacWebhookAdapter({
@@ -231,7 +232,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     const pgliteDb = drizzle({ client: harness.pg })
 
     const health = await Effect.runPromise(Effect.provide(HealthRegistry, HealthRegistry.layer))
-    const auth = await Effect.runPromise(Effect.provide(AuthService, AuthService.layerStub()))
+    const auth = await Effect.runPromise(Effect.provide(AuthService, authLayerStub()))
     const webhookSvc = await runtime.runPromise(
       Effect.gen(function* () {
         return yield* WebhookService
@@ -420,7 +421,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
 
   it('已注册渠道缺少业务处理器时拒绝虚假成功：返回 503 且绝不落库或入队', async () => {
     const signingSecret = 'provider-without-handler-secret'
-    const stubHatchet = HatchetService.createStub()
+    const stubHatchet = createHatchetStub()
     const webhookLayer = WebhookService.layer({
       adapters: [
         createHmacWebhookAdapter({

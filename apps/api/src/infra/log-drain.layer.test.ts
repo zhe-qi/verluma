@@ -2,6 +2,8 @@ import { assert, describe, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber } from 'effect'
 import { vi } from 'vitest'
 
+import { logDrainLayerStub } from '#testing/stubs/index'
+
 import {
   createHttpLogDrainAdapter,
   createStdoutLogDrainAdapter,
@@ -314,7 +316,7 @@ describe('日志外发服务', () => {
     Effect.gen(function* () {
       const captured: SecurityLogEvent[] = []
       const service = yield* LogDrainService.pipe(
-        Effect.provide(LogDrainService.layerStub(captured, source)),
+        Effect.provide(logDrainLayerStub(captured, source)),
       )
       assert.isTrue(service.enabled)
       assert.strictEqual(service.source, source)

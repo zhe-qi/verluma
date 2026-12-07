@@ -7,6 +7,7 @@ import { assert, it } from '@effect/vitest'
 import { Effect, Fiber } from 'effect'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { storageLayerStub } from '#testing/stubs/index'
 
 import { parseEnv } from './env.ts'
 import { StorageService } from './storage.layer.ts'
@@ -114,7 +115,7 @@ it.effect('归档键支持多段扩展名并能读取写入的内容', () =>
     const stored = yield* storage.putObject({ objectKey, mimeType: 'application/gzip', body })
     assert.strictEqual(stored.objectKey, objectKey)
     assert.deepStrictEqual(yield* storage.getObject(objectKey), body)
-  }).pipe(Effect.provide(StorageService.layerStub())),
+  }).pipe(Effect.provide(storageLayerStub())),
 )
 
 it.effect.each([
@@ -138,7 +139,7 @@ it.effect.each([
       storage.putObject({ objectKey, mimeType: 'application/gzip', body: new Uint8Array() }),
     )
     assert.strictEqual(error.code, 'UNPROCESSABLE_ENTITY')
-  }).pipe(Effect.provide(StorageService.layerStub())),
+  }).pipe(Effect.provide(storageLayerStub())),
 )
 
 it.effect('S3 预签名和读写绑定上传校验和、对象版本与 ETag', () =>
@@ -291,5 +292,5 @@ it.effect('Stub 按指定版本读取覆盖前内容，回收后无法再访问�
     yield* storage.deleteObject(first.objectKey, { purgeVersions: true })
     const denied = yield* Effect.flip(storage.getObject(first.objectKey, options))
     assert.strictEqual(denied.status, 409)
-  }).pipe(Effect.provide(StorageService.layerStub())),
+  }).pipe(Effect.provide(storageLayerStub())),
 )

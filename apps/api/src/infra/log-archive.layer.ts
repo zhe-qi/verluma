@@ -36,7 +36,7 @@ export interface LogArchiveServiceShape {
 
 const compress = promisify(gzip)
 
-function serializeRecords(records: LogArchiveBatch['records']): string {
+export function serializeArchiveRecords(records: LogArchiveBatch['records']): string {
   return records
     .map((record) => {
       const line = JSON.stringify(record)
@@ -64,7 +64,7 @@ export function createS3LogArchiveAdapter(storage: StorageServiceShape): LogArch
           const filename = `${batch.archivedAt.epochMilliseconds}-${randomUUID()}.jsonl.gz`
           return {
             objectKey: `archives/${batch.category}/${datePath}/${filename}`,
-            body: await compress(serializeRecords(batch.records)),
+            body: await compress(serializeArchiveRecords(batch.records)),
           }
         },
         catch: (cause) =>
@@ -111,18 +111,5 @@ export class LogArchiveService extends Context.Service<LogArchiveService, LogArc
 
   static layerAdapter(adapter: LogArchiveAdapter) {
     return Layer.succeed(LogArchiveService, makeLogArchiveService(adapter))
-  }
-
-  static layerStub(captured?: LogArchiveBatch[]) {
-    return LogArchiveService.layerAdapter({
-      name: 'stub',
-      archiveBatch: (batch) =>
-        Effect.sync(() => {
-          const sizeBytes = Buffer.byteLength(serializeRecords(batch.records))
-          const location = `stub://${batch.category}/${randomUUID()}`
-          captured?.push(batch)
-          return { location, recordCount: batch.records.length, sizeBytes }
-        }),
-    })
   }
 }

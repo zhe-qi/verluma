@@ -19,7 +19,6 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
-import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { createAppRouters } from '#router'
@@ -27,6 +26,7 @@ import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
+import { authLayerStub, hatchetLayerStub, redisLayerStub } from '#testing/stubs/index'
 import {
   AiActionableToolErrorSchema,
   AiPageReadRequestSchema,
@@ -326,7 +326,7 @@ function createQuotaStubRedisLayer() {
   return Layer.effect(
     RedisService,
     Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
       const strings = new Map<string, string>()
       const hashes = new Map<string, Map<string, string>>()
       const sets = new Map<string, Set<string>>()
@@ -509,7 +509,7 @@ async function build(
       expiresAt: sessionExpiry,
     },
   ])
-  const auth = AuthService.layerStub({
+  const auth = authLayerStub({
     sessionsByCookie: {
       member: {
         userId: userMember,
@@ -545,7 +545,7 @@ async function build(
       AuthzService.layer.pipe(Layer.provide(redis)),
       AuditService.layerLive.pipe(Layer.provide(dbLayer)),
       IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
-      HatchetService.layerStub(),
+      hatchetLayerStub(),
       HealthRegistry.layer,
       SseHubService.layer({ subscribeBroadcast: false }),
       Layer.succeed(Clock.Clock, clock),

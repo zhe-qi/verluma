@@ -4,10 +4,10 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
+import { type AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
+import { type HatchetService } from '#infra/hatchet.layer'
 import { type AppError } from '#shared/errors'
 import {
   CurrentActor,
@@ -16,6 +16,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -81,8 +82,8 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
     const testLayer = Layer.mergeAll(
       harness.dbLayer,
       AuthzService.layer,
-      AuditService.layerStub(),
-      HatchetService.layerStub(),
+      auditLayerStub(),
+      hatchetLayerStub(),
     )
     return Effect.exit(
       harness

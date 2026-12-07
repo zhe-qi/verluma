@@ -34,17 +34,21 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
-import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { buildOtelLayer } from '#infra/otel.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
-import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  authLayerStub,
+  hatchetLayerStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import {
   AiToolExecutionOutputSchema,
   AiPageReadRequestSchema,
@@ -88,7 +92,7 @@ function createQuotaStubRedisLayer() {
   return Layer.effect(
     RedisService,
     Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
       const strings = new Map<string, string>()
       const hashes = new Map<string, Map<string, string>>()
       const sets = new Map<string, Set<string>>()
@@ -459,7 +463,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expiresAt: sessionExpiry,
       },
     ])
-    const authLayer = AuthService.layerStub({
+    const authLayer = authLayerStub({
       sessionsByCookie: {
         'ai-member': {
           userId: userMember,
@@ -484,7 +488,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         },
       },
     })
-    const hatchetLayer = HatchetService.layerStub()
+    const hatchetLayer = hatchetLayerStub()
     const runtime = ManagedRuntime.make(
       Layer.mergeAll(
         dbLayer,
@@ -493,7 +497,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         AuditService.layerLive.pipe(Layer.provide(dbLayer)),
         IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
         hatchetLayer,
-        StorageService.layerStub(),
+        storageLayerStub(),
         WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(dbLayer, hatchetLayer))),
         authLayer,
         Layer.succeed(AiService, ai),

@@ -11,6 +11,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { buildPrincipalCacheKey, RedisService } from '#infra/redis.layer'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { redisLayerStub } from '#testing/stubs/index'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { departments, roleDepartments, roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -104,7 +105,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         Effect.provide(AuthzService.layer),
         Effect.provideService(RedisService, faultyRedis),
       )
-    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, RedisService.layerStub()))),
+    }).pipe(Effect.provide(Layer.mergeAll(harness.dbLayer, redisLayerStub()))),
   )
 
   it.effect('同用户的每次请求独立回源，首个调用者被中断不影响其余请求', () =>
@@ -128,10 +129,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
           }),
       })
 
-      const scopedLayer = Layer.mergeAll(
-        Layer.succeed(DbService, gatedDb),
-        RedisService.layerStub(),
-      )
+      const scopedLayer = Layer.mergeAll(Layer.succeed(DbService, gatedDb), redisLayerStub())
 
       return yield* Effect.gen(function* () {
         // 并发发起 3 个同用户冷加载：首请求作为 leader 进入 PG 后被门控暂停
@@ -292,7 +290,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
   it.effect(
     'DEPT_AND_CHILDREN + CUSTOM 合并时严格区分 visibleDepartmentIds 与 subtreeDepartmentIds，忽略缺字段的旧缓存',
     () => {
-      const redisLayer = RedisService.layerStub()
+      const redisLayer = redisLayerStub()
       const testLayer = Layer.mergeAll(harness.dbLayer, redisLayer)
 
       const ROOT_DEPT_ID = '0195b4e2-0000-7000-8000-000000000001'

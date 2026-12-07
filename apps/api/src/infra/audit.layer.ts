@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto'
-
 import { Context, Effect, Layer, Option } from 'effect'
 import type { IsUnion } from 'type-fest'
 
@@ -84,20 +82,4 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
       return AuditService.of({ record })
     }),
   )
-
-  static layerStub(sink?: AuditLogInput[]) {
-    return Layer.succeed(
-      AuditService,
-      AuditService.of({
-        record: (resourceType, entry) =>
-          Effect.gen(function* () {
-            const collector = yield* CurrentAuditLogCollector
-            const id = randomUUID()
-            sink?.push({ ...entry, resourceType })
-            collector?.push(id)
-            return id
-          }),
-      }),
-    )
-  }
 }

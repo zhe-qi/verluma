@@ -13,6 +13,13 @@ import {
   type AuthenticatedUser,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  captchaLayerStub,
+  hatchetLayerStub,
+  logDrainLayerStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { auditLogs, loginLogs, sessions } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -69,7 +76,7 @@ describe('安全日志写入与外发', () => {
   it.effect('事务提交后才外发审计事件，事件 ID 与时间来自实际写入行', ({ expect }) =>
     Effect.gen(function* () {
       const captured: SecurityLogEvent[] = []
-      const drain = LogDrainService.layerStub(captured, source)
+      const drain = logDrainLayerStub(captured, source)
       const layer = AuditService.layerLive.pipe(Layer.provideMerge([harness.dbLayer, drain]))
 
       yield* Effect.gen(function* () {
@@ -101,7 +108,7 @@ describe('安全日志写入与外发', () => {
   it.effect('事务回滚时取消审计日志和外发', ({ expect }) =>
     Effect.gen(function* () {
       const captured: SecurityLogEvent[] = []
-      const drain = LogDrainService.layerStub(captured, source)
+      const drain = logDrainLayerStub(captured, source)
       const layer = AuditService.layerLive.pipe(Layer.provideMerge([harness.dbLayer, drain]))
 
       yield* Effect.gen(function* () {
@@ -152,9 +159,7 @@ describe('安全日志写入与外发', () => {
   it.effect('组合根叠加自定义与 HTTP 外发，提交强退后投递审计和登录事件', ({ expect }) =>
     Effect.gen(function* () {
       const dbLayer = vi.spyOn(DbService, 'layerPostgres').mockReturnValue(harness.dbLayer)
-      const redisLayer = vi
-        .spyOn(RedisService, 'layerLive')
-        .mockReturnValue(RedisService.layerStub())
+      const redisLayer = vi.spyOn(RedisService, 'layerLive').mockReturnValue(redisLayerStub())
       const fetchLog = vi
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async () => new Response(null, { status: 204 }))
@@ -263,6 +268,9 @@ describe('安全日志写入与外发', () => {
             {
               logDrainAdapters: [{ name: 'custom-drain', deliver }],
               logArchiveAdapter: { name: 'custom-archive', archiveBatch },
+              hatchetLayer: hatchetLayerStub(),
+              captchaLayer: captchaLayerStub(),
+              storageLayer: storageLayerStub(),
             },
           ),
         ),

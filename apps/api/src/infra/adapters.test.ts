@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expectTypeOf } from 'vitest'
 import { CurrentRequestContext } from '#shared/request-context'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
 
 import { AuditService, type AuditLogInput } from './audit.layer.ts'
@@ -13,7 +14,6 @@ import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
 import { parseEnv } from './env.ts'
 import { IdempotencyService } from './idempotency.layer.ts'
-import { RedisService } from './redis.layer.ts'
 import { StorageService } from './storage.layer.ts'
 
 describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
@@ -22,7 +22,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
   it.effect('审计按首参限定动作，测试桩记录完整资源和动作', () =>
     Effect.gen(function* () {
       const entries: AuditLogInput[] = []
-      const audit = yield* AuditService.pipe(Effect.provide(AuditService.layerStub(entries)))
+      const audit = yield* AuditService.pipe(Effect.provide(auditLayerStub(entries)))
       yield* audit.record('user', { action: 'auth:change-password' })
       yield* audit.record('user', { action: 'user:reset-password' })
       assert.deepStrictEqual(entries, [
@@ -247,13 +247,13 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          AuthzService.layer.pipe(Layer.provide(RedisService.layerStub())),
+          AuthzService.layer.pipe(Layer.provide(redisLayerStub())),
           CaptchaService.layerCap({
             count: 2,
             size: 8,
             difficulty: 1,
-          }).pipe(Layer.provide(RedisService.layerStub())),
-          StorageService.layerStub(),
+          }).pipe(Layer.provide(redisLayerStub())),
+          storageLayerStub(),
           AuditService.layerLive.pipe(Layer.provideMerge(harness.dbLayer)),
         ),
       ),

@@ -5,6 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import {
+  authLayerStub,
+  hatchetLayerStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { isPermission } from '@verluma/authz/actions'
 import {
   ALL_PERMISSIONS,
@@ -26,9 +32,6 @@ import { AuditService } from './infra/audit.layer.ts'
 import { AuthService } from './infra/auth.layer.ts'
 import { AuthzService } from './infra/authz.layer.ts'
 import { parseEnv } from './infra/env.ts'
-import { HatchetService } from './infra/hatchet.layer.ts'
-import { RedisService } from './infra/redis.layer.ts'
-import { StorageService } from './infra/storage.layer.ts'
 import { SseHubService } from './shared/sse-hub.ts'
 import { createPgliteTestHarness, type PgliteTestHarness } from './testing/pglite-harness.ts'
 
@@ -193,7 +196,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
   })
 
   it('铁律 3：OpenAPI 3.1 规范快照（/spec.json）严禁包含任何 /admin 路由', async () => {
-    const redisLayer = RedisService.layerStub()
+    const redisLayer = redisLayerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
       AiService.layer(env),
@@ -201,13 +204,13 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
-      StorageService.layerStub(),
-      HatchetService.layerStub(),
+      storageLayerStub(),
+      hatchetLayerStub(),
       SseHubService.layer(),
     )
     const runtime = ManagedRuntime.make(appLayer)
     const health = await Effect.runPromise(Effect.provide(HealthRegistry, HealthRegistry.layer))
-    const auth = await Effect.runPromise(Effect.provide(AuthService, AuthService.layerStub()))
+    const auth = await Effect.runPromise(Effect.provide(AuthService, authLayerStub()))
     const app = await createHttpApp({
       env,
       health,
@@ -313,7 +316,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       })
       .returning({ id: aiConversations.id })
 
-    const redisLayer = RedisService.layerStub()
+    const redisLayer = redisLayerStub()
     const appLayer = Layer.mergeAll(
       harness.dbLayer,
       AiService.layer(env),
@@ -321,8 +324,8 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       redisLayer,
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
-      StorageService.layerStub(),
-      HatchetService.layerStub(),
+      storageLayerStub(),
+      hatchetLayerStub(),
       SseHubService.layer(),
     )
     const runtime = ManagedRuntime.make(appLayer)
@@ -330,7 +333,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
     const auth = await Effect.runPromise(
       Effect.provide(
         AuthService,
-        AuthService.layerStub({
+        authLayerStub({
           sessionsByCookie: {
             // 仅具备只读字典/参数/资源权限的研发成员
             'member-cookie': {

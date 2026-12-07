@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto'
-
 import { Context, Effect, Layer, Option } from 'effect'
 
 import { currentInstant } from '#shared/current-instant'
@@ -110,28 +108,4 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
       return InboxService.of({ deliver })
     }),
   )
-
-  static layerStub(sink?: DeliveredUserNotification[]) {
-    return Layer.succeed(
-      InboxService,
-      InboxService.of({
-        deliver: (input) =>
-          Effect.gen(function* () {
-            const now = yield* currentInstant
-            const delivered: DeliveredUserNotification = {
-              id: randomUUID(),
-              recipientId: input.recipientId,
-              category: input.category,
-              title: input.title,
-              content: input.content,
-              actionUrl: input.actionUrl ?? null,
-              meta: input.meta ?? null,
-              createdAt: now.toString(),
-            }
-            sink?.push(delivered)
-            return delivered
-          }),
-      }),
-    )
-  }
 }

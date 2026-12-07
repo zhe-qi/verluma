@@ -6,12 +6,13 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
+import { type AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import { type UpdateRoleInput } from '@verluma/contract'
 import { userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -62,9 +63,7 @@ describe('内置角色的授权配置保护（PGlite）', () => {
       .runInRollbackTx(() => program)
       .pipe(
         Effect.provideService(CurrentActor, actor),
-        Effect.provide(
-          Layer.mergeAll(harness.dbLayer, AuthzService.layer, AuditService.layerStub()),
-        ),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, AuthzService.layer, auditLayerStub())),
       )
   }
 
@@ -138,9 +137,7 @@ describe('内置角色的授权配置保护（PGlite）', () => {
       )
       .pipe(
         Effect.provideService(CurrentActor, superAdmin),
-        Effect.provide(
-          Layer.mergeAll(harness.dbLayer, AuthzService.layer, AuditService.layerStub()),
-        ),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, AuthzService.layer, auditLayerStub())),
       ),
   )
 

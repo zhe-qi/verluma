@@ -6,10 +6,10 @@ import { afterAll, beforeAll } from 'vitest'
 
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { createHatchetStub, hatchetLayerStub } from '#testing/stubs/index'
 import { idempotencyKeys, webhookEvents } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
-import { HatchetService } from './hatchet.layer.ts'
 import {
   WEBHOOK_PROCESS_TASK,
   WEBHOOK_PROCESS_TASK_DESC,
@@ -31,7 +31,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
   })
 
   it.effect('业务处理首次失败后补投递，下一次成功且重复消费不再执行业务处理', () => {
-    const hatchet = HatchetService.createStub()
+    const hatchet = createHatchetStub()
     const processedAttempts: number[] = []
     const layer = WebhookService.layer({
       onProcess: (event) =>
@@ -116,7 +116,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       }
     })
     const layer = WebhookService.layer({ onProcess: () => Effect.fail(failure) }).pipe(
-      Layer.provide(Layer.mergeAll(harness.dbLayer, HatchetService.layerStub())),
+      Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayerStub())),
     )
     return Effect.gen(function* () {
       const db = yield* DbService
@@ -148,7 +148,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
 
   it.effect('副作用提交后终态回写失败，巡检用同一事件 ID 重投且去重窗口内保留终态', () => {
     const provider = 'terminal-write-failure'
-    const hatchet = HatchetService.createStub()
+    const hatchet = createHatchetStub()
     const attempts: number[] = []
     const layer = WebhookService.layer({
       adapters: [
@@ -248,7 +248,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
   })
 
   it.effect('缺少业务处理器时跳过定时巡检，并明确拒绝收单和手工操作', () => {
-    const hatchet = HatchetService.createStub()
+    const hatchet = createHatchetStub()
     const layer = WebhookService.layer({
       adapters: [
         {
@@ -332,7 +332,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
   })
 
   it.effect('回收末次尝试崩溃的历史行与有开始时间的行，自动投递停止且可单独手工重放', () => {
-    const hatchet = HatchetService.createStub()
+    const hatchet = createHatchetStub()
     const layer = WebhookService.layer({ onProcess: () => Effect.void }).pipe(
       Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)),
     )
@@ -411,7 +411,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         const started = yield* Deferred.make<StoredWebhookEvent>()
         const release = yield* Deferred.make<void>()
 
-        const stubHatchet = HatchetService.createStub()
+        const stubHatchet = createHatchetStub()
         const webhookLayer = WebhookService.layer({
           onProcess: (event) =>
             Effect.gen(function* () {
@@ -500,7 +500,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
     () =>
       Effect.gen(function* () {
         const db = yield* DbService
-        const stubHatchet = HatchetService.createStub()
+        const stubHatchet = createHatchetStub()
 
         // 场景 1：旧 worker 成功返回时，新 worker（attempts=2）正在处理中，旧 worker 不得把记录写成 processed
         const w1Started = yield* Deferred.make<void>()

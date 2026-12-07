@@ -4,9 +4,10 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { Deferred, Effect, Fiber } from 'effect'
 
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { auditLayerStub } from '#testing/stubs/index'
 import { dictItems, dictTypes } from '@verluma/db/schema'
 
 import { listDictItems, moveDictItem, removeDictType, updateDictType } from './service.ts'
@@ -110,7 +111,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接字典项排序', () => {
       )
     }).pipe(
       Effect.provideService(CurrentActor, actor),
-      Effect.provide(AuditService.layerStub()),
+      Effect.provide(auditLayerStub()),
       Effect.provide(DbService.layerPostgres(pgUrl!)),
     )
   })
@@ -230,7 +231,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接字典项排序', () => {
       )
     }).pipe(
       Effect.provideService(CurrentActor, actor),
-      Effect.provide(AuditService.layerStub(audits)),
+      Effect.provide(auditLayerStub(audits)),
       Effect.provide(DbService.layerPostgres(pgUrl!)),
     )
   })

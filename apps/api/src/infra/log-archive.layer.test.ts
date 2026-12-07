@@ -6,6 +6,7 @@ import { Effect, Layer } from 'effect'
 import { vi } from 'vitest'
 
 import { appError } from '#shared/errors'
+import { logArchiveLayerStub, storageLayerStub } from '#testing/stubs/index'
 
 import {
   LogArchiveService,
@@ -25,7 +26,7 @@ const batch: LogArchiveBatch = {
 }
 
 function s3TestLayer() {
-  return LogArchiveService.layerS3.pipe(Layer.provideMerge(StorageService.layerStub()))
+  return LogArchiveService.layerS3.pipe(Layer.provideMerge(storageLayerStub()))
 }
 
 it.effect.each(['audit-logs', 'login-logs'] as const)(
@@ -135,5 +136,5 @@ it.effect('测试适配器只捕获实际归档的批次', () => {
     assert.strictEqual(receipt.recordCount, batch.records.length)
     assert.isNull(yield* archive.archiveBatch({ ...batch, records: [] }))
     assert.deepStrictEqual(captured, [batch])
-  }).pipe(Effect.provide(LogArchiveService.layerStub(captured)))
+  }).pipe(Effect.provide(logArchiveLayerStub(captured)))
 })

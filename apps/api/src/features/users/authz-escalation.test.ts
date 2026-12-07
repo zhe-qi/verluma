@@ -19,10 +19,10 @@ import {
   updateRole,
 } from '#features/roles/service'
 import { revokeOnlineSession } from '#features/sessions/service'
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
+import { type HatchetService } from '#infra/hatchet.layer'
 import { type AppError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
@@ -32,6 +32,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import {
   departments,
@@ -160,8 +161,8 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     const testLayer = Layer.mergeAll(
       harness.dbLayer,
       AuthzService.layer,
-      AuditService.layerStub(),
-      HatchetService.layerStub(),
+      auditLayerStub(),
+      hatchetLayerStub(),
     )
     return Effect.exit(
       harness
@@ -899,8 +900,8 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       const testLayer = Layer.mergeAll(
         harness.dbLayer,
         AuthzService.layer,
-        AuditService.layerStub(),
-        HatchetService.layerStub(),
+        auditLayerStub(),
+        hatchetLayerStub(),
       )
 
       return Effect.gen(function* () {
@@ -1339,8 +1340,8 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       const testLayer = Layer.mergeAll(
         harness.dbLayer,
         AuthzService.layer,
-        AuditService.layerStub(auditLogs),
-        HatchetService.layerStub(),
+        auditLayerStub(auditLogs),
+        hatchetLayerStub(),
       )
 
       return Effect.gen(function* () {

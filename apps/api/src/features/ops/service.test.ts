@@ -3,12 +3,12 @@ import { eq } from 'drizzle-orm'
 import { Clock, Effect, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import {
   exportJobs,
@@ -75,7 +75,7 @@ describe('管理运维服务', () => {
       )
     }).pipe(
       Effect.provideService(CurrentActor, actor),
-      Effect.provide(Layer.merge(RedisService.layerStub(), AuditService.layerStub())),
+      Effect.provide(Layer.merge(redisLayerStub(), auditLayerStub())),
     ),
   )
 

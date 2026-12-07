@@ -10,6 +10,8 @@ import { closeDevListeners, listenDevApi, localDevUrl } from './dev-listener.ts'
 import type * as devAppModule from './http/dev-app.ts'
 import type * as envModule from './infra/env.ts'
 import { resolveWorkspacePath } from './shared/workspace-path.ts'
+import type * as captchaStubModule from './testing/stubs/captcha.stub.ts'
+import type * as hatchetStubModule from './testing/stubs/hatchet.stub.ts'
 
 const restart = 'restart'
 const stop = 'stop'
@@ -142,6 +144,22 @@ async function serve() {
         process.env[key] = localDevUrl(env[key], env.APP_PORT, endpoint.port, env.APP_HOST)
       }
     }
+    const devLayerOptions = {
+      ...(env.HATCHET_PROVIDER === 'stub'
+        ? {
+            hatchetLayer: (
+              await runner.import<typeof hatchetStubModule>('/src/testing/stubs/hatchet.stub.ts')
+            ).hatchetLayerStub(),
+          }
+        : {}),
+      ...(env.CAPTCHA_PROVIDER === 'stub'
+        ? {
+            captchaLayer: (
+              await runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts')
+            ).captchaLayerStub(),
+          }
+        : {}),
+    }
     await runServer(
       async (options) => {
         const openApp = async (createApp: typeof createDevApp) => {
@@ -224,6 +242,7 @@ async function serve() {
       },
       {
         drainDelayMs: 0,
+        layerOptions: devLayerOptions,
         onStage: (stage) => {
           // 等运行时和内嵌 Worker 完成启动，再让请求进入 Fastify。
           if (stage === 'started') {

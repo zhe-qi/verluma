@@ -19,6 +19,7 @@ import { isProduction, parseEnv } from '../infra/env.ts'
 import { RedisService } from '../infra/redis.layer.ts'
 import { WebhookService } from '../infra/webhook.layer.ts'
 import { acquireCoreAppRuntime, startAppWorker } from '../runtime.ts'
+import { type CoreAppLayerOptions } from './layers.ts'
 
 // Zod 全局校验错误默认输出中文，供 oRPC/OpenAPI 校验失败时回传给管理端展示。
 z.config(z.locales.zhCN())
@@ -34,7 +35,15 @@ export type HttpStarter = (
  * - `worker`：仅启动 Hatchet Worker（也可直接运行独立入口 `worker.ts`）；
  * 全部资源绑定 `Scope`，由 `bootstrap` 负责 `SIGTERM` 拓扑逆序优雅停机。
  */
-function buildServerLayer(startHttp: HttpStarter): Layer.Layer<never, Error, RuntimeServices> {
+export interface ServerBootstrapOptions extends BootstrapOptions {
+  /** 仅限本地开发入口按需覆盖底层基础设施 Layer（如无容器开发态的 Captcha/Hatchet Stub）。 */
+  readonly layerOptions?: Omit<CoreAppLayerOptions, 'health'>
+}
+
+function buildServerLayer(
+  startHttp: HttpStarter,
+  layerOptions?: Omit<CoreAppLayerOptions, 'health'>,
+): Layer.Layer<never, Error, RuntimeServices> {
   return Layer.effectDiscard(
     Effect.gen(function* () {
       const startedAtMs = performance.now()
@@ -44,7 +53,7 @@ function buildServerLayer(startHttp: HttpStarter): Layer.Layer<never, Error, Run
       })
       const health = yield* HealthRegistry
       const shutdown = yield* ShutdownController
-      const runtime = yield* acquireCoreAppRuntime(env, { health })
+      const runtime = yield* acquireCoreAppRuntime(env, { ...layerOptions, health })
 
       const services = yield* runtime.contextEffect
       const wideEventSink = Context.get(services, WideEventSink)
@@ -103,6 +112,7 @@ function buildServerLayer(startHttp: HttpStarter): Layer.Layer<never, Error, Run
   )
 }
 
-export function runServer(startHttp: HttpStarter, options?: BootstrapOptions): Promise<void> {
-  return bootstrap(buildServerLayer(startHttp), options)
+export function runServer(startHttp: HttpStarter, options?: ServerBootstrapOptions): Promise<void> {
+  const { layerOptions, ...bootstrapOptions } = options ?? {}
+  return bootstrap(buildServerLayer(startHttp, layerOptions), bootstrapOptions)
 }

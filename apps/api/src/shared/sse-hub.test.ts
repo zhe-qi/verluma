@@ -3,6 +3,7 @@ import { Context, Deferred, Effect, Layer } from 'effect'
 import { vi } from 'vitest'
 
 import { RedisService } from '#infra/redis.layer'
+import { redisLayerStub } from '#testing/stubs/index'
 
 import { SseHubService, type SseEventMessage, type SseHubLayerOptions } from './sse-hub.ts'
 
@@ -193,6 +194,6 @@ describe('SseHubService', () => {
         assert.deepStrictEqual(disconnectUnscoped.mock.calls, [])
         assert.strictEqual(receiver.getStats().totalConnections, 3)
       }),
-    ).pipe(Effect.provide(RedisService.layerStub())),
+    ).pipe(Effect.provide(redisLayerStub())),
   )
 })

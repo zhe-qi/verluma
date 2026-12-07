@@ -10,6 +10,7 @@ import { AuthService, type AuthSessionRecord } from '#infra/auth.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { redisLayerStub } from '#testing/stubs/index'
 import { seedDatabase } from '@verluma/db/seed'
 
 import { MAX_SSE_WRITABLE_LENGTH_BYTES, ssePlugin } from './sse.plugin.ts'
@@ -100,7 +101,7 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
           },
         })
       }),
-    ).pipe(Layer.provide(RedisService.layerStub()))
+    ).pipe(Layer.provide(redisLayerStub()))
     const runtimeLayer = Layer.mergeAll(
       harness.dbLayer,
       hubLayer.pipe(Layer.provide(redisLayer)),

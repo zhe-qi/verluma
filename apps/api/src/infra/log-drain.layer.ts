@@ -95,7 +95,7 @@ export interface LogDrainServiceShape {
   readonly source: SecurityLogSource
 }
 
-const defaultSource: SecurityLogSource = {
+export const DEFAULT_LOG_DRAIN_SOURCE: SecurityLogSource = {
   service: 'verluma-api',
   environment: process.env.NODE_ENV ?? 'development',
 }
@@ -138,7 +138,7 @@ export class LogDrainService extends Context.Service<LogDrainService, LogDrainSe
     )
   }
 
-  static layerNoop(source: SecurityLogSource = defaultSource) {
+  static layerNoop(source: SecurityLogSource = DEFAULT_LOG_DRAIN_SOURCE) {
     return Layer.succeed(
       LogDrainService,
       LogDrainService.of({
@@ -148,22 +148,5 @@ export class LogDrainService extends Context.Service<LogDrainService, LogDrainSe
         source,
       }),
     )
-  }
-
-  static layerStub(captured: SecurityLogEvent[] = [], source: SecurityLogSource = defaultSource) {
-    return LogDrainService.layerLive({
-      adapters: [
-        {
-          name: 'stub',
-          deliver: (events) =>
-            Effect.sync(() => {
-              for (const event of events) {
-                captured.push(event)
-              }
-            }),
-        },
-      ],
-      source,
-    })
   }
 }

@@ -7,10 +7,9 @@ import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { StorageService } from '#infra/storage.layer'
 import { appError } from '#shared/errors'
@@ -22,6 +21,12 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  auditLayerStub,
+  hatchetLayerStub,
+  inboxLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { exportJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -117,11 +122,11 @@ describe('exports 服务失败路径回归', () => {
   ) {
     return Layer.mergeAll(
       harness.dbLayer,
-      AuditService.layerStub(audits),
+      auditLayerStub(audits),
       AuthzService.layer,
-      StorageService.layerStub(),
-      InboxService.layerStub(inbox),
-      HatchetService.layerStub(),
+      storageLayerStub(),
+      inboxLayerStub(inbox),
+      hatchetLayerStub(),
       sse.layer,
       Layer.succeed(CurrentActor, adminActor),
       Layer.succeed(CurrentRequestContext, requestContext),

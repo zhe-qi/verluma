@@ -4,13 +4,14 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
 
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { loadRoleDepartmentIds } from '#shared/role-departments'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import { departments, roleDepartments, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -149,9 +150,7 @@ describe('用户查询成本（PGlite）', () => {
       )
       .pipe(
         Effect.provideService(CurrentActor, actor),
-        Effect.provide(
-          Layer.mergeAll(harness.dbLayer, AuthzService.layer, AuditService.layerStub(audit)),
-        ),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, AuthzService.layer, auditLayerStub(audit))),
       )
   })
 })

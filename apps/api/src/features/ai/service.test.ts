@@ -21,10 +21,8 @@ import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
-import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
-import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import {
   AiCapabilityRegistry,
@@ -43,6 +41,7 @@ import {
 } from '#shared/request-context'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import {
   AiChatRequestSchema,
   AiModelsSchema,
@@ -208,7 +207,7 @@ const createQuotaStubRedisLayer = () =>
   Layer.effect(
     RedisService,
     Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(RedisService.layerStub()))
+      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
       const strings = new Map<string, string>()
       const hashes = new Map<string, Map<string, string>>()
       const sets = new Map<string, Set<string>>()
@@ -344,7 +343,7 @@ const createQuotaStubRedisLayer = () =>
     }),
   )
 
-const authzLayer = AuthzService.layer.pipe(Layer.provide(RedisService.layerStub()))
+const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayerStub()))
 const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>
   Effect.gen(function* () {
     const db = yield* DbService
@@ -403,7 +402,7 @@ describe('AI 会话基础切片', () => {
   const services = (
     capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities(),
   ) => {
-    const hatchetLayer = HatchetService.layerStub()
+    const hatchetLayer = hatchetLayerStub()
     return Layer.mergeAll(
       harness.dbLayer,
       authzLayer,
@@ -411,7 +410,7 @@ describe('AI 会话基础切片', () => {
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
       hatchetLayer,
-      StorageService.layerStub(),
+      storageLayerStub(),
       WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),
       AiService.layer(env),
       AiCapabilityRegistry.layer(capabilities),

@@ -8,6 +8,7 @@ import { vi } from 'vitest'
 import { z } from 'zod'
 
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { redisLayerStub } from '#testing/stubs/index'
 
 import {
   buildPrincipalCacheKey,
@@ -276,7 +277,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
       )
       assert.isNull(third)
       assert.strictEqual(dbLoads, 2)
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('authz:ver 版本号支持全局与作用域维度单调递增失效', () =>
@@ -290,7 +291,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
       assert.strictEqual(yield* redis.getAuthzVersion('tenant-1'), 0)
       assert.strictEqual(yield* redis.bumpAuthzVersion('tenant-1'), 1)
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('同一用户的鉴权版本和权限主体缓存按作用域隔离', () =>
@@ -328,7 +329,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         raw: null,
       })
       assert.deepStrictEqual(yield* redis.getPrincipalCache(userId, tenantB), cacheB)
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('incrWithExpire 原子自增并每次刷新 TTL，过期后从 1 重新计数', () =>
@@ -347,7 +348,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
       // 过期后重新从 1 开始，不会残留旧计数
       assert.strictEqual(yield* redis.incrWithExpire('login:fail:probe', 60), 1)
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('getPrincipalCache 联动全局/单用户双版本号并在脏版本号时安全回落为 0', () =>
@@ -393,7 +394,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         key: buildPrincipalCacheKey(0, 'u-3', 0),
         raw: null,
       })
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('withLock 绑定 Effect Scope 互斥抢锁并在退出/失败后自动释放', () =>
@@ -438,7 +439,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         Effect.succeed('reacquired'),
       )
       assert.strictEqual(afterRelease, 'reacquired')
-    }).pipe(Effect.provide(RedisService.layerStub())),
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('Pub/Sub 支撑跨实例 SseHubService 扇出事件与强踢连接，且发送端不重复投递', () =>
@@ -546,7 +547,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         yield* Scope.close(scopeA, Exit.void)
         yield* Scope.close(scopeB, Exit.void)
       }),
-    ).pipe(Effect.provide(RedisService.layerStub())),
+    ).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect(
@@ -601,7 +602,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         assert.isNull(yield* redis.get('ratelimit:ip:127.0.0.1'))
         assert.strictEqual(yield* redis.get('authz:v0:u0:user-1'), '{"secret":"never-expose"}')
         assert.strictEqual(yield* redis.get('cache:dict:status'), '["ok"]')
-      }).pipe(Effect.provide(RedisService.layerStub())),
+      }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('真实适配器在游标为 0 的末批按页返回全部键，且保留旧式 Redis 游标', () =>
@@ -882,7 +883,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
             { ttlMs: 3_000, retryAttempts: 0 },
             Effect.succeed('never'),
           )
-        }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: brokenAdapter }))),
+        }).pipe(Effect.provide(redisLayerStub({ lockAdapter: brokenAdapter }))),
       )
 
       if (Exit.isSuccess(exit)) {
@@ -991,7 +992,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         yield* Effect.sleep(120)
         assert.strictEqual(extendCount, countAfterFinish)
         return value
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: trackingAdapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: trackingAdapter }))),
     )
 
     assert.strictEqual(result, 'finished')
@@ -1047,7 +1048,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
           Effect.succeed('after-default-ok'),
         )
         return { holderResult, after }
-      }).pipe(Effect.provide(RedisService.layerStub())),
+      }).pipe(Effect.provide(redisLayerStub())),
     )
 
     assert.deepStrictEqual(result, { holderResult: 'default-using-ok', after: 'after-default-ok' })
@@ -1095,7 +1096,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
           Effect.succeed('after-ok'),
         )
         return { holderResult, after }
-      }).pipe(Effect.provide(RedisService.layerStub())),
+      }).pipe(Effect.provide(redisLayerStub())),
     )
 
     assert.deepStrictEqual(result, { holderResult: 'renewed-ok', after: 'after-ok' })
@@ -1155,7 +1156,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         assert.strictEqual(err.code, 'CONFLICT')
         assert.strictEqual(err.status, 409)
         assert.isTrue(lostInterrupted)
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: lostAdapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: lostAdapter }))),
     )
 
     // 场景 2：atomicExtend 抛出 Redis 网络/超时异常 -> signal.abort() 中断临界区并返回 500 INTERNAL_SERVER_ERROR
@@ -1206,7 +1207,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         assert.strictEqual(err.code, 'INTERNAL_SERVER_ERROR')
         assert.strictEqual(err.status, 500)
         assert.isTrue(extendErrInterrupted)
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: failingExtendAdapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: failingExtendAdapter }))),
     )
 
     // 场景 3：配置 maxHoldMs 超时护栏 -> 超限时中断临界区并释放锁
@@ -1250,7 +1251,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
           Effect.succeed('ok-after-timeout'),
         )
         assert.strictEqual(reacquired, 'ok-after-timeout')
-      }).pipe(Effect.provide(RedisService.layerStub())),
+      }).pipe(Effect.provide(redisLayerStub())),
     )
 
     // 场景 4：外部调用方中断 Fiber -> 立即中断临界区，停止续期并安全释放锁
@@ -1315,7 +1316,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         assert.strictEqual(reacquired, 'ok-after-cancel')
         yield* Effect.sleep(90)
         assert.strictEqual(cancelExtendCount, extendCountAfterCancel)
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: cancelAdapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: cancelAdapter }))),
     )
 
     // 场景 5：临界区处于不可中断区、失锁后仍尝试返回成功值 -> 绝不允许返回成功，必须映射为 409 CONFLICT
@@ -1364,7 +1365,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         const err = Cause.squash(exit.cause) as { code: string; status: number }
         assert.strictEqual(err.code, 'CONFLICT')
         assert.strictEqual(err.status, 409)
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: raceAdapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: raceAdapter }))),
     )
   })
 
@@ -1402,7 +1403,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
           null,
         )
         assert.strictEqual(extend.mock.calls.length, 1)
-      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: adapter }))),
+      }).pipe(Effect.provide(redisLayerStub({ lockAdapter: adapter }))),
     )
   })
 

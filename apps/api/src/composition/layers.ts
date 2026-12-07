@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import { Layer } from 'effect'
+import { Effect, Layer } from 'effect'
 
 import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verluma/runtime'
 
@@ -11,7 +11,7 @@ import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
 import { CaptchaService } from '../infra/captcha.layer.ts'
 import { DbService } from '../infra/db.layer.ts'
-import { EnvService, isProduction, isTest, type AppEnv } from '../infra/env.ts'
+import { EnvService, isProduction, type AppEnv } from '../infra/env.ts'
 import { HatchetService } from '../infra/hatchet.layer.ts'
 import { IdempotencyService } from '../infra/idempotency.layer.ts'
 import { InboxService } from '../infra/inbox.layer.ts'
@@ -109,6 +109,12 @@ export interface CoreAppLayerOptions {
   readonly logDrainAdapters?: readonly LogDrainAdapter[]
   /** 优先使用自定义归档适配器。 */
   readonly logArchiveAdapter?: LogArchiveAdapter
+  /** 仅限本地开发或测试夹具显式注入的 Hatchet 替代 Layer；生产构建默认只装配真实适配器。 */
+  readonly hatchetLayer?: Layer.Layer<HatchetService, Error>
+  /** 仅限本地开发或测试夹具显式注入的 Captcha 替代 Layer；生产构建默认只装配真实适配器。 */
+  readonly captchaLayer?: Layer.Layer<CaptchaService, Error>
+  /** 仅限本地开发或测试夹具显式注入的 Storage 替代 Layer；生产构建默认只装配真实 S3 适配器。 */
+  readonly storageLayer?: Layer.Layer<StorageService, Error>
 }
 
 /**
@@ -128,17 +134,34 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     ndjsonPath: isProduction(env) ? null : join(findWorkspaceRoot() ?? '.', '.logs/dev.ndjson'),
   })
 
-  const hatchetLayer =
-    env.HATCHET_PROVIDER === 'real'
+  const hatchetLayer: Layer.Layer<HatchetService, Error> =
+    options?.hatchetLayer ??
+    (env.HATCHET_PROVIDER === 'real'
       ? HatchetService.layerLive({ token: env.HATCHET_CLIENT_TOKEN })
-      : HatchetService.layerStub()
+      : Layer.effect(
+          HatchetService,
+          Effect.fail(
+            new Error(
+              'buildCoreAppLayer 仅装配真实 Hatchet 适配器；请配置 HATCHET_PROVIDER=real，或在开发/测试入口显式注入 hatchetLayer',
+            ),
+          ),
+        ))
 
-  const captchaLayer =
-    env.CAPTCHA_PROVIDER === 'cap'
+  const captchaLayer: Layer.Layer<CaptchaService, Error> =
+    options?.captchaLayer ??
+    (env.CAPTCHA_PROVIDER === 'cap'
       ? CaptchaService.layerCap().pipe(Layer.provide(redisLayer))
-      : CaptchaService.layerStub()
+      : Layer.effect(
+          CaptchaService,
+          Effect.fail(
+            new Error(
+              'buildCoreAppLayer 仅装配真实 Captcha 适配器；请配置 CAPTCHA_PROVIDER=cap，或在开发/测试入口显式注入 captchaLayer',
+            ),
+          ),
+        ))
 
-  const storageLayer = isTest(env) ? StorageService.layerStub() : StorageService.layerS3(env)
+  const storageLayer: Layer.Layer<StorageService, Error> =
+    options?.storageLayer ?? StorageService.layerS3(env)
   const logDrainLayer = LogDrainService.layerLive({
     adapters: [...createDefaultLogDrainAdapters(env), ...(options?.logDrainAdapters ?? [])],
     source: { service: env.OTEL_SERVICE_NAME, environment: env.NODE_ENV },

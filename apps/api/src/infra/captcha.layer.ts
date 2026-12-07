@@ -111,7 +111,7 @@ function createRedisCapBacking(
   }
 }
 
-/** 内存后端：仅用于 `RedisService.layerStub()` 单测，过期判定交给 Cap.js 自身读取的 `expires` */
+/** 内存后端：仅用于 `redisLayerStub()` 单测，过期判定交给 Cap.js 自身读取的 `expires` */
 function createMemoryCapBacking(): CapStorageBacking {
   const store = new Map<string, string>()
   return {
@@ -309,33 +309,6 @@ export class CaptchaService extends Context.Service<CaptchaService, CaptchaServi
           redeemChallenge,
           verifyToken,
         })
-      }),
-    )
-  }
-
-  /** 对称 Stub Layer：本地测试与无外部依赖开发态使用，拒绝空值与 `"invalid-captcha"` 令牌便于负向测试 */
-  static layerStub() {
-    return Layer.succeed(
-      CaptchaService,
-      CaptchaService.of({
-        provider: 'stub',
-        createChallenge: () =>
-          Effect.succeed({
-            provider: 'stub' as const,
-            challenge: { c: 0, s: 0, d: 0 },
-            token: 'stub-challenge' as const,
-            expires: 0 as const,
-          }),
-        redeemChallenge: () =>
-          Effect.succeed({
-            success: true,
-            token: 'stub-captcha-token',
-            expires: 0,
-          }),
-        verifyToken: ({ token }) =>
-          token.trim().length > 0 && token !== 'invalid-captcha'
-            ? Effect.void
-            : appError('BAD_REQUEST', undefined, { message: '人机验证校验未通过（Stub）' }),
       }),
     )
   }

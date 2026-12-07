@@ -6,6 +6,7 @@ import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { createHatchetStub } from '#testing/stubs/index'
 import { webhookEvents } from '@verluma/db/schema'
 
 import {
@@ -15,7 +16,6 @@ import {
   buildWebhookLayer,
 } from './composition/layers.ts'
 import { DbService } from './infra/db.layer.ts'
-import { HatchetService } from './infra/hatchet.layer.ts'
 import { WebhookService } from './infra/webhook.layer.ts'
 
 describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护栏）', () => {
@@ -134,7 +134,7 @@ describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护�
         }
         assert.throws(() => buildWebhookLayer(env), /webhookProcessor/)
         const processed: string[] = []
-        const stubHatchet = HatchetService.createStub()
+        const stubHatchet = createHatchetStub()
         const webhookLayer = buildWebhookLayer(env, (event) =>
           Effect.sync(() => {
             processed.push(event.eventId)

@@ -9,11 +9,15 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
-import { RedisService } from '#infra/redis.layer'
-import { StorageService } from '#infra/storage.layer'
 import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  authLayerStub,
+  createHatchetStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { exportJobs, sessions, users } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
@@ -68,11 +72,11 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
   })
 
   async function buildFullSliceApp() {
-    const stubHatchet = HatchetService.createStub()
-    const redisLayer = RedisService.layerStub()
+    const stubHatchet = createHatchetStub()
+    const redisLayer = redisLayerStub()
     const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
     const auditLayer = AuditService.layerLive.pipe(Layer.provide(harness.dbLayer))
-    const storageLayer = StorageService.layerStub()
+    const storageLayer = storageLayerStub()
     const sseHubLayer = SseHubService.layer()
 
     const appLayer = Layer.mergeAll(
@@ -93,7 +97,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     const auth = await Effect.runPromise(
       Effect.provide(
         AuthService,
-        AuthService.layerStub({
+        authLayerStub({
           sessionsByCookie: {
             'admin-cookie': {
               sessionId: '0195b4e2-0000-7000-8000-000000009001',

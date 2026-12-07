@@ -16,12 +16,10 @@ import {
   markMyNotificationRead,
 } from '#features/notifications/service'
 import { resetUserPassword } from '#features/users/service'
-import { AuditService, type AuditLogInput } from '#infra/audit.layer'
+import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
-import { StorageService } from '#infra/storage.layer'
 import { type AppError } from '#shared/errors'
 import {
   CurrentActor,
@@ -31,6 +29,7 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { departments, roles, userNotifications } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -121,9 +120,9 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       sseLayer,
       inboxLayer,
       AuthzService.layer,
-      AuditService.layerStub(auditSink),
-      HatchetService.layerStub(),
-      StorageService.layerStub(),
+      auditLayerStub(auditSink),
+      hatchetLayerStub(),
+      storageLayerStub(),
     )
   }
 

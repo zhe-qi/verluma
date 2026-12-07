@@ -5,10 +5,8 @@ import { Cause, Deferred, Effect, Exit, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
-import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
@@ -21,6 +19,12 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  auditLayerStub,
+  hatchetLayerStub,
+  inboxLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { importJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -124,11 +128,11 @@ describe('imports 服务失败路径与内容校验回归', () => {
   function buildTestLayer(inbox: DeliveredUserNotification[], sse: SseHarness) {
     return Layer.mergeAll(
       harness.dbLayer,
-      AuditService.layerStub(),
+      auditLayerStub(),
       AuthzService.layer,
-      StorageService.layerStub(),
-      InboxService.layerStub(inbox),
-      HatchetService.layerStub(),
+      storageLayerStub(),
+      inboxLayerStub(inbox),
+      hatchetLayerStub(),
       sse.layer,
       Layer.succeed(CurrentActor, adminActor),
       Layer.succeed(CurrentRequestContext, requestContext),
@@ -406,7 +410,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
           d.select({ id: users.id }).from(users).where(eq(users.username, 'replaced')),
         )
         expect(inserted).toHaveLength(0)
-      }).pipe(Effect.provide(StorageService.layerStub(undefined, { versioned: false }))),
+      }).pipe(Effect.provide(storageLayerStub(undefined, { versioned: false }))),
     )
   })
 

@@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
@@ -17,6 +16,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
 import { instantToDate } from '@verluma/db/columns'
 import { accounts, users, verifications } from '@verluma/db/schema'
@@ -255,7 +255,7 @@ describe('auth 密码重置与改密安全边界', () => {
       .pipe(
         Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, AuditService.layerStub())),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
       ),
   )
 
@@ -292,7 +292,7 @@ describe('auth 密码重置与改密安全边界', () => {
           })
         }),
       ).pipe(Layer.provide(harness.dbLayer)),
-      AuditService.layerStub(),
+      auditLayerStub(),
     )
 
     try {
@@ -332,7 +332,7 @@ describe('auth 密码重置与改密安全边界', () => {
       }).pipe(
         Effect.provideService(CurrentRequestContext, makeRequestContext(MISSING_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MISSING_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, AuditService.layerStub())),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
       ),
     )
 
@@ -357,7 +357,7 @@ describe('auth 密码重置与改密安全边界', () => {
       )
       .pipe(
         Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, AuditService.layerStub())),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
       ),
   )
 })

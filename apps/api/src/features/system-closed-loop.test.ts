@@ -6,11 +6,8 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { HatchetService } from '#infra/hatchet.layer'
-import { RedisService } from '#infra/redis.layer'
 import { parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import {
@@ -20,6 +17,12 @@ import {
 } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  auditLayerStub,
+  hatchetLayerStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
@@ -95,7 +98,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     { email: string | null; username: string | null }
   >()
   // #endregion template:import-export
-  const storageLayer = StorageService.layerStub()
+  const storageLayer = storageLayerStub()
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
@@ -184,11 +187,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   function buildTestLayer(actor: AuthenticatedUser = adminActor, sessionId = randomUUID()) {
     return Layer.mergeAll(
       harness.dbLayer,
-      AuditService.layerStub(),
+      auditLayerStub(),
       AuthzService.layer,
-      RedisService.layerStub(),
+      redisLayerStub(),
       storageLayer,
-      HatchetService.layerStub(),
+      hatchetLayerStub(),
       SseHubService.layer({ subscribeBroadcast: false }),
       Layer.succeed(CurrentActor, actor),
       Layer.succeed(CurrentRequestContext, {

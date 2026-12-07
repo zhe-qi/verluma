@@ -2,10 +2,10 @@ import { assert, describe, it } from '@effect/vitest'
 import { Cause, Effect, Exit } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { auditLayerStub } from '#testing/stubs/index'
 import { params } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
@@ -64,7 +64,7 @@ describe('系统参数 PATCH 行锁回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub()),
+        Effect.provide(auditLayerStub()),
       ),
   )
 
@@ -123,7 +123,7 @@ describe('系统参数 PATCH 行锁回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub()),
+        Effect.provide(auditLayerStub()),
       ),
   )
 
@@ -158,7 +158,7 @@ describe('系统参数 PATCH 行锁回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub()),
+        Effect.provide(auditLayerStub()),
       ),
   )
 
@@ -218,7 +218,7 @@ describe('系统参数 PATCH 行锁回归', () => {
       .pipe(
         Effect.provideService(CurrentActor, actor),
         Effect.provide(harness.dbLayer),
-        Effect.provide(AuditService.layerStub()),
+        Effect.provide(auditLayerStub()),
       ),
   )
 })

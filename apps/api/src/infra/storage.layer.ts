@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 
 import {
@@ -64,7 +64,7 @@ interface PresignDownloadResult {
   readonly expiresAt: string
 }
 
-interface StoredObjectHead {
+export interface StoredObjectHead {
   readonly contentLength: number
   readonly contentType: string | null
   readonly etag: string | null
@@ -118,15 +118,15 @@ export interface StorageServiceShape {
 }
 
 export const DEFAULT_UPLOAD_TTL_SECONDS = 300
-const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
+export const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
 const MIN_PRESIGN_TTL_SECONDS = 1
 const MAX_PRESIGN_TTL_SECONDS = 3_600
-const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+export const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 // 仅归档键允许扩展名，每个分隔符两侧都必须有合法字符。
 const SAFE_OBJECT_KEY_PATTERN =
   /^(?:(?:uploads|avatars|exports|imports)\/[\w-]+(?:\/[\w-]+)*|archives\/[\w-]+(?:[/.][\w-]+)*)$/
 
-function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads'): string {
+export function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads'): string {
   const datePart = Temporal.Instant.fromEpochMilliseconds(nowMs)
     .toZonedDateTimeISO('UTC')
     .toPlainDate()
@@ -139,14 +139,14 @@ export const createStorageObjectKey = Effect.fnUntraced(function* (prefix: Stora
   return buildRandomObjectKey(yield* Clock.currentTimeMillis, prefix)
 })
 
-function assertSafeObjectKey(objectKey: string): Effect.Effect<void, AppError> {
+export function assertSafeObjectKey(objectKey: string): Effect.Effect<void, AppError> {
   if (!SAFE_OBJECT_KEY_PATTERN.test(objectKey)) {
     return appError('UNPROCESSABLE_ENTITY', { reason: '非法的对象存储键路径' })
   }
   return Effect.void
 }
 
-function resolveValidatedTtl(
+export function resolveValidatedTtl(
   requested: number | undefined,
   fallback: number,
 ): Effect.Effect<number, AppError> {
@@ -177,7 +177,7 @@ export function normalizeObjectEtag(etag: string): string {
   return etag.replace(/^"|"$/g, '')
 }
 
-function encodeChecksumSha256(checksumSha256: string | undefined) {
+export function encodeChecksumSha256(checksumSha256: string | undefined) {
   if (checksumSha256 === undefined) {
     return Effect.succeed(undefined)
   }
@@ -207,7 +207,7 @@ function isS3NotFoundError(cause: unknown): boolean {
   )
 }
 
-function objectVersionConflict() {
+export function objectVersionConflict() {
   return appError('STATE_TRANSITION_CONFLICT', {
     resource: '存储对象',
     from: '已变更',
@@ -607,153 +607,6 @@ export class StorageService extends Context.Service<StorageService, StorageServi
           }),
         ),
       ),
-    )
-  }
-
-  /** 对称 Stub Layer：本地测试与无 MinIO 环境下生成确定性签名 URL 并模拟对象元信息与删除 */
-  static layerStub(
-    baseUrl = 'https://storage.verluma.local',
-    options?: {
-      readonly versioned?: boolean
-      readonly shouldFailDelete?: (key: string) => boolean
-    },
-  ) {
-    const objects = new Map<string, StoredObjectHead & { readonly body?: Uint8Array }>()
-    const versions = new Map<
-      string,
-      Map<string, StoredObjectHead & { readonly body: Uint8Array }>
-    >()
-    return Layer.succeed(
-      StorageService,
-      StorageService.of({
-        presignUpload: (req) =>
-          Effect.gen(function* () {
-            const maxSizeBytes = req.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES
-            if (
-              !Number.isSafeInteger(req.sizeBytes) ||
-              req.sizeBytes <= 0 ||
-              req.sizeBytes > maxSizeBytes
-            ) {
-              return yield* appError('UNPROCESSABLE_ENTITY', {
-                reason: `文件大小超出允许范围（1B - ${maxSizeBytes}B）`,
-              })
-            }
-            const ttl = yield* resolveValidatedTtl(req.expiresInSeconds, DEFAULT_UPLOAD_TTL_SECONDS)
-            const nowMs = yield* Clock.currentTimeMillis
-            const objectKey = buildRandomObjectKey(nowMs, req.prefix ?? 'uploads')
-            const checksumHeader = yield* encodeChecksumSha256(req.checksumSha256)
-            // Stub 态预登记已就绪对象，便于无外部 MinIO 的集成测试验证 confirmUpload 闭环
-            objects.set(objectKey, {
-              contentLength: req.sizeBytes,
-              contentType: req.mimeType,
-              etag: `stub-etag-${objectKey.slice(-8)}`,
-              checksumSha256: req.checksumSha256 ?? null,
-            })
-            return {
-              objectKey,
-              uploadUrl: `${baseUrl}/${objectKey}?X-Stub-Sign=upload`,
-              method: 'PUT' as const,
-              headers: {
-                'content-type': req.mimeType,
-                'content-length': String(req.sizeBytes),
-                'if-none-match': '*',
-                ...(checksumHeader ? { 'x-amz-checksum-sha256': checksumHeader } : {}),
-              },
-              minSizeBytes: 1,
-              maxSizeBytes,
-              expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + ttl * 1_000).toString(),
-            }
-          }),
-
-        putObject: (req) =>
-          Effect.gen(function* () {
-            const objectKey =
-              req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'exports'))
-            yield* assertSafeObjectKey(objectKey)
-            const body = Buffer.from(req.body)
-            const checksumSha256 = createHash('sha256').update(body).digest('hex')
-            const etag = checksumSha256
-            const versionId = options?.versioned === false ? null : randomUUID()
-            const stored = {
-              contentLength: body.byteLength,
-              contentType: req.mimeType,
-              etag,
-              versionId,
-              checksumSha256,
-              body,
-            }
-            objects.set(objectKey, stored)
-            if (versionId) {
-              const objectVersions = versions.get(objectKey) ?? new Map()
-              objectVersions.set(versionId, stored)
-              versions.set(objectKey, objectVersions)
-            }
-            return { objectKey, sizeBytes: body.byteLength, etag, versionId }
-          }),
-
-        headObject: (objectKey) =>
-          Effect.gen(function* () {
-            yield* assertSafeObjectKey(objectKey)
-            const stored = objects.get(objectKey)
-            if (!stored) {
-              return null
-            }
-            const { body: _, ...head } = stored
-            return head
-          }),
-
-        getObject: (objectKey, options) =>
-          Effect.gen(function* () {
-            yield* assertSafeObjectKey(objectKey)
-            const expectedVersionId = options?.expectedVersionId
-            const expectedEtag = options?.expectedEtag
-            const object = expectedVersionId
-              ? versions.get(objectKey)?.get(expectedVersionId)
-              : objects.get(objectKey)
-            if (
-              (expectedVersionId && !object) ||
-              (expectedEtag && object?.etag !== normalizeObjectEtag(expectedEtag))
-            ) {
-              return yield* objectVersionConflict()
-            }
-            const body = object?.body ?? null
-            const maxBytes = options?.maxBytes
-            if (body && maxBytes !== undefined && body.byteLength > maxBytes) {
-              return yield* appError('UNPROCESSABLE_ENTITY', {
-                reason: `对象大小 ${body.byteLength} 字节超过允许读取的上限 ${maxBytes} 字节`,
-              })
-            }
-            return body
-          }),
-
-        presignDownload: (req) =>
-          Effect.gen(function* () {
-            yield* assertSafeObjectKey(req.objectKey)
-            const ttl = yield* resolveValidatedTtl(
-              req.expiresInSeconds,
-              DEFAULT_DOWNLOAD_TTL_SECONDS,
-            )
-            const nowMs = yield* Clock.currentTimeMillis
-            return {
-              downloadUrl: `${baseUrl}/${req.objectKey}?X-Stub-Sign=download${req.versionId ? `&versionId=${encodeURIComponent(req.versionId)}` : ''}`,
-              expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + ttl * 1_000).toString(),
-            }
-          }),
-
-        deleteObject: (objectKey, deleteOptions) =>
-          Effect.gen(function* () {
-            yield* assertSafeObjectKey(objectKey)
-            if (options?.shouldFailDelete?.(objectKey)) {
-              return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-                why: '模拟删除对象失败',
-              })
-            }
-            objects.delete(objectKey)
-            if (deleteOptions?.purgeVersions) {
-              versions.delete(objectKey)
-            }
-          }),
-      }),
     )
   }
 }
