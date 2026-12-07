@@ -422,13 +422,44 @@ const registerDbHealthIfAvailable = (client: Base) =>
     }
   })
 
-interface PostgresLayerOptions {
+interface TenantRlsLayerOptions {
+  /** 显式启用多租户时列出全部租户表，启动时校验运行角色与每张表的 RLS。 */
+  readonly tenantRlsTables?: readonly [string, ...string[]]
+}
+
+const validateTenantRls = Effect.fnUntraced(function* (client: Base, tables: readonly string[]) {
+  if (tables.length === 0) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: '多租户启动校验至少需要一张目标表',
+    })
+  }
+  const [role] = yield* client.unsafe<{ rolsuper: boolean; rolbypassrls: boolean }>(
+    'SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user',
+  )
+  if (role?.rolsuper !== false || role.rolbypassrls !== false) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: '多租户启动校验失败：运行角色必须为 NOSUPERUSER 且 NOBYPASSRLS',
+    })
+  }
+  const inactive = yield* client.unsafe<{ name: string }>(
+    `SELECT name FROM unnest($1::text[]) AS target(name)
+     WHERE pg_catalog.row_security_active(pg_catalog.to_regclass(name)) IS NOT TRUE`,
+    [tables],
+  )
+  if (inactive.length > 0) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: `多租户启动校验失败：以下目标表的 RLS 未生效：${inactive.map(({ name }) => name).join('、')}`,
+    })
+  }
+})
+
+interface PostgresLayerOptions extends TenantRlsLayerOptions {
   readonly max?: number
   readonly idleTimeoutSeconds?: number
   readonly connectTimeoutSeconds?: number
 }
 
-interface PgliteLayerOptions {
+interface PgliteLayerOptions extends TenantRlsLayerOptions {
   /** 测试态默认切换至非特权角色（例如 `app_user`），防止超级用户绕过 RLS 导致本地假绿 */
   readonly defaultLocalRole?: string
 }
@@ -452,6 +483,9 @@ export class DbService extends Context.Service<DbService, DbServiceShape>()(
           connectTimeout: `${options?.connectTimeoutSeconds ?? 10} seconds`,
           startupParameters: { statement_timeout: '30s' },
         })
+        if (options?.tenantRlsTables !== undefined) {
+          yield* validateTenantRls(client, options.tenantRlsTables)
+        }
         const rootDb = yield* makeWithDefaults({ codecs: pgCodecs }).pipe(
           Effect.provideService(PgClient.PgClient, client),
         )
@@ -474,6 +508,9 @@ export class DbService extends Context.Service<DbService, DbServiceShape>()(
           () => import('./pglite-effect-adapter.ts'),
         )
         const backend = yield* makePgliteBackend(pg)
+        if (options?.tenantRlsTables !== undefined) {
+          yield* validateTenantRls(backend.client, options.tenantRlsTables).pipe(Effect.orDie)
+        }
         yield* registerDbHealthIfAvailable(backend.client)
         return buildDbService(backend, options)
       }),

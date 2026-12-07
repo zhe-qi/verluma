@@ -6,11 +6,68 @@ import { describe, expect, it } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
-import { parseEnv } from './env.ts'
+import { EnvSchema, parseEnv } from './env.ts'
 
 const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
 
+const liveAi = {
+  id: 'live',
+  label: '正式模型',
+  model: 'live',
+  provider: 'openai-compatible',
+  providerName: '测试供应商',
+  baseUrl: 'https://models.example.test/v1',
+  apiKey: 'test-model-key',
+  contextWindowTokens: 8192,
+  maxOutputTokens: 1024,
+}
+const productionOverrides = {
+  NODE_ENV: 'production',
+  BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
+  CAPTCHA_PROVIDER: 'cap',
+  HATCHET_PROVIDER: 'real',
+  HATCHET_CLIENT_TOKEN: 'test-engine-token',
+  AI_MODELS_JSON: JSON.stringify([liveAi]),
+}
+
 describe('infra/env（启动环境变量校验）', () => {
+  it('运行模式必须显式配置，只有开发和测试可以使用 Stub', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    for (const mode of [undefined, '', 'staging']) {
+      expect(() => parseEnv({ ...base, NODE_ENV: mode })).toThrow(/NODE_ENV/)
+    }
+    for (const mode of ['development', 'test']) {
+      const env = parseEnv({ ...base, NODE_ENV: mode })
+      expect(env.CAPTCHA_PROVIDER).toBe('stub')
+      expect(env.HATCHET_PROVIDER).toBe('stub')
+      expect(env.aiModels.every((model) => model.provider === 'stub')).toBe(true)
+    }
+  })
+
+  it('生产环境拒绝模型清单中任一 Stub，也拒绝单模型回退到 Stub', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const prod = { ...base, ...productionOverrides }
+    const stub = { ...liveAi, id: 'mock', label: '模拟', model: 'mock', provider: 'stub' }
+    expect(() => parseEnv({ ...prod, AI_MODELS_JSON: JSON.stringify([liveAi, stub]) })).toThrow(
+      /AI_MODELS_JSON\.1\.provider/,
+    )
+    expect(() => parseEnv({ ...prod, AI_MODELS_JSON: '' })).toThrow(/AI_PROVIDER/)
+    expect(parseEnv(prod).aiModels.map((model) => model.provider)).toEqual(['openai-compatible'])
+  })
+
+  it('人机验证仅允许 stub 和 cap，生产环境分别拒绝人机验证与 Hatchet 的 Stub', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const aliyun = EnvSchema.safeParse({ ...base, CAPTCHA_PROVIDER: 'aliyun' })
+    expect(aliyun.error?.issues).toEqual([
+      expect.objectContaining({ code: 'invalid_value', path: ['CAPTCHA_PROVIDER'] }),
+    ])
+    for (const key of ['CAPTCHA_PROVIDER', 'HATCHET_PROVIDER']) {
+      expect(() => parseEnv({ ...base, ...productionOverrides, [key]: 'stub' })).toThrow(
+        new RegExp(key),
+      )
+    }
+  })
+
   it.each(['APP_PUBLIC_URL', 'ADMIN_ORIGIN'])('%s 拒绝通配主机地址', async (key) => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     for (const url of [
@@ -43,6 +100,7 @@ describe('infra/env（启动环境变量校验）', () => {
       CAPTCHA_PROVIDER: 'cap',
       HATCHET_PROVIDER: 'real',
       HATCHET_CLIENT_TOKEN: 'test-engine-token',
+      AI_MODELS_JSON: productionOverrides.AI_MODELS_JSON,
     }
     expect(() => parseEnv(configured)).toThrow(/BETTER_AUTH_SECRET/)
     const secrets = { ...configured, BETTER_AUTH_SECRET: 'test-auth-'.repeat(5) }
@@ -56,14 +114,7 @@ describe('infra/env（启动环境变量校验）', () => {
     const { DATABASE_MIGRATE_URL, ...base } = parseDotEnvFile(
       await readFile(ENV_EXAMPLE_PATH, 'utf8'),
     )
-    const production = {
-      ...base,
-      NODE_ENV: 'production',
-      BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
-      CAPTCHA_PROVIDER: 'cap',
-      HATCHET_PROVIDER: 'real',
-      HATCHET_CLIENT_TOKEN: 'test-engine-token',
-    }
+    const production = { ...base, ...productionOverrides }
     for (const role of ['api', 'worker']) {
       expect(parseEnv({ ...production, APP_ROLE: role }).APP_ROLE).toBe(role)
       expect(parseEnv({ ...production, APP_ROLE: role, DATABASE_MIGRATE_URL })).not.toHaveProperty(
@@ -127,8 +178,6 @@ describe('infra/env（启动环境变量校验）', () => {
     expect(() => parseEnv({ ...base, HATCHET_DASHBOARD_URL: 'not-a-url' })).toThrow(
       /HATCHET_DASHBOARD_URL/,
     )
-    expect(() => parseEnv({ ...base, CAPTCHA_PROVIDER: 'aliyun' })).toThrow(/CAPTCHA_PROVIDER/)
-
     expect(() => parseEnv({ ...base, BETTER_AUTH_SECRET: 'too-short' })).toThrow(
       /BETTER_AUTH_SECRET/,
     )
@@ -274,14 +323,7 @@ describe('审计与登录日志外部外发（Log Drain）与冷归档', () => {
       }),
     ).toThrow(/LOG_DRAIN_HTTP_TOKEN/)
 
-    const prod = {
-      ...base,
-      NODE_ENV: 'production',
-      CAPTCHA_PROVIDER: 'cap',
-      HATCHET_PROVIDER: 'real',
-      HATCHET_CLIENT_TOKEN: 'test-engine-token',
-      BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
-    }
+    const prod = { ...base, ...productionOverrides }
     expect(parseEnv(prod).LOG_DRAIN_HTTP_TOKEN).toBe('')
     expect(() => parseEnv({ ...prod, LOG_DRAIN_HTTP_TOKEN: 'dev-only-drain-token' })).toThrow(
       /LOG_DRAIN_HTTP_TOKEN/,

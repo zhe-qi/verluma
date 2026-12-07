@@ -181,7 +181,9 @@ function resolveAiModel(model: z.output<typeof AiModelSchema>, redactFields: str
 export type AiModelConfig = NonNullable<ReturnType<typeof resolveAiModel>>
 
 const EnvObjectSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  NODE_ENV: z.enum(['development', 'test', 'production'], {
+    error: '必须显式配置为 development、test 或 production',
+  }),
   APP_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
   APP_PORT: z.coerce.number().pipe(z.int().min(1).max(65_535)).default(3000),
   APP_HOST: z.string().trim().min(1).default('0.0.0.0'),
@@ -213,7 +215,7 @@ const EnvObjectSchema = z.object({
   S3_FORCE_PATH_STYLE: BooleanStringSchema.default(true),
 
   // 外部适配层（均支持 stub 与生产实现切换）
-  CAPTCHA_PROVIDER: z.enum(['stub', 'cap', 'aliyun']).default('stub'),
+  CAPTCHA_PROVIDER: z.enum(['stub', 'cap'], { error: '仅支持 stub 或 cap' }).default('stub'),
   HATCHET_PROVIDER: z.enum(['stub', 'real']).default('stub'),
   HATCHET_CLIENT_TOKEN: z.string().default(''),
   HATCHET_DASHBOARD_URL: z.union([z.literal(''), z.url()]).default(''),
@@ -250,6 +252,10 @@ const EnvObjectSchema = z.object({
 })
 
 type RuntimeModeEnv = Pick<z.infer<typeof EnvObjectSchema>, 'NODE_ENV'>
+
+function allowsStub(env: RuntimeModeEnv): boolean {
+  return env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
+}
 
 /** Log Drain 外发端点：仅允许 http/https 且禁止内嵌凭据，防止误配 `file://` 等非法协议与凭证泄露 */
 function isDrainHttpUrl(value: string): boolean {
@@ -295,6 +301,8 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })
       }
     }
+  }
+  if (!allowsStub(env)) {
     if (env.CAPTCHA_PROVIDER === 'stub') {
       ctx.addIssue({
         code: 'custom',
@@ -315,13 +323,6 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       code: 'custom',
       path: ['HATCHET_CLIENT_TOKEN'],
       message: 'HATCHET_PROVIDER=real 时必须配置 HATCHET_CLIENT_TOKEN',
-    })
-  }
-  if (env.CAPTCHA_PROVIDER === 'aliyun') {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['CAPTCHA_PROVIDER'],
-      message: 'CAPTCHA_PROVIDER=aliyun 尚未接入生产适配器，请改用 cap 或 stub，严禁静默降级',
     })
   }
   if (env.LOG_DRAIN_MODE === 'http' && env.LOG_DRAIN_HTTP_URL.length === 0) {
@@ -409,7 +410,11 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
     try {
       input = JSON.parse(modelsJson)
     } catch {
-      ctx.addIssue({ code: 'custom', path: ['AI_MODELS_JSON'], message: '模型清单必须是合法 JSON' })
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AI_MODELS_JSON'],
+        message: '模型清单必须是合法 JSON',
+      })
       return z.NEVER
     }
   }
@@ -424,7 +429,15 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
   }
   const models: AiModelConfig[] = []
   const ids = new Set<string>()
-  for (const config of parsed.data) {
+  for (const [index, config] of parsed.data.entries()) {
+    if (config.provider === 'stub' && !allowsStub(env)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: modelsJson ? ['AI_MODELS_JSON', index, 'provider'] : ['AI_PROVIDER'],
+        message: '仅开发和测试环境可以使用 Stub 模型',
+      })
+      return z.NEVER
+    }
     const model = resolveAiModel(config, redactFields)
     if (!model || ids.has(config.id)) {
       ctx.addIssue({

@@ -1,7 +1,8 @@
-import { createHmac, createPublicKey, timingSafeEqual, verify } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 
 import { and, eq, exists, isNull, lt, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
+import { compactVerify, decodeJwt, decodeProtectedHeader, importJWK } from 'jose'
 import { z } from 'zod'
 
 import { sessions, users } from '@verluma/db/schema'
@@ -25,19 +26,25 @@ const jwkSchema = z.discriminatedUnion('kty', [
     crv: z.literal('P-256'),
     x: z.string().length(43).regex(BASE64URL),
     y: z.string().length(43).regex(BASE64URL),
+    d: z.never().optional(),
   }),
   z.object({
     kty: z.literal('RSA'),
     n: z.string().min(342).max(683).regex(BASE64URL),
     e: z.literal('AQAB'),
+    d: z.never().optional(),
   }),
 ])
+const proofAlgorithm = z.enum(['ES256', 'RS256'])
 const proofHeader = z.object({
   typ: z.literal('dbsc+jwt'),
-  alg: z.enum(['ES256', 'RS256']),
+  alg: proofAlgorithm,
   jwk: jwkSchema.optional(),
   crit: z.never().optional(),
   b64: z.never().optional(),
+  jku: z.never().optional(),
+  x5u: z.never().optional(),
+  x5c: z.never().optional(),
 })
 const proofPayload = z.object({
   jti: z.string().min(1).max(128),
@@ -47,50 +54,49 @@ const proofPayload = z.object({
 })
 type PublicJwk = z.infer<typeof jwkSchema>
 
-function verifyProof(
+async function verifyProof(
   proof: string | null,
   expectedUrl: string,
   binding?: { sessionId: string; publicKey: string },
-): { challenge: string; key: PublicJwk } | null {
-  if (!proof || proof.length > 4096) {
-    return null
-  }
-  const parts = proof.split('.')
-  const [headerPart, payloadPart, signaturePart] = parts
-  if (parts.length !== 3 || !headerPart || !payloadPart || !signaturePart) {
-    return null
-  }
-  if (!parts.every((part) => BASE64URL.test(part))) {
+): Promise<{ challenge: string; key: PublicJwk } | null> {
+  if (!proof || proof.length > 4096 || /[^A-Za-z0-9_.-]/.test(proof)) {
     return null
   }
 
   try {
-    const header = proofHeader.parse(JSON.parse(Buffer.from(headerPart, 'base64url').toString()))
-    const payload = proofPayload.parse(JSON.parse(Buffer.from(payloadPart, 'base64url').toString()))
+    const header = proofHeader.parse(decodeProtectedHeader(proof))
+    // Chromium 将注册公钥放在 JOSE 头中，规范草案也定义了载荷中的公钥。
+    const key = binding
+      ? jwkSchema.parse(JSON.parse(binding.publicKey))
+      : (header.jwk ?? jwkSchema.parse(decodeJwt(proof).key))
+    if (header.alg !== (key.kty === 'EC' ? 'ES256' : 'RS256')) {
+      return null
+    }
+    const publicKey = await importJWK(key, header.alg)
+    if (publicKey instanceof Uint8Array || publicKey.type !== 'public') {
+      return null
+    }
+    const algorithm = publicKey.algorithm
+    if (
+      key.kty === 'RSA' &&
+      (!('modulusLength' in algorithm) ||
+        typeof algorithm.modulusLength !== 'number' ||
+        algorithm.modulusLength < 2048 ||
+        algorithm.modulusLength > 4096)
+    ) {
+      return null
+    }
+    const verified = await compactVerify(proof, publicKey, { algorithms: proofAlgorithm.options })
+    const payload = proofPayload.parse(
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(verified.payload)),
+    )
     if (payload.aud !== undefined && payload.aud !== expectedUrl) {
       return null
     }
     if (payload.sub !== undefined && payload.sub !== binding?.sessionId) {
       return null
     }
-    // Chromium 将注册公钥放在 JOSE 头中，规范草案也定义了载荷中的公钥。
-    const key = binding
-      ? jwkSchema.parse(JSON.parse(binding.publicKey))
-      : (header.jwk ?? payload.key)
-    if (!key || header.alg !== (key.kty === 'EC' ? 'ES256' : 'RS256')) {
-      return null
-    }
-    const publicKey = createPublicKey({ key, format: 'jwk' })
-    if (key.kty === 'RSA' && (publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
-      return null
-    }
-    const valid = verify(
-      'sha256',
-      Buffer.from(`${headerPart}.${payloadPart}`),
-      { key: publicKey, dsaEncoding: 'ieee-p1363' },
-      Buffer.from(signaturePart, 'base64url'),
-    )
-    return valid ? { challenge: payload.jti, key } : null
+    return { challenge: payload.jti, key }
   } catch {
     return null
   }
@@ -167,9 +173,8 @@ export function createDbsc(
   }
 
   const register = Effect.fnUntraced(function* (sessionId: string, headers: Headers) {
-    const proof = verifyProof(
-      headers.get('secure-session-response'),
-      adminOrigin + DBSC_REGISTER_PATH,
+    const proof = yield* Effect.promise(() =>
+      verifyProof(headers.get('secure-session-response'), adminOrigin + DBSC_REGISTER_PATH),
     )
     if (!proof) {
       return new Response(null, { status: 403 })
@@ -236,10 +241,10 @@ export function createDbsc(
         },
       })
     }
-    const proof = verifyProof(jwt, adminOrigin + DBSC_REFRESH_PATH, {
-      sessionId,
-      publicKey: binding.publicKey,
-    })
+    const publicKey = binding.publicKey
+    const proof = yield* Effect.promise(() =>
+      verifyProof(jwt, adminOrigin + DBSC_REFRESH_PATH, { sessionId, publicKey }),
+    )
     const slot = verifyValue('refresh', sessionId, proof?.challenge)
     if (slot === null || slot > currentSlot || slot <= currentSlot - CHALLENGE_SLOTS) {
       return new Response(null, { status: 403 })

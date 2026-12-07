@@ -911,6 +911,9 @@ importers:
       ioredis:
         specifier: 'catalog:'
         version: 6.1.0
+      jose:
+        specifier: 6.2.18
+        version: 6.2.18
       postgres:
         specifier: 'catalog:'
         version: 4.2.0

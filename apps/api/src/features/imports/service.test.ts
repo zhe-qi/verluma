@@ -541,6 +541,70 @@ describe('imports 服务失败路径与内容校验回归', () => {
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
+  for (const deleteFails of [false, true]) {
+    effectIt.effect(
+      deleteFails ? '导入报告回写失败且彻底删除失败时入队' : '导入报告回写失败时彻底删除对象版本',
+      () =>
+        harness
+          .runInRollbackTx(() =>
+            Effect.gen(function* () {
+              const db = yield* DbService
+              const storage = yield* StorageService
+              const inbox = yield* InboxService
+              const csv = new TextEncoder().encode(
+                `${new TextDecoder().decode(buildValidCsv('compensation_ok'))}\ninvalid_row,,,,,,`,
+              )
+              const { job } = yield* uploadAndCreateJob('compensation.csv', csv, 'text/csv')
+              const deleteObject = vi.fn<typeof storage.deleteObject>((key, options) =>
+                deleteFails && key.startsWith('imports/reports/')
+                  ? appError('INTERNAL_SERVER_ERROR')
+                  : storage.deleteObject(key, options),
+              )
+              const error = appError('INTERNAL_SERVER_ERROR', undefined, {
+                why: '模拟导入报告回写回滚',
+              })
+              const exit = yield* executeImportJob(job.id).pipe(
+                Effect.provideService(StorageService, { ...storage, deleteObject }),
+                Effect.provideService(InboxService, {
+                  deliver: (input) =>
+                    input.meta?.['status'] === 'partial_failed' ? error : inbox.deliver(input),
+                }),
+                Effect.exit,
+              )
+              assert.strictEqual(squashFailure(exit), error)
+              const reportDeletes = deleteObject.mock.calls.filter(([key]) =>
+                key.startsWith('imports/reports/'),
+              )
+              const objectKey = reportDeletes[0]?.[0] ?? ''
+              assert.match(objectKey, /^imports\/reports\//)
+              assert.deepEqual(reportDeletes, [[objectKey, { purgeVersions: true }]])
+              const [state] = yield* db.use((d) =>
+                d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+              )
+              assert.strictEqual(state?.status, 'failed')
+              assert.strictEqual(state?.successRows, 1)
+              assert.isNull(state?.errorResourceId)
+              assert.isEmpty(
+                yield* db.use((d) =>
+                  d.select().from(resources).where(eq(resources.objectKey, objectKey)),
+                ),
+              )
+              const queue = yield* db.use((d) =>
+                d
+                  .select({
+                    objectKey: storageDeleteQueue.objectKey,
+                    resourceId: storageDeleteQueue.resourceId,
+                  })
+                  .from(storageDeleteQueue)
+                  .where(eq(storageDeleteQueue.objectKey, objectKey)),
+              )
+              assert.deepEqual(queue, deleteFails ? [{ objectKey, resourceId: null }] : [])
+            }),
+          )
+          .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+    )
+  }
+
   it('终态提交后 SSE 中断时不再补发失败站内信与 import.failed', async () => {
     const { inbox, sse } = await runScenario({ failEvents: ['import.completed'] }, () =>
       Effect.gen(function* () {

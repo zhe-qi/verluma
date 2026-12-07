@@ -82,6 +82,7 @@
     "fastify": "catalog:",
     "fflate": "catalog:",
     "ioredis": "catalog:",
+    "jose": "6.2.18",
     "postgres": "catalog:",
     "redlock-universal": "catalog:",
     "safe-stable-stringify": "catalog:",

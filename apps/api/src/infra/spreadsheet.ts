@@ -70,6 +70,8 @@ function resolveSpreadsheetLimits(params: ParseSpreadsheetBufferParams): Spreads
 const MAX_UNCOMPRESSED_XML_BYTES = 20 * 1024 * 1024
 /** 整个工作簿解压后总上限（40 MiB），防御压缩炸弹 */
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 40 * 1024 * 1024
+const MAX_XLSX_ZIP_ENTRIES = 1024
+const MAX_XLSX_WORKSHEETS = 64
 
 const DEFAULT_SHEET_NAME = 'Sheet1'
 
@@ -305,16 +307,20 @@ function worksheetBudget(
   limits: SpreadsheetLimits,
   onWorksheet: () => void,
   onRelationship: (target: string) => void,
+  onSheetDeclaration: () => void,
+  chargeCells: (cells: number) => void,
 ) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const parser = new SaxesParser({ xmlns: true })
   let worksheet = false
+  let workbook = false
   let rootSeen = false
   let relationships = false
   let row = 0
   let column = 0
   let maxRow = 0
   let maxColumn = 0
+  let billedCells = 0
 
   let physicalRows = 0
   let physicalColumns = 0
@@ -359,6 +365,11 @@ function worksheetBudget(
       }
     }
     assertSpreadsheetBounds(maxColumn, Math.max(0, maxRow - 1), maxColumn, limits)
+    const cells = maxColumn * maxRow
+    if (cells > billedCells) {
+      chargeCells(cells - billedCells)
+      billedCells = cells
+    }
   }
 
   parser.on('error', invalidWorksheetXml)
@@ -368,10 +379,14 @@ function worksheetBudget(
     if (!rootSeen) {
       rootSeen = true
       worksheet = name === 'worksheet'
+      workbook = name === 'workbook'
       relationships = name === 'Relationships'
       if (worksheet) {
         onWorksheet()
       }
+    }
+    if (workbook && name === 'sheet') {
+      onSheetDeclaration()
     }
     const relationship = relationships && name === 'Relationship'
     if (!relationship && !(worksheet && (name === 'row' || name === 'c' || name === 'dimension'))) {
@@ -420,12 +435,28 @@ function worksheetBudget(
 /** 流式校验 ZIP 字节与工作表坐标预算，在 Excelize 分配稀疏表之前中断。 */
 function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLimits): void {
   let totalUncompressed = 0
+  let declaredSheets = 0
+  let totalCells = 0
+  // 保留单张表的表头空间，其余行列展开成本由所有工作表共享。
+  const maxWorkbookCells = limits.maxCells + limits.maxColumns
   const worksheetParts = new Set<string>()
   const worksheetTargets = new Set<string>()
   const entryNames = new Set<string>()
   const unzipper = new Unzip()
   unzipper.register(UnzipInflate)
+  const assertWorksheetCount = (count: number) => {
+    if (count > MAX_XLSX_WORKSHEETS) {
+      throw appError('UNPROCESSABLE_ENTITY', {
+        reason: `Excel 工作表数量超过上限 ${MAX_XLSX_WORKSHEETS} 张`,
+      })
+    }
+  }
   unzipper.onfile = (file) => {
+    if (entryNames.size >= MAX_XLSX_ZIP_ENTRIES) {
+      throw appError('UNPROCESSABLE_ENTITY', {
+        reason: `Excel ZIP 条目数量超过上限 ${MAX_XLSX_ZIP_ENTRIES} 个`,
+      })
+    }
     const part = posix.normalize(file.name.replace(/^\/+/, ''))
     const partKey = part.toLowerCase()
     if (entryNames.has(partKey)) {
@@ -438,6 +469,7 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
         limits,
         () => {
           worksheetParts.add(partKey)
+          assertWorksheetCount(worksheetParts.size)
         },
         (rawTarget) => {
           // OPC 关系的基准目录是源部件所在目录，例如 xl/_rels/workbook.xml.rels 对应 xl/。
@@ -451,6 +483,18 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
             ? posix.normalize(target).slice(1)
             : posix.join(base, target)
           worksheetTargets.add(targetPart.toLowerCase())
+          assertWorksheetCount(worksheetTargets.size)
+        },
+        () => {
+          assertWorksheetCount(++declaredSheets)
+        },
+        (cells) => {
+          totalCells += cells
+          if (totalCells > maxWorkbookCells) {
+            throw appError('UNPROCESSABLE_ENTITY', {
+              reason: `Excel 工作簿累计单元格预算超过上限 ${maxWorkbookCells} 个`,
+            })
+          }
         },
       )
 

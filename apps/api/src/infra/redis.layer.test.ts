@@ -1368,6 +1368,44 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
     )
   })
 
+  it('临界区返回后仍等待进行中的续期，安全余量不足时返回 409', async () => {
+    const adapter = new MemoryAdapter()
+    const started = Promise.withResolvers<void>()
+    const criticalSectionFinished = Promise.withResolvers<void>()
+    const extended = Promise.withResolvers<Awaited<ReturnType<RedisAdapter['atomicExtend']>>>()
+    const extend = vi.spyOn(adapter, 'atomicExtend').mockImplementation(() => {
+      started.resolve()
+      return extended.promise
+    })
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const redis = yield* RedisService
+        const fiber = yield* Effect.forkChild(
+          redis.withLock(
+            'job:pending-extension',
+            { ttlMs: 150, renewIntervalMs: 20 },
+            Effect.tryPromise(() => started.promise).pipe(
+              Effect.ensuring(Effect.sync(() => criticalSectionFinished.resolve())),
+            ),
+          ),
+        )
+        yield* Effect.tryPromise(() => criticalSectionFinished.promise)
+        extended.resolve({ resultCode: 0, actualTTL: 1, message: '锁的续期安全余量不足' })
+        const exit = yield* Fiber.await(fiber)
+        if (Exit.isSuccess(exit)) {
+          throw new Error('续期拒绝后不能返回临界区成功值')
+        }
+        assert.include(Cause.squash(exit.cause), { code: 'CONFLICT', status: 409 })
+        assert.strictEqual(
+          yield* Effect.tryPromise(() => adapter.get('lock:job:pending-extension')),
+          null,
+        )
+        assert.strictEqual(extend.mock.calls.length, 1)
+      }).pipe(Effect.provide(RedisService.layerStub({ lockAdapter: adapter }))),
+    )
+  })
+
   it('resolveCacheServerVersion 优先识别 Valkey 版本并兼容原生 Redis', () => {
     assert.strictEqual(
       resolveCacheServerVersion(

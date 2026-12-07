@@ -10,6 +10,29 @@ const encoder = new TextEncoder()
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
+async function buildWorkbook(sheetCount: number): Promise<Uint8Array> {
+  const wasmPath = fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz'))
+  const excelize = await init(wasmPath)
+  const file = excelize.NewFile()
+  for (let number = 1; number <= sheetCount; number += 1) {
+    const name = `Sheet${number}`
+    if (number > 1) {
+      const { error } = file.NewSheet(name)
+      if (error) {
+        throw new Error(`创建工作表失败：${error}`)
+      }
+    }
+    file.SetSheetRow(name, 'A1', ['甲', '乙'])
+    file.SetSheetRow(name, 'A2', ['1', '2'])
+    file.SetSheetRow(name, 'A3', ['3', '4'])
+  }
+  const written = file.WriteToBuffer()
+  if (written.error || !(written.buffer instanceof Uint8Array)) {
+    throw new Error(`构造工作簿失败：${written.error ?? '未知错误'}`)
+  }
+  return written.buffer
+}
+
 /** 构造仅含离散单元引用的稀疏工作簿（模拟恶意超大维度表） */
 async function buildSparseXlsx(cellRef: string): Promise<Uint8Array> {
   const wasmPath = fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz'))
@@ -324,6 +347,45 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       code: 'UNPROCESSABLE_ENTITY',
       status: 422,
       message: expect.stringContaining('列数'),
+    })
+  })
+
+  it('ZIP 条目数超限时以 422 拒绝', async () => {
+    const parts = unzipSync(await buildWorkbook(1))
+    for (let index = 0; index < 1024; index += 1) {
+      parts[`media/item-${index}.bin`] = new Uint8Array([0])
+    }
+    await expect(
+      parseSpreadsheetBuffer({ buffer: zipSync(parts), filename: 'entries.xlsx' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('ZIP 条目数量'),
+    })
+  })
+
+  it('工作表数超限时以 422 拒绝', async () => {
+    const buffer = await buildWorkbook(65)
+    await expect(parseSpreadsheetBuffer({ buffer, filename: 'sheets.xlsx' })).rejects.toMatchObject(
+      {
+        status: 422,
+        message: expect.stringContaining('工作表数量'),
+      },
+    )
+  })
+
+  it('所有工作表共享累计单元格预算，允许恰好达到上限', async () => {
+    const buffer = await buildWorkbook(2)
+    const input = { buffer, filename: 'workbook.xlsx', maxColumns: 2 }
+    await expect(parseSpreadsheetBuffer({ ...input, maxCells: 10 })).resolves.toEqual({
+      headers: ['甲', '乙'],
+      rows: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+    })
+    await expect(parseSpreadsheetBuffer({ ...input, maxCells: 9 })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('工作簿累计单元格预算'),
     })
   })
 

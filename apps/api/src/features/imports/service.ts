@@ -31,6 +31,7 @@ import {
 
 import { buildUtf8BomCsv } from '../exports/logic.ts'
 import { resolveResourcePurpose } from '../resources/logic.ts'
+import { compensateUnregisteredObject } from '../resources/service.ts'
 import { deleteQueuedObjectImmediately } from '../resources/tasks.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
@@ -661,7 +662,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         } else if (Cause.hasInterrupts(reportExit.cause) || Cause.hasDies(reportExit.cause)) {
           return yield* Effect.failCause(reportExit.cause)
         } else if (pendingReportKey !== undefined) {
-          yield* Effect.uninterruptible(storage.deleteObject(pendingReportKey).pipe(Effect.ignore))
+          yield* compensateUnregisteredObject(pendingReportKey)
           pendingReportKey = undefined
         }
       }
@@ -771,7 +772,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
   yield* Effect.uninterruptible(
     Effect.gen(function* () {
       if (pendingReportKey !== undefined) {
-        yield* storage.deleteObject(pendingReportKey).pipe(Effect.ignore)
+        yield* compensateUnregisteredObject(pendingReportKey)
       }
       const transitioned = yield* failImportJobRepo(claimed.id, safeErrorMessage).pipe(
         Effect.catch((error) =>

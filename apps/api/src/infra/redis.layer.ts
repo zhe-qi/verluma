@@ -7,7 +7,6 @@ import {
   createLock,
   executeWithAutoExtension,
   type ExtendedAbortSignal,
-  type ILogger,
   type RedisAdapter,
 } from 'redlock-universal'
 import { type z } from 'zod'
@@ -338,30 +337,30 @@ function makeLockHelper(adapter: RedisAdapter) {
   ): Effect.Effect<A, E | AppError, R> =>
     Effect.gen(function* () {
       let lostByAtomicExtend = false
-      const lockLogger: ILogger = {
-        debug: () => undefined,
-        info: (_msg, ctx) => {
-          if (ctx?.resultCode === 1) {
-            lostByAtomicExtend = false
-          }
-        },
-        warn: (_msg, ctx) => {
-          if (typeof ctx?.resultCode === 'number' && ctx.resultCode !== 1) {
-            lostByAtomicExtend = true
-          }
-        },
-        error: () => undefined,
+      const extend: RedisAdapter['atomicExtend'] = async (key, value, minTtl, newTtl) => {
+        const result = await adapter.atomicExtend(key, value, minTtl, newTtl)
+        lostByAtomicExtend = result.resultCode !== 1
+        return result
       }
+      // 上游续期信号将 Redis 故障与失锁都包装为 Error；用该锁的原子续期结果区分两者。
+      const lockAdapter = new Proxy(adapter, {
+        get(target, property) {
+          if (property === 'atomicExtend') {
+            return extend
+          }
+          const member: unknown = Reflect.get(target, property, target)
+          return typeof member === 'function' ? member.bind(target) : member
+        },
+      })
 
       const lock = yield* Effect.try({
         try: () =>
           createLock({
-            adapter,
+            adapter: lockAdapter,
             key: `lock:${resource}`,
             ttl: options.ttlMs,
             retryAttempts: options.retryAttempts ?? 0,
             retryDelay: options.retryDelayMs ?? 50,
-            logger: lockLogger,
           }),
         catch: (cause) => mapRedisError(cause, `初始化分布式锁(${resource}) 失败`),
       })
@@ -410,6 +409,7 @@ function makeLockHelper(adapter: RedisAdapter) {
 
       const exit = yield* Effect.callback<Exit.Exit<A, E | AppError>, AppError>((resume) => {
         let criticalFiber: Fiber.Fiber<A, E | AppError> | undefined
+        let extensionSignal: ExtendedAbortSignal | undefined
         let cancelledByCaller = false
         const isCancelledByCaller = () => cancelledByCaller
 
@@ -417,6 +417,7 @@ function makeLockHelper(adapter: RedisAdapter) {
           signal: ExtendedAbortSignal,
         ): Promise<Exit.Exit<A, E | AppError>> =>
           new Promise((resolve) => {
+            extensionSignal = signal
             if (isCancelledByCaller()) {
               resolve(Exit.interrupt())
               return
@@ -469,12 +470,18 @@ function makeLockHelper(adapter: RedisAdapter) {
                   routine: runCriticalSection,
                   extensionThresholdRatio: (options.ttlMs - clampedRenewMs) / options.ttlMs,
                   minExtensionInterval: 0,
-                  logger: lockLogger,
                 })
               })
 
         void usingPromise.then(
-          (fiberExit) => resume(Effect.succeed(fiberExit)),
+          (fiberExit) => {
+            // 退出临界区后，上游仍会等待已经发出的续期请求。
+            const result =
+              Exit.isSuccess(fiberExit) && extensionSignal?.aborted
+                ? Exit.fail(toExtendError(extensionSignal))
+                : fiberExit
+            resume(Effect.succeed(result))
+          },
           (cause) => resume(Effect.fail(mapLockAcquireError(resource, cause))),
         )
 

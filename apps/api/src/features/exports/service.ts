@@ -29,6 +29,7 @@ import {
 } from '@verluma/contract'
 
 import { resolveResourcePurpose } from '../resources/logic.ts'
+import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
   A2A_EXPORT_FILTER_KEY,
   EXPORT_JOB_READ_PERMISSION,
@@ -317,7 +318,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
             restore(storage.putObject({ objectKey, mimeType, body: buffer })),
           )
           if (Exit.isFailure(uploadExit)) {
-            yield* storage.deleteObject(objectKey).pipe(Effect.ignore)
+            yield* compensateUnregisteredObject(objectKey)
             return yield* Effect.failCause(uploadExit.cause)
           }
           // 保证事务结果确定后再开放中断，避免在提交后误删已经登记的对象。
@@ -377,7 +378,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
             ),
           )
           if (Exit.isFailure(completeExit)) {
-            yield* storage.deleteObject(objectKey).pipe(Effect.ignore)
+            yield* compensateUnregisteredObject(objectKey)
             return yield* Effect.failCause(completeExit.cause)
           }
           return completeExit.value

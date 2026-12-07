@@ -5,7 +5,7 @@ import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -22,7 +22,7 @@ import {
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { exportJobs, resources, roles, users } from '@verluma/db/schema'
+import { exportJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
@@ -176,7 +176,11 @@ describe('exports 服务失败路径回归', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const completed = yield* createExportJob({ jobType: 'users', format: 'csv', filters: {} })
+          const completed = yield* createExportJob({
+            jobType: 'users',
+            format: 'csv',
+            filters: {},
+          })
           yield* executeExportCsvJob(completed.id)
           const pending = yield* createExportJob({ jobType: 'users', format: 'csv', filters: {} })
           yield* db.use((d) =>
@@ -349,6 +353,64 @@ describe('exports 服务失败路径回归', () => {
         )
         .pipe(Effect.provide(buildTestLayer(inbox, sse)))
     })
+  }
+
+  for (const deleteFails of [false, true]) {
+    effectIt.effect(
+      deleteFails ? '导出落库失败且彻底删除失败时入队' : '导出落库失败时彻底删除对象版本',
+      () =>
+        harness
+          .runInRollbackTx(() =>
+            Effect.gen(function* () {
+              const db = yield* DbService
+              const storage = yield* StorageService
+              const inbox = yield* InboxService
+              const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+              const deleteObject = vi.fn<typeof storage.deleteObject>((key, options) =>
+                deleteFails
+                  ? appError('INTERNAL_SERVER_ERROR')
+                  : storage.deleteObject(key, options),
+              )
+              const error = appError('INTERNAL_SERVER_ERROR', undefined, {
+                why: '模拟导出登记回滚',
+              })
+              const exit = yield* executeExportCsvJob(job.id).pipe(
+                Effect.provideService(StorageService, { ...storage, deleteObject }),
+                Effect.provideService(InboxService, {
+                  deliver: (input) =>
+                    input.meta?.['status'] === 'succeeded' ? error : inbox.deliver(input),
+                }),
+                Effect.exit,
+              )
+              assert.strictEqual(squashFailure(exit), error)
+              const [deleted] = deleteObject.mock.calls
+              const objectKey = deleted?.[0] ?? ''
+              assert.match(objectKey, /^exports\/scoped\//)
+              assert.deepEqual(deleteObject.mock.calls, [[objectKey, { purgeVersions: true }]])
+              const [state] = yield* db.use((d) =>
+                d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+              )
+              assert.strictEqual(state?.status, 'failed')
+              assert.isNull(state?.resourceId)
+              assert.isEmpty(
+                yield* db.use((d) =>
+                  d.select().from(resources).where(eq(resources.objectKey, objectKey)),
+                ),
+              )
+              const queue = yield* db.use((d) =>
+                d
+                  .select({
+                    objectKey: storageDeleteQueue.objectKey,
+                    resourceId: storageDeleteQueue.resourceId,
+                  })
+                  .from(storageDeleteQueue)
+                  .where(eq(storageDeleteQueue.objectKey, objectKey)),
+              )
+              assert.deepEqual(queue, deleteFails ? [{ objectKey, resourceId: null }] : [])
+            }),
+          )
+          .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+    )
   }
 
   it('正常失败跃迁（running -> failed）时发送失败站内信与 export.failed', async () => {

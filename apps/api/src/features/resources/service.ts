@@ -285,6 +285,27 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
   }
 })
 
+export const compensateUnregisteredObject = Effect.fnUntraced(function* (objectKey: string) {
+  const storage = yield* StorageService
+  yield* storage.deleteObject(objectKey, { purgeVersions: true }).pipe(
+    Effect.catchCause(() =>
+      Effect.gen(function* () {
+        const nextRetryAt = yield* currentInstant
+        yield* enqueueStorageDeleteRepo({
+          objectKey,
+          resourceId: null,
+          reason: 'artifact_compensation',
+          nextRetryAt,
+        })
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logError('未登记对象的补偿删除与入队均失败', { objectKey, code: error.code }),
+        ),
+      ),
+    ),
+  )
+}, Effect.uninterruptible)
+
 export const removeResource = Effect.fn('resources.remove')(function* (id: string) {
   const user = yield* CurrentActor
   const db = yield* DbService
@@ -293,7 +314,7 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
 
   yield* db.withTransaction(
     Effect.gen(function* () {
-      const existing = yield* findResourceByIdRepo(id)
+      const existing = yield* findResourceByIdRepo(id, { forUpdate: true })
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '文件资源' })
       }

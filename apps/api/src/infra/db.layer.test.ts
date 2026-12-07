@@ -19,6 +19,59 @@ import {
   mapPgError,
 } from './db.layer.ts'
 
+describe('数据库启动时显式校验租户 RLS', () => {
+  let harness: PgliteTestHarness
+
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+    await harness.pg.exec('CREATE ROLE rls_bypass_test NOSUPERUSER BYPASSRLS')
+  })
+
+  afterAll(() => harness.close())
+
+  const target = 'public.rls_opt_in_records'
+  const startAs = (role: 'app_user' | 'rls_bypass_test', table: string) =>
+    Effect.acquireUseRelease(
+      Effect.tryPromise(() => harness.pg.exec(`SET ROLE ${role}`)),
+      () =>
+        DbService.pipe(
+          Effect.provide(DbService.layerPglite(harness.pg, { tenantRlsTables: [table] })),
+          Effect.exit,
+        ),
+      () => Effect.tryPromise(() => harness.pg.exec('RESET ROLE')).pipe(Effect.orDie),
+    )
+
+  it.effect('显式启用时拒绝超级用户与 BYPASSRLS 角色，默认模式可启动', () =>
+    Effect.gen(function* () {
+      yield* DbService.pipe(Effect.provide(harness.dbLayer))
+      const superuser = yield* DbService.pipe(
+        Effect.provide(DbService.layerPglite(harness.pg, { tenantRlsTables: [target] })),
+        Effect.exit,
+      )
+      const bypass = yield* startAs('rls_bypass_test', target)
+      for (const exit of [superuser, bypass]) {
+        assert.include(Cause.squash(requireFailureCause(exit)), {
+          code: 'INTERNAL_SERVER_ERROR',
+          why: '多租户启动校验失败：运行角色必须为 NOSUPERUSER 且 NOBYPASSRLS',
+        })
+      }
+    }),
+  )
+
+  it.effect('拒绝未启用 RLS 或缺失的目标表，非特权角色可启动已启用的表', () =>
+    Effect.gen(function* () {
+      for (const table of ['public.params', 'public.missing_rls_table']) {
+        const exit = yield* startAs('app_user', table)
+        assert.include(Cause.squash(requireFailureCause(exit)), {
+          code: 'INTERNAL_SERVER_ERROR',
+          why: `多租户启动校验失败：以下目标表的 RLS 未生效：${table}`,
+        })
+      }
+      assert.isTrue(Exit.isSuccess(yield* startAs('app_user', target)))
+    }),
+  )
+})
+
 function requireFailureCause<A, E>(exit: Exit.Exit<A, E>): Cause.Cause<E> {
   if (Exit.isSuccess(exit)) {
     throw new Error('期望 Effect 失败，但实际返回成功')

@@ -70,15 +70,19 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
   )
 })
 
-export const findResourceByIdRepo = Effect.fnUntraced(function* (id: string) {
+export const findResourceByIdRepo = Effect.fnUntraced(function* (
+  id: string,
+  options?: { readonly forUpdate: true },
+) {
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
-    d
+  const rows = yield* db.use((d) => {
+    const query = d
       .select()
       .from(resources)
       .where(and(eq(resources.id, id), isNull(resources.deletedAt)))
-      .limit(1),
-  )
+      .limit(1)
+    return options?.forUpdate ? query.for('update') : query
+  })
   return rows[0] ?? null
 })
 
@@ -180,7 +184,7 @@ export const softDeleteResourceRepo = Effect.fnUntraced(function* (id: string, a
 export const enqueueStorageDeleteRepo = Effect.fnUntraced(function* (input: {
   readonly objectKey: string
   readonly reason: string
-  readonly resourceId: string
+  readonly resourceId: string | null
   readonly nextRetryAt: Temporal.Instant
 }) {
   const db = yield* DbService

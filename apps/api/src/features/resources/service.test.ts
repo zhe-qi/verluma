@@ -7,7 +7,7 @@ import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, vi } from 'vitest'
 
-import { AuditService } from '#infra/audit.layer'
+import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { StorageService } from '#infra/storage.layer'
@@ -257,8 +257,9 @@ describe('资源服务访问与下载安全边界', () => {
     ),
   )
 
-  it.effect('通用资源软删与入队同事务提交，删除失败后回收同一对象', () => {
+  it.effect('通用资源锁定审计前值并在同一事务软删入队，删除失败后回收对象', () => {
     let failDelete = true
+    const audits: AuditLogInput[] = []
     return Effect.gen(function* () {
       const db = yield* DbService
       const storage = yield* StorageService
@@ -266,7 +267,27 @@ describe('资源服务访问与下载安全边界', () => {
       yield* confirmResourceUpload({ id: resourceId })
       const stored = yield* storage.headObject(objectKey)
       assert.isNotNull(stored)
-      yield* removeResource(resourceId)
+      const queries = yield* Effect.acquireUseRelease(
+        Effect.sync(() => vi.spyOn(harness.pg, 'query')),
+        (query) => removeResource(resourceId).pipe(Effect.map(() => query.mock.calls.slice())),
+        (query) => Effect.sync(() => query.mockRestore()),
+      )
+      const lockedRead = queries.findIndex(([query]) =>
+        /select .*from "resources".*for update/i.test(query),
+      )
+      const softDelete = queries.findIndex(([query]) => /^update "resources"/i.test(query))
+      assert.isAtLeast(lockedRead, 0)
+      assert.isAbove(softDelete, lockedRead)
+      const deletionAudit = audits.find(({ action }) => action === 'resource:delete')
+      assert.include(deletionAudit, {
+        resourceType: 'resource',
+        action: 'resource:delete',
+        resourceId,
+      })
+      assert.include(deletionAudit?.beforeSnapshot, {
+        id: resourceId,
+        status: 'uploaded',
+      })
       const [deleted] = yield* db.use((d) =>
         d.select().from(resources).where(eq(resources.id, resourceId)),
       )
@@ -288,7 +309,7 @@ describe('资源服务访问与下载安全边界', () => {
         Layer.mergeAll(
           harness.dbLayer,
           StorageService.layerStub(undefined, { shouldFailDelete: () => failDelete }),
-          AuditService.layerStub(),
+          AuditService.layerStub(audits),
         ),
       ),
     )
