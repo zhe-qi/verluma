@@ -1,6 +1,7 @@
 import { Effect, Option } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { LogDrainService } from '#infra/log-drain.layer'
 import { toLoginSecurityLogEvent } from '#infra/security-log-event'
@@ -37,6 +38,7 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
   const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const audit = yield* AuditService
+  const maybeAuthz = yield* Effect.serviceOption(AuthzService)
   const maybeLogDrain = yield* Effect.serviceOption(LogDrainService)
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
@@ -89,6 +91,11 @@ export const revokeOnlineSession = Effect.fn('sessions.revoke')(function* (id: s
         const logDrain = maybeLogDrain.value
         yield* db.onAfterCommit(
           Effect.suspend(() => logDrain.emit(toLoginSecurityLogEvent(loginRow, logDrain.source))),
+        )
+      }
+      if (Option.isSome(maybeAuthz)) {
+        yield* db.onAfterCommit(
+          maybeAuthz.value.invalidateUserCache(existing.session.userId).pipe(Effect.ignore),
         )
       }
       if (Option.isSome(maybeSseHub)) {

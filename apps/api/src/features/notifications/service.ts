@@ -1,9 +1,11 @@
 import { Effect } from 'effect'
 
+import { cachedJson, invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
   buildOffsetPage,
+  UnreadSummaryOutputSchema,
   type ListInboxNoticesInput,
   type ListNotificationsInput,
 } from '@verluma/contract'
@@ -23,11 +25,22 @@ import {
   markNotificationReadRepo,
 } from './repo.ts'
 
+const UNREAD_SUMMARY_CACHE_TTL_SECONDS = 30
+
 export const getUnreadSummary = Effect.fn('notifications.unreadSummary')(function* () {
   const actor = yield* CurrentActor
   const ctx = extractNoticeVisibilityContext(actor)
-  const { personalUnreadCount, noticeUnreadCount } = yield* getUnreadCountsRepo(ctx)
-  return buildUnreadSummary(personalUnreadCount, noticeUnreadCount)
+  const summary = yield* cachedJson(
+    unreadSummaryCacheKey(actor.id),
+    UnreadSummaryOutputSchema,
+    { ttlSeconds: UNREAD_SUMMARY_CACHE_TTL_SECONDS },
+    getUnreadCountsRepo(ctx).pipe(
+      Effect.map(({ personalUnreadCount, noticeUnreadCount }) =>
+        buildUnreadSummary(personalUnreadCount, noticeUnreadCount),
+      ),
+    ),
+  )
+  return summary!
 })
 
 export const listMyNotifications = Effect.fn('notifications.list')(function* (
@@ -49,12 +62,16 @@ export const markMyNotificationRead = Effect.fn('notifications.markRead')(functi
   if (!result) {
     return yield* appError('NOT_FOUND', { resource: '站内信' })
   }
+  yield* invalidateCacheKeys(unreadSummaryCacheKey(actor.id))
   return { id: result.id, readAt: result.readAt.toString() }
 })
 
 export const markAllMyNotificationsRead = Effect.fn('notifications.markAllRead')(function* () {
   const actor = yield* CurrentActor
   const updatedCount = yield* markAllNotificationsReadRepo(actor.id)
+  if (updatedCount > 0) {
+    yield* invalidateCacheKeys(unreadSummaryCacheKey(actor.id))
+  }
   return { updatedCount }
 })
 
@@ -81,5 +98,6 @@ export const markMyNoticeRead = Effect.fn('notifications.markNoticeRead')(functi
   if (!result) {
     return yield* appError('NOT_FOUND', { resource: '系统公告' })
   }
+  yield* invalidateCacheKeys(unreadSummaryCacheKey(actor.id))
   return { noticeId: result.noticeId, readAt: result.readAt.toString() }
 })

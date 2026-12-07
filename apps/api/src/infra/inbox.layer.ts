@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Option } from 'effect'
 
+import { invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { currentInstant } from '#shared/current-instant'
 import { type AppError } from '#shared/errors'
 import { requireReturningRow } from '#shared/sql-filters'
@@ -80,6 +81,8 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
           meta: inserted.meta,
           createdAt: inserted.createdAt.toString(),
         }
+
+        yield* db.onAfterCommit(invalidateCacheKeys(unreadSummaryCacheKey(delivered.recipientId)))
 
         if (Option.isSome(maybeSseHub)) {
           const sseHub = maybeSseHub.value

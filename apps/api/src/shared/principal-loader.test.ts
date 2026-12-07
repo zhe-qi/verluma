@@ -46,7 +46,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
     await harness.close()
   })
 
-  it.effect('已预热的主体在撤权事务提交且 Redis 递增失败一次后，仍按 PG 当前状态返回 403', () =>
+  it.effect('Redis 版本递增失败时读路径暂命中旧缓存，版本号递增成功后立即回源 PG 返回 403', () =>
     Effect.gen(function* () {
       const redis = yield* RedisService
       const db = yield* DbService
@@ -71,7 +71,6 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
           resource: GLOBAL_RESOURCE,
         })
         const raw = JSON.stringify(warm)
-        yield* redis.set(buildPrincipalCacheKey(0, MEMBER_USER_ID), raw, 300)
 
         yield* db.withTransaction(
           Effect.gen(function* () {
@@ -81,18 +80,26 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         )
         assert.strictEqual(attempts, 1)
         assert.strictEqual((yield* redis.getPrincipalCache(MEMBER_USER_ID)).raw, raw)
-        const principal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
-        assert.isNotNull(principal)
+        const cachedPrincipal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.isNotNull(cachedPrincipal)
+        yield* authz.authorize({
+          principal: cachedPrincipal!,
+          action: 'dict:read',
+          resource: GLOBAL_RESOURCE,
+        })
+
+        assert.strictEqual(yield* authz.invalidateUserCache(MEMBER_USER_ID), 1)
+        const freshPrincipal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.isNotNull(freshPrincipal)
         const result = yield* Effect.flip(
           authz.authorize({
-            principal: principal!,
+            principal: freshPrincipal!,
             action: 'dict:read',
             resource: GLOBAL_RESOURCE,
           }),
         )
         assert.strictEqual(result.code, 'FORBIDDEN')
         assert.strictEqual(result.status, 403)
-        assert.strictEqual(yield* authz.invalidateUserCache(MEMBER_USER_ID), 1)
       }).pipe(
         Effect.ensuring(
           db
@@ -156,6 +163,41 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         assert.strictEqual(p2?.email, 'member@verluma.dev')
         assert.strictEqual(dbUseCalls, 3)
       }).pipe(Effect.provide(scopedLayer))
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('有 RedisService 时命中版本化缓存免查 PG，失效版本号后重新回源', () =>
+    Effect.gen(function* () {
+      const realDb = yield* DbService
+      let dbUseCalls = 0
+      const countingDb = DbService.of({
+        ...realDb,
+        use: (fn) =>
+          Effect.gen(function* () {
+            dbUseCalls += 1
+            return yield* realDb.use(fn)
+          }),
+      })
+      const redisLayer = redisLayerStub()
+      const testLayer = Layer.mergeAll(
+        Layer.succeed(DbService, countingDb),
+        redisLayer,
+        AuthzService.layer.pipe(Layer.provide(redisLayer)),
+      )
+
+      return yield* Effect.gen(function* () {
+        const authz = yield* AuthzService
+        const first = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        const second = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.strictEqual(first?.email, 'member@verluma.dev')
+        assert.strictEqual(second?.email, 'member@verluma.dev')
+        assert.strictEqual(dbUseCalls, 1)
+
+        yield* authz.invalidateUserCache(MEMBER_USER_ID)
+        const third = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.strictEqual(third?.email, 'member@verluma.dev')
+        assert.strictEqual(dbUseCalls, 2)
+      }).pipe(Effect.provide(testLayer))
     }).pipe(Effect.provide(harness.dbLayer)),
   )
 

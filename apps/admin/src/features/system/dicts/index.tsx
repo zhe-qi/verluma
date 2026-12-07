@@ -102,7 +102,7 @@ export function DictsPage() {
       input: {
         page: listPagination.page,
         pageSize: listPagination.pageSize,
-        keyword: keyword || undefined,
+        ...(keyword ? { keyword } : {}),
       },
     }),
     placeholderData: keepPreviousData,

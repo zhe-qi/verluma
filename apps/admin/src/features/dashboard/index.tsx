@@ -2,12 +2,8 @@ import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useOpsStats } from '@/config/ops.gen'
-import {
-  ClientDistributionCard,
-  HealthRadarCard,
-  TrendCard,
-} from '@/features/dashboard/dashboard-charts'
 import { ActivityFeedCard, KpiCard, ModuleRankCard } from '@/features/dashboard/dashboard-panels'
 import { DashboardRangePicker } from '@/features/dashboard/dashboard-range-picker'
 import { DashboardSkeleton } from '@/features/dashboard/dashboard-skeleton'
@@ -19,7 +15,25 @@ import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { RotateCw, TriangleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+
+const LazyTrendCard = lazy(async () => ({
+  default: (await import('@/features/dashboard/dashboard-charts')).TrendCard,
+}))
+const LazyClientDistributionCard = lazy(async () => ({
+  default: (await import('@/features/dashboard/dashboard-charts')).ClientDistributionCard,
+}))
+const LazyHealthRadarCard = lazy(async () => ({
+  default: (await import('@/features/dashboard/dashboard-charts')).HealthRadarCard,
+}))
+
+function ChartCardFallback({ heightClass }: { readonly heightClass: string }) {
+  return (
+    <Card className="border-border rounded-xl p-5 shadow-none">
+      <Skeleton className={cn('w-full rounded-lg', heightClass)} />
+    </Card>
+  )
+}
 
 import { compareIsoDateTimes, type DashboardRange } from '@verluma/contract'
 
@@ -92,10 +106,7 @@ export function Dashboard() {
         compareIsoDateTimes(right.createdAt, left.createdAt) || left.id.localeCompare(right.id),
     )
     .slice(0, 10)
-  const isLoading =
-    overviewQuery.isLoading ||
-    (canReadAudit && auditQuery.isLoading) ||
-    (canReadOps && opsQuery.isLoading)
+  const isLoading = overviewQuery.isLoading || (canReadAudit && auditQuery.isLoading)
 
   useEffect(() => {
     if (!isLoading) {
@@ -146,12 +157,16 @@ export function Dashboard() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-              <TrendCard
-                trend={data.trend}
-                scoped={Boolean(audit)}
-                rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
-              />
-              <ClientDistributionCard distribution={data.clientDistribution} />
+              <Suspense fallback={<ChartCardFallback heightClass="h-[300px]" />}>
+                <LazyTrendCard
+                  trend={data.trend}
+                  scoped={Boolean(audit)}
+                  rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
+                />
+              </Suspense>
+              <Suspense fallback={<ChartCardFallback heightClass="h-[300px]" />}>
+                <LazyClientDistributionCard distribution={data.clientDistribution} />
+              </Suspense>
             </div>
 
             <div
@@ -160,7 +175,11 @@ export function Dashboard() {
                 ops && '@[64rem]/dashboard:grid-cols-3',
               )}
             >
-              {ops && <HealthRadarCard dimensions={healthRadar} />}
+              {ops && (
+                <Suspense fallback={<ChartCardFallback heightClass="h-[280px]" />}>
+                  <LazyHealthRadarCard dimensions={healthRadar} />
+                </Suspense>
+              )}
               <ModuleRankCard activity={data.moduleActivity} />
               <ActivityFeedCard activities={recentActivities} />
             </div>

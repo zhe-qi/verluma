@@ -1,7 +1,10 @@
-import { CommandMenu } from '@/components/command-menu'
 import { useAppHotkeys, useHotkey } from '@tanstack/react-hotkeys'
 import { type LucideIcon } from 'lucide-react'
-import { createContext, useContext, useState } from 'react'
+import { createContext, lazy, Suspense, useContext, useState } from 'react'
+
+const LazyCommandMenu = lazy(async () => ({
+  default: (await import('@/components/command-menu')).CommandMenu,
+}))
 
 export interface PageCommandGroup {
   readonly label: string
@@ -28,8 +31,19 @@ type SearchProviderProps = {
 }
 
 export function SearchProvider({ children }: SearchProviderProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpenState] = useState(false)
+  const [hasMounted, setHasMounted] = useState(false)
   const [pageCommands, setPageCommands] = useState<PageCommandGroup | null>(null)
+
+  const setOpen: React.Dispatch<React.SetStateAction<boolean>> = (value) => {
+    setOpenState((previous) => {
+      const next = typeof value === 'function' ? value(previous) : value
+      if (next) {
+        setHasMounted(true)
+      }
+      return next
+    })
+  }
 
   const hotkeys = useAppHotkeys()
 
@@ -53,7 +67,11 @@ export function SearchProvider({ children }: SearchProviderProps) {
   return (
     <SearchContext value={{ open, setOpen, setPageCommands }}>
       {children}
-      <CommandMenu pageCommands={pageCommands} />
+      {hasMounted ? (
+        <Suspense fallback={null}>
+          <LazyCommandMenu pageCommands={pageCommands} />
+        </Suspense>
+      ) : null}
     </SearchContext>
   )
 }

@@ -33,6 +33,7 @@ interface ComboboxProps {
   readonly loading?: boolean
   /** 选中值暂不在当前 `options` 中（如服务端仅返回一页结果）时用于回显的标签。 */
   readonly fallbackLabel?: string
+  readonly onOpenChange?: (open: boolean) => void
   readonly 'aria-label'?: string
   readonly 'aria-describedby'?: string
   readonly 'aria-invalid'?: boolean
@@ -57,6 +58,7 @@ export function Combobox({
   onSearchChange,
   loading = false,
   fallbackLabel,
+  onOpenChange,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
@@ -91,6 +93,7 @@ export function Combobox({
         onSearchChange?.(query)
       }}
       onOpenChange={(open) => {
+        onOpenChange?.(open)
         if (open || searchQuery === null) {
           return
         }

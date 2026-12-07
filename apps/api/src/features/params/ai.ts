@@ -117,7 +117,8 @@ export function createAiCapabilities(): AiCapabilityContribution {
             : args,
         buildProposal: (input, rawArgs, options) =>
           Effect.gen(function* () {
-            const param = yield* getParam(input, options.lock).pipe(
+            // 提案冻结漂移基线读取实时行（命中读缓存会让前值落后，导致审批虚假冲突）。
+            const param = yield* getParam(input, options.lock, true).pipe(
               Effect.catch((error) =>
                 Effect.fail(
                   options.lock && error.code === 'NOT_FOUND' ? aiTargetChangedError() : error,

@@ -1,10 +1,39 @@
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
+import { prefetchOpsStats } from '@/config/ops.gen'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { orpc } from '@/lib/orpc'
 import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
+import { useAuthStore } from '@/stores/auth-store'
 import { type QueryClient, noop } from '@tanstack/react-query'
 
 // 与 useListPagination 的默认值保持一致：路由预热只需要覆盖首屏默认查询
 const FIRST_PAGE = { page: 1, pageSize: 20 } as const
+const DEFAULT_DASHBOARD_RANGE = '30d' as const
+
+/**
+ * 预热仪表盘首屏数据（与 Dashboard JS chunk 并行加载）。
+ */
+export function prefetchDashboardPage(queryClient: QueryClient) {
+  const user = useAuthStore.getState().auth.user
+  const tasks: Promise<unknown>[] = [
+    queryClient
+      .query(orpc.dashboard.overview.queryOptions({ input: { range: DEFAULT_DASHBOARD_RANGE } }))
+      .then(noop, noop),
+  ]
+  if (evaluateUserPermission(user, 'audit:read')) {
+    tasks.push(
+      queryClient
+        .query(
+          orpc.dashboard.auditStats.queryOptions({ input: { range: DEFAULT_DASHBOARD_RANGE } }),
+        )
+        .then(noop, noop),
+    )
+  }
+  if (canUseOptionalAction(user, 'ops:read')) {
+    tasks.push(prefetchOpsStats(queryClient, DEFAULT_DASHBOARD_RANGE))
+  }
+  return Promise.all(tasks)
+}
 
 /**
  * 已认证子路由在点击链接或以其他方式导航时运行 `loader`。

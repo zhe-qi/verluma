@@ -3,6 +3,7 @@ import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
+import { invalidateCachePrefix, NOTIFICATIONS_UNREAD_CACHE_PREFIX } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
@@ -252,6 +253,7 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
         afterSnapshot: dto,
       })
       yield* schedulePublishBroadcast(db, dto)
+      yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
       return dto
     }),
   )
@@ -281,6 +283,7 @@ export const revokeNotice = Effect.fn('notices.revoke')(function* (id: string) {
         resourceId: dto.id,
         afterSnapshot: dto,
       })
+      yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
       return dto
     }),
   )

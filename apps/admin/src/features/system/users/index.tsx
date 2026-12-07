@@ -147,6 +147,7 @@ export function UsersPage() {
   )
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
   const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
+  const [departmentFilterLoaded, setDepartmentFilterLoaded] = useState(false)
   const [departmentFilterFallback, setDepartmentFilterFallback] = useState('')
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
@@ -168,16 +169,16 @@ export function UsersPage() {
       input: {
         page: listPagination.page,
         pageSize: listPagination.pageSize,
-        keyword: keyword || undefined,
-        status,
-        departmentId,
+        ...(keyword ? { keyword } : {}),
+        ...(status ? { status } : {}),
+        ...(departmentId ? { departmentId } : {}),
       },
     }),
     placeholderData: keepPreviousData,
   })
   const filterDepartmentsQuery = useDepartmentOptions(
     debouncedDepartmentFilterSearch || undefined,
-    true,
+    departmentFilterLoaded || Boolean(departmentId),
     50,
   )
   const formDepartmentsQuery = useDepartmentOptions(
@@ -186,8 +187,8 @@ export function UsersPage() {
     50,
   )
   const statusDictQuery = useQuery(dictQueryOptions(RECORD_STATUS_DICT_CODE))
-  const rolesQuery = useQuery(
-    orpc.roles.list.queryOptions({
+  const rolesQuery = useQuery({
+    ...orpc.roles.list.queryOptions({
       input: {
         page: rolePage,
         pageSize: ROLES_PAGE_SIZE,
@@ -195,7 +196,8 @@ export function UsersPage() {
         keyword: roleKeyword.trim() || undefined,
       },
     }),
-  )
+    enabled: Boolean(assigningUser),
+  })
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   // 状态和可选值来自账号契约，字典仅覆盖匹配状态的展示标签。
@@ -629,6 +631,11 @@ export function UsersPage() {
                 className="w-full"
                 searchable
                 onSearchChange={setDepartmentFilterSearch}
+                onOpenChange={(open) => {
+                  if (open) {
+                    setDepartmentFilterLoaded(true)
+                  }
+                }}
                 loading={filterDepartmentsQuery.isFetching}
                 fallbackLabel={departmentFilterFallback || undefined}
                 searchPlaceholder={m.users_search_department()}

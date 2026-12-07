@@ -2,10 +2,12 @@ import { Effect } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
+import { cachedJson, invalidateCacheKeys } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
   buildOffsetPage,
+  DictWithItemsSchema,
   type CreateDictItemInput,
   type CreateDictTypeInput,
   type ListDictItemsInput,
@@ -44,12 +46,26 @@ import {
   writeDictItemOrderRepo,
 } from './repo.ts'
 
+const PUBLIC_DICT_CACHE_TTL_SECONDS = 300
+const PUBLIC_DICT_NULL_TTL_SECONDS = 30
+
+function publicDictCacheKey(code: string): string {
+  return `cache:dict:public:${code}`
+}
+
 export const getPublicDictByCode = Effect.fn('dicts.getPublicByCode')(function* (code: string) {
-  const found = yield* findPublicDictByCodeRepo(code)
-  if (!found) {
+  const dict = yield* cachedJson(
+    publicDictCacheKey(code),
+    DictWithItemsSchema,
+    { ttlSeconds: PUBLIC_DICT_CACHE_TTL_SECONDS, nullTtlSeconds: PUBLIC_DICT_NULL_TTL_SECONDS },
+    findPublicDictByCodeRepo(code).pipe(
+      Effect.map((found) => (found ? toPublicDict(found) : null)),
+    ),
+  )
+  if (!dict) {
     return yield* appError('NOT_FOUND', { resource: '字典' })
   }
-  return toPublicDict(found)
+  return dict
 })
 
 export const listDictTypes = Effect.fn('dicts.listTypes')(function* (input: ListDictTypesInput) {
@@ -84,6 +100,7 @@ export const createDictType = Effect.fn('dicts.createType')(function* (input: Cr
         resourceId: dto.id,
         afterSnapshot: dto,
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(dto.code)))
       return dto
     }),
   )
@@ -111,6 +128,7 @@ export const updateDictType = Effect.fn('dicts.updateType')(function* (input: Up
         beforeSnapshot: toDictType(before),
         afterSnapshot: afterDto,
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(afterDto.code)))
       return afterDto
     }),
   )
@@ -136,6 +154,7 @@ export const removeDictType = Effect.fn('dicts.removeType')(function* (id: strin
         resourceId: id,
         beforeSnapshot: toDictType(before),
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(before.code)))
       return { id, deleted: true as const }
     }),
   )
@@ -173,6 +192,7 @@ export const createDictItem = Effect.fn('dicts.createItem')(function* (input: Cr
         resourceId: dto.id,
         afterSnapshot: toDictItemAuditSnapshot(dto),
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(parent.code)))
       return dto
     }),
   )
@@ -200,6 +220,7 @@ export const updateDictItem = Effect.fn('dicts.updateItem')(function* (input: Up
         beforeSnapshot: toDictItemAuditSnapshot(toDictItem(existing.item, existing.dictCode)),
         afterSnapshot: toDictItemAuditSnapshot(afterDto),
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(existing.dictCode)))
       return afterDto
     }),
   )
@@ -243,6 +264,7 @@ export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDi
           placement,
         },
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(parent.code)))
       return { moved: true as const }
     }),
   )
@@ -268,6 +290,7 @@ export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: strin
         resourceId: id,
         beforeSnapshot: toDictItemAuditSnapshot(toDictItem(existing.item, existing.dictCode)),
       })
+      yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(existing.dictCode)))
       return { id, deleted: true as const }
     }),
   )

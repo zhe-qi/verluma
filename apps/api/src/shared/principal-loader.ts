@@ -1,11 +1,13 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
+import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService, type DbServiceShape } from '#infra/db.layer'
+import { RedisService } from '#infra/redis.layer'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
-import { type DataScopeType } from '@verluma/contract/enums'
+import { DataScopeTypeSchema, type DataScopeType } from '@verluma/contract/enums'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
@@ -119,10 +121,82 @@ function fetchPrincipalFromDb(
   })
 }
 
-/** 每次鉴权独立读取 PG（单条语句级快照），避免提交后版本递增失败或复用撤权前正在读取的主体。 */
+const PRINCIPAL_CACHE_TTL_SECONDS = 300
+
+const CachedPermissionSchema = z.custom<Permission>(
+  (value) => typeof value === 'string' && isPermission(value),
+)
+
+/** 缓存主体按显式 Schema 反序列化：Redis 中损坏或被篡改的数据一律视为未命中并回源 PG。 */
+const CachedPrincipalSchema = z.object({
+  id: z.string(),
+  email: z.string().nullable(),
+  name: z.string(),
+  username: z.string().nullable().optional(),
+  departmentId: z.string().nullable(),
+  departmentName: z.string().nullable().optional(),
+  isSuperAdmin: z.boolean(),
+  isDisabled: z.boolean(),
+  mustChangePassword: z.boolean().optional(),
+  twoFactorEnabled: z.boolean().optional(),
+  dataScope: DataScopeTypeSchema,
+  visibleDepartmentIds: z.array(z.string()),
+  subtreeDepartmentIds: z.array(z.string()).optional(),
+  roles: z.array(
+    z.object({
+      id: z.string(),
+      code: z.string(),
+      permissions: z.array(CachedPermissionSchema),
+    }),
+  ),
+})
+
+function parseCachedPrincipal(raw: string, expectedUserId: string): AuthenticatedUser | null {
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  const parsed = CachedPrincipalSchema.safeParse(json)
+  if (!parsed.success || parsed.data.id !== expectedUserId) {
+    return null
+  }
+  return parsed.data
+}
+
+/**
+ * 读路径优先走 Redis 版本化主体缓存（`verlumaGetPrincipalCache`），未命中/损坏/Redis 不可用时回源 PG
+ * 并按读前版本号回填；处于活跃事务（`CurrentTx`）内时直读当前事务连接并禁止回填。
+ */
 export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (userId: string) {
   const db = yield* DbService
-  return yield* fetchPrincipalFromDb(db, userId)
+  const activeTx = yield* CurrentTx
+  if (activeTx !== undefined) {
+    return yield* fetchPrincipalFromDb(db, userId)
+  }
+
+  const maybeRedis = yield* Effect.serviceOption(RedisService)
+  if (Option.isNone(maybeRedis)) {
+    return yield* fetchPrincipalFromDb(db, userId)
+  }
+
+  const redis = maybeRedis.value
+  const cached = yield* redis.getPrincipalCache(userId).pipe(Effect.option)
+  if (Option.isSome(cached) && cached.value.raw !== null) {
+    const parsed = parseCachedPrincipal(cached.value.raw, userId)
+    if (parsed !== null) {
+      return parsed
+    }
+  }
+
+  const principal = yield* fetchPrincipalFromDb(db, userId)
+  if (principal !== null && Option.isSome(cached)) {
+    yield* redis
+      .set(cached.value.key, JSON.stringify(principal), PRINCIPAL_CACHE_TTL_SECONDS)
+      .pipe(Effect.ignore)
+  }
+  return principal
 })
 
 /** 写路径锁定操作者与目标行后，在同一事务内复核当前主体及功能权限。 */

@@ -1,9 +1,8 @@
 import { Can } from '@/components/can'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { ChartContainer, type ChartConfig } from '@/components/ui/chart'
-import { DeltaBadge } from '@/features/dashboard/dashboard-charts'
 import { formatCount } from '@/features/dashboard/dashboard-format'
+import { DeltaBadge } from '@/features/dashboard/delta-badge'
 import { formatDateTime } from '@/lib/format-date'
 import { isInstalledPage } from '@/lib/route-chunks'
 import { cn } from '@/lib/utils'
@@ -20,8 +19,7 @@ import {
   Inbox,
   type LucideIcon,
 } from 'lucide-react'
-import { useId } from 'react'
-import { Area, AreaChart } from 'recharts'
+import { lazy, Suspense } from 'react'
 
 import type {
   DashboardActivityItem,
@@ -81,10 +79,6 @@ const MODULE_LABELS = new Map<string, () => string>([
   ['permission', m.dashboard_module_policies],
   ['menu', m.dashboard_module_menus],
 ])
-
-const SPARK_CONFIG = {
-  value: { label: m.dashboard_sparkline(), color: 'var(--chart-1)' },
-} satisfies ChartConfig
 
 /** 计数型 KPI 需要补单位，比率型指标的 `value` 已自带百分号。 */
 const KPI_SUFFIX: Readonly<Record<DashboardKpiKey, string | null>> = {
@@ -180,33 +174,9 @@ function resolveActivityRoute(path: string | null): ActivityRoute | null {
   }
 }
 
-/** 12 点 Recharts 面积微图：无坐标轴、无交互，仅承担形状走势表达。 */
-function Sparkline({ values }: { readonly values: readonly number[] }) {
-  const gradientId = `spark-${useId().replace(/:/g, '')}`
-  const points = values.map((value, index) => ({ index, value }))
-
-  return (
-    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-4 w-full @[15rem]/kpi:h-9">
-      <AreaChart data={points} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
-        <defs>
-          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.18} />
-            <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
-          </linearGradient>
-        </defs>
-        <Area
-          type="monotone"
-          dataKey="value"
-          stroke="var(--chart-1)"
-          strokeWidth={2}
-          fill={`url(#${gradientId})`}
-          dot={false}
-          isAnimationActive={false}
-        />
-      </AreaChart>
-    </ChartContainer>
-  )
-}
+const LazyKpiSparkline = lazy(async () => ({
+  default: (await import('@/features/dashboard/dashboard-charts')).KpiSparkline,
+}))
 
 /** 带 12 点微图的核心 KPI 卡片。 */
 export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
@@ -242,7 +212,9 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
             className="@max-[15rem]/kpi:shrink-0 @max-[15rem]/kpi:rounded-none @max-[15rem]/kpi:border-0 @max-[15rem]/kpi:p-0 @max-[15rem]/kpi:font-medium @[15rem]/kpi:col-start-2 @[15rem]/kpi:row-start-1 @[15rem]/kpi:self-start"
           />
           <div className="w-11 min-w-0 opacity-55 @[15rem]/kpi:col-span-2 @[15rem]/kpi:row-start-4 @[15rem]/kpi:w-full @[15rem]/kpi:pt-3 @[15rem]/kpi:opacity-100">
-            <Sparkline values={kpi.spark} />
+            <Suspense fallback={<div className="h-4 w-full @[15rem]/kpi:h-9" />}>
+              <LazyKpiSparkline values={kpi.spark} />
+            </Suspense>
           </div>
         </div>
         <p className="text-muted-foreground border-border/60 col-span-2 row-start-4 mt-2 border-t pt-2 text-[0.6875rem] leading-snug @[15rem]/kpi:row-start-3 @[15rem]/kpi:border-0 @[15rem]/kpi:pt-0">

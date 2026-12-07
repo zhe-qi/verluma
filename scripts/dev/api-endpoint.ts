@@ -5,8 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const directory = join(import.meta.dirname, '../../.cache/dev-api')
 const recordPattern = /^\d+-(\d+)(?:-([\da-f]{32}))?\.url$/
+const DEV_API_CACHE_TTL_MS = 1000
 let verifiedRecord: string | undefined
-
+let cachedEndpoint: { origin: string; record?: string; expiresAt: number } | undefined
 /** 只公布已就绪的监听地址。原子替换让分开启动的 Vite 也能跟随后端重启。 */
 export async function publishDevApi(origin: string, session?: string) {
   await mkdir(directory, { recursive: true })
@@ -25,14 +26,22 @@ export async function publishDevApi(origin: string, session?: string) {
 export async function resolveDevApi(
   fallback: string,
 ): Promise<{ origin: string; record?: string }> {
+  const now = performance.now()
+  if (cachedEndpoint && now < cachedEndpoint.expiresAt) {
+    return { origin: cachedEndpoint.origin, record: cachedEndpoint.record }
+  }
+
   const endpoint = await findDevApi()
   if (endpoint) {
+    cachedEndpoint = { ...endpoint, expiresAt: now + DEV_API_CACHE_TTL_MS }
     return endpoint
   }
 
   // 独立启动或容器中的 API 不发布开发端口，先匿名确认服务再转发浏览器凭证。
   verifiedRecord = undefined
+  cachedEndpoint = undefined
   await verifyApi(fallback)
+  cachedEndpoint = { origin: fallback, expiresAt: now + DEV_API_CACHE_TTL_MS }
   return { origin: fallback }
 }
 

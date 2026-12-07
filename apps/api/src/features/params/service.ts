@@ -3,11 +3,16 @@ import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
+import { cachedJson, invalidateCacheKeys, invalidateCachePrefix } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
   buildCursorPage,
   buildOffsetPage,
+  ParamSchema,
+  PublicParamSchema,
+  PublicParamsOutputSchema,
+  PublicStartupParamsSchema,
   SITE_NAME_PARAM_KEY,
   type CreateParamInput,
   type ListParamsCursorInput,
@@ -36,28 +41,84 @@ import {
   updateParamRepo,
 } from './repo.ts'
 
+const PARAM_CACHE_TTL_SECONDS = 300
+const PARAM_NULL_TTL_SECONDS = 30
+const PARAM_STARTUP_CACHE_KEY = 'cache:param:startup'
+const PARAM_PUBLIC_LIST_PREFIX = 'cache:param:public-list:'
+
+function publicParamListCacheKey(input: PublicParamsInput): string {
+  return `${PARAM_PUBLIC_LIST_PREFIX}${input.limit ?? 'all'}:${input.cursor ?? ''}`
+}
+
+function publicParamCacheKey(key: string): string {
+  return `cache:param:public:${key}`
+}
+
+function paramByKeyCacheKey(key: string): string {
+  return `cache:param:key:${key}`
+}
+
+function invalidateParamCache(key: string) {
+  return Effect.all(
+    [
+      invalidateCacheKeys(
+        paramByKeyCacheKey(key),
+        publicParamCacheKey(key),
+        ...(key === SITE_NAME_PARAM_KEY ? [PARAM_STARTUP_CACHE_KEY] : []),
+      ),
+      invalidateCachePrefix(PARAM_PUBLIC_LIST_PREFIX),
+    ],
+    { discard: true },
+  )
+}
+
 export const listPublicParams = Effect.fn('params.listPublic')(function* (
   input: PublicParamsInput = {},
 ) {
-  const rows = yield* listPublicParamsRepo(input)
-  if (input.limit !== undefined && rows.length > input.limit) {
-    const items = rows.slice(0, input.limit).map(toClientParam)
-    return { items, nextCursor: items[items.length - 1]!.key }
-  }
-  return { items: rows.map(toClientParam) }
+  const result = yield* cachedJson(
+    publicParamListCacheKey(input),
+    PublicParamsOutputSchema,
+    { ttlSeconds: PARAM_CACHE_TTL_SECONDS },
+    listPublicParamsRepo(input).pipe(
+      Effect.map((rows) => {
+        if (input.limit !== undefined && rows.length > input.limit) {
+          const items = rows.slice(0, input.limit).map(toClientParam)
+          return { items, nextCursor: items[items.length - 1]!.key }
+        }
+        return { items: rows.map(toClientParam) }
+      }),
+    ),
+  )
+  return result!
 })
 
 export const getPublicStartupParams = Effect.fn('params.getPublicStartup')(function* () {
-  const row = yield* findParamByKeyRepo(SITE_NAME_PARAM_KEY)
-  return { siteName: row?.isPublic ? parseSiteName(row.value, row.valueType) : null }
+  const result = yield* cachedJson(
+    PARAM_STARTUP_CACHE_KEY,
+    PublicStartupParamsSchema,
+    { ttlSeconds: PARAM_CACHE_TTL_SECONDS },
+    findParamByKeyRepo(SITE_NAME_PARAM_KEY).pipe(
+      Effect.map((row) => ({
+        siteName: row?.isPublic ? parseSiteName(row.value, row.valueType) : null,
+      })),
+    ),
+  )
+  return result!
 })
 
 export const getClientParamByKey = Effect.fn('params.getClientByKey')(function* (key: string) {
-  const row = yield* findParamByKeyRepo(key)
-  if (!row || !row.isPublic) {
+  const param = yield* cachedJson(
+    publicParamCacheKey(key),
+    PublicParamSchema,
+    { ttlSeconds: PARAM_CACHE_TTL_SECONDS, nullTtlSeconds: PARAM_NULL_TTL_SECONDS },
+    findParamByKeyRepo(key).pipe(
+      Effect.map((row) => (row && row.isPublic ? toClientParam(row) : null)),
+    ),
+  )
+  if (!param) {
     return yield* appError('NOT_FOUND', { resource: '系统参数' })
   }
-  return toClientParam(row)
+  return param
 })
 
 export const listParams = Effect.fn('params.list')(function* (input: ListParamsInput) {
@@ -86,15 +147,33 @@ export const listParamsCursor = Effect.fn('params.listCursor')(function* (
   }))
 })
 
+/**
+ * `fresh` 用于 AI 写提案冻结漂移基线：必须读取当前数据库行，
+ * 命中读缓存会让冻结前值落后于实际数据，导致审批侧加锁核对时产生虚假冲突。
+ */
 export const getParam = Effect.fn('params.get')(function* (
   target: { id: string } | { key: string },
   lock = false,
+  fresh = false,
 ) {
-  const row = yield* findParamRepo(target, lock)
-  if (!row) {
+  if (lock || fresh || !('key' in target)) {
+    const row = yield* findParamRepo(target, lock)
+    if (!row) {
+      return yield* appError('NOT_FOUND', { resource: '系统参数' })
+    }
+    return toParam(row)
+  }
+
+  const param = yield* cachedJson(
+    paramByKeyCacheKey(target.key),
+    ParamSchema,
+    { ttlSeconds: PARAM_CACHE_TTL_SECONDS, nullTtlSeconds: PARAM_NULL_TTL_SECONDS },
+    findParamRepo(target, false).pipe(Effect.map((row) => (row ? toParam(row) : null))),
+  )
+  if (!param) {
     return yield* appError('NOT_FOUND', { resource: '系统参数' })
   }
-  return toParam(row)
+  return param
 })
 
 export const getParamByKey = (key: string) => getParam({ key })
@@ -120,6 +199,7 @@ export const createParam = Effect.fn('params.create')(function* (input: CreatePa
         resourceId: dto.id,
         afterSnapshot: sanitizeParamSnapshot(dto),
       })
+      yield* db.onAfterCommit(invalidateParamCache(dto.key))
       return dto
     }),
   )
@@ -158,6 +238,7 @@ export const updateParam = Effect.fn('params.update')(function* (input: UpdatePa
         beforeSnapshot: sanitizeParamSnapshot(toParam(before)),
         afterSnapshot: sanitizeParamSnapshot(afterDto),
       })
+      yield* db.onAfterCommit(invalidateParamCache(afterDto.key))
       return afterDto
     }),
   )
@@ -185,6 +266,7 @@ export const removeParam = Effect.fn('params.remove')(function* (id: string) {
         resourceId: id,
         beforeSnapshot: sanitizeParamSnapshot(toParam(before)),
       })
+      yield* db.onAfterCommit(invalidateParamCache(before.key))
       return { id, deleted: true as const }
     }),
   )

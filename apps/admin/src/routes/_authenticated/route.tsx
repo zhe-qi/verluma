@@ -2,6 +2,7 @@ import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { ForceChangePasswordDialog } from '@/features/auth/force-change-password-dialog'
 import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
+import { preloadRouteChunk } from '@/lib/route-chunks'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -21,6 +22,8 @@ export const Route = createFileRoute('/_authenticated')({
     if (auth.user) {
       return
     }
+    // 并行预加载当前目标路由的 JS chunk（仅脚本，不发业务请求），避免等 auth.me 返回后再串行拉取页面代码。
+    preloadRouteChunk(location.pathname)
     try {
       // 首屏认证依赖这次读取，离线时也尝试请求，让路由能显示连接错误。
       const me = await context.queryClient.fetchQuery(

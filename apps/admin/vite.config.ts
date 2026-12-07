@@ -109,8 +109,48 @@ export default defineConfig(({ command, mode }) => {
         '@': path.resolve(__dirname, './src'),
       },
     },
-    // 助手按需加载，预优化依赖避免首次打开时开发服务器重载页面。
-    optimizeDeps: { include: ['@ai-sdk/react', 'ai', 'streamdown'] },
+    // 助手及常用重型依赖按需加载或预优化，避免首次打开路由时开发服务器重载页面。
+    optimizeDeps: {
+      include: [
+        '@ai-sdk/react',
+        'ai',
+        'streamdown',
+        'recharts',
+        '@tanstack/react-table',
+        'lucide-react',
+        'cmdk',
+      ],
+    },
+    build: {
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) {
+              return
+            }
+            if (
+              /[/\\]node_modules[/\\](?:\.pnpm[/\\][^/\\]+[/\\]node_modules[/\\])?(?:react|react-dom|scheduler)[/\\]/.test(
+                id,
+              )
+            ) {
+              return 'vendor-react'
+            }
+            if (
+              /[/\\]node_modules[/\\](?:\.pnpm[/\\][^/\\]+[/\\]node_modules[/\\])?@tanstack[/\\]/.test(
+                id,
+              )
+            ) {
+              return 'vendor-tanstack'
+            }
+            if (
+              /[/\\]node_modules[/\\](?:\.pnpm[/\\][^/\\]+[/\\]node_modules[/\\])?zod[/\\]/.test(id)
+            ) {
+              return 'vendor-zod'
+            }
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       proxy: apiProxy,

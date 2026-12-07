@@ -1,7 +1,7 @@
 import type { ListRouteShellConfig } from '@/components/shells/route-shell-manifest'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, noop, type QueryClient, useQuery } from '@tanstack/react-query'
 import { RefreshCw, ShieldCheck } from 'lucide-react'
 
 import type { DashboardRange } from '@verluma/contract'
@@ -51,4 +51,10 @@ export function useOpsStats(range: DashboardRange, enabled: boolean) {
     enabled,
     placeholderData: keepPreviousData,
   })
+}
+
+export function prefetchOpsStats(queryClient: QueryClient, range: DashboardRange) {
+  return queryClient
+    .query(orpc.ops.dashboardStats.queryOptions({ input: { range } }))
+    .then(noop, noop)
 }

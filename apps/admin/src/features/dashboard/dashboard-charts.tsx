@@ -6,16 +6,12 @@ import {
   type ChartConfig,
 } from '@/components/ui/chart'
 import { useTheme } from '@/context/theme-provider'
-import {
-  DELTA_TONE_CLASS,
-  formatCount,
-  formatDelta,
-  resolveDeltaTone,
-} from '@/features/dashboard/dashboard-format'
+import { formatCount } from '@/features/dashboard/dashboard-format'
+import { DeltaBadge } from '@/features/dashboard/delta-badge'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
-import { ArrowDownRight, ArrowUpRight, Inbox, Minus } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Inbox } from 'lucide-react'
+import { useId, type ReactNode } from 'react'
 import {
   Area,
   AreaChart,
@@ -105,29 +101,35 @@ function ChartEmpty({
   )
 }
 
-export function DeltaBadge({
-  className,
-  delta,
-  unit,
-}: {
-  readonly className?: string
-  readonly delta: number
-  readonly unit: 'percent' | 'points'
-}) {
-  const tone = resolveDeltaTone(delta)
-  const Icon = tone === 'up' ? ArrowUpRight : tone === 'down' ? ArrowDownRight : Minus
+const SPARK_CONFIG = {
+  value: { color: 'var(--chart-1)' },
+} satisfies ChartConfig
+
+/** 12 点 Recharts 面积微图：无坐标轴、无交互，仅承担形状走势表达。 */
+export function KpiSparkline({ values }: { readonly values: readonly number[] }) {
+  const gradientId = `spark-${useId().replace(/:/g, '')}`
+  const points = values.map((value, index) => ({ index, value }))
 
   return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums',
-        DELTA_TONE_CLASS[tone],
-        className,
-      )}
-    >
-      <Icon className="size-3" />
-      {formatDelta(delta, unit)}
-    </span>
+    <ChartContainer config={SPARK_CONFIG} className="aspect-auto h-4 w-full @[15rem]/kpi:h-9">
+      <AreaChart data={points} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.18} />
+            <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <Area
+          type="monotone"
+          dataKey="value"
+          stroke="var(--chart-1)"
+          strokeWidth={2}
+          fill={`url(#${gradientId})`}
+          dot={false}
+          isAnimationActive={false}
+        />
+      </AreaChart>
+    </ChartContainer>
   )
 }
 

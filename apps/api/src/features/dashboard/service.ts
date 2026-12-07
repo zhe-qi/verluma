@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto'
+
 import { Clock, Effect } from 'effect'
+import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
 import { RedisService } from '#infra/redis.layer'
+import { cachedJson } from '#shared/cache'
 import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
@@ -10,7 +14,11 @@ import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
-import { DashboardOpsStatsOutputSchema, type DashboardOverviewInput } from '@verluma/contract'
+import {
+  DashboardAuditStatsOutputSchema,
+  DashboardOpsStatsOutputSchema,
+  type DashboardOverviewInput,
+} from '@verluma/contract'
 import { isPermission } from '@verluma/contract/permissions'
 
 import {
@@ -75,13 +83,36 @@ export const getDashboardOverview = Effect.fn('dashboard.overview')(function* (
   return buildDashboardOverview({ window, ...stats, recentNotices: stats.recentNotices.flat() })
 })
 
-export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function* (
-  input: DashboardOverviewInput,
+const DASHBOARD_AUDIT_CACHE_TTL_SECONDS = 15
+
+function buildAuditStatsCacheKey(
+  range: DashboardOverviewInput['range'],
+  scope: DataScopePlan,
+): string {
+  return match(scope)
+    .with({ kind: 'ALL' }, () => `cache:dashboard:audit:v1:${range}:all`)
+    .with({ kind: 'SELF' }, ({ ownerId }) => `cache:dashboard:audit:v1:${range}:self:${ownerId}`)
+    .with(
+      { kind: 'DEPT' },
+      ({ departmentId, ownerId }) =>
+        `cache:dashboard:audit:v1:${range}:dept:${departmentId}:${ownerId}`,
+    )
+    .with({ kind: 'DEPT_SET' }, ({ departmentIds, ownerId }) => {
+      const digest = createHash('sha256')
+        .update([...departmentIds].sort().join(','))
+        .digest('hex')
+        .slice(0, 16)
+      return `cache:dashboard:audit:v1:${range}:deptset:${digest}:${ownerId}`
+    })
+    .exhaustive()
+}
+
+const loadDashboardAuditStats = Effect.fnUntraced(function* (
+  scope: DataScopePlan,
+  range: DashboardOverviewInput['range'],
 ) {
-  const actor = yield* CurrentActor
-  const scope = resolveDataScope(actor)
   const nowMs = yield* Clock.currentTimeMillis
-  const window = resolveDashboardWindow(nowMs, input.range)
+  const window = resolveDashboardWindow(nowMs, range)
   const { activeUserCounts, currentBucketUsers, ...stats } = yield* Effect.all(
     {
       ...logStatQueries(scope, window),
@@ -95,6 +126,20 @@ export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function
     ...stats,
     activeUsers: { ...activeUserCounts, currentBucketUsers },
   })
+})
+
+export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function* (
+  input: DashboardOverviewInput,
+) {
+  const actor = yield* CurrentActor
+  const scope = resolveDataScope(actor)
+  const result = yield* cachedJson(
+    buildAuditStatsCacheKey(input.range, scope),
+    DashboardAuditStatsOutputSchema,
+    { ttlSeconds: DASHBOARD_AUDIT_CACHE_TTL_SECONDS },
+    loadDashboardAuditStats(scope, input.range),
+  )
+  return result!
 })
 
 const loadDashboardOpsStats = Effect.fnUntraced(function* (

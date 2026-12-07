@@ -20,6 +20,7 @@ interface ListFilterSelectProps<TValue extends string> {
   /** 选中项暂不在当前 `options` 中时用于回显的标签。 */
   readonly fallbackLabel?: string
   readonly searchPlaceholder?: string
+  readonly onOpenChange?: (open: boolean) => void
 }
 
 const ALL_VALUE = '__all__'
@@ -38,6 +39,7 @@ export function ListFilterSelect<TValue extends string>({
   loading = false,
   fallbackLabel,
   searchPlaceholder,
+  onOpenChange,
 }: ListFilterSelectProps<TValue>) {
   return (
     <Combobox
@@ -58,6 +60,7 @@ export function ListFilterSelect<TValue extends string>({
       onSearchChange={onSearchChange}
       loading={loading}
       fallbackLabel={fallbackLabel}
+      onOpenChange={onOpenChange}
     />
   )
 }

@@ -239,11 +239,24 @@ async function storedAnswer(id: string) {
     .at(-1)
 }
 
+/**
+ * 与角色/用户服务保持一致：直接改库后递增鉴权版本，
+ * 否则主体缓存会继续复用旧授权或旧部门归属（生产写路径由服务负责递增）。
+ */
+async function bumpAuthz(userId?: string) {
+  if (!activeRedis) {
+    return
+  }
+  const bump = userId ? activeRedis.bumpUserAuthzVersion(userId) : activeRedis.bumpAuthzVersion()
+  await Effect.runPromise(Effect.ignore(bump))
+}
+
 async function setScope(
   dataScope: typeof roles.$inferInsert.dataScope,
   permissions = allPermissions,
 ) {
   await db.update(roles).set({ dataScope, permissions }).where(eq(roles.id, roleMember))
+  await bumpAuthz()
 }
 
 async function member() {
@@ -285,6 +298,8 @@ let defaults: Record<string, string | undefined>
 let sqlSpy: ReturnType<typeof observeSql>
 let realQuery: typeof harness.pg.query
 const cleanup: Array<() => Promise<void>> = []
+/** 当前 eval 应用运行时使用的 Redis（角色变更后递增鉴权版本）。 */
+let activeRedis: RedisServiceShape | undefined
 
 function observeSql() {
   return vi.spyOn(harness.pg, 'query')
@@ -570,6 +585,7 @@ async function build(
   )
   cleanup.push(() => runtime.dispose())
   const context = await runtime.context()
+  activeRedis = Context.get(context, RedisService)
   const app = await createHttpApp({
     env,
     health: Context.get(context, HealthRegistry),
@@ -1679,6 +1695,7 @@ describe('安全与快照门禁', () => {
     })
     const customAssistant = (await storedAnswer(custom.id))!
     await db.delete(roleDepartments).where(eq(roleDepartments.departmentId, deptOps))
+    await bumpAuthz()
     sqlSpy.mockClear()
     const followUp = await expectHidden(api, custom.id, customAssistant.id, derivedText)
     expect(JSON.stringify(followUp.calls[0]?.prompt)).not.toContain(userSuperAdmin)
@@ -1701,6 +1718,7 @@ describe('安全与快照门禁', () => {
     expect(self.card.result).toEqual(emptySet.card.result)
     const assistant = (await storedAnswer(self.id))!
     await setTestDepartmentAsync(db, userMember, deptOps)
+    await bumpAuthz(userMember)
     sqlSpy.mockClear()
     const original = (await api.history(self.id)).find(({ id }) => id === assistant.id)
     expect(original).toMatchObject({ content: HIDDEN_HISTORY, toolCards: [HIDDEN_HISTORY] })

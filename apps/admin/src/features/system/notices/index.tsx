@@ -107,9 +107,9 @@ export function NoticesPage() {
       input: {
         page: listPagination.page,
         pageSize: listPagination.pageSize,
-        keyword: keyword || undefined,
-        noticeType,
-        status,
+        ...(keyword ? { keyword } : {}),
+        ...(noticeType ? { noticeType } : {}),
+        ...(status ? { status } : {}),
       },
     }),
     placeholderData: keepPreviousData,

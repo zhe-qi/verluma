@@ -130,7 +130,7 @@ export const lockDictTypeForMoveRepo = Effect.fnUntraced(function* (id: string) 
   const db = yield* DbService
   const [row] = yield* db.use((d) =>
     d
-      .select({ id: dictTypes.id })
+      .select({ id: dictTypes.id, code: dictTypes.code })
       .from(dictTypes)
       .where(and(eq(dictTypes.id, id), isNull(dictTypes.deletedAt)))
       .for('no key update'),
