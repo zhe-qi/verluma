@@ -237,9 +237,9 @@ interface DashboardAuditStatsSource extends DashboardLogStatsSource {
 
 interface DashboardOpsStatsSource {
   readonly window: DashboardWindow
-  readonly asyncTaskRows: readonly AsyncTaskBucketStatRow[]
+  readonly asyncTaskRows: readonly AsyncTaskBucketStatRow[] | null
   readonly userCounts: UserCountSnapshot
-  readonly noticeReach: NoticeReachSnapshot
+  readonly noticeReach: NoticeReachSnapshot | null
 }
 
 /** 异步任务健康度拆解结果，供 KPI、雷达与微图共享同一份统计口径。 */
@@ -681,18 +681,25 @@ const ASYNC_HEALTH_DIMENSIONS = {
   import: { key: 'import_pass_rate', axis: '导入通过率' },
 } as const
 
+function computeNoticeReachRate(noticeReach: NoticeReachSnapshot | null) {
+  if (!noticeReach) {
+    return 0
+  }
+  if (noticeReach.publishedCount === 0 || noticeReach.expectedReads === 0) {
+    return 100
+  }
+  return round1(Math.min(100, (noticeReach.actualReads / noticeReach.expectedReads) * 100))
+}
+
 /** 异步任务用真实上期得分，账号启用和公告触达使用治理目标。 */
 function buildHealthRadar(
   asyncStats: ReturnType<typeof foldAsyncTaskBucketRows>,
   userCounts: UserCountSnapshot,
-  noticeReach: NoticeReachSnapshot,
+  noticeReach: NoticeReachSnapshot | null,
+  hasAsyncMetrics: boolean,
 ): DashboardHealthDimension[] {
   const activationRate =
     userCounts.total === 0 ? 100 : round1((userCounts.active / userCounts.total) * 100)
-  const reachRate =
-    noticeReach.publishedCount === 0 || noticeReach.expectedReads === 0
-      ? 100
-      : round1(Math.min(100, (noticeReach.actualReads / noticeReach.expectedReads) * 100))
 
   return [
     ...ASYNC_TASK_SOURCES.map((source) => {
@@ -700,8 +707,12 @@ function buildHealthRadar(
       const previous = asyncStats.previousBySource[source]
       return {
         ...ASYNC_HEALTH_DIMENSIONS[source],
-        current: clampScore(computeAsyncRate(current.success, current.failure).rate),
-        baseline: clampScore(computeAsyncRate(previous.success, previous.failure).rate),
+        current: hasAsyncMetrics
+          ? clampScore(computeAsyncRate(current.success, current.failure).rate)
+          : 0,
+        baseline: hasAsyncMetrics
+          ? clampScore(computeAsyncRate(previous.success, previous.failure).rate)
+          : 0,
       }
     }),
     {
@@ -713,7 +724,7 @@ function buildHealthRadar(
     {
       key: 'notice_reach',
       axis: '通知触达率',
-      current: clampScore(reachRate),
+      current: clampScore(computeNoticeReachRate(noticeReach)),
       baseline: 85,
     },
   ]
@@ -884,16 +895,22 @@ export function buildDashboardAuditStats(
 }
 
 export function buildDashboardOpsStats(source: DashboardOpsStatsSource): DashboardOpsStatsOutput {
-  const asyncStats = foldAsyncTaskBucketRows(source.window.bucketCount, source.asyncTaskRows)
+  const hasAsyncMetrics = source.asyncTaskRows !== null
+  const asyncStats = foldAsyncTaskBucketRows(source.window.bucketCount, source.asyncTaskRows ?? [])
   return {
     ...dashboardSnapshot(source.window),
     asyncHealthKpi: buildKpi(
       'asyncHealthRate',
-      asyncStats.currentTotal.rate,
-      asyncStats.previousTotal.rate,
-      asyncStats.rateByBucket,
+      hasAsyncMetrics ? asyncStats.currentTotal.rate : 0,
+      hasAsyncMetrics ? asyncStats.previousTotal.rate : 0,
+      hasAsyncMetrics ? asyncStats.rateByBucket : [],
     ),
-    healthRadar: buildHealthRadar(asyncStats, source.userCounts, source.noticeReach),
+    healthRadar: buildHealthRadar(
+      asyncStats,
+      source.userCounts,
+      source.noticeReach,
+      hasAsyncMetrics,
+    ),
   }
 }
 

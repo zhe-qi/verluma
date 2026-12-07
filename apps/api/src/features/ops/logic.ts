@@ -1,6 +1,7 @@
 import { match } from 'ts-pattern'
 
 import { createRowMapper, type WithInstant } from '#shared/row-types'
+import { sanitizeWebhookDisplayError } from '#shared/webhook-rules'
 import {
   OPS_CACHE_NAMESPACES,
   OPS_PURGEABLE_PREFIXES,
@@ -10,7 +11,6 @@ import {
   type OpsPurgeablePrefix,
   type PurgeCacheByPrefixInput,
   type WebhookEventDetail,
-  type WebhookEventStatus,
   type WebhookEventSummary,
 } from '@verluma/contract'
 
@@ -175,25 +175,6 @@ export function buildCacheKeySafePreview(
     .exhaustive()
 }
 
-/** Webhook 手工重放允许的源状态（仅失败或滞留未处理可重放） */
-export const WEBHOOK_REPLAY_ALLOWED_STATUSES = ['failed', 'received'] as const
-
-/** Webhook 重放判定结果：`allow` 放行派发，`conflict` 携带现状交由壳层映射 409。 */
-export type WebhookReplayDecision =
-  | { readonly kind: 'allow' }
-  | { readonly kind: 'conflict'; readonly currentStatus: 'processed' | 'processing' }
-
-/** 纯函数核心：按状态机判定 Webhook 事件是否允许手工重放，`.exhaustive()` 保证 4 状态全覆盖。 */
-export function decideWebhookReplay(status: WebhookEventStatus): WebhookReplayDecision {
-  return match(status)
-    .with(...WEBHOOK_REPLAY_ALLOWED_STATUSES, () => ({ kind: 'allow' as const }))
-    .with('processing', 'processed', (currentStatus) => ({
-      kind: 'conflict' as const,
-      currentStatus,
-    }))
-    .exhaustive()
-}
-
 /** 纯函数核心：纳秒转毫秒并保留 2 位小数，NaN / 非有限值 / 负数一律钳制为 0。 */
 export function nsToRoundedMs(ns: number): number {
   if (!Number.isFinite(ns)) {
@@ -234,24 +215,6 @@ export type WebhookEventSummaryRow = WithInstant<WebhookEventSummary, 'receivedA
 
 /** Webhook 事件详情读模型行：契约 DTO 的时间字段替换为 `Temporal.Instant`。 */
 export type WebhookEventDetailRow = WithInstant<WebhookEventDetail, 'receivedAt' | 'processedAt'>
-
-const SAFE_WEBHOOK_ERROR_MESSAGES = new Set([
-  'Webhook 处理超时，已达到自动重试上限',
-  'Webhook 处理超时，等待重试',
-  'Webhook 业务处理失败，请查看服务端日志',
-])
-const SAFE_WEBHOOK_CODE_PATTERN = /^\[[A-Z0-9_]+\] 业务处理失败$/
-
-/** 读端兜底脱敏：仅透传已知安全错误摘要与超时标记，拦截历史遗留原始堆栈或诊断原文。 */
-function sanitizeWebhookDisplayError(lastError: string | null): string | null {
-  if (lastError === null) {
-    return null
-  }
-  if (SAFE_WEBHOOK_ERROR_MESSAGES.has(lastError) || SAFE_WEBHOOK_CODE_PATTERN.test(lastError)) {
-    return lastError
-  }
-  return 'Webhook 业务处理失败，请查看服务端日志'
-}
 
 const mapWebhookEventSummary = createRowMapper(WebhookEventSummarySchema, [
   'receivedAt',

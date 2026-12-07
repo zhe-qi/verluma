@@ -85,34 +85,22 @@ const noticePublishedEvent = (notice: Notice): SseEventMessage => ({
   },
 })
 
-/**
- * 事务提交后推送公告发布事件（SSE 为可选设施，未装配时静默跳过）：
- * - `all` 直接全员广播；
- * - `departments` / `roles` 由每个实例在本机在线用户中查询受众并投递。
- */
+/** 事务提交后，由每个 SSE 实例在本机在线用户中查询公告受众。 */
 const schedulePublishBroadcast = Effect.fnUntraced(function* (db: DbServiceShape, notice: Notice) {
   const maybeHub = yield* Effect.serviceOption(SseHubService)
   if (Option.isNone(maybeHub)) {
     return
   }
-  const hub = maybeHub.value
-  const message = noticePublishedEvent(notice)
-
-  yield* match(notice.targetScope)
-    .with('all', () => db.onAfterCommit(hub.publishAll(message)))
-    .with('departments', 'roles', (scope) =>
-      db.onAfterCommit(
-        hub.publishNotice(
-          {
-            targetScope: scope,
-            targetDepartmentIds: notice.targetDepartmentIds,
-            targetRoleIds: notice.targetRoleIds,
-          },
-          message,
-        ),
-      ),
-    )
-    .exhaustive()
+  yield* db.onAfterCommit(
+    maybeHub.value.publishNotice(
+      {
+        targetScope: notice.targetScope,
+        targetDepartmentIds: notice.targetDepartmentIds,
+        targetRoleIds: notice.targetRoleIds,
+      },
+      noticePublishedEvent(notice),
+    ),
+  )
 })
 
 export const listNotices = Effect.fn('notices.list')(function* (input: ListNoticesInput) {

@@ -1,10 +1,18 @@
 import type { ModuleManifest } from '#shared/module-manifest'
 
-import { findNoticeTargetUserIdsRepo } from './repo.ts'
+import {
+  findNoticeTargetUserIdsRepo,
+  getNoticeReachStatsRepo,
+  listRecentPublishedNoticesRepo,
+} from './repo.ts'
 
 export const moduleManifest = {
   id: 'notices',
   contributes: {
+    dashboardMetrics: {
+      noticeReach: getNoticeReachStatsRepo,
+      recentNotices: listRecentPublishedNoticesRepo,
+    },
     sseNoticeAudience: (audience, ids) =>
       findNoticeTargetUserIdsRepo(
         audience.targetScope,

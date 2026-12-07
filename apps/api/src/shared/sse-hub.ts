@@ -5,7 +5,8 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import { RedisService } from '#infra/redis.layer'
-import { NoticeSchema } from '@verluma/contract'
+import { UuidSchema } from '@verluma/contract'
+import { NoticeTargetScopeSchema } from '@verluma/contract/enums'
 
 export interface SseEventMessage {
   readonly event: string
@@ -28,11 +29,10 @@ interface SseHubStats {
   readonly maxPerUser: number
 }
 
-const NoticeAudienceSchema = NoticeSchema.pick({
-  targetDepartmentIds: true,
-  targetRoleIds: true,
-}).extend({
-  targetScope: NoticeSchema.shape.targetScope.exclude(['all']),
+const NoticeAudienceSchema = z.object({
+  targetScope: NoticeTargetScopeSchema,
+  targetDepartmentIds: z.array(UuidSchema).max(200),
+  targetRoleIds: z.array(UuidSchema).max(200),
 })
 type NoticeAudience = z.infer<typeof NoticeAudienceSchema>
 
@@ -47,11 +47,11 @@ export interface SseHubServiceShape {
   ) => (() => void) | null
   /** 向指定用户推送结构化 SSE 通知事件（如异步 CSV 导出完成），接入 Redis 时自动跨实例扇出 */
   readonly publish: (userId: string, message: SseEventMessage) => Effect.Effect<void>
-  /** 向全部在线 SSE 连接广播结构化通知事件（如全员公告发布），接入 Redis 时自动跨实例扇出 */
+  /** 向全部在线 SSE 连接广播结构化通知事件，接入 Redis 时自动跨实例扇出 */
   readonly publishAll: (message: SseEventMessage) => Effect.Effect<void>
   /** 向指定作用域的在线连接广播通知，接入 Redis 时自动跨实例扇出。 */
   readonly publishScope: (scope: string, message: SseEventMessage) => Effect.Effect<void>
-  /** 各实例只在自身在线用户中查询定向公告的接收者。 */
+  /** 各实例只在自身在线用户中查询公告的接收者。 */
   readonly publishNotice: (
     audience: NoticeAudience,
     message: SseEventMessage,
@@ -257,7 +257,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
               return
             }
             if (!options?.filterNoticeRecipients) {
-              yield* Effect.logWarning('SSE 定向公告缺少受众筛选器，已跳过本机投递')
+              yield* Effect.logWarning('SSE 公告缺少受众筛选器，已跳过本机投递')
               return
             }
             const recipients = yield* options.filterNoticeRecipients(audience, onlineUserIds)
@@ -276,7 +276,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
           Effect.catchCause((cause) =>
             Cause.hasInterrupts(cause)
               ? Effect.interrupt
-              : Effect.logWarning(`SSE 定向公告筛选失败：${Cause.pretty(cause)}`),
+              : Effect.logWarning(`SSE 公告筛选失败：${Cause.pretty(cause)}`),
           ),
         )
 

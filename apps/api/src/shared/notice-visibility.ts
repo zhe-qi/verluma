@@ -1,6 +1,9 @@
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
 
-import { notices } from '@verluma/db/schema'
+import { notices, users } from '@verluma/db/schema'
+
+/** 已停用或软删除的账号不属于公告受众。 */
+export const activeNoticeRecipientWhere = sql`(${users.status} = 'active' and ${users.deletedAt} is null)`
 
 export interface NoticeVisibilityContext {
   readonly userId: string
@@ -16,6 +19,10 @@ export function buildVisibleNoticeWhere(ctx: NoticeVisibilityContext): SQL {
   const where = and(
     isNull(notices.deletedAt),
     eq(notices.status, 'published'),
+    sql`exists (
+      select 1 from ${users}
+      where ${users.id} = ${ctx.userId} and ${activeNoticeRecipientWhere}
+    )`,
     or(
       eq(notices.targetScope, 'all'),
       ctx.departmentId !== null

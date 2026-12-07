@@ -4,6 +4,11 @@ import { match } from 'ts-pattern'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import {
+  activeNoticeRecipientWhere,
+  buildVisibleNoticeWhere,
+  type NoticeVisibilityContext,
+} from '#shared/notice-visibility'
 import { outcome } from '#shared/outcome'
 import {
   keywordFilter,
@@ -400,9 +405,13 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
     return []
   }
   const db = yield* DbService
-  const online = inArray(users.id, [...onlineUserIds])
+  const online = and(inArray(users.id, [...onlineUserIds]), activeNoticeRecipientWhere)
   return yield* match(targetScope)
-    .with('all', () => Effect.succeed([] as string[]))
+    .with('all', () =>
+      db
+        .use((d) => d.select({ id: users.id }).from(users).where(online))
+        .pipe(Effect.map((rows) => rows.map((row) => row.id))),
+    )
     .with('departments', () => {
       if (targetDepartmentIds.length === 0) {
         return Effect.succeed([] as string[])
@@ -412,14 +421,7 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
           d
             .select({ id: users.id })
             .from(users)
-            .where(
-              and(
-                online,
-                inArray(users.departmentId, [...targetDepartmentIds]),
-                isNull(users.deletedAt),
-                eq(users.status, 'active'),
-              ),
-            ),
+            .where(and(online, inArray(users.departmentId, [...targetDepartmentIds]))),
         )
         .pipe(Effect.map((rows) => [...new Set(rows.map((row) => row.id))]))
     })
@@ -440,12 +442,78 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
                 inArray(roles.id, [...targetRoleIds]),
                 isNull(roles.deletedAt),
                 eq(roles.status, 'active'),
-                isNull(users.deletedAt),
-                eq(users.status, 'active'),
               ),
             ),
         )
         .pipe(Effect.map((rows) => [...new Set(rows.map((row) => row.id))]))
     })
     .exhaustive()
+})
+
+/** 拉取最新已发布公告（按发布时间倒序），用于最近动态合并（严格 LIMIT）。 */
+export const listRecentPublishedNoticesRepo = Effect.fnUntraced(function* (
+  ctx: NoticeVisibilityContext,
+  limit: number,
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({
+        id: notices.id,
+        title: notices.title,
+        noticeType: notices.noticeType,
+        publishedAt: notices.publishedAt,
+        createdAt: notices.createdAt,
+      })
+      .from(notices)
+      .where(buildVisibleNoticeWhere(ctx))
+      .orderBy(desc(sql`coalesce(${notices.publishedAt}, ${notices.createdAt})`), notices.id)
+      .limit(limit),
+  )
+})
+
+/** 以公告与当前启用用户的组合为统计单位；全员公告复用用户总数。 */
+export const getNoticeReachStatsRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  const [row] = yield* db.executeRows<{
+    publishedCount: string
+    expectedReads: string
+    actualReads: string
+  }>(sql`
+    with published as (
+      select ${notices.id}, ${notices.targetScope}, ${notices.targetDepartmentIds}, ${notices.targetRoleIds}
+      from ${notices}
+      where ${notices.status} = 'published' and ${notices.deletedAt} is null
+    ), targeted as (
+      select p.id as notice_id, ${users.id} as user_id
+      from published p
+      join ${users} on ${users.departmentId} = any(p.target_department_ids)
+      where p.target_scope = 'departments' and ${activeNoticeRecipientWhere}
+      union all
+      select distinct p.id, ${users.id}
+      from published p
+      join ${roles} on ${roles.id} = any(p.target_role_ids)
+      join ${userRoles} on ${userRoles.roleId} = ${roles.id}
+      join ${users} on ${users.id} = ${userRoles.userId}
+      where p.target_scope = 'roles' and ${roles.status} = 'active'
+        and ${roles.deletedAt} is null and ${activeNoticeRecipientWhere}
+    ), targeted_counts as (
+      select count(*) as expected, count(${noticeReads.userId}) as actual
+      from targeted t
+      left join ${noticeReads} on ${noticeReads.noticeId} = t.notice_id and ${noticeReads.userId} = t.user_id
+    )
+    select (select count(*) from published) as "publishedCount",
+      (select count(*) from published where target_scope = 'all')
+        * (select count(*) from ${users} where ${activeNoticeRecipientWhere}) + expected as "expectedReads",
+      (select count(*) from ${noticeReads}
+        join published p on p.id = ${noticeReads.noticeId}
+        join ${users} on ${users.id} = ${noticeReads.userId}
+        where p.target_scope = 'all' and ${activeNoticeRecipientWhere}) + actual as "actualReads"
+    from targeted_counts
+  `)
+  return {
+    publishedCount: Number(row!.publishedCount),
+    expectedReads: Number(row!.expectedReads),
+    actualReads: Number(row!.actualReads),
+  }
 })

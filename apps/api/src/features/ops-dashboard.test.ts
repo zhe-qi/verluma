@@ -10,6 +10,7 @@ import { type DbService } from '#infra/db.layer'
 import { type HatchetService } from '#infra/hatchet.layer'
 import { RedisService } from '#infra/redis.layer'
 import { WEBHOOK_PROCESS_TASK, WebhookService, type StoredWebhookEvent } from '#infra/webhook.layer'
+import { ModuleRegistry } from '#shared/module-manifest'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -41,6 +42,7 @@ import {
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry } from '@verluma/runtime'
 
+import { moduleRegistry } from '../composition/modules.gen.ts'
 import {
   getDashboardAuditStats,
   getDashboardOpsStats,
@@ -115,6 +117,7 @@ describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环�
     | RedisService
     | WebhookService
     | HealthRegistry
+    | ModuleRegistry
     | SseHubService
 
   let runtime: ManagedRuntime.ManagedRuntime<OpsDashboardServices, unknown>
@@ -144,6 +147,7 @@ describe('演示种子幂等性 + Dashboard 聚合 + Ops 运维工作台闭环�
       hatchetLayer,
       webhookLayer,
       healthLayer,
+      Layer.succeed(ModuleRegistry, moduleRegistry),
       sseHubLayer,
     )
     runtime = ManagedRuntime.make(runtimeLayer)

@@ -30,10 +30,18 @@ import {
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
-import { departments, roles, userNotifications } from '@verluma/db/schema'
+import { instantToDate } from '@verluma/db/columns'
+import {
+  departments,
+  noticeReads,
+  roles,
+  userNotifications,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { findNoticeTargetUserIdsRepo } from './repo.ts'
+import { moduleManifest } from './module.ts'
 import {
   createNotice,
   getNoticeById,
@@ -104,13 +112,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
   function buildTestLayer(auditSink?: AuditLogInput[]) {
     const sseLayer = SseHubService.layer({
       subscribeBroadcast: false,
-      filterNoticeRecipients: (audience, ids) =>
-        findNoticeTargetUserIdsRepo(
-          audience.targetScope,
-          audience.targetDepartmentIds,
-          audience.targetRoleIds,
-          ids,
-        ),
+      filterNoticeRecipients: moduleManifest.contributes.sseNoticeAudience,
     }).pipe(Layer.provide(harness.dbLayer))
     const inboxLayer = InboxService.layerLive.pipe(
       Layer.provide(Layer.mergeAll(harness.dbLayer, sseLayer)),
@@ -585,6 +587,137 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
         .pipe(Effect.provide(buildTestLayer()))
     }),
   )
+
+  it.effect('收件箱、SSE 和看板均排除停用及软删除账号', () => {
+    const admin = makeSuperAdmin()
+    const member = makeMember()
+    const deletedUser = { ...member, id: randomUUID() }
+    return harness
+      .runInRollbackTx(({ flushAfterCommit }) =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const hub = yield* SseHubService
+          const recipients = [admin, member, deletedUser]
+          const delivered = new Map<string, SseEventMessage[]>()
+          for (const actor of recipients) {
+            const messages: SseEventMessage[] = []
+            delivered.set(actor.id, messages)
+            hub.subscribe(actor.id, (message) => messages.push(message))
+          }
+          yield* db.use((d) =>
+            d.insert(users).values({
+              id: deletedUser.id,
+              name: '软删除账号',
+              username: 'deleted-recipient',
+              departmentId: deletedUser.departmentId,
+            }),
+          )
+          yield* db.use((d) =>
+            d.insert(userRoles).values({ userId: deletedUser.id, roleId: SEED_IDS.roleMember }),
+          )
+          const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+          const targets = [
+            { targetScope: 'all', targetDepartmentIds: [], targetRoleIds: [] },
+            {
+              targetScope: 'departments',
+              targetDepartmentIds: [SEED_IDS.deptHq, SEED_IDS.deptRd],
+              targetRoleIds: [],
+            },
+            {
+              targetScope: 'roles',
+              targetDepartmentIds: [],
+              targetRoleIds: [SEED_IDS.roleSuperAdmin, SEED_IDS.roleMember],
+            },
+          ] as const
+          const noticeIds: string[] = []
+          for (const target of targets) {
+            const notice = yield* createNotice({
+              title: '账号状态测试公告',
+              content: '仅向启用账号投递',
+              noticeType: 'announcement',
+              ...target,
+              targetDepartmentIds: [...target.targetDepartmentIds],
+              targetRoleIds: [...target.targetRoleIds],
+              isPinned: false,
+              publishNow: true,
+            })
+            noticeIds.push(notice.id)
+          }
+          yield* db.use((d) =>
+            d
+              .insert(noticeReads)
+              .values(
+                noticeIds
+                  .slice(0, -1)
+                  .flatMap((noticeId) =>
+                    recipients.map(({ id: userId }) => ({ noticeId, userId })),
+                  ),
+              ),
+          )
+          const { noticeReach, recentNotices } = moduleManifest.contributes.dashboardMetrics
+          const before = yield* noticeReach()
+          yield* db.use((d) =>
+            d.update(users).set({ status: 'disabled' }).where(eq(users.id, member.id)),
+          )
+          yield* db.use((d) =>
+            d
+              .update(users)
+              .set({ deletedAt: instantToDate(now) })
+              .where(eq(users.id, deletedUser.id)),
+          )
+          yield* flushAfterCommit
+          assert.sameMembers(
+            delivered.get(admin.id)!.map(({ data }) => data.noticeId),
+            noticeIds,
+          )
+          const unreadNoticeId = noticeIds.at(-1)!
+          for (const actor of [member, deletedUser]) {
+            assert.isEmpty(delivered.get(actor.id)!)
+            const inbox = yield* listMyVisibleNotices({
+              page: 1,
+              pageSize: 20,
+              sortBy: 'publishedAt',
+              sortOrder: 'desc',
+            }).pipe(Effect.provideService(CurrentActor, actor))
+            assert.isEmpty(inbox.items)
+            const { noticeUnreadCount } = yield* getUnreadSummary().pipe(
+              Effect.provideService(CurrentActor, actor),
+            )
+            assert.equal(noticeUnreadCount, 0)
+            const mark = yield* Effect.exit(
+              markMyNoticeRead(unreadNoticeId).pipe(Effect.provideService(CurrentActor, actor)),
+            )
+            expectAppErrorCode(mark, 'NOT_FOUND')
+            assert.isEmpty(
+              yield* recentNotices(
+                {
+                  userId: actor.id,
+                  departmentId: actor.departmentId,
+                  roleIds: actor.roles.map(({ id }) => id),
+                },
+                10,
+              ),
+            )
+          }
+          assert.isEmpty(
+            yield* db.use((d) =>
+              d.select().from(noticeReads).where(eq(noticeReads.noticeId, unreadNoticeId)),
+            ),
+          )
+          const after = yield* noticeReach()
+          assert.deepEqual(after, {
+            publishedCount: before.publishedCount,
+            expectedReads: before.expectedReads - 6,
+            actualReads: before.actualReads - 4,
+          })
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentRequestContext, makeContext(admin)),
+        Effect.provideService(CurrentActor, admin),
+        Effect.provide(buildTestLayer()),
+      )
+  })
 
   it.effect('个人站内信严格按 recipientId 隔离，并验证密码重置与异步导出联动落库与 SSE', () =>
     Effect.gen(function* () {

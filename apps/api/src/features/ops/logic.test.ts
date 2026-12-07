@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  decideWebhookReplay,
+  sanitizeWebhookDisplayError,
+  WEBHOOK_PROCESSING_ERROR,
+  WEBHOOK_PROCESSING_TIMEOUT_ERROR,
+  WEBHOOK_REPLAY_ALLOWED_STATUSES,
+} from '#shared/webhook-rules'
+import {
   WEBHOOK_EVENT_STATUSES,
   WebhookEventDetailSchema,
   WebhookEventSummarySchema,
@@ -9,11 +16,9 @@ import {
 
 import {
   OPS_CACHE_NAMESPACE_CATALOG,
-  WEBHOOK_REPLAY_ALLOWED_STATUSES,
   buildCacheKeySafePreview,
   computeCpuUsagePercent,
   computeHitRatePercent,
-  decideWebhookReplay,
   nsToRoundedMs,
   resolvePurgeTarget,
   toWebhookEventDetail,
@@ -148,7 +153,20 @@ describe('ops logic（缓存键脱敏预览）', () => {
   })
 })
 
-describe('ops logic（Webhook 重放状态机）', () => {
+describe('Webhook 共享规则', () => {
+  it('仅保留已知业务错误码和安全摘要', () => {
+    expect(sanitizeWebhookDisplayError('[INTERNAL_SERVER_ERROR] 业务处理失败')).toBe(
+      '[INTERNAL_SERVER_ERROR] 业务处理失败',
+    )
+    expect(sanitizeWebhookDisplayError('[UNKNOWN_CODE] 业务处理失败')).toBe(
+      WEBHOOK_PROCESSING_ERROR,
+    )
+    expect(sanitizeWebhookDisplayError('原始诊断信息')).toBe(WEBHOOK_PROCESSING_ERROR)
+    expect(sanitizeWebhookDisplayError(WEBHOOK_PROCESSING_TIMEOUT_ERROR)).toBe(
+      WEBHOOK_PROCESSING_TIMEOUT_ERROR,
+    )
+    expect(sanitizeWebhookDisplayError(null)).toBeNull()
+  })
   it('仅 received / failed 允许重放', () => {
     expect(WEBHOOK_REPLAY_ALLOWED_STATUSES).toEqual(['failed', 'received'])
     expect(decideWebhookReplay('received')).toEqual({ kind: 'allow' })

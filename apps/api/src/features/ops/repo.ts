@@ -1,20 +1,15 @@
-import { and, asc, count, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, lt, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
+import type { ModuleRegistry } from '#shared/module-manifest'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { type ListWebhookEventsInput } from '@verluma/contract'
-import {
-  exportJobs,
-  idempotencyKeys,
-  importJobs,
-  resources,
-  sessions,
-  storageDeleteQueue,
-  userNotifications,
-  verifications,
-  webhookEvents,
-} from '@verluma/db/schema'
+import { webhookEvents } from '@verluma/db/schema'
+
+type MetricWindow = Parameters<
+  NonNullable<ModuleRegistry['Service']['dashboardMetrics'][number]['asyncTasks']>
+>[0]
 
 const WEBHOOK_SORT_COLUMNS = {
   receivedAt: webhookEvents.receivedAt,
@@ -79,91 +74,30 @@ export const findWebhookEventByIdRepo = Effect.fnUntraced(function* (id: string)
   return rows[0] ?? null
 })
 
-const TTL_TABLES = {
-  idempotencyKeys: { table: idempotencyKeys, timestamp: idempotencyKeys.expiresAt },
-  sessions: { table: sessions, timestamp: sessions.expiresAt },
-  verifications: { table: verifications, timestamp: verifications.expiresAt },
-  notifications: { table: userNotifications, timestamp: userNotifications.createdAt },
-} as const
-
-export const deleteExpiredRowsBatchRepo = Effect.fnUntraced(function* (
-  target: keyof typeof TTL_TABLES,
-  cutoff: Temporal.Instant,
-  batchLimit: number,
-) {
+/** Webhook 按接收时间分桶，上期通过 -1 桶汇总。 */
+export const getWebhookTaskBucketStatsRepo = Effect.fnUntraced(function* (window: MetricWindow) {
   const db = yield* DbService
-  const { table, timestamp } = TTL_TABLES[target]
-  const deleted = yield* db.executeRows<{ id: string }>(sql`
-    WITH victims AS (
-      SELECT ${table.id} FROM ${table}
-      WHERE ${timestamp} < ${cutoff.toString()}::timestamptz
-      ORDER BY ${timestamp}, ${table.id}
-      LIMIT ${batchLimit}
-      FOR UPDATE SKIP LOCKED
+  const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
+  const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
+  const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
+  const bucketIndex = sql<number>`(case
+    when ${webhookEvents.receivedAt} < ${currentStart.toString()}::timestamptz then -1
+    else least(
+      ${window.bucketCount - 1},
+      floor(extract(epoch from (${webhookEvents.receivedAt} - ${currentStart.toString()}::timestamptz))
+        * 1000 / ${window.bucketMs}::numeric)
     )
-    DELETE FROM ${table} USING victims
-    WHERE ${table.id} = victims.id
-    RETURNING ${table.id}
-  `)
-  return deleted.length
-})
-
-export const deleteExpiredJobsBatchRepo = Effect.fnUntraced(function* (
-  target: 'exports' | 'imports',
-  cutoff: Temporal.Instant,
-  now: Temporal.Instant,
-  batchLimit: number,
-) {
-  const db = yield* DbService
-  const table = target === 'exports' ? exportJobs : importJobs
-  const resourceId = target === 'exports' ? exportJobs.resourceId : importJobs.errorResourceId
-  const terminal =
-    target === 'exports'
-      ? inArray(exportJobs.status, ['succeeded', 'failed'])
-      : inArray(importJobs.status, ['succeeded', 'partial_failed', 'failed'])
-
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      const jobs = yield* db.use((d) =>
-        d
-          .select({ id: table.id, resourceId })
-          .from(table)
-          .where(and(lt(table.completedAt, cutoff), terminal))
-          .orderBy(asc(table.completedAt), asc(table.id))
-          .limit(batchLimit)
-          .for('update', { skipLocked: true }),
-      )
-      if (jobs.length === 0) {
-        return 0
-      }
-
-      const resourceIds = jobs.flatMap((job) => (job.resourceId === null ? [] : [job.resourceId]))
-      if (resourceIds.length > 0) {
-        const retired = yield* db.use((d) =>
-          d
-            .update(resources)
-            .set({ deletedAt: now, updatedAt: now })
-            .where(and(inArray(resources.id, resourceIds), isNull(resources.deletedAt)))
-            .returning({ resourceId: resources.id, objectKey: resources.objectKey }),
-        )
-        if (retired.length > 0) {
-          yield* db.use((d) =>
-            d
-              .insert(storageDeleteQueue)
-              .values(retired.map((row) => ({ ...row, reason: 'job_retention' })))
-              .onConflictDoNothing({ target: storageDeleteQueue.objectKey }),
-          )
-        }
-      }
-      const result = yield* db.use((d) =>
-        d.delete(table).where(
-          inArray(
-            table.id,
-            jobs.map((job) => job.id),
-          ),
-        ),
-      )
-      return result.rowCount
-    }),
+  end)::int`
+  const rows = yield* db.use((d) =>
+    d
+      .select({
+        bucketIndex,
+        successCount: sql<number>`(count(*) filter (where ${webhookEvents.status} = 'processed'))::int`,
+        failureCount: sql<number>`(count(*) filter (where ${webhookEvents.status} = 'failed'))::int`,
+      })
+      .from(webhookEvents)
+      .where(and(gte(webhookEvents.receivedAt, previousStart), lt(webhookEvents.receivedAt, end)))
+      .groupBy(sql.raw('1')),
   )
+  return rows.map((row) => ({ ...row, source: 'webhook' as const }))
 })

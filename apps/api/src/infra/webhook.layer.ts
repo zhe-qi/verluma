@@ -5,10 +5,15 @@ import { z } from 'zod'
 import { currentInstant } from '#shared/current-instant'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { buildHttpErrorResponse, type HttpErrorInput } from '#shared/http-error-response'
+import {
+  WEBHOOK_PROCESSING_ERROR,
+  WEBHOOK_PROCESSING_RETRY_ERROR,
+  WEBHOOK_PROCESSING_TIMEOUT_ERROR,
+  WEBHOOK_REPLAY_ALLOWED_STATUSES,
+} from '#shared/webhook-rules'
 import { webhookEventDedups, webhookEvents, type WebhookEventStatus } from '@verluma/db/schema'
 import { CurrentWideEvent } from '@verluma/runtime'
 
-import { WEBHOOK_REPLAY_ALLOWED_STATUSES } from '../features/ops/logic.ts'
 import { DbService } from './db.layer.ts'
 import { HatchetService, defineEffectTask, defineTaskDescriptor } from './hatchet.layer.ts'
 import {
@@ -37,7 +42,6 @@ const WEBHOOK_EVENT_STATUS = {
 const DEFAULT_MAX_ATTEMPTS = 5
 const DISPATCH_LEASE_MS = 30_000
 const WEBHOOK_RETENTION_HOURS = 30 * 24
-const PROCESSING_TIMEOUT_ERROR = 'Webhook 处理超时，已达到自动重试上限'
 const PROCESSING_DISABLED_REASON = 'Webhook 处理未启用，请先在 API 和 Worker 配置业务处理器'
 const REPLAY_SOURCE_SQL = sql.join(
   WEBHOOK_REPLAY_ALLOWED_STATUSES.map((status) => sql`${status}::webhook_event_status`),
@@ -79,13 +83,11 @@ export type WebhookEventProcessor = (
 
 function sanitizeWebhookErrorMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause)
-  return isAppErrorLike(error)
-    ? `[${error.code}] 业务处理失败`
-    : 'Webhook 业务处理失败，请查看服务端日志'
+  return isAppErrorLike(error) ? `[${error.code}] 业务处理失败` : WEBHOOK_PROCESSING_ERROR
 }
 
 const canAutoRetrySql = (maxAttempts: number) =>
-  sql`attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${PROCESSING_TIMEOUT_ERROR}`
+  sql`attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${WEBHOOK_PROCESSING_TIMEOUT_ERROR}`
 
 /** 每批仅删除超过去重窗口且不再参与自动补投的终态事件。 */
 export const cleanupExpiredWebhookEvents = Effect.fnUntraced(function* (
@@ -451,8 +453,8 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                       ELSE ${request.nowIso}::timestamptz
                     END,
                     last_error = CASE
-                      WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN ${PROCESSING_TIMEOUT_ERROR}
-                      WHEN picked.status = 'processing' THEN 'Webhook 处理超时，等待重试'
+                      WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN ${WEBHOOK_PROCESSING_TIMEOUT_ERROR}
+                      WHEN picked.status = 'processing' THEN ${WEBHOOK_PROCESSING_RETRY_ERROR}
                       ELSE w.last_error
                     END
                 FROM picked

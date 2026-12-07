@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect } from 'vitest'
 
 import { type DbService } from '#infra/db.layer'
 import { type RedisService } from '#infra/redis.layer'
+import { createModuleRegistry, ModuleRegistry, type ModuleManifest } from '#shared/module-manifest'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
@@ -20,7 +21,6 @@ import {
   auditLogs,
   departments,
   exportJobs,
-  importJobs,
   loginLogs,
   noticeReads,
   notices,
@@ -31,10 +31,45 @@ import {
   webhookEvents,
 } from '@verluma/db/schema'
 
+import { moduleManifest as noticesModule } from '../notices/module.ts'
 import { listMyVisibleNotices } from '../notifications/service.ts'
+import { moduleManifest as opsModule } from '../ops/module.ts'
 import { resolveDashboardWindow } from './logic.ts'
-import { getActiveUserCountsRepo, getNoticeReachStatsRepo } from './repo.ts'
+import { getActiveUserCountsRepo } from './repo.ts'
 import { getDashboardAuditStats, getDashboardOpsStats, getDashboardOverview } from './service.ts'
+
+const { noticeReach } = noticesModule.contributes.dashboardMetrics
+
+// 导入、导出模块的分桶查询由各自模块验证，这里只验证聚合契约。
+const exportMetrics = {
+  id: 'exports',
+  contributes: {
+    dashboardMetrics: {
+      asyncTasks: () =>
+        Effect.succeed([
+          { source: 'export', bucketIndex: -1, successCount: 1, failureCount: 1 },
+          { source: 'export', bucketIndex: 0, successCount: 1, failureCount: 1 },
+        ] as const),
+    },
+  },
+} satisfies ModuleManifest
+const importMetrics = {
+  id: 'imports',
+  contributes: {
+    dashboardMetrics: {
+      asyncTasks: () =>
+        Effect.succeed([
+          { source: 'import', bucketIndex: -1, successCount: 0, failureCount: 1 },
+          { source: 'import', bucketIndex: 12, successCount: 1, failureCount: 1 },
+        ] as const),
+    },
+  },
+} satisfies ModuleManifest
+const fullRegistry = createModuleRegistry(
+  [noticesModule, opsModule, exportMetrics, importMetrics],
+  ['dashboard', 'notices', 'ops', 'exports', 'imports'],
+)
+const emptyRegistry = createModuleRegistry([], ['dashboard'])
 
 const NOW_MS = 1_750_000_000_000
 const MS_PER_DAY = 86_400_000
@@ -114,14 +149,16 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
   })
 
   const asActor = <A, E>(
-    effect: Effect.Effect<A, E, DbService | CurrentActor | RedisService>,
+    effect: Effect.Effect<A, E, DbService | CurrentActor | RedisService | ModuleRegistry>,
     actor: AuthenticatedUser = adminActor,
+    registry: ModuleRegistry['Service'] = fullRegistry,
   ) =>
     effect.pipe(
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
           redisLayerStub(),
+          Layer.succeed(ModuleRegistry, registry),
           Layer.succeed(CurrentActor, actor),
           Layer.succeed(Clock.Clock, makeFixedClock(NOW_MS)),
         ),
@@ -378,64 +415,6 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         receivedAt: instantAt(bucket0Mid),
       },
     ])
-    // #region template:import-export
-    await pgDb.insert(exportJobs).values([
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'succeeded',
-        createdAt: instantAt(previousStart + MS_PER_DAY),
-      },
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'failed',
-        createdAt: instantAt(previousStart + MS_PER_DAY),
-      },
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'succeeded',
-        createdAt: instantAt(bucket0Mid),
-      },
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'failed',
-        createdAt: instantAt(bucket0Mid),
-      },
-    ])
-    await pgDb.insert(importJobs).values([
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'failed',
-        originalFilename: 'previous.csv',
-        sourceObjectKey: 'previous',
-        sourceEtag: 'previous-etag',
-        createdAt: instantAt(previousStart + MS_PER_DAY),
-      },
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'partial_failed',
-        originalFilename: 'a.csv',
-        sourceObjectKey: 'k1',
-        sourceEtag: 'k1-etag',
-        createdAt: instantAt(bucket12Mid),
-      },
-      {
-        ownerId: USER_A,
-        jobType: 'users',
-        status: 'succeeded',
-        originalFilename: 'b.csv',
-        sourceObjectKey: 'k2',
-        sourceEtag: 'k2-etag',
-        createdAt: instantAt(bucket12Mid),
-      },
-    ])
-    // #endregion template:import-export
-
     // 公告与已读回执
     const [noticeRow] = await pgDb
       .insert(notices)
@@ -491,10 +470,10 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
     })
     expect(output.loginSecurity).toEqual({ current: 67, previous: 50 })
 
-    // 雷达：账号启用 2/3 = 66.7 => 67；通知触达 1 / (1*3) = 33.3 => 33
+    // 雷达：账号启用 2/3 = 66.7 => 67；通知触达 1/2 = 50。
     const radarByKey = new Map(ops.healthRadar.map((item) => [item.key, item]))
     expect(radarByKey.get('account_activation')?.current).toBe(67)
-    expect(radarByKey.get('notice_reach')?.current).toBe(33)
+    expect(radarByKey.get('notice_reach')?.current).toBe(50)
     expect(radarByKey.get('webhook_reliability')).toMatchObject({ current: 100, baseline: 0 })
     expect(radarByKey.get('export_stability')).toMatchObject({ current: 50, baseline: 50 })
     expect(radarByKey.get('import_pass_rate')).toMatchObject({ current: 50, baseline: 0 })
@@ -575,14 +554,19 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           { noticeId: roleNotice, userId: USER_C },
         ])
       })
-      assert.deepEqual(yield* asActor(getNoticeReachStatsRepo()), {
+      assert.deepEqual(yield* asActor(noticeReach()), {
         publishedCount: 2,
-        expectedReads: 3,
+        expectedReads: 2,
         actualReads: 2,
       })
       yield* Effect.promise(() =>
         db.insert(noticeReads).values({ noticeId: departmentNotice, userId: USER_B }),
       )
+      assert.deepEqual(yield* asActor(noticeReach()), {
+        publishedCount: 2,
+        expectedReads: 2,
+        actualReads: 2,
+      })
       const ops = yield* asActor(getDashboardOpsStats({ range: '7d' }))
       assert.equal(ops.healthRadar.find((item) => item.key === 'notice_reach')?.current, 100)
     }),
@@ -599,8 +583,13 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         status: 'published',
         publishedAt: instantAt(NOW_MS - 1),
       } as const
-      yield* Effect.promise(() =>
-        pgDb.insert(notices).values([
+      yield* Effect.promise(async () => {
+        await pgDb.insert(users).values([
+          { id: USER_A, name: '用户 A', username: 'user-a' },
+          { id: USER_B, name: '用户 B', username: 'user-b' },
+          { id: USER_C, name: '用户 C', username: 'user-c' },
+        ])
+        await pgDb.insert(notices).values([
           { ...base, id: allId, title: '全员公告', targetScope: 'all' },
           {
             ...base,
@@ -618,8 +607,8 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           },
           { ...base, title: '草稿公告', status: 'draft', publishedAt: null },
           { ...base, title: '已删除公告', deletedAt: instantAt(NOW_MS - 1) },
-        ]),
-      )
+        ])
+      })
 
       const cases = [
         { actor: { ...adminActor, departmentId: DEPT_A }, expected: [allId, deptId] },
@@ -649,6 +638,52 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           )
         }
       }
+    }),
+  )
+
+  it.effect('空模块注册表只查询核心表，返回空公告和零异步任务指标', () =>
+    Effect.gen(function* () {
+      const db = drizzle({ client: harness.pg })
+      // 隐藏可选表，确保缺模块时连试探性查询也不会发生。
+      yield* Effect.promise(() =>
+        harness.pg.exec(`
+          alter table notices rename to unavailable_notices;
+          alter table notice_reads rename to unavailable_notice_reads;
+          alter table webhook_events rename to unavailable_webhook_events;
+          alter table export_jobs rename to unavailable_export_jobs;
+          alter table import_jobs rename to unavailable_import_jobs;
+        `),
+      )
+      yield* Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          db.insert(users).values({ id: USER_A, name: '账号 A', username: 'user-a' }),
+        )
+        const overview = yield* asActor(
+          getDashboardOverview({ range: '7d' }),
+          adminActor,
+          emptyRegistry,
+        )
+        const ops = yield* asActor(getDashboardOpsStats({ range: '7d' }), adminActor, emptyRegistry)
+        assert.isEmpty(overview.recentActivities)
+        assert.equal(ops.asyncHealthKpi.numericValue, 0)
+        assert.equal(ops.healthRadar.find((item) => item.key === 'notice_reach')?.current, 0)
+        assert.equal(
+          ops.healthRadar.find((item) => item.key === 'account_activation')?.current,
+          100,
+        )
+      }).pipe(
+        Effect.ensuring(
+          Effect.promise(() =>
+            harness.pg.exec(`
+              alter table unavailable_notices rename to notices;
+              alter table unavailable_notice_reads rename to notice_reads;
+              alter table unavailable_webhook_events rename to webhook_events;
+              alter table unavailable_export_jobs rename to export_jobs;
+              alter table unavailable_import_jobs rename to import_jobs;
+            `),
+          ),
+        ),
+      )
     }),
   )
 

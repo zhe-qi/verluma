@@ -1,12 +1,12 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
+import { decideWebhookReplay } from '#shared/webhook-rules'
 import { WEBHOOK_EVENT_STATUSES } from '@verluma/contract'
 
 import {
   computeCpuUsagePercent,
   computeHitRatePercent,
-  decideWebhookReplay,
   nsToRoundedMs,
   resolvePurgeTarget,
 } from './logic.ts'

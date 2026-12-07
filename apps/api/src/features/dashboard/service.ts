@@ -6,6 +6,7 @@ import { RedisService } from '#infra/redis.layer'
 import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -27,15 +28,12 @@ import {
   countDashboardUsersRepo,
   getActiveUserBucketCountsRepo,
   getActiveUserCountsRepo,
-  getAsyncTaskBucketStatsRepo,
   getAuditBucketCountsRepo,
   getAuditTopModulesRepo,
   getLoginBucketStatsRepo,
   getLoginClientDistributionRepo,
-  getNoticeReachStatsRepo,
   listRecentAuditRowsRepo,
   listRecentFailedLoginRowsRepo,
-  listRecentPublishedNoticesRepo,
 } from './repo.ts'
 
 function logStatQueries(scope: DataScopePlan, window: DashboardWindow) {
@@ -53,23 +51,27 @@ export const getDashboardOverview = Effect.fn('dashboard.overview')(function* (
   input: DashboardOverviewInput,
 ) {
   const actor = yield* CurrentActor
+  const registry = yield* ModuleRegistry
+  const viewer = {
+    userId: actor.id,
+    departmentId: actor.departmentId,
+    roleIds: actor.roles.map((role) => role.id),
+  }
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)
   const stats = yield* Effect.all(
     {
       ...logStatQueries({ kind: 'SELF', ownerId: actor.id }, window),
-      recentNotices: listRecentPublishedNoticesRepo(
-        {
-          userId: actor.id,
-          departmentId: actor.departmentId,
-          roleIds: actor.roles.map((role) => role.id),
-        },
-        RECENT_ACTIVITY_LIMIT,
+      recentNotices: Effect.all(
+        registry.dashboardMetrics.flatMap(({ recentNotices }) =>
+          recentNotices ? [recentNotices(viewer, RECENT_ACTIVITY_LIMIT)] : [],
+        ),
+        { concurrency: 5 },
       ),
     },
     { concurrency: 5 },
   )
-  return buildDashboardOverview({ window, ...stats })
+  return buildDashboardOverview({ window, ...stats, recentNotices: stats.recentNotices.flat() })
 })
 
 export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function* (
@@ -94,29 +96,56 @@ export const getDashboardAuditStats = Effect.fn('dashboard.auditStats')(function
   })
 })
 
-const loadDashboardOpsStats = Effect.fnUntraced(function* (input: DashboardOverviewInput) {
+const loadDashboardOpsStats = Effect.fnUntraced(function* (
+  input: DashboardOverviewInput,
+  registry: ModuleRegistry['Service'],
+) {
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)
-  const stats = yield* Effect.all(
+  const { asyncTaskRows, userCounts, reachRows } = yield* Effect.all(
     {
-      asyncTaskRows: getAsyncTaskBucketStatsRepo(window),
+      asyncTaskRows: Effect.all(
+        registry.dashboardMetrics.flatMap(({ asyncTasks }) =>
+          asyncTasks ? [asyncTasks(window)] : [],
+        ),
+        { concurrency: 5 },
+      ),
       userCounts: countDashboardUsersRepo(),
-      noticeReach: getNoticeReachStatsRepo(),
+      reachRows: Effect.all(
+        registry.dashboardMetrics.flatMap(({ noticeReach }) =>
+          noticeReach ? [noticeReach()] : [],
+        ),
+        { concurrency: 5 },
+      ),
     },
     { concurrency: 5 },
   )
-  return buildDashboardOpsStats({ window, ...stats })
+  const noticeReach = reachRows.reduce(
+    (sum, row) => ({
+      publishedCount: sum.publishedCount + row.publishedCount,
+      expectedReads: sum.expectedReads + row.expectedReads,
+      actualReads: sum.actualReads + row.actualReads,
+    }),
+    { publishedCount: 0, expectedReads: 0, actualReads: 0 },
+  )
+  return buildDashboardOpsStats({
+    window,
+    asyncTaskRows: asyncTaskRows.length > 0 ? asyncTaskRows.flat() : null,
+    userCounts,
+    noticeReach: reachRows.length > 0 ? noticeReach : null,
+  })
 })
 
 export const getDashboardOpsStats = Effect.fn('dashboard.opsStats')(function* (
   input: DashboardOverviewInput,
 ) {
   const redis = yield* RedisService
+  const registry = yield* ModuleRegistry
   // 只有全站运维指标共享缓存。Redis 写入失败时复用本次已完成的查询，避免重复聚合。
-  const load = yield* Effect.cached(loadDashboardOpsStats(input))
+  const load = yield* Effect.cached(loadDashboardOpsStats(input, registry))
   const snapshot = yield* redis
     .getOrSetJson(
-      `dashboard:ops:v1:${input.range}`,
+      `dashboard:ops:v2:${registry.activeModuleIds.join(',')}:${input.range}`,
       DashboardOpsStatsOutputSchema,
       { ttlSeconds: 15 },
       load,
