@@ -62,16 +62,21 @@ function collectProcedures(
 describe('AI 助手 v2 契约', () => {
   const id = '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b50'
 
-  it('提问允许站内路径及旧页面字段，拒绝非法路径与附加路由标题', () => {
-    const legacy = {
+  it('提问允许站内路径，剥离已删除的旧页面字段并拒绝非法路径与附加路由标题', () => {
+    const base = {
       trigger: 'submit-message',
       message: { id, text: '查看当前页面' },
-      pageContext: { pathname: '/system/users', title: '用户管理' },
       browserPageRead: true,
     }
-    expect(AiChatRequestSchema.parse(legacy)).toEqual(legacy)
+    expect(AiChatRequestSchema.parse(base)).toEqual(base)
+    expect(
+      AiChatRequestSchema.parse({
+        ...base,
+        pageContext: { pathname: '/system/users', title: '用户管理' },
+      }),
+    ).toEqual(base)
     for (const pathname of ['/', '/system/users', '/custom/orders']) {
-      const input = { ...legacy, routeContext: { pathname } }
+      const input = { ...base, routeContext: { pathname } }
       expect(AiChatRequestSchema.parse(input)).toEqual(input)
     }
     for (const pathname of [
@@ -83,13 +88,13 @@ describe('AI 助手 v2 契约', () => {
       '/System/users',
       '/system/user list',
     ]) {
-      expect(AiChatRequestSchema.safeParse({ ...legacy, routeContext: { pathname } }).success).toBe(
+      expect(AiChatRequestSchema.safeParse({ ...base, routeContext: { pathname } }).success).toBe(
         false,
       )
     }
     expect(
       AiChatRequestSchema.safeParse({
-        ...legacy,
+        ...base,
         routeContext: { pathname: '/system/users', title: '用户管理' },
       }).success,
     ).toBe(false)
@@ -121,7 +126,7 @@ describe('AI 助手 v2 契约', () => {
     }
   })
 
-  it('校验审批提案的两种分支，并区分审计投影与旧审批提示', () => {
+  it('校验审批提案的两种分支，并拒绝透传已删除的旧审批提示字段', () => {
     const proposal = {
       version: 1,
       kind: 'update',
@@ -166,13 +171,14 @@ describe('AI 助手 v2 契约', () => {
       args: {},
       result: null,
     }
-    for (const fields of [
-      { proposal: update },
-      { legacyPendingNotice: '该审批单来自旧版本，请重新发起' },
-    ]) {
-      const output = { kind: 'card', card: { ...card, ...fields } }
-      expect(AiToolExecutionOutputSchema.parse(output)).toEqual(output)
-    }
+    const output = { kind: 'card', card: { ...card, proposal: update } }
+    expect(AiToolExecutionOutputSchema.parse(output)).toEqual(output)
+    expect(
+      AiToolExecutionOutputSchema.parse({
+        kind: 'card',
+        card: { ...card, legacyPendingNotice: '该审批单来自旧版本，请重新发起' },
+      }),
+    ).toEqual({ kind: 'card', card })
     const auditProposal = AiAuditToolExecutionSchema.pick({ proposal: true })
     expect(auditProposal.parse({})).toEqual({})
     expect(auditProposal.parse({ proposal: null })).toEqual({ proposal: null })

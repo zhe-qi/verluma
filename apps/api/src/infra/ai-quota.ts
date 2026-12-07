@@ -155,7 +155,7 @@ export const AI_QUOTA_SCRIPTS = {
 } as const
 
 /** 结算值统一收敛为有限非负整数：脏值（NaN/Infinity/负数）按 0 计，小数截断，避免写坏配额键。 */
-export function sanitizeTokenCount(value: number): number {
+function sanitizeTokenCount(value: number): number {
   return Number.isFinite(value) && value > 0
     ? Math.min(Math.trunc(value), Number.MAX_SAFE_INTEGER)
     : 0
