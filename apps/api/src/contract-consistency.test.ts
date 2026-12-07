@@ -76,7 +76,6 @@ const AUTHENTICATED_ENTRIES = CONTRACT_SCOPE_ENTRIES.filter(
 const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.auth.me',
   'admin.auth.presignAvatarUpload',
-  'admin.auth.updateAvatar',
   'admin.auth.updateProfile',
   'admin.auth.changePassword',
   'admin.dashboard.overview',

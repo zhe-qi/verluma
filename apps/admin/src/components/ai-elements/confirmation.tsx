@@ -59,9 +59,7 @@ export function Confirmation({
 
   const remaining = expiresAt ? Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 1000)) : 0
   const expired = card.approvalStatus === 'expired' || (pending && remaining === 0)
-  const canApprove = canDecideApproval(card, 'approve-tool', now)
-  const canReject = canDecideApproval(card, 'reject-tool', now)
-  const legacyNotice = card.legacyPendingNotice?.trim()
+  const canDecide = canDecideApproval(card, now)
   const permission = getApprovalPermission(card.toolName)
   const denied = <p className="text-muted-foreground">{m.ai_approval_permission_denied()}</p>
 
@@ -88,13 +86,6 @@ export function Confirmation({
           <WriteProposal proposal={card.proposal} />
         ) : (
           card.changeSummary && <p>{card.changeSummary}</p>
-        )}
-        {pending && !expired && card.legacyPendingNotice !== undefined && (
-          <p role="status" className="bg-warning/10 rounded px-2 py-1.5 font-medium wrap-anywhere">
-            {legacyNotice && legacyNotice !== '该审批单来自旧版本，请重新发起'
-              ? legacyNotice
-              : m.ai_approval_legacy_pending()}
-          </p>
         )}
         {pending && card.args === null && (
           <p className="text-muted-foreground">{m.ai_approval_args_hidden()}</p>
@@ -125,7 +116,7 @@ export function Confirmation({
       </ItemContent>
       {pending && (
         <ItemActions className="w-full flex-wrap">
-          {canReject && (
+          {canDecide && (
             <span className="text-muted-foreground me-auto tabular-nums">
               {m.ai_approval_remaining({
                 time: `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`,
@@ -136,23 +127,23 @@ export function Confirmation({
             <Can
               permission={['ai:mutate', permission]}
               mode="all"
-              fallback={canApprove ? denied : null}
+              fallback={canDecide ? denied : null}
             >
               <Button
                 size="xs"
-                disabled={disabled || submitting || !canApprove}
+                disabled={disabled || submitting || !canDecide}
                 onClick={() => onDecision('approve-tool')}
               >
                 {submitting ? m.ai_approval_submitting() : m.ai_approval_confirm()}
               </Button>
             </Can>
           ) : (
-            canApprove && denied
+            canDecide && denied
           )}
           <Button
             size="xs"
             variant="outline"
-            disabled={disabled || submitting || !canReject}
+            disabled={disabled || submitting || !canDecide}
             onClick={() => onDecision('reject-tool')}
           >
             {m.ai_approval_reject()}

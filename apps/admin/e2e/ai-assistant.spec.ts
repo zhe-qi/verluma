@@ -245,33 +245,6 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
     content: { visibility: 'visible', parts: [{ type: 'text', text }] },
     toolCards: [],
   })
-  if (text === '尝试修改安全参数') {
-    return {
-      initial: [
-        {
-          type: 'data-session',
-          transient: true,
-          data: { conversationId, title: '测试会话', status: 'active' },
-        },
-        { type: 'start', messageId: assistant.id },
-        {
-          type: 'data-tool-error',
-          transient: true,
-          data: {
-            toolName: 'updateSystemParam',
-            code: 'FORBIDDEN',
-            message: '不允许通过 AI 修改安全参数',
-          },
-        },
-        { type: 'finish' },
-        '[DONE]' as const,
-      ]
-        .map(frame)
-        .join(''),
-      final: '',
-      headers: streamHeaders,
-    }
-  }
   const chunks = [
     ...(text === '仅响应头回退'
       ? []
@@ -320,11 +293,6 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
               toolName: 'queryUsers',
               toolCallId: 'ambiguous-department',
               input: { departmentName: '研发' },
-            },
-            {
-              type: 'data-tool-error',
-              transient: true,
-              data: { toolName: 'queryUsers', ...ambiguousDepartment },
             },
             {
               type: 'tool-output-available',
@@ -726,7 +694,6 @@ async function askForPage(
   await send(page, text)
   await expect(drawer(page).getByText(`正在返回数据。已回答 ${text}`)).toBeVisible()
   await expect.poll(() => mock.pageReadResponses[index]?.result).toEqual(expected)
-  expect(mock.calls.at(-1)?.body.pageContext).toBeUndefined()
 }
 
 async function chooseModel(page: Page, label: string) {
@@ -850,7 +817,6 @@ test('表格助手跟随偏好设置，在内容区内复用命令入口的会�
 
   await send(page, '从表格发起提问')
   await expect(panel.getByText(/已回答 从表格发起提问/)).toBeVisible()
-  expect(mock.calls.at(-1)?.body.pageContext).toBeUndefined()
   await openAssistant(page)
   await expect(panel).toHaveAttribute('data-ai-mode', 'docked')
   await expect(panel.getByText(/已回答 从表格发起提问/)).toBeVisible()
@@ -938,7 +904,6 @@ test('跨源流首帧可靠续接，同策略模型传入目标 ID，跨策略�
   await askFromCommands(page, '首轮用户提问')
   await expect(drawer(page).getByText(/已回答 首轮用户提问/)).toBeVisible()
   expect(mock.calls[0]?.body.conversationId).toBeUndefined()
-  expect(mock.calls[0]?.body.pageContext).toBeUndefined()
   expect(mock.calls[0]?.raw.routeContext).toEqual({ pathname: '/system/users' })
   expect(mock.calls[0]?.raw.browserPageRead).toBe(true)
   if (crossOrigin) {
@@ -952,7 +917,6 @@ test('跨源流首帧可靠续接，同策略模型传入目标 ID，跨策略�
     modelId: 'stub-reasoning',
     conversationId: ids.first,
   })
-  expect(mock.calls[1]?.body.pageContext).toBeUndefined()
   await chooseModel(page, '外部模型')
   await send(page, '旧外发内容标记')
   await expect(drawer(page).getByRole('alert')).toHaveText('此模型需要新建对话')
@@ -1558,16 +1522,6 @@ test('第 31 条之前的已知审批单在其他客户端执行后，仅补查�
   expect(mock.userQueries).toBe(before + 1)
 })
 
-test('仅有写工具且发卡被拒时显示工具名与服务端中文原因', async ({ page }) => {
-  await installAiApi(page, ['ai:use', 'ai:mutate'])
-  await page.goto('/')
-  await askFromCommands(page, '尝试修改安全参数')
-  await expect(drawer(page).getByRole('alert')).toHaveText(
-    '更新系统参数：不允许通过 AI 修改安全参数',
-  )
-  await expect(drawer(page).getByRole('button', { name: '确认执行' })).toHaveCount(0)
-})
-
 test('跨标签只读取点名页面的字段，关闭标签后返回不可用', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:write'])
   await page.goto('/system/users')
@@ -1585,7 +1539,6 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
   await page.getByRole('textbox', { name: /搜索参数键或名称/ }).fill('参数筛选')
   await send(page, '你好')
   await expect(panel.getByText(/已回答 你好/)).toBeVisible()
-  expect(mock.calls[0]?.body.pageContext).toBeUndefined()
   expect(mock.pageReadResponses).toHaveLength(0)
 
   const users = { status: 'available', pathname: '/system/users', title: '用户管理' } as const

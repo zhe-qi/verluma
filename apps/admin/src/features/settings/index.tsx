@@ -15,14 +15,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -31,8 +23,6 @@ import {
 import { useLayout } from '@/context/layout-provider'
 import { useTheme } from '@/context/theme-provider'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
-import { applyServerError } from '@/lib/error-handler'
-import { orpc, orpcClient } from '@/lib/orpc'
 import { displayUserName } from '@/lib/preset-labels'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -43,7 +33,6 @@ import { useTabsStore } from '@/stores/tabs-store'
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { Switch } from '@base-ui/react/switch'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   Copy,
   KeyRound,
@@ -221,8 +210,6 @@ export function SettingsModal() {
   const goForward = useSettingsModalStore((state) => state.goForward)
 
   const user = useAuthStore((state) => state.auth.user)
-  const setProfile = useAuthStore((state) => state.auth.setProfile)
-  const queryClient = useQueryClient()
   const {
     theme,
     resolvedTheme,
@@ -306,8 +293,6 @@ export function SettingsModal() {
   )
   const [peeking, setPeeking] = useState(false)
   const [draftSidebarWidth, setDraftSidebarWidth] = useState<string | null>(null)
-  const [avatarDialogOpen, setAvatarDialogOpen] = useState(false)
-  const [savingAvatar, setSavingAvatar] = useState(false)
   const [profileDialogOpen, setProfileDialogOpen] = useState(false)
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false)
   const [twoFactorEnableOpen, setTwoFactorEnableOpen] = useState(false)
@@ -317,7 +302,6 @@ export function SettingsModal() {
     if (!open) {
       setPeeking(false)
       setDraftSidebarWidth(null)
-      setAvatarDialogOpen(false)
       setProfileDialogOpen(false)
       setPasswordDialogOpen(false)
       setTwoFactorEnableOpen(false)
@@ -346,22 +330,6 @@ export function SettingsModal() {
       setDraftSidebarWidth(null)
     }
     setOpen(nextOpen)
-  }
-
-  async function handleResetAvatar() {
-    setSavingAvatar(true)
-    try {
-      await orpcClient.auth.updateAvatar({ objectKey: null })
-      const me = await orpcClient.auth.me()
-      setProfile(me)
-      void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
-      setAvatarDialogOpen(false)
-      toast.success(m.settings_avatar_restored())
-    } catch (error) {
-      applyServerError(error)
-    } finally {
-      setSavingAvatar(false)
-    }
   }
 
   function handleResetAll() {
@@ -1016,25 +984,12 @@ export function SettingsModal() {
                   {
                     title: m.settings_avatar(),
                     control: (
-                      <div className="flex items-center gap-3">
-                        <Avatar className="size-10 ring-1 ring-white/25">
-                          <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt="" />
-                          <AvatarFallback>
-                            {initial ?? <UserRound className="size-4" />}
-                          </AvatarFallback>
-                        </Avatar>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={!user}
-                          className="lg-pill border-transparent shadow-none"
-                          onClick={() => setAvatarDialogOpen(true)}
-                        >
-                          <Pencil className="size-3.5" />
-                          {m.settings_edit_avatar()}
-                        </Button>
-                      </div>
+                      <Avatar className="size-10 ring-1 ring-white/25">
+                        <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt="" />
+                        <AvatarFallback>
+                          {initial ?? <UserRound className="size-4" />}
+                        </AvatarFallback>
+                      </Avatar>
                     ),
                   },
                   {
@@ -1191,31 +1146,6 @@ export function SettingsModal() {
           </DialogPrimitive.Popup>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
-
-      <Dialog open={avatarDialogOpen} onOpenChange={setAvatarDialogOpen}>
-        <DialogContent
-          data-settings-style={settingsModalStyle}
-          className="lg-subdialog sm:max-w-md"
-        >
-          <DialogHeader>
-            <DialogTitle>{m.settings_edit_avatar()}</DialogTitle>
-            <DialogDescription>{m.settings_avatar_description()}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={savingAvatar}
-              onClick={() => setAvatarDialogOpen(false)}
-            >
-              {m.settings_close()}
-            </Button>
-            <Button type="button" disabled={savingAvatar} onClick={() => void handleResetAvatar()}>
-              {savingAvatar ? m.settings_avatar_restoring() : m.settings_restore_default_avatar()}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {user ? (
         <ProfileDialog

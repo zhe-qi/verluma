@@ -19,7 +19,7 @@ const dictTypeFields = {
   description: z.string().trim().max(500).meta({ description: '字典用途说明' }),
   isPublic: z.boolean().meta({ description: '是否允许匿名公开读取' }),
   status: RecordStatusSchema.meta({ description: '启停状态' }),
-  sortOrder: z.int().meta({ description: '展示排序号' }),
+  sortOrder: z.int().min(0).max(10_000).meta({ description: '展示排序号（0~10000）' }),
 } as const
 
 const dictItemFields = {
@@ -28,14 +28,10 @@ const dictItemFields = {
   label: NonEmptyStringSchema.max(100).meta({ description: '字典项展示文案' }),
   description: z.string().trim().max(500).meta({ description: '字典项备注' }),
   status: RecordStatusSchema.meta({ description: '启停状态' }),
-  sortOrder: z.int().meta({ description: '展示排序号' }),
+  sortOrder: z.int().min(0).max(10_000).meta({ description: '展示排序号（0~10000）' }),
   isDefault: z.boolean().meta({ description: '是否为默认选中项' }),
   extra: z.record(z.string(), z.unknown()).meta({ description: '扩展 JSON 元数据' }),
 } as const
-
-/** 字典类型/字典项排序号写入约束单点定义：Detail 读取沿用无上限旧值，仅 Create/Update 施加范围 */
-const dictTypeSortOrderInput = dictTypeFields.sortOrder.min(0).max(10_000)
-const dictItemSortOrderInput = dictItemFields.sortOrder.min(0).max(10_000)
 
 export const DictTypeSchema = z.object({
   ...entityBaseFields,
@@ -102,7 +98,7 @@ export const CreateDictTypeInputSchema = z.object({
   description: nullableField(dictTypeFields.description).optional(),
   isPublic: dictTypeFields.isPublic.default(false),
   status: dictTypeFields.status.default('active'),
-  sortOrder: dictTypeSortOrderInput.default(0),
+  sortOrder: dictTypeFields.sortOrder.default(0),
 })
 export type CreateDictTypeInput = z.infer<typeof CreateDictTypeInputSchema>
 
@@ -124,7 +120,7 @@ export const UpdateDictTypeInputSchema = z
     description: nullablePatchField(dictTypeFields.description),
     isPublic: patchField(dictTypeFields.isPublic),
     status: patchField(dictTypeFields.status),
-    sortOrder: patchField(dictTypeSortOrderInput),
+    sortOrder: patchField(dictTypeFields.sortOrder),
   })
   .refine((data) => hasProvidedField(data, DICT_TYPE_PATCH_FIELDS), {
     message: '更新请求至少需要提供一个有效字段',
@@ -149,7 +145,7 @@ export const CreateDictItemInputSchema = z.object({
   label: dictItemFields.label,
   description: nullableField(dictItemFields.description).optional(),
   status: dictItemFields.status.default('active'),
-  sortOrder: dictItemSortOrderInput.default(0),
+  sortOrder: dictItemFields.sortOrder.default(0),
   isDefault: dictItemFields.isDefault.default(false),
   extra: nullableField(dictItemFields.extra).optional(),
 })
@@ -175,7 +171,7 @@ export const UpdateDictItemInputSchema = z
     label: patchField(dictItemFields.label),
     description: nullablePatchField(dictItemFields.description),
     status: patchField(dictItemFields.status),
-    sortOrder: patchField(dictItemSortOrderInput),
+    sortOrder: patchField(dictItemFields.sortOrder),
     isDefault: patchField(dictItemFields.isDefault),
     extra: nullablePatchField(dictItemFields.extra),
   })

@@ -3,7 +3,7 @@ import { Conversation } from '@/components/ai-elements/conversation'
 import { ModelSelector, ReasoningEffortSelector } from '@/components/ai-elements/model-selector'
 import { PromptInput } from '@/components/ai-elements/prompt-input'
 import { Suggestions } from '@/components/ai-elements/suggestion'
-import { getToolLabel, type AiToolTarget } from '@/components/ai-elements/tool-result-cards'
+import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
 import { evaluateUserPermission } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
@@ -56,13 +56,6 @@ import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './
 import { readAiPageContext } from './page-context'
 
 const continuationSchema = z.object({ message: z.string() })
-// v2 的结构化错误由同一调用的工具输出渲染。旧版事件可能没有对应的工具输出。
-const legacyToolErrorSchema = z.object({
-  toolName: z.string(),
-  message: z.string().max(300),
-  retryable: z.undefined().optional(),
-  error: z.undefined().optional(),
-})
 const continuationLabels: Record<string, () => string> = {
   '审批已提交，模型续写失败': m.ai_continuation_failed,
   '审批已提交，模型续写已中断': m.ai_continuation_stopped,
@@ -109,7 +102,6 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const [submittingId, setSubmittingId] = useState<string | null>(null)
   const [receipts, setReceipts] = useState<ReadonlyMap<string, ExecutionReceipt>>(() => new Map())
   const [continuation, setContinuation] = useState<string | null>(null)
-  const [toolErrors, setToolErrors] = useState<z.infer<typeof legacyToolErrorSchema>[]>([])
   const [roundVisible, setRoundVisible] = useState(false)
   const [finishedAfter, setFinishedAfter] = useState<number | null>(null)
   const [wasOpen, setWasOpen] = useState(open)
@@ -225,11 +217,6 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
               : data.message,
           )
         }
-      } else if (part.type === 'data-tool-error') {
-        const error = legacyToolErrorSchema.safeParse(part.data).data
-        if (error) {
-          setToolErrors((previous) => [...previous, error])
-        }
       }
     },
     onToolCall: async ({ toolCall }) => {
@@ -323,7 +310,6 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     if (!busy) {
       setReceipts(new Map())
       setContinuation(null)
-      setToolErrors([])
     }
   }
   const detailError = detail.isError && detail.fetchStatus === 'idle'
@@ -380,7 +366,6 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     chat.setMessages([])
     setReceipts(new Map())
     setContinuation(null)
-    setToolErrors([])
     setFinishedAfter(null)
     setRoundVisible(true)
   }
@@ -396,7 +381,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       archived ||
       !replayReady ||
       receipts.has(card.executionId) ||
-      !canDecideApproval(card, trigger, Date.now())
+      !canDecideApproval(card, Date.now())
     ) {
       return
     }
@@ -697,15 +682,6 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           <p role="status" className="text-muted-foreground text-xs">
             {continuation}
           </p>
-        )}
-        {!initialLoadError && toolErrors.length > 0 && (
-          <ul role="alert" className="text-destructive space-y-1 text-xs">
-            {toolErrors.map(({ toolName, message }, index) => (
-              <li key={index}>
-                {getToolLabel(toolName)}：{message}
-              </li>
-            ))}
-          </ul>
         )}
         {models.isError && (
           <Button size="xs" variant="ghost" onClick={() => void models.refetch()}>

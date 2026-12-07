@@ -21,15 +21,12 @@ import { ParamValueTypeSchema } from '#enums'
 const paramFields = {
   key: CodeKeySchema.meta({ description: '参数唯一键' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '参数中文名称' }),
-  value: z.string().meta({ description: '参数序列化字符串值' }),
+  value: z.string().max(10_000).meta({ description: '参数序列化字符串值（最多 10000 字符）' }),
   valueType: ParamValueTypeSchema.meta({ description: '参数声明类型' }),
   description: z.string().trim().max(500).meta({ description: '参数说明' }),
   isPublic: z.boolean().meta({ description: '是否对前台公开暴露' }),
   isReadonly: z.boolean().meta({ description: '是否为系统只读参数' }),
 } as const
-
-/** 参数值写入长度约束单点定义：Detail 读取沿用无限长旧值，仅 Create/Update 施加上限 */
-const valueInput = paramFields.value.max(10_000)
 
 export const ParamSchema = z.object({
   ...entityBaseFields,
@@ -89,7 +86,7 @@ export const ParamIdInputSchema = z.object({
 export const CreateParamInputSchema = z.object({
   key: paramFields.key,
   name: paramFields.name,
-  value: valueInput,
+  value: paramFields.value,
   valueType: paramFields.valueType.default('string'),
   description: nullableField(paramFields.description).optional(),
   isPublic: paramFields.isPublic.default(false),
@@ -106,7 +103,7 @@ export const UpdateParamInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '参数 ID' }),
     name: patchField(paramFields.name),
-    value: patchField(valueInput),
+    value: patchField(paramFields.value),
     valueType: patchField(paramFields.valueType),
     description: nullablePatchField(paramFields.description),
     isPublic: patchField(paramFields.isPublic),

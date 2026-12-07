@@ -78,19 +78,6 @@ export const AvatarPresignUploadOutputSchema = z.object({
 })
 export type AvatarPresignUploadOutput = z.infer<typeof AvatarPresignUploadOutputSchema>
 
-/** 回写头像：传对象键启用新头像，传 null 恢复默认头像 */
-export const UpdateAvatarInputSchema = z.object({
-  objectKey: NonEmptyStringSchema.max(512)
-    .nullable()
-    .meta({ description: '直传完成的对象键；null 表示恢复默认头像' }),
-})
-export type UpdateAvatarInput = z.infer<typeof UpdateAvatarInputSchema>
-
-export const UpdateAvatarOutputSchema = z.object({
-  avatarUrl: z.url().nullable().meta({ description: '可立即渲染的头像 URL（默认头像为 null）' }),
-})
-export type UpdateAvatarOutput = z.infer<typeof UpdateAvatarOutputSchema>
-
 /**
  * 个人资料 PATCH 可更新字段白名单（唯一真理源）：契约的“至少一个有效字段”校验与 repo 的局部更新载荷共用。
  */

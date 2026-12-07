@@ -46,27 +46,12 @@ it('仅在会话、执行单与工具名一致时更新待审批卡，尊重持�
   expect(applyExecutionReceipt(cancelled, receipt)).toBe(cancelled)
 })
 
-it.each(['approve-tool', 'reject-tool'] as const)(
-  '%s 到期或任一状态已终结后不可提交',
-  (trigger) => {
-    const expires = Date.parse(card.expiresAt!)
-    expect(canDecideApproval(card, trigger, expires - 1)).toBe(true)
-    expect(canDecideApproval(card, trigger, expires)).toBe(false)
-    expect(canDecideApproval({ ...card, approvalStatus: 'rejected' }, trigger, expires - 1)).toBe(
-      false,
-    )
-    expect(canDecideApproval({ ...card, executionStatus: 'failed' }, trigger, expires - 1)).toBe(
-      false,
-    )
-  },
-)
-
-it('旧版待审批单只允许在到期前拒绝', () => {
-  const legacy = { ...card, legacyPendingNotice: '该审批单来自旧版本，请重新发起' }
+it('到期或任一状态已终结后不可提交', () => {
   const expires = Date.parse(card.expiresAt!)
-  expect(canDecideApproval(legacy, 'approve-tool', expires - 1)).toBe(false)
-  expect(canDecideApproval(legacy, 'reject-tool', expires - 1)).toBe(true)
-  expect(canDecideApproval(legacy, 'reject-tool', expires)).toBe(false)
+  expect(canDecideApproval(card, expires - 1)).toBe(true)
+  expect(canDecideApproval(card, expires)).toBe(false)
+  expect(canDecideApproval({ ...card, approvalStatus: 'rejected' }, expires - 1)).toBe(false)
+  expect(canDecideApproval({ ...card, executionStatus: 'failed' }, expires - 1)).toBe(false)
 })
 
 it.each([

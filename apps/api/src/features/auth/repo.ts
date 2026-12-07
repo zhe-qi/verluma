@@ -41,23 +41,6 @@ export const findAuthProfileRepo = Effect.fnUntraced(function* (userId: string) 
   return row ? { ...row, user: toDomainUser(row.user) } : null
 })
 
-/** 回写当前用户头像入库值（对象键或 null），返回是否命中用户行 */
-export const updateAuthAvatarRepo = Effect.fnUntraced(function* (
-  userId: string,
-  image: string | null,
-  updatedAt: Temporal.Instant,
-) {
-  const db = yield* DbService
-  const rows = yield* db.use((d) =>
-    d
-      .update(users)
-      .set({ image, updatedAt: instantToDate(updatedAt) })
-      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
-      .returning({ id: users.id }),
-  )
-  return rows.length > 0
-})
-
 /** 在写事务内锁定审计前快照，确保记录对应本次更新。 */
 export const lockProfileSnapshotRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService

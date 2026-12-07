@@ -7,7 +7,6 @@ import { INFRA_ERROR_CATALOG } from '@verluma/contract/errors'
 import {
   applyServerError,
   getResponseErrorStatus,
-  handleServerError,
   isTransientRequestError,
   RpcNetworkError,
 } from './error-handler'
@@ -79,13 +78,13 @@ describe('applyServerError', () => {
   })
 
   it('explicitly maps 413 / 503 / 504 infrastructure errors', () => {
-    handleServerError(new ORPCError('PAYLOAD_TOO_LARGE', { message: 'raw' }))
+    applyServerError(new ORPCError('PAYLOAD_TOO_LARGE', { message: 'raw' }))
     expect(toastError).toHaveBeenLastCalledWith(INFRA_ERROR_CATALOG.PAYLOAD_TOO_LARGE.message)
 
-    handleServerError(new ORPCError('SERVICE_UNAVAILABLE', { message: 'raw' }))
+    applyServerError(new ORPCError('SERVICE_UNAVAILABLE', { message: 'raw' }))
     expect(toastError).toHaveBeenLastCalledWith(INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE.message)
 
-    handleServerError(new ORPCError('GATEWAY_TIMEOUT', { message: 'raw' }))
+    applyServerError(new ORPCError('GATEWAY_TIMEOUT', { message: 'raw' }))
     expect(toastError).toHaveBeenLastCalledWith(INFRA_ERROR_CATALOG.GATEWAY_TIMEOUT.message)
   })
 

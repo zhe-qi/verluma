@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useTheme, type ResolvedTheme } from '@/context/theme-provider'
-import { handleServerError } from '@/lib/error-handler'
+import { applyServerError } from '@/lib/error-handler'
 import { m } from '@/paraglide/messages.js'
 import { Ellipsis, Moon, Pipette, RotateCcw, Sun } from 'lucide-react'
 import { useState } from 'react'
@@ -95,7 +95,7 @@ export function ThemeColorPicker() {
                     onClick={() => {
                       handleEyeDropper(mode).catch((error: unknown) => {
                         if (!(error instanceof DOMException && error.name === 'AbortError')) {
-                          handleServerError(error)
+                          applyServerError(error)
                         }
                       })
                     }}

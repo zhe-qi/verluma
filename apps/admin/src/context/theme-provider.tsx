@@ -111,13 +111,10 @@ export function ThemeProvider({
     const saved = getStoredValue(storageKey)
     return saved === 'dark' || saved === 'light' || saved === 'system' ? saved : defaultTheme
   })
-  const [themeColors, setThemeColors] = useState<ThemeColors>(() => {
-    const legacyColor = getStoredValue(themeColorStorageKey)
-    return {
-      light: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-light`) ?? legacyColor),
-      dark: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-dark`) ?? legacyColor),
-    }
-  })
+  const [themeColors, setThemeColors] = useState<ThemeColors>(() => ({
+    light: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-light`)),
+    dark: normalizeHexColor(getStoredValue(`${themeColorStorageKey}-dark`)),
+  }))
   const [enhancedFocus, updateEnhancedFocus] = useState(
     () => getStoredValue(ENHANCED_FOCUS_KEY) === 'true',
   )
@@ -299,14 +296,13 @@ export function ThemeProvider({
   }
 
   const resetThemeColor = (mode: ResolvedTheme) => {
-    // 空字符串表示已恢复默认，刷新时无需继承旧版共用颜色。
+    // 空字符串表示已恢复默认，刷新时保持全局默认主题色。
     setStoredValue(`${themeColorStorageKey}-${mode}`, '')
     setThemeColors((colors) => ({ ...colors, [mode]: null }))
   }
 
   const resetTheme = () => {
     removeStoredValue(storageKey)
-    removeStoredValue(themeColorStorageKey)
     removeStoredValue(`${themeColorStorageKey}-light`)
     removeStoredValue(`${themeColorStorageKey}-dark`)
     removeStoredValue(ENHANCED_FOCUS_KEY)

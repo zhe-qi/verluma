@@ -4,13 +4,7 @@ import { implement } from '@orpc/server'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract, clientContract } from '@verluma/contract'
 
-import {
-  changePassword,
-  getAuthMe,
-  presignAvatarUpload,
-  updateAvatar,
-  updateProfile,
-} from './service.ts'
+import { changePassword, getAuthMe, presignAvatarUpload, updateProfile } from './service.ts'
 
 const admAuth = implement(adminContract.auth)
   .$context<AppRouterContext>()
@@ -28,11 +22,6 @@ export const adminRouter = admAuth.router({
   presignAvatarUpload: admAuth.presignAvatarUpload.handler(
     handlerGen(function* ({ input }) {
       return yield* presignAvatarUpload(input)
-    }),
-  ),
-  updateAvatar: admAuth.updateAvatar.handler(
-    handlerGen(function* ({ input }) {
-      return yield* updateAvatar(input)
     }),
   ),
   updateProfile: admAuth.updateProfile.handler(

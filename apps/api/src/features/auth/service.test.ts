@@ -22,13 +22,7 @@ import { instantToDate } from '@verluma/db/columns'
 import { accounts, users, verifications } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
-import {
-  changePassword,
-  getAuthMe,
-  presignAvatarUpload,
-  updateAvatar,
-  updateProfile,
-} from './service.ts'
+import { changePassword, getAuthMe, presignAvatarUpload, updateProfile } from './service.ts'
 
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const MISSING_USER_ID = '0195b4e2-0000-7000-8000-000000009999'
@@ -156,45 +150,20 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
     expect(restrictedResult.permissions.length).toBe(ALL_PERMISSIONS.length - 1)
   })
 
-  it.each([
-    ['未经转码的直传头像', 'avatars/2026/01/0195b4e2-0000-7000-8000-000000000999', null],
-    ['历史外部头像', 'https://cdn.verluma.dev/avatar.png', 'https://cdn.verluma.dev/avatar.png'],
-  ])('%s 按安全策略返回头像地址', async (_label, image, expected) => {
-    const pgDb = drizzle({ client: harness.pg })
-    await pgDb.update(users).set({ image }).where(eq(users.id, MEMBER_USER_ID))
-
-    try {
-      const result = await Effect.runPromise(
-        getAuthMe().pipe(
-          Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
-          Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-          Effect.provide(harness.dbLayer),
-        ),
-      )
-
-      expect(result.user.avatarUrl).toBe(expected)
-    } finally {
-      await pgDb.update(users).set({ image: null }).where(eq(users.id, MEMBER_USER_ID))
-    }
-  })
-
-  effectIt.effect('暂停头像直传签名和绑定，允许清空自己的历史头像引用', () =>
+  effectIt.effect('暂停头像直传签名，头像统一回落到默认头像且不写入入库值', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const objectKey = 'avatars/2026/01/shared'
-          yield* db.use((d) =>
-            d.update(users).set({ image: objectKey }).where(eq(users.id, MEMBER_USER_ID)),
-          )
-
           const upload = yield* Effect.exit(
             presignAvatarUpload({ mimeType: 'image/png', sizeBytes: 10 }),
           )
-          const bind = yield* Effect.exit(updateAvatar({ objectKey }))
           assert.strictEqual(extractErrorCode(upload), 'UNPROCESSABLE_ENTITY')
-          assert.strictEqual(extractErrorCode(bind), 'UNPROCESSABLE_ENTITY')
-          assert.deepEqual(yield* updateAvatar({ objectKey: null }), { avatarUrl: null })
+
+          const me = yield* getAuthMe().pipe(
+            Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
+          )
+          assert.isNull(me.user.avatarUrl)
 
           const [row] = yield* db.use((d) =>
             d.select({ image: users.image }).from(users).where(eq(users.id, MEMBER_USER_ID)),

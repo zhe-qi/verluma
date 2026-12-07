@@ -9,8 +9,6 @@ import {
   AvatarPresignUploadOutputSchema,
   ChangePasswordInputSchema,
   ChangePasswordOutputSchema,
-  UpdateAvatarInputSchema,
-  UpdateAvatarOutputSchema,
   UpdateProfileInputSchema,
 } from './schema.ts'
 
@@ -42,19 +40,6 @@ export const contract = {
     )
     .input(AvatarPresignUploadInputSchema)
     .output(AvatarPresignUploadOutputSchema),
-
-  updateAvatar: adminProcedure('self')
-    .errors(avatarUploadErrors)
-    .meta(
-      contractRoute({
-        method: 'PATCH',
-        path: '/auth/avatar',
-        summary: '确认头像直传结果并回写当前用户头像（传 null 恢复默认）',
-        tags: ['认证'],
-      }),
-    )
-    .input(UpdateAvatarInputSchema)
-    .output(UpdateAvatarOutputSchema),
 
   updateProfile: audited(
     adminProcedure('self')

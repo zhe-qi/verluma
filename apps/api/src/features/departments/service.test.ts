@@ -73,18 +73,19 @@ describe('组织部门服务', () => {
     await harness.close()
   })
 
-  it.effect('相同历史长路径和排序号的部门可逐页取全，末页没有续查游标', () =>
+  it.effect('相同长路径和排序号的部门可逐页取全，末页没有续查游标', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const legacyPath = Array.from({ length: 28 }, () => '/' + randomUUID()).join('')
+          // 27 段祖先路径共 999 字符，正好落在契约 ancestors 的 1000 字符上限内。
+          const longPath = Array.from({ length: 27 }, () => '/' + randomUUID()).join('')
           yield* db.use((d) =>
             d.insert(departments).values(
               ['A', 'B', 'C', 'D'].map((suffix) => ({
                 code: `PAGE_${suffix}`,
                 name: '分页样本',
-                ancestors: legacyPath,
+                ancestors: longPath,
                 sortOrder: 7,
               })),
             ),

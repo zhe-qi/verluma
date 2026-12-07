@@ -46,7 +46,6 @@ describe('AI 助手传输层', () => {
         reasoningEffort: 'max',
         conversationId,
         routeContext,
-        pageContext: { pathname: '/system/users', title: '客户端自由标题' },
         browserPageRead: true,
         oldContext: '旧筛选',
       },

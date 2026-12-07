@@ -10,7 +10,7 @@
  *   pnpm logs -- --status 5xx --summary    # 聚合 5xx 状态
  *   pnpm logs -- --follow                  # 持续跟踪新事件
  */
-import { existsSync, watch } from 'node:fs'
+import { watch } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import process from 'node:process'
@@ -334,12 +334,9 @@ function summarize(events) {
   return lines.join('\n')
 }
 
-// 优先读仓库根 `.logs`（runtime 已锚定到根目录）；兼容旧版从 apps/api 启动遗留的日志。
-const DEFAULT_LOG_CANDIDATES = ['.logs/dev.ndjson', 'apps/api/.logs/dev.ndjson']
-const filePath =
-  values.file ??
-  DEFAULT_LOG_CANDIDATES.find((candidate) => existsSync(candidate)) ??
-  DEFAULT_LOG_CANDIDATES[0]
+// 只读仓库根 `.logs`（runtime 已锚定到仓库根目录）。
+const DEFAULT_LOG_PATH = '.logs/dev.ndjson'
+const filePath = values.file ?? DEFAULT_LOG_PATH
 let initialBuffer
 try {
   initialBuffer = await readFile(filePath)

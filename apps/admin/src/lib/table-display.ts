@@ -7,19 +7,11 @@ export const DEFAULT_TABLE_DENSITY: TableDensity = 'standard'
 export const DEFAULT_PIN_TABLE_ACTIONS = true
 
 export const tableDensitySchema = z.enum(TABLE_DENSITIES)
-const displayPreferencesSchema = z
-  .object({
-    densityOverride: tableDensitySchema.optional(),
-    pinActionsOverride: z.boolean().optional(),
-    density: tableDensitySchema.optional(),
-    hiddenColumns: z.array(z.string()),
-  })
-  .transform(({ densityOverride, density, pinActionsOverride, hiddenColumns }) => ({
-    // 旧版隐藏列时也会写入标准密度，该值仍视为继承默认。
-    densityOverride: densityOverride ?? (density === DEFAULT_TABLE_DENSITY ? undefined : density),
-    pinActionsOverride,
-    hiddenColumns,
-  }))
+const displayPreferencesSchema = z.object({
+  densityOverride: tableDensitySchema.optional(),
+  pinActionsOverride: z.boolean().optional(),
+  hiddenColumns: z.array(z.string()),
+})
 export type DisplayPreferences = z.infer<typeof displayPreferencesSchema>
 
 export const DEFAULT_PREFERENCES: DisplayPreferences = {

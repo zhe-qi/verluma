@@ -54,12 +54,11 @@ export function isPendingApproval(card: ApprovalCard) {
   return card.approvalStatus === 'pending' && card.executionStatus === 'pending'
 }
 
-export function canDecideApproval(card: ApprovalCard, trigger: ApprovalTrigger, now: number) {
+export function canDecideApproval(card: ApprovalCard, now: number) {
   return Boolean(
     card.riskTier === 'write' &&
     card.conversationId &&
     isPendingApproval(card) &&
-    (trigger === 'reject-tool' || card.legacyPendingNotice === undefined) &&
     card.expiresAt &&
     Date.parse(card.expiresAt) > now,
   )

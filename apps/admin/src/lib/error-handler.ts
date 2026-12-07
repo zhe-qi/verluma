@@ -217,8 +217,3 @@ export function applyServerError(
   showErrorToast(formatMessage?.(parsed.message) ?? parsed.message, parsed.traceId)
   return parsed
 }
-
-/** 兼容现有全局 QueryCache / MutationCache 的错误入口 */
-export function handleServerError(error: unknown): void {
-  applyServerError(error)
-}

@@ -2,22 +2,16 @@ import '@/styles/index.css'
 
 import { AuditExecutionCard, type VisibleAuditExecution } from '@/features/ai-audit/audit-execution'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 import { page } from 'vitest/browser'
 
 import type { AiActionableToolError, AiToolCard, AiWriteProposal } from '@verluma/contract'
 
 import type { ApprovalCard } from './approval'
-import {
-  HistoryChatMessage,
-  LiveChatMessage,
-  ReadToolCard,
-  type ApprovalControls,
-} from './chat-messages'
+import { HistoryChatMessage, LiveChatMessage, type ApprovalControls } from './chat-messages'
 import type { AiUiMessage } from './chat-transport'
 
 const approval: ApprovalControls = {
@@ -232,37 +226,6 @@ test('实时审批卡展开更新差异和新建预览，冻结参数默认折�
   await expect.element(frozen).toHaveAttribute('aria-expanded', 'false')
   await frozen.click()
   await expect.element(page.getByText(/"status": "disabled"/)).toBeVisible()
-})
-
-test('旧版待审批卡提示重新发起，有写权限也只能拒绝', async () => {
-  const previous = useAuthStore.getState()
-  useAuthStore.setState({
-    auth: {
-      ...previous.auth,
-      user: {
-        id: rootCard.executionId,
-        username: null,
-        name: '测试管理员',
-        avatarUrl: null,
-        departmentName: null,
-        dataScope: 'ALL',
-        roles: [],
-        permissions: ['ai:mutate', 'user:write'],
-        isSuperAdmin: false,
-        mustChangePassword: false,
-        twoFactorEnabled: false,
-      },
-    },
-  })
-  onTestFinished(() => useAuthStore.setState(previous))
-  const render = mount()
-  const onDecision = vi.fn<ApprovalControls['onDecision']>()
-  const card = { ...pendingCard(), legacyPendingNotice: '该审批单来自旧版本，请重新发起' }
-  render(<ReadToolCard card={card} openPage={openPage} approval={{ ...approval, onDecision }} />)
-  await expect.element(page.getByRole('status')).toHaveTextContent(m.ai_approval_legacy_pending())
-  await expect.element(page.getByRole('button', { name: m.ai_approval_confirm() })).toBeDisabled()
-  await page.getByRole('button', { name: m.ai_approval_reject() }).click()
-  expect(onDecision).toHaveBeenCalledExactlyOnceWith(card, 'reject-tool')
 })
 
 test('可恢复错误随调用渲染，后续模型回复和自纠工具结果仍可显示', async () => {

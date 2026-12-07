@@ -16,15 +16,10 @@ const departmentFields = {
   parentId: UuidSchema.meta({ description: '父部门 ID（顶级部门为 NULL）' }),
   code: CodeKeySchema.meta({ description: '部门唯一编码' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '部门名称' }),
-  ancestors: NonEmptyStringSchema.meta({
-    description: '祖先路径物化字符串，历史部门可能超过新建路径的长度上限',
-  }),
-  sortOrder: z.int().meta({ description: '同级排序号（升序）' }),
+  ancestors: NonEmptyStringSchema.max(1000).meta({ description: '祖先路径物化字符串' }),
+  sortOrder: z.int().min(0).max(10_000).meta({ description: '同级排序号（升序，0~10000）' }),
   status: RecordStatusSchema.meta({ description: '启停状态' }),
 } as const
-
-/** 排序号写入约束单点定义：Detail 读取沿用无上限旧值，仅 Create/Update 施加范围 */
-const sortOrderInput = departmentFields.sortOrder.min(0).max(10_000)
 
 export const DepartmentSchema = z.object({
   ...entityBaseFields,
@@ -94,7 +89,7 @@ export const CreateDepartmentInputSchema = z.object({
   parentId: nullableField(departmentFields.parentId).optional(),
   code: departmentFields.code,
   name: departmentFields.name,
-  sortOrder: sortOrderInput.default(0),
+  sortOrder: departmentFields.sortOrder.default(0),
   status: departmentFields.status.default('active'),
   leaderUserId: nullableField(UuidSchema).optional(),
 })
@@ -109,7 +104,7 @@ export const UpdateDepartmentInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '部门 ID' }),
     name: patchField(departmentFields.name),
-    sortOrder: patchField(sortOrderInput),
+    sortOrder: patchField(departmentFields.sortOrder),
     status: patchField(departmentFields.status),
     leaderUserId: nullablePatchField(UuidSchema),
   })

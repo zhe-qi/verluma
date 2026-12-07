@@ -306,8 +306,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(download.statusCode).toBe(200)
       expect(download.data?.downloadUrl).toContain('X-Stub-Sign=download')
 
-      // 4. 头像直传安全收敛（B4/M15）：可信转码上线前，presign 与非空 updateAvatar 一律 422，
-      //    auth.me 回退默认头像（null），仅允许显式清空为默认头像
+      // 4. 头像直传安全收敛（B4/M15）：可信转码上线前 presign 一律 422，auth.me 回退默认头像（null）
       const avatarPresign = await ctx.rpcCall('admin/auth/presignAvatarUpload', {
         mimeType: 'image/png',
         sizeBytes: 1024,
@@ -315,25 +314,12 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(avatarPresign.statusCode).toBe(422)
       expect(JSON.stringify(avatarPresign.body ?? {})).toContain('UNPROCESSABLE_ENTITY')
 
-      const avatarUpdated = await ctx.rpcCall('admin/auth/updateAvatar', {
-        objectKey: 'avatars/2026/01/avatar-test',
-      })
-      expect(avatarUpdated.statusCode).toBe(422)
-      expect(JSON.stringify(avatarUpdated.body ?? {})).toContain('UNPROCESSABLE_ENTITY')
-
       const meWithDefaultAvatar = await ctx.rpcCall<{ user: { avatarUrl: string | null } }>(
         'admin/auth/me',
         {},
       )
       expect(meWithDefaultAvatar.statusCode).toBe(200)
       expect(meWithDefaultAvatar.data?.user.avatarUrl).toBeNull()
-
-      const avatarCleared = await ctx.rpcCall<{ avatarUrl: string | null }>(
-        'admin/auth/updateAvatar',
-        { objectKey: null },
-      )
-      expect(avatarCleared.statusCode).toBe(200)
-      expect(avatarCleared.data?.avatarUrl).toBeNull()
     } finally {
       await ctx.close()
     }
