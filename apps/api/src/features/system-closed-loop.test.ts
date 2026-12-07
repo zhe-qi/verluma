@@ -39,6 +39,7 @@ import {
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+import { moduleRegistry } from '../composition/modules.gen.ts'
 import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
 import { changePassword, updateProfile } from './auth/service.ts'
 import { listDepartments, updateDepartment } from './departments/service.ts'
@@ -194,6 +195,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       storageLayer,
       hatchetLayerStub(),
       SseHubService.layer({ subscribeBroadcast: false }),
+      Layer.succeed(ModuleRegistry, moduleRegistry),
       Layer.succeed(CurrentActor, actor),
       Layer.succeed(CurrentRequestContext, {
         traceId: 'trace-closed-loop',

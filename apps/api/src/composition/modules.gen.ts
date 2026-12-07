@@ -3,7 +3,11 @@
 import { Layer } from 'effect'
 
 import { moduleManifest as aiModule } from '#features/ai/module'
+import { moduleManifest as dictsModule } from '#features/dicts/module'
+import { moduleManifest as exportsModule } from '#features/exports/module'
+import { moduleManifest as importsModule } from '#features/imports/module'
 import { moduleManifest as noticesModule } from '#features/notices/module'
+import { moduleManifest as opsModule } from '#features/ops/module'
 import { type AppEnv } from '#infra/env'
 import { createModuleRegistry, moduleLayers, moduleTasks } from '#shared/module-manifest'
 
@@ -31,14 +35,27 @@ const installedModuleIds = [
   'users',
 ] as const
 
-const activeModules = [aiModule, noticesModule, a2aModule, mcpModule] as const
+const activeModules = [
+  aiModule,
+  dictsModule,
+  exportsModule,
+  importsModule,
+  noticesModule,
+  opsModule,
+  a2aModule,
+  mcpModule,
+] as const
 export const moduleRegistry = createModuleRegistry(activeModules, installedModuleIds)
 
 export function buildModuleLayers(env: AppEnv) {
   return Layer.mergeAll(
     Layer.empty,
     ...moduleLayers(aiModule, env),
+    ...moduleLayers(dictsModule, env),
+    ...moduleLayers(exportsModule, env),
+    ...moduleLayers(importsModule, env),
     ...moduleLayers(noticesModule, env),
+    ...moduleLayers(opsModule, env),
     ...moduleLayers(a2aModule, env),
     ...moduleLayers(mcpModule, env),
   )
@@ -47,7 +64,11 @@ export function buildModuleLayers(env: AppEnv) {
 export function createModuleTasks() {
   return [
     ...moduleTasks(aiModule),
+    ...moduleTasks(dictsModule),
+    ...moduleTasks(exportsModule),
+    ...moduleTasks(importsModule),
     ...moduleTasks(noticesModule),
+    ...moduleTasks(opsModule),
     ...moduleTasks(a2aModule),
     ...moduleTasks(mcpModule),
   ]

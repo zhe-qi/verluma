@@ -41,6 +41,7 @@ import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -82,6 +83,7 @@ import {
   type WideEventPayload,
 } from '@verluma/runtime'
 
+import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { createHttpApp } from '../app.ts'
 
 const { userMember, userSuperAdmin, deptRd, deptOps, roleMember } = SEED_IDS
@@ -506,6 +508,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
         Layer.succeed(EnvService, env),
         Layer.succeed(AiEnvService, aiEnv),
+        Layer.succeed(ModuleRegistry, moduleRegistry),
         HealthRegistry.layer,
         SseHubService.layer({ subscribeBroadcast: false }),
       ),
@@ -2937,7 +2940,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           .select()
           .from(aiToolExecutionAuditLogs)
           .where(eq(aiToolExecutionAuditLogs.executionId, card.executionId)),
-      ).toEqual([])
+      ).toEqual([
+        expect.objectContaining({
+          auditLogId: linked!.auditLogId,
+          executionId: card.executionId,
+        }),
+      ])
       expect(
         await db.adapterDb.select().from(auditLogs).where(eq(auditLogs.id, linked!.auditLogId)),
       ).toHaveLength(1)

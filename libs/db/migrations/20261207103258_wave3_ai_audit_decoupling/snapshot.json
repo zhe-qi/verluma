@@ -1,0 +1,80 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "9f457225-fb12-4c20-934e-756bcfe1d20c",
+  "prevIds": [
+    "b57b77cf-d393-4020-acd5-9fb9265d8444"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ai_tool_execution_audit_logs"
+      ],
+      "writes": [
+        "s|fk|public.ai_tool_execution_audit_logs.ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey",
+        "n|fk|public.ai_tool_execution_audit_logs.ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey",
+        "e|fk|public.ai_tool_execution_audit_logs.ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey",
+        "n|con|public.ai_tool_execution_audit_logs.ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.ai_tool_execution_audit_logs",
+        "n|sch|public",
+        "e|col|public.ai_tool_execution_audit_logs.execution_id"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ai_messages",
+        "page_context"
+      ],
+      "writes": [
+        "s|col|public.ai_messages.page_context",
+        "n|col|public.ai_messages.page_context",
+        "e|col|public.ai_messages.page_context"
+      ],
+      "reads": [
+        "n|tbl|public.ai_messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "audit_logs",
+        "ai_execution_ids"
+      ],
+      "writes": [
+        "s|col|public.audit_logs.ai_execution_ids",
+        "n|col|public.audit_logs.ai_execution_ids",
+        "e|col|public.audit_logs.ai_execution_ids"
+      ],
+      "reads": [
+        "n|tbl|public.audit_logs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ai_messages\",\"page_context\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"audit_logs\",\"ai_execution_ids\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ai_tool_execution_audit_logs\",\"ai_tool_execution_audit_logs_yK6aiplNYs9T_fkey\"]"
+    }
+  ]
+}
