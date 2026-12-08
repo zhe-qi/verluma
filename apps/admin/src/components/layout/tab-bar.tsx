@@ -218,7 +218,7 @@ export function TabBar() {
               isMobile
                 ? 'items-stretch gap-2'
                 : isFused
-                  ? 'items-end gap-0 pe-3 pt-1'
+                  ? 'items-end gap-0.5 pe-3 pt-1'
                   : 'items-center gap-1 py-1',
             )}
           >
@@ -254,7 +254,7 @@ export function TabBar() {
                             'z-3 h-full gap-1 rounded-t-[10px] px-2',
                             isActive
                               ? 'text-foreground font-medium'
-                              : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-1 before:top-0.5 before:bottom-1 before:-z-1 before:rounded-md before:transition-colors',
+                              : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-1 before:-z-1 before:rounded-md before:transition-colors',
                           )
                         : cn(
                             'z-3 h-[26px] gap-1.5 rounded-md border px-3',
@@ -285,7 +285,7 @@ export function TabBar() {
                       <span
                         aria-hidden="true"
                         className={cn(
-                          'text-muted-foreground ms-0.5 hidden p-0.5 transition-opacity md:block',
+                          'text-muted-foreground ms-0.5 hidden px-px py-0.5 transition-opacity md:block',
                           actionVisibility,
                         )}
                       >
@@ -300,7 +300,7 @@ export function TabBar() {
                           togglePinTab(tab.key)
                         }}
                         className={cn(
-                          'text-muted-foreground hover:text-foreground ms-0.5 rounded-xs p-0.5 transition-opacity',
+                          'text-muted-foreground hover:text-foreground ms-0.5 rounded-xs px-px py-0.5 transition-opacity',
                           actionVisibility,
                         )}
                       >
@@ -316,7 +316,7 @@ export function TabBar() {
                         handleCloseTab(tab.key)
                       }}
                       className={cn(
-                        'text-muted-foreground hover:text-foreground ms-0.5 p-0.5 transition-[opacity,background-color]',
+                        'text-muted-foreground hover:text-foreground ms-0.5 px-px py-0.5 transition-[opacity,background-color]',
                         isFused
                           ? 'hover:bg-foreground/10 rounded-full'
                           : 'hover:bg-accent rounded-xs',
