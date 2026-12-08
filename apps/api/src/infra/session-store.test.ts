@@ -295,7 +295,7 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
               APP_PUBLIC_URL: 'https://api.example.test',
               ADMIN_ORIGIN: 'https://admin.example.test',
               BETTER_AUTH_URL: 'https://api.example.test',
-              BETTER_AUTH_SECRET: 'prod-secret-at-least-32-characters-long',
+              BETTER_AUTH_SECRET: '0'.repeat(32),
             }).pipe(Layer.provide(harness.dbLayer)),
           ),
         ),

@@ -1,2 +1,4 @@
 # dd2fc03 中 Paraglide 生成的单行缓存包含翻译模块路径，触发了 86 条 generic-api-key 误报。
 dd2fc03ff5469bedceab199f65cf759036a778ed:apps/admin/project.inlang/cache/paraglide-js/ae1a563c68a42c6a.json:generic-api-key:1
+# a3ba3bd 中 session-store.test.ts 的测试占位密钥触发了 generic-api-key 误报。
+a3ba3bdc3ac059a67b330343b6fe04f7339be424:apps/api/src/infra/session-store.test.ts:generic-api-key:298
