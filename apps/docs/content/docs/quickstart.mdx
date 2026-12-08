@@ -8,7 +8,7 @@ icon: Rocket
 
 - **Node.js** `>= 26.0.0`。
 - **pnpm** `12.26.0`。可通过 `npm install --global pnpm@12.26.0` 安装。
-- **Docker**。确认 Docker 引擎已启动，Docker Compose 将启动 PostgreSQL 18、Valkey 8.1、MinIO 和 Hatchet Lite。
+- **Docker**（完整环境）。Docker Compose 将启动 PostgreSQL 18、Valkey 8.1、MinIO 和 Hatchet Lite；若只想免容器快速体验，可直接跳到下文[免 Docker 轻量启动](#轻量启动)。
 
 ## 五步启动
 
@@ -72,6 +72,25 @@ pnpm dev
 
 ## 轻量启动
 
+### 免 Docker 一键启动（`pnpm dev:lite`）
+
+没有 Docker 或不想先跑 `pnpm setup` 时，安装依赖后可直接运行：
+
+```bash
+pnpm dev:lite
+```
+
+该模式仅限开发态（`NODE_ENV=development`），无需预先准备 `.env`（若根目录已有 `.env`，其中的 AI Provider/Key 等有效配置会自动保留），并按以下方式装配本地基础设施：
+
+- **数据库**：持久化 PGlite（落盘在 `.cache/dev-lite/pglite/`），启动时自动跑通真实 `libs/db/migrations` 迁移链、创建非特权角色 `app_user`（`NOSUPERUSER NOBYPASSRLS`），空库首次启动自动写入演示种子；
+- **缓存、限流与后台任务**：复用进程内对称实现，SSE 广播、权限缓存与同进程异步任务均可直接体验；
+- **文件上传与下载**：使用本地磁盘对象存储（落盘在 `.cache/dev-lite/storage/`），配合开发态签名直传路由承接头像上传、资源管理和 Excel/CSV 导入导出；
+- **数据管理**：可通过 `pnpm dev:lite api` 单独启动后端，`pnpm dev:lite --reset` 清空 `.cache/dev-lite/` 重建数据，或通过 `VERLUMA_DEV_LITE_DIR` 指定独立数据目录。
+
+注意：`dev:lite` 为单进程嵌入式模式（不支持 `APP_ROLE=worker` 或外部 TCP 直连 `drizzle-kit push` / `psql`）。需要修改 Schema 推库、验证真实多连接并发锁或调试 Hatchet 控制台时，请使用上方 Docker 完整环境。
+
+### 精简 Docker / 外部基础设施
+
 只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。此模式只记录任务派发，适合查看页面和权限配置。
 
 已有 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储时，可先根据 `.env.example` 配好服务连接，再执行 `pnpm run setup --no-docker`。脚本仍会执行迁移、写入演示数据并初始化对象存储。请使用开发数据库。`--no-docker` 与 `--workflows` 不能同时使用。
@@ -80,8 +99,10 @@ pnpm dev
 
 | 命令 | 用途 |
 | --- | --- |
+| `pnpm dev:lite` | 免 Docker 启动 API 和管理台（PGlite + 本地存储） |
+| `pnpm dev:lite --reset` | 清空 `.cache/dev-lite/` 后重新启动轻量模式 |
 | `pnpm dev` | 打开开发菜单 |
-| `pnpm dev:all` | 同时启动 API 和管理台 |
+| `pnpm dev:all` | 同时启动 API 和管理台（连接 Docker/外部基础设施） |
 | `pnpm dev:api` | 单独启动 API |
 | `pnpm dev:admin` | 单独启动管理台 |
 | `pnpm doctor` | 检查环境配置与基础服务 |

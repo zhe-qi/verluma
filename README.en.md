@@ -17,7 +17,22 @@ Verluma is a full-stack TypeScript template for AI-assisted development, with a 
 
 ## Quick start
 
-Use Node.js `>=26`, pnpm `12.26.0`, and Docker. From the repository root, run:
+Use Node.js `>=26` and pnpm `12.26.0`.
+
+### Zero-Docker quick start
+
+No Docker or `.env` setup is required. From the repository root, run:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm dev:lite
+```
+
+`dev:lite` runs with persistent PGlite, in-memory cache/queue stubs, and local disk object storage under `.cache/dev-lite/`, automatically running migrations and seeding demo data. Open the [admin console](http://localhost:5173) and use the test account shortcut on the sign-in page. Run `pnpm dev:lite --reset` to wipe and recreate the local data.
+
+### Full local stack (Docker)
+
+When you need real PostgreSQL 18, Valkey, S3, and Hatchet workflows, start Docker and run:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -25,7 +40,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env`, starts local services, runs migrations, and seeds demo data. Open the [admin console](http://localhost:5173) and use the test account shortcut on the sign-in page. The API startup log includes the API reference URL. Run `pnpm doctor` to diagnose setup issues.
+Setup creates `.env`, starts local services, runs migrations, and seeds demo data. The API startup log includes the API reference URL. Run `pnpm doctor` to diagnose setup issues.
 
 <!-- template:start -->
 

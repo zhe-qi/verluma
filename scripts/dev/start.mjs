@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { on, once } from 'node:events'
+import { rm } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import process from 'node:process'
 import { emitKeypressEvents } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -62,7 +64,36 @@ async function selectTarget() {
 }
 
 async function start() {
-  const [mode = 'menu', ...args] = process.argv.slice(2)
+  const [rawMode = 'menu', ...rawArgs] = process.argv.slice(2)
+  let mode = rawMode
+  let args = rawArgs
+  let liteMode = false
+
+  if (rawMode === 'lite') {
+    liteMode = true
+    const cleaned = []
+    let reset = process.env.VERLUMA_DEV_LITE_RESET === '1'
+    let subTarget = 'all'
+    for (const arg of rawArgs) {
+      if (arg === '--reset') {
+        reset = true
+      } else if ((arg === 'api' || arg === 'all') && cleaned.length === 0 && subTarget === 'all') {
+        subTarget = arg
+      } else {
+        cleaned.push(arg)
+      }
+    }
+    mode = subTarget
+    args = cleaned
+    if (reset) {
+      const liteDir =
+        process.env.VERLUMA_DEV_LITE_DIR?.trim() ||
+        resolve(import.meta.dirname, '../../.cache/dev-lite')
+      await rm(liteDir, { recursive: true, force: true })
+      stdout.write(`[dev:lite] 已重置本地数据目录：${liteDir}\n`)
+    }
+  }
+
   const interactive = stdin.isTTY && stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
   const target =
     mode === 'menu' && interactive
@@ -75,10 +106,11 @@ async function start() {
     throw new Error(`未知的开发启动目标：${mode}`)
   }
 
+  const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
   // 用 Node 直接执行项目本地的 vp，避免在 Windows 上经过 .cmd 转发终端输入。
   const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
   const taskArgs = args[0] === '--' ? args.slice(1) : args
-  const run = (app, env = process.env) =>
+  const run = (app, env = baseEnv) =>
     spawn(
       process.execPath,
       [
@@ -96,16 +128,24 @@ async function start() {
     )
 
   if (target.name === 'all') {
-    return startTogether(run)
+    return startTogether(run, baseEnv)
   }
 
-  // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本。
+  // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本；收到 SIGTERM 时转发给子进程确保级联优雅停机。
+  const child = run(target.apps[0], baseEnv)
   const onInterrupt = () => {}
+  const onTerminate = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM')
+    }
+  }
   process.on('SIGINT', onInterrupt)
+  process.on('SIGTERM', onTerminate)
   try {
-    return await exitCode(run(target.apps[0]))
+    return await exitCode(child)
   } finally {
     process.off('SIGINT', onInterrupt)
+    process.off('SIGTERM', onTerminate)
   }
 }
 
@@ -114,10 +154,10 @@ async function exitCode(child) {
   return code ?? (signal === 'SIGINT' ? 130 : 1)
 }
 
-async function startTogether(run) {
+async function startTogether(run, baseEnv = process.env) {
   const session = randomUUID().replaceAll('-', '')
   const stopped = new AbortController()
-  const timeout = AbortSignal.timeout(30_000)
+  const timeout = AbortSignal.timeout(60_000)
   const children = []
   const exits = []
   const launch = (app, env) => {
@@ -141,7 +181,7 @@ async function startTogether(run) {
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
-    launch(api, { ...process.env, VERLUMA_DEV_SESSION: session })
+    launch(api, { ...baseEnv, VERLUMA_DEV_SESSION: session })
     try {
       await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
     } catch (error) {
@@ -153,7 +193,7 @@ async function startTogether(run) {
       }
       throw error
     }
-    launch(admin)
+    launch(admin, baseEnv)
     return await Promise.race(exits)
   } finally {
     stop('SIGTERM')

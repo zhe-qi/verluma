@@ -8,7 +8,7 @@ import { expect } from 'vitest'
 
 import { redisLayerStub } from '#testing/stubs/index'
 
-import { AI_QUOTA_SCRIPTS, acquireAiStream } from './ai-quota.ts'
+import { AI_QUOTA_SCRIPTS, acquireAiStream, createInMemoryAiQuotaContext } from './ai-quota.ts'
 import { RedisService, type RedisServiceShape } from './redis.layer.ts'
 
 const quotaKeyOf = (actor: string, now: number) =>
@@ -344,4 +344,33 @@ it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预
     yield* third.release()
     yield* second.release()
   }).pipe(Effect.provide(createQuotaTestRedisLayer({ failEvalOnSettle: true }))),
+)
+
+it.effect('dev:lite 显式注入进程内配额上下文时支持并发槽、在途预留与预算上限控制', () =>
+  Effect.gen(function* () {
+    const actor = randomUUID()
+    const stream1 = yield* acquireAiStream(actor, 60_000, 100, 60)
+    // 在途 60 + 新请求 60 > 100 触发限流
+    expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 60))).code).toBe('RATE_LIMITED')
+    const stream2 = yield* acquireAiStream(actor, 60_000, 100, 40)
+    // 超过双流槽上限触发限流
+    expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 0))).code).toBe('RATE_LIMITED')
+
+    expect(yield* stream1.reserveStep(0, 20, 30)).toBe(50)
+    yield* stream1.settleStep(0, 30)
+    // 重复结算同一步骤保持幂等
+    yield* stream1.settleStep(0, 30)
+    // 此时 used=30 + stream2 inflight=40 + 35 = 105 > 100 被拒
+    expect((yield* Effect.flip(stream1.reserveStep(1, 15, 20))).code).toBe('RATE_LIMITED')
+
+    yield* stream1.release()
+    yield* stream2.release()
+    // 释放槽位后余量 70 可重新开启新流
+    const stream3 = yield* acquireAiStream(actor, 60_000, 100, 70)
+    yield* stream3.release()
+  }).pipe(
+    Effect.provide(
+      Layer.merge(redisLayerStub(), Layer.succeedContext(createInMemoryAiQuotaContext())),
+    ),
+  ),
 )

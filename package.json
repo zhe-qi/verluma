@@ -15,6 +15,7 @@
     "dev:api": "node scripts/dev/start.mjs api",
     "dev:admin": "node scripts/dev/start.mjs admin",
     "dev:all": "node scripts/dev/start.mjs all",
+    "dev:lite": "node scripts/dev/start.mjs lite",
     "gen": "verluma-registry-gen",
     "gen:check": "verluma-registry-gen --check",
     "typecheck": "tsc --noEmit && pnpm --filter @verluma/admin typecheck",

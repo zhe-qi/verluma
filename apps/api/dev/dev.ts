@@ -14,6 +14,7 @@ import type * as captchaStubModule from '../src/testing/stubs/captcha.stub.ts'
 import type * as hatchetStubModule from '../src/testing/stubs/hatchet.stub.ts'
 import type * as devAppModule from './dev-app.ts'
 import { listenDevApi, localDevUrl } from './dev-listener.ts'
+import type * as liteInfraModule from './lite-infra.ts'
 
 const restart = 'restart'
 const stop = 'stop'
@@ -109,8 +110,8 @@ const serve = Effect.scoped(
           envDir: false,
           appType: 'custom',
           plugins: [verlumaRegistryPlugin({ rootDir: resolve(import.meta.dirname, '../../..') })],
-          // 数据库注释包的 CLI 通过文件路径加载模块，交给 Node 解析。
-          ssr: { external: ['@verluma/db-comments'] },
+          // 数据库注释包与 PGlite WASM 均依赖原生文件路径加载，交给 Node 解析。
+          ssr: { external: ['@verluma/db-comments', '@electric-sql/pglite'] },
           server: { middlewareMode: true, ws: false },
         }),
       ),
@@ -167,16 +168,26 @@ const serve = Effect.scoped(
       }
     })
 
-    const [{ runServer }, { parseEnv }, { createDevApp, watchDevApp }] = yield* Effect.all(
-      [
-        Effect.promise(() => runner.import<typeof serverModule>('/src/composition/server.ts')),
-        Effect.promise(() => runner.import<typeof envModule>('/src/infra/env.ts')),
-        Effect.promise(() => runner.import<typeof devAppModule>('/dev/dev-app.ts')),
-      ],
-      { concurrency: 3 },
-    )
+    const [{ runServer }, { parseEnv }, { createDevApp, watchDevApp }, liteInfra] =
+      yield* Effect.all(
+        [
+          Effect.promise(() => runner.import<typeof serverModule>('/src/composition/server.ts')),
+          Effect.promise(() => runner.import<typeof envModule>('/src/infra/env.ts')),
+          Effect.promise(() => runner.import<typeof devAppModule>('/dev/dev-app.ts')),
+          Effect.promise(() => runner.import<typeof liteInfraModule>('/dev/lite-infra.ts')),
+        ],
+        { concurrency: 4 },
+      )
     if (yield* Ref.get(stoppingRef)) {
       return
+    }
+
+    const liteEnabled = liteInfra.isLiteModeEnabled()
+    if (liteEnabled) {
+      yield* Effect.try({
+        try: () => liteInfra.applyLiteEnvDefaults(),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      })
     }
 
     let latestApp = createDevApp
@@ -222,24 +233,40 @@ const serve = Effect.scoped(
       }
     }
 
-    const [hatchetLayer, captchaLayer] = yield* Effect.all(
-      [
-        env.HATCHET_PROVIDER === 'stub'
-          ? Effect.promise(() =>
-              runner.import<typeof hatchetStubModule>('/src/testing/stubs/hatchet.stub.ts'),
-            ).pipe(Effect.map((m) => m.hatchetLayerStub()))
-          : Effect.succeed(undefined),
-        env.CAPTCHA_PROVIDER === 'stub'
-          ? Effect.promise(() =>
-              runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts'),
-            ).pipe(Effect.map((m) => m.captchaLayerStub()))
-          : Effect.succeed(undefined),
-      ],
-      { concurrency: 2 },
-    )
-    const devLayerOptions = {
-      ...(hatchetLayer ? { hatchetLayer } : {}),
-      ...(captchaLayer ? { captchaLayer } : {}),
+    const liteBundle = liteEnabled
+      ? yield* liteInfra.acquireLiteInfra({
+          getPublicUrl: () => process.env.APP_PUBLIC_URL ?? env.APP_PUBLIC_URL,
+          signingSecret: env.BETTER_AUTH_SECRET,
+        })
+      : undefined
+
+    const devLayerOptions = liteBundle
+      ? liteBundle.layerOptions
+      : yield* Effect.all(
+          [
+            env.HATCHET_PROVIDER === 'stub'
+              ? Effect.promise(() =>
+                  runner.import<typeof hatchetStubModule>('/src/testing/stubs/hatchet.stub.ts'),
+                ).pipe(Effect.map((m) => m.hatchetLayerStub()))
+              : Effect.succeed(undefined),
+            env.CAPTCHA_PROVIDER === 'stub'
+              ? Effect.promise(() =>
+                  runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts'),
+                ).pipe(Effect.map((m) => m.captchaLayerStub()))
+              : Effect.succeed(undefined),
+          ],
+          { concurrency: 2 },
+        ).pipe(
+          Effect.map(([hatchetLayer, captchaLayer]) => ({
+            ...(hatchetLayer ? { hatchetLayer } : {}),
+            ...(captchaLayer ? { captchaLayer } : {}),
+          })),
+        )
+
+    if (liteBundle) {
+      process.stdout.write(
+        `[dev:lite] 免 Docker 模式已就绪 | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ` | 已灌入演示种子（管理员 ${liteInfra.LITE_DEMO_ADMIN_USERNAME} / ${liteInfra.LITE_DEMO_ADMIN_PASSWORD}）` : ' | 已加载既有本地数据'}\n`,
+      )
     }
 
     yield* Effect.promise(() =>
@@ -248,7 +275,9 @@ const serve = Effect.scoped(
           Effect.runPromise(
             Effect.gen(function* () {
               const openApp = Effect.fnUntraced(function* (createApp: typeof createDevApp) {
-                const app = yield* Effect.promise(() => createApp(options))
+                const app = yield* Effect.promise(() =>
+                  createApp(options, liteBundle?.registerHttpRoutes),
+                )
                 let requests = 0
                 const drained = yield* Deferred.make<void>()
                 const route: RequestListener = (request, response) => {

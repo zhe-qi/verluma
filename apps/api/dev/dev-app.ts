@@ -16,20 +16,31 @@ interface HotData {
   restart?: () => void
 }
 
+export type DevAppCustomizer = (app: Awaited<ReturnType<typeof createHttpApp>>) => Promise<void>
+
 const createDevAppEffect = Effect.fn('createDevApp')(function* (
   options: Omit<CreateHttpAppOptions, 'routers'>,
+  customize?: DevAppCustomizer,
 ) {
   const app = yield* Effect.tryPromise(() =>
     createHttpApp({ ...options, routers: createAppRouters() }),
   )
+  if (customize) {
+    yield* Effect.tryPromise(() => customize(app)).pipe(
+      Effect.onError(() => Effect.tryPromise(() => app.close()).pipe(Effect.ignore)),
+    )
+  }
   yield* Effect.tryPromise(() => app.ready()).pipe(
     Effect.onError(() => Effect.tryPromise(() => app.close()).pipe(Effect.ignore)),
   )
   return app
 })
 
-export function createDevApp(options: Omit<CreateHttpAppOptions, 'routers'>) {
-  return Effect.runPromise(createDevAppEffect(options))
+export function createDevApp(
+  options: Omit<CreateHttpAppOptions, 'routers'>,
+  customize?: DevAppCustomizer,
+) {
+  return Effect.runPromise(createDevAppEffect(options, customize))
 }
 
 export function watchDevApp(update: (createApp: typeof createDevApp) => void, restart: () => void) {

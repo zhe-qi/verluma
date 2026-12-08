@@ -36,7 +36,7 @@
 
 | 依赖包                                | 允许导入边界                                                                               |
 | :------------------------------------ | :----------------------------------------------------------------------------------------- |
-| `@electric-sql/pglite`                | 仅测试基建与 `DbService` 适配器                                                            |
+| `@electric-sql/pglite`                | 仅测试基建、`apps/api/dev/` 轻量开发入口与 `DbService` 适配器                              |
 | `redlock-universal`                   | 仅 `apps/api/src/infra/redis.layer.ts`                                                     |
 | `oxlint-plugin-boundaries`            | 仅 `.oxlintrc.json`                                                                        |
 | `@0xdeafcafe/tslsp-mcp`               | 仅 `scripts/mcp/ts-lsp-mcp.mjs`                                                            |

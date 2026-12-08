@@ -18,6 +18,9 @@ function resolveSignalUrl(endpoint: string, signalPath: string): string {
   return `${endpoint.replace(/\/+$/, '')}/${signalPath}`
 }
 
+/** 无外发的空 OpenTelemetry Layer，供测试与无容器本地轻量开发态复用。 */
+export const otelLayerEmpty: Layer.Layer<Resource> = NodeSdk.layerEmpty
+
 /**
  * 构建生产态 OpenTelemetry SDK Layer：
  * - 真正消费 `env.OTEL_EXPORTER_OTLP_ENDPOINT` 与 `env.OTEL_SERVICE_NAME`，把 Effect 追踪与日志经 OTLP/HTTP 导出；
@@ -26,7 +29,7 @@ function resolveSignalUrl(endpoint: string, signalPath: string): string {
  */
 export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
   if (isTest(env)) {
-    return NodeSdk.layerEmpty
+    return otelLayerEmpty
   }
 
   const traceExporter = new OTLPTraceExporter({

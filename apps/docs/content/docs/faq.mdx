@@ -140,7 +140,7 @@ Ant Design 偏重且强绑定自身样式体系，AI 二次魔改成本高；Bas
 | Zod `4.6.7`                   | 全仓唯一校验库，覆盖 Effect Schema / Fastify JSON Schema / TypeBox                       |
 | 预发布线：`@orpc/*`           | `2.0.0-beta.54`，前后端必须经 `catalog:` 锁同一版本                                       |
 | 预发布线：Drizzle             | `drizzle-orm` / `drizzle-kit` 均为 `1.0.0-rc.6`，**严禁与 `0.45.x` 混用**                 |
-| `0.x` 单文件隔离              | `@electric-sql/pglite` 仅测试与 `DbService` 适配器；`redlock-universal` 仅 `redis.layer.ts`；`excelize-wasm` / `fflate` 仅 `infra/spreadsheet.ts`；`@fastify/sse` 仅 `http/` 适配层；`@cap.js/widget` 仅浏览器组件 |
+| `0.x` 单文件隔离              | `@electric-sql/pglite` 仅测试、`apps/api/dev/` 轻量开发入口与 `DbService` 适配器；`redlock-universal` 仅 `redis.layer.ts`；`excelize-wasm` / `fflate` 仅 `infra/spreadsheet.ts`；`@fastify/sse` 仅 `http/` 适配层；`@cap.js/widget` 仅浏览器组件 |
 | Feature 禁入                  | 业务切片 `features/**` 严禁直接导入上述 `0.x` 包，依赖必须经 `infra/` 端口转接             |
 
 精确版本以 `pnpm-workspace.yaml` 的 `catalog:` 与 `node_modules/` 实际导出为准。

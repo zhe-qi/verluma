@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 
-import { Effect, Layer } from 'effect'
+import type { Resource } from '@effect/opentelemetry/Resource'
+import { type Context, Effect, Layer } from 'effect'
 
 import { HealthRegistry, WideEventSink, type HealthRegistryShape } from '@verluma/runtime'
 
@@ -108,12 +109,20 @@ export interface CoreAppLayerOptions {
   readonly logDrainAdapters?: readonly LogDrainAdapter[]
   /** 优先使用自定义归档适配器。 */
   readonly logArchiveAdapter?: LogArchiveAdapter
+  /** 仅限本地开发或测试夹具显式注入的数据库替代 Layer（如 dev:lite 的 PGlite）；生产构建默认只装配真实 Postgres。 */
+  readonly dbLayer?: Layer.Layer<DbService, Error, HealthRegistry>
+  /** 仅限本地开发或测试夹具显式注入的 Redis 替代 Layer；生产构建默认只装配真实 Redis。 */
+  readonly redisLayer?: Layer.Layer<RedisService, Error, HealthRegistry>
+  /** 仅限本地开发或测试夹具显式注入的 OTel 替代 Layer；生产构建默认只装配真实 OTLP 导出器。 */
+  readonly otelLayer?: Layer.Layer<Resource, Error>
   /** 仅限本地开发或测试夹具显式注入的 Hatchet 替代 Layer；生产构建默认只装配真实适配器。 */
   readonly hatchetLayer?: Layer.Layer<HatchetService, Error>
   /** 仅限本地开发或测试夹具显式注入的 Captcha 替代 Layer；生产构建默认只装配真实适配器。 */
   readonly captchaLayer?: Layer.Layer<CaptchaService, Error>
   /** 仅限本地开发或测试夹具显式注入的 Storage 替代 Layer；生产构建默认只装配真实 S3 适配器。 */
   readonly storageLayer?: Layer.Layer<StorageService, Error>
+  /** 仅限本地开发或测试夹具注入的可选模块上下文引用（如 dev:lite 的进程内 AI 配额后端）。 */
+  readonly extraContext?: Context.Context<never>
 }
 
 /**
@@ -122,12 +131,28 @@ export interface CoreAppLayerOptions {
  * - 优雅停机时按依赖拓扑自动逆序释放资源。
  */
 export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
+  const hasDevOverrides =
+    options?.dbLayer !== undefined ||
+    options?.redisLayer !== undefined ||
+    options?.otelLayer !== undefined ||
+    options?.hatchetLayer !== undefined ||
+    options?.captchaLayer !== undefined ||
+    options?.storageLayer !== undefined ||
+    options?.extraContext !== undefined
+  if (isProduction(env) && hasDevOverrides) {
+    throw new Error('生产环境禁止注入开发或测试替代基础设施 Layer')
+  }
+
   const resolvedHealthLayer = options?.health
     ? Layer.succeed(HealthRegistry, options.health)
     : HealthRegistry.layer
   const envLayer = Layer.succeed(EnvService, EnvService.of(env))
-  const dbLayer = DbService.layerPostgres(env.DATABASE_URL).pipe(Layer.provide(resolvedHealthLayer))
-  const redisLayer = RedisService.layerLive(env.REDIS_URL).pipe(Layer.provide(resolvedHealthLayer))
+  const dbLayer = (options?.dbLayer ?? DbService.layerPostgres(env.DATABASE_URL)).pipe(
+    Layer.provide(resolvedHealthLayer),
+  )
+  const redisLayer = (options?.redisLayer ?? RedisService.layerLive(env.REDIS_URL)).pipe(
+    Layer.provide(resolvedHealthLayer),
+  )
   const wideEventSinkLayer = WideEventSink.layer({
     mode: isProduction(env) ? 'production' : 'development',
     ndjsonPath: isProduction(env) ? null : join(findWorkspaceRoot() ?? '.', '.logs/dev.ndjson'),
@@ -204,7 +229,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     Layer.provide(Layer.mergeAll(dbLayer, sseHubLayer)),
   )
 
-  const otelLayer = buildOtelLayer(env)
+  const otelLayer = options?.otelLayer ?? buildOtelLayer(env)
 
   const core = Layer.mergeAll(
     envLayer,
@@ -228,5 +253,8 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     sseHubLayer,
     otelLayer,
   )
-  return buildModuleLayers(env).pipe(Layer.provideMerge(core))
+  const resolvedCore = options?.extraContext
+    ? Layer.merge(core, Layer.succeedContext(options.extraContext))
+    : core
+  return buildModuleLayers(env).pipe(Layer.provideMerge(resolvedCore))
 }

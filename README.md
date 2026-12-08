@@ -17,7 +17,22 @@ Verluma 是为 AI 辅助开发设计的 TypeScript 全栈模板，内置 Fastify
 
 ## 快速开始
 
-准备 Node.js `>=26`、pnpm `12.26.0` 和 Docker。在仓库根目录运行：
+准备 Node.js `>=26` 和 pnpm `12.26.0`。
+
+### 免 Docker 快速体验
+
+无需 Docker 或提前配置 `.env`，在仓库根目录运行：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm dev:lite
+```
+
+`dev:lite` 会自动使用持久化 PGlite、内存缓存和本地磁盘对象存储（数据落盘在 `.cache/dev-lite/`），执行迁移并写入演示数据。打开[管理台](http://localhost:5173)，通过登录页的「快速填入测试账号」登录；如需清空本地数据重建，运行 `pnpm dev:lite --reset`。
+
+### 完整本地环境（Docker）
+
+需要真实 PostgreSQL 18、Valkey、S3 与 Hatchet 工作流时，准备 Docker 后运行：
 
 ```bash
 pnpm install --frozen-lockfile
@@ -25,7 +40,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。打开[管理台](http://localhost:5173)，通过登录页的「快速填入测试账号」登录。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm doctor`。
+初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm doctor`。
 
 <!-- template:start -->
 

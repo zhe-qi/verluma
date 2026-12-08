@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { Clock, Effect } from 'effect'
+import { Clock, Context, Effect } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
 
@@ -172,12 +172,189 @@ export interface AiQuotaHandle {
   readonly release: () => Effect.Effect<void, AppError>
 }
 
+interface AiQuotaBackendShape {
+  readonly acquire: (
+    userId: string,
+    timeoutMs: number,
+    budget: number,
+    estimatedTokens?: number,
+  ) => Effect.Effect<AiQuotaHandle, AppError>
+}
+
+/**
+ * 可选的 AI 配额后端覆盖点（默认 `undefined`）：
+ * - 生产态与常规测试不注入本引用，严格要求真实 Redis `rawClient`（fail-closed）；
+ * - 仅限无容器本地开发入口（`pnpm dev:lite`）显式注入进程内配额后端。
+ */
+const AiQuotaBackend = Context.Reference<AiQuotaBackendShape | undefined>(
+  '@verluma/api/AiQuotaBackend',
+  { defaultValue: () => undefined },
+)
+
+/**
+ * 创建与 Redis Lua 语义对齐的进程内 AI 配额后端，并以类型擦除的 `Context.Context<never>` 返回，
+ * 供 `dev:lite` 经 `CoreAppLayerOptions.extraContext` 注入（生产入口不调用）。
+ */
+export function createInMemoryAiQuotaContext(): Context.Context<never> {
+  const usedByDay = new Map<string, number>()
+  const inflightByDay = new Map<
+    string,
+    Map<string, { readonly tokens: number; readonly expiresAt: number }>
+  >()
+  const settledByDay = new Map<string, Set<string>>()
+  const activeByUser = new Map<string, Map<string, number>>()
+  const rateByUser = new Map<string, Map<string, number>>()
+
+  const pruneAndSumInflight = (inflightKey: string, now: number): number => {
+    const entries = inflightByDay.get(inflightKey)
+    if (!entries) {
+      return 0
+    }
+    let sum = 0
+    for (const [field, entry] of entries.entries()) {
+      if (entry.expiresAt <= now) {
+        entries.delete(field)
+      } else {
+        sum += entry.tokens
+      }
+    }
+    return sum
+  }
+
+  const backend: AiQuotaBackendShape = {
+    acquire: Effect.fnUntraced(function* (userId, timeoutMs, budget, estimatedTokens = 0) {
+      const now = yield* Clock.currentTimeMillis
+      const day = Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)
+      const dayKey = `${userId}:${day}`
+      const requestId = randomUUID()
+      const ttl = timeoutMs + 5_000
+      const safeBudget = sanitizeTokenCount(budget)
+      const precheckReserve = safeBudget > 0 ? sanitizeTokenCount(estimatedTokens) : 0
+
+      if (safeBudget > 0) {
+        const used = usedByDay.get(dayKey) ?? 0
+        const inflight = pruneAndSumInflight(dayKey, now)
+        if (used + inflight + precheckReserve > safeBudget) {
+          return yield* appError('RATE_LIMITED', { retryAfterSeconds: 86_400 })
+        }
+      }
+
+      const active = activeByUser.get(userId) ?? new Map<string, number>()
+      for (const [id, exp] of active.entries()) {
+        if (exp <= now) {
+          active.delete(id)
+        }
+      }
+      if (active.size >= 2) {
+        const earliest = Math.min(...active.values())
+        return yield* appError('RATE_LIMITED', {
+          retryAfterSeconds: Math.max(1, Math.ceil((earliest - now) / 1_000)),
+        })
+      }
+
+      const rate = rateByUser.get(userId) ?? new Map<string, number>()
+      for (const [id, ts] of rate.entries()) {
+        if (ts <= now - 60_000) {
+          rate.delete(id)
+        }
+      }
+      if (rate.size >= 20) {
+        const earliest = Math.min(...rate.values())
+        return yield* appError('RATE_LIMITED', {
+          retryAfterSeconds: Math.max(1, Math.ceil((earliest + 60_000 - now) / 1_000)),
+        })
+      }
+
+      active.set(requestId, now + ttl)
+      activeByUser.set(userId, active)
+      rate.set(requestId, now)
+      rateByUser.set(userId, rate)
+      if (safeBudget > 0 && precheckReserve > 0) {
+        const entries = inflightByDay.get(dayKey) ?? new Map()
+        entries.set(`${requestId}:precheck`, { tokens: precheckReserve, expiresAt: now + ttl })
+        inflightByDay.set(dayKey, entries)
+      }
+
+      return {
+        requestId,
+        reserveStep: (stepNumber, estimatedInputTokens, maxOutputTokens) =>
+          Effect.gen(function* () {
+            const stepId = `${requestId}:${stepNumber}`
+            const stepReserve =
+              safeBudget > 0
+                ? sanitizeTokenCount(estimatedInputTokens) + sanitizeTokenCount(maxOutputTokens)
+                : 0
+            const stepNow = yield* Clock.currentTimeMillis
+            const settled = settledByDay.get(dayKey)
+            if (settled?.has(stepId)) {
+              return stepReserve
+            }
+            const entries = inflightByDay.get(dayKey) ?? new Map()
+            if (entries.has(stepId)) {
+              return stepReserve
+            }
+            entries.delete(`${requestId}:precheck`)
+            if (safeBudget > 0) {
+              const used = usedByDay.get(dayKey) ?? 0
+              const inflight = pruneAndSumInflight(dayKey, stepNow)
+              if (used + inflight + stepReserve > safeBudget) {
+                return yield* appError('RATE_LIMITED', { retryAfterSeconds: 86_400 })
+              }
+              if (stepReserve > 0) {
+                entries.set(stepId, { tokens: stepReserve, expiresAt: stepNow + ttl })
+                inflightByDay.set(dayKey, entries)
+              }
+            }
+            return stepReserve
+          }),
+        settleStep: (stepNumber, actualTokens) =>
+          Effect.sync(() => {
+            const stepId = `${requestId}:${stepNumber}`
+            const settled = settledByDay.get(dayKey) ?? new Set<string>()
+            if (settled.has(stepId)) {
+              return
+            }
+            const entries = inflightByDay.get(dayKey)
+            entries?.delete(stepId)
+            entries?.delete(`${requestId}:precheck`)
+            const settledTokens = safeBudget > 0 ? sanitizeTokenCount(actualTokens) : 0
+            if (settledTokens > 0) {
+              usedByDay.set(dayKey, (usedByDay.get(dayKey) ?? 0) + settledTokens)
+            }
+            settled.add(stepId)
+            settledByDay.set(dayKey, settled)
+          }),
+        release: () =>
+          Effect.sync(() => {
+            activeByUser.get(userId)?.delete(requestId)
+            const entries = inflightByDay.get(dayKey)
+            if (!entries) {
+              return
+            }
+            const prefix = `${requestId}:`
+            for (const field of entries.keys()) {
+              if (field.startsWith(prefix)) {
+                entries.delete(field)
+              }
+            }
+          }),
+      }
+    }),
+  }
+
+  return Context.makeUnsafe(new Map([[AiQuotaBackend.key, backend]]))
+}
+
 export const acquireAiStream = Effect.fnUntraced(function* (
   userId: string,
   timeoutMs: number,
   budget: number,
   estimatedTokens = 0,
 ): Effect.fn.Return<AiQuotaHandle, AppError, RedisService> {
+  const override = yield* AiQuotaBackend
+  if (override !== undefined) {
+    return yield* override.acquire(userId, timeoutMs, budget, estimatedTokens)
+  }
   const redis = yield* RedisService
   const client = redis.rawClient
   if (!client) {
