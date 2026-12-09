@@ -2,6 +2,8 @@ export {
   RegistryValidationError,
   registryOutputPaths,
   syncRegistries,
+  templateOutputPaths,
+  templateSourcePaths,
   validatePlannedSlice,
 } from './generate.ts'
 export { verlumaRegistryPlugin } from './vite-plugin.ts'

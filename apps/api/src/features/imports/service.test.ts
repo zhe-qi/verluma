@@ -19,6 +19,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   auditLayerStub,
@@ -123,6 +124,11 @@ const moduleJobInput = {
   sourceEtag: 'fixture-etag',
   originalFilename: '用户.csv',
 }
+
+// 部门模块缺失时数据范围恒退化为 SELF_ONLY，涉及停用角色/部门范围的用例不可达。
+// 跳过会在 CI 报告中可见，删除测试文件会让其余用例的覆盖静默消失。
+const itWithDepartments = hasDepartmentScope ? it : it.skip
+const effectItWithDepartments = hasDepartmentScope ? effectIt.effect : effectIt.effect.skip
 
 describe('imports 服务失败路径与内容校验回归', () => {
   let harness: PgliteTestHarness
@@ -512,7 +518,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   })
 
-  it('合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入', async () => {
+  const BOM_AND_XLSX_CASE = '合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入'
+  itWithDepartments(BOM_AND_XLSX_CASE, async () => {
     const xlsxUsername = 'xlsx_service_ok'
     const xlsxBuffer = await buildStyledXlsx({
       sheetName: 'users',
@@ -556,7 +563,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
     expect(sse.events.filter((event) => event.event === 'import.completed').length).toBe(2)
   })
 
-  effectIt.effect('成功行在报告处理失败前已持久化，停用角色对应行不写入', () =>
+  const PERSISTED_BEFORE_FAILURE_CASE = '成功行在报告处理失败前已持久化，停用角色对应行不写入'
+  effectItWithDepartments(PERSISTED_BEFORE_FAILURE_CASE, () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -604,6 +612,9 @@ describe('imports 服务失败路径与内容校验回归', () => {
   )
 
   for (const deleteFails of [false, true]) {
+    if (!hasDepartmentScope) {
+      continue
+    }
     effectIt.effect(
       deleteFails ? '导入报告回写失败且彻底删除失败时入队' : '导入报告回写失败时彻底删除对象版本',
       () =>
@@ -667,7 +678,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   }
 
-  it('终态提交后 SSE 中断时不再补发失败站内信与 import.failed', async () => {
+  const SSE_INTERRUPTED_CASE = '终态提交后 SSE 中断时不再补发失败站内信与 import.failed'
+  itWithDepartments(SSE_INTERRUPTED_CASE, async () => {
     const { inbox, sse } = await runScenario({ failEvents: ['import.completed'] }, () =>
       Effect.gen(function* () {
         const { job } = yield* uploadAndCreateJob(

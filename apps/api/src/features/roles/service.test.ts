@@ -12,13 +12,13 @@ import { DbService } from '#infra/db.layer'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { loadRoleDepartmentIds } from '#shared/scope-strategy'
+import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
 import { type UpdateRoleInput } from '@verluma/contract'
 import { userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { scopeStrategyInstalled } from '../../composition/scope-mode.gen.ts'
 import { updateRoleRepo } from './repo.ts'
 import {
   assignRoleMembers,
@@ -172,7 +172,7 @@ describe('内置角色的授权配置保护（PGlite）', () => {
           customDepartmentIds: [SEED_IDS.deptRd],
           status: 'disabled',
         } satisfies Omit<UpdateRoleInput, 'id'>
-        if (!scopeStrategyInstalled) {
+        if (!hasDepartmentScope) {
           const rejected = yield* Effect.flip(updateRole({ id: role.id, ...patch }))
           assert.include(rejected, { code: 'UNPROCESSABLE_ENTITY', status: 422 })
           assert.deepStrictEqual(yield* getRoleById(role.id), role)

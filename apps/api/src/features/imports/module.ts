@@ -5,6 +5,11 @@ import { presignImportResourceDownload } from './service.ts'
 
 export const moduleManifest = {
   id: 'imports',
+  files: [
+    'apps/api/src/features/imports/**',
+    'libs/contract/src/domains/imports/**',
+    'libs/db/src/schema/imports*.ts',
+  ],
   deps: ['resources'],
   contributes: {
     resourceDownloaders: [

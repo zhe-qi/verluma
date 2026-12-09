@@ -17,7 +17,12 @@ import { basename, dirname, isAbsolute, matchesGlob, join, relative, resolve, se
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 
-import { excludedModules, exclusionPatterns } from './modules.mjs'
+import {
+  excludedModules,
+  exclusionPatterns,
+  guardExemptTables,
+  renderInitialGuards,
+} from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
 const rootFiles = new Set([
@@ -251,7 +256,10 @@ async function create() {
     // Drizzle 未表达 FORCE RLS 与 updated_at 触发器。仅给这份新工程的初始迁移追加原生 SQL。
     const migrations = join(stage, 'libs/db/migrations')
     const [initial] = await readdir(migrations)
-    const guards = await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8')
+    const guards = renderInitialGuards(
+      await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8'),
+      guardExemptTables(excluded),
+    )
     await appendFile(
       join(migrations, initial, 'migration.sql'),
       '\n--> statement-breakpoint\n' + guards,

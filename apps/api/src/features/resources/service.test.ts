@@ -24,6 +24,7 @@ import {
   type AuthenticatedUser,
 } from '#shared/request-context'
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   auditLayerStub,
@@ -85,6 +86,9 @@ const upload = (visibility: 'private' | 'public') =>
     visibility,
   }).pipe(Effect.provideService(CurrentActor, owner))
 
+// 部门模块缺失时数据范围恒退化为 SELF_ONLY，跨部门下载与部门主管确认两份用例不可达。
+const itEffectWithDepartments = hasDepartmentScope ? it.effect : it.effect.skip
+
 describe('资源服务访问与下载安全边界', () => {
   let harness: PgliteTestHarness
   let envLayer: ReturnType<typeof EnvService.layer>
@@ -136,7 +140,8 @@ describe('资源服务访问与下载安全边界', () => {
     }).pipe(Effect.provideService(CurrentActor, manager), Effect.provide(downloadServices())),
   )
 
-  it.effect('客户端能下载他人已确认的公开资源，两端均以附件和二进制 MIME 签名', () => {
+  const PUBLIC_DOWNLOAD_CASE = '客户端能下载他人已确认的公开资源，两端均以附件和二进制 MIME 签名'
+  itEffectWithDepartments(PUBLIC_DOWNLOAD_CASE, () => {
     const storageStub = storageLayerStub()
     return Effect.gen(function* () {
       const storage = yield* StorageService
@@ -180,7 +185,8 @@ describe('资源服务访问与下载安全边界', () => {
     )
   })
 
-  it.effect('管理端允许同部门主管按数据范围确认并下载私有资源', () =>
+  const DEPT_MANAGER_CONFIRM_CASE = '管理端允许同部门主管按数据范围确认并下载私有资源'
+  itEffectWithDepartments(DEPT_MANAGER_CONFIRM_CASE, () =>
     Effect.gen(function* () {
       const { resourceId: id } = yield* upload('private')
       const confirmed = yield* confirmResourceUpload({ id }, 'admin')

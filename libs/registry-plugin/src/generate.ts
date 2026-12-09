@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Dirent } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, matchesGlob, resolve } from 'node:path'
 
 import {
   genArrayFromRaw,
@@ -43,9 +43,62 @@ export const registryOutputPaths = [
   'libs/contract/src/permissions.gen.ts',
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
-  'apps/api/src/composition/scope-mode.gen.ts',
   ...moduleBindings.map(({ path }) => `${path}.gen.ts`),
 ] as const
+
+/** 仅模板仓库存在 `scripts/template/` 时生成的交付产物；派生工程不写这两个文件。 */
+export const templateOutputPaths = {
+  modules: 'scripts/template/modules.gen.mjs',
+  guards: 'scripts/template/initial-guards.gen.sql',
+} as const
+
+/** 模板仓库的生成输入：提交前必须与产物一同暂存，否则暂存区可以是「旧模板 + 新产物」。 */
+export const templateSourcePaths = {
+  guards: 'scripts/template/initial-guards.sql',
+} as const
+
+/**
+ * 模块命名空间约定（`{id}` 由模块 id 代入）：命中即代表文件归该模块私有。
+ * 双向断言依赖它把「哪些路径应该由模块声明」机械化，而不是再抄一份手写 glob。
+ */
+const moduleNamespaceConventions = [
+  'apps/api/src/features/{id}/**',
+  'libs/contract/src/domains/{id}/**',
+  'libs/db/src/schema/{id}*.ts',
+  'apps/api/src/features/*/{id}.ts',
+  'apps/api/src/shared/{id}-*.ts',
+  'apps/api/src/infra/{id}*.ts',
+  'apps/api/src/http/{id}-*.ts',
+  'apps/api/src/http/plugins/{id}.plugin*.ts',
+  'apps/admin/src/config/{id}.installed.ts',
+  'apps/admin/src/features/{id}/**',
+  'apps/admin/src/features/{id}-*/**',
+  'apps/admin/src/components/{id}-*/**',
+  'apps/admin/src/features/system/{id}/**',
+  'apps/admin/src/features/system/{id}-*/**',
+  'apps/admin/src/routes/_authenticated/*/{id}.tsx',
+  'apps/admin/e2e/{id}-*.spec.ts',
+  'scripts/{id}-eval*',
+] as const
+
+/** 交付文件集合只在这些源码根下取值，避免把构建产物与依赖目录纳入断言。 */
+const deliveryRoots = [
+  'apps/api/src',
+  'apps/admin/src',
+  'apps/admin/e2e',
+  'libs/contract/src',
+  'libs/db/src',
+  'scripts',
+] as const
+
+const skippedDirectories = new Set([
+  'node_modules',
+  'dist',
+  'coverage',
+  '.logs',
+  'test-results',
+  'playwright-report',
+])
 
 const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
@@ -677,11 +730,26 @@ function literalProperties(file: ts.SourceFile, object: ts.ObjectLiteralExpressi
   return result
 }
 
+/** 读取清单里的字符串数组字段；未声明时返回空数组，非字面量数组直接报错。 */
+function stringList(
+  props: ReadonlyMap<string, ts.Expression>,
+  key: string,
+  path: string,
+): readonly string[] | undefined {
+  const value = props.get(key)
+  const list = value && ts.skipOuterExpressions(value)
+  if (!list) {
+    return undefined
+  }
+  if (!ts.isArrayLiteralExpression(list) || !list.elements.every(ts.isStringLiteral)) {
+    throw new RegistryValidationError([`${path}：${key} 必须是字符串字面量数组。`])
+  }
+  return list.elements.flatMap((element) => (ts.isStringLiteral(element) ? [element.text] : []))
+}
+
 function parseManifest(file: ts.SourceFile, path: string, id: string) {
   const props = literalProperties(file, constantObject(file, 'moduleManifest'))
   const declaredId = props.get('id')
-  const dependencies = props.get('deps')
-  const list = dependencies && ts.skipOuterExpressions(dependencies)
   if (
     !declaredId ||
     !ts.isStringLiteral(declaredId) ||
@@ -690,9 +758,10 @@ function parseManifest(file: ts.SourceFile, path: string, id: string) {
   ) {
     throw new RegistryValidationError([`${path}：模块 id 必须与目录或插件名称「${id}」一致。`])
   }
-  if (list && (!ts.isArrayLiteralExpression(list) || !list.elements.every(ts.isStringLiteral))) {
-    throw new RegistryValidationError([`${path}：模块依赖必须是字符串字面量数组。`])
-  }
+  const deps = stringList(props, 'deps', path) ?? []
+  // `files` 是否存在即「该模块是否可裁剪」的判据；永久模块（如 mcp）不声明 `files`。
+  const files = stringList(props, 'files', path)
+  const guardExempt = stringList(props, 'guardExempt', path) ?? []
   // 策略在核心查询装载前同步选择，生成独立入口可避免核心导入完整插件图。
   const contributionValue = props.get('contributes')
   const contributions = contributionValue && ts.skipOuterExpressions(contributionValue)
@@ -701,12 +770,7 @@ function parseManifest(file: ts.SourceFile, path: string, id: string) {
   }
   const hasScopeStrategy =
     contributions && literalProperties(file, contributions).has('scopeStrategy')
-  return {
-    path,
-    id,
-    hasScopeStrategy,
-    deps: list ? list.elements.filter(ts.isStringLiteral).map((e) => e.text) : [],
-  }
+  return { path, id, hasScopeStrategy, deps, files, guardExempt }
 }
 
 function generateModules(
@@ -729,13 +793,15 @@ function generateModules(
   const provider = providers[0]
   const aliases = entries.map((e) => e.alias)
   return {
-    mode: renderFile([`export const scopeStrategyInstalled: boolean = ${Boolean(provider)}`]),
     scope: renderFile(
       [
         renderImport('#shared/module-manifest', ['moduleScopeStrategy']),
         ...(provider ? [renderImport(provider.source, ['moduleManifest'])] : []),
       ],
-      [`export const scopeStrategy = moduleScopeStrategy(${provider ? 'moduleManifest' : ''})`],
+      [
+        `export const scopeStrategy = moduleScopeStrategy(${provider ? 'moduleManifest' : ''})`,
+        `export const hasDepartmentScope: boolean = ${Boolean(provider)}`,
+      ],
     ),
     ids: new Set(active.map((m) => m.id)),
     content: renderFile(
@@ -788,6 +854,133 @@ function stringArray(items: string[], indent = '') {
   return items.length
     ? '[\n' + items.map((i) => indent + '  ' + i + ',').join('\n') + '\n' + indent + ']'
     : '[]'
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch (error) {
+    if (isMissing(error)) {
+      return false
+    }
+    throw error
+  }
+}
+
+const guardExemptMarker = '{{GUARD_EXEMPT_CLAUSE}}'
+const guardExemptHeader = '-- 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
+
+async function listDeliveryFiles(rootDir: string): Promise<readonly string[]> {
+  const files: string[] = []
+  async function visit(relative: string) {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(join(rootDir, relative), { withFileTypes: true })
+    } catch (error) {
+      if (isMissing(error)) {
+        return
+      }
+      throw error
+    }
+    await Promise.all(
+      entries.map(async (entry) => {
+        const child = `${relative}/${entry.name}`
+        if (entry.isDirectory()) {
+          if (!skippedDirectories.has(entry.name)) {
+            await visit(child)
+          }
+        } else if (entry.isFile()) {
+          files.push(child)
+        }
+      }),
+    )
+  }
+  await Promise.all(deliveryRoots.map((root) => visit(root)))
+  return files.sort(compareAscii)
+}
+
+/** glob 中第一个通配符前的字面量前缀，用于把候选文件缩到同一目录下再匹配。 */
+function literalPrefix(glob: string): string {
+  const index = glob.search(/[*?[{]/)
+  return index < 0 ? glob : glob.slice(0, index)
+}
+
+function matchesAnyFile(files: readonly string[], glob: string): boolean {
+  const prefix = literalPrefix(glob)
+  return files.some((file) => file.startsWith(prefix) && matchesGlob(file, glob))
+}
+
+/**
+ * 双向断言：声明的 glob 必须命中文件；命中命名空间约定的文件必须被声明；glob 不得跨模块重复。
+ * 只对声明了 `files` 的模块生效，插件型永久模块（如 mcp）不参与交付裁剪。
+ */
+function validateModuleDeliverables(
+  manifests: readonly ReturnType<typeof parseManifest>[],
+  repoFiles: readonly string[],
+  violations: string[],
+) {
+  const globOwners = new Map<string, string>()
+  for (const manifest of manifests) {
+    for (const glob of manifest.files ?? []) {
+      const owner = globOwners.get(glob)
+      if (owner !== undefined) {
+        violations.push(`${manifest.path}：文件 glob 与模块「${owner}」重复：${glob}`)
+      } else {
+        globOwners.set(glob, manifest.id)
+      }
+      if (!matchesAnyFile(repoFiles, glob)) {
+        violations.push(`${manifest.path}：文件 glob 未匹配任何文件：${glob}`)
+      }
+    }
+  }
+  for (const manifest of manifests) {
+    const candidates = repoFiles.filter((file) => file.includes(manifest.id))
+    for (const convention of moduleNamespaceConventions) {
+      const pattern = convention.replace('{id}', manifest.id)
+      for (const file of candidates) {
+        if (
+          matchesGlob(file, pattern) &&
+          !(manifest.files ?? []).some((glob) => matchesGlob(file, glob))
+        ) {
+          violations.push(`${manifest.path}：${file} 落在模块命名空间内但未在 files 中声明。`)
+        }
+      }
+    }
+  }
+}
+
+function renderModuleDeliverables(manifests: readonly ReturnType<typeof parseManifest>[]) {
+  const entries = manifests
+    .filter((manifest) => manifest.files !== undefined)
+    .sort((a, b) => compareAscii(a.id, b.id))
+  return renderFile([
+    'export const moduleDeliverables = {',
+    ...entries.flatMap((manifest) => [
+      // 模块 id 允许 kebab-case（`segmentPattern`），不引号化会写出无法解析的 `audit-hooks: {`。
+      `  '${manifest.id}': {`,
+      `    files: ${stringArray(
+        (manifest.files ?? []).map((glob) => `'${glob}'`),
+        '    ',
+      )},`,
+      `    guardExempt: ${stringArray(
+        manifest.guardExempt.map((table) => `'${table}'`),
+        '    ',
+      )},`,
+      '  },',
+    ]),
+    '}',
+  ])
+}
+
+/** 与 `scripts/template/modules.mjs` 的同名实现保持同一占位符；模板是唯一正文来源。 */
+function renderInitialGuards(template: string, exemptTables: readonly string[]): string {
+  const clause = exemptTables.length
+    ? `      AND table_name NOT IN (${[...new Set(exemptTables)]
+        .sort(compareAscii)
+        .map((table) => `'${table}'`)
+        .join(', ')})`
+    : ''
+  return `${guardExemptHeader}\n${template.replace(guardExemptMarker, clause)}`
 }
 
 function generatePermissions(
@@ -1004,6 +1197,34 @@ async function runSyncRegistries(options: {
   const manifests = moduleFiles.map(({ path, id }) =>
     parseManifest(declarations.get(path)!, path, id),
   )
+  const deliverableManifests = manifests.filter((manifest) => manifest.files !== undefined)
+  if (deliverableManifests.length > 0) {
+    validateModuleDeliverables(deliverableManifests, await listDeliveryFiles(rootDir), violations)
+  }
+  // 模板产物只服务模板仓库；派生工程没有 `scripts/template/`，不会写出这两个文件。
+  const templateOutputs: RegistryFile[] = []
+  if (await isDirectory(join(rootDir, 'scripts/template'))) {
+    const guardTemplate = await readText(join(rootDir, templateSourcePaths.guards))
+    if (guardTemplate === undefined) {
+      violations.push(`${templateSourcePaths.guards}：缺少守卫脚本模板。`)
+    } else if (!guardTemplate.includes(guardExemptMarker)) {
+      violations.push(`${templateSourcePaths.guards}：缺少 ${guardExemptMarker} 占位符。`)
+    } else {
+      templateOutputs.push(
+        { path: templateOutputPaths.modules, content: renderModuleDeliverables(manifests) },
+        {
+          path: templateOutputPaths.guards,
+          content: renderInitialGuards(
+            guardTemplate,
+            manifests.flatMap((manifest) => manifest.guardExempt),
+          ),
+        },
+      )
+    }
+  }
+  if (violations.length > 0) {
+    throw new RegistryValidationError(violations.sort(compareAscii))
+  }
   const installed = new Set([
     ...installedFeatures.map((f) => f.relPath.split('/').at(-1)!),
     ...manifests.map((m) => m.id),
@@ -1038,17 +1259,17 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[6], content: generatePermissions(activeDomains, declarations) },
     { path: registryOutputPaths[7], content: modules.content },
     { path: registryOutputPaths[8], content: modules.scope },
-    { path: registryOutputPaths[9], content: modules.mode },
     ...moduleBindings.map(({ module, path }) => ({
       path: `${path}.gen.ts`,
       content: renderFile([
         `export * from './${path.split('/').at(-1)}.${modules.ids.has(module) ? 'installed' : 'absent'}.ts'`,
       ]),
     })),
+    ...templateOutputs,
   ]
   const generated = await Promise.all(
     registries.map(async (entry, index) => {
-      if (index < 4) {
+      if (index < 4 || entry.path.endsWith('.sql')) {
         return entry
       }
       const output = await format(

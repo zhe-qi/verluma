@@ -4,3 +4,4 @@ import { moduleManifest } from '#features/departments/module'
 import { moduleScopeStrategy } from '#shared/module-manifest'
 
 export const scopeStrategy = moduleScopeStrategy(moduleManifest)
+export const hasDepartmentScope: boolean = true

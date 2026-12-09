@@ -3,7 +3,6 @@ import { P, match } from 'ts-pattern'
 import { type Permission } from '@verluma/authz/actions'
 import { type DataScopeType } from '@verluma/contract/enums'
 
-import { scopeStrategyInstalled } from '../composition/scope-mode.gen.ts'
 import { type AuthenticatedUser } from './request-context.ts'
 
 /**
@@ -53,13 +52,12 @@ export type DataScopePlan =
 /**
  * 解析主体的数据范围计划（纯函数，无 IO）。
  * `DEPT_ONLY` 缺少归属部门时退化为仅本人，与历史数据范围兜底行为逐条对齐。
+ *
+ * 未安装部门模块的工程不应构造出部门范围主体：`principal-loader` 用 `resolveBaseScope()`
+ * 把回源结果收窄为 ALL / SELF_ONLY，缓存命中则由 `isDataScopeReachable()` 拦下部门族范围，
+ * 角色写入侧也会拒绝部门范围。因此这里无需读取任何全局安装开关。
  */
 export function resolveDataScope(principal: DataScopePrincipal): DataScopePlan {
-  if (!scopeStrategyInstalled) {
-    return principal.isSuperAdmin || principal.dataScope === 'ALL'
-      ? { kind: 'ALL' }
-      : { kind: 'SELF', ownerId: principal.id }
-  }
   return match(principal)
     .with({ isSuperAdmin: true }, () => ({ kind: 'ALL' }) as const)
     .with({ dataScope: 'ALL' }, () => ({ kind: 'ALL' }) as const)
@@ -84,6 +82,28 @@ export function resolveDataScope(principal: DataScopePrincipal): DataScopePlan {
     .with({ dataScope: 'DEPT_ONLY' }, ({ id }) => ({ kind: 'SELF' as const, ownerId: id }))
     .with({ dataScope: 'SELF_ONLY' }, ({ id }) => ({ kind: 'SELF' as const, ownerId: id }))
     .exhaustive()
+}
+
+/** 未安装部门模块时，部门族范围不可达：它们只能由部门模块的范围策略产出。 */
+const DEPARTMENT_SCOPES: ReadonlySet<DataScopeType> = new Set([
+  'DEPT_ONLY',
+  'DEPT_AND_CHILDREN',
+  'CUSTOM',
+])
+
+/**
+ * 主体数据范围在当前安装结果下是否可达。
+ *
+ * 部门模块缺失时只有 ALL 与 SELF_ONLY 可由 `resolveBaseScope()` 派生，
+ * 其余部门族范围只可能来自安装过该模块的旧部署（例如版本化 Redis 主体缓存）。
+ * 这类主体必须按缓存未命中处理，由调用方回源 PostgreSQL 重新收窄，
+ * 否则会拿历史 `visibleDepartmentIds` 扩大行级可见范围。
+ */
+export function isDataScopeReachable(
+  dataScope: DataScopeType,
+  departmentScopeInstalled: boolean,
+): boolean {
+  return departmentScopeInstalled || !DEPARTMENT_SCOPES.has(dataScope)
 }
 
 /** 单行判定输入：只关心归属列，不依赖具体业务表的其它字段 */
