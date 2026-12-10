@@ -44,6 +44,7 @@ export const registryOutputPaths = [
   'libs/contract/src/permissions.gen.ts',
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
+  'apps/api/src/composition/scope-mode.gen.ts',
   ...moduleBindings.map(({ path }) => `${path}.gen.ts`),
 ] as const
 
@@ -775,15 +776,13 @@ function generateModules(
   const provider = providers[0]
   const aliases = entries.map((e) => e.alias)
   return {
+    mode: renderFile([`export const hasDepartmentScope: boolean = ${Boolean(provider)}`]),
     scope: renderFile(
       [
         renderImport('#shared/module-manifest', ['moduleScopeStrategy']),
         ...(provider ? [renderImport(provider.source, ['moduleManifest'])] : []),
       ],
-      [
-        `export const scopeStrategy = moduleScopeStrategy(${provider ? 'moduleManifest' : ''})`,
-        `export const hasDepartmentScope: boolean = ${Boolean(provider)}`,
-      ],
+      [`export const scopeStrategy = moduleScopeStrategy(${provider ? 'moduleManifest' : ''})`],
     ),
     ids: new Set(active.map((m) => m.id)),
     content: renderFile(
@@ -1235,6 +1234,7 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[6], content: generatePermissions(activeDomains, declarations) },
     { path: registryOutputPaths[7], content: modules.content },
     { path: registryOutputPaths[8], content: modules.scope },
+    { path: registryOutputPaths[9], content: modules.mode },
     ...moduleBindings.map(({ module, path }) => ({
       path: `${path}.gen.ts`,
       content: renderFile([
