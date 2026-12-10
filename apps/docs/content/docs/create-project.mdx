@@ -66,7 +66,7 @@ pnpm install
   <Folder name="scripts" defaultOpen>
     <Folder name="dev" />
     <Folder name="codegen" defaultOpen>
-      <File name="rename.mjs" />
+      <File name="rename.ts" />
     </Folder>
   </Folder>
   <Folder name=".agents" defaultOpen>
@@ -98,4 +98,4 @@ pnpm install
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry 导出端点。 |
 | `APP_PORT`、`APP_ROLE`、`LOG_LEVEL` | 可选覆盖监听端口、进程角色和日志级别。 |
 
-在 `apps/api/src/infra/env.ts` 可查看所有后端配置的校验规则和默认值。更新配置后，可以运行 `pnpm doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。
+在 `apps/api/src/infra/env.ts` 可查看所有后端配置的校验规则和默认值。更新配置后，可以运行 `pnpm run doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。

@@ -68,6 +68,6 @@ jobs:
         run: |
           docker build -t verluma-api:ci .
           docker run --rm --network none verluma-api:ci node --input-type=module -e "await import('./apps/api/dist/migrate.js'); await import('./apps/api/dist/server.js'); await import('./apps/api/dist/worker.js')"
-          node scripts/docker/smoke-api.mjs verluma-api:ci
+          node scripts/docker/smoke-api.ts verluma-api:ci
           docker build -f apps/admin/Dockerfile -t verluma-admin:ci .
           docker run --rm --network none verluma-admin:ci sh -ec 'nginx -t && test -s /usr/share/nginx/html/images/login-glass.webp && test -s /usr/share/nginx/html/third-party-notices.txt'

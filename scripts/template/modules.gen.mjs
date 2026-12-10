@@ -42,7 +42,7 @@ export const moduleDeliverables = {
       'apps/admin/src/config/exports.installed.ts',
       'apps/admin/src/features/system/exports/**',
       'apps/admin/src/routes/_authenticated/system/exports.tsx',
-      'scripts/dev/smoke-export.mjs',
+      'scripts/dev/smoke-export.ts',
     ],
     guardExempt: [],
   },

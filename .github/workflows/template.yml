@@ -55,4 +55,4 @@ jobs:
           DATABASE_MIGRATE_URL: ${{ env.VERLUMA_TEST_POSTGRES_URL }}
         run: pnpm --filter @verluma/db db:migrate
       - run: pnpm template:check
-      - run: node scripts/template/verify-matrix.mjs
+      - run: node scripts/template/verify-matrix.ts

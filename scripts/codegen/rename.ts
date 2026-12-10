@@ -2,6 +2,10 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import process from 'node:process'
 
+import { Effect } from 'effect'
+
+import { runScript, trySync } from '../effect-script.ts'
+
 const args = process.argv.slice(2)
 const dryRun = args.includes('--dry-run')
 const targetName = args.find((a) => !a.startsWith('-'))
@@ -50,7 +54,7 @@ const TEXT_EXTS = new Set([
 
 const PLUGIN_PLACEHOLDER = '__VERLUMA_OXLINT_PLUGIN_FILE__'
 
-function collectFiles(dir, acc = []) {
+function collectFiles(dir: string, acc: string[] = []) {
   for (const entry of readdirSync(dir)) {
     if (SKIP_DIRS.has(entry)) {
       continue
@@ -66,7 +70,7 @@ function collectFiles(dir, acc = []) {
     ) {
       if (
         entry !== 'pnpm-lock.yaml' &&
-        entry !== 'rename.mjs' &&
+        entry !== 'rename.ts' &&
         entry !== 'oxlint-verluma-plugin.mjs'
       ) {
         acc.push(full)
@@ -76,40 +80,44 @@ function collectFiles(dir, acc = []) {
   return acc
 }
 
-const files = collectFiles(resolve(process.cwd()))
-let changedCount = 0
+await runScript(
+  Effect.gen(function* () {
+    const files = yield* trySync(() => collectFiles(resolve(process.cwd())))
+    let changedCount = 0
 
-for (const file of files) {
-  const original = readFileSync(file, 'utf8')
-  const isSqlFile = extname(file) === '.sql'
-  let updated = original
-    // 保护自定义 oxlint 插件固定文件名不被破坏
-    .replaceAll('oxlint-verluma-plugin.mjs', PLUGIN_PLACEHOLDER)
-    .replaceAll('@verluma/', `@${targetName}/`)
-    .replaceAll('verluma_app', `${snakeName}_app`)
-    .replaceAll('verluma_mock', `${snakeName}_mock`)
-    .replaceAll('VERLUMA', upperSnakeName)
-    .replaceAll('Verluma', pascalName)
+    for (const file of files) {
+      const original = yield* trySync(() => readFileSync(file, 'utf8'))
+      const isSqlFile = extname(file) === '.sql'
+      let updated = original
+        // 保护自定义 oxlint 插件固定文件名不被破坏
+        .replaceAll('oxlint-verluma-plugin.mjs', PLUGIN_PLACEHOLDER)
+        .replaceAll('@verluma/', `@${targetName}/`)
+        .replaceAll('verluma_app', `${snakeName}_app`)
+        .replaceAll('verluma_mock', `${snakeName}_mock`)
+        .replaceAll('VERLUMA', upperSnakeName)
+        .replaceAll('Verluma', pascalName)
 
-  // SQL 文件中的数据库/角色标识符严禁含连字符，统一使用 snakeName
-  updated = isSqlFile
-    ? updated.replaceAll('verluma', snakeName)
-    : updated.replaceAll('verluma', targetName)
+      // SQL 文件中的数据库/角色标识符严禁含连字符，统一使用 snakeName
+      updated = isSqlFile
+        ? updated.replaceAll('verluma', snakeName)
+        : updated.replaceAll('verluma', targetName)
 
-  updated = updated.replaceAll(PLUGIN_PLACEHOLDER, 'oxlint-verluma-plugin.mjs')
+      updated = updated.replaceAll(PLUGIN_PLACEHOLDER, 'oxlint-verluma-plugin.mjs')
 
-  if (updated !== original) {
-    changedCount += 1
-    if (dryRun) {
-      console.log(`[dry-run] ${file}`)
-    } else {
-      writeFileSync(file, updated, 'utf8')
+      if (updated !== original) {
+        changedCount += 1
+        if (dryRun) {
+          console.log(`[dry-run] ${file}`)
+        } else {
+          yield* trySync(() => writeFileSync(file, updated, 'utf8'))
+        }
+      }
     }
-  }
-}
 
-console.log(
-  dryRun
-    ? `✓ [dry-run] 共扫描 ${files.length} 个文件，将更新 ${changedCount} 个文件。`
-    : `✓ 已将项目重命名为 ${targetName}（共更新 ${changedCount} 个文件），请随后执行 pnpm install 刷新 lockfile。`,
+    console.log(
+      dryRun
+        ? `✓ [dry-run] 共扫描 ${files.length} 个文件，将更新 ${changedCount} 个文件。`
+        : `✓ 已将项目重命名为 ${targetName}（共更新 ${changedCount} 个文件），请随后执行 pnpm install 刷新 lockfile。`,
+    )
+  }),
 )

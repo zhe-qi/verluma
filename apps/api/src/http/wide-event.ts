@@ -16,14 +16,24 @@ interface RequestWideEvent {
   readonly collector: WideEventCollector
   readonly emit: () => Promise<void> | undefined
   emitted: boolean
+  deferDisconnect: boolean
+  connectionTimedOut?: boolean
 }
 
 const requestEvents = new WeakMap<FastifyRequest, RequestWideEvent>()
 
+/** AI 流在断连后还会补写终态和用量，由流式收尾负责输出完整事件。 */
+export function deferWideEventOnDisconnect(request: FastifyRequest): void {
+  const event = requestEvents.get(request)
+  if (event) {
+    event.deferDisconnect = true
+  }
+}
+
 /** 流式请求可在断连后的收尾完成时主动刷出，和 onResponse 共用同一次输出。 */
 export function emitWideEventOnce(
   request: FastifyRequest,
-  statusCode: number,
+  statusCode?: number,
 ): Promise<void> | undefined {
   const event = requestEvents.get(request)
   if (!event || event.emitted) {
@@ -31,7 +41,9 @@ export function emitWideEventOnce(
   }
   // 在调用 sink 前占用输出机会，覆盖异步输出还未完成的情况。
   event.emitted = true
-  event.collector.set({ statusCode })
+  if (statusCode !== undefined) {
+    event.collector.set({ statusCode })
+  }
   return event.emit()
 }
 
@@ -70,6 +82,7 @@ function resolveTraceId(request: FastifyRequest): string {
 
 function attachRequestEvent(
   request: FastifyRequest,
+  reply: FastifyReply,
   traceId: string,
   ctx: Context.Context<never>,
   sink: WideEventSinkShape,
@@ -83,9 +96,10 @@ function attachRequestEvent(
     method: request.method,
     path: sanitizeRequestPath(request.url),
   })
-  requestEvents.set(request, {
+  const event: RequestWideEvent = {
     collector,
     emitted: false,
+    deferDisconnect: false,
     emit: () => {
       const payload = collector.finalize(
         clock.currentTimeMillisUnsafe(),
@@ -97,7 +111,39 @@ function attachRequestEvent(
       }
       return Effect.runPromiseWith(ctx)(sink.emit(payload))
     },
-  })
+  }
+  requestEvents.set(request, event)
+
+  const response = reply.raw
+  const reportFailure = (err: unknown) => {
+    request.log.error({ err }, '断连宽事件输出失败')
+  }
+  const onClose = () => {
+    if (response.writableFinished || event.emitted) {
+      return
+    }
+    if (!event.connectionTimedOut) {
+      collector.addField('clientAborted', true)
+    }
+    if (event.deferDisconnect) {
+      return
+    }
+    try {
+      // 未发送响应头时，raw.statusCode 仍可能是 Node 的默认 200。
+      const pending = emitWideEventOnce(
+        request,
+        response.headersSent ? response.statusCode : undefined,
+      )
+      void pending?.catch(reportFailure)
+    } catch (error) {
+      reportFailure(error)
+    }
+  }
+  if (response.destroyed) {
+    onClose()
+  } else {
+    response.once('close', onClose)
+  }
 }
 
 export interface WideEventHooks {
@@ -113,11 +159,16 @@ export interface WideEventHooks {
     reply: FastifyReply,
     done: HookHandlerDoneFunction,
   ) => void
+  readonly onTimeout: (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    done: HookHandlerDoneFunction,
+  ) => void
   readonly get: (request: FastifyRequest) => WideEventCollector | undefined
 }
 
 /**
- * 宽事件单一出口：关闭 Fastify 默认请求日志后，由这对钩子负责每请求的 trace 与结构化摘要。
+ * 宽事件单一出口：关闭 Fastify 默认请求日志后，统一记录每个请求的 trace 与结构化摘要。
  * - 用 `WeakMap` 而非 `request` 装饰器，避免把框架类型扩散到业务层；
  * - 优先复用启动时预解析的 `baseContext` 与其中的 `Clock.Clock` 同步读时间戳（0 Fiber / 0 Promise），
  *   完整兼容测试态 `TestClock` 替换；
@@ -154,7 +205,7 @@ export function createWideEventHooks(
       if (cachedContext) {
         const ctx = cachedContext
         runSyncHook(() => {
-          attachRequestEvent(request, traceId, ctx, sink)
+          attachRequestEvent(request, reply, traceId, ctx, sink)
           done()
         }, done)
         return
@@ -164,7 +215,7 @@ export function createWideEventHooks(
         resolveContextOnce.pipe(
           Effect.flatMap((ctx) =>
             Effect.sync(() => {
-              attachRequestEvent(request, traceId, ctx, sink)
+              attachRequestEvent(request, reply, traceId, ctx, sink)
             }),
           ),
         ),
@@ -184,6 +235,15 @@ export function createWideEventHooks(
         }
         done()
       }, done)
+    },
+
+    onTimeout: (request, _reply, done) => {
+      const event = requestEvents.get(request)
+      if (event) {
+        event.connectionTimedOut = true
+        event.collector.addField('connectionTimedOut', true)
+      }
+      done()
     },
 
     get: (request) => requestEvents.get(request)?.collector,

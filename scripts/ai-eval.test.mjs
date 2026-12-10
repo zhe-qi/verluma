@@ -16,9 +16,9 @@ import {
   evaluateTrace,
   loadEvalCases,
   parseJudgeResponse,
-} from './ai-eval.mjs'
+} from './ai-eval.ts'
 
-const script = fileURLToPath(new URL('./ai-eval.mjs', import.meta.url))
+const script = fileURLToPath(new URL('./ai-eval.ts', import.meta.url))
 const cases = await loadEvalCases()
 const getCase = (id) => cases.find((scenario) => scenario.id === id)
 const query = getCase('semantic-department')

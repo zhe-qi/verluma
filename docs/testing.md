@@ -43,10 +43,10 @@ pnpm mutation -- --dry-run
 pnpm mutation:all
 ```
 
-- 目标配置：`stryker.config.mjs`（`apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts`、`libs/contract/src/core/**/*.ts`）；增量筛选正则在 `scripts/codegen/mutation.mjs` 的 `MUTABLE_PATTERNS`，新增目标两处同步改。
+- 目标配置：`stryker.config.mjs`（`apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts`、`libs/contract/src/core/**/*.ts`）；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标两处同步改。
 - **TS 7 绕过勿删**：`stryker.config.mjs` 将 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json` 以跳过 TS 7 移除的 `parseConfigFileTextToJson`。
 - 报告：`reports/mutation.json`（机读）/ `reports/mutation.html` / `reports/stryker-incremental.json`。优先消灭 **Survived**；等价变异在测试或 `logic.ts` 局部说明，禁全局关规则。
 
 ## 本地导出 Smoke（完整预设）
 
-`pnpm run setup --workflows` 并启动 API + Worker，设 `SMOKE_ADMIN_PASSWORD`（可选 `SMOKE_ADMIN_USERNAME`，默认 `admin`），运行 `node --env-file=.env scripts/dev/smoke-export.mjs` 验证导出终态、资源 ID、UTF-8 BOM 与 CSV 表头。
+`pnpm run setup --workflows` 并启动 API + Worker，设 `SMOKE_ADMIN_PASSWORD`（可选 `SMOKE_ADMIN_USERNAME`，默认 `admin`），运行 `node --env-file=.env scripts/dev/smoke-export.ts` 验证导出终态、资源 ID、UTF-8 BOM 与 CSV 表头。

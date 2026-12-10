@@ -13,7 +13,7 @@ let workspace
 function create(...args) {
   return execFileSync(
     process.execPath,
-    [join(import.meta.dirname, 'create.mjs'), 'create', ...args],
+    [join(import.meta.dirname, 'create.ts'), 'create', ...args],
     { encoding: 'utf8' },
   )
 }
@@ -71,7 +71,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生
   }
   // 使用派生工程自己的锁文件、依赖和工作目录。
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
-  expect(existsSync(join(cwd, 'scripts/dev/start.mjs'))).toBe(true)
+  expect(existsSync(join(cwd, 'scripts/dev/start.ts'))).toBe(true)
   const devPlan = JSON.parse(
     execSync(
       'pnpm exec vp run --parallel --no-cache --fail-if-no-match --filter=@verluma/api --filter=@verluma/admin --dry-run --json dev',

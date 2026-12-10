@@ -40,7 +40,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm doctor`。
+初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm run doctor`。
 
 <!-- template:start -->
 

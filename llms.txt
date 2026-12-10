@@ -21,7 +21,7 @@
 - `apps/api`: Fastify 5 + Effect v4 FCIS vertical slices (`logic`/`service`/`repo`/`router`) + Better Auth + Hatchet v1.
 - `apps/admin`: React 19 + Vite 8 + Base UI + TanStack Router/Query/Table + Playwright Smoke E2E.
 - `scripts/mcp/ts-lsp-mcp.mjs`: Local stdio MCP exposing TypeScript 7 symbol/reference/diagnostics/rename (`.mcp.json`).
-- `scripts/codegen/ast-codemod.mjs`: Safe ast-grep wrapper for AST search/rewrite, preview by default (`pnpm codemod`).
+- `scripts/codegen/ast-codemod.ts`: Safe ast-grep wrapper for AST search/rewrite, preview by default (`pnpm codemod`).
 
 ## Notes
 - Large upstream skills under `.agents/skills/` (`fastify`, `vitest`, `node`) should be read selectively on demand rather than loaded in full.

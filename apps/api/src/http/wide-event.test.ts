@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 import Fastify from 'fastify'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { type WideEventPayload } from '@verluma/runtime'
 
@@ -51,7 +51,54 @@ it.each(['同步', '异步'])('%s日志只刷出一次，onResponse 跳过提前
     await normalResponse.promise
     expect(events).toHaveLength(2)
     expect(events[1]).toMatchObject({ statusCode: 201, path: '/normal' })
+    expect(events[1]?.fields).not.toHaveProperty('clientAborted')
   } finally {
     await app.close()
   }
+})
+
+it.each(['客户端取消', '服务端连接超时'])('%s在响应头发送前只记录一次', async (cause) => {
+  const timedOut = cause === '服务端连接超时'
+  const app = Fastify({ connectionTimeout: timedOut ? 250 : 0 })
+  const events: WideEventPayload[] = []
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const controller = new AbortController()
+  const hooks = createWideEventHooks({
+    emit: (event) => Effect.sync(() => void events.push(event)),
+  })
+  app.addHook('onRequest', hooks.onRequest)
+  app.addHook('onResponse', hooks.onResponse)
+  app.addHook('onTimeout', hooks.onTimeout)
+  app.get('/pending', async () => {
+    entered.resolve()
+    await release.promise
+    return { ok: true }
+  })
+
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+    const result = fetch(`${origin}/pending`, { signal: controller.signal }).catch(
+      (error: unknown) => error,
+    )
+    await entered.promise
+    if (!timedOut) {
+      controller.abort()
+    }
+    expect(await result).toMatchObject({ name: timedOut ? 'TypeError' : 'AbortError' })
+    await vi.waitFor(() => expect(events).toHaveLength(1))
+    expect(events[0]).toMatchObject({
+      path: '/pending',
+      durationMs: expect.any(Number),
+      fields: timedOut ? { connectionTimedOut: true } : { clientAborted: true },
+    })
+    expect(events[0]?.fields).not.toHaveProperty(timedOut ? 'clientAborted' : 'connectionTimedOut')
+    expect(events[0]).not.toHaveProperty('statusCode')
+    expect(events[0]).not.toHaveProperty('errorTag')
+  } finally {
+    controller.abort()
+    release.resolve()
+    await app.close()
+  }
+  expect(events).toHaveLength(1)
 })

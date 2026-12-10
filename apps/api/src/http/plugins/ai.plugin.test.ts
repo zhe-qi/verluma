@@ -1456,6 +1456,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           const matching = events.filter((event) => event.traceId === traceId)
           expect(matching).toHaveLength(1)
           expect(matching[0]?.fields).toMatchObject({
+            clientAborted: true,
             aiFinishReason: 'aborted',
             aiStop: { steps: 1, aborted: true },
             aiSteps: [{ outcome: 'aborted' }],

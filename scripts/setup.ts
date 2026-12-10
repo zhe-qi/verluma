@@ -6,6 +6,10 @@ import { resolve } from 'node:path'
 import process from 'node:process'
 import { parseEnv } from 'node:util'
 
+import { Effect } from 'effect'
+
+import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
+
 const rootDir = process.cwd()
 const envPath = resolve(rootDir, '.env')
 const envExamplePath = resolve(rootDir, '.env.example')
@@ -13,7 +17,7 @@ const skipDocker = process.argv.includes('--no-docker')
 const workflows = process.argv.includes('--workflows')
 const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url))
 
-async function ensureS3Bucket(env) {
+async function ensureS3Bucket(env: NodeJS.ProcessEnv) {
   const endpoint = env.S3_ENDPOINT
   const bucket = env.S3_BUCKET
   const accessKeyId = env.S3_ACCESS_KEY_ID
@@ -71,26 +75,26 @@ async function ensureS3Bucket(env) {
   }
 }
 
-async function main() {
+const main = Effect.gen(function* () {
   if (workflows && skipDocker) {
-    throw new Error('--workflows 需要启动本地 Docker 引擎')
+    return yield* Effect.fail(new Error('--workflows 需要启动本地 Docker 引擎'))
   }
   console.log('==> [1/4] 检查并生成 .env 配置文件...')
   const existing = existsSync(envPath)
-  const content = readFileSync(existing ? envPath : envExamplePath, 'utf8')
+  const content = yield* trySync(() => readFileSync(existing ? envPath : envExamplePath, 'utf8'))
   const generated = existing
     ? content
     : content.replace(
         /^BETTER_AUTH_SECRET=.*$/m,
         () => 'BETTER_AUTH_SECRET=' + randomBytes(32).toString('hex'),
       )
-  const fileEnv = parseEnv(generated)
+  const fileEnv = yield* trySync(() => parseEnv(generated))
   const mode = process.env.NODE_ENV ?? fileEnv.NODE_ENV ?? 'development'
   if (fileEnv.NODE_ENV === 'production' || !['development', 'test'].includes(mode)) {
-    throw new Error('setup 仅用于开发和测试库。生产部署请单独运行迁移入口。')
+    return yield* Effect.fail(new Error('setup 仅用于开发和测试库。生产部署请单独运行迁移入口。'))
   }
   if (!existing) {
-    writeFileSync(envPath, generated, { flag: 'wx', mode: 0o600 })
+    yield* trySync(() => writeFileSync(envPath, generated, { flag: 'wx', mode: 0o600 }))
     console.log('✓ 已从 .env.example 生成 .env')
   } else {
     console.log('✓ 已存在 .env，跳过复制')
@@ -104,36 +108,44 @@ async function main() {
       services.push('hatchet-lite')
     }
     console.log(`==> [2/4] 启动本地 Docker 服务（${services.join(' / ')}）...`)
-    const res = spawnSync('docker', ['compose', 'up', '-d', '--wait', ...services], {
-      cwd: rootDir,
-      stdio: 'inherit',
-    })
+    const res = yield* Effect.sync(() =>
+      spawnSync('docker', ['compose', 'up', '-d', '--wait', ...services], {
+        cwd: rootDir,
+        stdio: 'inherit',
+      }),
+    )
     if (res.status !== 0) {
-      throw new Error(
-        'Docker Compose 启动失败，请确认 Docker Desktop / Daemon 已运行（或使用 --no-docker 跳过）',
+      return yield* Effect.fail(
+        new Error(
+          'Docker Compose 启动失败，请确认 Docker Desktop / Daemon 已运行（或使用 --no-docker 跳过）',
+        ),
       )
     }
     if (workflows && !mergedEnv.HATCHET_CLIENT_TOKEN) {
-      const result = spawnSync(
-        'docker',
-        [
-          'compose',
-          'exec',
-          '-T',
-          'hatchet-lite',
-          '/hatchet-admin',
-          'token',
-          'create',
-          '--config',
-          '/config',
-          '--name',
-          'verluma-local',
-        ],
-        { cwd: rootDir, encoding: 'utf8' },
+      const result = yield* Effect.sync(() =>
+        spawnSync(
+          'docker',
+          [
+            'compose',
+            'exec',
+            '-T',
+            'hatchet-lite',
+            '/hatchet-admin',
+            'token',
+            'create',
+            '--config',
+            '/config',
+            '--name',
+            'verluma-local',
+          ],
+          { cwd: rootDir, encoding: 'utf8' },
+        ),
       )
       const token = result.status === 0 ? result.stdout.trim() : ''
       if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
-        throw new Error('本地 Hatchet 未能签发 Worker 令牌，请检查 hatchet-lite 容器日志')
+        return yield* Effect.fail(
+          new Error('本地 Hatchet 未能签发 Worker 令牌，请检查 hatchet-lite 容器日志'),
+        )
       }
       const settings = {
         HATCHET_PROVIDER: 'real',
@@ -141,18 +153,20 @@ async function main() {
         HATCHET_CLIENT_TLS_STRATEGY: 'none',
         HATCHET_DASHBOARD_URL: 'http://localhost:8888',
       }
-      let localEnv = readFileSync(envPath, 'utf8')
+      let localEnv = yield* trySync(() => readFileSync(envPath, 'utf8'))
       for (const [key, value] of Object.entries(settings)) {
         const line = new RegExp(`^${key}=.*$`, 'm')
         localEnv = line.test(localEnv)
           ? localEnv.replace(line, () => `${key}=${value}`)
           : `${localEnv.trimEnd()}\n${key}=${value}\n`
       }
-      writeFileSync(envPath, localEnv)
+      yield* trySync(() => writeFileSync(envPath, localEnv))
       console.log('✓ 已将本地 Hatchet 连接配置写入 .env')
     } else if (workflows && mergedEnv.HATCHET_PROVIDER !== 'real') {
-      throw new Error(
-        '已配置 Hatchet 令牌，请在 .env 将 HATCHET_PROVIDER 设为 real 并核对该令牌的引擎地址',
+      return yield* Effect.fail(
+        new Error(
+          '已配置 Hatchet 令牌，请在 .env 将 HATCHET_PROVIDER 设为 real 并核对该令牌的引擎地址',
+        ),
       )
     }
   } else {
@@ -160,22 +174,29 @@ async function main() {
   }
 
   console.log('==> [3/4] 执行数据库迁移与中文演示种子初始化...')
-  execSync('pnpm --filter @verluma/db db:migrate', {
-    cwd: rootDir,
-    env: mergedEnv,
-    stdio: 'inherit',
-  })
-  execSync('pnpm --filter @verluma/db db:seed', { cwd: rootDir, env: mergedEnv, stdio: 'inherit' })
+  yield* trySync(() =>
+    execSync('pnpm --filter @verluma/db db:migrate', {
+      cwd: rootDir,
+      env: mergedEnv,
+      stdio: 'inherit',
+    }),
+  )
+  yield* trySync(() =>
+    execSync('pnpm --filter @verluma/db db:seed', {
+      cwd: rootDir,
+      env: mergedEnv,
+      stdio: 'inherit',
+    }),
+  )
 
   console.log('==> [4/4] 检查并创建 S3/MinIO 私有桶与直传 CORS...')
-  await ensureS3Bucket(mergedEnv)
+  yield* tryAsync(() => ensureS3Bucket(mergedEnv))
 
   console.log(
     '\n✓ 初始化完成！可运行 `pnpm --filter @verluma/api dev` 与 `pnpm --filter @verluma/admin dev` 启动前后端。',
   )
-}
+})
 
-main().catch((error) => {
-  console.error(`\n✗ setup 失败：${error instanceof Error ? error.message : String(error)}`)
-  process.exitCode = 1
+await runScript(main, (error) => {
+  console.error(`\n✗ setup 失败：${errorMessage(error)}`)
 })

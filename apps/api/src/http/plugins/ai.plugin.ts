@@ -72,7 +72,7 @@ import {
 } from '../ai-tools.ts'
 import { toWebHeaders } from '../context.ts'
 import { getReplyTraceId, normalizeOrigin, sendHttpError } from '../utils.ts'
-import { emitWideEventOnce } from '../wide-event.ts'
+import { deferWideEventOnDisconnect, emitWideEventOnce } from '../wide-event.ts'
 import { isCookieCsrfAllowed } from './rpc.plugin.ts'
 
 interface AiPluginOptions {
@@ -206,6 +206,7 @@ interface StreamLifecycle {
   env: AiEnv
   wide: WideEventCollector | undefined
   disconnected: AbortSignal
+  deferDisconnectEvent: () => void
   emitDisconnected: () => Promise<void> | undefined
   onStreamDone?: () => void
 }
@@ -806,6 +807,7 @@ function streamTurn(
     writer.write({ type: 'finish' })
   }
 
+  lifecycle.deferDisconnectEvent()
   return createUIMessageStream({
     onError: (error) => {
       recordBoundary(wide, error, 'provider')
@@ -1062,7 +1064,9 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       env,
       wide,
       disconnected: disconnected.signal,
-      emitDisconnected: () => emitWideEventOnce(request, reply.statusCode),
+      deferDisconnectEvent: () => deferWideEventOnDisconnect(request),
+      emitDisconnected: () =>
+        emitWideEventOnce(request, reply.raw.headersSent ? reply.raw.statusCode : undefined),
       onStreamDone: unsubscribeSession,
     }
     let stream: ReturnType<typeof streamTurn>

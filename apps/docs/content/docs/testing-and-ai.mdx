@@ -29,7 +29,7 @@ pnpm mutation:all                                    # 全量变异
 
 - 属性测试命名为 `*.property.test.ts`，与源码同目录，**仅测纯函数**（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
 - 断言写不变量（往返一致、幂等、与 `*_TRANSITIONS` 表逐对一致），**禁止复制被测实现**来当断言。
-- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.mjs` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
+- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
 - `stryker.config.mjs` 故意把 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json`，用于绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，**这行不能删**。
 - 报告查看 `reports/mutation.html`；优先消灭 **Survived**，等价变异只在测试或 `logic.ts` 局部说明，禁止全局关规则。
 

@@ -40,7 +40,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env`, starts local services, runs migrations, and seeds demo data. The API startup log includes the API reference URL. Run `pnpm doctor` to diagnose setup issues.
+Setup creates `.env`, starts local services, runs migrations, and seeds demo data. The API startup log includes the API reference URL. Run `pnpm run doctor` to diagnose setup issues.
 
 <!-- template:start -->
 

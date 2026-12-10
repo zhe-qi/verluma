@@ -48,7 +48,7 @@ pnpm run setup --workflows
 ### 运行环境体检（可选）
 
 ```bash
-pnpm doctor
+pnpm run doctor
 ```
 
 体检按后端启动规则校验配置，检查基础服务连通性和运行账号的数据库权限。遇到启动错误时，可以先看体检输出。
@@ -105,7 +105,7 @@ pnpm dev:lite
 | `pnpm dev:all` | 同时启动 API 和管理台（连接 Docker/外部基础设施） |
 | `pnpm dev:api` | 单独启动 API |
 | `pnpm dev:admin` | 单独启动管理台 |
-| `pnpm doctor` | 检查环境配置与基础服务 |
+| `pnpm run doctor` | 检查环境配置与基础服务 |
 | `pnpm gen` | 重新生成契约、路由、任务和 AI 能力注册表 |
 | `pnpm test` | 运行仓库测试 |
 | `pnpm check` | 运行生成物、类型、Lint、格式、测试和未使用代码检查 |

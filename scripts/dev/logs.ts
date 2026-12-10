@@ -16,7 +16,10 @@ import { basename, dirname } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 
-import { formatDevWideEvent } from '../../libs/runtime/src/wide-event.ts'
+import { Effect } from 'effect'
+
+import { formatDevWideEvent, type WideEventPayload } from '../../libs/runtime/src/wide-event.ts'
+import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 
 const { values } = parseArgs({
   args: process.argv.slice(2),
@@ -80,7 +83,7 @@ if (values.summary && values.follow) {
   process.exit(1)
 }
 
-function parseNonNegativeNumber(raw, label) {
+function parseNonNegativeNumber(raw: string | undefined, label: string) {
   if (raw === undefined) {
     return undefined
   }
@@ -92,7 +95,7 @@ function parseNonNegativeNumber(raw, label) {
   return parsed
 }
 
-function parseLimit(raw) {
+function parseLimit(raw: string | undefined) {
   if (raw === 'all') {
     return Number.POSITIVE_INFINITY
   }
@@ -104,7 +107,7 @@ function parseLimit(raw) {
   return parsed
 }
 
-function parseStatusSpec(raw) {
+function parseStatusSpec(raw: string | undefined) {
   if (!raw) {
     return null
   }
@@ -118,7 +121,7 @@ function parseStatusSpec(raw) {
   return parts
 }
 
-function parseSince(raw) {
+function parseSince(raw: string | undefined) {
   if (!raw) {
     return null
   }
@@ -144,10 +147,18 @@ const minTx = parseNonNegativeNumber(values['min-tx'], '--min-tx')
 const minDuration = parseNonNegativeNumber(values['min-duration'], '--min-duration')
 const color = !values['no-color'] && Boolean(process.stdout.isTTY)
 
-function isWideEvent(value) {
+type LoggedWideEvent = Omit<WideEventPayload, 'fields'> & Partial<Pick<WideEventPayload, 'fields'>>
+
+function isWideEvent(value: unknown): value is LoggedWideEvent {
   return (
     value !== null &&
     typeof value === 'object' &&
+    'traceId' in value &&
+    'timestamp' in value &&
+    'durationMs' in value &&
+    'dbQueries' in value &&
+    'txDurationMs' in value &&
+    'warnings' in value &&
     typeof value.traceId === 'string' &&
     typeof value.timestamp === 'string' &&
     typeof value.durationMs === 'number' &&
@@ -157,7 +168,7 @@ function isWideEvent(value) {
   )
 }
 
-function parseNdjson(content, { dropIncompleteTail = false } = {}) {
+function parseNdjson(content: string, { dropIncompleteTail = false } = {}) {
   const lines = content.split('\n')
   // 末尾换行产生的空串应丢弃；若文件末尾没有换行符，最后一条可能是完整日志，
   // 仅在 --follow 增量读取时才丢弃这个可能是半行的尾行，避免丢失有效事件。
@@ -186,7 +197,7 @@ function parseNdjson(content, { dropIncompleteTail = false } = {}) {
   return { events, malformed, completeLineCount: completeLines.length }
 }
 
-function matchesStatus(event, spec) {
+function matchesStatus(event: LoggedWideEvent, spec: string[] | null) {
   if (!spec) {
     return true
   }
@@ -201,7 +212,7 @@ function matchesStatus(event, spec) {
   )
 }
 
-function matchesEvent(event) {
+function matchesEvent(event: LoggedWideEvent) {
   if (values.trace && !event.traceId.startsWith(values.trace)) {
     return false
   }
@@ -254,19 +265,20 @@ function matchesEvent(event) {
   return true
 }
 
-function formatEvent(event) {
+function formatEvent(event: LoggedWideEvent) {
   if (values.json) {
     return JSON.stringify(event)
   }
-  const lines = [formatDevWideEvent(event, { color })]
+  const fields = event.fields ?? {}
+  const lines = [formatDevWideEvent({ ...event, fields }, { color })]
   if (values.verbose) {
-    lines.push(`  fields: ${JSON.stringify(event.fields ?? {})}`)
+    lines.push(`  fields: ${JSON.stringify(fields)}`)
   }
   return lines.join('\n')
 }
 
-function summarize(events) {
-  const statusCounts = new Map()
+function summarize(events: LoggedWideEvent[]) {
+  const statusCounts = new Map<string, number>()
   let errorCount = 0
   let warningCount = 0
   let totalDuration = 0
@@ -337,142 +349,161 @@ function summarize(events) {
 // 只读仓库根 `.logs`（runtime 已锚定到仓库根目录）。
 const DEFAULT_LOG_PATH = '.logs/dev.ndjson'
 const filePath = values.file ?? DEFAULT_LOG_PATH
-let initialBuffer
-try {
-  initialBuffer = await readFile(filePath)
-} catch (error) {
-  console.error(`✗ 无法读取 ${filePath}：${error instanceof Error ? error.message : String(error)}`)
-  console.error(
-    '  先启动 `pnpm dev`（或 `pnpm --filter @verluma/api dev`）产生开发态宽事件，或用 --file 指定路径。',
-  )
-  process.exit(1)
-}
-
-const initial = initialBuffer.toString('utf8')
-const parsedInitial = parseNdjson(initial, { dropIncompleteTail: values.follow })
-const selected = parsedInitial.events.filter(matchesEvent).slice(-limit)
-
-if (values.summary) {
-  console.log(summarize(selected))
-} else {
-  for (const event of selected) {
-    console.log(formatEvent(event))
-  }
-}
-
-if (parsedInitial.malformed > 0) {
-  console.error(`! 跳过 ${parsedInitial.malformed} 行无法解析或字段不完整的 NDJSON。`)
-}
-
-if (!values.follow) {
-  if (selected.length === 0) {
-    console.error('! 没有匹配的宽事件。检查过滤条件或 .logs/dev.ndjson 是否为空。')
-  }
-  process.exit(0)
-}
-
-// 增量 tail：只从上次读取的字节偏移继续读新增内容，避免每 500ms 全量读盘。
-let offset = initialBuffer.length
-// 未完成尾行按原始字节缓冲（保留可能被截断的多字节字符），拼上后续写入后再解码。
-let remainder =
-  initialBuffer.lastIndexOf(0x0a) === -1
-    ? initialBuffer
-    : initialBuffer.subarray(initialBuffer.lastIndexOf(0x0a) + 1)
-let reading = false
-let pendingRead = false
-
-function emitLine(line) {
-  const trimmed = line.trim()
-  if (trimmed.length === 0) {
-    return
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    // oxlint-disable-next-line verluma/no-empty-catch -- 跟随日志时跳过这一行损坏的 NDJSON，继续读取后续事件。
-    return
-  }
-  if (!isWideEvent(parsed) || !matchesEvent(parsed)) {
-    return
-  }
-  console.log(formatEvent(parsed))
-}
-
-async function readOnce() {
-  const stats = await stat(filePath)
-  if (stats.size < offset) {
-    offset = 0
-    remainder = Buffer.alloc(0)
-    console.error('! 检测到日志文件被截断/轮转，从头开始跟踪。')
-  }
-  if (stats.size === offset) {
-    return
+const main = Effect.gen(function* () {
+  const initialRead = yield* Effect.result(tryAsync((signal) => readFile(filePath, { signal })))
+  if (initialRead._tag === 'Failure') {
+    console.error(`✗ 无法读取 ${filePath}：${errorMessage(initialRead.failure)}`)
+    console.error(
+      '  先启动 `pnpm dev`（或 `pnpm --filter @verluma/api dev`）产生开发态宽事件，或用 --file 指定路径。',
+    )
+    return 1
   }
 
-  const handle = await open(filePath, 'r')
-  try {
-    const length = stats.size - offset
-    const buffer = Buffer.allocUnsafe(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, offset)
-    offset += bytesRead
-    const combined = Buffer.concat([remainder, buffer.subarray(0, bytesRead)])
-    const lastNewline = combined.lastIndexOf(0x0a)
-    if (lastNewline === -1) {
-      remainder = combined
+  const initialBuffer = initialRead.success
+  const initial = initialBuffer.toString('utf8')
+  const parsedInitial = parseNdjson(initial, { dropIncompleteTail: values.follow })
+  const selected = parsedInitial.events.filter(matchesEvent).slice(-limit)
+
+  if (values.summary) {
+    console.log(summarize(selected))
+  } else {
+    for (const event of selected) {
+      console.log(formatEvent(event))
+    }
+  }
+
+  if (parsedInitial.malformed > 0) {
+    console.error(`! 跳过 ${parsedInitial.malformed} 行无法解析或字段不完整的 NDJSON。`)
+  }
+
+  if (!values.follow) {
+    if (selected.length === 0) {
+      console.error('! 没有匹配的宽事件。检查过滤条件或 .logs/dev.ndjson 是否为空。')
+    }
+    return 0
+  }
+
+  return yield* follow(initialBuffer)
+})
+
+const follow = Effect.fnUntraced(function* (initialBuffer: Buffer) {
+  // 增量 tail：只从上次读取的字节偏移继续读新增内容，避免每 500ms 全量读盘。
+  let offset = initialBuffer.length
+  // 未完成尾行按原始字节缓冲（保留可能被截断的多字节字符），拼上后续写入后再解码。
+  let remainder =
+    initialBuffer.lastIndexOf(0x0a) === -1
+      ? initialBuffer
+      : initialBuffer.subarray(initialBuffer.lastIndexOf(0x0a) + 1)
+  let reading = false
+  let pendingRead = false
+
+  function emitLine(line: string) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) {
       return
     }
-    remainder = combined.subarray(lastNewline + 1)
-    for (const line of combined.subarray(0, lastNewline).toString('utf8').split('\n')) {
-      emitLine(line)
+    let parsed
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      // oxlint-disable-next-line verluma/no-empty-catch -- 跟随日志时跳过这一行损坏的 NDJSON，继续读取后续事件。
+      return
     }
-  } finally {
-    await handle.close()
+    if (!isWideEvent(parsed) || !matchesEvent(parsed)) {
+      return
+    }
+    console.log(formatEvent(parsed))
   }
-}
 
-async function drainNewBytes() {
-  if (reading) {
-    pendingRead = true
-    return
+  async function readOnce() {
+    const stats = await stat(filePath)
+    if (stats.size < offset) {
+      offset = 0
+      remainder = Buffer.alloc(0)
+      console.error('! 检测到日志文件被截断/轮转，从头开始跟踪。')
+    }
+    if (stats.size === offset) {
+      return
+    }
+
+    const handle = await open(filePath, 'r')
+    try {
+      const length = stats.size - offset
+      const buffer = Buffer.allocUnsafe(length)
+      const { bytesRead } = await handle.read(buffer, 0, length, offset)
+      offset += bytesRead
+      const combined = Buffer.concat([remainder, buffer.subarray(0, bytesRead)])
+      const lastNewline = combined.lastIndexOf(0x0a)
+      if (lastNewline === -1) {
+        remainder = combined
+        return
+      }
+      remainder = combined.subarray(lastNewline + 1)
+      for (const line of combined.subarray(0, lastNewline).toString('utf8').split('\n')) {
+        emitLine(line)
+      }
+    } finally {
+      await handle.close()
+    }
   }
-  reading = true
-  try {
-    await readOnce()
-  } catch (error) {
-    // 文件轮转时允许短暂消失，其余读取错误给出诊断，后续轮询仍会重试。
-    if (error.code !== 'ENOENT') {
-      console.error(`读取日志失败：${error.message}`)
+
+  async function drainNewBytes() {
+    if (reading) {
+      pendingRead = true
+      return
     }
-  } finally {
-    reading = false
-    if (pendingRead) {
-      pendingRead = false
-      void drainNewBytes()
+    reading = true
+    try {
+      await readOnce()
+    } catch (error) {
+      // 文件轮转时允许短暂消失，其余读取错误给出诊断，后续轮询仍会重试。
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+        console.error(`读取日志失败：${errorMessage(error)}`)
+      }
+    } finally {
+      reading = false
+      if (pendingRead) {
+        pendingRead = false
+        void drainNewBytes()
+      }
     }
   }
-}
 
-// 目录监听可同时捕获文件追加与原子替换/轮转；低频轮询作为兜底，避免 watch 丢事件。
-let watcher
-try {
-  watcher = watch(dirname(filePath), (_event, filename) => {
-    if (filename === null || String(filename) === basename(filePath)) {
-      void drainNewBytes()
-    }
-  })
-  watcher.on('error', () => undefined)
-} catch {
-  watcher = undefined
-}
-
-const timer = setInterval(() => {
-  void drainNewBytes()
-}, 2_000)
-timer.unref()
-
-process.on('SIGINT', () => {
-  clearInterval(timer)
-  watcher?.close()
-  process.exit(0)
+  // 目录监听捕获追加和轮转，定时扫描弥补 watch 漏报。
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const watched = yield* Effect.result(
+        Effect.acquireRelease(
+          trySync(() =>
+            watch(dirname(filePath), (_event, filename) => {
+              if (filename === null || String(filename) === basename(filePath)) {
+                void drainNewBytes()
+              }
+            }),
+          ),
+          (watcher) => Effect.sync(() => watcher.close()),
+        ),
+      )
+      if (watched._tag === 'Success') {
+        // 文件监听失败时由定时扫描继续跟进。
+        watched.success.on('error', () => undefined)
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => setInterval(() => void drainNewBytes(), 2_000)),
+        (timer) => Effect.sync(() => clearInterval(timer)),
+      )
+      yield* Effect.callback<void>((resume) => {
+        const cleanup = Effect.sync(() => {
+          process.off('SIGINT', interrupt)
+          process.off('SIGTERM', interrupt)
+        })
+        const interrupt = () => resume(cleanup)
+        process.once('SIGINT', interrupt)
+        process.once('SIGTERM', interrupt)
+        return cleanup
+      })
+    }),
+  )
 })
+
+await runScript(main)
