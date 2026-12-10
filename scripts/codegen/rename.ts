@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import process from 'node:process'
 
@@ -74,20 +74,19 @@ const renameTokens = new RegExp(
 )
 
 function collectFiles(dir: string, acc: string[] = []) {
-  for (const entry of readdirSync(dir)) {
-    if (SKIP_DIRS.has(entry)) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const { name } = entry
+    if (SKIP_DIRS.has(name)) {
       continue
     }
-    const full = join(dir, entry)
-    const st = statSync(full)
-    if (st.isDirectory()) {
+    const full = join(dir, name)
+    if (entry.isDirectory()) {
       collectFiles(full, acc)
     } else if (
-      entry === 'Dockerfile' ||
-      entry === '.env.example' ||
-      TEXT_EXTS.has(extname(entry))
+      entry.isFile() &&
+      (name === 'Dockerfile' || name === '.env.example' || TEXT_EXTS.has(extname(name)))
     ) {
-      if (entry !== 'pnpm-lock.yaml' && entry !== 'rename.ts') {
+      if (name !== 'pnpm-lock.yaml' && name !== 'rename.ts') {
         acc.push(full)
       }
     }
