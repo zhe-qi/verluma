@@ -17,7 +17,7 @@ const TECH_STACK = [
 ] as const;
 
 const TEMPLATE_COMMAND =
-  'git clone https://github.com/zhe-qi/verluma.git && cd verluma && pnpm template create --out ../my-app';
+  'git clone https://github.com/zhe-qi/verluma.git && cd verluma && pnpm install --frozen-lockfile && pnpm template create --out ../my-app';
 
 export function HeroSection() {
   const { copiedKey, copy } = useCopyFeedback();

@@ -195,9 +195,11 @@ function scenario(selected) {
 }
 
 const fullMatrix = [
-  ...[['ai'], ['exports', 'imports'], ['ops'], ['departments']].map((without) =>
-    scenario(selectedModules(new Set(without))),
-  ),
+  ...optionalModules
+    .filter((id) => id !== 'imports')
+    .map((id) =>
+      scenario(selectedModules(new Set(id === 'exports' ? ['exports', 'imports'] : [id]))),
+    ),
   scenario(new Set()),
 ]
 
