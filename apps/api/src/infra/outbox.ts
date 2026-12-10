@@ -56,7 +56,7 @@ const deliver = Effect.fn('outbox.deliver')(function* (
 
 /** 在业务写入的同一事务记录意图。即时尝试与定时任务共用领取协议，进程退出后租约自动到期。 */
 export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
-  T extends JsonObject & { outboxEventId: string },
+  T extends JsonObject & { outboxEventId?: string },
 >(
   db: DbServiceShape,
   hatchet: HatchetServiceShape,

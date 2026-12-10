@@ -112,7 +112,7 @@ export function defineEffectTask<
             why: `Hatchet 任务 ${spec.name} 输入载荷校验失败：${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
           })
         }
-        if (spec.outbox) {
+        if (spec.outbox && parsed.data['outboxEventId'] !== undefined) {
           const wide = yield* CurrentWideEvent
           wide?.addField('outboxEventId', parsed.data['outboxEventId'])
         }

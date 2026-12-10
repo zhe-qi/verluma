@@ -62,7 +62,7 @@ export const EXPORT_RECONCILE_TASK = 'system.export.reconcile'
 
 export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
   EXPORT_GENERATE_CSV_TASK,
-  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid() }),
+  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
 )
 export const A2A_EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
   A2A_EXPORT_GENERATE_CSV_TASK,

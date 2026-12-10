@@ -362,7 +362,7 @@ describe('exports 服务失败路径回归', () => {
                 signal: new AbortController().signal,
               }
               const result = yield* Effect.exit(
-                task.execute({ ...intent!.input, outboxEventId: intent!.id }, ctx).pipe(
+                task.execute(intent!.input, ctx).pipe(
                   Effect.provideService(
                     StorageService,
                     success

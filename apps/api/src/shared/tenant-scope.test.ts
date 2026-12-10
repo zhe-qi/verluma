@@ -4,6 +4,7 @@ import fc from 'fast-check'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
+import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { assertTenantIsolation } from '#testing/tenant-isolation'
 import { type DataScopeType } from '@verluma/contract/enums'
@@ -83,10 +84,12 @@ describe('租户 RLS 与行级数据范围', () => {
 
   afterAll(() => harness?.close())
 
-  it.each([
-    { name: '有部门', hasDepartments: true },
-    { name: '无部门', hasDepartments: false },
-  ])(
+  it.each(
+    [
+      { name: '有部门', hasDepartments: true },
+      { name: '无部门', hasDepartments: false },
+    ].filter(({ hasDepartments }) => !hasDepartments || hasDepartmentScope),
+  )(
     '$name · 只返回当前租户与数据范围的交集',
     async ({ hasDepartments }) => {
       await fc.assert(

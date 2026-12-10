@@ -600,7 +600,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
           signal: new AbortController().signal,
         }
         const input = { ...intent!.input, outboxEventId: intent!.id }
-        const csvOutcome = yield* task.execute(input, context)
+        // 滚动升级时，Worker 也会收到旧生产者仅含业务 ID 的载荷。
+        const csvOutcome = yield* task.execute(intent!.input, context)
         expect(yield* task.execute(input, { ...context, runId: 'import-duplicate' })).toMatchObject(
           { outcome: 'skipped' },
         )

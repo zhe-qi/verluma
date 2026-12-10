@@ -349,7 +349,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
               merchantAccount: 'm',
               eventId: 'old',
               payload: {},
-              receivedAt: now,
+              receivedAt: now.subtract({ hours: 31 * 24 }),
               status: 'processing',
               attempts: 5,
             },
@@ -399,6 +399,8 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         assert.fail('并发或重复重放应被租约拒绝')
       }
       assert.strictEqual(hatchet.controller.enqueued.length, 1)
+      // 已接单但未消费时，即使保留期与派发租约均已到期，仍须保留原始载荷。
+      assert.strictEqual(yield* cleanupExpiredWebhookEvents(now.add({ hours: 1 }), 10), 0)
       assert.deepStrictEqual(
         yield* webhook.processEvent(first!.id, { reservedAt: replay.replayedAt, attempts: 5 }),
         { outcome: 'processed' },

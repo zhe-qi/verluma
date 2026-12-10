@@ -58,7 +58,7 @@ export const WEBHOOK_PROCESS_TASK_DESC = defineTaskDescriptor(
   WEBHOOK_PROCESS_TASK,
   z.object({
     webhookEventId: z.string().min(1),
-    outboxEventId: z.uuid(),
+    outboxEventId: z.uuid().optional(),
     provider: z.string().min(1),
     maxAttempts: z.int().min(1).max(20).optional(),
     replay: z.object({ reservedAt: z.iso.datetime(), attempts: z.int().nonnegative() }).optional(),
@@ -99,7 +99,6 @@ export const cleanupExpiredWebhookEvents = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const cutoff = now.subtract({ hours: WEBHOOK_RETENTION_HOURS }).toString()
-  const leaseCutoff = now.subtract({ milliseconds: DISPATCH_LEASE_MS }).toString()
   const deleted = yield* db.executeRows<{ id: string }>(sql`
     WITH victims AS (
       SELECT id
@@ -109,7 +108,8 @@ export const cleanupExpiredWebhookEvents = Effect.fnUntraced(function* (
           status = 'processed' OR (
             status = 'failed'
             AND NOT (${canAutoRetrySql(DEFAULT_MAX_ATTEMPTS)})
-            AND (processing_started_at IS NULL OR processing_started_at <= ${leaseCutoff}::timestamptz)
+            -- 手工重放保留的令牌一直有效到 Worker 领取；租约过期只允许重新派发。
+            AND processing_started_at IS NULL
           )
         )
       ORDER BY received_at, id

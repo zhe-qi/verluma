@@ -336,10 +336,10 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             // 执行 Hatchet 任务消费 provider-a 事件，二次重放必须 skipped 且业务处理器只触发 1 次
             const providerAJob = stubHatchet.controller.enqueued[0]!
             const firstRun = yield* Effect.promise(() =>
-              stubHatchet.controller.executeRegisteredTask(
-                providerAJob.taskName,
-                providerAJob.input,
-              ),
+              stubHatchet.controller.executeRegisteredTask(providerAJob.taskName, {
+                webhookEventId: providerAJob.input.webhookEventId,
+                provider: 'provider-a',
+              }),
             )
             expect(firstRun).toEqual({ outcome: 'processed' })
             expect(processedEvents).toHaveLength(1)

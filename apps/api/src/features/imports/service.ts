@@ -75,7 +75,7 @@ const IMPORT_RECONCILE_TASK = 'system.import.reconcile'
 
 export const IMPORT_PROCESS_TASK_DESC = defineTaskDescriptor(
   IMPORT_PROCESS_TASK,
-  z.object({ importJobId: z.string().min(1), outboxEventId: z.uuid() }),
+  z.object({ importJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
 )
 export const IMPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
   IMPORT_RECONCILE_TASK,
