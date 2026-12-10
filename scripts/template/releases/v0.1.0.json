@@ -23,6 +23,27 @@
               }
             }
           ]
+        },
+        {
+          "sha": "91e80708111011e9a96ee877cf02869402dcf49a",
+          "files": [
+            {
+              "path": "scripts/codegen/rename.ts",
+              "before": {
+                "kind": "source",
+                "modules": []
+              },
+              "after": {
+                "kind": "source",
+                "modules": []
+              }
+            },
+            {
+              "path": "scripts/template/verify-fixes/rename.mjs",
+              "before": null,
+              "after": null
+            }
+          ]
         }
       ],
       "manual": [],

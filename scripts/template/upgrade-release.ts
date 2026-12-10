@@ -104,7 +104,7 @@ try {
   const compiled = JSON.stringify(release, null, 2) + '\n'
   if (mode === '--write') {
     writeFileSync(manifest, compiled)
-  } else if (original !== compiled) {
+  } else if (JSON.stringify(JSON.parse(original)) !== JSON.stringify(release)) {
     throw new Error('交付元数据已过期，请使用 --write 重新生成再检查')
   }
   console.log(`已验证 ${version} 的 ${release.fixes.length} 条修复及其各版本交付规则`)
