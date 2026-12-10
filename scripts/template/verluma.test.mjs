@@ -123,6 +123,16 @@ it('显式目标、无改动与仅本地未暂存改动', () => {
   expect(result.stdout).toContain('+my local edit')
 })
 
+it('干净的 CRLF 检出按 Git 文本规则比对，保留二进制文件的原始字节', () => {
+  git(adopter, 'config', 'core.autocrlf', 'true')
+  put(adopter, 'before\r\n')
+  expect(git(adopter, 'diff', 'HEAD', '--', 'example.txt')).toBe('')
+  expect(diff('example.txt', '--to', baseline.baselineCommit).stdout).toContain('无改动')
+  expect(diff('example.txt', '--to', 'HEAD').stdout).toContain('仅上游改')
+  put(adopter, 'example.txt -text\n', '.gitattributes')
+  expect(diff('example.txt', '--to', baseline.baselineCommit).stdout).toContain('仅本地改')
+})
+
 it('三方冲突仅输出到终端，保留两个仓库的状态、索引、refs 和文件', () => {
   put(adopter, 'staged\n')
   git(adopter, 'add', 'example.txt')

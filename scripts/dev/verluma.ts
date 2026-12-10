@@ -91,6 +91,35 @@ function fromCommit(repo: string, commit: string, path: string): FileVersion {
   return { mode, data: git(repo, ['cat-file', 'blob', oid]).output }
 }
 
+// 只使用 Git 的换行元数据，不运行仓库配置的外部 clean filter。
+function worktreeBytes(root: string, path: string, file: string) {
+  const data = readFileSync(file)
+  if (!data.includes('\r\n')) {
+    return data
+  }
+  const listing = git(root, ['ls-files', '--eol', '-z', '--cached', '--others', '--', path], 128)
+  const meta = listing.output.toString().split('\t', 1)[0]?.trim()
+  const eol = meta?.match(/^i\/(\S*)\s+w\/(\S*)\s+attr\/(.*)$/)
+  if (!eol || eol[3] === '-text') {
+    return data
+  }
+  const [, index, working, attributes] = eol
+  const explicitText =
+    attributes?.startsWith('text ') || attributes === 'text' || attributes?.startsWith('eol=')
+  if (!explicitText) {
+    if (working === '-text' || index === 'crlf' || index === 'mixed') {
+      return data
+    }
+    if (!attributes?.startsWith('text=auto')) {
+      const setting = git(root, ['config', '--get', 'core.autocrlf'], 1).output.toString().trim()
+      if (!['true', 'input'].includes(setting.toLowerCase())) {
+        return data
+      }
+    }
+  }
+  return Buffer.from(data.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')
+}
+
 function fromWorktree(root: string, path: string): FileVersion {
   let parent = root
   for (const part of path.split(sep).slice(0, -1)) {
@@ -117,7 +146,7 @@ function fromWorktree(root: string, path: string): FileVersion {
   if (!stat.isFile()) {
     throw new Error(`只能比对单个文件：${path}`)
   }
-  return { mode: stat.mode & 0o100 ? '100755' : '100644', data: readFileSync(file) }
+  return { mode: stat.mode & 0o100 ? '100755' : '100644', data: worktreeBytes(root, path, file) }
 }
 
 function same(a: FileVersion, b: FileVersion) {
