@@ -1,6 +1,8 @@
 import { PgDialect, pgTable, uuid } from 'drizzle-orm/pg-core'
 import { describe, expect, it } from 'vitest'
 
+import { hasDepartmentScope } from '#testing/module-availability'
+
 import {
   canAccessRow,
   type DataScopePrincipal,
@@ -107,7 +109,7 @@ describe('toScopeSql 与 canAccessRow 语义对齐', () => {
     ownerId: uuid('owner_id'),
   })
 
-  it('DEPT 与 DEPT_SET 在同时具备部门列与归属人列时生成「部门 OR 本人」条件', () => {
+  it('历史部门计划按当前安装结果投影，裁剪部门后只按本人过滤', () => {
     const deptSql = toScopeSql(
       { kind: 'DEPT', departmentId: ENGINEERING_DEPT_ID, ownerId: MEMBER_ID },
       { departmentIdCol: sampleTable.departmentId, ownerIdCol: sampleTable.ownerId },
@@ -126,6 +128,13 @@ describe('toScopeSql 与 canAccessRow 语义对齐', () => {
     const dialect = new PgDialect()
     const deptQuery = dialect.sqlToQuery(deptSql!)
     const deptSetQuery = dialect.sqlToQuery(deptSetSql!)
+    if (!hasDepartmentScope) {
+      for (const query of [deptQuery, deptSetQuery]) {
+        expect(query.sql).not.toContain('department_id')
+        expect(query.params).toEqual([MEMBER_ID])
+      }
+      return
+    }
     expect(deptQuery.sql).toContain(' or ')
     expect(deptQuery.params).toEqual([ENGINEERING_DEPT_ID, MEMBER_ID])
     expect(deptSetQuery.sql).toContain(' or ')
