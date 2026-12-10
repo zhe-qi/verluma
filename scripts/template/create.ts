@@ -18,6 +18,7 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
+import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import {
   excludedModules,
@@ -219,6 +220,13 @@ const create = Effect.gen(function* () {
       tryAsync(() => rm(directory, { recursive: true, force: true })).pipe(Effect.orDie),
   )
   yield* tryAsync(async () => {
+    const lock = templateBaseline(source, selected)
+    await writeFile(join(stage, 'verluma.lock'), JSON.stringify(lock, null, 2) + '\n')
+    if (lock.sourceDirty) {
+      console.warn(
+        '模板工作树有未提交改动。verluma.lock 锚定 HEAD，交付的未提交改动会出现在本地差异中。',
+      )
+    }
     for (const file of files) {
       const from = join(source, file)
       const stat = lstatSync(from, { throwIfNoEntry: false })

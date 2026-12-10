@@ -52,7 +52,25 @@ const TEXT_EXTS = new Set([
   '.txt',
 ])
 
-const PLUGIN_PLACEHOLDER = '__VERLUMA_OXLINT_PLUGIN_FILE__'
+// 固定的工具名、磁盘路径和上游定位参数随模板交付，业务包名和规则命名空间随项目改名。
+const fixedToolNames = [
+  /oxlint-verluma-plugin(?:\.test)?\.mjs/,
+  /verluma\.(?:lock|ts)\b/,
+  /pnpm verluma\b/,
+  /"verluma"(?=\s*:\s*"node scripts\/dev\/verluma\.ts")/,
+  /VERLUMA_UPSTREAM(?:=\.\.\/verluma)?/,
+]
+const replacements = new Map([
+  ['@verluma/', `@${targetName}/`],
+  ['verluma_app', `${snakeName}_app`],
+  ['verluma_mock', `${snakeName}_mock`],
+  ['VERLUMA', upperSnakeName],
+  ['Verluma', pascalName],
+])
+const renameTokens = new RegExp(
+  [...fixedToolNames.map((name) => name.source), ...replacements.keys(), 'verluma'].join('|'),
+  'g',
+)
 
 function collectFiles(dir: string, acc: string[] = []) {
   for (const entry of readdirSync(dir)) {
@@ -68,11 +86,7 @@ function collectFiles(dir: string, acc: string[] = []) {
       entry === '.env.example' ||
       TEXT_EXTS.has(extname(entry))
     ) {
-      if (
-        entry !== 'pnpm-lock.yaml' &&
-        entry !== 'rename.ts' &&
-        entry !== 'oxlint-verluma-plugin.mjs'
-      ) {
+      if (entry !== 'pnpm-lock.yaml' && entry !== 'rename.ts') {
         acc.push(full)
       }
     }
@@ -87,22 +101,10 @@ await runScript(
 
     for (const file of files) {
       const original = yield* trySync(() => readFileSync(file, 'utf8'))
-      const isSqlFile = extname(file) === '.sql'
-      let updated = original
-        // 保护自定义 oxlint 插件固定文件名不被破坏
-        .replaceAll('oxlint-verluma-plugin.mjs', PLUGIN_PLACEHOLDER)
-        .replaceAll('@verluma/', `@${targetName}/`)
-        .replaceAll('verluma_app', `${snakeName}_app`)
-        .replaceAll('verluma_mock', `${snakeName}_mock`)
-        .replaceAll('VERLUMA', upperSnakeName)
-        .replaceAll('Verluma', pascalName)
-
-      // SQL 文件中的数据库/角色标识符严禁含连字符，统一使用 snakeName
-      updated = isSqlFile
-        ? updated.replaceAll('verluma', snakeName)
-        : updated.replaceAll('verluma', targetName)
-
-      updated = updated.replaceAll(PLUGIN_PLACEHOLDER, 'oxlint-verluma-plugin.mjs')
+      const projectName = extname(file) === '.sql' ? snakeName : targetName
+      const updated = original.replace(renameTokens, (token) =>
+        token === 'verluma' ? projectName : (replacements.get(token) ?? token),
+      )
 
       if (updated !== original) {
         changedCount += 1

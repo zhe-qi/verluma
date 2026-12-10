@@ -14,6 +14,7 @@ import * as ts from 'typescript/unstable/ast'
 import { format } from 'vite-plus/fmt'
 
 import formatConfig from '../../../.oxfmtrc.json' with { type: 'json' }
+import { deliveryGlobError, deliveryRoots, isDeliveryDirectory } from './module-deliverables.ts'
 import { resolveActiveModules } from './resolve-modules.ts'
 import { exportedConstants, readSourceFiles } from './source.ts'
 
@@ -80,25 +81,6 @@ export const moduleNamespaceConventions = [
   'apps/admin/e2e/{id}-*.spec.ts',
   'scripts/{id}-eval*',
 ] as const
-
-/** 交付文件集合只在这些源码根下取值，避免把构建产物与依赖目录纳入断言。 */
-const deliveryRoots = [
-  'apps/api/src',
-  'apps/admin/src',
-  'apps/admin/e2e',
-  'libs/contract/src',
-  'libs/db/src',
-  'scripts',
-] as const
-
-const skippedDirectories = new Set([
-  'node_modules',
-  'dist',
-  'coverage',
-  '.logs',
-  'test-results',
-  'playwright-report',
-])
 
 const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
 const header = '// 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。'
@@ -885,10 +867,8 @@ async function listDeliveryFiles(rootDir: string): Promise<readonly string[]> {
     await Promise.all(
       entries.map(async (entry) => {
         const child = `${relative}/${entry.name}`
-        if (entry.isDirectory()) {
-          if (!skippedDirectories.has(entry.name)) {
-            await visit(child)
-          }
+        if (isDeliveryDirectory(entry)) {
+          await visit(child)
         } else if (entry.isFile()) {
           files.push(child)
         }
@@ -897,17 +877,6 @@ async function listDeliveryFiles(rootDir: string): Promise<readonly string[]> {
   }
   await Promise.all(deliveryRoots.map((root) => visit(root)))
   return files.sort(compareAscii)
-}
-
-/** glob 中第一个通配符前的字面量前缀，用于把候选文件缩到同一目录下再匹配。 */
-function literalPrefix(glob: string): string {
-  const index = glob.search(/[*?[{]/)
-  return index < 0 ? glob : glob.slice(0, index)
-}
-
-function matchesAnyFile(files: readonly string[], glob: string): boolean {
-  const prefix = literalPrefix(glob)
-  return files.some((file) => file.startsWith(prefix) && matchesGlob(file, glob))
 }
 
 /**
@@ -928,8 +897,9 @@ function validateModuleDeliverables(
       } else {
         globOwners.set(glob, manifest.id)
       }
-      if (!matchesAnyFile(repoFiles, glob)) {
-        violations.push(`${manifest.path}：文件 glob 未匹配任何文件：${glob}`)
+      const error = deliveryGlobError(glob, (_, matches) => repoFiles.some(matches))
+      if (error) {
+        violations.push(`${manifest.path}：${error}`)
       }
     }
   }

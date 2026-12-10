@@ -33,6 +33,8 @@ pnpm template create --out ../my-app --without exports,imports
 
 也可选 `--without ai`、`--without ops` 或 `--without departments`。生成器先复制核心文件，再按各模块的 `ModuleManifest.files` 追加所选模块的文件。跨模块文件只在所需模块全部选中时交付。新工程根据实际装配结果生成注册表、Cedar Schema、路由树和第一条数据库迁移。
 
+维护模板时，若给清单中精确声明的文件改名，打开对应的 `module.ts` 即可通过 Oxc 查看失效路径。清单已打开时，可以重新打开以刷新诊断。修正声明后运行 `pnpm gen` 更新产物，`pnpm gen:check` 会使用相同的 glob 匹配规则校验。
+
 生成器按 Git 文件清单读取当前工作树，也会收录源码目录中新建的 TypeScript 文件。若已定制模板，先将新增配置、迁移和资源纳入版本管理。新项目从 `.env.example` 初始化自己的配置。
 
 ## 更换项目名

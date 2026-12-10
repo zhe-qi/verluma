@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFile, type ExecFileException } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -616,6 +616,55 @@ describe('模块交付文件集合与守卫脚本', () => {
     await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
       violations: expect.arrayContaining([expect.stringContaining('文件 glob 未匹配任何文件')]),
     })
+  })
+
+  it('文件改名后 CI 与 Oxlint 指向同一条失效的声明，更新后同时恢复', async () => {
+    const manifest = `${featuresPath}/widgets/module.ts`
+    const before = `${featuresPath}/widgets/logic.ts`
+    const after = `${featuresPath}/widgets/service.ts`
+    const declare = (path: string) =>
+      addFile(
+        manifest,
+        `export const moduleManifest = { id: 'widgets', files: [\n  '${manifest}',\n  '${path}',\n] }`,
+      )
+    const lint = () =>
+      promisify(execFile)(
+        process.execPath,
+        [
+          fileURLToPath(import.meta.resolve('vite-plus/bin')),
+          'lint',
+          '-c',
+          '.oxlintrc.json',
+          '-f',
+          'json',
+          join(rootDir, manifest),
+        ],
+        { cwd: join(import.meta.dirname, '../../..'), encoding: 'utf8' },
+      )
+    await addFile(before)
+    await declare(before)
+    await syncRegistries({ rootDir })
+    const check = () => syncRegistries({ rootDir, check: true })
+    expect((await check()).ok).toBe(true)
+    await lint()
+
+    await rename(join(rootDir, before), join(rootDir, after))
+    const message = `文件 glob 未匹配任何文件：${before}`
+    await expect(check()).rejects.toMatchObject({
+      violations: expect.arrayContaining([`${manifest}：${message}`]),
+    })
+    const failed = await lint().then(
+      () => undefined,
+      (error: ExecFileException & { stdout: string }) => error,
+    )
+    expect(failed?.code).toBe(1)
+    expect(JSON.parse(failed!.stdout).diagnostics).toMatchObject([
+      { message, labels: [{ span: { line: 3, column: 3, length: before.length + 2 } }] },
+    ])
+
+    await declare(after)
+    expect((await check()).ok).toBe(true)
+    await lint()
   })
 })
 

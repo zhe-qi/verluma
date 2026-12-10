@@ -55,6 +55,21 @@ Choose a new or empty directory outside the source repository. Use `--without ai
 
 <!-- template:end -->
 
+### Compare one file with upstream
+
+Commit the generated `verluma.lock` alongside your project. It records the selected modules, the template commit and its tree hash, and the release tag pointing exactly at that commit, if any. Creation includes supported uncommitted sources. The `sourceDirty` flag records whether the template checkout had pending changes. Copied edits and generator transformations count as local differences.
+
+Run these commands from the generated project root. When its Git history is separate, point `VERLUMA_UPSTREAM` at a local template clone, or pass `--upstream <directory>` for one invocation.
+
+```bash
+export VERLUMA_UPSTREAM=../verluma
+git -C "$VERLUMA_UPSTREAM" fetch --tags origin
+pnpm verluma diff apps/api/src/shared/scope-sql.ts
+pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
+```
+
+The default target is the highest stable version tag in the template clone (`v1.2.3` or `1.2.3`). Use `--to <ref>` if there are no release tags, or `--base <ref>` to supply a known fork point if the locked baseline is unavailable. The offline diff reports upstream-only, local-only and two-sided changes, with three-way conflict markers for overlapping text. The command leaves the working tree, Git index and lock untouched.
+
 ## Development and deployment
 
 - [Architecture and development guide](https://zheqi.mom/docs/architecture) · [Technical FAQ](https://zheqi.mom/docs/faq) · [Repository conventions](./AGENTS.md) · [Testing](./docs/testing.md)

@@ -210,6 +210,29 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   ]) {
     expect(existsSync(join(cwd, privatePath))).toBe(false)
   }
+  const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
+  expect(lock.modules).toEqual(
+    preset === 'full'
+      ? ['ai', 'departments', 'exports', 'imports', 'ops']
+      : ['ai', 'departments', 'ops'],
+  )
+  expect(lock.baselineTree).toBe(
+    execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim(),
+  )
+  const file = 'apps/api/src/shared/scope-sql.ts'
+  const baseFile = execFileSync('git', ['show', `${lock.baselineCommit}:${file}`], { cwd: root })
+  const result = execFileSync(
+    'pnpm',
+    ['verluma', 'diff', file, '--upstream', root, '--to', lock.baselineCommit],
+    {
+      cwd,
+      encoding: 'utf8',
+    },
+  )
+  expect(result).toContain(baseFile.equals(await readFile(join(cwd, file))) ? '无改动' : '仅本地改')
   expect(existsSync(join(cwd, '.env.example'))).toBe(true)
   for (const asset of [
     'apps/admin/public/images/login-glass.webp',

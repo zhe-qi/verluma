@@ -37,6 +37,7 @@
     "check:secrets": "node scripts/check-secrets.ts",
     "setup": "node scripts/setup.ts",
     "doctor": "node scripts/doctor.ts",
+    "verluma": "node scripts/dev/verluma.ts",
     "template": "node scripts/template/create.ts",
     "template:check": "vp test run --config scripts/template/vitest.config.mjs",
     "rename": "node scripts/codegen/rename.ts",

@@ -9,6 +9,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./deliverables": "./src/module-deliverables.ts",
     "./vite": "./src/vite-plugin.ts",
     "./cli": "./src/cli.ts"
   },
