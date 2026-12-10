@@ -65,12 +65,22 @@ export function selectedModules(excluded) {
   return new Set(Object.keys(moduleDeliverables).filter((id) => !excluded.has(id)))
 }
 
-const regeneratedFiles = new Set([
-  ...registryOutputPaths,
-  'apps/admin/src/features/ai/navigation.gen.ts',
-  'apps/admin/src/routeTree.gen.ts',
-  'libs/authz/cedar.schema.json',
+const regeneratedFiles = new Map([
+  ...registryOutputPaths.map((path) => [path, 'registry']),
+  ['apps/admin/src/features/ai/navigation.gen.ts', 'registry'],
+  ['apps/admin/src/routeTree.gen.ts', 'routes'],
+  ['libs/authz/cedar.schema.json', 'cedar'],
 ])
+
+export function generatedFileKind(file) {
+  if (file.startsWith('libs/db/migrations/')) {
+    return 'migration'
+  }
+  if (file === 'pnpm-lock.yaml') {
+    return 'dependencies'
+  }
+  return regeneratedFiles.get(file)
+}
 
 const modules = Object.entries(moduleDeliverables)
 const compareIds = (left, right) => (left < right ? -1 : left > right ? 1 : 0)
@@ -220,7 +230,7 @@ function moduleScenario(required) {
   return scenario(closure)
 }
 
-const generatedPaths = new Set([...regeneratedFiles, ...Object.values(templateOutputPaths)])
+const generatedPaths = new Set([...regeneratedFiles.keys(), ...Object.values(templateOutputPaths)])
 
 /** 装配基础设施变化要覆盖五种组合，普通核心代码只验证最小核。 */
 function isAssemblySource(file) {

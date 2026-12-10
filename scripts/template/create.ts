@@ -18,8 +18,10 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
+import { projectTemplateFile } from '../dev/template-project.ts'
 import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
+import { adminComponentManifest, adminLocaleFiles, isProjectFile } from './delivery.ts'
 import {
   excludedModules,
   guardExemptTables,
@@ -29,96 +31,6 @@ import {
 } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
-const adminComponentManifest = 'apps/admin/component-manifest.json'
-const rootFiles = new Set([
-  '.github/workflows/ci.yml',
-  '.dockerignore',
-  '.editorconfig',
-  '.env.example',
-  '.gitignore',
-  '.gitleaksignore',
-  '.oxfmtrc.json',
-  '.oxlintrc.json',
-  '.squawk.toml',
-  '.vite-hooks/pre-commit',
-  'AGENTS.md',
-  'Dockerfile',
-  'LICENSE',
-  'README.md',
-  'README.en.md',
-  'docker-compose.yml',
-  'knip.json',
-  'llms.txt',
-  'package.json',
-  'pnpm-lock.yaml',
-  'pnpm-workspace.yaml',
-  'stryker.config.mjs',
-  'tsconfig.base.json',
-  'tsconfig.json',
-  'vite.config.ts',
-  'vitest.config.ts',
-])
-const adminLocaleFiles = new Set([
-  'apps/admin/messages/en.json',
-  'apps/admin/messages/zh-CN.json',
-  'apps/admin/project.inlang/paraglide.config.ts',
-  'apps/admin/project.inlang/settings.json',
-  'apps/admin/project.inlang/cache/plugins/xf4mth017lm1',
-  'apps/admin/vitest.setup.ts',
-])
-
-function isProjectFile(file: string) {
-  if (rootFiles.has(file) || adminLocaleFiles.has(file)) {
-    return true
-  }
-  if (file === 'apps/admin/.env.example' || file === 'apps/admin/.gitignore') {
-    return true
-  }
-  if (!/^(apps|libs|scripts|docs|docker|\.agents\/skills)\//.test(file)) {
-    return false
-  }
-  if (
-    file.startsWith('scripts/template/') ||
-    file.startsWith('scripts/temp/') ||
-    file.startsWith('apps/docs/')
-  ) {
-    return false
-  }
-  if (
-    file
-      .split('/')
-      .some(
-        (part, i) =>
-          (part.startsWith('.') && !(i === 0 && part === '.agents')) ||
-          [
-            'dist',
-            'coverage',
-            'node_modules',
-            'reports',
-            'test-results',
-            'playwright-report',
-          ].includes(part),
-      )
-  ) {
-    return false
-  }
-  // 业务包中的 JSON 按公开文件白名单交付，避免打包本机服务账号等配置。
-  if (file.endsWith('.json')) {
-    return (
-      /^(?:apps|libs)\/[^/]+\/(?:package|tsconfig(?:\.[a-z]+)?)\.json$/.test(file) ||
-      [
-        'apps/admin/components.json',
-        adminComponentManifest,
-        'libs/db/skills-lock.json',
-        'scripts/ai-eval-cases.json',
-      ].includes(file)
-    )
-  }
-  return (
-    /\.(?:ts|tsx|mjs|md|css|html|sql|cedar|conf|svg|png|jpg|webp|ico)$/.test(file) ||
-    basename(file) === 'Dockerfile'
-  )
-}
 
 function gitFiles(args: string[]) {
   return execFileSync('git', ['ls-files', '-z', ...args], { cwd: source, encoding: 'utf8' })
@@ -244,24 +156,10 @@ const create = Effect.gen(function* () {
       copyFileSync(from, dest, constants.COPYFILE_EXCL)
     }
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
-    const pkgPath = join(stage, 'package.json')
-    const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
-    if (!selected.has('ai')) {
-      delete pkg.scripts['ai:eval']
-    }
-    delete pkg.scripts.template
-    delete pkg.scripts['template:check']
-    delete pkg.scripts['test:scope']
-    pkg.scripts['check:ci'] = pkg.scripts['check:ci'].replace(' && pnpm template:check', '')
-    await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
     await Promise.all(
-      ['README.md', 'README.en.md'].map(async (name) => {
-        const readme = join(stage, name)
-        const readmeText = await readFile(readme, 'utf8')
-        await writeFile(
-          readme,
-          readmeText.replace(/<!-- template:start -->[\s\S]*?<!-- template:end -->\n\n/, ''),
-        )
+      ['package.json', 'README.md', 'README.en.md'].map(async (path) => {
+        const file = join(stage, path)
+        await writeFile(file, projectTemplateFile(path, await readFile(file), selected))
       }),
     )
     // 仅写入仓库自带的符号服务入口，避免携带本机 MCP 配置中的其他服务与凭证。
