@@ -19,7 +19,7 @@ import type { EffectRuntimeLike, WideEventSinkShape } from '@verluma/runtime'
  * 对称测试 / 本地无引擎开发 Stub Layer：
  * 返回 `{ layer, controller }`（若只需 Layer 可直接调 `hatchetLayerStub()`），可记录所有 `runNoWait` 并原地触发任务执行。
  */
-export function createHatchetStub() {
+export function createHatchetStub(outboxDeliveryEnabled = true) {
   const enqueued: EnqueuedJobRecord[] = []
   let nextEnqueueFailure: string | null = null
   let registeredRuntime: {
@@ -80,6 +80,7 @@ export function createHatchetStub() {
   const layer = Layer.succeed(
     HatchetService,
     HatchetService.of({
+      outboxDeliveryEnabled,
       runNoWait: (task, input, options) =>
         Effect.gen(function* () {
           if (nextEnqueueFailure !== null) {
@@ -140,5 +141,6 @@ export function createHatchetStub() {
 }
 
 export function hatchetLayerStub() {
-  return createHatchetStub().layer
+  // 本地无引擎模式只保存意图，切换到真实 Worker 后补投。
+  return createHatchetStub(false).layer
 }

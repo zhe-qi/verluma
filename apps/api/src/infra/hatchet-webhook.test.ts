@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 
 import { NonRetryableError, RetryAfterError } from '@hatchet-dev/typescript-sdk/v1'
-import { eq } from 'drizzle-orm'
+import { eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -12,7 +12,7 @@ import { createAppRouters } from '#router'
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, createHatchetStub } from '#testing/stubs/index'
-import { webhookEvents } from '@verluma/db/schema'
+import { outboxEvents, webhookEvents } from '@verluma/db/schema'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
 import { AuthService } from './auth.layer.ts'
@@ -23,8 +23,10 @@ import {
   defineEffectTask,
   executeEffectTaskStep,
 } from './hatchet.layer.ts'
+import { createOutboxDispatchTask } from './outbox.ts'
 import {
   WEBHOOK_PROCESS_TASK,
+  WEBHOOK_PROCESS_TASK_DESC,
   WEBHOOK_RECONCILE_TASK,
   WebhookService,
   createHmacWebhookAdapter,
@@ -255,13 +257,16 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     })
 
     try {
-      // 启动 Stub Worker 注册 2 个 Webhook Hatchet 任务
+      // 通过 Worker 入口执行回调消费和 outbox 补投。
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             yield* hatchetSvc.startWorker({
               workerName: 'test-webhook-worker',
-              tasks: createWebhookHatchetTasks(),
+              tasks: [
+                ...createWebhookHatchetTasks(),
+                createOutboxDispatchTask([WEBHOOK_PROCESS_TASK_DESC]),
+              ],
               runtime,
               wideEventSink,
             })
@@ -354,7 +359,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             expect(secondRun).toEqual({ outcome: 'skipped' })
             expect(processedEvents).toHaveLength(1)
 
-            // 3. provider-b（纯报文验签）：模拟即时 runNoWait 故障，仍合规返回 200 text/plain success，随后由 reconcile(SKIP LOCKED) 兜底补漏
+            // 3. provider-b（纯报文验签）：模拟即时 runNoWait 故障，仍合规返回 200 text/plain success，随后由持久化意图补投
             stubHatchet.controller.failNextEnqueue('模拟 Hatchet 短暂不可用')
             const providerBPayload = JSON.stringify({
               event_id: 'evt-b-001',
@@ -382,9 +387,40 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             // 即时入队失败，队列仍只有前面那 1 条 provider-a 任务
             expect(stubHatchet.controller.enqueued).toHaveLength(1)
 
-            // 触发 reconcile（使用 staleAfterMs: 0 模拟滞留超窗），通过 FOR UPDATE SKIP LOCKED 捞出 provider-b 事件补投递
+            // 即使业务巡检认为事件已滞留，它也不能绕过 outbox 的失败退避。
             const reconcileRes = yield* webhookSvc.reconcileStaleEvents({ staleAfterMs: 0 })
-            expect(reconcileRes.requeued).toBe(1)
+            expect(reconcileRes.requeued).toBe(0)
+            const [pending] = yield* Effect.promise(() =>
+              pgliteDb.select().from(outboxEvents).where(isNull(outboxEvents.deliveredAt)),
+            )
+            expect(pending).toMatchObject({ attempts: 1, taskName: WEBHOOK_PROCESS_TASK })
+            expect(pending!.lastError).toContain('Hatchet 投递失败')
+            const makeDue = () =>
+              Effect.promise(() =>
+                pgliteDb
+                  .update(outboxEvents)
+                  .set({ nextAttemptAt: sql`now()` })
+                  .where(eq(outboxEvents.id, pending!.id)),
+              )
+            const runDispatch = () =>
+              Effect.promise(() =>
+                stubHatchet.controller.executeRegisteredTask('system.outbox.dispatch', {}),
+              )
+            yield* makeDue()
+            stubHatchet.controller.failNextEnqueue()
+            expect(yield* runDispatch()).toEqual({ delivered: 0 })
+            expect(emittedEvents.at(-1)?.fields).toMatchObject({
+              outboxPending: 1,
+              outboxOldestAgeMs: expect.any(Number),
+              outboxLastFailure: expect.stringContaining(WEBHOOK_PROCESS_TASK),
+            })
+            yield* makeDue()
+            expect(yield* runDispatch()).toEqual({ delivered: 1 })
+            expect(emittedEvents.at(-1)?.fields).toMatchObject({
+              outboxPending: 0,
+              outboxOldestAgeMs: 0,
+            })
+            expect(stubHatchet.controller.enqueued[1]?.input['outboxEventId']).toBe(pending!.id)
             expect(stubHatchet.controller.enqueued).toHaveLength(2)
 
             // 也验证通过 Hatchet 任务入口执行 reconcile 正常落宽事件

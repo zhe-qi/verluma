@@ -1,0 +1,163 @@
+{
+  "components": [
+    {
+      "name": "ListPageShell",
+      "importPath": "@/components/shells/list-page-shell",
+      "description": "列表页骨架，统一工具栏、进阶筛选、表格显示设置、加载与错误状态、空态和分页。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<ListPageShell",
+          "usage": "将 useListTable 返回的 display 传给 tableDisplay，用 getListQueryState 和 toPaginationState 接入查询与偏移分页。"
+        }
+      ]
+    },
+    {
+      "name": "ResponsiveListToolbar",
+      "importPath": "@/components/shells/responsive-list-toolbar",
+      "description": "列表页响应式工具栏，按容器宽度把次要操作收进「更多」。页面通过 ListPageShell 的 responsiveToolbar、actions 和 filterPanel 属性接入。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "responsiveToolbar={{",
+          "usage": "配置 search 和 inlineFilters，主操作放在 actions。启用导入模块时，secondaryAction 接入批量导入。"
+        },
+        {
+          "file": "src/components/shells/list-page-shell.tsx",
+          "anchor": "<ResponsiveListToolbar",
+          "usage": "列表骨架向工具栏传入筛选、显示设置和主操作。"
+        }
+      ]
+    },
+    {
+      "name": "TableSearchInput",
+      "importPath": "@/components/table-search-input",
+      "description": "关键词搜索输入框，提供防抖、输入法合成处理和一键清空。纯前端即时筛选可传 debounceMs={0}。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "placeholder={m.users_search_placeholder()}",
+          "usage": "在 responsiveToolbar.search 中接收 keyword 和 changeKeyword，关键词更改后回到第一页。"
+        }
+      ]
+    },
+    {
+      "name": "ListFilterSelect",
+      "importPath": "@/components/list-filter-select",
+      "description": "枚举或字典选项筛选下拉。value 为 undefined 时表示「全部」，筛选变化后的分页重置由页面处理。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<ListFilterSelect<RecordStatus>",
+          "usage": "在 responsiveToolbar.inlineFilters 中选择用户状态，更新条件后调用 listPagination.resetPage。"
+        },
+        {
+          "file": "src/features/system/audit-logs/index.tsx",
+          "anchor": "<ListFilterSelect<LoginLogEvent>",
+          "usage": "在登录日志的 filters 中按事件类型筛选，与结果筛选并用。"
+        }
+      ]
+    },
+    {
+      "name": "useKeywordPagination",
+      "importPath": "@/hooks/use-list-pagination",
+      "description": "管理关键词与偏移分页状态。changeKeyword 同步重置页码，其他筛选条件变化时可调用 listPagination.resetPage。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "= useKeywordPagination()",
+          "usage": "将 keyword 和分页参数传给用户列表查询，将 changeKeyword 传给 TableSearchInput。"
+        }
+      ]
+    },
+    {
+      "name": "useListTable",
+      "importPath": "@/hooks/use-list-table",
+      "description": "用稳定的视图键创建 TanStack Table 实例，并提供列显隐、密度等显示设置。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "useListTable('users',",
+          "usage": "把 table 交给 DataTable，把 display 交给 ListPageShell.tableDisplay。用户路由加载骨架使用同一个视图键。"
+        }
+      ]
+    },
+    {
+      "name": "DataTable",
+      "importPath": "@/components/data-table",
+      "description": "渲染 TanStack Table 实例，复用表格密度、列宽、固定操作列和首屏加载样式。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<DataTable table={table} />",
+          "usage": "在 ListPageShell 内渲染 useListTable 返回的 table。"
+        }
+      ]
+    },
+    {
+      "name": "RowActionList",
+      "importPath": "@/components/row-actions",
+      "description": "通过数组定义表格行操作，统一图标、操作提示、禁用原因和危险操作样式。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<RowActionList",
+          "usage": "在操作列配置查看会话、编辑和删除等动作，查看会话调用 sessionsDrawer.show(user)。"
+        }
+      ]
+    },
+    {
+      "name": "DetailDrawerShell",
+      "importPath": "@/components/shells/detail-drawer-shell",
+      "description": "详情抽屉骨架，承载标题、描述、内容和底部操作，支持详情请求加载、错误和重试。",
+      "examples": [
+        {
+          "file": "src/features/system/users/user-sessions-drawer.tsx",
+          "anchor": "<DetailDrawerShell",
+          "usage": "由用户列表的行操作打开，透传 open 与关闭回调，并用选中用户渲染会话内容。"
+        },
+        {
+          "file": "src/features/system/audit-logs/audit-log-detail-drawer.tsx",
+          "anchor": "<DetailDrawerShell",
+          "usage": "打开且权限允许时查询审计详情，并用 isLoading、isError 和 onRetry 呈现查询状态。"
+        }
+      ]
+    },
+    {
+      "name": "useDetailDrawer",
+      "importPath": "@/hooks/use-detail-drawer",
+      "description": "统一详情抽屉的选中记录与开关状态，关闭动画完成后清空选中记录。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "useDetailDrawer<AdminUser>()",
+          "usage": "行操作调用 show(user)，把 selected、open 和两个开关回调传给 UserSessionsDrawer。"
+        }
+      ]
+    },
+    {
+      "name": "Can",
+      "importPath": "@/components/can",
+      "description": "按契约权限控制管理台操作的展示，也可通过渲染回调读取允许状态和禁用原因。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<Can permission=\"user:write\">",
+          "usage": "在 actions 中保护新建按钮，在行操作中使用 allowed 和 reason 控制可用性。"
+        }
+      ]
+    },
+    {
+      "name": "StatusBadge",
+      "importPath": "@/components/status-badge",
+      "description": "用语义色展示业务状态，标签由页面提供，适用于状态含义随领域而变的列。",
+      "examples": [
+        {
+          "file": "src/features/system/users/index.tsx",
+          "anchor": "<StatusBadge tone={status",
+          "usage": "按用户状态选择色调，标签复用用户状态字典。"
+        }
+      ]
+    }
+  ]
+}

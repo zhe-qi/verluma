@@ -7,7 +7,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub, hatchetLayerStub } from '#testing/stubs/index'
-import { idempotencyKeys, webhookEvents } from '@verluma/db/schema'
+import { idempotencyKeys, outboxEvents, webhookEvents } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
 import {
@@ -382,7 +382,14 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       assert.strictEqual((yield* webhook.reconcileStaleEvents({ maxAttempts: 20 })).requeued, 0)
       assert.isEmpty(hatchet.controller.enqueued)
 
-      const replay = yield* webhook.replayEvent(first!.id)
+      const replay = yield* webhook.replayEvent(first!.id.toUpperCase())
+      const intents = yield* db.use((d) =>
+        d
+          .select({ key: outboxEvents.dedupeKey })
+          .from(outboxEvents)
+          .where(eq(outboxEvents.subjectId, first!.id)),
+      )
+      assert.deepEqual(intents, [{ key: first!.id }])
       assert.strictEqual(replay.previousStatus, 'failed')
       assert.strictEqual(replay.status, 'failed')
       const blocked = yield* Effect.exit(webhook.replayEvent(first!.id))

@@ -45,6 +45,8 @@ import { moduleManifest as exportsManifest } from '../exports/module.ts'
 import { moduleManifest as importsManifest } from '../imports/module.ts'
 import {
   confirmResourceUpload,
+  getResourceById,
+  listResources,
   presignResourceDownload,
   presignResourceUpload,
   removeResource,
@@ -194,6 +196,75 @@ describe('资源服务访问与下载安全边界', () => {
       assert.strictEqual(confirmed.status, 'uploaded')
       assert.strictEqual(download.resourceId, id)
     }).pipe(Effect.provideService(CurrentActor, manager), Effect.provide(downloadServices())),
+  )
+
+  it.effect('注册的新用途可按归属列出和下载，停用模块后隐藏，扩展数据仅对模块可见', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const purpose = 'contracts.attachment'
+      const [file] = yield* db.use((d) =>
+        d
+          .insert(resources)
+          .values({
+            ownerId: owner.id,
+            purpose,
+            extra: { pages: 3 },
+            objectKey: 'objects/module-attachment',
+            originalName: '模块附件.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 12,
+            status: 'uploaded',
+          })
+          .returning(),
+      )
+      assert.deepEqual(file!.extra, { pages: 3 })
+      const id = file!.id
+      const download = (resourceId: string) =>
+        Effect.succeed({
+          resourceId,
+          downloadUrl: 'https://example.com/download',
+          expiresAt: '2030-01-01T00:00:00Z',
+        })
+      const registry = createModuleRegistry(
+        [
+          {
+            id: 'contracts',
+            contributes: {
+              resourceDownloaders: [{ purpose, download }],
+            },
+          },
+        ],
+        ['contracts'],
+      )
+      const list = listResources({
+        page: 1,
+        pageSize: 10,
+        sortBy: 'createdAt',
+        sortOrder: 'desc',
+        keyword: '模块附件',
+      })
+      const sign = presignResourceDownload({ id, disposition: 'attachment' })
+      assert.strictEqual((yield* list).items.length, 0)
+      assert.strictEqual((yield* Effect.flip(sign)).status, 403)
+      const active = Effect.gen(function* () {
+        const page = yield* list
+        assert.strictEqual(page.items.length, 1)
+        assert.strictEqual(page.items[0]?.id, id)
+        assert.notProperty(page.items[0]!, 'extra')
+        assert.notProperty(yield* getResourceById(id), 'extra')
+        assert.strictEqual((yield* sign).resourceId, id)
+        const other = { ...owner, id: manager.id }
+        assert.strictEqual(
+          (yield* list.pipe(Effect.provideService(CurrentActor, other))).items.length,
+          0,
+        )
+        assert.strictEqual(
+          (yield* Effect.flip(sign).pipe(Effect.provideService(CurrentActor, other))).status,
+          403,
+        )
+      })
+      yield* active.pipe(Effect.provideService(ModuleRegistry, registry))
+    }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
   it.effect.each(['export_artifact', 'import_error_report'] as const)(
@@ -425,6 +496,7 @@ describe('资源服务访问与下载安全边界', () => {
           harness.dbLayer,
           storageLayerStub(undefined, { shouldFailDelete: () => failDelete }),
           auditLayerStub(audits),
+          downloadRegistry,
         ),
       ),
     )

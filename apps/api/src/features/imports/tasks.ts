@@ -39,6 +39,7 @@ const cleanupExpiredJobs = Effect.fn('imports.cleanupExpiredJobs')(function* () 
 export function createTasks() {
   const processTask = defineEffectTask({
     ...IMPORT_PROCESS_TASK_DESC,
+    outbox: true,
     description: '异步逐行解析用户导入源文件写入数据库并生成脱敏错误报告',
     // 逐行事务已提交部分数据后整批重跑会重复写入，故禁止 Hatchet 自动重试；失败任务由用户重新发起
     retries: 0,

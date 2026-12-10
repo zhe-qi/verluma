@@ -1,4 +1,5 @@
 import { ConfirmUploadInputSchema, ResourceSchema } from '@verluma/contract'
+import { ResourcePurposeSchema } from '@verluma/contract/enums'
 import { describeTable, extractSchemaComment, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
@@ -11,8 +12,8 @@ export const resourcesComments = [
       ...baseColumnComments,
       ...softDeleteColumnComments,
       ...extractSchemaComments(ResourceSchema),
-      purpose:
-        '资源业务用途（general / avatar / export_artifact / import_source / import_error_report）',
+      purpose: extractSchemaComment(ResourcePurposeSchema),
+      extra: '所属模块写入的文件扩展属性，仅保存描述性元数据',
       etag: extractSchemaComment(ConfirmUploadInputSchema.shape.etag),
       versionId: '对象存储不可变版本标识（S3 VersionId）',
       ownerId: '上传人用户 ID',

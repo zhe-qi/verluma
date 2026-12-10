@@ -58,13 +58,14 @@ type ResourceAccessRow = Pick<Resource, 'visibility'> & {
 function assertResourceAccess(
   user: AuthenticatedUser,
   row: ResourceAccessRow,
+  downloadable: boolean,
   surface: ResourceSurface = 'admin',
   action: ResourceAccessAction = 'download',
 ) {
   const decision =
     surface === 'client'
-      ? evaluateClientResourceAccess(user, row, action)
-      : evaluateResourceAccess(user, row)
+      ? evaluateClientResourceAccess(user, row, action, downloadable)
+      : evaluateResourceAccess(user, row, downloadable)
   return match(decision)
     .with({ kind: 'allow' }, () => Effect.void)
     .with({ kind: 'data_scope' }, () =>
@@ -83,10 +84,10 @@ function assertResourceAccess(
 
 export const listResources = Effect.fn('resources.list')(function* (input: ListResourcesInput) {
   const user = yield* CurrentActor
-  const { rows, total } = yield* listResourcesRepo(input, resolveDataScope(user), {
-    id: user.id,
-    isSuperAdmin: user.isSuperAdmin,
-  })
+  const registry = yield* ModuleRegistry
+  const { rows, total } = yield* listResourcesRepo(input, resolveDataScope(user), user, [
+    ...registry.resourceDownloaders.keys(),
+  ])
   return buildOffsetPage({
     items: rows.map(toResource),
     total,
@@ -101,7 +102,8 @@ export const getResourceById = Effect.fn('resources.getById')(function* (id: str
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
-  yield* assertResourceAccess(user, row)
+  const registry = yield* ModuleRegistry
+  yield* assertResourceAccess(user, row, registry.resourceDownloaders.has(row.purpose))
   return toResource(row)
 })
 
@@ -160,10 +162,11 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
   if (!existing) {
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
-  yield* assertResourceAccess(user, existing, surface, 'confirm')
   if (existing.purpose !== 'general') {
     return yield* appError('DATA_SCOPE_DENIED', { resource: '文件资源' })
   }
+
+  yield* assertResourceAccess(user, existing, false, surface, 'confirm')
 
   // 先检查状态，避免已确认资源的二次请求浪费 S3 HeadObject 往返并确保返回 409 状态冲突
   if (!canConfirmResourceUpload(existing.status)) {
@@ -236,16 +239,17 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
-  yield* assertResourceAccess(user, row, surface, 'download')
   if (row.purpose !== 'general') {
     const registry = yield* ModuleRegistry
     const download = registry.resourceDownloaders.get(row.purpose)
     if (!download) {
       return yield* appError('FORBIDDEN', { action: 'resource:read' })
     }
+    yield* assertResourceAccess(user, row, true, surface, 'download')
     const { resourceId, downloadUrl, expiresAt } = yield* download(row.id)
     return { resourceId, downloadUrl, expiresAt }
   }
+  yield* assertResourceAccess(user, row, false, surface, 'download')
   const safeDisposition = yield* match(evaluateResourceDownload(row, input.disposition))
     .with({ kind: 'allow' }, ({ disposition }) => Effect.succeed(disposition))
     .with({ kind: 'not_uploaded' }, ({ from, to }) =>
@@ -316,11 +320,16 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '文件资源' })
       }
-      yield* assertResourceAccess(user, existing)
+      const registry = yield* ModuleRegistry
+      yield* assertResourceAccess(
+        user,
+        existing,
+        registry.resourceDownloaders.has(existing.purpose),
+      )
       if (existing.purpose !== 'general') {
         return yield* appError('DEPENDENCY_IN_USE', {
           resource: '文件资源',
-          dependent: '导出或导入任务',
+          dependent: '所属业务模块',
         })
       }
 

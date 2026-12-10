@@ -13,6 +13,7 @@
 - **强类型权限**：写操作按钮/敏感区域必须包裹 `<Can permission="..." />`（入参严格限定为 `@verluma/contract/permissions` 导出的 `Permission` 联合，严禁裸写字符串）。
 - **错误与表单回填**：表单提交与异步操作失败统一调用 `applyServerError(err, form?)`，自动将后端 `400/422` `issues` 回填到 `TanStack Form` 字段，覆盖 `413/503/504`，并在 Toast 中提供一键复制 `traceId`。
 - **界面与美学骨架**：
+  - 按场景在[管理台组件清单](component-manifest.json)查找导出名、`@/` 导入路径和实际调用。示例路径相对 `apps/admin`，用 `anchor` 定位调用。带筛选、响应式工具栏和详情抽屉的列表参考[用户管理页](src/features/system/users/index.tsx)与[用户会话抽屉](src/features/system/users/user-sessions-drawer.tsx)。
   - 优先复用 3 套透明骨架：`ListPageShell`、`DetailDrawerShell`、`DashboardShell`。列表查询状态用 `getListQueryState(query, itemCount)`；关键词筛选与分页联动时用 `useKeywordPagination()`，跨页勾选用 `updateSelectedIds`。
   - 新增页面按 [管理台 CRUD Skill](../../.agents/skills/admin-crud-page/SKILL.md) 接入路由与加载骨架。列表用 `useListTable` 提供显示设置，真实列表和路由骨架使用同一个表格视图键。
   - 严禁硬编码 `#hex` 颜色，统一使用 [theme.css](src/styles/theme.css) 的 OKLCH 语义令牌。

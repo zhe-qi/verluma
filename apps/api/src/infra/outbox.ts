@@ -1,0 +1,132 @@
+import type { JsonObject } from '@hatchet-dev/typescript-sdk/v1'
+import { and, isNotNull, isNull } from 'drizzle-orm'
+import { Effect, Option } from 'effect'
+import { z } from 'zod'
+
+import { CurrentRequestContext } from '#shared/request-context'
+import { outboxEvents } from '@verluma/db/schema'
+import { CurrentWideEvent } from '@verluma/runtime'
+
+import { DbService, type DbServiceShape } from './db.layer.ts'
+import {
+  defineEffectTask,
+  HatchetService,
+  type EffectTaskDescriptor,
+  type HatchetServiceShape,
+} from './hatchet.layer.ts'
+import {
+  claimWorkflowIntents,
+  finishWorkflowIntent,
+  pruneDeliveredIntents,
+  readOutboxBacklog,
+  type ClaimedWorkflowIntent,
+} from './outbox.repo.ts'
+
+const deliver = Effect.fn('outbox.deliver')(function* (
+  db: DbServiceShape,
+  hatchet: HatchetServiceShape,
+  task: EffectTaskDescriptor,
+  row: ClaimedWorkflowIntent,
+) {
+  const parsed = task.inputSchema.safeParse({ ...row.input, outboxEventId: row.id })
+  let failure: string | null = null
+  if (parsed.success) {
+    // SDK 的 runNoWait 等到引擎确认运行 ID。metadata 仅用于追踪，重复运行由消费者按业务主键去重。
+    const ack = yield* hatchet
+      .runNoWait(task, parsed.data, {
+        ...(row.trace_id !== null && { traceId: row.trace_id }),
+        metadata: { outboxEventId: row.id },
+      })
+      .pipe(Effect.timeoutOption('4 seconds'), Effect.result)
+    if (ack._tag === 'Failure') {
+      failure = `Hatchet 投递失败（${ack.failure.code}）：${task.name}`
+    } else if (Option.isNone(ack.success)) {
+      failure = `Hatchet 确认超时：${task.name}`
+    }
+  } else {
+    failure = `工作流载荷与注册契约不符：${task.name}`
+  }
+  const updated = yield* Effect.uninterruptible(finishWorkflowIntent(db, row, failure))
+  if (failure !== null) {
+    const wide = yield* CurrentWideEvent
+    wide?.addField('outboxLastFailure', failure)
+  }
+  return updated.length === 1 && failure === null
+})
+
+/** 在业务写入的同一事务记录意图。即时尝试与定时任务共用领取协议，进程退出后租约自动到期。 */
+export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
+  T extends JsonObject & { outboxEventId: string },
+>(
+  db: DbServiceShape,
+  hatchet: HatchetServiceShape,
+  task: EffectTaskDescriptor<T>,
+  intents: readonly {
+    subjectId: string
+    dedupeKey: string | null
+    input: Omit<NoInfer<T>, 'outboxEventId'>
+  }[],
+  traceId?: string,
+) {
+  if (intents.length === 0) {
+    return []
+  }
+  const originTraceId = traceId ?? (yield* CurrentRequestContext)?.traceId ?? null
+  const inserted = yield* db.use((d) =>
+    d
+      .insert(outboxEvents)
+      .values(intents.map((intent) => ({ ...intent, taskName: task.name, traceId: originTraceId })))
+      .onConflictDoNothing({
+        target: [outboxEvents.taskName, outboxEvents.dedupeKey],
+        where: and(isNull(outboxEvents.deliveredAt), isNotNull(outboxEvents.dedupeKey)),
+      })
+      .returning({ id: outboxEvents.id, subjectId: outboxEvents.subjectId }),
+  )
+  if (inserted.length > 0 && hatchet.outboxDeliveryEnabled) {
+    yield* db.onAfterCommit(
+      Effect.gen(function* () {
+        // 快速路径最多占用一轮并发；其余意图留给 Worker，避免提交钩子等待多轮网络请求。
+        const ids = inserted.slice(0, 4).map((row) => row.id)
+        const claimed = yield* claimWorkflowIntents(db, [task.name], ids)
+        yield* Effect.forEach(claimed, (row) => deliver(db, hatchet, task, row), {
+          concurrency: 4,
+          discard: true,
+        })
+      }),
+    )
+  }
+  return inserted.map((row) => row.subjectId)
+})
+
+export function createOutboxDispatchTask(tasks: readonly EffectTaskDescriptor[]) {
+  const byName = new Map(tasks.map((task) => [task.name, task]))
+  return defineEffectTask({
+    name: 'system.outbox.dispatch',
+    inputSchema: z.object({}),
+    description: '领取到期的工作流意图并补投，过期租约自动恢复',
+    onCrons: ['* * * * *'],
+    retries: 1,
+    executionTimeout: '60s',
+    run: () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const hatchet = yield* HatchetService
+        let delivered = 0
+        if (tasks.length > 0 && hatchet.outboxDeliveryEnabled) {
+          const rows = yield* claimWorkflowIntents(db, [...byName.keys()])
+          const results = yield* Effect.forEach(
+            rows,
+            (row) => deliver(db, hatchet, byName.get(row.task_name)!, row),
+            { concurrency: 4 },
+          )
+          delivered = results.filter(Boolean).length
+        }
+        const [backlog] = yield* readOutboxBacklog(db)
+        const wide = yield* CurrentWideEvent
+        wide?.addField('outboxPending', backlog!.pending)
+        wide?.addField('outboxOldestAgeMs', backlog!.oldest_ms)
+        yield* pruneDeliveredIntents(db)
+        return { delivered }
+      }),
+  })
+}

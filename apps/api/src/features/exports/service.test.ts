@@ -28,7 +28,14 @@ import {
   inboxLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { exportJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
+import {
+  exportJobs,
+  outboxEvents,
+  resources,
+  roles,
+  storageDeleteQueue,
+  users,
+} from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
@@ -156,6 +163,24 @@ describe('exports 服务失败路径回归', () => {
     )
     return { inbox, sse }
   }
+
+  effectIt.effect('无法登记投递意图时回滚导出任务', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const jobs = db.use((d) =>
+        d.select({ id: exportJobs.id }).from(exportJobs).orderBy(exportJobs.id),
+      )
+      const before = yield* jobs
+      const error = yield* Effect.acquireUseRelease(
+        Effect.promise(() => harness.pg.exec('REVOKE INSERT ON outbox_events FROM app_user')),
+        () => Effect.flip(createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })),
+        () => Effect.promise(() => harness.pg.exec('GRANT INSERT ON outbox_events TO app_user')),
+      )
+      assert.strictEqual(error.code, 'INTERNAL_SERVER_ERROR')
+      assert.deepEqual(yield* jobs, before)
+      assert.isEmpty(yield* db.use((d) => d.select({ id: outboxEvents.id }).from(outboxEvents)))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
 
   effectIt.effect('A2A 列表及详情以来源列为准', () =>
     Effect.gen(function* () {
@@ -324,6 +349,9 @@ describe('exports 服务失败路径回归', () => {
             const storage = yield* StorageService
             const db = yield* DbService
             const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+            const [intent] = yield* db.use((d) =>
+              d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, job.id)),
+            )
             for (let attempt = 1; attempt <= task.retries + 1; attempt++) {
               const success = recover && attempt === 2
               const ctx = {
@@ -334,7 +362,7 @@ describe('exports 服务失败路径回归', () => {
                 signal: new AbortController().signal,
               }
               const result = yield* Effect.exit(
-                task.execute({ exportJobId: job.id }, ctx).pipe(
+                task.execute({ ...intent!.input, outboxEventId: intent!.id }, ctx).pipe(
                   Effect.provideService(
                     StorageService,
                     success
@@ -441,9 +469,12 @@ describe('exports 服务失败路径回归', () => {
         )
 
         const [task] = createTasks()
+        const [intent] = yield* db.use((d) =>
+          d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, job.id)),
+        )
         const exit = yield* Effect.exit(
           task.execute(
-            { exportJobId: job.id },
+            { ...intent!.input, outboxEventId: intent!.id },
             {
               attempt: 1,
               taskName: task.name,

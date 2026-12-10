@@ -88,6 +88,7 @@ describe('resources logic（property-based）', () => {
           const decision = evaluateResourceAccess(
             { id: 'user-a', isSuperAdmin },
             { purpose, ownerId },
+            true,
           )
           const allowed = isSuperAdmin || ownerId === 'user-a'
           expect(decision).toEqual(allowed ? { kind: 'allow' } : { kind: 'deny_private_artifact' })

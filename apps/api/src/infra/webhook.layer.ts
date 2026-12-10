@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { currentInstant } from '#shared/current-instant'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { buildHttpErrorResponse, type HttpErrorInput } from '#shared/http-error-response'
+import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import {
   WEBHOOK_PROCESSING_ERROR,
   WEBHOOK_PROCESSING_RETRY_ERROR,
@@ -16,6 +17,7 @@ import { CurrentWideEvent } from '@verluma/runtime'
 
 import { DbService } from './db.layer.ts'
 import { HatchetService, defineEffectTask, defineTaskDescriptor } from './hatchet.layer.ts'
+import { recordWorkflowIntents } from './outbox.ts'
 import {
   type WebhookHttpReply,
   type WebhookInbound,
@@ -56,6 +58,7 @@ export const WEBHOOK_PROCESS_TASK_DESC = defineTaskDescriptor(
   WEBHOOK_PROCESS_TASK,
   z.object({
     webhookEventId: z.string().min(1),
+    outboxEventId: z.uuid(),
     provider: z.string().min(1),
     maxAttempts: z.int().min(1).max(20).optional(),
     replay: z.object({ reservedAt: z.iso.datetime(), attempts: z.int().nonnegative() }).optional(),
@@ -126,8 +129,9 @@ function webhookErrorReply(error: HttpErrorInput, traceId: string): WebhookHttpR
 }
 
 export interface WebhookServiceShape {
+  readonly processingEnabled: boolean
   /**
-   * 入口收单：先验签再落 `webhook_events`（唯一键防重）→ 尽力即时 `runNoWait` → 返回渠道合规应答。
+   * 入口收单：先验签，再同事务登记去重键、事件和投递意图，最后返回渠道合规应答。
    */
   readonly handleIncoming: (params: WebhookInbound) => Effect.Effect<WebhookHttpReply, AppError>
 
@@ -220,7 +224,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
             }
 
             // 先原子登记持久去重墓碑，再落事件表：即使 30 天后清理过期事件载荷，上游三元组重放仍被拦截
-            const created = yield* db.withTransaction(
+            yield* db.withTransaction(
               Effect.gen(function* () {
                 const dedupInserted = yield* db.use((d) =>
                   d
@@ -264,20 +268,24 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                     })
                     .returning({ id: webhookEvents.id }),
                 )
-                return inserted[0]
+                const [created] = inserted
+                if (created) {
+                  yield* recordWorkflowIntents(
+                    db,
+                    hatchet,
+                    WEBHOOK_PROCESS_TASK_DESC,
+                    [
+                      {
+                        subjectId: created.id,
+                        dedupeKey: created.id,
+                        input: { webhookEventId: created.id, provider: params.provider },
+                      },
+                    ],
+                    params.traceId,
+                  )
+                }
               }),
             )
-
-            if (created) {
-              // 尽力即时投递到 Hatchet；若引擎临时抖动也不影响向渠道返回成功应答，后续由每分钟 reconcile 补漏
-              yield* hatchet
-                .runNoWait(
-                  WEBHOOK_PROCESS_TASK_DESC,
-                  { webhookEventId: created.id, provider: params.provider },
-                  { traceId: params.traceId },
-                )
-                .pipe(Effect.ignore)
-            }
 
             return adapter.acceptedReply()
           })
@@ -441,6 +449,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                         : sql`FALSE`
                     }
                   )
+                  AND ${noPendingWorkflowIntent(sql`webhook_events.id`, [WEBHOOK_PROCESS_TASK])}
                   AND ${request.id === undefined ? sql`TRUE` : sql`id = ${request.id}::uuid`}
                   ORDER BY (status = 'processing') DESC, received_at ASC, id ASC
                   LIMIT ${request.limit}
@@ -464,62 +473,62 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           )
         })
 
-        const replayEvent: WebhookServiceShape['replayEvent'] = Effect.fnUntraced(function* (id) {
+        const replayEvent: WebhookServiceShape['replayEvent'] = (id) => {
           if (!options?.onProcess) {
-            return yield* appError('UNPROCESSABLE_ENTITY', { reason: PROCESSING_DISABLED_REASON })
+            return appError('UNPROCESSABLE_ENTITY', { reason: PROCESSING_DISABLED_REASON })
           }
-
-          const nowMs = yield* Clock.currentTimeMillis
-          const nowIso = Temporal.Instant.fromEpochMilliseconds(nowMs).toString()
-          const [reserved] = yield* reserveEvents({
-            id,
-            limit: 1,
-            nowIso,
-            leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
-              nowMs - DISPATCH_LEASE_MS,
-            ).toString(),
-            eligible: sql`TRUE`,
-            maxAttempts: DEFAULT_MAX_ATTEMPTS,
-          })
-          if (!reserved) {
-            const [current] = yield* db.use((d) =>
-              d
-                .select({ status: webhookEvents.status })
-                .from(webhookEvents)
-                .where(eq(webhookEvents.id, id)),
-            )
-            if (!current) {
-              return yield* appError('NOT_FOUND', { resource: 'Webhook 事件' })
-            }
-            return yield* appError('STATE_TRANSITION_CONFLICT', {
-              resource: 'Webhook 事件',
-              from: current.status,
-              to: 'processing',
-            })
-          }
-          yield* hatchet.runNoWait(WEBHOOK_PROCESS_TASK_DESC, {
-            webhookEventId: id,
-            provider: reserved.provider,
-            replay: { reservedAt: nowIso, attempts: reserved.attempts },
-          })
-          const [current] = yield* db.use((d) =>
-            d
-              .select({ status: webhookEvents.status })
-              .from(webhookEvents)
-              .where(eq(webhookEvents.id, id)),
+          return db.withTransaction(
+            Effect.gen(function* () {
+              const nowMs = yield* Clock.currentTimeMillis
+              const nowIso = Temporal.Instant.fromEpochMilliseconds(nowMs).toString()
+              const [reserved] = yield* reserveEvents({
+                id,
+                limit: 1,
+                nowIso,
+                leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
+                  nowMs - DISPATCH_LEASE_MS,
+                ).toString(),
+                eligible: sql`TRUE`,
+                maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              })
+              if (!reserved) {
+                const [current] = yield* db.use((d) =>
+                  d
+                    .select({ status: webhookEvents.status })
+                    .from(webhookEvents)
+                    .where(eq(webhookEvents.id, id)),
+                )
+                if (!current) {
+                  return yield* appError('NOT_FOUND', { resource: 'Webhook 事件' })
+                }
+                return yield* appError('STATE_TRANSITION_CONFLICT', {
+                  resource: 'Webhook 事件',
+                  from: current.status,
+                  to: 'processing',
+                })
+              }
+              yield* recordWorkflowIntents(db, hatchet, WEBHOOK_PROCESS_TASK_DESC, [
+                {
+                  subjectId: reserved.id,
+                  dedupeKey: reserved.id,
+                  input: {
+                    webhookEventId: reserved.id,
+                    provider: reserved.provider,
+                    replay: { reservedAt: nowIso, attempts: reserved.attempts },
+                  },
+                },
+              ])
+              return {
+                id,
+                provider: reserved.provider,
+                eventId: reserved.event_id,
+                previousStatus: reserved.previous_status,
+                status: reserved.previous_status,
+                replayedAt: nowIso,
+              }
+            }),
           )
-          if (!current) {
-            return yield* appError('NOT_FOUND', { resource: 'Webhook 事件' })
-          }
-          return {
-            id,
-            provider: reserved.provider,
-            eventId: reserved.event_id,
-            previousStatus: reserved.previous_status,
-            status: current.status,
-            replayedAt: nowIso,
-          }
-        })
+        }
 
         const reconcileStaleEvents: WebhookServiceShape['reconcileStaleEvents'] = (
           reconcileOptions,
@@ -529,7 +538,9 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
               if (reconcileOptions?.trigger === 'scheduled') {
                 return { requeued: 0, eventIds: [] }
               }
-              return yield* appError('UNPROCESSABLE_ENTITY', { reason: PROCESSING_DISABLED_REASON })
+              return yield* appError('UNPROCESSABLE_ENTITY', {
+                reason: PROCESSING_DISABLED_REASON,
+              })
             }
 
             const limit = reconcileOptions?.limit ?? 50
@@ -545,35 +556,34 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
               nowMs - processingTimeoutMs,
             ).toString()
 
-            const candidates = yield* reserveEvents({
-              limit,
-              nowIso,
-              leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
-                nowMs - DISPATCH_LEASE_MS,
-              ).toString(),
-              eligible: sql`received_at <= ${cutoffIso}::timestamptz AND ${canAutoRetrySql(maxAttempts)}`,
-              processingCutoffIso,
-              maxAttempts,
-            })
+            const dispatchedIds = yield* db.withTransaction(
+              Effect.gen(function* () {
+                const candidates = yield* reserveEvents({
+                  limit,
+                  nowIso,
+                  leaseCutoffIso: Temporal.Instant.fromEpochMilliseconds(
+                    nowMs - DISPATCH_LEASE_MS,
+                  ).toString(),
+                  eligible: sql`received_at <= ${cutoffIso}::timestamptz AND ${canAutoRetrySql(maxAttempts)}`,
+                  processingCutoffIso,
+                  maxAttempts,
+                })
 
-            const dispatchResults = yield* Effect.forEach(
-              candidates.filter((item) => item.dispatch),
-              (item) =>
-                hatchet
-                  .runNoWait(
-                    WEBHOOK_PROCESS_TASK_DESC,
-                    { webhookEventId: item.id, provider: item.provider, maxAttempts },
-                    reconcileOptions?.traceId !== undefined
-                      ? { traceId: reconcileOptions.traceId }
-                      : undefined,
-                  )
-                  .pipe(
-                    Effect.as<string | null>(item.id),
-                    Effect.catch(() => Effect.succeed(null)),
-                  ),
-              { concurrency: 5 },
+                return yield* recordWorkflowIntents(
+                  db,
+                  hatchet,
+                  WEBHOOK_PROCESS_TASK_DESC,
+                  candidates
+                    .filter((item) => item.dispatch)
+                    .map((item) => ({
+                      subjectId: item.id,
+                      dedupeKey: item.id,
+                      input: { webhookEventId: item.id, provider: item.provider, maxAttempts },
+                    })),
+                  reconcileOptions?.traceId,
+                )
+              }),
             )
-            const dispatchedIds = dispatchResults.filter((id): id is string => id !== null)
 
             return {
               requeued: dispatchedIds.length,
@@ -582,6 +592,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           })
 
         return WebhookService.of({
+          processingEnabled: options?.onProcess !== undefined,
           handleIncoming,
           processEvent,
           replayEvent,
@@ -605,6 +616,7 @@ export function createWebhookHatchetTasks() {
     WebhookService
   >({
     ...WEBHOOK_PROCESS_TASK_DESC,
+    outbox: true,
     description: '异步幂等消费已验签落库的第三方 Webhook 事件',
     retries: 5,
     executionTimeout: '60s',

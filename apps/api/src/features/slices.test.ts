@@ -571,6 +571,14 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
               ),
             )
             expect(workerOut).toMatchObject({ outcome: 'succeeded', rowCount: 1 })
+            expect(exportJobEnqueued!.input['outboxEventId']).toEqual(expect.any(String))
+            const duplicate = yield* Effect.promise(() =>
+              ctx.stubHatchet.controller.executeRegisteredTask(
+                exportJobEnqueued!.taskName,
+                exportJobEnqueued!.input,
+              ),
+            )
+            expect(duplicate).toMatchObject({ outcome: 'skipped' })
 
             // SSE 已收到 export.completed 通知
             expect(sseMessages).toHaveLength(1)

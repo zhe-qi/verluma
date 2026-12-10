@@ -27,7 +27,14 @@ import {
   inboxLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { importJobs, resources, roles, storageDeleteQueue, users } from '@verluma/db/schema'
+import {
+  importJobs,
+  outboxEvents,
+  resources,
+  roles,
+  storageDeleteQueue,
+  users,
+} from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { collectStaleStorageObjects } from '../resources/tasks.ts'
@@ -193,6 +200,37 @@ describe('imports 服务失败路径与内容校验回归', () => {
       return { job, objectKey: uploaded.objectKey }
     })
   }
+
+  effectIt.effect('无法登记投递意图时，任务和源文件凭证的认领同时回滚', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const filename = 'outbox-rollback.csv'
+      const error = yield* Effect.acquireUseRelease(
+        Effect.promise(() => harness.pg.exec('REVOKE INSERT ON outbox_events FROM app_user')),
+        () =>
+          Effect.flip(uploadAndCreateJob(filename, buildValidCsv('outbox_rollback'), 'text/csv')),
+        () => Effect.promise(() => harness.pg.exec('GRANT INSERT ON outbox_events TO app_user')),
+      )
+      assert.strictEqual(error.code, 'INTERNAL_SERVER_ERROR')
+      const tickets = yield* db.use((d) =>
+        d
+          .select({ status: resources.status, key: resources.objectKey })
+          .from(resources)
+          .where(eq(resources.originalName, filename)),
+      )
+      assert.lengthOf(tickets, 1)
+      assert.strictEqual(tickets[0]!.status, 'pending')
+      assert.isEmpty(
+        yield* db.use((d) =>
+          d
+            .select({ id: importJobs.id })
+            .from(importJobs)
+            .where(eq(importJobs.sourceObjectKey, tickets[0]!.key)),
+        ),
+      )
+      assert.isEmpty(yield* db.use((d) => d.select({ id: outboxEvents.id }).from(outboxEvents)))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
 
   effectIt.effect('拒绝其他有导入权限的用户使用源文件凭证，且不访问或删除对象', () =>
     Effect.gen(function* () {
@@ -544,9 +582,34 @@ describe('imports 服务失败路径与内容校验回归', () => {
           buildValidCsv('csv_service_ok'),
           'text/csv',
         )
-        const csvOutcome = yield* executeImportJob(csvCase.job.id)
-        expect(csvOutcome.outcome).toBe('succeeded')
-        expect(csvOutcome.successRows).toBe(1)
+        const db = yield* DbService
+        const [intent] = yield* db.use((d) =>
+          d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, csvCase.job.id)),
+        )
+        expect(intent).toMatchObject({
+          taskName: 'system.import.process',
+          input: { importJobId: csvCase.job.id },
+          traceId: requestContext.traceId,
+        })
+        const task = createTasks()[0]
+        const context = {
+          runId: 'import-first',
+          taskName: task.name,
+          traceId: requestContext.traceId,
+          attempt: 1,
+          signal: new AbortController().signal,
+        }
+        const input = { ...intent!.input, outboxEventId: intent!.id }
+        const csvOutcome = yield* task.execute(input, context)
+        expect(yield* task.execute(input, { ...context, runId: 'import-duplicate' })).toMatchObject(
+          { outcome: 'skipped' },
+        )
+        const imported = yield* db.use((d) =>
+          d.select({ id: users.id }).from(users).where(eq(users.username, 'csv_service_ok')),
+        )
+        expect(imported).toHaveLength(1)
+        expect(csvOutcome['outcome']).toBe('succeeded')
+        expect(csvOutcome['successRows']).toBe(1)
 
         const xlsxCase = yield* uploadAndCreateJob(
           'users.xlsx',

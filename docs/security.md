@@ -20,6 +20,14 @@
 - DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免用 `-- squawk-ignore <rule> <原因>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
 - 生产迁移前强制快照 + PITR，快照失败中止发布。
 
+## 工作流投递
+
+导入、导出、Webhook 收单与手工重放在业务事务内写入 `outbox_events`。提交或定时补投时，投递器先在 PostgreSQL 领取意图，再在事务外调用 Hatchet。Worker 每分钟执行 `system.outbox.dispatch`，每批最多 32 行、4 路并发。失败指数退避至最多一小时，领取进程退出后两分钟可接管。已确认的意图保留七天并分批清理。
+
+`subject_id` 关联业务对象。同一工作流的非空 `dedupe_key` 仅在待投递期间唯一，传 `NULL` 时每条意图独立入队。导入、导出与 Webhook 使用各自的任务或事件 ID 作去重键。
+
+同一意图每次投递携带相同的 `outboxEventId`。导入和导出按业务任务主键原子领取，Webhook 处理器按稳定的入库事件 ID 对自己的写入做持久去重。`pnpm logs` 可查看 `outboxPending`、`outboxOldestAgeMs` 和 `outboxLastFailure`。无引擎开发模式保存意图，启用相应工作流后补投。
+
 ## 审计与登录日志边界
 
 - 本地 PostgreSQL 是审计与登录日志的权威数据源，负责事务写入和热数据查询。两类日志分别按保留天数分批清理。

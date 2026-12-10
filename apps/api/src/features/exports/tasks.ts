@@ -42,6 +42,7 @@ const cleanupExpiredJobs = Effect.fn('exports.cleanupExpiredJobs')(function* () 
 export function createTasks() {
   const generateCsvTask = defineEffectTask({
     ...EXPORT_GENERATE_CSV_TASK_DESC,
+    outbox: true,
     description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
     retries: EXPORT_RETRIES,
     executionTimeout: '120s',
@@ -59,6 +60,7 @@ export function createTasks() {
 
   const generateA2aCsvTask = defineEffectTask({
     ...A2A_EXPORT_GENERATE_CSV_TASK_DESC,
+    outbox: true,
     description: '为 A2A 生成 CSV，任务失败后保留终态',
     retries: 0,
     executionTimeout: '120s',

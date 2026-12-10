@@ -352,23 +352,6 @@
       "statementTarget": [
         "enum",
         "public",
-        "resource_purpose"
-      ],
-      "writes": [
-        "s|enum|public.resource_purpose",
-        "n|enum|public.resource_purpose",
-        "e|enum|public.resource_purpose",
-        "n|type|public.resource_purpose"
-      ],
-      "reads": [
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "create_enum",
-      "statementTarget": [
-        "enum",
-        "public",
         "resource_upload_status"
       ],
       "writes": [
@@ -880,6 +863,25 @@
       "statementTarget": [
         "table",
         "public",
+        "outbox_events"
+      ],
+      "writes": [
+        "s|tbl|public.outbox_events",
+        "n|tbl|public.outbox_events",
+        "e|tbl|public.outbox_events",
+        "n|rel|public.outbox_events",
+        "n|type|public.outbox_events",
+        "n|rel|public.outbox_events_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "params"
       ],
       "writes": [
@@ -913,8 +915,7 @@
       "reads": [
         "n|sch|public",
         "n|enum|public.resource_visibility",
-        "n|enum|public.resource_upload_status",
-        "n|enum|public.resource_purpose"
+        "n|enum|public.resource_upload_status"
       ]
     },
     {
@@ -2389,6 +2390,68 @@
       "statementTarget": [
         "index",
         "public",
+        "outbox_events",
+        "outbox_events_pending_dedupe_uq"
+      ],
+      "writes": [
+        "s|idx|public.outbox_events_pending_dedupe_uq",
+        "n|idx|public.outbox_events_pending_dedupe_uq",
+        "e|idx|public.outbox_events_pending_dedupe_uq",
+        "n|rel|public.outbox_events_pending_dedupe_uq"
+      ],
+      "reads": [
+        "n|tbl|public.outbox_events",
+        "n|sch|public",
+        "n|col|public.outbox_events.task_name",
+        "n|col|public.outbox_events.dedupe_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "outbox_events",
+        "outbox_events_due_idx"
+      ],
+      "writes": [
+        "s|idx|public.outbox_events_due_idx",
+        "n|idx|public.outbox_events_due_idx",
+        "e|idx|public.outbox_events_due_idx",
+        "n|rel|public.outbox_events_due_idx"
+      ],
+      "reads": [
+        "n|tbl|public.outbox_events",
+        "n|sch|public",
+        "n|col|public.outbox_events.next_attempt_at",
+        "n|col|public.outbox_events.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "outbox_events",
+        "outbox_events_delivered_idx"
+      ],
+      "writes": [
+        "s|idx|public.outbox_events_delivered_idx",
+        "n|idx|public.outbox_events_delivered_idx",
+        "e|idx|public.outbox_events_delivered_idx",
+        "n|rel|public.outbox_events_delivered_idx"
+      ],
+      "reads": [
+        "n|tbl|public.outbox_events",
+        "n|sch|public",
+        "n|col|public.outbox_events.delivered_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "params",
         "params_key_uq"
       ],
@@ -3560,6 +3623,12 @@
     },
     {
       "schema": "public",
+      "name": "outbox_events",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
       "name": "params",
       "isRlsEnabled": false,
       "entityType": "tables"
@@ -3809,18 +3878,6 @@
       "values": [
         "active",
         "disabled"
-      ],
-      "entityType": "enums"
-    },
-    {
-      "schema": "public",
-      "name": "resource_purpose",
-      "values": [
-        "general",
-        "avatar",
-        "export_artifact",
-        "import_source",
-        "import_error_report"
       ],
       "entityType": "enums"
     },
@@ -7222,6 +7279,149 @@
     },
     {
       "schema": "public",
+      "table": "outbox_events",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "task_name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "subject_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "dedupe_key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "input",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "trace_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "attempts",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "next_attempt_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "delivered_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "last_error",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
       "table": "params",
       "name": "id",
       "type": "uuid",
@@ -7536,11 +7736,24 @@
       "schema": "public",
       "table": "resources",
       "name": "purpose",
-      "type": "resource_purpose",
-      "typeSchema": "public",
+      "type": "text",
+      "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
       "default": "'general'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "resources",
+      "name": "extra",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -9691,6 +9904,80 @@
     },
     {
       "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_pending_dedupe_uq",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "task_name",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "dedupe_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"delivered_at\" IS NULL AND \"dedupe_key\" IS NOT NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_due_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "next_attempt_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"delivered_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_delivered_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "delivered_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"delivered_at\" IS NOT NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "params",
       "name": "params_key_uq",
       "nameExplicit": true,
@@ -10809,6 +11096,16 @@
     },
     {
       "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "params",
       "name": "params_pkey",
       "columns": [
@@ -10987,6 +11284,13 @@
       "table": "import_jobs",
       "name": "import_jobs_rows_within_total",
       "value": "\"total_rows\" IS NULL\n        OR COALESCE(\"success_rows\", 0) + COALESCE(\"failed_rows\", 0) <= \"total_rows\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "resources",
+      "name": "resources_extra_object",
+      "value": "jsonb_typeof(\"extra\") = 'object'",
       "entityType": "checks"
     },
     {

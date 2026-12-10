@@ -227,6 +227,7 @@ type ReplayDecision = { card: AiToolCard; requiresSourceProof: boolean; sourceMa
 
 export interface AiReplayDecision extends ReplayDecision {
   card: ReturnType<typeof currentToolCard>
+  hasFieldProjection: boolean
   model: AiJson
   modelArgs?: AiJson
 }
@@ -668,7 +669,14 @@ export function projectReplayHistory(
       .filter((part) => part.type === 'text')
       .map((part) => part.text)
       .join('')
-    if (text) {
+    // 发出写工具调用的同轮自由文本可能复述模型自己提交的完整参数。
+    const omitModelProse =
+      row.role === 'assistant' &&
+      toolReferences(row.parts).some(
+        (reference) =>
+          reference.success && decisions.get(reference.data.executionId)?.hasFieldProjection,
+      )
+    if (text && !omitModelProse) {
       history.push({
         messages: [{ role: row.role, content: text }],
         sourceIds: messageExecutionIds(row),

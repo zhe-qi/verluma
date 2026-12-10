@@ -1114,9 +1114,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
               wideEventSink,
             })
             return yield* Effect.promise(() =>
-              stubHatchet.controller.executeRegisteredTask(A2A_EXPORT_GENERATE_CSV_TASK, {
-                exportJobId: task.id,
-              }),
+              stubHatchet.controller.executeRegisteredTask(
+                A2A_EXPORT_GENERATE_CSV_TASK,
+                stubHatchet.controller.enqueued[0]!.input,
+              ),
             )
           }),
         ),

@@ -29,6 +29,7 @@ import {
 } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
+const adminComponentManifest = 'apps/admin/component-manifest.json'
 const rootFiles = new Set([
   '.github/workflows/ci.yml',
   '.dockerignore',
@@ -101,12 +102,13 @@ function isProjectFile(file: string) {
   ) {
     return false
   }
-  // 业务包中的 JSON 只发布构建配置与已知派生文件，避免打包本机服务账号等配置。
+  // 业务包中的 JSON 按公开文件白名单交付，避免打包本机服务账号等配置。
   if (file.endsWith('.json')) {
     return (
       /^(?:apps|libs)\/[^/]+\/(?:package|tsconfig(?:\.[a-z]+)?)\.json$/.test(file) ||
       [
         'apps/admin/components.json',
+        adminComponentManifest,
         'libs/db/skills-lock.json',
         'scripts/ai-eval-cases.json',
       ].includes(file)
@@ -135,6 +137,7 @@ function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
+      file === adminComponentManifest ||
       /^scripts\/(?:ai-eval|check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
