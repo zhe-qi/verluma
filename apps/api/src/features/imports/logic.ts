@@ -8,6 +8,9 @@ import {
   PasswordSchema,
   RecordStatusSchema,
   UsernameSchema,
+  USER_IMPORT_FIELDS,
+  USER_IMPORT_HEADERS,
+  type UserImportIssue,
   type ImportJob,
   type ImportJobStatus,
   type ImportJobType,
@@ -21,11 +24,17 @@ export const IMPORT_JOB_WRITE_PERMISSION = {
 } as const satisfies Record<ImportJobType, Permission>
 
 /** 纯函数核心：导入任务行 → 契约 DTO（时间统一转 ISO 8601 / null） */
-export const toImportJob = createRowMapper(ImportJobSchema, [
-  'completedAt',
-  'createdAt',
-  'updatedAt',
-])
+const mapImportJob = createRowMapper(ImportJobSchema, ['completedAt', 'createdAt', 'updatedAt'])
+export function toImportJob(
+  row: Parameters<typeof mapImportJob>[0] & {
+    readonly validation?: { readonly accepted: readonly number[] } | null
+  },
+) {
+  return mapImportJob({
+    ...row,
+    ...(row.validation ? { validatedRows: row.validation.accepted.length } : {}),
+  })
+}
 
 /**
  * 导入任务状态机：`pending -> running -> succeeded | partial_failed | failed`。
@@ -70,38 +79,15 @@ export function evaluateImportErrorReportDownload(
     .otherwise(() => ({ kind: 'no_error_report' as const }))
 }
 
-/** 用户导入模板表头（列顺序与 `ParsedUserImportRow` 严格一一对应） */
-export const USER_IMPORT_HEADERS = [
-  '用户名',
-  '姓名',
-  '邮箱',
-  '初始密码',
-  '部门编码',
-  '角色编码(逗号分隔)',
-  '状态(active/disabled)',
-] as const
+export { USER_IMPORT_HEADERS } from '@verluma/contract'
 
-/** 用户导入模板示例行（用于模板文件首条数据行） */
-export const USER_IMPORT_EXAMPLE_ROW = [
-  'zhangsan',
-  '张三',
-  '',
-  'InitPass!2026',
-  'RD',
-  'member',
-  'active',
-] as const
-
-/** 单次导入允许处理的最大数据行数（防止长事务与超大文件拖垮 Worker） */
 export const IMPORT_SOURCE_TICKET_TTL_MINUTES = 15
-
-export const IMPORT_MAX_ROWS = 2_000
 
 /** 模板中初始密码所在列索引（生成错误报告时需清空以保护敏感凭据） */
 const PASSWORD_COLUMN_INDEX = 3
 
 /** 单行用户导入解析结果（已通过 Zod 强校验并完成角色编码拆分去重） */
-interface ParsedUserImportRow {
+export interface ParsedUserImportRow {
   readonly username: string
   readonly name: string
   readonly email: string | null
@@ -112,11 +98,9 @@ interface ParsedUserImportRow {
 }
 
 /** 校验失败的单行记录（携带原始行以生成错误报告） */
-export interface ImportFailedRow {
+export interface ImportFailedRow extends UserImportIssue {
   readonly ok: false
-  readonly rowNumber: number
   readonly rawRow: readonly string[]
-  readonly reason: string
 }
 
 export type UserImportRowValidationResult =
@@ -128,11 +112,7 @@ const UserImportRowSchema = z.object({
   name: z.string().trim().min(1, '姓名不能为空').max(100, '姓名长度不能超过 100 个字符'),
   email: EmailSchema.nullable(),
   password: PasswordSchema,
-  departmentCode: z
-    .string()
-    .trim()
-    .min(1, '部门编码不能为空')
-    .max(64, '部门编码长度不能超过 64 个字符'),
+  departmentCode: z.string().trim().max(64, '部门编码长度不能超过 64 个字符'),
   roleCodes: z.string().max(1024, '角色编码列表过长'),
   status: RecordStatusSchema,
 })
@@ -144,6 +124,7 @@ const UserImportRowSchema = z.object({
 export function validateUserImportRow(
   rawRow: readonly string[],
   rowNumber: number,
+  requireDepartment = true,
 ): UserImportRowValidationResult {
   const parsed = UserImportRowSchema.safeParse({
     username: rawRow[0] ?? '',
@@ -155,8 +136,12 @@ export function validateUserImportRow(
     status: rawRow[6] ?? '',
   })
   if (!parsed.success) {
-    const reason = parsed.error.issues[0]?.message ?? '数据格式校验失败'
-    return { ok: false, rowNumber, rawRow, reason }
+    const issue = parsed.error.issues[0]
+    const field = USER_IMPORT_FIELDS.find((field) => field === issue?.path[0]) ?? 'username'
+    return { ok: false, rowNumber, rawRow, field, reason: issue?.message ?? '数据格式校验失败' }
+  }
+  if (requireDepartment && !parsed.data.departmentCode) {
+    return { ok: false, rowNumber, rawRow, field: 'departmentCode', reason: '部门编码不能为空' }
   }
   const roleCodes = [
     ...new Set(
@@ -166,6 +151,15 @@ export function validateUserImportRow(
         .filter((code) => code.length > 0),
     ),
   ]
+  if (roleCodes.length > 100) {
+    return {
+      ok: false,
+      rowNumber,
+      rawRow,
+      field: 'roleCodes',
+      reason: '每个用户最多分配 100 个角色',
+    }
+  }
   return {
     ok: true,
     data: {
@@ -190,7 +184,7 @@ export interface ImportErrorReportDataset {
  * 初始密码列统一清空，避免敏感凭据随错误报告二次外泄。
  */
 export function buildImportErrorReportDataset(
-  failedRows: readonly ImportFailedRow[],
+  failedRows: readonly Omit<ImportFailedRow, 'field'>[],
 ): ImportErrorReportDataset {
   const headers = [...USER_IMPORT_HEADERS, '行号', '错误原因']
   const rows = failedRows.map((failed) => {

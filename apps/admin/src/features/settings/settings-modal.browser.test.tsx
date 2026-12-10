@@ -4,9 +4,12 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { LayoutProvider } from '@/context/layout-provider'
 import { ThemeProvider } from '@/context/theme-provider'
+import { appHotkeys } from '@/lib/app-hotkeys'
+import { orpc } from '@/lib/orpc'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AppHotkeysProvider } from '@tanstack/react-hotkeys'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -14,14 +17,16 @@ import { page } from 'vitest/browser'
 
 import { SettingsModal } from './index'
 
+const { listPasskeys, supportsPasskeys } = vi.hoisted(() => ({
+  listPasskeys: vi.fn<() => Promise<never[]>>(() => Promise.resolve([])),
+  supportsPasskeys: vi.fn<() => boolean>(() => false),
+}))
+
 vi.mock('@/lib/auth-client', () => ({
   authClient: {
-    useListPasskeys: () => ({
-      data: [],
-      error: null,
-      isPending: false,
-      refetch: vi.fn<() => Promise<void>>(),
-    }),
+    useListPasskeys: function useListPasskeys() {
+      return useQuery({ queryKey: ['passkeys'], queryFn: listPasskeys })
+    },
     passkey: {
       addPasskey: vi.fn<() => Promise<unknown>>(),
       deletePasskey: vi.fn<() => Promise<unknown>>(),
@@ -32,7 +37,7 @@ vi.mock('@/lib/auth-client', () => ({
       disable: vi.fn<() => Promise<unknown>>(),
     },
   },
-  supportsPasskeys: () => false,
+  supportsPasskeys,
 }))
 
 function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables' | 'access') {
@@ -60,12 +65,16 @@ function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables'
   useSettingsModalStore.getState().openSettings(initialSection ?? 'appearance')
 
   const queryClient = new QueryClient()
+  const sessionsQueryKey = orpc.auth.listSessions.queryOptions().queryKey
+  queryClient.setQueryDefaults(sessionsQueryKey, { staleTime: Infinity })
+  queryClient.setQueryData(sessionsQueryKey, { items: [] })
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
 
   onTestFinished(() => {
     root.unmount()
+    queryClient.clear()
     host.remove()
     useAuthStore.setState({ auth: previousAuth })
     useSettingsModalStore.getState().reset()
@@ -82,7 +91,9 @@ function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables'
           <TooltipProvider>
             <LayoutProvider>
               <SidebarProvider>
-                <SettingsModal />
+                <AppHotkeysProvider appHotkeys={appHotkeys}>
+                  <SettingsModal />
+                </AppHotkeysProvider>
               </SidebarProvider>
             </LayoutProvider>
           </TooltipProvider>
@@ -154,6 +165,41 @@ test('磨砂玻璃设置弹窗支持双栏分类导航、历史前后退、透�
 
   await search.fill('')
   await expect.element(dialog.getByRole('heading', { name: '数据表格', level: 2 })).toBeVisible()
+})
+
+test.for([1024, 360])('通行密钥空列表加载前后保持高度（%i px）', async (width) => {
+  await page.viewport(width, 720)
+  const response = Promise.withResolvers<never[]>()
+  listPasskeys.mockReturnValueOnce(response.promise)
+  supportsPasskeys.mockReturnValue(true)
+  onTestFinished(() => {
+    listPasskeys.mockReset()
+    supportsPasskeys.mockReset()
+    return page.viewport(1024, 720)
+  })
+  renderSettingsModal()
+
+  const dialog = page.getByRole('dialog', { name: '设置' })
+  if (width === 360) {
+    await dialog.getByRole('combobox', { name: '设置分类' }).selectOptions('security')
+  } else {
+    await dialog
+      .getByRole('navigation', { name: '设置分类' })
+      .getByRole('button', { name: '账号安全' })
+      .click()
+  }
+
+  await expect.element(dialog.getByText('正在加载通行密钥…')).toBeVisible()
+  const passkeyTitle = dialog.getByText('通行密钥', { exact: true }).element()
+  const changePassword = dialog.getByRole('button', { name: '修改密码' }).element()
+  const getDistance = () =>
+    changePassword.getBoundingClientRect().top - passkeyTitle.getBoundingClientRect().top
+  const loadingDistance = getDistance()
+
+  response.resolve([])
+  await expect.element(dialog.getByText('尚未添加通行密钥。')).toBeVisible()
+  await expect.element(dialog.getByRole('button', { name: '添加通行密钥' })).toBeVisible()
+  expect(getDistance()).toBe(loadingDistance)
 })
 
 test('桌面端支持拖拽顶栏移动窗口、拖拽边缘缩放以及双击顶栏还原', async () => {

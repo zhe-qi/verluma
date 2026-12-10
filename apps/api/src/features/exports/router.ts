@@ -6,6 +6,7 @@ import { adminContract } from '@verluma/contract'
 
 import {
   createExportJob,
+  createUsersListExportJob,
   getExportJobById,
   listExportJobs,
   presignExportDownload,
@@ -29,6 +30,11 @@ export const adminRouter = admExports.router({
   create: admExports.create.handler(
     handlerGen(function* ({ input }) {
       return yield* createExportJob(input)
+    }),
+  ),
+  createUsers: admExports.createUsers.handler(
+    handlerGen(function* ({ input }) {
+      return yield* createUsersListExportJob(input)
     }),
   ),
   presignDownload: admExports.presignDownload.handler(

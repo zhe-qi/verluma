@@ -12,6 +12,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { buildRandomObjectKey } from '#infra/storage.layer'
 import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { hasDepartmentScope } from '#testing/module-availability'
@@ -22,7 +23,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { exportJobs, users } from '@verluma/db/schema'
+import { exportJobs, importJobs, resources, roles, userRoles, users } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
@@ -78,7 +79,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     await harness.close()
   })
 
-  async function buildFullSliceApp() {
+  async function buildFullSliceApp(importReaderId?: string) {
     const stubHatchet = createHatchetStub()
     const redisLayer = redisLayerStub()
     const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
@@ -122,6 +123,17 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
               name: '研发成员',
               expiresAt: sessionExpiry.toString(),
             },
+            ...(importReaderId
+              ? {
+                  'import-reader-cookie': {
+                    sessionId: randomUUID(),
+                    userId: importReaderId,
+                    email: null,
+                    name: '导入历史专员',
+                    expiresAt: sessionExpiry.toString(),
+                  },
+                }
+              : {}),
           },
         }),
       ),
@@ -168,6 +180,82 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       },
     }
   }
+
+  it('导入专员可列出自己的任务和下载报告，导出读权限仍独立校验', async () => {
+    const db = drizzle({ client: harness.pg })
+    const readerId = randomUUID()
+    const roleId = randomUUID()
+    const reportId = randomUUID()
+    const jobId = randomUUID()
+    await db.transaction(async (tx) => {
+      await tx
+        .insert(users)
+        .values({ id: readerId, name: '导入历史专员', username: 'import_history_reader' })
+      await tx.insert(roles).values({
+        id: roleId,
+        code: 'import_history_reader',
+        name: '导入历史专员',
+        permissions: ['import:read'],
+        dataScope: 'SELF_ONLY',
+      })
+      await tx.insert(userRoles).values({ userId: readerId, roleId })
+      await tx.insert(resources).values({
+        id: reportId,
+        ownerId: readerId,
+        objectKey: buildRandomObjectKey(1_700_000_000_000, 'imports/reports'),
+        originalName: 'reader.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: 10,
+        status: 'uploaded',
+        purpose: 'import_error_report',
+      })
+      await tx.insert(importJobs).values({
+        id: jobId,
+        ownerId: readerId,
+        jobType: 'users',
+        status: 'partial_failed',
+        originalFilename: 'readers.xlsx',
+        sourceObjectKey: 'imports/sources/reader.xlsx',
+        sourceEtag: 'fixture-etag',
+        errorResourceId: reportId,
+      })
+    })
+    const ctx = await buildFullSliceApp(readerId)
+    try {
+      const cookie = 'better-auth.session_token=import-reader-cookie'
+      const jobs = await ctx.rpcCall<{ items: { id: string }[] }>('admin/imports/list', {}, cookie)
+      expect(jobs.statusCode).toBe(200)
+      expect(jobs.data?.items.map(({ id }) => id)).toEqual([jobId])
+      const report = await ctx.rpcCall<{ downloadUrl: string }>(
+        'admin/imports/presignErrorReportDownload',
+        { id: jobId },
+        cookie,
+      )
+      expect(report.statusCode).toBe(200)
+      expect(report.data?.downloadUrl).toContain('X-Stub-Sign=download')
+      expect((await ctx.rpcCall('admin/exports/list', {}, cookie)).statusCode).toBe(403)
+    } finally {
+      await ctx.close()
+    }
+  })
+
+  it('严格导出入口拒绝无效筛选且不创建任务', async () => {
+    const ctx = await buildFullSliceApp()
+    try {
+      const db = drizzle({ client: harness.pg })
+      const before = await db.select({ id: exportJobs.id }).from(exportJobs)
+      const responses = await Promise.all(
+        [{ departmentId: 'invalid' }, { status: 'invalid' }, { roleId: randomUUID() }].map(
+          (filters) =>
+            ctx.rpcCall('admin/exports/createUsers', { filters, format: 'csv', columns: ['name'] }),
+        ),
+      )
+      expect(responses.map(({ statusCode }) => statusCode)).toEqual([400, 400, 400])
+      expect(await db.select({ id: exportJobs.id }).from(exportJobs)).toEqual(before)
+    } finally {
+      await ctx.close()
+    }
+  })
 
   it('dicts / params（含值类型校验、只读保护与 Cursor 分页）/ resources（双预签名 + 原子 confirm 409）全链路打通', async () => {
     const ctx = await buildFullSliceApp()

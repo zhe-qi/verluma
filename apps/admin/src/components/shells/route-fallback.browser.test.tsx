@@ -74,8 +74,10 @@ test('用户页路由兜底按权限隐藏按钮与勾选列，并在卡片铺�
   expect(container.textContent).toContain(m.list_pagination_total({ total: '—' }))
 })
 
-test('用户页路由兜底在拥有写权限时直接展示新增/导入按钮与全选表头列', async () => {
-  useAuthStore.getState().auth.setProfile(makeProfile(['user:read', 'user:write', 'import:create']))
+test('用户页路由兜底展示有权使用的操作与一致的按钮间距', async () => {
+  useAuthStore
+    .getState()
+    .auth.setProfile(makeProfile(['user:read', 'user:write', 'import:create', 'export:create']))
   const container = render(
     <RouteFallback routeId="/_authenticated/system/users" href="/system/users" />,
   )
@@ -91,9 +93,19 @@ test('用户页路由兜底在拥有写权限时直接展示新增/导入按钮�
   )
   expect(controls[0]?.getAttribute('aria-label')).toBe(m.users_search_placeholder())
   expect(controls[1]?.getAttribute('aria-label')).toBe(m.users_all_status())
-  expect(Array.from(controls, (control) => control.getBoundingClientRect().height)).toEqual([
-    36, 36, 36, 36, 36, 36, 36,
-  ])
+  expect(Array.from(controls, (control) => control.getBoundingClientRect().height)).toEqual(
+    Array(8).fill(36),
+  )
+  const rect = (label: string) =>
+    Array.from(controls)
+      .find((control) => control.textContent.trim() === label)!
+      .getBoundingClientRect()
+  const importButton = rect(m.users_batch_import())
+  const exportButton = rect(m.transfer_export_button())
+  const createButton = rect(m.users_create())
+  const actionGap = exportButton.left - importButton.right
+  expect(actionGap).toBeGreaterThan(0)
+  expect(createButton.left - exportButton.right).toBeCloseTo(actionGap)
 })
 
 test('部门页无分页时在卡片铺满模式下不展示底部分页占位栏，且页面滚动模式切换为 auto', async () => {
@@ -119,17 +131,15 @@ test('部门页无分页时在卡片铺满模式下不展示底部分页占位�
   expect(pageContainer.textContent).not.toContain(m.list_pagination_total({ total: '—' }))
 })
 
-test('导入导出中心按 URL tab 与 import:read 权限切换表壳', async () => {
-  useAuthStore
-    .getState()
-    .auth.setProfile(makeProfile(['export:read', 'import:read', 'import:create']))
+test('仅有导入读权限时任务中心默认呈现导入表壳', async () => {
+  useAuthStore.getState().auth.setProfile(makeProfile(['import:read', 'import:create']))
   const container = render(
-    <RouteFallback routeId="/_authenticated/system/exports" href="/system/exports?tab=imports" />,
+    <RouteFallback routeId="/_authenticated/system/exports" href="/system/exports" />,
   )
   await expect
     .element(page.getByRole('columnheader', { name: m.imports_col_filename() }))
     .toBeVisible()
-  expect(container.textContent).toContain(m.imports_create())
+  expect(container.textContent).not.toContain(m.exports_tab_exports())
   const controls = Array.from(
     container.querySelectorAll(
       '[data-slot="list-toolbar"] :is([role="tablist"], [data-slot="list-filter-placeholder"], [data-slot="button"])',
@@ -138,7 +148,7 @@ test('导入导出中心按 URL tab 与 import:read 权限切换表壳', async (
   for (const width of [1024, 390]) {
     container.style.width = `${width}px`
     expect(controls.map((control) => control.getBoundingClientRect().height)).toEqual(
-      Array(8).fill(36),
+      Array(5).fill(36),
     )
     expect(controls.at(-1)?.getBoundingClientRect().width).toBe(36)
   }

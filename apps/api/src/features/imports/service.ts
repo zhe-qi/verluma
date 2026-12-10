@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { Cause, Clock, Effect, Exit, Option } from 'effect'
 import { match } from 'ts-pattern'
@@ -15,7 +15,7 @@ import { StorageService, createStorageObjectKey, normalizeObjectEtag } from '#in
 import { buildUtf8BomCsv } from '#shared/csv'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
-import { appError, isAppErrorLike, type AppError } from '#shared/errors'
+import { appError, isAppErrorLike, AppError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
@@ -23,22 +23,26 @@ import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   IMPORT_MAX_FILE_BYTES,
+  IMPORT_MAX_ROWS,
+  USER_IMPORT_FIELDS,
+  USER_IMPORT_HEADERS,
+  UserImportIssueSchema,
   buildOffsetPage,
   type CreateImportJobInput,
   type DownloadImportTemplateInput,
   type ListImportJobsInput,
   type PresignImportUploadInput,
+  type UserImportIssue,
+  type ValidateImportSourceInput,
 } from '@verluma/contract'
 
+import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import { deleteQueuedObjectImmediately } from '../resources/tasks.ts'
 import { prepareUserProvisioning } from '../users/provisioning.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
-  IMPORT_MAX_ROWS,
-  USER_IMPORT_EXAMPLE_ROW,
-  USER_IMPORT_HEADERS,
   buildImportErrorReportDataset,
   evaluateImportErrorReportDownload,
   evaluateImportFileType,
@@ -47,6 +51,7 @@ import {
   validateUserImportHeaders,
   validateUserImportRow,
   type ImportFailedRow,
+  type ParsedUserImportRow,
 } from './logic.ts'
 import {
   claimImportJobAtomicRepo,
@@ -66,7 +71,10 @@ import {
   inspectImportSourceTicketRepo,
   listImportJobsRepo,
   lockActiveImportDepartmentRepo,
-  lockActiveRolesByCodesRepo,
+  loadActiveImportRolesRepo,
+  findActiveImportDepartmentsRepo,
+  findExistingImportUsersRepo,
+  saveImportSourceValidationRepo,
   lockImportOwnerStateRepo,
 } from './repo.ts'
 
@@ -89,8 +97,6 @@ const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadshee
 const DEFAULT_PENDING_STALE_MS = 60_000
 const DEFAULT_RUNNING_STUCK_MS = 10 * 60_000
 const DEFAULT_RECONCILE_BATCH_LIMIT = 50
-
-/** 用户导入模板中部门编码、角色编码所在列索引（与模板表头严格对应） */
 
 function assertImportOwnerAccess(
   actor: AuthenticatedUser,
@@ -229,7 +235,7 @@ export const downloadImportTemplate = Effect.fn('imports.downloadTemplate')(func
   const { buffer, mimeType, extension } = yield* match(input.format)
     .with('csv', () =>
       Effect.succeed({
-        buffer: buildUtf8BomCsv(USER_IMPORT_HEADERS, [USER_IMPORT_EXAMPLE_ROW]),
+        buffer: buildUtf8BomCsv(USER_IMPORT_HEADERS, []),
         mimeType: CSV_MIME_TYPE,
         extension: 'csv' as const,
       }),
@@ -240,7 +246,27 @@ export const downloadImportTemplate = Effect.fn('imports.downloadTemplate')(func
           buildStyledXlsx({
             sheetName: input.jobType,
             headers: USER_IMPORT_HEADERS,
-            rows: [USER_IMPORT_EXAMPLE_ROW],
+            rows: [],
+            additionalSheets: [
+              {
+                sheetName: '填写说明',
+                headers: ['字段', '规则', '示例'],
+                rows: [
+                  ['用户名', '必填，系统内唯一', 'example_user'],
+                  ['姓名', '必填', '示例用户'],
+                  ['邮箱', '选填，填写时须唯一', 'user@example.com'],
+                  ['初始密码', '必填，8 至 128 个字符，首次登录需修改', 'ExamplePass!2026'],
+                  [
+                    '部门编码',
+                    scopeStrategy ? '必填，填写启用部门的编码' : '当前未启用部门，请留空',
+                    scopeStrategy ? 'RD' : '',
+                  ],
+                  ['角色编码', '选填，填写启用角色的编码，多个用英文逗号分隔', 'member'],
+                  ['状态', '必填，active 启用，disabled 停用', 'active'],
+                  ['文件限制', '只读取第一张工作表。单次最多 2000 行、20 MiB。', ''],
+                ],
+              },
+            ],
           }),
         catch: (cause) =>
           appError('INTERNAL_SERVER_ERROR', undefined, {
@@ -296,30 +322,52 @@ export const presignImportUpload = Effect.fn('imports.presignUpload')(function* 
   }
 })
 
-export const createImportJob = Effect.fn('imports.create')(function* (input: CreateImportJobInput) {
-  const actor = yield* authorizeAction(IMPORT_JOB_WRITE_PERMISSION[input.jobType])
+const ImportSourceValidationSchema = z.object({
+  id: z.uuid(),
+  etag: z.string().nullable(),
+  versionId: z.string().nullable(),
+  sha256: z.hash('sha256'),
+  accepted: z
+    .array(
+      z
+        .int()
+        .min(0)
+        .max(IMPORT_MAX_ROWS - 1),
+    )
+    .max(IMPORT_MAX_ROWS),
+  rejected: z
+    .array(
+      UserImportIssueSchema.omit({ rowNumber: true }).extend({
+        index: z
+          .int()
+          .min(0)
+          .max(IMPORT_MAX_ROWS - 1),
+      }),
+    )
+    .max(IMPORT_MAX_ROWS),
+})
+
+const inspectImportSource = Effect.fnUntraced(function* (
+  input: ValidateImportSourceInput,
+  actor: AuthenticatedUser,
+) {
   const now = yield* currentInstant
-  const ticketLookup = {
+  const lookup = {
     objectKey: input.sourceObjectKey,
     ownerId: actor.id,
     notBefore: now.subtract({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES }),
   }
-  // 先确认凭证归属和状态，再访问对象存储，避免通过对象键探测他人的文件。
-  const ticket = yield* requireAvailableImportSourceTicket(ticketLookup)
+  // 凭证归属与状态先于对象存储访问。
+  const ticket = yield* requireAvailableImportSourceTicket(lookup)
   if (input.originalFilename !== ticket.originalName) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导入文件名与上传凭证不一致' })
   }
-
   const storage = yield* StorageService
   const head = yield* storage.headObject(input.sourceObjectKey)
   if (!head) {
-    // 并发创建的任务可能已消费凭证并清理源文件，仍应返回消费冲突。
-    yield* requireAvailableImportSourceTicket(ticketLookup)
+    yield* requireAvailableImportSourceTicket(lookup)
     return yield* appError('NOT_FOUND', { resource: '导入源文件' })
   }
-
-  // 预签名 PUT 的 Content-Type 不在 AWS S3 签名头范围内，不能作为安全边界；
-  // 此处仅依据对象元数据做快速预检，真实字节内容会在 Worker 解析前用魔数/编码再次校验。
   if (
     head.contentType?.trim().toLowerCase() !== ticket.mimeType.trim().toLowerCase() ||
     head.contentLength !== ticket.sizeBytes
@@ -328,13 +376,213 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
       reason: '导入源文件类型或大小与上传凭证不一致',
     })
   }
-
-  const sourceEtag = head.etag ? normalizeObjectEtag(head.etag) : null
-  const sourceVersionId = head.versionId ?? null
-  if (!sourceEtag && !sourceVersionId) {
+  const etag = head.etag ? normalizeObjectEtag(head.etag) : null
+  const versionId = head.versionId ?? null
+  if (!etag && !versionId) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '无法绑定导入源文件的对象版本' })
   }
+  return { lookup, ticket, etag, versionId }
+})
 
+const parseImportSource = Effect.fnUntraced(function* (filename: string, buffer: Uint8Array) {
+  yield* assertImportContentMatchesFilename(filename, buffer)
+  const sheet = yield* Effect.tryPromise({
+    try: () =>
+      parseSpreadsheetBuffer({
+        buffer,
+        filename,
+        maxBytes: IMPORT_MAX_FILE_BYTES,
+        maxRows: IMPORT_MAX_ROWS,
+        maxColumns: 32,
+        includeRowNumbers: true,
+      }),
+    catch: (cause) =>
+      cause instanceof AppError
+        ? cause
+        : appError(
+            'UNPROCESSABLE_ENTITY',
+            { reason: '导入源文件解析失败，请确认文件格式与模板一致' },
+            { cause },
+          ),
+  })
+  const header = validateUserImportHeaders(sheet.headers)
+  if (!header.ok) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: header.reason })
+  }
+  if (sheet.rows.some((row) => row.slice(USER_IMPORT_HEADERS.length).some((cell) => cell.trim()))) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: '表头范围外存在数据，请按模板修正文件',
+    })
+  }
+  return sheet
+})
+
+type ImportRole = Effect.Success<ReturnType<typeof loadActiveImportRolesRepo>>[number]
+type RowIssue = Pick<UserImportIssue, 'field' | 'reason'>
+
+function checkImportAssignments(
+  data: ParsedUserImportRow,
+  department: { id: string } | undefined | null,
+  roles: ReadonlyMap<string, ImportRole>,
+  canView: ReturnType<typeof createRowAccessCheck>,
+  grantActor: ReturnType<typeof prepareGrantActor>,
+): RowIssue | { departmentId: string | null; roleIds: string[] } {
+  if (!scopeStrategy && data.departmentCode) {
+    return { field: 'departmentCode', reason: '当前未启用部门，请留空' }
+  }
+  if (scopeStrategy && !department) {
+    return { field: 'departmentCode', reason: '部门编码不存在或已停用' }
+  }
+  const departmentId = department?.id ?? null
+  if (!canView({ departmentId })) {
+    return { field: 'departmentCode', reason: '无权在该数据范围内导入用户' }
+  }
+  const roleIds = []
+  for (const code of data.roleCodes) {
+    const role = roles.get(code)
+    if (!role) {
+      return { field: 'roleCodes', reason: '角色编码不存在或已停用' }
+    }
+    const decision = evaluateGrantAuthority(grantActor, {
+      dataScope: role.dataScope,
+      permissions: role.permissions,
+      customDepartmentIds: role.customDepartmentIds,
+      targetDepartmentId: departmentId,
+    })
+    if (!decision.allowed) {
+      return { field: 'roleCodes', reason: decision.reason }
+    }
+    roleIds.push(role.id)
+  }
+  return { departmentId, roleIds }
+}
+
+const invalidValidation = () =>
+  appError('UNPROCESSABLE_ENTITY', {
+    reason: '文件或校验结果已变更，请重新上传并校验',
+  })
+
+export const validateImportSource = Effect.fn('imports.validateSource')(function* (
+  input: ValidateImportSourceInput,
+) {
+  const actor = yield* authorizeAction(IMPORT_JOB_WRITE_PERMISSION[input.jobType])
+  const { lookup, ticket, etag, versionId } = yield* inspectImportSource(input, actor)
+  const storage = yield* StorageService
+  const buffer = yield* storage.getObject(input.sourceObjectKey, {
+    maxBytes: IMPORT_MAX_FILE_BYTES,
+    expectedEtag: etag ?? undefined,
+    expectedVersionId: versionId ?? undefined,
+  })
+  if (!buffer || buffer.byteLength !== ticket.sizeBytes) {
+    return yield* invalidValidation()
+  }
+  const sheet = yield* parseImportSource(input.originalFilename, buffer)
+  const candidates = sheet.rows.flatMap((rawRow, index) =>
+    rawRow.every((cell) => cell.trim() === '')
+      ? []
+      : [
+          {
+            index,
+            result: validateUserImportRow(
+              rawRow,
+              sheet.rowNumbers?.[index] ?? index + 2,
+              Boolean(scopeStrategy),
+            ),
+          },
+        ],
+  )
+  const parsed = candidates.flatMap(({ result }) => (result.ok ? [result.data] : []))
+  const departments = yield* findActiveImportDepartmentsRepo([
+    ...new Set(parsed.map((data) => data.departmentCode)),
+  ])
+  const departmentsByCode = new Map(departments.map((department) => [department.code, department]))
+  const roles = yield* loadActiveImportRolesRepo(parsed.flatMap((data) => data.roleCodes))
+  const rolesByCode = new Map(roles.map((role) => [role.code, role]))
+  const existing = yield* findExistingImportUsersRepo(
+    [...new Set(parsed.map((data) => data.username))],
+    [...new Set(parsed.flatMap((data) => (data.email ? [data.email] : [])))],
+  )
+  const usernames = new Set(existing.map((user) => user.username))
+  const emails = new Set(existing.map((user) => user.email))
+  const canView = createRowAccessCheck(actor)
+  const grantActor = prepareGrantActor(actor)
+  const accepted: number[] = []
+  const rejected: (RowIssue & { index: number })[] = []
+
+  for (const { index, result } of candidates) {
+    if (!result.ok) {
+      rejected.push({ index, field: result.field, reason: result.reason })
+      continue
+    }
+    const { data } = result
+    const assignment = checkImportAssignments(
+      data,
+      departmentsByCode.get(data.departmentCode),
+      rolesByCode,
+      canView,
+      grantActor,
+    )
+    if ('field' in assignment) {
+      rejected.push({ index, ...assignment })
+    } else if (usernames.has(data.username)) {
+      rejected.push({ index, field: 'username', reason: '用户名已存在或在文件中重复' })
+    } else if (data.email && emails.has(data.email)) {
+      rejected.push({ index, field: 'email', reason: '邮箱已存在或在文件中重复' })
+    } else {
+      accepted.push(index)
+      usernames.add(data.username)
+      if (data.email) {
+        emails.add(data.email)
+      }
+    }
+  }
+
+  const id = randomUUID()
+  const now = yield* currentInstant
+  const saved = yield* saveImportSourceValidationRepo(
+    { ...lookup, notBefore: now.subtract({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES }) },
+    {
+      id,
+      etag,
+      versionId,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+      accepted,
+      rejected,
+    },
+  )
+  if (!saved) {
+    yield* requireAvailableImportSourceTicket({
+      ...lookup,
+      notBefore: now.subtract({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES }),
+    })
+    return yield* invalidValidation()
+  }
+  return {
+    validationId: id,
+    totalRows: candidates.length,
+    validatedRows: accepted.length,
+    issues: rejected.map(({ index, ...issue }) => ({
+      ...issue,
+      rowNumber: sheet.rowNumbers?.[index] ?? index + 2,
+    })),
+  }
+})
+
+export const createImportJob = Effect.fn('imports.create')(function* (input: CreateImportJobInput) {
+  const actor = yield* authorizeAction(IMPORT_JOB_WRITE_PERMISSION[input.jobType])
+  const { lookup, ticket, etag, versionId } = yield* inspectImportSource(input, actor)
+  const preview = ImportSourceValidationSchema.safeParse(ticket.extra)
+  if (
+    !preview.success ||
+    preview.data.id !== input.validationId ||
+    preview.data.etag !== etag ||
+    preview.data.versionId !== versionId ||
+    preview.data.accepted.length === 0 ||
+    preview.data.accepted.length !== input.confirmedRows
+  ) {
+    return yield* invalidValidation()
+  }
+  const { accepted, rejected, sha256 } = preview.data
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
@@ -344,13 +592,15 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
     Effect.gen(function* () {
       const claimTime = yield* currentInstant
       const claim = yield* claimImportSourceTicketAtomicRepo({
-        ...ticketLookup,
-        etag: sourceEtag,
-        versionId: sourceVersionId,
+        ...lookup,
+        etag,
+        versionId,
+        validationId: input.validationId,
         notBefore: claimTime.subtract({ minutes: IMPORT_SOURCE_TICKET_TTL_MINUTES }),
       })
       yield* match(claim.status)
         .with('claimed', () => Effect.void)
+        .with('validation_changed', invalidValidation)
         .with('not_owned_or_missing', 'already_consumed', 'expired', rejectImportSourceTicket)
         .exhaustive()
 
@@ -361,8 +611,9 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
         originalFilename: input.originalFilename,
         sourceObjectKey: input.sourceObjectKey,
         sourceResourceId: ticket.id,
-        sourceEtag,
-        sourceVersionId,
+        sourceEtag: etag,
+        sourceVersionId: versionId,
+        validation: { accepted, rejected, sha256 },
       })
 
       const dto = toImportJob(created)
@@ -440,49 +691,35 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
       if (!sourceBuffer) {
         return yield* appError('NOT_FOUND', { resource: '导入源文件' })
       }
-      // 预签名上传的 Content-Type 不可信，解析前必须基于真实字节校验魔数/编码与扩展名一致
-      yield* assertImportContentMatchesFilename(claimed.originalFilename, sourceBuffer)
-      const sheet = yield* Effect.tryPromise({
-        try: () =>
-          parseSpreadsheetBuffer({
-            buffer: sourceBuffer,
-            filename: claimed.originalFilename,
-            maxBytes: IMPORT_MAX_FILE_BYTES,
-            maxRows: IMPORT_MAX_ROWS,
-            maxColumns: 32,
-          }),
-        catch: (cause) =>
-          isAppErrorLike(cause)
-            ? cause
-            : appError(
-                'UNPROCESSABLE_ENTITY',
-                { reason: '导入源文件解析失败，请确认文件格式与模板一致' },
-                { cause },
-              ),
-      })
-
-      // 表头不一致时立即失败且不生成错误报告，避免列错位时把明文初始密码写入错误文件
-      const headerDecision = validateUserImportHeaders(sheet.headers)
-      if (!headerDecision.ok) {
-        return yield* appError('UNPROCESSABLE_ENTITY', { reason: headerDecision.reason })
+      if (
+        claimed.validation &&
+        createHash('sha256').update(sourceBuffer).digest('hex') !== claimed.validation.sha256
+      ) {
+        return yield* invalidValidation()
       }
-      if (sheet.rows.length > IMPORT_MAX_ROWS) {
-        return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: `导入数据行数 ${sheet.rows.length} 超过单次上限 ${IMPORT_MAX_ROWS} 行`,
-        })
-      }
-
+      const sheet = yield* parseImportSource(claimed.originalFilename, sourceBuffer)
+      const accepted = claimed.validation ? new Set(claimed.validation.accepted) : null
+      const rejected = new Map(claimed.validation?.rejected.map((issue) => [issue.index, issue]))
       let successRows = 0
       const failedRows: ImportFailedRow[] = []
-      let rowNumber = 1
 
-      for (const rawRow of sheet.rows) {
-        rowNumber += 1
-        if (rawRow.every((cell) => cell.trim() === '')) {
+      for (const [index, rawRow] of sheet.rows.entries()) {
+        const rowNumber = sheet.rowNumbers?.[index] ?? index + 2
+        const rejectedRow = rejected.get(index)
+        if (rejectedRow) {
+          failedRows.push({
+            ok: false,
+            rowNumber,
+            rawRow,
+            field: rejectedRow.field,
+            reason: rejectedRow.reason,
+          })
           continue
         }
-
-        const validated = validateUserImportRow(rawRow, rowNumber)
+        if (accepted ? !accepted.has(index) : rawRow.every((cell) => cell.trim() === '')) {
+          continue
+        }
+        const validated = validateUserImportRow(rawRow, rowNumber, Boolean(scopeStrategy))
         if (!validated.ok) {
           failedRows.push(validated)
           continue
@@ -526,42 +763,23 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
                 action: IMPORT_JOB_WRITE_PERMISSION[claimed.jobType],
                 resource: GLOBAL_RESOURCE,
               })
-              const rowActorSlice = prepareGrantActor(rowPrincipal)
-              const rowCanView = createRowAccessCheck(rowPrincipal)
-
               const department = yield* lockActiveImportDepartmentRepo(data.departmentCode)
-              if (!department) {
-                return `部门编码 ${data.departmentCode} 不存在或已停用`
+              const roles = yield* loadActiveImportRolesRepo(data.roleCodes, true)
+              const assignment = checkImportAssignments(
+                data,
+                department,
+                new Map(roles.map((role) => [role.code, role])),
+                createRowAccessCheck(rowPrincipal),
+                prepareGrantActor(rowPrincipal),
+              )
+              if ('field' in assignment) {
+                return assignment
               }
-              const departmentId = department.id
-              if (!rowCanView({ departmentId })) {
-                return `无权将用户导入到部门 ${data.departmentCode}`
-              }
-
-              const selectedRoles = yield* lockActiveRolesByCodesRepo(data.roleCodes)
-              const activeCodes = new Set(selectedRoles.map((role) => role.code))
-              const missingCode = data.roleCodes.find((code) => !activeCodes.has(code))
-              if (missingCode !== undefined) {
-                return `角色编码 ${missingCode} 不存在或已停用`
-              }
-              for (const role of selectedRoles) {
-                const decision = evaluateGrantAuthority(rowActorSlice, {
-                  dataScope: role.dataScope,
-                  permissions: role.permissions,
-                  customDepartmentIds: role.customDepartmentIds,
-                  targetDepartmentId: departmentId,
-                })
-                if (!decision.allowed) {
-                  return decision.reason
-                }
-              }
-
               yield* incrementImportSuccessRepo(claimed.id)
               yield* insertImportedUserRepo({
                 provisioning,
                 name: data.name,
-                departmentId,
-                roleIds: selectedRoles.map((role) => role.id),
+                ...assignment,
                 status: data.status,
               })
               return null
@@ -578,13 +796,14 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
             isAppErrorLike(failure) &&
             (failure.code === 'UNIQUE_VIOLATION' || failure.code === 'DEPENDENCY_IN_USE')
           ) {
-            failedRows.push({ ok: false, rowNumber, rawRow, reason: failure.message })
+            const field = failure.message.includes('邮箱') ? 'email' : 'username'
+            failedRows.push({ ok: false, rowNumber, rawRow, field, reason: failure.message })
             continue
           }
           return yield* Effect.failCause(rowExit.cause)
         }
         if (rowExit.value !== null) {
-          failedRows.push({ ok: false, rowNumber, rawRow, reason: rowExit.value })
+          failedRows.push({ ok: false, rowNumber, rawRow, ...rowExit.value })
           continue
         }
         successRows += 1
@@ -612,11 +831,30 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
             const dataset = buildImportErrorReportDataset(failedRows)
             const reportBuffer = yield* Effect.tryPromise({
               try: () =>
-                buildStyledXlsx({
-                  sheetName: '导入错误报告',
-                  headers: dataset.headers,
-                  rows: dataset.rows,
-                }),
+                buildStyledXlsx(
+                  claimed.validation
+                    ? {
+                        sheetName: '失败行',
+                        headers: USER_IMPORT_HEADERS,
+                        rows: dataset.rows.map((row) => row.slice(0, USER_IMPORT_HEADERS.length)),
+                        preserveText: true,
+                        additionalSheets: [
+                          {
+                            sheetName: '错误说明',
+                            headers: ['原始行号', '字段', '错误原因'],
+                            rows: failedRows.map((failed) => [
+                              String(failed.rowNumber),
+                              USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(failed.field)],
+                              failed.reason,
+                            ]),
+                          },
+                        ],
+                      }
+                    : {
+                        sheetName: '导入错误报告',
+                        ...dataset,
+                      },
+                ),
               catch: (cause) =>
                 appError('INTERNAL_SERVER_ERROR', undefined, {
                   cause,
@@ -646,9 +884,15 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
           errorReport = reportExit.value
         } else if (Cause.hasInterrupts(reportExit.cause) || Cause.hasDies(reportExit.cause)) {
           return yield* Effect.failCause(reportExit.cause)
-        } else if (pendingReportKey !== undefined) {
-          yield* compensateUnregisteredObject(pendingReportKey)
-          pendingReportKey = undefined
+        } else {
+          yield* Effect.logWarning('导入错误报告生成失败', {
+            jobId: claimed.id,
+            cause: Cause.pretty(reportExit.cause),
+          })
+          if (pendingReportKey !== undefined) {
+            yield* compensateUnregisteredObject(pendingReportKey)
+            pendingReportKey = undefined
+          }
         }
       }
 
@@ -664,6 +908,9 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
                 totalRows,
                 successRows,
                 failedRows: failedRows.length,
+                ...(failedRows.length > 0 && !errorReport
+                  ? { errorMessage: '失败行文件生成失败，请联系管理员' }
+                  : {}),
                 ...(errorReport !== undefined ? { errorReport } : {}),
               })
               if (Option.isSome(maybeInbox)) {
@@ -681,12 +928,12 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
                   .with(
                     'partial_failed',
                     () =>
-                      `文件 ${claimed.originalFilename} 导入完成：成功 ${successRows} 行、失败 ${failedRows.length} 行，请前往导入中心下载错误报告。`,
+                      `文件 ${claimed.originalFilename} 导入完成：成功 ${successRows} 行、失败 ${failedRows.length} 行，请前往任务中心下载错误报告。`,
                   )
                   .with(
                     'failed',
                     () =>
-                      `文件 ${claimed.originalFilename} 导入失败（共 ${totalRows} 行），请前往导入中心查看错误报告。`,
+                      `文件 ${claimed.originalFilename} 导入失败（共 ${totalRows} 行），请前往任务中心查看错误报告。`,
                   )
                   .exhaustive()
                 yield* maybeInbox.value.deliver({

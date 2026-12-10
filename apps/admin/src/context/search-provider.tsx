@@ -48,7 +48,7 @@ export function SearchProvider({ children }: SearchProviderProps) {
   const hotkeys = useAppHotkeys()
 
   function handleShortcut(event: KeyboardEvent, nextOpen: boolean) {
-    if (event.defaultPrevented || event.repeat) {
+    if (event.defaultPrevented || event.repeat || event.isComposing) {
       return
     }
     if (

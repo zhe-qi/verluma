@@ -75,6 +75,9 @@ export interface ScopeStrategy {
     ids: readonly string[],
     activeOnly?: boolean,
   ) => DbRead<{ id: string }[]>
+  readonly findActiveDepartmentsByCodes: (
+    codes: readonly string[],
+  ) => DbRead<{ id: string; code: string }[]>
   readonly lockDepartmentByCode: (code: string) => DbRead<{ id: string } | null>
   readonly loadRoleDepartments: (ids: readonly string[]) => DbRead<Map<string, string[]>>
   readonly setRoleDepartments: (roleId: string, ids: readonly string[]) => DbRead<void>

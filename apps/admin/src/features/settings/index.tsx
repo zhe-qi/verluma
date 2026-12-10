@@ -21,9 +21,11 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { installed as aiInstalled } from '@/config/ai.gen'
+import { taskCenterPermissions } from '@/config/exports.gen'
 import { useLayout } from '@/context/layout-provider'
 import { useTheme } from '@/context/theme-provider'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
+import { notificationToastKinds, resetNotificationToasts } from '@/lib/notification-preferences'
 import { displayUserName } from '@/lib/preset-labels'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -34,6 +36,7 @@ import { useTabsStore } from '@/stores/tabs-store'
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { Switch } from '@base-ui/react/switch'
+import { useCustomHotkeys, type AppHotkeyId } from '@tanstack/react-hotkeys'
 import {
   Copy,
   KeyRound,
@@ -60,10 +63,16 @@ import {
   FrostedSegmented,
   FrostedSlider,
 } from './frosted-controls'
+import { NotificationPreferenceControl } from './notification-preference-control'
 import { PasskeySettings } from './passkey-settings'
 import { ProfileDialog } from './profile-dialog'
 import { SETTINGS_SECTIONS } from './sections'
-import { TwoFactorDisableDialog, TwoFactorEnableDialog } from './two-factor-dialogs'
+import { ShortcutControl, shortcutLabels } from './shortcut-control'
+import {
+  RegenerateRecoveryCodesDialog,
+  TwoFactorDisableDialog,
+  TwoFactorEnableDialog,
+} from './two-factor-dialogs'
 import { useWindowGeometry, type ResizeEdge } from './use-window-geometry'
 import { SettingsWorkspace } from './workspace'
 
@@ -202,6 +211,7 @@ function getFullscreenState() {
 }
 
 export function SettingsModal() {
+  const { resetCustomHotkeys } = useCustomHotkeys()
   const open = useSettingsModalStore((state) => state.open)
   const section = useSettingsModalStore((state) => state.section)
   const history = useSettingsModalStore((state) => state.history)
@@ -257,6 +267,8 @@ export function SettingsModal() {
     setTableDensity,
     pinTableActions,
     setPinTableActions,
+    tableActionButtonType,
+    setTableActionButtonType,
     showTableAi,
     setShowTableAi,
     tabBarStyle,
@@ -299,6 +311,7 @@ export function SettingsModal() {
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false)
   const [twoFactorEnableOpen, setTwoFactorEnableOpen] = useState(false)
   const [twoFactorDisableOpen, setTwoFactorDisableOpen] = useState(false)
+  const [recoveryCodesOpen, setRecoveryCodesOpen] = useState(false)
 
   useEffect(() => {
     if (!open) {
@@ -308,6 +321,7 @@ export function SettingsModal() {
       setPasswordDialogOpen(false)
       setTwoFactorEnableOpen(false)
       setTwoFactorDisableOpen(false)
+      setRecoveryCodesOpen(false)
       return
     }
     const frame = requestAnimationFrame(() => {
@@ -339,6 +353,10 @@ export function SettingsModal() {
     resetLayout()
     setTabCacheEnabled(false)
     setSidebarWidth(undefined)
+    resetCustomHotkeys()
+    if (user) {
+      resetNotificationToasts(user.id)
+    }
     toast.success(m.settings_preferences_restored())
   }
 
@@ -941,6 +959,21 @@ export function SettingsModal() {
                     ),
                   },
                   {
+                    title: m.settings_table_action_button_type(),
+                    description: m.settings_table_action_button_type_description(),
+                    control: (
+                      <FrostedSegmented
+                        ariaLabel={m.settings_table_action_button_type()}
+                        options={[
+                          { value: 'icon', label: m.settings_table_action_button_icon() },
+                          { value: 'text', label: m.settings_table_action_button_text() },
+                        ]}
+                        value={tableActionButtonType}
+                        onChange={setTableActionButtonType}
+                      />
+                    ),
+                  },
+                  {
                     title: m.settings_scroll_mode(),
                     description: m.settings_scroll_description(),
                     keywords: m.settings_scroll_keywords(),
@@ -986,6 +1019,37 @@ export function SettingsModal() {
                       ]
                     : []),
                 ],
+                shortcuts: (Object.keys(shortcutLabels) as AppHotkeyId[]).map((id) => ({
+                  title: shortcutLabels[id](),
+                  description:
+                    id === 'command-menu.open' ? m.settings_shortcut_find_description() : undefined,
+                  keywords: m.settings_shortcut_keywords(),
+                  control: <ShortcutControl id={id} />,
+                })),
+                notifications: user
+                  ? notificationToastKinds.flatMap((kind) => {
+                      if (kind !== 'notice' && taskCenterPermissions.length === 0) {
+                        return []
+                      }
+                      const title = {
+                        notice: m.settings_notification_notice,
+                        import: m.settings_notification_import,
+                        export: m.settings_notification_export,
+                      }[kind]()
+                      return [
+                        {
+                          title,
+                          control: (
+                            <NotificationPreferenceControl
+                              userId={user.id}
+                              kind={kind}
+                              label={title}
+                            />
+                          ),
+                        },
+                      ]
+                    })
+                  : [],
                 profile: [
                   {
                     title: m.settings_avatar(),
@@ -1091,6 +1155,24 @@ export function SettingsModal() {
                     keywords: m.settings_active_sessions_keywords(),
                     detail: <ActiveSessionsSettings />,
                   },
+                  ...(user?.twoFactorEnabled
+                    ? [
+                        {
+                          title: m.settings_recovery_codes(),
+                          description: m.settings_recovery_codes_description(),
+                          control: (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="lg-pill"
+                              onClick={() => setRecoveryCodesOpen(true)}
+                            >
+                              {m.settings_recovery_regenerate()}
+                            </Button>
+                          ),
+                        },
+                      ]
+                    : []),
                 ],
                 access: [
                   {
@@ -1172,6 +1254,10 @@ export function SettingsModal() {
       <TwoFactorEnableDialog open={twoFactorEnableOpen} onOpenChange={setTwoFactorEnableOpen} />
 
       <TwoFactorDisableDialog open={twoFactorDisableOpen} onOpenChange={setTwoFactorDisableOpen} />
+
+      {open && recoveryCodesOpen && user?.twoFactorEnabled ? (
+        <RegenerateRecoveryCodesDialog key={user.id} onClose={() => setRecoveryCodesOpen(false)} />
+      ) : null}
     </>
   )
 }

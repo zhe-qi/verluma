@@ -1,5 +1,6 @@
 import { subscribeJobEvents } from '@/config/exports.gen'
 import { buildApiUrl } from '@/lib/api-base'
+import { showNotificationToast } from '@/lib/notification-preferences'
 import { orpc } from '@/lib/orpc'
 import { parseEventData } from '@/lib/sse-payload'
 import { m } from '@/paraglide/messages.js'
@@ -16,7 +17,7 @@ const NotificationPayload = z.object({
   title: z.string().min(1),
   content: z.string().optional(),
 })
-const NoticePayload = z.object({ title: z.string().optional() })
+const NoticePayload = z.object({ title: z.string().optional(), noticeType: z.string().optional() })
 
 /**
  * 订阅后端 `/api/events/stream` SSE 实时通知（异步导出完成时弹窗提示并自动刷新导出列表）。
@@ -37,7 +38,9 @@ export function useAdminSseStream(): void {
       consecutiveErrors = 0
     }
 
-    const unsubscribeJobs = subscribeJobEvents(source, queryClient)
+    const unsubscribeJobs = subscribeJobEvents(source, queryClient, (kind) =>
+      showNotificationToast(userId, kind),
+    )
 
     const onNotificationCreated = (event: MessageEvent<string>) => {
       // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
@@ -54,8 +57,11 @@ export function useAdminSseStream(): void {
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notifications.listNotices.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
-      const title = parseEventData(event.data, NoticePayload)?.title
-      toast.info(title ? m.notice_named({ title }) : m.notice_received())
+      const notice = parseEventData(event.data, NoticePayload)
+      const title = notice?.title
+      if (notice?.noticeType !== 'announcement' || showNotificationToast(userId, 'notice')) {
+        toast.info(title ? m.notice_named({ title }) : m.notice_received())
+      }
     }
 
     const onRevoked = () => {

@@ -21,6 +21,8 @@ export type NavExpandMode = 'accordion' | 'multiple'
 
 export type TableScrollMode = 'page' | 'card'
 
+type TableActionButtonType = 'icon' | 'text'
+
 export type TabBarStyle = 'fused' | 'classic'
 
 export type SettingsModalStyle = 'frosted' | 'shadcn'
@@ -42,6 +44,7 @@ const LAYOUT_NAV_MODE_STORAGE_KEY = 'layout_nav_mode'
 const LAYOUT_TABLE_SCROLL_STORAGE_KEY = 'layout_table_scroll'
 const LAYOUT_TABLE_DENSITY_STORAGE_KEY = 'layout_table_density'
 const LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY = 'layout_table_pin_actions'
+const LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY = 'layout_table_action_button_type'
 const LAYOUT_TABLE_AI_STORAGE_KEY = 'layout_table_ai'
 const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
 const LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY = 'layout_settings_modal_style'
@@ -55,6 +58,7 @@ const DEFAULT_VARIANT: SidebarVariant = 'inset'
 const DEFAULT_COLLAPSIBLE: Collapsible = 'icon'
 const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
 const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
+const DEFAULT_TABLE_ACTION_BUTTON_TYPE: TableActionButtonType = 'icon'
 const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
 const DEFAULT_SETTINGS_MODAL_STYLE: SettingsModalStyle = 'shadcn'
 const DEFAULT_SIDEBAR_THEME: SurfaceTheme = 'light'
@@ -133,6 +137,9 @@ type LayoutContextType = {
 
   pinTableActions: boolean
   setPinTableActions: (pin: boolean) => void
+
+  tableActionButtonType: TableActionButtonType
+  setTableActionButtonType: (type: TableActionButtonType) => void
 
   showTableAi: boolean
   setShowTableAi: (show: boolean) => void
@@ -227,6 +234,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     return saved === 'true' || saved === 'false' ? saved === 'true' : DEFAULT_PIN_TABLE_ACTIONS
   })
 
+  const [tableActionButtonType, _setTableActionButtonType] = useState(() => {
+    const saved = getStoredValue(LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY)
+    return saved === 'icon' || saved === 'text' ? saved : DEFAULT_TABLE_ACTION_BUTTON_TYPE
+  })
+
   const [showTableAi, _setShowTableAi] = useState(
     () => getStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY) === 'true',
   )
@@ -311,6 +323,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY, String(pin))
   }
 
+  const setTableActionButtonType = (type: TableActionButtonType) => {
+    _setTableActionButtonType(type)
+    setStoredValue(LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY, type)
+  }
+
   const setShowTableAi = (show: boolean) => {
     _setShowTableAi(show)
     setStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY, String(show))
@@ -338,6 +355,7 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableScrollMode(DEFAULT_TABLE_SCROLL_MODE)
     setTableDensity(DEFAULT_TABLE_DENSITY)
     setPinTableActions(DEFAULT_PIN_TABLE_ACTIONS)
+    setTableActionButtonType(DEFAULT_TABLE_ACTION_BUTTON_TYPE)
     setShowTableAi(false)
     setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
     setSettingsModalStyle(DEFAULT_SETTINGS_MODAL_STYLE)
@@ -376,6 +394,8 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableDensity,
     pinTableActions,
     setPinTableActions,
+    tableActionButtonType,
+    setTableActionButtonType,
     showTableAi,
     setShowTableAi,
     defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,

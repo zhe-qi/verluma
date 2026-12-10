@@ -4,6 +4,7 @@ import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
   CreateExportJobInputSchema,
+  CreateUsersExportInputSchema,
   ExportDownloadOutputSchema,
   ExportJobIdInputSchema,
   ExportJobSchema,
@@ -51,6 +52,23 @@ export const contract = {
       .input(CreateExportJobInputSchema)
       .output(ExportJobSchema),
     { resource: 'export_job' },
+  ),
+
+  createUsers: audited(
+    adminProcedure('export:create')
+      .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/exports/users',
+          summary: '按用户列表的筛选和字段发起跨页导出',
+          tags: ['数据导出'],
+          successStatus: 201,
+        }),
+      )
+      .input(CreateUsersExportInputSchema)
+      .output(ExportJobSchema),
+    { resource: 'export_job', action: 'export:create' },
   ),
 
   presignDownload: adminProcedure('export:read')

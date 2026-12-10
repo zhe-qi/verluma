@@ -8,7 +8,6 @@ import {
   resolveImportFinalStatus,
   toImportJob,
   validateUserImportRow,
-  USER_IMPORT_EXAMPLE_ROW,
   USER_IMPORT_HEADERS,
 } from './logic.ts'
 
@@ -36,7 +35,10 @@ describe('imports 纯函数核心', () => {
   })
 
   it('示例行通过校验并拆出单个角色编码', () => {
-    const result = validateUserImportRow(USER_IMPORT_EXAMPLE_ROW, 2)
+    const result = validateUserImportRow(
+      ['zhangsan', '张三', '', 'InitPass!2026', 'RD', 'member', 'active'],
+      2,
+    )
     expect(result.ok).toBe(true)
     if (!result.ok) {
       throw new Error('示例行应通过校验')
@@ -74,6 +76,7 @@ describe('imports 纯函数核心', () => {
     }
     expect(result.rowNumber).toBe(5)
     expect(result.rawRow).toBe(row)
+    expect(result.field).toBe('email')
     expect(result.reason.length).toBeGreaterThan(0)
   })
 

@@ -194,7 +194,11 @@ function ToolbarLayout({
             </div>
           </>
         ) : null}
-        {actions ? <div className="empty:hidden">{actions}</div> : null}
+        {actions ? (
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-[inherit] empty:hidden">
+            {actions}
+          </div>
+        ) : null}
       </div>
     </div>
   )

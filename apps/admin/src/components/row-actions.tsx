@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useLayout } from '@/context/layout-provider'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Ellipsis, type LucideIcon } from 'lucide-react'
@@ -19,7 +20,6 @@ interface RowActionsProps {
 
 /**
  * 表格行操作容器：统一右对齐、紧凑间距，与「操作」表头保持同一视觉基线。
- * 遵循社区通行的行操作规范——图标按钮 + Tooltip，破坏性操作单独用分隔线与常规操作隔开。
  */
 export function RowActions({ children }: RowActionsProps) {
   return (
@@ -30,7 +30,7 @@ export function RowActions({ children }: RowActionsProps) {
 }
 
 interface RowActionProps {
-  /** 中文操作名，同时作为 Tooltip 文案与无障碍名称 */
+  /** 操作名称，用于文字按钮、Tooltip 和无障碍标签 */
   readonly label: string
   readonly icon: LucideIcon
   readonly onClick: () => void
@@ -42,6 +42,8 @@ interface RowActionProps {
 }
 
 export function RowActionList({ actions }: { readonly actions: readonly RowActionProps[] }) {
+  const { tableActionButtonType } = useLayout()
+  const showText = tableActionButtonType === 'text'
   const hasOverflow = actions.length > 3
   const inlineActions = hasOverflow ? actions.slice(0, 2) : actions
   const overflowActions = hasOverflow ? actions.slice(2) : []
@@ -59,10 +61,16 @@ export function RowActionList({ actions }: { readonly actions: readonly RowActio
       {hasOverflow && (
         <DropdownMenu>
           <DropdownMenuTrigger
-            render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" />}
+            render={
+              <Button
+                variant="ghost"
+                size={showText ? 'sm' : 'icon-sm'}
+                className="text-muted-foreground"
+              />
+            }
             aria-label={m.header_more_actions()}
           >
-            <Ellipsis aria-hidden />
+            {showText ? m.header_more_actions() : <Ellipsis aria-hidden />}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-max max-w-64">
             {overflowActions.map(
@@ -104,10 +112,12 @@ export function RowAction({
   disabled,
   disabledReason,
 }: RowActionProps) {
+  const { tableActionButtonType } = useLayout()
+  const showText = tableActionButtonType === 'text'
   const button = (
     <Button
       variant="ghost"
-      size="icon-sm"
+      size={showText ? 'sm' : 'icon-sm'}
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
@@ -117,13 +127,13 @@ export function RowAction({
           'hover:bg-destructive/10 hover:text-destructive focus-visible:text-destructive',
       )}
     >
-      <Icon aria-hidden />
+      {showText ? label : <Icon aria-hidden />}
     </Button>
   )
   const content = disabled ? (disabledReason ?? label) : label
 
   return (
-    <Tooltip>
+    <Tooltip disabled={showText && (!disabled || !disabledReason)}>
       {disabled ? (
         // 禁用按钮不派发鼠标事件，故用外层 span 承接 Tooltip，内层按钮放行指针事件。
         <TooltipTrigger render={<span className="inline-flex" />}>

@@ -46,9 +46,14 @@ import {
   executeImportJob,
   presignImportUpload,
   reconcileStaleImportJobs,
+  validateImportSource,
 } from './service.ts'
 import { createTasks } from './tasks.ts'
 
+const EMPTY_CONFIRMATION = {
+  validationId: '00000000-0000-4000-8000-000000000000',
+  confirmedRows: 1,
+}
 const IMPORT_PASSWORD = 'ImportPass#123'
 
 interface SseHarness {
@@ -119,7 +124,7 @@ function squashFailure<A, E>(exit: Exit.Exit<A, E>): unknown {
 function buildValidCsv(username: string): Uint8Array {
   const content = [
     USER_IMPORT_HEADERS.join(','),
-    `${username},集成测试用户,${username}@verluma.dev,${IMPORT_PASSWORD},RD,,active`,
+    `${username},集成测试用户,${username}@verluma.dev,${IMPORT_PASSWORD},${hasDepartmentScope ? 'RD' : ''},,active`,
   ].join('\n')
   return new Uint8Array(Buffer.from(`\uFEFF${content}`, 'utf8'))
 }
@@ -180,7 +185,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
     return { inbox, sse }
   }
 
-  function uploadAndCreateJob(filename: string, body: Uint8Array, mimeType: string) {
+  function uploadForValidation(filename: string, body: Uint8Array, mimeType: string) {
     return Effect.gen(function* () {
       const storage = yield* StorageService
       const uploaded = yield* storage.putObject({ prefix: 'imports/sources', mimeType, body })
@@ -192,12 +197,24 @@ describe('imports 服务失败路径与内容校验回归', () => {
         ownerId: adminActor.id,
         departmentId: adminActor.departmentId,
       })
-      const job = yield* createImportJob({
-        jobType: 'users',
+      return {
+        jobType: 'users' as const,
         originalFilename: filename,
         sourceObjectKey: uploaded.objectKey,
+      }
+    })
+  }
+
+  function uploadAndCreateJob(filename: string, body: Uint8Array, mimeType: string) {
+    return Effect.gen(function* () {
+      const source = yield* uploadForValidation(filename, body, mimeType)
+      const preview = yield* validateImportSource(source)
+      const job = yield* createImportJob({
+        ...source,
+        validationId: preview.validationId,
+        confirmedRows: preview.validatedRows,
       })
-      return { job, objectKey: uploaded.objectKey }
+      return { job, objectKey: source.sourceObjectKey }
     })
   }
 
@@ -244,6 +261,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
       assert.match(signed.objectKey, /^imports\/sources\//)
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
       const rejected = yield* createImportJob({
+        ...EMPTY_CONFIRMATION,
         jobType: 'users',
         originalFilename: 'users.csv',
         sourceObjectKey: signed.objectKey,
@@ -281,6 +299,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
       )
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
       const rejected = yield* createImportJob({
+        ...EMPTY_CONFIRMATION,
         jobType: 'users',
         originalFilename: 'report.csv',
         sourceObjectKey: report.objectKey,
@@ -355,6 +374,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
       yield* TestClock.adjust('16 minutes')
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
       const rejected = yield* createImportJob({
+        ...EMPTY_CONFIRMATION,
         jobType: 'users',
         originalFilename: 'users.csv',
         sourceObjectKey: signed.objectKey,
@@ -409,12 +429,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
   effectIt.effect('两个请求同时通过凭证预检时仅一个可认领，源文件仍可供任务读取', () =>
     Effect.gen(function* () {
       const storage = yield* StorageService
-      const signed = yield* presignImportUpload({
-        jobType: 'users',
-        filename: 'users.csv',
-        mimeType: 'text/csv',
-        sizeBytes: 10,
-      })
+      const source = yield* uploadForValidation('users.csv', buildValidCsv('one_claim'), 'text/csv')
+      const preview = yield* validateImportSource(source)
       const ready = yield* Deferred.make<void>()
       const head = vi.fn<typeof storage.headObject>((key) =>
         Effect.gen(function* () {
@@ -427,9 +443,9 @@ describe('imports 服务失败路径与内容校验回归', () => {
         }),
       )
       const create = createImportJob({
-        jobType: 'users',
-        originalFilename: 'users.csv',
-        sourceObjectKey: signed.objectKey,
+        ...source,
+        validationId: preview.validationId,
+        confirmedRows: preview.validatedRows,
       })
       const exits = yield* Effect.all([Effect.exit(create), Effect.exit(create)], {
         concurrency: 2,
@@ -448,13 +464,13 @@ describe('imports 服务失败路径与内容校验回归', () => {
         d
           .select({ id: importJobs.id })
           .from(importJobs)
-          .where(eq(importJobs.sourceObjectKey, signed.objectKey)),
+          .where(eq(importJobs.sourceObjectKey, source.sourceObjectKey)),
       )
       assert.deepEqual(
         jobs,
         succeeded.map(({ value }) => ({ id: value.id })),
       )
-      assert.isNotNull(yield* storage.headObject(signed.objectKey))
+      assert.isNotNull(yield* storage.headObject(source.sourceObjectKey))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
@@ -462,20 +478,41 @@ describe('imports 服务失败路径与内容校验回归', () => {
     const binary = new Uint8Array([0x61, 0x2c, 0x62, 0x0a, 0x00, 0x01, 0x02, 0x03])
     const { inbox, sse } = await runScenario(undefined, () =>
       Effect.gen(function* () {
-        const { job, objectKey } = yield* uploadAndCreateJob('forged.csv', binary, 'text/csv')
-        const exit = yield* Effect.exit(executeImportJob(job.id))
-        expect(squashFailure(exit)).toMatchObject({ code: 'UNPROCESSABLE_ENTITY' })
-
+        const source = yield* uploadForValidation('forged.csv', binary, 'text/csv')
+        const preview = yield* Effect.flip(validateImportSource(source))
+        expect(preview.code).toBe('UNPROCESSABLE_ENTITY')
+        const objectKey = source.sourceObjectKey
+        const db = yield* DbService
         const storage = yield* StorageService
         const head = yield* storage.headObject(objectKey)
-        expect(head).toBeNull()
+        // 已排队的历史任务保留 Worker 内容校验与回收。
+        const [ticket] = yield* db.use((d) =>
+          d.select({ id: resources.id }).from(resources).where(eq(resources.objectKey, objectKey)),
+        )
+        const [job] = yield* db.use((d) =>
+          d
+            .insert(importJobs)
+            .values({
+              ...moduleJobInput,
+              originalFilename: 'forged.csv',
+              sourceObjectKey: objectKey,
+              sourceResourceId: ticket!.id,
+              sourceEtag: head!.etag ?? null,
+              sourceVersionId: head!.versionId ?? null,
+            })
+            .returning(),
+        )
+        expect(job).toBeDefined()
+        const exit = yield* Effect.exit(executeImportJob(job!.id))
+        expect(squashFailure(exit)).toMatchObject({ code: 'UNPROCESSABLE_ENTITY' })
 
-        const db = yield* DbService
+        expect(yield* storage.headObject(objectKey)).toBeNull()
+
         const [row] = yield* db.use((d) =>
           d
             .select({ status: importJobs.status, completedAt: importJobs.completedAt })
             .from(importJobs)
-            .where(eq(importJobs.id, job.id)),
+            .where(eq(importJobs.id, job!.id)),
         )
         expect(row?.status).toBe('failed')
         expect(row?.completedAt).toBeInstanceOf(Temporal.Instant)
@@ -484,6 +521,44 @@ describe('imports 服务失败路径与内容校验回归', () => {
 
     expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
     expect(sse.events.some((event) => event.event === 'import.failed')).toBe(true)
+  })
+
+  it('新校验覆盖旧结果、文件变化或确认行数不符时拒绝入队', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const source = yield* uploadForValidation(
+          'replace.csv',
+          buildValidCsv('first_user'),
+          'text/csv',
+        )
+        const first = yield* validateImportSource(source)
+        const second = yield* validateImportSource(source)
+        const create = (validationId: string, confirmedRows = 1) =>
+          createImportJob({
+            ...source,
+            validationId,
+            confirmedRows,
+          })
+        expect((yield* Effect.flip(create(first.validationId))).status).toBe(422)
+        expect((yield* Effect.flip(create(second.validationId, 2))).status).toBe(422)
+        const storage = yield* StorageService
+        yield* storage.putObject({
+          objectKey: source.sourceObjectKey,
+          mimeType: 'text/csv',
+          body: buildValidCsv('other_user'),
+        })
+        expect((yield* Effect.flip(create(second.validationId))).status).toBe(422)
+        const db = yield* DbService
+        expect(
+          yield* db.use((d) =>
+            d
+              .select()
+              .from(importJobs)
+              .where(eq(importJobs.sourceObjectKey, source.sourceObjectKey)),
+          ),
+        ).toHaveLength(0)
+      }),
+    )
   })
 
   it('未启用版本控制时拒绝预检后覆盖的导入源文件', async () => {
@@ -633,9 +708,6 @@ describe('imports 服务失败路径与内容校验回归', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          yield* db.use((d) =>
-            d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, SEED_IDS.roleMember)),
-          )
           const csv = new TextEncoder().encode(
             [
               USER_IMPORT_HEADERS.join(','),
@@ -644,6 +716,10 @@ describe('imports 服务失败路径与内容校验回归', () => {
             ].join('\n'),
           )
           const { job } = yield* uploadAndCreateJob('progress.csv', csv, 'text/csv')
+          assert.strictEqual(job.validatedRows, 2)
+          yield* db.use((d) =>
+            d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, SEED_IDS.roleMember)),
+          )
           const storage = yield* StorageService
           const uploaded = vi.fn<typeof storage.putObject>(() =>
             Effect.die(new Error('模拟错误报告处理失败')),

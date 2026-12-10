@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { useLayout } from '@/context/layout-provider'
 import { authClient, supportsPasskeys } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
+import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Fingerprint, Loader2 } from 'lucide-react'
 import { useState } from 'react'
@@ -62,14 +63,7 @@ export function PasskeySettings() {
     }
   }
 
-  if (isPending) {
-    return (
-      <p role="status" className="text-muted-foreground text-xs">
-        {m.settings_passkeys_loading()}
-      </p>
-    )
-  }
-  if (error) {
+  if (!isPending && error) {
     return (
       <div className="flex items-center gap-2">
         <p role="status" className="text-muted-foreground text-xs">
@@ -82,9 +76,16 @@ export function PasskeySettings() {
     )
   }
 
+  // 加载时按添加表单的实际换行预留空间，避免列表返回后推挤下方设置项。
+  const pendingVisibility = isPending ? 'invisible' : undefined
+
   return (
     <div className="space-y-3">
-      {data && data.length > 0 ? (
+      {isPending ? (
+        <p role="status" className="text-muted-foreground text-xs">
+          {m.settings_passkeys_loading()}
+        </p>
+      ) : data && data.length > 0 ? (
         <ul className="divide-border divide-y">
           {data.map((passkey) => {
             const label = passkey.name || m.settings_passkey()
@@ -108,7 +109,7 @@ export function PasskeySettings() {
         <p className="text-muted-foreground text-xs">{m.settings_passkeys_empty()}</p>
       )}
       {supportsPasskeys() ? (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={cn('flex flex-wrap items-center gap-2', pendingVisibility)}>
           <Input
             aria-label={m.settings_passkey_name()}
             placeholder={m.settings_passkey_name_placeholder()}
@@ -134,10 +135,12 @@ export function PasskeySettings() {
           </Button>
         </div>
       ) : (
-        <p className="text-muted-foreground text-xs">{m.settings_passkeys_unsupported()}</p>
+        <p className={cn('text-muted-foreground text-xs', pendingVisibility)}>
+          {m.settings_passkeys_unsupported()}
+        </p>
       )}
       <AlertDialog
-        open={selected !== null}
+        open={!isPending && selected !== null}
         onOpenChange={(open) => {
           if (!open && !pending) {
             setSelected(null)

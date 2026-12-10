@@ -2,7 +2,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Skeleton } from '@/components/ui/skeleton'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -17,6 +16,7 @@ import { toast } from 'sonner'
 
 import { type InboxNoticeItem, type UserNotification } from '@verluma/contract'
 
+import { InboxList } from './inbox-list'
 import { NOTICE_TYPE_META, NOTIFICATION_CATEGORY_META } from './inbox-meta'
 import { NoticeReaderDialog } from './notice-reader-dialog'
 
@@ -98,9 +98,6 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
   const totalUnreadCount = summaryQuery.data?.totalUnreadCount ?? 0
   const personalUnreadCount = summaryQuery.data?.personalUnreadCount ?? 0
   const noticeUnreadCount = summaryQuery.data?.noticeUnreadCount ?? 0
-
-  const messages = listQuery.data?.pages.flatMap((page) => page.items) ?? []
-  const notices = noticesQuery.data?.pages.flatMap((page) => page.items) ?? []
 
   const tabs: ReadonlyArray<{
     readonly key: InboxTab
@@ -248,139 +245,94 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                 </Button>
               </div>
 
-              <div className="flex max-h-96 flex-col gap-1 overflow-y-auto p-1">
-                {listQuery.isLoading ? (
-                  <div className="space-y-2 p-1">
-                    <Skeleton className="h-16 w-full" />
-                    <Skeleton className="h-16 w-full" />
-                    <Skeleton className="h-16 w-full" />
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="text-muted-foreground flex flex-col items-center gap-1 px-4 py-10 text-center">
-                    <Bell className="size-6 opacity-40" />
-                    <p className="text-sm">
-                      {unreadOnly ? m.inbox_empty_unread() : m.inbox_empty_messages()}
-                    </p>
-                  </div>
-                ) : (
-                  messages.map((item) => {
-                    const meta = NOTIFICATION_CATEGORY_META[item.category]
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => void handleNotificationClick(item)}
-                        className={cn(
-                          'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
-                          item.readAt === null && 'bg-primary/5',
-                        )}
-                      >
-                        <div className="flex items-start gap-2">
-                          <span
-                            className={cn(
-                              'mt-1.5 size-2 shrink-0 rounded-full',
-                              item.readAt === null ? 'bg-primary' : 'bg-transparent',
-                            )}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
-                              <span className="truncate text-sm font-medium">{item.title}</span>
-                            </div>
-                            <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
-                              {item.content}
-                            </p>
-                            <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">
-                              {formatDateTime(item.createdAt)}
-                            </time>
-                          </div>
-                        </div>
-                      </button>
-                    )
-                  })
-                )}
-                {listQuery.hasNextPage ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="w-full"
-                    disabled={listQuery.isFetchingNextPage}
-                    onClick={() => void listQuery.fetchNextPage()}
-                  >
-                    {listQuery.isFetchingNextPage ? m.inbox_loading_more() : m.inbox_load_more()}
-                  </Button>
-                ) : null}
-              </div>
-            </>
-          ) : (
-            <div className="flex max-h-96 flex-col gap-1 overflow-y-auto p-1">
-              {noticesQuery.isLoading ? (
-                <div className="space-y-2 p-1">
-                  <Skeleton className="h-14 w-full" />
-                  <Skeleton className="h-14 w-full" />
-                  <Skeleton className="h-14 w-full" />
-                </div>
-              ) : notices.length === 0 ? (
-                <div className="text-muted-foreground flex flex-col items-center gap-1 px-4 py-10 text-center">
-                  <Bell className="size-6 opacity-40" />
-                  <p className="text-sm">{m.inbox_empty_notices()}</p>
-                </div>
-              ) : (
-                notices.map((item) => {
-                  const meta = NOTICE_TYPE_META[item.noticeType]
+              <InboxList
+                key={unreadOnly ? 'unread' : 'messages'}
+                active={isAuthenticated && open}
+                query={listQuery}
+                emptyLabel={unreadOnly ? m.inbox_empty_unread() : m.inbox_empty_messages()}
+                estimatedRowHeight={76}
+                renderItem={(item) => {
+                  const meta = NOTIFICATION_CATEGORY_META[item.category]
                   return (
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => void handleNoticeClick(item)}
+                      onClick={() => void handleNotificationClick(item)}
                       className={cn(
                         'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
-                        !item.isRead && 'bg-primary/5',
+                        item.readAt === null && 'bg-primary/5',
                       )}
                     >
                       <div className="flex items-start gap-2">
                         <span
                           className={cn(
                             'mt-1.5 size-2 shrink-0 rounded-full',
-                            item.isRead ? 'bg-transparent' : 'bg-destructive',
+                            item.readAt === null ? 'bg-primary' : 'bg-transparent',
                           )}
                           aria-hidden="true"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            {item.isPinned ? (
-                              <Pin
-                                className="text-muted-foreground size-3.5 shrink-0"
-                                aria-label={m.inbox_pinned_aria()}
-                              />
-                            ) : null}
                             <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
                             <span className="truncate text-sm font-medium">{item.title}</span>
                           </div>
+                          <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
+                            {item.content}
+                          </p>
                           <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">
-                            {item.publishedAt ? formatDateTime(item.publishedAt) : '—'}
+                            {formatDateTime(item.createdAt)}
                           </time>
                         </div>
                       </div>
                     </button>
                   )
-                })
-              )}
-              {noticesQuery.hasNextPage ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="w-full"
-                  disabled={noticesQuery.isFetchingNextPage}
-                  onClick={() => void noticesQuery.fetchNextPage()}
-                >
-                  {noticesQuery.isFetchingNextPage ? m.inbox_loading_more() : m.inbox_load_more()}
-                </Button>
-              ) : null}
-            </div>
+                }}
+              />
+            </>
+          ) : (
+            <InboxList
+              active={isAuthenticated && open}
+              query={noticesQuery}
+              emptyLabel={m.inbox_empty_notices()}
+              estimatedRowHeight={56}
+              renderItem={(item) => {
+                const meta = NOTICE_TYPE_META[item.noticeType]
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void handleNoticeClick(item)}
+                    className={cn(
+                      'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
+                      !item.isRead && 'bg-primary/5',
+                    )}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={cn(
+                          'mt-1.5 size-2 shrink-0 rounded-full',
+                          item.isRead ? 'bg-transparent' : 'bg-destructive',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {item.isPinned ? (
+                            <Pin
+                              className="text-muted-foreground size-3.5 shrink-0"
+                              aria-label={m.inbox_pinned_aria()}
+                            />
+                          ) : null}
+                          <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
+                          <span className="truncate text-sm font-medium">{item.title}</span>
+                        </div>
+                        <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">
+                          {item.publishedAt ? formatDateTime(item.publishedAt) : '—'}
+                        </time>
+                      </div>
+                    </div>
+                  </button>
+                )
+              }}
+            />
           )}
         </PopoverContent>
       </Popover>

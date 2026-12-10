@@ -9,7 +9,7 @@ export const exportsComments = [
     table: '异步数据导出任务表',
     columns: {
       ...baseColumnComments,
-      ...extractSchemaComments(ExportJobSchema),
+      ...extractSchemaComments(ExportJobSchema.omit({ columns: true })),
       source: '导出任务调用来源（admin / a2a）',
     },
   }),

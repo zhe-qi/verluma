@@ -580,7 +580,10 @@ test('浅色与深色的主题色独立保存、应用和恢复', async ({ page 
   await installMockApi(page, 'admin')
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/')
-  await page.evaluate(() => localStorage.setItem('verluma-theme-color', '#336699'))
+  await page.evaluate(() => {
+    localStorage.setItem('verluma-theme-color-light', '#336699')
+    localStorage.setItem('verluma-theme-color-dark', '#336699')
+  })
   await page.reload()
   await openSettingsByShortcut(page)
 

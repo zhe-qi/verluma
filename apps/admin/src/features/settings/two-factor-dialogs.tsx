@@ -38,6 +38,46 @@ const verifySchema = z.object({
 type PasswordValues = z.infer<typeof passwordSchema>
 type VerifyValues = z.infer<typeof verifySchema>
 
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(m.settings_copied({ label }))
+  } catch {
+    toast.error(m.settings_copy_failed())
+  }
+}
+
+function RecoveryCodes({
+  codes,
+  hint,
+}: {
+  readonly codes: readonly string[]
+  readonly hint: string
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <p className="text-muted-foreground text-xs font-medium">{m.settings_recovery_codes()}</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void copyText(codes.join('\n'), m.settings_recovery_codes())}
+        >
+          <Copy className="size-3.5" />
+          {m.settings_copy()}
+        </Button>
+      </div>
+      <div className="border-border grid max-h-24 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-2 font-mono text-[0.6875rem]">
+        {codes.map((code) => (
+          <span key={code}>{code}</span>
+        ))}
+      </div>
+      <p className="text-muted-foreground text-xs">{hint}</p>
+    </div>
+  )
+}
+
 function extractTotpSecret(totpURI: string): string {
   try {
     return new URL(totpURI).searchParams.get('secret') ?? ''
@@ -137,15 +177,6 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
     }
   }
 
-  async function copyText(text: string, label: string) {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success(m.settings_copied({ label }))
-    } catch {
-      toast.error(m.settings_copy_failed())
-    }
-  }
-
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
@@ -226,28 +257,7 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
               </div>
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <p className="text-muted-foreground text-xs font-medium">
-                  {m.settings_recovery_codes()}
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void copyText(backupCodes.join('\n'), m.settings_recovery_codes())}
-                >
-                  <Copy className="size-3.5" />
-                  {m.settings_copy()}
-                </Button>
-              </div>
-              <div className="border-border grid max-h-24 grid-cols-2 gap-1 overflow-y-auto rounded-md border p-2 font-mono text-[0.6875rem]">
-                {backupCodes.map((code) => (
-                  <span key={code}>{code}</span>
-                ))}
-              </div>
-              <p className="text-muted-foreground text-[0.6875rem]">{m.settings_recovery_save()}</p>
-            </div>
+            <RecoveryCodes codes={backupCodes} hint={m.settings_recovery_save()} />
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -385,6 +395,106 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function RegenerateRecoveryCodesDialog({ onClose }: { readonly onClose: () => void }) {
+  const { settingsModalStyle } = useLayout()
+  const [codes, setCodes] = useState<readonly string[]>()
+  const [submitting, setSubmitting] = useState(false)
+  const form = useForm({
+    defaultValues: { password: '' },
+    validationLogic: revalidateLogic(),
+    validators: { onDynamic: passwordSchema },
+    onSubmit: async ({ value }) => {
+      setSubmitting(true)
+      try {
+        const result = await authClient.twoFactor.generateBackupCodes({ password: value.password })
+        if (result.error) {
+          toast.error(result.error.message || m.settings_recovery_regenerate_failed())
+          return
+        }
+        form.reset({ password: '' })
+        setCodes(result.data.backupCodes)
+      } catch (error) {
+        applyServerError(error, form)
+      } finally {
+        setSubmitting(false)
+      }
+    },
+  })
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !submitting) {
+          onClose()
+        }
+      }}
+    >
+      <DialogContent
+        data-settings-style={settingsModalStyle}
+        className="lg-subdialog sm:max-w-md"
+        showCloseButton={!submitting}
+      >
+        <DialogHeader>
+          <DialogTitle>{m.settings_recovery_regenerate()}</DialogTitle>
+          <DialogDescription>
+            {codes
+              ? m.settings_recovery_regenerated()
+              : m.settings_recovery_regenerate_description()}
+          </DialogDescription>
+        </DialogHeader>
+        {codes ? (
+          <>
+            <RecoveryCodes codes={codes} hint={m.settings_recovery_regenerated_hint()} />
+            <DialogFooter>
+              <Button type="button" onClick={onClose}>
+                {m.settings_close()}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <form
+            className="grid gap-3"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void form.handleSubmit()
+            }}
+          >
+            <FormField
+              form={form}
+              name="password"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{m.login_current_password()}</FormLabel>
+                  <FormControl>
+                    <PasswordInput
+                      autoComplete="current-password"
+                      disabled={submitting}
+                      value={field.state.value}
+                      onChange={(event) => field.handleChange(event.currentTarget.value)}
+                      onBlur={field.handleBlur}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
+                {m.settings_cancel()}
+              </Button>
+              <Button type="submit" variant="destructive" disabled={submitting}>
+                {submitting ? <Loader2 className="animate-spin" /> : null}
+                {m.settings_recovery_regenerate()}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   )

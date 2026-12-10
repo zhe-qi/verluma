@@ -1,11 +1,24 @@
 import type { ListRouteShellConfig } from '@/components/shells/route-shell-manifest'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import type { NavigateFn } from '@tanstack/react-router'
-import { FileDown, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
+import { Download, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
+
+import type { Permission } from '@verluma/contract/permissions'
+
+export const taskCenterPermissions: readonly Permission[] = ['export:read', 'import:read']
+
+export type CenterTabKey = 'exports' | 'imports'
+
+export function resolveTaskCenterTab(
+  requested: CenterTabKey | undefined,
+  canReadImports: boolean,
+  canReadExports: boolean,
+): CenterTabKey {
+  return canReadImports && (requested === 'imports' || !canReadExports) ? 'imports' : 'exports'
+}
 
 const EXPORT_CENTER_TABS: NonNullable<ListRouteShellConfig['segmented']>['tabs'] = [
-  { value: 'exports', label: m.exports_tab_exports },
+  { value: 'exports', label: m.exports_tab_exports, permission: 'export:read' },
   { value: 'imports', label: m.exports_tab_imports, permission: 'import:read' },
 ]
 
@@ -62,29 +75,6 @@ const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
   ],
   actions: [
     {
-      key: 'download-xlsx',
-      label: m.imports_download_xlsx,
-      icon: FileDown,
-      iconClassName: 'size-4',
-      variant: 'outline',
-      permission: 'import:create',
-    },
-    {
-      key: 'download-csv',
-      label: m.imports_download_csv,
-      icon: FileDown,
-      iconClassName: 'size-4',
-      variant: 'outline',
-      permission: 'import:create',
-    },
-    {
-      key: 'create',
-      label: m.imports_create,
-      icon: Upload,
-      iconClassName: 'size-4',
-      permission: 'import:create',
-    },
-    {
       key: 'refresh',
       icon: RefreshCw,
       iconClassName: 'size-4',
@@ -104,16 +94,20 @@ const IMPORTS_TAB_SHELL: ListRouteShellConfig = {
   hasPagination: true,
 }
 
-export function exportShell(href: string, canReadImports: boolean) {
-  const queryIndex = href.indexOf('?')
-  if (queryIndex !== -1 && canReadImports) {
-    const tab = new URLSearchParams(href.slice(queryIndex + 1)).get('tab')
-    if (tab === 'imports') {
-      return IMPORTS_TAB_SHELL
-    }
+export function exportShell(href: string, canReadImports: boolean, canReadExports: boolean) {
+  if (!canReadImports && !canReadExports) {
+    return undefined
   }
-  return EXPORTS_TAB_SHELL
+  const tab = new URL(href, 'http://localhost').searchParams.get('tab')
+  return resolveTaskCenterTab(
+    tab === 'imports' ? tab : undefined,
+    canReadImports,
+    canReadExports,
+  ) === 'imports'
+    ? IMPORTS_TAB_SHELL
+    : EXPORTS_TAB_SHELL
 }
+
 export const batchImportActions = [
   {
     key: 'batch-import',
@@ -121,19 +115,31 @@ export const batchImportActions = [
     icon: Upload,
     iconClassName: 'size-4',
     variant: 'outline',
-    permission: 'import:create',
+    permission: ['import:create', 'user:write'],
     canOverflow: true,
+  },
+  {
+    key: 'export-users',
+    label: m.transfer_export_button,
+    icon: Download,
+    iconClassName: 'size-4',
+    variant: 'outline',
+    permission: 'export:create',
   },
 ] satisfies NonNullable<ListRouteShellConfig['actions']>
 
-export function batchImportAction(navigate: NavigateFn) {
+export function batchImportAction(onClick: () => void) {
   return {
     label: m.users_batch_import(),
     icon: Upload,
     permission: 'import:create' as const,
-    onClick: () => void navigate({ to: '/system/exports', search: { tab: 'imports' } }),
+    onClick,
   }
 }
 
+export {
+  UserExportButton,
+  UserTransferDialogs,
+} from '@/features/system/exports/user-transfer-dialogs'
 export { subscribeJobEvents } from '@/features/system/exports/sse'
 export const exportListKeys = () => [orpc.exports.list.key()]

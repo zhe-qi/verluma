@@ -19,13 +19,20 @@ const ImportCompletedPayload = z.object({
 })
 const ImportFailedPayload = ImportCompletedPayload.pick({ jobType: true })
 
-export function subscribeJobEvents(source: EventSource, queryClient: QueryClient) {
+export function subscribeJobEvents(
+  source: EventSource,
+  queryClient: QueryClient,
+  showToast: (kind: 'import' | 'export') => boolean = () => true,
+) {
   const onExportCompleted = (event: MessageEvent<string>) => {
     const payload = parseEventData(event.data, ExportCompletedPayload)
     if (!payload) {
       return
     }
-    void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
+    void queryClient.invalidateQueries({ queryKey: orpc.exports.key() })
+    if (!showToast('export')) {
+      return
+    }
     const label = payload.filename ?? payload.jobType ?? payload.jobId
     const rowInfo =
       typeof payload.rowCount === 'number' ? m.export_row_count({ count: payload.rowCount }) : ''
@@ -48,7 +55,7 @@ export function subscribeJobEvents(source: EventSource, queryClient: QueryClient
   }
 
   const onExportFailed = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
+    void queryClient.invalidateQueries({ queryKey: orpc.exports.key() })
     toast.error(m.export_async_failed())
   }
 
@@ -72,7 +79,7 @@ export function subscribeJobEvents(source: EventSource, queryClient: QueryClient
       toast.warning(m.import_partial({ totalInfo, failedRows }), {
         description: m.import_report_hint(),
       })
-    } else {
+    } else if (showToast('import')) {
       toast.success(m.import_finished({ totalInfo }), {
         description: m.task_number({ id: payload.jobId }),
       })

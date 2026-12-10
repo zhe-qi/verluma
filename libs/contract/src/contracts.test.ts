@@ -402,6 +402,7 @@ describe('管理端契约审计', () => {
       { route: 'dicts.update', resourceType: 'dict_type', action: 'dict:update' },
       { route: 'dicts.updateItem', resourceType: 'dict_item', action: 'dict:item-update' },
       { route: 'exports.create', resourceType: 'export_job', action: 'export:create' },
+      { route: 'exports.createUsers', resourceType: 'export_job', action: 'export:create' },
       { route: 'imports.create', resourceType: 'import_job', action: 'import:create' },
       { route: 'notices.create', resourceType: 'notice', action: 'notice:create' },
       { route: 'notices.publish', resourceType: 'notice', action: 'notice:publish' },

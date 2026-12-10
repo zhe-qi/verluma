@@ -22,14 +22,17 @@ import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
+  EXPORT_DATASET_LIMIT,
   buildOffsetPage,
   buildCursorPage,
   type CreateExportJobInput,
+  type CreateUsersExportInput,
   type ExportJob,
   type ExportDownloadOutput,
   type ListExportJobsInput,
 } from '@verluma/contract'
 
+import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
   EXPORT_JOB_READ_PERMISSION,
@@ -38,10 +41,11 @@ import {
   evaluateExportJobDownload,
   formatExportDataset,
   parseExportFilters,
+  readUsersListExport,
+  recordUsersListExport,
   toExportJob,
 } from './logic.ts'
 import {
-  EXPORT_DATASET_LIMIT,
   claimExportJobAtomicRepo,
   completeExportJobWithResourceRepo,
   createExportJobRepo,
@@ -115,6 +119,7 @@ export const getExportJobById = Effect.fn('exports.getById')(function* (id: stri
 export const createExportJob = Effect.fn('exports.create')(function* (
   input: CreateExportJobInput,
   a2aMessageId?: string,
+  userListInput?: CreateUsersExportInput,
 ) {
   // 除路由级 export:create 外，强制按目标 jobType 校验对应业务读权限，彻底堵住越权导出
   const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[input.jobType]
@@ -122,8 +127,14 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
-  const filters =
-    input.filters === undefined ? null : parseExportFilters(input.jobType, input.filters).filter
+  if (userListInput?.filters.departmentId && !scopeStrategy) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '当前未启用部门筛选' })
+  }
+  const filters = userListInput
+    ? recordUsersListExport(userListInput)
+    : input.filters === undefined
+      ? null
+      : parseExportFilters(input.jobType, input.filters).filter
 
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
@@ -170,6 +181,9 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   )
   return outcome.response.body
 })
+
+export const createUsersListExportJob = (input: CreateUsersExportInput) =>
+  createExportJob({ jobType: 'users', format: input.format }, undefined, input)
 
 export const getA2aExportJob = Effect.fn('exports.getA2a')(function* (id: string) {
   const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION.dicts)
@@ -265,14 +279,25 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
       })
 
       const scopePlan = resolveDataScope(principal)
-      const parsedFilter = parseExportFilters(claimed.jobType, claimed.filters)
+      const userList = readUsersListExport(claimed.filters, claimed.format)
+      if (
+        userList &&
+        (!userList.success ||
+          claimed.jobType !== 'users' ||
+          (userList.data.filters.departmentId && !scopeStrategy))
+      ) {
+        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '用户导出任务的筛选或字段无效' })
+      }
+      const parsedFilter = userList
+        ? { kind: 'users' as const, filter: userList.data.filters }
+        : parseExportFilters(claimed.jobType, claimed.filters)
       const dataset = yield* loadExportDatasetRepo(parsedFilter, scopePlan)
       if (dataset.rows.length > EXPORT_DATASET_LIMIT) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
           reason: `导出结果超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围后重新发起`,
         })
       }
-      const { headers, rows } = formatExportDataset(dataset)
+      const { headers, rows } = formatExportDataset(dataset, userList?.data.columns)
       const { buffer, mimeType, extension } = yield* match(claimed.format)
         .with('csv', () =>
           Effect.succeed({

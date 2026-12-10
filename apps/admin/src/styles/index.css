@@ -117,7 +117,7 @@
   }
 }
 
-.route-content[data-active-route] {
+[data-active-route] > .route-content {
   animation: route-content-enter 160ms ease-out;
 }
 

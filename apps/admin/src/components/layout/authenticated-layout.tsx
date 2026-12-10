@@ -7,7 +7,7 @@ import { AiAssistantDrawer } from '@/config/ai.gen'
 import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { SettingsModalHost } from '@/features/settings/settings-modal-host'
-import { appHotkeys } from '@/lib/app-hotkeys'
+import { appHotkeys, readCustomHotkeys, saveCustomHotkeys } from '@/lib/app-hotkeys'
 import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
@@ -17,7 +17,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { AppHotkeysProvider } from '@tanstack/react-hotkeys'
 import { Outlet, useLocation, useMatches } from '@tanstack/react-router'
-import { Activity, Suspense, useEffect, type CSSProperties } from 'react'
+import { Activity, Suspense, useEffect, useState, type CSSProperties } from 'react'
 
 interface AuthenticatedLayoutProps {
   readonly children?: React.ReactNode
@@ -89,8 +89,6 @@ function CachedRouteOutlet() {
           return null
         }
         const RouteComponent = getRouteComponent(tab.routeId)
-        // 仅给当前激活路由打标记：隐藏标签页仍留在 DOM 中，若不做区分，
-        // 卡片滚动模式的 `:has([data-layout=fixed])` 会误命中隐藏表格并锁死其他页面高度。
         const activeAttr = isActive ? '' : undefined
         if (!RouteComponent) {
           return isActive ? (
@@ -103,30 +101,31 @@ function CachedRouteOutlet() {
             </div>
           ) : null
         }
+        // Activity 隐藏时会延后提交子树的属性更新。由外层同步标记当前页，避免隐藏表格继续锁定外壳高度。
         return (
-          <Activity
+          <div
             key={`${tab.key}-${tab.refreshVersion}`}
-            name={tab.key}
-            mode={isActive ? 'visible' : 'hidden'}
+            data-active-route={activeAttr}
+            hidden={!isActive}
+            className="flex min-h-0 flex-1 flex-col"
           >
-            <Suspense
-              fallback={
-                <>
-                  <RouteProgressSignal />
-                  <div data-active-route={activeAttr} className="flex min-h-0 flex-1 flex-col">
-                    <RouteFallback routeId={tab.routeId} href={tab.href} />
-                  </div>
-                </>
-              }
-            >
-              <div
-                data-active-route={activeAttr}
-                className="route-content flex min-h-0 flex-1 flex-col"
+            <Activity name={tab.key} mode={isActive ? 'visible' : 'hidden'}>
+              <Suspense
+                fallback={
+                  <>
+                    <RouteProgressSignal />
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      <RouteFallback routeId={tab.routeId} href={tab.href} />
+                    </div>
+                  </>
+                }
               >
-                <RouteComponent />
-              </div>
-            </Suspense>
-          </Activity>
+                <div className="route-content flex min-h-0 flex-1 flex-col">
+                  <RouteComponent />
+                </div>
+              </Suspense>
+            </Activity>
+          </div>
         )
       })}
       {!currentRouteId && (
@@ -165,11 +164,16 @@ function LayoutSidebarBridge({
 
 export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const defaultOpen = getStoredValue('sidebar_state') !== 'false'
+  const [customHotkeys] = useState(readCustomHotkeys)
   useAdminSseStream()
 
   return (
     <LayoutProvider>
-      <AppHotkeysProvider appHotkeys={appHotkeys}>
+      <AppHotkeysProvider
+        appHotkeys={appHotkeys}
+        customHotkeys={customHotkeys}
+        onCustomHotkeysChange={saveCustomHotkeys}
+      >
         <SearchProvider>
           <LayoutSidebarBridge defaultOpen={defaultOpen}>
             {children ?? <CachedRouteOutlet />}

@@ -25,6 +25,8 @@ import {
 import { OpsMonitorRouteFallback } from '@/config/ops.gen'
 import { useLayout } from '@/context/layout-provider'
 import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
+import { readDefaultSavedUsersView } from '@/features/system/users/saved-views'
+import { RECORD_STATUS_LABELS } from '@/lib/record-status'
 import {
   isOptionalTableColumn,
   readTableDisplayPreferences,
@@ -56,13 +58,15 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
   const { tableScrollMode, tableDensity } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
   const currentUser = useAuthStore((state) => state.auth.user)
-  const display = readTableDisplayPreferences(
-    tableDisplayStorageKey(currentUser?.id, config.tableView),
-  )
+  const defaultView =
+    config.tableView === 'users' ? readDefaultSavedUsersView(currentUser?.id) : undefined
+  const display =
+    defaultView?.display ??
+    readTableDisplayPreferences(tableDisplayStorageKey(currentUser?.id, config.tableView))
   const density = display.densityOverride ?? tableDensity
 
   const visibleActions = (config.actions ?? []).filter((action) =>
-    evaluateUserPermission(currentUser, action.permission),
+    evaluateUserPermission(currentUser, action.permission, 'all'),
   )
   const visibleColumns = config.columns.filter(
     (col) =>
@@ -93,7 +97,11 @@ function ListRouteFallback({ config }: { readonly config: ListRouteShellConfig }
         select.className,
       )}
     >
-      <span className="line-clamp-1 flex-1 text-start">{select.allLabel()}</span>
+      <span className="line-clamp-1 flex-1 text-start">
+        {select.key === 'status' && defaultView?.status
+          ? RECORD_STATUS_LABELS[defaultView.status]
+          : select.allLabel()}
+      </span>
       <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
     </button>
   ))
@@ -292,7 +300,8 @@ export function RouteFallback({
   }
 
   const canReadImports = canUseOptionalAction(currentUser, 'import:read')
-  const listConfig = resolveListRouteShell(routeId, href, canReadImports)
+  const canReadExports = canUseOptionalAction(currentUser, 'export:read')
+  const listConfig = resolveListRouteShell(routeId, href, canReadImports, canReadExports)
   if (listConfig) {
     return <ListRouteFallback config={listConfig} />
   }

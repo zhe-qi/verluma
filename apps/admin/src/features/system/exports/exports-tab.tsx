@@ -28,12 +28,13 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, FileSpreadsheet, RefreshCw } from 'lucide-react'
+import { Download, Eye, FileSpreadsheet, RefreshCw } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 import {
   EXPORT_FILE_FORMATS,
+  CreateUsersExportInputSchema,
   EXPORT_JOB_STATUSES,
   EXPORT_JOB_TYPES,
   type ExportFileFormat,
@@ -49,6 +50,7 @@ import {
   EXPORT_STATUS_TONES,
   JOB_TYPE_LABELS,
 } from './constants'
+import { USER_EXPORT_COLUMN_LABELS, UsersExportFilters } from './user-transfer-dialogs'
 
 /**
  * 异步导出标签页：发起导出任务、按类型与状态筛选，并下载已生成的 CSV / XLSX 文件。
@@ -59,6 +61,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   const [filterJobType, setFilterJobType] = useState<ExportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ExportJobStatus | undefined>(undefined)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [detailId, setDetailId] = useState<string | null>(null)
   const [createJobType, setCreateJobType] = useState<ExportJobType>('dicts')
   const [createFormat, setCreateFormat] = useState<ExportFileFormat>('xlsx')
 
@@ -72,6 +75,11 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
       },
     }),
     placeholderData: keepPreviousData,
+  })
+
+  const detailQuery = useQuery({
+    ...orpc.exports.getById.queryOptions({ input: { id: detailId ?? '' } }),
+    enabled: detailId !== null,
   })
 
   const createMutation = useMutation({
@@ -150,11 +158,22 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
       cell: ({ row }) => (
         <RowActions>
           <RowAction
+            label={m.transfer_export_details()}
+            icon={Eye}
+            onClick={() => setDetailId(row.original.id)}
+          />
+          <RowAction
             label={m.exports_action_download()}
             icon={Download}
-            disabled={row.original.status !== 'succeeded' || downloadMutation.isPending}
+            disabled={
+              row.original.status !== 'succeeded' ||
+              !row.original.resourceId ||
+              downloadMutation.isPending
+            }
             disabledReason={
-              row.original.status !== 'succeeded' ? m.exports_download_disabled() : undefined
+              row.original.status !== 'succeeded' || !row.original.resourceId
+                ? m.exports_download_disabled()
+                : undefined
             }
             onClick={() => downloadMutation.mutate(row.original.id)}
           />
@@ -223,7 +242,47 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
         <DataTable table={table} />
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog
+        open={detailId !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDetailId(null)
+          }
+        }}
+      >
+        <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{m.transfer_export_details()}</DialogTitle>
+            <DialogDescription>{detailId}</DialogDescription>
+          </DialogHeader>
+          {detailQuery.data ? (
+            <ExportDetails job={detailQuery.data} />
+          ) : detailQuery.isError ? (
+            <Button variant="outline" onClick={() => void detailQuery.refetch()}>
+              {m.common_retry()}
+            </Button>
+          ) : (
+            <p role="status">{m.route_loading()}</p>
+          )}
+          {detailQuery.data?.status === 'succeeded' && detailQuery.data.resourceId && (
+            <DialogFooter>
+              <Button
+                disabled={downloadMutation.isPending}
+                onClick={() => {
+                  if (detailId) {
+                    downloadMutation.mutate(detailId)
+                  }
+                }}
+              >
+                <Download />
+                {m.exports_action_download()}
+              </Button>
+            </DialogFooter>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen} disablePointerDismissal>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{m.exports_dialog_title()}</DialogTitle>
@@ -235,7 +294,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
               <Combobox
                 value={createJobType}
                 onValueChange={(value) => setCreateJobType(value as ExportJobType)}
-                options={EXPORT_JOB_TYPES.map((value) => ({
+                options={EXPORT_JOB_TYPES.filter((value) => value !== 'users').map((value) => ({
                   value,
                   label: JOB_TYPE_LABELS[value](),
                 }))}
@@ -275,5 +334,57 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+function ExportDetails({ job }: { job: ExportJob }) {
+  const selection = CreateUsersExportInputSchema.safeParse({
+    filters: job.filters ?? {},
+    columns: job.columns,
+    format: job.format,
+  })
+  const fileState =
+    job.status === 'succeeded'
+      ? job.resourceId
+        ? m.transfer_file_ready()
+        : m.transfer_file_unavailable()
+      : job.status === 'failed'
+        ? m.transfer_file_failed()
+        : m.transfer_file_pending()
+  return (
+    <div className="space-y-4">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="text-muted-foreground">{m.exports_col_job_type()}</dt>
+        <dd>{JOB_TYPE_LABELS[job.jobType]()}</dd>
+        <dt className="text-muted-foreground">{m.exports_col_format()}</dt>
+        <dd>{EXPORT_FORMAT_BADGES[job.format]()}</dd>
+        <dt className="text-muted-foreground">{m.exports_col_status()}</dt>
+        <dd>{EXPORT_STATUS_LABELS[job.status]()}</dd>
+        <dt className="text-muted-foreground">{m.transfer_export_actual_count()}</dt>
+        <dd className="tabular-nums">{job.rowCount ?? '—'}</dd>
+        <dt className="text-muted-foreground">{m.transfer_file_status()}</dt>
+        <dd>{fileState}</dd>
+      </dl>
+      {job.errorMessage && <p className="text-destructive text-sm">{job.errorMessage}</p>}
+      <div className="space-y-2 border-t pt-3">
+        <h3 className="text-sm font-medium">{m.transfer_export_conditions()}</h3>
+        {selection.success ? (
+          <>
+            <UsersExportFilters filters={selection.data.filters} />
+            <p className="text-sm">
+              {m.transfer_export_columns()}
+              {' · '}
+              {selection.data.columns.map((id) => USER_EXPORT_COLUMN_LABELS[id]()).join(' / ')}
+            </p>
+          </>
+        ) : job.filters ? (
+          <pre className="bg-muted overflow-x-auto rounded-md p-2 text-xs">
+            {JSON.stringify(job.filters, null, 2)}
+          </pre>
+        ) : (
+          <p className="text-muted-foreground text-sm">{m.transfer_export_unfiltered()}</p>
+        )}
+      </div>
+    </div>
   )
 }

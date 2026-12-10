@@ -112,3 +112,52 @@ test('用户操作菜单保留禁止删除超级管理员的限制', async ({ pa
   await expect(deleteAction).toBeDisabled()
   await expect(deleteAction).toHaveAccessibleDescription('超级管理员账号不可删除')
 })
+
+test('操作区按钮默认显示图标，可即时改为文字并在刷新后保留', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定的用户与系统参数列表数据')
+  await installMockApi(page)
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({
+      json: {
+        json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, 'user:write'] },
+      },
+    }),
+  )
+  await page.goto('/system/users')
+
+  const userActions = page.getByRole('row', { name: /系统超管/, includeHidden: true })
+  const editUser = userActions.getByRole('button', { name: '编辑', includeHidden: true })
+  const more = userActions.getByRole('button', { name: '更多操作', includeHidden: true })
+  const preferences = page.getByRole('dialog', { name: '设置', exact: true })
+  const buttonType = preferences.getByRole('group', { name: '操作区按钮类型' })
+  const icon = buttonType.getByRole('button', { name: '图标' })
+  const text = buttonType.getByRole('button', { name: '文字' })
+
+  await expect(editUser.locator('svg')).toBeVisible()
+  await expect(more.locator('svg')).toBeVisible()
+  await page.locator('[data-sidebar="footer"]').getByRole('button').click()
+  await page.getByRole('menuitem', { name: '偏好设置与账号信息' }).click()
+  await preferences.getByRole('button', { name: '数据表格', exact: true }).click()
+  await expect(icon).toHaveAttribute('aria-pressed', 'true')
+
+  await text.press('Enter')
+  await expect(text).toHaveAttribute('aria-pressed', 'true')
+  await expect(editUser).toHaveText('编辑')
+  await expect(editUser.locator('svg')).toHaveCount(0)
+  await expect(more).toHaveText('更多操作')
+  await preferences.getByRole('button', { name: '关闭', exact: true }).click()
+
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.reload()
+  await expect(editUser).toHaveText('编辑')
+  await more.click()
+  await expect(page.getByRole('menuitem', { name: '删除' })).toBeDisabled()
+
+  await page.goto('/system/params')
+  const editParam = page
+    .getByRole('row', { name: /平台名称/ })
+    .getByRole('button', { name: '编辑' })
+  await expect(editParam).toHaveText('编辑')
+  await editParam.click()
+  await expect(page.getByRole('dialog', { name: '编辑系统参数' })).toBeVisible()
+})

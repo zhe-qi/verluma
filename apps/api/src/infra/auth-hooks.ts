@@ -44,10 +44,11 @@ export interface AuthRequestState {
   twoFactorIdentifier?: string
   twoFactorReadSecrets?: Map<string, string>
   credential?: {
-    kind: 'username' | 'two-factor'
+    kind: 'username' | 'two-factor' | 'backup-code-rotation'
     hash?: string
     userId?: string
     twoFactorEnabled?: boolean
+    backupCodes?: string
   }
 }
 export const authRequestContext = new AsyncLocalStorage<AuthRequestState>()
@@ -439,6 +440,10 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
       if (user.mustChangePassword) {
         const error = appError('PASSWORD_CHANGE_REQUIRED')
         throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+      }
+      if (ctx.path === '/two-factor/generate-backup-codes') {
+        state.credential = { kind: 'backup-code-rotation' }
+        ctx.setHeader('cache-control', 'no-store')
       }
     }
     if (passkeyWrite) {

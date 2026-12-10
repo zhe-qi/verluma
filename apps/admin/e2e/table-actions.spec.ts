@@ -1,9 +1,14 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+import { isPermission } from '@verluma/contract/permissions'
 
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状态和新建入口', async ({ page }) => {
-  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证完整工具栏')
+  test.skip(
+    !isPermission('import:create') || Boolean(process.env.E2E_BASE_URL),
+    '使用固定权限验证完整工具栏',
+  )
   await page.setViewportSize({ width: 1280, height: 720 })
   await installMockApi(page, 'admin')
   await page.route('**/api/rpc/admin/auth/me', (route) =>
@@ -85,7 +90,8 @@ test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状�
   await page.keyboard.press('Escape')
   await more.click()
   await importItem.click()
-  await expect(page).toHaveURL(/system\/exports.*tab=imports/)
+  await expect(page.getByRole('dialog', { name: '批量导入' })).toBeVisible()
+  await expect(page).toHaveURL(/system\/users/)
 })
 
 test('用户状态筛选选中后重新展开仍可直接切换状态', async ({ page }) => {
@@ -285,3 +291,292 @@ for (const mode of ['card', 'page'] as const) {
     await expect(batchBar).toBeHidden()
   })
 }
+
+async function mockPermissions(page: Page, permissions: string[]) {
+  await installMockApi(page)
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({ json: { json: { ...ADMIN_PROFILE, permissions } } }),
+  )
+}
+
+test.describe('用户导入导出与任务中心', () => {
+  test.beforeEach(() => {
+    test.skip(
+      !isPermission('import:create') || Boolean(process.env.E2E_BASE_URL),
+      '使用导入导出模块和模拟会话',
+    )
+  })
+
+  test('选择有效文件后自动校验，确认后才提交用户导入', async ({ page }) => {
+    await mockPermissions(page, ['user:read', 'user:write', 'import:create', 'import:read'])
+    const sourceObjectKey = 'imports/sources/test.csv'
+    const validationId = '0195b4e2-0000-7000-8000-000000000301'
+    const endpoint = '**/api/rpc/admin/imports/'
+    let uploads = 0
+    let submissions = 0
+    await page.route(endpoint + 'presignUpload', (route) => {
+      uploads += 1
+      return route.fulfill({
+        json: {
+          json: {
+            objectKey: sourceObjectKey,
+            uploadUrl: 'http://localhost:4173/mock-import-upload',
+            method: 'PUT',
+            headers: {},
+          },
+        },
+      })
+    })
+    await page.route('**/mock-import-upload', (route) => route.fulfill({ status: 200 }))
+    await page.route(endpoint + 'validateSource', (route) =>
+      route.fulfill({
+        json: {
+          json: {
+            validationId,
+            totalRows: 2,
+            validatedRows: 1,
+            issues: [{ rowNumber: 4, field: 'email', reason: '邮箱格式不正确' }],
+          },
+        },
+      }),
+    )
+    await page.route(endpoint + 'create', (route) => {
+      submissions += 1
+      return route.fulfill({ json: { json: {} } })
+    })
+
+    await page.goto('/system/users')
+    await page.getByRole('button', { name: '批量导入' }).click()
+    const dialog = page.getByRole('dialog', { name: '批量导入' })
+    const dropzone = dialog.locator('[data-slot="file-dropzone"]')
+    const chooseFile = dropzone.getByRole('button', { name: '拖拽文件到这里，或点击选择' })
+    await expect(chooseFile).toBeVisible()
+    expect((await chooseFile.boundingBox())!.height).toBeGreaterThan(96)
+    await expect(dialog.getByRole('button', { name: '上传并校验' })).toHaveCount(0)
+    const picker = page.waitForEvent('filechooser')
+    await chooseFile.press('Enter')
+    await (
+      await picker
+    ).setFiles({ name: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.alloc(0) })
+    await expect(dialog.getByText('所选文件为空，请选择有内容的文件。')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '确认导入' })).toBeDisabled()
+    expect(uploads).toBe(0)
+
+    const files = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File(['fixture'], 'users.csv', { type: 'text/csv' }))
+      transfer.items.add(new File(['fixture'], 'another.csv', { type: 'text/csv' }))
+      return transfer
+    })
+    await dropzone.dispatchEvent('drop', { dataTransfer: files })
+    await expect(dialog.getByText('一次只能上传一个文件。')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '确认导入' })).toBeDisabled()
+    expect(uploads).toBe(0)
+
+    await files.evaluate((transfer) => transfer.items.remove(1))
+    await dropzone.dispatchEvent('dragover', { dataTransfer: files })
+    await expect(dropzone.getByRole('button')).toHaveAttribute('data-dragging', '')
+    await dropzone.dispatchEvent('drop', { dataTransfer: files })
+    await expect(dropzone.getByRole('button', { name: /users.csv/ })).toBeVisible()
+    await expect(dialog.getByRole('row', { name: '4 邮箱 邮箱格式不正确' })).toBeVisible()
+    expect(uploads).toBe(1)
+    expect(submissions).toBe(0)
+    const request = page.waitForRequest('**/api/rpc/admin/imports/create')
+    await dialog.getByRole('button', { name: '仅导入通过的 1 行' }).click()
+    expect((await request).postDataJSON().json).toEqual({
+      jobType: 'users',
+      sourceObjectKey,
+      originalFilename: 'users.csv',
+      validationId,
+      confirmedRows: 1,
+    })
+    await expect(dialog).toBeHidden()
+    await expect(page).toHaveURL(/\/system\/users$/)
+  })
+
+  test('导出按最新筛选统计预计条数，复用显示列并允许本次调整', async ({ page }) => {
+    await mockPermissions(page, [...ADMIN_PROFILE.permissions, 'export:create', 'user:write'])
+    await page.route('**/api/rpc/admin/exports/createUsers', (route) =>
+      route.fulfill({ json: { json: {} } }),
+    )
+    await page.route('**/api/rpc/admin/users/list', (route) => {
+      if (route.request().postDataJSON().json.pageSize !== 1) {
+        return route.fallback()
+      }
+      return route.fulfill({
+        json: {
+          json: {
+            items: [],
+            pagination: { page: 1, pageSize: 1, total: 42, totalPages: 42 },
+          },
+        },
+      })
+    })
+    await page.goto('/system/users')
+    const toolbar = page.locator('[data-slot="responsive-list-toolbar"]:not([inert] *)')
+    const exportUsers = toolbar.getByRole('button', { name: '导出', exact: true })
+    const create = toolbar.getByRole('button', { name: '新建用户' })
+    await expect(exportUsers).toBeVisible()
+    const expectActionSpacing = async (width: number) => {
+      await page.setViewportSize({ width, height: 720 })
+      const [exportBox, createBox] = await Promise.all([
+        exportUsers.boundingBox(),
+        create.boundingBox(),
+      ])
+      expect(createBox!.y).toBeCloseTo(exportBox!.y)
+      expect(createBox!.x - (exportBox!.x + exportBox!.width)).toBeGreaterThan(0)
+      expect(createBox!.x + createBox!.width).toBeLessThanOrEqual(width)
+    }
+    await expectActionSpacing(1280)
+    await expectActionSpacing(320)
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await toolbar.getByRole('button', { name: '显示设置' }).click()
+    const display = page.getByRole('dialog', { name: '显示设置' })
+    await display.getByRole('checkbox', { name: '创建时间' }).uncheck()
+    await page.keyboard.press('Escape')
+    await expect(display).toBeHidden()
+    await page.getByRole('combobox', { name: '全部状态' }).click()
+    await page.getByRole('option', { name: '正常使用' }).click()
+    await page.getByRole('button', { name: '筛选', exact: true }).click()
+    await page.getByRole('combobox', { name: '全部部门' }).click()
+    await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    await page.clock.install()
+    await page.clock.pauseAt(new Date(Date.now() + 100))
+    await page.getByRole('textbox', { name: /搜索姓名/ }).fill('新关键词')
+    const countRequest = page.waitForRequest(
+      (request) =>
+        request.url().endsWith('/admin/users/list') && request.postDataJSON().json.pageSize === 1,
+    )
+    // 显式触发点击，不依赖失焦或 250ms 定时器已经把关键词提交给列表。
+    await page.getByRole('button', { name: '导出', exact: true }).dispatchEvent('click')
+    await page.clock.resume()
+    const dialog = page.getByRole('dialog', { name: '导出用户' })
+    await expect(dialog.getByText('新关键词')).toBeVisible()
+    await expect(dialog.getByRole('status')).toContainText('预计导出 42 条')
+    expect((await countRequest).postDataJSON().json).toMatchObject({
+      keyword: '新关键词',
+      status: 'active',
+      departmentId: ADMIN_PROFILE.department.id,
+    })
+    const email = dialog.getByRole('checkbox', { name: '邮箱' })
+    const createdAt = dialog.getByRole('checkbox', { name: '创建时间' })
+    const xlsx = dialog.getByRole('radio', { name: 'XLSX' })
+    await expect(xlsx).toBeChecked()
+    await page.setViewportSize({ width: 320, height: 640 })
+    await xlsx.press('ArrowRight')
+    await expect(dialog.getByRole('radio', { name: 'CSV' })).toBeChecked()
+    await expect(dialog.getByRole('button', { name: '确认导出' })).toBeInViewport()
+    await expect(email).toBeChecked()
+    await expect(createdAt).not.toBeChecked()
+    await createdAt.click()
+    await dialog.getByRole('button', { name: '恢复显示列' }).click()
+    await expect(createdAt).not.toBeChecked()
+    await email.click()
+    const request = page.waitForRequest('**/api/rpc/admin/exports/createUsers')
+    await dialog.getByRole('button', { name: '确认导出' }).click()
+    expect((await request).postDataJSON().json).toEqual({
+      filters: { keyword: '新关键词', status: 'active', departmentId: ADMIN_PROFILE.department.id },
+      columns: ['name', 'username', 'status'],
+      format: 'csv',
+    })
+    await expect(dialog).toBeHidden()
+    await page.getByRole('button', { name: '导出', exact: true }).click()
+    await expect(email).toBeChecked()
+    await expect(createdAt).not.toBeChecked()
+    await expect(xlsx).toBeChecked()
+  })
+
+  test('预计条数超过单次上限时提醒缩小筛选范围', async ({ page }) => {
+    await mockPermissions(page, [...ADMIN_PROFILE.permissions, 'export:create'])
+    await page.route('**/api/rpc/admin/users/list', (route) => {
+      if (route.request().postDataJSON().json.pageSize !== 1) {
+        return route.fallback()
+      }
+      return route.fulfill({
+        json: {
+          json: {
+            items: [],
+            pagination: { page: 1, pageSize: 1, total: 5001, totalPages: 5001 },
+          },
+        },
+      })
+    })
+    await page.goto('/system/users')
+    await page.getByRole('button', { name: '导出', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '导出用户' })
+    await expect(dialog.getByRole('status')).toContainText('超过单次导出上限 5,000 条')
+    await expect(dialog.getByText('权限内全部用户（跨页）')).toBeVisible()
+    await expect(dialog.getByText('全部部门')).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: '确认导出' })).toBeDisabled()
+  })
+
+  test('仅有导入读权限时从导航进入导入任务并下载错误报告', async ({ page }) => {
+    await mockPermissions(page, ['import:read'])
+    const account = ADMIN_PROFILE.user
+    const exportRequests: string[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/admin/exports/')) {
+        exportRequests.push(request.url())
+      }
+    })
+    const job = {
+      id: '0195b4e2-0000-7000-8000-000000000302',
+      ownerId: account.id,
+      jobType: 'users',
+      status: 'partial_failed',
+      originalFilename: 'users.csv',
+      totalRows: 2,
+      validatedRows: 1,
+      failedRows: 1,
+      successRows: 1,
+      createdAt: account.createdAt,
+      completedAt: account.createdAt,
+      errorResourceId: '0195b4e2-0000-7000-8000-000000000303',
+    }
+    await page.route('**/api/rpc/admin/imports/list', (route) =>
+      route.fulfill({
+        json: {
+          json: { items: [job], pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } },
+        },
+      }),
+    )
+    await page.route('**/api/rpc/admin/imports/presignErrorReportDownload', (route) =>
+      route.fulfill({ json: { json: { downloadUrl: 'data:text/plain,report' } } }),
+    )
+    await page.goto('/system/exports?tab=exports')
+    await expect(
+      page
+        .getByRole('link', { name: '任务中心' })
+        .and(page.locator('[data-slot="sidebar-menu-button"]')),
+    ).toBeVisible()
+    await expect(page.getByRole('tab', { name: '导入任务' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(page.getByRole('tab', { name: '导出任务' })).toHaveCount(0)
+    await expect(page.getByText('重传前请重新填写初始密码。')).toBeVisible()
+    const request = page.waitForRequest('**/api/rpc/admin/imports/presignErrorReportDownload')
+    await page.getByRole('button', { name: '下载失败行 XLSX' }).click()
+    expect((await request).postDataJSON().json).toEqual({ id: job.id })
+    expect(exportRequests).toEqual([])
+  })
+
+  test('登录日志仍可从任务中心集中发起导出', async ({ page }) => {
+    await mockPermissions(page, ['export:read', 'export:create', 'audit:read'])
+    await page.route('**/api/rpc/admin/exports/create', (route) =>
+      route.fulfill({ json: { json: {} } }),
+    )
+    await page.goto('/system/exports')
+    await page.getByRole('button', { name: '发起导出' }).click()
+    const dialog = page.getByRole('dialog', { name: '发起异步导出' })
+    const jobType = dialog.getByRole('combobox', { name: '导出类型' })
+    await jobType.click()
+    await page.getByRole('option', { name: '登录日志' }).click()
+    await expect(jobType).toHaveText('登录日志')
+    const request = page.waitForRequest('**/api/rpc/admin/exports/create')
+    await dialog.getByRole('button', { name: '确认发起' }).click()
+    expect((await request).postDataJSON().json).toEqual({ jobType: 'login_logs', format: 'xlsx' })
+    await expect(dialog).toBeHidden()
+  })
+})

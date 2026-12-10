@@ -42,7 +42,7 @@ import {
 } from '@/components/ui/table'
 import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
-import { batchImportAction } from '@/config/exports.gen'
+import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
@@ -68,11 +68,11 @@ import {
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
+import { type DisplayPreferences } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
 import {
   KeyRound,
   MonitorSmartphone,
@@ -83,7 +83,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
@@ -96,6 +96,14 @@ import {
 
 import { PasswordActions } from './password-field'
 import { ResetPasswordDialog } from './reset-password-dialog'
+import {
+  readSavedUsersViews,
+  writeSavedUsersViews,
+  type SavedUsersView,
+  type SavedUsersViews,
+} from './saved-views'
+import { SavedViewsControl } from './saved-views-control'
+import type { UsersExportSelection } from './transfer-types'
 import { UserSessionsDrawer } from './user-sessions-drawer'
 
 const NONE_DEPT_VALUE = '__none__'
@@ -141,13 +149,28 @@ function UserStatusBadge({ status }: { readonly status: RecordStatus }) {
 }
 
 export function UsersPage() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  return userId ? <UsersList key={userId} userId={userId} /> : null
+}
+
+function UsersList({ userId }: { readonly userId: string }) {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canWrite = evaluateUserPermission(currentUser, 'user:write')
+  const [savedViews, setSavedViews] = useState(() => readSavedUsersViews(userId))
+  const defaultView = savedViews.views.find((view) => view.name === savedViews.defaultName)
+  const [activeViewName, setActiveViewName] = useState(defaultView?.name)
+  const [viewDisplay, setViewDisplay] = useState<DisplayPreferences | undefined>(
+    defaultView?.display,
+  )
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
-  const [status, setStatus] = useState<RecordStatus | undefined>(undefined)
-  const [departmentId, setDepartmentId] = useState<string | undefined>(undefined)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const [importing, setImporting] = useState(false)
+  const [exportSelection, setExportSelection] = useState<UsersExportSelection | null>(null)
+  const [status, setStatus] = useState<RecordStatus | undefined>(defaultView?.status)
+  const [departmentId, setDepartmentId] = useState(
+    departmentsInstalled ? defaultView?.departmentId : undefined,
+  )
   useAiListSearch(
     '/system/users',
     (keyword, status) => {
@@ -159,7 +182,9 @@ export function UsersPage() {
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
   const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
   const [departmentFilterLoaded, setDepartmentFilterLoaded] = useState(false)
-  const [departmentFilterFallback, setDepartmentFilterFallback] = useState('')
+  const [departmentFilterFallback, setDepartmentFilterFallback] = useState(
+    defaultView?.departmentLabel ?? '',
+  )
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [departmentFallback, setDepartmentFallback] = useState('')
@@ -582,12 +607,81 @@ export function UsersPage() {
     },
   ]
 
-  const { table, display } = useListTable('users', { data: items, columns })
+  const { table, display } = useListTable(
+    'users',
+    { data: items, columns },
+    viewDisplay ? { value: viewDisplay, onChange: setViewDisplay } : undefined,
+  )
   const departmentItems = filterDepartmentsQuery.data?.items ?? EMPTY_ARRAY
   const departmentOptions = departmentItems.map((dept) => ({
     value: dept.id,
     label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
   }))
+
+  function commitViews(next: SavedUsersViews) {
+    writeSavedUsersViews(userId, next)
+    setSavedViews(next)
+  }
+
+  function applyView(view: SavedUsersView | undefined) {
+    setActiveViewName(view?.name)
+    setViewDisplay(view?.display)
+    changeKeyword('')
+    setStatus(view?.status)
+    setDepartmentId(departmentsInstalled ? view?.departmentId : undefined)
+    setDepartmentFilterFallback(view?.departmentLabel ?? '')
+    setDepartmentFilterSearch('')
+    setSelectedIds([])
+  }
+
+  function saveView(name: string) {
+    const view: SavedUsersView = {
+      name,
+      status,
+      departmentId,
+      departmentLabel:
+        departmentItems.find((department) => department.id === departmentId)?.name ??
+        departmentFilterFallback,
+      display: {
+        densityOverride: display.density,
+        pinActionsOverride: display.pinActions,
+        hiddenColumns: display.columns.flatMap((column) => (column.visible ? [] : [column.id])),
+      },
+    }
+    commitViews({ ...savedViews, views: [...savedViews.views, view] })
+    setActiveViewName(name)
+    setViewDisplay(view.display)
+  }
+
+  function removeView(name: string) {
+    commitViews({
+      views: savedViews.views.filter((view) => view.name !== name),
+      defaultName: savedViews.defaultName === name ? undefined : savedViews.defaultName,
+    })
+    if (activeViewName === name) {
+      applyView(undefined)
+    }
+  }
+
+  function openExport() {
+    // 搜索框可能仍在防抖，读取用户看到的关键词并提交给列表。
+    const latestKeyword = searchInput.current?.value ?? keyword
+    if (latestKeyword !== keyword) {
+      changeKeyword(latestKeyword)
+    }
+    setExportSelection({
+      filters: {
+        ...(latestKeyword.trim() ? { keyword: latestKeyword.trim() } : {}),
+        ...(status ? { status } : {}),
+        ...(departmentId ? { departmentId } : {}),
+      },
+      departmentLabel:
+        departmentOptions.find(({ value }) => value === departmentId)?.label ??
+        departmentFilterFallback,
+      visibleColumns: table.getVisibleLeafColumns().map(({ id }) => id),
+    })
+  }
+
   const formDepartmentOptions = (formDepartmentsQuery.data?.items ?? EMPTY_ARRAY).map((dept) => ({
     value: dept.id,
     label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
@@ -604,13 +698,30 @@ export function UsersPage() {
 
   return (
     <>
+      <UserTransferDialogs
+        importing={importing}
+        exportSelection={exportSelection}
+        closeImport={() => setImporting(false)}
+        closeExport={() => setExportSelection(null)}
+      />
       <ListPageShell
         tableDisplay={display}
+        savedViews={
+          <SavedViewsControl
+            saved={savedViews}
+            activeName={activeViewName}
+            onApply={applyView}
+            onSave={saveView}
+            onDefaultChange={(defaultName) => commitViews({ ...savedViews, defaultName })}
+            onRemove={removeView}
+          />
+        }
         responsiveToolbar={{
           search: (
             <TableSearchInput
               value={keyword}
               onChange={changeKeyword}
+              inputRef={searchInput}
               placeholder={m.users_search_placeholder()}
             />
           ),
@@ -625,15 +736,18 @@ export function UsersPage() {
               allLabel={m.users_all_status()}
             />
           ),
-          secondaryAction: batchImportAction(navigate),
+          secondaryAction: canWrite ? batchImportAction(() => setImporting(true)) : undefined,
         }}
         actions={
-          <Can permission="user:write">
-            <Button size="lg" onClick={openCreateDialog}>
-              <Plus className="size-4" />
-              {m.users_create()}
-            </Button>
-          </Can>
+          <>
+            <UserExportButton onClick={openExport} />
+            <Can permission="user:write">
+              <Button size="lg" onClick={openCreateDialog}>
+                <Plus className="size-4" />
+                {m.users_create()}
+              </Button>
+            </Can>
+          </>
         }
         filterPanel={
           departmentsInstalled && (

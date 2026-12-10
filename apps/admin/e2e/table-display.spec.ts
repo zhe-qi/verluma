@@ -22,6 +22,12 @@ test('列表显示设置即时调整行高和列可见性，并按列表保存�
   await expect(row).toBeVisible()
   const standardHeight = (await row.boundingBox())!.height
   await settings.press('Enter')
+  await expect(panel.getByRole('tab', { name: '显示', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  const columns = panel.getByRole('group', { name: '显示列' })
+  await expect(columns.getByText('已选 4/4')).toBeVisible()
   const standard = panel.getByRole('radio', { name: '标准' })
   const compact = panel.getByRole('radio', { name: '紧凑' })
   const comfortable = panel.getByRole('radio', { name: '宽松' })
@@ -34,7 +40,9 @@ test('列表显示设置即时调整行高和列可见性，并按列表保存�
   await expect(compact).toBeChecked()
   await expect.poll(async () => (await row.boundingBox())!.height).toBeLessThan(standardHeight)
 
-  await column.uncheck()
+  await columns.getByText('创建时间', { exact: true }).click()
+  await expect(column).not.toBeChecked()
+  await expect(columns.getByText('已选 3/4')).toBeVisible()
   await expect(createdAt).toHaveCount(0)
   await expect(identity).toBeVisible()
   await expect(actions).toBeVisible()
@@ -45,18 +53,22 @@ test('列表显示设置即时调整行高和列可见性，并按列表保存�
 
   await page.goto('/system/params')
   await expect(table).toHaveAttribute('data-density', 'standard')
+  await settings.click()
+  await expect(panel.getByRole('tablist')).toHaveCount(0)
   await page.goto('/system/users')
   await page.reload()
   await expect(table).toHaveAttribute('data-density', 'compact')
   await expect(createdAt).toHaveCount(0)
 
-  await page.setViewportSize({ width: 320, height: 720 })
+  await page.setViewportSize({ width: 320, height: 480 })
   await settings.click()
   await expect(compact).toBeChecked()
   await expect(column).not.toBeChecked()
   const popupBox = await panel.boundingBox()
   expect(popupBox!.x).toBeGreaterThanOrEqual(0)
+  expect(popupBox!.y).toBeGreaterThanOrEqual(0)
   expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(320)
+  expect(popupBox!.y + popupBox!.height).toBeLessThanOrEqual(480)
   await panel.getByRole('button', { name: '恢复默认' }).click()
   await expect(standard).toBeChecked()
   await expect(column).toBeChecked()
@@ -148,7 +160,7 @@ test('操作区默认固定，单表可关闭或覆盖全局设置', async ({ pa
     .getByRole('columnheader', { name: '操作', exact: true })
   const displayButton = page.getByRole('button', { name: '显示设置', exact: true })
   const display = page.getByRole('dialog', { name: '显示设置' })
-  const pinActions = display.getByRole('checkbox', { name: '操作区固定', exact: true })
+  const pinActions = display.getByRole('switch', { name: '固定操作列', exact: true })
   const preferences = page.getByRole('dialog', { name: '设置', exact: true })
   const globalPinActions = preferences.getByRole('switch', { name: '默认操作区固定' })
 

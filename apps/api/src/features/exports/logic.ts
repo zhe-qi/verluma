@@ -5,6 +5,10 @@ import { createRowMapper } from '#shared/row-types'
 import { type DataScopePlan } from '#shared/scope-plan'
 import {
   ExportJobSchema,
+  CreateUsersExportInputSchema,
+  USER_EXPORT_COLUMNS,
+  type CreateUsersExportInput,
+  type UserExportColumn,
   LoginLogEventSchema,
   LoginLogStatusSchema,
   ParamValueTypeSchema,
@@ -161,7 +165,18 @@ export interface FormattedExportDataset {
  * 纯函数核心：按业务类型穷尽映射为中文表头与单元格文本，
  * 统一完成时间字符串序列化与私有系统参数值脱敏，repo 只负责原始投影。
  */
-export function formatExportDataset(dataset: ExportDataset): FormattedExportDataset {
+const USER_EXPORT_HEADERS: Record<UserExportColumn, string> = {
+  name: '姓名',
+  email: '邮箱',
+  username: '用户名',
+  status: '状态',
+  createdAt: '创建时间',
+}
+
+export function formatExportDataset(
+  dataset: ExportDataset,
+  columns: readonly UserExportColumn[] = USER_EXPORT_COLUMNS,
+): FormattedExportDataset {
   return match(dataset)
     .with({ kind: 'dicts' }, ({ rows }) => ({
       headers: ['编码', '名称', '状态', '排序号', '创建时间'],
@@ -196,14 +211,13 @@ export function formatExportDataset(dataset: ExportDataset): FormattedExportData
       ]),
     }))
     .with({ kind: 'users' }, ({ rows }) => ({
-      headers: ['姓名', '邮箱', '用户名', '状态', '创建时间'],
-      rows: rows.map((row) => [
-        row.name,
-        row.email ?? '',
-        row.username ?? '',
-        row.status,
-        row.createdAt.toString(),
-      ]),
+      headers: columns.map((column) => USER_EXPORT_HEADERS[column]),
+      rows: rows.map((row) =>
+        columns.map((column) => {
+          const value = row[column]
+          return value?.toString() ?? ''
+        }),
+      ),
     }))
     .with({ kind: 'login_logs' }, ({ rows }) => ({
       headers: ['登录账号', '用户姓名', '事件类型', '结果', '失败原因', 'IP地址', '追踪ID', '时间'],
@@ -226,12 +240,35 @@ const mapExportJob = createRowMapper(ExportJobSchema, ['completedAt', 'createdAt
 
 const EXPORT_SCOPE_FIELD = '_exportScope'
 
+const USER_EXPORT_COLUMNS_FIELD = '_userListColumns'
+
+export function recordUsersListExport(input: CreateUsersExportInput) {
+  return { ...input.filters, [USER_EXPORT_COLUMNS_FIELD]: input.columns }
+}
+
+export function readUsersListExport(filters: ExportJob['filters'], format: ExportJob['format']) {
+  if (!filters || !Object.hasOwn(filters, USER_EXPORT_COLUMNS_FIELD)) {
+    return undefined
+  }
+  const { [EXPORT_SCOPE_FIELD]: _, [USER_EXPORT_COLUMNS_FIELD]: columns, ...selection } = filters
+  return CreateUsersExportInputSchema.safeParse({ format, filters: selection, columns })
+}
+
 export function toExportJob(row: Parameters<typeof mapExportJob>[0]): ExportJob {
-  if (!row.filters || !Object.hasOwn(row.filters, EXPORT_SCOPE_FIELD)) {
+  if (
+    !row.filters ||
+    (!Object.hasOwn(row.filters, EXPORT_SCOPE_FIELD) &&
+      !Object.hasOwn(row.filters, USER_EXPORT_COLUMNS_FIELD))
+  ) {
     return mapExportJob(row)
   }
-  const { [EXPORT_SCOPE_FIELD]: _, ...filters } = row.filters
-  return mapExportJob({ ...row, filters: Object.keys(filters).length > 0 ? filters : null })
+  const { [EXPORT_SCOPE_FIELD]: _, [USER_EXPORT_COLUMNS_FIELD]: __, ...filters } = row.filters
+  const userList = readUsersListExport(row.filters, row.format)
+  return mapExportJob({
+    ...row,
+    filters: Object.keys(filters).length > 0 ? filters : null,
+    ...(userList?.success ? { columns: userList.data.columns } : {}),
+  })
 }
 
 const ExportScopeSchema = z.discriminatedUnion('kind', [

@@ -11,6 +11,7 @@ import {
   listImportJobs,
   presignImportErrorReportDownload,
   presignImportUpload,
+  validateImportSource,
 } from './service.ts'
 
 const admImports = implement(adminContract.imports)
@@ -36,6 +37,11 @@ export const adminRouter = admImports.router({
   presignUpload: admImports.presignUpload.handler(
     handlerGen(function* ({ input }) {
       return yield* presignImportUpload(input)
+    }),
+  ),
+  validateSource: admImports.validateSource.handler(
+    handlerGen(function* ({ input }) {
+      return yield* validateImportSource(input)
     }),
   ),
   create: admImports.create.handler(

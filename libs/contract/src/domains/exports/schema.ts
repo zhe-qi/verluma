@@ -10,6 +10,28 @@ import {
 } from '#core/primitives'
 import { ExportFileFormatSchema, ExportJobStatusSchema } from '#enums'
 
+import { ListUsersInputSchema } from '../users/schema.ts'
+
+export const EXPORT_DATASET_LIMIT = 5_000
+
+export const USER_EXPORT_COLUMNS = ['name', 'email', 'username', 'status', 'createdAt'] as const
+const UserExportColumnsSchema = z
+  .array(z.enum(USER_EXPORT_COLUMNS))
+  .min(1)
+  .max(USER_EXPORT_COLUMNS.length)
+  .refine((columns) => new Set(columns).size === columns.length, '导出字段不能重复')
+export type UserExportColumn = (typeof USER_EXPORT_COLUMNS)[number]
+
+const UsersExportFiltersSchema = z.strictObject(
+  ListUsersInputSchema.pick({ keyword: true, status: true, departmentId: true }).shape,
+)
+export const CreateUsersExportInputSchema = z.strictObject({
+  format: ExportFileFormatSchema,
+  filters: UsersExportFiltersSchema,
+  columns: UserExportColumnsSchema,
+})
+export type CreateUsersExportInput = z.infer<typeof CreateUsersExportInputSchema>
+
 export const EXPORT_JOB_TYPES = ['dicts', 'params', 'audit_logs', 'login_logs', 'users'] as const
 export const ExportJobTypeSchema = z.enum(EXPORT_JOB_TYPES)
 export type ExportJobType = z.infer<typeof ExportJobTypeSchema>
@@ -28,6 +50,7 @@ export const ExportJobSchema = z.object({
   status: ExportJobStatusSchema.meta({ description: '任务执行状态' }),
   format: ExportFileFormatSchema.meta({ description: '导出文件格式（csv / xlsx）' }),
   filters: nullableField(exportJobFields.filters),
+  columns: UserExportColumnsSchema.optional().meta({ description: '用户列表提交的导出字段及顺序' }),
   resourceId: nullableField(exportJobFields.resourceId),
   rowCount: z.int().min(0).nullable().meta({ description: '导出总行数' }),
   errorMessage: z.string().max(1000).nullable().meta({ description: '失败原因说明' }),

@@ -1,5 +1,7 @@
 import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
+import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { prefetchOpsStats } from '@/config/ops.gen'
+import { readDefaultSavedUsersView } from '@/features/system/users/saved-views'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { orpc } from '@/lib/orpc'
 import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
@@ -42,8 +44,14 @@ export function prefetchDashboardPage(queryClient: QueryClient) {
  * 请求失败时由 QueryCache 统一处理，预热 Promise 仍正常结束。
  */
 export function prefetchUsersPage(queryClient: QueryClient) {
+  const view = readDefaultSavedUsersView(useAuthStore.getState().auth.user?.id)
+  const input = {
+    ...FIRST_PAGE,
+    ...(view?.status ? { status: view.status } : {}),
+    ...(departmentsInstalled && view?.departmentId ? { departmentId: view.departmentId } : {}),
+  }
   return Promise.all([
-    queryClient.query(orpc.users.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop),
+    queryClient.query(orpc.users.list.queryOptions({ input })).then(noop, noop),
     queryClient.query(dictQueryOptions(RECORD_STATUS_DICT_CODE)).then(noop, noop),
   ])
 }

@@ -18,6 +18,7 @@ import { displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { useAppHotkeys, useFormatForAria, useFormatForDisplay } from '@tanstack/react-hotkeys'
 
 function ProfileAvatar({
   src,
@@ -69,6 +70,9 @@ export function ProfileMenuItems({
   readonly showGitHub?: boolean
 }) {
   const openSettings = useSettingsModalStore((state) => state.openSettings)
+  const shortcut = useAppHotkeys()['settings.toggle'].hotkey
+  const formatForAria = useFormatForAria()
+  const formatForDisplay = useFormatForDisplay()
   const user = useAuthStore((state) => state.auth.user)
   const displayName = user ? displayUserName(user) : m.user_signed_out()
   const displayAccount = user?.username ? `@${user.username}` : ''
@@ -89,12 +93,15 @@ export function ProfileMenuItems({
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
         <DropdownMenuItem
+          aria-keyshortcuts={formatForAria(shortcut) || undefined}
           onPointerEnter={preloadSettingsModal}
           onFocus={preloadSettingsModal}
           onClick={() => openSettings()}
         >
           {m.user_menu_account()}
-          <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
+          {shortcut ? (
+            <DropdownMenuShortcut>{formatForDisplay(shortcut)}</DropdownMenuShortcut>
+          ) : null}
         </DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />

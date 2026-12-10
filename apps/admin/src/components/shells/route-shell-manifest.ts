@@ -18,7 +18,7 @@ interface RouteShellAction {
   readonly icon: LucideIcon
   readonly iconClassName?: string
   readonly variant?: 'default' | 'outline'
-  readonly permission?: Permission
+  readonly permission?: Permission | readonly Permission[]
   readonly canOverflow?: boolean
 }
 
@@ -284,9 +284,10 @@ export function resolveListRouteShell(
   routeId: string,
   href: string,
   canReadImports: boolean,
+  canReadExports: boolean,
 ): ListRouteShellConfig | undefined {
   if (routeId === '/_authenticated/system/exports') {
-    return exportShell(href, canReadImports)
+    return exportShell(href, canReadImports, canReadExports)
   }
   return LIST_ROUTE_SHELLS[routeId as AuthenticatedRouteId]
 }

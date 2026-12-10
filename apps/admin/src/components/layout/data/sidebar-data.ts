@@ -1,3 +1,4 @@
+import { taskCenterPermissions } from '@/config/exports.gen'
 import { m } from '@/paraglide/messages.js'
 import {
   Activity,
@@ -94,11 +95,16 @@ export const sidebarData: SidebarData = {
           icon: FolderOpen,
           permission: 'resource:read',
         },
-        ...optionalItem('export:read', {
-          title: m.nav_exports(),
-          url: '/system/exports',
-          icon: Download,
-        }),
+        ...(taskCenterPermissions.length > 0
+          ? [
+              {
+                title: m.nav_exports(),
+                url: '/system/exports',
+                icon: Download,
+                permission: taskCenterPermissions,
+              },
+            ]
+          : []),
         {
           title: m.nav_notices(),
           url: '/system/notices',

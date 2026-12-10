@@ -1,4 +1,5 @@
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
+import { useAppHotkeys, useHotkey } from '@tanstack/react-hotkeys'
 import { lazy, Suspense, useEffect, useState } from 'react'
 
 const loadSettingsModal = () =>
@@ -23,13 +24,14 @@ export function preloadSettingsModal(): void {
 
 /**
  * 全局设置弹窗宿主：
- * - 监听 `⌘,` / `Ctrl+,` 快捷键随处打开或关闭设置弹窗；
+ * - 注册打开与关闭设置弹窗的全局快捷键；
  * - 首次打开后再按需挂载 `SettingsModal`，关闭后保留 chunk 实例避免反复抖动。
  */
 export function SettingsModalHost() {
   const open = useSettingsModalStore((state) => state.open)
   const setOpen = useSettingsModalStore((state) => state.setOpen)
   const [hasMounted, setHasMounted] = useState(open)
+  const hotkeys = useAppHotkeys()
 
   useEffect(() => {
     if (open) {
@@ -37,38 +39,21 @@ export function SettingsModalHost() {
     }
   }, [open])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.repeat ||
-        event.isComposing ||
-        event.key !== ',' ||
-        (!event.metaKey && !event.ctrlKey) ||
-        event.altKey
-      ) {
-        return
-      }
-      const isOpen = useSettingsModalStore.getState().open
-      if (!isOpen) {
-        // 其他弹窗（如命令面板、业务表单弹窗）打开时不叠层呼出设置
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
-          return
-        }
-        event.preventDefault()
-        setOpen(true)
-        return
-      }
-      // 设置弹窗内存在嵌套子弹窗（改密、2FA、重置确认等）时不跳过子弹窗直接关闭底层设置
-      const openDialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
-      if (openDialogs.length > 1) {
-        return
-      }
-      event.preventDefault()
-      setOpen(false)
+  useHotkey(hotkeys['settings.toggle'], (event) => {
+    if (event.defaultPrevented || event.repeat || event.isComposing) {
+      return
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [setOpen])
+    const isOpen = useSettingsModalStore.getState().open
+    // 有其他弹窗时，不跨过它操作底层的设置窗口。
+    const openDialogs = document.querySelectorAll(
+      '[role="dialog"][data-open], [role="alertdialog"][data-open]',
+    )
+    if (openDialogs.length > Number(isOpen) || document.querySelector('[data-recording-hotkey]')) {
+      return
+    }
+    event.preventDefault()
+    setOpen(!isOpen)
+  })
 
   if (!hasMounted) {
     return null

@@ -1,14 +1,23 @@
 import { expect, test } from '@playwright/test'
 
-import { installMockApi } from './fixtures/mock-api'
+import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 const pages = [{ path: '/system/resources', slice: 'resources' }]
-pages.push({ path: '/system/exports?tab=imports', slice: 'imports' })
 
 for (const { path, slice } of pages) {
   test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟会话核对上传请求')
     await installMockApi(page)
+    await page.route('**/api/rpc/admin/auth/me', (route) =>
+      route.fulfill({
+        json: {
+          json: {
+            ...ADMIN_PROFILE,
+            permissions: [...ADMIN_PROFILE.permissions, 'resource:read', 'resource:write'],
+          },
+        },
+      }),
+    )
     const presignRequests: string[] = []
     page.on('request', (request) => {
       if (request.url().endsWith('/presignUpload')) {
@@ -23,9 +32,6 @@ for (const { path, slice } of pages) {
       }),
     )
     await page.goto(path)
-    if (slice === 'imports') {
-      await page.getByRole('button', { name: '发起批量导入' }).click()
-    }
     await page.locator('input[type=file]').setInputFiles({
       name: 'empty.csv',
       mimeType: 'text/csv',

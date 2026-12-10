@@ -270,9 +270,15 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               message: '账号已被禁用或已删除',
             })
           }
-          if (verifyOptions?.checkPasskey && user.mustChangePassword) {
+          if (
+            (verifyOptions?.checkPasskey || credential?.kind === 'backup-code-rotation') &&
+            user.mustChangePassword
+          ) {
             const error = appError('PASSWORD_CHANGE_REQUIRED')
             throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+          }
+          if (credential?.kind === 'backup-code-rotation' && !user.twoFactorEnabled) {
+            throw new APIError('CONFLICT', { message: '两步验证设置已变更，请重新打开设置' })
           }
           if (
             credential?.kind === 'username' &&
@@ -330,6 +336,13 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 state.twoFactorReadSecrets ??= new Map()
                 state.twoFactorReadSecrets.set(found.id, found.secret)
               }
+              if (
+                credential?.kind === 'backup-code-rotation' &&
+                'backupCodes' in found &&
+                typeof found.backupCodes === 'string'
+              ) {
+                credential.backupCodes = found.backupCodes
+              }
             }
             return found
           }
@@ -342,6 +355,35 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               )
               const twoFactorId = typeof idClause?.value === 'string' ? idClause.value : undefined
               const updateObj: Record<string, unknown> = input.update
+              const state = authRequestContext.getStore()
+              const credential = state?.credential
+              if (credential?.kind === 'backup-code-rotation') {
+                const userId = state?.sessionUserId
+                const backupCodes = credential.backupCodes
+                if (!userId || !twoFactorId || backupCodes === undefined) {
+                  throw new APIError('CONFLICT', { message: '恢复码凭据已变更，请重试' })
+                }
+                await requireLiveSession(userId)
+                return db.transaction(async (tx) => {
+                  // 锁内复核账号和密码版本，条件写入防止并发生成或核销覆盖较新的恢复码。
+                  await verifyCredentialAndLockUser(tx, userId)
+                  const updated = await drizzleAdapter(
+                    tx,
+                    adapterConfig,
+                  )(options).update<T>({
+                    ...input,
+                    where: [
+                      ...input.where,
+                      { field: 'userId', value: userId },
+                      { field: 'backupCodes', value: backupCodes },
+                    ],
+                  })
+                  if (!updated) {
+                    throw new APIError('CONFLICT', { message: '恢复码凭据已变更，请重试' })
+                  }
+                  return updated
+                })
+              }
               if (twoFactorId && ('verified' in updateObj || 'secret' in updateObj)) {
                 const expectedSecret = authRequestContext
                   .getStore()
@@ -557,7 +599,10 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               verify: async (input) => {
                 const valid = await verifyPassword(input)
                 const credential = authRequestContext.getStore()?.credential
-                if (valid && credential?.kind === 'username') {
+                if (
+                  valid &&
+                  (credential?.kind === 'username' || credential?.kind === 'backup-code-rotation')
+                ) {
                   credential.hash = input.hash
                 }
                 return valid

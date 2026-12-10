@@ -22,11 +22,21 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(departments.installed).toBe(false)
   expect(departments.shells).toEqual({})
   expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
-  expect(exportsModule.exportShell('/system/exports?tab=imports', true)).toBeUndefined()
+  expect(exportsModule.exportShell('/system/exports?tab=imports', true, false)).toBeUndefined()
   expect(exportsModule.batchImportActions).toEqual([])
-  const navigate = vi.fn<() => Promise<void>>()
-  expect(exportsModule.batchImportAction(navigate)).toBeUndefined()
-  expect(navigate).not.toHaveBeenCalled()
+  expect(exportsModule.taskCenterPermissions).toEqual([])
+  expect(exportsModule.UserExportButton({ onClick: apply })).toBeNull()
+  expect(
+    exportsModule.UserTransferDialogs({
+      importing: true,
+      exportSelection: null,
+      closeImport: apply,
+      closeExport: apply,
+    }),
+  ).toBeNull()
+  const onClick = vi.fn<() => void>()
+  expect(exportsModule.batchImportAction(onClick)).toBeUndefined()
+  expect(onClick).not.toHaveBeenCalled()
   expect(exportsModule.exportListKeys()).toEqual([])
   const source = new EventTarget()
   const subscribe = vi.spyOn(source, 'addEventListener')

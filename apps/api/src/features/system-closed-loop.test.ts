@@ -10,7 +10,7 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { parseSpreadsheetBuffer } from '#infra/spreadsheet'
+import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import {
@@ -27,11 +27,13 @@ import {
   storageLayerStub,
 } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
+import { CreateUsersExportInputSchema } from '@verluma/contract'
 import {
   accounts,
   auditLogs,
   departments,
   loginLogs,
+  importJobs,
   resources,
   roleDepartments,
   roles,
@@ -44,13 +46,19 @@ import { moduleRegistry } from '../composition/modules.gen.ts'
 import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
 import { changePassword, updateProfile } from './auth/service.ts'
 import { listDepartments, updateDepartment } from './departments/service.ts'
-import { createExportJob, executeExportCsvJob } from './exports/service.ts'
+import {
+  createExportJob,
+  createUsersListExportJob,
+  executeExportCsvJob,
+} from './exports/service.ts'
 import { USER_IMPORT_HEADERS } from './imports/logic.ts'
 import { createImportSourceTicketRepo } from './imports/repo.ts'
 import {
   createImportJob,
   downloadImportTemplate,
   executeImportJob,
+  listImportJobs,
+  validateImportSource,
   presignImportErrorReportDownload,
 } from './imports/service.ts'
 import { listResources, presignResourceDownload, removeResource } from './resources/service.ts'
@@ -132,6 +140,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: [
           'import:create',
+          'import:read',
+          'export:create',
           'user:write',
           'user:read',
           'resource:read',
@@ -180,6 +190,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           code: 'rd_import_manager',
           permissions: [
             'import:create',
+            'import:read',
+            'export:create',
             'user:write',
             'user:read',
             'resource:read',
@@ -234,22 +246,23 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   async function uploadImportSource(
     content: string,
     actor: AuthenticatedUser = adminActor,
+    file?: { name: string; mimeType: string; body: Uint8Array },
   ): Promise<string> {
     return runWithLayer(
       Effect.gen(function* () {
         const storage = yield* StorageService
-        const body = Buffer.from(content, 'utf8')
+        const body = file?.body ?? Buffer.from(content, 'utf8')
         const putRes = yield* storage.putObject({
           prefix: 'imports/sources',
           body,
-          mimeType: 'text/csv',
+          mimeType: file?.mimeType ?? 'text/csv',
         })
         // 与 presignImportUpload 保持同一契约：源文件必须先在 resources 登记 pending 上传凭证，
         // 否则 createImportJob 会因凭证缺失/归属不符拒绝认领
         yield* createImportSourceTicketRepo({
           objectKey: putRes.objectKey,
-          originalName: 'users-import.csv',
-          mimeType: 'text/csv',
+          originalName: file?.name ?? 'users-import.csv',
+          mimeType: file?.mimeType ?? 'text/csv',
           sizeBytes: body.byteLength,
           ownerId: actor.id,
           departmentId: actor.departmentId,
@@ -262,16 +275,27 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
 
   async function runUserImport(actor: AuthenticatedUser, rows: readonly string[]) {
     const sourceObjectKey = await uploadImportSource(buildImportCsv(rows), actor)
+    const { job, preview } = await confirmValidatedImport(sourceObjectKey, actor)
+    const finished = await runWithLayer(executeImportJob(job.id), actor)
+    return { jobId: job.id, finished, preview }
+  }
+
+  async function confirmValidatedImport(
+    sourceObjectKey: string,
+    actor = adminActor,
+    originalFilename = 'users-import.csv',
+  ) {
+    const source = { jobType: 'users' as const, sourceObjectKey, originalFilename }
+    const preview = await runWithLayer(validateImportSource(source), actor)
     const job = await runWithLayer(
       createImportJob({
-        jobType: 'users',
-        originalFilename: 'users-import.csv',
-        sourceObjectKey,
+        ...source,
+        validationId: preview.validationId,
+        confirmedRows: preview.validatedRows,
       }),
       actor,
     )
-    const finished = await runWithLayer(executeImportJob(job.id), actor)
-    return { jobId: job.id, finished }
+    return { job, preview }
   }
 
   async function readStorageObject(objectKey: string): Promise<Uint8Array> {
@@ -744,24 +768,51 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const templateBuf = Buffer.from(templateRes.contentBase64, 'base64')
     expect(templateBuf.subarray(0, 2).toString('utf8')).toBe('PK')
 
-    // 3. 构造包含 1 条合法用户 + 1 条重复用户名失败行的导入文件并上传
-    // 重复行必须使用真实存在的大写部门编码 `RD`，否则会在部门查找阶段提前短路，
-    // 无法真正命中数据库唯一约束冲突（导致「假绿」）。
+    expect(await parseXlsxReport(templateBuf)).toEqual({ headers: USER_IMPORT_HEADERS, rows: [] })
+    const csvTemplate = await runWithLayer(
+      downloadImportTemplate({ jobType: 'users', format: 'csv' }),
+    )
+    expect(
+      await parseSpreadsheetBuffer({
+        buffer: Buffer.from(csvTemplate.contentBase64, 'base64'),
+        filename: csvTemplate.filename,
+      }),
+    ).toEqual({ headers: USER_IMPORT_HEADERS, rows: [] })
+
     const csvContent = [
       USER_IMPORT_HEADERS.join(','),
-      `xlsx_import_ok,Excel导入用户,,${IMPORT_PASSWORD},RD,,active`,
-      `admin,重复超管,dup_admin@verluma.dev,${IMPORT_PASSWORD},RD,member,active`,
+      `xlsx_import_ok,"Excel
+导入用户",,${IMPORT_PASSWORD},RD,,active`,
+      '',
+      `retry_import_user,+修正用户,invalid-email,${IMPORT_PASSWORD},RD,,active`,
     ].join('\n')
 
     const sourceObjectKey = await uploadImportSource(csvContent, adminActor)
-
+    const source = {
+      jobType: 'users' as const,
+      originalFilename: 'users-import.csv',
+      sourceObjectKey,
+    }
+    const preview = await runWithLayer(validateImportSource(source))
+    expect(preview).toMatchObject({
+      totalRows: 2,
+      validatedRows: 1,
+      issues: [{ rowNumber: 5, field: 'email' }],
+    })
+    expect(
+      await pgDb.select().from(users).where(eq(users.username, 'xlsx_import_ok')),
+    ).toHaveLength(0)
+    expect(
+      await pgDb.select().from(importJobs).where(eq(importJobs.sourceObjectKey, sourceObjectKey)),
+    ).toHaveLength(0)
     const importJob = await runWithLayer(
       createImportJob({
-        jobType: 'users',
-        originalFilename: 'users-import.csv',
-        sourceObjectKey,
+        ...source,
+        validationId: preview.validationId,
+        confirmedRows: 1,
       }),
     )
+    expect(importJob.validatedRows).toBe(1)
 
     const finishedImport = await runWithLayer(executeImportJob(importJob.id))
     expect(finishedImport.outcome).toBe('partial_failed')
@@ -794,21 +845,35 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
     expect(sourceHeadAfterImport).toBeNull()
 
-    // 3b. 错误报告必须逐行解析：重复行以唯一约束冲突失败（而非部门缺失），且明文密码被清空
     const errorReportObjectKey = await findResourceObjectKey(finishedImport.errorResourceId!)
     const errorReport = await parseXlsxReport(await readStorageObject(errorReportObjectKey))
-    const duplicateRow = errorReport.rows.find((row) => row[0] === 'admin')
-    expect(duplicateRow).toBeTruthy()
-    expect(duplicateRow?.[3]).toBe('')
-    const duplicateReason = duplicateRow?.at(-1) ?? ''
-    expect(duplicateReason).toContain('唯一标识')
-    expect(duplicateReason).toContain('已被占用')
-    expect(duplicateReason).not.toContain('部门编码')
-    const allErrorReportCells = errorReport.rows.flat()
-    expect(allErrorReportCells).not.toContain(IMPORT_PASSWORD)
-
+    expect(errorReport.headers).toEqual(USER_IMPORT_HEADERS)
+    expect(errorReport.rows).toEqual([
+      ['retry_import_user', '+修正用户', 'invalid-email', '', 'RD', '', 'active'],
+    ])
     const errorReportDownload = await runWithLayer(presignImportErrorReportDownload(importJob.id))
     expect(errorReportDownload.downloadUrl).toBeTruthy()
+
+    const fixed = [...errorReport.rows[0]!]
+    fixed[2] = 'retry_import_user@example.com'
+    fixed[3] = IMPORT_PASSWORD
+    const retryBytes = await buildStyledXlsx({
+      headers: errorReport.headers,
+      rows: [fixed],
+      preserveText: true,
+    })
+    const retryName = 'retry-users.xlsx'
+    const retryKey = await uploadImportSource('', adminActor, {
+      name: retryName,
+      body: retryBytes,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    const retry = await confirmValidatedImport(retryKey, adminActor, retryName)
+    expect(retry.preview).toMatchObject({ validatedRows: 1, issues: [] })
+    expect(await runWithLayer(executeImportJob(retry.job.id))).toMatchObject({
+      outcome: 'succeeded',
+      successRows: 1,
+    })
 
     // 4. 导出 users .xlsx 必须逐项排除所有软删用户：删除前（原始）与删除后（脱敏）的邮箱、用户名均不得出现
     const deletedUsers = await pgDb
@@ -834,11 +899,26 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   })
 
   it('私有导入错误报告资源隔离：同部门低权账号列表不可见，下载与删除均返回 DATA_SCOPE_DENIED', async () => {
-    // 由研发部导入主管发起一次失败导入，生成 imports/ 私有错误报告资源
-    const { finished } = await runUserImport(rdImportManagerActor, [
+    const { finished, jobId } = await runUserImport(rdImportManagerActor, [
       `admin,重复超管,dup_admin2@verluma.dev,${IMPORT_PASSWORD},RD,,active`,
+      `report_owner_ok,报告归属测试,,${IMPORT_PASSWORD},RD,,active`,
     ])
-    expect(finished.outcome).toBe('failed')
+    expect(finished.outcome).toBe('partial_failed')
+    const importReader = {
+      ...rdImportManagerActor,
+      roles: rdImportManagerActor.roles.map((role) => ({
+        ...role,
+        permissions: ['import:read' as const],
+      })),
+    }
+    const listedImports = await runWithLayer(
+      listImportJobs({ page: 1, pageSize: 20, sortBy: 'createdAt', sortOrder: 'desc' }),
+      importReader,
+    )
+    expect(listedImports.items.some((job) => job.id === jobId)).toBe(true)
+    expect(await runWithLayer(presignImportErrorReportDownload(jobId), importReader)).toMatchObject(
+      { jobId },
+    )
     expect(finished.errorResourceId).toBeTruthy()
     const reportResourceId = finished.errorResourceId!
 
@@ -931,12 +1011,13 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
 
   it('非超管导入越权 CUSTOM 角色：目标角色绑定越界部门时该行失败且不落库', async () => {
     const username = 'cross_dept_custom_import'
-    const { finished } = await runUserImport(rdImportManagerActor, [
+    const { finished, preview } = await runUserImport(rdImportManagerActor, [
       `${username},越权导入用户,${username}@verluma.dev,${IMPORT_PASSWORD},RD,${CROSS_DEPT_CUSTOM_ROLE_CODE},active`,
+      `role_scope_ok,权限内用户,,${IMPORT_PASSWORD},RD,,active`,
     ])
 
-    expect(finished.outcome).toBe('failed')
-    expect(finished.successRows).toBe(0)
+    expect(finished.outcome).toBe('partial_failed')
+    expect(finished.successRows).toBe(1)
     expect(finished.failedRows).toBe(1)
     expect(finished.errorResourceId).toBeTruthy()
 
@@ -949,7 +1030,88 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const failedRow = report.rows.find((row) => row[0] === username)
     expect(failedRow).toBeTruthy()
     expect(failedRow?.[3]).toBe('')
-    expect(failedRow?.at(-1)).toContain('禁止授予超出当前账号可见范围的自定义部门')
+    expect(preview.issues[0]?.reason).toContain('禁止授予超出当前账号可见范围的自定义部门')
+  })
+
+  it('用户列表导出组合筛选保留跨页结果及列顺序，CSV 和 XLSX 均排除邮箱', async () => {
+    const pgDb = drizzle({ client: harness.pg })
+    const matching = Array.from({ length: 23 }, (_, index) => ({
+      id: randomUUID(),
+      username: `staff_export_${index}`,
+      name: '导出筛选员工',
+      email: `staff_export_${index}@verluma.dev`,
+      status: 'active' as const,
+      departmentId: DEPT_RD_ID,
+    }))
+    await insertTestUsersAsync(pgDb, [
+      ...matching,
+      {
+        ...matching[0]!,
+        id: randomUUID(),
+        email: null,
+        username: 'staff_export_other_dept',
+        departmentId: DEPT_OPS_ID,
+      },
+      {
+        ...matching[0]!,
+        id: randomUUID(),
+        email: null,
+        username: 'staff_export_disabled',
+        status: 'disabled',
+      },
+      {
+        ...matching[0]!,
+        id: randomUUID(),
+        email: null,
+        name: '其他人员',
+        username: 'other_export_unmatched',
+      },
+    ])
+    const filters = { keyword: '导出筛选', status: 'active' as const, departmentId: DEPT_RD_ID }
+    const columns = ['status', 'username'] as const
+    await Promise.all(
+      (['csv', 'xlsx'] as const).map(async (format) => {
+        const job = await runWithLayer(
+          createUsersListExportJob({ format, filters, columns: [...columns] }),
+          rdImportManagerActor,
+        )
+        expect(job).toMatchObject({ filters, columns, format })
+        const jobResult = await runWithLayer(executeExportCsvJob(job.id))
+        expect(jobResult).toMatchObject({ outcome: 'succeeded', rowCount: matching.length })
+        const objectKey = await findResourceObjectKey(jobResult.resourceId!)
+        const sheet = await parseSpreadsheetBuffer({
+          buffer: await readStorageObject(objectKey),
+          filename: `users.${format}`,
+        })
+        expect(sheet.headers).toEqual(['状态', '用户名'])
+        expect(
+          sheet.rows.map((row) => row[1] ?? '').sort((left, right) => left.localeCompare(right)),
+        ).toEqual(
+          matching.map((user) => user.username).sort((left, right) => left.localeCompare(right)),
+        )
+        expect(sheet.rows.every((row) => row.length === 2 && row[0] === 'active')).toBe(true)
+      }),
+    )
+    const denied = await runWithLayer(
+      createUsersListExportJob({
+        format: 'csv',
+        filters: { ...filters, departmentId: DEPT_OPS_ID },
+        columns: ['username'],
+      }),
+      rdImportManagerActor,
+    )
+    expect(await runWithLayer(executeExportCsvJob(denied.id))).toMatchObject({ rowCount: 0 })
+    for (const invalid of [
+      { ...filters, status: 'bad' },
+      { ...filters, departmentId: 'bad' },
+      { ...filters, roleId: randomUUID() },
+      { ...filters, page: 1 },
+    ]) {
+      expect(
+        CreateUsersExportInputSchema.safeParse({ format: 'csv', filters: invalid, columns })
+          .success,
+      ).toBe(false)
+    }
   })
 
   it('登录日志半开区间 [startAt, endAt)：结束边界排除、起始边界包含', async () => {

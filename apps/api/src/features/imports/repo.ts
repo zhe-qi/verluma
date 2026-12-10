@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -210,6 +210,7 @@ export const inspectImportSourceTicketRepo = Effect.fnUntraced(function* (
         originalName: resources.originalName,
         mimeType: resources.mimeType,
         sizeBytes: resources.sizeBytes,
+        extra: resources.extra,
       })
       .from(resources)
       .where(
@@ -234,10 +235,35 @@ export const inspectImportSourceTicketRepo = Effect.fnUntraced(function* (
   return { status: 'available' as const, ticket }
 })
 
+export const saveImportSourceValidationRepo = Effect.fnUntraced(function* (
+  input: ImportSourceTicketClaim,
+  validation: Record<string, unknown>,
+) {
+  const db = yield* DbService
+  const [saved] = yield* db.use((d) =>
+    d
+      .update(resources)
+      .set({ extra: validation })
+      .where(
+        and(
+          eq(resources.objectKey, input.objectKey),
+          eq(resources.ownerId, input.ownerId),
+          eq(resources.purpose, 'import_source'),
+          eq(resources.status, 'pending'),
+          isNull(resources.deletedAt),
+          gte(resources.createdAt, input.notBefore),
+        ),
+      )
+      .returning({ id: resources.id }),
+  )
+  return saved !== undefined
+})
+
 export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
   input: ImportSourceTicketClaim & {
     readonly etag: string | null
     readonly versionId: string | null
+    readonly validationId: string
   },
 ) {
   const db = yield* DbService
@@ -247,6 +273,7 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
       .update(resources)
       .set({
         status: 'uploaded',
+        extra: null,
         etag: input.etag,
         versionId: input.versionId,
         updatedBy: input.ownerId,
@@ -260,6 +287,7 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
           eq(resources.status, 'pending'),
           isNull(resources.deletedAt),
           gte(resources.createdAt, input.notBefore),
+          sql`${resources.extra}->>'id' = ${input.validationId}`,
         ),
       )
       .returning({ id: resources.id }),
@@ -269,7 +297,7 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
   }
   const result = yield* inspectImportSourceTicketRepo(input)
   // 即使查询时已出现新凭证，也只有条件更新成功才算本次认领成功。
-  return result.status === 'available' ? outcome('not_owned_or_missing') : result
+  return result.status === 'available' ? outcome('validation_changed') : result
 })
 
 export const createImportJobRepo = Effect.fnUntraced(function* (input: {
@@ -281,6 +309,7 @@ export const createImportJobRepo = Effect.fnUntraced(function* (input: {
   readonly sourceResourceId: string
   readonly sourceEtag: string | null
   readonly sourceVersionId: string | null
+  readonly validation: NonNullable<typeof importJobs.$inferInsert.validation>
 }) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -297,6 +326,8 @@ export const createImportJobRepo = Effect.fnUntraced(function* (input: {
         sourceResourceId: input.sourceResourceId,
         sourceEtag: input.sourceEtag,
         sourceVersionId: input.sourceVersionId,
+        validation: input.validation,
+        totalRows: input.validation.accepted.length + input.validation.rejected.length,
         createdBy: input.ownerId,
         updatedBy: input.ownerId,
         createdAt: now,
@@ -338,6 +369,7 @@ export const completeImportJobRepo = Effect.fnUntraced(function* (input: {
   readonly totalRows: number
   readonly successRows: number
   readonly failedRows: number
+  readonly errorMessage?: string
   readonly errorReport?: {
     readonly objectKey: string
     readonly filename: string
@@ -390,7 +422,7 @@ export const completeImportJobRepo = Effect.fnUntraced(function* (input: {
         successRows: input.successRows,
         failedRows: input.failedRows,
         errorResourceId,
-        errorMessage: null,
+        errorMessage: input.errorMessage ?? null,
         completedAt: now,
         updatedAt: now,
       })
@@ -532,18 +564,38 @@ export const lockImportOwnerStateRepo = Effect.fnUntraced(function* (ownerId: st
 export const lockActiveImportDepartmentRepo = (code: string) =>
   scopeStrategy?.lockDepartmentByCode(code) ?? Effect.succeed(null)
 
+export const findActiveImportDepartmentsRepo = (codes: readonly string[]) =>
+  scopeStrategy?.findActiveDepartmentsByCodes(codes) ?? Effect.succeed([])
+
+export const findExistingImportUsersRepo = Effect.fnUntraced(function* (
+  usernames: readonly string[],
+  emails: readonly string[],
+) {
+  const db = yield* DbService
+  // 数据库唯一约束也覆盖软删用户。
+  return yield* db.use((d) =>
+    d
+      .select({ username: users.username, email: users.email })
+      .from(users)
+      .where(or(inArray(users.username, usernames), inArray(users.email, emails))),
+  )
+})
+
 /**
  * 按角色编码批量加载启用中的角色（含数据范围、权限点及其 CUSTOM 部门集合，供 Worker 防提权校验）。
  * `customDepartmentIds` 仅统计未软删部门，确保授予 `CUSTOM` 角色时不会越出操作者可见范围。
  */
-export const lockActiveRolesByCodesRepo = Effect.fnUntraced(function* (codes: readonly string[]) {
+export const loadActiveImportRolesRepo = Effect.fnUntraced(function* (
+  codes: readonly string[],
+  lock = false,
+) {
   const uniqueCodes = [...new Set(codes)]
   if (uniqueCodes.length === 0) {
     return []
   }
   const db = yield* DbService
-  const roleRows = yield* db.use((d) =>
-    d
+  const roleRows = yield* db.use((d) => {
+    const query = d
       .select({
         id: roles.id,
         code: roles.code,
@@ -552,11 +604,15 @@ export const lockActiveRolesByCodesRepo = Effect.fnUntraced(function* (codes: re
       })
       .from(roles)
       .where(
-        and(inArray(roles.code, uniqueCodes), eq(roles.status, 'active'), isNull(roles.deletedAt)),
+        and(
+          sql`${roles.code} in (select jsonb_array_elements_text(${JSON.stringify(uniqueCodes)}::jsonb))`,
+          eq(roles.status, 'active'),
+          isNull(roles.deletedAt),
+        ),
       )
       .orderBy(asc(roles.id))
-      .for('share'),
-  )
+    return lock ? query.for('share') : query
+  })
   if (roleRows.length === 0) {
     return []
   }

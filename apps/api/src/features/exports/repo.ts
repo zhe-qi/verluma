@@ -7,14 +7,15 @@ import { currentInstant } from '#shared/current-instant'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { userDepartmentFilter, userDepartmentId } from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
+import { usersListWhere } from '#shared/users-list-filters'
 import {
+  EXPORT_DATASET_LIMIT,
   type ExportFileFormat,
   type ExportJobStatus,
   type ExportJobType,
@@ -40,8 +41,6 @@ const EXPORT_JOB_SORT_COLUMNS = {
   updatedAt: exportJobs.updatedAt,
   createdAt: exportJobs.createdAt,
 } as const
-
-export const EXPORT_DATASET_LIMIT = 5_000
 
 // 旧数据可能带微秒，先截到驱动可往返的毫秒精度，再递增以区分每次领取。
 function nextExportUpdatedAt(now: Temporal.Instant) {
@@ -338,18 +337,6 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
   scope: DataScopePlan,
 ) {
   const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: userDepartmentId,
-    ownerIdCol: users.id,
-  })
-  const whereClause = and(
-    scopeFilter,
-    // 软删用户不得出现在导出结果中
-    isNull(users.deletedAt),
-    userDepartmentFilter(filter.departmentId),
-    filter.status ? eq(users.status, filter.status) : undefined,
-    keywordFilter(filter.keyword, [users.name, users.email, users.username]),
-  )
   // 仅投影导出所需标量列，避免读取密码哈希等无关字段
   const rows = yield* db.use((d) =>
     d
@@ -361,7 +348,7 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
         createdAt: users.createdAt,
       })
       .from(users)
-      .where(whereClause)
+      .where(usersListWhere(filter, scope))
       .orderBy(desc(users.createdAt), asc(users.id))
       .limit(EXPORT_DATASET_LIMIT + 1),
   )

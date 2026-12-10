@@ -13,6 +13,8 @@ import {
   PresignImportErrorReportOutputSchema,
   PresignImportUploadInputSchema,
   PresignImportUploadOutputSchema,
+  ValidateImportSourceInputSchema,
+  ValidateImportSourceOutputSchema,
 } from './schema.ts'
 
 const importCreateErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
@@ -67,6 +69,19 @@ export const contract = {
     )
     .input(PresignImportUploadInputSchema)
     .output(PresignImportUploadOutputSchema),
+
+  validateSource: adminProcedure('import:create')
+    .errors(importCreateErrors)
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/imports/validate-source',
+        summary: '校验上传文件并返回可导入行数及逐行问题',
+        tags: ['数据导入'],
+      }),
+    )
+    .input(ValidateImportSourceInputSchema)
+    .output(ValidateImportSourceOutputSchema),
 
   create: audited(
     adminProcedure('import:create')

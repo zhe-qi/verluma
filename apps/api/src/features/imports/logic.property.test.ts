@@ -2,7 +2,6 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
-  USER_IMPORT_EXAMPLE_ROW,
   USER_IMPORT_HEADERS,
   buildImportErrorReportDataset,
   evaluateImportFileType,
@@ -12,6 +11,7 @@ import {
   type ImportFailedRow,
 } from './logic.ts'
 
+const VALID_ROW = ['zhangsan', '张三', '', 'InitPass!2026', 'RD', 'member', 'active'] as const
 const PASSWORD_COLUMN_INDEX = 3
 
 const HEADER_PADDING = fc.constantFrom('', ' ', '  ', '\t')
@@ -20,6 +20,7 @@ const rawRowArb = fc.array(fc.string(), { minLength: 7, maxLength: 10 })
 
 const failedRowArb: fc.Arbitrary<ImportFailedRow> = fc.record({
   ok: fc.constant(false as const),
+  field: fc.constant('username' as const),
   rowNumber: fc.integer({ min: 2, max: 10_000 }),
   rawRow: rawRowArb,
   reason: fc.string(),
@@ -65,12 +66,12 @@ describe('imports logic（property-based）', () => {
   it('validateUserImportRow 对合法示例行恒通过并保持密码与角色拆分不变量', () => {
     fc.assert(
       fc.property(fc.integer({ min: 2, max: 10_000 }), (rowNumber) => {
-        const result = validateUserImportRow(USER_IMPORT_EXAMPLE_ROW, rowNumber)
+        const result = validateUserImportRow(VALID_ROW, rowNumber)
         expect(result.ok).toBe(true)
         if (!result.ok) {
           return
         }
-        expect(result.data.password).toBe(USER_IMPORT_EXAMPLE_ROW[PASSWORD_COLUMN_INDEX])
+        expect(result.data.password).toBe(VALID_ROW[PASSWORD_COLUMN_INDEX])
         expect(new Set(result.data.roleCodes).size).toBe(result.data.roleCodes.length)
       }),
     )

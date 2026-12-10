@@ -7,7 +7,7 @@ export const DEFAULT_TABLE_DENSITY: TableDensity = 'standard'
 export const DEFAULT_PIN_TABLE_ACTIONS = true
 
 export const tableDensitySchema = z.enum(TABLE_DENSITIES)
-const displayPreferencesSchema = z.object({
+export const displayPreferencesSchema = z.object({
   densityOverride: tableDensitySchema.optional(),
   pinActionsOverride: z.boolean().optional(),
   hiddenColumns: z.array(z.string()),

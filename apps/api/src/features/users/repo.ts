@@ -1,36 +1,18 @@
-import {
-  and,
-  asc,
-  count,
-  desc,
-  eq,
-  exists,
-  getColumns,
-  inArray,
-  isNull,
-  like,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, asc, count, desc, eq, getColumns, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import {
-  userDepartmentFilter,
   projectMembership,
   userDepartmentId,
   userDepartment,
   setUserDepartment,
   loadRoleDepartmentIds,
 } from '#shared/scope-strategy'
-import {
-  keywordFilter,
-  requireReturningRow,
-  resolveWindowPage,
-  windowTotalCountSql,
-} from '#shared/sql-filters'
+import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
+import { usersListWhere } from '#shared/users-list-filters'
 import {
   USER_PATCH_FIELDS,
   pickProvidedPatch,
@@ -61,22 +43,6 @@ const USER_SORT_COLUMNS = {
   createdAt: users.createdAt,
 } as const
 
-/**
- * 按角色筛选用户的 `EXISTS` 半连接谓词：一人绑定多角色时主行仍只出现一次，
- * 分页 `COUNT(*)` 与当页数据都不会被 `user_roles` 关联放大。
- * 角色口径与列表装配角色时完全一致：关联表命中且角色未软删除、处于启用状态。
- */
-const hasActiveRoleFilter = (roleId: string) =>
-  exists(
-    sql`(select 1
-         from ${userRoles}
-         inner join ${roles} on ${roles.id} = ${userRoles.roleId}
-         where ${userRoles.userId} = ${users.id}
-           and ${userRoles.roleId} = ${roleId}
-           and ${roles.status} = 'active'
-           and ${roles.deletedAt} is null)`,
-  )
-
 const loadUserRoleSummaries = Effect.fnUntraced(function* (userIds: string[]) {
   if (userIds.length === 0) {
     return []
@@ -106,19 +72,7 @@ export const listUsersRepo = Effect.fnUntraced(function* (
   scope: DataScopePlan,
 ) {
   const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: userDepartmentId,
-    ownerIdCol: users.id,
-  })
-
-  const whereClause = and(
-    scopeFilter,
-    isNull(users.deletedAt),
-    userDepartmentFilter(input.departmentId, input.excludeDepartmentId),
-    input.status ? eq(users.status, input.status) : undefined,
-    input.roleId ? hasActiveRoleFilter(input.roleId) : undefined,
-    keywordFilter(input.keyword, [users.name, users.email, users.username]),
-  )
+  const whereClause = usersListWhere(input, scope)
   const orderCol = USER_SORT_COLUMNS[input.sortBy ?? 'createdAt']
   const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
 

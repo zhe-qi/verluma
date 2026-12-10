@@ -322,6 +322,7 @@ export function ListPaginationBar({
 interface ListPageShellProps {
   readonly actions?: ReactNode
   readonly tableDisplay?: ListTableDisplay
+  readonly savedViews?: ReactNode
   readonly responsiveToolbar?: ResponsiveListToolbarOptions
   readonly filters?: ReactNode
   readonly filterPanel?: ReactNode
@@ -348,6 +349,7 @@ interface ListPageShellProps {
 export function ListPageShell({
   actions,
   tableDisplay,
+  savedViews,
   responsiveToolbar,
   filters,
   filterPanel,
@@ -419,7 +421,7 @@ export function ListPageShell({
   const displayControl = tableDisplay ? (
     canShowTableAssistant ? (
       <div className="inline-flex shrink-0 items-center gap-2">
-        <ListTableDisplayControl display={tableDisplay} />
+        <ListTableDisplayControl display={tableDisplay} savedViews={savedViews} />
         <Button
           type="button"
           variant="outline"
@@ -443,7 +445,7 @@ export function ListPageShell({
         </Button>
       </div>
     ) : (
-      <ListTableDisplayControl display={tableDisplay} />
+      <ListTableDisplayControl display={tableDisplay} savedViews={savedViews} />
     )
   ) : null
   const hasToolbar = Boolean(

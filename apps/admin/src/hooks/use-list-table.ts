@@ -28,6 +28,10 @@ export interface ListTableDisplay {
 export function useListTable<TData extends RowData>(
   view: ListTableView,
   options: Omit<TableOptions<typeof adminTableFeatures, TData>, 'features'>,
+  displayOverride?: {
+    readonly value: DisplayPreferences
+    readonly onChange: (value: DisplayPreferences) => void
+  },
 ) {
   // 表格实例引用稳定，但列模型会随可见性状态变化。
   'use no memo'
@@ -38,12 +42,13 @@ export function useListTable<TData extends RowData>(
     key,
     preferences: readTableDisplayPreferences(key),
   }))
-  let preferences = stored.preferences
+  let storedPreferences = stored.preferences
   if (stored.key !== key) {
     // 会话切换时同步切到新账户的视图，避免旧设置出现在首帧。
-    preferences = readTableDisplayPreferences(key)
-    setStored({ key, preferences })
+    storedPreferences = readTableDisplayPreferences(key)
+    setStored({ key, preferences: storedPreferences })
   }
+  const preferences = displayOverride?.value ?? storedPreferences
 
   const configurableIds = new Set(
     options.columns.flatMap((column) => {
@@ -69,6 +74,10 @@ export function useListTable<TData extends RowData>(
   })
 
   function save(next: DisplayPreferences) {
+    if (displayOverride) {
+      displayOverride.onChange(next)
+      return
+    }
     setStored({ key, preferences: next })
     if (key) {
       if (

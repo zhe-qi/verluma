@@ -954,6 +954,26 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(selfCheck.statusCode).toBe(200)
       expect(await successes()).toHaveLength(before)
       expect(await failureCount()).toBe('1')
+      const factors = () => db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))
+      const beforeRotation = await factors()
+      const rejectedRotation = await post(
+        'two-factor/generate-backup-codes',
+        { password: 'wrong' },
+        rotated,
+      )
+      expect(rejectedRotation.statusCode).toBe(400)
+      expect(await factors()).toEqual(beforeRotation)
+      const rotation = await post(
+        'two-factor/generate-backup-codes',
+        { password: admin.password },
+        rotated,
+      )
+      expect(rotation.statusCode).toBe(200)
+      expect(rotation.headers['cache-control']).toBe('no-store')
+      const replacements: string[] = rotation.json().backupCodes
+      expect(replacements).toHaveLength(backupCodes.length)
+      expect(replacements).not.toContain(backupCodes[0])
+      expect(await factors()).not.toEqual(beforeRotation)
       const first = await post('sign-in/username', admin)
       expect(first.json()).toMatchObject({ twoFactorRedirect: true })
       expect(await successes()).toHaveLength(before)
@@ -962,7 +982,11 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
         .filter((c) => c.value)
         .map((c) => c.name + '=' + c.value)
         .join('; ')
-      const invalid = await post('two-factor/verify-backup-code', { code: 'incorrect' }, { cookie })
+      const invalid = await post(
+        'two-factor/verify-backup-code',
+        { code: backupCodes[0] },
+        { cookie },
+      )
       expect(invalid.statusCode).toBe(401)
       expect(
         await db.select().from(loginLogs).where(eq(loginLogs.eventType, 'login_failed')),
@@ -983,7 +1007,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       await db.update(users).set({ mustChangePassword: true }).where(eq(users.id, adminId))
       const final = await post(
         'two-factor/verify-backup-code',
-        { code: backupCodes[0] },
+        { code: replacements[0] },
         { cookie },
       )
       expect(final.statusCode).toBe(200)

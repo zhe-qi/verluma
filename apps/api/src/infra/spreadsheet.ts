@@ -16,18 +16,26 @@ type CellValue = string | number | boolean | null | undefined
 export interface SpreadsheetData {
   readonly headers: readonly string[]
   readonly rows: ReadonlyArray<readonly string[]>
+  readonly rowNumbers?: readonly number[]
 }
 
-export interface BuildStyledXlsxParams {
+interface StyledXlsxSheet {
   readonly sheetName?: string
   readonly headers: readonly string[]
   readonly rows: ReadonlyArray<readonly CellValue[]>
+  /** OpenXML 字符串单元格保留原文，供文件重新导入。 */
+  readonly preserveText?: boolean
+}
+
+export interface BuildStyledXlsxParams extends StyledXlsxSheet {
+  readonly additionalSheets?: readonly (StyledXlsxSheet & { readonly sheetName: string })[]
 }
 
 export interface ParseSpreadsheetBufferParams {
   readonly buffer: Uint8Array
   readonly filename: string
   readonly mimeType?: string | null
+  readonly includeRowNumbers?: boolean
   /** 可选覆盖文件字节上限（主要供测试与特殊导入场景使用） */
   readonly maxBytes?: number
   /** 可选覆盖最大列数上限 */
@@ -127,12 +135,12 @@ function neutralizeFormula(value: string): string {
   return /^\s*[=+\-@]/.test(value) ? `'${value}` : value
 }
 
-function formatCellText(value: CellValue): string {
+function formatCellText(value: CellValue, preserveText?: boolean): string {
   if (value == null) {
     return ''
   }
   if (typeof value === 'string') {
-    return neutralizeFormula(value)
+    return preserveText ? value : neutralizeFormula(value)
   }
   if (typeof value === 'boolean') {
     return value ? 'TRUE' : 'FALSE'
@@ -163,7 +171,6 @@ function sanitizeSheetName(name: string | undefined): string {
  * 数据单元格统一按文本写入并应用 `@` 格式，避免 18 位 ID / 手机号被科学计数法改写。
  */
 export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Uint8Array> {
-  const { headers, rows } = params
   const sheetName = sanitizeSheetName(params.sheetName)
   const excelize = await loadExcelize()
 
@@ -174,6 +181,29 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
     assertNoExcelizeError(file.SetSheetName(DEFAULT_SHEET_NAME, sheetName).error, '重命名工作表')
   }
 
+  writeStyledSheet(excelize, file, sheetName, params)
+  for (const sheet of params.additionalSheets ?? []) {
+    const name = sanitizeSheetName(sheet.sheetName)
+    assertNoExcelizeError(file.NewSheet(name).error, '新增工作表')
+    writeStyledSheet(excelize, file, name, sheet)
+  }
+
+  const written = file.WriteToBuffer()
+  assertNoExcelizeError(written.error, '序列化 Excel 缓冲区')
+  if (!(written.buffer instanceof Uint8Array)) {
+    throw appError('INTERNAL_SERVER_ERROR', undefined, {
+      why: 'Excel 序列化结果不是有效的二进制缓冲区',
+    })
+  }
+  return written.buffer
+}
+
+function writeStyledSheet(
+  excelize: ExcelizeModule,
+  file: ReturnType<ExcelizeModule['NewFile']>,
+  sheetName: string,
+  { headers, rows, preserveText }: StyledXlsxSheet,
+) {
   const headerStyle = file.NewStyle(HEADER_STYLE)
   assertNoExcelizeError(headerStyle.error, '创建表头样式')
   const dataStyle = file.NewStyle(DATA_STYLE)
@@ -197,7 +227,7 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
           if (previous !== undefined && previous < maxColumnWidth - columnPadding) {
             columnWidths[index] = Math.max(previous, stringWidth(String(cell ?? '')))
           }
-          return formatCellText(cell)
+          return formatCellText(cell, preserveText)
         }),
       ).error,
       '写入数据行',
@@ -243,15 +273,6 @@ export async function buildStyledXlsx(params: BuildStyledXlsxParams): Promise<Ui
     }).error,
     '冻结首行',
   )
-
-  const written = file.WriteToBuffer()
-  assertNoExcelizeError(written.error, '序列化 Excel 缓冲区')
-  if (!(written.buffer instanceof Uint8Array)) {
-    throw appError('INTERNAL_SERVER_ERROR', undefined, {
-      why: 'Excel 序列化结果不是有效的二进制缓冲区',
-    })
-  }
-  return written.buffer
 }
 
 function isZipBuffer(buffer: Uint8Array): boolean {
@@ -686,9 +707,11 @@ function mapCsvParseError(error: unknown): unknown {
  * 通过 `on_record` 在逐条解析时增量校验列数、行数与单元格总数，超限即抛 422 中止解析流，
  * 避免把超大 CSV 全量展开为二维数组后再校验。
  */
-function parseCsv(text: string, limits: SpreadsheetLimits): Promise<string[][]> {
-  return new Promise((resolve, reject) => {
+function parseCsv(text: string, limits: SpreadsheetLimits) {
+  return new Promise<{ rows: string[][]; rowNumbers: number[] }>((resolve, reject) => {
     const rows: string[][] = []
+    const rowNumbers: number[] = []
+    let nextLine = 1
     let dataCellCount = 0
 
     const parser = parseCsvStream({
@@ -702,6 +725,10 @@ function parseCsv(text: string, limits: SpreadsheetLimits): Promise<string[][]> 
       cast: false,
       on_record: (record: string[], context) => {
         const isHeader = context.records === 1
+        if (!isHeader) {
+          rowNumbers.push(nextLine)
+        }
+        nextLine = context.lines + 1
         if (record.length > limits.maxColumns) {
           throw appError('UNPROCESSABLE_ENTITY', {
             reason: `CSV 列数超过上限 ${limits.maxColumns} 列`,
@@ -731,7 +758,7 @@ function parseCsv(text: string, limits: SpreadsheetLimits): Promise<string[][]> 
       reject(mapCsvParseError(error))
     })
     parser.on('end', () => {
-      resolve(trimTrailingBlankRows(rows))
+      resolve({ rows: trimTrailingBlankRows(rows), rowNumbers })
     })
 
     parser.end(text)
@@ -765,7 +792,11 @@ export async function parseSpreadsheetBuffer(
     lowerMimeType.includes('csv') ||
     lowerMimeType === 'text/plain'
   ) {
-    return toSpreadsheetData(await parseCsv(decodeUtf8(buffer), limits), limits)
+    const { rows, rowNumbers } = await parseCsv(decodeUtf8(buffer), limits)
+    const data = toSpreadsheetData(rows, limits)
+    return params.includeRowNumbers
+      ? { ...data, rowNumbers: rowNumbers.slice(0, data.rows.length) }
+      : data
   }
   if (lowerFilename.endsWith('.xlsx') || lowerMimeType.includes('spreadsheetml')) {
     return parseXlsx(buffer, limits)

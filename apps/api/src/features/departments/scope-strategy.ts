@@ -270,6 +270,21 @@ export const departmentScopeStrategy: ScopeStrategy = {
     )
   }),
   lockDepartments,
+  findActiveDepartmentsByCodes: Effect.fnUntraced(function* (codes) {
+    const db = yield* DbService
+    return yield* db.use((d) =>
+      d
+        .select({ id: departments.id, code: departments.code })
+        .from(departments)
+        .where(
+          and(
+            inArray(departments.code, codes),
+            eq(departments.status, 'active'),
+            isNull(departments.deletedAt),
+          ),
+        ),
+    )
+  }),
   lockDepartmentByCode: lockActiveImportDepartmentRepo,
   loadRoleDepartments: loadRoleDepartmentIds,
   removeUsers: clearDepartmentsLeadersRepo,

@@ -1,6 +1,8 @@
 import { m } from '@/paraglide/messages.js'
 import {
   Accessibility,
+  Bell,
+  Keyboard,
   LayoutTemplate,
   LockKeyhole,
   Palette,
@@ -40,6 +42,18 @@ export const SETTINGS_SECTIONS = {
     icon: Table2,
     title: m.settings_tables(),
     description: m.settings_tables_description(),
+  },
+  shortcuts: {
+    group: 'preferences',
+    icon: Keyboard,
+    title: m.settings_shortcuts(),
+    description: m.settings_shortcuts_description(),
+  },
+  notifications: {
+    group: 'preferences',
+    icon: Bell,
+    title: m.settings_notifications(),
+    description: m.settings_notifications_description(),
   },
   profile: {
     group: 'account',

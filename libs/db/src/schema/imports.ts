@@ -1,12 +1,18 @@
 import { sql } from 'drizzle-orm'
-import { check, index, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core'
+import { check, index, integer, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 
-import { type ImportJobType } from '@verluma/contract'
+import { type ImportJobType, type UserImportIssue } from '@verluma/contract'
 
 import { baseColumns, pgInstant } from '../columns.ts'
 import { users } from './auth.ts'
 import { importJobStatusEnum } from './enums.ts'
 import { resources } from './resources.ts'
+
+type ImportValidation = {
+  readonly sha256: string
+  readonly accepted: readonly number[]
+  readonly rejected: readonly (Omit<UserImportIssue, 'rowNumber'> & { readonly index: number })[]
+}
 
 /** 异步数据导入任务表（S3 直传源文件 -> Hatchet 后台逐行解析写入 -> 错误报告下载） */
 export const importJobs = pgTable(
@@ -26,6 +32,7 @@ export const importJobs = pgTable(
     }),
     sourceEtag: text('source_etag'),
     sourceVersionId: text('source_version_id'),
+    validation: jsonb('validation').$type<ImportValidation>(),
     totalRows: integer('total_rows'),
     successRows: integer('success_rows'),
     failedRows: integer('failed_rows'),

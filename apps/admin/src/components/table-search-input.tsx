@@ -4,7 +4,7 @@ import { useSearchInput } from '@/hooks/use-search-input'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Search, X } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, type RefObject } from 'react'
 
 interface TableSearchInputProps {
   readonly value: string
@@ -13,6 +13,7 @@ interface TableSearchInputProps {
   readonly className?: string
   /** 纯前端筛选传入 0，保留即时结果。 */
   readonly debounceMs?: number
+  readonly inputRef?: RefObject<HTMLInputElement | null>
 }
 
 /**
@@ -24,9 +25,11 @@ export function TableSearchInput({
   placeholder = m.table_search_placeholder(),
   className,
   debounceMs,
+  inputRef,
 }: TableSearchInputProps) {
   const { inputProps, clear, flush } = useSearchInput(value, onChange, debounceMs)
-  const input = useRef<HTMLInputElement>(null)
+  const localInput = useRef<HTMLInputElement>(null)
+  const input = inputRef ?? localInput
   return (
     <div
       data-slot="table-search"

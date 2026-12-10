@@ -18,7 +18,6 @@ CREATE TYPE "notice_type" AS ENUM('announcement', 'maintenance', 'security');-->
 CREATE TYPE "notification_category" AS ENUM('system', 'export', 'import', 'security');--> statement-breakpoint
 CREATE TYPE "param_value_type" AS ENUM('string', 'number', 'boolean', 'json');--> statement-breakpoint
 CREATE TYPE "record_status" AS ENUM('active', 'disabled');--> statement-breakpoint
-CREATE TYPE "resource_purpose" AS ENUM('general', 'avatar', 'export_artifact', 'import_source', 'import_error_report');--> statement-breakpoint
 CREATE TYPE "resource_upload_status" AS ENUM('pending', 'uploaded');--> statement-breakpoint
 CREATE TYPE "resource_visibility" AS ENUM('private', 'public');--> statement-breakpoint
 CREATE TYPE "webhook_event_status" AS ENUM('received', 'processing', 'processed', 'failed');--> statement-breakpoint
@@ -320,6 +319,7 @@ CREATE TABLE "import_jobs" (
 	"source_resource_id" uuid,
 	"source_etag" text,
 	"source_version_id" text,
+	"validation" jsonb,
 	"total_rows" integer,
 	"success_rows" integer,
 	"failed_rows" integer,
@@ -373,6 +373,20 @@ CREATE TABLE "user_notifications" (
 	"read_at" timestamp with time zone
 );
 --> statement-breakpoint
+CREATE TABLE "outbox_events" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"task_name" text NOT NULL,
+	"subject_id" uuid NOT NULL,
+	"dedupe_key" text,
+	"input" jsonb NOT NULL,
+	"trace_id" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"delivered_at" timestamp with time zone,
+	"last_error" text
+);
+--> statement-breakpoint
 CREATE TABLE "params" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -401,12 +415,14 @@ CREATE TABLE "resources" (
 	"size_bytes" bigint NOT NULL,
 	"visibility" "resource_visibility" DEFAULT 'private'::"resource_visibility" NOT NULL,
 	"status" "resource_upload_status" DEFAULT 'pending'::"resource_upload_status" NOT NULL,
-	"purpose" "resource_purpose" DEFAULT 'general'::"resource_purpose" NOT NULL,
+	"purpose" text DEFAULT 'general' NOT NULL,
+	"extra" jsonb,
 	"checksum_sha256" text,
 	"etag" text,
 	"version_id" text,
 	"owner_id" uuid,
 	"department_id" uuid,
+	CONSTRAINT "resources_extra_object" CHECK (jsonb_typeof("extra") = 'object'),
 	CONSTRAINT "resources_size_bytes_non_negative" CHECK ("size_bytes" >= 0)
 );
 --> statement-breakpoint
@@ -537,6 +553,9 @@ CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("de
 CREATE INDEX "notices_publisher_id_idx" ON "notices" ("publisher_id");--> statement-breakpoint
 CREATE INDEX "user_notifications_recipient_created_idx" ON "user_notifications" ("recipient_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "user_notifications_recipient_unread_idx" ON "user_notifications" ("recipient_id","created_at" DESC NULLS LAST) WHERE ("read_at" is null);--> statement-breakpoint
+CREATE UNIQUE INDEX "outbox_events_pending_dedupe_uq" ON "outbox_events" ("task_name","dedupe_key") WHERE "delivered_at" IS NULL AND "dedupe_key" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "outbox_events_due_idx" ON "outbox_events" ("next_attempt_at","id") WHERE "delivered_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "outbox_events_delivered_idx" ON "outbox_events" ("delivered_at") WHERE "delivered_at" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "params_key_uq" ON "params" ("key");--> statement-breakpoint
 CREATE INDEX "params_public_idx" ON "params" ("is_public");--> statement-breakpoint
 CREATE INDEX "params_public_key_idx" ON "params" ("key") WHERE "is_public";--> statement-breakpoint

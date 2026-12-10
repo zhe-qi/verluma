@@ -26,6 +26,7 @@ export const ImportJobSchema = z.object({
   originalFilename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),
   sourceObjectKey: NonEmptyStringSchema.max(512).meta({ description: '导入源文件 S3 对象键' }),
   totalRows: z.int().min(0).nullable().meta({ description: '导入总行数' }),
+  validatedRows: z.int().min(0).optional().meta({ description: '提交时预校验通过的行数' }),
   successRows: z.int().min(0).nullable().meta({ description: '成功导入行数' }),
   failedRows: z.int().min(0).nullable().meta({ description: '导入失败行数' }),
   errorResourceId: UuidSchema.nullable().meta({ description: '错误报告文件资源 ID' }),
@@ -70,6 +71,34 @@ export const DownloadImportTemplateOutputSchema = z.object({
 export type DownloadImportTemplateOutput = z.infer<typeof DownloadImportTemplateOutputSchema>
 
 export const IMPORT_MAX_FILE_BYTES = 20 * 1024 * 1024
+export const IMPORT_MAX_ROWS = 2_000
+
+export const USER_IMPORT_HEADERS = [
+  '用户名',
+  '姓名',
+  '邮箱',
+  '初始密码',
+  '部门编码',
+  '角色编码(逗号分隔)',
+  '状态(active/disabled)',
+] as const
+
+export const USER_IMPORT_FIELDS = [
+  'username',
+  'name',
+  'email',
+  'password',
+  'departmentCode',
+  'roleCodes',
+  'status',
+] as const
+
+export const UserImportIssueSchema = z.object({
+  rowNumber: z.int().min(2),
+  field: z.enum(USER_IMPORT_FIELDS),
+  reason: z.string(),
+})
+export type UserImportIssue = z.infer<typeof UserImportIssueSchema>
 
 export const PresignImportUploadInputSchema = z.object({
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
@@ -90,10 +119,28 @@ export const PresignImportUploadOutputSchema = z.object({
 })
 export type PresignImportUploadOutput = z.infer<typeof PresignImportUploadOutputSchema>
 
-export const CreateImportJobInputSchema = z.object({
+export const ValidateImportSourceInputSchema = z.strictObject({
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
   sourceObjectKey: NonEmptyStringSchema.max(512).meta({ description: '导入源文件 S3 对象键' }),
   originalFilename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),
+})
+export type ValidateImportSourceInput = z.infer<typeof ValidateImportSourceInputSchema>
+
+export const ValidateImportSourceOutputSchema = z.object({
+  validationId: UuidSchema,
+  totalRows: z.int().min(0).max(IMPORT_MAX_ROWS),
+  validatedRows: z.int().min(0).max(IMPORT_MAX_ROWS),
+  issues: z.array(UserImportIssueSchema).max(IMPORT_MAX_ROWS),
+})
+export type ValidateImportSourceOutput = z.infer<typeof ValidateImportSourceOutputSchema>
+
+export const CreateImportJobInputSchema = ValidateImportSourceInputSchema.extend({
+  validationId: UuidSchema.meta({ description: '服务端签发的导入校验记录 ID' }),
+  confirmedRows: z
+    .int()
+    .min(1)
+    .max(IMPORT_MAX_ROWS)
+    .meta({ description: '用户确认导入的通过行数' }),
 })
 export type CreateImportJobInput = z.infer<typeof CreateImportJobInputSchema>
 
