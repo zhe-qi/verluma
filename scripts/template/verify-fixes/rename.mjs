@@ -14,7 +14,10 @@ try {
   const readme = join(cwd, 'README.md')
   const upstream = 'https://github.com/zhe-qi/verluma'
   const shared = join(temp, 'shared.md')
-  writeFileSync(readme, `# Verluma\n\n[Upstream](${upstream}/releases)\n`)
+  writeFileSync(
+    readme,
+    `# Verluma\n\n[Upstream](${upstream}/releases)\n\ngit clone ${upstream}.git\n`,
+  )
   if (fix === 'rename-skip-symlinks') {
     writeFileSync(shared, '# Shared Verluma notes\n')
     symlinkSync(shared, join(cwd, 'shared.md'))
@@ -26,7 +29,9 @@ try {
   })
   assert.match(readFileSync(readme, 'utf8'), /^# ExampleApp\n/)
   if (fix === 'rename-upstream-links') {
-    assert.ok(readFileSync(readme, 'utf8').includes(`${upstream}/releases`))
+    const contents = readFileSync(readme, 'utf8')
+    assert.ok(contents.includes(`${upstream}/releases`), '官方发布链接应保留')
+    assert.ok(contents.includes(`git clone ${upstream}.git`), '官方克隆地址应保留')
   } else {
     assert.equal(readFileSync(shared, 'utf8'), '# Shared Verluma notes\n')
   }
