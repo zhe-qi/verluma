@@ -13,7 +13,7 @@ import { roles, userRoles, users } from '@verluma/db/schema'
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
-import { resolveBaseScope } from './scope-plan.ts'
+import { isDataScopeReachable, resolveBaseScope } from './scope-plan.ts'
 import { userDepartment, userDepartmentId } from './scope-strategy.ts'
 
 interface PrincipalRoleRow {
@@ -160,6 +160,11 @@ function parseCachedPrincipal(raw: string, expectedUserId: string): Authenticate
   }
   const parsed = CachedPrincipalSchema.safeParse(json)
   if (!parsed.success || parsed.data.id !== expectedUserId) {
+    return null
+  }
+  // 缓存可能由安装过部门模块的旧部署写入：本工程未装部门模块时部门族范围已不可达，
+  // 必须当未命中回源 PG，由 `resolveBaseScope()` 重新收窄，避免历史可见部门集扩大行范围。
+  if (!isDataScopeReachable(parsed.data, scopeStrategy !== undefined)) {
     return null
   }
   return parsed.data

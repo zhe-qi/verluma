@@ -62,7 +62,7 @@ pnpm doctor
 pnpm dev
 ```
 
-在菜单中选择同时启动 API 和管理台。无交互终端可用 `pnpm dev:all` 跳过菜单并启动两端。
+在四项中选择：`API + 管理台`、`API + 管理台（免 Docker）`、`仅管理台`、`仅 API`。无交互终端时只启动 API，也可直接用 `pnpm dev:all` 等命令跳过选择。
 
 - 打开管理台 `http://localhost:5173`，在登录页点击「快速填入测试账号」。选 `admin` 体验完整管理权限，或选 `member` 体验基础只读权限和仅本人数据范围，再点击登录。测试账号由本地演示种子创建，仅用于开发体验。
 - 打开 Scalar 接口文档 `http://localhost:3000/doc`，可以按 `admin`、`client` 和 `public` 查看接口。API 从 `APP_PORT`（默认 `3000`）开始寻找可用端口，实际文档地址见启动日志中的「API 文档」。
@@ -101,7 +101,7 @@ pnpm dev:lite
 | --- | --- |
 | `pnpm dev:lite` | 免 Docker 启动 API 和管理台（PGlite + 本地存储） |
 | `pnpm dev:lite --reset` | 清空 `.cache/dev-lite/` 后重新启动轻量模式 |
-| `pnpm dev` | 打开开发菜单 |
+| `pnpm dev` | 选择启动目标（all / lite / admin / api） |
 | `pnpm dev:all` | 同时启动 API 和管理台（连接 Docker/外部基础设施） |
 | `pnpm dev:api` | 单独启动 API |
 | `pnpm dev:admin` | 单独启动管理台 |

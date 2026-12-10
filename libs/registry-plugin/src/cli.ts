@@ -10,13 +10,20 @@ import {
   registryOutputPaths,
   registrySourcePaths,
   syncRegistries,
+  templateOutputPaths,
+  templateSourcePaths,
 } from './generate.ts'
 
 const execFileAsync = promisify(execFile)
 
 async function findUnstagedRegistryPaths(rootDir: string): Promise<readonly string[]> {
   try {
-    const trackedPaths = [...Object.values(registrySourcePaths), ...registryOutputPaths]
+    const trackedPaths = [
+      ...Object.values(registrySourcePaths),
+      ...Object.values(templateSourcePaths),
+      ...registryOutputPaths,
+      ...Object.values(templateOutputPaths),
+    ]
     const { stdout } = await execFileAsync(
       'git',
       ['status', '--porcelain', '--untracked-files=all', '--', ...trackedPaths],

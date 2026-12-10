@@ -147,6 +147,16 @@ interface ResourceDownloader {
 export interface ModuleManifest<Services = never> {
   readonly id: string
   readonly deps?: readonly string[]
+  /**
+   * 模块独占的文件集合（glob，相对仓库根）。声明了 `files` 的模块才是可裁剪模块：
+   * 派生工程按「包含时复制」交付，删除模块时整体移除这些文件。
+   */
+  readonly files?: readonly string[]
+  /**
+   * 不参与 `updated_at` 触发器的表名（append-only 事实表由所属模块声明）。
+   * 生成器据此产出 `scripts/template/initial-guards.gen.sql`；未安装该模块时不会出现其表名。
+   */
+  readonly guardExempt?: readonly string[]
   readonly contributes?: {
     readonly httpPlugins?: readonly ModuleHttpPlugin[]
     readonly layers?: readonly ((

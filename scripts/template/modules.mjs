@@ -1,31 +1,10 @@
-// 除约定目录外，这些入口由对应模块独占。运维控制台不拥有 Webhook 事件表。
-const extras = {
-  ai: [
-    'apps/api/src/http/ai-*.ts',
-    'apps/api/src/http/plugins/ai.plugin*.ts',
-    'apps/api/src/features/*/ai.ts',
-    'apps/api/src/shared/ai-*.ts',
-    'apps/api/src/infra/ai*.ts',
-    'apps/admin/src/features/ai-audit/**',
-    'apps/admin/src/features/ai/**',
-    'apps/admin/src/components/ai-elements/**',
-    'apps/admin/src/routes/_authenticated/audit/ai.tsx',
-    'apps/admin/e2e/ai-*.spec.ts',
-    'scripts/ai-eval*',
-  ],
-  exports: [
-    'libs/contract/src/extensions/export-audit.installed.ts',
-    'apps/api/src/http/plugins/a2a.*',
-    'scripts/dev/smoke-export.mjs',
-  ],
-  imports: [],
-  ops: [
-    'apps/admin/src/features/system/{ops-monitor,webhooks}/**',
-    'apps/admin/src/routes/_authenticated/system/{ops-monitor,webhooks}.tsx',
-  ],
-  departments: [],
-}
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { moduleDeliverables } from './modules.gen.mjs'
+
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
+// 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
   'apps/admin/src/components/shells/route-fallback.browser.test.tsx': ['departments', 'exports'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
@@ -42,17 +21,28 @@ const testRequirements = {
   'apps/api/src/http/app.test.ts': ['exports'],
   'apps/api/src/http/plugins/ai.plugin.test.ts': ['departments', 'exports'],
   'apps/api/src/shared/principal-loader.test.ts': ['departments'],
+  // 纯核心的数据范围单测只断言「主体带 DEPT_* 范围时如何投影 SQL」，不依赖部门模块安装：
+  // `resolveDataScope()` 不再读全局安装开关，因此这两份文件在所有矩阵场景里都保留。
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
   'libs/contract/src/contracts.test.ts': ['ai', 'departments', 'exports', 'ops'],
   'libs/db/src/db.test.ts': ['departments', 'exports'],
 }
+
+// R1 双向断言的另一半：登记的路径必须真实存在，避免矩阵悄悄漏删一个已改名文件。
+const missingFixtures = Object.keys(testRequirements).filter(
+  (file) => !existsSync(join(import.meta.dirname, '../..', file)),
+)
+if (missingFixtures.length > 0) {
+  throw new Error(`testRequirements 登记了不存在的文件：\n${missingFixtures.join('\n')}`)
+}
+
 export function excludedModules(value, preset) {
   const modules = new Set(preset === 'without-import-export' ? ['exports', 'imports'] : [])
   if (value !== undefined) {
     for (const id of value.split(',').map((part) => part.trim())) {
-      if (!Object.hasOwn(extras, id)) {
+      if (!Object.hasOwn(moduleDeliverables, id)) {
         throw new Error(`未知的可选模块：${id}`)
       }
       modules.add(id)
@@ -63,19 +53,28 @@ export function excludedModules(value, preset) {
   }
   return modules
 }
+
 export function exclusionPatterns(modules) {
   const fixtures = Object.entries(testRequirements)
     .filter(([, required]) => required.some((id) => modules.has(id)))
     .map(([file]) => file)
-  return fixtures.concat(
-    [...modules].flatMap((id) => [
-      `apps/api/src/features/${id}/**`,
-      `libs/contract/src/domains/${id}/**`,
-      `libs/db/src/schema/${id}*.ts`,
-      `apps/admin/src/features/system/${id}/**`,
-      `apps/admin/src/routes/_authenticated/system/${id}.tsx`,
-      `apps/admin/src/config/${id}.installed.ts`,
-      ...extras[id],
-    ]),
-  )
+  return fixtures.concat([...modules].flatMap((id) => moduleDeliverables[id].files))
+}
+
+/** 未安装模块的 `guardExempt` 不会进入初始迁移的触发器豁免列表。 */
+export function guardExemptTables(excluded) {
+  return Object.entries(moduleDeliverables)
+    .filter(([id]) => !excluded.has(id))
+    .flatMap(([, deliverable]) => deliverable.guardExempt)
+}
+
+/** 与 `libs/registry-plugin/src/generate.ts` 的 `renderInitialGuards()` 共用同一占位符。 */
+export function renderInitialGuards(template, exemptTables) {
+  const clause = exemptTables.length
+    ? `      AND table_name NOT IN (${[...new Set(exemptTables)]
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        .map((table) => `'${table}'`)
+        .join(', ')})`
+    : ''
+  return template.replace('{{GUARD_EXEMPT_CLAUSE}}', clause)
 }

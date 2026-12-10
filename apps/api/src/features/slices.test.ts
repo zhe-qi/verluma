@@ -14,6 +14,7 @@ import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   authLayerStub,
@@ -33,6 +34,10 @@ const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const DEPT_ROOT_ID = '0195b4e2-0000-7000-8000-000000000001'
 const DEPT_ENG_ID = '0195b4e2-0000-7000-8000-000000000002'
+
+// 部门模块缺失时 `setUserDepartment()` 为 no-op、`resolveDataScope()` 恒退化为 SELF_ONLY，
+// 该链路不可达；跳过会在 CI 报告中可见，删除文件会让覆盖静默消失。
+const itWithDepartments = hasDepartmentScope ? it : it.skip
 
 describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/audit/exports）', () => {
   let harness: PgliteTestHarness
@@ -333,7 +338,9 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     }
   })
 
-  it('departments / roles / users（resolveDataScope）/ sessions（强制踢人）/ auditLogs（前后快照）/ exports（CSV + Hatchet + SSE）全链路打通', async () => {
+  const DEPARTMENTS_SLICE_CASE =
+    'departments / roles / users（resolveDataScope）/ sessions（强制踢人）/ auditLogs（前后快照）/ exports（CSV + Hatchet + SSE）全链路打通'
+  itWithDepartments(DEPARTMENTS_SLICE_CASE, async () => {
     const ctx = await buildFullSliceApp()
     const pgDb = drizzle({ client: harness.pg })
 

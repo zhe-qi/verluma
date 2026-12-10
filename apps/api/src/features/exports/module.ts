@@ -5,6 +5,17 @@ import { presignExportResourceDownload } from './service.ts'
 
 export const moduleManifest = {
   id: 'exports',
+  files: [
+    'apps/api/src/features/exports/**',
+    'libs/contract/src/domains/exports/**',
+    'libs/db/src/schema/exports*.ts',
+    'apps/api/src/http/plugins/a2a.*',
+    'libs/contract/src/extensions/export-audit.installed.ts',
+    'apps/admin/src/config/exports.installed.ts',
+    'apps/admin/src/features/system/exports/**',
+    'apps/admin/src/routes/_authenticated/system/exports.tsx',
+    'scripts/dev/smoke-export.mjs',
+  ],
   deps: ['resources'],
   contributes: {
     resourceDownloaders: [{ purpose: 'export_artifact', download: presignExportResourceDownload }],

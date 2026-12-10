@@ -134,26 +134,36 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       )
       expect(appliedRows.rows.length).toBeGreaterThanOrEqual(1)
 
-      const aiSnapshotColumns = await pg.query<{
-        column_name: string
-        data_type: string
-        is_nullable: string
-        column_default: string | null
-      }>(`
-        SELECT column_name, data_type, is_nullable, column_default
-        FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
-          AND column_name IN ('scope_snapshot', 'snapshot_json', 'proposal_json')
-        ORDER BY column_name
+      // `ai_tool_executions` 由可选 `ai` 模块拥有：裁剪该模块后表不存在，此时跳过列断言，
+      // 避免用「表缺失」冒充「jsonb 约束正确」。
+      const aiTableInstalled = await pg.query<{ present: boolean }>(`
+        SELECT EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
+        ) AS present
       `)
-      expect(aiSnapshotColumns.rows).toEqual(
-        ['proposal_json', 'scope_snapshot', 'snapshot_json'].map((column_name) => ({
-          column_name,
-          data_type: 'jsonb',
-          is_nullable: 'YES',
-          column_default: null,
-        })),
-      )
+      if (aiTableInstalled.rows[0]?.present === true) {
+        const aiSnapshotColumns = await pg.query<{
+          column_name: string
+          data_type: string
+          is_nullable: string
+          column_default: string | null
+        }>(`
+          SELECT column_name, data_type, is_nullable, column_default
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
+            AND column_name IN ('scope_snapshot', 'snapshot_json', 'proposal_json')
+          ORDER BY column_name
+        `)
+        expect(aiSnapshotColumns.rows).toEqual(
+          ['proposal_json', 'scope_snapshot', 'snapshot_json'].map((column_name) => ({
+            column_name,
+            data_type: 'jsonb',
+            is_nullable: 'YES',
+            column_default: null,
+          })),
+        )
+      }
 
       // 2. 验证 pgInstant() 写入与读出严格返回 Temporal.Instant 且绝非 instanceof Date
       const expectedInstant = Temporal.Instant.from('2026-11-25T06:30:00.123Z')

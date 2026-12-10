@@ -1,10 +1,20 @@
+import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RegistryValidationError, syncRegistries, validatePlannedSlice } from './generate.ts'
+import { runCli } from './cli.ts'
+import {
+  RegistryValidationError,
+  syncRegistries,
+  templateOutputPaths,
+  templateSourcePaths,
+  validatePlannedSlice,
+} from './generate.ts'
 import { verlumaRegistryPlugin } from './vite-plugin.ts'
 
 const scopesPath = 'libs/contract/src/scopes.ts'
@@ -523,6 +533,97 @@ describe('注册表源文件校验', () => {
   })
 })
 
+describe('模块交付文件集合与守卫脚本', () => {
+  const templateDir = 'scripts/template'
+
+  async function addDeliverableModule(id: string, files: string) {
+    await addFile(`${featuresPath}/${id}/service.ts`)
+    await addFile(
+      `${featuresPath}/${id}/module.ts`,
+      `export const moduleManifest = { id: '${id}', files: ${files}, guardExempt: ['${id}_logs'] }`,
+    )
+  }
+
+  it('按清单生成模板产物并在守卫脚本里展开 guardExempt', async () => {
+    await addDeliverableModule('widgets', `['${featuresPath}/widgets/**']`)
+    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(`${templateDir}/modules.mjs`, '')
+
+    const result = await syncRegistries({ rootDir })
+    expect(result.files).toEqual(
+      expect.arrayContaining([templateOutputPaths.modules, templateOutputPaths.guards]),
+    )
+    const [deliverables, guards] = await Promise.all([
+      read(templateOutputPaths.modules),
+      read(templateOutputPaths.guards),
+    ])
+    expect(deliverables).toContain('widgets: {')
+    expect(deliverables).toContain(`'${featuresPath}/widgets/**'`)
+    expect(guards).toContain("AND table_name NOT IN ('widgets_logs')")
+  })
+
+  it('连字符模块 id 生成可被直接导入的产物', async () => {
+    await addDeliverableModule('audit-hooks', `['${featuresPath}/audit-hooks/**']`)
+    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(`${templateDir}/modules.mjs`, '')
+
+    await syncRegistries({ rootDir })
+    // 断言真实求值而非字符串匹配：kebab-case 键不引号化会写出无法解析的 `audit-hooks: {`。
+    const generated = await import(pathToFileURL(join(rootDir, templateOutputPaths.modules)).href)
+    expect(Object.keys(generated.moduleDeliverables)).toContain('audit-hooks')
+    expect(generated.moduleDeliverables['audit-hooks'].files).toEqual([
+      `${featuresPath}/audit-hooks/**`,
+    ])
+  })
+
+  it('守卫脚本模板未暂存时提交检查失败', async () => {
+    const execFileAsync = promisify(execFile)
+    const git = (...args: string[]) => execFileAsync('git', args, { cwd: rootDir })
+    await addDeliverableModule('widgets', `['${featuresPath}/widgets/**']`)
+    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(`${templateDir}/modules.mjs`, '')
+    await syncRegistries({ rootDir })
+    await git('init', '--quiet')
+    await git('add', '--all')
+
+    // 工作树里的模板与产物保持一致，只让暂存区的模板停在旧版本。
+    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 2;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await syncRegistries({ rootDir })
+    await git('add', templateOutputPaths.guards)
+
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      await expect(runCli(['--root', rootDir, '--staged'])).resolves.toBe(1)
+      expect(stderr.mock.calls.flat().join('')).toContain(templateSourcePaths.guards)
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  it('命名空间内有未声明文件或 glob 落空时拒绝生成', async () => {
+    await addFile(`${featuresPath}/widgets/service.ts`)
+    await addFile(
+      `${featuresPath}/widgets/module.ts`,
+      "export const moduleManifest = { id: 'widgets', files: [] }",
+    )
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: expect.arrayContaining([
+        expect.stringContaining(
+          `${featuresPath}/widgets/service.ts 落在模块命名空间内但未在 files 中声明`,
+        ),
+      ]),
+    })
+
+    await addFile(
+      `${featuresPath}/widgets/module.ts`,
+      `export const moduleManifest = { id: 'widgets', files: ['${featuresPath}/ghost/**'] }`,
+    )
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: expect.arrayContaining([expect.stringContaining('文件 glob 未匹配任何文件')]),
+    })
+  })
+})
+
 describe('模块裁剪与数据库聚合', () => {
   it('仅允许一个生效模块提供范围策略，缺依赖的贡献不占用槽位', async () => {
     const pluginDir = 'apps/api/src/http/plugins'
@@ -532,6 +633,9 @@ describe('模块裁剪与数据库聚合', () => {
     await addFile(pluginDir + '/second.module.ts', manifest('second', ['missing']))
     await syncRegistries({ rootDir })
     await expect(read(outputPaths[8]!)).resolves.toContain('first.module.ts')
+    await expect(read(outputPaths[9]!)).resolves.toContain(
+      'export const hasDepartmentScope: boolean = true',
+    )
     await addFile(pluginDir + '/second.module.ts', manifest('second', []))
     await expect(syncRegistries({ rootDir })).rejects.toThrow('只能有一个模块注册 scopeStrategy')
   })

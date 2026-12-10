@@ -9,7 +9,7 @@
       }
     },
     "apps/api": {
-      "entry": ["src/migrate.ts"]
+      "entry": ["src/migrate.ts", "src/testing/module-availability.ts"]
     }
   }
 }

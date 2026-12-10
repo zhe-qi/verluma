@@ -46,6 +46,7 @@ import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
+import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   authLayerStub,
@@ -877,15 +878,21 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       ['queryAuditLogs', { kind: 'login' }],
       ['queryDashboardStats', {}],
       ['queryDashboardStats', { scope: 'audit' }],
-      ['queryDashboardStats', { scope: 'ops' }],
+      ...(moduleAvailable('ops')
+        ? ([['queryDashboardStats', { scope: 'ops' }]] satisfies Array<[string, object]>)
+        : []),
       ['queryDepartmentLevel', {}],
       ['queryDepartments', {}],
       ['queryDictItems', { dictTypeId: SEED_IDS.dictUserStatus }],
       ['queryDictTypes', {}],
       ['queryDictTypes', { id: SEED_IDS.dictUserStatus }],
-      ['queryOpsStatus', {}],
-      ['queryOpsStatus', { kind: 'cache' }],
-      ['queryOpsStatus', { kind: 'webhooks' }],
+      ...(moduleAvailable('ops')
+        ? ([
+            ['queryOpsStatus', {}],
+            ['queryOpsStatus', { kind: 'cache' }],
+            ['queryOpsStatus', { kind: 'webhooks' }],
+          ] satisfies Array<[string, object]>)
+        : []),
       ['queryParams', {}],
       ['queryParams', { key: 'sys.ai_conversation_retention_days' }],
       ['queryRoles', {}],

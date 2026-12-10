@@ -16,10 +16,11 @@ BEGIN
   FOR t IN
     SELECT table_name FROM information_schema.columns
     WHERE table_schema = 'public' AND column_name = 'updated_at'
-      AND table_name NOT IN ('ai_conversations', 'ai_tool_executions')
+      -- 不参与触发器的表由各模块 manifest 的 guardExempt 声明，生成时按安装结果展开。
+{{GUARD_EXEMPT_CLAUSE}}
   LOOP
     EXECUTE format(
-      'CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION set_updated_at()',
+      'CREATE OR REPLACE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION set_updated_at()',
       t || '_set_updated_at', t
     );
   END LOOP;

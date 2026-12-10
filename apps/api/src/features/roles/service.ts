@@ -25,7 +25,7 @@ import {
   type UpdateRoleInput,
 } from '@verluma/contract'
 
-import { scopeStrategyInstalled } from '../../composition/scope-mode.gen.ts'
+import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
 import {
   evaluateSystemRoleUpdate,
   findUnknownPermissions,
@@ -51,7 +51,7 @@ import {
 } from './repo.ts'
 
 function validateScopeMode(scope: CreateRoleInput['dataScope'] | undefined) {
-  if (!scopeStrategyInstalled && scope !== undefined && scope !== 'ALL' && scope !== 'SELF_ONLY') {
+  if (!hasDepartmentScope && scope !== undefined && scope !== 'ALL' && scope !== 'SELF_ONLY') {
     return appError('UNPROCESSABLE_ENTITY', { reason: '未安装部门模块，角色范围仅支持本人或全部' })
   }
   return Effect.void
@@ -201,7 +201,7 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         yield* assertCanGrantRole(user, previousGrant, 'role:write')
         const nextDataScope =
           input.dataScope ??
-          (scopeStrategyInstalled || before.role.dataScope === 'ALL'
+          (hasDepartmentScope || before.role.dataScope === 'ALL'
             ? before.role.dataScope
             : 'SELF_ONLY')
         const nextCustomDepartmentIds = yield* resolveCustomDepartments(

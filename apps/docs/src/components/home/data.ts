@@ -815,7 +815,7 @@ export const QUICKSTART_STEPS: readonly QuickstartStep[] = [
       { text: '[api]   Fastify 5 listening on http://localhost:3000 (APP_ROLE=all)', tone: 'info' },
       { text: '[api]   docs -> http://localhost:3000/doc (Scalar: admin / client / public)', tone: 'accent' },
       { text: '[admin] Vite 8 ready -> http://localhost:5173 (proxy follows API port)', tone: 'ok' },
-      { text: '提示：无交互终端时直接启动 API；亦可用 pnpm dev:all 跳过菜单。', tone: 'muted' },
+      { text: '提示：菜单可选 all / lite / admin / api；无交互终端时只启动 API。', tone: 'muted' },
     ],
   },
 ];

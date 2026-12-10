@@ -2,7 +2,7 @@ import { eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { match } from 'ts-pattern'
 
-import { scopeStrategyInstalled } from '../composition/scope-mode.gen.ts'
+import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
 import { type DataScopePlan } from './scope-plan.ts'
 
 export type { DataScopePlan } from './scope-plan.ts'
@@ -11,7 +11,7 @@ export type { DataScopePlan } from './scope-plan.ts'
  * Drizzle SQL 适配器（Driven Adapter）：把 `scope-plan.ts` 的纯计划投影为 `WHERE` 片段，
  * 是本模块唯一知道列对象的地方。壳层与纯逻辑一律使用 `#shared/scope-plan`，避免传递引入 `drizzle-orm`。
  *
- * 未提供部门列时自动退化为本人列；两者都缺失时返回恒假条件（fail-closed，稳定返回 0 行）。
+ * 裁剪部门后，历史计划只能按归属人过滤。缺少可用归属列时返回恒假条件。
  */
 export function toScopeSql(
   plan: DataScopePlan,
@@ -20,8 +20,7 @@ export function toScopeSql(
     readonly ownerIdCol?: AnyPgColumn
   },
 ): SQL | undefined {
-  // 裁剪后即使接收到历史部门计划，也只能按归属人查询。
-  const departmentIdCol = scopeStrategyInstalled ? columns.departmentIdCol : undefined
+  const departmentIdCol = hasDepartmentScope ? columns.departmentIdCol : undefined
   return match(plan)
     .with({ kind: 'ALL' }, () => undefined)
     .with({ kind: 'DEPT_SET' }, ({ departmentIds, ownerId }) => {

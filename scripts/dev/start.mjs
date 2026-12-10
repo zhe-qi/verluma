@@ -11,28 +11,39 @@ import { styleText } from 'node:util'
 import { waitForDevApi } from './api-endpoint.ts'
 
 const { stdin, stdout } = process
-const api = { packageName: '@verluma/api', label: 'Verluma API 服务', color: 'cyan' }
-const admin = { packageName: '@verluma/admin', label: 'Verluma 管理控制台', color: 'green' }
-const targets = [
-  { name: 'all', apps: [api, admin] },
-  { name: 'api', apps: [api] },
-  { name: 'admin', apps: [admin] },
+const api = { packageName: '@verluma/api' }
+const admin = { packageName: '@verluma/admin' }
+const targets = {
+  all: [api, admin],
+  api: [api],
+  admin: [admin],
+}
+// 无参数启动时只提供这四个入口；lite 是 all 的免 Docker 变体。
+const choices = [
+  { target: 'all', label: 'API + 管理台' },
+  { target: 'lite', label: 'API + 管理台（免 Docker）' },
+  { target: 'admin', label: '仅管理台' },
+  { target: 'api', label: '仅 API' },
 ]
 
 async function selectTarget() {
   let index = 0
+  let rendered = 0
+  const hint = '↑ ↓ 选择 · Enter 启动 · Ctrl+C 取消'
   const render = () => {
-    const options = targets.map(({ apps }, option) => {
-      const selected = index === option
+    if (rendered > 0) {
+      stdout.moveCursor(0, -rendered)
+      stdout.clearScreenDown()
+    }
+    const lines = ['选择要启动的应用']
+    for (const [option, { label }] of choices.entries()) {
+      const selected = option === index
       const marker = selected ? styleText(['bold', 'yellow'], '❯') : ' '
-      const labels = apps.map(({ label, color }) =>
-        styleText(selected ? ['bold', color] : color, label),
-      )
-      return `${marker} ${labels.join(' + ')}`
-    })
-    stdout.write(
-      ['选择要启动的应用', ...options, '↑ ↓ 选择 · Enter 启动 · Ctrl+C 取消', ''].join('\n'),
-    )
+      lines.push(`${marker} ${selected ? styleText(['bold'], label) : label}`)
+    }
+    lines.push(hint)
+    stdout.write(`${lines.join('\n')}\n`)
+    rendered = lines.length
   }
 
   const { isRaw } = stdin
@@ -46,13 +57,11 @@ async function selectTarget() {
         return null
       }
       if (key.name === 'return' || key.name === 'enter') {
-        return targets[index]
+        return choices[index].target
       }
       if (key.name === 'up' || key.name === 'down') {
         const step = key.name === 'up' ? -1 : 1
-        index = (index + step + targets.length) % targets.length
-        stdout.moveCursor(0, -(targets.length + 2))
-        stdout.clearScreenDown()
+        index = (index + step + choices.length) % choices.length
         render()
       }
     }
@@ -63,29 +72,41 @@ async function selectTarget() {
   }
 }
 
+/** `dev:lite [api|all] [--reset] [-- 其他参数]`：子目标与重置标记不进 vp 的转发参数。 */
+function parseLiteArgs(rawArgs) {
+  const args = []
+  let reset = process.env.VERLUMA_DEV_LITE_RESET === '1'
+  let target = 'all'
+  for (const arg of rawArgs) {
+    if (arg === '--reset') {
+      reset = true
+    } else if ((arg === 'api' || arg === 'all') && args.length === 0 && target === 'all') {
+      target = arg
+    } else {
+      args.push(arg)
+    }
+  }
+  return { args, reset, target }
+}
+
 async function start() {
-  const [rawMode = 'menu', ...rawArgs] = process.argv.slice(2)
-  let mode = rawMode
+  const [rawTarget = '', ...rawArgs] = process.argv.slice(2)
+  // 交互终端给四项固定选择；CI 与管道没有 TTY，沿用只启动 API 的行为。
+  const interactive = stdin.isTTY && stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
+  const selected = rawTarget === '' ? (interactive ? await selectTarget() : 'api') : rawTarget
+  if (selected === null) {
+    return 0
+  }
+  let targetName = selected
   let args = rawArgs
   let liteMode = false
 
-  if (rawMode === 'lite') {
+  if (selected === 'lite') {
     liteMode = true
-    const cleaned = []
-    let reset = process.env.VERLUMA_DEV_LITE_RESET === '1'
-    let subTarget = 'all'
-    for (const arg of rawArgs) {
-      if (arg === '--reset') {
-        reset = true
-      } else if ((arg === 'api' || arg === 'all') && cleaned.length === 0 && subTarget === 'all') {
-        subTarget = arg
-      } else {
-        cleaned.push(arg)
-      }
-    }
-    mode = subTarget
-    args = cleaned
-    if (reset) {
+    const lite = parseLiteArgs(rawArgs)
+    targetName = lite.target
+    args = lite.args
+    if (lite.reset) {
       const liteDir =
         process.env.VERLUMA_DEV_LITE_DIR?.trim() ||
         resolve(import.meta.dirname, '../../.cache/dev-lite')
@@ -94,16 +115,14 @@ async function start() {
     }
   }
 
-  const interactive = stdin.isTTY && stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
-  const target =
-    mode === 'menu' && interactive
-      ? await selectTarget()
-      : targets.find(({ name }) => name === (mode === 'menu' ? 'api' : mode))
-  if (target === null) {
-    return 0
-  }
-  if (!target) {
-    throw new Error(`未知的开发启动目标：${mode}`)
+  // 必须用 hasOwn：直接下标会命中 `toString`、`constructor` 等继承属性，把「未知目标」变成崩溃。
+  const apps = Object.hasOwn(targets, targetName) ? targets[targetName] : undefined
+  if (!apps) {
+    throw new Error(
+      targetName === ''
+        ? '缺少启动目标：在交互终端运行 pnpm dev，或直接指定 pnpm dev:all / dev:lite / dev:api / dev:admin'
+        : `未知的开发启动目标：${targetName}`,
+    )
   }
 
   const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
@@ -127,12 +146,12 @@ async function start() {
       { stdio: 'inherit', env },
     )
 
-  if (target.name === 'all') {
+  if (targetName === 'all') {
     return startTogether(run, baseEnv)
   }
 
   // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本；收到 SIGTERM 时转发给子进程确保级联优雅停机。
-  const child = run(target.apps[0], baseEnv)
+  const child = run(apps[0], baseEnv)
   const onInterrupt = () => {}
   const onTerminate = () => {
     if (child.exitCode === null && child.signalCode === null) {
