@@ -21,6 +21,8 @@ pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更�
 pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 ```
 
+`pnpm check` 通过 `vp run` 执行任务图。管理台类型检查、类型感知 lint 和 Knip 等待 Paraglide 消息生成，全量单测等待静态检查通过。用 `pnpm exec vp run --dry-run --json check` 查看依赖和缓存状态，用 `pnpm exec vp run --no-cache check` 强制重新执行。有外部测试服务配置时，全量单测始终实际执行。
+
 模板仓的 PR 按文件归属选择 Vitest 用例。core 和业务模块各跑自己的测试，同时改动多个范围时，合并文件清单后只执行一次。整文件依赖其他模块的测试可以使用这些模块的夹具。主分支推送、发布标签和手动触发的主 CI 保留全量单测。
 
 模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。

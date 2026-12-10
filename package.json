@@ -41,8 +41,8 @@
     "template": "node scripts/template/create.ts",
     "template:check": "vp test run --config scripts/template/vitest.config.mjs",
     "rename": "node scripts/codegen/rename.ts",
-    "check:static": "pnpm gen:check && pnpm typecheck && pnpm lint && pnpm format:check && pnpm knip",
-    "check": "pnpm check:static && pnpm test",
+    "check:static": "vp run check:static:graph",
+    "check": "vp run check:graph",
     "check:ci": "pnpm check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
     "prepare": "vp config --hooks --no-agent"
   },
