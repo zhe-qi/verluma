@@ -61,7 +61,7 @@ export const templateSourcePaths = {
  * 模块命名空间约定（`{id}` 由模块 id 代入）：命中即代表文件归该模块私有。
  * 双向断言依赖它把「哪些路径应该由模块声明」机械化，而不是再抄一份手写 glob。
  */
-const moduleNamespaceConventions = [
+export const moduleNamespaceConventions = [
   'apps/api/src/features/{id}/**',
   'libs/contract/src/domains/{id}/**',
   'libs/db/src/schema/{id}*.ts',
@@ -968,6 +968,12 @@ function renderModuleDeliverables(manifests: readonly ReturnType<typeof parseMan
       )},`,
       '  },',
     ]),
+    '}',
+    '',
+    'export const moduleDependencies = {',
+    ...[...manifests]
+      .sort((a, b) => compareAscii(a.id, b.id))
+      .map(({ id, deps }) => `  '${id}': ${stringArray(deps.map((dep) => `'${dep}'`))},`),
     '}',
   ])
 }

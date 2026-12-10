@@ -13,7 +13,7 @@ import {
   rmdir,
   writeFile,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, matchesGlob, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
@@ -21,9 +21,10 @@ import { Effect } from 'effect'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import {
   excludedModules,
-  exclusionPatterns,
   guardExemptTables,
   renderInitialGuards,
+  selectedModules,
+  selectTemplateFiles,
 } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
@@ -105,7 +106,6 @@ function isProjectFile(file: string) {
       /^(?:apps|libs)\/[^/]+\/(?:package|tsconfig(?:\.[a-z]+)?)\.json$/.test(file) ||
       [
         'apps/admin/components.json',
-        'libs/authz/cedar.schema.json',
         'libs/db/skills-lock.json',
         'scripts/ai-eval-cases.json',
       ].includes(file)
@@ -203,12 +203,8 @@ const create = Effect.gen(function* () {
     return yield* Effect.fail(new Error('目标目录非空'))
   }
   const excluded = yield* trySync(() => excludedModules(values.without, values.preset))
-  const patterns = exclusionPatterns(excluded)
-  const files = (yield* trySync(sourceFiles)).filter(
-    (file) =>
-      !file.startsWith('libs/db/migrations/') &&
-      !patterns.some((pattern) => matchesGlob(file, pattern)),
-  )
+  const selected = selectedModules(excluded)
+  const files = yield* trySync(() => selectTemplateFiles(sourceFiles(), selected))
   console.log(
     `预设 ${values.preset}，排除模块：${[...excluded].join(', ') || '无'}\n目标 ${target}`,
   )
@@ -239,11 +235,12 @@ const create = Effect.gen(function* () {
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
     const pkgPath = join(stage, 'package.json')
     const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
-    if (excluded.has('ai')) {
+    if (!selected.has('ai')) {
       delete pkg.scripts['ai:eval']
     }
     delete pkg.scripts.template
     delete pkg.scripts['template:check']
+    delete pkg.scripts['test:scope']
     pkg.scripts['check:ci'] = pkg.scripts['check:ci'].replace(' && pnpm template:check', '')
     await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
     await Promise.all(
@@ -275,7 +272,7 @@ const create = Effect.gen(function* () {
     }
     const guards = renderInitialGuards(
       await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8'),
-      guardExemptTables(excluded),
+      guardExemptTables(selected),
     )
     await appendFile(
       join(migrations, initial, 'migration.sql'),

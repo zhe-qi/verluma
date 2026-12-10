@@ -56,15 +56,15 @@ describe('notices logic（状态机）', () => {
   })
 
   it('canEditNotice 仅对草稿放行', () => {
-    expect(canEditNotice('draft')).toBe(true)
-    expect(canEditNotice('published')).toBe(false)
-    expect(canEditNotice('revoked')).toBe(false)
+    for (const status of NOTICE_STATUSES) {
+      expect(canEditNotice(status)).toBe(status === 'draft')
+    }
   })
 
   it('canDeleteNotice 对草稿与已撤回放行，对已发布拦截', () => {
-    expect(canDeleteNotice('draft')).toBe(true)
-    expect(canDeleteNotice('revoked')).toBe(true)
-    expect(canDeleteNotice('published')).toBe(false)
+    for (const status of NOTICE_STATUSES) {
+      expect(canDeleteNotice(status)).toBe(status !== 'published')
+    }
   })
 })
 

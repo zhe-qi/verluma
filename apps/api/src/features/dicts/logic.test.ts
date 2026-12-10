@@ -28,19 +28,6 @@ const dictItemRow = {
   deletedAt: null,
 }
 
-const HIDDEN_DICT_ITEM_FIELDS = [
-  'id',
-  'createdAt',
-  'updatedAt',
-  'dictTypeId',
-  'dictCode',
-  'description',
-  'status',
-  'createdBy',
-  'updatedBy',
-  'deletedAt',
-] as const
-
 describe('dicts logic 公开投影', () => {
   it('公开字典只暴露编码、名称与匿名消费所需字典项字段', () => {
     const projected = toPublicDict({
@@ -48,7 +35,7 @@ describe('dicts logic 公开投影', () => {
       items: [dictItemRow],
     })
 
-    expect(projected).toEqual({
+    expect(projected).toStrictEqual({
       code: 'ORDER_STATUS',
       name: '订单状态',
       items: [
@@ -62,25 +49,6 @@ describe('dicts logic 公开投影', () => {
       ],
     })
     expect(PublicDictItemSchema.safeParse(projected.items[0]).success).toBe(true)
-  })
-
-  it('公开投影不泄漏任何内部字段，与隐藏字段清单零交集', () => {
-    const [publicItem] = toPublicDict({
-      dict: { code: 'ORDER_STATUS', name: '订单状态' },
-      items: [dictItemRow],
-    }).items
-
-    expect(publicItem).toBeDefined()
-    expect(Object.keys(publicItem!).sort()).toEqual([
-      'extra',
-      'isDefault',
-      'label',
-      'sortOrder',
-      'value',
-    ])
-    for (const hidden of HIDDEN_DICT_ITEM_FIELDS) {
-      expect(publicItem).not.toHaveProperty(hidden)
-    }
   })
 
   it('管理端字典项投影补齐 dictCode 并把时间列转 ISO 字符串，同时隐藏内部审计列', () => {

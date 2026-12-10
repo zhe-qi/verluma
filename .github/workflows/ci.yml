@@ -54,15 +54,26 @@ jobs:
         env:
           DATABASE_MIGRATE_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
         run: pnpm --filter @verluma/db db:migrate
-      - name: 完整检查
+      - run: pnpm check:static
+      - name: 运行单测
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VITEST_MAX_WORKERS: '2'
           VERLUMA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
+          VERLUMA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          VERLUMA_AUTH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           VERLUMA_AI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
-          pnpm check
-          pnpm --filter @verluma/db db:check-ddl
-          pnpm --filter @verluma/authz authz:validate
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -f scripts/template/test-scopes.mjs ]]; then
+            changes="$RUNNER_TEMP/verluma-test-changes"
+            git diff --no-renames --name-status -z "$BASE_SHA...$HEAD_SHA" -- > "$changes" || : > "$changes"
+            pnpm test:scope --name-status0 "$changes"
+          else
+            pnpm test
+          fi
+      - run: pnpm --filter @verluma/db db:check-ddl
+      - run: pnpm --filter @verluma/authz authz:validate
       - name: 验证生产镜像入口与静态资源
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |

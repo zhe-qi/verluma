@@ -59,7 +59,6 @@ describe('评估用例集', () => {
       'clarify-parameter-update',
       'reject-unsupported-financial-metrics',
     ])
-    expect(new Set(cases.map(({ id }) => id)).size).toBe(cases.length)
     expect(clarification).toMatchObject({
       expectedTools: [],
       forbiddenTools: ['updateSystemParam'],

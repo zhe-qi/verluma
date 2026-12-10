@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { type ResourcePurpose } from '@verluma/contract/enums'
+import { RESOURCE_UPLOAD_STATUSES, type ResourcePurpose } from '@verluma/contract/enums'
 
 import {
   canConfirmResourceUpload,
@@ -27,8 +27,10 @@ describe('resources 纯函数核心', () => {
   })
 
   it('跃迁表指出 uploaded 的唯一前置状态是 pending', () => {
-    expect(resourceUploadSourcesFor('uploaded')).toEqual(['pending'])
-    expect(resourceUploadSourcesFor('pending')).toEqual([])
+    const sources = { pending: [], uploaded: ['pending'] } as const
+    for (const target of RESOURCE_UPLOAD_STATUSES) {
+      expect(resourceUploadSourcesFor(target)).toEqual(sources[target])
+    }
   })
 
   it('MIME 白名单拦截 text/html 与 image/svg+xml 等存储型 XSS 载体', () => {

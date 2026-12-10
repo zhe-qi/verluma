@@ -68,3 +68,15 @@ export const moduleDeliverables = {
     guardExempt: [],
   },
 }
+
+export const moduleDependencies = {
+  a2a: ['exports', 'dicts'],
+  ai: [],
+  departments: [],
+  dicts: [],
+  exports: ['resources'],
+  imports: ['resources'],
+  mcp: [],
+  notices: [],
+  ops: [],
+}

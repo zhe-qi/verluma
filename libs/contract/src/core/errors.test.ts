@@ -86,6 +86,9 @@ describe('ERROR_CATALOG', () => {
     expect(formatErrorMessage('RATE_LIMITED', { retryAfterSeconds: 30 })).toBe(
       '请求过于频繁，请在 30 秒后重试',
     )
+    expect(
+      formatErrorMessage('UNIQUE_VIOLATION', { resource: '账号', field: '启用', value: false }),
+    ).toBe('账号的 启用（false）已被占用')
   })
 
   it('生成 oRPC 错误映射并验证 ErrorResponseSchema 纯 JSON 兼容', () => {

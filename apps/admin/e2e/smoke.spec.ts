@@ -166,18 +166,6 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(createdRow.getByRole('cell', { name: '订单状态', exact: true })).toBeVisible()
   })
 
-  test('3. 审计日志 Diff 抽屉展示前后值 JSON 快照', async ({ page }) => {
-    await installMockApi(page, 'admin')
-    await page.goto('/system/audit-logs')
-
-    await expect(page.getByRole('tablist', { name: '审计日志分类' })).toBeVisible()
-    await page.getByRole('button', { name: '查看 Diff' }).first().click()
-
-    await expect(page.getByText('审计变更快照 Diff')).toBeVisible()
-    await expect(page.getByText('变更前（Before）')).toBeVisible()
-    await expect(page.getByText('变更后（After）')).toBeVisible()
-  })
-
   test('切换菜单直接显示内容，审计日志 TraceId 在列表与详情中共享快照', async ({ page }) => {
     await installMockApi(page, 'admin')
     const transitions: string[][] = []
@@ -293,13 +281,17 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(dialogContent).toHaveCount(0)
     await expect(dialogOverlay).toHaveCount(0)
 
-    // 4) 抽屉打开并关闭后，抽屉与遮罩都退出可见状态
+    // 4) 审计抽屉展示前后快照，关闭后抽屉与遮罩都退出可见状态
     await page.goto('/system/audit-logs')
+    await expect(page.getByRole('tablist', { name: '审计日志分类' })).toBeVisible()
     await page.getByRole('button', { name: '查看 Diff' }).first().click()
     const sheetOverlay = page.locator('[data-slot="sheet-overlay"]')
     const sheetContent = page.locator('[data-slot="sheet-content"]')
     await expect(sheetOverlay).toBeVisible()
     await expect(sheetContent).toBeVisible()
+    await expect(sheetContent.getByText('审计变更快照 Diff')).toBeVisible()
+    await expect(sheetContent.getByText('变更前（Before）')).toBeVisible()
+    await expect(sheetContent.getByText('变更后（After）')).toBeVisible()
     await sheetContent.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(sheetContent).toBeHidden()
     await expect(sheetOverlay).toBeHidden()

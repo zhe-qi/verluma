@@ -24,6 +24,7 @@
     "format": "vp fmt -c .oxfmtrc.json --write .",
     "format:check": "vp fmt -c .oxfmtrc.json --check .",
     "test": "vp test run",
+    "test:scope": "node scripts/template/test-scopes.mjs",
     "ai:eval": "node scripts/ai-eval.ts",
     "mutation": "node scripts/codegen/mutation.ts",
     "mutation:all": "node scripts/codegen/mutation.ts --all",
@@ -39,7 +40,8 @@
     "template": "node scripts/template/create.ts",
     "template:check": "vp test run --config scripts/template/vitest.config.mjs",
     "rename": "node scripts/codegen/rename.ts",
-    "check": "pnpm gen:check && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm knip",
+    "check:static": "pnpm gen:check && pnpm typecheck && pnpm lint && pnpm format:check && pnpm knip",
+    "check": "pnpm check:static && pnpm test",
     "check:ci": "pnpm check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
     "prepare": "vp config --hooks --no-agent"
   },

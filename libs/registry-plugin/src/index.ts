@@ -1,5 +1,6 @@
 export {
   RegistryValidationError,
+  moduleNamespaceConventions,
   registryOutputPaths,
   syncRegistries,
   templateOutputPaths,

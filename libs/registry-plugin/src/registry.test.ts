@@ -299,7 +299,7 @@ describe('注册表同步', () => {
     expect(result).toEqual([])
   })
 
-  it('第二次同步保持幂等并通过校验模式', async () => {
+  it('同步保持幂等，校验模式识别修改和缺失的输出，随后仅重写漂移文件', async () => {
     await addSlice('audit-logs', ['admin'])
     await syncRegistries({ rootDir })
 
@@ -309,11 +309,7 @@ describe('注册表同步', () => {
       driftedFiles: [],
       files: outputPaths,
     })
-  })
 
-  it('校验模式识别修改和缺失的输出，随后仅重写漂移文件', async () => {
-    await addSlice('audit-logs', ['admin'])
-    await syncRegistries({ rootDir })
     await Promise.all([addFile(domainsOutput, '// 手动修改\n'), rm(join(rootDir, tasksOutput))])
 
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({

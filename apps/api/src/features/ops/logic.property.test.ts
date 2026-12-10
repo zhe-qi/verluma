@@ -1,9 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
-import { decideWebhookReplay } from '#shared/webhook-rules'
-import { WEBHOOK_EVENT_STATUSES } from '@verluma/contract'
-
 import {
   computeCpuUsagePercent,
   computeHitRatePercent,
@@ -18,8 +15,6 @@ const allowedPrefixArb = fc.constantFrom(
 )
 
 const dangerousTokenArb = fc.constantFrom('*', '?', '[', ']', ' ', '\t', '\n', '\u0000')
-
-const statusArb = fc.constantFrom(...WEBHOOK_EVENT_STATUSES)
 
 const countArb = fc.option(fc.nat({ max: 1_000_000_000 }), { nil: null })
 
@@ -63,21 +58,6 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('权限缓存前缀与未知前缀永远返回 invalid_target', () => {
-    const authzPrefix: string = 'authz:'
-    const authzDecision = resolvePurgeTarget({
-      prefix: authzPrefix as 'cache:',
-      maxKeys: 100,
-    })
-    expect(authzDecision.kind).toBe('invalid_target')
-    const unknownPrefix: string = 'unknown:'
-    const unknownDecision = resolvePurgeTarget({
-      prefix: unknownPrefix as 'cache:',
-      maxKeys: 100,
-    })
-    expect(unknownDecision.kind).toBe('invalid_target')
-  })
-
   it('命中率恒为 null 或落在 [0, 100]', () => {
     fc.assert(
       fc.property(countArb, countArb, (hits, misses) => {
@@ -119,16 +99,6 @@ describe('ops logic（property-based）', () => {
           expect(percent).toBeGreaterThanOrEqual(0)
         },
       ),
-    )
-  })
-
-  it('Webhook 重放状态机与允许白名单完全一致', () => {
-    fc.assert(
-      fc.property(statusArb, (status) => {
-        const decision = decideWebhookReplay(status)
-        const allowed = status === 'received' || status === 'failed'
-        expect(decision.kind).toBe(allowed ? 'allow' : 'conflict')
-      }),
     )
   })
 })

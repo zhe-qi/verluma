@@ -12,11 +12,18 @@
 
 ```bash
 pnpm test                                              # 全量单测；pnpm test <路径> 零匹配即失败
+pnpm test:scope core                                   # 模板仓的核心单测
+pnpm test:scope ai                                     # AI 模块及相关集成用例
+pnpm test:scope notices departments --plan              # 预览两组实际选中的测试文件
 pnpm --filter @verluma/admin test:browser:install      # 首次安装 Chromium
 pnpm --filter @verluma/admin test:browser              # 组件与截图测试（无需起服务）
 pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更新当前平台基线
 pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 ```
+
+模板仓的 PR 按文件归属选择 Vitest 用例。core 和业务模块各跑自己的测试，同时改动多个范围时，合并文件清单后只执行一次。整文件依赖其他模块的测试可以使用这些模块的夹具。主分支推送、发布标签和手动触发的主 CI 保留全量单测。
+
+模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。
 
 - 异步流程评审/测试：明确故障前已提交状态、重试可见结果与幂等边界；用队列替身时标明覆盖阶段。
 - 安全负例与状态漂移：认证/鉴权拒绝用例须同时断言精确 4xx 状态码、错误码与持久态副作用（会话数、失败计数、待验证凭证），禁止 `>= 400` 宽泛断言；权限/脱敏回归须测“先存量写入 → 再撤权/停用角色/软删部门/收紧脱敏 → 重读业务与审计接口”。
