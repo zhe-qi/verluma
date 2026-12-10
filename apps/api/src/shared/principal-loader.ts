@@ -164,7 +164,7 @@ function parseCachedPrincipal(raw: string, expectedUserId: string): Authenticate
   }
   // 缓存可能由安装过部门模块的旧部署写入：本工程未装部门模块时部门族范围已不可达，
   // 必须当未命中回源 PG，由 `resolveBaseScope()` 重新收窄，避免历史可见部门集扩大行范围。
-  if (!isDataScopeReachable(parsed.data.dataScope, scopeStrategy !== undefined)) {
+  if (!isDataScopeReachable(parsed.data, scopeStrategy !== undefined)) {
     return null
   }
   return parsed.data
