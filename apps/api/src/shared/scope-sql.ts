@@ -2,7 +2,7 @@ import { eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { match } from 'ts-pattern'
 
-import { hasDepartmentScope } from '../composition/scope-strategy.gen.ts'
+import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
 import { type DataScopePlan } from './scope-plan.ts'
 
 export type { DataScopePlan } from './scope-plan.ts'
