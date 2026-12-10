@@ -59,6 +59,12 @@
 - 个人可重建库可用 `db:push`，共享库使用版本化迁移和官方迁移器，核对锁、超时及增量升级。
 - 服务单测使用 Vitest 与 `@effect/vitest`。安全与并发测试需要真实 PostgreSQL、Valkey 时配置对应测试 URL。
 
+## 选择性采纳上游修复
+
+- 在派生工程根目录执行 `pnpm verluma updates --json`。旧工程从上游正式发布说明中的克隆命令启动 CLI。[Verluma 发布](https://github.com/zhe-qi/verluma/releases)
+- 用 `pnpm verluma patch <修复 ID> --json` 获取补丁和下一步，按返回的命令应用。遇冲突先查看三方内容，保留业务意图。只在确有业务取舍时询问维护者。
+- 执行返回的重建和增量步骤，再用 `patch <修复 ID> --verify` 验证、`patch <修复 ID> --accept` 写入 `verluma.lock`。中断后在同一工作树重跑 `patch`，完成后重跑 `updates` 列出剩余修复。
+
 ## 资产索引
 
 - [安全不变量](docs/security.md)、[测试指南](docs/testing.md)、[领域词汇](docs/glossary.md)、

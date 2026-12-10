@@ -56,6 +56,28 @@ cd ../my-app
 
 <!-- template:end -->
 
+### 选择性采纳上游修复
+
+在派生工程根目录运行，按输出中的 `next` 执行选定修复：
+
+```bash
+pnpm verluma updates --json
+pnpm verluma patch rename-upstream-links --json
+```
+
+`patch` 返回预检过的 Git 补丁和应用命令。应用命令重新比较当前工作树，保留既有暂存内容。重叠修改返回可查看的三方内容。执行输出中的重建和增量步骤后，用 `patch <修复 ID> --verify` 检查，再用 `patch <修复 ID> --accept` 复验并写入 `verluma.lock`。中断后可以在同一工作树重跑 `patch`。
+
+旧工程若缺少新子命令，在项目根目录执行：
+
+```bash
+upstream="$(mktemp -d)/verluma"
+git clone --branch v0.1.0 --single-branch https://github.com/zhe-qi/verluma.git "$upstream"
+pnpm install --frozen-lockfile
+node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
+```
+
+使用 Node 26 和 pnpm 12.26.0。克隆中的 CLI 可直接启动，依赖安装在派生工程中供其验证脚本使用。JSON 输出含 `protocolVersion`、`status`、`reason`，以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示存在可处理的阻塞或冲突，`1` 表示命令或发布清单出错。[v0.1.0 发布说明](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+
 ### 比对单个文件的上游修复
 
 派生工程会生成 `verluma.lock`，请随项目提交。它记录所选模块、模板的基线提交和树哈希，以及恰好指向该提交的 release tag（可空）。生成器会复制受支持的未提交源码。`sourceDirty` 记录生成时模板工作树是否有改动。复制的改动和生成器对文件的改写都会计入本地差异。

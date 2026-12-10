@@ -18,7 +18,7 @@ try {
   if (fix === 'rename-skip-symlinks') {
     writeFileSync(shared, '# Shared Verluma notes\n')
     symlinkSync(shared, join(cwd, 'shared.md'))
-    symlinkSync('missing.md', join(cwd, 'missing.md'))
+    symlinkSync('missing-target.md', join(cwd, 'missing.md'))
   }
   execFileSync(process.execPath, [resolve(project, 'scripts/codegen/rename.ts'), 'example-app'], {
     cwd,

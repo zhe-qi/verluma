@@ -56,6 +56,28 @@ Choose a new or empty directory outside the source repository. Use `--without ai
 
 <!-- template:end -->
 
+### Adopt individual upstream fixes
+
+Run these commands from the derived project's root, then follow the `next` command returned for the selected fix:
+
+```bash
+pnpm verluma updates --json
+pnpm verluma patch rename-upstream-links --json
+```
+
+`patch` returns a preflighted Git patch and a command to apply it. That command rechecks the current worktree and preserves existing staged changes. Overlapping edits return three-way merge evidence. Complete any rebuild or incremental steps shown in the output, then run `patch <fix-id> --verify` and `patch <fix-id> --accept` to recheck and record the fix in `verluma.lock`. After an interruption, rerun `patch` in the same worktree.
+
+For older projects that lack these subcommands, run from the project root:
+
+```bash
+upstream="$(mktemp -d)/verluma"
+git clone --branch v0.1.0 --single-branch https://github.com/zhe-qi/verluma.git "$upstream"
+pnpm install --frozen-lockfile
+node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
+```
+
+Use Node 26 and pnpm 12.26.0. The cloned CLI starts directly. Install dependencies in the derived project for its verification commands. JSON results include `protocolVersion`, `status`, `reason`, and, when applicable, `id` and `next`. Exit code `0` indicates success, `2` indicates an actionable block or conflict, and `1` indicates a command or release manifest error. [v0.1.0 release notes](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+
 ### Compare one file with upstream
 
 Commit the generated `verluma.lock` alongside your project. It records the selected modules, the template commit and its tree hash, and the release tag pointing exactly at that commit, if any. Creation includes supported uncommitted sources. The `sourceDirty` flag records whether the template checkout had pending changes. Copied edits and generator transformations count as local differences.

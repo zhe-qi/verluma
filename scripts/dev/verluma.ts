@@ -8,11 +8,26 @@ import { parseArgs } from 'node:util'
 const usage =
   '用法：pnpm verluma diff <项目内文件> [--base <ref>] [--to <ref>] [--upstream <本地模板仓库>]'
 
-function git(cwd: string, args: string[], maxStatus = 0) {
+export function git(cwd: string, args: string[], maxStatus = 0, input?: Buffer) {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_LAZY_FETCH: '1' }
+  // 每次 Git 操作以 cwd 为准，避免继承外部索引或对象库路径。
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_PREFIX',
+    'GIT_NAMESPACE',
+  ]) {
+    delete env[key]
+  }
   const result = spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', ...args], {
     cwd,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    env,
     maxBuffer: 128 * 1024 * 1024,
+    input,
   })
   if (result.error) {
     throw result.error
@@ -23,7 +38,7 @@ function git(cwd: string, args: string[], maxStatus = 0) {
   return { status: result.status, output: result.stdout }
 }
 
-function revision(repo: string, ref: string, type: 'commit' | 'tree') {
+export function revision(repo: string, ref: string, type: 'commit' | 'tree') {
   const result = git(
     repo,
     ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{${type}}`],
@@ -35,13 +50,13 @@ function revision(repo: string, ref: string, type: 'commit' | 'tree') {
   return result.output.toString().trim()
 }
 
-function releaseTag(repo: string, pointsAt?: string) {
+export function releaseTags(repo: string, pointsAt?: string) {
   const tags = git(repo, ['tag', '--list', ...(pointsAt ? ['--points-at', pointsAt] : [])])
     .output.toString()
     .split('\n')
     .filter((tag) => /^v?\d+\.\d+\.\d+$/.test(tag))
   const versions = new Intl.Collator('en', { numeric: true })
-  return tags.sort((a, b) => versions.compare(b.replace(/^v/, ''), a.replace(/^v/, ''))).at(0)
+  return tags.sort((a, b) => versions.compare(b.replace(/^v/, ''), a.replace(/^v/, '')))
 }
 
 export function templateBaseline(repo: string, modules: Iterable<string>) {
@@ -49,14 +64,14 @@ export function templateBaseline(repo: string, modules: Iterable<string>) {
   return {
     baselineCommit,
     baselineTree: revision(repo, baselineCommit, 'tree'),
-    baselineTag: releaseTag(repo, baselineCommit) ?? null,
+    baselineTag: releaseTags(repo, baselineCommit)[0] ?? null,
     sourceDirty:
       git(repo, ['status', '--porcelain=v1', '--untracked-files=normal']).output.length > 0,
     modules: [...modules].sort(),
   }
 }
 
-function lockedBase(root: string, repo: string) {
+export function lockedBase(root: string, repo: string) {
   try {
     const lock: { baselineCommit?: unknown; baselineTree?: unknown } = JSON.parse(
       readFileSync(join(root, 'verluma.lock'), 'utf8'),
@@ -77,9 +92,9 @@ function lockedBase(root: string, repo: string) {
   }
 }
 
-type FileVersion = { mode: string; data: Buffer } | undefined
+export type FileVersion = { mode: string; data: Buffer } | undefined
 
-function fromCommit(repo: string, commit: string, path: string): FileVersion {
+export function fromCommit(repo: string, commit: string, path: string): FileVersion {
   const entry = git(repo, ['ls-tree', '-z', '--full-tree', commit, '--', path]).output.toString()
   if (!entry) {
     return undefined
@@ -120,7 +135,7 @@ function worktreeBytes(root: string, path: string, file: string) {
   return Buffer.from(data.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')
 }
 
-function fromWorktree(root: string, path: string): FileVersion {
+export function fromWorktree(root: string, path: string, normalizeEol = true): FileVersion {
   let parent = root
   for (const part of path.split(sep).slice(0, -1)) {
     parent = join(parent, part)
@@ -146,10 +161,13 @@ function fromWorktree(root: string, path: string): FileVersion {
   if (!stat.isFile()) {
     throw new Error(`只能比对单个文件：${path}`)
   }
-  return { mode: stat.mode & 0o100 ? '100755' : '100644', data: worktreeBytes(root, path, file) }
+  return {
+    mode: stat.mode & 0o100 ? '100755' : '100644',
+    data: normalizeEol ? worktreeBytes(root, path, file) : readFileSync(file),
+  }
 }
 
-function same(a: FileVersion, b: FileVersion) {
+export function same(a: FileVersion, b: FileVersion) {
   if (!a || !b) {
     return a === b
   }
@@ -232,7 +250,7 @@ function diff() {
   const repo = values.upstream ?? process.env.VERLUMA_UPSTREAM ?? root
   const base =
     values.base === undefined ? lockedBase(root, repo) : revision(repo, values.base, 'commit')
-  const tag = values.to === undefined ? releaseTag(repo) : undefined
+  const tag = values.to === undefined ? releaseTags(repo)[0] : undefined
   const target = values.to ?? (tag && `refs/tags/${tag}`)
   if (!target) {
     throw new Error('模板仓库没有 release tag，请用 --to 指定目标 ref。')
@@ -249,10 +267,17 @@ function diff() {
 }
 
 if (import.meta.main) {
-  try {
-    diff()
-  } catch (error) {
+  const args = process.argv.slice(2)
+  const run = async () => {
+    if (args[0] === 'updates' || args[0] === 'patch') {
+      const { runUpgrade } = await import('./upgrade.ts')
+      await runUpgrade(args)
+    } else {
+      diff()
+    }
+  }
+  void run().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error)
     process.exitCode = 1
-  }
+  })
 }
