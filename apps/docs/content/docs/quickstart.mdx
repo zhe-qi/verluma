@@ -91,7 +91,7 @@ pnpm dev:lite
 
 ### 精简 Docker / 外部基础设施
 
-只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。此模式只记录任务派发，适合查看页面和权限配置。
+只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。导入和导出的投递记录会留在数据库中。之后沿用该库、切换到真实引擎并启动相应 Worker，待投递任务就会被处理。
 
 已有 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储时，可先根据 `.env.example` 配好服务连接，再执行 `pnpm run setup --no-docker`。脚本仍会执行迁移、写入演示数据并初始化对象存储。请使用开发数据库。`--no-docker` 与 `--workflows` 不能同时使用。
 

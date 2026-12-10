@@ -21,7 +21,7 @@ Verluma 的 AI 助手不是外挂聊天窗，而是**带权限、带审计、带
 
 再往下是两层治理：**不可变授权快照**与**审计回放**。
 
-- 每次工具执行把当时的 `requiredPermission`、`scopeSnapshot`（数据可见范围）、`snapshotJson`（脱敏卡片与模型投影）冻结进 `ai_tool_executions`。事后复现不需要「再跑一遍当时的环境」，读快照即可。
+- 每次工具执行把当时的 `requiredPermission`、`scopeSnapshot`（数据可见范围）、`snapshotJson`（脱敏卡片与模型投影）冻结进 `ai_tool_executions`。历史回放读取快照，并按查看者当前的业务权限、数据范围和脱敏规则重新判断可展示的内容。
 - 写操作额外冻结 `proposalJson`：目标摘要、改动预览、更新前置条件。审批时若目标已变化，执行会被拒绝并提示重新发起。
 - 管理台「AI 审计」页（`/audit/ai`，权限点 `ai:audit:read`）可查看会话、消息与工具执行单，并通过 `ai_tool_execution_audit_logs` 关联到精确的业务审计日志 ID。
 
@@ -86,6 +86,7 @@ defineWriteTool({
 
 - `permission` 是执行所需的业务写权限，`readPermission` 是生成预览所需的读权限。两者都要判，缺一个就能构造「看得到但改不了」或「改得了但看不到」的裂缝。
 - `buildProposal` 的完整实现见 `apps/api/src/features/users/ai.ts`。它按 `options.lock` 读取目标并生成预览。实际写入由 `decideAiTool`（`apps/api/src/features/ai/service.ts`）在审批后执行，审批时复核当前权限、来源和提案前置条件，并按执行 ID 做幂等处理。
+- 创建公告草稿使用 `createFieldProjection` 分别声明审批卡和模型回放的字段。审批卡可按当前脱敏规则显示正文与受众 ID。后续模型回放的工具参数仅包含标题、公告类型、受众类型和置顶标记，并继续受脱敏规则约束。
 - 提案过期时间 15 分钟；重复批准只写一次。
 - 需要在审计页展示目标时，用 `filterVisibleAuditTargetIds` 按当前数据范围批量检查可见性，别把不可见目标的 ID 泄露出去。
 

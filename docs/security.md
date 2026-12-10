@@ -17,7 +17,7 @@
 - 双账号：`DATABASE_MIGRATE_URL` 为表 Owner；`DATABASE_URL` 为 `NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限。
 - 认证全局表（`user` / `session` / `account` / `verification` / `passkey` / `two_factor`）永不开租户 RLS。
 - 演进策略：Expand → Contract（不回滚库）；禁止 `server.ts` 启动时自动迁移，发布前独立执行 `node dist/migrate.js`（单连接 `pg_advisory_lock` + `lock_timeout=5s` + `statement_timeout=30s`）。
-- DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免用 `-- squawk-ignore <rule> <原因>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
+- DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免时在 SQL 前单独写一行中文原因，下一行仅写 `-- squawk-ignore <rule>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
 - 生产迁移前强制快照 + PITR，快照失败中止发布。
 
 ### 租户 RLS 与行级数据范围
@@ -26,7 +26,7 @@
 
 - 租户边界由 PostgreSQL RLS 强制执行。以非特权应用角色在 `withCurrentTenant`（底层 `DbService.withTenant`）事务中读写，缺少租户上下文时读取零行、写入被拒绝。
 - 列表与聚合在同一租户事务内使用 `resolveDataScope` 与 `toScopeSql` 追加范围条件，并与业务过滤按 AND 组合。单行操作在租户事务内读取后显式检查行可见性，写入涉及多步时在同一事务内完成。
-- 安装部门模块时，部门范围按角色放行匹配部门或本人归属。无部门模块时，超管或显式 `ALL` 角色可见当前租户内所有行，其余范围收窄为本人；历史部门计划在缺少部门列时也按本人归属过滤。
+- 安装部门模块时，部门范围按角色放行匹配部门或本人归属。无部门模块时，超管或显式 `ALL` 角色可见当前租户内所有行，其余范围收窄为本人；裁剪部门后，即使查询提供部门列，历史部门计划也只能按本人归属过滤。旧主体缓存只要仍带部门身份或部门范围，便重新从数据库加载；这项检查同样适用于标记为 `ALL` 或 `SELF_ONLY` 的缓存。
 - `ALL` 只省略应用层范围条件，租户 RLS 仍约束所有查询，包括超管查询。部门分支与本人分支之间的 OR 仍受租户边界约束。
 
 [`tenant-scope.test.ts`](../apps/api/src/shared/tenant-scope.test.ts) 用正式迁移中的 RLS 策略和非特权 PGlite 角色，验证有部门和无部门组合都满足上述交集。

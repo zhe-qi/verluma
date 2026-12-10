@@ -23,6 +23,7 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 ## 待审批写工具
 
 - 用 `defineWriteTool` 声明业务写权限、预览所需读权限、输入 schema、`proposalSpec` 和 `buildProposal`。预览复用现有 `createPreview` / `updatePreview`。更新提案冻结目标和前置条件，并在审批重建提案时按 `lock` 参数读取受保护的现态。
+- 创建提案需要区分审批卡和模型所见字段时，参考公告草稿的 `createFieldProjection`，分别声明 `cardArgs`、`modelArgs` 和 `result`。字段或投影语义变化时同步升级 `version`，并验证旧快照在当前权限和脱敏规则下的回放结果。
 - `execute` 复用现有业务写 Service 与同事务业务审计。提案生成只写 AI 执行账本，实际业务写交给 [`decideAiTool`](../../../apps/api/src/features/ai/service.ts) 的审批流程，由它复核当前权限、来源和提案前置条件，并按执行 ID 做幂等处理。
 - 审计展示涉及受行级范围约束的目标时，参考用户工具的 `filterVisibleAuditTargetIds`，按当前范围批量检查目标可见性。
 

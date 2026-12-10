@@ -38,6 +38,17 @@ pnpm template create --out ../my-app --without exports,imports
 
 生成器按 Git 文件清单读取当前工作树，也会收录源码目录中新建的 TypeScript 文件。若已定制模板，先将新增配置、迁移和资源纳入版本管理。新项目从 `.env.example` 初始化自己的配置。
 
+## 比对单个文件的上游修复
+
+将生成的 `verluma.lock` 与业务代码一同提交。它记录模板基线，后续可以在派生工程根目录对照基线、当前工作树和上游版本。若模板克隆位于相邻的 `../verluma` 目录，运行：
+
+```bash
+git -C ../verluma fetch origin main
+pnpm verluma diff apps/api/src/shared/scope-sql.ts --upstream ../verluma --to origin/main
+```
+
+命令在终端显示哪一侧改过文件，以及重叠修改的冲突位置。默认稳定标签和基线丢失时的用法见[项目 README](https://github.com/zhe-qi/verluma#比对单个文件的上游修复)。
+
 ## 更换项目名
 
 进入生成目录后，用 `pnpm rename <name>` 更新包命名空间、项目文字和数据库角色名等标识。名称长度为 2 至 31 位，以小写英文字母开头，只能包含小写英文字母、数字和连字符。

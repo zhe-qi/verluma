@@ -75,7 +75,13 @@ pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```
 
-`.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时在对应 SQL 语句前写 `-- squawk-ignore <rule> <中文原因>`，例如 `-- squawk-ignore ban-drop-column 旧版本已完成下线且字段回填已验证`。
+`.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时，先用独立注释写明原因，下一行只写指令和规则名，再写对应的 SQL。以资源用途从枚举迁移到文本为例：
+
+```sql
+-- 保留全部用途字面值，资源表在迁移窗口内持锁转换。
+-- squawk-ignore changing-column-type
+ALTER TABLE "resources" ALTER COLUMN "purpose" SET DATA TYPE text USING "purpose"::text;
+```
 
 <Callout type="warn">
 
