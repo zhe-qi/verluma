@@ -47,6 +47,7 @@ Setup creates `.env`, starts local services, runs migrations, and seeds demo dat
 ### Create a project from the template
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm template create --out ../my-app
 cd ../my-app
 ```

@@ -100,10 +100,23 @@ const DEPARTMENT_SCOPES: ReadonlySet<DataScopeType> = new Set([
  * 否则会拿历史 `visibleDepartmentIds` 扩大行级可见范围。
  */
 export function isDataScopeReachable(
-  dataScope: DataScopeType,
+  principal: {
+    dataScope: DataScopeType
+    departmentId: string | null
+    departmentName?: string | null
+    visibleDepartmentIds: readonly string[]
+    subtreeDepartmentIds?: readonly string[]
+  },
   departmentScopeInstalled: boolean,
 ): boolean {
-  return departmentScopeInstalled || !DEPARTMENT_SCOPES.has(dataScope)
+  return (
+    departmentScopeInstalled ||
+    (!DEPARTMENT_SCOPES.has(principal.dataScope) &&
+      principal.departmentId === null &&
+      principal.departmentName == null &&
+      principal.visibleDepartmentIds.length === 0 &&
+      !principal.subtreeDepartmentIds?.length)
+  )
 }
 
 /** 单行判定输入：只关心归属列，不依赖具体业务表的其它字段 */

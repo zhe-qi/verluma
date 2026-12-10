@@ -9,6 +9,7 @@ icon: FolderGit2
 在已克隆的 Verluma 仓库根目录运行生成命令。目标必须在模板仓库之外，并且是尚未创建的目录或空目录。用 `--dry-run` 可以先查看预设和输出路径。
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm template create --out ../my-app --dry-run
 ```
 
@@ -43,6 +44,7 @@ pnpm template create --out ../my-app --without exports,imports
 
 ```bash
 cd ../my-app
+pnpm install --frozen-lockfile
 pnpm rename my-app --dry-run
 pnpm rename my-app
 pnpm install

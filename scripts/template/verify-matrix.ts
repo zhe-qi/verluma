@@ -128,7 +128,15 @@ const verify = Effect.fnUntraced(function* (
       },
     ),
   )
-  yield* pnpm('test', 'apps/admin/src/config/module-fallbacks.test.ts')
+  const scopeTests = without.includes('departments')
+    ? [
+        'apps/api/src/features/users/service.test.ts',
+        'apps/api/src/features/roles/service.test.ts',
+        'apps/api/src/shared/scope-plan.test.ts',
+        'apps/api/src/shared/scope-sql.test.ts',
+      ]
+    : []
+  yield* pnpm('test', 'apps/admin/src/config/module-fallbacks.test.ts', ...scopeTests)
   yield* pnpm('gen:check')
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
