@@ -71,6 +71,7 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生
   }
   // 使用派生工程自己的锁文件、依赖和工作目录。
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
+  expect(execSync('pnpm rename my-app --dry-run', { cwd, encoding: 'utf8' })).toContain('将更新')
   expect(existsSync(join(cwd, 'scripts/dev/start.ts'))).toBe(true)
   const devPlan = JSON.parse(
     execSync(

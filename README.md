@@ -47,6 +47,7 @@ pnpm dev:all
 ### 从模板创建项目
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm template create --out ../my-app
 cd ../my-app
 ```
