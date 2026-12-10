@@ -54,6 +54,7 @@ const TEXT_EXTS = new Set([
 
 // 固定的工具名、磁盘路径和上游定位参数随模板交付，业务包名和规则命名空间随项目改名。
 const fixedToolNames = [
+  /https:\/\/github\.com\/zhe-qi\/verluma(?=[/\s)"'<>]|$)/,
   /oxlint-verluma-plugin(?:\.test)?\.mjs/,
   /verluma\.(?:lock|ts)\b/,
   /pnpm verluma\b/,
