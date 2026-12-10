@@ -52,6 +52,8 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 9. **前端切换顺序**（`apps/admin`）：切会话租户 → `queryClient.clear()` → SSE `useAdminSseStream` 依赖数组加入 `tenantId` 重连 → 清 `tabs-store` / `storage` 的页签与筛选草稿。
 10. **单测**：每张多租户表配 `assertTenantIsolation(...)` 用例，跑在 PGlite 非特权 `app_user` 下。
 
+同时使用租户 RLS 和行级数据范围时，两层按 AND 组合。列表与聚合保留 `toScopeSql`，单行读写显式检查行可见性，均在租户事务内执行。`ALL` 和超管只放开当前租户内的范围条件。无部门模块时，非超管且无显式 `ALL` 的角色只可访问本租户内本人归属行。语义和性质测试见 [安全不变量](../../../docs/security.md#租户-rls-与行级数据范围)。
+
 ## 不可违反红线
 
 - **强制复用内置原语**：严禁手写 `set_config` / 裸 `CREATE POLICY` / 裸 `SET app.tenant_id`，一律 `tenantColumns` + `tenantRlsPolicy` + `DbService.withTenant`（`withCurrentTenant`）。

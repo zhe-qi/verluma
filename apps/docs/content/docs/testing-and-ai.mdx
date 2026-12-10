@@ -29,7 +29,7 @@ pnpm mutation:all                                    # 全量变异
 
 - 属性测试命名为 `*.property.test.ts`，与源码同目录，**仅测纯函数**（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
 - 断言写不变量（往返一致、幂等、与 `*_TRANSITIONS` 表逐对一致），**禁止复制被测实现**来当断言。
-- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.mjs` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
+- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
 - `stryker.config.mjs` 故意把 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json`，用于绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，**这行不能删**。
 - 报告查看 `reports/mutation.html`；优先消灭 **Survived**，等价变异只在测试或 `logic.ts` 局部说明，禁止全局关规则。
 
@@ -55,9 +55,11 @@ pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 ### 全量门禁：本地与 CI
 
 ```bash
-pnpm check      # gen:check + typecheck + lint + format:check + test + knip
-pnpm check:ci   # check + db:check-ddl + authz:validate + template:check
+pnpm check      # 先执行静态检查任务图，再跑全量单测
+pnpm check:ci   # 追加 DDL 和 Cedar 校验，模板仓还会运行 template:check
 ```
+
+模板仓的 PR 按变更文件选择单测和装配场景。例如 `pnpm test:scope notices departments --plan` 可预览这两个模块会运行的测试文件。该命令仅随模板仓提供，派生项目用 `pnpm test` 或 `pnpm test <文件路径>`。
 
 <Callout type="info" title="提交前跑哪一条？">
 日常 PR 提交前跑 `pnpm check` 即可；改动迁移、Cedar 策略或模板生成器时，本地直接跑 `pnpm check:ci`，避免 CI 才发现门禁失败。
@@ -96,6 +98,8 @@ pnpm logs -- --errors --status 5xx --summary      # 5xx 错误聚合
 pnpm logs -- --job export-csv --follow            # 跟踪某个异步任务
 pnpm logs -- --min-duration 500 --json            # 慢请求，输出机读 JSON
 ```
+
+排查中断的 HTTP 请求时，用 `--trace <traceId> --verbose` 查看对应宽事件。客户端提前断开时记录 `clientAborted`，连接超时时记录 `connectionTimedOut`。若连接关闭时尚未发送响应头，事件会省略 `statusCode`。
 
 可用过滤器：`--trace` / `--status 4xx,5xx` / `--path` / `--job` / `--kind` / `--min-db` / `--min-tx` / `--min-duration` / `--since`。
 

@@ -4,15 +4,18 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
 
+import type { ResourcePurpose } from '@verluma/contract/enums'
+
 import { baseColumns, pgInstantNow, softDeleteColumns, uuidV7PrimaryKey } from '../columns.ts'
 import { users } from './auth.ts'
-import { resourcePurposeEnum, resourceUploadStatusEnum, resourceVisibilityEnum } from './enums.ts'
+import { resourceUploadStatusEnum, resourceVisibilityEnum } from './enums.ts'
 
 /** 对象存储文件资源表（S3 上传与私有下载双预签名底座） */
 export const resources = pgTable(
@@ -26,7 +29,8 @@ export const resources = pgTable(
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
     visibility: resourceVisibilityEnum('visibility').notNull().default('private'),
     status: resourceUploadStatusEnum('status').notNull().default('pending'),
-    purpose: resourcePurposeEnum('purpose').notNull().default('general'),
+    purpose: text('purpose').$type<ResourcePurpose>().notNull().default('general'),
+    extra: jsonb('extra').$type<Record<string, unknown>>(),
     checksumSha256: text('checksum_sha256'),
     etag: text('etag'),
     versionId: text('version_id'),
@@ -34,6 +38,7 @@ export const resources = pgTable(
     departmentId: uuid('department_id'),
   },
   (table) => [
+    check('resources_extra_object', sql`jsonb_typeof(${table.extra}) = 'object'`),
     check('resources_size_bytes_non_negative', sql`${table.sizeBytes} >= 0`),
     uniqueIndex('resources_object_key_uq').on(table.objectKey),
     index('resources_owner_id_idx').on(table.ownerId),

@@ -5,6 +5,7 @@ import { match } from 'ts-pattern'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { type ModuleManifest } from '#shared/module-manifest'
+import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { userDepartmentFilter, userDepartmentId } from '#shared/scope-strategy'
 import {
@@ -489,13 +490,20 @@ export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
 export const findStalePendingExportJobsRepo = Effect.fnUntraced(function* (
   staleBefore: Temporal.Instant,
   limit: number,
+  taskNames: readonly string[],
 ) {
   const db = yield* DbService
   return yield* db.use((d) =>
     d
       .select({ id: exportJobs.id, source: exportJobs.source })
       .from(exportJobs)
-      .where(and(eq(exportJobs.status, 'pending'), lt(exportJobs.updatedAt, staleBefore)))
+      .where(
+        and(
+          eq(exportJobs.status, 'pending'),
+          lt(exportJobs.updatedAt, staleBefore),
+          noPendingWorkflowIntent(exportJobs.id, taskNames),
+        ),
+      )
       .orderBy(asc(exportJobs.updatedAt))
       .limit(limit),
   )

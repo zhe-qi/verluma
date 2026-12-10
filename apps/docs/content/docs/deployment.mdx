@@ -60,7 +60,8 @@ node apps/api/dist/migrate.js
 ```
 
 - 只向该任务注入 `DATABASE_MIGRATE_URL`。
-- 合并后的模板初始迁移用于空库。已执行旧迁移的数据库需单独制定升级方案，避免对已有表重跑整套建表 SQL。
+- 从模板新建的派生工程使用按所选模块生成的初始迁移初始化空库。
+- 沿用 `main` 迁移链的已有库，通过上述迁移入口（源码环境用 `pnpm --filter @verluma/db db:migrate`）执行增量迁移 `20261210110440_workflow_outbox`。它新增 `outbox_events` 和 `resources.extra`，并把 `resources.purpose` 的现有枚举值保留为文本。类型转换会持锁重写资源表，请为这一步预留迁移窗口，迁移完成后再启动新版 API 和 Worker。
 - 迁移器自带单连接 `pg_advisory_lock`、`lock_timeout=5s`、`statement_timeout=30s`。
 - **严禁在 API 进程启动时自动迁移**；`CREATE INDEX CONCURRENTLY` 不能放进 Drizzle 事务迁移，需单独开窗口在事务外执行。
 - 生产迁移前强制快照 + PITR，快照失败直接中止发布；表结构演进走 Expand → Contract，不靠回滚数据库。

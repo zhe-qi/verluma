@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import * as ts from 'typescript/unstable/ast'
 import { API } from 'typescript/unstable/sync'
+
+import { createDeliveryFileLookup, deliveryGlobError } from '@verluma/registry-plugin/deliverables'
 
 const SYNC_IO_METHODS = new Set([
   'readFileSync',
@@ -161,6 +163,23 @@ function currentFilename(context) {
   return ''
 }
 
+const MODULE_MANIFEST_PATH =
+  /^(.*\/)apps\/api\/src\/(?:features\/(?:[a-z][a-z0-9-]*\/){1,2}module\.ts|http\/plugins\/[a-z][a-z0-9-]*\.module\.ts)$/
+
+const TS_OUTER_EXPRESSIONS = new Set([
+  'TSAsExpression',
+  'TSNonNullExpression',
+  'TSSatisfiesExpression',
+  'TSTypeAssertion',
+])
+
+function unwrapExpression(node) {
+  while (node && TS_OUTER_EXPRESSIONS.has(node.type)) {
+    node = node.expression
+  }
+  return node
+}
+
 /**
  * 生成「按文件名限定」的 import 禁手规则：只有目标文件命中正则时才启用。
  * 纯函数核心 / 壳层 / 适配器的边界因此能被静态工具机械拦截，而不只是写在文档里。
@@ -244,6 +263,60 @@ const plugin = {
     name: 'verluma',
   },
   rules: {
+    'module-manifest-file-glob': {
+      meta: {
+        type: 'problem',
+        docs: { description: '模块交付清单中的每个文件 glob 必须匹配至少一个文件。' },
+        schema: [],
+      },
+      create(context) {
+        const filename = currentFilename(context).split(sep).join('/')
+        const root = MODULE_MANIFEST_PATH.exec(filename)?.[1]
+        if (!root) {
+          return {}
+        }
+
+        return {
+          VariableDeclarator(node) {
+            if (
+              node.id.type !== 'Identifier' ||
+              node.id.name !== 'moduleManifest' ||
+              node.parent.kind !== 'const' ||
+              node.parent.parent?.type !== 'ExportNamedDeclaration'
+            ) {
+              return
+            }
+
+            const manifest = unwrapExpression(node.init)
+            if (manifest?.type !== 'ObjectExpression') {
+              return
+            }
+            const files = manifest.properties.find(
+              (property) =>
+                property.type === 'Property' &&
+                !property.computed &&
+                (property.key.type === 'Identifier'
+                  ? property.key.name === 'files'
+                  : property.key.type === 'Literal' && property.key.value === 'files'),
+            )
+            const globs = unwrapExpression(files?.value)
+            if (globs?.type !== 'ArrayExpression') {
+              return
+            }
+
+            const hasFile = createDeliveryFileLookup(root)
+            for (const glob of globs.elements) {
+              if (glob?.type === 'Literal' && typeof glob.value === 'string') {
+                const message = deliveryGlobError(glob.value, hasFile)
+                if (message) {
+                  context.report({ node: glob, message })
+                }
+              }
+            }
+          },
+        }
+      },
+    },
     'require-drizzle-write-where': {
       meta: {
         type: 'problem',

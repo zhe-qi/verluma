@@ -12,6 +12,7 @@ import {
 import { createAppHatchetTasks } from './composition/tasks.ts'
 import type { AppEnv } from './infra/env.ts'
 import { HatchetService, type HatchetWorkerExitInfo } from './infra/hatchet.layer.ts'
+import { WebhookService } from './infra/webhook.layer.ts'
 
 /** 在当前 `Scope` 中创建共享 `ManagedRuntime<CoreAppServices, Error>`，退出时自动释放所有连接池 */
 export function acquireCoreAppRuntime(env: AppEnv, options?: CoreAppLayerOptions) {
@@ -65,7 +66,7 @@ export function startAppWorker(params: {
 
     yield* hatchet.startWorker({
       workerName: params.workerName ?? `${params.env.OTEL_SERVICE_NAME}-worker`,
-      tasks: createAppHatchetTasks(),
+      tasks: createAppHatchetTasks(Context.get(services, WebhookService).processingEnabled),
       runtime: params.runtime,
       wideEventSink: params.wideEventSink,
       health,

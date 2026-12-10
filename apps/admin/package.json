@@ -12,7 +12,7 @@
     "test:browser": "vp test run --config vitest.browser.config.ts",
     "test:browser:install": "playwright install --no-shell chromium",
     "test:e2e": "playwright test",
-    "routes:generate": "node scripts/generate-routes.mjs"
+    "routes:generate": "node scripts/generate-routes.ts"
   },
   "dependencies": {
     "@ai-sdk/react": "catalog:",

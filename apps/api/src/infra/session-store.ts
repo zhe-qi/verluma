@@ -1006,7 +1006,8 @@ export function makeSessionStore(
             sessionIdIndexKey(sessionId),
             key,
             publicKey,
-            SESSION_KEY_PREFIX,
+            // ioredis 只为 KEYS 补前缀，Lua 通过 ARGV 拼出的会话键也须使用同一命名空间。
+            (client.options.keyPrefix ?? '') + SESSION_KEY_PREFIX,
           ),
         catch: (cause) =>
           appError('INTERNAL_SERVER_ERROR', undefined, {

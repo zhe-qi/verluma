@@ -111,15 +111,15 @@ export type ResourceAccessDecision =
   | { readonly kind: 'deny_resource' }
 
 /**
- * 纯函数核心：导出/导入任务产物资源仅发起人本人或超管可访问；
- * 其余资源交由壳层 `assertDataScopeAccess` 做部门 / 归属行级判定。
+ * 通用资源按部门与归属校验。已注册的模块文件仅归属人或超管可访问，其余用途拒绝。
  */
 export function evaluateResourceAccess(
   user: { readonly id: string; readonly isSuperAdmin: boolean },
   target: ResourceAccessTarget,
+  downloadable: boolean,
 ): ResourceAccessDecision {
   const { purpose } = target
-  if (purpose !== 'general' && purpose !== 'export_artifact' && purpose !== 'import_error_report') {
+  if (purpose !== 'general' && !downloadable) {
     return { kind: 'deny_resource' }
   }
   if (purpose === 'general') {
@@ -135,9 +135,10 @@ export function evaluateClientResourceAccess(
   user: { readonly id: string },
   target: ResourceAccessTarget & Pick<Resource, 'visibility'>,
   action: ResourceAccessAction,
+  downloadable: boolean,
 ): ResourceAccessDecision {
   const { purpose } = target
-  if (purpose !== 'general' && purpose !== 'export_artifact' && purpose !== 'import_error_report') {
+  if (purpose !== 'general' && !downloadable) {
     return { kind: 'deny_resource' }
   }
   if (target.ownerId === user.id) {

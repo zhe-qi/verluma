@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join, matchesGlob } from 'node:path'
 
-import { moduleDeliverables } from './modules.gen.mjs'
+import {
+  moduleNamespaceConventions,
+  registryOutputPaths,
+  templateOutputPaths,
+} from '@verluma/registry-plugin'
+
+import { moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
 
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
@@ -54,25 +61,243 @@ export function excludedModules(value, preset) {
   return modules
 }
 
-export function exclusionPatterns(modules) {
-  const fixtures = Object.entries(testRequirements)
-    .filter(([, required]) => required.some((id) => modules.has(id)))
-    .map(([file]) => file)
-  return fixtures.concat([...modules].flatMap((id) => moduleDeliverables[id].files))
+export function selectedModules(excluded) {
+  return new Set(Object.keys(moduleDeliverables).filter((id) => !excluded.has(id)))
+}
+
+const regeneratedFiles = new Set([
+  ...registryOutputPaths,
+  'apps/admin/src/features/ai/navigation.gen.ts',
+  'apps/admin/src/routeTree.gen.ts',
+  'libs/authz/cedar.schema.json',
+])
+
+const modules = Object.entries(moduleDeliverables)
+const compareIds = (left, right) => (left < right ? -1 : left > right ? 1 : 0)
+const optionalModules = Object.keys(moduleDeliverables).sort(compareIds)
+
+function optionalOwners(file) {
+  return modules
+    .filter(([, { files: patterns }]) => patterns.some((pattern) => matchesGlob(file, pattern)))
+    .map(([id]) => id)
+}
+
+function fixtureModules(file) {
+  return Object.hasOwn(testRequirements, file) ? testRequirements[file] : []
+}
+
+/** 文件可能横跨多个模块，整文件集成测试还须满足显式登记的模块依赖。 */
+export function requiredModules(file) {
+  return [...new Set([...optionalOwners(file), ...fixtureModules(file)])]
+}
+
+// 常驻模块与可选模块共用命名空间约定。HTTP 插件另有 module.ts 和独立入口。
+const permanentNamespaces = Object.keys(moduleDependencies)
+  .filter((id) => !Object.hasOwn(moduleDeliverables, id))
+  .map((id) => [
+    id,
+    [
+      ...moduleNamespaceConventions,
+      'apps/api/src/http/{id}.ts',
+      'apps/api/src/http/{id}.*.ts',
+      'apps/api/src/http/{id}-*/**',
+      'apps/admin/src/{id}-*/**',
+      'apps/api/src/http/plugins/{id}.*',
+    ].map((pattern) => pattern.replace('{id}', id)),
+  ])
+
+function businessOwners(file) {
+  const permanent = permanentNamespaces
+    .filter(([, patterns]) => patterns.some((pattern) => matchesGlob(file, pattern)))
+    .map(([id]) => id)
+  return [...optionalOwners(file), ...permanent]
+}
+
+/** 业务测试优先归属被测模块；独立的跨模块夹具才以它登记的依赖为归属。 */
+export function testModulesForPath(file) {
+  const owners = businessOwners(file)
+  if (owners.length) {
+    return owners
+  }
+  const fixtures = fixtureModules(file)
+  if (fixtures.length) {
+    const source = file.replace(/(?:\.property|\.browser)?\.test(\.[^.]+)$/, '$1')
+    if (source !== file && existsSync(join(import.meta.dirname, '../..', source))) {
+      return businessOwners(source)
+    }
+  }
+  return fixtures
+}
+
+/** 先装配核心，再追加选中模块的文件。输入只来自交付源文件白名单。 */
+export function selectTemplateFiles(sourceFiles, selected) {
+  const files = []
+  const filesByModule = new Map(modules.map(([id]) => [id, []]))
+  for (const file of new Set(sourceFiles)) {
+    if (regeneratedFiles.has(file) || file.startsWith('libs/db/migrations/')) {
+      continue
+    }
+    const [owner, ...requires] = requiredModules(file)
+    if (owner === undefined) {
+      files.push(file)
+    } else {
+      filesByModule.get(owner).push({ file, requires })
+    }
+  }
+  for (const id of selected) {
+    for (const { file, requires } of filesByModule.get(id)) {
+      if (requires.every((required) => selected.has(required))) {
+        files.push(file)
+      }
+    }
+  }
+  return files
 }
 
 /** 未安装模块的 `guardExempt` 不会进入初始迁移的触发器豁免列表。 */
-export function guardExemptTables(excluded) {
-  return Object.entries(moduleDeliverables)
-    .filter(([id]) => !excluded.has(id))
-    .flatMap(([, deliverable]) => deliverable.guardExempt)
+export function guardExemptTables(selected) {
+  return [...selected].flatMap((id) => moduleDeliverables[id].guardExempt)
+}
+
+/** 使用 git diff --no-renames --name-status -z，重命名两端均参与归属判断。 */
+export async function readMatrixChanges(path) {
+  if (!path) {
+    return undefined
+  }
+  try {
+    const fields = new TextDecoder('utf-8', { fatal: true })
+      .decode(await readFile(path))
+      .split('\0')
+    if (fields.pop() !== '' || fields.length === 0 || fields.length % 2 !== 0) {
+      return undefined
+    }
+    const changes = []
+    for (let index = 0; index < fields.length; index += 2) {
+      const status = fields[index]
+      const file = fields[index + 1]
+      if (!['A', 'M', 'D'].includes(status) || !file) {
+        return undefined
+      }
+      changes.push({ status, path: file })
+    }
+    return changes
+  } catch (error) {
+    console.warn('无法读取变更清单，将执行完整验证。', error.message)
+    return undefined
+  }
+}
+
+function scenario(selected) {
+  return {
+    selected: optionalModules.filter((id) => selected.has(id)),
+    without: optionalModules.filter((id) => !selected.has(id)),
+  }
+}
+
+const fullMatrix = [
+  ...optionalModules
+    .filter((id) => id !== 'imports')
+    .map((id) =>
+      scenario(selectedModules(new Set(id === 'exports' ? ['exports', 'imports'] : [id]))),
+    ),
+  scenario(new Set()),
+]
+
+function moduleScenario(required) {
+  const closure = new Set(required)
+  // Set 遍历会继续访问新增项；核心插件也可能传递依赖某个可选模块。
+  for (const id of closure) {
+    if (id === 'exports') {
+      closure.add('imports')
+    }
+    if (id === 'imports') {
+      closure.add('exports')
+    }
+    for (const dep of moduleDependencies[id] ?? []) {
+      closure.add(dep)
+    }
+  }
+  return scenario(closure)
+}
+
+const generatedPaths = new Set([...regeneratedFiles, ...Object.values(templateOutputPaths)])
+
+/** 装配基础设施变化要覆盖五种组合，普通核心代码只验证最小核。 */
+function isAssemblySource(file) {
+  return (
+    file.startsWith('scripts/template/') ||
+    file.startsWith('libs/registry-plugin/') ||
+    file.startsWith('apps/api/src/composition/') ||
+    file === 'apps/api/src/shared/module-manifest.ts' ||
+    file.startsWith('apps/admin/src/config/') ||
+    file === 'apps/admin/scripts/generate-routes.ts' ||
+    file === '.github/workflows/template.yml'
+  )
+}
+
+/** 未知、共享或不完整的差异不能缩小装配验证。测试归属与装配风险分别计算。 */
+export function planTemplateMatrix(changes) {
+  if (!changes?.length) {
+    return { mode: 'full', scenarios: fullMatrix, testScopes: null }
+  }
+  const scenarios = new Map()
+  const touched = new Set()
+  let core = false
+  let allScenarios = false
+  let moduleEvidence = false
+  let generated = false
+  for (const change of changes) {
+    const { path, status } = typeof change === 'string' ? { path: change, status: 'M' } : change
+    if (/^(?:README(?:\.[\w-]+)?\.md|(?:docs|apps\/docs)\/.+\.mdx?)$/.test(path)) {
+      continue
+    }
+    if (
+      generatedPaths.has(path) ||
+      (status === 'A' &&
+        /^libs\/db\/migrations\/[^/]+\/(migration\.sql|snapshot\.json)$/.test(path))
+    ) {
+      generated = true
+      continue
+    }
+    const owners = testModulesForPath(path)
+    const manifest = /(?:\/module|\.module)\.ts$/.test(path)
+    if (manifest && status !== 'A') {
+      allScenarios = true
+    }
+    if (owners.length) {
+      moduleEvidence = true
+      for (const id of owners) {
+        touched.add(id)
+      }
+    } else if (isAssemblySource(path)) {
+      core = true
+      allScenarios = true
+    } else if (/^(?:apps|libs)\/[^/]+\/(?:src|dev)\//.test(path) && !manifest) {
+      core = true
+    } else {
+      return { mode: 'full', scenarios: fullMatrix, testScopes: null }
+    }
+    const combination = moduleScenario([...owners, ...requiredModules(path)])
+    scenarios.set(combination.selected.join(','), combination)
+  }
+  if (generated && !moduleEvidence) {
+    allScenarios = true
+  }
+  if (generated && !core && !touched.size) {
+    return { mode: 'full', scenarios: fullMatrix, testScopes: null }
+  }
+  return {
+    mode: allScenarios ? 'full' : 'affected',
+    scenarios: allScenarios ? fullMatrix : [...scenarios.values()],
+    testScopes: { core, modules: [...touched].sort(compareIds) },
+  }
 }
 
 /** 与 `libs/registry-plugin/src/generate.ts` 的 `renderInitialGuards()` 共用同一占位符。 */
 export function renderInitialGuards(template, exemptTables) {
   const clause = exemptTables.length
     ? `      AND table_name NOT IN (${[...new Set(exemptTables)]
-        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        .sort(compareIds)
         .map((table) => `'${table}'`)
         .join(', ')})`
     : ''

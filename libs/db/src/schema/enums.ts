@@ -20,7 +20,6 @@ import {
   NOTIFICATION_CATEGORIES,
   PARAM_VALUE_TYPES,
   RECORD_STATUSES,
-  RESOURCE_PURPOSES,
   RESOURCE_UPLOAD_STATUSES,
   RESOURCE_VISIBILITIES,
   WEBHOOK_EVENT_STATUSES,
@@ -32,7 +31,6 @@ export const paramValueTypeEnum = pgEnum('param_value_type', PARAM_VALUE_TYPES)
 export const dataScopeTypeEnum = pgEnum('data_scope_type', DATA_SCOPE_TYPES)
 export const resourceVisibilityEnum = pgEnum('resource_visibility', RESOURCE_VISIBILITIES)
 export const resourceUploadStatusEnum = pgEnum('resource_upload_status', RESOURCE_UPLOAD_STATUSES)
-export const resourcePurposeEnum = pgEnum('resource_purpose', RESOURCE_PURPOSES)
 export const exportJobStatusEnum = pgEnum('export_job_status', EXPORT_JOB_STATUSES)
 export const exportJobSourceEnum = pgEnum('export_job_source', EXPORT_JOB_SOURCES)
 export const exportFileFormatEnum = pgEnum('export_file_format', EXPORT_FILE_FORMATS)

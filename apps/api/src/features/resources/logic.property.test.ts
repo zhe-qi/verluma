@@ -1,23 +1,17 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
-import { RESOURCE_UPLOAD_STATUSES, type ResourceUploadStatus } from '@verluma/contract'
+import { RESOURCE_UPLOAD_STATUSES } from '@verluma/contract'
 
 import {
   evaluateResourceAccess,
   evaluateResourceDownload,
   isAllowedUploadMimeType,
   resolveSafeDownloadDisposition,
-  resourceUploadSourcesFor,
   toResource,
 } from './logic.ts'
 
 const UPLOAD_STATUSES = RESOURCE_UPLOAD_STATUSES
-
-const UPLOAD_TRANSITIONS: Record<ResourceUploadStatus, readonly ResourceUploadStatus[]> = {
-  pending: ['uploaded'],
-  uploaded: [],
-}
 
 const DANGEROUS_MIME = [
   'text/html',
@@ -94,23 +88,10 @@ describe('resources logic（property-based）', () => {
           const decision = evaluateResourceAccess(
             { id: 'user-a', isSuperAdmin },
             { purpose, ownerId },
+            true,
           )
           const allowed = isSuperAdmin || ownerId === 'user-a'
           expect(decision).toEqual(allowed ? { kind: 'allow' } : { kind: 'deny_private_artifact' })
-        },
-      ),
-    )
-  })
-
-  it('resourceUploadSourcesFor 与跃迁真值表互为逆关系', () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...UPLOAD_STATUSES),
-        fc.constantFrom(...UPLOAD_STATUSES),
-        (from, to) => {
-          expect(resourceUploadSourcesFor(to).includes(from)).toBe(
-            UPLOAD_TRANSITIONS[from].includes(to),
-          )
         },
       ),
     )

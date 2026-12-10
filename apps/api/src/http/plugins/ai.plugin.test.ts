@@ -1456,6 +1456,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           const matching = events.filter((event) => event.traceId === traceId)
           expect(matching).toHaveLength(1)
           expect(matching[0]?.fields).toMatchObject({
+            clientAborted: true,
             aiFinishReason: 'aborted',
             aiStop: { steps: 1, aborted: true },
             aiSteps: [{ outcome: 'aborted' }],
@@ -2220,7 +2221,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         changeSummary: '创建系统公告草稿',
         approvalStatus: 'pending',
         executionStatus: 'pending',
-        args: { publishNow: false },
+      })
+      expect(card.args).toEqual({
+        title: '持久化审批卡片',
+        content: '等待人工审核的公告内容',
+        noticeType: 'announcement',
+        targetScope: 'all',
+        targetDepartmentIds: [],
+        targetRoleIds: [],
+        isPinned: false,
       })
       const now = await dbRuntime.runPromise(Clock.currentTimeMillis)
       expect(Temporal.Instant.from(card.expiresAt!).epochMilliseconds - now).toBeGreaterThan(

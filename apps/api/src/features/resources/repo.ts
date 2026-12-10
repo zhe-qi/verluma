@@ -7,7 +7,7 @@ import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { UPLOAD_MAX_MB_PARAM_KEY } from '#shared/upload-limit'
 import { escapeLike, type ListResourcesInput } from '@verluma/contract'
-import { type ResourceVisibility } from '@verluma/contract/enums'
+import { type ResourcePurpose, type ResourceVisibility } from '@verluma/contract/enums'
 import { params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
 
 import { resourceUploadSourcesFor } from './logic.ts'
@@ -23,6 +23,7 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
   input: ListResourcesInput,
   scope: DataScopePlan,
   actor: { readonly id: string; readonly isSuperAdmin: boolean },
+  downloadablePurposes: readonly ResourcePurpose[],
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
@@ -35,7 +36,7 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
     or(
       eq(resources.purpose, 'general'),
       and(
-        inArray(resources.purpose, ['export_artifact', 'import_error_report']),
+        inArray(resources.purpose, [...downloadablePurposes]),
         actor.isSuperAdmin ? undefined : eq(resources.ownerId, actor.id),
       ),
     ),

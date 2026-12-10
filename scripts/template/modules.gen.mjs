@@ -42,7 +42,7 @@ export const moduleDeliverables = {
       'apps/admin/src/config/exports.installed.ts',
       'apps/admin/src/features/system/exports/**',
       'apps/admin/src/routes/_authenticated/system/exports.tsx',
-      'scripts/dev/smoke-export.mjs',
+      'scripts/dev/smoke-export.ts',
     ],
     guardExempt: [],
   },
@@ -67,4 +67,16 @@ export const moduleDeliverables = {
     ],
     guardExempt: [],
   },
+}
+
+export const moduleDependencies = {
+  a2a: ['exports', 'dicts'],
+  ai: [],
+  departments: [],
+  dicts: [],
+  exports: ['resources'],
+  imports: ['resources'],
+  mcp: [],
+  notices: [],
+  ops: [],
 }

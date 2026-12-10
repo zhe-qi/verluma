@@ -156,6 +156,12 @@ export type AiScopeSnapshot = z.infer<typeof AiScopeSnapshotSchema>
 
 export const AiExecutionSnapshotSchema = z.strictObject({
   projectionVersion: z.literal('v3'),
+  fieldProjection: z
+    .strictObject({
+      version: z.string().min(1),
+      modelDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .optional(),
   requiredReadPermissions: z.array(PermissionSchema).min(1),
   redactFieldsHash: z.string().regex(/^[a-f0-9]{64}$/),
   egressPolicyId: z.string().min(1),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { type ResourcePurpose } from '@verluma/contract/enums'
+import { RESOURCE_UPLOAD_STATUSES, type ResourcePurpose } from '@verluma/contract/enums'
 
 import {
   canConfirmResourceUpload,
@@ -27,8 +27,10 @@ describe('resources 纯函数核心', () => {
   })
 
   it('跃迁表指出 uploaded 的唯一前置状态是 pending', () => {
-    expect(resourceUploadSourcesFor('uploaded')).toEqual(['pending'])
-    expect(resourceUploadSourcesFor('pending')).toEqual([])
+    const sources = { pending: [], uploaded: ['pending'] } as const
+    for (const target of RESOURCE_UPLOAD_STATUSES) {
+      expect(resourceUploadSourcesFor(target)).toEqual(sources[target])
+    }
   })
 
   it('MIME 白名单拦截 text/html 与 image/svg+xml 等存储型 XSS 载体', () => {
@@ -55,8 +57,8 @@ describe('resources 纯函数核心', () => {
       ownerId: actor.id,
       visibility: 'public' as const,
     }
-    expect(evaluateResourceAccess(actor, target)).toEqual({ kind: 'deny_resource' })
-    expect(evaluateClientResourceAccess(actor, target, 'download')).toEqual({
+    expect(evaluateResourceAccess(actor, target, false)).toEqual({ kind: 'deny_resource' })
+    expect(evaluateClientResourceAccess(actor, target, 'download', false)).toEqual({
       kind: 'deny_resource',
     })
   })
@@ -69,25 +71,28 @@ describe('resources 纯函数核心', () => {
   it('evaluateResourceAccess：普通资源交给数据范围，导出/导入产物仅发起人或超管放行', () => {
     const member = { id: 'user-1', isSuperAdmin: false }
 
-    expect(evaluateResourceAccess(member, { purpose: 'general', ownerId: 'user-2' })).toEqual({
+    expect(
+      evaluateResourceAccess(member, { purpose: 'general', ownerId: 'user-2' }, false),
+    ).toEqual({
       kind: 'data_scope',
     })
     expect(
-      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-1' }),
+      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-1' }, true),
     ).toEqual({ kind: 'allow' })
     expect(
-      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-2' }),
+      evaluateResourceAccess(member, { purpose: 'export_artifact', ownerId: 'user-2' }, true),
     ).toEqual({ kind: 'deny_private_artifact' })
     expect(
-      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-1' }),
+      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-1' }, true),
     ).toEqual({ kind: 'allow' })
     expect(
-      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-2' }),
+      evaluateResourceAccess(member, { purpose: 'import_error_report', ownerId: 'user-2' }, true),
     ).toEqual({ kind: 'deny_private_artifact' })
     expect(
       evaluateResourceAccess(
         { id: 'admin-1', isSuperAdmin: true },
         { purpose: 'import_error_report', ownerId: 'user-2' },
+        true,
       ),
     ).toEqual({ kind: 'allow' })
   })
@@ -99,11 +104,11 @@ describe('resources 纯函数核心', () => {
       ownerId: admin.id,
       visibility: 'private' as const,
     }
-    expect(evaluateResourceAccess(admin, ticket)).toEqual({ kind: 'deny_resource' })
-    expect(evaluateClientResourceAccess(admin, ticket, 'confirm')).toEqual({
+    expect(evaluateResourceAccess(admin, ticket, false)).toEqual({ kind: 'deny_resource' })
+    expect(evaluateClientResourceAccess(admin, ticket, 'confirm', false)).toEqual({
       kind: 'deny_resource',
     })
-    expect(evaluateClientResourceAccess(admin, ticket, 'download')).toEqual({
+    expect(evaluateClientResourceAccess(admin, ticket, 'download', false)).toEqual({
       kind: 'deny_resource',
     })
   })
@@ -115,11 +120,11 @@ describe('resources 纯函数核心', () => {
       ownerId: 'user-2',
       visibility: 'public' as const,
     }
-    expect(evaluateClientResourceAccess(admin, target, 'download')).toEqual({
+    expect(evaluateClientResourceAccess(admin, target, 'download', true)).toEqual({
       kind: 'deny_private_artifact',
     })
     expect(
-      evaluateClientResourceAccess(admin, { ...target, purpose: 'general' }, 'confirm'),
+      evaluateClientResourceAccess(admin, { ...target, purpose: 'general' }, 'confirm', false),
     ).toEqual({ kind: 'deny_resource' })
   })
 

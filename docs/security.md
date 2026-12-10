@@ -17,8 +17,27 @@
 - 双账号：`DATABASE_MIGRATE_URL` 为表 Owner；`DATABASE_URL` 为 `NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限。
 - 认证全局表（`user` / `session` / `account` / `verification` / `passkey` / `two_factor`）永不开租户 RLS。
 - 演进策略：Expand → Contract（不回滚库）；禁止 `server.ts` 启动时自动迁移，发布前独立执行 `node dist/migrate.js`（单连接 `pg_advisory_lock` + `lock_timeout=5s` + `statement_timeout=30s`）。
-- DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免用 `-- squawk-ignore <rule> <原因>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
+- DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免时在 SQL 前单独写一行中文原因，下一行仅写 `-- squawk-ignore <rule>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
 - 生产迁移前强制快照 + PITR，快照失败中止发布。
+
+### 租户 RLS 与行级数据范围
+
+启用租户 RLS 的业务表按交集判定可见性，必须同时满足「记录属于当前租户」与「行级数据范围放行」。
+
+- 租户边界由 PostgreSQL RLS 强制执行。以非特权应用角色在 `withCurrentTenant`（底层 `DbService.withTenant`）事务中读写，缺少租户上下文时读取零行、写入被拒绝。
+- 列表与聚合在同一租户事务内使用 `resolveDataScope` 与 `toScopeSql` 追加范围条件，并与业务过滤按 AND 组合。单行操作在租户事务内读取后显式检查行可见性，写入涉及多步时在同一事务内完成。
+- 安装部门模块时，部门范围按角色放行匹配部门或本人归属。无部门模块时，超管或显式 `ALL` 角色可见当前租户内所有行，其余范围收窄为本人；裁剪部门后，即使查询提供部门列，历史部门计划也只能按本人归属过滤。旧主体缓存只要仍带部门身份或部门范围，便重新从数据库加载；这项检查同样适用于标记为 `ALL` 或 `SELF_ONLY` 的缓存。
+- `ALL` 只省略应用层范围条件，租户 RLS 仍约束所有查询，包括超管查询。部门分支与本人分支之间的 OR 仍受租户边界约束。
+
+[`tenant-scope.test.ts`](../apps/api/src/shared/tenant-scope.test.ts) 用正式迁移中的 RLS 策略和非特权 PGlite 角色，验证有部门和无部门组合都满足上述交集。
+
+## 工作流投递
+
+导入、导出、Webhook 收单与手工重放在业务事务内写入 `outbox_events`。提交或定时补投时，投递器先在 PostgreSQL 领取意图，再在事务外调用 Hatchet。Worker 每分钟执行 `system.outbox.dispatch`，每批最多 32 行、4 路并发。失败指数退避至最多一小时，领取进程退出后两分钟可接管。已确认的意图保留七天并分批清理。
+
+`subject_id` 关联业务对象。同一工作流的非空 `dedupe_key` 仅在待投递期间唯一，传 `NULL` 时每条意图独立入队。导入、导出与 Webhook 使用各自的任务或事件 ID 作去重键。
+
+同一意图每次投递携带相同的 `outboxEventId`。导入和导出按业务任务主键原子领取，Webhook 处理器按稳定的入库事件 ID 对自己的写入做持久去重。`pnpm logs` 可查看 `outboxPending`、`outboxOldestAgeMs` 和 `outboxLastFailure`。无引擎开发模式保存意图，启用相应工作流后补投。
 
 ## 审计与登录日志边界
 

@@ -10,13 +10,14 @@ import { DbService } from '#infra/db.layer'
 import { HatchetService, defineTaskDescriptor, isRetryableTaskFailure } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
+import { recordWorkflowIntents } from '#infra/outbox'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
 import { buildUtf8BomCsv } from '#shared/csv'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -61,7 +62,7 @@ export const EXPORT_RECONCILE_TASK = 'system.export.reconcile'
 
 export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
   EXPORT_GENERATE_CSV_TASK,
-  z.object({ exportJobId: z.string().min(1) }),
+  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
 )
 export const A2A_EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
   A2A_EXPORT_GENERATE_CSV_TASK,
@@ -118,7 +119,6 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   // 除路由级 export:create 外，强制按目标 jobType 校验对应业务读权限，彻底堵住越权导出
   const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[input.jobType]
   const actor = yield* authorizeAction(requiredReadPerm)
-  const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
@@ -142,17 +142,16 @@ export const createExportJob = Effect.fn('exports.create')(function* (
         resourceId: dto.id,
         afterSnapshot: dto,
       })
-      yield* db.onAfterCommit(
-        hatchet.runNoWait(
-          a2a ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
-          { exportJobId: dto.id },
-          reqCtx?.traceId !== undefined ? { traceId: reqCtx.traceId } : undefined,
-        ),
+      yield* recordWorkflowIntents(
+        db,
+        hatchet,
+        a2a ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
+        [{ subjectId: dto.id, dedupeKey: dto.id, input: { exportJobId: dto.id } }],
       )
       return dto
     })
 
-  // 任务落库与审计同事务提交，派发在提交后执行，失败由定时巡检补投。
+  // 任务、审计与工作流意图同事务提交。
   if (a2aMessageId === undefined) {
     return yield* db.withTransaction(create(false))
   }
@@ -462,7 +461,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
 
 /**
  * 异步导出任务定时巡检兜底（对齐 `webhook.reconcile` 范式）：
- * - 重新派发超过阈值仍处于 `pending` 的任务（弥补 `onAfterCommit` 触发 Hatchet 瞬断丢失）；
+ * - 重新派发超过阈值仍处于 `pending` 的任务（已投递但长期未被执行）；
  * - 将长时间卡死在 `running` 的任务原子置为 `failed`，避免永久卡死。
  */
 export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(function* (options?: {
@@ -480,27 +479,23 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
     nowMs - (options?.runningStuckMs ?? DEFAULT_RUNNING_STUCK_MS),
   )
 
-  const stalePending = yield* findStalePendingExportJobsRepo(pendingStaleBefore, limit)
-  const dispatchResults =
-    stalePending.length > 0
-      ? yield* Effect.forEach(
-          stalePending,
-          (job) =>
-            hatchet
-              .runNoWait(
-                job.source === 'a2a'
-                  ? A2A_EXPORT_GENERATE_CSV_TASK_DESC
-                  : EXPORT_GENERATE_CSV_TASK_DESC,
-                { exportJobId: job.id },
-              )
-              .pipe(
-                Effect.as(true),
-                Effect.catch(() => Effect.succeed(false)),
-              ),
-          { concurrency: 5 },
-        )
-      : []
-  const redispatchedCount = dispatchResults.filter(Boolean).length
+  const stalePending = yield* findStalePendingExportJobsRepo(pendingStaleBefore, limit, [
+    EXPORT_GENERATE_CSV_TASK,
+    A2A_EXPORT_GENERATE_CSV_TASK,
+  ])
+  const db = yield* DbService
+  let redispatchedCount = 0
+  for (const source of ['admin', 'a2a'] as const) {
+    const redispatched = yield* recordWorkflowIntents(
+      db,
+      hatchet,
+      source === 'a2a' ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
+      stalePending
+        .filter((job) => job.source === source)
+        .map((job) => ({ subjectId: job.id, dedupeKey: job.id, input: { exportJobId: job.id } })),
+    )
+    redispatchedCount += redispatched.length
+  }
 
   const failedStuck = yield* failStuckRunningExportJobsRepo(
     runningStuckBefore,

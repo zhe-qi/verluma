@@ -1,9 +1,11 @@
-import { ORPCError } from '@orpc/client'
-import { call, implement } from '@orpc/server'
-import { eq } from 'drizzle-orm'
+import { createORPCClient, ORPCError } from '@orpc/client'
+import { RPCLink } from '@orpc/client/fetch'
+import { call, implement, type RouterClient } from '@orpc/server'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
 import { Redis } from 'ioredis'
+import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
@@ -11,12 +13,13 @@ import { A2A_EXPORT_GENERATE_CSV_TASK, executeExportCsvJob } from '#features/exp
 import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { DbService } from '#infra/db.layer'
 import { parseEnv, type AppEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
-import { createOrpcEffectContextFromBase } from '#shared/orpc'
+import { createOrpcEffectContextFromBase, handlerGen } from '#shared/orpc'
 import { type AppRouterContext } from '#shared/router-context'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -41,6 +44,8 @@ import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
 import { createHttpApp } from './app.ts'
+
+const postgresUrl = process.env['VERLUMA_TEST_POSTGRES_URL'] ?? ''
 
 /**
  * 官方 MCP transport 对 Streamable HTTP 请求以 SSE 帧响应，
@@ -794,6 +799,78 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     }
   })
 
+  it.skipIf(!postgresUrl)(
+    '客户端取消 RPC 后，PostgreSQL 停止慢查询并归还原连接',
+    async () => {
+      const contract = {
+        list: publicProcedure
+          .meta(contractRoute({ method: 'POST', path: '/cancel-probe', summary: '查询取消探针' }))
+          .input(z.object({ slow: z.boolean() }))
+          .output(z.array(z.object({ pid: z.number() }))),
+      }
+      const impl = implement(contract).$context<AppRouterContext>()
+      const pgRuntime = ManagedRuntime.make(DbService.layerPostgres(postgresUrl, { max: 1 }))
+      const monitor = postgres(postgresUrl, { max: 1, connect_timeout: 3 })
+      const controller = new AbortController()
+      try {
+        const db = await pgRuntime.runPromise(DbService)
+        const probe = impl.router({
+          list: impl.list.handler(
+            handlerGen(function* ({ input }) {
+              return yield* db.executeRows<{ pid: number }>(
+                input.slow
+                  ? sql`SELECT pg_backend_pid() AS pid FROM pg_sleep(15)`
+                  : sql`SELECT pg_backend_pid() AS pid`,
+              )
+            }),
+          ),
+        })
+        const { app, close } = await buildTestApp({ extraPublicRouter: { cancelProbe: probe } })
+        try {
+          const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+          const client = createORPCClient<RouterClient<typeof probe>>(
+            new RPCLink({ origin, url: '/api/rpc/public/cancelProbe' }),
+          )
+          const initial = await client.list({ slow: false }, { signal: AbortSignal.timeout(3_000) })
+          const pid = initial[0]?.pid
+          if (pid === undefined) {
+            throw new Error('取消探针未返回 PostgreSQL 会话 PID')
+          }
+
+          // 通过独立连接确认 SQL 已进入执行阶段，再模拟前端放弃旧请求。
+          const activeSleeper = () => monitor`
+          SELECT pid FROM pg_stat_activity
+          WHERE pid = ${pid} AND state = 'active' AND wait_event = 'PgSleep'
+        `
+          const cancellation = client.list({ slow: true }, { signal: controller.signal }).then(
+            () => undefined,
+            (error: unknown) => error,
+          )
+          try {
+            await vi.waitFor(async () => expect(await activeSleeper()).toHaveLength(1), {
+              timeout: 3_000,
+            })
+          } finally {
+            controller.abort()
+          }
+          expect(await cancellation).toMatchObject({ name: 'AbortError' })
+
+          await vi.waitFor(async () => expect(await activeSleeper()).toHaveLength(0), {
+            timeout: 3_000,
+          })
+          await expect(
+            client.list({ slow: false }, { signal: AbortSignal.timeout(3_000) }),
+          ).resolves.toEqual([{ pid }])
+        } finally {
+          await close()
+        }
+      } finally {
+        await Promise.all([pgRuntime.dispose(), monitor.end({ timeout: 1 })])
+      }
+    },
+    25_000,
+  )
+
   it('插件 rpc + mcp：RPC CSRF、RequestLimit 413、CORS exposedHeaders 与官方 MCP 工具', async () => {
     const { app, close } = await buildTestApp({ maxBodySize: 128 })
     try {
@@ -1037,9 +1114,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
               wideEventSink,
             })
             return yield* Effect.promise(() =>
-              stubHatchet.controller.executeRegisteredTask(A2A_EXPORT_GENERATE_CSV_TASK, {
-                exportJobId: task.id,
-              }),
+              stubHatchet.controller.executeRegisteredTask(
+                A2A_EXPORT_GENERATE_CSV_TASK,
+                stubHatchet.controller.enqueued[0]!.input,
+              ),
             )
           }),
         ),

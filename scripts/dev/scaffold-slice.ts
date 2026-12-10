@@ -19,8 +19,11 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
+import { Effect } from 'effect'
+
 import { isPermission } from '../../libs/contract/src/permissions.ts'
 import { validatePlannedSlice } from '../../libs/registry-plugin/src/generate.ts'
+import { runScript, tryAsync, trySync } from '../effect-script.ts'
 
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
@@ -84,23 +87,23 @@ if (!PERMISSION_PATTERN.test(permission)) {
   process.exit(1)
 }
 
-function pascalCase(input) {
+function pascalCase(input: string) {
   return input
     .split('-')
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join('')
 }
 
-function camelCase(input) {
+function camelCase(input: string) {
   const pascal = pascalCase(input)
   return pascal.charAt(0).toLowerCase() + pascal.slice(1)
 }
 
-function upperSnakeCase(input) {
+function upperSnakeCase(input: string) {
   return input.replaceAll('-', '_').toUpperCase()
 }
 
-function quote(text) {
+function quote(text: string) {
   return `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
 }
 
@@ -124,7 +127,7 @@ const routerFileName = join(featureDir, 'router.ts')
 const testFileName = join(featureDir, 'logic.property.test.ts')
 const readmeFileName = join(featureDir, 'README.md')
 
-const generatedFiles = new Map()
+const generatedFiles = new Map<string, string>()
 
 generatedFiles.set(
   schemaFileName,
@@ -448,152 +451,169 @@ ${permissionSource.trimEnd()}
 `,
 )
 
-const existingFiles = [...generatedFiles.keys()].filter((file) => existsSync(file))
-if (existingFiles.length > 0 && !values.force) {
-  console.error('✗ 以下文件已存在，未写入任何内容（使用 --force 覆盖）：')
-  for (const file of existingFiles) {
-    console.error(`  - ${file}`)
-  }
-  process.exit(1)
-}
-
-const layoutViolations = await validatePlannedSlice({
-  rootDir: process.cwd(),
-  name,
-  ...(group !== undefined ? { group } : {}),
-})
-if (layoutViolations.length > 0) {
-  console.error('✗ 切片目录或路由键与现有工作区冲突，未写入任何内容：')
-  for (const violation of layoutViolations) {
-    console.error(`  - ${violation}`)
-  }
-  process.exit(1)
-}
-
-function insertBeforeAnchor(content, anchor, line) {
-  const index = content.indexOf(anchor)
-  if (index < 0) {
-    throw new Error(`找不到锚点：${anchor}`)
-  }
-  return `${content.slice(0, index)}${line}\n${content.slice(index)}`
-}
-
-const wiredFiles = []
-
-function wireFile(file, transform) {
-  const absolute = resolve(file)
-  const original = readFileSync(absolute, 'utf8')
-  const updated = transform(original)
-  if (updated !== original) {
-    wiredFiles.push({ file, absolute, updated })
-  }
-}
-
-if (values.wire && !isPermission(permission) && existsSync(permissionFile)) {
-  try {
-    wireFile(permissionFile, (content) => {
-      if (content.includes(`${quote(permission)}:`)) {
-        return content
+await runScript(
+  Effect.gen(function* () {
+    const existingFiles = [...generatedFiles.keys()].filter((file) => existsSync(file))
+    if (existingFiles.length > 0 && !values.force) {
+      console.error('✗ 以下文件已存在，未写入任何内容（使用 --force 覆盖）：')
+      for (const file of existingFiles) {
+        console.error(`  - ${file}`)
       }
-      return insertBeforeAnchor(
-        content,
-        '} as const satisfies Record<string, ActionMetadata>',
-        permissionEntry,
-      )
-    })
-  } catch (error) {
-    console.error(`✗ 自动接线失败：${error instanceof Error ? error.message : String(error)}`)
-    process.exit(1)
-  }
-}
-
-const cedarSchemaFile = values.wire ? 'libs/authz/cedar.schema.json' : undefined
-
-if (values['dry-run']) {
-  console.log('▸ 切片文件：')
-  for (const file of generatedFiles.keys()) {
-    console.log(`  ${existingFiles.includes(file) ? '~' : '+'} ${file}`)
-  }
-  if (values.wire) {
-    console.log('  ~ libs/contract/src/permissions.gen.ts（自动生成）')
-    console.log('  ~ libs/contract/src/domains.gen.ts（自动生成）')
-    console.log('  ~ apps/api/src/composition/routers.gen.ts（自动生成）')
-    console.log('  ~ apps/api/src/composition/tasks.gen.ts（自动生成）')
-  }
-  if (cedarSchemaFile) {
-    console.log(`  ~ ${cedarSchemaFile}（重新生成）`)
-  }
-  if (wiredFiles.length > 0) {
-    console.log('▸ 将修改：')
-    for (const entry of wiredFiles) {
-      console.log(`  ~ ${entry.file}`)
+      return 1
     }
-  }
-  console.log('✓ dry-run：未写入任何文件。')
-  process.exit(0)
-}
 
-for (const [file, content] of generatedFiles) {
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, content, 'utf8')
-}
-for (const entry of wiredFiles) {
-  writeFileSync(entry.absolute, entry.updated, 'utf8')
-}
-
-console.log(`✓ 已生成 ${generatedFiles.size} 个切片文件：`)
-for (const file of generatedFiles.keys()) {
-  console.log(`  + ${file}`)
-}
-if (wiredFiles.length > 0) {
-  console.log(`✓ 已自动接线 ${wiredFiles.length} 个文件：`)
-  for (const entry of wiredFiles) {
-    console.log(`  ~ ${entry.file}`)
-  }
-}
-
-const formatTargets = [...generatedFiles.keys(), ...wiredFiles.map((entry) => entry.file)]
-
-if (values.wire) {
-  const registryResult = spawnSync(process.execPath, ['libs/registry-plugin/src/cli.ts'], {
-    cwd: process.cwd(),
-    stdio: 'inherit',
-  })
-  if (registryResult.status !== 0) {
-    console.error('! 同步契约/路由/任务注册表失败，请手动运行 `pnpm gen`。')
-    process.exitCode = 1
-  }
-}
-
-if (cedarSchemaFile) {
-  // 新增权限点后必须同步 cedar.schema.json，否则 authz 零漂移测试会立即失败。
-  const cedarResult = spawnSync(process.execPath, ['libs/authz/src/validate.ts', '--write'], {
-    cwd: process.cwd(),
-    stdio: 'inherit',
-  })
-  if (cedarResult.status !== 0) {
-    console.error(
-      '! 同步 cedar.schema.json 失败，请手动运行 `pnpm --filter @verluma/authz authz:sync`。',
+    const layoutViolations = yield* tryAsync(() =>
+      validatePlannedSlice({
+        rootDir: process.cwd(),
+        name,
+        ...(group !== undefined ? { group } : {}),
+      }),
     )
-    process.exitCode = 1
-  }
-  // 同步写出的是标准 2 空格 JSON，需交给 oxfmt 收敛为仓库既有格式（短数组内联）。
-  formatTargets.push(cedarSchemaFile)
-}
+    if (layoutViolations.length > 0) {
+      console.error('✗ 切片目录或路由键与现有工作区冲突，未写入任何内容：')
+      for (const violation of layoutViolations) {
+        console.error(`  - ${violation}`)
+      }
+      return 1
+    }
 
-const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
-const formatResult = spawnSync(
-  process.execPath,
-  [vp, 'fmt', '-c', '.oxfmtrc.json', '--write', ...formatTargets],
-  { cwd: process.cwd(), stdio: 'inherit' },
+    function insertBeforeAnchor(content: string, anchor: string, line: string) {
+      const index = content.indexOf(anchor)
+      if (index < 0) {
+        throw new Error(`找不到锚点：${anchor}`)
+      }
+      return `${content.slice(0, index)}${line}\n${content.slice(index)}`
+    }
+
+    const wiredFiles: { file: string; absolute: string; updated: string }[] = []
+
+    function wireFile(file: string, transform: (content: string) => string) {
+      const absolute = resolve(file)
+      const original = readFileSync(absolute, 'utf8')
+      const updated = transform(original)
+      if (updated !== original) {
+        wiredFiles.push({ file, absolute, updated })
+      }
+    }
+
+    if (values.wire && !isPermission(permission) && existsSync(permissionFile)) {
+      const result = yield* Effect.result(
+        trySync(() =>
+          wireFile(permissionFile, (content) => {
+            if (content.includes(`${quote(permission)}:`)) {
+              return content
+            }
+            return insertBeforeAnchor(
+              content,
+              '} as const satisfies Record<string, ActionMetadata>',
+              permissionEntry,
+            )
+          }),
+        ),
+      )
+      if (result._tag === 'Failure') {
+        const error = result.failure
+        console.error(`✗ 自动接线失败：${error instanceof Error ? error.message : String(error)}`)
+        return 1
+      }
+    }
+
+    const cedarSchemaFile = values.wire ? 'libs/authz/cedar.schema.json' : undefined
+
+    if (values['dry-run']) {
+      console.log('▸ 切片文件：')
+      for (const file of generatedFiles.keys()) {
+        console.log(`  ${existingFiles.includes(file) ? '~' : '+'} ${file}`)
+      }
+      if (values.wire) {
+        console.log('  ~ libs/contract/src/permissions.gen.ts（自动生成）')
+        console.log('  ~ libs/contract/src/domains.gen.ts（自动生成）')
+        console.log('  ~ apps/api/src/composition/routers.gen.ts（自动生成）')
+        console.log('  ~ apps/api/src/composition/tasks.gen.ts（自动生成）')
+      }
+      if (cedarSchemaFile) {
+        console.log(`  ~ ${cedarSchemaFile}（重新生成）`)
+      }
+      if (wiredFiles.length > 0) {
+        console.log('▸ 将修改：')
+        for (const entry of wiredFiles) {
+          console.log(`  ~ ${entry.file}`)
+        }
+      }
+      console.log('✓ dry-run：未写入任何文件。')
+      return 0
+    }
+
+    yield* trySync(() => {
+      for (const [file, content] of generatedFiles) {
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, content, 'utf8')
+      }
+      for (const entry of wiredFiles) {
+        writeFileSync(entry.absolute, entry.updated, 'utf8')
+      }
+    })
+
+    console.log(`✓ 已生成 ${generatedFiles.size} 个切片文件：`)
+    for (const file of generatedFiles.keys()) {
+      console.log(`  + ${file}`)
+    }
+    if (wiredFiles.length > 0) {
+      console.log(`✓ 已自动接线 ${wiredFiles.length} 个文件：`)
+      for (const entry of wiredFiles) {
+        console.log(`  ~ ${entry.file}`)
+      }
+    }
+
+    const formatTargets = [...generatedFiles.keys(), ...wiredFiles.map((entry) => entry.file)]
+
+    if (values.wire) {
+      const registryResult = yield* Effect.sync(() =>
+        spawnSync(process.execPath, ['libs/registry-plugin/src/cli.ts'], {
+          cwd: process.cwd(),
+          stdio: 'inherit',
+        }),
+      )
+      if (registryResult.status !== 0) {
+        console.error('! 同步契约/路由/任务注册表失败，请手动运行 `pnpm gen`。')
+        process.exitCode = 1
+      }
+    }
+
+    if (cedarSchemaFile) {
+      // 新增权限点后必须同步 cedar.schema.json，否则 authz 零漂移测试会立即失败。
+      const cedarResult = yield* Effect.sync(() =>
+        spawnSync(process.execPath, ['libs/authz/src/validate.ts', '--write'], {
+          cwd: process.cwd(),
+          stdio: 'inherit',
+        }),
+      )
+      if (cedarResult.status !== 0) {
+        console.error(
+          '! 同步 cedar.schema.json 失败，请手动运行 `pnpm --filter @verluma/authz authz:sync`。',
+        )
+        process.exitCode = 1
+      }
+      // 同步写出的是标准 2 空格 JSON，需交给 oxfmt 收敛为仓库既有格式（短数组内联）。
+      formatTargets.push(cedarSchemaFile)
+    }
+
+    const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
+    const formatResult = yield* Effect.sync(() =>
+      spawnSync(process.execPath, [vp, 'fmt', '-c', '.oxfmtrc.json', '--write', ...formatTargets], {
+        cwd: process.cwd(),
+        stdio: 'inherit',
+      }),
+    )
+    if (formatResult.status !== 0) {
+      console.error('! oxfmt 格式化失败，请手动运行 `pnpm format`。')
+      process.exitCode = 1
+    }
+
+    console.log('')
+    console.log('下一步：')
+    console.log(`  1. 按真实业务修改 ${name} 的 schema.ts / logic.ts 与 README 清单`)
+    console.log('  2. pnpm typecheck && pnpm test && pnpm lint')
+    console.log('  3. 需要持久化时按生成 README 从 params / roles / users 黄金切片扩展')
+  }),
 )
-if (formatResult.status !== 0) {
-  console.error('! oxfmt 格式化失败，请手动运行 `pnpm format`。')
-  process.exitCode = 1
-}
-
-console.log('')
-console.log('下一步：')
-console.log(`  1. 按真实业务修改 ${name} 的 schema.ts / logic.ts 与 README 清单`)
-console.log('  2. pnpm typecheck && pnpm test && pnpm lint')
-console.log('  3. 需要持久化时按生成 README 从 params / roles / users 黄金切片扩展')

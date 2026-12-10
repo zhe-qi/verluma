@@ -7,7 +7,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub, hatchetLayerStub } from '#testing/stubs/index'
-import { idempotencyKeys, webhookEvents } from '@verluma/db/schema'
+import { idempotencyKeys, outboxEvents, webhookEvents } from '@verluma/db/schema'
 
 import { DbService } from './db.layer.ts'
 import {
@@ -349,7 +349,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
               merchantAccount: 'm',
               eventId: 'old',
               payload: {},
-              receivedAt: now,
+              receivedAt: now.subtract({ hours: 31 * 24 }),
               status: 'processing',
               attempts: 5,
             },
@@ -382,7 +382,14 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       assert.strictEqual((yield* webhook.reconcileStaleEvents({ maxAttempts: 20 })).requeued, 0)
       assert.isEmpty(hatchet.controller.enqueued)
 
-      const replay = yield* webhook.replayEvent(first!.id)
+      const replay = yield* webhook.replayEvent(first!.id.toUpperCase())
+      const intents = yield* db.use((d) =>
+        d
+          .select({ key: outboxEvents.dedupeKey })
+          .from(outboxEvents)
+          .where(eq(outboxEvents.subjectId, first!.id)),
+      )
+      assert.deepEqual(intents, [{ key: first!.id }])
       assert.strictEqual(replay.previousStatus, 'failed')
       assert.strictEqual(replay.status, 'failed')
       const blocked = yield* Effect.exit(webhook.replayEvent(first!.id))
@@ -392,6 +399,8 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         assert.fail('并发或重复重放应被租约拒绝')
       }
       assert.strictEqual(hatchet.controller.enqueued.length, 1)
+      // 已接单但未消费时，即使保留期与派发租约均已到期，仍须保留原始载荷。
+      assert.strictEqual(yield* cleanupExpiredWebhookEvents(now.add({ hours: 1 }), 10), 0)
       assert.deepStrictEqual(
         yield* webhook.processEvent(first!.id, { reservedAt: replay.replayedAt, attempts: 5 }),
         { outcome: 'processed' },

@@ -5,6 +5,7 @@ import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { type ModuleManifest } from '#shared/module-manifest'
+import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
 import { setUserDepartment, loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
@@ -460,13 +461,20 @@ export const findImportResourceRepo = Effect.fnUntraced(function* (resourceId: s
 export const findStalePendingImportJobsRepo = Effect.fnUntraced(function* (
   staleBefore: Temporal.Instant,
   limit: number,
+  taskNames: readonly string[],
 ) {
   const db = yield* DbService
   return yield* db.use((d) =>
     d
       .select({ id: importJobs.id })
       .from(importJobs)
-      .where(and(eq(importJobs.status, 'pending'), lt(importJobs.updatedAt, staleBefore)))
+      .where(
+        and(
+          eq(importJobs.status, 'pending'),
+          lt(importJobs.updatedAt, staleBefore),
+          noPendingWorkflowIntent(importJobs.id, taskNames),
+        ),
+      )
       .orderBy(asc(importJobs.updatedAt))
       .limit(limit),
   )

@@ -53,6 +53,7 @@ export interface EffectTaskDefinition<
   E = unknown,
   R = never,
 > extends EffectTaskDescriptor<TInput> {
+  readonly outbox?: boolean
   readonly description?: string
   readonly retries?: number
   readonly executionTimeout?: Duration
@@ -69,6 +70,7 @@ export interface RegisteredEffectTask<
   R = never,
   TInput extends JsonObject = JsonObject,
 > extends EffectTaskDescriptor<TInput> {
+  readonly outbox?: boolean
   readonly description?: string
   readonly retries: number
   readonly executionTimeout: Duration
@@ -95,6 +97,7 @@ export function defineEffectTask<
     name: spec.name,
     inputSchema: spec.inputSchema,
     ...compactDefined({
+      outbox: spec.outbox,
       description: spec.description,
       onCrons: spec.onCrons,
       concurrency: spec.concurrency,
@@ -108,6 +111,10 @@ export function defineEffectTask<
           return yield* appError('VALIDATION_ERROR', undefined, {
             why: `Hatchet 任务 ${spec.name} 输入载荷校验失败：${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
           })
+        }
+        if (spec.outbox && parsed.data['outboxEventId'] !== undefined) {
+          const wide = yield* CurrentWideEvent
+          wide?.addField('outboxEventId', parsed.data['outboxEventId'])
         }
         return yield* spec.run(parsed.data, ctx)
       }),
@@ -367,6 +374,8 @@ const emitWorkerLoopError = (
   }).pipe(Effect.ignore)
 
 export interface HatchetServiceShape {
+  /** 当前引擎能接收需可靠投递的任务。 */
+  readonly outboxDeliveryEnabled: boolean
   /** 强类型异步派发任务（通过 `EffectTaskDescriptor` 在编译期锁定任务名与载荷结构） */
   readonly runNoWait: <TInput extends JsonObject>(
     task: EffectTaskDescriptor<TInput>,
@@ -433,6 +442,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
           : createHatchetLiveClient(params.token)
 
         return HatchetService.of({
+          outboxDeliveryEnabled: true,
           runNoWait: (task, input, options) =>
             Effect.tryPromise({
               try: async () => {

@@ -12,11 +12,20 @@
 
 ```bash
 pnpm test                                              # 全量单测；pnpm test <路径> 零匹配即失败
+pnpm test:scope core                                   # 模板仓的核心单测
+pnpm test:scope ai                                     # AI 模块及相关集成用例
+pnpm test:scope notices departments --plan              # 预览两组实际选中的测试文件
 pnpm --filter @verluma/admin test:browser:install      # 首次安装 Chromium
 pnpm --filter @verluma/admin test:browser              # 组件与截图测试（无需起服务）
 pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更新当前平台基线
 pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 ```
+
+`pnpm check` 通过 `vp run` 执行任务图。管理台类型检查、类型感知 lint 和 Knip 等待 Paraglide 消息生成，全量单测等待静态检查通过。用 `pnpm exec vp run --dry-run --json check` 查看依赖和缓存状态，用 `pnpm exec vp run --no-cache check` 强制重新执行。有外部测试服务配置时，全量单测始终实际执行。
+
+模板仓的 PR 按文件归属选择 Vitest 用例。core 和业务模块各跑自己的测试，同时改动多个范围时，合并文件清单后只执行一次。整文件依赖其他模块的测试可以使用这些模块的夹具。主分支推送、发布标签和手动触发的主 CI 保留全量单测。
+
+模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。裁剪部门的场景还在真实派生工程中运行用户与角色服务、主体缓存范围和历史计划 SQL 投影测试，覆盖仅本人可见及部门授权被拒绝的路径。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。
 
 - 异步流程评审/测试：明确故障前已提交状态、重试可见结果与幂等边界；用队列替身时标明覆盖阶段。
 - 安全负例与状态漂移：认证/鉴权拒绝用例须同时断言精确 4xx 状态码、错误码与持久态副作用（会话数、失败计数、待验证凭证），禁止 `>= 400` 宽泛断言；权限/脱敏回归须测“先存量写入 → 再撤权/停用角色/软删部门/收紧脱敏 → 重读业务与审计接口”。
@@ -43,10 +52,10 @@ pnpm mutation -- --dry-run
 pnpm mutation:all
 ```
 
-- 目标配置：`stryker.config.mjs`（`apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts`、`libs/contract/src/core/**/*.ts`）；增量筛选正则在 `scripts/codegen/mutation.mjs` 的 `MUTABLE_PATTERNS`，新增目标两处同步改。
+- 目标配置：`stryker.config.mjs`（`apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts`、`libs/contract/src/core/**/*.ts`）；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标两处同步改。
 - **TS 7 绕过勿删**：`stryker.config.mjs` 将 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json` 以跳过 TS 7 移除的 `parseConfigFileTextToJson`。
 - 报告：`reports/mutation.json`（机读）/ `reports/mutation.html` / `reports/stryker-incremental.json`。优先消灭 **Survived**；等价变异在测试或 `logic.ts` 局部说明，禁全局关规则。
 
 ## 本地导出 Smoke（完整预设）
 
-`pnpm run setup --workflows` 并启动 API + Worker，设 `SMOKE_ADMIN_PASSWORD`（可选 `SMOKE_ADMIN_USERNAME`，默认 `admin`），运行 `node --env-file=.env scripts/dev/smoke-export.mjs` 验证导出终态、资源 ID、UTF-8 BOM 与 CSV 表头。
+`pnpm run setup --workflows` 并启动 API + Worker，设 `SMOKE_ADMIN_PASSWORD`（可选 `SMOKE_ADMIN_USERNAME`，默认 `admin`），运行 `node --env-file=.env scripts/dev/smoke-export.ts` 验证导出终态、资源 ID、UTF-8 BOM 与 CSV 表头。

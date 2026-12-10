@@ -69,16 +69,15 @@ describe('ops logic（缓存清理白名单）', () => {
   })
 
   it('拒绝权限缓存命名空间与未知前缀', () => {
-    const authzPrefix: string = 'authz:'
-    const authz = resolvePurgeTarget(
-      purgeInput({ prefix: authzPrefix as PurgeCacheByPrefixInput['prefix'] }),
-    )
-    expect(authz.kind).toBe('invalid_target')
-
-    const unknown = resolvePurgeTarget(
-      purgeInput({ prefix: unknownPrefix as PurgeCacheByPrefixInput['prefix'] }),
-    )
-    expect(unknown.kind).toBe('invalid_target')
+    for (const prefix of ['authz:', unknownPrefix]) {
+      for (const maxKeys of [100, 1_000]) {
+        const decision = resolvePurgeTarget({
+          prefix: prefix as PurgeCacheByPrefixInput['prefix'],
+          maxKeys,
+        })
+        expect(decision.kind).toBe('invalid_target')
+      }
+    }
   })
 
   it('精确单键必须落在所选前缀之下且不等于前缀本身', () => {

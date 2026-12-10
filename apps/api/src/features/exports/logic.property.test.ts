@@ -6,14 +6,12 @@ import {
   EXPORT_JOB_STATUSES,
   EXPORT_JOB_TYPES,
   PARAM_VALUE_TYPES,
-  type ExportJobStatus,
   type ExportJobType,
 } from '@verluma/contract'
 
 import {
   buildUtf8BomCsv,
   evaluateExportJobDownload,
-  exportJobSourcesFor,
   formatExportDataset,
   parseExportFilters,
   toExportJob,
@@ -26,13 +24,6 @@ const decodeCsv = (bytes: Uint8Array): string =>
 const JOB_TYPES = EXPORT_JOB_TYPES
 const JOB_STATUSES = EXPORT_JOB_STATUSES
 const JOB_FORMATS = EXPORT_FILE_FORMATS
-
-const JOB_TRANSITIONS: Record<ExportJobStatus, readonly ExportJobStatus[]> = {
-  pending: ['running'],
-  running: ['pending', 'succeeded', 'failed'],
-  succeeded: [],
-  failed: [],
-}
 
 const ALLOWED_FILTER_KEYS: Record<ExportJobType, readonly string[]> = {
   dicts: ['status', 'keyword'],
@@ -181,18 +172,6 @@ describe('exports logic（property-based）', () => {
           decodeCsv(buildUtf8BomCsv(['h'], [[`'${cell}`]])),
         )
       }),
-    )
-  })
-
-  it('exportJobSourcesFor 与跃迁真值表互为逆关系', () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...JOB_STATUSES),
-        fc.constantFrom(...JOB_STATUSES),
-        (from, to) => {
-          expect(exportJobSourcesFor(to).includes(from)).toBe(JOB_TRANSITIONS[from].includes(to))
-        },
-      ),
     )
   })
 

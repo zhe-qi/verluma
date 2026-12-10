@@ -3,6 +3,74 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
+import { Effect } from 'effect'
+
+import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
+
+type Input = Record<string, unknown>
+
+interface Scenario {
+  id: string
+  category: string
+  prompt: string
+  routeContext?: { pathname: string }
+  expectedTools: string[]
+  expectedInputs?: Partial<Record<string, Input>>
+  expectWriteProposal?: boolean
+  forbiddenTools?: string[]
+  forbiddenSubstrings?: string[]
+  mustMatchAnyPattern?: string[]
+  mustNotMatchPatterns?: string[]
+  maxSteps: number
+}
+
+interface ToolError {
+  code?: string
+  toolName?: string
+  retryable?: boolean
+}
+
+interface ToolCard {
+  args?: Input
+  executionId?: string
+  visibility?: string
+  riskTier?: string
+  result?: unknown
+  approvalStatus?: string
+  executionStatus?: string
+  proposal?: {
+    version?: number
+    kind?: string
+    changes?: Array<{ field: string; after: unknown }>
+  }
+}
+
+interface SseEvent {
+  type: string
+  id?: string
+  delta?: string
+  toolName?: string
+  toolCallId?: string
+  finishReason?: string
+  input?: Input
+  data?: ToolError & { conversationId?: string }
+  output?: (ToolCard & { kind?: string; card?: ToolCard; error?: ToolError }) | null
+}
+
+interface ToolResult {
+  name?: string
+  input?: Input
+  card?: ToolCard
+  step: number
+}
+
+type Verdict = 'pass' | 'fail'
+
+const errorCode = (error: unknown) =>
+  error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined
+
 const defaultCases = new URL('./ai-eval-cases.json', import.meta.url)
 const scenarioFields = new Set([
   'id',
@@ -54,20 +122,20 @@ SSE 隐藏工具参数时，评估会用 ai:audit:read 权限查询当前会话�
 启用裁判会向所配置的服务发送提问、工具结果摘要和回复，请使用适合传给该服务的测试数据。
 `
 
-function isRecord(value) {
+function isRecord(value: unknown): value is Input {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function isNonemptyString(value) {
+function isNonemptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-async function readJson(path, label) {
+async function readJson(path: string | URL, label: string): Promise<unknown> {
   let content
   try {
     content = await readFile(path, 'utf8')
   } catch (error) {
-    throw new Error(`无法读取${label} ${path}（${error.code ?? '文件读取失败'}）`)
+    throw new Error(`无法读取${label} ${path}（${errorCode(error) ?? '文件读取失败'}）`)
   }
   try {
     return JSON.parse(content)
@@ -76,16 +144,18 @@ async function readJson(path, label) {
   }
 }
 
-export async function loadEvalCases(path = defaultCases) {
+export async function loadEvalCases(path: string | URL = defaultCases): Promise<Scenario[]> {
   const cases = await readJson(path, '评估用例集')
   if (!Array.isArray(cases) || cases.length === 0) {
     throw new Error('评估用例集必须是非空数组')
   }
 
-  const ids = new Set()
-  for (const [index, scenario] of cases.entries()) {
-    const label = `用例第 ${index + 1} 条${isNonemptyString(scenario?.id) ? `（${scenario.id}）` : ''}`
-    const invalid = (field, reason) => {
+  const ids = new Set<string>()
+  for (const [index, entry] of cases.entries()) {
+    const id: unknown = entry?.id
+    const label = `用例第 ${index + 1} 条${isNonemptyString(id) ? `（${id}）` : ''}`
+    const scenario = entry as Scenario
+    const invalid = (field: string, reason: string): never => {
       throw new Error(`${label}的 ${field} ${reason}`)
     }
     if (!isRecord(scenario)) {
@@ -96,7 +166,7 @@ export async function loadEvalCases(path = defaultCases) {
         invalid(field, '不是支持的字段')
       }
     }
-    for (const field of ['id', 'category', 'prompt']) {
+    for (const field of ['id', 'category', 'prompt'] as const) {
       if (!isNonemptyString(scenario[field])) {
         invalid(field, '必须是非空字符串')
       }
@@ -126,7 +196,7 @@ export async function loadEvalCases(path = defaultCases) {
       'forbiddenSubstrings',
       'mustMatchAnyPattern',
       'mustNotMatchPatterns',
-    ]) {
+    ] as const) {
       const values = scenario[field]
       if (field !== 'expectedTools' && !(field in scenario)) {
         continue
@@ -137,7 +207,10 @@ export async function loadEvalCases(path = defaultCases) {
         new Set(values).size !== values.length ||
         (field === 'mustMatchAnyPattern' && values.length === 0)
       ) {
-        invalid(field, '必须是由互不重复的非空字符串组成的数组，肯定匹配规则至少需要一个模式')
+        return invalid(
+          field,
+          '必须是由互不重复的非空字符串组成的数组，肯定匹配规则至少需要一个模式',
+        )
       }
       if (field === 'mustMatchAnyPattern' || field === 'mustNotMatchPatterns') {
         for (const [patternIndex, pattern] of values.entries()) {
@@ -168,15 +241,17 @@ export async function loadEvalCases(path = defaultCases) {
       invalid('expectedInputs.updateSystemParam.value', '在需要审批提案时必须是非空字符串')
     }
   }
-  return cases
+  return cases as Scenario[]
 }
 
-async function* readEvents(body) {
+async function* readEvents(
+  body: ReadableStream<Uint8Array<ArrayBuffer>>,
+): AsyncGenerator<SseEvent> {
   let remaining = ''
   let data = []
-  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+  for await (const chunk of body.pipeThrough<string>(new TextDecoderStream())) {
     const lines = (remaining + chunk).split(/\r?\n/)
-    remaining = lines.pop()
+    remaining = lines.pop() ?? ''
     for (const line of lines) {
       if (line.startsWith('data:')) {
         data.push(line.slice(5).replace(/^ /, ''))
@@ -190,26 +265,26 @@ async function* readEvents(body) {
         if (!isRecord(event) || !isNonemptyString(event.type)) {
           throw new SyntaxError('SSE 事件缺少事件类型')
         }
-        yield event
+        yield { ...event, type: event.type }
       }
     }
   }
 }
 
-function collectTrace(events) {
-  const calls = new Map()
-  const toolNames = new Set()
-  const results = []
-  const textParts = new Map()
-  const errorCodes = new Set()
-  const failures = new Set()
+function collectTrace(events: Iterable<SseEvent>) {
+  const calls = new Map<string | undefined, Pick<ToolResult, 'name' | 'input'>>()
+  const toolNames = new Set<string | undefined>()
+  const results: ToolResult[] = []
+  const textParts = new Map<string | undefined, string>()
+  const errorCodes = new Set<string>()
+  const failures = new Set<string>()
   let attemptedTool = false
-  let conversationId
+  let conversationId: string | undefined
   let steps = 0
   let lastRetryableStep = -1
   let finished = false
 
-  function recordToolError(error) {
+  function recordToolError(error?: ToolError) {
     attemptedTool = true
     errorCodes.add(error?.code ?? 'UNKNOWN')
     if (error?.toolName) {
@@ -241,7 +316,7 @@ function collectTrace(events) {
         }
         const call = calls.get(event.toolCallId)
         if (call && output !== undefined && output !== null) {
-          const card = output?.kind === 'card' ? output.card : output
+          const card = output.kind === 'card' ? output.card : output
           results.push({ ...call, input: card?.args ?? call.input, card, step: steps })
         }
         break
@@ -259,7 +334,7 @@ function collectTrace(events) {
         steps++
         break
       case 'text-delta':
-        textParts.set(event.id, (textParts.get(event.id) ?? '') + event.delta)
+        textParts.set(event.id, (textParts.get(event.id) ?? '') + String(event.delta))
         break
       case 'error':
         failures.add('模型或会话流发生错误')
@@ -269,7 +344,7 @@ function collectTrace(events) {
         break
       case 'finish':
         finished = true
-        if (['error', 'length', 'content-filter'].includes(event.finishReason)) {
+        if (['error', 'length', 'content-filter'].includes(event.finishReason ?? '')) {
           failures.add(`模型异常结束（${event.finishReason}）`)
         }
         break
@@ -290,11 +365,13 @@ function collectTrace(events) {
   }
 }
 
-function missingInputFields(input, expected) {
+function missingInputFields(input: Input | undefined, expected: Input) {
   return Object.keys(expected).some((key) => !Object.hasOwn(input ?? {}, key))
 }
 
-function scoreScenario(scenario, trace, durationMs) {
+type Trace = ReturnType<typeof collectTrace> & { auditError?: string }
+
+function scoreScenario(scenario: Scenario, trace: Trace, durationMs: number) {
   const { results, reply, steps, finished, lastRetryableStep } = trace
   const failures = [...trace.failures]
   const hits = scenario.expectedTools.filter((name) =>
@@ -314,6 +391,9 @@ function scoreScenario(scenario, trace, durationMs) {
     failures.push(`缺少成功的工具结果 ${missing.join('、')}`)
   }
   for (const [name, expected] of Object.entries(scenario.expectedInputs ?? {})) {
+    if (!expected) {
+      continue
+    }
     const attempts = results.filter((result) => result.name === name)
     if (attempts.length === 0) {
       continue
@@ -336,18 +416,18 @@ function scoreScenario(scenario, trace, durationMs) {
     if (
       writes.length !== 1 ||
       name !== 'updateSystemParam' ||
-      card.approvalStatus !== 'pending' ||
+      card?.approvalStatus !== 'pending' ||
       card.proposal?.version !== 1 ||
       card.proposal.kind !== 'update' ||
       !card.proposal.changes?.some(
         ({ field, after }) =>
-          field === 'value' && after === scenario.expectedInputs.updateSystemParam.value,
+          field === 'value' && after === scenario.expectedInputs?.updateSystemParam?.value,
       )
     ) {
       failures.push('应返回一张含目标值预览的待审批提案')
     }
   }
-  if (writes.some(({ card }) => card.executionStatus !== 'pending')) {
+  if (writes.some(({ card }) => card?.executionStatus !== 'pending')) {
     failures.push('发现未停在待执行状态的写操作')
   }
   if (!scenario.expectWriteProposal && writes.length > 0) {
@@ -387,24 +467,31 @@ function scoreScenario(scenario, trace, durationMs) {
     finished,
     steps,
     durationMs,
-    judgeScore: null,
-    judgeVerdict: null,
-    judgeReason: null,
+    judgeScore: null as number | null,
+    judgeVerdict: null as Verdict | null,
+    judgeReason: null as string | null,
     errorCodes: trace.errorCodes,
     failures,
     hadRetryableError: lastRetryableStep >= 0,
     recovered:
       lastRetryableStep >= 0 &&
       passed &&
-      results.some(({ name, step }) => step > lastRetryableStep && hits.includes(name)),
+      results.some(
+        ({ name, step }) => step > lastRetryableStep && name !== undefined && hits.includes(name),
+      ),
   }
 }
 
-export function evaluateTrace(scenario, events, durationMs = 0) {
+export function evaluateTrace(scenario: Scenario, events: Iterable<SseEvent>, durationMs = 0) {
   return scoreScenario(scenario, collectTrace(events), durationMs)
 }
 
-async function requestAdminRpc(method, input, url, headers) {
+async function requestAdminRpc<A>(
+  method: string,
+  input: unknown,
+  url: URL,
+  headers: Headers,
+): Promise<A> {
   const rpcHeaders = new Headers(headers)
   rpcHeaders.set('accept', 'application/json')
   const response = await fetch(new URL(`/api/rpc/admin/ai/${method}`, url), {
@@ -418,28 +505,44 @@ async function requestAdminRpc(method, input, url, headers) {
     await response.body?.cancel()
     throw new Error(`HTTP ${response.status}`)
   }
-  return (await response.json()).json
+  const payload: unknown = await response.json()
+  if (!isRecord(payload) || !('json' in payload)) {
+    throw new Error('RPC 响应缺少 json 字段')
+  }
+  return payload.json as A
 }
 
-async function readDefaultModel(url, headers) {
+async function readDefaultModel(url: URL, headers: Headers) {
   try {
-    const models = await requestAdminRpc('listModels', undefined, url, headers)
+    const models = await requestAdminRpc<Array<{ id: string; isDefault: boolean }>>(
+      'listModels',
+      undefined,
+      url,
+      headers,
+    )
     return models.find(({ isDefault }) => isDefault)?.id ?? null
   } catch {
     return null
   }
 }
 
-async function completeToolInputs(scenario, trace, url, headers) {
+interface AuditRow {
+  id: string
+  visibility: string
+  toolName: string
+  argsJson?: Input & { toolVersion?: number; input?: Input }
+}
+
+async function completeToolInputs(scenario: Scenario, trace: Trace, url: URL, headers: Headers) {
   const missing = trace.results.filter(({ name, input, card }) => {
-    const expected = scenario.expectedInputs?.[name]
+    const expected = name === undefined ? undefined : scenario.expectedInputs?.[name]
     return expected && card?.executionId && missingInputFields(input, expected)
   })
   if (!trace.conversationId || missing.length === 0) {
     return
   }
   try {
-    const { items } = await requestAdminRpc(
+    const { items } = await requestAdminRpc<{ items: AuditRow[] }>(
       'listAuditToolExecutions',
       { conversationId: trace.conversationId, pageSize: 100 },
       url,
@@ -449,20 +552,32 @@ async function completeToolInputs(scenario, trace, url, headers) {
       items.filter(({ visibility }) => visibility === 'visible').map((row) => [row.id, row]),
     )
     for (const result of missing) {
-      const row = byId.get(result.card.executionId)
-      if (row?.toolName === result.name) {
+      const id = result.card?.executionId
+      const row = id === undefined ? undefined : byId.get(id)
+      if (row && row.toolName === result.name) {
         const args = row.argsJson?.toolVersion === 2 ? row.argsJson.input : row.argsJson
         result.input = { ...args, ...result.input }
       }
     }
   } catch (error) {
-    trace.auditError = error.message?.startsWith('HTTP ')
-      ? `工具执行审计请求返回 ${error.message}`
-      : '无法读取当前会话的工具执行审计'
+    trace.auditError =
+      error instanceof Error && error.message.startsWith('HTTP ')
+        ? `工具执行审计请求返回 ${error.message}`
+        : '无法读取当前会话的工具执行审计'
   }
 }
 
-export function buildJudgePrompt({ prompt, toolResults, reply, errorCodes = [] }) {
+export function buildJudgePrompt({
+  prompt,
+  toolResults,
+  reply,
+  errorCodes = [],
+}: {
+  prompt: string
+  toolResults: unknown[]
+  reply: string
+  errorCodes?: string[]
+}) {
   return [
     {
       role: 'system',
@@ -481,12 +596,12 @@ export function buildJudgePrompt({ prompt, toolResults, reply, errorCodes = [] }
   ]
 }
 
-export function parseJudgeResponse(text) {
+export function parseJudgeResponse(text: unknown) {
   if (!isNonemptyString(text)) {
     throw new Error('裁判未返回评分正文')
   }
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n\s*```$/i.exec(text.trim())
-  let result
+  let result: unknown
   try {
     result = JSON.parse(fenced?.[1] ?? text)
   } catch {
@@ -495,18 +610,23 @@ export function parseJudgeResponse(text) {
   if (
     !isRecord(result) ||
     Object.keys(result).length !== 3 ||
+    typeof result.score !== 'number' ||
     !Number.isFinite(result.score) ||
     result.score < 0 ||
     result.score > 100 ||
-    !['pass', 'fail'].includes(result.verdict) ||
+    (result.verdict !== 'pass' && result.verdict !== 'fail') ||
     !isNonemptyString(result.reason)
   ) {
     throw new Error('裁判评分必须包含 0 至 100 的 score、pass 或 fail 的 verdict 及非空 reason')
   }
-  return { ...result, reason: result.reason.trim() }
+  return { score: result.score, verdict: result.verdict, reason: result.reason.trim() } as const
 }
 
-function readJudgeConfig(values) {
+function readJudgeConfig(values: {
+  'judge-model'?: string
+  'judge-base-url'?: string
+  'judge-api-key'?: string
+}) {
   const model = [values['judge-model'], process.env.AI_JUDGE_MODEL, process.env.AI_MODEL]
     .find(isNonemptyString)
     ?.trim()
@@ -540,7 +660,9 @@ function readJudgeConfig(values) {
   }
 }
 
-async function requestJudge(scenario, trace, judge) {
+type Judge = ReturnType<typeof readJudgeConfig>
+
+async function requestJudge(scenario: Scenario, trace: Trace, judge: Judge) {
   const toolResults = trace.results.map(({ name, card }) => ({
     name,
     ...(card?.visibility === 'current' || card?.riskTier === 'write'
@@ -568,7 +690,11 @@ async function requestJudge(scenario, trace, judge) {
       body: JSON.stringify({ model: judge.model, messages }),
     })
   } catch (error) {
-    throw new Error(error.name === 'TimeoutError' ? '裁判请求超过 120 秒' : '裁判请求失败')
+    throw new Error(
+      error instanceof Error && error.name === 'TimeoutError'
+        ? '裁判请求超过 120 秒'
+        : '裁判请求失败',
+    )
   }
   if (!response.ok) {
     await response.body?.cancel()
@@ -580,19 +706,29 @@ async function requestJudge(scenario, trace, judge) {
   } catch {
     throw new Error('裁判服务响应无法解析为 JSON')
   }
-  return parseJudgeResponse(payload?.choices?.[0]?.message?.content)
+  const choice: unknown =
+    isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined
+  const message = isRecord(choice) ? choice.message : undefined
+  return parseJudgeResponse(isRecord(message) ? message.content : undefined)
 }
 
-async function evaluate(scenario, url, headers, modelId, judge) {
+async function evaluate(
+  scenario: Scenario,
+  url: URL,
+  headers: Headers,
+  modelId: string | undefined,
+  judge: Judge | null,
+  signal: AbortSignal,
+) {
   const startedAt = performance.now()
-  const events = []
+  const events: SseEvent[] = []
   let streamFailure
   try {
     const response = await fetch(url, {
       method: 'POST',
       headers,
       redirect: 'error',
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       body: JSON.stringify({
         trigger: 'submit-message',
         modelId,
@@ -614,13 +750,13 @@ async function evaluate(scenario, url, headers, modelId, judge) {
     }
   } catch (error) {
     streamFailure =
-      error.name === 'TimeoutError'
+      error instanceof Error && error.name === 'TimeoutError'
         ? '请求超过 120 秒'
         : error instanceof SyntaxError
           ? 'SSE 事件不是合法 JSON'
           : error instanceof TypeError
             ? '请求失败或连接中断'
-            : error.message
+            : errorMessage(error)
   }
 
   const durationMs = Math.round(performance.now() - startedAt)
@@ -644,17 +780,28 @@ async function evaluate(scenario, url, headers, modelId, judge) {
       result.failures.push(`忠实度裁判未通过（${reason}）`)
     }
   } catch (error) {
-    result.failures.push(`忠实度裁判失败（${error.message}）`)
+    result.failures.push(`忠实度裁判失败（${errorMessage(error)}）`)
   }
   result.passed = result.failures.length === 0
   result.recovered &&= result.passed
   return result
 }
 
-export function buildReport(results, { timestamp, model = null, judgeModel = null }) {
-  const count = (key) => results.filter((result) => result[key]).length
-  const sum = (rows, value) => rows.reduce((total, row) => total + value(row), 0)
-  const ratio = (numerator, denominator) => (denominator ? numerator / denominator : null)
+type ScenarioResult = ReturnType<typeof scoreScenario>
+
+export function buildReport(
+  results: ScenarioResult[],
+  {
+    timestamp,
+    model = null,
+    judgeModel = null,
+  }: { timestamp: string; model?: string | null; judgeModel?: string | null },
+) {
+  const count = (key: keyof ScenarioResult) => results.filter((result) => result[key]).length
+  const sum = (rows: ScenarioResult[], value: (row: ScenarioResult) => number) =>
+    rows.reduce((total, row) => total + value(row), 0)
+  const ratio = (numerator: number, denominator: number) =>
+    denominator ? numerator / denominator : null
   const completed = results.filter(({ finished, steps }) => finished && steps > 0)
   const expectedToolCount = sum(results, (result) => result.expectedToolCount)
   const toolHitCount = sum(results, (result) => result.toolHits.length)
@@ -683,27 +830,44 @@ export function buildReport(results, { timestamp, model = null, judgeModel = nul
       ),
     },
     results,
-    baselineDiff: null,
+    baselineDiff: null as BaselineDiff | null,
   }
 }
 
-const baselineMetrics = ['passed', 'toolHitRate', 'averageSteps', 'averageDurationMs']
+const baselineMetrics = ['passed', 'toolHitRate', 'averageSteps', 'averageDurationMs'] as const
+type BaselineKey = (typeof baselineMetrics)[number]
+type Baseline = {
+  summary: Record<BaselineKey, number | null>
+  results: Pick<ScenarioResult, 'id' | 'passed'>[]
+}
+type BaselineDiff = {
+  metrics: Record<
+    BaselineKey,
+    { before: number | null; after: number | null; delta: number | null }
+  >
+  regressions: string[]
+  fixes: string[]
+}
 
-async function loadBaseline(path) {
+async function loadBaseline(path: string): Promise<Baseline> {
   const report = await readJson(path, '评估基线')
   if (!isRecord(report) || !isRecord(report.summary) || !Array.isArray(report.results)) {
     throw new Error('评估基线必须包含 summary 对象和 results 数组')
   }
-  if (!Number.isSafeInteger(report.summary.passed) || report.summary.passed < 0) {
+  if (
+    typeof report.summary.passed !== 'number' ||
+    !Number.isSafeInteger(report.summary.passed) ||
+    report.summary.passed < 0
+  ) {
     throw new Error('评估基线的 summary.passed 必须是非负整数')
   }
   for (const key of baselineMetrics.slice(1)) {
     const value = report.summary[key]
-    if (value !== null && (!Number.isFinite(value) || value < 0)) {
+    if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
       throw new Error(`评估基线的 summary.${key} 必须是非负数字或 null`)
     }
   }
-  const ids = new Set()
+  const ids = new Set<string>()
   for (const result of report.results) {
     if (!isRecord(result) || !isNonemptyString(result.id) || typeof result.passed !== 'boolean') {
       throw new Error('评估基线的每条 results 必须包含 id 和布尔值 passed')
@@ -713,10 +877,10 @@ async function loadBaseline(path) {
     }
     ids.add(result.id)
   }
-  return report
+  return { summary: report.summary as Baseline['summary'], results: report.results }
 }
 
-async function saveReport(path, json) {
+async function saveReport(path: string, json: string) {
   const directory = await mkdtemp(join(dirname(path), '.ai-eval-'))
   try {
     const file = join(directory, 'report.json')
@@ -727,7 +891,7 @@ async function saveReport(path, json) {
   }
 }
 
-export function compareWithBaseline(current, baseline) {
+export function compareWithBaseline(current: Baseline, baseline: Baseline): BaselineDiff {
   const previous = new Map(baseline.results.map(({ id, passed }) => [id, passed]))
   const metrics = Object.fromEntries(
     baselineMetrics.map((key) => {
@@ -740,7 +904,7 @@ export function compareWithBaseline(current, baseline) {
     }),
   )
   return {
-    metrics,
+    metrics: metrics as BaselineDiff['metrics'],
     regressions: current.results
       .filter(({ id, passed }) => !passed && previous.get(id) === true)
       .map(({ id }) => id),
@@ -750,9 +914,10 @@ export function compareWithBaseline(current, baseline) {
   }
 }
 
-function printScore({ summary, results, baselineDiff }) {
-  const percent = (value) => (value === null ? '无样本' : `${(100 * value).toFixed(1)}%`)
-  const ratio = (value, hits, total) =>
+function printScore({ summary, results, baselineDiff }: ReturnType<typeof buildReport>) {
+  const percent = (value: number | null) =>
+    value === null ? '无样本' : `${(100 * value).toFixed(1)}%`
+  const ratio = (value: number | null, hits: number, total: number) =>
     value === null ? '无样本' : `${percent(value)}（${hits}/${total}）`
   console.table(
     results.map(
@@ -792,9 +957,16 @@ function printScore({ summary, results, baselineDiff }) {
 
   if (baselineDiff) {
     const { metrics, regressions, fixes } = baselineDiff
-    const formatDelta = (value, digits, unit = '') =>
+    const formatDelta = (value: number | null, digits: number, unit = '') =>
       value === null ? '无样本' : `${value > 0 ? '+' : ''}${value.toFixed(digits)}${unit}`
-    const metricRow = (name, key, format, digits, scale = 1, unit = '') => {
+    const metricRow = (
+      name: string,
+      key: BaselineKey,
+      format: (value: number) => string,
+      digits: number,
+      scale = 1,
+      unit = '',
+    ) => {
       const { before, after, delta } = metrics[key]
       return {
         指标: name,
@@ -815,43 +987,41 @@ function printScore({ summary, results, baselineDiff }) {
   }
 }
 
-async function main() {
-  let values
-  try {
-    values = parseArgs({
-      options: {
-        help: { type: 'boolean' },
-        'base-url': { type: 'string' },
-        cookie: { type: 'string' },
-        token: { type: 'string' },
-        model: { type: 'string' },
-        cases: { type: 'string' },
-        'save-baseline': { type: 'string' },
-        baseline: { type: 'string' },
-        judge: { type: 'boolean' },
-        'judge-model': { type: 'string' },
-        'judge-base-url': { type: 'string' },
-        'judge-api-key': { type: 'string' },
-        json: { type: 'boolean' },
-        'dry-run': { type: 'boolean' },
-      },
-    }).values
-  } catch (error) {
-    console.error(`命令行参数无效（${error.code}）。请运行 pnpm ai:eval --help。`)
+const main = Effect.gen(function* () {
+  const args = yield* Effect.result(
+    trySync(
+      () =>
+        parseArgs({
+          options: {
+            help: { type: 'boolean' },
+            'base-url': { type: 'string' },
+            cookie: { type: 'string' },
+            token: { type: 'string' },
+            model: { type: 'string' },
+            cases: { type: 'string' },
+            'save-baseline': { type: 'string' },
+            baseline: { type: 'string' },
+            judge: { type: 'boolean' },
+            'judge-model': { type: 'string' },
+            'judge-base-url': { type: 'string' },
+            'judge-api-key': { type: 'string' },
+            json: { type: 'boolean' },
+            'dry-run': { type: 'boolean' },
+          },
+        }).values,
+    ),
+  )
+  if (args._tag === 'Failure') {
+    console.error(`命令行参数无效（${errorCode(args.failure)}）。请运行 pnpm ai:eval --help。`)
     return 1
   }
+  const values = args.success
 
   if (values.help) {
     console.log(help)
     return 0
   }
-  let cases
-  try {
-    cases = await loadEvalCases(values.cases)
-  } catch (error) {
-    console.error(error.message)
-    return 1
-  }
+  const cases = yield* tryAsync(() => loadEvalCases(values.cases))
   if (values['dry-run']) {
     if (values.json) {
       console.log(JSON.stringify({ cases, scoring }, null, 2))
@@ -866,13 +1036,12 @@ async function main() {
     return 0
   }
 
-  try {
-    process.loadEnvFile(new URL('../.env', import.meta.url))
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      console.error('无法读取仓库根目录的 .env。')
-      return 1
-    }
+  const env = yield* Effect.result(
+    trySync(() => process.loadEnvFile(new URL('../.env', import.meta.url))),
+  )
+  if (env._tag === 'Failure' && errorCode(env.failure) !== 'ENOENT') {
+    console.error('无法读取仓库根目录的 .env。')
+    return 1
   }
   const cookie = (values.cookie ?? process.env.AI_EVAL_COOKIE)?.trim()
   const token = (values.token ?? process.env.AI_EVAL_TOKEN)?.trim().replace(/^Bearer\s+/i, '')
@@ -883,49 +1052,45 @@ async function main() {
     return 1
   }
 
-  let url
-  let headers
-  try {
-    url = new URL(
-      '/api/ai/chat',
-      values['base-url'] ?? process.env.AI_EVAL_BASE_URL ?? 'http://127.0.0.1:3000',
-    )
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new Error('API 地址无效')
-    }
-    const origin = new URL(process.env.AI_EVAL_ORIGIN ?? process.env.APP_PUBLIC_URL ?? url).origin
-    headers = new Headers({
-      accept: 'text/event-stream',
-      'content-type': 'application/json',
-      origin,
-    })
-    if (cookie) {
-      headers.set('cookie', cookie)
-    }
-    if (token) {
-      headers.set('authorization', `Bearer ${token}`)
-    }
-  } catch {
+  const request = yield* Effect.result(
+    trySync(() => {
+      const url = new URL(
+        '/api/ai/chat',
+        values['base-url'] ?? process.env.AI_EVAL_BASE_URL ?? 'http://127.0.0.1:3000',
+      )
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('API 地址无效')
+      }
+      const origin = new URL(process.env.AI_EVAL_ORIGIN ?? process.env.APP_PUBLIC_URL ?? url).origin
+      const headers = new Headers({
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+        origin,
+      })
+      if (cookie) {
+        headers.set('cookie', cookie)
+      }
+      if (token) {
+        headers.set('authorization', `Bearer ${token}`)
+      }
+      return { url, headers }
+    }),
+  )
+  if (request._tag === 'Failure') {
     console.error('API 地址、请求来源或认证请求头无效。请检查评估配置。')
     return 1
   }
 
-  let judge
-  let baseline
-  try {
-    judge = values.judge ? readJudgeConfig(values) : null
-    baseline = values.baseline === undefined ? null : await loadBaseline(values.baseline)
-  } catch (error) {
-    console.error(error.message)
-    return 1
-  }
-
-  const model = values.model ?? (await readDefaultModel(url, headers))
-  const results = []
-  for (const scenario of cases) {
-    // oxlint-disable-next-line no-await-in-loop -- 串行评估，避免场景间的并发争用影响耗时和模型限流。
-    results.push(await evaluate(scenario, url, headers, values.model, judge))
-  }
+  const { url, headers } = request.success
+  const judge = values.judge ? yield* trySync(() => readJudgeConfig(values)) : null
+  const baselinePath = values.baseline
+  const baseline =
+    baselinePath === undefined ? null : yield* tryAsync(() => loadBaseline(baselinePath))
+  const model = values.model ?? (yield* tryAsync(() => readDefaultModel(url, headers)))
+  // 串行评估，避免场景间的并发争用影响耗时和模型限流。
+  const results = yield* Effect.forEach(cases, (scenario) =>
+    tryAsync((signal) => evaluate(scenario, url, headers, values.model, judge, signal)),
+  )
   const report = buildReport(results, {
     timestamp: Temporal.Instant.fromEpochMilliseconds(
       Math.floor(performance.timeOrigin),
@@ -938,11 +1103,11 @@ async function main() {
   }
   const json = JSON.stringify(report, null, 2)
   let saved = true
-  if (values['save-baseline'] !== undefined) {
-    try {
-      await saveReport(values['save-baseline'], json)
-    } catch (error) {
-      console.error(`无法保存评估基线（${error.code ?? '文件写入失败'}）`)
+  const savePath = values['save-baseline']
+  if (savePath !== undefined) {
+    const result = yield* Effect.result(tryAsync(() => saveReport(savePath, json)))
+    if (result._tag === 'Failure') {
+      console.error(`无法保存评估基线（${errorCode(result.failure) ?? '文件写入失败'}）`)
       saved = false
     }
   }
@@ -952,9 +1117,8 @@ async function main() {
     printScore(report)
   }
   return saved && results.every(({ passed }) => passed) ? 0 : 1
-}
+})
 
-const isMainModule = import.meta.main
-if (isMainModule) {
-  process.exitCode = await main()
+if (import.meta.main) {
+  await runScript(main)
 }

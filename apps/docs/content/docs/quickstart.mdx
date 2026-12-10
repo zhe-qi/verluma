@@ -48,7 +48,7 @@ pnpm run setup --workflows
 ### 运行环境体检（可选）
 
 ```bash
-pnpm doctor
+pnpm run doctor
 ```
 
 体检按后端启动规则校验配置，检查基础服务连通性和运行账号的数据库权限。遇到启动错误时，可以先看体检输出。
@@ -91,7 +91,7 @@ pnpm dev:lite
 
 ### 精简 Docker / 外部基础设施
 
-只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。此模式只记录任务派发，适合查看页面和权限配置。
+只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。导入和导出的投递记录会留在数据库中。之后沿用该库、切换到真实引擎并启动相应 Worker，待投递任务就会被处理。
 
 已有 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储时，可先根据 `.env.example` 配好服务连接，再执行 `pnpm run setup --no-docker`。脚本仍会执行迁移、写入演示数据并初始化对象存储。请使用开发数据库。`--no-docker` 与 `--workflows` 不能同时使用。
 
@@ -105,7 +105,7 @@ pnpm dev:lite
 | `pnpm dev:all` | 同时启动 API 和管理台（连接 Docker/外部基础设施） |
 | `pnpm dev:api` | 单独启动 API |
 | `pnpm dev:admin` | 单独启动管理台 |
-| `pnpm doctor` | 检查环境配置与基础服务 |
+| `pnpm run doctor` | 检查环境配置与基础服务 |
 | `pnpm gen` | 重新生成契约、路由、任务和 AI 能力注册表 |
 | `pnpm test` | 运行仓库测试 |
 | `pnpm check` | 运行生成物、类型、Lint、格式、测试和未使用代码检查 |

@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import process from 'node:process'
+import { parseArgs } from 'node:util'
+
+import { Effect } from 'effect'
+
+import { runScript, tryAsync, trySync } from '../effect-script.ts'
+import { moduleDeliverables } from './modules.gen.mjs'
+import {
+  guardExemptTables,
+  planTemplateMatrix,
+  readMatrixChanges,
+  requiredModules,
+} from './modules.mjs'
+
+const compareNames = (left: string, right: string) => left.localeCompare(right, 'en')
+
+interface Scenario {
+  selected: string[]
+  without: string[]
+}
+
+interface SchemaSource {
+  file: string
+  tables: string[]
+}
+
+function createdTables(sql: string) {
+  return [...sql.matchAll(/^CREATE TABLE "([^"]+)"/gm)].map((match) => match[1]!).sort(compareNames)
+}
+
+const root = join(import.meta.dirname, '../..')
+const verify = Effect.fnUntraced(function* (
+  workspace: string,
+  { selected, without }: Scenario,
+  schemaSources: SchemaSource[],
+  checkActive: boolean,
+) {
+  const label = selected.length ? selected.join(',') : 'core'
+  const cwd = join(workspace, label)
+  const pnpm = (...args: string[]) =>
+    trySync(() => execFileSync('pnpm', args, { cwd, stdio: 'inherit' }))
+  console.log(`\n验证装配 core + ${selected.join(', ') || '无可选模块'}`)
+  yield* trySync(() =>
+    execFileSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, 'create.ts'),
+        'create',
+        '--out',
+        cwd,
+        ...(without.length ? ['--without', without.join(',')] : []),
+      ],
+      { stdio: 'inherit' },
+    ),
+  )
+  for (const id of without) {
+    for (const path of ['apps/api/src/features', 'libs/contract/src/domains']) {
+      assert.ok(!existsSync(join(cwd, path, id)), `仍保留 ${path}/${id}`)
+    }
+  }
+  const migrations = join(cwd, 'libs/db/migrations')
+  const entries = yield* tryAsync(() => readdir(migrations))
+  assert.equal(entries.length, 1)
+  const initial = entries[0] ?? ''
+  assert.match(initial, /_initial$/)
+  const sql = yield* tryAsync(() => readFile(join(migrations, initial, 'migration.sql'), 'utf8'))
+  const expectedTables = schemaSources
+    .filter(({ file }) => requiredModules(file).every((id: string) => selected.includes(id)))
+    .flatMap(({ tables }) => tables)
+  assert.deepEqual(createdTables(sql), [...new Set(expectedTables)].sort(compareNames))
+  // R8：guardExempt 随安装结果生成——已排除模块的表名不得出现在触发器豁免列表，
+  // 已安装模块的表名必须出现。只检查豁免子句，避免误伤 `notice_target_scope` 等枚举值。
+  const guardClause = sql.match(/AND table_name NOT IN \(([^)]*)\)/)?.[1] ?? ''
+  for (const [id, deliverable] of Object.entries(moduleDeliverables)) {
+    for (const table of deliverable.guardExempt) {
+      const listed = guardClause.includes(`'${table}'`)
+      assert.equal(
+        listed,
+        selected.includes(id),
+        `触发器豁免列表与模块 ${id} 的安装状态不符：${table}`,
+      )
+    }
+  }
+  yield* pnpm('install', '--frozen-lockfile')
+  // Ops 等模块没有专属数据表，迁移通过仍不足以证明目标工程实际注册了它。
+  const registry: { installed: string[]; active: string[] } = yield* trySync(() =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `
+      import { moduleRegistry } from './apps/api/src/composition/modules.gen.ts'
+      console.log(JSON.stringify({ installed: moduleRegistry.installedModuleIds, active: moduleRegistry.activeModuleIds }))
+    `,
+        ],
+        { cwd, encoding: 'utf8' },
+      ),
+    ),
+  )
+  const optional = (ids: string[]) =>
+    ids.filter((id) => Object.hasOwn(moduleDeliverables, id)).sort(compareNames)
+  assert.deepEqual(optional(registry.installed), selected)
+  if (checkActive) {
+    assert.deepEqual(optional(registry.active), selected)
+  }
+  const verifier = yield* tryAsync(() => readFile(join(import.meta.dirname, 'verify-database.ts')))
+  yield* trySync(() =>
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module-typescript',
+        '-',
+        JSON.stringify(createdTables(sql)),
+        JSON.stringify(guardExemptTables(selected)),
+      ],
+      {
+        cwd: join(cwd, 'libs/db'),
+        input: verifier,
+        stdio: ['pipe', 'inherit', 'inherit'],
+      },
+    ),
+  )
+  const scopeTests = without.includes('departments')
+    ? [
+        'apps/api/src/features/users/service.test.ts',
+        'apps/api/src/features/roles/service.test.ts',
+        'apps/api/src/shared/scope-plan.test.ts',
+        'apps/api/src/shared/scope-sql.test.ts',
+      ]
+    : []
+  yield* pnpm('test', 'apps/admin/src/config/module-fallbacks.test.ts', ...scopeTests)
+  yield* pnpm('gen:check')
+  yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
+  yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
+  yield* pnpm('typecheck')
+  yield* pnpm('--filter', '@verluma/api', 'build')
+  yield* pnpm('--filter', '@verluma/admin', 'build')
+  console.log(`通过：装配 ${label}，初始迁移 ${createdTables(sql).length} 张表`)
+  yield* tryAsync(() => rm(cwd, { recursive: true, force: true }))
+})
+
+const main = Effect.gen(function* () {
+  const { values } = yield* trySync(() =>
+    parseArgs({
+      options: { 'name-status0': { type: 'string' }, plan: { type: 'boolean' } },
+    }),
+  )
+  const changes = yield* tryAsync(() => readMatrixChanges(values['name-status0']))
+  const { scenarios, ...summary } = planTemplateMatrix(changes)
+  if (values.plan) {
+    console.log(JSON.stringify({ ...summary, scenarios }))
+    return
+  }
+  if (scenarios.length === 0) {
+    console.log('变更仅涉及文档，无需验证装配')
+    return
+  }
+  const workspace = yield* Effect.acquireRelease(
+    tryAsync(() => mkdtemp(join(tmpdir(), 'verluma-matrix-'))),
+    (directory) =>
+      tryAsync(() => rm(directory, { recursive: true, force: true })).pipe(Effect.orDie),
+  )
+  // 每个 Schema 源文件导出的表继承其交付归属，新增模块无需手写场景表名。
+  const schemaSources: SchemaSource[] = yield* trySync(() =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `
+    import { getTableName, isTable } from 'drizzle-orm'
+    import { readdir } from 'node:fs/promises'
+    const sources = []
+    for (const name of await readdir('src/schema')) {
+      if (!name.endsWith('.ts') || name.endsWith('.gen.ts') || name === 'index.ts') continue
+      const schema = await import('./src/schema/' + encodeURIComponent(name))
+      const tables = Object.values(schema).filter(isTable).map(getTableName)
+      if (tables.length) sources.push({ file: 'libs/db/src/schema/' + name, tables })
+    }
+    console.log(JSON.stringify(sources))
+  `,
+        ],
+        { cwd: join(root, 'libs/db'), encoding: 'utf8' },
+      ),
+    ),
+  )
+  for (const scenario of scenarios) {
+    // 每组独占临时工作区，释放依赖和构建产物后再验证下一组。
+    yield* verify(workspace, scenario, schemaSources, summary.mode === 'affected')
+  }
+  console.log(`裁剪矩阵 ${scenarios.length}/${scenarios.length} 通过`)
+})
+
+await runScript(Effect.scoped(main))

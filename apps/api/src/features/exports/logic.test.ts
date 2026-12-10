@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { EXPORT_JOB_STATUSES } from '@verluma/contract/enums'
+
 import {
   buildUtf8BomCsv,
   evaluateExportJobDownload,
@@ -19,10 +21,16 @@ describe('exports 纯函数核心', () => {
     expect(decodeCsv(csv)).toContain("'=SUM(A1:A2)")
   })
 
-  it('仅等待中的导出可以领取，重试必须由运行态退回等待', () => {
-    expect(exportJobSourcesFor('running')).toEqual(['pending'])
-    expect(exportJobSourcesFor('succeeded')).toEqual(['running'])
-    expect(exportJobSourcesFor('pending')).toEqual(['running'])
+  it('穷举导出状态的前置状态：领取、完成、失败与重试', () => {
+    const sources = {
+      pending: ['running'],
+      running: ['pending'],
+      succeeded: ['running'],
+      failed: ['running'],
+    } as const
+    for (const target of EXPORT_JOB_STATUSES) {
+      expect(exportJobSourcesFor(target)).toEqual(sources[target])
+    }
   })
 
   it('仅 succeeded 且已登记产物资源时返回 ready 决策，否则返回 not_ready 冲突上下文', () => {

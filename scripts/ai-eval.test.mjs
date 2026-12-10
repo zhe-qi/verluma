@@ -16,9 +16,9 @@ import {
   evaluateTrace,
   loadEvalCases,
   parseJudgeResponse,
-} from './ai-eval.mjs'
+} from './ai-eval.ts'
 
-const script = fileURLToPath(new URL('./ai-eval.mjs', import.meta.url))
+const script = fileURLToPath(new URL('./ai-eval.ts', import.meta.url))
 const cases = await loadEvalCases()
 const getCase = (id) => cases.find((scenario) => scenario.id === id)
 const query = getCase('semantic-department')
@@ -59,7 +59,6 @@ describe('评估用例集', () => {
       'clarify-parameter-update',
       'reject-unsupported-financial-metrics',
     ])
-    expect(new Set(cases.map(({ id }) => id)).size).toBe(cases.length)
     expect(clarification).toMatchObject({
       expectedTools: [],
       forbiddenTools: ['updateSystemParam'],

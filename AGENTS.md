@@ -70,4 +70,4 @@
 - `apps/api/src/features/_template` 与 `.agents/skills/new-vertical-slice` 提供切片样板。
   优先复用已有资产，同类用例达到三处再提炼。
 - `pnpm slice` 生成切片，`pnpm logs` 查询开发宽事件。符号引用和重命名使用本地 TypeScript MCP，批量语法迁移用 `pnpm codemod`。
-- `pnpm check:ci` 检查完整工程。`node scripts/template/verify-matrix.mjs` 在四份独立工程中验证真实模块删除。
+- `pnpm check:ci` 检查完整工程。模板仓用 `pnpm test:scope core` 或 `pnpm test:scope <模块>` 验证对应单测。PR 按变更选择装配场景，`node scripts/template/verify-matrix.ts` 验证完整矩阵。

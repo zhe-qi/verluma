@@ -2,12 +2,17 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
+import {
+  type AiCreateFieldProjection,
+  projectAiCreateCard,
+  Unmasked,
+} from '#shared/ai-field-projection'
 import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
-import { CreateNoticeBaseSchema, CreateNoticeInputSchema } from '@verluma/contract'
+import { CreateNoticeBaseSchema, CreateNoticeInputSchema, UuidSchema } from '@verluma/contract'
 
 import { createNotice } from './service.ts'
 
-/** 创建公告草稿创建卡的展示规则：字段中文标签同时充当展示白名单。 */
+/** 创建卡的标签及摘要格式。 */
 const proposalSpec = {
   fieldLabels: {
     title: '标题',
@@ -21,6 +26,36 @@ const proposalSpec = {
   displayNameFields: ['title'],
   fieldMaxLengths: { content: 160 },
 } satisfies ProposalFormatSpec
+
+const actionLabel = '创建系统公告草稿'
+const noticeShape = CreateNoticeBaseSchema.shape
+// 快照可能已按当时的规则删除字段，回放时不得重新补默认值。
+const cardArgs = z
+  .object({
+    title: noticeShape.title,
+    content: noticeShape.content,
+    noticeType: noticeShape.noticeType.unwrap(),
+    targetScope: noticeShape.targetScope.unwrap(),
+    targetRoleIds: noticeShape.targetRoleIds.unwrap(),
+    targetDepartmentIds: noticeShape.targetDepartmentIds.unwrap(),
+    isPinned: noticeShape.isPinned.unwrap(),
+  })
+  .partial()
+
+const createFieldProjection = {
+  version: 'notice-draft-v1',
+  cardArgs,
+  // 后续模型仅需识别这次操作。正文和受众 ID 随审批卡供人工核对。
+  modelArgs: cardArgs.pick({ title: true, noticeType: true, targetScope: true, isPinned: true }),
+  result: z.object({ resourceId: UuidSchema.optional() }),
+  preview(args, fields) {
+    const preview = createPreview(actionLabel, 'notice', null, args, fields, proposalSpec)
+    if (fields.has('displayName')) {
+      preview.target.displayName = actionLabel
+    }
+    return preview
+  },
+} satisfies AiCreateFieldProjection
 
 /**
  * notices 切片对 AI 助手的贡献：页面可达性 + 创建公告草稿写工具。
@@ -39,7 +74,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
     writeTools: [
       defineWriteTool({
         name: 'createNoticeDraft',
-        description: '创建系统公告草稿',
+        description: actionLabel,
         permission: 'notice:write',
         readPermission: 'notice:read',
         schema: z
@@ -49,16 +84,11 @@ export function createAiCapabilities(): AiCapabilityContribution {
           })
           .refine((input) => CreateNoticeInputSchema.safeParse(input).success),
         proposalSpec,
+        createFieldProjection,
         buildProposal: (_input, rawArgs, options) =>
           Effect.succeed(
-            createPreview(
-              '创建系统公告草稿',
-              'notice',
-              null,
-              rawArgs,
-              options.redactFields,
-              proposalSpec,
-            ),
+            projectAiCreateCard(createFieldProjection, Unmasked.from(rawArgs), options.redactFields)
+              ?.proposal ?? createFieldProjection.preview({}, options.redactFields),
           ),
         execute: (input) => createNotice(input),
       }),

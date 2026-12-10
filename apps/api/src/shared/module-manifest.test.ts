@@ -38,6 +38,23 @@ describe('模块扩展点', () => {
       ),
     ).toThrow('a → b → a')
   })
+  it.each(['general', 'avatar', 'import_source', 'orders.invoice'] as const)(
+    '模块不能注册内部或其他模块的资源用途 %s',
+    (purpose) => {
+      const download = () => Effect.die('测试中不应签发链接')
+      expect(() =>
+        createModuleRegistry(
+          [
+            {
+              id: 'contracts',
+              contributes: { resourceDownloaders: [{ purpose, download }] },
+            },
+          ],
+          ['contracts'],
+        ),
+      ).toThrow('无效的资源下载用途')
+    },
+  )
   it('拒绝同一用途的多个签名器与重复受众过滤器', () => {
     const download = () => Effect.die('测试中不应签发链接')
     const sseNoticeAudience = () => Effect.succeed([])

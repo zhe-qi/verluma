@@ -19,12 +19,12 @@ Webhook 是第三方把「事情发生了」推给你的唯一入口。它有三
 <Step>
 **幂等落库**
 
-写 `webhook_events`，唯一键是 `(provider, merchant_account, event_id)`。重复推送命中唯一约束即视为已收单，不再产生新记录。
+在同一事务写入去重键、`webhook_events` 和 `outbox_events`。重复的 `(provider, merchant_account, event_id)` 命中已有去重键，直接返回渠道应答。
 </Step>
 <Step>
 **尽力即时派发**
 
-落库后立刻 `hatchet.runNoWait(WEBHOOK_PROCESS_TASK_DESC, ...)`。这一步是「尽力」，派发失败不影响收单结果——事件已经在库里，巡检会补。
+提交后立即尝试投递。即使 API 在提交后退出，Worker 的 `system.outbox.dispatch` 也会每分钟扫描到期意图，直到 Hatchet 确认接单。
 </Step>
 <Step>
 **返回渠道合规应答**
@@ -35,7 +35,7 @@ Webhook 是第三方把「事情发生了」推给你的唯一入口。它有三
 
 这样做的收益很直接：
 
-- **抗突发**：HTTP 层只做「验签 + 一条 INSERT」，O(1) 且不碰业务逻辑。对方一次重推几千条也不会把数据库连接池拖死。
+- **抗突发**：HTTP 端负责验签和收单，Worker 异步运行业务处理器。
 - **防丢事件**：业务处理失败、Worker 挂掉、进程重启都不影响事实留存。应答发出去之后，事件状态完全由自己的巡检逻辑收口。
 - **可重放**：出了 Bug 不用求对方重推，直接在运维工作台点重放。
 
@@ -47,10 +47,10 @@ Webhook 是第三方把「事情发生了」推给你的唯一入口。它有三
 
 `webhook.reconcile` 任务每分钟跑一次（`onCrons: ['* * * * *']`），做两件事：
 
-- 捞取滞留过久的 `received`：派发时只是「尽力」，`runNoWait` 失败或 Worker 抖动都会留下没人处理的事件。
+- 为长期未被消费的 `received` 及可重试的 `failed` 事件重新登记意图，已有待投递意图的事件沿用 outbox 的退避时间。
 - 回收超时的 `processing`：Worker 拿到任务后进程被 kill，记录会卡在 `processing`。巡检按独立的执行超时阈值把它重新标回 `failed` 并允许再投。
 
-关键在 `FOR UPDATE SKIP LOCKED`：多实例同时巡检时，各自捞各自的行，谁也不等谁，不会出现两个实例重复派发同一条事件。
+`FOR UPDATE SKIP LOCKED` 让多个 Worker 分别领取可用行。引擎接单后、数据库确认前若发生崩溃，同一 `outboxEventId` 会再次投递，业务处理器须使用下文的事件幂等键。
 
 未装配业务处理器时，定时巡检会直接跳过、返回 `requeued: 0`；这是刻意的——不给没接业务的部署刷一堆无意义的任务。
 

@@ -109,6 +109,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
   const wideEvents = createWideEventHooks(options.wideEventSink, options.effectRuntime, baseContext)
   app.addHook('onRequest', wideEvents.onRequest)
   app.addHook('onResponse', wideEvents.onResponse)
+  app.addHook('onTimeout', wideEvents.onTimeout)
 
   // 兜底错误处理必须在注册子作用域之前设置，子作用域才可继承
   registerErrorHandlers(app, { getWideEvent: wideEvents.get })

@@ -2,16 +2,6 @@ name: 模板验收
 
 on:
   pull_request:
-    paths:
-      - 'apps/**'
-      - 'libs/**'
-      - 'scripts/**'
-      - 'docs/**'
-      - '.agents/**'
-      - '.github/workflows/ci.yml'
-      - '.vite-hooks/**'
-      - '*'
-      - '.github/workflows/template.yml'
 
 permissions:
   contents: read
@@ -19,30 +9,12 @@ permissions:
 jobs:
   template:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: verluma_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d verluma_test"
-          --health-interval 5s --health-timeout 3s --health-retries 10
-      redis:
-        image: valkey/valkey:8.1-alpine
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "valkey-cli ping"
-          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       VITEST_MAX_WORKERS: '2'
-      VERLUMA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
-      VERLUMA_AI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -50,9 +22,33 @@ jobs:
           package-manager-cache: false
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
-      - name: 初始化并发测试数据库
+      - name: 规划 PR 模板验收场景
+        id: plan
         env:
-          DATABASE_MIGRATE_URL: ${{ env.VERLUMA_TEST_POSTGRES_URL }}
-        run: pnpm --filter @verluma/db db:migrate
-      - run: pnpm template:check
-      - run: node scripts/template/verify-matrix.mjs
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          paths="$RUNNER_TEMP/verluma-template-paths"
+          # 关闭重命名检测，将旧路径和新路径分别交给归属判定。
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git diff --no-renames --name-status -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
+            echo "无法确定 PR 差异，运行完整模板验收"
+            : > "$paths"
+          fi
+          plan="$RUNNER_TEMP/verluma-template-plan.json"
+          if ! node scripts/template/verify-matrix.ts --name-status0 "$paths" --plan > "$plan"; then
+            echo "增量规划失败，运行完整模板验收"
+            : > "$paths"
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          else
+            cat "$plan"
+            node -e "console.log('mode=' + JSON.parse(require('node:fs').readFileSync(process.argv[1])).mode)" "$plan" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 模块装配、矩阵规划与 CLI 单测
+        if: steps.plan.outputs.mode == 'affected'
+        run: pnpm template:check --tagsFilter '!preset'
+      - name: 完整预设、脚手架与模板单测
+        if: steps.plan.outputs.mode != 'affected'
+        run: pnpm template:check
+      - name: 验证选定矩阵
+        run: node scripts/template/verify-matrix.ts --name-status0 "$RUNNER_TEMP/verluma-template-paths"

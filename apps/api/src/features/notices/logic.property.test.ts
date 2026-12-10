@@ -9,10 +9,6 @@ import {
 } from '@verluma/contract'
 
 import {
-  NOTICE_TRANSITIONS,
-  canDeleteNotice,
-  canEditNotice,
-  evaluateNoticeTransition,
   isNoticeVisibleToUser,
   normalizeNoticeTargetIds,
   toNotice,
@@ -48,26 +44,6 @@ const noticeRowArbitrary: fc.Arbitrary<NoticeRow> = fc.record({
 })
 
 describe('notices logic（property-based）', () => {
-  it('evaluateNoticeTransition 与 NOTICE_TRANSITIONS 真理表完全一致', () => {
-    fc.assert(
-      fc.property(statusArbitrary, statusArbitrary, (from, to) => {
-        const allowed = NOTICE_TRANSITIONS[from].includes(to)
-        expect(evaluateNoticeTransition(from, to)).toEqual(
-          allowed ? { kind: 'allowed' } : { kind: 'conflict', from, to },
-        )
-      }),
-    )
-  })
-
-  it('canEditNotice / canDeleteNotice 与状态机语义一致', () => {
-    fc.assert(
-      fc.property(statusArbitrary, (status) => {
-        expect(canEditNotice(status)).toBe(status === 'draft')
-        expect(canDeleteNotice(status)).toBe(status !== 'published')
-      }),
-    )
-  })
-
   it('normalizeNoticeTargetIds 去重且按范围清空对侧列表', () => {
     fc.assert(
       fc.property(

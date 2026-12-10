@@ -17,7 +17,12 @@ import type { AppError } from '#shared/errors'
 import type { CurrentActor, AuthenticatedUser } from '#shared/request-context'
 import type { DataScopePlan } from '#shared/scope-plan'
 import type { SseHubLayerOptions } from '#shared/sse-hub'
-import type { DataScopeType, NoticeType, ResourcePurpose } from '@verluma/contract/enums'
+import {
+  ResourcePurposeSchema,
+  type DataScopeType,
+  type NoticeType,
+  type ResourcePurpose,
+} from '@verluma/contract/enums'
 
 import type { ModuleHttpPlugin } from '../http/app.ts'
 
@@ -166,6 +171,7 @@ export interface ModuleManifest<Services = never> {
     readonly tasks?: () => readonly RegisteredEffectTask<
       CoreRouterServices | ModuleRegistry | Services
     >[]
+    /** 新用途使用「模块 id.用途名」。注册后资源列表按归属展示，签名器仍需检查本模块的业务权限。 */
     readonly resourceDownloaders?: readonly ResourceDownloader[]
     readonly scopeStrategy?: ScopeStrategy
     readonly auditRetention?: AuditRetention
@@ -206,11 +212,20 @@ export function createModuleRegistry(
 ) {
   const contributions = manifests.map((m) => m.contributes)
   const downloaders = new Map<ResourcePurpose, ResourceDownloader['download']>()
-  for (const entry of contributions.flatMap((c) => c?.resourceDownloaders ?? [])) {
-    if (downloaders.has(entry.purpose)) {
-      throw new Error(`资源下载用途重复注册：${entry.purpose}`)
+  for (const manifest of manifests) {
+    for (const entry of manifest.contributes?.resourceDownloaders ?? []) {
+      if (
+        !ResourcePurposeSchema.safeParse(entry.purpose).success ||
+        ['general', 'avatar', 'import_source'].includes(entry.purpose) ||
+        (entry.purpose.includes('.') && !entry.purpose.startsWith(`${manifest.id}.`))
+      ) {
+        throw new Error(`无效的资源下载用途：${entry.purpose}`)
+      }
+      if (downloaders.has(entry.purpose)) {
+        throw new Error(`资源下载用途重复注册：${entry.purpose}`)
+      }
+      downloaders.set(entry.purpose, entry.download)
     }
-    downloaders.set(entry.purpose, entry.download)
   }
   const audiences = contributions.flatMap((c) =>
     c?.sseNoticeAudience ? [c.sseNoticeAudience] : [],

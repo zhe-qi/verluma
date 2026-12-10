@@ -7,7 +7,17 @@ import { parseEnv as parseDotEnv } from 'node:util'
 import { simulateReadableStream } from 'ai'
 import { eq, inArray } from 'drizzle-orm'
 import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  vi,
+} from 'vitest'
 import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
@@ -25,6 +35,7 @@ import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { type projectAiCreateCard, type Unmasked } from '#shared/ai-field-projection'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
@@ -34,8 +45,10 @@ import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   AiActionableToolErrorSchema,
   AiPageReadRequestSchema,
+  AiStoredToolPartSchema,
   AiToolExecutionOutputSchema,
   AiWriteProposalSchema,
+  ListAiAuditMessagesOutputSchema,
   ListAiAuditToolExecutionsOutputSchema,
   ListAiMessagesOutputSchema,
   type AiChatRequestSchema,
@@ -640,11 +653,11 @@ async function build(
     return matching[0]!
   }
 
-  async function rpc(method: string, json: object) {
+  async function rpc(method: string, json: object, identity?: string) {
     const response = await app.inject({
       method: 'POST',
       url: '/api/rpc/admin/ai/' + method,
-      headers: headers(),
+      headers: headers(identity),
       payload: { json },
     })
     expect({ status: response.statusCode, body: response.body }).toMatchObject({ status: 200 })
@@ -1353,6 +1366,307 @@ async function expectHidden(
   expect(replay.body).not.toContain(marker)
   return replay
 }
+
+const noticeDraftFixture = {
+  tool: 'createNoticeDraft',
+  input: {
+    title: '投影评估公告',
+    content: '仅供审批的公告正文。'.repeat(25),
+    noticeType: 'maintenance',
+    targetScope: 'roles',
+    targetRoleIds: [roleMember],
+    isPinned: true,
+  },
+  cardArgs: {
+    title: '投影评估公告',
+    content: '仅供审批的公告正文。'.repeat(25),
+    noticeType: 'maintenance',
+    targetScope: 'roles',
+    targetRoleIds: [roleMember],
+    targetDepartmentIds: [],
+    isPinned: true,
+  },
+  modelArgs: {
+    title: '投影评估公告',
+    noticeType: 'maintenance',
+    targetScope: 'roles',
+    isPinned: true,
+  },
+  prose: '同轮公告草稿说明',
+}
+
+async function proposeNoticeFixture(api: EvalApi) {
+  const fixture = noticeDraftFixture
+  const turn = await api.turn(submit('请拟一条系统公告'), [
+    () =>
+      providerStream(
+        [
+          { type: 'text-start', id: 'notice-draft' },
+          { type: 'text-delta', id: 'notice-draft', delta: fixture.prose },
+          { type: 'text-end', id: 'notice-draft' },
+          {
+            type: 'tool-call',
+            toolName: fixture.tool,
+            toolCallId: 'notice-proposal',
+            input: JSON.stringify(fixture.input),
+          },
+        ],
+        'tool-calls',
+      ),
+  ])
+  const card = currentCard(turn.body)
+  const row = (await execution(card.executionId))!
+  const message = (await storedAnswer(turn.id))!
+  const part = AiStoredToolPartSchema.parse(
+    message.parts.find((part) => AiStoredToolPartSchema.safeParse(part).success),
+  )
+  return { ...turn, card, row, message, part }
+}
+
+type WriteReplayFixture = {
+  id: string
+  message: { id: string }
+  card: Pick<Card, 'executionId' | 'toolName'>
+}
+
+async function compareWriteReplay(
+  api: EvalApi,
+  live: WriteReplayFixture,
+  expected: {
+    cardArgs: Card['args']
+    proposal?: Card['proposal']
+    modelArgs: Card['args']
+    proseVisible: boolean
+    result?: Card['result']
+  },
+) {
+  const { card, message, id } = live
+  const history = (await api.history(id)).find((item) => item.id === message.id)
+  const auditMessages = ListAiAuditMessagesOutputSchema.parse(
+    await api.rpc('listAuditMessages', { id }, 'admin'),
+  ).items
+  const auditMessage = auditMessages.find((item) => item.id === message.id)
+  const auditRows = ListAiAuditToolExecutionsOutputSchema.parse(
+    await api.rpc('listAuditToolExecutions', { conversationId: id }, 'admin'),
+  ).items
+  const audit = auditRows.find(
+    (item) => item.visibility === 'visible' && item.id === card.executionId,
+  )
+  expect(history?.content.visibility).toBe(expected.proseVisible ? 'visible' : 'hidden')
+  expect(auditMessage?.visibility).toBe(expected.proseVisible ? 'visible' : 'hidden')
+  expect(history?.toolCards).toEqual([
+    expect.objectContaining({
+      visibility: 'current',
+      args: expected.cardArgs,
+      proposal: expected.proposal,
+      result: expected.result ?? null,
+    }),
+  ])
+  expect(audit).toMatchObject({
+    argsJson: expected.cardArgs,
+    proposal: expected.proposal,
+    resultSummary: expected.result ?? null,
+  })
+
+  const next = await api.turn(submit('请继续讨论', { conversationId: id, modelId: 'eval' }), [
+    answer(cleanText),
+  ])
+  const prompt = next.calls[0]!.prompt
+  const call = prompt
+    .flatMap((entry) => (entry.role === 'assistant' ? entry.content : []))
+    .find((part) => part.type === 'tool-call' && part.toolName === card.toolName)
+  const result = prompt
+    .flatMap((entry) => (entry.role === 'tool' ? entry.content : []))
+    .find((part) => part.type === 'tool-result' && part.toolName === card.toolName)
+  expect(call !== undefined).toBe(expected.modelArgs !== null)
+  expect(call?.type === 'tool-call' ? call.input : null).toEqual(expected.modelArgs)
+  expect(result?.type === 'tool-result' ? result.output : null).toEqual(
+    expected.modelArgs === null ? null : { type: 'json', value: null },
+  )
+  return { history, audit, auditMessage, prompt }
+}
+
+describe('公告草稿字段投影', () => {
+  it('要求原始值通过投影才能写入工具卡片的 JSON', () => {
+    expectTypeOf<Unmasked<Card['args']>>().not.toExtend<Card['args']>()
+    expectTypeOf<Card['args']>().not.toExtend<Parameters<typeof projectAiCreateCard>[1]>()
+  })
+
+  it('对实时卡片、账本、历史、真实模型请求和成功回执使用独立字段白名单', async () => {
+    const api = await build()
+    const live = await proposeNoticeFixture(api)
+    const { cardArgs, modelArgs, prose, input } = noticeDraftFixture
+    expect(live.card.args).toEqual(cardArgs)
+    expect(live.body).not.toContain('publishNow')
+    expect(live.card.proposal).toMatchObject({
+      kind: 'create',
+      actionLabel: '创建系统公告草稿',
+      target: { resourceType: 'notice', parentResourceId: null, displayName: input.title },
+      previewFields: expect.arrayContaining([
+        { field: 'content', label: '内容摘要', value: input.content.slice(0, 160) },
+        { field: 'targetRoleIds', label: '目标角色', value: JSON.stringify(input.targetRoleIds) },
+      ]),
+    })
+    expect(live.row.argsJson).toEqual({ ...cardArgs, publishNow: false })
+    expect(live.row.snapshotJson).toMatchObject({
+      cardArgs,
+      modelArgs,
+      modelOutput: null,
+      cardResult: null,
+    })
+    expect(live.row.snapshotJson?.cardArgs).toEqual(cardArgs)
+    expect(live.row.snapshotJson?.modelArgs).toEqual(modelArgs)
+    expect(await db.select().from(notices).where(eq(notices.title, input.title))).toEqual([])
+    const replay = await compareWriteReplay(api, live, {
+      cardArgs,
+      modelArgs,
+      proposal: live.card.proposal,
+      proseVisible: true,
+    })
+    expect(JSON.stringify(replay.history)).toContain(prose)
+    expect(JSON.stringify(replay.prompt)).not.toContain(prose)
+    expect(JSON.stringify(replay.prompt)).not.toContain('仅供审批的公告正文')
+    expect(JSON.stringify(replay.prompt)).not.toContain(roleMember)
+
+    const receipt = await commit(api, live.card)
+    expect(
+      await db.select().from(notices).where(eq(notices.id, receipt.resultSummary.resourceId)),
+    ).toMatchObject([{ ...cardArgs, status: 'draft' }])
+    const resultMarker = '额外回执字段'
+    await db
+      .update(aiToolExecutions)
+      .set({ resultSummary: { ...receipt.resultSummary, unexpected: [{ resultMarker }] } })
+      .where(eq(aiToolExecutions.id, live.card.executionId))
+    const completedReplay = await compareWriteReplay(api, live, {
+      cardArgs,
+      modelArgs,
+      proposal: live.card.proposal,
+      proseVisible: true,
+      result: receipt.resultSummary,
+    })
+    expect(JSON.stringify(completedReplay)).not.toContain(resultMarker)
+    const retry = await api.turn(approve(live.card), [])
+    expect(frames(retry.body).find(({ type }) => type === 'data-execution')?.data).toEqual(receipt)
+  })
+
+  it('当前快照里的额外字段不进入卡片、审计或模型，正文失去回放资格', async () => {
+    const api = await build()
+    const live = await proposeNoticeFixture(api)
+    const { cardArgs, prose } = noticeDraftFixture
+    const snapshot = live.row.snapshotJson!
+    const marker = '当前快照的意外额外数据'
+    const frozen = AiWriteProposalSchema.parse(live.row.proposalJson)
+    if (frozen.kind !== 'create') {
+      throw new Error('预期为创建提案')
+    }
+    await db
+      .update(aiToolExecutions)
+      .set({
+        snapshotJson: {
+          ...snapshot,
+          cardArgs: { ...cardArgs, publishNow: false, unexpected: { nested: [{ marker }] } },
+          modelArgs: { ...noticeDraftFixture.modelArgs, unexpected: { marker } },
+          modelOutput: { unexpected: [{ marker }] },
+        },
+        proposalJson: {
+          ...frozen,
+          actionLabel: marker,
+          target: { ...frozen.target, displayName: marker, parentResourceId: roleMember },
+        },
+      })
+      .where(eq(aiToolExecutions.id, live.card.executionId))
+    await db
+      .update(aiMessages)
+      .set({
+        parts: [
+          { ...live.part, unexpected: { marker } },
+          { type: 'text', text: `${prose}${marker}` },
+        ],
+      })
+      .where(eq(aiMessages.id, live.message.id))
+
+    const expected = {
+      cardArgs,
+      proposal: live.card.proposal,
+      modelArgs: null,
+      proseVisible: false,
+    }
+    expect(await api.rpc('getConversation', { id: live.id })).toMatchObject({
+      pendingApprovals: [expect.objectContaining({ args: cardArgs, proposal: live.card.proposal })],
+    })
+    const replay = await compareWriteReplay(api, live, expected)
+    expect(JSON.stringify(replay)).not.toContain(marker)
+    expect(JSON.stringify(replay)).not.toContain(prose)
+    await expectDenied(api, live.card, 403)
+  })
+
+  it('版本、摘要、嵌套类型、配置脱敏和读权限变化均限制回放', async () => {
+    const api = await build()
+    const live = await proposeNoticeFixture(api)
+    const { cardArgs, prose } = noticeDraftFixture
+    const expected = {
+      cardArgs,
+      proposal: live.card.proposal,
+      modelArgs: null,
+      proseVisible: false,
+    }
+    const snapshot = live.row.snapshotJson!
+    const projection = snapshot.fieldProjection!
+    const changeProjection = (changes: Partial<typeof projection>) =>
+      db
+        .update(aiToolExecutions)
+        .set({ snapshotJson: { ...snapshot, fieldProjection: { ...projection, ...changes } } })
+        .where(eq(aiToolExecutions.id, live.card.executionId))
+    await changeProjection({ version: 'unexpected-projection' })
+    await expectHidden(api, live.id, live.message.id, cardArgs.title)
+    await changeProjection({ modelDigest: '0'.repeat(64) })
+    await compareWriteReplay(api, live, expected)
+    await changeProjection({})
+
+    const tight = await build({ redact: 'title,targetRoleIds' })
+    const { title: _title, targetRoleIds: _roles, ...redacted } = cardArgs
+    const proposal = live.card.proposal!
+    if (proposal.kind !== 'create') {
+      throw new Error('预期为创建提案')
+    }
+    await compareWriteReplay(tight, live, {
+      ...expected,
+      cardArgs: redacted,
+      proposal: {
+        ...proposal,
+        target: { ...proposal.target, displayName: proposal.actionLabel },
+        previewFields: proposal.previewFields.filter(
+          ({ field }) => field !== 'title' && field !== 'targetRoleIds',
+        ),
+      },
+    })
+    await expectDenied(tight, live.card, 403)
+
+    await setScope(
+      'ALL',
+      allPermissions.filter((permission) => permission !== 'notice:read'),
+    )
+    await expectHidden(tight, live.id, live.message.id, noticeDraftFixture.input.title)
+    await expectDenied(tight, live.card, 403)
+    await setScope('SELF_ONLY')
+    await expectHidden(tight, live.id, live.message.id, noticeDraftFixture.input.title)
+    await expectDenied(tight, live.card, 403)
+    await setScope('ALL')
+
+    await db
+      .update(aiToolExecutions)
+      .set({
+        snapshotJson: {
+          ...snapshot,
+          cardArgs: { ...cardArgs, targetRoleIds: [{ id: roleMember, nested: { prose } }] },
+        },
+      })
+      .where(eq(aiToolExecutions.id, live.card.executionId))
+    await expectHidden(tight, live.id, live.message.id, prose)
+    await expectDenied(tight, live.card, 403)
+    expect(await db.select().from(notices).where(eq(notices.title, cardArgs.title))).toEqual([])
+  })
+})
 
 describe('Proposal 写审批与 TOCTOU', () => {
   it('五个写工具的六个分支展示冻结差异，批准后业务行与审计关联一起持久化', async () => {

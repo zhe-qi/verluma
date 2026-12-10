@@ -50,7 +50,7 @@ export const ResourceUploadStatusSchema = z
   .meta({ description: '对象存储资源上传状态枚举（pending / uploaded）' })
 export type ResourceUploadStatus = z.infer<typeof ResourceUploadStatusSchema>
 
-/** 对象存储资源业务用途枚举（替代路径前缀承担列表过滤、访问控制与清理分流） */
+/** 存量内置文件用途；新增模块使用带模块名前缀的用途。 */
 export const RESOURCE_PURPOSES = [
   'general',
   'avatar',
@@ -58,10 +58,16 @@ export const RESOURCE_PURPOSES = [
   'import_source',
   'import_error_report',
 ] as const
-export const ResourcePurposeSchema = z.enum(RESOURCE_PURPOSES).meta({
-  description:
-    '对象存储资源业务用途枚举（general / avatar / export_artifact / import_source / import_error_report）',
-})
+export const ResourcePurposeSchema = z
+  .union([
+    z.enum(RESOURCE_PURPOSES),
+    z.templateLiteral([
+      z.string().regex(/^[a-z][a-z0-9_-]*$/),
+      '.',
+      z.string().regex(/^[a-z][a-z0-9_-]*$/),
+    ]),
+  ])
+  .meta({ description: '文件的内置用途或模块用途（模块名.用途名）' })
 export type ResourcePurpose = z.infer<typeof ResourcePurposeSchema>
 
 /** 异步导出任务调用来源枚举 */

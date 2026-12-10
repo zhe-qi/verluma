@@ -9,6 +9,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { HatchetService, defineTaskDescriptor } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
+import { recordWorkflowIntents } from '#infra/outbox'
 import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey, normalizeObjectEtag } from '#infra/storage.layer'
 import { buildUtf8BomCsv } from '#shared/csv'
@@ -16,7 +17,7 @@ import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+import { CurrentActor } from '#shared/request-context'
 import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -74,7 +75,7 @@ const IMPORT_RECONCILE_TASK = 'system.import.reconcile'
 
 export const IMPORT_PROCESS_TASK_DESC = defineTaskDescriptor(
   IMPORT_PROCESS_TASK,
-  z.object({ importJobId: z.string().min(1) }),
+  z.object({ importJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
 )
 export const IMPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
   IMPORT_RECONCILE_TASK,
@@ -334,12 +335,11 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '无法绑定导入源文件的对象版本' })
   }
 
-  const reqCtx = yield* CurrentRequestContext
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
 
-  // 凭证认领、任务落库与审计同事务提交，Hatchet 派发由提交后钩子执行。
+  // 凭证认领、任务、审计与投递意图同事务提交。
   return yield* db.withTransaction(
     Effect.gen(function* () {
       const claimTime = yield* currentInstant
@@ -371,13 +371,9 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
         resourceId: dto.id,
         afterSnapshot: dto,
       })
-      yield* db.onAfterCommit(
-        hatchet.runNoWait(
-          IMPORT_PROCESS_TASK_DESC,
-          { importJobId: dto.id },
-          reqCtx?.traceId !== undefined ? { traceId: reqCtx.traceId } : undefined,
-        ),
-      )
+      yield* recordWorkflowIntents(db, hatchet, IMPORT_PROCESS_TASK_DESC, [
+        { subjectId: dto.id, dedupeKey: dto.id, input: { importJobId: dto.id } },
+      ])
       return dto
     }),
   )
@@ -822,7 +818,7 @@ export const executeImportJob = Effect.fn('imports.executeJob')((importJobId: st
 
 /**
  * 异步导入任务定时巡检兜底：
- * - 重新派发超过阈值仍处于 `pending` 的任务（弥补 `onAfterCommit` 触发 Hatchet 瞬断丢失）；
+ * - 重新派发超过阈值仍处于 `pending` 的任务（已投递但长期未被执行）；
  * - 将长时间卡死在 `running` 的任务原子置为 `failed`，避免永久卡死。
  */
 export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(function* (options?: {
@@ -840,20 +836,21 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcileStale')(func
     nowMs - (options?.runningStuckMs ?? DEFAULT_RUNNING_STUCK_MS),
   )
 
-  const stalePending = yield* findStalePendingImportJobsRepo(pendingStaleBefore, limit)
-  const dispatchResults =
-    stalePending.length > 0
-      ? yield* Effect.forEach(
-          stalePending,
-          (job) =>
-            hatchet.runNoWait(IMPORT_PROCESS_TASK_DESC, { importJobId: job.id }).pipe(
-              Effect.as(true),
-              Effect.catch(() => Effect.succeed(false)),
-            ),
-          { concurrency: 5 },
-        )
-      : []
-  const redispatchedCount = dispatchResults.filter(Boolean).length
+  const stalePending = yield* findStalePendingImportJobsRepo(pendingStaleBefore, limit, [
+    IMPORT_PROCESS_TASK,
+  ])
+  const db = yield* DbService
+  const redispatched = yield* recordWorkflowIntents(
+    db,
+    hatchet,
+    IMPORT_PROCESS_TASK_DESC,
+    stalePending.map((job) => ({
+      subjectId: job.id,
+      dedupeKey: job.id,
+      input: { importJobId: job.id },
+    })),
+  )
+  const redispatchedCount = redispatched.length
 
   const failedStuck = yield* failStuckRunningImportJobsRepo(
     runningStuckBefore,

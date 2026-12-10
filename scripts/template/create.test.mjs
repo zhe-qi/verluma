@@ -7,13 +7,15 @@ import process from 'node:process'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
+
 const root = resolve(import.meta.dirname, '../..')
 let workspace
 
 function create(...args) {
   return execFileSync(
     process.execPath,
-    [join(import.meta.dirname, 'create.mjs'), 'create', ...args],
+    [join(import.meta.dirname, 'create.ts'), 'create', ...args],
     { encoding: 'utf8' },
   )
 }
@@ -25,6 +27,157 @@ afterAll(async () => {
   if (workspace) {
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 350 })
   }
+})
+
+it.each([
+  [[], []],
+  [['ai'], ['apps/api/src/features/users/ai.ts']],
+  [
+    ['departments'],
+    [
+      'apps/api/src/features/departments/service.ts',
+      'libs/contract/src/domains/departments/admin.ts',
+      'libs/db/src/schema/departments.comments.ts',
+      'apps/admin/src/routes/_authenticated/system/departments.tsx',
+    ],
+  ],
+])('按所选模块 %j 装配核心、约定目录与额外交付文件', (selected, expected) => {
+  const core = ['apps/api/src/features/users/router.ts', 'apps/api/src/shared/scope-sql.test.ts']
+  const candidates = [
+    'apps/api/src/features/users/ai.ts',
+    'apps/api/src/features/departments/service.ts',
+    'libs/contract/src/domains/departments/admin.ts',
+    'libs/db/src/schema/departments.comments.ts',
+    'apps/admin/src/routes/_authenticated/system/departments.tsx',
+    'apps/api/src/features/departments/ai.ts',
+    'libs/db/migrations/old/migration.sql',
+    'apps/admin/src/routeTree.gen.ts',
+    'apps/api/src/composition/routers.gen.ts',
+    'libs/authz/cedar.schema.json',
+    ...core,
+  ]
+  expect(selectTemplateFiles(candidates, new Set(selected))).toEqual([...core, ...expected])
+})
+
+it('跨域文件须同时满足目录归属、额外交付规则和测试依赖', () => {
+  const capability = 'apps/api/src/features/departments/ai.ts'
+  const fixture = 'apps/api/src/features/departments/user-authz-escalation.test.ts'
+  const candidates = [capability, fixture]
+  const select = (...modules) =>
+    selectTemplateFiles(candidates, new Set(modules)).toSorted((a, b) => a.localeCompare(b, 'en'))
+  expect(select('ai', 'exports', 'imports')).toEqual([])
+  expect(select('departments', 'ai')).toEqual([capability])
+  expect(select('departments', 'exports', 'imports')).toEqual([fixture])
+  expect(select('departments', 'ai', 'exports', 'imports')).toEqual(candidates)
+})
+
+it('独立模块分别验收，跨域能力须在同一份派生工程验收', () => {
+  const changes = [
+    'apps/api/src/features/departments/service.ts',
+    'apps/api/src/features/ops/router.ts',
+    'apps/api/src/features/departments/ai.ts',
+    'apps/api/src/features/ops/logic.ts',
+  ]
+  const plan = planTemplateMatrix(changes)
+  expect(plan.mode).toBe('affected')
+  expect(plan.scenarios.map(({ selected }) => selected)).toHaveLength(3)
+  expect(plan.scenarios.map(({ selected }) => selected)).toEqual(
+    expect.arrayContaining([['departments'], ['ops'], ['ai', 'departments']]),
+  )
+})
+
+it('核心业务变更只验收最小核心并只运行核心测试', () => {
+  const plan = planTemplateMatrix(['apps/api/src/features/users/router.ts'])
+  expect(plan).toMatchObject({
+    mode: 'affected',
+    scenarios: [{ selected: [] }],
+    testScopes: { core: true, modules: [] },
+  })
+})
+
+it('模块随附文档时保留模块范围，纯文档改动跳过业务测试和装配', () => {
+  const docs = ['README.md', 'docs/testing.md', 'apps/docs/content/docs/create-project.mdx']
+  expect(planTemplateMatrix(docs)).toMatchObject({
+    scenarios: [],
+    testScopes: { core: false, modules: [] },
+  })
+  const changed = 'apps/api/src/features/ops/service.ts'
+  expect(planTemplateMatrix([changed, ...docs])).toEqual(planTemplateMatrix([changed]))
+})
+
+it('修改导出模块时共同装配导入导出中心，业务测试只选择有改动的导出模块', () => {
+  expect(planTemplateMatrix(['apps/api/src/features/exports/service.ts'])).toMatchObject({
+    mode: 'affected',
+    scenarios: [{ selected: ['exports', 'imports'] }],
+    testScopes: { core: false, modules: ['exports'] },
+  })
+})
+
+it('新增模块与随之更新的注册表只触发该模块；既有清单或共享路径触发完整验收', () => {
+  const manifest = 'apps/api/src/features/ops/module.ts'
+  const registry = 'scripts/template/modules.gen.mjs'
+  const plan = planTemplateMatrix([
+    { status: 'A', path: manifest },
+    { status: 'M', path: registry },
+    { status: 'A', path: 'apps/api/src/features/ops/service.ts' },
+  ])
+  expect(plan.testScopes).toEqual({ core: false, modules: ['ops'] })
+  expect(plan.mode).toBe('affected')
+  expect(plan.scenarios.map(({ selected }) => selected)).toEqual([['ops']])
+  for (const changes of [
+    [],
+    [manifest],
+    [{ status: 'D', path: manifest }],
+    [registry],
+    ['apps/api/src/features/ops/router.ts', 'pnpm-lock.yaml'],
+    ['unknown/path.txt'],
+  ]) {
+    expect(planTemplateMatrix(changes).mode).toBe('full')
+  }
+})
+
+it('规划 CLI 读取 Git 改名两端；缺失、空或不完整的状态清单回退完整验收', async () => {
+  const repo = join(workspace, 'plan-git')
+  await mkdir(repo)
+  const git = (...args) => execFileSync('git', args, { cwd: repo })
+  git('init', '--quiet')
+  const from = 'apps/api/src/features/ops/renamed.ts'
+  const to = 'apps/api/src/features/departments/renamed\nfile.ts'
+  await Promise.all(
+    ['ops', 'departments'].map((id) =>
+      mkdir(join(repo, 'apps/api/src/features', id), { recursive: true }),
+    ),
+  )
+  await writeFile(join(repo, from), 'export {}\n')
+  git('add', '--', from)
+  git('-c', 'user.name=template-test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'base')
+  git('mv', '--', from, to)
+  const diff = git('diff', '--cached', '--no-renames', '--name-status', '-z', 'HEAD', '--')
+  const file = join(workspace, 'changed-files')
+  const preview = (path = file) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, 'verify-matrix.ts'), '--name-status0', path, '--plan'],
+        { encoding: 'utf8' },
+      ),
+    )
+  expect(preview().mode).toBe('full')
+  const invalidInputs = ['', 'M\0apps/api/src/features/ops/logic.ts', 'D\0']
+  await Promise.all(
+    invalidInputs.map(async (invalid, index) => {
+      const path = join(workspace, `invalid-changes-${index}`)
+      await writeFile(path, invalid)
+      expect(preview(path).mode).toBe('full')
+    }),
+  )
+  await writeFile(file, diff)
+  const plan = preview()
+  expect(plan.mode).toBe('affected')
+  expect(plan.scenarios).toHaveLength(2)
+  expect(plan.scenarios.map(({ selected }) => selected)).toEqual(
+    expect.arrayContaining([['departments'], ['ops']]),
+  )
 })
 
 it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () => {
@@ -42,7 +195,8 @@ it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () =
   expect(await readFile(join(occupied, 'keep'), 'utf8')).toBe('用户文件')
 })
 
-it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生成并校验', async (preset) => {
+const presets = ['full', 'without-import-export']
+it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (preset) => {
   const cwd = join(workspace, preset)
   await mkdir(cwd)
   create('--out', cwd, '--preset', preset)
@@ -56,6 +210,29 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生
   ]) {
     expect(existsSync(join(cwd, privatePath))).toBe(false)
   }
+  const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
+  expect(lock.modules).toEqual(
+    preset === 'full'
+      ? ['ai', 'departments', 'exports', 'imports', 'ops']
+      : ['ai', 'departments', 'ops'],
+  )
+  expect(lock.baselineTree).toBe(
+    execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim(),
+  )
+  const file = 'apps/api/src/shared/scope-sql.ts'
+  const baseFile = execFileSync('git', ['show', `${lock.baselineCommit}:${file}`], { cwd: root })
+  const result = execFileSync(
+    'pnpm',
+    ['verluma', 'diff', file, '--upstream', root, '--to', lock.baselineCommit],
+    {
+      cwd,
+      encoding: 'utf8',
+    },
+  )
+  expect(result).toContain(baseFile.equals(await readFile(join(cwd, file))) ? '无改动' : '仅本地改')
   expect(existsSync(join(cwd, '.env.example'))).toBe(true)
   for (const asset of [
     'apps/admin/public/images/login-glass.webp',
@@ -71,7 +248,8 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生
   }
   // 使用派生工程自己的锁文件、依赖和工作目录。
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
-  expect(existsSync(join(cwd, 'scripts/dev/start.mjs'))).toBe(true)
+  expect(execSync('pnpm rename my-app --dry-run', { cwd, encoding: 'utf8' })).toContain('将更新')
+  expect(existsSync(join(cwd, 'scripts/dev/start.ts'))).toBe(true)
   const devPlan = JSON.parse(
     execSync(
       'pnpm exec vp run --parallel --no-cache --fail-if-no-match --filter=@verluma/api --filter=@verluma/admin --dry-run --json dev',
@@ -80,7 +258,9 @@ it.each(['full', 'without-import-export'])('%s 派生工程可独立安装、生
   )
   expect(Object.keys(devPlan.plan).toSorted()).toEqual(['apps/admin#dev', 'apps/api#dev'])
   for (const command of [
-    'pnpm check:ci',
+    'pnpm check:static',
+    'pnpm --filter @verluma/db db:check-ddl',
+    'pnpm --filter @verluma/authz authz:validate',
     'pnpm --filter @verluma/api build',
     'pnpm --filter @verluma/admin build',
   ]) {

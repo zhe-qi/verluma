@@ -1,14 +1,20 @@
 import { resolve } from 'node:path'
 
+import { loadEnv } from 'vite-plus'
 import { configDefaults, defineConfig } from 'vitest/config'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
       '@': resolve(import.meta.dirname, 'apps/admin/src'),
     },
   },
   test: {
+    env: loadEnv(mode, import.meta.dirname, [
+      'VERLUMA_TEST_',
+      'VERLUMA_AUTH_TEST_',
+      'VERLUMA_AI_TEST_',
+    ]),
     globalSetup: './apps/admin/vitest.setup.ts',
     exclude: [...configDefaults.exclude, 'apps/admin/src/**/*.browser.test.{ts,tsx}'],
     include: [
@@ -20,4 +26,4 @@ export default defineConfig({
       'apps/admin/src/**/*.test.{ts,tsx}',
     ],
   },
-})
+}))

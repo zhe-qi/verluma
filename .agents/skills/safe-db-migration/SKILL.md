@@ -25,7 +25,7 @@ pnpm --filter @verluma/db db:generate
 
 3. 人工审查新 `libs/db/migrations/<tag>/migration.sql`：
    - 确认没有意外 `DROP` / `TRUNCATE` / `ALTER COLUMN ... TYPE`。
-   - 破坏性 DDL / 类型变更 / 对已有表非并发建索引由 Squawk 2.74 原生规则拦截；确需执行时必须说明原因，并在该语句前使用官方行内豁免：`-- squawk-ignore <rule> <中文原因>`（如 `-- squawk-ignore ban-drop-column 已完成 Expand->Contract 双发下线`），不要静默绕过门禁。
+   - 破坏性 DDL / 类型变更 / 对已有表非并发建索引由 Squawk 2.74 原生规则拦截；确需执行时，在 SQL 语句前写两行注释。第一行用中文说明原因，第二行仅写 `-- squawk-ignore <rule>`。
    - Drizzle 官方迁移器在事务内运行，不支持在迁移文件内执行 `CREATE INDEX CONCURRENTLY`。大表需并发建索引时，由运维在窗口期独立于事务外执行后再对齐 schema。
 4. 跑门禁与类型检查：
 

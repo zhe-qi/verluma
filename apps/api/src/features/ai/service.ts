@@ -14,6 +14,11 @@ import { CurrentTx, DbService } from '#infra/db.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { AiCapabilityRegistry, AI_TARGET_CHANGED_MESSAGE } from '#shared/ai-capabilities'
+import {
+  type AiCreateFieldProjection,
+  projectAiCreateCard,
+  Unmasked,
+} from '#shared/ai-field-projection'
 import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
 import { publicProposal } from '#shared/ai-write-proposal'
 import { currentInstant } from '#shared/current-instant'
@@ -37,6 +42,7 @@ import {
   type AiRouteContext,
   type AiChatRequestSchema,
   AiScopeSnapshotSchema,
+  AiStoredToolPartSchema,
   AiWriteProposalSchema,
   AiRouteContextSchema,
   buildCursorPage,
@@ -131,6 +137,32 @@ export function digestAiModelProjection(value: Json): string {
 }
 
 type ReplayEntry = Effect.Success<ReturnType<typeof listReplayExecutionsRepo>>[number]
+
+function projectCreateExecution(
+  projection: AiCreateFieldProjection,
+  execution: ToolExecution,
+  fields: ReadonlySet<string>,
+) {
+  if (
+    execution.snapshotJson?.fieldProjection?.version !== projection.version ||
+    execution.proposalJson?.kind !== 'create'
+  ) {
+    return null
+  }
+  const card = projectAiCreateCard(
+    projection,
+    Unmasked.from(execution.snapshotJson.cardArgs),
+    fields,
+  )
+  if (!card) {
+    return null
+  }
+  const result =
+    execution.executionStatus === 'succeeded'
+      ? Unmasked.from(execution.resultSummary).project(projection.result)
+      : null
+  return { ...card, result: redactAiFields(result, fields) }
+}
 
 const emptyReplayStats = () => ({
   total: 0,
@@ -311,24 +343,46 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
     if (gate.status === 'denied') {
       continue
     }
+    const projection = writeTool?.createFieldProjection
+    const projectedCard = projection ? projectCreateExecution(projection, execution, fields) : null
+    if (projection && !projectedCard) {
+      continue
+    }
     const proposal =
-      writeTool && execution.proposalJson
+      projectedCard?.proposal ??
+      (writeTool && execution.proposalJson
         ? publicProposal(execution, fields, !gate.proseAllowed, writeTool.proposalSpec)
-        : null
+        : null)
     // 提案快照在发卡后不可变；终态回执由成功事务单独落库，受同一权限凭证保护。
-    const cardResult =
-      write && execution.executionStatus === 'succeeded'
+    const cardResult = projectedCard
+      ? projectedCard.result
+      : write && execution.executionStatus === 'succeeded'
         ? redactAiFields(execution.resultSummary, fields)
         : gate.cardResult
+    const modelArgs = projection
+      ? Unmasked.from(gate.modelArgs).project(projection.modelArgs)
+      : gate.modelArgs
+    const modelOutput = projection ? null : gate.modelOutput
+    const sourceMatches =
+      gate.proseAllowed &&
+      (!projection ||
+        (modelArgs !== null &&
+          canonicalProjection(modelArgs) === canonicalProjection(gate.modelArgs) &&
+          gate.modelOutput === null &&
+          gate.cardResult === null &&
+          canonicalProjection(projectedCard?.args ?? null) === canonicalProjection(gate.cardArgs) &&
+          execution.snapshotJson?.fieldProjection?.modelDigest ===
+            digestAiModelProjection({ input: modelArgs, output: null })))
     const decision = {
-      card: currentToolCard(execution, gate.cardArgs, cardResult, {
+      card: currentToolCard(execution, projectedCard?.args ?? gate.cardArgs, cardResult, {
         proposal: proposal ?? undefined,
         changeSummary: writeTool?.description,
       }),
       requiresSourceProof: true,
-      sourceMatches: gate.proseAllowed,
-      model: gate.modelOutput,
-      modelArgs: gate.modelArgs,
+      sourceMatches,
+      hasFieldProjection: Boolean(projection),
+      model: modelOutput,
+      modelArgs,
     }
     if (write && sourceExecutionIds) {
       pending.set(execution.id, { decision, sources: sourceExecutionIds })
@@ -569,6 +623,10 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
       ]
       return {
         ...toAuditMessage(message),
+        parts: message.parts.map((part) => {
+          const ref = AiStoredToolPartSchema.safeParse(part).data
+          return ref && decisions.get(ref.executionId)?.hasFieldProjection ? ref : part
+        }),
         visibility: 'visible' as const,
         auditLogIds,
       }
@@ -646,24 +704,38 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       visibleTargets.set(tool.name, yield* tool.filterVisibleAuditTargetIds(ids, scope))
     }
   }
-  const proposals = new Map(
-    eligible.map(({ row, tool }) => {
+  const publicWrites = new Map(
+    eligible.flatMap(({ row, tool }) => {
       const p = row.proposalJson
       const targetVisible =
         p?.kind !== 'update' ||
         !tool.filterVisibleAuditTargetIds ||
         visibleTargets.get(tool.name)?.has(p.target.resourceId)
-      return [
-        row.id,
-        targetVisible
-          ? publicProposal(
-              row,
-              fields,
-              row.snapshotJson?.redactFieldsHash !== fieldHash,
-              tool.proposalSpec,
-            )
-          : null,
-      ]
+      if (!targetVisible) {
+        return []
+      }
+      if (tool.createFieldProjection) {
+        const projected = projectCreateExecution(tool.createFieldProjection, row, fields)
+        return projected ? [[row.id, projected] as const] : []
+      }
+      const proposal = publicProposal(
+        row,
+        fields,
+        row.snapshotJson?.redactFieldsHash !== fieldHash,
+        tool.proposalSpec,
+      )
+      return proposal
+        ? [
+            [
+              row.id,
+              {
+                proposal,
+                args: redactAiFields(row.snapshotJson?.cardArgs ?? null, fields),
+                result: redactAiFields(row.resultSummary, fields),
+              },
+            ] as const,
+          ]
+        : []
     }),
   )
   return buildOffsetPage({
@@ -673,17 +745,14 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       }
       // 欠权时读工具的完整业务投影与写工具的结果回执都不得出现在审计响应中。
       const readVisible = readVisibleIds.has(execution.id)
+      const publicWrite = publicWrites.get(execution.id)
       return {
         ...toAuditExecution(execution),
         ...(execution.riskTier === 'write'
           ? {
-              proposal: proposals.get(execution.id) ?? null,
-              argsJson: proposals.get(execution.id)
-                ? redactAiFields(execution.snapshotJson?.cardArgs ?? null, fields)
-                : null,
-              resultSummary: proposals.get(execution.id)
-                ? redactAiFields(execution.resultSummary, fields)
-                : null,
+              proposal: publicWrite?.proposal ?? null,
+              argsJson: publicWrite?.args ?? null,
+              resultSummary: publicWrite?.result ?? null,
             }
           : {
               argsJson: readVisible ? redactAiFields(execution.argsJson, fields) : null,
@@ -961,6 +1030,7 @@ function captureSnapshot(
   turn: LedgerTurn,
   permissions: readonly Permission[],
   values: Pick<AiExecutionSnapshot, 'cardArgs' | 'cardResult' | 'modelArgs' | 'modelOutput'>,
+  projection?: AiCreateFieldProjection,
 ) {
   const projected = redactSnapshotValues(values, turn.redactions)
   return {
@@ -970,6 +1040,15 @@ function captureSnapshot(
       redactFieldsHash: redactHash(turn.redactions),
       egressPolicyId: turn.model.egressPolicyId,
       ...projected.values,
+      ...(projection && {
+        fieldProjection: {
+          version: projection.version,
+          modelDigest: digestAiModelProjection({
+            input: projected.values.modelArgs,
+            output: projected.values.modelOutput,
+          }),
+        },
+      }),
     } satisfies AiExecutionSnapshot,
     redactHits: projected.redactHits,
   }
@@ -1249,6 +1328,7 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
     yield* authorizeAction(permission)
   }
   const identity = yield* ledgerIdentity(turn, callId)
+  const projection = tool.createFieldProjection
   const db = yield* DbService
   const execution = yield* db.withTransaction(
     Effect.gen(function* () {
@@ -1259,12 +1339,18 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
         lock: false,
       })
       const args = tool.normalizeArgs?.(original, proposalJson) ?? original
-      const { snapshotJson } = captureSnapshot(turn, permissions, {
-        cardArgs: args,
-        cardResult: null,
-        modelArgs: args,
-        modelOutput: null,
-      })
+      const rawArgs = Unmasked.from(args)
+      const cardArgs = projection ? rawArgs.project(projection.cardArgs) : args
+      const modelArgs = projection ? rawArgs.project(projection.modelArgs) : args
+      if (cardArgs === null || modelArgs === null) {
+        return yield* invalidChat('工具参数无法生成审批预览')
+      }
+      const { snapshotJson } = captureSnapshot(
+        turn,
+        permissions,
+        { cardArgs, cardResult: null, modelArgs, modelOutput: null },
+        projection,
+      )
       const now = yield* Clock.currentTimeMillis
       return yield* insertPendingApprovalRepo(
         {
@@ -1282,16 +1368,25 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
         },
         {
           requiredReadPermission: tool.readPermission,
-          projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
-          projectionDigest: digestAiModelProjection({
-            input: snapshotJson.modelArgs,
-            output: snapshotJson.modelOutput,
-          }),
+          projectionVersion: projection?.version ?? AI_SNAPSHOT_PROJECTION_VERSION,
+          projectionDigest:
+            snapshotJson.fieldProjection?.modelDigest ??
+            digestAiModelProjection({
+              input: snapshotJson.modelArgs,
+              output: snapshotJson.modelOutput,
+            }),
         },
         sourceExecutionIds,
       )
     }),
   )
+  if (projection) {
+    const card = projectCreateExecution(projection, execution, turn.redactions)
+    return currentToolCard(execution, card?.args ?? null, null, {
+      proposal: card?.proposal,
+      changeSummary: tool.description,
+    })
+  }
   return currentToolCard(execution, execution.snapshotJson?.cardArgs ?? null, null, {
     proposal: publicProposal(execution, turn.redactions, false, tool.proposalSpec) ?? undefined,
     changeSummary: tool.description,
@@ -1431,10 +1526,25 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
             return yield* conflictChat('审批提案快照缺失或已损坏，请重新发起')
           }
           const { decisions } = yield* replayExecutions([entry], conversation)
-          if (!decisions.get(claimed.id)?.sourceMatches) {
+          const decision = decisions.get(claimed.id)
+          if (!decision?.sourceMatches) {
             return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
           }
           const args = yield* parseToolInput(z.record(z.string(), JsonSchema), claimed.argsJson)
+          const fields = new Set((yield* currentAiEnv).aiRedactFields)
+          if (tool.createFieldProjection) {
+            const card = projectAiCreateCard(
+              tool.createFieldProjection,
+              Unmasked.from(args),
+              fields,
+            )
+            if (
+              !card ||
+              canonicalProjection(card.args) !== canonicalProjection(decision.card.args)
+            ) {
+              return yield* conflictChat(AI_TARGET_CHANGED_MESSAGE)
+            }
+          }
           const live = yield* tool.buildProposal(args, { redactFields: new Set(), lock: true })
           if (
             live.kind !== frozen.kind ||
@@ -1462,10 +1572,13 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
             })
           }
           const ended = yield* Clock.currentTimeMillis
+          const result = tool.createFieldProjection
+            ? Unmasked.from(outcome.response.body).project(tool.createFieldProjection.result)
+            : outcome.response.body
           const execution = yield* completeApprovalRepo(
             identity,
             auditLogIds,
-            redactAiFields(outcome.response.body, new Set((yield* currentAiEnv).aiRedactFields)),
+            redactAiFields(result, fields),
             Math.max(0, ended - started),
           )
           return { execution, changed: true }

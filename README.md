@@ -40,13 +40,14 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm doctor`。
+初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm run doctor`。
 
 <!-- template:start -->
 
 ### 从模板创建项目
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm template create --out ../my-app
 cd ../my-app
 ```
@@ -54,6 +55,21 @@ cd ../my-app
 目标需为仓库外的新目录或空目录。用 `--without ai`、`--without exports,imports`、`--without ops` 或 `--without departments` 排除模块。生成器按所选模块重建初始迁移；可用 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
 
 <!-- template:end -->
+
+### 比对单个文件的上游修复
+
+派生工程会生成 `verluma.lock`，请随项目提交。它记录所选模块、模板的基线提交和树哈希，以及恰好指向该提交的 release tag（可空）。生成器会复制受支持的未提交源码。`sourceDirty` 记录生成时模板工作树是否有改动。复制的改动和生成器对文件的改写都会计入本地差异。
+
+在派生工程根目录运行以下命令。若模板历史与业务仓库分开，将 `VERLUMA_UPSTREAM` 指向已有的本地模板克隆，也可逐次使用 `--upstream <目录>`。
+
+```bash
+export VERLUMA_UPSTREAM=../verluma
+git -C "$VERLUMA_UPSTREAM" fetch --tags origin
+pnpm verluma diff apps/api/src/shared/scope-sql.ts
+pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
+```
+
+默认目标是模板克隆中版本号最高的稳定标签（`v1.2.3` 或 `1.2.3`）。没有 release tag 时用 `--to <ref>`，基线丢失时用 `--base <ref>` 指定已知分叉点。命令读取当前工作树，打印仅上游、仅本地或双方的差异。重叠文本以三方冲突标记展示。查看差异本身可完全离线，工作树、Git 索引和 lock 均保持原样。
 
 ## 开发与部署
 

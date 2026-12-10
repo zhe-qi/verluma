@@ -2,6 +2,7 @@ import { type Context, Effect } from 'effect'
 import { z } from 'zod'
 
 import type { DbService } from '#infra/db.layer'
+import type { AiCreateFieldProjection } from '#shared/ai-field-projection'
 import { redactAiFieldsWithStats, redactAiRecord } from '#shared/ai-snapshot-projection'
 import type { ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError, type AppError } from '#shared/errors'
@@ -80,6 +81,7 @@ export interface AiWriteToolCapability {
   readonly readPermission: Permission
   readonly schema: z.ZodType
   readonly proposalSpec: ProposalFormatSpec
+  readonly createFieldProjection?: AiCreateFieldProjection
   readonly readPermissions?: (args?: unknown) => readonly Permission[]
   readonly normalizeArgs?: (
     args: Record<string, AiJson>,
@@ -210,6 +212,7 @@ export function defineWriteTool<S extends z.ZodType>(config: {
   readPermission: Permission
   schema: S
   proposalSpec: ProposalFormatSpec
+  createFieldProjection?: AiCreateFieldProjection
   readPermissions?: AiWriteToolCapability['readPermissions']
   normalizeArgs?: AiWriteToolCapability['normalizeArgs']
   buildProposal: (

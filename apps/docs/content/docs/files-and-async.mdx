@@ -92,17 +92,18 @@ yield* db.onAfterCommit(
 ```ts
 export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
   'system.export.generate-csv',
-  z.object({ exportJobId: z.string().min(1) }),
+  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
 )
 
 export function createTasks() {
   return [
     defineEffectTask({
       ...EXPORT_GENERATE_CSV_TASK_DESC,
+      outbox: true,
       description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
       retries: 2,
       executionTimeout: '120s',
-      run: (input, ctx) => executeExportCsvJob(input.exportJobId),
+      run: (input, ctx) => executeExportCsvJob(input.exportJobId, ctx.attempt <= 2),
     }),
   ] as const
 }
@@ -114,11 +115,13 @@ export function createTasks() {
 
 ### 派发与运行
 
-派发侧统一走 `hatchet.runNoWait(EXPORT_GENERATE_CSV_TASK_DESC, input)`，描述符在编译期就锁死了任务名与载荷结构，写错字段名过不了类型检查。
+创建导入或导出任务时，API 在同一数据库事务中写入业务任务和 `outbox_events` 投递记录。提交后，投递器尝试调用 Hatchet。若 API 在提交后退出，或引擎暂时不可用，Worker 的 `system.outbox.dispatch` 每分钟领取到期记录并重试。
+
+`delivered_at` 表示 Hatchet 已接单。要判断文件是否生成或导入是否完成，请查看业务任务的状态。重复投递沿用相同的 `outboxEventId`，消费者按业务任务 ID 领取执行权。旧版本已经排队的任务仍可凭业务 ID 消费。
 
 <Tabs items={['本地 stub', '本地 real', '生产']}>
 <Tab value="本地 stub">
-`HATCHET_PROVIDER=stub` 是默认值：不启动任何容器，只记录派发，**不执行任务**。适合只调 API 契约、不关心后台结果的场景。轻量开发用 `pnpm run setup` 不带 `--workflows` 即可。
+使用默认的 `HATCHET_PROVIDER=stub` 时，导入和导出任务保存在数据库中，等待投递。要处理这批任务，请沿用同一数据库，切换到真实引擎并启动装配了相应工作流的 Worker。
 
 </Tab>
 <Tab value="本地 real">

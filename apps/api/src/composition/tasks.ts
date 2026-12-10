@@ -1,20 +1,27 @@
-import { createWebhookHatchetTasks } from '../infra/webhook.layer.ts'
+import { createOutboxDispatchTask } from '../infra/outbox.ts'
+import { createWebhookHatchetTasks, WEBHOOK_PROCESS_TASK } from '../infra/webhook.layer.ts'
 import { createModuleTasks } from './modules.gen.ts'
 import { createFeatureHatchetTasks } from './tasks.gen.ts'
 
 /** 汇总所有注册到 Hatchet Worker 的 Effect 任务（基础设施任务 + 自动聚合的业务切片任务） */
-export function createAppHatchetTasks() {
+export function createAppHatchetTasks(webhookProcessingEnabled = false) {
   const tasks = [
     ...createWebhookHatchetTasks(),
     ...createFeatureHatchetTasks(),
     ...createModuleTasks(),
   ] as const
+  const dispatch = createOutboxDispatchTask(
+    tasks.filter(
+      (task) => task.outbox && (task.name !== WEBHOOK_PROCESS_TASK || webhookProcessingEnabled),
+    ),
+  )
+  const registered = [...tasks, dispatch] as const
   const names = new Set<string>()
-  for (const task of tasks) {
+  for (const task of registered) {
     if (names.has(task.name)) {
       throw new Error(`Hatchet 任务重复注册：${task.name}`)
     }
     names.add(task.name)
   }
-  return tasks
+  return registered
 }

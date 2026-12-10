@@ -13,18 +13,23 @@ import {
   rmdir,
   writeFile,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, matchesGlob, join, relative, resolve, sep } from 'node:path'
-import process from 'node:process'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { Effect } from 'effect'
+
+import { templateBaseline } from '../dev/verluma.ts'
+import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import {
   excludedModules,
-  exclusionPatterns,
   guardExemptTables,
   renderInitialGuards,
+  selectedModules,
+  selectTemplateFiles,
 } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
+const adminComponentManifest = 'apps/admin/component-manifest.json'
 const rootFiles = new Set([
   '.github/workflows/ci.yml',
   '.dockerignore',
@@ -62,7 +67,7 @@ const adminLocaleFiles = new Set([
   'apps/admin/vitest.setup.ts',
 ])
 
-function isProjectFile(file) {
+function isProjectFile(file: string) {
   if (rootFiles.has(file) || adminLocaleFiles.has(file)) {
     return true
   }
@@ -97,13 +102,13 @@ function isProjectFile(file) {
   ) {
     return false
   }
-  // 业务包中的 JSON 只发布构建配置与已知派生文件，避免打包本机服务账号等配置。
+  // 业务包中的 JSON 按公开文件白名单交付，避免打包本机服务账号等配置。
   if (file.endsWith('.json')) {
     return (
       /^(?:apps|libs)\/[^/]+\/(?:package|tsconfig(?:\.[a-z]+)?)\.json$/.test(file) ||
       [
         'apps/admin/components.json',
-        'libs/authz/cedar.schema.json',
+        adminComponentManifest,
         'libs/db/skills-lock.json',
         'scripts/ai-eval-cases.json',
       ].includes(file)
@@ -115,13 +120,13 @@ function isProjectFile(file) {
   )
 }
 
-function gitFiles(args) {
+function gitFiles(args: string[]) {
   return execFileSync('git', ['ls-files', '-z', ...args], { cwd: source, encoding: 'utf8' })
     .split('\0')
     .filter(Boolean)
 }
 
-async function sourceFiles() {
+function sourceFiles() {
   // 只收录受支持的未跟踪源码与公开配置，避免收集开发机上的私有文件。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
@@ -132,30 +137,34 @@ async function sourceFiles() {
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
       adminLocaleFiles.has(file) ||
-      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/dev\/[^/]+\.ts|scripts\/(?:dev|mcp|codegen)\/[^/]+\.mjs)$/.test(
+      file === adminComponentManifest ||
+      /^scripts\/(?:ai-eval|check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
+      file === 'apps/admin/scripts/generate-routes.ts' ||
+      file === 'scripts/docker/smoke-api.ts' ||
+      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:dev|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
         file,
       ),
   )
   return [...new Set([...gitFiles(['--cached']), ...editedSources])].filter(isProjectFile).sort()
 }
 
-function contains(parent, child) {
+function contains(parent: string, child: string) {
   const path = relative(parent, child)
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep))
 }
 
-async function statOrMissing(path) {
+async function statOrMissing(path: string) {
   try {
     return await lstat(path)
   } catch (error) {
-    if (error.code === 'ENOENT') {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
       return undefined
     }
     throw error
   }
 }
 
-async function canonicalTarget(path) {
+async function canonicalTarget(path: string): Promise<string> {
   const stat = await statOrMissing(path)
   if (stat) {
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -166,39 +175,40 @@ async function canonicalTarget(path) {
   return join(await canonicalTarget(dirname(path)), basename(path))
 }
 
-async function create() {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      preset: { type: 'string', default: 'full' },
-      out: { type: 'string' },
-      without: { type: 'string' },
-      'dry-run': { type: 'boolean' },
-    },
-  })
+const create = Effect.gen(function* () {
+  const { values, positionals } = yield* trySync(() =>
+    parseArgs({
+      allowPositionals: true,
+      options: {
+        preset: { type: 'string', default: 'full' },
+        out: { type: 'string' },
+        without: { type: 'string' },
+        'dry-run': { type: 'boolean' },
+      },
+    }),
+  )
   if (positionals.length !== 1 || positionals[0] !== 'create' || !values.out?.trim()) {
-    throw new Error(
-      '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without ai,ops,departments,exports,imports] [--dry-run]',
+    return yield* Effect.fail(
+      new Error(
+        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without ai,ops,departments,exports,imports] [--dry-run]',
+      ),
     )
   }
-  if (!['full', 'without-import-export'].includes(values.preset)) {
-    throw new Error('未知的模板预设')
+  if (values.preset !== 'full' && values.preset !== 'without-import-export') {
+    return yield* Effect.fail(new Error('未知的模板预设'))
   }
-  const target = await canonicalTarget(resolve(values.out))
+  const out = values.out
+  const target = yield* tryAsync(() => canonicalTarget(resolve(out)))
   if (contains(source, target) || contains(target, source)) {
-    throw new Error('输出目录必须位于模板仓库之外')
+    return yield* Effect.fail(new Error('输出目录必须位于模板仓库之外'))
   }
-  const existing = await statOrMissing(target)
-  if (existing && (await readdir(target)).length) {
-    throw new Error('目标目录非空')
+  const existing = yield* tryAsync(() => statOrMissing(target))
+  if (existing && (yield* tryAsync(() => readdir(target))).length) {
+    return yield* Effect.fail(new Error('目标目录非空'))
   }
-  const excluded = excludedModules(values.without, values.preset)
-  const patterns = exclusionPatterns(excluded)
-  const files = (await sourceFiles()).filter(
-    (file) =>
-      !file.startsWith('libs/db/migrations/') &&
-      !patterns.some((pattern) => matchesGlob(file, pattern)),
-  )
+  const excluded = yield* trySync(() => excludedModules(values.without, values.preset))
+  const selected = selectedModules(excluded)
+  const files = yield* trySync(() => selectTemplateFiles(sourceFiles(), selected))
   console.log(
     `预设 ${values.preset}，排除模块：${[...excluded].join(', ') || '无'}\n目标 ${target}`,
   )
@@ -206,9 +216,20 @@ async function create() {
     return
   }
 
-  await mkdir(dirname(target), { recursive: true })
-  const stage = await mkdtemp(join(dirname(target), '.verluma-template-'))
-  try {
+  yield* tryAsync(() => mkdir(dirname(target), { recursive: true }))
+  const stage = yield* Effect.acquireRelease(
+    tryAsync(() => mkdtemp(join(dirname(target), '.verluma-template-'))),
+    (directory) =>
+      tryAsync(() => rm(directory, { recursive: true, force: true })).pipe(Effect.orDie),
+  )
+  yield* tryAsync(async () => {
+    const lock = templateBaseline(source, selected)
+    await writeFile(join(stage, 'verluma.lock'), JSON.stringify(lock, null, 2) + '\n')
+    if (lock.sourceDirty) {
+      console.warn(
+        '模板工作树有未提交改动。verluma.lock 锚定 HEAD，交付的未提交改动会出现在本地差异中。',
+      )
+    }
     for (const file of files) {
       const from = join(source, file)
       const stat = lstatSync(from, { throwIfNoEntry: false })
@@ -225,11 +246,12 @@ async function create() {
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
     const pkgPath = join(stage, 'package.json')
     const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
-    if (excluded.has('ai')) {
+    if (!selected.has('ai')) {
       delete pkg.scripts['ai:eval']
     }
     delete pkg.scripts.template
     delete pkg.scripts['template:check']
+    delete pkg.scripts['test:scope']
     pkg.scripts['check:ci'] = pkg.scripts['check:ci'].replace(' && pnpm template:check', '')
     await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
     await Promise.all(
@@ -248,7 +270,7 @@ async function create() {
       '{\n  "mcpServers": {\n    "verluma-ts-symbols": {\n      "command": "node",\n      "args": ["scripts/mcp/ts-lsp-mcp.mjs"]\n    }\n  }\n}\n',
     )
     // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
-    const run = (...args) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
+    const run = (...args: string[]) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
     run('install', '--frozen-lockfile')
     run('gen')
     run('--filter', '@verluma/authz', 'authz:sync')
@@ -256,9 +278,12 @@ async function create() {
     // Drizzle 未表达 FORCE RLS 与 updated_at 触发器。仅给这份新工程的初始迁移追加原生 SQL。
     const migrations = join(stage, 'libs/db/migrations')
     const [initial] = await readdir(migrations)
+    if (!initial) {
+      throw new Error('未生成初始迁移')
+    }
     const guards = renderInitialGuards(
       await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8'),
-      guardExemptTables(excluded),
+      guardExemptTables(selected),
     )
     await appendFile(
       join(migrations, initial, 'migration.sql'),
@@ -283,13 +308,7 @@ async function create() {
       await rmdir(target)
     } // 仅在交付时移除空目录；并发写入将导致此操作失败。
     await rename(stage, target)
-  } finally {
-    await rm(stage, { recursive: true, force: true })
-  }
-}
-try {
-  await create()
-} catch (error) {
-  console.error(error.message)
-  process.exitCode = 1
-}
+  })
+})
+
+await runScript(Effect.scoped(create))
