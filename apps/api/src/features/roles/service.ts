@@ -25,7 +25,7 @@ import {
   type UpdateRoleInput,
 } from '@verluma/contract'
 
-import { hasDepartmentScope } from '../../composition/scope-strategy.gen.ts'
+import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
 import {
   evaluateSystemRoleUpdate,
   findUnknownPermissions,

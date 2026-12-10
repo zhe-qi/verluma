@@ -35,6 +35,7 @@ const outputPaths = [
   'libs/contract/src/permissions.gen.ts',
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
+  'apps/api/src/composition/scope-mode.gen.ts',
   'apps/admin/src/config/ai.gen.ts',
   'apps/admin/src/config/departments.gen.ts',
   'apps/admin/src/config/exports.gen.ts',
@@ -628,7 +629,7 @@ describe('模块裁剪与数据库聚合', () => {
     await addFile(pluginDir + '/second.module.ts', manifest('second', ['missing']))
     await syncRegistries({ rootDir })
     await expect(read(outputPaths[8]!)).resolves.toContain('first.module.ts')
-    await expect(read(outputPaths[8]!)).resolves.toContain(
+    await expect(read(outputPaths[9]!)).resolves.toContain(
       'export const hasDepartmentScope: boolean = true',
     )
     await addFile(pluginDir + '/second.module.ts', manifest('second', []))
