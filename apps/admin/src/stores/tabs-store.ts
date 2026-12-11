@@ -1,5 +1,6 @@
 import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { filterNavGroups, flattenNavLeaves, normalizeNavPath } from '@/components/layout/navigation'
+import { getApprovalTabRoute } from '@/config/approvals.gen'
 import { getTabRouteId } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
@@ -17,6 +18,7 @@ interface TabItem {
   readonly pinned: boolean
   readonly refreshVersion: number
   readonly restored?: boolean
+  readonly activeOnly?: boolean
 }
 
 interface OpenTabInput {
@@ -25,6 +27,7 @@ interface OpenTabInput {
   readonly title: string
   readonly routeId: string
   readonly pinned?: boolean
+  readonly activeOnly?: boolean
 }
 
 interface TabsState {
@@ -94,14 +97,15 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
       return
     }
 
-    // 恢复的标签尚未经过本轮路由守卫，先按当前账号的可见菜单筛选。
+    // 恢复的标签尚未经过本轮路由守卫，按关联菜单的权限筛选。
     const visibleGroups = filterNavGroups(sidebarData.navGroups, user, import.meta.env.PROD)
     const allowedKeys = new Set(flattenNavLeaves(visibleGroups).map(({ leaf }) => String(leaf.url)))
     const tabs = new Map<string, TabItem>([['/', HOME_TAB]])
     for (const { href, pinned } of cached.tabs) {
       const key = normalizeNavPath(href)
-      const routeId = getTabRouteId(key)
-      if (!routeId || !allowedKeys.has(key) || tabs.has(key)) {
+      const approvalTab = getApprovalTabRoute(key)
+      const routeId = approvalTab?.routeId ?? getTabRouteId(key)
+      if (!routeId || !allowedKeys.has(approvalTab?.parentPath ?? key) || tabs.has(key)) {
         continue
       }
       tabs.set(key, {
@@ -112,6 +116,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
         pinned,
         refreshVersion: 0,
         restored: true,
+        activeOnly: Boolean(approvalTab),
       })
     }
 
@@ -141,6 +146,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
                   title: input.title,
                   routeId: input.routeId,
                   restored: false,
+                  activeOnly: input.activeOnly,
                 }
               : item,
           ),
@@ -156,6 +162,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
             title: input.title,
             routeId: input.routeId,
             pinned: input.pinned ?? input.key === '/',
+            activeOnly: input.activeOnly,
             refreshVersion: 0,
           },
         ],

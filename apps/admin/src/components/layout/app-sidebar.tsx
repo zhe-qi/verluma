@@ -108,6 +108,7 @@ export function AppSidebar({
             <NavGroup
               key={group.id}
               {...group}
+              href={href}
               open={openGroups.includes(group.id)}
               onOpenChange={(open) => handleGroupOpenChange(group.id, open)}
             />

@@ -152,12 +152,13 @@ test('部门筛选保留输入和删除，选中后回显部门名称', async ({
   await expect(department).toHaveValue(selectedLabel)
 })
 
-test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示的列', async ({ page }) => {
+test('窄屏固定操作列默认显示滚动阴影，可在设置中改用分隔线', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
   await installMockApi(page, 'admin')
   await page.goto('/system/params')
 
-  const table = page.locator('[data-slot="table-container"]')
+  const table = page.locator('[data-slot="table-container"]:not([role="status"] *)')
   const actionHeader = table.getByRole('columnheader', { name: '操作', exact: true })
   const editButton = table
     .getByRole('row', { name: /sys\.site_name/ })
@@ -165,12 +166,15 @@ test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示�
   await expect(actionHeader).toBeVisible()
   await expect(editButton).toBeVisible()
 
-  const fadeOpacity = () =>
+  const shadowOpacity = () =>
     actionHeader.evaluate((header) => getComputedStyle(header, '::before').opacity)
-  await expect.poll(fadeOpacity).toBe('1')
+  await expect.poll(shadowOpacity).toBe('1')
+  expect(
+    await actionHeader.evaluate((header) => getComputedStyle(header, '::before').boxShadow),
+  ).toContain('-10px 0px 8px -8px inset')
   expect(
     await actionHeader.evaluate((header) => getComputedStyle(header, '::before').backgroundImage),
-  ).toContain('linear-gradient')
+  ).toBe('none')
 
   const positions = await table.evaluate((container) => {
     const header = container.querySelector('th:last-child')!
@@ -193,15 +197,40 @@ test('窄屏横向滚动时操作列固定在右侧，并提示还有未显示�
     expect(Math.abs(headerRight)).toBeLessThan(1)
     expect(Math.abs(cellRight)).toBeLessThan(1)
   }
-  await expect.poll(fadeOpacity).toBe('0')
+  await expect.poll(shadowOpacity).toBe('0')
   await table.evaluate((container) => {
     container.scrollLeft = 0
   })
-  await expect.poll(fadeOpacity).toBe('1')
+  await expect.poll(shadowOpacity).toBe('1')
   await page.setViewportSize({ width: 1600, height: 900 })
-  await expect.poll(fadeOpacity).toBe('0')
+  await expect.poll(shadowOpacity).toBe('0')
+
+  await page.locator('[data-sidebar="footer"]').getByRole('button').click()
+  await page.getByRole('menuitem', { name: '偏好设置与账号信息' }).click()
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  await settings.getByRole('button', { name: '数据表格', exact: true }).click()
+  const scrollShadow = settings.getByRole('button', { name: '滚动阴影', exact: true })
+  await expect(scrollShadow).toHaveAttribute('aria-pressed', 'true')
+  const divider = settings.getByRole('button', { name: '分隔线', exact: true })
+  await divider.click()
+  await expect(divider).toHaveAttribute('aria-pressed', 'true')
+  await settings.getByRole('button', { name: '关闭', exact: true }).click()
+
+  const expectDivider = async () => {
+    const styles = await actionHeader.evaluate((header) => ({
+      borderWidth: getComputedStyle(header).borderInlineStartWidth,
+      borderColor: getComputedStyle(header).borderInlineStartColor,
+      shadow: getComputedStyle(header, '::before').boxShadow,
+    }))
+    expect(styles.borderWidth).toBe('1px')
+    expect(styles.borderColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(styles.shadow).toBe('none')
+  }
+  await expectDivider()
   await page.setViewportSize({ width: 430, height: 900 })
-  await expect.poll(fadeOpacity).toBe('1')
+  await page.reload()
+  await expect(actionHeader).toBeVisible()
+  await expectDivider()
   await editButton.click()
   await expect(page.getByRole('dialog', { name: '编辑系统参数' })).toBeVisible()
 })

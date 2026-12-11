@@ -12,7 +12,7 @@ import { resolveTabMeta } from '@/lib/route-tabs'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useTabsStore } from '@/stores/tabs-store'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouter } from '@tanstack/react-router'
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -43,6 +43,7 @@ const EDGE_FADE_PX = 32
 
 export function TabBar() {
   const navigate = useNavigate()
+  const router = useRouter()
   const { tabBarStyle } = useLayout()
   const isMobile = useIsMobile()
   const isFused = tabBarStyle === 'fused'
@@ -157,7 +158,22 @@ export function TabBar() {
     void navigate({ to: href })
   }
 
+  async function navigateBeforeClosing(href: string, close: () => void) {
+    const request = crypto.randomUUID()
+    await navigate({ to: href, state: { tabCloseRequest: request } })
+    if (router.state.location.state.tabCloseRequest === request) {
+      close()
+    }
+  }
+
   function handleCloseTab(key: string) {
+    if (activeTab?.activeOnly && key === activeKey && !activeTab.pinned) {
+      const nextTab = tabs.at(activeIndex + 1) ?? tabs.at(activeIndex - 1)
+      if (nextTab) {
+        void navigateBeforeClosing(nextTab.href, () => closeTab(key))
+      }
+      return
+    }
     const nextHref = closeTab(key)
     if (nextHref) {
       void navigate({ to: nextHref })
@@ -165,8 +181,21 @@ export function TabBar() {
   }
 
   function handleCloseAll() {
+    const firstPinned = tabs.find((tab) => tab.pinned)
+    if (activeTab?.activeOnly && firstPinned && firstPinned.key !== activeKey) {
+      void navigateBeforeClosing(firstPinned.href, closeAllTabs)
+      return
+    }
     const nextHref = closeAllTabs()
     void navigate({ to: nextHref })
+  }
+
+  function handleRefresh() {
+    if (activeTab?.activeOnly) {
+      window.location.reload()
+      return
+    }
+    refreshTab(activeKey)
   }
 
   return (
@@ -359,7 +388,7 @@ export function TabBar() {
           className="hidden size-7 md:inline-flex"
           title={m.tab_refresh()}
           aria-label={m.tab_refresh()}
-          onClick={() => refreshTab(activeKey)}
+          onClick={handleRefresh}
         >
           <RefreshCw className="size-3.5" />
         </Button>
@@ -380,7 +409,7 @@ export function TabBar() {
             {isMobile ? <Ellipsis className="size-4" /> : <ChevronDown className="size-3.5" />}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
-            <DropdownMenuItem onClick={() => refreshTab(activeKey)}>
+            <DropdownMenuItem onClick={handleRefresh}>
               <RefreshCw />
               {m.tab_refresh_current()}
             </DropdownMenuItem>

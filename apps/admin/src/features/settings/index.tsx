@@ -267,6 +267,8 @@ export function SettingsModal() {
     setTableDensity,
     pinTableActions,
     setPinTableActions,
+    tableActionSeparator,
+    setTableActionSeparator,
     tableActionButtonType,
     setTableActionButtonType,
     showTableAi,
@@ -956,6 +958,21 @@ export function SettingsModal() {
                       >
                         <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
                       </Switch.Root>
+                    ),
+                  },
+                  {
+                    title: m.settings_table_action_separator(),
+                    description: m.settings_table_action_separator_description(),
+                    control: (
+                      <FrostedSegmented
+                        ariaLabel={m.settings_table_action_separator()}
+                        options={[
+                          { value: 'shadow', label: m.settings_table_action_separator_shadow() },
+                          { value: 'border', label: m.settings_table_action_separator_border() },
+                        ]}
+                        value={tableActionSeparator}
+                        onChange={setTableActionSeparator}
+                      />
                     ),
                   },
                   {

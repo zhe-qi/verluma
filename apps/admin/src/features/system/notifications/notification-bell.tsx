@@ -2,6 +2,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  ApprovalNotificationPanel,
+  approvalNotificationTabLabel,
+  approvalsInstalled,
+  useApprovalCounts,
+} from '@/config/approvals.gen'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -20,7 +26,7 @@ import { InboxList } from './inbox-list'
 import { NOTICE_TYPE_META, NOTIFICATION_CATEGORY_META } from './inbox-meta'
 import { NoticeReaderDialog } from './notice-reader-dialog'
 
-type InboxTab = 'messages' | 'notices'
+type InboxTab = 'messages' | 'notices' | 'approvals'
 
 /**
  * 将后端下发的跳转路径规整为管理台实际路由：
@@ -45,7 +51,7 @@ interface NotificationBellProps {
 }
 
 /**
- * 全局实时消息铃铛：展示未读汇总，切换「站内消息 / 系统公告」双页签，
+ * 全局实时消息铃铛：展示各类未读汇总，
  * 支持逐条已读、一键全部已读与公告全文阅读。
  */
 export function NotificationBell({ renderTrigger }: NotificationBellProps) {
@@ -95,7 +101,9 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
     enabled: isAuthenticated && open && activeTab === 'notices',
   })
 
-  const totalUnreadCount = summaryQuery.data?.totalUnreadCount ?? 0
+  const approvals = useApprovalCounts(isAuthenticated)
+  const approvalUnreadCount = approvals.data?.unread ?? 0
+  const totalUnreadCount = (summaryQuery.data?.totalUnreadCount ?? 0) + approvalUnreadCount
   const personalUnreadCount = summaryQuery.data?.personalUnreadCount ?? 0
   const noticeUnreadCount = summaryQuery.data?.noticeUnreadCount ?? 0
 
@@ -106,6 +114,15 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
   }> = [
     { key: 'messages', label: m.inbox_tab_messages(), count: personalUnreadCount },
     { key: 'notices', label: m.inbox_tab_notices(), count: noticeUnreadCount },
+    ...(approvalsInstalled
+      ? [
+          {
+            key: 'approvals' as const,
+            label: approvalNotificationTabLabel(),
+            count: approvalUnreadCount,
+          },
+        ]
+      : []),
   ]
 
   function invalidatePersonalQueries() {
@@ -288,7 +305,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                 }}
               />
             </>
-          ) : (
+          ) : activeTab === 'notices' ? (
             <InboxList
               active={isAuthenticated && open}
               query={noticesQuery}
@@ -332,6 +349,11 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                   </button>
                 )
               }}
+            />
+          ) : (
+            <ApprovalNotificationPanel
+              active={isAuthenticated && open}
+              onNavigate={() => setOpen(false)}
             />
           )}
         </PopoverContent>

@@ -79,6 +79,13 @@ const AUTHENTICATED_ENTRIES = CONTRACT_SCOPE_ENTRIES.filter(
  * 都可能是管理接口伪装成自助接口以绕过 403 拒绝集的越权后门，必须显式登记后才能放行。
  */
 const SELF_PERMISSION_ROUTE_ALLOWLIST = [
+  ...(isPermission('approval:read')
+    ? [
+        'admin.approvals.counts',
+        'admin.approvals.listNotifications',
+        'admin.approvals.readNotification',
+      ]
+    : []),
   'admin.auth.me',
   'admin.auth.presignAvatarUpload',
   'admin.auth.updateProfile',

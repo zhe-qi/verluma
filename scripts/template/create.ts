@@ -48,8 +48,12 @@ function sourceFiles() {
       file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'docs/third-party-notices.md' ||
+      file === 'apps/api/src/features/approvals/README.md' ||
+      file === 'apps/admin/src/features/_approval-flow/README.md' ||
       adminLocaleFiles.has(file) ||
       file === adminComponentManifest ||
+      /^apps\/admin\/src\/.+\.css$/.test(file) ||
+      /^apps\/admin\/e2e\/approvals-[\w-]+\.spec\.ts$/.test(file) ||
       /^scripts\/(?:ai-eval|check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
@@ -102,7 +106,7 @@ const create = Effect.gen(function* () {
   if (positionals.length !== 1 || positionals[0] !== 'create' || !values.out?.trim()) {
     return yield* Effect.fail(
       new Error(
-        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without ai,ops,departments,exports,imports] [--dry-run]',
+        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without 模块名,模块名] [--dry-run]',
       ),
     )
   }

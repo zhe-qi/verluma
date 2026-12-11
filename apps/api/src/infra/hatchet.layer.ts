@@ -3,6 +3,9 @@ import process from 'node:process'
 import { Hatchet } from '@hatchet-dev/typescript-sdk'
 import {
   NonRetryableError,
+  Or,
+  type DurableContext,
+  type Context as HatchetContext,
   RetryAfterError,
   type BaseWorkflowDeclaration,
   type Concurrency,
@@ -26,6 +29,13 @@ import {
 
 export interface EffectTaskContext {
   readonly runId: string
+  readonly waitForSignal?: (params: {
+    readonly eventKey: string
+    readonly scope: string
+    readonly since: string
+    readonly deadline: string
+  }) => Promise<void>
+  readonly pushSignal?: (eventKey: string, scope: string, data: JsonObject) => Promise<void>
   readonly taskName: string
   readonly attempt: number
   readonly traceId: string
@@ -53,6 +63,7 @@ export interface EffectTaskDefinition<
   E = unknown,
   R = never,
 > extends EffectTaskDescriptor<TInput> {
+  readonly durable?: boolean
   readonly outbox?: boolean
   readonly description?: string
   readonly retries?: number
@@ -70,6 +81,7 @@ export interface RegisteredEffectTask<
   R = never,
   TInput extends JsonObject = JsonObject,
 > extends EffectTaskDescriptor<TInput> {
+  readonly durable?: boolean
   readonly outbox?: boolean
   readonly description?: string
   readonly retries: number
@@ -97,6 +109,7 @@ export function defineEffectTask<
     name: spec.name,
     inputSchema: spec.inputSchema,
     ...compactDefined({
+      durable: spec.durable,
       outbox: spec.outbox,
       description: spec.description,
       onCrons: spec.onCrons,
@@ -283,12 +296,20 @@ export interface HatchetLiveClientLike {
       | string
       | { readonly workflowRunId: string }
   }>
+  readonly durableTask?: (
+    options: Parameters<Hatchet['durableTask']>[0],
+  ) => BaseWorkflowDeclaration<JsonObject, JsonObject>
+  readonly pushSignal?: NonNullable<EffectTaskContext['pushSignal']>
   readonly task: (
     options: Parameters<Hatchet['task']>[0],
   ) => BaseWorkflowDeclaration<JsonObject, JsonObject>
   readonly worker: (
     name: string,
-    options: { readonly slots: number; readonly handleKill: boolean },
+    options: {
+      readonly slots: number
+      readonly durableSlots?: number
+      readonly handleKill: boolean
+    },
   ) => Promise<HatchetLiveWorkerLike>
 }
 
@@ -303,6 +324,10 @@ function createHatchetLiveClient(token: string): HatchetLiveClientLike {
   return {
     runNoWait: (name, input, options) => client.runNoWait(name, input, options),
     task: client.task.bind(client),
+    durableTask: client.durableTask.bind(client),
+    pushSignal: async (eventKey, scope, data) => {
+      await client.events.push(eventKey, data, { scope })
+    },
     worker: async (name, options) => {
       const worker = await client.worker(name, options)
       return {
@@ -484,46 +509,77 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
               const { worker, workflows } = yield* Effect.acquireRelease(
                 Effect.tryPromise({
                   try: async () => {
-                    const workflows: BaseWorkflowDeclaration<JsonObject, JsonObject>[] = tasks.map(
-                      (task) =>
-                        client.task({
-                          name: task.name,
-                          ...(task.description !== undefined
-                            ? { description: task.description }
-                            : {}),
-                          retries: task.retries,
-                          executionTimeout: task.executionTimeout,
-                          ...(task.onCrons !== undefined ? { onCrons: [...task.onCrons] } : {}),
-                          ...(task.concurrency !== undefined
-                            ? { concurrency: task.concurrency }
-                            : {}),
-                          fn: async (input, ctx) => {
-                            const metadata = ctx.additionalMetadata() as Record<string, unknown>
-                            const traceId =
-                              typeof metadata.traceId === 'string' && metadata.traceId.length > 0
-                                ? metadata.traceId
-                                : ctx.workflowRunId()
-                            const output = await executeEffectTaskStep({
-                              task,
-                              input: input as Record<string, unknown>,
-                              ctx: {
-                                runId: ctx.workflowRunId(),
-                                taskName: task.name,
-                                attempt: ctx.retryCount() + 1,
-                                traceId,
-                                signal: ctx.abortController.signal,
-                              },
-                              runtime,
-                              wideEventSink,
-                            })
-                            return output as JsonObject
+                    const workflows = tasks.map((task) => {
+                      const options = {
+                        name: task.name,
+                        ...(task.description !== undefined && { description: task.description }),
+                        retries: task.retries,
+                        executionTimeout: task.executionTimeout,
+                        ...(task.onCrons !== undefined && { onCrons: [...task.onCrons] }),
+                        ...(task.concurrency !== undefined && { concurrency: task.concurrency }),
+                      }
+                      const execute = async (
+                        input: JsonObject,
+                        ctx: HatchetContext<JsonObject>,
+                        waitForSignal?: EffectTaskContext['waitForSignal'],
+                      ) => {
+                        const metadata = ctx.additionalMetadata() as Record<string, unknown>
+                        const traceId =
+                          typeof metadata.traceId === 'string' && metadata.traceId.length > 0
+                            ? metadata.traceId
+                            : ctx.workflowRunId()
+                        const output = await executeEffectTaskStep({
+                          task,
+                          input,
+                          ctx: {
+                            runId: ctx.workflowRunId(),
+                            taskName: task.name,
+                            attempt: ctx.retryCount() + 1,
+                            traceId,
+                            signal: ctx.abortController.signal,
+                            ...(waitForSignal && { waitForSignal }),
+                            ...(client.pushSignal && { pushSignal: client.pushSignal }),
                           },
-                        }),
-                    )
-
+                          runtime,
+                          wideEventSink,
+                        })
+                        return output as JsonObject
+                      }
+                      if (!task.durable) {
+                        return client.task({ ...options, fn: execute })
+                      }
+                      if (!client.durableTask) {
+                        throw new Error('当前 Hatchet 客户端不支持持久等待')
+                      }
+                      return client.durableTask({
+                        ...options,
+                        fn: (input: JsonObject, ctx: DurableContext<JsonObject>) =>
+                          execute(input, ctx, async ({ eventKey, scope, since, deadline }) => {
+                            // SDK 将 now 写入持久日志。同一等待在 Worker 重放时生成相同的定时条件。
+                            const now = await ctx.now()
+                            const seconds = Math.max(
+                              1,
+                              Math.ceil(
+                                (Temporal.Instant.from(deadline).epochMilliseconds -
+                                  now.getTime()) /
+                                  1000,
+                              ),
+                            )
+                            await ctx.waitFor(
+                              Or(
+                                { eventKey, scope, expression: 'true', considerEventsSince: since },
+                                { sleepFor: `${seconds}s` },
+                              ),
+                              scope,
+                            )
+                          }),
+                      })
+                    })
                     // 交由 Effect bootstrap(Scope) 统一处理 SIGTERM，避免 Hatchet 抢占信号导致停机失序
                     const created = await client.worker(workerName, {
                       slots,
+                      // 任务在 Worker 创建后注册，SDK 无法从构造参数推导持久任务槽位。
+                      ...(tasks.some((task) => task.durable) && { durableSlots: slots }),
                       handleKill: false,
                     })
                     return { worker: created, workflows }

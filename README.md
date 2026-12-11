@@ -52,7 +52,9 @@ pnpm template create --out ../my-app
 cd ../my-app
 ```
 
-目标需为仓库外的新目录或空目录。用 `--without ai`、`--without exports,imports`、`--without ops` 或 `--without departments` 排除模块。生成器按所选模块重建初始迁移；可用 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
+目标需为仓库外的新目录或空目录。用 `--without approvals`、`--without ai`、`--without exports,imports`、`--without ops` 或 `--without departments` 排除模块。生成器按所选模块重建初始迁移；可用 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
+
+安装审批模块后，可以在管理台「流程设计器」选择已接入的业务，发布并启用流程。
 
 <!-- template:end -->
 

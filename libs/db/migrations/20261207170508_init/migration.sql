@@ -102,6 +102,110 @@ CREATE TABLE "ai_tool_executions" (
 	CONSTRAINT "ai_tool_executions_duration_ms_non_negative" CHECK ("duration_ms" >= 0)
 );
 --> statement-breakpoint
+CREATE TABLE "approval_business_executions" (
+	"instance_id" uuid PRIMARY KEY,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "approval_notifications" (
+	"event_id" uuid,
+	"recipient_id" uuid,
+	"notification_id" uuid NOT NULL UNIQUE,
+	CONSTRAINT "approval_notifications_pkey" PRIMARY KEY("event_id","recipient_id")
+);
+--> statement-breakpoint
+CREATE TABLE "approval_active_definitions" (
+	"business_type" text PRIMARY KEY,
+	"definition_id" uuid NOT NULL UNIQUE
+);
+--> statement-breakpoint
+CREATE TABLE "approval_assignments" (
+	"node_id" uuid,
+	"user_id" uuid,
+	CONSTRAINT "approval_assignments_pkey" PRIMARY KEY("node_id","user_id")
+);
+--> statement-breakpoint
+CREATE TABLE "approval_definitions" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"key" text NOT NULL UNIQUE,
+	"name" text NOT NULL,
+	"business_type" text NOT NULL,
+	"graph" jsonb NOT NULL,
+	"revision" integer DEFAULT 1 NOT NULL,
+	"published_version" integer
+);
+--> statement-breakpoint
+CREATE TABLE "approval_events" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"instance_id" uuid NOT NULL,
+	"node_id" uuid,
+	"actor_id" uuid,
+	"kind" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "approval_instances" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"definition_id" uuid NOT NULL,
+	"version_id" uuid NOT NULL,
+	"version" integer NOT NULL,
+	"definition_name" text NOT NULL,
+	"business_type" text NOT NULL,
+	"business_id" text NOT NULL,
+	"business_version" text NOT NULL,
+	"summary" text NOT NULL,
+	"fields" jsonb NOT NULL,
+	"applicant_id" uuid NOT NULL,
+	"status" text DEFAULT 'pending' NOT NULL,
+	"execution_status" text DEFAULT 'none' NOT NULL,
+	"execution_error" text,
+	"current_node_id" uuid,
+	"resubmission_of" uuid,
+	CONSTRAINT "approval_instances_state_ck" CHECK (("status"='pending' and "execution_status"='none') or ("status" in ('approved','rejected','withdrawn','expired') and "execution_status" in ('pending','succeeded','failed') and "current_node_id" is null))
+);
+--> statement-breakpoint
+CREATE TABLE "approval_nodes" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"instance_id" uuid NOT NULL,
+	"step_id" text NOT NULL,
+	"title" text NOT NULL,
+	"quorum" integer NOT NULL,
+	"status" text DEFAULT 'active' NOT NULL,
+	"deadline_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"last_reminded_at" timestamp with time zone,
+	CONSTRAINT "approval_nodes_step_uq" UNIQUE("instance_id","step_id"),
+	CONSTRAINT "approval_nodes_status_ck" CHECK ("status" in ('active','approved','rejected','withdrawn','expired') and "quorum">0)
+);
+--> statement-breakpoint
+CREATE TABLE "approval_versions" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"definition_id" uuid NOT NULL,
+	"version" integer NOT NULL,
+	"graph" jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "approval_versions_number_uq" UNIQUE("definition_id","version"),
+	CONSTRAINT "approval_versions_identity_uq" UNIQUE("id","definition_id","version")
+);
+--> statement-breakpoint
+CREATE TABLE "approval_votes" (
+	"node_id" uuid,
+	"user_id" uuid,
+	"decision" text NOT NULL,
+	"reason" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "approval_votes_pkey" PRIMARY KEY("node_id","user_id"),
+	CONSTRAINT "approval_votes_reason_ck" CHECK ("decision"='approve' or ("decision"='reject' and "reason" is not null and length(trim("reason"))>0))
+);
+--> statement-breakpoint
 CREATE TABLE "audit_logs" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"actor_id" uuid,
@@ -498,6 +602,15 @@ CREATE INDEX "ai_tool_executions_approved_by_idx" ON "ai_tool_executions" ("appr
 CREATE INDEX "ai_tool_executions_dept_created_idx" ON "ai_tool_executions" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_tool_created_idx" ON "ai_tool_executions" ("tool_name","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_message_id_idx" ON "ai_tool_executions" ("message_id");--> statement-breakpoint
+CREATE INDEX "approval_notifications_recipient_idx" ON "approval_notifications" ("recipient_id");--> statement-breakpoint
+CREATE INDEX "approval_assignments_user_idx" ON "approval_assignments" ("user_id","node_id");--> statement-breakpoint
+CREATE INDEX "approval_definitions_list_idx" ON "approval_definitions" ("created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "approval_events_instance_idx" ON "approval_events" ("instance_id","created_at","id");--> statement-breakpoint
+CREATE UNIQUE INDEX "approval_instances_active_business_uq" ON "approval_instances" ("definition_id","business_id") WHERE "status"='pending';--> statement-breakpoint
+CREATE INDEX "approval_instances_owner_list_idx" ON "approval_instances" ("applicant_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE UNIQUE INDEX "approval_nodes_active_uq" ON "approval_nodes" ("instance_id") WHERE "status"='active';--> statement-breakpoint
+CREATE INDEX "approval_versions_list_idx" ON "approval_versions" ("definition_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "approval_votes_user_idx" ON "approval_votes" ("user_id","node_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_actor_id_idx" ON "audit_logs" ("actor_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_department_id_idx" ON "audit_logs" ("department_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_resource_idx" ON "audit_logs" ("resource_type","resource_id");--> statement-breakpoint
@@ -579,6 +692,22 @@ ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_conversation
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_message_id_ai_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "ai_messages"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_approved_by_user_id_fkey" FOREIGN KEY ("approved_by") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "approval_business_executions" ADD CONSTRAINT "approval_business_executions_RUd650niCbzR_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_event_id_approval_events_id_fkey" FOREIGN KEY ("event_id") REFERENCES "approval_events"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_recipient_id_user_id_fkey" FOREIGN KEY ("recipient_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_rGrvzdbqNt0J_fkey" FOREIGN KEY ("notification_id") REFERENCES "user_notifications"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "approval_active_definitions" ADD CONSTRAINT "approval_active_definitions_OrIkLJrum616_fkey" FOREIGN KEY ("definition_id") REFERENCES "approval_definitions"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_assignments" ADD CONSTRAINT "approval_assignments_node_id_approval_nodes_id_fkey" FOREIGN KEY ("node_id") REFERENCES "approval_nodes"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_assignments" ADD CONSTRAINT "approval_assignments_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_instance_id_approval_instances_id_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_node_id_approval_nodes_id_fkey" FOREIGN KEY ("node_id") REFERENCES "approval_nodes"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_applicant_id_user_id_fkey" FOREIGN KEY ("applicant_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_resubmission_of_approval_instances_id_fkey" FOREIGN KEY ("resubmission_of") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_version_fk" FOREIGN KEY ("version_id","definition_id","version") REFERENCES "approval_versions"("id","definition_id","version") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_nodes" ADD CONSTRAINT "approval_nodes_instance_id_approval_instances_id_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_versions" ADD CONSTRAINT "approval_versions_definition_id_approval_definitions_id_fkey" FOREIGN KEY ("definition_id") REFERENCES "approval_definitions"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_votes" ADD CONSTRAINT "approval_votes_05Qa1GgVJxlK_fkey" FOREIGN KEY ("node_id","user_id") REFERENCES "approval_assignments"("node_id","user_id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "login_logs" ADD CONSTRAINT "login_logs_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "account" ADD CONSTRAINT "account_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint

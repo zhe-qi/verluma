@@ -105,6 +105,7 @@ catalog:
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   '@shadcn/react': 0.3.1
+  '@xyflow/react': ^13.1.0
   '@atlaskit/pragmatic-drag-and-drop': 4.0.0
   react: ^19.3.1
   react-dom: ^19.3.1

@@ -1,0 +1,27 @@
+import { Effect } from 'effect'
+
+import type { AuditService } from '#infra/audit.layer'
+import type { AuthzService } from '#infra/authz.layer'
+import type { DbService } from '#infra/db.layer'
+import type { HatchetService } from '#infra/hatchet.layer'
+import type { ApprovalBusinessRegistration } from '#shared/approval-bindings'
+
+import { executeFullUserExportApproval, prepareFullUserExportApproval } from './service.ts'
+
+export const fullUserExportApprovalRegistration: ApprovalBusinessRegistration = {
+  businessType: 'export.users.full',
+  make: Effect.gen(function* () {
+    const context = yield* Effect.context<
+      AuditService | AuthzService | DbService | HatchetService
+    >()
+    return {
+      businessIdFormat: 'uuid',
+      fields: ['rowCount'],
+      prepare: (input) => prepareFullUserExportApproval(input).pipe(Effect.provideContext(context)),
+      execute: (input) =>
+        input.result === 'approved'
+          ? executeFullUserExportApproval(input).pipe(Effect.provideContext(context))
+          : Effect.void,
+    } satisfies Effect.Success<ApprovalBusinessRegistration['make']>
+  }),
+}

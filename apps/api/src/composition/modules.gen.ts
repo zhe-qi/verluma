@@ -3,6 +3,7 @@
 import { Layer } from 'effect'
 
 import { moduleManifest as aiModule } from '#features/ai/module'
+import { moduleManifest as approvalsModule } from '#features/approvals/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
@@ -18,6 +19,7 @@ import { moduleManifest as mcpModule } from '../http/plugins/mcp.module.ts'
 const installedModuleIds = [
   'a2a',
   'ai',
+  'approvals',
   'audit-logs',
   'auth',
   'dashboard',
@@ -37,6 +39,7 @@ const installedModuleIds = [
 
 const activeModules = [
   aiModule,
+  approvalsModule,
   departmentsModule,
   dictsModule,
   exportsModule,
@@ -52,6 +55,7 @@ export function buildModuleLayers(env: AppEnv) {
   return Layer.mergeAll(
     Layer.empty,
     ...moduleLayers(aiModule, env),
+    ...moduleLayers(approvalsModule, env),
     ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(exportsModule, env),
@@ -66,6 +70,7 @@ export function buildModuleLayers(env: AppEnv) {
 export function createModuleTasks() {
   return [
     ...moduleTasks(aiModule),
+    ...moduleTasks(approvalsModule),
     ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
     ...moduleTasks(exportsModule),

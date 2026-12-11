@@ -5,6 +5,7 @@ import { expect, expectTypeOf, it, vi } from 'vitest'
 import { adminContract } from '@verluma/contract'
 
 import * as ai from './ai.absent'
+import * as approvals from './approvals.absent'
 import * as departments from './departments.absent'
 import * as exportsModule from './exports.absent'
 import * as ops from './ops.absent'
@@ -40,6 +41,18 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(exportsModule.exportListKeys()).toEqual([])
   const source = new EventTarget()
   const subscribe = vi.spyOn(source, 'addEventListener')
+  expect(approvals.approvalsInstalled).toBe(false)
+  expect(approvals.approvalNotificationTabLabel()).toBe('')
+  expect(approvals.approvalPermissionMessages).toEqual({})
+  expect(approvals.approvalNavItems()).toEqual([])
+  expect(
+    approvals.getApprovalTabRoute('/approval-flow/0195b4e2-0000-7000-8000-000000000990/edit'),
+  ).toBeUndefined()
+  expect(approvals.approvalListShells).toEqual({})
+  expect(approvals.ApprovalEditorRouteFallback({})).toBeNull()
+  expect(approvals.useApprovalCounts(true).data).toBeUndefined()
+  expect(approvals.ApprovalNotificationPanel({ active: true, onNavigate: apply })).toBeNull()
+  approvals.subscribeApprovalEvents(source, new QueryClient())()
   const unsubscribe = exportsModule.subscribeJobEvents(source, new QueryClient())
   unsubscribe()
   expect(subscribe).not.toHaveBeenCalled()
@@ -51,6 +64,8 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
 
 it('只为已安装的管理台页面注册可预加载的标签路由', () => {
   for (const [id, path] of [
+    ['approvals', '/approval-flow'],
+    ['approvals', '/approvals'],
     ['departments', '/system/departments'],
     ['ai', '/audit/ai'],
     ['ops', '/system/webhooks'],

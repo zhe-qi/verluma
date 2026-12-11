@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "67ea798c-aafe-4ece-b518-5dc1b3535948",
+  "id": "410cc679-e279-4a9d-8d3f-07e8e5d862b2",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -480,6 +480,202 @@
         "n|enum|public.ai_tool_risk_tier",
         "n|enum|public.ai_approval_status",
         "n|enum|public.ai_tool_execution_status"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_business_executions"
+      ],
+      "writes": [
+        "s|tbl|public.approval_business_executions",
+        "n|tbl|public.approval_business_executions",
+        "e|tbl|public.approval_business_executions",
+        "n|rel|public.approval_business_executions",
+        "n|type|public.approval_business_executions",
+        "n|rel|public.approval_business_executions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_notifications"
+      ],
+      "writes": [
+        "s|tbl|public.approval_notifications",
+        "n|tbl|public.approval_notifications",
+        "e|tbl|public.approval_notifications",
+        "n|rel|public.approval_notifications",
+        "n|type|public.approval_notifications",
+        "n|rel|public.approval_notifications_pkey",
+        "n|rel|public.approval_notifications_notification_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_active_definitions"
+      ],
+      "writes": [
+        "s|tbl|public.approval_active_definitions",
+        "n|tbl|public.approval_active_definitions",
+        "e|tbl|public.approval_active_definitions",
+        "n|rel|public.approval_active_definitions",
+        "n|type|public.approval_active_definitions",
+        "n|rel|public.approval_active_definitions_pkey",
+        "n|rel|public.approval_active_definitions_definition_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_assignments"
+      ],
+      "writes": [
+        "s|tbl|public.approval_assignments",
+        "n|tbl|public.approval_assignments",
+        "e|tbl|public.approval_assignments",
+        "n|rel|public.approval_assignments",
+        "n|type|public.approval_assignments",
+        "n|rel|public.approval_assignments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_definitions"
+      ],
+      "writes": [
+        "s|tbl|public.approval_definitions",
+        "n|tbl|public.approval_definitions",
+        "e|tbl|public.approval_definitions",
+        "n|rel|public.approval_definitions",
+        "n|type|public.approval_definitions",
+        "n|rel|public.approval_definitions_pkey",
+        "n|rel|public.approval_definitions_key_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_events"
+      ],
+      "writes": [
+        "s|tbl|public.approval_events",
+        "n|tbl|public.approval_events",
+        "e|tbl|public.approval_events",
+        "n|rel|public.approval_events",
+        "n|type|public.approval_events",
+        "n|rel|public.approval_events_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_instances"
+      ],
+      "writes": [
+        "s|tbl|public.approval_instances",
+        "n|tbl|public.approval_instances",
+        "e|tbl|public.approval_instances",
+        "n|rel|public.approval_instances",
+        "n|type|public.approval_instances",
+        "n|rel|public.approval_instances_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_nodes"
+      ],
+      "writes": [
+        "s|tbl|public.approval_nodes",
+        "n|tbl|public.approval_nodes",
+        "e|tbl|public.approval_nodes",
+        "n|rel|public.approval_nodes",
+        "n|type|public.approval_nodes",
+        "n|rel|public.approval_nodes_pkey",
+        "n|rel|public.approval_nodes_step_uq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_versions"
+      ],
+      "writes": [
+        "s|tbl|public.approval_versions",
+        "n|tbl|public.approval_versions",
+        "e|tbl|public.approval_versions",
+        "n|rel|public.approval_versions",
+        "n|type|public.approval_versions",
+        "n|rel|public.approval_versions_pkey",
+        "n|rel|public.approval_versions_number_uq",
+        "n|rel|public.approval_versions_identity_uq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_votes"
+      ],
+      "writes": [
+        "s|tbl|public.approval_votes",
+        "n|tbl|public.approval_votes",
+        "e|tbl|public.approval_votes",
+        "n|rel|public.approval_votes",
+        "n|type|public.approval_votes",
+        "n|rel|public.approval_votes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
       ]
     },
     {
@@ -1262,6 +1458,196 @@
         "n|tbl|public.ai_tool_executions",
         "n|sch|public",
         "n|col|public.ai_tool_executions.message_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_notifications",
+        "approval_notifications_recipient_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_notifications_recipient_idx",
+        "n|idx|public.approval_notifications_recipient_idx",
+        "e|idx|public.approval_notifications_recipient_idx",
+        "n|rel|public.approval_notifications_recipient_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_notifications",
+        "n|sch|public",
+        "n|col|public.approval_notifications.recipient_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_assignments",
+        "approval_assignments_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_assignments_user_idx",
+        "n|idx|public.approval_assignments_user_idx",
+        "e|idx|public.approval_assignments_user_idx",
+        "n|rel|public.approval_assignments_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_assignments",
+        "n|sch|public",
+        "n|col|public.approval_assignments.user_id",
+        "n|col|public.approval_assignments.node_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_definitions",
+        "approval_definitions_list_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_definitions_list_idx",
+        "n|idx|public.approval_definitions_list_idx",
+        "e|idx|public.approval_definitions_list_idx",
+        "n|rel|public.approval_definitions_list_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_definitions",
+        "n|sch|public",
+        "n|col|public.approval_definitions.created_at",
+        "n|col|public.approval_definitions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_events",
+        "approval_events_instance_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_events_instance_idx",
+        "n|idx|public.approval_events_instance_idx",
+        "e|idx|public.approval_events_instance_idx",
+        "n|rel|public.approval_events_instance_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_events",
+        "n|sch|public",
+        "n|col|public.approval_events.instance_id",
+        "n|col|public.approval_events.created_at",
+        "n|col|public.approval_events.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_instances",
+        "approval_instances_active_business_uq"
+      ],
+      "writes": [
+        "s|idx|public.approval_instances_active_business_uq",
+        "n|idx|public.approval_instances_active_business_uq",
+        "e|idx|public.approval_instances_active_business_uq",
+        "n|rel|public.approval_instances_active_business_uq"
+      ],
+      "reads": [
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_instances.definition_id",
+        "n|col|public.approval_instances.business_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_instances",
+        "approval_instances_owner_list_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_instances_owner_list_idx",
+        "n|idx|public.approval_instances_owner_list_idx",
+        "e|idx|public.approval_instances_owner_list_idx",
+        "n|rel|public.approval_instances_owner_list_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_instances.applicant_id",
+        "n|col|public.approval_instances.created_at",
+        "n|col|public.approval_instances.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_nodes",
+        "approval_nodes_active_uq"
+      ],
+      "writes": [
+        "s|idx|public.approval_nodes_active_uq",
+        "n|idx|public.approval_nodes_active_uq",
+        "e|idx|public.approval_nodes_active_uq",
+        "n|rel|public.approval_nodes_active_uq"
+      ],
+      "reads": [
+        "n|tbl|public.approval_nodes",
+        "n|sch|public",
+        "n|col|public.approval_nodes.instance_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_versions",
+        "approval_versions_list_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_versions_list_idx",
+        "n|idx|public.approval_versions_list_idx",
+        "e|idx|public.approval_versions_list_idx",
+        "n|rel|public.approval_versions_list_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_versions",
+        "n|sch|public",
+        "n|col|public.approval_versions.definition_id",
+        "n|col|public.approval_versions.created_at",
+        "n|col|public.approval_versions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "approval_votes",
+        "approval_votes_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.approval_votes_user_idx",
+        "n|idx|public.approval_votes_user_idx",
+        "e|idx|public.approval_votes_user_idx",
+        "n|rel|public.approval_votes_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.approval_votes",
+        "n|sch|public",
+        "n|col|public.approval_votes.user_id",
+        "n|col|public.approval_votes.node_id"
       ]
     },
     {
@@ -2939,6 +3325,380 @@
       "statementTarget": [
         "table",
         "public",
+        "approval_business_executions"
+      ],
+      "writes": [
+        "s|fk|public.approval_business_executions.approval_business_executions_RUd650niCbzR_fkey",
+        "n|fk|public.approval_business_executions.approval_business_executions_RUd650niCbzR_fkey",
+        "e|fk|public.approval_business_executions.approval_business_executions_RUd650niCbzR_fkey",
+        "n|con|public.approval_business_executions.approval_business_executions_RUd650niCbzR_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_business_executions",
+        "n|sch|public",
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_business_executions.instance_id",
+        "n|col|public.approval_instances.id",
+        "e|uniqueness|public.approval_instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_notifications"
+      ],
+      "writes": [
+        "s|fk|public.approval_notifications.approval_notifications_event_id_approval_events_id_fkey",
+        "n|fk|public.approval_notifications.approval_notifications_event_id_approval_events_id_fkey",
+        "e|fk|public.approval_notifications.approval_notifications_event_id_approval_events_id_fkey",
+        "n|con|public.approval_notifications.approval_notifications_event_id_approval_events_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_notifications",
+        "n|sch|public",
+        "n|tbl|public.approval_events",
+        "n|sch|public",
+        "n|col|public.approval_notifications.event_id",
+        "n|col|public.approval_events.id",
+        "e|uniqueness|public.approval_events.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_notifications"
+      ],
+      "writes": [
+        "s|fk|public.approval_notifications.approval_notifications_recipient_id_user_id_fkey",
+        "n|fk|public.approval_notifications.approval_notifications_recipient_id_user_id_fkey",
+        "e|fk|public.approval_notifications.approval_notifications_recipient_id_user_id_fkey",
+        "n|con|public.approval_notifications.approval_notifications_recipient_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_notifications",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.approval_notifications.recipient_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_notifications"
+      ],
+      "writes": [
+        "s|fk|public.approval_notifications.approval_notifications_rGrvzdbqNt0J_fkey",
+        "n|fk|public.approval_notifications.approval_notifications_rGrvzdbqNt0J_fkey",
+        "e|fk|public.approval_notifications.approval_notifications_rGrvzdbqNt0J_fkey",
+        "n|con|public.approval_notifications.approval_notifications_rGrvzdbqNt0J_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_notifications",
+        "n|sch|public",
+        "n|tbl|public.user_notifications",
+        "n|sch|public",
+        "n|col|public.approval_notifications.notification_id",
+        "n|col|public.user_notifications.id",
+        "e|uniqueness|public.user_notifications.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_active_definitions"
+      ],
+      "writes": [
+        "s|fk|public.approval_active_definitions.approval_active_definitions_OrIkLJrum616_fkey",
+        "n|fk|public.approval_active_definitions.approval_active_definitions_OrIkLJrum616_fkey",
+        "e|fk|public.approval_active_definitions.approval_active_definitions_OrIkLJrum616_fkey",
+        "n|con|public.approval_active_definitions.approval_active_definitions_OrIkLJrum616_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_active_definitions",
+        "n|sch|public",
+        "n|tbl|public.approval_definitions",
+        "n|sch|public",
+        "n|col|public.approval_active_definitions.definition_id",
+        "n|col|public.approval_definitions.id",
+        "e|uniqueness|public.approval_definitions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_assignments"
+      ],
+      "writes": [
+        "s|fk|public.approval_assignments.approval_assignments_node_id_approval_nodes_id_fkey",
+        "n|fk|public.approval_assignments.approval_assignments_node_id_approval_nodes_id_fkey",
+        "e|fk|public.approval_assignments.approval_assignments_node_id_approval_nodes_id_fkey",
+        "n|con|public.approval_assignments.approval_assignments_node_id_approval_nodes_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_assignments",
+        "n|sch|public",
+        "n|tbl|public.approval_nodes",
+        "n|sch|public",
+        "n|col|public.approval_assignments.node_id",
+        "n|col|public.approval_nodes.id",
+        "e|uniqueness|public.approval_nodes.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_assignments"
+      ],
+      "writes": [
+        "s|fk|public.approval_assignments.approval_assignments_user_id_user_id_fkey",
+        "n|fk|public.approval_assignments.approval_assignments_user_id_user_id_fkey",
+        "e|fk|public.approval_assignments.approval_assignments_user_id_user_id_fkey",
+        "n|con|public.approval_assignments.approval_assignments_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_assignments",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.approval_assignments.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_events"
+      ],
+      "writes": [
+        "s|fk|public.approval_events.approval_events_instance_id_approval_instances_id_fkey",
+        "n|fk|public.approval_events.approval_events_instance_id_approval_instances_id_fkey",
+        "e|fk|public.approval_events.approval_events_instance_id_approval_instances_id_fkey",
+        "n|con|public.approval_events.approval_events_instance_id_approval_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_events",
+        "n|sch|public",
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_events.instance_id",
+        "n|col|public.approval_instances.id",
+        "e|uniqueness|public.approval_instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_events"
+      ],
+      "writes": [
+        "s|fk|public.approval_events.approval_events_node_id_approval_nodes_id_fkey",
+        "n|fk|public.approval_events.approval_events_node_id_approval_nodes_id_fkey",
+        "e|fk|public.approval_events.approval_events_node_id_approval_nodes_id_fkey",
+        "n|con|public.approval_events.approval_events_node_id_approval_nodes_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_events",
+        "n|sch|public",
+        "n|tbl|public.approval_nodes",
+        "n|sch|public",
+        "n|col|public.approval_events.node_id",
+        "n|col|public.approval_nodes.id",
+        "e|uniqueness|public.approval_nodes.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_events"
+      ],
+      "writes": [
+        "s|fk|public.approval_events.approval_events_actor_id_user_id_fkey",
+        "n|fk|public.approval_events.approval_events_actor_id_user_id_fkey",
+        "e|fk|public.approval_events.approval_events_actor_id_user_id_fkey",
+        "n|con|public.approval_events.approval_events_actor_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_events",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.approval_events.actor_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_instances"
+      ],
+      "writes": [
+        "s|fk|public.approval_instances.approval_instances_applicant_id_user_id_fkey",
+        "n|fk|public.approval_instances.approval_instances_applicant_id_user_id_fkey",
+        "e|fk|public.approval_instances.approval_instances_applicant_id_user_id_fkey",
+        "n|con|public.approval_instances.approval_instances_applicant_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.approval_instances.applicant_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_instances"
+      ],
+      "writes": [
+        "s|fk|public.approval_instances.approval_instances_resubmission_of_approval_instances_id_fkey",
+        "n|fk|public.approval_instances.approval_instances_resubmission_of_approval_instances_id_fkey",
+        "e|fk|public.approval_instances.approval_instances_resubmission_of_approval_instances_id_fkey",
+        "n|con|public.approval_instances.approval_instances_resubmission_of_approval_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_instances.resubmission_of",
+        "n|col|public.approval_instances.id",
+        "e|uniqueness|public.approval_instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_instances"
+      ],
+      "writes": [
+        "s|fk|public.approval_instances.approval_instances_version_fk",
+        "n|fk|public.approval_instances.approval_instances_version_fk",
+        "e|fk|public.approval_instances.approval_instances_version_fk",
+        "n|con|public.approval_instances.approval_instances_version_fk"
+      ],
+      "reads": [
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|tbl|public.approval_versions",
+        "n|sch|public",
+        "n|col|public.approval_instances.version_id",
+        "n|col|public.approval_instances.definition_id",
+        "n|col|public.approval_instances.version",
+        "n|col|public.approval_versions.id",
+        "n|col|public.approval_versions.definition_id",
+        "n|col|public.approval_versions.version",
+        "e|uniqueness|public.approval_versions.definition_id.id.version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_nodes"
+      ],
+      "writes": [
+        "s|fk|public.approval_nodes.approval_nodes_instance_id_approval_instances_id_fkey",
+        "n|fk|public.approval_nodes.approval_nodes_instance_id_approval_instances_id_fkey",
+        "e|fk|public.approval_nodes.approval_nodes_instance_id_approval_instances_id_fkey",
+        "n|con|public.approval_nodes.approval_nodes_instance_id_approval_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_nodes",
+        "n|sch|public",
+        "n|tbl|public.approval_instances",
+        "n|sch|public",
+        "n|col|public.approval_nodes.instance_id",
+        "n|col|public.approval_instances.id",
+        "e|uniqueness|public.approval_instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_versions"
+      ],
+      "writes": [
+        "s|fk|public.approval_versions.approval_versions_definition_id_approval_definitions_id_fkey",
+        "n|fk|public.approval_versions.approval_versions_definition_id_approval_definitions_id_fkey",
+        "e|fk|public.approval_versions.approval_versions_definition_id_approval_definitions_id_fkey",
+        "n|con|public.approval_versions.approval_versions_definition_id_approval_definitions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_versions",
+        "n|sch|public",
+        "n|tbl|public.approval_definitions",
+        "n|sch|public",
+        "n|col|public.approval_versions.definition_id",
+        "n|col|public.approval_definitions.id",
+        "e|uniqueness|public.approval_definitions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "approval_votes"
+      ],
+      "writes": [
+        "s|fk|public.approval_votes.approval_votes_05Qa1GgVJxlK_fkey",
+        "n|fk|public.approval_votes.approval_votes_05Qa1GgVJxlK_fkey",
+        "e|fk|public.approval_votes.approval_votes_05Qa1GgVJxlK_fkey",
+        "n|con|public.approval_votes.approval_votes_05Qa1GgVJxlK_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.approval_votes",
+        "n|sch|public",
+        "n|tbl|public.approval_assignments",
+        "n|sch|public",
+        "n|col|public.approval_votes.node_id",
+        "n|col|public.approval_votes.user_id",
+        "n|col|public.approval_assignments.node_id",
+        "n|col|public.approval_assignments.user_id",
+        "e|uniqueness|public.approval_assignments.node_id.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "audit_logs"
       ],
       "writes": [
@@ -3504,6 +4264,66 @@
     {
       "schema": "public",
       "name": "ai_tool_executions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_business_executions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_notifications",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_active_definitions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_assignments",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_definitions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_events",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_instances",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_nodes",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_versions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "approval_votes",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -4655,6 +5475,851 @@
       "schema": "public",
       "table": "ai_tool_executions",
       "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_business_executions",
+      "name": "instance_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_business_executions",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "event_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "recipient_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "notification_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_active_definitions",
+      "name": "business_type",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_active_definitions",
+      "name": "definition_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "node_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "created_by",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "updated_by",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "business_type",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "graph",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "revision",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "published_version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "instance_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "node_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "actor_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "kind",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "created_by",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "updated_by",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "definition_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "version_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "definition_name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "business_type",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "business_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "business_version",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "summary",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "fields",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "applicant_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'pending'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "execution_status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'none'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "execution_error",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "current_node_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "resubmission_of",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "instance_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "step_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "title",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "quorum",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'active'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "deadline_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "last_reminded_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "definition_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "graph",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "node_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "decision",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "reason",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "created_at",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -8667,6 +10332,256 @@
     },
     {
       "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_recipient_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "recipient_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "approval_assignments_user_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "node_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "approval_definitions_list_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "approval_events_instance_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "instance_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_active_business_uq",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "definition_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "business_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"status\"='pending'",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_owner_list_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "applicant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "approval_nodes_active_uq",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "instance_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"status\"='active'",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "approval_versions_list_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "definition_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "approval_votes_user_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "node_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "audit_logs",
       "name": "audit_logs_actor_id_idx",
       "nameExplicit": true,
@@ -10472,6 +12387,284 @@
     },
     {
       "schema": "public",
+      "table": "approval_business_executions",
+      "name": "approval_business_executions_RUd650niCbzR_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_event_id_approval_events_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "event_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_events",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_recipient_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "recipient_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_rGrvzdbqNt0J_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "notification_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user_notifications",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_active_definitions",
+      "name": "approval_active_definitions_OrIkLJrum616_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "definition_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_definitions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "approval_assignments_node_id_approval_nodes_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "node_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_nodes",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "approval_assignments_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "approval_events_instance_id_approval_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "approval_events_node_id_approval_nodes_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "node_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_nodes",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "approval_events_actor_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "actor_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_applicant_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "applicant_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_resubmission_of_approval_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "resubmission_of"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_version_fk",
+      "nameExplicit": true,
+      "columns": [
+        "version_id",
+        "definition_id",
+        "version"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_versions",
+      "columnsTo": [
+        "id",
+        "definition_id",
+        "version"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "approval_nodes_instance_id_approval_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "approval_versions_definition_id_approval_definitions_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "definition_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_definitions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "approval_votes_05Qa1GgVJxlK_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "node_id",
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "approval_assignments",
+      "columnsTo": [
+        "node_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "audit_logs",
       "name": "audit_logs_actor_id_user_id_fkey",
       "nameExplicit": false,
@@ -10874,6 +13067,39 @@
     },
     {
       "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_pkey",
+      "columns": [
+        "event_id",
+        "recipient_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_assignments",
+      "name": "approval_assignments_pkey",
+      "columns": [
+        "node_id",
+        "user_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "approval_votes_pkey",
+      "columns": [
+        "node_id",
+        "user_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "user_roles",
       "name": "user_roles_pk",
       "columns": [
@@ -10941,6 +13167,76 @@
       "schema": "public",
       "table": "ai_tool_executions",
       "name": "ai_tool_executions_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_business_executions",
+      "name": "approval_business_executions_pkey",
+      "columns": [
+        "instance_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_active_definitions",
+      "name": "approval_active_definitions_pkey",
+      "columns": [
+        "business_type"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "approval_definitions_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_events",
+      "name": "approval_events_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "approval_nodes_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "approval_versions_pkey",
       "columns": [
         "id"
       ],
@@ -11203,6 +13499,76 @@
     },
     {
       "schema": "public",
+      "table": "approval_nodes",
+      "name": "approval_nodes_step_uq",
+      "nameExplicit": true,
+      "columns": [
+        "instance_id",
+        "step_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "approval_versions_number_uq",
+      "nameExplicit": true,
+      "columns": [
+        "definition_id",
+        "version"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "approval_versions",
+      "name": "approval_versions_identity_uq",
+      "nameExplicit": true,
+      "columns": [
+        "id",
+        "definition_id",
+        "version"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "approval_notifications",
+      "name": "approval_notifications_notification_id_key",
+      "nameExplicit": false,
+      "columns": [
+        "notification_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "approval_active_definitions",
+      "name": "approval_active_definitions_definition_id_key",
+      "nameExplicit": false,
+      "columns": [
+        "definition_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "approval_definitions",
+      "name": "approval_definitions_key_key",
+      "nameExplicit": false,
+      "columns": [
+        "key"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "ai_conversations",
       "name": "ai_conversations_message_count_non_negative",
       "value": "\"message_count\" >= 0",
@@ -11255,6 +13621,27 @@
       "table": "ai_tool_executions",
       "name": "ai_tool_executions_duration_ms_non_negative",
       "value": "\"duration_ms\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_instances",
+      "name": "approval_instances_state_ck",
+      "value": "(\"status\"='pending' and \"execution_status\"='none') or (\"status\" in ('approved','rejected','withdrawn','expired') and \"execution_status\" in ('pending','succeeded','failed') and \"current_node_id\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_nodes",
+      "name": "approval_nodes_status_ck",
+      "value": "\"status\" in ('active','approved','rejected','withdrawn','expired') and \"quorum\">0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "approval_votes",
+      "name": "approval_votes_reason_ck",
+      "value": "\"decision\"='approve' or (\"decision\"='reject' and \"reason\" is not null and length(trim(\"reason\"))>0)",
       "entityType": "checks"
     },
     {

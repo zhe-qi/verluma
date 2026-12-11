@@ -17,7 +17,10 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
+import { Route as AuthenticatedApprovalFlowRouteImport } from './routes/_authenticated/approval-flow'
+import { Route as AuthenticatedApprovalsRouteImport } from './routes/_authenticated/approvals'
 import { Route as AuthenticatedExampleRouteImport } from './routes/_authenticated/example'
+import { Route as AuthenticatedApprovalFlowExampleRouteImport } from './routes/_authenticated/approval-flow_.example'
 import { Route as AuthenticatedAuditAiRouteImport } from './routes/_authenticated/audit/ai'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
 import { Route as AuthenticatedSystemAuditLogsRouteImport } from './routes/_authenticated/system/audit-logs'
@@ -31,6 +34,7 @@ import { Route as AuthenticatedSystemResourcesRouteImport } from './routes/_auth
 import { Route as AuthenticatedSystemRolesRouteImport } from './routes/_authenticated/system/roles'
 import { Route as AuthenticatedSystemUsersRouteImport } from './routes/_authenticated/system/users'
 import { Route as AuthenticatedSystemWebhooksRouteImport } from './routes/_authenticated/system/webhooks'
+import { Route as AuthenticatedApprovalFlowIdEditRouteImport } from './routes/_authenticated/approval-flow_.$id.edit'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
@@ -71,11 +75,28 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedApprovalFlowRoute =
+  AuthenticatedApprovalFlowRouteImport.update({
+    id: '/approval-flow',
+    path: '/approval-flow',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedApprovalsRoute = AuthenticatedApprovalsRouteImport.update({
+  id: '/approvals',
+  path: '/approvals',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedExampleRoute = AuthenticatedExampleRouteImport.update({
   id: '/example',
   path: '/example',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedApprovalFlowExampleRoute =
+  AuthenticatedApprovalFlowExampleRouteImport.update({
+    id: '/approval-flow_/example',
+    path: '/approval-flow/example',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedAuditAiRoute = AuthenticatedAuditAiRouteImport.update({
   id: '/audit/ai',
   path: '/audit/ai',
@@ -153,6 +174,12 @@ const AuthenticatedSystemWebhooksRoute =
     path: '/system/webhooks',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedApprovalFlowIdEditRoute =
+  AuthenticatedApprovalFlowIdEditRouteImport.update({
+    id: '/approval-flow_/$id/edit',
+    path: '/approval-flow/$id/edit',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
@@ -162,7 +189,10 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/approval-flow': typeof AuthenticatedApprovalFlowRoute
+  '/approvals': typeof AuthenticatedApprovalsRoute
   '/example': typeof AuthenticatedExampleRoute
+  '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
@@ -176,6 +206,7 @@ export interface FileRoutesByFullPath {
   '/system/users': typeof AuthenticatedSystemUsersRoute
   '/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
+  '/approval-flow/$id/edit': typeof AuthenticatedApprovalFlowIdEditRoute
 }
 export interface FileRoutesByTo {
   '/sign-in': typeof authSignInRoute
@@ -184,8 +215,11 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/approval-flow': typeof AuthenticatedApprovalFlowRoute
+  '/approvals': typeof AuthenticatedApprovalsRoute
   '/example': typeof AuthenticatedExampleRoute
   '/': typeof AuthenticatedIndexRoute
+  '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
@@ -199,6 +233,7 @@ export interface FileRoutesByTo {
   '/system/users': typeof AuthenticatedSystemUsersRoute
   '/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
+  '/approval-flow/$id/edit': typeof AuthenticatedApprovalFlowIdEditRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -209,8 +244,11 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
+  '/_authenticated/approval-flow': typeof AuthenticatedApprovalFlowRoute
+  '/_authenticated/approvals': typeof AuthenticatedApprovalsRoute
   '/_authenticated/example': typeof AuthenticatedExampleRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/_authenticated/approval-flow_/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/_authenticated/audit/ai': typeof AuthenticatedAuditAiRoute
   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/_authenticated/system/departments': typeof AuthenticatedSystemDepartmentsRoute
@@ -224,6 +262,7 @@ export interface FileRoutesById {
   '/_authenticated/system/users': typeof AuthenticatedSystemUsersRoute
   '/_authenticated/system/webhooks': typeof AuthenticatedSystemWebhooksRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
+  '/_authenticated/approval-flow_/$id/edit': typeof AuthenticatedApprovalFlowIdEditRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -235,7 +274,10 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/approval-flow'
+    | '/approvals'
     | '/example'
+    | '/approval-flow/example'
     | '/audit/ai'
     | '/system/audit-logs'
     | '/system/departments'
@@ -249,6 +291,7 @@ export interface FileRouteTypes {
     | '/system/users'
     | '/system/webhooks'
     | '/settings/'
+    | '/approval-flow/$id/edit'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/sign-in'
@@ -257,8 +300,11 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/approval-flow'
+    | '/approvals'
     | '/example'
     | '/'
+    | '/approval-flow/example'
     | '/audit/ai'
     | '/system/audit-logs'
     | '/system/departments'
@@ -272,6 +318,7 @@ export interface FileRouteTypes {
     | '/system/users'
     | '/system/webhooks'
     | '/settings'
+    | '/approval-flow/$id/edit'
   id:
     | '__root__'
     | '/_authenticated'
@@ -281,8 +328,11 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
+    | '/_authenticated/approval-flow'
+    | '/_authenticated/approvals'
     | '/_authenticated/example'
     | '/_authenticated/'
+    | '/_authenticated/approval-flow_/example'
     | '/_authenticated/audit/ai'
     | '/_authenticated/system/audit-logs'
     | '/_authenticated/system/departments'
@@ -296,6 +346,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system/users'
     | '/_authenticated/system/webhooks'
     | '/_authenticated/settings/'
+    | '/_authenticated/approval-flow_/$id/edit'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -366,11 +417,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/approval-flow': {
+      id: '/_authenticated/approval-flow'
+      path: '/approval-flow'
+      fullPath: '/approval-flow'
+      preLoaderRoute: typeof AuthenticatedApprovalFlowRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/approvals': {
+      id: '/_authenticated/approvals'
+      path: '/approvals'
+      fullPath: '/approvals'
+      preLoaderRoute: typeof AuthenticatedApprovalsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/example': {
       id: '/_authenticated/example'
       path: '/example'
       fullPath: '/example'
       preLoaderRoute: typeof AuthenticatedExampleRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/approval-flow_/example': {
+      id: '/_authenticated/approval-flow_/example'
+      path: '/approval-flow/example'
+      fullPath: '/approval-flow/example'
+      preLoaderRoute: typeof AuthenticatedApprovalFlowExampleRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/audit/ai': {
@@ -464,12 +536,22 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemWebhooksRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/approval-flow_/$id/edit': {
+      id: '/_authenticated/approval-flow_/$id/edit'
+      path: '/approval-flow/$id/edit'
+      fullPath: '/approval-flow/$id/edit'
+      preLoaderRoute: typeof AuthenticatedApprovalFlowIdEditRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
   }
 }
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedApprovalFlowRoute: typeof AuthenticatedApprovalFlowRoute
+  AuthenticatedApprovalsRoute: typeof AuthenticatedApprovalsRoute
   AuthenticatedExampleRoute: typeof AuthenticatedExampleRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
+  AuthenticatedApprovalFlowExampleRoute: typeof AuthenticatedApprovalFlowExampleRoute
   AuthenticatedAuditAiRoute: typeof AuthenticatedAuditAiRoute
   AuthenticatedSystemAuditLogsRoute: typeof AuthenticatedSystemAuditLogsRoute
   AuthenticatedSystemDepartmentsRoute: typeof AuthenticatedSystemDepartmentsRoute
@@ -483,11 +565,15 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemUsersRoute: typeof AuthenticatedSystemUsersRoute
   AuthenticatedSystemWebhooksRoute: typeof AuthenticatedSystemWebhooksRoute
   AuthenticatedSettingsIndexRoute: typeof AuthenticatedSettingsIndexRoute
+  AuthenticatedApprovalFlowIdEditRoute: typeof AuthenticatedApprovalFlowIdEditRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedApprovalFlowRoute: AuthenticatedApprovalFlowRoute,
+  AuthenticatedApprovalsRoute: AuthenticatedApprovalsRoute,
   AuthenticatedExampleRoute: AuthenticatedExampleRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedApprovalFlowExampleRoute: AuthenticatedApprovalFlowExampleRoute,
   AuthenticatedAuditAiRoute: AuthenticatedAuditAiRoute,
   AuthenticatedSystemAuditLogsRoute: AuthenticatedSystemAuditLogsRoute,
   AuthenticatedSystemDepartmentsRoute: AuthenticatedSystemDepartmentsRoute,
@@ -501,6 +587,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemUsersRoute: AuthenticatedSystemUsersRoute,
   AuthenticatedSystemWebhooksRoute: AuthenticatedSystemWebhooksRoute,
   AuthenticatedSettingsIndexRoute: AuthenticatedSettingsIndexRoute,
+  AuthenticatedApprovalFlowIdEditRoute: AuthenticatedApprovalFlowIdEditRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =

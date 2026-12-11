@@ -383,6 +383,35 @@ describe('contract routers & purity invariants', () => {
 describe('管理端契约审计', () => {
   it('管理端审计路由和非路由事件保留历史键与资源归属', () => {
     const expected = [
+      {
+        route: 'approvals.deleteDraft',
+        resourceType: 'approval_definition',
+        action: 'approval:delete-draft',
+      },
+      {
+        route: 'approvals.publish',
+        resourceType: 'approval_definition',
+        action: 'approval:publish',
+      },
+      { route: 'approvals.remind', resourceType: 'approval_instance', action: 'approval:remind' },
+      { route: 'approvals.retry', resourceType: 'approval_instance', action: 'approval:retry' },
+      {
+        route: 'approvals.saveDraft',
+        resourceType: 'approval_definition',
+        action: 'approval:save-draft',
+      },
+      {
+        route: 'approvals.setActive',
+        resourceType: 'approval_definition',
+        action: 'approval:set-active',
+      },
+      { route: 'approvals.start', resourceType: 'approval_instance', action: 'approval:start' },
+      { route: 'approvals.vote', resourceType: 'approval_instance', action: 'approval:vote' },
+      {
+        route: 'approvals.withdraw',
+        resourceType: 'approval_instance',
+        action: 'approval:withdraw',
+      },
       { route: 'auth.changePassword', resourceType: 'user', action: 'auth:change-password' },
       {
         route: 'auth.revokeOtherSessions',

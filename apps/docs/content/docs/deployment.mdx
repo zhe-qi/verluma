@@ -61,7 +61,7 @@ node apps/api/dist/migrate.js
 
 - 只向该任务注入 `DATABASE_MIGRATE_URL`。
 - 从模板新建的派生工程使用按所选模块生成的初始迁移初始化空库。
-- 仓库的初始迁移已包含工作流 Outbox、资源用途文本字段和导入校验列，可直接初始化空库。已经应用旧基线且缺少这些结构的数据库需要单独安排增量升级，迁移器会按名称跳过已登记的初始迁移。
+- 仓库的 `init` 和 `custom` 迁移可直接初始化空库，涵盖工作流 Outbox、资源用途文本字段、导入校验列和审批模块。迁移器会按名称跳过已登记的迁移。已应用旧基线的数据库仍需执行其缺少的原始增量迁移，例如审批模块的 `20261211090437_approval_activation`。
 - 迁移器自带单连接 `pg_advisory_lock`、`lock_timeout=5s`、`statement_timeout=30s`。
 - **严禁在 API 进程启动时自动迁移**；`CREATE INDEX CONCURRENTLY` 不能放进 Drizzle 事务迁移，需单独开窗口在事务外执行。
 - 生产迁移前强制快照 + PITR，快照失败直接中止发布；表结构演进走 Expand → Contract，不靠回滚数据库。

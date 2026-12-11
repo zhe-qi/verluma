@@ -1,6 +1,8 @@
 // 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
 
 export * from './ai.ts'
+export * from './approvals-notifications.ts'
+export * from './approvals.ts'
 export * from './audit-logs.ts'
 export * from './auth.ts'
 export * from './departments.seed.ts'

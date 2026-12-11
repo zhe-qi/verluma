@@ -3,7 +3,7 @@ import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
-import { escapeLike } from '@verluma/contract'
+import { escapeLike, normalizeSearchKeyword } from '@verluma/contract'
 
 /**
  * 关键词模糊匹配：对多列拼 `ILIKE '%关键词%'`（LIKE 通配符已转义），任一列命中即通过。
@@ -13,10 +13,11 @@ export function keywordFilter(
   keyword: string | undefined,
   columns: readonly AnyPgColumn[],
 ): SQL | undefined {
-  if (!keyword) {
+  const value = normalizeSearchKeyword(keyword)
+  if (!value) {
     return undefined
   }
-  const pattern = `%${escapeLike(keyword)}%`
+  const pattern = `%${escapeLike(value)}%`
   return or(...columns.map((column) => ilike(column, pattern)))
 }
 

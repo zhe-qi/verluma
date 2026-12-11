@@ -27,6 +27,10 @@ export const KeywordQuerySchema = z
   .optional()
   .meta({ description: '模糊搜索关键词' })
 
+export function normalizeSearchKeyword(keyword: string | undefined) {
+  return keyword?.trim() || undefined
+}
+
 export interface OffsetQueryDefaults<TSortBy extends string> {
   readonly sortBy?: TSortBy
   readonly sortOrder?: SortOrder

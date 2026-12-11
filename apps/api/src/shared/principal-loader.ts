@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect, Option } from 'effect'
 import { z } from 'zod'
 
@@ -22,6 +22,78 @@ interface PrincipalRoleRow {
   readonly dataScope: DataScopeType
   readonly permissions: unknown
 }
+
+const activeRolesProjection = sql<readonly PrincipalRoleRow[]>`coalesce(
+  (select jsonb_agg(jsonb_build_object(
+    'id', r.id,
+    'code', r.code,
+    'dataScope', r.data_scope,
+    'permissions', r.permissions
+  ))
+  from ${userRoles} ur
+  inner join ${roles} r on ur.role_id = r.id
+  where ur.user_id = ${users}.id
+    and r.status = 'active'
+    and r.deleted_at is null),
+  '[]'::jsonb
+)`
+
+const mapPrincipalRoles = Effect.fnUntraced(function* (roleRows: readonly PrincipalRoleRow[]) {
+  const mappedRoles: AuthenticatedUser['roles'][number][] = []
+  for (const row of roleRows) {
+    if (
+      !Array.isArray(row.permissions) ||
+      !row.permissions.every(
+        (permission): permission is Permission =>
+          typeof permission === 'string' && isPermission(permission),
+      )
+    ) {
+      return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+        why: `角色 ${row.id} 的权限配置包含无效权限`,
+      })
+    }
+    mappedRoles.push({ id: row.id, code: row.code, permissions: row.permissions })
+  }
+
+  return mappedRoles
+})
+
+/** 全局动作只依赖账号与活跃角色。批量复核不需为每人加载部门树。 */
+export const loadActiveActionPrincipals = Effect.fn('authz.loadActiveActionPrincipals')(function* (
+  ids: readonly string[],
+) {
+  const db = yield* DbService
+  const principals = []
+  for (let offset = 0; offset < ids.length; offset += 1000) {
+    const batch = ids.slice(offset, offset + 1000)
+    const rows = yield* db.use((d) =>
+      d
+        .select({
+          id: users.id,
+          isSuperAdmin: users.isSuperAdmin,
+          roles: activeRolesProjection,
+        })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, batch),
+            isNull(users.deletedAt),
+            eq(users.status, 'active'),
+            eq(users.mustChangePassword, false),
+          ),
+        ),
+    )
+    for (const row of rows) {
+      principals.push({
+        id: row.id,
+        isSuperAdmin: row.isSuperAdmin,
+        isDisabled: false,
+        roles: yield* mapPrincipalRoles(row.roles),
+      })
+    }
+  }
+  return principals
+})
 
 /** 单条 SQL 语句加载主体、活跃角色及部门范围，由 PostgreSQL 语句级快照保证一致性。 */
 function fetchPrincipalFromDb(
@@ -50,20 +122,7 @@ function fetchPrincipalFromDb(
           isSuperAdmin: users.isSuperAdmin,
           mustChangePassword: users.mustChangePassword,
           twoFactorEnabled: users.twoFactorEnabled,
-          roles: sql<readonly PrincipalRoleRow[]>`coalesce(
-            (select jsonb_agg(jsonb_build_object(
-              'id', r.id,
-              'code', r.code,
-              'dataScope', r.data_scope,
-              'permissions', r.permissions
-            ))
-            from ${userRoles} ur
-            inner join ${roles} r on ur.role_id = r.id
-            where ur.user_id = ${userId}
-              and r.status = 'active'
-              and r.deleted_at is null),
-            '[]'::jsonb
-          )`,
+          roles: activeRolesProjection,
           subtreeDeptIds: scopeSql.subtreeDeptIds,
           customDeptIds: scopeSql.customDeptIds,
         })
@@ -77,21 +136,7 @@ function fetchPrincipalFromDb(
     }
 
     const roleRows = userRow.roles
-    const mappedRoles: AuthenticatedUser['roles'][number][] = []
-    for (const row of roleRows) {
-      if (
-        !Array.isArray(row.permissions) ||
-        !row.permissions.every(
-          (permission): permission is Permission =>
-            typeof permission === 'string' && isPermission(permission),
-        )
-      ) {
-        return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-          why: `角色 ${row.id} 的权限配置包含无效权限`,
-        })
-      }
-      mappedRoles.push({ id: row.id, code: row.code, permissions: row.permissions })
-    }
+    const mappedRoles = yield* mapPrincipalRoles(roleRows)
 
     const scope = scopeStrategy
       ? scopeStrategy.resolvePrincipalScope(userRow, userRow.isSuperAdmin, roleRows, {

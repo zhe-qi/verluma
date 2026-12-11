@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ApprovalEditorRouteFallback } from '@/config/approvals.gen'
 import { OpsMonitorRouteFallback } from '@/config/ops.gen'
 import { useLayout } from '@/context/layout-provider'
 import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
@@ -294,6 +295,12 @@ export function RouteFallback({
 
   if (routeId === '/_authenticated/') {
     return <DashboardRouteFallback />
+  }
+  if (
+    routeId === '/_authenticated/approval-flow_/$id/edit' ||
+    routeId === '/_authenticated/approval-flow_/example'
+  ) {
+    return <ApprovalEditorRouteFallback example={routeId.endsWith('/example')} />
   }
   if (routeId === '/_authenticated/system/ops-monitor') {
     return <OpsMonitorRouteFallback />

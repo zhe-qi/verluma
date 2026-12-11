@@ -3,6 +3,7 @@
 /* oxlint-disable no-restricted-imports -- 生成器按已安装域静态聚合权限。 */
 
 import { permissions as aiPermissions } from './domains/ai/permissions.ts'
+import { permissions as approvalsPermissions } from './domains/approvals/permissions.ts'
 import { permissions as auditLogsPermissions } from './domains/audit-logs/permissions.ts'
 import { permissions as departmentsPermissions } from './domains/departments/permissions.ts'
 import { permissions as dictsPermissions } from './domains/dicts/permissions.ts'
@@ -17,6 +18,7 @@ import { permissions as usersPermissions } from './domains/users/permissions.ts'
 
 export const domainPermissions = {
   ...aiPermissions,
+  ...approvalsPermissions,
   ...auditLogsPermissions,
   ...departmentsPermissions,
   ...dictsPermissions,

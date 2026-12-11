@@ -1,3 +1,4 @@
+import { subscribeApprovalEvents } from '@/config/approvals.gen'
 import { subscribeJobEvents } from '@/config/exports.gen'
 import { buildApiUrl } from '@/lib/api-base'
 import { showNotificationToast } from '@/lib/notification-preferences'
@@ -38,6 +39,7 @@ export function useAdminSseStream(): void {
       consecutiveErrors = 0
     }
 
+    const unsubscribeApprovals = subscribeApprovalEvents(source, queryClient)
     const unsubscribeJobs = subscribeJobEvents(source, queryClient, (kind) =>
       showNotificationToast(userId, kind),
     )
@@ -92,6 +94,7 @@ export function useAdminSseStream(): void {
     source.addEventListener('error', onError)
 
     return () => {
+      unsubscribeApprovals()
       unsubscribeJobs()
       source.removeEventListener('open', onOpen)
       source.removeEventListener('notification.created', onNotificationCreated as EventListener)

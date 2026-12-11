@@ -1,6 +1,8 @@
 // 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
 
 import { aiComments } from './schema/ai.comments.ts'
+import { approvalNotificationsComments } from './schema/approvals-notifications.comments.ts'
+import { approvalsComments } from './schema/approvals.comments.ts'
 import { auditLogsComments } from './schema/audit-logs.comments.ts'
 import { authComments } from './schema/auth.comments.ts'
 import { departmentsComments } from './schema/departments.comments.ts'
@@ -20,6 +22,8 @@ import { webhooksComments } from './schema/webhooks.comments.ts'
 
 export const commentDescriptors = [
   ...aiComments,
+  ...approvalNotificationsComments,
+  ...approvalsComments,
   ...auditLogsComments,
   ...authComments,
   ...departmentsComments,

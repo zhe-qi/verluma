@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto'
+
 import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
+import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import { invalidateCachePrefix, NOTIFICATIONS_UNREAD_CACHE_PREFIX } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import {
   buildOffsetPage,
+  UuidSchema,
   type CreateNoticeInput,
   type ListNoticesInput,
   type Notice,
@@ -129,6 +133,11 @@ export const createNotice = Effect.fn('notices.create')(function* (input: Create
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      if (input.publishNow && (yield* requiresApproval('notice.publish'))) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: '请保存草稿，再到审批中心提交公告发布审批',
+        })
+      }
       const targets = yield* resolveTargets(
         input.targetScope,
         input.targetDepartmentIds,
@@ -213,11 +222,76 @@ export const updateNotice = Effect.fn('notices.update')(function* (input: Update
 
 export const publishNotice = Effect.fn('notices.publish')(function* (id: string) {
   const user = yield* CurrentActor
+  return yield* publishNoticeForActor(id, user.id)
+})
+
+function noticeVersion(notice: NonNullable<Effect.Success<ReturnType<typeof findNoticeByIdRepo>>>) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        notice.updatedAt.toString(),
+        notice.title,
+        notice.content,
+        notice.noticeType,
+        notice.targetScope,
+        notice.targetDepartmentIds,
+        notice.targetRoleIds,
+        notice.isPinned,
+      ]),
+    )
+    .digest('hex')
+}
+
+export const prepareNoticeApproval = Effect.fn('notices.prepareApproval')(function* ({
+  businessId,
+  actorId,
+}: {
+  businessId: string
+  actorId: string
+}) {
+  if (!UuidSchema.safeParse(businessId).success) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '公告发布审批需要公告 ID' })
+  }
+  yield* lockApprovalBusinessActor(actorId, 'notice:write')
+  const notice = yield* findNoticeByIdRepo(businessId, true)
+  if (!notice) {
+    return yield* appError('NOT_FOUND', { resource: '系统公告' })
+  }
+  if (notice.status !== 'draft') {
+    return yield* appError('STATE_TRANSITION_CONFLICT', {
+      resource: '系统公告',
+      from: notice.status,
+      to: 'published',
+    })
+  }
+  return { businessVersion: noticeVersion(notice), summary: notice.title, fields: {} }
+})
+
+export const executeNoticeApproval = Effect.fn('notices.executeApproval')(function* (input: {
+  businessId: string
+  businessVersion: string
+  instanceId: string
+  applicantId: string
+}) {
+  yield* lockApprovalBusinessActor(input.applicantId, 'notice:write')
+  yield* publishNoticeForActor(input.businessId, input.applicantId, input)
+})
+
+const publishNoticeForActor = Effect.fnUntraced(function* (
+  id: string,
+  actorId: string,
+  approval?: { businessVersion: string; instanceId: string },
+) {
   const db = yield* DbService
   const audit = yield* AuditService
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
+      if (!approval && (yield* requiresApproval('notice.publish'))) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: '请到审批中心提交该公告的发布审批',
+        })
+      }
       const draft = yield* findNoticeByIdRepo(id, true)
       if (!draft) {
         return yield* appError('NOT_FOUND', { resource: '系统公告' })
@@ -229,13 +303,16 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
           to: 'published',
         })
       }
+      if (approval && noticeVersion(draft) !== approval.businessVersion) {
+        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '公告草稿已变更，请重新发起审批' })
+      }
       const targets = yield* resolveTargets(
         draft.targetScope,
         draft.targetDepartmentIds,
         draft.targetRoleIds,
       )
       yield* assertTargetsExist(draft.targetScope, targets)
-      const result = yield* publishNoticeAtomicRepo(id, user.id)
+      const result = yield* publishNoticeAtomicRepo(id, actorId)
       const dto = yield* match(result)
         .with({ status: 'published' }, ({ row }) => Effect.succeed(toNotice(row)))
         .with({ status: 'missing' }, () => appError('NOT_FOUND', { resource: '系统公告' }))
@@ -250,7 +327,7 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
       yield* audit.record('notice', {
         action: 'notice:publish',
         resourceId: dto.id,
-        afterSnapshot: dto,
+        afterSnapshot: approval ? { ...dto, approvalInstanceId: approval.instanceId } : dto,
       })
       yield* schedulePublishBroadcast(db, dto)
       yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))

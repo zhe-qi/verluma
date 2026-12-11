@@ -1,5 +1,6 @@
 import { type ModuleManifest } from '#shared/module-manifest'
 
+import { fullUserExportApprovalRegistration } from './provisioning.ts'
 import { getExportTaskBucketsRepo } from './repo.ts'
 import { presignExportResourceDownload } from './service.ts'
 
@@ -18,6 +19,7 @@ export const moduleManifest = {
   ],
   deps: ['resources'],
   contributes: {
+    approvalBusinessAdapters: [fullUserExportApprovalRegistration],
     resourceDownloaders: [{ purpose: 'export_artifact', download: presignExportResourceDownload }],
     dashboardMetrics: { asyncTasks: getExportTaskBucketsRepo },
   },

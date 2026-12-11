@@ -39,10 +39,9 @@ const ROUTE_LOADERS: OptionalRouteLoaders = {
 }
 
 const PATHNAME_TO_ROUTE_ID = new Map(
-  (Object.keys(ROUTE_LOADERS) as AuthenticatedRouteId[]).map((id) => [
-    id.slice('/_authenticated'.length),
-    id,
-  ]),
+  (Object.keys(ROUTE_LOADERS) as AuthenticatedRouteId[])
+    .filter((id) => !id.includes('/$'))
+    .map((id) => [id.slice('/_authenticated'.length).replaceAll('_/', '/'), id]),
 )
 
 export function getTabRouteId(key: string): AuthenticatedRouteId | undefined {

@@ -40,7 +40,10 @@ function CachedRouteOutlet() {
   // 而 matches 仍停留在上一个已认证路由，直接用 location.pathname 会写入 "/sign-in" 脏标签。
   const matchedPathname = activeChildMatch?.pathname
   const currentKey = matchedPathname ? normalizeTabKey(matchedPathname) : ''
-  const currentTitle = currentKey ? resolveTabMeta(currentKey).title : ''
+  const standalonePage = activeChildMatch?.staticData.standalonePage
+  const activeOnly = Boolean(standalonePage)
+  const currentTitle =
+    standalonePage?.title() ?? (currentKey ? resolveTabMeta(currentKey).title : '')
   const currentRouteId = activeChildMatch?.routeId ?? ''
   const locationKey = normalizeTabKey(location.pathname)
   const currentHref = locationKey === currentKey ? location.href : (matchedPathname ?? '')
@@ -60,8 +63,18 @@ function CachedRouteOutlet() {
       title: currentTitle,
       routeId: currentRouteId,
       pinned: currentKey === '/',
+      activeOnly,
     })
-  }, [isAuthenticated, currentKey, currentRouteId, currentTitle, currentHref, locationKey, openTab])
+  }, [
+    isAuthenticated,
+    currentKey,
+    currentRouteId,
+    currentTitle,
+    currentHref,
+    locationKey,
+    openTab,
+    activeOnly,
+  ])
 
   // 首帧导航尚未写入 Zustand 时同步补入渲染列表，避免切换路由出现一帧闪烁；
   // 即使过渡期 currentRouteId 暂为空，也保持已缓存的 <Activity> 树不卸载
@@ -76,6 +89,7 @@ function CachedRouteOutlet() {
           title: currentTitle,
           routeId: currentRouteId,
           pinned: currentKey === '/',
+          activeOnly,
           refreshVersion: 0,
         },
       ]
@@ -84,8 +98,8 @@ function CachedRouteOutlet() {
       {effectiveTabs.map((tab) => {
         // 路由提交时直接显示目标页，标签信息由 effect 同步到 store。
         const isActive = tab.key === currentKey
-        // 刷新后只恢复标签，等用户进入页面再挂载组件。
-        if (tab.restored && !isActive) {
+        // 恢复的标签和依赖当前路由参数的页面在激活时挂载。
+        if (!isActive && (tab.restored || tab.activeOnly)) {
           return null
         }
         const RouteComponent = getRouteComponent(tab.routeId)

@@ -241,6 +241,7 @@ const mapExportJob = createRowMapper(ExportJobSchema, ['completedAt', 'createdAt
 const EXPORT_SCOPE_FIELD = '_exportScope'
 
 const USER_EXPORT_COLUMNS_FIELD = '_userListColumns'
+export const FULL_USER_EXPORT_VERSION_FIELD = '_approvalFullUserExportVersion'
 
 export function recordUsersListExport(input: CreateUsersExportInput) {
   return { ...input.filters, [USER_EXPORT_COLUMNS_FIELD]: input.columns }
@@ -258,11 +259,17 @@ export function toExportJob(row: Parameters<typeof mapExportJob>[0]): ExportJob 
   if (
     !row.filters ||
     (!Object.hasOwn(row.filters, EXPORT_SCOPE_FIELD) &&
-      !Object.hasOwn(row.filters, USER_EXPORT_COLUMNS_FIELD))
+      !Object.hasOwn(row.filters, USER_EXPORT_COLUMNS_FIELD) &&
+      !Object.hasOwn(row.filters, FULL_USER_EXPORT_VERSION_FIELD))
   ) {
     return mapExportJob(row)
   }
-  const { [EXPORT_SCOPE_FIELD]: _, [USER_EXPORT_COLUMNS_FIELD]: __, ...filters } = row.filters
+  const {
+    [EXPORT_SCOPE_FIELD]: _,
+    [USER_EXPORT_COLUMNS_FIELD]: __,
+    [FULL_USER_EXPORT_VERSION_FIELD]: _version,
+    ...filters
+  } = row.filters
   const userList = readUsersListExport(row.filters, row.format)
   return mapExportJob({
     ...row,

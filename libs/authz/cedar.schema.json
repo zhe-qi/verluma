@@ -103,6 +103,91 @@
           }
         }
       },
+      "approval:design": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "approval:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "approval:start": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "approval:vote": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "approval:retry": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
       "audit:read": {
         "appliesTo": {
           "principalTypes": ["User"],

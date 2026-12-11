@@ -13,6 +13,7 @@ import { InboxService } from '#infra/inbox.layer'
 import { recordWorkflowIntents } from '#infra/outbox'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
+import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import { buildUtf8BomCsv } from '#shared/csv'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
@@ -25,9 +26,12 @@ import {
   EXPORT_DATASET_LIMIT,
   buildOffsetPage,
   buildCursorPage,
+  normalizeSearchKeyword,
   type CreateExportJobInput,
   type CreateUsersExportInput,
   type ExportJob,
+  type ExportFileFormat,
+  type ExportJobType,
   type ExportDownloadOutput,
   type ListExportJobsInput,
 } from '@verluma/contract'
@@ -36,6 +40,7 @@ import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
   EXPORT_JOB_READ_PERMISSION,
+  FULL_USER_EXPORT_VERSION_FIELD,
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
@@ -57,6 +62,7 @@ import {
   findStalePendingExportJobsRepo,
   listExportJobsRepo,
   listA2aExportJobsRepo,
+  listFullUserExportVersionsRepo,
   loadExportDatasetRepo,
 } from './repo.ts'
 
@@ -116,52 +122,159 @@ export const getExportJobById = Effect.fn('exports.getById')(function* (id: stri
   return toExportJob(row)
 })
 
+function fullUserExportSelection(filters: {
+  status?: string | undefined
+  keyword?: string | undefined
+  departmentId?: string | undefined
+}) {
+  return (
+    filters.status === undefined &&
+    normalizeSearchKeyword(filters.keyword) === undefined &&
+    filters.departmentId === undefined
+  )
+}
+
+function fullUserExportVersion(versions: readonly string[]) {
+  return 'users-csv-v1:' + createHash('sha256').update(versions.join('')).digest('hex')
+}
+
+const persistExportJob = Effect.fnUntraced(function* (input: {
+  actor: AuthenticatedUser
+  jobType: ExportJobType
+  format: ExportFileFormat
+  filters: Record<string, unknown> | null
+  a2a: boolean
+  approvalInstanceId?: string
+}) {
+  const db = yield* DbService
+  const hatchet = yield* HatchetService
+  const audit = yield* AuditService
+  const created = yield* createExportJobRepo({
+    ownerId: input.actor.id,
+    departmentId: input.actor.departmentId,
+    jobType: input.jobType,
+    format: input.format,
+    source: input.a2a ? 'a2a' : 'admin',
+    filters: input.filters,
+  })
+  const dto = toExportJob(created)
+  yield* audit.record('export_job', {
+    action: 'export:create',
+    resourceId: dto.id,
+    afterSnapshot: input.approvalInstanceId
+      ? { ...dto, approvalInstanceId: input.approvalInstanceId }
+      : dto,
+  })
+  yield* recordWorkflowIntents(
+    db,
+    hatchet,
+    input.a2a ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
+    [{ subjectId: dto.id, dedupeKey: dto.id, input: { exportJobId: dto.id } }],
+  )
+  return dto
+})
+
+const lockFullUserExportActor = Effect.fnUntraced(function* (actorId: string) {
+  const actor = yield* lockApprovalBusinessActor(actorId, 'export:create')
+  const authz = yield* AuthzService
+  yield* authz.authorize({
+    principal: toAuthzPrincipalSlice(actor),
+    action: 'user:read',
+    resource: GLOBAL_RESOURCE,
+  })
+  if (resolveDataScope(actor).kind !== 'ALL') {
+    return yield* appError('DATA_SCOPE_DENIED', { resource: '全量用户导出' })
+  }
+  return actor
+})
+
+const fullUserExportSnapshot = Effect.fnUntraced(function* (businessId: string, actorId: string) {
+  if (businessId !== actorId) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: '全量用户导出审批需要使用本人用户 ID',
+    })
+  }
+  const actor = yield* lockFullUserExportActor(actorId)
+  const versions = yield* listFullUserExportVersionsRepo()
+  if (versions.length > EXPORT_DATASET_LIMIT) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: `全量用户导出超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围`,
+    })
+  }
+  return { actor, businessVersion: fullUserExportVersion(versions), rowCount: versions.length }
+})
+
+export const prepareFullUserExportApproval = Effect.fn('exports.prepareApproval')(
+  function* (input: { businessId: string; actorId: string }) {
+    const snapshot = yield* fullUserExportSnapshot(input.businessId, input.actorId)
+    return {
+      businessVersion: snapshot.businessVersion,
+      summary: `全量用户导出（${snapshot.rowCount} 行）`,
+      fields: { rowCount: snapshot.rowCount },
+    }
+  },
+)
+
+export const executeFullUserExportApproval = Effect.fn('exports.executeApproval')(
+  function* (input: {
+    businessId: string
+    businessVersion: string
+    instanceId: string
+    applicantId: string
+  }) {
+    const snapshot = yield* fullUserExportSnapshot(input.businessId, input.applicantId)
+    if (snapshot.businessVersion !== input.businessVersion) {
+      return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导出数据已变更，请重新发起审批' })
+    }
+    yield* persistExportJob({
+      actor: snapshot.actor,
+      jobType: 'users',
+      format: 'csv',
+      filters: { [FULL_USER_EXPORT_VERSION_FIELD]: input.businessVersion },
+      a2a: false,
+      approvalInstanceId: input.instanceId,
+    })
+  },
+)
+
 export const createExportJob = Effect.fn('exports.create')(function* (
   input: CreateExportJobInput,
   a2aMessageId?: string,
   userListInput?: CreateUsersExportInput,
 ) {
-  // 除路由级 export:create 外，强制按目标 jobType 校验对应业务读权限，彻底堵住越权导出
-  const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[input.jobType]
-  const actor = yield* authorizeAction(requiredReadPerm)
+  // 除路由级 export:create 外，按导出类型校验对应读权限。
+  const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION[input.jobType])
   const db = yield* DbService
-  const hatchet = yield* HatchetService
-  const audit = yield* AuditService
   if (userListInput?.filters.departmentId && !scopeStrategy) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '当前未启用部门筛选' })
   }
+  const parsed = parseExportFilters(input.jobType, input.filters ?? null)
+
   const filters = userListInput
     ? recordUsersListExport(userListInput)
     : input.filters === undefined
       ? null
-      : parseExportFilters(input.jobType, input.filters).filter
-
+      : parsed.filter
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
-      const created = yield* createExportJobRepo({
-        ownerId: actor.id,
-        departmentId: actor.departmentId,
+      if (
+        parsed.kind === 'users' &&
+        fullUserExportSelection(userListInput?.filters ?? parsed.filter) &&
+        resolveDataScope(actor).kind === 'ALL' &&
+        (yield* requiresApproval('export.users.full'))
+      ) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: '请到审批中心提交全量用户导出审批，业务对象填写本人用户 ID',
+        })
+      }
+      return yield* persistExportJob({
+        actor,
         jobType: input.jobType,
         format: input.format,
-        source: a2a ? 'a2a' : 'admin',
         filters,
+        a2a,
       })
-
-      const dto = toExportJob(created)
-      yield* audit.record('export_job', {
-        action: 'export:create',
-        resourceId: dto.id,
-        afterSnapshot: dto,
-      })
-      yield* recordWorkflowIntents(
-        db,
-        hatchet,
-        a2a ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
-        [{ subjectId: dto.id, dedupeKey: dto.id, input: { exportJobId: dto.id } }],
-      )
-      return dto
     })
-
   // 任务、审计与工作流意图同事务提交。
   if (a2aMessageId === undefined) {
     return yield* db.withTransaction(create(false))
@@ -253,50 +366,87 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
 
   const runResult = yield* Effect.exit(
     Effect.gen(function* () {
-      const principal = yield* loadPrincipalFromDb(claimed.ownerId)
-      if (!principal) {
-        return yield* appError('UNAUTHORIZED', undefined, {
-          why: '导出任务发起人不存在，终止导出',
-        })
-      }
-      if (principal.isDisabled) {
-        return yield* appError('ACCOUNT_DISABLED', undefined, {
-          why: '导出任务发起人已被停用，终止导出',
-        })
-      }
+      const approvalVersion = claimed.filters?.[FULL_USER_EXPORT_VERSION_FIELD]
+      const authorizeAndLoadDataset = Effect.gen(function* () {
+        const principal =
+          approvalVersion === undefined
+            ? yield* loadPrincipalFromDb(claimed.ownerId)
+            : yield* lockFullUserExportActor(claimed.ownerId)
+        if (!principal) {
+          return yield* appError('UNAUTHORIZED', undefined, {
+            why: '导出任务发起人不存在，终止导出',
+          })
+        }
+        if (principal.isDisabled) {
+          return yield* appError('ACCOUNT_DISABLED', undefined, {
+            why: '导出任务发起人已被停用，终止导出',
+          })
+        }
 
-      const cedarPrincipal = toAuthzPrincipalSlice(principal)
-      yield* authz.authorize({
-        principal: cedarPrincipal,
-        action: 'export:create',
-        resource: GLOBAL_RESOURCE,
-      })
-      const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[claimed.jobType]
-      yield* authz.authorize({
-        principal: cedarPrincipal,
-        action: requiredReadPerm,
-        resource: GLOBAL_RESOURCE,
-      })
-
-      const scopePlan = resolveDataScope(principal)
-      const userList = readUsersListExport(claimed.filters, claimed.format)
-      if (
-        userList &&
-        (!userList.success ||
-          claimed.jobType !== 'users' ||
-          (userList.data.filters.departmentId && !scopeStrategy))
-      ) {
-        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '用户导出任务的筛选或字段无效' })
-      }
-      const parsedFilter = userList
-        ? { kind: 'users' as const, filter: userList.data.filters }
-        : parseExportFilters(claimed.jobType, claimed.filters)
-      const dataset = yield* loadExportDatasetRepo(parsedFilter, scopePlan)
-      if (dataset.rows.length > EXPORT_DATASET_LIMIT) {
-        return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: `导出结果超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围后重新发起`,
+        const cedarPrincipal = toAuthzPrincipalSlice(principal)
+        yield* authz.authorize({
+          principal: cedarPrincipal,
+          action: 'export:create',
+          resource: GLOBAL_RESOURCE,
         })
-      }
+        const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[claimed.jobType]
+        yield* authz.authorize({
+          principal: cedarPrincipal,
+          action: requiredReadPerm,
+          resource: GLOBAL_RESOURCE,
+        })
+
+        const scopePlan = resolveDataScope(principal)
+        const userList = readUsersListExport(claimed.filters, claimed.format)
+        if (
+          userList &&
+          (!userList.success ||
+            claimed.jobType !== 'users' ||
+            (userList.data.filters.departmentId && !scopeStrategy))
+        ) {
+          return yield* appError('UNPROCESSABLE_ENTITY', { reason: '用户导出任务的筛选或字段无效' })
+        }
+        const parsedFilter = userList
+          ? { kind: 'users' as const, filter: userList.data.filters }
+          : parseExportFilters(claimed.jobType, claimed.filters)
+        const isFullUserExport =
+          parsedFilter.kind === 'users' &&
+          fullUserExportSelection(parsedFilter.filter) &&
+          scopePlan.kind === 'ALL'
+        if (approvalVersion !== undefined && (!isFullUserExport || principal.mustChangePassword)) {
+          return yield* appError('DATA_SCOPE_DENIED', { resource: '全量用户导出' })
+        }
+        if (
+          isFullUserExport &&
+          approvalVersion === undefined &&
+          (yield* requiresApproval('export.users.full'))
+        ) {
+          return yield* appError('UNPROCESSABLE_ENTITY', { reason: '全量用户导出缺少审批' })
+        }
+        const dataset = yield* loadExportDatasetRepo(
+          parsedFilter,
+          scopePlan,
+          approvalVersion !== undefined,
+        )
+        if (
+          approvalVersion !== undefined &&
+          (dataset.kind !== 'users' || fullUserExportVersion(dataset.versions) !== approvalVersion)
+        ) {
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: '导出数据已变更，请重新发起审批',
+          })
+        }
+        if (dataset.rows.length > EXPORT_DATASET_LIMIT) {
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: `导出结果超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围后重新发起`,
+          })
+        }
+        return { dataset, userList, scopePlan }
+      })
+      const { dataset, userList, scopePlan } =
+        approvalVersion === undefined
+          ? yield* authorizeAndLoadDataset
+          : yield* db.withTransaction(authorizeAndLoadDataset)
       const { headers, rows } = formatExportDataset(dataset, userList?.data.columns)
       const { buffer, mimeType, extension } = yield* match(claimed.format)
         .with('csv', () =>

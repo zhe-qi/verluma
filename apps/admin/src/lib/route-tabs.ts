@@ -1,7 +1,21 @@
 import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { flattenNavLeaves } from '@/components/layout/navigation'
+import { getApprovalTabRoute } from '@/config/approvals.gen'
 import { m } from '@/paraglide/messages.js'
 import { type ElementType } from 'react'
+
+declare module '@tanstack/react-router' {
+  interface HistoryState {
+    tabCloseRequest?: string
+  }
+
+  interface StaticDataRouteOption {
+    standalonePage?: {
+      parentPath: string
+      title: () => string
+    }
+  }
+}
 
 export interface RouteTabMeta {
   readonly title: string
@@ -31,6 +45,10 @@ export function resolveTabMeta(pathname: string): RouteTabMeta {
   const matched = routeMetaMap.get(key)
   if (matched) {
     return matched
+  }
+  const approvalTab = getApprovalTabRoute(key)
+  if (approvalTab) {
+    return { title: approvalTab.title(), icon: approvalTab.icon }
   }
   return {
     title: FALLBACK_TITLES[key] ?? (key.split('/').filter(Boolean).pop() || m.nav_untitled()),

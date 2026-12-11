@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Option } from 'effect'
 
+import { APPROVAL_INBOX_CHANNEL, INBOX_CHANNEL_KEY } from '#shared/approval-bindings'
 import { invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { currentInstant } from '#shared/current-instant'
 import { type AppError } from '#shared/errors'
@@ -11,12 +12,31 @@ import { userNotifications } from '@verluma/db/schema'
 import { DbService } from './db.layer.ts'
 
 interface DeliverUserNotificationInput {
+  readonly channel?: 'approval'
   readonly recipientId: string
   readonly category: NotificationCategory
   readonly title: string
   readonly content: string
   readonly actionUrl?: string | null
   readonly meta?: Record<string, unknown> | null
+}
+
+export function inboxNotificationValues(
+  input: DeliverUserNotificationInput,
+  now: Temporal.Instant,
+) {
+  return {
+    recipientId: input.recipientId,
+    category: input.category,
+    title: input.title,
+    content: input.content,
+    actionUrl: input.actionUrl ?? null,
+    meta:
+      input.channel === APPROVAL_INBOX_CHANNEL
+        ? { ...input.meta, [INBOX_CHANNEL_KEY]: APPROVAL_INBOX_CHANNEL }
+        : (input.meta ?? null),
+    createdAt: now,
+  }
 }
 
 export interface DeliveredUserNotification {
@@ -57,18 +77,7 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
       const deliver = Effect.fnUntraced(function* (input: DeliverUserNotificationInput) {
         const now = yield* currentInstant
         const rows = yield* db.use((d) =>
-          d
-            .insert(userNotifications)
-            .values({
-              recipientId: input.recipientId,
-              category: input.category,
-              title: input.title,
-              content: input.content,
-              actionUrl: input.actionUrl ?? null,
-              meta: input.meta ?? null,
-              createdAt: now,
-            })
-            .returning(),
+          d.insert(userNotifications).values(inboxNotificationValues(input, now)).returning(),
         )
         const inserted = yield* requireReturningRow(rows, '个人站内信')
         const delivered: DeliveredUserNotification = {
@@ -80,6 +89,10 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
           actionUrl: inserted.actionUrl,
           meta: inserted.meta,
           createdAt: inserted.createdAt.toString(),
+        }
+
+        if (input.channel === APPROVAL_INBOX_CHANNEL) {
+          return delivered
         }
 
         yield* db.onAfterCommit(invalidateCacheKeys(unreadSummaryCacheKey(delivered.recipientId)))

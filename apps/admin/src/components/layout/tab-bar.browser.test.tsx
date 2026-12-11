@@ -9,6 +9,7 @@ import { page } from 'vitest/browser'
 import { TabBar } from './tab-bar'
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => () => {},
+  useRouter: () => ({}),
 }))
 const layout = vi.hoisted(() => ({ tabBarStyle: 'fused' }))
 vi.mock('@/context/layout-provider', () => ({ useLayout: () => layout }))

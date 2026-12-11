@@ -15,6 +15,7 @@ import { moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
 const testRequirements = {
   'apps/admin/src/components/shells/route-fallback.browser.test.tsx': ['departments', 'exports'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
+  'apps/api/src/features/approvals/adapters.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/eval.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/service.test.ts': ['departments', 'exports'],
   'apps/api/src/features/crud-query-cost.test.ts': ['departments'],
@@ -33,7 +34,7 @@ const testRequirements = {
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
-  'libs/contract/src/contracts.test.ts': ['ai', 'departments', 'exports', 'ops'],
+  'libs/contract/src/contracts.test.ts': ['ai', 'approvals', 'departments', 'exports', 'ops'],
   'libs/db/src/db.test.ts': ['departments', 'exports'],
 }
 

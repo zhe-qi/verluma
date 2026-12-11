@@ -23,6 +23,8 @@ export type TableScrollMode = 'page' | 'card'
 
 type TableActionButtonType = 'icon' | 'text'
 
+type TableActionSeparator = 'shadow' | 'border'
+
 export type TabBarStyle = 'fused' | 'classic'
 
 export type SettingsModalStyle = 'frosted' | 'shadcn'
@@ -44,6 +46,7 @@ const LAYOUT_NAV_MODE_STORAGE_KEY = 'layout_nav_mode'
 const LAYOUT_TABLE_SCROLL_STORAGE_KEY = 'layout_table_scroll'
 const LAYOUT_TABLE_DENSITY_STORAGE_KEY = 'layout_table_density'
 const LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY = 'layout_table_pin_actions'
+const LAYOUT_TABLE_ACTION_SEPARATOR_STORAGE_KEY = 'layout_table_action_separator'
 const LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY = 'layout_table_action_button_type'
 const LAYOUT_TABLE_AI_STORAGE_KEY = 'layout_table_ai'
 const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
@@ -59,6 +62,7 @@ const DEFAULT_COLLAPSIBLE: Collapsible = 'icon'
 const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
 const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
 const DEFAULT_TABLE_ACTION_BUTTON_TYPE: TableActionButtonType = 'icon'
+const DEFAULT_TABLE_ACTION_SEPARATOR: TableActionSeparator = 'shadow'
 const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
 const DEFAULT_SETTINGS_MODAL_STYLE: SettingsModalStyle = 'shadcn'
 const DEFAULT_SIDEBAR_THEME: SurfaceTheme = 'light'
@@ -137,6 +141,9 @@ type LayoutContextType = {
 
   pinTableActions: boolean
   setPinTableActions: (pin: boolean) => void
+
+  tableActionSeparator: TableActionSeparator
+  setTableActionSeparator: (separator: TableActionSeparator) => void
 
   tableActionButtonType: TableActionButtonType
   setTableActionButtonType: (type: TableActionButtonType) => void
@@ -234,6 +241,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     return saved === 'true' || saved === 'false' ? saved === 'true' : DEFAULT_PIN_TABLE_ACTIONS
   })
 
+  const [tableActionSeparator, _setTableActionSeparator] = useState<TableActionSeparator>(() => {
+    const saved = getStoredValue(LAYOUT_TABLE_ACTION_SEPARATOR_STORAGE_KEY)
+    return saved === 'border' || saved === 'shadow' ? saved : DEFAULT_TABLE_ACTION_SEPARATOR
+  })
+
   const [tableActionButtonType, _setTableActionButtonType] = useState(() => {
     const saved = getStoredValue(LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY)
     return saved === 'icon' || saved === 'text' ? saved : DEFAULT_TABLE_ACTION_BUTTON_TYPE
@@ -323,6 +335,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY, String(pin))
   }
 
+  const setTableActionSeparator = (separator: TableActionSeparator) => {
+    _setTableActionSeparator(separator)
+    setStoredValue(LAYOUT_TABLE_ACTION_SEPARATOR_STORAGE_KEY, separator)
+  }
+
   const setTableActionButtonType = (type: TableActionButtonType) => {
     _setTableActionButtonType(type)
     setStoredValue(LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY, type)
@@ -355,6 +372,7 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableScrollMode(DEFAULT_TABLE_SCROLL_MODE)
     setTableDensity(DEFAULT_TABLE_DENSITY)
     setPinTableActions(DEFAULT_PIN_TABLE_ACTIONS)
+    setTableActionSeparator(DEFAULT_TABLE_ACTION_SEPARATOR)
     setTableActionButtonType(DEFAULT_TABLE_ACTION_BUTTON_TYPE)
     setShowTableAi(false)
     setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
@@ -394,6 +412,8 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableDensity,
     pinTableActions,
     setPinTableActions,
+    tableActionSeparator,
+    setTableActionSeparator,
     tableActionButtonType,
     setTableActionButtonType,
     showTableAi,
@@ -417,4 +437,9 @@ export function useLayout() {
     throw new Error('useLayout must be used within a LayoutProvider')
   }
   return context
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useTableActionSeparator() {
+  return useContext(LayoutContext)?.tableActionSeparator ?? DEFAULT_TABLE_ACTION_SEPARATOR
 }

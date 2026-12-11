@@ -28,7 +28,7 @@ import { preloadRouteChunk } from '@/lib/route-chunks'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
@@ -41,6 +41,7 @@ import {
 } from './types'
 
 type NavGroupViewProps = NavGroupProps & {
+  href: string
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -179,9 +180,8 @@ export function NavMenuItems({
   )
 }
 
-export function NavGroup({ title, items, open, onOpenChange }: NavGroupViewProps) {
+export function NavGroup({ title, items, href, open, onOpenChange }: NavGroupViewProps) {
   const { state, isMobile } = useSidebar()
-  const href = useLocation({ select: (location) => location.href })
   const isIconCollapsed = state === 'collapsed' && !isMobile
 
   const menuList = <NavMenuItems items={items} href={href} isIconCollapsed={isIconCollapsed} />

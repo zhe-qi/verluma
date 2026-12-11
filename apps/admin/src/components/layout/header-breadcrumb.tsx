@@ -15,13 +15,18 @@ import { useNavigation } from './use-navigation'
 
 export function HeaderBreadcrumb() {
   const { pathname, visibleGroups } = useNavigation()
-  const matchedPathname = useMatches({ select: (matches) => matches.at(-1)?.pathname })
-  const currentPath = normalizeTabKey(matchedPathname ?? pathname)
-  const crumbs = resolveNavBreadcrumbs(
+  const match = useMatches({ select: (matches) => matches.at(-1) })
+  const currentPath = normalizeTabKey(match?.pathname ?? pathname)
+  const standalonePage = match?.staticData.standalonePage
+  const parentPath = standalonePage?.parentPath ?? currentPath
+  const parentCrumbs = resolveNavBreadcrumbs(
     visibleGroups,
-    currentPath,
-    resolveTabMeta(currentPath).title,
+    parentPath,
+    resolveTabMeta(parentPath).title,
   )
+  const crumbs = standalonePage
+    ? [...parentCrumbs, { title: standalonePage.title() }]
+    : parentCrumbs
 
   return (
     <Breadcrumb className="max-md:no-scrollbar min-w-0 max-md:flex-1 max-md:overflow-x-auto max-md:overscroll-x-contain">

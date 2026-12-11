@@ -25,9 +25,10 @@ import { LAYOUT_MODES } from './layout-capabilities'
 import { Main } from './main'
 
 vi.mock('@tanstack/react-router', () => {
-  const location = { href: '/', pathname: '/' }
-  const matches = [{ pathname: '/' }]
+  const location = { href: '/', pathname: '/', state: {} }
+  const matches = [{ pathname: '/', staticData: {} }]
   const navigate = () => Promise.resolve()
+  const router = { state: { location } }
   return {
     Link: ({
       to,
@@ -42,6 +43,7 @@ vi.mock('@tanstack/react-router', () => {
     useMatches: ({ select }: { select?: (current: typeof matches) => unknown } = {}) =>
       select ? select(matches) : matches,
     useNavigate: () => navigate,
+    useRouter: () => router,
   }
 })
 vi.mock('@/features/system/notifications/notification-bell', () => ({
@@ -252,24 +254,47 @@ function backgroundLightness(element: Element) {
   return (0.2126 * red! + 0.7152 * green! + 0.0722 * blue!) / 255
 }
 
-test('暗色标准侧栏使用 1px 分隔线，内嵌布局使用内容卡片阴影', () => {
+test('桌面内嵌布局使用轻阴影，所有暗色背景另加细轮廓', async () => {
   const root = document.documentElement
   const wasDark = root.classList.contains('dark')
-  onTestFinished(() => {
+  const darkBackground = root.dataset.darkBackground
+  root.classList.remove('dark')
+  onTestFinished(async () => {
     root.classList.toggle('dark', wasDark)
+    if (darkBackground === undefined) {
+      delete root.dataset.darkBackground
+    } else {
+      root.dataset.darkBackground = darkBackground
+    }
+    await page.viewport(1024, 720)
   })
 
   const { host, controls } = renderShell(<div />)
   const sidebar = host.querySelector('[data-slot="sidebar-container"]')!
   const content = host.querySelector('[data-slot="admin-content-column"]')!
+  const lightShadow = getComputedStyle(content).boxShadow
+  expect(lightShadow).not.toBe('none')
+  expect(getComputedStyle(content).outlineStyle).toBe('none')
 
   root.classList.add('dark')
   expect(getComputedStyle(sidebar).borderRightWidth).toBe('0px')
-  expect(getComputedStyle(content).boxShadow).toContain('0px 0px 6px 1px')
+
+  for (const preset of ['black', 'cool', 'charcoal', 'custom']) {
+    root.dataset.darkBackground = preset
+    expect(getComputedStyle(content).boxShadow).toBe(lightShadow)
+    expect(getComputedStyle(content).outlineStyle, preset).toBe('solid')
+    expect(getComputedStyle(content).outlineWidth, preset).toBe('1px')
+  }
 
   flushSync(() => controls.current!.setVariant('sidebar'))
   expect(getComputedStyle(sidebar).borderRightWidth).toBe('1px')
   expect(getComputedStyle(content).boxShadow).toBe('none')
+  expect(getComputedStyle(content).outlineStyle).toBe('none')
+
+  flushSync(() => controls.current!.setVariant('inset'))
+  await page.viewport(430, 720)
+  expect(getComputedStyle(content).boxShadow).toBe('none')
+  expect(getComputedStyle(content).outlineStyle).toBe('none')
 })
 
 test('浅色模式下分别启用深色侧栏与顶栏时主内容区保持浅色', () => {

@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
+import { inboxChannelFilter } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
 import { buildVisibleNoticeWhere, type NoticeVisibilityContext } from '#shared/notice-visibility'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
@@ -19,7 +20,8 @@ export const getUnreadCountsRepo = Effect.fnUntraced(function* (ctx: NoticeVisib
     select
       (select count(*) from ${userNotifications}
        where ${userNotifications.recipientId} = ${ctx.userId}
-         and ${userNotifications.readAt} is null) as "personalUnreadCount",
+         and ${userNotifications.readAt} is null
+         and ${inboxChannelFilter()}) as "personalUnreadCount",
       (select count(*) from ${notices}
        where ${buildVisibleNoticeWhere(ctx)}
          and not exists (
@@ -41,6 +43,7 @@ export const listUserNotificationsRepo = Effect.fnUntraced(function* (
   const db = yield* DbService
 
   const whereClause = and(
+    inboxChannelFilter(),
     eq(userNotifications.recipientId, recipientId),
     input.unreadOnly === true ? isNull(userNotifications.readAt) : undefined,
     input.category ? eq(userNotifications.category, input.category) : undefined,
@@ -76,6 +79,7 @@ export const listUserNotificationsRepo = Effect.fnUntraced(function* (
 export const markNotificationReadRepo = Effect.fnUntraced(function* (
   recipientId: string,
   id: string,
+  channel?: 'approval',
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -86,6 +90,7 @@ export const markNotificationReadRepo = Effect.fnUntraced(function* (
       .set({ readAt: now })
       .where(
         and(
+          inboxChannelFilter(channel),
           eq(userNotifications.id, id),
           eq(userNotifications.recipientId, recipientId),
           isNull(userNotifications.readAt),
@@ -103,7 +108,13 @@ export const markNotificationReadRepo = Effect.fnUntraced(function* (
     d
       .select({ id: userNotifications.id, readAt: userNotifications.readAt })
       .from(userNotifications)
-      .where(and(eq(userNotifications.id, id), eq(userNotifications.recipientId, recipientId)))
+      .where(
+        and(
+          inboxChannelFilter(channel),
+          eq(userNotifications.id, id),
+          eq(userNotifications.recipientId, recipientId),
+        ),
+      )
       .limit(1),
   )
   const existing = existingRows[0]
@@ -122,7 +133,13 @@ export const markAllNotificationsReadRepo = Effect.fnUntraced(function* (recipie
     d
       .update(userNotifications)
       .set({ readAt: now })
-      .where(and(eq(userNotifications.recipientId, recipientId), isNull(userNotifications.readAt))),
+      .where(
+        and(
+          inboxChannelFilter(),
+          eq(userNotifications.recipientId, recipientId),
+          isNull(userNotifications.readAt),
+        ),
+      ),
   )
   return updated.rowCount
 })

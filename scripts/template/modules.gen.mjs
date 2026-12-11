@@ -21,6 +21,23 @@ export const moduleDeliverables = {
     ],
     guardExempt: ['ai_conversations', 'ai_tool_executions'],
   },
+  approvals: {
+    files: [
+      'apps/api/src/features/approvals/**',
+      'libs/contract/src/domains/approvals/**',
+      'libs/db/src/schema/approvals*.ts',
+      'apps/admin/src/config/approvals.installed.ts',
+      'apps/admin/src/components/base-node.tsx',
+      'apps/admin/src/components/base-handle.tsx',
+      'apps/admin/src/features/_approval-flow/**',
+      'apps/admin/src/features/approvals/**',
+      'apps/admin/src/routes/_authenticated/approval-flow.tsx',
+      'apps/admin/src/routes/_authenticated/approval-flow_.*.tsx',
+      'apps/admin/src/routes/_authenticated/approvals.tsx',
+      'apps/admin/e2e/approvals-*.spec.ts',
+    ],
+    guardExempt: [],
+  },
   departments: {
     files: [
       'apps/api/src/features/departments/**',
@@ -72,6 +89,7 @@ export const moduleDeliverables = {
 export const moduleDependencies = {
   a2a: ['exports', 'dicts'],
   ai: [],
+  approvals: [],
   departments: [],
   dicts: [],
   exports: ['resources'],

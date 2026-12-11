@@ -1,3 +1,4 @@
+import { approvalListShells } from '@/config/approvals.gen'
 import {
   installed as departmentsInstalled,
   shells as departmentsShells,
@@ -133,6 +134,7 @@ const LIST_ROUTE_SHELLS: Partial<Record<AuthenticatedRouteId, ListRouteShellConf
     hasPagination: true,
   },
 
+  ...approvalListShells,
   ...departmentsShells,
 
   '/_authenticated/system/dicts': {

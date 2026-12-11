@@ -1,3 +1,4 @@
+import { approvalNavItems } from '@/config/approvals.gen'
 import { taskCenterPermissions } from '@/config/exports.gen'
 import { m } from '@/paraglide/messages.js'
 import {
@@ -5,6 +6,7 @@ import {
   Blocks,
   BookOpen,
   Building2,
+  ClipboardCheck,
   Download,
   FileCheck,
   FolderOpen,
@@ -112,6 +114,12 @@ export const sidebarData: SidebarData = {
           permission: 'notice:read',
         },
       ],
+    },
+    {
+      id: 'approvals',
+      title: m.nav_group_approvals(),
+      icon: ClipboardCheck,
+      items: approvalNavItems(),
     },
     {
       id: 'security',

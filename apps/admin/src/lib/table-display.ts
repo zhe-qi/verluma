@@ -39,6 +39,8 @@ export function readTableDisplayPreferences(key: string | undefined): DisplayPre
 const primaryColumns = {
   'ai-audit-conversations': 'title',
   'ai-audit-tools': 'toolName',
+  'approval-instances': 'summary',
+  'approval-definitions': 'name',
   'audit-logins': 'username',
   'audit-operations': 'createdAt',
   departments: 'name',

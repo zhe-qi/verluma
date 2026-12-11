@@ -1,0 +1,52 @@
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+
+import { expect, it } from 'vitest'
+
+const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
+const { PGlite } = dbPackage('@electric-sql/pglite')
+const { drizzle } = dbPackage('drizzle-orm/pglite')
+const { migrate } = dbPackage('drizzle-orm/pglite/migrator')
+
+it('初始迁移创建审批表，自定义迁移补齐注释和更新时间触发器', async () => {
+  const migrationsFolder = resolve(import.meta.dirname, '../../libs/db/migrations')
+  const pg = new PGlite()
+  try {
+    const db = drizzle({ client: pg })
+    await migrate(db, { migrationsFolder })
+    const tables = await pg.query(
+      "select tablename from pg_tables where schemaname = 'public' and starts_with(tablename, 'approval_') order by tablename",
+    )
+    expect(tables.rows.map((row) => row.tablename)).toEqual([
+      'approval_active_definitions',
+      'approval_assignments',
+      'approval_business_executions',
+      'approval_definitions',
+      'approval_events',
+      'approval_instances',
+      'approval_nodes',
+      'approval_notifications',
+      'approval_versions',
+      'approval_votes',
+    ])
+    const triggers = await pg.query(
+      "select tgname from pg_trigger where tgname in ('approval_definitions_set_updated_at', 'approval_instances_set_updated_at') and tgenabled = 'O'",
+    )
+    expect(triggers.rows).toHaveLength(2)
+    const comments = await pg.query(
+      "select obj_description('approval_active_definitions'::regclass) as comment",
+    )
+    expect(comments.rows).toEqual([{ comment: '审批业务当前生效的流程绑定' }])
+
+    await pg.exec(`
+      INSERT INTO approval_definitions (key, name, business_type, graph)
+      VALUES ('test', '测试流程', 'notice.publish', '{}');
+    `)
+    await migrate(db, { migrationsFolder })
+    expect(
+      (await pg.query("select name from approval_definitions where key = 'test'")).rows,
+    ).toEqual([{ name: '测试流程' }])
+  } finally {
+    await pg.close()
+  }
+})

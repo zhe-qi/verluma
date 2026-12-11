@@ -13,6 +13,10 @@ import type { SecurityLogEvent } from '#infra/security-log-event'
 import type { SessionStoreService } from '#infra/session-store'
 import type { StorageService } from '#infra/storage.layer'
 import type { WebhookService } from '#infra/webhook.layer'
+import type {
+  ApprovalBusinessRegistration,
+  ApprovalOrganizationRegistration,
+} from '#shared/approval-bindings'
 import type { AppError } from '#shared/errors'
 import type { CurrentActor, AuthenticatedUser } from '#shared/request-context'
 import type { DataScopePlan } from '#shared/scope-plan'
@@ -177,6 +181,11 @@ export interface ModuleManifest<Services = never> {
     /** 新用途使用「模块 id.用途名」。注册后资源列表按归属展示，签名器仍需检查本模块的业务权限。 */
     readonly resourceDownloaders?: readonly ResourceDownloader[]
     readonly scopeStrategy?: ScopeStrategy
+    readonly approvalBusinessAdapters?: readonly ApprovalBusinessRegistration[]
+    readonly approvalRequirement?: (
+      businessType: string,
+    ) => Effect.Effect<boolean, AppError, DbService>
+    readonly approvalOrganization?: ApprovalOrganizationRegistration
     readonly auditRetention?: AuditRetention
     readonly mcpEnhancers?: readonly ((
       server: McpServer,
@@ -236,7 +245,29 @@ export function createModuleRegistry(
   if (audiences.length > 1) {
     throw new Error('公告受众重复注册')
   }
+  const approvalBusinessAdapters = contributions.flatMap((c) => c?.approvalBusinessAdapters ?? [])
+  const approvalBusinessTypes = new Set(
+    approvalBusinessAdapters.map((adapter) => adapter.businessType),
+  )
+  if (approvalBusinessTypes.size !== approvalBusinessAdapters.length) {
+    throw new Error('审批业务类型重复注册')
+  }
+  const approvalRequirements = contributions.flatMap((c) =>
+    c?.approvalRequirement ? [c.approvalRequirement] : [],
+  )
+  if (approvalRequirements.length > 1) {
+    throw new Error('审批生效规则重复注册')
+  }
+  const approvalOrganizations = contributions.flatMap((c) =>
+    c?.approvalOrganization ? [c.approvalOrganization] : [],
+  )
+  if (approvalOrganizations.length > 1) {
+    throw new Error('审批组织负责人重复注册')
+  }
   return {
+    approvalBusinessAdapters,
+    approvalRequirement: approvalRequirements[0],
+    approvalOrganization: approvalOrganizations[0],
     installedModuleIds,
     activeModuleIds: manifests.map((m) => m.id),
     httpPlugins: contributions.flatMap((c) => c?.httpPlugins ?? []),

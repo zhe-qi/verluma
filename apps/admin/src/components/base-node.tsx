@@ -1,0 +1,50 @@
+import { cn } from '@/lib/utils'
+import type { ComponentProps } from 'react'
+
+export function BaseNode({ className, ...props }: ComponentProps<'div'>) {
+  return (
+    <div
+      className={cn(
+        'bg-card text-card-foreground relative rounded-md border',
+        'hover:ring-1',
+        // React Flow 将选中状态标记在节点外层。
+        'in-[.selected]:border-muted-foreground',
+        'in-[.selected]:shadow-lg',
+        className,
+      )}
+      {...props}
+    />
+  )
+}
+
+export function BaseNodeHeader({ className, ...props }: ComponentProps<'header'>) {
+  return (
+    <header
+      {...props}
+      className={cn(
+        'mx-0 my-0 -mb-1 flex flex-row items-center justify-between gap-2 px-3 py-2',
+        className,
+      )}
+    />
+  )
+}
+
+export function BaseNodeHeaderTitle({ className, ...props }: ComponentProps<'h3'>) {
+  return (
+    <h3
+      data-slot="base-node-title"
+      className={cn('select-none flex-1 font-semibold', className)}
+      {...props}
+    />
+  )
+}
+
+export function BaseNodeContent({ className, ...props }: ComponentProps<'div'>) {
+  return (
+    <div
+      data-slot="base-node-content"
+      className={cn('flex flex-col gap-y-2 p-3', className)}
+      {...props}
+    />
+  )
+}

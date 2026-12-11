@@ -34,7 +34,7 @@ import {
   users,
 } from '@verluma/db/schema'
 
-import { exportJobSourcesFor, type ExportDataset, type ParsedExportFilter } from './logic.ts'
+import { exportJobSourcesFor, type ParsedExportFilter } from './logic.ts'
 
 const EXPORT_JOB_SORT_COLUMNS = {
   status: exportJobs.status,
@@ -332,12 +332,33 @@ const loadLoginLogsExportDataset = Effect.fnUntraced(function* (
   return { kind: 'login_logs' as const, rows }
 })
 
+function fullUserVersionProjection() {
+  return sql<string>`encode(sha256(convert_to(jsonb_build_array(
+    ${users.id}, ${users.name}, ${users.email}, ${users.username}, ${users.status},
+    extract(epoch from ${users.createdAt}), extract(epoch from ${users.updatedAt})
+  )::text, 'UTF8')), 'hex')`
+}
+
+export const listFullUserExportVersionsRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .select({ version: fullUserVersionProjection() })
+      .from(users)
+      .where(usersListWhere({}, { kind: 'ALL' }))
+      .orderBy(desc(users.createdAt), asc(users.id))
+      .limit(EXPORT_DATASET_LIMIT + 1),
+  )
+  return rows.map(({ version }) => version)
+})
+
 const loadUsersExportDataset = Effect.fnUntraced(function* (
   filter: Extract<ParsedExportFilter, { readonly kind: 'users' }>['filter'],
   scope: DataScopePlan,
+  withVersions: boolean,
 ) {
   const db = yield* DbService
-  // 仅投影导出所需标量列，避免读取密码哈希等无关字段
+  // 版本指纹和实际导出行必须使用同一语句快照。
   const rows = yield* db.use((d) =>
     d
       .select({
@@ -346,6 +367,7 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
         username: users.username,
         status: users.status,
         createdAt: users.createdAt,
+        version: withVersions ? fullUserVersionProjection() : sql<null>`null`,
       })
       .from(users)
       .where(usersListWhere(filter, scope))
@@ -354,22 +376,28 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
   )
   return {
     kind: 'users' as const,
-    rows: rows.map((row) => ({ ...row, createdAt: dateToInstant(row.createdAt) })),
+    rows: rows.map(({ version: _version, ...row }) => ({
+      ...row,
+      createdAt: dateToInstant(row.createdAt),
+    })),
+    versions: rows.flatMap(({ version }) => (version === null ? [] : [version])),
   }
 })
 
 export const loadExportDatasetRepo = Effect.fnUntraced(function* (
   parsedFilter: ParsedExportFilter,
   scope: DataScopePlan,
+  withUserVersions = false,
 ) {
-  const dataset: ExportDataset = yield* match(parsedFilter)
+  return yield* match(parsedFilter)
     .with({ kind: 'dicts' }, ({ filter }) => loadDictsExportDataset(filter))
     .with({ kind: 'params' }, ({ filter }) => loadParamsExportDataset(filter))
     .with({ kind: 'audit_logs' }, ({ filter }) => loadAuditLogsExportDataset(filter, scope))
     .with({ kind: 'login_logs' }, ({ filter }) => loadLoginLogsExportDataset(filter, scope))
-    .with({ kind: 'users' }, ({ filter }) => loadUsersExportDataset(filter, scope))
+    .with({ kind: 'users' }, ({ filter }) =>
+      loadUsersExportDataset(filter, scope, withUserVersions),
+    )
     .exhaustive()
-  return dataset
 })
 
 /** 由外层 `service.ts` 统一持有事务边界，确保资源登记与任务状态回写原子生效 */

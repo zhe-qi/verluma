@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch } from '@/config/ai.gen'
+import { approvalPermissionMessages } from '@/config/approvals.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
@@ -114,6 +115,7 @@ const permissionMessages: Readonly<
   'notice:write': [m.permission_group_notice, m.permission_notice_write],
   'ops:read': [m.permission_group_ops, m.permission_ops_read],
   'ops:write': [m.permission_group_ops, m.permission_ops_write],
+  ...approvalPermissionMessages,
 }
 
 const PERMISSION_GROUPS = Object.entries(ACTIONS).reduce<

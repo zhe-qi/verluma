@@ -89,7 +89,14 @@ const verify = Effect.fnUntraced(function* (
   }
   yield* pnpm('install', '--frozen-lockfile')
   // Ops 等模块没有专属数据表，迁移通过仍不足以证明目标工程实际注册了它。
-  const registry: { installed: string[]; active: string[] } = yield* trySync(() =>
+  const registry: {
+    installed: string[]
+    active: string[]
+    approvals: boolean
+    approvalActions: string[]
+    approvalTasks: string[]
+    inbox: string[]
+  } = yield* trySync(() =>
     JSON.parse(
       execFileSync(
         process.execPath,
@@ -98,7 +105,16 @@ const verify = Effect.fnUntraced(function* (
           '-e',
           `
       import { moduleRegistry } from './apps/api/src/composition/modules.gen.ts'
-      console.log(JSON.stringify({ installed: moduleRegistry.installedModuleIds, active: moduleRegistry.activeModuleIds }))
+      import { createAppHatchetTasks } from './apps/api/src/composition/tasks.ts'
+      import { ACTIONS, adminContract } from './libs/contract/src/index.ts'
+      console.log(JSON.stringify({
+        installed: moduleRegistry.installedModuleIds,
+        active: moduleRegistry.activeModuleIds,
+        approvals: Object.hasOwn(adminContract, 'approvals'),
+        approvalActions: Object.keys(ACTIONS).filter(name => name.startsWith('approval:')),
+        approvalTasks: createAppHatchetTasks().map(task => task.name).filter(name => name.startsWith('approvals.')),
+        inbox: Object.keys(adminContract.notifications),
+      }))
     `,
         ],
         { cwd, encoding: 'utf8' },
@@ -108,6 +124,16 @@ const verify = Effect.fnUntraced(function* (
   const optional = (ids: string[]) =>
     ids.filter((id) => Object.hasOwn(moduleDeliverables, id)).sort(compareNames)
   assert.deepEqual(optional(registry.installed), selected)
+  const hasApprovals = selected.includes('approvals')
+  assert.equal(registry.approvals, hasApprovals)
+  assert.equal(registry.approvalActions.length > 0, hasApprovals)
+  assert.equal(registry.approvalTasks.includes('approvals.run'), hasApprovals)
+  if (!hasApprovals) {
+    assert.deepEqual(registry.approvalTasks, [])
+  }
+  for (const procedure of ['list', 'markRead', 'listNotices', 'markNoticeRead', 'unreadSummary']) {
+    assert.ok(registry.inbox.includes(procedure), `消息中心缺少过程 ${procedure}`)
+  }
   if (checkActive) {
     assert.deepEqual(optional(registry.active), selected)
   }

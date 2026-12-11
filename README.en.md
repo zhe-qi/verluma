@@ -52,7 +52,9 @@ pnpm template create --out ../my-app
 cd ../my-app
 ```
 
-Choose a new or empty directory outside the source repository. Use `--without ai`, `--without exports,imports`, `--without ops`, or `--without departments` to exclude modules. The generator builds a fresh initial migration for the selected modules. Use `--dry-run` to preview. Then follow the quick start above in the new project. [Template customization guide](https://zheqi.mom/docs/create-project)
+Choose a new or empty directory outside the source repository. Use `--without approvals`, `--without ai`, `--without exports,imports`, `--without ops`, or `--without departments` to exclude modules. The generator builds a fresh initial migration for the selected modules. Use `--dry-run` to preview. Then follow the quick start above in the new project. [Template customization guide](https://zheqi.mom/docs/create-project)
+
+With the approvals module installed, select a registered business type in the admin workflow designer, then publish and activate its workflow.
 
 <!-- template:end -->
 

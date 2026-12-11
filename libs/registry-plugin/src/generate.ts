@@ -28,6 +28,7 @@ export const registrySourcePaths = {
 
 const moduleBindings = [
   { module: 'ai', path: 'apps/admin/src/config/ai' },
+  { module: 'approvals', path: 'apps/admin/src/config/approvals' },
   { module: 'departments', path: 'apps/admin/src/config/departments' },
   { module: 'exports', path: 'apps/admin/src/config/exports' },
   { module: 'ops', path: 'apps/admin/src/config/ops' },
@@ -98,6 +99,9 @@ const featureFiles = [
   'module.ts',
   'mcp.ts',
   'provisioning.ts',
+  'ports.ts',
+  'queries.ts',
+  'notifications.ts',
   'scope-strategy.ts',
   'README.md',
 ]

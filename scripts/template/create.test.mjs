@@ -213,8 +213,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
   expect(lock.modules).toEqual(
     preset === 'full'
-      ? ['ai', 'departments', 'exports', 'imports', 'ops']
-      : ['ai', 'departments', 'ops'],
+      ? ['ai', 'approvals', 'departments', 'exports', 'imports', 'ops']
+      : ['ai', 'approvals', 'departments', 'ops'],
   )
   expect(lock.baselineTree).toBe(
     execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {

@@ -7,6 +7,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useTableActionSeparator } from '@/context/layout-provider'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
 import { flexRender, type AdminRow, type AdminTable } from '@/lib/table'
 import { tableDensityStyles } from '@/lib/table-display'
@@ -25,10 +26,10 @@ interface DataTableProps<TData extends RowData> {
 // 自动表格布局中，最小宽度由表头和当前行的操作内容撑开。
 const actionColumn = 'w-0 text-end'
 
-const pinnedActionColumn = cn(
-  'sticky end-0 border-border border-s',
-  'before:pointer-events-none before:absolute before:inset-y-0 before:end-full before:w-4',
-  'before:bg-linear-to-l before:from-foreground/8 before:to-transparent rtl:before:bg-linear-to-r',
+// 沿用 Ant Design 固定列的单侧内阴影，绘制在操作列与滚动内容的交界处。
+const actionColumnScrollShadow = cn(
+  'before:pointer-events-none before:absolute before:end-full before:top-0 before:-bottom-px before:w-[30px]',
+  'before:shadow-[inset_-10px_0_8px_-8px_var(--tw-shadow-color)] before:shadow-black/15 dark:before:shadow-black/40 rtl:before:shadow-[inset_10px_0_8px_-8px_var(--tw-shadow-color)]',
   'before:opacity-0 before:transition-opacity group-data-[can-scroll-end]/table-scroll:before:opacity-100 motion-reduce:before:transition-none',
 )
 
@@ -53,6 +54,11 @@ export function DataTable<TData extends RowData>({
   const { isLoading, isCardScroll } = list
   const tableDensity = display?.density ?? list.tableDensity
   const pinActions = display?.pinActions ?? list.pinActions
+  const separator = useTableActionSeparator()
+  const pinnedActionColumn = cn(
+    'sticky end-0 border-s',
+    separator === 'border' ? 'border-border' : ['border-transparent', actionColumnScrollShadow],
+  )
   const density = tableDensityStyles[tableDensity]
   const rows = table.getRowModel().rows
   const showLoadingStrip = isLoading && rows.length === 0
@@ -61,7 +67,10 @@ export function DataTable<TData extends RowData>({
   const hasActionColumn = visibleColumns.some((column) => column.id === 'actions')
 
   return (
-    <Table trackScrollEnd={pinActions && hasActionColumn} data-density={tableDensity}>
+    <Table
+      trackScrollEnd={pinActions && hasActionColumn && separator === 'shadow'}
+      data-density={tableDensity}
+    >
       <TableHeader>
         {table.getHeaderGroups().map((headerGroup) => (
           <TableRow key={headerGroup.id}>

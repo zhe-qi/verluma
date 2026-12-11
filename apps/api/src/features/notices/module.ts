@@ -1,5 +1,6 @@
 import type { ModuleManifest } from '#shared/module-manifest'
 
+import { noticeApprovalRegistration } from './provisioning.ts'
 import {
   findNoticeTargetUserIdsRepo,
   getNoticeReachStatsRepo,
@@ -9,6 +10,7 @@ import {
 export const moduleManifest = {
   id: 'notices',
   contributes: {
+    approvalBusinessAdapters: [noticeApprovalRegistration],
     dashboardMetrics: {
       noticeReach: getNoticeReachStatsRepo,
       recentNotices: listRecentPublishedNoticesRepo,

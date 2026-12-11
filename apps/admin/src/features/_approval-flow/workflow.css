@@ -1,0 +1,9 @@
+@import '@xyflow/react/style.css';
+
+@layer components {
+  .approval-flow-canvas .react-flow {
+    --xy-background-color: transparent;
+    --xy-minimap-background-color: var(--card);
+    --xy-connectionline-stroke: var(--primary);
+  }
+}

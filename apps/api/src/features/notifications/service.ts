@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 
+import { APPROVAL_INBOX_CHANNEL } from '#shared/approval-bindings'
 import { cachedJson, invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
@@ -56,13 +57,20 @@ export const listMyNotifications = Effect.fn('notifications.list')(function* (
   })
 })
 
-export const markMyNotificationRead = Effect.fn('notifications.markRead')(function* (id: string) {
+export const markMyNotificationRead = Effect.fn('notifications.markRead')(function* (
+  id: string,
+  channel?: typeof APPROVAL_INBOX_CHANNEL,
+) {
   const actor = yield* CurrentActor
-  const result = yield* markNotificationReadRepo(actor.id, id)
+  const result = yield* markNotificationReadRepo(actor.id, id, channel)
   if (!result) {
-    return yield* appError('NOT_FOUND', { resource: '站内信' })
+    return yield* appError('NOT_FOUND', {
+      resource: channel === APPROVAL_INBOX_CHANNEL ? '审批通知' : '站内信',
+    })
   }
-  yield* invalidateCacheKeys(unreadSummaryCacheKey(actor.id))
+  if (channel !== APPROVAL_INBOX_CHANNEL) {
+    yield* invalidateCacheKeys(unreadSummaryCacheKey(actor.id))
+  }
   return { id: result.id, readAt: result.readAt.toString() }
 })
 

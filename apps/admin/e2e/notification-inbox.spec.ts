@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+import { adminContract } from '@verluma/contract'
+
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 for (const [endpoint, label] of [
@@ -83,6 +85,14 @@ for (const [endpoint, label] of [
       await page.getByRole('menuitem', { name: '消息中心' }).click()
     }
     await expect(page.getByText('站内消息 1', { exact: true })).toBeVisible()
+    const tabList = page
+      .getByRole('tablist')
+      .filter({ has: page.getByRole('tab', { name: /站内消息/ }) })
+    await expect(tabList.getByRole('tab')).toHaveText([
+      /^站内消息/,
+      /^系统公告/,
+      ...(Object.hasOwn(adminContract, 'approvals') ? [/^审批通知/] : []),
+    ])
     expect(requests.listNotices).toEqual([])
     if (isNotice) {
       await page.getByRole('tab', { name: '系统公告' }).click()

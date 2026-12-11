@@ -1,5 +1,5 @@
 import { useAuthStore } from '@/stores/auth-store'
-import { useLocation } from '@tanstack/react-router'
+import { useLocation, useMatches } from '@tanstack/react-router'
 
 import { sidebarData } from './data/sidebar-data'
 import {
@@ -30,13 +30,16 @@ export function useNavigation(): NavigationSnapshot {
     select: (location) => ({ href: location.href, pathname: location.pathname }),
   })
 
+  const parentPath = useMatches({
+    select: (matches) => matches.at(-1)?.staticData.standalonePage?.parentPath,
+  })
   const visibleGroups = filterNavGroups(sidebarData.navGroups, currentUser, import.meta.env.PROD)
-  const activeTrail = findActiveNavTrail(visibleGroups, pathname)
+  const activeTrail = findActiveNavTrail(visibleGroups, parentPath ?? pathname)
   const activeGroup = activeTrail?.group ?? visibleGroups.at(0) ?? null
   const visibleLeaves = flattenNavLeaves(visibleGroups)
 
   return {
-    href,
+    href: parentPath ?? href,
     pathname,
     visibleGroups,
     activeTrail,

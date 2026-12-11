@@ -37,6 +37,7 @@ const outputPaths = [
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
   'apps/admin/src/config/ai.gen.ts',
+  'apps/admin/src/config/approvals.gen.ts',
   'apps/admin/src/config/departments.gen.ts',
   'apps/admin/src/config/exports.gen.ts',
   'apps/admin/src/config/ops.gen.ts',
