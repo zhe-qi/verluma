@@ -1,17 +1,10 @@
-import { Context, Option, type Layer } from 'effect'
+import { Context, Option } from 'effect'
 
 import { requireAuthenticatedUser } from '#shared/data-scope'
-import type { CoreRouterServices, ModuleRegistry } from '#shared/module-manifest'
+import type { AppRouterServices } from '#shared/module-manifest'
 import { middlewareGen } from '#shared/orpc'
 import type { OrpcHandlerContext } from '#shared/orpc'
 import { CurrentActor } from '#shared/request-context'
-
-import type { buildModuleLayers } from '../composition/modules.gen.ts'
-
-export type AppRouterServices =
-  | CoreRouterServices
-  | ModuleRegistry
-  | Layer.Success<ReturnType<typeof buildModuleLayers>>
 
 export type AppRouterContext = OrpcHandlerContext<AppRouterServices>
 

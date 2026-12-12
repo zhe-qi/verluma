@@ -55,6 +55,7 @@ jobs:
           DATABASE_MIGRATE_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
         run: pnpm --filter @verluma/db db:migrate
       - run: pnpm check:static
+      - run: pnpm agent:check
       - name: 运行单测
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

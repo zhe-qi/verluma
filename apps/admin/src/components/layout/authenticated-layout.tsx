@@ -98,8 +98,8 @@ function CachedRouteOutlet() {
       {effectiveTabs.map((tab) => {
         // 路由提交时直接显示目标页，标签信息由 effect 同步到 store。
         const isActive = tab.key === currentKey
-        // 恢复的标签和依赖当前路由参数的页面在激活时挂载。
-        if (!isActive && (tab.restored || tab.activeOnly)) {
+        // 固定首页和恢复的标签首次激活后才缓存，依赖当前路由参数的页面只在激活时挂载。
+        if (!isActive && (tab.pendingActivation || tab.activeOnly)) {
           return null
         }
         const RouteComponent = getRouteComponent(tab.routeId)

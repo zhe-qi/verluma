@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { ChartContainer } from '@/components/ui/chart'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -11,7 +11,9 @@ import {
 import { formatDateTime } from '@/lib/format-date'
 import { m } from '@/paraglide/messages.js'
 import { ArrowUpRight } from 'lucide-react'
-import { Line, LineChart } from 'recharts'
+import { lazy, Suspense } from 'react'
+
+const ToolTrendChart = lazy(() => import('./tool-trend-chart'))
 
 export type AiToolTarget = {
   readonly pathname: string
@@ -220,29 +222,9 @@ export function ToolResultCards({
         </dl>
       )}
       {trend.length > 0 && (
-        <ChartContainer
-          aria-label={m.ai_query_dashboard()}
-          config={{
-            operations: { label: m.ai_tool_field_operations(), color: 'var(--chart-1)' },
-            logins: { label: m.ai_tool_field_logins(), color: 'var(--chart-2)' },
-          }}
-          className="h-24 w-full"
-        >
-          <LineChart data={trend}>
-            <Line
-              dataKey="operations"
-              stroke="var(--color-operations)"
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="logins"
-              stroke="var(--color-logins)"
-              dot={false}
-              isAnimationActive={false}
-            />
-          </LineChart>
-        </ChartContainer>
+        <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+          <ToolTrendChart trend={trend} />
+        </Suspense>
       )}
       {visibleColumns.length > 0 ? (
         <Table>

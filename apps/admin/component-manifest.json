@@ -64,9 +64,9 @@
       "description": "管理关键词与偏移分页状态。changeKeyword 同步重置页码，其他筛选条件变化时可调用 listPagination.resetPage。",
       "examples": [
         {
-          "file": "src/features/system/users/index.tsx",
+          "file": "src/features/_example/index.tsx",
           "anchor": "= useKeywordPagination()",
-          "usage": "将 keyword 和分页参数传给用户列表查询，将 changeKeyword 传给 TableSearchInput。"
+          "usage": "将 keyword 和分页参数传给样板页列表查询，将 changeKeyword 传给 TableSearchInput。"
         }
       ]
     },
@@ -77,7 +77,7 @@
       "examples": [
         {
           "file": "src/features/system/users/index.tsx",
-          "anchor": "useListTable('users',",
+          "anchor": "const { table, display } = useListTable(",
           "usage": "把 table 交给 DataTable，把 display 交给 ListPageShell.tableDisplay。用户路由加载骨架使用同一个视图键。"
         }
       ]

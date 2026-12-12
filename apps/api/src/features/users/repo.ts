@@ -21,7 +21,7 @@ import {
   type RecordStatus,
   type UpdateUserInput,
 } from '@verluma/contract'
-import { dateToInstant, instantToDate } from '@verluma/db/columns'
+import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
   loginLogs,
@@ -76,13 +76,23 @@ export const listUsersRepo = Effect.fnUntraced(function* (
   const orderCol = USER_SORT_COLUMNS[input.sortBy ?? 'createdAt']
   const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
 
+  // 默认全量页单独计数，LIMIT 可在时间索引上提前停止，不缓存所有用户的宽行。
+  const countSeparately =
+    scope.kind === 'ALL' &&
+    orderCol === users.createdAt &&
+    input.sortOrder === 'desc' &&
+    !input.keyword &&
+    !input.roleId &&
+    !input.departmentId &&
+    !input.excludeDepartmentId &&
+    !input.status
   const rawEntries = yield* db.use((d) =>
     d
       .select({
         user: users,
         department: userDepartment,
         departmentId: userDepartmentId,
-        totalCount: windowTotalCountSql(),
+        totalCount: countSeparately ? d.$count(users, whereClause) : windowTotalCountSql(),
       })
       .from(users)
       .where(whereClause)
@@ -629,49 +639,4 @@ export const updateUsersStatusRepo = Effect.fnUntraced(function* (
       .returning({ id: users.id }),
   )
   return rows.map((row) => row.id)
-})
-
-function visibleUsers(scope: DataScopePlan) {
-  return and(
-    isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartmentId }),
-  )
-}
-
-export const proposalUserRepo = Effect.fnUntraced(function* (
-  id: string,
-  scope: DataScopePlan,
-  lock: boolean,
-) {
-  const db = yield* DbService
-  const [row] = yield* db.use((d) => {
-    const q = d
-      .select({
-        id: users.id,
-        name: users.name,
-        username: users.username,
-        status: users.status,
-        updatedAt: users.updatedAt,
-      })
-      .from(users)
-      .where(and(eq(users.id, id), visibleUsers(scope)))
-    return lock ? q.for('update') : q
-  })
-  return row && { ...row, updatedAt: dateToInstant(row.updatedAt).toString() }
-})
-
-export const visibleProposalUsersRepo = Effect.fnUntraced(function* (
-  ids: readonly string[],
-  scope: DataScopePlan,
-) {
-  if (!ids.length) {
-    return []
-  }
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .select({ id: users.id })
-      .from(users)
-      .where(and(inArray(users.id, ids), visibleUsers(scope))),
-  )
 })

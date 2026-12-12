@@ -482,9 +482,10 @@ export const vote = Effect.fn('approvals.vote')(function* (
     reason: input.reason ?? null,
     createdAt: now,
   })
-  const awaiting = yield* repo.awaitingVotes(node.id)
-  const closed = tallyVotes(node.quorum, yield* repo.approvedCount(node.id), awaiting.length)
-  const affected = closed === 'active' ? [] : awaiting.map((row) => row.id)
+  const { approved, remaining } = yield* repo.voteCounts(node.id)
+  const closed = tallyVotes(node.quorum, approved, remaining)
+  const affected =
+    closed === 'active' ? [] : (yield* repo.awaitingVotes(node.id)).map((row) => row.id)
   yield* event(instance, 'voted', node.id, actor.id, [actor.id, instance.applicantId, ...affected])
   if (closed !== 'active') {
     yield* repo.changeNode(node.id, closed)

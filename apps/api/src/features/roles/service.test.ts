@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import process from 'node:process'
 
 import { assert, describe, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
@@ -16,7 +17,7 @@ import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
 import { type UpdateRoleInput } from '@verluma/contract'
-import { userRoles, users } from '@verluma/db/schema'
+import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { updateRoleRepo } from './repo.ts'
@@ -199,6 +200,92 @@ describe('内置角色的授权配置保护（PGlite）', () => {
     ),
   )
 
+  it.effect('更新大角色授权时用户锁先于角色锁，绑定参数数量不随成员数增长', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const role = yield* createRole({
+          code: 'large_role',
+          name: '批量成员',
+          permissions: [],
+          status: 'active',
+          dataScope: 'SELF_ONLY',
+          customDepartmentIds: [],
+        })
+        yield* db.executeRows(sql`
+          with added as (
+            insert into "user" (name, username)
+            select '成员', 'bulk_' || n from generate_series(1, 1025) n returning id
+          )
+          insert into user_roles (role_id, user_id) select ${role.id}, id from added
+        `)
+        const query = vi.spyOn(harness.pg, 'query')
+        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+        const updated = yield* updateRole({ id: role.id, status: 'disabled' })
+        assert.strictEqual(updated.status, 'disabled')
+        const locks = query.mock.calls.filter(([text]) => /\bfor\s+update\b/i.test(text))
+        assert.match(locks[0]![0], /"user"/i)
+        assert.match(locks[1]![0], /"roles"/i)
+        assert.isBelow(Math.max(...query.mock.calls.map(([, params]) => params?.length ?? 0)), 32)
+      }).pipe(Effect.scoped),
+    ),
+  )
+
+  it.effect('分批授权时仍校验末批成员的停用角色，越权不写入', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const manager = randomUUID()
+        const target = randomUUID()
+        const hidden = randomUUID()
+        yield* db.use((d) =>
+          d.insert(roles).values([
+            {
+              id: manager,
+              code: 'manager',
+              name: '管理',
+              dataScope: 'ALL',
+              permissions: ['role:write'],
+            },
+            { id: target, code: 'editable', name: '待修改' },
+            {
+              id: hidden,
+              code: 'higher',
+              name: '停用的高权限角色',
+              status: 'disabled',
+              permissions: ['user:write'],
+            },
+          ]),
+        )
+        yield* db.use((d) =>
+          d.insert(userRoles).values({ userId: SEED_IDS.userMember, roleId: manager }),
+        )
+        yield* db.executeRows(sql`
+          with added as (
+            insert into "user" (name, username)
+            select '普通成员', 'batch_' || n from generate_series(1, 513) n returning id
+          )
+          insert into user_roles (role_id, user_id) select ${target}, id from added
+        `)
+        yield* db.executeRows(sql`
+          insert into user_roles (role_id, user_id)
+          select ${hidden}, user_id from user_roles where role_id = ${target} order by user_id desc limit 1
+        `)
+        const actor = yield* loadPrincipalFromDb(SEED_IDS.userMember)
+        const update = updateRole({ id: target, status: 'disabled' }).pipe(
+          Effect.provideService(CurrentActor, actor!),
+        )
+        const error = yield* Effect.flip(update)
+        assert.strictEqual(error.code, 'FORBIDDEN')
+        assert.strictEqual((yield* getRoleById(target)).status, 'active')
+        yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.roleId, hidden)))
+        assert.strictEqual((yield* update).status, 'disabled')
+      }),
+    ),
+  )
+
   it.effect('角色写权限撤销后，旧主体不能修改权限或增删绑定', () =>
     runAs(
       superAdmin,
@@ -286,5 +373,58 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         assert.deepEqual(locks[0]![1], [superAdmin.id])
       }).pipe(Effect.scoped),
     ),
+  )
+})
+
+const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
+
+describe.skipIf(!pgUrl)('PostgreSQL 大角色授权', () => {
+  it.effect(
+    '成员数跨过 65535 个参数的边界时仍能更新权限和状态',
+    () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const actor = { ...superAdmin, id: randomUUID() }
+        const id = randomUUID()
+        // 所有批量数据只在当前事务内可见，验证后整笔回滚。
+        const result = yield* Effect.flip(
+          db.withTransaction(
+            Effect.gen(function* () {
+              yield* db.use((d) =>
+                d.insert(users).values({
+                  id: actor.id,
+                  name: '测试管理员',
+                  username: actor.id,
+                  isSuperAdmin: true,
+                }),
+              )
+              yield* db.use((d) => d.insert(roles).values({ id, code: id, name: '大角色' }))
+              for (const size of [65534, 1]) {
+                yield* db.executeRows(sql`
+                  with added as (
+                    insert into "user" (name, username)
+                    select '测试成员', uuidv7()::text from generate_series(1, ${size}::int) returning id
+                  )
+                  insert into user_roles (role_id, user_id) select ${id}, id from added
+                `)
+                const status = size === 1 ? 'active' : 'disabled'
+                const updated = yield* updateRole({ id, status, permissions: ['dict:read'] })
+                assert.strictEqual(updated.status, status)
+              }
+              assert.strictEqual(
+                yield* db.use((d) => d.$count(userRoles, eq(userRoles.roleId, id))),
+                65535,
+              )
+              return yield* Effect.fail('rollback' as const)
+            }).pipe(Effect.provideService(CurrentActor, actor)),
+          ),
+        )
+        assert.strictEqual(result, 'rollback')
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(DbService.layerPostgres(pgUrl!), AuthzService.layer, auditLayerStub()),
+        ),
+      ),
+    60000,
   )
 })

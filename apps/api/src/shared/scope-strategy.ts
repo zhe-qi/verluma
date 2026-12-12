@@ -16,6 +16,15 @@ export function projectMembership(userId: SQL) {
 }
 export const { userDepartmentId, userDepartment } = projectMembership(sql`${users}.id`)
 
+export function departmentMembers(departmentIds: SQL) {
+  return scopeStrategy?.departmentMembers(departmentIds) ?? sql`select null::uuid where false`
+}
+
+export function usersInDepartments(ids: readonly string[]) {
+  const departmentIds = sql`${sql.param(ids)}::uuid[]`
+  return sql`${users.id} in (${departmentMembers(departmentIds)})`
+}
+
 export function userDepartmentFilter(include?: string, exclude?: string) {
   if (!include && !exclude) {
     return undefined

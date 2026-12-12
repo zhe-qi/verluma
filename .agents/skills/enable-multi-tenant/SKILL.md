@@ -72,7 +72,7 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 ```bash
 pnpm gen:check
 pnpm typecheck                                   # CurrentTenant 缺注入在此暴露
-pnpm test -- <新增/改动的租户隔离测试路径>
+pnpm test <新增/改动的租户隔离测试路径>
 pnpm lint
 pnpm knip
 pnpm --filter @verluma/db db:check-ddl

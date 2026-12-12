@@ -7,6 +7,23 @@ describe('useTabsStore', () => {
     useTabsStore.getState().reset()
   })
 
+  it('固定首页在首次访问前不挂载，访问后切换标签保留页面', () => {
+    const store = useTabsStore.getState()
+    const users = {
+      key: '/system/users',
+      href: '/system/users',
+      title: '用户管理',
+      routeId: '/_authenticated/system/users',
+    }
+    store.openTab(users)
+    const home = useTabsStore.getState().tabs[0]!
+    expect(home).toMatchObject({ key: '/', pinned: true, pendingActivation: true })
+
+    store.openTab(home)
+    store.openTab(users)
+    expect(useTabsStore.getState().tabs[0]?.pendingActivation).toBe(false)
+  })
+
   it('opens tabs without duplicating existing keys and switches activeKey', () => {
     const store = useTabsStore.getState()
     store.openTab({

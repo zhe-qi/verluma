@@ -30,6 +30,10 @@
     "mutation:all": "node scripts/codegen/mutation.ts --all",
     "knip": "knip",
     "logs": "node scripts/dev/logs.ts",
+    "context": "node scripts/dev/context.ts",
+    "verify": "node scripts/dev/verify.ts",
+    "agent:check": "node scripts/dev/agent-check.ts && pnpm mcp:smoke",
+    "agent:eval": "node scripts/dev/agent-eval.ts",
     "slice": "node scripts/dev/scaffold-slice.ts",
     "codemod": "node scripts/codegen/ast-codemod.ts",
     "mcp:ts": "node scripts/mcp/ts-lsp-mcp.mjs",
@@ -43,7 +47,7 @@
     "rename": "node scripts/codegen/rename.ts",
     "check:static": "vp run check:static:graph",
     "check": "vp run check:graph",
-    "check:ci": "pnpm check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
+    "check:ci": "pnpm check && pnpm agent:check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
     "prepare": "vp config --hooks --no-agent"
   },
   "devDependencies": {

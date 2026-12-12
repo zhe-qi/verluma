@@ -321,7 +321,7 @@ function countSql(pattern: RegExp) {
   return sqlSpy.mock.calls.filter(([sql]) => pattern.test(sql)).length
 }
 
-const userPageSql = /count\(\*\) over\(\).*from "user"/i
+const userPageSql = /count\(\*\).*from "user".*order by.*limit/is
 const userWriteSql = /\bupdate "user"\s+set/i
 
 beforeAll(async () => {
@@ -924,7 +924,8 @@ describe('上下文感知', () => {
     expect(await execution(card.executionId)).toMatchObject({
       snapshotJson: { requiredReadPermissions: ['audit:read'] },
     })
-    expect(countSql(/count\(\*\) over\(\).*from "login_logs"/i)).toBe(1)
+    // 只发一条登录日志查询，分页总数已在上方按真实数据断言。
+    expect(countSql(/from "login_logs"/i)).toBe(1)
     expect(run.event.fields).toMatchObject({ aiStop: { steps: 2 } })
   })
 

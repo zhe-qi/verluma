@@ -4,18 +4,19 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
 
+import { listLoginLogs } from '#features/audit-logs/service'
 import { updateProfile } from '#features/auth/service'
 import { createDepartment, removeDepartment, updateDepartment } from '#features/departments/service'
 import { createNotice, updateNotice } from '#features/notices/service'
 import { createParam, removeParam, updateParam } from '#features/params/service'
 import { listRoleMembers } from '#features/roles/service'
-import { getUserById } from '#features/users/service'
+import { getUserById, listUsers } from '#features/users/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLogs } from '@verluma/db/schema'
+import { auditLogs, loginLogs } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 const actor: AuthenticatedUser = {
@@ -49,6 +50,16 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
           query.mockClear()
           assert.isAtMost(count, limit, operation)
         }
+        const defaults = { page: 1, pageSize: 1, sortBy: 'createdAt', sortOrder: 'desc' } as const
+        const first = yield* listUsers(defaults)
+        assert.lengthOf(first.items, 1)
+        assert.isAbove(first.pagination.total, 1)
+        assert.notMatch(query.mock.calls[0]![0], /count\(\*\)\s*over/i)
+        checkQueryLimit('全量用户首页', 2)
+        const empty = yield* listUsers({ ...defaults, page: first.pagination.total + 1 })
+        assert.isEmpty(empty.items)
+        assert.strictEqual(empty.pagination.total, first.pagination.total)
+        checkQueryLimit('全量用户越界', 2)
         const members = yield* listRoleMembers({
           id: SEED_IDS.roleMember,
           page: 1,
@@ -147,4 +158,71 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
         ),
       ),
     ),
+)
+
+it.effect('部门范围包含本人，登录日志按状态和本人过滤后分页，越界仍返回精确总数', () =>
+  harness
+    .runInRollbackTx(() =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const member = SEED_IDS.userMember
+        const base = {
+          username: 'query-cost',
+          userId: member,
+          createdAt: Temporal.Instant.fromEpochMilliseconds(1_750_000_000_000),
+          eventType: 'login_success',
+          status: 'success',
+        } as const
+        yield* db.use((d) =>
+          d.insert(loginLogs).values([
+            { ...base, traceId: 'a' },
+            { ...base, traceId: 'b' },
+            { ...base, traceId: 'c', status: 'failed', eventType: 'login_failed' },
+            { ...base, traceId: 'd', userId: actor.id },
+          ]),
+        )
+        const query = vi.spyOn(harness.pg, 'query')
+        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+        const page = { page: 1, pageSize: 2, sortBy: 'createdAt', sortOrder: 'desc' } as const
+        const users = yield* listUsers(page).pipe(
+          Effect.provideService(CurrentActor, {
+            ...actor,
+            isSuperAdmin: false,
+            dataScope: 'CUSTOM',
+            visibleDepartmentIds: [SEED_IDS.deptRd],
+          }),
+        )
+        assert.sameMembers(
+          users.items.map((user) => user.id),
+          [member, actor.id],
+        )
+        assert.equal(users.pagination.total, 2)
+        assert.lengthOf(query.mock.calls, 2)
+        const read = (pageNumber: number, pageSize: number) =>
+          listLoginLogs({ ...page, page: pageNumber, pageSize, status: 'success' }).pipe(
+            Effect.provideService(CurrentActor, {
+              ...actor,
+              id: member,
+              isSuperAdmin: false,
+              dataScope: 'SELF_ONLY',
+            }),
+          )
+        query.mockClear()
+        const full = yield* read(1, 2)
+        assert.sameMembers(
+          full.items.map((row) => row.traceId),
+          ['a', 'b'],
+        )
+        assert.equal(full.pagination.total, 2)
+        assert.lengthOf(query.mock.calls, 1)
+        for (const number of [1, 2, 3]) {
+          query.mockClear()
+          const result = yield* read(number, 1)
+          assert.deepEqual(result.items, full.items.slice(number - 1, number))
+          assert.equal(result.pagination.total, 2)
+          assert.lengthOf(query.mock.calls, number === 3 ? 2 : 1)
+        }
+      }).pipe(Effect.scoped),
+    )
+    .pipe(Effect.provide(harness.dbLayer)),
 )

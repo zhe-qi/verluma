@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite'
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { Effect, Exit } from 'effect'
@@ -22,7 +23,7 @@ let templateSnapshotPromise: Promise<File | Blob> | undefined
 function getPgliteTemplateSnapshot(): Promise<File | Blob> {
   if (!templateSnapshotPromise) {
     templateSnapshotPromise = (async () => {
-      const pg = new PGlite()
+      const pg = new PGlite({ extensions: { pg_trgm } })
       try {
         await migrate(drizzle({ client: pg }), { migrationsFolder: MIGRATIONS_DIR })
 
@@ -73,7 +74,7 @@ export async function createPgliteTestHarness(options?: {
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
   const snapshot = await getPgliteTemplateSnapshot()
-  const pg = await PGlite.create({ loadDataDir: snapshot })
+  const pg = await PGlite.create({ extensions: { pg_trgm }, loadDataDir: snapshot })
   const defaultLocalRole = options?.defaultLocalRole ?? TEST_APP_ROLE
   const dbLayer = DbService.layerPglite(pg, { defaultLocalRole })
 

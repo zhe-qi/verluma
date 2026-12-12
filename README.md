@@ -95,6 +95,10 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 
 默认目标是模板克隆中版本号最高的稳定标签（`v1.2.3` 或 `1.2.3`）。没有 release tag 时用 `--to <ref>`，基线丢失时用 `--base <ref>` 指定已知分叉点。命令读取当前工作树，打印仅上游、仅本地或双方的差异。重叠文本以三方冲突标记展示。查看差异本身可完全离线，工作树、Git 索引和 lock 均保持原样。
 
+## AI 辅助开发
+
+用 `pnpm context users --json` 找到已有业务入口。用 `pnpm verify --changed --plan` 预览变更对应的检查，再运行 `pnpm verify --changed`。开发指引自检与任务评测见[开发流程](docs/ai-workflow.md)。
+
 ## 开发与部署
 
 - [架构与开发指南](https://zheqi.mom/docs/architecture) · [技术选型 FAQ](https://zheqi.mom/docs/faq) · [仓库约定](./AGENTS.md) · [测试说明](./docs/testing.md)

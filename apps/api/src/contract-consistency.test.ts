@@ -99,6 +99,8 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.notifications.markRead',
   'admin.notifications.markAllRead',
   'admin.notifications.listNotices',
+  // 与列表共用当前主体的可见范围。跨部门、草稿和停用账号由 notices-inbox.test.ts 验证。
+  'admin.notifications.getNotice',
   'admin.notifications.markNoticeRead',
   'client.auth.me',
 ] as const

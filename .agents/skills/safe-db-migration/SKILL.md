@@ -51,7 +51,7 @@ pnpm exec verluma-db-comments apply --module libs/db/src/comments.ts
 
 > 亦可直接用 `pnpm --filter @verluma/db db:comments:diff|check|apply`（已在 `libs/db/package.json` 内置 `--module ./src/comments.ts`）。
 
-7. 用 PGlite 回归：`pnpm test -- libs/db/src/db.test.ts`（必要时加新断言）。
+7. 用 PGlite 回归：`pnpm test libs/db/src/db.test.ts`（必要时加新断言）。
 
 ## 红线
 

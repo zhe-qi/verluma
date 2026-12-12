@@ -47,9 +47,9 @@ import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import type { AppRouterServices } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
-import type { AppRouterServices } from '#shared/router-context'
 import { SseHubService } from '#shared/sse-hub'
 import {
   AI_PAGE_READ_TOOL,

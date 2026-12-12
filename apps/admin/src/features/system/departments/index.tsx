@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useInitialListSearch } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -52,9 +53,9 @@ import {
   type Department,
   type DepartmentTreeItem,
   type ListDepartmentLevelOutput,
-  type ListDepartmentsInput,
 } from '@verluma/contract'
 
+import { departmentSearchOptions } from './search-query'
 import { useDepartmentTreeKeyboard } from './use-department-tree-keyboard'
 
 const ROOT_PARENT_VALUE = '__root__'
@@ -121,7 +122,8 @@ export function DepartmentsPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadUsers = evaluateUserPermission(currentUser, 'user:read')
-  const [keyword, setKeyword] = useState('')
+  const initialSearch = useInitialListSearch()
+  const [keyword, setKeyword] = useState(initialSearch.keyword ?? '')
   const searchKeyword = keyword.trim()
   const isSearching = searchKeyword.length > 0
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -142,15 +144,7 @@ export function DepartmentsPage() {
     enabled: !isSearching,
   })
   const searchQuery = useInfiniteQuery({
-    ...orpc.departments.list.infiniteOptions({
-      input: (cursor: ListDepartmentsInput['cursor'] | null) => ({
-        keyword: searchKeyword,
-        limit: 50,
-        cursor: cursor ?? undefined,
-      }),
-      initialPageParam: null,
-      getNextPageParam: (lastPage) => lastPage.nextCursor,
-    }),
+    ...departmentSearchOptions(searchKeyword),
     enabled: isSearching,
   })
   const listQuery = isSearching ? searchQuery : rootsQuery

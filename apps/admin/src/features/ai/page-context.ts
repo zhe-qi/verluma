@@ -35,7 +35,7 @@ export function readAiPageContext(
   const allowed = resolveAiNavigation(user, { pathname })
   const tab = useTabsStore.getState().tabs.find((entry) => entry.key === pathname)
   const page = useAiAssistantStore.getState().pageSnapshots[pathname]
-  if (!allowed || !tab || tab.restored || !page) {
+  if (!allowed || !tab || tab.pendingActivation || !page) {
     return unavailable
   }
   const identity = {

@@ -63,7 +63,7 @@ Cap.js 适合管理台轻量防护。C 端公开入口，尤其是可能产生�
 ```bash
 pnpm --filter @verluma/authz authz:sync
 pnpm --filter @verluma/authz authz:validate
-pnpm test -- libs/authz/src/authz.test.ts
+pnpm test libs/authz/src/authz.test.ts
 ```
 
 `authz:sync` 从 `ACTIONS` 更新 Schema。`authz:validate` 检查 Schema 漂移并调用 Cedar WASM 的 `cedar.validate` 校验策略与模板。授予普通业务权限时优先检查角色动作集与模板链接，继续遵守固定的拒绝策略。
@@ -118,5 +118,5 @@ pnpm test -- libs/authz/src/authz.test.ts
 4. 用同一个受限账号重现，验证应该允许与应该拒绝的用例。涉及动作定义或策略改动时再跑 `authz:validate`。
 
 ```bash
-pnpm logs -- --errors --trace <traceId> --verbose
+pnpm logs --errors --trace <traceId> --verbose
 ```

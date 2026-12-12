@@ -46,12 +46,12 @@ for (const [endpoint, label] of [
             const item = {
               id: `0195b4e2-0000-7000-8000-${String(number).padStart(12, '0')}`,
               title: `${kind === 'list' ? '站内消息' : '系统公告'} ${number}`,
-              content: number % 2 ? '一行正文' : '较长的消息正文。'.repeat(16),
               readAt: date,
             }
             return kind === 'list'
               ? {
                   ...item,
+                  content: number % 2 ? '一行正文' : '较长的消息正文。'.repeat(16),
                   recipientId: ADMIN_PROFILE.id,
                   category: 'system',
                   createdAt: date,
@@ -127,8 +127,13 @@ for (const [endpoint, label] of [
     expect(requestsForTab).toEqual(isNotice ? [1, 2, 3] : [1, 2, 3, 3])
 
     if (isNotice) {
+      await page.route('**/api/rpc/admin/notifications/getNotice', (route) =>
+        route.fulfill({ json: { json: { content: '第六十条公告正文' } } }),
+      )
       await item(60).click()
-      await expect(page.getByRole('dialog', { name: '系统公告 60' })).toBeVisible()
+      await expect(page.getByRole('dialog', { name: '系统公告 60' })).toContainText(
+        '第六十条公告正文',
+      )
     }
   })
 }

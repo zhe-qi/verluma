@@ -14,7 +14,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { noop, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { Bell, Pin } from 'lucide-react'
 import { useRef, useState, type ReactNode, type RefObject } from 'react'
@@ -162,16 +162,19 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
     }
   }
 
-  async function handleNoticeClick(item: InboxNoticeItem) {
+  function handleNoticeClick(item: InboxNoticeItem) {
+    // 阅读组件与正文请求并行加载，失败由懒加载边界处理。
+    void import('@/components/rich-text/rich-text-content').then(noop, noop)
     setSelectedNotice(item)
     setReaderOpen(true)
-    if (!item.isRead) {
-      try {
-        await orpcClient.notifications.markNoticeRead({ noticeId: item.id })
-        invalidateNoticeQueries()
-      } catch (error) {
-        applyServerError(error)
-      }
+  }
+
+  async function markNoticeRead(item: InboxNoticeItem) {
+    try {
+      await orpcClient.notifications.markNoticeRead({ noticeId: item.id })
+      invalidateNoticeQueries()
+    } catch (error) {
+      applyServerError(error)
     }
   }
 
@@ -316,7 +319,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                 return (
                   <button
                     type="button"
-                    onClick={() => void handleNoticeClick(item)}
+                    onClick={() => handleNoticeClick(item)}
                     className={cn(
                       'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
                       !item.isRead && 'bg-primary/5',
@@ -359,7 +362,12 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
         </PopoverContent>
       </Popover>
 
-      <NoticeReaderDialog notice={selectedNotice} open={readerOpen} onOpenChange={setReaderOpen} />
+      <NoticeReaderDialog
+        onRead={(item) => void markNoticeRead(item)}
+        notice={selectedNotice}
+        open={readerOpen}
+        onOpenChange={setReaderOpen}
+      />
     </>
   )
 }

@@ -53,7 +53,18 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
   const entries = yield* db.use((d) =>
     d
       .select({
-        row: resources,
+        row: {
+          id: resources.id,
+          createdAt: resources.createdAt,
+          updatedAt: resources.updatedAt,
+          objectKey: resources.objectKey,
+          originalName: resources.originalName,
+          mimeType: resources.mimeType,
+          sizeBytes: resources.sizeBytes,
+          visibility: resources.visibility,
+          status: resources.status,
+          checksumSha256: resources.checksumSha256,
+        },
         totalCount: windowTotalCountSql(),
       })
       .from(resources)

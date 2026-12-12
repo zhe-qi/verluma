@@ -3,12 +3,13 @@ import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { prefetchOpsStats } from '@/config/ops.gen'
 import { readDefaultSavedUsersView } from '@/features/system/users/saved-views'
 import { dictQueryOptions } from '@/lib/dict-query'
+import { readListSearch } from '@/lib/list-search'
 import { orpc } from '@/lib/orpc'
 import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
 import { useAuthStore } from '@/stores/auth-store'
 import { type QueryClient, noop } from '@tanstack/react-query'
 
-// 与 useListPagination 的默认值保持一致：路由预热只需要覆盖首屏默认查询
+// 与 useListPagination 的默认值保持一致：路由预热只覆盖当前筛选的首屏
 const FIRST_PAGE = { page: 1, pageSize: 20 } as const
 const DEFAULT_DASHBOARD_RANGE = '30d' as const
 
@@ -16,6 +17,8 @@ const DEFAULT_DASHBOARD_RANGE = '30d' as const
  * 预热仪表盘首屏数据（与 Dashboard JS chunk 并行加载）。
  */
 export function prefetchDashboardPage(queryClient: QueryClient) {
+  // 仅进入看板时并行预热图表，失败交给渲染时的懒加载重试。
+  void import('@/features/dashboard/dashboard-charts').then(noop, noop)
   const user = useAuthStore.getState().auth.user
   const tasks: Promise<unknown>[] = [
     queryClient
@@ -43,11 +46,13 @@ export function prefetchDashboardPage(queryClient: QueryClient) {
  * loader 发起请求后立即返回，让导航提交，首屏请求与 React.lazy 加载页面 chunk 并行。
  * 请求失败时由 QueryCache 统一处理，预热 Promise 仍正常结束。
  */
-export function prefetchUsersPage(queryClient: QueryClient) {
+export function prefetchUsersPage(queryClient: QueryClient, search?: unknown) {
   const view = readDefaultSavedUsersView(useAuthStore.getState().auth.user?.id)
+  const { keyword, status } = readListSearch(search, view?.status)
   const input = {
     ...FIRST_PAGE,
-    ...(view?.status ? { status: view.status } : {}),
+    ...(keyword ? { keyword } : {}),
+    ...(status ? { status } : {}),
     ...(departmentsInstalled && view?.departmentId ? { departmentId: view.departmentId } : {}),
   }
   return Promise.all([
@@ -56,26 +61,41 @@ export function prefetchUsersPage(queryClient: QueryClient) {
   ])
 }
 
-export function prefetchAuditLogsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.auditLogs.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+function firstPage(search: unknown) {
+  const { keyword } = readListSearch(search)
+  return keyword ? { ...FIRST_PAGE, keyword } : FIRST_PAGE
 }
 
-export function prefetchDictsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.dicts.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+export function prefetchAuditLogsPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.auditLogs.list.queryOptions({ input: firstPage(search) }))
+    .then(noop, noop)
 }
 
-export function prefetchParamsPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.params.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+export function prefetchDictsPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.dicts.list.queryOptions({ input: firstPage(search) }))
+    .then(noop, noop)
+}
+
+export function prefetchParamsPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.params.list.queryOptions({ input: firstPage(search) }))
+    .then(noop, noop)
 }
 
 export function prefetchResourcesPage(queryClient: QueryClient) {
   return queryClient.query(orpc.resources.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
 }
 
-export function prefetchRolesPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.roles.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+export function prefetchRolesPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.roles.list.queryOptions({ input: firstPage(search) }))
+    .then(noop, noop)
 }
 
-export function prefetchNoticesPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.notices.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+export function prefetchNoticesPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.notices.list.queryOptions({ input: firstPage(search) }))
+    .then(noop, noop)
 }

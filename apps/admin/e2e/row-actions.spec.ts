@@ -12,7 +12,6 @@ test('公告操作超过三项时折叠，菜单保留原来的删除确认', as
   )
   const createdAt = '2026-11-25T00:00:00Z'
   const notice = {
-    content: '测试公告正文',
     noticeType: 'announcement',
     targetScope: 'all',
     targetDepartmentIds: [],

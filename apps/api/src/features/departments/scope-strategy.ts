@@ -189,7 +189,10 @@ const loadRoleDepartmentIds = Effect.fnUntraced(function* (roleIds: readonly str
       .from(roleDepartments)
       .innerJoin(departments, eq(roleDepartments.departmentId, departments.id))
       .where(
-        and(inArray(roleDepartments.roleId, [...new Set(roleIds)]), isNull(departments.deletedAt)),
+        and(
+          sql`${roleDepartments.roleId} = any(${sql.param([...new Set(roleIds)])}::uuid[])`,
+          isNull(departments.deletedAt),
+        ),
       ),
   )
   for (const { roleId, departmentId } of rows) {
@@ -238,6 +241,10 @@ const lockActiveImportDepartmentRepo = Effect.fnUntraced(function* (code: string
 export const departmentScopeStrategy: ScopeStrategy = {
   principalScopeSql,
   resolvePrincipalScope,
+  departmentMembers: (departmentIds) => sql`
+    select ${userDepartments.userId} from ${userDepartments}
+    where ${userDepartments.departmentId} = any(${departmentIds})
+  `,
   filterUsers: (include, exclude) => sql`${users.id} in (
     select ${userDepartments.userId} from ${userDepartments}
     where ${and(include ? eq(userDepartments.departmentId, include) : undefined, exclude ? ne(userDepartments.departmentId, exclude) : undefined)}

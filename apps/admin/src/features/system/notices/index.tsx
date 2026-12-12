@@ -15,7 +15,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
@@ -25,12 +25,18 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  noop,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
-import { type Notice, type NoticeStatus, type NoticeType } from '@verluma/contract'
+import { type NoticeSummary, type NoticeStatus, type NoticeType } from '@verluma/contract'
 
 import { NoticeDetailDrawer } from './notice-detail-drawer'
 import { NoticeFormDialog } from './notice-form-dialog'
@@ -55,7 +61,7 @@ type PendingActionKind = 'publish' | 'revoke' | 'delete'
 
 interface PendingAction {
   readonly kind: PendingActionKind
-  readonly notice: Notice
+  readonly notice: NoticeSummary
 }
 
 const CONFIRM_META: Record<
@@ -89,7 +95,7 @@ export function NoticesPage() {
   const canUseAi = canUseOptionalAction(user, 'ai:use')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   useAiPageSelection('/system/notices', canUseAi ? selectedIds : EMPTY_ARRAY)
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   const [noticeType, setNoticeType] = useState<NoticeType | undefined>(undefined)
   const [status, setStatus] = useState<NoticeStatus | undefined>(undefined)
   useAiListSearch('/system/notices', (keyword) => changeKeyword(keyword ?? ''), {
@@ -98,9 +104,21 @@ export function NoticesPage() {
     status,
   })
   const [formOpen, setFormOpen] = useState(false)
-  const [editingNotice, setEditingNotice] = useState<Notice | null>(null)
+  const [editingId, setEditingId] = useState<string>()
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
-  const detailDrawer = useDetailDrawer<Notice>()
+  const detailDrawer = useDetailDrawer<NoticeSummary>()
+
+  // 从详情直接进入编辑时复用同一次查询。编辑期间禁止后台刷新覆盖尚未提交的正文。
+  const noticeId = formOpen ? editingId : detailDrawer.selected?.id
+  const detail = useQuery({
+    ...orpc.notices.getById.queryOptions({ input: { id: noticeId ?? '' } }),
+    enabled: Boolean(noticeId && (formOpen || detailDrawer.open)),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const notice = detail.isSuccess && !detail.isFetching ? detail.data : null
 
   const listQuery = useQuery({
     ...orpc.notices.list.queryOptions({
@@ -152,37 +170,44 @@ export function NoticesPage() {
   })
 
   function openCreateDialog() {
-    setEditingNotice(null)
+    setEditingId(undefined)
     setFormOpen(true)
   }
 
-  function openEditDialog(notice: Notice) {
-    setEditingNotice(notice)
+  // 富文本组件与详情请求并行加载，失败由懒加载边界处理。
+  function openDetail(notice: NoticeSummary) {
+    void import('@/components/rich-text/rich-text-content').then(noop, noop)
+    detailDrawer.show(notice)
+  }
+
+  function openEditDialog(notice: NoticeSummary) {
+    void import('@/components/rich-text/rich-text-editor').then(noop, noop)
+    setEditingId(notice.id)
     setFormOpen(true)
   }
 
-  function requestAction(kind: PendingActionKind, notice: Notice) {
+  function requestAction(kind: PendingActionKind, notice: NoticeSummary) {
     setPendingAction({ kind, notice })
   }
 
-  function handleEditFromDetail(notice: Notice) {
+  function handleEditFromDetail(notice: NoticeSummary) {
     detailDrawer.onOpenChange(false)
     openEditDialog(notice)
   }
 
-  function handlePublishFromDetail(notice: Notice) {
+  function handlePublishFromDetail(notice: NoticeSummary) {
     detailDrawer.onOpenChange(false)
     requestAction('publish', notice)
   }
 
-  function handleRevokeFromDetail(notice: Notice) {
+  function handleRevokeFromDetail(notice: NoticeSummary) {
     detailDrawer.onOpenChange(false)
     requestAction('revoke', notice)
   }
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const pageIds = items.map(({ id }) => id)
-  const columns: AdminColumnDef<Notice>[] = [
+  const columns: AdminColumnDef<NoticeSummary>[] = [
     ...(canUseAi
       ? [
           {
@@ -208,7 +233,7 @@ export function NoticesPage() {
                 }
               />
             ),
-          } satisfies AdminColumnDef<Notice>,
+          } satisfies AdminColumnDef<NoticeSummary>,
         ]
       : []),
     {
@@ -301,7 +326,7 @@ export function NoticesPage() {
                   {
                     label: m.notices_action_view(),
                     icon: Eye,
-                    onClick: () => detailDrawer.show(notice),
+                    onClick: () => openDetail(notice),
                   },
                   ...(allowed && notice.status === 'draft'
                     ? [
@@ -427,13 +452,23 @@ export function NoticesPage() {
         <DataTable table={table} />
       </ListPageShell>
 
-      <NoticeFormDialog open={formOpen} onOpenChange={setFormOpen} notice={editingNotice} />
+      <NoticeFormDialog
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        notice={editingId ? notice : null}
+        loading={Boolean(editingId && !notice && !detail.isError)}
+        failed={Boolean(editingId && (detail.isError || (notice && notice.status !== 'draft')))}
+        onRetry={() => void detail.refetch()}
+      />
 
       <NoticeDetailDrawer
         open={detailDrawer.open}
         onOpenChange={detailDrawer.onOpenChange}
         onOpenChangeComplete={detailDrawer.onOpenChangeComplete}
-        notice={detailDrawer.selected}
+        notice={detailDrawer.selected?.id === notice?.id ? notice : null}
+        isLoading={detail.isFetching}
+        isError={detail.isError}
+        onRetry={() => void detail.refetch()}
         onEdit={handleEditFromDetail}
         onPublish={handlePublishFromDetail}
         onRevoke={handleRevokeFromDetail}

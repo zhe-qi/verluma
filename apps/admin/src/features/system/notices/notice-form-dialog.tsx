@@ -1,5 +1,4 @@
 import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
-import { RichTextEditor } from '@/components/rich-text/rich-text-editor'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -15,6 +14,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
@@ -26,7 +26,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
@@ -34,6 +34,10 @@ import { CreateNoticeBaseSchema, type Notice } from '@verluma/contract'
 
 import { DepartmentScopePicker } from '../roles/department-scope-picker'
 import { getNoticeTargetScopeOptions, getNoticeTypeOptions } from './notice-meta'
+
+const RichTextEditor = lazy(async () => ({
+  default: (await import('@/components/rich-text/rich-text-editor')).RichTextEditor,
+}))
 
 // Zod v4 不允许在含 refinement 的 Schema 上 `.pick()`，表单指纹从无 refine 的基础 Schema 派生；
 // 通过 `.unwrap()` 去掉契约的默认值包装，使表单输入为必填，避免 resolver 输入/输出类型错位。
@@ -74,7 +78,9 @@ const EMPTY_NOTICE_FORM: NoticeFormValues = {
 interface NoticeFormDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
-  /** 传入草稿公告表示编辑模式；`null` 表示新建。 */
+  readonly loading: boolean
+  readonly failed: boolean
+  readonly onRetry: () => void
   readonly notice: Notice | null
 }
 
@@ -82,12 +88,19 @@ interface NoticeFormDialogProps {
  * 公告新建 / 草稿编辑弹窗：
  * 表单 Schema 由 `CreateNoticeBaseSchema` 派生，按受众范围条件渲染部门树多选或角色复选列表。
  */
-export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialogProps) {
+export function NoticeFormDialog({
+  open,
+  onOpenChange,
+  notice,
+  loading,
+  failed,
+  onRetry,
+}: NoticeFormDialogProps) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const canReadRoles = evaluateUserPermission(currentUser, 'role:read')
-  const isEditing = notice !== null
+  const isEditing = notice !== null || loading || failed
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [roleSearch, setRoleSearch] = useState('')
@@ -205,18 +218,41 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
     void form.validateField('targetRoleIds', 'change')
   }
 
+  const header = (
+    <DialogHeader>
+      <DialogTitle>
+        {isEditing ? m.notices_form_title_edit() : m.notices_form_title_create()}
+      </DialogTitle>
+      <DialogDescription>{m.notices_form_description()}</DialogDescription>
+    </DialogHeader>
+  )
+  if (failed || loading) {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="sm:max-w-xl">
+          {header}
+          {failed ? (
+            <div role="alert" className="flex items-center justify-between">
+              {m.detail_load_failed()}
+              <Button variant="outline" onClick={onRetry}>
+                {m.common_retry()}
+              </Button>
+            </div>
+          ) : (
+            <Skeleton className="h-64 w-full" />
+          )}
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
   const departmentItems = departmentQuery.data?.items ?? EMPTY_ARRAY
   const roleItems = roleQuery.data?.items ?? EMPTY_ARRAY
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>
-            {isEditing ? m.notices_form_title_edit() : m.notices_form_title_create()}
-          </DialogTitle>
-          <DialogDescription>{m.notices_form_description()}</DialogDescription>
-        </DialogHeader>
+        {header}
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -298,15 +334,17 @@ export function NoticeFormDialog({ open, onOpenChange, notice }: NoticeFormDialo
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{m.notices_form_content_label()}</FormLabel>
-                <FormControl>
-                  <RichTextEditor
-                    value={field.state.value}
-                    onChange={field.handleChange}
-                    onBlur={field.handleBlur}
-                    aria-label={m.notices_form_content_label()}
-                    placeholder={m.notices_form_content_placeholder()}
-                  />
-                </FormControl>
+                <Suspense fallback={<Skeleton className="h-50 w-full" />}>
+                  <FormControl>
+                    <RichTextEditor
+                      value={field.state.value}
+                      onChange={field.handleChange}
+                      onBlur={field.handleBlur}
+                      aria-label={m.notices_form_content_label()}
+                      placeholder={m.notices_form_content_placeholder()}
+                    />
+                  </FormControl>
+                </Suspense>
                 <FormMessage />
               </FormItem>
             )}

@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { type DbServiceShape } from '#infra/db.layer'
@@ -315,15 +315,25 @@ export function approvalRepo(db: DbServiceShape) {
             .returning({ id: approvalVotes.nodeId }),
         )
         .pipe(Effect.flatMap(changed)),
-    approvedCount: (nodeId: string) =>
+    voteCounts: (nodeId: string) =>
       db
         .use((d) =>
           d
-            .select({ n: count() })
-            .from(approvalVotes)
-            .where(and(eq(approvalVotes.nodeId, nodeId), eq(approvalVotes.decision, 'approve'))),
+            .select({
+              approved: sql<number>`count(*) filter (where ${approvalVotes.decision} = 'approve')::int`,
+              remaining: sql<number>`count(*) filter (where ${approvalVotes.userId} is null)::int`,
+            })
+            .from(approvalAssignments)
+            .leftJoin(
+              approvalVotes,
+              and(
+                eq(approvalVotes.nodeId, approvalAssignments.nodeId),
+                eq(approvalVotes.userId, approvalAssignments.userId),
+              ),
+            )
+            .where(eq(approvalAssignments.nodeId, nodeId)),
         )
-        .pipe(Effect.map((rows) => rows[0]!.n)),
+        .pipe(Effect.map(([row]) => row!)),
     event: (v: typeof approvalEvents.$inferInsert) =>
       db
         .use((d) => d.insert(approvalEvents).values(v).returning({ id: approvalEvents.id }))

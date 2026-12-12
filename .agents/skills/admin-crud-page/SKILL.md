@@ -14,7 +14,7 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 
 1. 先完成契约，在非生产 API 的 `/doc` 选择「管理端（admin）」核对接口。业务查询与变更使用 [oRPC 客户端](../../../apps/admin/src/lib/orpc.ts)。
 2. 新增独立页面时，参考[用户管理路由](../../../apps/admin/src/routes/_authenticated/system/users.tsx)接入文件路由与 `requireRoutePermission`。按需在 [`route-prefetch.ts`](../../../apps/admin/src/lib/route-prefetch.ts)预取首屏，复用页面实际使用的查询参数和缓存键。
-   - 在 [`route-chunks.ts`](../../../apps/admin/src/lib/route-chunks.ts)登记路由组件与路径映射，供标签页和入口预加载使用。需要侧栏入口时同步 [`sidebar-data.ts`](../../../apps/admin/src/components/layout/data/sidebar-data.ts)的标题与权限，并核对面包屑和标签页标题。
+   - 参照[样板路由加载器](../../../apps/admin/src/features/_example/route-loaders.ts)导出 routeLoaders，由 [`route-chunks.ts`](../../../apps/admin/src/lib/route-chunks.ts)自动聚合，供标签页和入口预加载使用。需要侧栏入口时同步 [`sidebar-data.ts`](../../../apps/admin/src/components/layout/data/sidebar-data.ts)的标题与权限，并核对面包屑和标签页标题。
    - 为新增列表在 [`route-shell-manifest.ts`](../../../apps/admin/src/components/shells/route-shell-manifest.ts)登记独立的路由加载骨架。按真实页面对齐工具栏、分页、列及表格高度，同时保留页面自身的请求加载、空态与错误态。
 3. 列表页
    - 复用 `ListPageShell` 和 `getListQueryState`，使用契约的分页参数。偏移分页用 `toPaginationState(...)` 映射服务端元数据，游标分页按契约传递游标。
@@ -28,7 +28,7 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
    - TanStack Form + Zod v4 Standard Schema，直接复用 `@verluma/contract` 的原子 Schema（`CodeKeySchema`、枚举 Schema）。
    - 用户/错误/权限视图模型优先从 `AuthMeOutput`、`ErrorData`、`Permission` 派生，不重复声明同构 `interface`。
    - PATCH 表单优先只提交用户实际改动的字段（或使用契约 `pickProvidedPatch` 语义），遵守 `undefined`（不动）与 `null`（清空）语义；当前已有系统页表单多为完整提交已校验字段，新增页保持清晰一致即可。
-   - 提交失败统一 `applyServerError(err, form)`；Toast 带 `traceId`，方便 `pnpm logs -- --trace <id>`。
+   - 提交失败统一 `applyServerError(err, form)`；Toast 带 `traceId`，方便 `pnpm logs --trace <id>`。
 5. 详情使用 `DetailDrawerShell`。删除确认后按契约返回值更新相关列表和详情缓存。
 6. 样式用主题语义变量。静态文案用 Paraglide `m.*`，同步 `messages/zh-CN.json` 和 `messages/en.json` 的键与插值参数。
 7. 页面明确需要供 AI 助手导航或读取筛选、选中项时，按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 接入。

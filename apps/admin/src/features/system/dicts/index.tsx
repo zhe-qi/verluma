@@ -29,7 +29,7 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { dictQueryOptions, invalidateDictItems } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
@@ -87,7 +87,7 @@ const defaultDictFormValues: z.input<typeof dictFormSchema> = {
 
 export function DictsPage() {
   const queryClient = useQueryClient()
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/dicts', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDict, setEditingDict] = useState<DictType | null>(null)

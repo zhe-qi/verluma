@@ -4,10 +4,10 @@
  *
  * 用法：
  *   pnpm mutation                # 仅变异相对 HEAD 变更的 logic.ts / contract core
- *   pnpm mutation -- --since origin/main
- *   pnpm mutation -- --files apps/api/src/features/users/logic.ts
+ *   pnpm mutation --since origin/main
+ *   pnpm mutation --files apps/api/src/features/users/logic.ts
  *   pnpm mutation:all            # 忽略变更集，按 stryker.config.mjs 全量跑
- *   pnpm mutation -- --dry-run   # 只打印本次将变异的文件
+ *   pnpm mutation --dry-run   # 只打印本次将变异的文件
  */
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -38,7 +38,7 @@ const explicitFiles = readOption('--files')
   .filter(Boolean)
 
 const MUTABLE_PATTERNS = [
-  /^apps\/api\/src\/features\/.+\/logic\.ts$/,
+  /^apps\/api\/src\/features\/.+\/(?:ai\.)?logic\.ts$/,
   /^apps\/api\/src\/shared\/scope-plan\.ts$/,
   /^libs\/contract\/src\/core\/.+\.ts$/,
 ]

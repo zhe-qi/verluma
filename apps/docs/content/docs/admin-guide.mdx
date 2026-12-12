@@ -85,7 +85,7 @@ PATCH 优先提交真正改动的字段。表单中的空值根据字段语义�
 变更失败时统一调用 `applyServerError(err, form)`。后端的 `400` 或 `422` 若携带 `issues`，工具会回填对应的字段。错误提示包含可一键复制的 `traceId`，也支持无表单的 `applyServerError(err)`。
 
 ```bash
-pnpm logs -- --trace <id>
+pnpm logs --trace <id>
 ```
 
 </Step>

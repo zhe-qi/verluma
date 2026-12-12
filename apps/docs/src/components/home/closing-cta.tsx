@@ -178,7 +178,7 @@ export function ClosingCta() {
 
       {/* 精密多列官网 Footer */}
       <footer className="bg-fd-background/60">
-        <div className="mx-auto max-w-7xl px-4 pb-12 sm:px-6 lg:px-8 lg:pb-14">
+        <div className="mx-auto max-w-7xl px-4 pt-10 pb-12 sm:px-6 lg:px-8 lg:pt-12 lg:pb-14">
           <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
             {/* 左侧品牌栏 */}
             <div className="space-y-4 lg:col-span-5">

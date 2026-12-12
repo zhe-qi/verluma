@@ -4,7 +4,7 @@ import type { ListUsersInput } from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { toScopeSql, type DataScopePlan } from './scope-sql.ts'
-import { userDepartmentFilter, userDepartmentId } from './scope-strategy.ts'
+import { userDepartmentFilter, usersInDepartments } from './scope-strategy.ts'
 import { keywordFilter } from './sql-filters.ts'
 
 /**
@@ -31,7 +31,7 @@ export function usersListWhere(
   scope: DataScopePlan,
 ) {
   return and(
-    toScopeSql(scope, { departmentIdCol: userDepartmentId, ownerIdCol: users.id }),
+    toScopeSql(scope, { departmentFilter: usersInDepartments, ownerIdCol: users.id }),
     isNull(users.deletedAt),
     userDepartmentFilter(input.departmentId, input.excludeDepartmentId),
     input.status ? eq(users.status, input.status) : undefined,

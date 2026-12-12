@@ -4,6 +4,7 @@ import {
   createCursorPageSchema,
   createOffsetPageSchema,
   createOffsetQuerySchema,
+  ListNavigationSearchSchema,
   MAX_CURSOR_LENGTH,
 } from '#core/pagination'
 import { IsoDateTimeSchema, UuidSchema } from '#core/primitives'
@@ -14,7 +15,6 @@ import {
   AiMessageRoleSchema,
   AiToolExecutionStatusSchema,
   AiToolRiskTierSchema,
-  RecordStatusSchema,
 } from '#enums'
 import { PermissionSchema } from '#permissions'
 
@@ -37,12 +37,7 @@ export const AiPathnameSchema = z
 /** 客户端按已注册的页面和当前权限判定能否跳转。 */
 export const AiNavigationSchema = z.strictObject({
   pathname: AiPathnameSchema,
-  search: z
-    .strictObject({
-      keyword: z.string().trim().max(100).optional(),
-      status: RecordStatusSchema.optional(),
-    })
-    .optional(),
+  search: ListNavigationSearchSchema.optional(),
 })
 
 export const AiRouteContextSchema = z.strictObject({

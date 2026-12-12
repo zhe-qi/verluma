@@ -15,10 +15,13 @@ const capabilities = createAiCapabilityRegistry(createFeatureAiCapabilities())
 export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabilityRegistry> = {
   id: 'ai',
   files: [
+    '.agents/skills/extend-ai-capability/SKILL.md',
     'apps/api/src/features/ai/**',
     'libs/contract/src/domains/ai/**',
     'libs/db/src/schema/ai*.ts',
-    'apps/api/src/features/*/ai.ts',
+    'apps/api/src/features/**/ai.ts',
+    'apps/api/src/features/**/ai.{logic,repo,service}.ts',
+    'apps/admin/src/components/ui/{bubble,input-group,item,message-scroller,message,trace,dropdown-menu-radio}.tsx',
     'apps/api/src/http/ai-*.ts',
     'apps/api/src/http/plugins/ai.plugin*.ts',
     'apps/api/src/shared/ai-*.ts',

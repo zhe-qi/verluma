@@ -507,6 +507,13 @@ describe('审批示例与站内信集成', () => {
             handled.items.map((item) => item.id),
             [id],
           )
+          // 已投票且仍具指派资格，默认视图只返回一条，待办数已清零。
+          assert.strictEqual(handled.pagination.total, 1)
+          assert.deepEqual(
+            (yield* asUser(reviewer, list({ ...listInput, view: 'handled' }))).items,
+            handled.items,
+          )
+          assert.strictEqual((yield* asUser(reviewer, counts())).pending, 0)
           const adapters = yield* ApprovalBusinessAdapters
           yield* adapters['notice.publish']!.execute({
             instanceId: id,

@@ -29,13 +29,8 @@ import {
   type Permission,
 } from '@verluma/contract'
 
-import {
-  getUserById,
-  getUserForAiProposal,
-  listUsers,
-  listVisibleUserIdsForAiAudit,
-  updateUser,
-} from './service.ts'
+import { getUserForAiProposal, listVisibleUserIdsForAiAudit } from './ai.service.ts'
+import { getUserById, listUsers, updateUser } from './service.ts'
 
 const semanticName = z.string().trim().min(1).max(100).optional()
 const statusActionLabel = '启用或停用单个用户'

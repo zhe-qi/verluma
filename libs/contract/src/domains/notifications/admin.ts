@@ -1,6 +1,7 @@
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
+  InboxNoticeContentSchema,
   InboxNoticeIdInputSchema,
   ListInboxNoticesInputSchema,
   ListInboxNoticesOutputSchema,
@@ -71,6 +72,18 @@ export const contract = {
     )
     .input(ListInboxNoticesInputSchema)
     .output(ListInboxNoticesOutputSchema),
+
+  getNotice: adminProcedure('self')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/notifications/notices/{noticeId}',
+        summary: '读取当前登录用户可见的已发布公告正文',
+        tags: ['站内信中心'],
+      }),
+    )
+    .input(InboxNoticeIdInputSchema)
+    .output(InboxNoticeContentSchema),
 
   markNoticeRead: adminProcedure('self')
     .meta(

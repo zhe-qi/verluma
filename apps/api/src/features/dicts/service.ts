@@ -17,15 +17,8 @@ import {
   type UpdateDictTypeInput,
 } from '@verluma/contract'
 
+import { toDictItem, toDictItemAuditSnapshot, toDictType, toPublicDict } from './logic.ts'
 import {
-  planDictItemMove,
-  toDictItem,
-  toDictItemAuditSnapshot,
-  toDictType,
-  toPublicDict,
-} from './logic.ts'
-import {
-  canCreateProposalDictItemRepo,
   createDictItemRepo,
   createDictTypeRepo,
   findDictCodeRepo,
@@ -35,15 +28,13 @@ import {
   findPublicDictByCodeRepo,
   lockActiveDictTypeRepo,
   lockDictTypeForMoveRepo,
-  listDictItemOrderRepo,
+  moveDictItemRepo,
   listDictItemsRepo,
   listDictTypesRepo,
-  proposalDictItemRepo,
   softDeleteDictItemRepo,
   softDeleteDictTypeRepo,
   updateDictItemRepo,
   updateDictTypeRepo,
-  writeDictItemOrderRepo,
 } from './repo.ts'
 
 const PUBLIC_DICT_CACHE_TTL_SECONDS = 300
@@ -241,8 +232,7 @@ export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDi
       if (!parent) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }
-      const items = yield* listDictItemOrderRepo(dictTypeId)
-      const plan = planDictItemMove(items, input)
+      const plan = yield* moveDictItemRepo(input, user.id)
       if (!plan) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
       }
@@ -250,7 +240,6 @@ export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDi
         return { moved: true as const }
       }
 
-      yield* writeDictItemOrderRepo(dictTypeId, plan.orderedIds, user.id)
       yield* audit.record('dict_item', {
         action: 'dict:item-move',
         resourceId: id,
@@ -295,18 +284,3 @@ export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: strin
     }),
   )
 })
-
-/** AI 写提案读取目标字典项；`lock` 为真时随审批事务加锁核对漂移。 */
-export const getDictItemForAiProposal = Effect.fn('dicts.getItemForAiProposal')(function* (
-  id: string,
-  lock: boolean,
-) {
-  return yield* proposalDictItemRepo(id, lock)
-})
-
-/** AI 写提案校验新增字典项的父类型可用性与值唯一性；`lock` 为真时随审批事务加锁。 */
-export const canCreateDictItemForAiProposal = Effect.fn('dicts.canCreateItemForAiProposal')(
-  function* (typeId: string, value: string, lock: boolean) {
-    return yield* canCreateProposalDictItemRepo(typeId, value, lock)
-  },
-)

@@ -13,6 +13,8 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 
 ## 注册能力
 
+专属数据查询和编排分别放在业务切片的 `ai.repo.ts` 与 `ai.service.ts`，纯规则可用 `ai.logic.ts`，这些文件随 AI 模块移除。通用业务仍复用原切片。
+
 在业务切片的 `ai.ts` 导出 `createAiCapabilities(): AiCapabilityContribution`，按需提供 `pages`、`readTools` 或 `writeTools`。运行 `pnpm gen` 更新 `ai-capabilities.gen.ts`。注册表由组合层注入，业务逻辑仍留在原切片。能力类型和构造器见 [`ai-capabilities.ts`](../../../apps/api/src/shared/ai-capabilities.ts)。
 
 ## 查询工具
@@ -29,11 +31,11 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 
 ## 接入管理台页面
 
-- 业务切片的 `pages` 登记路径、标题和读权限，前端同步 [`navigation.ts`](../../../apps/admin/src/features/ai/navigation.ts) 的路径和权限映射。新增快捷提示词时按需更新 [`commands.ts`](../../../apps/admin/src/features/ai/commands.ts)。
+- 业务切片的 `pages` 登记路径、标题和读权限，执行 `pnpm gen` 同步导航映射，由 [`navigation.ts`](../../../apps/admin/src/features/ai/navigation.ts) 消费。新增快捷提示词时按需更新 [`commands.ts`](../../../apps/admin/src/features/ai/commands.ts)。
 - 需要让助手应用或读取列表筛选时复用 `useAiListSearch`，需要读取选中项时按业务权限接入 `useAiPageSelection`。参考[用户页](../../../apps/admin/src/features/system/users/index.tsx)。这些快照随当前路由更新，实际业务记录仍通过服务端权限和数据范围读取。
 
 ## 验收
 
-- 执行 `pnpm gen:check` 与 `pnpm typecheck`。按能力复用 [AI 确定性评估](../../../apps/api/src/features/ai/eval.test.ts) 或 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts) 中的入口与断言。
+- 执行 `pnpm gen:check` 与 `pnpm typecheck`。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
 - 查询核对无权调用、行级范围和模型出站字段。写操作核对审批前无业务写入、批准后记录业务审计、目标或权限变化时拒绝执行、重复批准只写一次。页面能力核对无权路由及切换标签后的上下文归属。
 - 需要对比提示词和工具调用效果时，按 [AI 评估与 OTel 链路](../../../docs/ai-workflow.md#ai-评估与-otel-链路)运行真模型评估。

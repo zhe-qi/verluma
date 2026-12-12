@@ -19,8 +19,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { useListPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useListPagination } from '@/hooks/use-pagination'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'

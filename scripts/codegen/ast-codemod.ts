@@ -3,8 +3,8 @@
 //
 // 默认只预览匹配与 diff；传 `--apply` 才会执行 `--update-all` 写盘。
 // 用法示例：
-//   pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --path libs/contract/src
-//   pnpm codemod -- --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --glob 'libs/' --apply
+//   pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --path libs/contract/src
+//   pnpm codemod --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --glob 'libs/**/*.ts' --apply
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -18,7 +18,7 @@ import { runScript } from '../effect-script.ts'
 await runScript(
   Effect.gen(function* () {
     const { values, positionals } = parseArgs({
-      args: process.argv.slice(2),
+      args: process.argv.slice(process.argv[2] === '--' ? 3 : 2),
       allowPositionals: true,
       options: {
         pattern: { type: 'string', short: 'p' },
@@ -37,7 +37,7 @@ await runScript(
     if (values.help || !values.pattern) {
       console.log(`Verluma ast-grep 结构化改写
 
-用法：pnpm codemod -- --pattern '<AST 模式>' [--rewrite '<替换>'] [选项]
+用法：pnpm codemod --pattern '<AST 模式>' [--rewrite '<替换>'] [选项]
 
   --pattern, -p <text>     ast-grep 模式（支持 $A / $$$ARGS 等元变量）
   --rewrite, -r <text>     AST 替换模板；--apply 时必填
@@ -51,15 +51,15 @@ await runScript(
   --help, -h               显示帮助
 
 示例：
-  pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --path libs/contract/src
-  pnpm codemod -- --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --glob 'libs/**/*.ts'
-  pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --glob 'libs/**/*.ts' --apply
+  pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --path libs/contract/src
+  pnpm codemod --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --glob 'libs/**/*.ts'
+  pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --glob 'libs/**/*.ts' --apply
 
 安全约定：
   1. 先不带 --apply 预览；必要时加 --json 让 Agent 读匹配。
   2. 确认 diff 后再 --apply；写盘后运行 pnpm check。
   3. 符号级重命名使用 MCP 的 rename，先显式传 dry_run: true 预览。`)
-      return 0
+      return values.help ? 0 : 1
     }
 
     if (values.apply && !values.rewrite) {

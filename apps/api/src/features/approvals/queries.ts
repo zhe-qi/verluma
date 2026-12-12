@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getColumns, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 import type { z } from 'zod'
@@ -100,6 +100,9 @@ export const catalog = Effect.fn('approvals.catalog')(function* () {
   }
 })
 
+const { graph: _graph, ...definitionSummary } = getColumns(approvalDefinitions)
+const { fields: _fields, ...instanceSummary } = getColumns(approvalInstances)
+
 const isActiveDefinition = sql<boolean>`exists (
   select 1 from ${approvalActiveDefinitions}
   where ${approvalActiveDefinitions.definitionId} = ${approvalDefinitions.id}
@@ -116,7 +119,7 @@ export const listDefinitions = Effect.fn('approvals.listDefinitions')(function* 
   const entries = yield* db.use((d) =>
     d
       .select({
-        definition: approvalDefinitions,
+        definition: definitionSummary,
         isActive: isActiveDefinition,
         totalCount: windowTotalCountSql(),
       })
@@ -143,7 +146,7 @@ export const listPublished = Effect.fn('approvals.listPublished')(function* (inp
   const cursor = yield* parseApprovalCursor(input.cursor)
   const rows = yield* db.use((d) =>
     d
-      .select({ definition: approvalDefinitions, isActive: isActiveDefinition })
+      .select({ definition: definitionSummary, isActive: isActiveDefinition })
       .from(approvalDefinitions)
       .where(
         and(
@@ -244,16 +247,13 @@ const approvalAccess = Effect.fnUntraced(function* () {
 type ApprovalAccess = Effect.Success<ReturnType<typeof approvalAccess>>
 
 /** 审批行权限只来自本人发起、实际投票，或有效节点与指派。角色或组织关系撤销即时收回待办。 */
-function activeAssignment(
+function assignedInstances(
   d: DrizzleDb,
   access: ApprovalAccess,
   now: Temporal.Instant,
   pendingOnly: boolean,
-): SQL {
-  if (!access.canVote) {
-    return sql`false`
-  }
-
+  instanceId?: string,
+) {
   const stillLeader =
     access.organization?.matchesLeaderSql(approvalInstances.applicantId, access.userId) ??
     sql`false`
@@ -282,15 +282,16 @@ function activeAssignment(
         and ${approvalVotes.userId} = ${access.userId}::uuid
     )
   `
-  return sql`exists (${d
-    .select({ id: approvalNodes.id })
+  return d
+    .select({ id: approvalInstances.id })
     .from(approvalAssignments)
     .innerJoin(approvalNodes, eq(approvalAssignments.nodeId, approvalNodes.id))
+    .innerJoin(approvalInstances, eq(approvalInstances.id, approvalNodes.instanceId))
     .innerJoin(approvalVersions, eq(approvalVersions.id, approvalInstances.versionId))
     .where(
       and(
-        eq(approvalAssignments.userId, access.userId),
-        eq(approvalNodes.instanceId, approvalInstances.id),
+        access.canVote ? eq(approvalAssignments.userId, access.userId) : sql`false`,
+        instanceId ? eq(approvalInstances.id, instanceId) : undefined,
         effective,
         pendingOnly
           ? and(
@@ -301,24 +302,30 @@ function activeAssignment(
             )
           : undefined,
       ),
-    )})`
+    )
 }
 
-function handledBy(userId: string) {
-  return sql`exists (
-    select 1 from ${approvalVotes}
-    inner join ${approvalNodes} on ${approvalNodes.id} = ${approvalVotes.nodeId}
-    where ${approvalNodes.instanceId} = ${approvalInstances.id}
-      and ${approvalVotes.userId} = ${userId}::uuid
-  )`
+function handledInstances(d: DrizzleDb, userId: string, instanceId?: string) {
+  return d
+    .select({ id: approvalNodes.instanceId })
+    .from(approvalVotes)
+    .innerJoin(approvalNodes, eq(approvalNodes.id, approvalVotes.nodeId))
+    .where(
+      and(
+        eq(approvalVotes.userId, userId),
+        instanceId ? eq(approvalNodes.instanceId, instanceId) : undefined,
+      ),
+    )
 }
 
-function visibleInstance(d: DrizzleDb, access: ApprovalAccess, now: Temporal.Instant) {
-  return or(
-    eq(approvalInstances.applicantId, access.userId),
-    handledBy(access.userId),
-    activeAssignment(d, access, now, false),
-  )
+// 先按用户取候选 ID。同一实例可命中多个身份和多个历史节点，合并后再计数、分页。
+function visibleInstances(d: DrizzleDb, access: ApprovalAccess, now: Temporal.Instant) {
+  return d
+    .select({ id: approvalInstances.id })
+    .from(approvalInstances)
+    .where(eq(approvalInstances.applicantId, access.userId))
+    .union(handledInstances(d, access.userId))
+    .union(assignedInstances(d, access, now, false))
 }
 
 export const list = Effect.fn('approvals.list')(function* (
@@ -333,12 +340,12 @@ export const list = Effect.fn('approvals.list')(function* (
   const where = (d: DrizzleDb) =>
     and(
       input.view === 'pending'
-        ? activeAssignment(d, access, now, true)
+        ? inArray(approvalInstances.id, assignedInstances(d, access, now, true))
         : input.view === 'started'
           ? eq(approvalInstances.applicantId, access.userId)
           : input.view === 'handled'
-            ? handledBy(access.userId)
-            : visibleInstance(d, access, now),
+            ? inArray(approvalInstances.id, handledInstances(d, access.userId))
+            : inArray(approvalInstances.id, visibleInstances(d, access, now)),
       input.status ? eq(approvalInstances.status, input.status) : undefined,
       keywordFilter(input.keyword, [
         approvalInstances.definitionName,
@@ -348,7 +355,7 @@ export const list = Effect.fn('approvals.list')(function* (
     )
   const entries = yield* db.use((d) =>
     d
-      .select({ row: approvalInstances, totalCount: windowTotalCountSql() })
+      .select({ row: instanceSummary, totalCount: windowTotalCountSql() })
       .from(approvalInstances)
       .where(where(d))
       .orderBy(desc(approvalInstances.createdAt), desc(approvalInstances.id))
@@ -371,8 +378,8 @@ export const pendingCount = Effect.fn('approvals.pendingCount')(function* () {
   const [row] = yield* db.use((d) =>
     d
       .select({ total: count() })
-      .from(approvalInstances)
-      .where(activeAssignment(d, access, now, true)),
+      // 每个实例只有一个当前节点，(node_id, user_id) 主键保证只计一次。
+      .from(assignedInstances(d, access, now, true).as('pending')),
   )
   return row!.total
 })
@@ -400,7 +407,9 @@ export const detail = Effect.fn('approvals.detail')(
           row: approvalInstances,
           graph: approvalVersions.graph,
           activeDefinitionId: approvalActiveDefinitions.definitionId,
-          canVote: activeAssignment(d, access, now, true).mapWith(Boolean),
+          canVote: sql<boolean>`exists (${assignedInstances(d, access, now, true, id)})`.mapWith(
+            Boolean,
+          ),
         })
         .from(approvalInstances)
         .innerJoin(approvalVersions, eq(approvalInstances.versionId, approvalVersions.id))
@@ -408,7 +417,16 @@ export const detail = Effect.fn('approvals.detail')(
           approvalActiveDefinitions,
           eq(approvalActiveDefinitions.businessType, approvalInstances.businessType),
         )
-        .where(and(eq(approvalInstances.id, id), visibleInstance(d, access, now)))
+        .where(
+          and(
+            eq(approvalInstances.id, id),
+            or(
+              eq(approvalInstances.applicantId, access.userId),
+              inArray(approvalInstances.id, handledInstances(d, access.userId, id)),
+              inArray(approvalInstances.id, assignedInstances(d, access, now, false, id)),
+            ),
+          ),
+        )
         .for('share', { of: approvalInstances })
     })
     if (!record) {
@@ -444,6 +462,8 @@ export const detail = Effect.fn('approvals.detail')(
         .where(eq(approvalEvents.instanceId, id))
         .orderBy(asc(approvalEvents.createdAt), asc(approvalEvents.id)),
     )
+    const assignmentsByNode = Map.groupBy(assignments, (assignment) => assignment.nodeId)
+    const votesByNode = Map.groupBy(votes, (vote) => vote.nodeId)
     const isApplicant = row.applicantId === access.userId
     const currentNode = nodes.find((node) => node.id === row.currentNodeId)
     const applicantCanAct =
@@ -463,17 +483,13 @@ export const detail = Effect.fn('approvals.detail')(
         status: node.status,
         deadlineAt: node.deadlineAt.toString(),
         createdAt: node.createdAt.toString(),
-        assignees: assignments
-          .filter((assignment) => assignment.nodeId === node.id)
-          .map(({ userId }) => userId),
-        votes: votes
-          .filter((vote) => vote.nodeId === node.id)
-          .map(({ userId, decision, reason, createdAt }) => ({
-            userId,
-            decision,
-            reason,
-            createdAt: createdAt.toString(),
-          })),
+        assignees: (assignmentsByNode.get(node.id) ?? []).map(({ userId }) => userId),
+        votes: (votesByNode.get(node.id) ?? []).map(({ userId, decision, reason, createdAt }) => ({
+          userId,
+          decision,
+          reason,
+          createdAt: createdAt.toString(),
+        })),
       })),
       events: events.map(mapEvent),
       canVote: record.canVote,

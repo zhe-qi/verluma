@@ -37,7 +37,7 @@ import { useAiListSearch } from '@/config/ai.gen'
 import { approvalPermissionMessages } from '@/config/approvals.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
@@ -143,7 +143,7 @@ export function RolesPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/roles', (keyword) => changeKeyword(keyword ?? ''), { keyword })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingRole, setEditingRole] = useState<Role | null>(null)

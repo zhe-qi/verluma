@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, lt, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getColumns, gte, inArray, lt, type SQL } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
@@ -9,6 +9,12 @@ import { type ListAuditLogsInput, type ListLoginLogsInput } from '@verluma/contr
 import { auditLogs, loginLogs, params } from '@verluma/db/schema'
 
 type RetentionPredicate = (db: DrizzleDb) => SQL | undefined
+
+const {
+  beforeSnapshot: _before,
+  afterSnapshot: _after,
+  ...auditSummaryColumns
+} = getColumns(auditLogs)
 
 const AUDIT_LOG_SORT_COLUMNS = {
   action: auditLogs.action,
@@ -50,7 +56,7 @@ export const listAuditLogsRepo = Effect.fnUntraced(function* (
   const entries = yield* db.use((d) =>
     d
       .select({
-        row: auditLogs,
+        row: auditSummaryColumns,
         // 全站按时间翻页时可分别走计数索引和时间索引，避免窗口函数先缓存全部日志快照。
         totalCount:
           whereClause === undefined && orderCol === auditLogs.createdAt
@@ -104,10 +110,10 @@ export const listLoginLogsRepo = Effect.fnUntraced(function* (
     d
       .select({
         row: loginLogs,
-        // 存在筛选或数据范围时只求值一次谓词，保留同一快照中的精确总数。
+        // 时间索引可提前结束取页，独立计数避免窗口缓存全部日志。模糊搜索保留一次谓词求值。
         totalCount:
-          whereClause === undefined && orderCol === loginLogs.createdAt
-            ? d.$count(loginLogs)
+          orderCol === loginLogs.createdAt && !input.keyword
+            ? d.$count(loginLogs, whereClause)
             : windowTotalCountSql(),
       })
       .from(loginLogs)

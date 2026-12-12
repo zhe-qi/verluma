@@ -17,7 +17,7 @@ interface TabItem {
   readonly routeId: string
   readonly pinned: boolean
   readonly refreshVersion: number
-  readonly restored?: boolean
+  readonly pendingActivation?: boolean
   readonly activeOnly?: boolean
 }
 
@@ -53,6 +53,7 @@ const HOME_TAB: TabItem = {
   title: m.nav_overview(),
   routeId: '/_authenticated/',
   pinned: true,
+  pendingActivation: true,
   refreshVersion: 0,
 }
 
@@ -115,7 +116,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
         routeId,
         pinned,
         refreshVersion: 0,
-        restored: true,
+        pendingActivation: true,
         activeOnly: Boolean(approvalTab),
       })
     }
@@ -129,7 +130,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
       const existing = state.tabs.find((item) => item.key === input.key)
       if (existing) {
         if (
-          !existing.restored &&
+          !existing.pendingActivation &&
           existing.href === input.href &&
           existing.routeId === input.routeId &&
           state.activeKey === input.key
@@ -145,7 +146,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
                   href: input.href,
                   title: input.title,
                   routeId: input.routeId,
-                  restored: false,
+                  pendingActivation: false,
                   activeOnly: input.activeOnly,
                 }
               : item,

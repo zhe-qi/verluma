@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { constants, copyFileSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import {
-  appendFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -47,6 +46,9 @@ function sourceFiles() {
       file === 'vite.config.ts' ||
       file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
+      /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
+        file,
+      ) ||
       file === 'docs/third-party-notices.md' ||
       file === 'apps/api/src/features/approvals/README.md' ||
       file === 'apps/admin/src/features/_approval-flow/README.md' ||
@@ -161,7 +163,20 @@ const create = Effect.gen(function* () {
     }
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
     await Promise.all(
-      ['package.json', 'README.md', 'README.en.md'].map(async (path) => {
+      [
+        'package.json',
+        'pnpm-workspace.yaml',
+        'AGENTS.md',
+        'apps/api/package.json',
+        'apps/admin/package.json',
+        'README.md',
+        'README.en.md',
+        'docs/ai-workflow.md',
+        'docs/testing.md',
+        'llms.txt',
+        '.agents/skills/admin-crud-page/SKILL.md',
+        '.agents/skills/new-vertical-slice/SKILL.md',
+      ].map(async (path) => {
         const file = join(stage, path)
         await writeFile(file, projectTemplateFile(path, await readFile(file), selected))
       }),
@@ -173,6 +188,10 @@ const create = Effect.gen(function* () {
     )
     // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
     const run = (...args: string[]) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
+    // 删除可选直接依赖后仅离线收敛锁文件，正式安装仍要求冻结。
+    if (!selected.has('ai') || !selected.has('approvals')) {
+      run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')
+    }
     run('install', '--frozen-lockfile')
     run('gen')
     run('--filter', '@verluma/authz', 'authz:sync')
@@ -187,9 +206,13 @@ const create = Effect.gen(function* () {
       await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8'),
       guardExemptTables(selected),
     )
-    await appendFile(
-      join(migrations, initial, 'migration.sql'),
-      '\n--> statement-breakpoint\n' + guards,
+    const initialSql = join(migrations, initial, 'migration.sql')
+    // 用户搜索索引在初始建表脚本中，扩展必须先于索引安装。
+    await writeFile(
+      initialSql,
+      ['CREATE EXTENSION IF NOT EXISTS pg_trgm;', await readFile(initialSql, 'utf8'), guards].join(
+        '\n--> statement-breakpoint\n',
+      ),
     )
     run('--filter', '@verluma/admin', 'routes:generate')
     // pnpm 的本地 bin 与缓存记录了暂存路径，只交付可独立安装的源码。

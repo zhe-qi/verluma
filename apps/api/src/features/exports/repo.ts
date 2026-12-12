@@ -1,8 +1,8 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
-import { DbService } from '#infra/db.layer'
+import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
@@ -339,17 +339,42 @@ function fullUserVersionProjection() {
   )::text, 'UTF8')), 'hex')`
 }
 
-export const listFullUserExportVersionsRepo = Effect.fnUntraced(function* () {
-  const db = yield* DbService
-  const rows = yield* db.use((d) =>
+// 先按 CSV 的稳定顺序截到上限加一，再拼接逐行十六进制摘要。空集对应空串。
+function userExportSnapshot(d: DrizzleDb, where: SQL | undefined) {
+  const selected = d.$with('selected').as(
     d
-      .select({ version: fullUserVersionProjection() })
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        username: users.username,
+        status: users.status,
+        createdAt: users.createdAt,
+        digest: fullUserVersionProjection().as('digest'),
+      })
       .from(users)
-      .where(usersListWhere({}, { kind: 'ALL' }))
+      .where(where)
       .orderBy(desc(users.createdAt), asc(users.id))
       .limit(EXPORT_DATASET_LIMIT + 1),
   )
-  return rows.map(({ version }) => version)
+  const summary = d
+    .select({
+      rowCount: count().as('row_count'),
+      businessVersion: sql<string>`'users-csv-v1:' || encode(sha256(convert_to(coalesce(
+      string_agg(${selected.digest}, '' order by ${selected.createdAt} desc, ${selected.id} asc), ''
+    ), 'UTF8')), 'hex')`.as('business_version'),
+    })
+    .from(selected)
+  return { selected, summary }
+}
+
+export const getFullUserExportSnapshotRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  const [snapshot] = yield* db.use((d) => {
+    const { selected, summary } = userExportSnapshot(d, usersListWhere({}, { kind: 'ALL' }))
+    return d.with(selected).select().from(summary.as('summary'))
+  })
+  return snapshot!
 })
 
 const loadUsersExportDataset = Effect.fnUntraced(function* (
@@ -358,7 +383,38 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
   withVersions: boolean,
 ) {
   const db = yield* DbService
-  // 版本指纹和实际导出行必须使用同一语句快照。
+  const where = usersListWhere(filter, scope)
+  if (withVersions) {
+    // 摘要和 CSV 来自同一条语句的同一批数据。空集也保留摘要，仅首行携带它。
+    const entries = yield* db.use((d) => {
+      const { selected, summary } = userExportSnapshot(d, where)
+      const metadata = summary.as('metadata')
+      return d
+        .with(selected)
+        .select({
+          row: {
+            name: selected.name,
+            email: selected.email,
+            username: selected.username,
+            status: selected.status,
+            createdAt: selected.createdAt,
+          },
+          businessVersion: sql<
+            string | null
+          >`case when row_number() over (order by ${selected.createdAt} desc, ${selected.id} asc) = 1 then ${metadata.businessVersion} end`,
+        })
+        .from(metadata)
+        .leftJoin(selected, sql`true`)
+        .orderBy(desc(selected.createdAt), asc(selected.id))
+    })
+    return {
+      kind: 'users' as const,
+      rows: entries.flatMap(({ row }) =>
+        row ? [{ ...row, createdAt: dateToInstant(row.createdAt) }] : [],
+      ),
+      businessVersion: entries[0]!.businessVersion,
+    }
+  }
   const rows = yield* db.use((d) =>
     d
       .select({
@@ -367,20 +423,16 @@ const loadUsersExportDataset = Effect.fnUntraced(function* (
         username: users.username,
         status: users.status,
         createdAt: users.createdAt,
-        version: withVersions ? fullUserVersionProjection() : sql<null>`null`,
       })
       .from(users)
-      .where(usersListWhere(filter, scope))
+      .where(where)
       .orderBy(desc(users.createdAt), asc(users.id))
       .limit(EXPORT_DATASET_LIMIT + 1),
   )
   return {
     kind: 'users' as const,
-    rows: rows.map(({ version: _version, ...row }) => ({
-      ...row,
-      createdAt: dateToInstant(row.createdAt),
-    })),
-    versions: rows.flatMap(({ version }) => (version === null ? [] : [version])),
+    rows: rows.map((row) => ({ ...row, createdAt: dateToInstant(row.createdAt) })),
+    businessVersion: null,
   }
 })
 
@@ -532,45 +584,21 @@ export const failStuckRunningExportJobsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
-  const stuckRows = yield* db.use((d) =>
-    d
-      .select({ id: exportJobs.id, updatedAt: exportJobs.updatedAt })
-      .from(exportJobs)
-      .where(
-        and(
-          // 该巡检专门清理超时卡死在 running 的任务；显式锁定 running，避免未来状态机若允许 pending -> failed 时误杀应被重派发的滞留 pending 任务
-          eq(exportJobs.status, 'running'),
-          lt(exportJobs.updatedAt, stuckBefore),
-        ),
-      )
-      .orderBy(asc(exportJobs.updatedAt))
-      .limit(limit),
-  )
-  if (stuckRows.length === 0) {
-    return []
-  }
-  return yield* db.use((d) =>
-    d
-      .update(exportJobs)
-      .set({
-        status: 'failed',
-        errorMessage: errorMessage.slice(0, 1_000),
-        completedAt: now,
-        updatedAt: nextExportUpdatedAt(now),
-      })
-      .where(
-        and(
-          or(
-            ...stuckRows.map((row) =>
-              and(eq(exportJobs.id, row.id), eq(exportJobs.updatedAt, row.updatedAt)),
-            ),
-          ),
-          eq(exportJobs.status, 'running'),
-          lt(exportJobs.updatedAt, stuckBefore),
-        ),
-      )
-      .returning({ id: exportJobs.id }),
-  )
+  const [result] = yield* db.executeRows<{ total: number }>(sql`
+    with candidates as (
+      select id, updated_at from ${exportJobs}
+      where status = 'running' and updated_at < ${stuckBefore.toString()}::timestamptz
+      order by updated_at, id limit ${limit} for update skip locked
+    ), failed as (
+      update ${exportJobs} set status = 'failed', error_message = ${errorMessage.slice(0, 1_000)},
+        completed_at = ${now.toString()}::timestamptz, updated_at = ${nextExportUpdatedAt(now)}
+      from candidates c where ${exportJobs.id} = c.id and ${exportJobs.updatedAt} = c.updated_at
+        and ${exportJobs.status} = 'running' and ${exportJobs.updatedAt} < ${stuckBefore.toString()}::timestamptz
+      returning 1
+    )
+    select count(*)::int as total from failed
+  `)
+  return result!.total
 })
 
 export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds: string[]) {

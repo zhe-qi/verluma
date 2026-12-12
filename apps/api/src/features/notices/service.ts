@@ -20,7 +20,7 @@ import {
   type UpdateNoticeInput,
 } from '@verluma/contract'
 
-import { normalizeNoticeTargetIds, toNotice } from './logic.ts'
+import { normalizeNoticeTargetIds, toNotice, toNoticeSummary } from './logic.ts'
 import {
   createNoticeRepo,
   findActiveDepartmentsByIdsRepo,
@@ -111,7 +111,7 @@ const schedulePublishBroadcast = Effect.fnUntraced(function* (db: DbServiceShape
 export const listNotices = Effect.fn('notices.list')(function* (input: ListNoticesInput) {
   const { rows, total } = yield* listNoticesRepo(input)
   return buildOffsetPage({
-    items: rows.map(toNotice),
+    items: rows.map(toNoticeSummary),
     total,
     page: input.page,
     pageSize: input.pageSize,

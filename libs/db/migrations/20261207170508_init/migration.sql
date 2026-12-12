@@ -597,6 +597,7 @@ CREATE INDEX "ai_messages_trace_id_idx" ON "ai_messages" ("trace_id");--> statem
 CREATE INDEX "ai_messages_dept_created_idx" ON "ai_messages" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_tool_exec_audit_logs_audit_id_idx" ON "ai_tool_execution_audit_logs" ("audit_log_id");--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_pending_idx" ON "ai_tool_executions" ("actor_id","approval_status","expires_at") WHERE "approval_status" = 'pending';--> statement-breakpoint
+CREATE INDEX "ai_tool_executions_created_idx" ON "ai_tool_executions" ("created_at","id");--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_actor_created_idx" ON "ai_tool_executions" ("actor_id","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_approved_by_idx" ON "ai_tool_executions" ("approved_by") WHERE "approved_by" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_dept_created_idx" ON "ai_tool_executions" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
@@ -631,6 +632,8 @@ CREATE UNIQUE INDEX "two_factor_user_id_uq" ON "two_factor" ("user_id");--> stat
 CREATE INDEX "user_roles_role_id_idx" ON "user_roles" ("role_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_email_uq" ON "user" ("email");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_username_uq" ON "user" ("username");--> statement-breakpoint
+CREATE INDEX "user_live_created_idx" ON "user" ("created_at" DESC,"id") WHERE "deleted_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "user_live_super_admin_idx" ON "user" ("id") WHERE "is_super_admin" AND "deleted_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
@@ -650,6 +653,7 @@ CREATE INDEX "export_jobs_owner_id_idx" ON "export_jobs" ("owner_id");--> statem
 CREATE INDEX "export_jobs_department_id_idx" ON "export_jobs" ("department_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_resource_id_idx" ON "export_jobs" ("resource_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_status_created_idx" ON "export_jobs" ("status","created_at");--> statement-breakpoint
+CREATE INDEX "export_jobs_completed_idx" ON "export_jobs" ("completed_at","id") WHERE "status" IN ('succeeded', 'failed');--> statement-breakpoint
 CREATE INDEX "export_jobs_active_updated_idx" ON "export_jobs" ("status","updated_at") WHERE "status" IN ('pending', 'running');--> statement-breakpoint
 CREATE UNIQUE INDEX "idempotency_keys_scope_key_uq" ON "idempotency_keys" ("scope","key");--> statement-breakpoint
 CREATE INDEX "idempotency_keys_expires_at_idx" ON "idempotency_keys" ("expires_at");--> statement-breakpoint
@@ -659,6 +663,7 @@ CREATE INDEX "import_jobs_source_resource_id_idx" ON "import_jobs" ("source_reso
 CREATE INDEX "import_jobs_source_object_key_idx" ON "import_jobs" ("source_object_key");--> statement-breakpoint
 CREATE INDEX "import_jobs_error_resource_id_idx" ON "import_jobs" ("error_resource_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_status_created_idx" ON "import_jobs" ("status","created_at");--> statement-breakpoint
+CREATE INDEX "import_jobs_completed_idx" ON "import_jobs" ("completed_at","id") WHERE "status" IN ('succeeded', 'partial_failed', 'failed');--> statement-breakpoint
 CREATE INDEX "import_jobs_active_updated_idx" ON "import_jobs" ("status","updated_at") WHERE "status" IN ('pending', 'running');--> statement-breakpoint
 CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statement-breakpoint
 CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
@@ -684,6 +689,7 @@ CREATE INDEX "rls_opt_in_records_tenant_id_idx" ON "rls_opt_in_records" ("tenant
 CREATE UNIQUE INDEX "roles_code_active_uq" ON "roles" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "roles_status_idx" ON "roles" ("status");--> statement-breakpoint
 CREATE UNIQUE INDEX "webhook_events_dedup_uq" ON "webhook_events" ("provider","merchant_account","event_id");--> statement-breakpoint
+CREATE INDEX "webhook_events_received_idx" ON "webhook_events" ("received_at","id");--> statement-breakpoint
 CREATE INDEX "webhook_events_reconcile_idx" ON "webhook_events" ("status","received_at");--> statement-breakpoint
 ALTER TABLE "ai_conversations" ADD CONSTRAINT "ai_conversations_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "ai_messages" ADD CONSTRAINT "ai_messages_conversation_id_ai_conversations_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "ai_conversations"("id") ON DELETE CASCADE;--> statement-breakpoint

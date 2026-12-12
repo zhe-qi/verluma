@@ -132,7 +132,7 @@ describe('notifications 纯函数核心（property-based）', () => {
         const item = toInboxNoticeItem(row)
         expect(item.id).toBe(row.id)
         expect(item.title).toBe(row.title)
-        expect(item.content).toBe(row.content)
+        expect(item).not.toHaveProperty('content')
         expect(item.noticeType).toBe(row.noticeType)
         expect(item.isPinned).toBe(row.isPinned)
         expect(item.publisherName).toBe(row.publisherName)

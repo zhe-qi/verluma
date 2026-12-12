@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
-import { allowedOrgMetrics } from '#features/dashboard/logic'
+import { allowedOrgMetrics } from '#features/dashboard/ai.logic'
 import { createAiCapabilityRegistry, projectModelFields } from '#shared/ai-capabilities'
 import {
   adminContract,

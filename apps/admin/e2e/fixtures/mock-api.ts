@@ -454,8 +454,6 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
         traceId: 'trace-audit-001',
         ipAddress: '127.0.0.1',
         userAgent: 'Playwright',
-        beforeSnapshot: { status: 'disabled' },
-        afterSnapshot: { status: 'active' },
         createdAt: '2026-11-25T00:00:00Z',
       }
       if (path === 'auditLogs/getById') {
@@ -464,7 +462,11 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
           await fail(403, 'FORBIDDEN', '无权查看该业务审计日志')
           return
         }
-        await ok(auditLog)
+        await ok({
+          ...auditLog,
+          beforeSnapshot: { status: 'disabled' },
+          afterSnapshot: { status: 'active' },
+        })
         return
       }
       await ok({

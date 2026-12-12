@@ -20,7 +20,7 @@ import { resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { ListRolesInputSchema } from '@verluma/contract'
 
-import { semanticRolesRepo } from './repo.ts'
+import { semanticRolesRepo } from './ai.repo.ts'
 import { getRoleById, listRoles } from './service.ts'
 
 export function createAiCapabilities(): AiCapabilityContribution {

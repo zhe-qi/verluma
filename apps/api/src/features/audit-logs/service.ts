@@ -21,7 +21,7 @@ import {
   type ListLoginLogsInput,
 } from '@verluma/contract'
 
-import { parseRetentionDays, toAuditLog, toLoginLog } from './logic.ts'
+import { parseRetentionDays, toAuditLog, toAuditLogSummary, toLoginLog } from './logic.ts'
 import {
   deleteAuditLogsByIdsRepo,
   deleteExpiredAuditLogsBatchRepo,
@@ -45,7 +45,7 @@ export const listAuditLogs = Effect.fn('auditLogs.list')(function* (input: ListA
   const actor = yield* CurrentActor
   const { rows, total } = yield* listAuditLogsRepo(input, resolveDataScope(actor))
   return buildOffsetPage({
-    items: rows.map(toAuditLog),
+    items: rows.map(toAuditLogSummary),
     total,
     page: input.page,
     pageSize: input.pageSize,

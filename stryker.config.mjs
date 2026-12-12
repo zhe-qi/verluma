@@ -27,7 +27,7 @@ const config = {
   timeoutMS: 30_000,
   concurrency: 2,
   mutate: [
-    'apps/api/src/features/**/logic.ts',
+    'apps/api/src/features/**/{logic,ai.logic}.ts',
     'apps/api/src/shared/scope-plan.ts',
     'libs/contract/src/core/**/*.ts',
     '!libs/contract/src/core/**/*.test.ts',

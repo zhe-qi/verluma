@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { assert, it } from '@effect/vitest'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Duration, Effect, Layer } from 'effect'
-import { afterAll, beforeAll, beforeEach, describe, expect } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, vi } from 'vitest'
 
 import { type DbService } from '#infra/db.layer'
 import { type RedisService } from '#infra/redis.layer'
@@ -35,7 +35,7 @@ import { moduleManifest as noticesModule } from '../notices/module.ts'
 import { listMyVisibleNotices } from '../notifications/service.ts'
 import { moduleManifest as opsModule } from '../ops/module.ts'
 import { resolveDashboardWindow } from './logic.ts'
-import { getActiveUserCountsRepo } from './repo.ts'
+import { getActiveUserCountsRepo, getLoginClientDistributionRepo } from './repo.ts'
 import { getDashboardAuditStats, getDashboardOpsStats, getDashboardOverview } from './service.ts'
 
 const { noticeReach } = noticesModule.contributes.dashboardMetrics
@@ -327,7 +327,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         eventType: 'login_success',
         status: 'success',
         // 同时含 okhttp 与 Mozilla，必须按优先级命中 open_api
-        userAgent: 'Mozilla/5.0 okhttp/4.12.0',
+        userAgent: 'Mozilla/5.0 Android OkHttp/4.12.0',
         traceId: randomUUID(),
         createdAt: instantAt(bucket0Mid),
       },
@@ -360,6 +360,23 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         createdAt: instantAt(bucket12Mid),
       },
     ])
+
+    {
+      using query = vi.spyOn(harness.pg, 'query')
+      const channels = await Effect.runPromise(
+        asActor(
+          getLoginClientDistributionRepo(
+            { kind: 'SELF', ownerId: USER_A },
+            resolveDashboardWindow(NOW_MS, '90d'),
+          ),
+        ),
+      )
+      assert.sameDeepMembers(channels, [
+        { channel: 'open_api', count: 1 },
+        { channel: 'other', count: 1 },
+      ])
+      assert.lengthOf(query.mock.calls, 1)
+    }
 
     // 异步任务：覆盖 Webhook / 导出 / 导入的成功、失败与进行中（pending/received 不计入分母）
     await pgDb.insert(webhookEvents).values([
@@ -508,7 +525,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
             id: departmentNotice,
             title: '部门公告',
             targetScope: 'departments',
-            targetDepartmentIds: [DEPT_A],
+            targetDepartmentIds: [DEPT_A, DEPT_A],
           },
           {
             ...base,
@@ -527,11 +544,13 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           { noticeId: roleNotice, userId: USER_C },
         ])
       })
+      using query = vi.spyOn(harness.pg, 'query')
       assert.deepEqual(yield* asActor(noticeReach()), {
         publishedCount: 2,
         expectedReads: 2,
         actualReads: 2,
       })
+      assert.lengthOf(query.mock.calls, 1)
       yield* Effect.promise(() =>
         db.insert(noticeReads).values({ noticeId: departmentNotice, userId: USER_B }),
       )

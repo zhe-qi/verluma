@@ -3,6 +3,7 @@ import { match } from 'ts-pattern'
 import { createRowMapper, type WithInstant } from '#shared/row-types'
 import {
   NoticeSchema,
+  NoticeSummarySchema,
   type Notice,
   type NoticeStatus,
   type NoticeTargetScope,
@@ -20,6 +21,13 @@ export const NOTICE_TRANSITIONS: Record<NoticeStatus, readonly NoticeStatus[]> =
 
 /** 公告读模型行：契约 DTO 的时间字段替换为 `Temporal.Instant`，由其派生避免逐字段手抄漂移。 */
 export type NoticeRow = WithInstant<Notice, 'createdAt' | 'updatedAt' | 'publishedAt' | 'revokedAt'>
+
+export const toNoticeSummary = createRowMapper(NoticeSummarySchema, [
+  'createdAt',
+  'updatedAt',
+  'publishedAt',
+  'revokedAt',
+])
 
 const mapNoticeBase = createRowMapper(NoticeSchema.omit({ publisherName: true, readCount: true }), [
   'createdAt',

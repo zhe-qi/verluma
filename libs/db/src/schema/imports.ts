@@ -64,6 +64,9 @@ export const importJobs = pgTable(
     index('import_jobs_source_object_key_idx').on(table.sourceObjectKey),
     index('import_jobs_error_resource_id_idx').on(table.errorResourceId),
     index('import_jobs_status_created_idx').on(table.status, table.createdAt),
+    index('import_jobs_completed_idx')
+      .on(table.completedAt, table.id)
+      .where(sql`${table.status} IN ('succeeded', 'partial_failed', 'failed')`),
     index('import_jobs_active_updated_idx')
       .on(table.status, table.updatedAt)
       .where(sql`${table.status} IN ('pending', 'running')`),

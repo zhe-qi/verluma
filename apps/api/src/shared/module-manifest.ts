@@ -28,7 +28,13 @@ import {
   type ResourcePurpose,
 } from '@verluma/contract/enums'
 
+import type { buildModuleLayers } from '../composition/modules.gen.ts'
 import type { ModuleHttpPlugin } from '../http/app.ts'
+
+export type AppRouterServices =
+  | CoreRouterServices
+  | ModuleRegistry
+  | Layer.Success<ReturnType<typeof buildModuleLayers>>
 
 export type CoreRouterServices =
   | DbService
@@ -71,6 +77,8 @@ export interface ScopeStrategy {
     userDepartmentId: SQL<string | null>
     userDepartment: SQL<{ id: string; code: string; name: string } | null>
   }
+  /** 返回指定 uuid[] 对应的单列用户 ID 集合，供范围过滤与受众关联复用。 */
+  readonly departmentMembers: (departmentIds: SQL) => SQL
   readonly filterUsers: (include: string | undefined, exclude: string | undefined) => SQL
   readonly countMembers: (
     scope: DataScopePlan,

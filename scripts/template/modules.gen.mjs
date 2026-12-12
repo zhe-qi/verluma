@@ -3,10 +3,13 @@
 export const moduleDeliverables = {
   ai: {
     files: [
+      '.agents/skills/extend-ai-capability/SKILL.md',
       'apps/api/src/features/ai/**',
       'libs/contract/src/domains/ai/**',
       'libs/db/src/schema/ai*.ts',
-      'apps/api/src/features/*/ai.ts',
+      'apps/api/src/features/**/ai.ts',
+      'apps/api/src/features/**/ai.{logic,repo,service}.ts',
+      'apps/admin/src/components/ui/{bubble,input-group,item,message-scroller,message,trace,dropdown-menu-radio}.tsx',
       'apps/api/src/http/ai-*.ts',
       'apps/api/src/http/plugins/ai.plugin*.ts',
       'apps/api/src/shared/ai-*.ts',
@@ -77,6 +80,7 @@ export const moduleDeliverables = {
       'libs/contract/src/domains/ops/**',
       'libs/db/src/schema/ops*.ts',
       'apps/admin/src/config/ops.installed.ts',
+      'apps/admin/src/components/ui/card-sections.tsx',
       'apps/admin/src/features/system/ops-monitor/**',
       'apps/admin/src/features/system/webhooks/**',
       'apps/admin/src/routes/_authenticated/system/ops-monitor.tsx',

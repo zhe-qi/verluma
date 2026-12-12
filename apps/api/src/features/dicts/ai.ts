@@ -21,10 +21,9 @@ import {
   UuidSchema,
 } from '@verluma/contract'
 
+import { canCreateDictItemForAiProposal, getDictItemForAiProposal } from './ai.service.ts'
 import {
-  canCreateDictItemForAiProposal,
   createDictItem,
-  getDictItemForAiProposal,
   getDictTypeById,
   listDictItems,
   listDictTypes,

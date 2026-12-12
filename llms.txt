@@ -2,13 +2,19 @@
 
 > AI-native Node 26 + Effect v4 + oRPC + AWS Cedar + Base UI fullstack TypeScript monorepo template.
 
+## Start here
+
+- List installed features with `pnpm context` or inspect one with `pnpm context users --json`.
+- Preview checks with `pnpm verify --changed --plan --json`, then run `pnpm verify --changed`. Pass explicit paths in a project without Git.
+- Run `pnpm agent:check` for developer assets and `pnpm agent:eval --json` for coding tasks.
+
 ## Architecture & Docs
 - [AGENTS.md](./AGENTS.md): Root architectural rules, Effect v4 API signatures, FCIS boundaries, and reuse index.
 - [apps/admin/AGENTS.md](./apps/admin/AGENTS.md): Admin frontend conventions (Base UI, oRPC, `<Can />`, `applyServerError`, OKLCH shells).
 - [Scalar API reference](http://localhost:3000/doc): Non-production reference for admin RPC and public-facing REST, with admin permissions and request and response schemas.
 - [docs/security.md](./docs/security.md): HTTP/auth/CSRF/DBSC/DB/migration and supply-chain invariants.
 - [docs/testing.md](./docs/testing.md): `fast-check` property tests + incremental Stryker mutation for `logic.ts` and contract core.
-- [docs/ai-workflow.md](./docs/ai-workflow.md): `pnpm slice` scaffolding, `pnpm logs` runtime checks, `pnpm ai:eval`, and query-cost checks.
+- [docs/ai-workflow.md](./docs/ai-workflow.md): `pnpm slice` scaffolding, `pnpm logs` runtime checks, and query-cost checks.
 - [docs/versions.md](./docs/versions.md): Dependency API quirks, pre-release pins, and 0.x single-file isolation boundaries.
 - [docs/glossary.md](./docs/glossary.md): Domain glossary and naming conventions mapped to source-of-truth files.
 

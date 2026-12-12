@@ -341,6 +341,9 @@ const models = [
   maxOutputTokens: 256,
 }))
 
+// 全量页用标量计数，受限页用窗口计数。两个分支都要覆盖故障注入和回放计数。
+const userPageSql = /count\(\*\).*from "user".*order by.*limit/is
+
 describe('AI 流式 HTTP 与管理端可见性', () => {
   let harness: PgliteTestHarness | undefined
   let dbRuntime: ManagedRuntime.ManagedRuntime<DbService, unknown>
@@ -1371,9 +1374,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       {},
       {
         beforeQuery: (query) =>
-          query.includes('from "user"') && query.includes('count(*) over()')
-            ? Effect.die(new Error(marker))
-            : Effect.void,
+          userPageSql.test(query) ? Effect.die(new Error(marker)) : Effect.void,
       },
     )
     try {
@@ -1856,7 +1857,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     let entered = false
     let reads = 0
     const countListQuery = (query: string) => {
-      if (query.includes('from "user"') && query.includes('count(*) over()')) {
+      if (userPageSql.test(query)) {
         reads++
       }
     }

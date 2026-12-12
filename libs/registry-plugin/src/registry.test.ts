@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { runCli } from './cli.ts'
 import {
+  readDomainIndex,
   RegistryValidationError,
   syncRegistries,
   templateOutputPaths,
@@ -158,26 +159,67 @@ describe('注册表同步', () => {
     )
   })
 
-  it('生成空作用域、空任务集合和空 AI 能力集合', async () => {
+  it('生成空作用域、空任务集合，未安装 AI 时不生成其注册表', async () => {
     await addSlice('audit-logs', ['admin'])
 
     await syncRegistries({ rootDir })
 
-    const [domains, routers, tasks, aiCapabilities] = await Promise.all([
+    const [domains, routers, tasks] = await Promise.all([
       read(domainsOutput),
       read(routersOutput),
       read(tasksOutput),
-      read(aiCapabilitiesOutput),
     ])
     expect(domains).toContain('export const clientContract = {}')
     expect(routers).toContain('client: clientImpl.router({})')
     expect(routers).toContain('public: publicImpl.router({})')
     expect(tasks).toContain('return [] as const')
     expect(tasks).not.toContain('import ')
-    expect(aiCapabilities).toContain(
-      'export function createFeatureAiCapabilities() {\n  return [] as const\n}',
-    )
-    expect(aiCapabilities).not.toContain('import ')
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('领域索引保留分组路径，忽略缺少依赖的模块，不执行模块源码', async () => {
+    await Promise.all([
+      addSlice('sales/order-note', ['admin'], ['router.ts', 'logic.test.ts']),
+      addFile(
+        domainsPath + '/sales/order-note/permissions.ts',
+        "export const permissions = {'order-note:read': {}}",
+      ),
+      addFile('apps/admin/src/features/sales/order-note/index.tsx'),
+      addFile('apps/admin/src/features/sales/others/index.tsx'),
+      addFile('apps/admin/src/routes/_authenticated/sales/order-note.tsx'),
+      addSlice('documents', ['admin']),
+      addFile(
+        featuresPath + '/documents/module.ts',
+        "throw new Error('禁止执行'); export const moduleManifest = { id: 'documents', deps: ['missing'] }",
+      ),
+    ])
+    expect(await readDomainIndex(rootDir)).toMatchObject([
+      {
+        key: 'orderNote',
+        domain: 'sales/order-note',
+        frontend: ['apps/admin/src/features/sales/order-note'],
+        permissions: ['order-note:read'],
+        routes: ['apps/admin/src/routes/_authenticated/sales/order-note.tsx'],
+        tests: [featuresPath + '/sales/order-note/logic.test.ts'],
+      },
+    ])
+  })
+
+  it('仅过期的 AI 产物也应报漂移，写入时保留非生成文件', async () => {
+    await addSlice('orders', ['admin'])
+    await syncRegistries({ rootDir })
+    const generated = await read(routersOutput)
+    await addFile(aiCapabilitiesOutput, generated)
+    await addFile(aiNavigationOutput, generated)
+    await expect(syncRegistries({ rootDir, check: true })).resolves.toMatchObject({
+      ok: false,
+      driftedFiles: [aiCapabilitiesOutput, aiNavigationOutput],
+    })
+    expect(await read(aiCapabilitiesOutput)).toBe(generated)
+    await addFile(aiNavigationOutput, '// 本地文件')
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await read(aiNavigationOutput)).toBe('// 本地文件')
   })
 
   it('仅注册无路由功能目录中的任务', async () => {
@@ -245,7 +287,7 @@ describe('注册表同步', () => {
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
       ok: true,
       driftedFiles: [],
-      files: outputPaths,
+      files: outputPaths.filter((path) => path !== aiCapabilitiesOutput),
     })
   })
 
@@ -309,7 +351,7 @@ describe('注册表同步', () => {
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
       ok: true,
       driftedFiles: [],
-      files: outputPaths,
+      files: outputPaths.filter((path) => path !== aiCapabilitiesOutput),
     })
 
     await Promise.all([addFile(domainsOutput, '// 手动修改\n'), rm(join(rootDir, tasksOutput))])
@@ -317,7 +359,7 @@ describe('注册表同步', () => {
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
       ok: false,
       driftedFiles: [domainsOutput, tasksOutput],
-      files: outputPaths,
+      files: outputPaths.filter((path) => path !== aiCapabilitiesOutput),
     })
     await expect(read(domainsOutput)).resolves.toBe('// 手动修改\n')
     await expect(read(tasksOutput)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -727,7 +769,7 @@ describe('模块裁剪与数据库聚合', () => {
 
     await rm(join(rootDir, featuresPath, 'ai'), { recursive: true })
     await syncRegistries({ rootDir })
-    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain('import ')
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(read(domainsOutput)).resolves.not.toContain('ai_admin')
     await expect(read(routersOutput)).resolves.not.toContain('#features/ai/router')
     await rm(join(rootDir, domainsPath, 'dicts'), { recursive: true })

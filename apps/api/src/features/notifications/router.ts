@@ -5,6 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import {
+  getMyVisibleNotice,
   getUnreadSummary,
   listMyNotifications,
   listMyVisibleNotices,
@@ -41,6 +42,11 @@ export const adminRouter = admNotifications.router({
   listNotices: admNotifications.listNotices.handler(
     handlerGen(function* ({ input }) {
       return yield* listMyVisibleNotices(input)
+    }),
+  ),
+  getNotice: admNotifications.getNotice.handler(
+    handlerGen(function* ({ input }) {
+      return yield* getMyVisibleNotice(input.noticeId)
     }),
   ),
   markNoticeRead: admNotifications.markNoticeRead.handler(

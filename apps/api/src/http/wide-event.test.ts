@@ -4,7 +4,11 @@ import { expect, it, vi } from 'vitest'
 
 import { type WideEventPayload } from '@verluma/runtime'
 
-import { createWideEventHooks, emitWideEventOnce } from './wide-event.ts'
+import {
+  createWideEventHooks,
+  deferWideEventOnDisconnect,
+  emitWideEventOnce,
+} from './wide-event.ts'
 
 it.each(['同步', '异步'])('%s日志只刷出一次，onResponse 跳过提前刷出的请求', async (mode) => {
   const app = Fastify()
@@ -57,48 +61,64 @@ it.each(['同步', '异步'])('%s日志只刷出一次，onResponse 跳过提前
   }
 })
 
-it.each(['客户端取消', '服务端连接超时'])('%s在响应头发送前只记录一次', async (cause) => {
-  const timedOut = cause === '服务端连接超时'
-  const app = Fastify({ connectionTimeout: timedOut ? 250 : 0 })
-  const events: WideEventPayload[] = []
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const controller = new AbortController()
-  const hooks = createWideEventHooks({
-    emit: (event) => Effect.sync(() => void events.push(event)),
-  })
-  app.addHook('onRequest', hooks.onRequest)
-  app.addHook('onResponse', hooks.onResponse)
-  app.addHook('onTimeout', hooks.onTimeout)
-  app.get('/pending', async () => {
-    entered.resolve()
-    await release.promise
-    return { ok: true }
-  })
-
-  try {
-    const origin = await app.listen({ host: '127.0.0.1', port: 0 })
-    const result = fetch(`${origin}/pending`, { signal: controller.signal }).catch(
-      (error: unknown) => error,
-    )
-    await entered.promise
-    if (!timedOut) {
-      controller.abort()
-    }
-    expect(await result).toMatchObject({ name: timedOut ? 'TypeError' : 'AbortError' })
-    await vi.waitFor(() => expect(events).toHaveLength(1))
-    expect(events[0]).toMatchObject({
-      path: '/pending',
-      durationMs: expect.any(Number),
-      fields: timedOut ? { connectionTimedOut: true } : { clientAborted: true },
+it.each(['客户端取消', '服务端连接超时', '流式收尾'])(
+  '%s在响应头发送前只记录一次',
+  async (cause) => {
+    const timedOut = cause === '服务端连接超时'
+    const app = Fastify({ connectionTimeout: timedOut ? 250 : 0 })
+    const events: WideEventPayload[] = []
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const controller = new AbortController()
+    const hooks = createWideEventHooks({
+      emit: (event) => Effect.sync(() => void events.push(event)),
     })
-    expect(events[0]?.fields).not.toHaveProperty(timedOut ? 'clientAborted' : 'connectionTimedOut')
-    expect(events[0]).not.toHaveProperty('statusCode')
-    expect(events[0]).not.toHaveProperty('errorTag')
-  } finally {
-    controller.abort()
-    release.resolve()
-    await app.close()
-  }
-  expect(events).toHaveLength(1)
-})
+    app.addHook('onRequest', hooks.onRequest)
+    app.addHook('onResponse', hooks.onResponse)
+    app.addHook('onTimeout', hooks.onTimeout)
+    app.get('/pending', async (request, reply) => {
+      if (cause === '流式收尾') {
+        deferWideEventOnDisconnect(request)
+        const closed = Promise.withResolvers<void>()
+        reply.raw.once('close', () => closed.resolve())
+        entered.resolve()
+        await closed.promise
+        hooks.get(request)?.addField('eventsBeforeCleanup', events.length)
+        await emitWideEventOnce(request)
+        return
+      }
+      entered.resolve()
+      await release.promise
+      return { ok: true }
+    })
+
+    try {
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+      const result = fetch(`${origin}/pending`, { signal: controller.signal }).catch(
+        (error: unknown) => error,
+      )
+      await entered.promise
+      if (!timedOut) {
+        controller.abort()
+      }
+      expect(await result).toMatchObject({ name: timedOut ? 'TypeError' : 'AbortError' })
+      await vi.waitFor(() => expect(events).toHaveLength(1))
+      expect(events[0]).toMatchObject({
+        path: '/pending',
+        durationMs: expect.any(Number),
+        fields: timedOut ? { connectionTimedOut: true } : { clientAborted: true },
+      })
+      expect(events[0]?.fields).not.toHaveProperty(
+        timedOut ? 'clientAborted' : 'connectionTimedOut',
+      )
+      expect(events[0]?.fields?.eventsBeforeCleanup).toBe(cause === '流式收尾' ? 0 : undefined)
+      expect(events[0]).not.toHaveProperty('statusCode')
+      expect(events[0]).not.toHaveProperty('errorTag')
+    } finally {
+      controller.abort()
+      release.resolve()
+      await app.close()
+    }
+    expect(events).toHaveLength(1)
+  },
+)

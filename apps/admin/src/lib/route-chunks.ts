@@ -20,8 +20,6 @@ const ROUTE_LOADERS: OptionalRouteLoaders = {
   ...Object.fromEntries(Object.values(optionalLoaders).flatMap(Object.entries)),
   '/_authenticated/': () =>
     import('@/features/dashboard').then((mod) => ({ default: mod.Dashboard })),
-  '/_authenticated/example': () =>
-    import('@/features/_example').then((mod) => ({ default: mod.ExampleCrudPage })),
   '/_authenticated/system/audit-logs': () =>
     import('@/features/system/audit-logs').then((mod) => ({ default: mod.AuditLogsPage })),
   '/_authenticated/system/dicts': () =>

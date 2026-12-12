@@ -21,7 +21,7 @@ import { auditLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { auditLogs, loginLogs, params } from '@verluma/db/schema'
 
 import { createParam } from '../params/service.ts'
-import { cleanupExpiredLogs } from './service.ts'
+import { cleanupExpiredLogs, getAuditLogById, listAuditLogs } from './service.ts'
 
 const cleanupWithoutModules = () =>
   cleanupExpiredLogs().pipe(Effect.provideService(ModuleRegistry, createModuleRegistry([], [])))
@@ -75,6 +75,37 @@ const seedLogs = Effect.fnUntraced(function* (days = 90) {
   })
   return { audit, login, keptAuditId, keptLoginId }
 })
+
+const withAdmin = Effect.provideService(CurrentActor, {
+  id: randomUUID(),
+  name: '管理员',
+  email: 'admin@example.test',
+  isSuperAdmin: true,
+  isDisabled: false,
+  departmentId: null,
+  dataScope: 'ALL',
+  visibleDepartmentIds: [],
+  roles: [],
+})
+
+it.effect('审计列表省略快照，详情保留变更前后的数据', () =>
+  Effect.gen(function* () {
+    const { audit } = yield* seedLogs()
+    const page = yield* listAuditLogs({
+      page: 1,
+      pageSize: 20,
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+    })
+    const item = page.items.find((row) => row.id === audit.id)
+    assert.isDefined(item)
+    assert.notProperty(item, 'beforeSnapshot')
+    assert.notProperty(item, 'afterSnapshot')
+    const detail = yield* getAuditLogById(audit.id)
+    assert.deepStrictEqual(detail.beforeSnapshot, audit.beforeSnapshot)
+    assert.deepStrictEqual(detail.afterSnapshot, audit.afterSnapshot)
+  }).pipe(Effect.provide(harness.dbLayer), withAdmin),
+)
 
 const assertRemaining = Effect.fnUntraced(function* (auditIds: string[], loginIds: string[]) {
   const db = drizzle({ client: harness.pg })
@@ -198,21 +229,7 @@ it.effect('保存的 365 天配置按精确截止时间清理，损坏的登录�
       loginRetentionDays: null,
       loginDeletedCount: 0,
     })
-  }).pipe(
-    Effect.provide(harness.dbLayer),
-    Effect.provide(auditLayerStub()),
-    Effect.provideService(CurrentActor, {
-      id: randomUUID(),
-      name: '管理员',
-      email: 'admin@example.test',
-      isSuperAdmin: true,
-      isDisabled: false,
-      departmentId: null,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
-      roles: [],
-    }),
-  ),
+  }).pipe(Effect.provide(harness.dbLayer), Effect.provide(auditLayerStub()), withAdmin),
 )
 
 it.effect('历史配置类型错误时告警并跳过审计归档，登录日志仍按默认期限归档', () =>

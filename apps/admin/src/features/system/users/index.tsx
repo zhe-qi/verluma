@@ -45,7 +45,7 @@ import { useDepartmentOptions, installed as departmentsInstalled } from '@/confi
 import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
@@ -163,11 +163,13 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [viewDisplay, setViewDisplay] = useState<DisplayPreferences | undefined>(
     defaultView?.display,
   )
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword, initialStatus } = useRouteKeywordPagination(
+    defaultView?.status,
+  )
   const searchInput = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [exportSelection, setExportSelection] = useState<UsersExportSelection | null>(null)
-  const [status, setStatus] = useState<RecordStatus | undefined>(defaultView?.status)
+  const [status, setStatus] = useState<RecordStatus | undefined>(initialStatus)
   const [departmentId, setDepartmentId] = useState(
     departmentsInstalled ? defaultView?.departmentId : undefined,
   )

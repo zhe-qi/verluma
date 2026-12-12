@@ -4,11 +4,11 @@
  *
  * 用法：
  *   pnpm logs                              # 最近 20 条宽事件
- *   pnpm logs -- --trace <traceId>         # 按 traceId 前缀查完整请求
- *   pnpm logs -- --errors --limit 50       # 最近 50 条错误
- *   pnpm logs -- --warnings                # N+1 / 慢事务告警
- *   pnpm logs -- --status 5xx --summary    # 聚合 5xx 状态
- *   pnpm logs -- --follow                  # 持续跟踪新事件
+ *   pnpm logs --trace <traceId>         # 按 traceId 前缀查完整请求
+ *   pnpm logs --errors --limit 50       # 最近 50 条错误
+ *   pnpm logs --warnings                # N+1 / 慢事务告警
+ *   pnpm logs --status 5xx --summary    # 聚合 5xx 状态
+ *   pnpm logs --follow                  # 持续跟踪新事件
  */
 import { watch } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
@@ -22,7 +22,7 @@ import { formatDevWideEvent, type WideEventPayload } from '../../libs/runtime/sr
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 
 const { values } = parseArgs({
-  args: process.argv.slice(2),
+  args: process.argv.slice(process.argv[2] === '--' ? 3 : 2),
   allowPositionals: false,
   options: {
     file: { type: 'string' },
@@ -50,7 +50,7 @@ const { values } = parseArgs({
 if (values.help) {
   console.log(`Verluma 开发态宽事件查询
 
-用法：pnpm logs -- [选项]
+用法：pnpm logs [选项]
 
   --file <path>           NDJSON 路径（默认仓库根 .logs/dev.ndjson，回退 apps/api/.logs/dev.ndjson）
   --trace <id>            按 traceId 精确/前缀匹配
@@ -72,9 +72,9 @@ if (values.help) {
   --no-color              关闭 ANSI 颜色
 
 示例：
-  pnpm logs -- --trace 0195b4e2 --verbose
-  pnpm logs -- --warnings --min-duration 500
-  pnpm logs -- --status 5xx --summary`)
+  pnpm logs --trace 0195b4e2 --verbose
+  pnpm logs --warnings --min-duration 500
+  pnpm logs --status 5xx --summary`)
   process.exit(0)
 }
 

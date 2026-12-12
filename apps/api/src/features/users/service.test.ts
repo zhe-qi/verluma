@@ -13,7 +13,7 @@ import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { appError, type AppError } from '#shared/errors'
-import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { loadPrincipalFromDb, loadActiveActionPrincipals } from '#shared/principal-loader'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -92,6 +92,32 @@ describe('用户列表按角色筛选（PGlite）', () => {
     )
     return userId
   })
+
+  it.effect('批量复核动作权限时排除强制改密账号和停用角色', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = yield* createDualRoleUser
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ status: 'disabled' })
+              .where(eq(roles.id, SEED_IDS.roleDeptManager)),
+          )
+          const principals = yield* loadActiveActionPrincipals([id])
+          assert.deepEqual(
+            principals.map((p) => p.roles.map((role) => role.id)),
+            [[SEED_IDS.roleMember]],
+          )
+          yield* db.use((d) =>
+            d.update(users).set({ mustChangePassword: true }).where(eq(users.id, id)),
+          )
+          assert.deepEqual(yield* loadActiveActionPrincipals([id]), [])
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 
   it.effect('按已安装的 Schema 验证部门范围；未安装时所有非 ALL 角色只能看到本人', () =>
     harness

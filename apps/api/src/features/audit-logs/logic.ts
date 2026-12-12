@@ -1,8 +1,14 @@
 import { parseConfiguredRetentionDays } from '#shared/log-retention'
 import { createRowMapper } from '#shared/row-types'
-import { AuditLogSchema, LoginLogSchema, type ParamValueType } from '@verluma/contract'
+import {
+  AuditLogSchema,
+  AuditLogSummarySchema,
+  LoginLogSchema,
+  type ParamValueType,
+} from '@verluma/contract'
 
 /** 纯函数核心：审计日志行 → 契约 DTO（时间统一转 ISO 8601 字符串） */
+export const toAuditLogSummary = createRowMapper(AuditLogSummarySchema, ['createdAt'])
 export const toAuditLog = createRowMapper(AuditLogSchema, ['createdAt'])
 
 /** 纯函数核心：登录日志行 → 契约 DTO（时间统一转 ISO 8601 字符串） */

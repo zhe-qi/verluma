@@ -13,13 +13,9 @@ import {
   AiOrgMetricRangeSchema,
   AiOrgMetricSchema,
   allowedOrgMetrics,
-} from './logic.ts'
-import {
-  getDashboardAuditStats,
-  getDashboardOpsStats,
-  getDashboardOverview,
-  queryOrgMetricsForAi,
-} from './service.ts'
+} from './ai.logic.ts'
+import { queryOrgMetricsForAi } from './ai.service.ts'
+import { getDashboardAuditStats, getDashboardOpsStats, getDashboardOverview } from './service.ts'
 
 const dashboardAccess = { personal: 'ai:use', audit: 'audit:read', ops: 'ops:read' } as const
 const dashboardScopes = [

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { assert, it as effectIt } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Cause, Clock, Effect, Exit, Layer } from 'effect'
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -42,6 +42,8 @@ import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
 import { moduleManifest } from './module.ts'
 import {
   claimExportJobAtomicRepo,
+  getFullUserExportSnapshotRepo,
+  loadExportDatasetRepo,
   finishFailedExportAttemptRepo,
   failStuckRunningExportJobsRepo,
 } from './repo.ts'
@@ -247,7 +249,52 @@ describe('exports 服务失败路径回归', () => {
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  effectIt.effect('巡检筛选后即使时钟回拨且新尝试仍早于扫描阈值，也不能回写新尝试', () =>
+  effectIt.effect('全量导出审批摘要与旧版算法一致，包含同时间排序、空集和上限加一', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.executeRows(sql`update "user" set created_at = '2026-01-01T00:00:00Z'`)
+          const compare = Effect.gen(function* () {
+            const previous = yield* db.executeRows<{ digest: string; username: string }>(sql`
+          select username, encode(sha256(convert_to(jsonb_build_array(
+            id, name, email, username, status, extract(epoch from created_at), extract(epoch from updated_at)
+          )::text, 'UTF8')), 'hex') as digest
+          from "user" where deleted_at is null order by created_at desc, id asc limit 5001
+        `)
+            const businessVersion =
+              'users-csv-v1:' +
+              createHash('sha256')
+                .update(previous.map((r) => r.digest).join(''))
+                .digest('hex')
+            const snapshot = yield* getFullUserExportSnapshotRepo()
+            assert.deepStrictEqual(snapshot, { rowCount: previous.length, businessVersion })
+            const dataset = yield* loadExportDatasetRepo(
+              { kind: 'users', filter: {} },
+              { kind: 'ALL' },
+              true,
+            )
+            assert.strictEqual(dataset.kind, 'users')
+            if (dataset.kind === 'users') {
+              assert.strictEqual(dataset.businessVersion, businessVersion)
+              assert.deepStrictEqual(
+                dataset.rows.map((r) => r.username),
+                previous.map((r) => r.username),
+              )
+            }
+          })
+          yield* compare
+          yield* db.executeRows(sql`update "user" set deleted_at = now()`)
+          yield* compare
+          yield* db.executeRows(sql`insert into "user" (name, username)
+        select '用户', 'bulk_' || n from generate_series(1, 5002) n`)
+          assert.strictEqual((yield* getFullUserExportSnapshotRepo()).rowCount, 5001)
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('时钟回拨后领取版本仍递增，旧 Worker 和未超时的巡检都不能结束新尝试', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -264,40 +311,18 @@ describe('exports 服务失败路径回归', () => {
           assert.strictEqual(first!.updatedAt.epochNanoseconds % 1_000_000n, 0n)
           const cutoff = first!.updatedAt.add({ milliseconds: 100 })
 
-          let scanned = false
-          const raceDb = DbService.of({
-            ...db,
-            use: (run) =>
-              db.use(run).pipe(
-                Effect.tap(() =>
-                  Effect.gen(function* () {
-                    if (scanned) {
-                      return
-                    }
-                    scanned = true
-                    yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1000)
-                    assert.isTrue(
-                      yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, {
-                        status: 'pending',
-                      }).pipe(Effect.provideService(DbService, db)),
-                    )
-                    const second = yield* claimExportJobAtomicRepo(job.id).pipe(
-                      Effect.provideService(DbService, db),
-                    )
-                    assert.isNotNull(second)
-                    assert.strictEqual(
-                      Temporal.Instant.compare(second!.updatedAt, first!.updatedAt),
-                      1,
-                    )
-                    assert.strictEqual(Temporal.Instant.compare(second!.updatedAt, cutoff), -1)
-                  }),
-                ),
-              ),
-          })
-          const swept = yield* failStuckRunningExportJobsRepo(cutoff, '超时', 10).pipe(
-            Effect.provideService(DbService, raceDb),
+          yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1000)
+          assert.isTrue(
+            yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, { status: 'pending' }),
           )
-          assert.isEmpty(swept)
+          const second = yield* claimExportJobAtomicRepo(job.id)
+          assert.isNotNull(second)
+          assert.strictEqual(Temporal.Instant.compare(second!.updatedAt, first!.updatedAt), 1)
+          assert.strictEqual(Temporal.Instant.compare(second!.updatedAt, cutoff), -1)
+          assert.strictEqual(
+            yield* failStuckRunningExportJobsRepo(second!.updatedAt, '超时', 10),
+            0,
+          )
           assert.isFalse(
             yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, {
               status: 'failed',
@@ -308,6 +333,8 @@ describe('exports 服务失败路径回归', () => {
             d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
           )
           assert.strictEqual(current?.status, 'running')
+          assert.strictEqual(yield* failStuckRunningExportJobsRepo(cutoff, '超时', 10), 1)
+          assert.strictEqual(yield* failStuckRunningExportJobsRepo(cutoff, '超时', 10), 0)
         }),
       )
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
@@ -739,5 +766,63 @@ describe('exports 服务失败路径回归', () => {
         }),
       )
       .pipe(Effect.provide(harness.dbLayer)),
+  )
+})
+
+const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
+
+describe.skipIf(!pgUrl)('PostgreSQL 多连接导出巡检', () => {
+  effectIt.effect('巡检跳过加锁的旧尝试，批次名额留给下一个超时任务', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const ownerId = randomUUID()
+      const locked = randomUUID()
+      const next = randomUUID()
+      const cutoff = Temporal.Instant.from('1971-01-01T00:00:00Z')
+      yield* Effect.acquireUseRelease(
+        db.withTransaction(
+          Effect.gen(function* () {
+            yield* db.use((d) =>
+              d.insert(users).values({ id: ownerId, name: '巡检测试', username: ownerId }),
+            )
+            yield* db.use((d) =>
+              d.insert(exportJobs).values(
+                [locked, next].map((id, i) => ({
+                  id,
+                  ownerId,
+                  jobType: 'users' as const,
+                  status: 'running' as const,
+                  updatedAt: cutoff.subtract({ seconds: 2 - i }),
+                })),
+              ),
+            )
+          }),
+        ),
+        () =>
+          Effect.gen(function* () {
+            const start = yield* Deferred.make<void>()
+            const sweep = yield* Effect.forkChild(
+              Deferred.await(start).pipe(
+                Effect.andThen(failStuckRunningExportJobsRepo(cutoff, '超时', 1)),
+              ),
+            )
+            yield* db.withTransaction(
+              Effect.gen(function* () {
+                yield* db.use((d) =>
+                  d.select().from(exportJobs).where(eq(exportJobs.id, locked)).for('update'),
+                )
+                yield* Deferred.succeed(start, undefined)
+                assert.strictEqual(yield* Fiber.join(sweep), 1)
+                const jobs = yield* db.use((d) =>
+                  d.select().from(exportJobs).where(eq(exportJobs.ownerId, ownerId)),
+                )
+                assert.strictEqual(jobs.find((job) => job.id === locked)?.status, 'running')
+                assert.strictEqual(jobs.find((job) => job.id === next)?.status, 'failed')
+              }),
+            )
+          }),
+        () => db.use((d) => d.delete(users).where(eq(users.id, ownerId))).pipe(Effect.orDie),
+      )
+    }).pipe(Effect.provide(DbService.layerPostgres(pgUrl!))),
   )
 })

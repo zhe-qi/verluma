@@ -53,7 +53,24 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
   const entries = yield* db.use((d) =>
     d
       .select({
-        row: importJobs,
+        row: {
+          id: importJobs.id,
+          createdAt: importJobs.createdAt,
+          updatedAt: importJobs.updatedAt,
+          ownerId: importJobs.ownerId,
+          departmentId: importJobs.departmentId,
+          jobType: importJobs.jobType,
+          status: importJobs.status,
+          originalFilename: importJobs.originalFilename,
+          sourceObjectKey: importJobs.sourceObjectKey,
+          totalRows: importJobs.totalRows,
+          successRows: importJobs.successRows,
+          failedRows: importJobs.failedRows,
+          errorResourceId: importJobs.errorResourceId,
+          errorMessage: importJobs.errorMessage,
+          completedAt: importJobs.completedAt,
+        },
+        validatedRows: sql<number | null>`jsonb_array_length(${importJobs.validation}->'accepted')`,
         totalCount: windowTotalCountSql(),
       })
       .from(importJobs)
@@ -63,10 +80,16 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
       .offset((input.page - 1) * input.pageSize),
   )
 
-  return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(importJobs).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+  return yield* resolveWindowPage(
+    entries.map(({ row, validatedRows, totalCount }) => ({
+      row: { ...row, validatedRows: validatedRows ?? undefined },
+      totalCount,
+    })),
+    input.page,
+    () =>
+      db
+        .use((d) => d.select({ total: count() }).from(importJobs).where(whereClause))
+        .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
   )
 })
 

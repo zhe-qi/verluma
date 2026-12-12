@@ -4,6 +4,7 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 import { PGlite } from '@electric-sql/pglite'
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { type Context, Effect } from 'effect'
@@ -161,7 +162,7 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
 
   const pg = yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => PGlite.create({ dataDir: pgliteDir }),
+      try: () => PGlite.create({ extensions: { pg_trgm }, dataDir: pgliteDir }),
       catch: (cause) =>
         new Error(
           `启动本地 PGlite 失败（若已有另一个 dev:lite 进程正在运行，请先关闭或通过 VERLUMA_DEV_LITE_DIR 指定独立目录）：${cause instanceof Error ? cause.message : String(cause)}`,

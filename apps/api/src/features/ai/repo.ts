@@ -332,10 +332,20 @@ export const listAuditExecutionsRepo = Effect.fnUntraced(function* (
       : undefined,
     keywordFilter(input.keyword, [aiToolExecutions.toolName]),
   )
+  const countExecutions = (d: DrizzleDb) =>
+    d
+      .select({ total: count() })
+      .from(aiToolExecutions)
+      .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
+      .where(whereClause)
   const order = input.sortOrder === 'asc' ? asc : desc
   const entries = yield* db.use((d) =>
     d
-      .select({ row: aiToolExecutions, totalCount: windowTotalCountSql() })
+      .select({
+        row: aiToolExecutions,
+        totalCount:
+          whereClause === undefined ? sql<number>`(${countExecutions(d)})` : windowTotalCountSql(),
+      })
       .from(aiToolExecutions)
       .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
       .where(whereClause)
@@ -344,15 +354,7 @@ export const listAuditExecutionsRepo = Effect.fnUntraced(function* (
       .offset((input.page - 1) * input.pageSize),
   )
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) =>
-        d
-          .select({ total: count() })
-          .from(aiToolExecutions)
-          .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
-          .where(whereClause),
-      )
-      .pipe(Effect.map(([row]) => row?.total ?? 0)),
+    db.use(countExecutions).pipe(Effect.map(([row]) => row?.total ?? 0)),
   )
 })
 

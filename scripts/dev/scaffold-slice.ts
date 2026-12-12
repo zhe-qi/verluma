@@ -3,7 +3,7 @@
  * Verluma 垂直切片微型脚手架（纯规则切片）。
  *
  * 生成一套可编译、可测试、可挂路由的状态跃迁切片：
- *   contract schema/admin/index + features logic/service/router/index + property test + README。
+ *   contract schema/admin + features logic/service/router + property test + README。
  *
  * 用法：
  *   pnpm slice order-note --label "订单备注"
@@ -196,7 +196,9 @@ export const contract = {
 
 generatedFiles.set(
   logicFileName,
-  `export type ${Pascal}Status = 'draft' | 'active' | 'archived'
+  `import type { ${Pascal}Status } from '@verluma/contract'
+
+export type { ${Pascal}Status }
 
 export interface ${Pascal}Record {
   readonly code: string
@@ -206,7 +208,7 @@ export interface ${Pascal}Record {
 /**
  * ${label}状态跃迁唯一真理源：条件原子 SQL 谓词与壳层 409 判定共用此表。
  */
-export const ${upper}_TRANSITIONS = {
+const ${upper}_TRANSITIONS = {
   draft: ['active'],
   active: ['archived'],
   archived: [],
@@ -421,7 +423,8 @@ ${permissionSource.trimEnd()}
 
 - \`libs/contract/src/domains.gen.ts\`
 - \`apps/api/src/composition/routers.gen.ts\`
-- \`apps/api/src/composition/tasks.gen.ts\`
+- \`apps/api/src/composition/modules.gen.ts\`
+- \`libs/contract/src/permissions.gen.ts\`
 
 ### 3. 同步 Cedar 策略 Schema
 
@@ -526,10 +529,12 @@ await runScript(
         console.log(`  ${existingFiles.includes(file) ? '~' : '+'} ${file}`)
       }
       if (values.wire) {
-        console.log('  ~ libs/contract/src/permissions.gen.ts（自动生成）')
+        if (generatedFiles.has(permissionFile) || wiredFiles.length) {
+          console.log('  ~ libs/contract/src/permissions.gen.ts（自动生成）')
+        }
         console.log('  ~ libs/contract/src/domains.gen.ts（自动生成）')
         console.log('  ~ apps/api/src/composition/routers.gen.ts（自动生成）')
-        console.log('  ~ apps/api/src/composition/tasks.gen.ts（自动生成）')
+        console.log('  ~ apps/api/src/composition/modules.gen.ts（自动生成）')
       }
       if (cedarSchemaFile) {
         console.log(`  ~ ${cedarSchemaFile}（重新生成）`)
@@ -613,7 +618,9 @@ await runScript(
     console.log('')
     console.log('下一步：')
     console.log(`  1. 按真实业务修改 ${name} 的 schema.ts / logic.ts 与 README 清单`)
-    console.log('  2. pnpm typecheck && pnpm test && pnpm lint')
+    console.log(
+      `  2. pnpm test apps/api/src/features/${featureSubpath}/logic.property.test.ts && pnpm check:static`,
+    )
     console.log('  3. 需要持久化时按生成 README 从 params / roles / users 黄金切片扩展')
   }),
 )

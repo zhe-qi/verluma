@@ -27,13 +27,13 @@ description: 在 Verluma 做跨文件 AST 结构化搜索/改写时使用。符�
 
 ```bash
 # 1. 预览匹配（默认不写盘）
-pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --glob 'libs/**/*.ts'
+pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --glob 'libs/**/*.ts'
 
 # 2. Agent 可读的 JSON 预览
-pnpm codemod -- --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --lang ts --json
+pnpm codemod --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --lang ts --json
 
 # 3. 确认后写盘
-pnpm codemod -- --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --glob 'libs/' --apply
+pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --glob 'libs/**/*.ts' --apply
 
 # 4. 验证
 pnpm typecheck && pnpm test && pnpm lint

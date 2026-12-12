@@ -451,13 +451,20 @@ test.afterAll(async () => {
   await closeApi?.()
 })
 
-async function installAiApi(page: Page, permissions: Permission[]) {
+async function installAiApi(
+  page: Page,
+  permissions: Permission[],
+  basePermissions?: readonly Permission[],
+) {
   await installMockApi(page)
   await page.route('**/api/rpc/admin/auth/me', async (route) => {
     await route.fulfill({
       headers: cors,
       json: {
-        json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, ...permissions] },
+        json: {
+          ...ADMIN_PROFILE,
+          permissions: [...(basePermissions ?? ADMIN_PROFILE.permissions), ...permissions],
+        },
       },
     })
   })
@@ -859,7 +866,11 @@ test('表格助手跟随偏好设置，在内容区内复用命令入口的会�
 })
 
 test('常用 AI 指令置顶，其余排在普通指令之后，写指令预填后聚焦', async ({ page }) => {
-  await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write', 'notice:write'])
+  await installAiApi(
+    page,
+    ['ai:use', 'ai:mutate', 'user:write', 'notice:write'],
+    ['user:read', 'param:read', 'param:write'],
+  )
   await page.goto('/system/users')
   const dialog = await openCommands(page)
   const groups = dialog.getByRole('group')
@@ -1049,7 +1060,7 @@ test('助手按需读取跳转后的当前页筛选，追问时获取最新值',
   await openAssistant(page)
   await send(page, '打开用户管理页，筛选已停用的用户')
   await expect(page).toHaveURL(/\/system\/users\?status=disabled$/)
-  await expect(page.getByRole('button', { name: /移除筛选：(停用|禁用)/ })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '全部状态' })).toHaveText('停用')
 
   const keyword = page.getByRole('textbox', { name: /搜索姓名/ })
   await keyword.fill('手动更新的关键词')

@@ -5,12 +5,13 @@ import { expect, it } from 'vitest'
 
 const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
 const { PGlite } = dbPackage('@electric-sql/pglite')
+const { pg_trgm } = dbPackage('@electric-sql/pglite/contrib/pg_trgm')
 const { drizzle } = dbPackage('drizzle-orm/pglite')
 const { migrate } = dbPackage('drizzle-orm/pglite/migrator')
 
 it('初始迁移创建审批表，自定义迁移补齐注释和更新时间触发器', async () => {
   const migrationsFolder = resolve(import.meta.dirname, '../../libs/db/migrations')
-  const pg = new PGlite()
+  const pg = new PGlite({ extensions: { pg_trgm } })
   try {
     const db = drizzle({ client: pg })
     await migrate(db, { migrationsFolder })

@@ -36,6 +36,9 @@ export const exportJobs = pgTable(
     index('export_jobs_department_id_idx').on(table.departmentId),
     index('export_jobs_resource_id_idx').on(table.resourceId),
     index('export_jobs_status_created_idx').on(table.status, table.createdAt),
+    index('export_jobs_completed_idx')
+      .on(table.completedAt, table.id)
+      .where(sql`${table.status} IN ('succeeded', 'failed')`),
     index('export_jobs_active_updated_idx')
       .on(table.status, table.updatedAt)
       .where(sql`${table.status} IN ('pending', 'running')`),

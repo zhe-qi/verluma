@@ -37,7 +37,11 @@ import {
   assignRoleMembersRepo,
   createRoleRepo,
   lockReferencedDepartments,
-  findRoleMemberIdsRepo,
+  hasNewRoleMembersRepo,
+  listRoleMemberDepartmentsRepo,
+  listRoleMemberIdsRepo,
+  lockRoleMembersRepo,
+  ROLE_MEMBER_BATCH_SIZE,
   findRoleSystemFlagRepo,
   lockMemberTargetsRepo,
   findRoleByIdRepo,
@@ -156,12 +160,13 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
       const touchesAuthorization = hasProvidedField(input, ROLE_SYSTEM_LOCKED_FIELDS)
       const probe = touchesAuthorization ? yield* findRoleSystemFlagRepo(input.id) : undefined
       // 内置角色授权不可修改，无需锁定其成员；操作者仍须在锁内复核。
-      // 先收集成员，再与操作者一起按用户 ID 加锁，所有用户锁都必须先于角色锁。
       const lockedMembers =
         touchesAuthorization && probe && !probe.isSystem
-          ? new Set(yield* findRoleMemberIdsRepo(input.id))
+          ? yield* lockRoleMembersRepo(input.id, actorId)
           : undefined
-      yield* lockMemberTargetsRepo([actorId, ...(lockedMembers ?? [])])
+      if (lockedMembers === undefined) {
+        yield* lockMemberTargetsRepo([actorId])
+      }
       const user = yield* reauthorizeLockedActor(actorId, 'role:write')
       if (probe?.isSystem) {
         if (!user.isSuperAdmin) {
@@ -220,15 +225,31 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
           !user.isSuperAdmin &&
           user.dataScope !== 'ALL' &&
           before.role.dataScope === 'DEPT_AND_CHILDREN'
-        if (lockedMembers || checkTreeMembers) {
-          const memberIds = yield* findRoleMemberIdsRepo(input.id)
-          if (lockedMembers && memberIds.some((id) => !lockedMembers.has(id))) {
-            return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '角色成员' })
+        if (
+          lockedMembers !== undefined &&
+          (yield* hasNewRoleMembersRepo(input.id, lockedMembers))
+        ) {
+          return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '角色成员' })
+        }
+        // 超管通过全部成员权限检查，但仍须执行锁后的成员复核。
+        if (!user.isSuperAdmin && (lockedMembers !== undefined || checkTreeMembers)) {
+          const departments = new Set<string | null>()
+          if (lockedMembers !== undefined) {
+            let after: string | undefined
+            do {
+              const ids = yield* listRoleMemberIdsRepo(input.id, after)
+              const members = yield* loadManageableUsers(user, ids)
+              for (const member of members) {
+                departments.add(member.departmentId)
+              }
+              after = ids.length === ROLE_MEMBER_BATCH_SIZE ? ids.at(-1) : undefined
+            } while (after !== undefined)
+          } else {
+            for (const member of yield* listRoleMemberDepartmentsRepo(input.id)) {
+              departments.add(member.departmentId)
+            }
           }
-          const members = lockedMembers
-            ? yield* loadManageableUsers(user, memberIds)
-            : yield* findTargetUsersForRoleRepo(memberIds)
-          for (const { departmentId: targetDepartmentId } of members) {
+          for (const targetDepartmentId of departments) {
             yield* assertCanGrantRole(user, { ...previousGrant, targetDepartmentId }, 'role:write')
             yield* assertCanGrantRole(user, { ...nextGrant, targetDepartmentId }, 'role:write')
           }

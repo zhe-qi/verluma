@@ -26,7 +26,7 @@ import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { DEFAULT_PIN_TABLE_ACTIONS, type TableDensity } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
-import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { type UseQueryResult } from '@tanstack/react-query'
 import {
@@ -437,7 +437,8 @@ export function ListPageShell({
             if (isTableAssistantOpen) {
               store.setOpen(false)
             } else if (element) {
-              store.showInTable({ element, trigger: event.currentTarget })
+              const target: AiTableTarget = { element, trigger: event.currentTarget }
+              store.showInTable(target)
             }
           }}
         >

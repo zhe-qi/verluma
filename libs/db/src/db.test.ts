@@ -2,6 +2,7 @@ import { scryptSync } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
 import { getTableConfig, isPgEnum } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -78,7 +79,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     )
     expect(constraint).toBeDefined()
 
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
@@ -121,7 +122,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   }, 10_000)
 
   it('Drizzle 官方迁移幂等执行真实迁移、pgInstant 严禁返回 Date，且 seedDatabase 重复执行严格幂等', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
 
@@ -284,7 +285,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
@@ -324,7 +325,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('迁移链落地导入导出、登录日志与通知公告索引', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
@@ -346,7 +347,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('Schema 加固迁移落地 2FA 唯一性、passkey uint32 上界、DBSC 一致性与存储删除队列约束', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
@@ -427,7 +428,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('seedDatabase 支持拆分基础系统数据与演示账号，并可显式轮换超管密码', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
@@ -526,7 +527,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('Opt-in RLS 表在非特权角色 app_user 下严格 Fail-Closed 且按 app.tenant_id 隔离', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
 
@@ -581,7 +582,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
   })
 
   it('seedDatabase 重复执行不覆写既有内置角色权限', async () => {
-    const pg = new PGlite()
+    const pg = new PGlite({ extensions: { pg_trgm } })
     try {
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })

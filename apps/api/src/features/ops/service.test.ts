@@ -85,6 +85,21 @@ describe('管理运维服务', () => {
                 { ...event, eventId: 'single', attempts: 1 },
               ]),
             )
+            const defaults = {
+              page: 1,
+              pageSize: 2,
+              sortBy: 'receivedAt',
+              sortOrder: 'desc',
+            } as const
+            const first = yield* listWebhookEvents(defaults)
+            const second = yield* listWebhookEvents({ ...defaults, page: 2 })
+            const empty = yield* listWebhookEvents({ ...defaults, page: 3 })
+            assert.strictEqual(first.pagination.total, 3)
+            assert.strictEqual(second.pagination.total, 3)
+            assert.strictEqual(empty.pagination.total, 3)
+            assert.isEmpty(empty.items)
+            const ids = [...first.items, ...second.items].map((item) => item.id)
+            assert.deepStrictEqual(ids, [...new Set(ids)].sort().reverse())
             const input = {
               provider: 'ordering',
               page: 1,

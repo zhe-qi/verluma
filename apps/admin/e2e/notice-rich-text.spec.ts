@@ -51,8 +51,35 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
     await route.fulfill({ json: { json: created } })
   })
 
+  const detailIds: string[] = []
+  await page.route('**/api/rpc/admin/notices/getById', (route) => {
+    const { id } = route.request().postDataJSON().json
+    detailIds.push(id)
+    return route.fulfill({ json: { json: id === legacyNotice.id ? legacyNotice : created } })
+  })
+  const reads: string[] = []
+  let bodyRequests = 0
+  await page.route('**/api/rpc/admin/notifications/getNotice', (route) => {
+    bodyRequests++
+    expect(route.request().postDataJSON().json.noticeId).toBe(created?.id)
+    if (bodyRequests === 1) {
+      return route.fulfill({
+        status: 404,
+        json: { json: { code: 'NOT_FOUND', status: 404, message: '公告不可见' } },
+      })
+    }
+    return route.fulfill({ json: { json: { content: created?.content } } })
+  })
+  await page.route('**/api/rpc/admin/notifications/markNoticeRead', (route) => {
+    const { noticeId } = route.request().postDataJSON().json
+    reads.push(noticeId)
+    return route.fulfill({ json: { json: { noticeId, readAt: createdAt } } })
+  })
+
   await page.route('**/api/rpc/admin/notices/list', (route) => {
-    const items = created ? [created, legacyNotice] : [legacyNotice]
+    const items = (created ? [created, legacyNotice] : [legacyNotice]).map(
+      ({ content: _content, ...summary }) => summary,
+    )
     return route.fulfill({
       json: {
         json: { items, pagination: { page: 1, pageSize: 10, total: items.length, totalPages: 1 } },
@@ -62,7 +89,18 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
 
   await page.route('**/api/rpc/admin/notifications/listNotices', (route) => {
     const items: InboxNoticeItem[] = created
-      ? [{ ...created, publishedAt: createdAt, isRead: true, readAt: createdAt }]
+      ? [
+          {
+            id: created.id,
+            title: created.title,
+            noticeType: created.noticeType,
+            isPinned: created.isPinned,
+            publisherName: null,
+            publishedAt: createdAt,
+            isRead: false,
+            readAt: null,
+          },
+        ]
       : []
     return route.fulfill({
       json: {
@@ -71,9 +109,19 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
     })
   })
 
+  const richTextModules = new Set<string>()
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/src/components/rich-text/')) {
+      richTextModules.add(path)
+    }
+  })
   await page.goto('/system/notices')
   const editor = page.getByRole('textbox', { name: '公告正文' })
   const legacyRow = page.getByRole('row', { name: /旧公告/ })
+  await expect(legacyRow).toBeVisible()
+  expect(richTextModules.size).toBe(0)
+  expect(detailIds).toEqual([])
   await legacyRow.getByRole('button', { name: '编辑' }).click()
   await expect(editor).toHaveText('第一行第二行')
   await expect(editor.locator('br')).toHaveCount(1)
@@ -130,10 +178,15 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
   await expect(detail.getByRole('link', { name: '本周维护' })).toBeVisible()
   await page.keyboard.press('Escape')
 
+  expect(detailIds).toEqual([legacyNotice.id, created?.id, created?.id])
   await page.getByRole('button', { name: '消息中心' }).click()
   await page.getByRole('tab', { name: '系统公告' }).click()
   await page.getByRole('button', { name: /富文本公告/ }).click()
   const reader = page.getByRole('dialog', { name: '富文本公告（已编辑）' })
+  await expect(reader.getByText('详情加载失败')).toBeVisible()
+  expect(reads).toEqual([])
+  await reader.getByRole('button', { name: '重试' }).click()
   await expect(reader.getByRole('heading', { level: 2, name: '停机安排' })).toBeVisible()
   await expect(reader.getByRole('link', { name: '本周维护' })).toBeVisible()
+  await expect.poll(() => reads).toEqual([created?.id])
 })

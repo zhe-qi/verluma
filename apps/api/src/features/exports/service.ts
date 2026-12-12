@@ -62,7 +62,7 @@ import {
   findStalePendingExportJobsRepo,
   listExportJobsRepo,
   listA2aExportJobsRepo,
-  listFullUserExportVersionsRepo,
+  getFullUserExportSnapshotRepo,
   loadExportDatasetRepo,
 } from './repo.ts'
 
@@ -134,10 +134,6 @@ function fullUserExportSelection(filters: {
   )
 }
 
-function fullUserExportVersion(versions: readonly string[]) {
-  return 'users-csv-v1:' + createHash('sha256').update(versions.join('')).digest('hex')
-}
-
 const persistExportJob = Effect.fnUntraced(function* (input: {
   actor: AuthenticatedUser
   jobType: ExportJobType
@@ -195,13 +191,13 @@ const fullUserExportSnapshot = Effect.fnUntraced(function* (businessId: string, 
     })
   }
   const actor = yield* lockFullUserExportActor(actorId)
-  const versions = yield* listFullUserExportVersionsRepo()
-  if (versions.length > EXPORT_DATASET_LIMIT) {
+  const snapshot = yield* getFullUserExportSnapshotRepo()
+  if (snapshot.rowCount > EXPORT_DATASET_LIMIT) {
     return yield* appError('UNPROCESSABLE_ENTITY', {
       reason: `全量用户导出超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围`,
     })
   }
-  return { actor, businessVersion: fullUserExportVersion(versions), rowCount: versions.length }
+  return { actor, ...snapshot }
 })
 
 export const prepareFullUserExportApproval = Effect.fn('exports.prepareApproval')(
@@ -430,7 +426,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
         )
         if (
           approvalVersion !== undefined &&
-          (dataset.kind !== 'users' || fullUserExportVersion(dataset.versions) !== approvalVersion)
+          (dataset.kind !== 'users' || dataset.businessVersion !== approvalVersion)
         ) {
           return yield* appError('UNPROCESSABLE_ENTITY', {
             reason: '导出数据已变更，请重新发起审批',
@@ -680,7 +676,7 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
 
   return {
     redispatchedCount,
-    failedStuckCount: failedStuck.length,
+    failedStuckCount: failedStuck,
   }
 })
 

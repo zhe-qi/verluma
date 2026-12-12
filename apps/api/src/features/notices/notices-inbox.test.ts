@@ -8,6 +8,7 @@ import { afterAll, beforeAll } from 'vitest'
 
 import { createExportJob, executeExportCsvJob } from '#features/exports/service'
 import {
+  getMyVisibleNotice,
   getUnreadSummary,
   listMyNotifications,
   listMyVisibleNotices,
@@ -44,6 +45,7 @@ import {
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { moduleManifest } from './module.ts'
+import { findNoticeTargetUserIdsRepo } from './repo.ts'
 import {
   createNotice,
   getNoticeById,
@@ -187,6 +189,18 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               assert.strictEqual(adminEvents.length, 1)
               assert.strictEqual(adminEvents[0]?.event, 'notice.published')
               assert.strictEqual(adminEvents[0]?.data.noticeId, draft.id)
+              const byContent = yield* listNotices({
+                page: 1,
+                pageSize: 20,
+                sortBy: 'createdAt',
+                sortOrder: 'desc',
+                keyword: '例行维护',
+              })
+              assert.deepStrictEqual(
+                byContent.items.map((item) => item.id),
+                [draft.id],
+              )
+              assert.notProperty(byContent.items[0], 'content')
 
               // 重复发布 -> 409
               const republishExit = yield* Effect.exit(publishNotice(draft.id))
@@ -206,6 +220,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               const revoked = yield* revokeNotice(draft.id)
               assert.strictEqual(revoked.status, 'revoked')
               assert.isNotNull(revoked.revokedAt)
+              expectAppErrorCode(yield* Effect.exit(getMyVisibleNotice(draft.id)), 'NOT_FOUND')
 
               // 已撤回公告禁止编辑 -> 409
               const editRevokedExit = yield* Effect.exit(
@@ -337,6 +352,29 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       )
       .pipe(Effect.provideService(CurrentActor, member), Effect.provide(harness.dbLayer))
   })
+
+  it.effect('同一在线成员同时命中多个角色只返回一次，不含其他离线成员', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d
+              .insert(userRoles)
+              .values({ userId: SEED_IDS.userMember, roleId: SEED_IDS.roleDeptManager })
+              .onConflictDoNothing(),
+          )
+          const ids = yield* findNoticeTargetUserIdsRepo(
+            'roles',
+            [],
+            [SEED_IDS.roleMember, SEED_IDS.roleDeptManager, SEED_IDS.roleSuperAdmin],
+            [SEED_IDS.userMember],
+          )
+          assert.deepStrictEqual(ids, [SEED_IDS.userMember])
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 
   it.effect('提交后 SSE 排除已停用或已软删角色，纯内容 PATCH 保留既有受众', () => {
     const admin = makeSuperAdmin()
@@ -539,6 +577,17 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
                 [rdNotice.id, allNotice.id],
               )
               assert.isFalse(memberInboxNotices.items[0]?.isRead)
+              assert.notProperty(memberInboxNotices.items[0], 'content')
+
+              assert.deepStrictEqual(yield* withMember(getMyVisibleNotice(rdNotice.id)), {
+                content: rdNotice.content,
+              })
+              for (const id of [opsNotice.id, adminRoleNotice.id, draftNotice.id, randomUUID()]) {
+                expectAppErrorCode(
+                  yield* Effect.exit(withMember(getMyVisibleNotice(id))),
+                  'NOT_FOUND',
+                )
+              }
 
               const summaryBefore = yield* withMember(getUnreadSummary())
               assert.deepStrictEqual(summaryBefore, {
@@ -577,6 +626,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               )
               const listedRd = adminList.items.find((item) => item.id === rdNotice.id)
               assert.strictEqual(listedRd?.readCount, 1)
+              assert.notProperty(listedRd, 'content')
             }).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
@@ -685,6 +735,12 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               Effect.provideService(CurrentActor, actor),
             )
             assert.equal(noticeUnreadCount, 0)
+            expectAppErrorCode(
+              yield* Effect.exit(
+                getMyVisibleNotice(unreadNoticeId).pipe(Effect.provideService(CurrentActor, actor)),
+              ),
+              'NOT_FOUND',
+            )
             const mark = yield* Effect.exit(
               markMyNoticeRead(unreadNoticeId).pipe(Effect.provideService(CurrentActor, actor)),
             )

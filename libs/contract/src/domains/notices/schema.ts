@@ -40,6 +40,9 @@ export const NoticeSchema = z.object({
 })
 export type Notice = z.infer<typeof NoticeSchema>
 
+export const NoticeSummarySchema = NoticeSchema.omit({ content: true })
+export type NoticeSummary = z.infer<typeof NoticeSummarySchema>
+
 export const NOTICE_SORT_BY = ['createdAt', 'updatedAt', 'publishedAt', 'title'] as const
 
 export const ListNoticesInputSchema = createOffsetQuerySchema(NOTICE_SORT_BY, {
@@ -51,7 +54,7 @@ export const ListNoticesInputSchema = createOffsetQuerySchema(NOTICE_SORT_BY, {
 })
 export type ListNoticesInput = z.infer<typeof ListNoticesInputSchema>
 
-export const ListNoticesOutputSchema = createOffsetPageSchema(NoticeSchema)
+export const ListNoticesOutputSchema = createOffsetPageSchema(NoticeSummarySchema)
 export type ListNoticesOutput = z.infer<typeof ListNoticesOutputSchema>
 
 export const NoticeIdInputSchema = z.object({

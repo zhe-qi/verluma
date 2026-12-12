@@ -1,33 +1,16 @@
-import {
-  and,
-  asc,
-  count,
-  countDistinct,
-  desc,
-  eq,
-  gte,
-  isNotNull,
-  isNull,
-  lt,
-  sql,
-} from 'drizzle-orm'
+import { and, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
-import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { userDepartmentId } from '#shared/scope-strategy'
-import { type DashboardClientChannelKey } from '@verluma/contract'
-import { auditLogs, roles, userRoles, loginLogs, users } from '@verluma/db/schema'
+import { auditLogs, loginLogs, users } from '@verluma/db/schema'
 
-import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
   DESKTOP_KEYWORDS,
   MOBILE_KEYWORDS,
   MODULE_TOP_LIMIT,
   OPEN_API_KEYWORDS,
-  type AiOrgMetric,
   type ActiveUserBucketCountRow,
   type AuditBucketCountRow,
   type AuditModuleCountRow,
@@ -49,13 +32,6 @@ function loginScopeSql(scope: DataScopePlan) {
     departmentIdCol: loginLogs.departmentId,
     ownerIdCol: loginLogs.userId,
   })
-}
-
-function userScopeSql(scope: DataScopePlan) {
-  return and(
-    isNull(users.deletedAt),
-    toScopeSql(scope, { departmentIdCol: userDepartmentId, ownerIdCol: users.id }),
-  )
 }
 
 /**
@@ -88,9 +64,9 @@ function windowBucketIndexSql(col: AnyPgColumn, window: DashboardWindow) {
 }
 
 /** 按关键词元组生成不区分大小写的 SQL `position(...) > 0` 析取表达式，确保与 `classifyLoginChannel` 同源。 */
-function buildKeywordMatchSql(col: AnyPgColumn, keywords: readonly string[]) {
+function buildKeywordMatchSql(keywords: readonly string[]) {
   return sql.join(
-    keywords.map((keyword) => sql`position(${keyword} in lower(${col})) > 0`),
+    keywords.map((keyword) => sql`position(${keyword} in ua) > 0`),
     sql` or `,
   )
 }
@@ -217,23 +193,26 @@ export const getLoginClientDistributionRepo = Effect.fnUntraced(function* (
   const scopeFilter = loginScopeSql(scope)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
-  const channelExpr = sql<DashboardClientChannelKey>`(case
-    when ${loginLogs.userAgent} is null then 'other'
-    when ${buildKeywordMatchSql(loginLogs.userAgent, OPEN_API_KEYWORDS)} then 'open_api'
-    when ${buildKeywordMatchSql(loginLogs.userAgent, MOBILE_KEYWORDS)} then 'mobile'
-    when ${buildKeywordMatchSql(loginLogs.userAgent, DESKTOP_KEYWORDS)} then 'desktop_web'
-    else 'other'
-  end)`
-  const rows = yield* db.use((d) =>
-    d
-      .select({
-        channel: channelExpr,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(loginLogs)
-      .where(and(scopeFilter, gte(loginLogs.createdAt, currentStart), lt(loginLogs.createdAt, end)))
-      .groupBy(sql.raw('1')),
+  const where = and(
+    scopeFilter,
+    gte(loginLogs.createdAt, currentStart),
+    lt(loginLogs.createdAt, end),
   )
+  // OFFSET 0 阻止 PostgreSQL 展开子查询，避免每个关键词都重新计算 lower。
+  const rows = yield* db.executeRows<ClientChannelCountRow>(sql`
+    select case
+      when ua is null then 'other'
+      when ${buildKeywordMatchSql(OPEN_API_KEYWORDS)} then 'open_api'
+      when ${buildKeywordMatchSql(MOBILE_KEYWORDS)} then 'mobile'
+      when ${buildKeywordMatchSql(DESKTOP_KEYWORDS)} then 'desktop_web'
+      else 'other'
+    end as channel, count(*)::int as count
+    from (
+      select lower(${loginLogs.userAgent}) as ua from ${loginLogs}
+      where ${where} offset 0
+    ) agents
+    group by 1
+  `)
   return rows.map((row): ClientChannelCountRow => ({
     channel: row.channel,
     count: Number(row.count),
@@ -373,75 +352,4 @@ export const countDashboardUsersRepo = Effect.fnUntraced(function* () {
     total: Number(row?.total ?? 0),
     active: Number(row?.active ?? 0),
   } satisfies UserCountSnapshot
-})
-
-/**
- * 在 SQL 侧按来源（webhook / export / import）与时间桶（`-1` 上期 / `0..N-1` 本期）
- * 聚合成功与失败任务数，通过 `UNION ALL` 合并为单次数据库往返。
- */
-export const queryOrgMetricsRepo = Effect.fnUntraced(function* (
-  metric: AiOrgMetric,
-  scope: DataScopePlan,
-  since: Temporal.Instant,
-  until: Temporal.Instant,
-) {
-  const db = yield* DbService
-  const groupCount = count()
-  const distinctUsers = countDistinct(users.id)
-  const total = sql<number>`sum(count(*)) over ()`.mapWith(Number)
-  return yield* match(metric)
-    .with('users_by_status', () =>
-      db.use((d) =>
-        d
-          .select({ key: users.status, label: users.status, count: groupCount, total })
-          .from(users)
-          .where(userScopeSql(scope))
-          .groupBy(users.status)
-          .orderBy(desc(groupCount), asc(users.status)),
-      ),
-    )
-    .with('users_by_department', () => scopeStrategy?.countMembers(scope) ?? Effect.succeed([]))
-    .with('audit_by_action', () =>
-      db.use((d) =>
-        d
-          .select({ key: auditLogs.action, label: auditLogs.action, count: groupCount, total })
-          .from(auditLogs)
-          .where(
-            and(
-              gte(auditLogs.createdAt, since),
-              lt(auditLogs.createdAt, until),
-              auditScopeSql(scope),
-            ),
-          )
-          .groupBy(auditLogs.action)
-          .orderBy(desc(groupCount), asc(auditLogs.action))
-          .limit(50),
-      ),
-    )
-    .with('users_by_role', () =>
-      db.use((d) =>
-        Effect.gen(function* () {
-          // 同一 SQL 快照分别对每角色和全集去重，一人多角色不会放大总人数。
-          const rows = yield* d
-            .select({
-              key: roles.id,
-              label: roles.name,
-              code: roles.code,
-              grandTotal: sql<boolean>`grouping(${roles.id}) = 1`,
-              count: distinctUsers,
-            })
-            .from(users)
-            .innerJoin(userRoles, eq(userRoles.userId, users.id))
-            .innerJoin(roles, eq(roles.id, userRoles.roleId))
-            .where(and(userScopeSql(scope), isNull(roles.deletedAt), eq(roles.status, 'active')))
-            .groupBy(sql`grouping sets ((${roles.id}, ${roles.name}, ${roles.code}), ())`)
-            .orderBy(desc(distinctUsers), asc(roles.id))
-          const userCount = rows.find((row) => row.grandTotal)?.count ?? 0
-          return rows.flatMap(({ grandTotal, ...row }) =>
-            grandTotal ? [] : [{ ...row, total: userCount }],
-          )
-        }),
-      ),
-    )
-    .exhaustive()
 })

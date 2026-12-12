@@ -4,6 +4,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import type { ReactNode } from 'react'
 
 /** KPI 卡片骨架：与真实卡片的分区比例保持一致，避免首次加载时布局跳动。 */
 function KpiCardSkeleton() {
@@ -26,7 +27,7 @@ function KpiCardSkeleton() {
 }
 
 /** 图表卡片骨架：保留标题区与绘图区的等比例留白。 */
-function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
+export function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
@@ -50,7 +51,7 @@ function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
 }
 
 /** 底部整高面板骨架：真实卡片为「标题 + 内容区」两段式且会撑满网格行高，故不画页脚。 */
-function PanelCardSkeleton() {
+export function PanelCardSkeleton() {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
@@ -64,15 +65,39 @@ function PanelCardSkeleton() {
   )
 }
 
-/** 概览看板首屏骨架屏：完整还原真实页面的网格与卡片排版。 */
-export function DashboardSkeleton({
+/** 路由兜底和页面共用网格，各区域数据就绪后独立替换骨架。 */
+export function DashboardGrid({
   canReadAudit,
   canReadOps,
+  statsFailed,
+  kpis,
+  healthKpi,
+  trend,
+  distribution,
+  radar,
+  modules,
+  activities,
 }: {
   readonly canReadAudit: boolean
   readonly canReadOps: boolean
+  readonly statsFailed?: boolean
+  readonly kpis?: readonly ReactNode[]
+  readonly healthKpi?: ReactNode
+  readonly trend?: ReactNode
+  readonly distribution?: ReactNode
+  readonly radar?: ReactNode
+  readonly modules?: ReactNode
+  readonly activities?: ReactNode
 }) {
-  const kpiCount = 2 + Number(canReadAudit) + Number(canReadOps)
+  if (statsFailed) {
+    return canReadOps ? (
+      <div className="grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2">
+        {healthKpi ?? <KpiCardSkeleton />}
+        {radar ?? <PanelCardSkeleton />}
+      </div>
+    ) : null
+  }
+  const kpiCount = (kpis?.length ?? 2 + Number(canReadAudit)) + Number(canReadOps)
   return (
     <div className="flex flex-col gap-4">
       <div
@@ -82,15 +107,19 @@ export function DashboardSkeleton({
           kpiCount === 4 && '@[64rem]/dashboard:grid-cols-4',
         )}
       >
-        {canReadAudit && <KpiCardSkeleton />}
-        <KpiCardSkeleton />
-        <KpiCardSkeleton />
-        {canReadOps && <KpiCardSkeleton />}
+        {kpis ?? (
+          <>
+            {canReadAudit && <KpiCardSkeleton />}
+            <KpiCardSkeleton />
+            <KpiCardSkeleton />
+          </>
+        )}
+        {canReadOps && (healthKpi ?? <KpiCardSkeleton />)}
       </div>
 
       <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <ChartCardSkeleton trend />
-        <ChartCardSkeleton />
+        {trend ?? <ChartCardSkeleton trend />}
+        {distribution ?? <ChartCardSkeleton />}
       </div>
 
       <div
@@ -99,9 +128,9 @@ export function DashboardSkeleton({
           canReadOps && '@[64rem]/dashboard:grid-cols-3',
         )}
       >
-        {canReadOps && <PanelCardSkeleton />}
-        <PanelCardSkeleton />
-        <PanelCardSkeleton />
+        {canReadOps && (radar ?? <PanelCardSkeleton />)}
+        {modules ?? <PanelCardSkeleton />}
+        {activities ?? <PanelCardSkeleton />}
       </div>
     </div>
   )
@@ -119,7 +148,7 @@ export function DashboardRouteFallback() {
   return (
     <DashboardShell>
       <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
-        <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
+        <DashboardGrid canReadAudit={canReadAudit} canReadOps={canReadOps} />
       </div>
     </DashboardShell>
   )

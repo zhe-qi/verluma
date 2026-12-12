@@ -1,6 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
+import { CardContent, CardHeader, CardTitle } from '@/components/ui/card-sections'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { orpc } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'

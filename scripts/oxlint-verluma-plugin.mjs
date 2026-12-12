@@ -609,8 +609,8 @@ const plugin = {
             const specifier = node.source.value
             if (
               typeof specifier === 'string' &&
-              (/(?:^|\/)\.\.\/[^/]+\/repo(?:\.ts|\.js)?$/.test(specifier) ||
-                /^#features\/.+\/repo(?:\.ts|\.js)?$/.test(specifier))
+              (/(?:^|\/)\.\.\/[^/]+\/(?:ai\.)?repo(?:\.ts|\.js)?$/.test(specifier) ||
+                /^#features\/.+\/(?:ai\.)?repo(?:\.ts|\.js)?$/.test(specifier))
             ) {
               context.report({
                 node,
@@ -636,7 +636,7 @@ const plugin = {
         schema: [],
       },
       create(context) {
-        if (!/(?:^|[\\/])repo\.ts$/.test(currentFilename(context))) {
+        if (!/(?:^|[\\/])(?:ai\.)?repo\.ts$/.test(currentFilename(context))) {
           return {}
         }
         return {
@@ -660,15 +660,18 @@ const plugin = {
         }
       },
     },
-    'no-io-in-logic': createImportGuardRule(/(?:^|[\\/])logic\.ts$/, LOGIC_FORBIDDEN_IMPORTS),
+    'no-io-in-logic': createImportGuardRule(
+      /(?:^|[\\/])(?:ai\.)?logic\.ts$/,
+      LOGIC_FORBIDDEN_IMPORTS,
+    ),
 
     'no-sql-in-service': createImportGuardRule(
-      /(?:^|[\\/])service\.ts$/,
+      /(?:^|[\\/])(?:ai\.)?service\.ts$/,
       SERVICE_FORBIDDEN_IMPORTS,
     ),
 
     'no-side-effects-in-repo': createImportGuardRule(
-      /(?:^|[\\/])repo\.ts$/,
+      /(?:^|[\\/])(?:ai\.)?repo\.ts$/,
       REPO_FORBIDDEN_IMPORTS,
     ),
 
@@ -1286,7 +1289,7 @@ const plugin = {
       },
       create(context) {
         if (
-          !/(?:^|[\\/])apps[\\/]api[\\/]src[\\/]features[\\/](?:.+[\\/])?service\.ts$/.test(
+          !/(?:^|[\\/])apps[\\/]api[\\/]src[\\/]features[\\/](?:.+[\\/])?(?:ai\.)?service\.ts$/.test(
             currentFilename(context),
           )
         ) {

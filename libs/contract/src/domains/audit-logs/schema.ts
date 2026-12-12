@@ -34,6 +34,12 @@ export const AuditLogSchema = z.object({
 })
 export type AuditLog = z.infer<typeof AuditLogSchema>
 
+export const AuditLogSummarySchema = AuditLogSchema.omit({
+  beforeSnapshot: true,
+  afterSnapshot: true,
+})
+export type AuditLogSummary = z.infer<typeof AuditLogSummarySchema>
+
 export const AUDIT_LOG_SORT_BY = ['createdAt', 'action', 'resourceType'] as const
 
 export const ListAuditLogsInputSchema = createOffsetQuerySchema(AUDIT_LOG_SORT_BY, {
@@ -46,7 +52,7 @@ export const ListAuditLogsInputSchema = createOffsetQuerySchema(AUDIT_LOG_SORT_B
 })
 export type ListAuditLogsInput = z.infer<typeof ListAuditLogsInputSchema>
 
-export const ListAuditLogsOutputSchema = createOffsetPageSchema(AuditLogSchema)
+export const ListAuditLogsOutputSchema = createOffsetPageSchema(AuditLogSummarySchema)
 export type ListAuditLogsOutput = z.infer<typeof ListAuditLogsOutputSchema>
 
 export const AuditLogIdInputSchema = z.object({

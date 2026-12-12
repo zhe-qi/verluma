@@ -7,7 +7,7 @@ import { ERROR_CATALOG } from '@verluma/contract/errors'
 export const WEBHOOK_REPLAY_ALLOWED_STATUSES = ['failed', 'received'] as const
 
 /** Webhook 重放判定结果：`allow` 放行派发，`conflict` 携带现状交由壳层映射 409。 */
-export type WebhookReplayDecision =
+type WebhookReplayDecision =
   | { readonly kind: 'allow' }
   | { readonly kind: 'conflict'; readonly currentStatus: 'processed' | 'processing' }
 

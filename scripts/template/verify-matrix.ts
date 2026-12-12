@@ -162,11 +162,17 @@ const verify = Effect.fnUntraced(function* (
         'apps/api/src/shared/scope-sql.test.ts',
       ]
     : []
-  yield* pnpm('test', 'apps/admin/src/config/module-fallbacks.test.ts', ...scopeTests)
+  yield* pnpm(
+    'test',
+    'apps/admin/src/config/module-fallbacks.test.ts',
+    'apps/api/src/features/dashboard/core.test.ts',
+    ...scopeTests,
+  )
   yield* pnpm('gen:check')
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
-  yield* pnpm('typecheck')
+  yield* pnpm('check:static')
+  yield* pnpm('agent:check')
   yield* pnpm('--filter', '@verluma/api', 'build')
   yield* pnpm('--filter', '@verluma/admin', 'build')
   console.log(`通过：装配 ${label}，初始迁移 ${createdTables(sql).length} 张表`)

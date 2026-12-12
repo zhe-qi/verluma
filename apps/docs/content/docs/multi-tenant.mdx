@@ -207,7 +207,7 @@ SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_use
 
 ```bash
 pnpm gen:check && pnpm typecheck && pnpm lint && pnpm knip
-pnpm test -- <新增的租户隔离测试路径>
+pnpm test <新增的租户隔离测试路径>
 pnpm --filter @verluma/db db:check-ddl
 pnpm --filter @verluma/db db:comments:check
 ```

@@ -32,6 +32,7 @@ export const webhookEvents = pgTable(
   (table) => [
     check('webhook_events_attempts_non_negative', sql`${table.attempts} >= 0`),
     uniqueIndex('webhook_events_dedup_uq').on(table.provider, table.merchantAccount, table.eventId),
+    index('webhook_events_received_idx').on(table.receivedAt, table.id),
     index('webhook_events_reconcile_idx').on(table.status, table.receivedAt),
   ],
 )

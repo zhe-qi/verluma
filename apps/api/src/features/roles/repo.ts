@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, inArray, isNull, notExists } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -9,6 +9,7 @@ import {
   loadRoleDepartmentIds,
   setRoleDepartments,
   userDepartmentId,
+  usersInDepartments,
   userDepartment,
 } from '#shared/scope-strategy'
 import {
@@ -279,7 +280,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: userDepartmentId,
+    departmentFilter: usersInDepartments,
     ownerIdCol: users.id,
   })
   const whereClause = and(
@@ -346,45 +347,94 @@ const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: read
   if (userIds.length === 0) {
     return []
   }
+  // 同一批成员共享的权限数组只读一次，仍包含暂禁角色。
   const bindings = yield* db.use((d) =>
     d
       .select({
-        userId: userRoles.userId,
-        roleId: roles.id,
+        userIds: sql<string[]>`json_agg(${userRoles.userId})`,
+        id: roles.id,
         status: roles.status,
         dataScope: roles.dataScope,
         permissions: roles.permissions,
       })
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
-      .where(and(inArray(userRoles.userId, [...userIds]), isNull(roles.deletedAt))),
+      .where(and(inArray(userRoles.userId, userIds), isNull(roles.deletedAt)))
+      .groupBy(roles.id),
   )
   const customRoleIds = bindings
-    .filter((binding) => binding.dataScope === 'CUSTOM')
-    .map((binding) => binding.roleId)
+    .filter((role) => role.dataScope === 'CUSTOM')
+    .map((role) => role.id)
   const departmentIdsByRole = yield* loadRoleDepartmentIds(customRoleIds)
-  return bindings.map((binding) => ({
-    ...binding,
-    customDepartmentIds: departmentIdsByRole.get(binding.roleId) ?? [],
-  }))
+  return bindings.flatMap(({ userIds, ...role }) => {
+    const authority = { ...role, customDepartmentIds: departmentIdsByRole.get(role.id) ?? [] }
+    return userIds.map((userId) => ({ userId, authority }))
+  })
 })
 
-// 先按统一顺序锁成员用户，再锁角色；角色锁内重新取成员集，以识别等待期间的新增绑定。
-export const findRoleMemberIdsRepo = Effect.fnUntraced(function* (
+// 先按用户 ID 锁成员和操作者，再锁角色。用一个 PostgreSQL 数组保留加锁快照，
+// 避免把全体成员展开为绑定参数。操作者只有原本就是成员才进入快照。
+export const lockRoleMembersRepo = Effect.fnUntraced(function* (roleId: string, actorId: string) {
+  const db = yield* DbService
+  const [snapshot] = yield* db.executeRows<{ ids: string }>(sql`
+    with targets as (
+      select user_id as id, true as member from ${userRoles} where role_id = ${roleId}
+      union all select ${actorId}::uuid, false
+    ), locked as (
+      select u.id, t.member from targets t join ${users} u on u.id = t.id
+      where u.deleted_at is null order by u.id for update of u
+    )
+    select coalesce(array_agg(id) filter (where member), '{}')::text as ids from locked
+  `)
+  return snapshot!.ids
+})
+
+// 等待角色锁期间允许移除绑定，新增成员未持有对应用户锁，必须重试。
+export const hasNewRoleMembersRepo = Effect.fnUntraced(function* (
   roleId: string,
-  lockUsers = false,
+  lockedIds: string,
 ) {
   const db = yield* DbService
-  const rows = yield* db.use((d) => {
-    const query = d
-      .select({ id: users.id })
+  const rows = yield* db.executeRows(sql`
+    select ur.user_id from ${userRoles} ur join ${users} u on u.id = ur.user_id
+    where ur.role_id = ${roleId} and u.deleted_at is null
+    except select unnest(${lockedIds}::uuid[])
+    limit 1
+  `)
+  return rows.length > 0
+})
+
+export const ROLE_MEMBER_BATCH_SIZE = 512
+
+export const listRoleMemberIdsRepo = Effect.fnUntraced(function* (roleId: string, after?: string) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .select({ id: userRoles.userId })
       .from(userRoles)
       .innerJoin(users, eq(userRoles.userId, users.id))
-      .where(and(eq(userRoles.roleId, roleId), isNull(users.deletedAt)))
-      .orderBy(asc(users.id))
-    return lockUsers ? query.for('update', { of: users }) : query
-  })
-  return rows.map((row) => row.id)
+      .where(
+        and(
+          eq(userRoles.roleId, roleId),
+          isNull(users.deletedAt),
+          after ? gt(userRoles.userId, after) : undefined,
+        ),
+      )
+      .orderBy(asc(userRoles.userId))
+      .limit(ROLE_MEMBER_BATCH_SIZE),
+  )
+  return rows.map(({ id }) => id)
+})
+
+export const listRoleMemberDepartmentsRepo = Effect.fnUntraced(function* (roleId: string) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .selectDistinct({ departmentId: userDepartmentId })
+      .from(userRoles)
+      .innerJoin(users, eq(userRoles.userId, users.id))
+      .where(and(eq(userRoles.roleId, roleId), isNull(users.deletedAt))),
+  )
 })
 
 export const lockMemberTargetsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {
@@ -420,13 +470,7 @@ export const findTargetUsersForRoleRepo = Effect.fnUntraced(function* (userIds: 
   const bindingsByUser = Map.groupBy(roleBindings, (binding) => binding.userId)
   return baseUsers.map((user) => ({
     ...user,
-    authorityRoles: (bindingsByUser.get(user.id) ?? []).map((binding) => ({
-      id: binding.roleId,
-      status: binding.status,
-      dataScope: binding.dataScope,
-      permissions: binding.permissions,
-      customDepartmentIds: binding.customDepartmentIds,
-    })),
+    authorityRoles: (bindingsByUser.get(user.id) ?? []).map((binding) => binding.authority),
   }))
 })
 
@@ -464,43 +508,4 @@ export const removeRoleMembersRepo = Effect.fnUntraced(function* (
       .returning({ userId: userRoles.userId }),
   )
   return removed.map((row) => row.userId)
-})
-
-function visibleUsers(scope: DataScopePlan) {
-  return and(
-    isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartmentId }),
-  )
-}
-
-export const semanticRolesRepo = Effect.fnUntraced(function* (
-  input: { roleCode?: string; roleName?: string },
-  scope: DataScopePlan,
-  directory: boolean,
-) {
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .select({ id: roles.id, name: roles.name, code: roles.code })
-      .from(roles)
-      .where(
-        and(
-          isNull(roles.deletedAt),
-          eq(roles.status, 'active'),
-          input.roleCode ? eq(roles.code, input.roleCode) : undefined,
-          keywordFilter(input.roleName, [roles.name]),
-          directory
-            ? undefined
-            : exists(
-                d
-                  .select({ id: users.id })
-                  .from(users)
-                  .innerJoin(userRoles, eq(userRoles.userId, users.id))
-                  .where(and(eq(userRoles.roleId, roles.id), visibleUsers(scope))),
-              ),
-        ),
-      )
-      .orderBy(desc(eq(roles.name, input.roleName ?? '')), asc(roles.name), asc(roles.id))
-      .limit(6),
-  )
 })

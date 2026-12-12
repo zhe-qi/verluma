@@ -4,7 +4,7 @@ import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/system/params')({
   beforeLoad: requireRoutePermission('param:read'),
-  loader: ({ context }) => {
-    void prefetchParamsPage(context.queryClient)
+  loader: ({ context, location }) => {
+    void prefetchParamsPage(context.queryClient, location.search)
   },
 })

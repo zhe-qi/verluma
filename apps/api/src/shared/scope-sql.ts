@@ -17,35 +17,36 @@ export function toScopeSql(
   plan: DataScopePlan,
   columns: {
     readonly departmentIdCol?: AnyPgColumn | SQL<string | null>
+    readonly departmentFilter?: (ids: readonly string[]) => SQL
     readonly ownerIdCol?: AnyPgColumn
   },
 ): SQL | undefined {
-  const departmentIdCol = hasDepartmentScope ? columns.departmentIdCol : undefined
+  const ownerFilter = (id: string) => (columns.ownerIdCol ? eq(columns.ownerIdCol, id) : undefined)
+  const departmentFilter = (ids: readonly string[]) => {
+    if (!hasDepartmentScope || ids.length === 0) {
+      return undefined
+    }
+    if (columns.departmentFilter) {
+      return columns.departmentFilter(ids)
+    }
+    if (!columns.departmentIdCol) {
+      return undefined
+    }
+    const col = sql<string>`${columns.departmentIdCol}`
+    return ids.length === 1 ? eq(col, ids[0]!) : inArray(col, [...ids])
+  }
   return match(plan)
     .with({ kind: 'ALL' }, () => undefined)
-    .with({ kind: 'DEPT_SET' }, ({ departmentIds, ownerId }) => {
-      const deptFilter =
-        departmentIdCol && departmentIds.length > 0
-          ? inArray(sql<string>`${departmentIdCol}`, [...departmentIds])
-          : undefined
-      const ownerFilter = columns.ownerIdCol ? eq(columns.ownerIdCol, ownerId) : undefined
-      if (deptFilter && ownerFilter) {
-        return or(deptFilter, ownerFilter)
-      }
-      return deptFilter ?? ownerFilter ?? sql`false`
-    })
-    .with({ kind: 'DEPT' }, ({ departmentId, ownerId }) => {
-      const deptFilter = departmentIdCol
-        ? eq(sql<string>`${departmentIdCol}`, departmentId)
-        : undefined
-      const ownerFilter = columns.ownerIdCol ? eq(columns.ownerIdCol, ownerId) : undefined
-      if (deptFilter && ownerFilter) {
-        return or(deptFilter, ownerFilter)
-      }
-      return deptFilter ?? ownerFilter ?? sql`false`
-    })
-    .with({ kind: 'SELF' }, ({ ownerId }) =>
-      columns.ownerIdCol ? eq(columns.ownerIdCol, ownerId) : sql`false`,
+    .with(
+      { kind: 'DEPT_SET' },
+      ({ departmentIds, ownerId }) =>
+        or(departmentFilter(departmentIds), ownerFilter(ownerId)) ?? sql`false`,
     )
+    .with(
+      { kind: 'DEPT' },
+      ({ departmentId, ownerId }) =>
+        or(departmentFilter([departmentId]), ownerFilter(ownerId)) ?? sql`false`,
+    )
+    .with({ kind: 'SELF' }, ({ ownerId }) => ownerFilter(ownerId) ?? sql`false`)
     .exhaustive()
 }

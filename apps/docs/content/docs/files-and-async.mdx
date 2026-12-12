@@ -176,4 +176,4 @@ pnpm --filter @verluma/api dev:worker
 在事务内直接调用 `sseHub.publish` 会在回滚时给客户端推送幽灵红点。所有推送必须挂在 `db.onAfterCommit` 上，或者干脆放在事务外。`SseHubService` 是可选设施，未装配时 `Effect.serviceOption` 会返回 `None`，按静默跳过处理即可，别写成必选依赖。
 </Callout>
 
-排查实时链路时优先看宽事件里的 `traceId`，再用 `pnpm logs -- --trace <traceId> --verbose` 对齐「落库 → 提交 → 推送」三段是否都发生。
+排查实时链路时优先看宽事件里的 `traceId`，再用 `pnpm logs --trace <traceId> --verbose` 对齐「落库 → 提交 → 推送」三段是否都发生。

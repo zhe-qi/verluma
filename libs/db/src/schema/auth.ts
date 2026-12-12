@@ -48,6 +48,20 @@ export const users = pgTable(
   (table) => [
     uniqueIndex('user_email_uq').on(table.email),
     uniqueIndex('user_username_uq').on(table.username),
+    index('user_live_created_idx')
+      .on(table.createdAt.desc().nullsFirst(), table.id)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('user_live_super_admin_idx')
+      .on(table.id)
+      .where(sql`${table.isSuperAdmin} AND ${table.deletedAt} IS NULL`),
+    index('user_live_search_idx')
+      .using(
+        'gin',
+        table.name.op('gin_trgm_ops'),
+        table.username.op('gin_trgm_ops'),
+        table.email.op('gin_trgm_ops'),
+      )
+      .where(sql`${table.deletedAt} IS NULL`),
     index('user_status_idx').on(table.status),
   ],
 )

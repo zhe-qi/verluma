@@ -6,6 +6,12 @@ icon: TestTube
 
 Verluma 的验证策略只有一条主线：**能交给机器判定的规则，绝不依赖人工 Review 记忆**。测试负责守住行为，lint 与门禁负责守住结构，Wide Events 负责线上兜底定位。
 
+## 从需求定位到验证
+
+运行 `pnpm context users --json` 找到用户管理的契约、后端、页面、权限和测试。用 `pnpm verify --changed --plan` 预览验证范围，去掉 `--plan` 执行。未初始化 Git 时直接运行 `pnpm verify apps/api/src/features/users/logic.ts`。
+
+`pnpm agent:check` 校验开发指引、示例和工具。用 `pnpm agent:eval --json` 查看开发评测任务，独立验收后用 `pnpm agent:eval --report results.json --json` 汇总。具体格式见仓库的 `docs/ai-workflow.md`。
+
 ## 五层测试与常用命令
 
 | 层                | 工具                                        | 主要目标                                    |
@@ -21,9 +27,9 @@ Verluma 的验证策略只有一条主线：**能交给机器判定的规则，�
 ```bash
 pnpm test                                            # 全量单测；指定路径零匹配即失败
 pnpm mutation                                        # 仅变异相对 HEAD 变更的目标
-pnpm mutation -- --since origin/main                 # 对比主干增量
-pnpm mutation -- --files apps/api/src/features/users/logic.ts
-pnpm mutation -- --dry-run                           # 只看会跑哪些目标
+pnpm mutation --since origin/main                 # 对比主干增量
+pnpm mutation --files apps/api/src/features/users/logic.ts
+pnpm mutation --dry-run                           # 只看会跑哪些目标
 pnpm mutation:all                                    # 全量变异
 ```
 
@@ -92,11 +98,11 @@ pnpm check:ci   # 追加 DDL 和 Cedar 校验，模板仓还会运行 template:c
 开发态每个请求 / 任务输出一条结构化宽事件，同时落盘 `.logs/dev.ndjson`，并内置 `suspected N+1` 与 `slow transaction` 告警。
 
 ```bash
-pnpm logs -- --trace <traceId> --verbose          # 按 traceId 还原单次请求全链路
-pnpm logs -- --warnings --limit 50                # 近期告警
-pnpm logs -- --errors --status 5xx --summary      # 5xx 错误聚合
-pnpm logs -- --job export-csv --follow            # 跟踪某个异步任务
-pnpm logs -- --min-duration 500 --json            # 慢请求，输出机读 JSON
+pnpm logs --trace <traceId> --verbose          # 按 traceId 还原单次请求全链路
+pnpm logs --warnings --limit 50                # 近期告警
+pnpm logs --errors --status 5xx --summary      # 5xx 错误聚合
+pnpm logs --job export-csv --follow            # 跟踪某个异步任务
+pnpm logs --min-duration 500 --json            # 慢请求，输出机读 JSON
 ```
 
 排查中断的 HTTP 请求时，用 `--trace <traceId> --verbose` 查看对应宽事件。客户端提前断开时记录 `clientAborted`，连接超时时记录 `connectionTimedOut`。若连接关闭时尚未发送响应头，事件会省略 `statusCode`。
@@ -112,7 +118,7 @@ pnpm logs -- --min-duration 500 --json            # 慢请求，输出机读 JSO
 | 写后回读     | 记录写路径 SQL，断言多余读取消失；需加锁或重鉴权时读取必须保留。                            |
 | 大表聚合     | 用代表性数据对比修复前后 `EXPLAIN (ANALYZE, BUFFERS)` 的实际行数、循环次数与缓冲块。        |
 
-跨层故障的定位顺序固定：前端请求 → 响应 `traceId` → `pnpm logs -- --trace <traceId> --verbose` → SQL / 业务错误码，找到**首次偏离预期**的环节再动手。
+跨层故障的定位顺序固定：前端请求 → 响应 `traceId` → `pnpm logs --trace <traceId> --verbose` → SQL / 业务错误码，找到**首次偏离预期**的环节再动手。
 
 ## AI 协作工具箱
 
@@ -137,8 +143,8 @@ pnpm logs -- --min-duration 500 --json            # 慢请求，输出机读 JSO
 
 ```bash
 pnpm mcp:ts                                    # 本地 TypeScript 7 符号 MCP（定义/引用/诊断/重命名）
-pnpm codemod -- --pattern '<match>' --rewrite '<rewrite>'   # ast-grep 预览
-pnpm codemod -- --pattern '<match>' --rewrite '<rewrite>' --apply
+pnpm codemod --pattern '<match>' --rewrite '<rewrite>'   # ast-grep 预览
+pnpm codemod --pattern '<match>' --rewrite '<rewrite>' --apply
 ```
 
 - 语义级重命名走 `pnpm mcp:ts` 的 references / rename，别用正则硬替换。

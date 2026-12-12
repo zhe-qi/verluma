@@ -259,6 +259,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   expect(Object.keys(devPlan.plan).toSorted()).toEqual(['apps/admin#dev', 'apps/api#dev'])
   for (const command of [
     'pnpm check:static',
+    'pnpm agent:check',
     'pnpm --filter @verluma/db db:check-ddl',
     'pnpm --filter @verluma/authz authz:validate',
     'pnpm --filter @verluma/api build',
@@ -300,13 +301,33 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     expect(existsSync(join(cwd, 'apps/api/src/features', name))).toBe(!slim)
   }
   if (slim) {
+    const preview = execSync(
+      'pnpm slice template-probe --group acceptance --label 验收示例 --wire --dry-run',
+      { cwd, encoding: 'utf8' },
+    )
+    expect(preview).toContain('modules.gen.ts')
+    expect(preview).not.toContain('tasks.gen.ts')
+    expect(existsSync(join(cwd, 'apps/api/src/features/acceptance/template-probe'))).toBe(false)
     execSync('pnpm slice template-probe --group acceptance --label 验收示例 --wire', {
       cwd,
       stdio: 'inherit',
     })
+    const index = JSON.parse(
+      execSync('pnpm context acceptance/template-probe --json', {
+        cwd,
+        encoding: 'utf8',
+      }),
+    )
+    expect(index).toMatchObject({
+      key: 'templateProbe',
+      backend: 'apps/api/src/features/acceptance/template-probe',
+      contract: 'libs/contract/src/domains/acceptance/template-probe',
+      permissions: ['template-probe:transition'],
+    })
     for (const command of [
       'pnpm gen:check',
-      'pnpm typecheck',
+      'pnpm check:static',
+      'pnpm agent:check',
       'pnpm --filter @verluma/authz authz:validate',
       'pnpm exec vp test run template-probe',
     ]) {

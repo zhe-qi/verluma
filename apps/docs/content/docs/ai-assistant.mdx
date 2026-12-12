@@ -146,4 +146,4 @@ ai.generate        # 一次完整生成（含多步）
 
 导出端点由 `OTEL_EXPORTER_OTLP_ENDPOINT`（拼 `/v1/traces` 与 `/v1/logs`）与 `OTEL_SERVICE_NAME` 决定，本地 Docker 已预配 Aspire Dashboard。当前未读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头的环境要走 Collector 或自行扩展 exporter。
 
-排障时把 Span 上的 `traceId` 拿去 `pnpm logs -- --trace <traceId> --verbose`，能同时看到宽事件里的 SQL 次数、AI 配额消耗与工具执行结果。想快速核对一次工具调用的完整证据链，直接查 `ai_tool_executions` 的 `traceId` 与 `snapshotJson`。
+排障时把 Span 上的 `traceId` 拿去 `pnpm logs --trace <traceId> --verbose`，能同时看到宽事件里的 SQL 次数、AI 配额消耗与工具执行结果。想快速核对一次工具调用的完整证据链，直接查 `ai_tool_executions` 的 `traceId` 与 `snapshotJson`。

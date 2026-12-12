@@ -44,6 +44,7 @@ import { claimImportJobAtomicRepo, createImportSourceTicketRepo } from './repo.t
 import {
   createImportJob,
   executeImportJob,
+  listImportJobs,
   presignImportUpload,
   reconcileStaleImportJobs,
   validateImportSource,
@@ -184,6 +185,38 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
     return { inbox, sse }
   }
+
+  effectIt.effect('列表只返回通过行数，区分旧任务缺失校验和通过零行', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const rows = yield* db.use((d) =>
+            d
+              .insert(importJobs)
+              .values(
+                [null, [], [1, 5]].map((accepted, index) => ({
+                  ...moduleJobInput,
+                  sourceObjectKey: 'test/list-' + index,
+                  validation: accepted && { sha256: 'test', accepted, rejected: [] },
+                })),
+              )
+              .returning({ id: importJobs.id }),
+          )
+          const page = yield* listImportJobs({
+            page: 1,
+            pageSize: 20,
+            sortBy: 'createdAt',
+            sortOrder: 'desc',
+          })
+          assert.deepStrictEqual(
+            rows.map(({ id }) => page.items.find((item) => item.id === id)!.validatedRows),
+            [undefined, 0, 2],
+          )
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
 
   function uploadForValidation(filename: string, body: Uint8Array, mimeType: string) {
     return Effect.gen(function* () {

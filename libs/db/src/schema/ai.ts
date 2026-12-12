@@ -142,6 +142,7 @@ export const aiToolExecutions = pgTable(
     index('ai_tool_executions_pending_idx')
       .on(table.actorId, table.approvalStatus, table.expiresAt)
       .where(sql`${table.approvalStatus} = 'pending'`),
+    index('ai_tool_executions_created_idx').on(table.createdAt, table.id),
     index('ai_tool_executions_actor_created_idx').on(table.actorId, table.createdAt.desc()),
     index('ai_tool_executions_approved_by_idx')
       .on(table.approvedBy)

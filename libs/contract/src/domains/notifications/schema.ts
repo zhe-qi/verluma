@@ -63,7 +63,6 @@ export type MarkAllNotificationsReadOutput = z.infer<typeof MarkAllNotifications
 export const InboxNoticeItemSchema = z.object({
   id: EntityIdSchema,
   title: NonEmptyStringSchema.max(200).meta({ description: '公告标题' }),
-  content: NonEmptyStringSchema.max(20_000).meta({ description: '公告正文' }),
   noticeType: NoticeTypeSchema.meta({ description: '公告类型' }),
   isPinned: z.boolean().meta({ description: '是否置顶' }),
   publishedAt: nullableField(IsoDateTimeSchema.meta({ description: '发布时间（UTC）' })),
@@ -86,6 +85,10 @@ export type ListInboxNoticesInput = z.infer<typeof ListInboxNoticesInputSchema>
 
 export const ListInboxNoticesOutputSchema = createOffsetPageSchema(InboxNoticeItemSchema)
 export type ListInboxNoticesOutput = z.infer<typeof ListInboxNoticesOutputSchema>
+
+export const InboxNoticeContentSchema = z.object({
+  content: NonEmptyStringSchema.max(20_000).meta({ description: '公告正文' }),
+})
 
 export const InboxNoticeIdInputSchema = z.object({
   noticeId: UuidSchema.meta({ description: '公告 ID' }),

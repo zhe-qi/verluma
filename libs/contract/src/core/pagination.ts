@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { SortOrderSchema, type SortOrder } from '#enums'
+import { RecordStatusSchema, SortOrderSchema, type SortOrder } from '#enums'
 
 import { UuidSchema } from './primitives.ts'
 
@@ -19,6 +19,11 @@ export const MAX_CURSOR_LIMIT = 100
 
 /** 游标字符串长度上限：编码端与解码端共用同一常量，保证编码产物一定可被解码。 */
 export const MAX_CURSOR_LENGTH = 512
+
+export const ListNavigationSearchSchema = z.strictObject({
+  keyword: z.string().trim().max(100).optional(),
+  status: RecordStatusSchema.optional(),
+})
 
 export const KeywordQuerySchema = z
   .string()

@@ -68,7 +68,7 @@ export const moduleNamespaceConventions = [
   'apps/api/src/features/{id}/**',
   'libs/contract/src/domains/{id}/**',
   'libs/db/src/schema/{id}*.ts',
-  'apps/api/src/features/*/{id}.ts',
+  'apps/api/src/features/**/{id}.ts',
   'apps/api/src/shared/{id}-*.ts',
   'apps/api/src/infra/{id}*.ts',
   'apps/api/src/http/{id}-*.ts',
@@ -96,6 +96,9 @@ const featureFiles = [
   'router.ts',
   'tasks.ts',
   'ai.ts',
+  'ai.repo.ts',
+  'ai.logic.ts',
+  'ai.service.ts',
   'module.ts',
   'mcp.ts',
   'provisioning.ts',
@@ -1086,11 +1089,7 @@ export async function validatePlannedSlice(options: {
   return [...new Set(violations)].sort(compareAscii)
 }
 
-async function runSyncRegistries(options: {
-  readonly rootDir: string
-  readonly check?: boolean
-}): Promise<RegistryCheckResult | RegistryWriteResult> {
-  const { rootDir, check } = options
+async function scanWorkspace(rootDir: string) {
   const violations: string[] = []
   const { schema, plugins, scopes: scopePath } = registrySourcePaths
   const [schemaDir, pluginDir] = await Promise.all(
@@ -1176,6 +1175,111 @@ async function runSyncRegistries(options: {
   const manifests = moduleFiles.map(({ path, id }) =>
     parseManifest(declarations.get(path)!, path, id),
   )
+  return {
+    violations,
+    schemaFiles,
+    comments,
+    sources,
+    scopes,
+    domains,
+    installedFeatures,
+    declarations,
+    manifests,
+  }
+}
+
+/** 直接复用注册表扫描和 TS 字面量解析，不加载业务代码或读取本机环境。 */
+export async function readDomainIndex(rootDir: string) {
+  const { installedFeatures, domains, declarations, manifests } = await scanWorkspace(rootDir)
+  const installed = new Set([
+    ...installedFeatures.map((f) => f.relPath.split('/').at(-1)!),
+    ...manifests.map((m) => m.id),
+  ])
+  const active = resolveActiveModules(manifests, installed)
+  const files = await listDeliveryFiles(rootDir)
+  return installedFeatures.flatMap((feature) => {
+    const { relPath, key } = feature
+    const id = relPath.split('/').at(-1)!
+    const manifest = active.find((m) => m.id === id)
+    if (feature.files.has('module.ts') && !manifest) {
+      return []
+    }
+    const contract = domains.some((domain) => domain.relPath === relPath)
+      ? registrySourcePaths.domains + '/' + relPath
+      : null
+    const backend = registrySourcePaths.features + '/' + relPath
+    const source = declarations.get(contract + '/permissions.ts')
+    const permissions = source
+      ? [...literalProperties(source, constantObject(source, 'permissions')).keys()]
+      : []
+    // 导入和导出共用任务中心页面。分组切片应返回完整路径，避免选中同组的其他业务。
+    const adminPath = relPath === 'imports' ? 'exports' : relPath
+    const featureRoots = ['apps/admin/src/features/', 'apps/admin/src/features/system/'].map(
+      (prefix) => prefix + adminPath,
+    )
+    const adminFiles = files.filter(
+      (file) =>
+        file.startsWith('apps/admin/src/') &&
+        (featureRoots.some((root) => file.startsWith(root + '/')) ||
+          (file.includes('/routes/') && file.endsWith('/' + adminPath + '.tsx')) ||
+          manifest?.files?.some((pattern) => matchesGlob(file, pattern))),
+    )
+    const frontend = [
+      ...new Set(
+        adminFiles
+          .filter((path) => path.includes('/features/'))
+          .map(
+            (path) =>
+              featureRoots.find((root) => path.startsWith(root + '/')) ??
+              path
+                .split('/')
+                .slice(0, path.startsWith('apps/admin/src/features/system/') ? 6 : 5)
+                .join('/'),
+          ),
+      ),
+    ]
+    const tests = files.filter(
+      (path) =>
+        (path.startsWith(backend + '/') ||
+          (contract && path.startsWith(contract + '/')) ||
+          adminFiles.includes(path)) &&
+        /\.test\.tsx?$/.test(path),
+    )
+    return [
+      {
+        id,
+        key,
+        domain: relPath,
+        contract,
+        backend,
+        frontend,
+        permissions,
+        dependencies: manifest?.deps ?? [],
+        optional: !!manifest?.files,
+        routes: adminFiles.filter((path) => path.includes('/routes/')),
+        tests,
+        files: [...feature.files].filter((name) => !name.endsWith('.test.ts')).sort(compareAscii),
+      },
+    ]
+  })
+}
+
+async function runSyncRegistries(options: {
+  readonly rootDir: string
+  readonly check?: boolean
+}): Promise<RegistryCheckResult | RegistryWriteResult> {
+  const { rootDir, check } = options
+  const {
+    violations,
+    schemaFiles,
+    comments,
+    sources,
+    scopes,
+    domains,
+    installedFeatures,
+    declarations,
+    manifests,
+  } = await scanWorkspace(rootDir)
   const deliverableManifests = manifests.filter((manifest) => manifest.files !== undefined)
   if (deliverableManifests.length > 0) {
     validateModuleDeliverables(deliverableManifests, await listDeliveryFiles(rootDir), violations)
@@ -1219,12 +1323,11 @@ async function runSyncRegistries(options: {
     { path: registryOutputPaths[0], content: generateDomains(scopes, activeDomains, domains) },
     { path: registryOutputPaths[1], content: generateRouters(scopes, activeDomains) },
     { path: registryOutputPaths[2], content: generateTasks(activeFeatures) },
-    {
-      path: registryOutputPaths[3],
-      content: generateAiCapabilities(aiEnabled ? activeFeatures : []),
-    },
     ...(aiEnabled
-      ? [{ path: aiNavigationOutput, content: generateAiNavigation(activeFeatures, declarations) }]
+      ? [
+          { path: registryOutputPaths[3], content: generateAiCapabilities(activeFeatures) },
+          { path: aiNavigationOutput, content: generateAiNavigation(activeFeatures, declarations) },
+        ]
       : []),
     {
       path: registryOutputPaths[4],
@@ -1249,7 +1352,7 @@ async function runSyncRegistries(options: {
   ]
   const generated = await Promise.all(
     registries.map(async (entry, index) => {
-      if (index < 4 || entry.path.endsWith('.sql')) {
+      if (index < 3 || entry.path === registryOutputPaths[3] || entry.path.endsWith('.sql')) {
         return entry
       }
       const output = await format(
@@ -1264,17 +1367,30 @@ async function runSyncRegistries(options: {
     }),
   )
   const files = generated.map(({ path }) => path)
+  const retired = aiEnabled ? [] : [registryOutputPaths[3], aiNavigationOutput]
+  const oldFiles = await Promise.all(retired.map((path) => readText(join(rootDir, path))))
+  const obsolete = retired.filter((_, i) => oldFiles[i]?.startsWith(header))
   const current = await Promise.all(files.map((path) => readText(join(rootDir, path))))
   const changed = generated.filter(
     ({ content }, index) =>
       current[index] === undefined || normalizeEol(current[index]) !== content,
   )
   if (check) {
-    return { ok: changed.length === 0, driftedFiles: changed.map(({ path }) => path), files }
+    return {
+      ok: changed.length === 0 && obsolete.length === 0,
+      driftedFiles: [...changed.map(({ path }) => path), ...obsolete],
+      files,
+    }
   }
 
   await Promise.all(changed.map(({ path, content }) => writeRegistry(join(rootDir, path), content)))
-  return { ok: true, changedFiles: changed.map(({ path }) => path), driftedFiles: [], files }
+  await Promise.all(obsolete.map((path) => rm(join(rootDir, path), { force: true })))
+  return {
+    ok: true,
+    changedFiles: [...changed.map(({ path }) => path), ...obsolete],
+    driftedFiles: [],
+    files,
+  }
 }
 
 /** 校验切片布局并同步契约、路由、任务和 AI 能力注册表（同工作区串行化，防止旧扫描覆盖新结果）。 */

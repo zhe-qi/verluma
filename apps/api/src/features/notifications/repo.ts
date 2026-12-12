@@ -166,7 +166,6 @@ export const listVisibleNoticesRepo = Effect.fnUntraced(function* (
       .select({
         id: notices.id,
         title: notices.title,
-        content: notices.content,
         noticeType: notices.noticeType,
         isPinned: notices.isPinned,
         publishedAt: notices.publishedAt,
@@ -191,7 +190,6 @@ export const listVisibleNoticesRepo = Effect.fnUntraced(function* (
       row: {
         id: entry.id,
         title: entry.title,
-        content: entry.content,
         noticeType: entry.noticeType,
         isPinned: entry.isPinned,
         publishedAt: entry.publishedAt,
@@ -215,6 +213,21 @@ export const listVisibleNoticesRepo = Effect.fnUntraced(function* (
         )
         .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
   )
+})
+
+export const getVisibleNoticeContentRepo = Effect.fnUntraced(function* (
+  ctx: NoticeVisibilityContext,
+  noticeId: string,
+) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ content: notices.content })
+      .from(notices)
+      .where(and(eq(notices.id, noticeId), buildVisibleNoticeWhere(ctx)))
+      .limit(1),
+  )
+  return row
 })
 
 /**

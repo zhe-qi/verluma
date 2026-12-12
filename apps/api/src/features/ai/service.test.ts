@@ -12,7 +12,7 @@ import { afterAll, beforeAll, expect, vi } from 'vitest'
 import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
-import { queryOrgMetricsForAi } from '#features/dashboard/service'
+import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
 import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
@@ -903,6 +903,16 @@ describe('AI 会话基础切片', () => {
             ...HIDDEN_HISTORY,
           })
 
+          const globalInput = ListAiAuditToolExecutionsInputSchema.parse({ pageSize: 1 })
+          const firstPage = yield* asActor(listAuditToolExecutions(globalInput), allAuditor)
+          expect(firstPage.items).toHaveLength(1)
+          expect(firstPage.pagination.total).toBeGreaterThanOrEqual(2)
+          const beyond = yield* asActor(
+            listAuditToolExecutions({ ...globalInput, page: firstPage.pagination.total + 1 }),
+            allAuditor,
+          )
+          expect(beyond.items).toHaveLength(0)
+          expect(beyond.pagination.total).toBe(firstPage.pagination.total)
           const executions = ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id })
           const details = yield* asActor(listAuditToolExecutions(executions), auditor)
           expect(details.items).toEqual(

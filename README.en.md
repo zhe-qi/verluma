@@ -95,6 +95,10 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 
 The default target is the highest stable version tag in the template clone (`v1.2.3` or `1.2.3`). Use `--to <ref>` if there are no release tags, or `--base <ref>` to supply a known fork point if the locked baseline is unavailable. The offline diff reports upstream-only, local-only and two-sided changes, with three-way conflict markers for overlapping text. The command leaves the working tree, Git index and lock untouched.
 
+## AI-assisted development
+
+Use `pnpm context users --json` to locate a feature. Preview checks with `pnpm verify --changed --plan`, then run `pnpm verify --changed`. See the [development guide](docs/ai-workflow.md) for agent checks and task evaluation.
+
 ## Development and deployment
 
 - [Architecture and development guide](https://zheqi.mom/docs/architecture) · [Technical FAQ](https://zheqi.mom/docs/faq) · [Repository conventions](./AGENTS.md) · [Testing](./docs/testing.md)

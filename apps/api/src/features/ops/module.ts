@@ -9,6 +9,7 @@ export const moduleManifest = {
     'libs/contract/src/domains/ops/**',
     'libs/db/src/schema/ops*.ts',
     'apps/admin/src/config/ops.installed.ts',
+    'apps/admin/src/components/ui/card-sections.tsx',
     'apps/admin/src/features/system/ops-monitor/**',
     'apps/admin/src/features/system/webhooks/**',
     'apps/admin/src/routes/_authenticated/system/ops-monitor.tsx',

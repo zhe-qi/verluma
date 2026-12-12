@@ -1,0 +1,13 @@
+---
+name: write-service-test
+description: 编写 Verluma Effect 服务、数据库、事务副作用、权限拒绝或并发回归测试。
+---
+
+# 服务回归测试
+
+根据 `pnpm context <领域> --json` 选择最近的同层测试。纯规则使用属性测试，服务编排使用 @effect/vitest，HTTP 边界用 Fastify inject。
+
+- 复用 [PGlite 测试基建](../../../apps/api/src/testing/pglite-harness.ts)和[已有服务替身](../../../apps/api/src/testing/stubs/index.ts)。同连接读写用 runInRollbackTx，验证真实提交与提交后通知时使用独立提交并清表。避免同一 CurrentTx 跨并发 Fiber。
+- 用 CurrentActor 提供主体。拒绝用例检查精确错误码、数据库前后状态和通知次数。成功用例核对审计快照、返回 DTO 和缓存失效对象。
+- 并发锁与跨进程缓存使用独立连接和对应测试 URL。用例跳过时报告缺少的变量名，禁止输出变量值。以[测试说明](../../../docs/testing.md)区分真实服务、PGlite 与替身。
+- 用 `pnpm test <文件路径>` 运行目标断言。缺陷修复保留同一断言修复前后结果。

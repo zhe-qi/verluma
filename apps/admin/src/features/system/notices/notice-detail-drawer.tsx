@@ -1,21 +1,27 @@
 import { Can } from '@/components/can'
-import RichTextContent from '@/components/rich-text/rich-text-content'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { formatDateTime } from '@/lib/format-date'
 import { m } from '@/paraglide/messages.js'
 import { Pencil, Pin, Send, Undo2 } from 'lucide-react'
+import { lazy, Suspense } from 'react'
 
 import { type Notice } from '@verluma/contract'
 
 import { NOTICE_STATUS_META, NOTICE_TARGET_SCOPE_META, NOTICE_TYPE_META } from './notice-meta'
+
+const RichTextContent = lazy(() => import('@/components/rich-text/rich-text-content'))
 
 interface NoticeDetailDrawerProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onOpenChangeComplete: (open: boolean) => void
   readonly notice: Notice | null
+  readonly isLoading: boolean
+  readonly isError: boolean
+  readonly onRetry: () => void
   readonly onEdit: (notice: Notice) => void
   readonly onPublish: (notice: Notice) => void
   readonly onRevoke: (notice: Notice) => void
@@ -65,6 +71,9 @@ export function NoticeDetailDrawer({
   onOpenChange,
   onOpenChangeComplete,
   notice,
+  isLoading,
+  isError,
+  onRetry,
   onEdit,
   onPublish,
   onRevoke,
@@ -105,6 +114,9 @@ export function NoticeDetailDrawer({
       title={m.notices_detail_title()}
       description={notice?.title}
       footer={footer}
+      isLoading={isLoading}
+      isError={isError}
+      onRetry={onRetry}
     >
       {notice && typeMeta && statusMeta && (
         <div className="space-y-5">
@@ -152,7 +164,9 @@ export function NoticeDetailDrawer({
           <div className="space-y-2">
             <p className="text-sm font-medium">{m.notices_detail_content()}</p>
             <div className="border-border bg-muted/20 rounded-lg border p-3">
-              <RichTextContent value={notice.content} />
+              <Suspense fallback={<Skeleton className="h-14 w-full" />}>
+                <RichTextContent value={notice.content} />
+              </Suspense>
             </div>
           </div>
         </div>

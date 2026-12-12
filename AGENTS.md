@@ -65,6 +65,12 @@
 - 用 `pnpm verluma patch <修复 ID> --json` 获取补丁和下一步，按返回的命令应用。遇冲突先查看三方内容，保留业务意图。只在确有业务取舍时询问维护者。
 - 执行返回的重建和增量步骤，再用 `patch <修复 ID> --verify` 验证、`patch <修复 ID> --accept` 写入 `verluma.lock`。中断后在同一工作树重跑 `patch`，完成后重跑 `updates` 列出剩余修复。
 
+## AI 开发入口
+
+- `pnpm context` 列出领域，`pnpm context users --json` 返回已安装切片、页面、权限及测试。已有业务变更参考[扩展流程](.agents/skills/extend-existing-feature/SKILL.md)。
+- 先用 `pnpm verify --changed --plan` 查看检查范围，执行时去掉 `--plan`。可改用 `pnpm verify <文件路径>`。开发指引或工具变更运行 `pnpm agent:check`。
+- 任务评测、诊断、服务用例和模块接入见[开发流程](docs/ai-workflow.md#按任务选择入口)。
+
 ## 资产索引
 
 - [安全不变量](docs/security.md)、[测试指南](docs/testing.md)、[领域词汇](docs/glossary.md)、
@@ -76,4 +82,5 @@
 - `apps/api/src/features/_template` 与 `.agents/skills/new-vertical-slice` 提供切片样板。
   优先复用已有资产，同类用例达到三处再提炼。
 - `pnpm slice` 生成切片，`pnpm logs` 查询开发宽事件。符号引用和重命名使用本地 TypeScript MCP，批量语法迁移用 `pnpm codemod`。
-- `pnpm check:ci` 检查完整工程。模板仓用 `pnpm test:scope core` 或 `pnpm test:scope <模块>` 验证对应单测。PR 按变更选择装配场景，`node scripts/template/verify-matrix.ts` 验证完整矩阵。
+- `pnpm check:ci` 检查完整工程。派生工程用 `pnpm test <测试路径>` 定向验证。
+- 模板仓用 `pnpm test:scope core` 或 `pnpm test:scope <模块>` 验证对应单测。PR 按变更选择装配场景，`node scripts/template/verify-matrix.ts` 验证完整矩阵。

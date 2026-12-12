@@ -40,7 +40,7 @@ description: 合并前对 Verluma diff/PR 做只读对抗式审查时使用。�
 8. **测试质量（Goodhart）**
    - 测试是否只是重复实现？删掉分支/改边界是否仍绿？
    - `logic.ts` 是否补 property test？关键状态跃迁是否有拒绝路径？
-   - 必要时建议 `pnpm mutation -- --dry-run` 后只跑变更文件。
+   - 必要时建议 `pnpm mutation --dry-run` 后只跑变更文件。
 
 9. **查询成本**
    - 从路由预取、页面请求追到 repo 的实际 SQL。首屏是否加载折叠分支？分页、过滤、列选择和精确总数是否符合接口契约及页面用途？

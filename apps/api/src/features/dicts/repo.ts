@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -18,6 +18,7 @@ import {
   type CreateDictTypeInput,
   type ListDictItemsInput,
   type ListDictTypesInput,
+  type MoveDictItemInput,
   type UpdateDictItemInput,
   type UpdateDictTypeInput,
 } from '@verluma/contract'
@@ -301,42 +302,42 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
   )
 })
 
-export const listDictItemOrderRepo = Effect.fnUntraced(function* (dictTypeId: string) {
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .select({ id: dictItems.id, sortOrder: dictItems.sortOrder })
-      .from(dictItems)
-      .where(and(eq(dictItems.dictTypeId, dictTypeId), isNull(dictItems.deletedAt)))
-      .orderBy(asc(dictItems.sortOrder), asc(dictItems.id)),
-  )
-})
-
-export const writeDictItemOrderRepo = Effect.fnUntraced(function* (
-  dictTypeId: string,
-  orderedIds: readonly string[],
+// 父字典已加锁。先把同序号和稀疏序号排成连续位置，再模拟移除和插入。
+// 无移动时不整理旧序号，实际移动也只改写序号发生变化的行。
+export const moveDictItemRepo = Effect.fnUntraced(function* (
+  { dictTypeId, id, targetId, placement }: MoveDictItemInput,
   actorId: string,
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
-  // 用连续序号固定新顺序，同时跳过序号已经正确的行。
-  const sortOrder = sql<number>`(item_order.ordinality - 1)::integer`
-  yield* db.use((d) =>
-    d
-      .update(dictItems)
-      .set({ sortOrder, updatedBy: actorId, updatedAt: now })
-      .from(
-        sql`unnest(${sql.param(orderedIds)}::uuid[]) with ordinality as item_order(id, ordinality)`,
-      )
-      .where(
-        and(
-          eq(dictItems.dictTypeId, dictTypeId),
-          isNull(dictItems.deletedAt),
-          eq(dictItems.id, sql`item_order.id`),
-          ne(dictItems.sortOrder, sortOrder),
-        ),
-      ),
-  )
+  const [move] = yield* db.executeRows<{
+    oldSortOrder: number
+    fromIndex: number
+    toIndex: number
+  }>(sql`
+    with ranked as (
+      select id, sort_order, (row_number() over (order by sort_order, id) - 1)::int as pos
+      from ${dictItems} where dict_type_id = ${dictTypeId} and deleted_at is null
+    ), move as (
+      select s.sort_order as "oldSortOrder", s.pos as "fromIndex",
+        t.pos - (s.pos < t.pos)::int + ${placement === 'after' ? 1 : 0}::int as "toIndex"
+      from ranked s cross join ranked t where s.id = ${id} and t.id = ${targetId}
+    ), desired as (
+      select r.id, case
+        when pos = "fromIndex" then "toIndex"
+        when pos > "fromIndex" and pos <= "toIndex" then pos - 1
+        when pos < "fromIndex" and pos >= "toIndex" then pos + 1
+        else pos end as new_order
+      from ranked r cross join move where "fromIndex" <> "toIndex"
+    ), changed as (
+      update ${dictItems} i set sort_order = d.new_order, updated_by = ${actorId},
+        updated_at = ${now.toString()}::timestamptz
+      from desired d where i.id = d.id and i.sort_order <> d.new_order
+        and i.dict_type_id = ${dictTypeId} and i.deleted_at is null
+    )
+    select * from move
+  `)
+  return move
 })
 
 export const createDictItemRepo = Effect.fnUntraced(function* (
@@ -426,81 +427,4 @@ export const softDeleteDictItemRepo = Effect.fnUntraced(function* (id: string, a
       .returning({ id: dictItems.id }),
   )
   return rows[0] ?? null
-})
-
-/**
- * 读取 AI 写提案的目标字典项及冻结前值。
- * 审批等待期间需要锁行核对漂移，因此 `lock` 为真时按父项 `share`、子项 `update` 的既有锁序加锁。
- */
-export const proposalDictItemRepo = Effect.fnUntraced(function* (id: string, lock: boolean) {
-  const db = yield* DbService
-  const liveItem = and(eq(dictItems.id, id), isNull(dictItems.deletedAt))
-  // 与字典业务写路径保持父项在先的锁序，避免排序与审批互相等待。
-  if (lock) {
-    const [parent] = yield* db.use((d) =>
-      d
-        .select({ id: dictTypes.id })
-        .from(dictTypes)
-        .where(
-          and(
-            eq(
-              dictTypes.id,
-              d.select({ id: dictItems.dictTypeId }).from(dictItems).where(liveItem),
-            ),
-            isNull(dictTypes.deletedAt),
-          ),
-        )
-        .for('share'),
-    )
-    if (!parent) {
-      return undefined
-    }
-  }
-  const [row] = yield* db.use((d) => {
-    const q = d
-      .select({ item: dictItems })
-      .from(dictItems)
-      .innerJoin(dictTypes, eq(dictTypes.id, dictItems.dictTypeId))
-      .where(and(liveItem, isNull(dictTypes.deletedAt)))
-    return lock ? q.for('update', { of: dictItems }) : q
-  })
-  return row?.item
-})
-
-/**
- * 判断 AI 写提案能否在指定字典类型下新增字典项：父类型必须启用且未删除，同类型内字典项值不得重复。
- * `lock` 为真时锁父类型行，串行化审批等待期间的并发新增。
- */
-export const canCreateProposalDictItemRepo = Effect.fnUntraced(function* (
-  typeId: string,
-  value: string,
-  lock: boolean,
-) {
-  const db = yield* DbService
-  const [parent] = yield* db.use((d) => {
-    const q = d
-      .select({ id: dictTypes.id })
-      .from(dictTypes)
-      .where(
-        and(eq(dictTypes.id, typeId), eq(dictTypes.status, 'active'), isNull(dictTypes.deletedAt)),
-      )
-    return lock ? q.for('update') : q
-  })
-  if (!parent) {
-    return false
-  }
-  const [existing] = yield* db.use((d) =>
-    d
-      .select({ id: dictItems.id })
-      .from(dictItems)
-      .where(
-        and(
-          eq(dictItems.dictTypeId, typeId),
-          eq(dictItems.value, value),
-          isNull(dictItems.deletedAt),
-        ),
-      )
-      .limit(1),
-  )
-  return !existing
 })

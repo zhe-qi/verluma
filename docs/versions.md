@@ -4,30 +4,30 @@
 
 ## 关键版本与 API 差异
 
-| 依赖 / 运行时                                        | 版本线                        | 编码约束与非显而易见差异                                                                                               |
-| :--------------------------------------------------- | :---------------------------- | :--------------------------------------------------------------------------------------------------------------------- |
-| Node.js / pnpm                                       | `>=26` / `12.26.0`            | 原生 `Temporal` + type-stripping（`erasableSyntaxOnly: true`）                                                         |
-| `typescript`                                         | `7.0.2`                       | 原生 Go 编译器（`tsc --noEmit`）；无 `parseConfigFileTextToJson`                                                       |
-| `effect` / `@effect/vitest` / `@effect/sql-pg`       | `4.2.0`                       | v4：`Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make`；运行态 PG 走 sql-pg |
-| `zod`                                                | `4.6.7`                       | 全仓唯一校验库                                                                                                         |
-| `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.27`                      | `relations-v2` + `defineRelations` 启用 `joins: true`；`@better-auth/passkey` 同版本                                   |
-| `postgres`                                           | `4.1.1`                       | 仅迁移/种子 CLI 使用；运行态 `DbService` 走 `@effect/sql-pg`                                                           |
-| `vite-plus`                                          | `1.9.0`                       | 内置 Oxlint `1.96` / Oxfmt `0.81` / tsrs `7.1-beta` / tsdown `0.23.8` / Vite `8.4`；命令 `vp run                       | lint | fmt | test` |
-| `react` / React Compiler                             | `19.3.1` / `1.0.0`            | 内置 `react/compiler-runtime`，不装 `react-compiler-runtime`；支持 `<Activity>` / `<ViewTransition>`                   |
-| `@inlang/paraglide-js`                               | `3.2.2`                       | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                       |
-| `@cap.js/server`                                     | `4.0.5`                       | CJS 默认导出 `Cap` 类                                                                                                  |
-| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.1` / `3.0.100` / `4.0.x` | `LanguageModelV4`；`@ai-sdk/openai-compatible` 仅限 `apps/api/src/infra/ai.layer.ts`                                   |
-| `@effect/opentelemetry`                              | `4.2.0`                       | 主入口 `OtelTracer`/`OtelLogger`/`OtelMetrics`/`Resource`，`NodeSdk` 走子路径                                          |
-| `@opentelemetry/api` / `sdk-trace` / `sdk-logs`      | `1.10.0` / `3.1.1`            | 日志并入 `@opentelemetry/api`（无 `api-logs`）；`sdk-trace` 已合并；Processor 构造传 `{ exporter }` 对象               |
-| `safe-stable-stringify`                              | `3.0.1`                       | ESM 默认导出，`configure` 命名导出                                                                                     |
-| `content-disposition`                                | `3.1.0`                       | 命名导出 `create`/`parse`/`format`（非默认可调用），自带类型不装 `@types/*`                                            |
-| `knitwork`                                           | `1.3.0`                       | 仅限 `libs/registry-plugin`                                                                                            |
+| 依赖 / 运行时                                        | 版本线                        | 编码约束与非显而易见差异                                                                                                          |
+| :--------------------------------------------------- | :---------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js / pnpm                                       | `>=26` / `12.26.0`            | 原生 `Temporal` + type-stripping（`erasableSyntaxOnly: true`）                                                                    |
+| `typescript`                                         | `7.0.2`                       | 原生 Go 编译器（`tsc --noEmit`）；无 `parseConfigFileTextToJson`                                                                  |
+| `effect` / `@effect/vitest` / `@effect/sql-pg`       | `4.2.1`                       | v4：`Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make`；运行态 PG 走 sql-pg            |
+| `zod`                                                | `4.6.7`                       | 全仓唯一校验库                                                                                                                    |
+| `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.30`                      | `relations-v2` + `defineRelations` 启用 `joins: true`；`@better-auth/passkey` 同版本                                              |
+| `postgres`                                           | `4.1.1`                       | 仅迁移/种子 CLI 使用；运行态 `DbService` 走 `@effect/sql-pg`                                                                      |
+| `vite-plus`                                          | `1.9.0`                       | 内置 Oxlint `1.96` / Oxfmt `0.81` / tsrs `7.1-beta` / tsdown `0.23.8` / Vite `8.4`；命令 `vp run`、`vp lint`、`vp fmt`、`vp test` |
+| `react` / React Compiler                             | `19.3.1` / `1.0.0`            | 内置 `react/compiler-runtime`，不装 `react-compiler-runtime`；支持 `<Activity>` / `<ViewTransition>`                              |
+| `@inlang/paraglide-js`                               | `3.2.2`                       | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                                  |
+| `@cap.js/server`                                     | `4.0.5`                       | CJS 默认导出 `Cap` 类                                                                                                             |
+| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.1` / `3.0.100` / `4.0.x` | `LanguageModelV4`；`@ai-sdk/openai-compatible` 仅限 `apps/api/src/infra/ai.layer.ts`                                              |
+| `@effect/opentelemetry`                              | `4.2.1`                       | 主入口 `OtelTracer`/`OtelLogger`/`OtelMetrics`/`Resource`，`NodeSdk` 走子路径                                                     |
+| `@opentelemetry/api` / `sdk-trace` / `sdk-logs`      | `1.10.0` / `3.1.1`            | 日志并入 `@opentelemetry/api`（无 `api-logs`）；`sdk-trace` 已合并；Processor 构造传 `{ exporter }` 对象                          |
+| `safe-stable-stringify`                              | `3.0.1`                       | ESM 默认导出，`configure` 命名导出                                                                                                |
+| `content-disposition`                                | `3.1.0`                       | 命名导出 `create`/`parse`/`format`（非默认可调用），自带类型不装 `@types/*`                                                       |
+| `knitwork`                                           | `1.3.0`                       | 仅限 `libs/registry-plugin`                                                                                                       |
 
 ## 预发布版本线
 
 | 包线                                                                                                    | 版本            | 约束                             |
 | :------------------------------------------------------------------------------------------------------ | :-------------- | :------------------------------- |
-| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.0-beta.54` | 前后端经 `catalog:` 锁定同一版本 |
+| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.0-beta.55` | 前后端经 `catalog:` 锁定同一版本 |
 | `drizzle-orm` / `drizzle-kit`                                                                           | `1.0.0-rc.6`    | 严禁与 `0.45.x` 混用             |
 
 ## `0.x` 依赖单文件隔离边界

@@ -19,6 +19,7 @@ import {
 } from './logic.ts'
 import {
   getUnreadCountsRepo,
+  getVisibleNoticeContentRepo,
   listUserNotificationsRepo,
   listVisibleNoticesRepo,
   markAllNotificationsReadRepo,
@@ -95,6 +96,17 @@ export const listMyVisibleNotices = Effect.fn('notifications.listNotices')(funct
     page: input.page,
     pageSize: input.pageSize,
   })
+})
+
+export const getMyVisibleNotice = Effect.fn('notifications.getNotice')(function* (
+  noticeId: string,
+) {
+  const actor = yield* CurrentActor
+  const row = yield* getVisibleNoticeContentRepo(extractNoticeVisibilityContext(actor), noticeId)
+  if (!row) {
+    return yield* appError('NOT_FOUND', { resource: '系统公告' })
+  }
+  return row
 })
 
 export const markMyNoticeRead = Effect.fn('notifications.markNoticeRead')(function* (

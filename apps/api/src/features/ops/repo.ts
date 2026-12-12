@@ -46,7 +46,10 @@ export const listWebhookEventsRepo = Effect.fnUntraced(function* (input: ListWeb
         lastError: webhookEvents.lastError,
         receivedAt: webhookEvents.receivedAt,
         processedAt: webhookEvents.processedAt,
-        totalCount: windowTotalCountSql(),
+        totalCount:
+          whereClause === undefined && sortColumn === webhookEvents.receivedAt
+            ? d.$count(webhookEvents)
+            : windowTotalCountSql(),
       })
       .from(webhookEvents)
       .where(whereClause)

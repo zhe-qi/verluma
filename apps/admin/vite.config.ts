@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { Agent } from 'node:http'
 import { Socket } from 'node:net'
 import path from 'node:path'
@@ -112,9 +113,9 @@ export default defineConfig(({ command, mode }) => {
     // 助手及常用重型依赖按需加载或预优化，避免首次打开路由时开发服务器重载页面。
     optimizeDeps: {
       include: [
-        '@ai-sdk/react',
-        'ai',
-        'streamdown',
+        ...(existsSync(path.join(__dirname, 'src/config/ai.installed.ts'))
+          ? ['@ai-sdk/react', 'ai', 'streamdown']
+          : []),
         'recharts',
         '@tanstack/react-table',
         'lucide-react',

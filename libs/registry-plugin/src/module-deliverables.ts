@@ -3,6 +3,7 @@ import { join, matchesGlob } from 'node:path'
 
 /** 交付文件集合只在这些源码根下取值，避免把构建产物与依赖目录纳入断言。 */
 export const deliveryRoots = [
+  '.agents/skills',
   'apps/api/src',
   'apps/admin/src',
   'apps/admin/e2e',

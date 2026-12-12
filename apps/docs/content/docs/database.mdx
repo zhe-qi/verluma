@@ -6,6 +6,8 @@ icon: Database
 
 表结构位于 `libs/db/src/schema/`，版本化迁移位于 `libs/db/migrations/`。个人可重建库可以快速试验，团队共享环境按迁移历史逐步演进。
 
+用户的姓名、账号和邮箱包含搜索使用 PostgreSQL 的 `pg_trgm` 扩展。迁移会执行 `CREATE EXTENSION IF NOT EXISTS pg_trgm`。托管环境如果限制扩展安装，请由数据库管理员提前在目标库启用，并确认迁移账号能访问 `gin_trgm_ops`。本地 PGlite 已注册同一扩展。
+
 ## 表结构约定
 
 项目使用 PostgreSQL 18 与 Drizzle 1.0 RC。常用列来自 `@verluma/db/columns` 的 `baseColumns`。
@@ -87,6 +89,8 @@ ALTER TABLE "resources" ALTER COLUMN "purpose" SET DATA TYPE text USING "purpose
 
 Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONCURRENTLY` 在事务外执行。已有大表需要并发建索引时，安排独立的运维执行窗口，再对齐索引定义及迁移记录。
 
+查询索引已并入初始基线。自定义迁移先启用 `pg_trgm`，再创建依赖它的 `user_live_search_idx`。已应用旧基线的数据库需要单独补齐缺失的扩展和索引，并通过 `pg_index.indisvalid` 和 `pg_get_indexdef` 核对索引有效性和定义。
+
 </Callout>
 
 </Step>
@@ -100,7 +104,7 @@ Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONC
 pnpm --filter @verluma/db db:migrate
 ```
 
-检查数据回填、约束、索引和应用读写。需要种子数据时运行 `pnpm --filter @verluma/db db:seed`。本地回归可用 `pnpm test -- libs/db/src/db.test.ts`。
+检查数据回填、约束、索引和应用读写。需要种子数据时运行 `pnpm --filter @verluma/db db:seed`。本地回归可用 `pnpm test libs/db/src/db.test.ts`。
 
 发布时由独立任务运行 `node dist/migrate.js`。迁移器使用单连接会话锁串行化迁移，并设置 `lock_timeout=5s` 和 `statement_timeout=30s`。API 启动与执行迁移是独立步骤。生产执行前确认快照和 PITR 就绪，快照失败时中止发布。
 

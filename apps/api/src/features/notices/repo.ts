@@ -10,7 +10,11 @@ import {
   type NoticeVisibilityContext,
 } from '#shared/notice-visibility'
 import { outcome } from '#shared/outcome'
-import { userDepartmentId, lockReferencedDepartments } from '#shared/scope-strategy'
+import {
+  departmentMembers,
+  lockReferencedDepartments,
+  usersInDepartments,
+} from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,
@@ -41,6 +45,8 @@ export interface NormalizedNoticeTargets {
   readonly targetDepartmentIds: readonly string[]
   readonly targetRoleIds: readonly string[]
 }
+
+const { content: _content, ...noticeSummaryColumns } = getColumns(notices)
 
 const NOTICE_SORT_COLUMNS = {
   createdAt: notices.createdAt,
@@ -109,7 +115,7 @@ export const listNoticesRepo = Effect.fnUntraced(function* (input: ListNoticesIn
   const entries = yield* db.use((d) =>
     d
       .select({
-        row: notices,
+        row: noticeSummaryColumns,
         publisherName: users.name,
         totalCount: windowTotalCountSql(),
       })
@@ -389,7 +395,10 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
     return []
   }
   const db = yield* DbService
-  const online = and(inArray(users.id, [...onlineUserIds]), activeNoticeRecipientWhere)
+  const online = and(
+    sql`${users.id} = any(${sql.param(onlineUserIds)}::uuid[])`,
+    activeNoticeRecipientWhere,
+  )
   return yield* match(targetScope)
     .with('all', () =>
       db
@@ -405,9 +414,9 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
           d
             .select({ id: users.id })
             .from(users)
-            .where(and(online, inArray(userDepartmentId, [...targetDepartmentIds]))),
+            .where(and(online, usersInDepartments(targetDepartmentIds))),
         )
-        .pipe(Effect.map((rows) => [...new Set(rows.map((row) => row.id))]))
+        .pipe(Effect.map((rows) => rows.map((row) => row.id)))
     })
     .with('roles', () => {
       if (targetRoleIds.length === 0) {
@@ -416,7 +425,7 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
       return db
         .use((d) =>
           d
-            .select({ id: users.id })
+            .selectDistinct({ id: users.id })
             .from(userRoles)
             .innerJoin(roles, eq(userRoles.roleId, roles.id))
             .innerJoin(users, eq(userRoles.userId, users.id))
@@ -429,7 +438,7 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
               ),
             ),
         )
-        .pipe(Effect.map((rows) => [...new Set(rows.map((row) => row.id))]))
+        .pipe(Effect.map((rows) => rows.map((row) => row.id)))
     })
     .exhaustive()
 })
@@ -471,7 +480,8 @@ export const getNoticeReachStatsRepo = Effect.fnUntraced(function* () {
     ), targeted as (
       select p.id as notice_id, ${users.id} as user_id
       from published p
-      join ${users} on ${userDepartmentId} = any(p.target_department_ids)
+      cross join lateral (${departmentMembers(sql`p.target_department_ids`)}) as members(user_id)
+      join ${users} on ${users.id} = members.user_id
       where p.target_scope = 'departments' and ${activeNoticeRecipientWhere}
       union all
       select distinct p.id, ${users.id}

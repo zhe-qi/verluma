@@ -8,6 +8,7 @@ import * as ai from './ai.absent'
 import * as approvals from './approvals.absent'
 import * as departments from './departments.absent'
 import * as exportsModule from './exports.absent'
+import { exportListKeys } from './exports.gen'
 import * as ops from './ops.absent'
 
 it('卸载的管理台模块不提供页面、命令、操作和预取入口', async () => {
@@ -76,4 +77,8 @@ it('只为已安装的管理台页面注册可预加载的标签路由', () => {
       Object.hasOwn(adminContract, id) ? '/_authenticated' + path : undefined,
     )
   }
+})
+
+it('仅在安装导出模块时注册导出列表缓存失效键', () => {
+  expect(exportListKeys()).toHaveLength(Object.hasOwn(adminContract, 'exports') ? 1 : 0)
 })

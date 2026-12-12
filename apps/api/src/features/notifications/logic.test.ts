@@ -159,7 +159,6 @@ describe('notifications 纯函数核心', () => {
     expect(toInboxNoticeItem(row)).toEqual({
       id: row.id,
       title: row.title,
-      content: row.content,
       noticeType: 'security',
       isPinned: true,
       publishedAt: CREATED_AT.toString(),
@@ -173,7 +172,6 @@ describe('notifications 纯函数核心', () => {
     const item = toInboxNoticeItem({
       id: '0195b4e2-0000-7000-8000-000000000202',
       title: '维护公告',
-      content: '计划维护',
       noticeType: 'maintenance',
       isPinned: false,
       publishedAt: null,

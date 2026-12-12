@@ -7,7 +7,7 @@ description: 在 Verluma 新增后端垂直切片或业务域时使用：契约�
 
 ## 先读
 
-1. `AGENTS.md` 的「不可妥协的规则」与「FCIS + 六边形边界」。
+1. [模块边界](../../../AGENTS.md#模块边界)与[核心工程约定](../../../AGENTS.md#核心工程约定)。
 2. `apps/api/src/features/_template/README.md` 与 `template.test.ts`。
 3. 非生产 API 的 `/doc` 提供 Scalar 接口文档，按作用域查看已有过程。
 4. 真实黄金切片：
@@ -34,7 +34,7 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
    - PATCH 白名单单点声明 `*_PATCH_FIELDS`，契约 `.refine(hasProvidedField)` 与 repo 共用。
    - 路由 `.errors()` 只挂该路由实际会抛的错误码。
    - 权限字段：涉及权限点数组一律用 `PermissionSchema`（禁止退化为 `z.array(z.string())` 或 `NonEmptyStringSchema`）；DB 表对应列只加类型 `.$type<Permission[]>()`。
-2. **权限点**：在领域的 `permissions.ts` 登记 `<resource>:<action>`，再跑 `pnpm --filter @verluma/authz authz:validate`。
+2. **权限点**：在领域的 `permissions.ts` 登记 `<resource>:<action>`，按下方步骤生成注册表后跑 `pnpm --filter @verluma/authz authz:sync`。
 3. **数据库**：按 `safe-db-migration` Skill 新增表，先 `drizzle-kit generate`，不要 `push`。
 4. **logic.ts**：纯函数核心（禁 `effect` / `#infra/*` / `@verluma/db*` / `node:*`）。单表 1:1 读模型映射统一使用 `#shared/row-types` 的 `createRowMapper(XxxSchema, ['createdAt', ...])`（零校验开销白名单投影）；仅跨表聚合或派生字段投影才手写 `to*()`（可配合 `WithInstant<Dto, ...>` 派生行端口），严禁 `{ ...row }` 展开透传。
    - 枚举与状态字面量：禁止手写与 `@verluma/contract/enums` 或 `@verluma/db` 枚举重合的字符串字面量联合类型，必须直接导入对应枚举类型（DB-only 枚举从 `pgEnum.enumValues` 导出 TS union）。
@@ -53,7 +53,7 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
 ```bash
 pnpm gen:check
 pnpm typecheck
-pnpm test -- <新切片测试路径>
+pnpm test <新切片测试路径>
 pnpm lint
 pnpm knip
 pnpm --filter @verluma/authz authz:validate

@@ -12,7 +12,7 @@ import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useKeywordPagination, useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
@@ -27,7 +27,7 @@ import { createContext, startTransition, useContext, useState, ViewTransition } 
 import {
   LOGIN_LOG_EVENTS,
   LOGIN_LOG_STATUSES,
-  type AuditLog,
+  type AuditLogSummary,
   type LoginLog,
   type LoginLogEvent,
   type LoginLogStatus,
@@ -116,11 +116,11 @@ export function AuditLogsPage() {
 
 const AuditDrawerContext = createContext<{
   readonly sharedLogId: string | undefined
-  readonly show: (log: AuditLog) => void
+  readonly show: (log: AuditLogSummary) => void
 } | null>(null)
 
 // flexRender 按组件引用识别单元格，抽屉开关时保留同一行的 DOM 与按钮焦点。
-function AuditTraceCell({ row }: AdminCellContext<AuditLog, unknown>) {
+function AuditTraceCell({ row }: AdminCellContext<AuditLogSummary, unknown>) {
   const drawer = useContext(AuditDrawerContext)
   const { id, traceId } = row.original
   const label = (
@@ -135,7 +135,7 @@ function AuditTraceCell({ row }: AdminCellContext<AuditLog, unknown>) {
   )
 }
 
-function AuditDiffCell({ row }: AdminCellContext<AuditLog, unknown>) {
+function AuditDiffCell({ row }: AdminCellContext<AuditLogSummary, unknown>) {
   const drawer = useContext(AuditDrawerContext)
   return (
     <RowActions>
@@ -149,9 +149,9 @@ function AuditDiffCell({ row }: AdminCellContext<AuditLog, unknown>) {
 }
 
 function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/audit-logs', (keyword) => changeKeyword(keyword ?? ''), { keyword })
-  const logDrawer = useDetailDrawer<AuditLog>()
+  const logDrawer = useDetailDrawer<AuditLogSummary>()
   const selectedLog = logDrawer.selected
   const sharedLogId = logDrawer.open ? selectedLog?.id : undefined
   const listQuery = useQuery({
@@ -165,7 +165,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     placeholderData: keepPreviousData,
   })
 
-  const columns: AdminColumnDef<AuditLog>[] = [
+  const columns: AdminColumnDef<AuditLogSummary>[] = [
     {
       accessorKey: 'createdAt',
       header: m.audit_logs_col_operated_at(),

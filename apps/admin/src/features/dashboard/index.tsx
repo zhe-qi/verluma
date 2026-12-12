@@ -2,14 +2,16 @@ import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
 import { useOpsStats } from '@/config/ops.gen'
 import { ActivityFeedCard, KpiCard, ModuleRankCard } from '@/features/dashboard/dashboard-panels'
 import { DashboardRangePicker } from '@/features/dashboard/dashboard-range-picker'
-import { DashboardSkeleton } from '@/features/dashboard/dashboard-skeleton'
+import {
+  DashboardGrid,
+  ChartCardSkeleton,
+  PanelCardSkeleton,
+} from '@/features/dashboard/dashboard-skeleton'
 import { orpc } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
-import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -26,14 +28,6 @@ const LazyClientDistributionCard = lazy(async () => ({
 const LazyHealthRadarCard = lazy(async () => ({
   default: (await import('@/features/dashboard/dashboard-charts')).HealthRadarCard,
 }))
-
-function ChartCardFallback({ heightClass }: { readonly heightClass: string }) {
-  return (
-    <Card className="border-border rounded-xl p-5 shadow-none">
-      <Skeleton className={cn('w-full rounded-lg', heightClass)} />
-    </Card>
-  )
-}
 
 import { compareIsoDateTimes, type DashboardRange } from '@verluma/contract'
 
@@ -74,17 +68,16 @@ export function Dashboard() {
   })
   const opsQuery = useOpsStats(range, canReadOps)
 
-  const overview = overviewQuery.data
-  const audit =
-    canReadAudit && !auditQuery.isError && auditQuery.data?.range === overview?.range
-      ? auditQuery.data
-      : undefined
+  // 有审计权限时等待范围统计，避免先显示个人数字。切换周期时旧数据只与同一周期的面板组合。
+  const scopedStats = canReadAudit && !auditQuery.isError
+  const audit = scopedStats ? auditQuery.data : undefined
+  const data = scopedStats ? audit : overviewQuery.data
+  const visibleRange = data?.range ?? range
+  const overview = overviewQuery.data?.range === visibleRange ? overviewQuery.data : undefined
   const ops =
-    canReadOps && !opsQuery.isError && opsQuery.data?.range === overview?.range
+    canReadOps && !opsQuery.isError && opsQuery.data?.range === visibleRange
       ? opsQuery.data
       : undefined
-  const data = audit ?? overview
-  const kpis = [...(data?.kpis ?? []), ...(ops ? [ops.asyncHealthKpi] : [])]
   const healthRadar = ops ? [...ops.healthRadar] : []
   if (ops && audit) {
     healthRadar.unshift({
@@ -106,7 +99,7 @@ export function Dashboard() {
         compareIsoDateTimes(right.createdAt, left.createdAt) || left.id.localeCompare(right.id),
     )
     .slice(0, 10)
-  const isLoading = overviewQuery.isLoading || (canReadAudit && auditQuery.isLoading)
+  const isLoading = scopedStats ? auditQuery.isLoading : overviewQuery.isLoading
 
   useEffect(() => {
     if (!isLoading) {
@@ -116,16 +109,19 @@ export function Dashboard() {
     return () => endRouteProgress()
   }, [isLoading])
   const failedSections = [
+    overviewQuery.isError ? m.dashboard_personal_stats() : null,
     canReadAudit && auditQuery.isError ? m.dashboard_audit_stats() : null,
     canReadOps && opsQuery.isError ? m.dashboard_operations_stats() : null,
   ].filter(Boolean)
 
   function retry() {
-    void overviewQuery.refetch()
-    if (canReadAudit) {
+    if (overviewQuery.isError) {
+      void overviewQuery.refetch()
+    }
+    if (canReadAudit && auditQuery.isError) {
       void auditQuery.refetch()
     }
-    if (canReadOps) {
+    if (canReadOps && opsQuery.isError) {
       void opsQuery.refetch()
     }
   }
@@ -133,60 +129,53 @@ export function Dashboard() {
   return (
     <DashboardShell>
       <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
-        {isLoading ? (
-          <DashboardSkeleton canReadAudit={canReadAudit} canReadOps={canReadOps} />
-        ) : data ? (
-          <>
-            {failedSections.length > 0 && (
-              <p role="status" className="text-muted-foreground text-xs">
-                {m.dashboard_section_load_failed({
-                  sections: failedSections.join(getLocale() === 'en' ? ', ' : '、'),
-                })}
-              </p>
-            )}
-            <div
-              className={cn(
-                'grid grid-cols-1 gap-2.5 @[17rem]/dashboard:grid-cols-2 @[38rem]/dashboard:gap-4',
-                kpis.length === 3 && '@[64rem]/dashboard:grid-cols-3',
-                kpis.length === 4 && '@[64rem]/dashboard:grid-cols-4',
-              )}
-            >
-              {kpis.map((kpi) => (
-                <KpiCard key={kpi.key} kpi={kpi} />
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-              <Suspense fallback={<ChartCardFallback heightClass="h-[300px]" />}>
+        {failedSections.length > 0 && (data || isLoading) && (
+          <div role="status" className="text-muted-foreground flex items-center gap-2 text-xs">
+            {m.dashboard_section_load_failed({
+              sections: failedSections.join(getLocale() === 'en' ? ', ' : '、'),
+            })}
+            <Button variant="outline" size="sm" onClick={retry}>
+              {m.dashboard_retry()}
+            </Button>
+          </div>
+        )}
+        {!data && !isLoading && <DashboardError onRetry={retry} />}
+        <DashboardGrid
+          statsFailed={!data && !isLoading}
+          canReadAudit={scopedStats}
+          canReadOps={canReadOps && !opsQuery.isError}
+          kpis={data?.kpis.map((kpi) => (
+            <KpiCard key={kpi.key} kpi={kpi} />
+          ))}
+          healthKpi={ops && <KpiCard kpi={ops.asyncHealthKpi} />}
+          trend={
+            data && (
+              <Suspense fallback={<ChartCardSkeleton trend />}>
                 <LazyTrendCard
                   trend={data.trend}
                   scoped={Boolean(audit)}
                   rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
                 />
               </Suspense>
-              <Suspense fallback={<ChartCardFallback heightClass="h-[300px]" />}>
+            )
+          }
+          distribution={
+            data && (
+              <Suspense fallback={<ChartCardSkeleton />}>
                 <LazyClientDistributionCard distribution={data.clientDistribution} />
               </Suspense>
-            </div>
-
-            <div
-              className={cn(
-                'grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2',
-                ops && '@[64rem]/dashboard:grid-cols-3',
-              )}
-            >
-              {ops && (
-                <Suspense fallback={<ChartCardFallback heightClass="h-[280px]" />}>
-                  <LazyHealthRadarCard dimensions={healthRadar} />
-                </Suspense>
-              )}
-              <ModuleRankCard activity={data.moduleActivity} />
-              <ActivityFeedCard activities={recentActivities} />
-            </div>
-          </>
-        ) : (
-          <DashboardError onRetry={retry} />
-        )}
+            )
+          }
+          radar={
+            ops && (
+              <Suspense fallback={<PanelCardSkeleton />}>
+                <LazyHealthRadarCard dimensions={healthRadar} />
+              </Suspense>
+            )
+          }
+          modules={data && <ModuleRankCard activity={data.moduleActivity} />}
+          activities={(audit || overview) && <ActivityFeedCard activities={recentActivities} />}
+        />
       </div>
     </DashboardShell>
   )

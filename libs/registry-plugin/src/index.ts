@@ -2,6 +2,7 @@ export {
   RegistryValidationError,
   moduleNamespaceConventions,
   registryOutputPaths,
+  readDomainIndex,
   syncRegistries,
   templateOutputPaths,
   templateSourcePaths,

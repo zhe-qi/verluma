@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
@@ -51,7 +51,7 @@ const WEBHOOK_STATUS_TONES: Record<WebhookEventStatus, StatusTone> = {
 
 export function WebhooksPage() {
   const queryClient = useQueryClient()
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   const [provider, setProvider] = useState<string | undefined>(undefined)
   const [status, setStatus] = useState<WebhookEventStatus | undefined>(undefined)
   useAiListSearch('/system/webhooks', (keyword) => changeKeyword(keyword ?? ''), {
