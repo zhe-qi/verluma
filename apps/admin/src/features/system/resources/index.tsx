@@ -12,7 +12,7 @@ import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
-import { useKeywordPagination } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -30,7 +30,7 @@ import { type Resource } from '@verluma/contract'
 export function ResourcesPage() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
+  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   const [uploading, setUploading] = useState(false)
   const [deletingResource, setDeletingResource] = useState<Resource | null>(null)
 
@@ -161,6 +161,7 @@ export function ResourcesPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={keyword ? () => changeKeyword('') : undefined}
         tableDisplay={display}
         actions={
           <Can permission="resource:write">

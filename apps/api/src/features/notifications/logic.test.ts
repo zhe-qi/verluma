@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildUnreadSummary,
-  canUserViewNotice,
-  type NoticeVisibilityContext,
   extractNoticeVisibilityContext,
   toInboxNoticeItem,
   toUserNotification,
@@ -22,12 +20,6 @@ const NOTIFICATION_ROW = {
   meta: { noticeId: '0195b4e2-0000-7000-8000-000000000201' },
   readAt: READ_AT,
   createdAt: CREATED_AT,
-}
-
-const CONTEXT: NoticeVisibilityContext = {
-  userId: '0195b4e2-0000-7000-8000-000000000001',
-  departmentId: '0195b4e2-0000-7000-8000-000000000002',
-  roleIds: ['role-a', 'role-b'],
 }
 
 describe('notifications 纯函数核心', () => {
@@ -73,56 +65,6 @@ describe('notifications 纯函数核心', () => {
       roles: [],
     })
     expect(ctx).toEqual({ userId: 'user-2', departmentId: null, roleIds: [] })
-  })
-
-  it('canUserViewNotice 仅 published 且命中生效范围时可见', () => {
-    const base = {
-      targetDepartmentIds: ['0195b4e2-0000-7000-8000-000000000002'],
-      targetRoleIds: ['role-a'],
-    }
-
-    // 全体范围：仅发布时间决定可见性
-    expect(canUserViewNotice({ ...base, status: 'published', targetScope: 'all' }, CONTEXT)).toBe(
-      true,
-    )
-    expect(canUserViewNotice({ ...base, status: 'draft', targetScope: 'all' }, CONTEXT)).toBe(false)
-    expect(canUserViewNotice({ ...base, status: 'revoked', targetScope: 'all' }, CONTEXT)).toBe(
-      false,
-    )
-
-    // 部门范围：命中当前部门才可见
-    expect(
-      canUserViewNotice({ ...base, status: 'published', targetScope: 'departments' }, CONTEXT),
-    ).toBe(true)
-    expect(
-      canUserViewNotice(
-        { ...base, status: 'published', targetScope: 'departments' },
-        { ...CONTEXT, departmentId: 'dept-other' },
-      ),
-    ).toBe(false)
-    expect(
-      canUserViewNotice(
-        { ...base, status: 'published', targetScope: 'departments' },
-        { ...CONTEXT, departmentId: null },
-      ),
-    ).toBe(false)
-
-    // 角色范围：命中任一角色才可见
-    expect(canUserViewNotice({ ...base, status: 'published', targetScope: 'roles' }, CONTEXT)).toBe(
-      true,
-    )
-    expect(
-      canUserViewNotice(
-        { ...base, status: 'published', targetScope: 'roles' },
-        { ...CONTEXT, roleIds: ['role-z'] },
-      ),
-    ).toBe(false)
-    expect(
-      canUserViewNotice(
-        { ...base, status: 'published', targetScope: 'roles' },
-        { ...CONTEXT, roleIds: [] },
-      ),
-    ).toBe(false)
   })
 
   it('toUserNotification 投影白名单字段并把时间列转 ISO 字符串', () => {

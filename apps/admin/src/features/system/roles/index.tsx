@@ -2,6 +2,7 @@ import { canUseOptionalAction, Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
+import { EditorDialog } from '@/components/editor-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
 import {
   getListQueryState,
@@ -13,14 +14,8 @@ import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { CodeBlockCopyButton } from '@/components/ui/code-block'
 import { Combobox } from '@/components/ui/combobox'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
@@ -39,6 +34,7 @@ import { useDepartmentOptions, installed as departmentsInstalled } from '@/confi
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -165,7 +161,9 @@ export function RolesPage() {
   })
 
   const form = useForm({
-    onSubmit: ({ value }) => saveMutation.mutate(value),
+    onSubmit: async ({ value }) => {
+      await saveMutation.mutateAsync(value)
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: isEditingSystemRole ? roleFormFields : roleFormSchema },
     defaultValues: EMPTY_ROLE_FORM,
@@ -242,10 +240,11 @@ export function RolesPage() {
     },
     onSuccess: () => {
       toast.success(editingRole ? m.roles_updated() : m.roles_created())
-      setDialogOpen(false)
+      if (editingRole) {
+        flashRow(editingRole.id)
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.roles.list.key() })
     },
-    onError: (err) => applyServerError(err, form),
   })
 
   const removeMutation = useMutation({
@@ -272,6 +271,12 @@ export function RolesPage() {
       cell: ({ row }) => (
         <div className="flex items-center gap-1.5">
           <CodeValue>{row.original.code}</CodeValue>
+          <CodeBlockCopyButton
+            key={row.original.code}
+            className="text-muted-foreground group-hover/data-table-row:opacity-100 focus-visible:opacity-100 data-copied:opacity-100 [@media(hover:hover)]:opacity-0"
+            value={row.original.code}
+            aria-label={m.list_copy_field({ field: m.roles_col_code() })}
+          />
           {row.original.isSystem && <Badge variant="secondary">{m.roles_badge_system()}</Badge>}
         </div>
       ),
@@ -279,7 +284,7 @@ export function RolesPage() {
     {
       accessorKey: 'name',
       header: m.roles_col_name(),
-      cell: ({ row }) => displayRoleName(row.original),
+      cell: ({ row }) => <span className="font-medium">{displayRoleName(row.original)}</span>,
       meta: { className: 'min-w-32' },
     },
     {
@@ -357,6 +362,7 @@ export function RolesPage() {
   ]
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const { flashRow, highlight } = useRowHighlight()
   const { table, display } = useListTable('roles', { data: items, columns })
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
@@ -397,6 +403,16 @@ export function RolesPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={keyword ? () => changeKeyword('') : undefined}
+        emptyTitle={m.roles_empty_heading()}
+        emptyAction={
+          <Can permission="role:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.roles_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         actions={
           <Can permission="role:write">
@@ -421,286 +437,282 @@ export function RolesPage() {
           listPagination.handlePageSizeChange,
         )}
       >
-        <DataTable table={table} />
+        <DataTable
+          table={table}
+          getRowProps={({ original }) => ({ className: highlight(original.id) })}
+        />
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{editingRole ? m.roles_edit_title() : m.roles_create_title()}</DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void form.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            {isEditingSystemRole && (
-              <p className="bg-muted rounded-md p-3 text-sm">{m.roles_system_locked_note()}</p>
+      <EditorDialog
+        open={dialogOpen}
+        form={form}
+        title={editingRole ? m.roles_edit_title() : m.roles_create_title()}
+        saveLabel={m.roles_save()}
+        className="sm:max-w-xl"
+        onClose={() => setDialogOpen(false)}
+        onCreateAnother={editingRole ? undefined : openCreateDialog}
+      >
+        {isEditingSystemRole && (
+          <p className="bg-muted rounded-md p-3 text-sm">{m.roles_system_locked_note()}</p>
+        )}
+        <div className="grid gap-3 min-[400px]:grid-cols-2">
+          <FormField
+            form={form}
+            name="code"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.roles_col_code()}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={m.roles_code_placeholder()}
+                    disabled={Boolean(editingRole)}
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    onBlur={field.handleBlur}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
             )}
-            <div className="grid grid-cols-2 gap-3">
-              <FormField
-                form={form}
-                name="code"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.roles_col_code()}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={m.roles_code_placeholder()}
-                        disabled={Boolean(editingRole)}
-                        value={field.state.value}
-                        onChange={(e) => field.handleChange(e.target.value)}
-                        onBlur={field.handleBlur}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                form={form}
-                name="name"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.roles_col_name()}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={m.roles_name_placeholder()}
-                        value={field.state.value}
-                        onChange={(e) => field.handleChange(e.target.value)}
-                        onBlur={field.handleBlur}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <FormField
-                form={form}
-                name="dataScope"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.roles_col_scope()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        disabled={isEditingSystemRole}
-                        value={field.state.value}
-                        onValueChange={field.handleChange}
-                        options={Object.entries(DATA_SCOPE_LABELS)
-                          .filter(
-                            ([value]) =>
-                              departmentsInstalled || value === 'ALL' || value === 'SELF_ONLY',
-                          )
-                          .map(([value, label]) => ({
-                            value,
-                            label,
-                          }))}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                form={form}
-                name="status"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.roles_col_status()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        disabled={isEditingSystemRole}
-                        value={field.state.value}
-                        onValueChange={field.handleChange}
-                        options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                          value: opt.value,
-                          label: opt.label,
-                        }))}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-
-            {departmentsInstalled && dataScope === 'CUSTOM' && (
-              <FormField
-                form={form}
-                name="customDepartmentIds"
-                render={() => (
-                  <FormItem>
-                    <FormLabel>{m.roles_custom_scope_label()}</FormLabel>
-                    {!canReadDepartments ? (
-                      <p className="text-muted-foreground text-xs">
-                        {m.roles_no_department_permission()}
-                      </p>
-                    ) : (
-                      <DepartmentScopePicker
-                        disabled={isEditingSystemRole}
-                        departments={departmentQuery.data?.items ?? EMPTY_ARRAY}
-                        selectedIds={watchedCustomDepartmentIds}
-                        onToggle={toggleCustomDepartment}
-                        searchValue={departmentSearch}
-                        onSearchChange={setDepartmentSearch}
-                        loading={departmentQuery.isLoading || departmentQuery.isFetching}
-                      />
-                    )}
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          />
+          <FormField
+            form={form}
+            name="name"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.roles_col_name()}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={m.roles_name_placeholder()}
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    onBlur={field.handleBlur}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
             )}
+          />
+        </div>
 
-            <FormField
-              form={form}
-              name="description"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.roles_description_label()}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      rows={3}
-                      placeholder={m.roles_description_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+        <div className="grid grid-cols-2 gap-3">
+          <FormField
+            form={form}
+            name="dataScope"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.roles_col_scope()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    disabled={isEditingSystemRole}
+                    value={field.state.value}
+                    onValueChange={field.handleChange}
+                    options={Object.entries(DATA_SCOPE_LABELS)
+                      .filter(
+                        ([value]) =>
+                          departmentsInstalled || value === 'ALL' || value === 'SELF_ONLY',
+                      )
+                      .map(([value, label]) => ({
+                        value,
+                        label,
+                      }))}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            form={form}
+            name="status"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.roles_col_status()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    disabled={isEditingSystemRole}
+                    value={field.state.value}
+                    onValueChange={field.handleChange}
+                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
+                      value: opt.value,
+                      label: opt.label,
+                    }))}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </div>
 
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <TableSearchInput
-                  value={permissionKeyword}
-                  onChange={setPermissionKeyword}
-                  debounceMs={0}
-                  placeholder={m.roles_permissions_search()}
-                  className="sm:w-64"
+        {departmentsInstalled && dataScope === 'CUSTOM' && (
+          <FormField
+            form={form}
+            name="customDepartmentIds"
+            render={() => (
+              <FormItem>
+                <FormLabel>{m.roles_custom_scope_label()}</FormLabel>
+                {!canReadDepartments ? (
+                  <p className="text-muted-foreground text-xs">
+                    {m.roles_no_department_permission()}
+                  </p>
+                ) : (
+                  <DepartmentScopePicker
+                    disabled={isEditingSystemRole}
+                    departments={departmentQuery.data?.items ?? EMPTY_ARRAY}
+                    selectedIds={watchedCustomDepartmentIds}
+                    onToggle={toggleCustomDepartment}
+                    searchValue={departmentSearch}
+                    onSearchChange={setDepartmentSearch}
+                    loading={departmentQuery.isLoading || departmentQuery.isFetching}
+                  />
+                )}
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
+
+        <FormField
+          form={form}
+          name="description"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.roles_description_label()}</FormLabel>
+              <FormControl>
+                <Textarea
+                  rows={3}
+                  placeholder={m.roles_description_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
                 />
-                <p className="text-muted-foreground text-xs">
-                  {m.roles_selected_permissions({ count: watchedPermissions.length })}
-                </p>
-              </div>
-              <div className="border-border max-h-72 overflow-y-auto rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10 text-center">
-                        <Checkbox
-                          disabled={isEditingSystemRole}
-                          checked={allVisiblePermissionsSelected}
-                          indeterminate={someVisiblePermissionsSelected}
-                          onCheckedChange={(val) =>
-                            setPermissionsSelection(visiblePermissions, Boolean(val))
-                          }
-                          aria-label={m.roles_select_all_permissions()}
-                        />
-                      </TableHead>
-                      <TableHead className="min-w-48">{m.roles_permissions_header()}</TableHead>
-                      <TableHead className="min-w-48">{m.roles_description_header()}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredPermissionGroups.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={3} className="text-muted-foreground h-20 text-center">
-                          {m.roles_permissions_empty()}
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      filteredPermissionGroups.map(({ group, perms }) => {
-                        const groupKeys = perms.map((perm) => perm.key)
-                        const groupSelectedCount = groupKeys.filter((key) =>
-                          watchedPermissions.includes(key),
-                        ).length
-                        const allGroupSelected = groupSelectedCount === groupKeys.length
-                        return (
-                          <Fragment key={group}>
-                            <TableRow className="hover:bg-transparent">
-                              <TableCell colSpan={3} className="bg-muted/30 py-1.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-muted-foreground text-xs font-medium">
-                                    {group}
-                                  </span>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={isEditingSystemRole}
-                                    className="h-6 px-2 text-xs"
-                                    onClick={() =>
-                                      setPermissionsSelection(groupKeys, !allGroupSelected)
-                                    }
-                                  >
-                                    {allGroupSelected
-                                      ? m.roles_deselect_group()
-                                      : m.roles_select_group()}
-                                  </Button>
-                                </div>
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TableSearchInput
+              value={permissionKeyword}
+              onChange={setPermissionKeyword}
+              debounceMs={0}
+              placeholder={m.roles_permissions_search()}
+              className="sm:w-64"
+            />
+            <p className="text-muted-foreground text-xs">
+              {m.roles_selected_permissions({ count: watchedPermissions.length })}
+            </p>
+          </div>
+          <div className="border-border max-h-72 overflow-y-auto rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-10 text-center">
+                    <Checkbox
+                      disabled={isEditingSystemRole}
+                      checked={allVisiblePermissionsSelected}
+                      indeterminate={someVisiblePermissionsSelected}
+                      onCheckedChange={(val) =>
+                        setPermissionsSelection(visiblePermissions, Boolean(val))
+                      }
+                      aria-label={m.roles_select_all_permissions()}
+                    />
+                  </TableHead>
+                  <TableHead className="sm:min-w-48">{m.roles_permissions_header()}</TableHead>
+                  <TableHead className="hidden sm:table-cell sm:min-w-48">
+                    {m.roles_description_header()}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredPermissionGroups.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={3} className="text-muted-foreground h-20 text-center">
+                      {m.roles_permissions_empty()}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredPermissionGroups.map(({ group, perms }) => {
+                    const groupKeys = perms.map((perm) => perm.key)
+                    const groupSelectedCount = groupKeys.filter((key) =>
+                      watchedPermissions.includes(key),
+                    ).length
+                    const allGroupSelected = groupSelectedCount === groupKeys.length
+                    return (
+                      <Fragment key={group}>
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell colSpan={3} className="bg-muted/30 py-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-muted-foreground text-xs font-medium">
+                                {group}
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={isEditingSystemRole}
+                                className="h-6 px-2 text-xs"
+                                onClick={() =>
+                                  setPermissionsSelection(groupKeys, !allGroupSelected)
+                                }
+                              >
+                                {allGroupSelected
+                                  ? m.roles_deselect_group()
+                                  : m.roles_select_group()}
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                        {perms.map((perm) => {
+                          const checked = watchedPermissions.includes(perm.key)
+                          return (
+                            <TableRow
+                              key={perm.key}
+                              data-state={checked ? 'selected' : undefined}
+                              className={isEditingSystemRole ? undefined : 'cursor-pointer'}
+                              onClick={
+                                isEditingSystemRole
+                                  ? undefined
+                                  : () => togglePermission(perm.key, !checked)
+                              }
+                            >
+                              <TableCell>
+                                <Checkbox
+                                  disabled={isEditingSystemRole}
+                                  checked={checked}
+                                  onCheckedChange={(val) =>
+                                    togglePermission(perm.key, Boolean(val))
+                                  }
+                                  onClick={(event) => event.stopPropagation()}
+                                  aria-label={m.roles_select_permission({ key: perm.key })}
+                                />
+                              </TableCell>
+                              <TableCell className="whitespace-normal">
+                                <span className="block sm:hidden">{perm.label}</span>
+                                <span className="max-sm:text-muted-foreground font-mono text-xs wrap-anywhere">
+                                  {perm.key}
+                                </span>
+                              </TableCell>
+                              <TableCell className="hidden whitespace-normal sm:table-cell">
+                                {perm.label}
                               </TableCell>
                             </TableRow>
-                            {perms.map((perm) => {
-                              const checked = watchedPermissions.includes(perm.key)
-                              return (
-                                <TableRow
-                                  key={perm.key}
-                                  data-state={checked ? 'selected' : undefined}
-                                  className={isEditingSystemRole ? undefined : 'cursor-pointer'}
-                                  onClick={
-                                    isEditingSystemRole
-                                      ? undefined
-                                      : () => togglePermission(perm.key, !checked)
-                                  }
-                                >
-                                  <TableCell>
-                                    <Checkbox
-                                      disabled={isEditingSystemRole}
-                                      checked={checked}
-                                      onCheckedChange={(val) =>
-                                        togglePermission(perm.key, Boolean(val))
-                                      }
-                                      onClick={(event) => event.stopPropagation()}
-                                      aria-label={m.roles_select_permission({ key: perm.key })}
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    <span className="font-mono text-xs">{perm.key}</span>
-                                  </TableCell>
-                                  <TableCell className="whitespace-normal">{perm.label}</TableCell>
-                                </TableRow>
-                              )
-                            })}
-                          </Fragment>
-                        )
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                {m.roles_cancel()}
-              </Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {m.roles_save()}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+                          )
+                        })}
+                      </Fragment>
+                    )
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      </EditorDialog>
 
       <RoleMembersDrawer
         role={memberDrawer.selected}

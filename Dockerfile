@@ -10,7 +10,7 @@
 FROM node:26-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN npm install --global pnpm@12.26.0
+RUN npm install --global pnpm@12.29.0
 WORKDIR /app
 
 FROM base AS builder

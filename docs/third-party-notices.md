@@ -144,12 +144,12 @@ SOFTWARE.
 
 ## Paraglide JS
 
-管理台打包时包含 Paraglide JS 生成的语言运行时代码。[上游发布包](https://www.npmjs.com/package/@inlang/paraglide-js/v/3.2.2)
+管理台打包时包含 Paraglide JS 生成的语言运行时代码。[上游发布包](https://www.npmjs.com/package/@inlang/paraglide-js/v/3.5.1)
 
 ```text
 MIT License
 
-Copyright (c) 2025 Opral US Inc.
+Copyright (c) 2026 General Translation, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

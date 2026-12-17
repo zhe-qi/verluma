@@ -39,6 +39,7 @@ export interface RequestContext {
   readonly userAgent: string | null
   readonly authMode: 'cookie' | 'bearer' | 'public'
   readonly sessionId: string | null
+  readonly stepUpProof?: string
   readonly user: AuthenticatedPrincipal | null
 }
 

@@ -1,17 +1,46 @@
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { LayoutProvider } from '@/context/layout-provider'
 import { ForceChangePasswordDialog } from '@/features/auth/force-change-password-dialog'
+import { StepUpDialog } from '@/features/auth/step-up-dialog'
+import { TwoFactorEnableDialog } from '@/features/settings/two-factor-dialogs'
 import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
 import { preloadRouteChunk } from '@/lib/route-chunks'
+import { performSignOut } from '@/lib/sign-out'
 import { useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate, createFileRoute, redirect } from '@tanstack/react-router'
 
 function AuthenticatedRouteComponent() {
+  const user = useAuthStore((state) => state.auth.user)
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  if (user?.mustChangePassword) {
+    return <ForceChangePasswordDialog />
+  }
+  if (user?.twoFactorRequired && !user.twoFactorEnabled) {
+    return (
+      <LayoutProvider>
+        <TwoFactorEnableDialog
+          open
+          required
+          onOpenChange={(open) => {
+            if (!open && !useAuthStore.getState().auth.user?.twoFactorEnabled) {
+              void performSignOut({
+                queryClient,
+                navigateToSignIn: () => navigate({ to: '/sign-in', replace: true }),
+              })
+            }
+          }}
+        />
+      </LayoutProvider>
+    )
+  }
   return (
     <>
       <AuthenticatedLayout />
-      <ForceChangePasswordDialog />
+      <StepUpDialog />
     </>
   )
 }

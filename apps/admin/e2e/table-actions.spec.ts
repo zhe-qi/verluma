@@ -286,7 +286,12 @@ for (const mode of ['card', 'page'] as const) {
     await expect(batchEnable).toBeHidden()
     await first.click()
     await expect(first).toBeChecked()
-    await expect(batchEnable).toBeHidden()
+    await expect(batchEnable).toBeInViewport()
+    await expect(page.getByRole('checkbox', { name: '全选当前页可操作用户' })).toHaveAttribute(
+      'aria-checked',
+      'mixed',
+    )
+    await expect(page.getByText('已选 1 个用户')).toBeInViewport()
 
     await second.click()
     await expect(page.getByText('已选 2 个用户')).toBeInViewport()
@@ -608,4 +613,55 @@ test.describe('用户导入导出与任务中心', () => {
     expect((await request).postDataJSON().json).toEqual({ jobType: 'login_logs', format: 'xlsx' })
     await expect(dialog).toBeHidden()
   })
+})
+
+test('跨页选择仅包含可操作用户，切换筛选清空选择，确认文案显示数量', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟账号和分页数据')
+  await mockPermissions(page, ['user:read', 'user:write'])
+  const items = Array.from({ length: 24 }, (_, index) => ({
+    ...ADMIN_PROFILE.user,
+    id:
+      index === 0
+        ? ADMIN_PROFILE.user.id
+        : `0195b4e2-0000-7000-8000-${String(index).padStart(12, '0')}`,
+    name: `用户${index}`,
+    isSuperAdmin: index === 23,
+    roleIds: [],
+    roleCodes: [],
+    updatedAt: ADMIN_PROFILE.user.createdAt,
+  }))
+  await page.route('**/api/rpc/admin/users/list', (route) => {
+    const { page: current, pageSize } = route.request().postDataJSON().json
+    return route.fulfill({
+      json: {
+        json: {
+          items: items.slice((current - 1) * pageSize, current * pageSize),
+          pagination: {
+            page: current,
+            pageSize,
+            total: items.length,
+            totalPages: Math.ceil(items.length / pageSize),
+          },
+        },
+      },
+    })
+  })
+  await page.goto('/system/users')
+  const all = page.getByRole('checkbox', { name: '全选当前页可操作用户' })
+  await all.click()
+  await expect(page.getByText('已选 19 个用户')).toBeVisible()
+  await page.getByRole('button', { name: '选择全部匹配用户' }).click()
+  await expect(page.getByText('已选 22 个用户')).toBeVisible()
+  await page.getByRole('button', { name: '下一页' }).click()
+  await expect(page.getByText('含其他页 19 人')).toBeVisible()
+  await expect(all).toBeChecked()
+  await all.click()
+  await expect(page.getByText('已选 19 个用户')).toBeVisible()
+  await page.getByRole('button', { name: '批量删除' }).click()
+  await expect(page.getByRole('button', { name: '删除 19 个用户' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  const search = page.getByPlaceholder('搜索姓名、邮箱或用户名...')
+  await search.fill('test')
+  await search.press('Enter')
+  await expect(page.locator('[data-slot="list-selection-actions"]')).toBeHidden()
 })

@@ -89,8 +89,8 @@
       "examples": [
         {
           "file": "src/features/system/users/index.tsx",
-          "anchor": "<DataTable table={table} />",
-          "usage": "在 ListPageShell 内渲染 useListTable 返回的 table。"
+          "anchor": "<DataTable table={table} sort={{",
+          "usage": "在 ListPageShell 内渲染 useListTable 返回的 table。服务端排序通过 sort 传入列、方向和回调。"
         }
       ]
     },

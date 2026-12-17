@@ -144,11 +144,14 @@ test('用户视图保存状态和显示，可设为默认并恢复普通视图',
   await displayTab.click()
   await display.getByRole('button', { name: '恢复默认', exact: true }).click()
   await expect(page.getByRole('columnheader', { name: '创建时间' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('combobox', { name: '全部状态' })).toHaveText('全部状态')
+  await expect(page.getByRole('columnheader', { name: '创建时间' })).toBeVisible()
   const filteredRequest = page.waitForRequest(
     (request) =>
       request.url().endsWith('/users/list') && request.postDataJSON()?.json?.status === 'active',
   )
-  await page.reload()
+  await page.goto('/system/users')
   await filteredRequest
   await expect(page.getByRole('columnheader', { name: '创建时间' })).toHaveCount(0)
   await displayTrigger.click()
@@ -160,6 +163,11 @@ test('用户视图保存状态和显示，可设为默认并恢复普通视图',
   await page.getByRole('menuitem', { name: '删除视图' }).click()
   await expect(saved).toHaveCount(0)
   await expect(views.getByText('暂无已保存的视图')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await displayTrigger.click()
+  await savedTab.click()
+  await expect(saved).toHaveAccessibleDescription('默认视图：运行中的账号')
 })
 
 test('重新生成恢复码验证当前密码，关闭弹窗后清除明文', async ({ page }) => {

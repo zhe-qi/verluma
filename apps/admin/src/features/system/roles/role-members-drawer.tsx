@@ -117,6 +117,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
         <Checkbox
           aria-label={m.roles_select_all_members()}
           checked={allSelected}
+          indeterminate={!allSelected && items.some((member) => selectedIds.includes(member.id))}
           onCheckedChange={(value) => toggleAll(Boolean(value))}
         />
       ),

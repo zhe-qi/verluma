@@ -12,6 +12,7 @@ import {
   revokeOwnOtherSessions,
   revokeOwnSession,
   updateProfile,
+  verifyStepUp,
 } from './service.ts'
 
 const admAuth = implement(adminContract.auth)
@@ -22,6 +23,11 @@ const cliAuth = implement(clientContract.auth)
   .use(requireAuthMiddleware)
 
 export const adminRouter = admAuth.router({
+  verifyStepUp: admAuth.verifyStepUp.handler(
+    handlerGen(function* ({ input }) {
+      return yield* verifyStepUp(input)
+    }),
+  ),
   me: admAuth.me.handler(
     handlerGen(function* () {
       return yield* getAuthMe()

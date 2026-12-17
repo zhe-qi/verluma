@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -61,10 +61,7 @@ export const listWebhookEventsRepo = Effect.fnUntraced(function* (input: ListWeb
   return yield* resolveWindowPage(
     entries.map(({ totalCount, ...row }) => ({ row, totalCount })),
     input.page,
-    () =>
-      db
-        .use((d) => d.select({ total: count() }).from(webhookEvents).where(whereClause))
-        .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    () => db.use((d) => d.$count(webhookEvents, whereClause)),
   )
 })
 

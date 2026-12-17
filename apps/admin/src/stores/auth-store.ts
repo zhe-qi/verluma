@@ -1,3 +1,4 @@
+import { clearStepUp } from '@/lib/step-up'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { create } from 'zustand'
 
@@ -15,6 +16,7 @@ export interface AdminAuthProfile {
   readonly isSuperAdmin: boolean
   readonly mustChangePassword: boolean
   readonly twoFactorEnabled: boolean
+  readonly twoFactorRequired?: boolean
 }
 
 interface AuthState {
@@ -38,6 +40,7 @@ function mapAuthMeToProfile(me: AuthMeOutput): AdminAuthProfile {
     isSuperAdmin: me.isSuperAdmin,
     mustChangePassword: me.user.mustChangePassword,
     twoFactorEnabled: me.user.twoFactorEnabled,
+    twoFactorRequired: me.twoFactorRequired === true,
   }
 }
 
@@ -65,6 +68,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     user: null,
     setProfile: (profile) => {
       if (get().auth.user?.id !== profile?.user.id) {
+        clearStepUp()
         useAiAssistantStore.getState().reset()
       }
       set((state) => ({
@@ -75,6 +79,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       }))
     },
     reset: () => {
+      clearStepUp()
       useAiAssistantStore.getState().reset()
       set((state) => ({
         auth: {

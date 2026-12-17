@@ -9,6 +9,7 @@ import { BatchSpanProcessor, StackContextManager } from '@opentelemetry/sdk-trac
 import { Effect, Layer } from 'effect'
 
 import { isTest, type AppEnv } from './env.ts'
+import { projectLog, projectSpan } from './otel-redaction.ts'
 
 const TRACES_PATH = 'v1/traces'
 const LOGS_PATH = 'v1/logs'
@@ -44,9 +45,23 @@ export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
       serviceName: env.OTEL_SERVICE_NAME,
       attributes: { 'deployment.environment': env.NODE_ENV },
     },
-    logRecordProcessor: new BatchLogRecordProcessor({ exporter: logExporter }),
+    logRecordProcessor: new BatchLogRecordProcessor({
+      exporter: {
+        export: (logs, done) => logExporter.export(logs.map(projectLog), done),
+        forceFlush: () => logExporter.forceFlush(),
+        shutdown: () => logExporter.shutdown(),
+      },
+    }),
   }))
-  const provider = NodeSdk.layerTracerProvider(new BatchSpanProcessor({ exporter: traceExporter }))
+  const provider = NodeSdk.layerTracerProvider(
+    new BatchSpanProcessor({
+      exporter: {
+        export: (spans, done) => traceExporter.export(spans.map(projectSpan), done),
+        forceFlush: () => traceExporter.forceFlush(),
+        shutdown: () => traceExporter.shutdown(),
+      },
+    }),
+  )
   const register = Layer.effectDiscard(
     Effect.gen(function* () {
       const tracerProvider = yield* OtelTracer.OtelTracerProvider

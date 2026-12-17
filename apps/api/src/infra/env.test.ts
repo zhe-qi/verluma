@@ -43,6 +43,17 @@ describe('infra/env（启动环境变量校验）', () => {
     }
   })
 
+  it('两步验证策略默认自选，强制范围和角色配置非法时拒绝启动', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    expect(parseEnv(base)).toMatchObject({ AUTH_2FA_POLICY: 'optional', AUTH_2FA_ROLES: [] })
+    expect(parseEnv({ ...base, AUTH_2FA_ROLES: 'admin, dept_manager' }).AUTH_2FA_ROLES).toEqual([
+      'admin',
+      'dept_manager',
+    ])
+    expect(() => parseEnv({ ...base, AUTH_2FA_POLICY: 'admins' })).toThrow(/AUTH_2FA_POLICY/)
+    expect(() => parseEnv({ ...base, AUTH_2FA_ROLES: 'admin,,' })).toThrow(/AUTH_2FA_ROLES/)
+  })
+
   it('基础配置忽略未安装模块的所有 AI 配置', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     const env = parseEnv({

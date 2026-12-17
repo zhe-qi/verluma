@@ -70,10 +70,7 @@ function DraftActions({
 
   function updateSaved(value: ApprovalDefinition) {
     setSaved(value)
-    client.setQueryData(
-      orpc.approvals.getDefinition.queryOptions({ input: { id: value.id } }).queryKey,
-      value,
-    )
+    client.setQueryData(orpc.approvals.getDefinition.queryKey({ input: { id: value.id } }), value)
     void client.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })
   }
 
@@ -85,8 +82,7 @@ function DraftActions({
       applyServerError(error)
       if (getRequestErrorStatus(error) === 409) {
         void client.invalidateQueries({
-          queryKey: orpc.approvals.getDefinition.queryOptions({ input: { id: definition.id } })
-            .queryKey,
+          queryKey: orpc.approvals.getDefinition.queryKey({ input: { id: definition.id } }),
         })
       }
     },

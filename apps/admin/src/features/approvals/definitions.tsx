@@ -73,7 +73,7 @@ function CreateDefinitionDialog({
       }),
     onSuccess: (definition) => {
       client.setQueryData(
-        orpc.approvals.getDefinition.queryOptions({ input: { id: definition.id } }).queryKey,
+        orpc.approvals.getDefinition.queryKey({ input: { id: definition.id } }),
         definition,
       )
       void client.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })
@@ -192,7 +192,7 @@ export function ApprovalDefinitionsPage() {
       orpcClient.approvals.deleteDraft({ id: draft.id, expectedRevision: draft.revision }),
     onSuccess: ({ id }) => {
       client.removeQueries({
-        queryKey: orpc.approvals.getDefinition.queryOptions({ input: { id } }).queryKey,
+        queryKey: orpc.approvals.getDefinition.queryKey({ input: { id } }),
       })
       if (
         query.data?.items.length === 1 &&
@@ -231,8 +231,7 @@ export function ApprovalDefinitionsPage() {
       if (status === 404 || status === 409) {
         setActivationTarget(undefined)
         client.removeQueries({
-          queryKey: orpc.approvals.getDefinition.queryOptions({ input: { id: target.id } })
-            .queryKey,
+          queryKey: orpc.approvals.getDefinition.queryKey({ input: { id: target.id } }),
         })
         void client.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })
       }

@@ -48,7 +48,7 @@ export const contract = {
     .output(RoleSchema),
 
   create: audited(
-    adminProcedure('role:write')
+    adminProcedure('role:write', { stepUp: 'required' })
       .errors(roleWriteErrors)
       .meta(
         contractRoute({
@@ -64,7 +64,7 @@ export const contract = {
   ),
 
   update: audited(
-    adminProcedure('role:write')
+    adminProcedure('role:write', { stepUp: 'required' })
       .errors({ ...roleWriteErrors, ...pickOrpcErrors(['IMMUTABLE_RESOURCE']) })
       .meta(
         contractRoute({
@@ -79,7 +79,7 @@ export const contract = {
   ),
 
   remove: audited(
-    adminProcedure('role:write')
+    adminProcedure('role:write', { stepUp: 'always' })
       .errors(roleRemoveErrors)
       .meta(
         contractRoute({
@@ -106,7 +106,7 @@ export const contract = {
     .output(ListRoleMembersOutputSchema),
 
   assignMembers: audited(
-    adminProcedure('role:write')
+    adminProcedure('role:write', { stepUp: 'required' })
       .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({
@@ -121,7 +121,7 @@ export const contract = {
   ),
 
   removeMembers: audited(
-    adminProcedure('role:write')
+    adminProcedure('role:write', { stepUp: 'required' })
       .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({

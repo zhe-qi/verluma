@@ -252,17 +252,23 @@ it.effect('按用户原子分配两个流槽，限制每分钟速率，并释放
 it.effect('配额键被写坏时在准入与步预留阶段均失败关闭，绝不放行', () =>
   Effect.gen(function* () {
     const redis = yield* RedisService
-    const actor = randomUUID()
-    const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
     for (const corrupted of ['NaN', 'bad', '-1', '1.5']) {
+      const actor = randomUUID()
+      const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
+      const stream = yield* acquireAiStream(actor, 60_000, 100)
       yield* redis.set(quotaKey, corrupted, 60)
       expect(yield* Effect.flip(acquireAiStream(actor, 60_000, 100))).toMatchObject({
         code: 'INTERNAL_SERVER_ERROR',
         status: 500,
       })
+      expect(yield* Effect.flip(stream.reserveStep(0, 10, 20))).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        status: 500,
+      })
       expect(yield* redis.get(quotaKey)).toBe(corrupted)
+      yield* stream.release()
     }
-  }).pipe(Effect.provide(createQuotaTestRedisLayer())),
+  }).pipe(Effect.provide(layer)),
 )
 
 it.effect('结算值收敛为有限非负整数，相同步骤幂等结算绝不重复记账', () =>
@@ -294,39 +300,47 @@ it.effect('结算值收敛为有限非负整数，相同步骤幂等结算绝不
   }).pipe(Effect.provide(createQuotaTestRedisLayer())),
 )
 
-it.effect(
-  '每模型步原子检查 used + inflight + stepReserve <= dailyBudget（含并发预留与多步递增）',
-  () =>
-    Effect.gen(function* () {
-      const redis = yield* RedisService
-      const actor = randomUUID()
-      const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
+const budgetBoundary = Effect.gen(function* () {
+  const redis = yield* RedisService
+  const actor = randomUUID()
+  const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
 
-      // 日预算 100：第一路准入预留 60，第二路需要 60（0 + 60 + 60 > 100）立即被拒
-      const stream1 = yield* acquireAiStream(actor, 60_000, 100, 60)
-      expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 60))).code).toBe(
-        'RATE_LIMITED',
-      )
+  // 日预算 100：第一路准入预留 60，第二路需要 60（0 + 60 + 60 > 100）立即被拒
+  const stream1 = yield* acquireAiStream(actor, 60_000, 100, 60)
+  expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 60))).code).toBe('RATE_LIMITED')
 
-      // 第二路仅需 40（0 + 60 + 40 <= 100）允许准入
-      const stream2 = yield* acquireAiStream(actor, 60_000, 100, 40)
+  // 第二路仅需 40（0 + 60 + 40 <= 100）允许准入
+  const stream2 = yield* acquireAiStream(actor, 60_000, 100, 40)
 
-      // stream1 Step 0 正式预留（替换 precheck 60 -> step 0 = 50），实际结算 30
-      expect(yield* stream1.reserveStep(0, 30, 20)).toBe(50)
-      // 此时 used=0, inflight = 50(stream1) + 40(stream2) = 90；stream1 若此时再要 >10 会超额
-      yield* stream1.settleStep(0, 30)
-      expect(yield* redis.get(quotaKey)).toBe('30')
+  // stream1 Step 0 正式预留（替换 precheck 60 -> step 0 = 50），实际结算 30
+  expect(yield* stream1.reserveStep(0, 30, 20)).toBe(50)
+  // 此时 used=0, inflight = 50(stream1) + 40(stream2) = 90；stream1 若此时再要 >10 会超额
+  yield* stream1.settleStep(0, 30)
+  expect(yield* redis.get(quotaKey)).toBe('30')
 
-      // 此时 used=30, inflight=40(stream2)。stream1 Step 1 需要 35（30 + 40 + 35 = 105 > 100）必须被拒！
-      expect((yield* Effect.flip(stream1.reserveStep(1, 15, 20))).code).toBe('RATE_LIMITED')
-      // stream1 Step 1 若仅需 30（30 + 40 + 30 = 100 <= 100）放行
-      expect(yield* stream1.reserveStep(1, 10, 20)).toBe(30)
+  // 此时 used=30, inflight=40(stream2)。stream1 Step 1 需要 35（30 + 40 + 35 = 105 > 100）必须被拒！
+  expect((yield* Effect.flip(stream1.reserveStep(1, 15, 20))).code).toBe('RATE_LIMITED')
+  // stream1 Step 1 若仅需 30（30 + 40 + 30 = 100 <= 100）放行
+  expect(yield* stream1.reserveStep(1, 10, 20)).toBe(30)
 
-      yield* stream1.settleStep(1, 25)
-      yield* stream1.release()
-      yield* stream2.release()
-      expect(yield* redis.get(quotaKey)).toBe('55')
-    }).pipe(Effect.provide(createQuotaTestRedisLayer())),
+  yield* stream1.settleStep(1, 25)
+  yield* stream1.settleStep(1, 25)
+  yield* stream1.release()
+  yield* stream2.release()
+  expect(yield* redis.get(quotaKey)).toBe('55')
+
+  const third = yield* acquireAiStream(actor, 60_000, 100, 45)
+  yield* third.reserveStep(0, 20, 25)
+  yield* third.release()
+  const afterRelease = yield* acquireAiStream(actor, 60_000, 100, 45)
+  yield* afterRelease.release()
+})
+it.effect('模拟配额覆盖并发步预留、边界、重复结算与未结算释放', () =>
+  budgetBoundary.pipe(Effect.provide(createQuotaTestRedisLayer())),
+)
+
+it.effect.skipIf(!testRedis)('真实 Redis Lua 允许恰好用满、拒绝超额并幂等结算和释放', () =>
+  budgetBoundary.pipe(Effect.provide(layer)),
 )
 
 it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预留', () =>
@@ -336,10 +350,11 @@ it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预
     const first = yield* acquire
     const second = yield* acquire
     expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
+    yield* first.reserveStep(0, 50, 50)
     expect((yield* Effect.flip(first.settleStep(0, 100))).code).toBe('INTERNAL_SERVER_ERROR')
     yield* first.release()
     // 释放槽位后可再开一路，且两槽上限依旧生效
-    const third = yield* acquire
+    const third = yield* acquireAiStream(actor, 60_000, 1_000, 1_000)
     expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
     yield* third.release()
     yield* second.release()

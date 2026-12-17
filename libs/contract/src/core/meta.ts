@@ -8,6 +8,8 @@ import { pickOrpcErrors } from './errors.ts'
 
 export type PermissionKey = Permission | 'self'
 
+export type StepUp = 'required' | 'always' | 'mfa'
+
 export type AccessMeta =
   | {
       readonly auth: 'public'
@@ -17,6 +19,7 @@ export type AccessMeta =
       readonly auth: 'authenticated'
       readonly scope: AuthenticatedContractScope
       readonly permission: PermissionKey
+      readonly stepUp?: StepUp
     }
 
 const [accessMeta, getAccessMeta] = defineMeta(
@@ -58,6 +61,7 @@ const AUTH_BASE_ERRORS = pickOrpcErrors([
   'DATA_SCOPE_DENIED',
   'ACCOUNT_DISABLED',
   'PASSWORD_CHANGE_REQUIRED',
+  'TWO_FACTOR_REQUIRED',
   'NOT_FOUND',
   'RATE_LIMITED',
   'INTERNAL_SERVER_ERROR',
@@ -79,6 +83,12 @@ export function clientProcedure(permission: PermissionKey) {
   return scopedProcedure('client', permission)
 }
 
-export function adminProcedure(permission: PermissionKey) {
-  return scopedProcedure('admin', permission)
+export function adminProcedure(permission: PermissionKey, options?: { readonly stepUp: StepUp }) {
+  const procedure = scopedProcedure('admin', permission)
+  if (!options) {
+    return procedure
+  }
+  return procedure
+    .errors(pickOrpcErrors(['STEP_UP_REQUIRED']))
+    .meta(accessMeta({ auth: 'authenticated', scope: 'admin', permission, stepUp: options.stepUp }))
 }

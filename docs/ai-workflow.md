@@ -2,7 +2,7 @@
 
 ## 按任务选择入口
 
-`pnpm context` 列出当前业务领域。用 `pnpm context users --json` 查询契约、后端、权限、前端路径、路由和同目录测试。支持分组路径和路由键。索引从当前源码即时生成，dependencies 表示模块清单声明的硬依赖，跨域调用另查引用。
+`pnpm context` 列出当前业务领域。用 `pnpm context users --json` 查询契约、后端、权限、前端路径、路由和同目录测试。支持分组路径和路由键。单领域结果中，`extraTests` 是当前安装下与该领域有关的额外回归。`guides`、`skills` 和 `versions` 提供适用指引、技能入口与本地版本。索引从当前源码即时生成，dependencies 表示模块清单声明的硬依赖，跨域调用另查引用。
 
 | 任务                 | 入口                                                               |
 | -------------------- | ------------------------------------------------------------------ |
@@ -17,18 +17,51 @@ pnpm verify --changed --plan --json
 pnpm verify --changed
 pnpm verify --changed --base origin/main --plan
 pnpm verify apps/api/src/features/users/logic.ts
+pnpm verify apps/api/src/features/users/repo.ts --explain --json
+pnpm verify --scripts --json
+pnpm context --toolchain --json
 pnpm agent:check
 ```
 
-默认比较 HEAD 与当前文件，并包含未跟踪源码。无 Git 历史的派生项目直接传文件路径。计划只读，运行遇错即停。加 `--json` 时 stdout 输出计划、状态和完成步数，子进程日志进入 stderr。共享代码可能触发全量测试，模板装配变更还会生成临时工程。浏览器测试需安装 Chromium。交付前仍运行 `pnpm check:ci`。
+默认比较 HEAD 与当前文件，并包含未跟踪源码。无 Git 历史的派生项目直接传文件路径。计划只读，运行遇错即停。加 `--json` 时 stdout 输出计划、状态和完成步数，子进程日志进入 stderr。
 
-`pnpm agent:check` 核验本地指引、组件示例、关键依赖版本、日志查询、结构化搜索、测试筛选、切片预览和 MCP 重命名预览。pnpm 12 直接转发参数，测试路径紧跟 `pnpm test`，不要额外插入参数结束标记。
+- `--explain` 只生成计划。逐项看 `explanations` 中的领域、单测范围、端到端用例和单文件复跑命令。模板仓另有 `delivery`，列出交付规则、可选模块归属、测试夹具、所需模块组合和内容改写标记。派生工程该项为 `null`。实际执行以合并后的 `steps` 为准。
+- `fallbackPaths` 列出导致全量回退的未覆盖路径。`extraTests` 是当前可用的跨域回归，`unavailableTests` 是规则命中但本地不存在的测试，先核对安装模块和文件名。`notes` 标注未纳入验证的内容。
+- 执行后按顺序查看 `executions` 的退出码、信号和耗时。仅当本次静态检查明确报告缓存命中时填写 `cache`。失败时 `failedStep` 是从零开始的步骤下标，规划前错误看 `phase`。可将 `rerun` 按参数数组交给进程执行，修复后仍要跑完整原计划。
+- 真实运行的根单测结果写入 `unitResults`。先看 `failedFiles`、`skippedFiles` 和 `skipped`，文件加载失败时失败断言数可能仍为零。跳过时 `environmentHints` 只提示源码引用的环境变量名，具体原因以日志为准。`null` 表示没有根单测报告。Browser、Playwright 和模板用例另看各自输出。
+- `--scripts` 可以单独运行，也能加到文件或变更验证前。它在临时目录生成项目，检查 `scripts/**/*.ts` 及存在时的 `apps/api/dev/experiments/**/*.ts`，不检查 JS 文件本身，排除需放入派生工程数据库包才能运行的 `verify-database.ts`。默认检查范围不变。
+- `context --toolchain` 读取当前 Node、pnpm、安装包版本和锁文件摘要，按精确版本对照信任例外与锁定依赖，只显示来源主机。该报告无法证明包的发布者身份或线上镜像版本。
+- 多个路径一起验证时按文件合并需求。单独改 `users/repo.ts` 会补选已安装的跨域成本与并发用例，追加 `libs/runtime/src/health.ts` 仍会覆盖健康检查。
+- TypeScript MCP 的单文件、批量诊断与代码操作会刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开文件或拉取失败时不能据此判定类型通过，最终以编译结果为准。
+
+共享代码可能触发全量测试，模板装配变更还会生成临时工程。浏览器测试需安装 Chromium。交付前仍运行 `pnpm check:ci`。
+
+`pnpm agent:check` 核验本地指引、组件示例、关键依赖版本、日志查询、结构化搜索、测试筛选、切片预览、MCP 跨文件诊断和重命名预览。pnpm 12 直接转发参数，测试路径紧跟 `pnpm test`，不要额外插入参数结束标记。
+
+## 核对测试是否漏选
+
+当业务改动只选出几份测试，或怀疑导入关系跨领域时，先对照当前计划和 Vitest 的依赖判断。第一条命令只生成计划，第二条才执行测试并记录本轮依赖。记录后重跑第一条。
+
+```bash
+pnpm verify apps/api/src/features/users/logic.ts --compare-tests --json
+pnpm test --experimental.recordDependencies apps/api/src/features/users/logic.test.ts
+```
+
+- `comparison.planned` 是原计划选中的根单测文件数。`static` 分析源码引用，`recorded` 依赖本机 Vitest 缓存。浏览器、端到端和模板检查另见 `steps`。计划没有根单测时 `comparison` 为 `null`。
+- 先看 `unconditional`。用不存在的探测路径也被选中的文件可能尚无依赖记录，或上次执行失败。两份差集都排除这些文件。若它等于 `discovered`，这一组没有可用的比较依据。`comparableInPlan` 表示计划中有多少文件可参与比较。
+- `outsidePlan` 是依赖分析找到、计划未选的候选，`onlyInPlan` 是相反方向。结合实际调用和断言确认是否应补充关联。共享注册表、已过期的记录或尚未执行的条件分支都会影响结果。差集为空也不能替代测试。
+
+## 可选的 Effect 诊断
+
+在 PATH 提供 [@effect/tsgo 0.78.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.78.0/README.md) 的 `effect-tsgo`，或用 `EFFECT_TSGO_BIN` 指向该可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
+
+脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，只展示经正反样本验证的 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 0 表示覆盖完整且三条规则无命中，1 表示有命中，2 表示工具或覆盖检查失败。先看 `coverage`、`error` 和 `findings`，交付仍需类型检查与行为测试。
 
 ## 开发任务评测
 
 `pnpm agent:eval --json` 列出五个固定任务和验收点。每次使用同一基线的独立工程和新对话，给开发助手提供 `pnpm agent:eval --task filter` 中的 prompt，验收人逐项执行 checks，保存测试输出与差异。裁剪任务使用最小模板。计入所有失败尝试，每轮验收算一次尝试，人工纠正计一次干预，未采集到的 token 数填 null。
 
-将结果保存为 JSON 数组，例如以下格式示意。用 `pnpm agent:eval --report <文件> --json` 统计通过率、首次无干预通过率、平均尝试次数、已知 token 均值、人工干预与遗漏项。未覆盖的任务单独列出。只比较同一任务集和条件下的结果，统计命令不启动模型。
+将结果保存为 JSON 数组，例如以下格式示意。用 `pnpm agent:eval --report <文件> --json` 统计通过率、首次无干预通过率、平均尝试次数、已知 token 均值、人工干预与遗漏项。逐次通过率 `passRate` 可能受高频任务影响。对照 `byTask` 的样本量、首次通过与人工介入，`coveredTaskPassRate` 对已覆盖任务等权，`lowestTaskPassRate` 指出最低通过率。未覆盖的任务单独列在 `missingTasks`，不能当作已验收。只比较同一任务集和条件下的结果，统计命令不启动模型。
 
 ```json
 [
@@ -43,6 +76,20 @@ pnpm agent:check
   }
 ]
 ```
+
+### 记录证据与前后配对
+
+在每个独立工程里完成验证后立即生成记录。以下命令演示采集格式，实际路径应覆盖该变体的全部改动。
+
+```bash
+pnpm verify --changed --json > /tmp/verify-filter.json
+pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --json
+pnpm agent:eval --report candidate.json --baseline baseline.json --json
+```
+
+把第二条输出的整个对象放入对应结果行的 `receipt` 字段。前后两份结果用相同的任务和变体编号，每组各一行。第三条命令核对 Git 基线或派生锁、Node、依赖锁摘要、安装领域和任务定义，输出改善、退步及每组的尝试、干预、验证步骤和耗时差值。差值为候选减基线。未附记录的旧数据只支持单份汇总。
+
+记录保留原报告的 SHA-256，不复制日志或执行其中的命令。计划、空报告和步骤状态矛盾会被拒绝。根单测有跳过或缺少应有结果时，记录标为 `incomplete`。验证失败或不完整的行不得填通过。环境按采集时的工程读取，不能证明未提交内容相同或报告来源可信。验收人仍须保留原报告、差异和业务断言，单独检查权限、持久化、界面和裁剪结果。
 
 ## 脚手架：`pnpm slice`
 

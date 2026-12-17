@@ -15,7 +15,6 @@ import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
-import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -44,6 +43,7 @@ import {
 } from '#shared/request-context'
 import { setUserDepartment } from '#shared/scope-strategy'
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { createQuotaScriptStub } from '#testing/ai-quota-scripts'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
@@ -78,6 +78,7 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { AI_SNAPSHOT_PROJECTION_VERSION, HIDDEN_HISTORY, buildModelContextWindow } from './logic.ts'
+import { listAuditExecutionsRepo } from './repo.ts'
 import {
   digestAiModelProjection,
   decideAiTool,
@@ -212,137 +213,7 @@ const createQuotaStubRedisLayer = () =>
     RedisService,
     Effect.gen(function* () {
       const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-      const strings = new Map<string, string>()
-      const hashes = new Map<string, Map<string, string>>()
-      const sets = new Map<string, Set<string>>()
-      const zsets = new Map<string, Map<string, number>>()
-      const prune = (inflightKey: string, now: number) => {
-        const map = hashes.get(inflightKey)
-        if (!map) {
-          return 0
-        }
-        let sum = 0
-        for (const [field, val] of map.entries()) {
-          const match = /^(\d+):(\d+)$/.exec(val)
-          if (!match || Number(match[2]) <= now) {
-            map.delete(field)
-          } else {
-            sum += Number(match[1])
-          }
-        }
-        return sum
-      }
-      const client = {
-        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
-          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
-            const [
-              activeKey,
-              rateKey,
-              quotaKey,
-              inflightKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              reqId,
-              pre,
-            ] = args as [string, string, string, string, number, number, number, string, number]
-            const now = Number(rawNow)
-            const ttl = Number(rawTtl)
-            const budget = Number(rawBudget)
-            const used = Number(strings.get(quotaKey) ?? '0')
-            if (budget > 0 && used + prune(inflightKey, now) + (Number(pre) || 0) > budget) {
-              return 86_400
-            }
-            const active = zsets.get(activeKey) ?? new Map<string, number>()
-            for (const [id, score] of active.entries()) {
-              if (score <= now) {
-                active.delete(id)
-              }
-            }
-            if (active.size >= 2) {
-              return 1
-            }
-            const rate = zsets.get(rateKey) ?? new Map<string, number>()
-            active.set(String(reqId), now + ttl)
-            zsets.set(activeKey, active)
-            rate.set(String(reqId), now)
-            zsets.set(rateKey, rate)
-            if (budget > 0 && Number(pre) > 0) {
-              const map = hashes.get(inflightKey) ?? new Map<string, string>()
-              map.set(`${reqId}:precheck`, `${Number(pre)}:${now + ttl}`)
-              hashes.set(inflightKey, map)
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
-            const [
-              quotaKey,
-              inflightKey,
-              settledKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              reqId,
-              stepId,
-              res,
-            ] = args as [string, string, string, number, number, number, string, string, number]
-            const now = Number(rawNow)
-            const budget = Number(rawBudget)
-            if (sets.get(settledKey)?.has(String(stepId))) {
-              return 0
-            }
-            const map = hashes.get(inflightKey) ?? new Map<string, string>()
-            map.delete(`${reqId}:precheck`)
-            hashes.set(inflightKey, map)
-            if (budget > 0) {
-              const used = Number(strings.get(quotaKey) ?? '0')
-              if (used + prune(inflightKey, now) + (Number(res) || 0) > budget) {
-                return 86_400
-              }
-              if (Number(res) > 0) {
-                map.set(String(stepId), `${Number(res)}:${now + Number(rawTtl)}`)
-              }
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
-            const [quotaKey, inflightKey, settledKey, stepId, actual, reqId] = args as [
-              string,
-              string,
-              string,
-              string,
-              number,
-              string,
-            ]
-            const settled = sets.get(settledKey) ?? new Set<string>()
-            if (settled.has(String(stepId))) {
-              return 0
-            }
-            hashes.get(inflightKey)?.delete(String(stepId))
-            hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
-            if (Number(actual) > 0) {
-              strings.set(quotaKey, String(Number(strings.get(quotaKey) ?? '0') + Number(actual)))
-            }
-            settled.add(String(stepId))
-            sets.set(settledKey, settled)
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
-            const [activeKey, inflightKey, reqId] = args as [string, string, string]
-            zsets.get(activeKey)?.delete(String(reqId))
-            const map = hashes.get(inflightKey)
-            if (map) {
-              for (const field of map.keys()) {
-                if (field.startsWith(`${reqId}:`)) {
-                  map.delete(field)
-                }
-              }
-            }
-            return 0
-          }
-          return 0
-        },
-      }
+      const { client } = createQuotaScriptStub()
       return { ...base, rawClient: client as never } satisfies RedisServiceShape
     }),
   )
@@ -397,6 +268,42 @@ const syncClockToDatabase = Effect.gen(function* () {
   )
   yield* TestClock.setTime(Math.floor(row!.now))
 })
+
+const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
+it.effect.skipIf(!pgUrl)('PostgreSQL 全量审计的子查询总数与筛选和越界总数均为 JSON 数字', () =>
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const result = yield* Effect.flip(
+      db.withTransaction(
+        Effect.gen(function* () {
+          const id = randomUUID()
+          yield* db.use((d) => d.insert(users).values({ id, username: id, name: '审计测试' }))
+          const parent = yield* conversation({ userId: id, departmentId: null })
+          yield* execution({
+            conversationId: parent.id,
+            actorId: id,
+            departmentId: null,
+            toolCallId: randomUUID(),
+          })
+          const input = ListAiAuditToolExecutionsInputSchema.parse({ pageSize: 1 })
+          const all = { kind: 'ALL' } as const
+          const first = yield* listAuditExecutionsRepo(input, all)
+          expect(first.rows).toHaveLength(1)
+          expect(first.total).toBeTypeOf('number')
+          const beyond = yield* listAuditExecutionsRepo({ ...input, page: first.total + 1 }, all)
+          expect(beyond).toEqual({ rows: [], total: first.total })
+          const filtered = yield* listAuditExecutionsRepo(
+            { ...input, conversationId: parent.id },
+            all,
+          )
+          expect(filtered.total).toBe(1)
+          return yield* Effect.fail('rollback' as const)
+        }),
+      ),
+    )
+    expect(result).toBe('rollback')
+  }).pipe(Effect.provide(DbService.layerPostgres(pgUrl!))),
+)
 
 describe('AI 会话基础切片', () => {
   let harness: PgliteTestHarness

@@ -73,6 +73,15 @@ function checkDocs() {
       file + ' 包含失效的参数分隔符',
     )
   }
+  const slice = read(skillPath('new-vertical-slice'))
+  for (const [, domain, symbol] of slice.matchAll(/`([a-z-]+)\/logic\.ts` 的 `(\w+)`/g)) {
+    const path = 'apps/api/src/features/' + domain + '/logic.ts'
+    assert.match(
+      read(path),
+      new RegExp('^export (?:function|const) ' + RegExp.escape(symbol!) + '\\b', 'm'),
+      path + ' 缺少示例导出 ' + symbol,
+    )
+  }
   const versions = read('docs/versions.md')
   const catalog = read('pnpm-workspace.yaml')
   for (const dependency of ['effect', 'better-auth', '@orpc/contract']) {

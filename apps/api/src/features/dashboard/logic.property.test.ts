@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -229,8 +229,8 @@ describe('dashboard logic（property-based）', () => {
     }
   })
 
-  it('sparkline 长度恒为 12 且全部非负', () => {
-    fc.assert(
+  it('sparkline 长度恒为 12 且全部非负', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.integer({ min: -1000, max: 1000 }), { maxLength: 60 }), (values) => {
         const spark = buildSparkline(values)
         expect(spark).toHaveLength(12)
@@ -239,8 +239,8 @@ describe('dashboard logic（property-based）', () => {
     )
   })
 
-  it('Top 5 长度不超过 5 且计数严格降序', () => {
-    fc.assert(
+  it('Top 5 长度不超过 5 且计数严格降序', async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
@@ -266,8 +266,8 @@ describe('dashboard logic（property-based）', () => {
     )
   })
 
-  it('终端分布：分类结果合法且占比恒在 [0, 100]', () => {
-    fc.assert(
+  it('终端分布：分类结果合法且占比恒在 [0, 100]', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.record({ channel: channelArb, count: fc.integer({ min: 0, max: 100 }) }), {
           maxLength: 20,
@@ -292,8 +292,8 @@ describe('dashboard logic（property-based）', () => {
     )
   })
 
-  it('任意数据下雷达分数 / 基线均在 [0, 100] 整数区间', () => {
-    fc.assert(
+  it('任意数据下雷达分数 / 基线均在 [0, 100] 整数区间', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...RANGES),
         auditArb,
@@ -336,8 +336,8 @@ describe('dashboard logic（property-based）', () => {
     )
   })
 
-  it('任意数据下完整输出恒满足契约 Schema、动态不超过 10 条且倒序', () => {
-    fc.assert(
+  it('任意数据下完整输出恒满足契约 Schema、动态不超过 10 条且倒序', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...RANGES),
         auditArb,

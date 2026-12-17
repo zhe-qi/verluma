@@ -9,7 +9,7 @@ import { createHttpApp } from '#http/app'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { parseEnv } from '#infra/env'
+import { EnvService, parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { buildRandomObjectKey } from '#infra/storage.layer'
@@ -85,6 +85,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     const sseHubLayer = SseHubService.layer()
 
     const appLayer = Layer.mergeAll(
+      Layer.succeed(EnvService, env),
       harness.dbLayer,
       redisLayer,
       sessionStoreLayer,
@@ -98,6 +99,18 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     const sessionExpiry = Temporal.Instant.fromEpochMilliseconds(
       await runtime.runPromise(Clock.currentTimeMillis),
     ).add({ hours: 1 })
+    const adminSessionId = '0195b4e2-0000-7000-8000-000000009001'
+    const sessions = await runtime.runPromise(SessionStoreService)
+    await runtime.runPromise(
+      sessions.seedSession({
+        id: adminSessionId,
+        userId: ADMIN_USER_ID,
+        token: 'admin-cookie',
+        ipAddress: '127.0.0.1',
+        userAgent: 'test',
+        expiresAt: sessionExpiry,
+      }),
+    )
     const health = await Effect.runPromise(Effect.provide(HealthRegistry, HealthRegistry.layer))
     const wideEventSink = WideEventSink.of({ emit: () => Effect.void })
     const auth = await Effect.runPromise(
@@ -106,7 +119,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
         authLayerStub({
           sessionsByCookie: {
             'admin-cookie': {
-              sessionId: '0195b4e2-0000-7000-8000-000000009001',
+              sessionId: adminSessionId,
               userId: ADMIN_USER_ID,
               email: 'admin@verluma.dev',
               name: '系统超管',
@@ -149,16 +162,34 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       input: Record<string, unknown>,
       cookie = 'better-auth.session_token=admin-cookie',
     ) => {
-      const res = await app.inject({
-        method: 'POST',
-        url: `/api/rpc/${path}`,
-        headers: {
-          origin: 'http://localhost:5173',
-          cookie,
-          'content-type': 'application/json',
-        },
-        payload: JSON.stringify({ json: input }),
-      })
+      const send = (endpoint: string, body: Record<string, unknown>, proof?: string) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/rpc/${endpoint}`,
+          headers: {
+            origin: 'http://localhost:5173',
+            cookie,
+            ...(proof && { 'x-verluma-step-up': proof }),
+            'content-type': 'application/json',
+          },
+          payload: JSON.stringify({ json: body }),
+        })
+      let res = await send(path, input)
+      if (
+        res.statusCode === 403 &&
+        res.json().json?.code === 'STEP_UP_REQUIRED' &&
+        cookie === 'better-auth.session_token=admin-cookie'
+      ) {
+        const verified = await send('admin/auth/verifyStepUp', {
+          challenge: res.json().json.data.stepUp.challenge,
+          method: 'password',
+          password: 'VerlumaAdmin!2026',
+        })
+        if (verified.statusCode !== 200) {
+          throw new Error(`测试管理员身份复验失败，HTTP ${verified.statusCode}`)
+        }
+        res = await send(path, input, verified.json().json.proof)
+      }
       const parsed = res.body ? (res.json() as { json?: T; code?: string }) : undefined
       return { statusCode: res.statusCode, body: parsed, data: parsed?.json }
     }

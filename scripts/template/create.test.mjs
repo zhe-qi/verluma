@@ -7,6 +7,7 @@ import process from 'node:process'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { describeTemplateFile, isProjectFile } from './delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
@@ -59,6 +60,25 @@ it.each([
   expect(selectTemplateFiles(candidates, new Set(selected))).toEqual([...core, ...expected])
 })
 
+it('模板维护档案整体留在上游，交付和修复清单使用同一规则', () => {
+  const history = ['README.md', 'evidence/files.tsv', 'evidence/plan.json', 'evidence/log.txt'].map(
+    (name) => 'docs/audits/review/' + name,
+  )
+  const guide = 'docs/ai-workflow.md'
+  for (const modules of [[], ['ai', 'approvals', 'departments', 'exports', 'imports', 'ops']]) {
+    expect(
+      selectTemplateFiles(
+        [...history, 'apps/api/dev/experiments/pg-batch.ts', guide].filter(isProjectFile),
+        new Set(modules),
+      ),
+    ).toEqual([guide])
+  }
+  for (const path of history) {
+    expect(describeTemplateFile(path)).toBeNull()
+  }
+  expect(describeTemplateFile(guide)).toMatchObject({ kind: 'source' })
+})
+
 it('跨域文件须同时满足目录归属、额外交付规则和测试依赖', () => {
   const capability = 'apps/api/src/features/departments/ai.ts'
   const fixture = 'apps/api/src/features/departments/user-authz-escalation.test.ts'
@@ -69,6 +89,21 @@ it('跨域文件须同时满足目录归属、额外交付规则和测试依赖'
   expect(select('departments', 'ai')).toEqual([capability])
   expect(select('departments', 'exports', 'imports')).toEqual([fixture])
   expect(select('departments', 'ai', 'exports', 'imports')).toEqual(candidates)
+})
+
+it('配额测试工具跟随使用它的套件，公告可见性和并发测试在精简版仍可运行', () => {
+  const ai = 'apps/api/src/testing/ai-quota-scripts.ts'
+  const core = [
+    'apps/api/src/features/notifications/notice-visibility.test.ts',
+    'apps/api/src/features/notices/remove-concurrency.test.ts',
+    'apps/api/src/testing/postgres-lock.ts',
+  ]
+  expect(selectTemplateFiles([...core, ai], new Set())).toEqual(core)
+  expect(selectTemplateFiles([...core, ai], new Set(['ai']))).toEqual(core)
+  expect(selectTemplateFiles([...core, ai], new Set(['ai', 'departments', 'exports']))).toEqual([
+    ...core,
+    ai,
+  ])
 })
 
 it('独立模块分别验收，跨域能力须在同一份派生工程验收', () => {

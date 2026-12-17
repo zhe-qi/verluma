@@ -10,6 +10,7 @@ export const tableDensitySchema = z.enum(TABLE_DENSITIES)
 export const displayPreferencesSchema = z.object({
   densityOverride: tableDensitySchema.optional(),
   pinActionsOverride: z.boolean().optional(),
+  columnWidths: z.record(z.string(), z.int().min(80).max(800)).optional(),
   hiddenColumns: z.array(z.string()),
 })
 export type DisplayPreferences = z.infer<typeof displayPreferencesSchema>

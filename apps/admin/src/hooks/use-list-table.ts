@@ -18,6 +18,8 @@ export interface ListTableDisplay {
   readonly density: TableDensity
   readonly pinActions: boolean
   readonly columns: readonly { id: string; label: string; visible: boolean }[]
+  readonly columnWidths?: Record<string, number>
+  readonly setColumnWidth?: (id: string, width: number | undefined) => void
   readonly canReset: boolean
   readonly setDensity: (density: TableDensity) => void
   readonly setPinActions: (pinActions: boolean) => void
@@ -83,6 +85,7 @@ export function useListTable<TData extends RowData>(
       if (
         next.densityOverride === undefined &&
         next.pinActionsOverride === undefined &&
+        !Object.keys(next.columnWidths ?? {}).length &&
         next.hiddenColumns.length === 0
       ) {
         removeStoredValue(key)
@@ -101,7 +104,18 @@ export function useListTable<TData extends RowData>(
         ? [{ id: column.id, label, visible: column.getIsVisible() }]
         : []
     }),
+    columnWidths: preferences.columnWidths,
+    setColumnWidth: (id, width) => {
+      const columnWidths = { ...preferences.columnWidths }
+      if (width === undefined) {
+        delete columnWidths[id]
+      } else {
+        columnWidths[id] = width
+      }
+      save({ ...preferences, columnWidths })
+    },
     canReset:
+      Object.keys(preferences.columnWidths ?? {}).length > 0 ||
       preferences.densityOverride !== undefined ||
       preferences.pinActionsOverride !== undefined ||
       hiddenColumns.length > 0,

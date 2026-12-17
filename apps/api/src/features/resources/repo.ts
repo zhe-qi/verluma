@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, ilike, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -75,9 +75,7 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(resources).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(resources, whereClause)),
   )
 })
 

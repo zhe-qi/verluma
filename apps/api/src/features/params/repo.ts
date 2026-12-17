@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, lt, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, notInArray, sql, type SQL } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -92,9 +92,7 @@ export const listParamsOffsetRepo = Effect.fnUntraced(function* (input: ListPara
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(params).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(params, whereClause)),
   )
 })
 
@@ -110,23 +108,12 @@ function cursorFilter(
   if (!decodedCursor) {
     return undefined
   }
-  const isDesc = input.sortOrder === 'desc'
-  if (decodedCursor.sortBy === 'key') {
-    const val = decodedCursor.value
-    return isDesc
-      ? or(lt(params.key, val), and(eq(params.key, val), lt(params.id, decodedCursor.id)))
-      : or(gt(params.key, val), and(eq(params.key, val), gt(params.id, decodedCursor.id)))
-  }
-  const instant = decodedCursor.value
-  return isDesc
-    ? or(
-        lt(params.createdAt, instant),
-        and(eq(params.createdAt, instant), lt(params.id, decodedCursor.id)),
-      )
-    : or(
-        gt(params.createdAt, instant),
-        and(eq(params.createdAt, instant), gt(params.id, decodedCursor.id)),
-      )
+  // 两列均非空且排序同向，行比较可直接从复合索引的游标位置开始扫描。
+  const op = input.sortOrder === 'desc' ? sql`<` : sql`>`
+  const id = decodedCursor.id
+  return decodedCursor.sortBy === 'key'
+    ? sql`(${params.key}, ${params.id}) ${op} (${decodedCursor.value}::text, ${id}::uuid)`
+    : sql`(${params.createdAt}, ${params.id}) ${op} (${decodedCursor.value.toString()}::timestamptz, ${id}::uuid)`
 }
 
 export const listParamsCursorRepo = Effect.fnUntraced(function* (

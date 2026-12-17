@@ -247,6 +247,14 @@ it('使用正式标签选择 A，保留暂存区与业务内容，在两个断�
   expect(checked.json.reason).toBe('verified_awaiting_acceptance')
   expect(checked.stderr).toContain('verifier wrote a diagnostic')
   expect(JSON.parse(read('verluma.lock'))).toEqual(lock)
+  const verified = read(path)
+  put(project, path, verified.replace('a-fixed', 'a-old'))
+  expect(run('patch', first, '--accept')).toMatchObject({
+    code: 2,
+    json: { reason: 'verification_failed' },
+  })
+  expect(JSON.parse(read('verluma.lock'))).toEqual(lock)
+  put(project, path, verified)
   expect(run('patch', first, '--accept').json.status).toBe('accepted')
   const accepted = read('verluma.lock')
   expect(JSON.parse(accepted)).toEqual({

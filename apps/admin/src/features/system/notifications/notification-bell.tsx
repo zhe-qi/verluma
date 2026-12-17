@@ -10,6 +10,7 @@ import {
 } from '@/config/approvals.gen'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
+import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -130,12 +131,6 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
     void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
   }
 
-  function invalidateNoticeQueries() {
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.listNotices.key() })
-    void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
-  }
-
   async function handleMarkAllRead() {
     try {
       await orpcClient.notifications.markAllRead()
@@ -172,7 +167,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
   async function markNoticeRead(item: InboxNoticeItem) {
     try {
       await orpcClient.notifications.markNoticeRead({ noticeId: item.id })
-      invalidateNoticeQueries()
+      invalidateNoticeQueries(queryClient)
     } catch (error) {
       applyServerError(error)
     }

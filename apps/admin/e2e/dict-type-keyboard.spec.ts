@@ -95,8 +95,10 @@ test.describe('字典类型键盘操作', () => {
     await page.keyboard.press('Control+k')
     await expect(palette).toBeHidden()
     await page.keyboard.press('Control+k')
-    await expect(palette.getByRole('option', { name: '新建字典类型' })).toBeVisible()
-    await page.keyboard.press('ArrowDown')
+    await expect(palette.getByRole('option', { name: '新建字典类型' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
     await page.keyboard.press('Enter')
     const createDialog = page.getByRole('dialog', { name: '新建数据字典' })
     await expect(createDialog).toBeVisible()
@@ -109,11 +111,15 @@ test.describe('字典类型键盘操作', () => {
     await expect(secondRow).toBeFocused()
     await page.keyboard.press('Control+k')
     await expect(palette.getByRole('option', { name: '打开字典项 · 渠道' })).toBeVisible()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press('e')
     const commandInput = palette.getByPlaceholder('搜索页面或输入指令...')
     await expect(commandInput).toBeFocused()
+    await expect(commandInput).toHaveValue('e')
     await commandInput.fill('编辑字典类型')
-    await page.keyboard.press('ArrowDown')
+    await expect(palette.getByRole('option', { name: '编辑字典类型' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
     await page.keyboard.press('Enter')
     const editDialog = page.getByRole('dialog', { name: '编辑数据字典' })
     await expect(editDialog).toBeVisible()

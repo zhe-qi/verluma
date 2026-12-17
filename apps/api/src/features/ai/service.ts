@@ -1223,7 +1223,7 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
         durationMs: Math.max(0, end - start),
       } as const
       if (Exit.isFailure(read)) {
-        const failure = read.cause.reasons.find((reason) => reason._tag === 'Fail')?.error
+        const failure = Option.getOrUndefined(Exit.findErrorOption(read))
         const errorCode =
           AiActionableToolErrorSchema.safeParse(failure?.cause).data?.code ??
           failure?.code ??

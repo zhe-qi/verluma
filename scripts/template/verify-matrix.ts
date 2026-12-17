@@ -168,7 +168,7 @@ const verify = Effect.fnUntraced(function* (
     'apps/api/src/features/dashboard/core.test.ts',
     ...scopeTests,
   )
-  yield* pnpm('gen:check')
+  // check:static 的 check:registry 已执行 gen:check，注册表漂移会使该步骤失败。
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
   yield* pnpm('check:static')

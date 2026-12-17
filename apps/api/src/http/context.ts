@@ -73,35 +73,36 @@ export function createOrpcRequestContextFromBase(
   // 公开域直接跳过；受保护域委托给认证适配器的可选 `hasCredential` 快判（未实现时保守回退为 true 交由 getSession* 决定）
   const shouldResolveIdentity =
     authMode !== 'public' && (deps.auth.hasCredential?.(request.headers, authMode) ?? true)
-  const resolveIdentity: (() => Effect.Effect<ResolvedIdentity, AppError>) | undefined =
-    shouldResolveIdentity
-      ? () =>
-          Effect.gen(function* () {
-            const webHeaders = toWebHeaders(request)
-            const session =
-              authMode === 'bearer'
-                ? yield* deps.auth.getSessionBearerOnly(webHeaders)
-                : yield* deps.auth.getSession(webHeaders, onCookies)
+  const resolveIdentity:
+    | ((fresh?: boolean) => Effect.Effect<ResolvedIdentity, AppError>)
+    | undefined = shouldResolveIdentity
+    ? (fresh) =>
+        Effect.gen(function* () {
+          const webHeaders = toWebHeaders(request)
+          const session =
+            authMode === 'bearer'
+              ? yield* deps.auth.getSessionBearerOnly(webHeaders)
+              : yield* deps.auth.getSession(webHeaders, onCookies)
 
-            if (!session) {
-              return { sessionId: null, user: null }
-            }
+          if (!session) {
+            return { sessionId: null, user: null }
+          }
 
-            wideEvent?.set({ userId: session.userId })
+          wideEvent?.set({ userId: session.userId })
 
-            // 生产认证路径严格 Fail-Closed：缺少 DbService 立即失败，严禁在无库核验下构造测试替身主体
-            const maybeDb = Context.getOption(baseContext, DbService)
-            if (Option.isNone(maybeDb)) {
-              return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-                why: '运行时缺少 DbService，禁止在无数据库校验下放行已认证会话',
-              })
-            }
-            const principal = yield* loadPrincipalFromDb(session.userId).pipe(
-              Effect.provideService(DbService, maybeDb.value),
-            )
-            return { sessionId: session.sessionId, user: principal }
-          })
-      : undefined
+          // 生产认证路径严格 Fail-Closed：缺少 DbService 立即失败，严禁在无库核验下构造测试替身主体
+          const maybeDb = Context.getOption(baseContext, DbService)
+          if (Option.isNone(maybeDb)) {
+            return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+              why: '运行时缺少 DbService，禁止在无数据库校验下放行已认证会话',
+            })
+          }
+          const principal = yield* loadPrincipalFromDb(session.userId, fresh).pipe(
+            Effect.provideService(DbService, maybeDb.value),
+          )
+          return { sessionId: session.sessionId, user: principal }
+        })
+    : undefined
 
   return createOrpcEffectContextFromBase(baseContext, {
     requestContext: {
@@ -111,6 +112,9 @@ export function createOrpcRequestContextFromBase(
       userAgent:
         typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : null,
       authMode,
+      ...(typeof request.headers['x-verluma-step-up'] === 'string' && {
+        stepUpProof: request.headers['x-verluma-step-up'],
+      }),
       sessionId: null,
       user: null,
     },

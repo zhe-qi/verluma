@@ -373,7 +373,7 @@ export const removeNotice = Effect.fn('notices.remove')(function* (id: string) {
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const before = yield* findNoticeByIdRepo(id)
+      const before = yield* findNoticeByIdRepo(id, true)
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '系统公告' })
       }

@@ -423,12 +423,10 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
       'true',
     )
 
-    // 点击刷新当前标签页按钮
+    // 刷新当前标签页仍从链接恢复登录日志。
     await page.getByRole('button', { name: '刷新当前标签页' }).click()
-    await expect(page.getByRole('tab', { name: '操作日志' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
+    await expect(page).toHaveURL(/tab=login/)
+    await expect(loginLogs).toHaveAttribute('aria-selected', 'true')
 
     // 关闭黄金 CRUD 样板标签页
     await page.getByRole('button', { name: '关闭黄金 CRUD 样板标签' }).click()

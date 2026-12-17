@@ -139,38 +139,3 @@ export function normalizeNoticeTargetIds(
     })
     .exhaustive()
 }
-
-/** 可见性判定所需的公告受众快照（只依赖展示决策相关字段）。 */
-export interface NoticeVisibilityNotice {
-  readonly status: NoticeStatus
-  readonly targetScope: NoticeTargetScope
-  readonly targetDepartmentIds: readonly string[]
-  readonly targetRoleIds: readonly string[]
-}
-
-/** 可见性判定所需的用户快照（部门 + 角色集合）。 */
-export interface NoticeVisibilityUser {
-  readonly departmentId: string | null
-  readonly roleIds: readonly string[]
-}
-
-/**
- * 纯函数核心：判断已发布公告对指定用户是否可见。
- * 非 `published` 一律不可见；`all` 全员可见；`departments` 命中用户归属部门；`roles` 命中用户任一角色。
- */
-export function isNoticeVisibleToUser(
-  notice: NoticeVisibilityNotice,
-  user: NoticeVisibilityUser,
-): boolean {
-  if (notice.status !== 'published') {
-    return false
-  }
-  return match(notice.targetScope)
-    .with('all', () => true)
-    .with(
-      'departments',
-      () => user.departmentId !== null && notice.targetDepartmentIds.includes(user.departmentId),
-    )
-    .with('roles', () => notice.targetRoleIds.some((roleId) => user.roleIds.includes(roleId)))
-    .exhaustive()
-}

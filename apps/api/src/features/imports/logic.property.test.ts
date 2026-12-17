@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -27,8 +27,8 @@ const failedRowArb: fc.Arbitrary<ImportFailedRow> = fc.record({
 })
 
 describe('imports logic（property-based）', () => {
-  it('validateUserImportHeaders 对逐列 trim 后的标准表头恒通过', () => {
-    fc.assert(
+  it('validateUserImportHeaders 对逐列 trim 后的标准表头恒通过', async () => {
+    await fc.assert(
       fc.property(fc.array(HEADER_PADDING, { minLength: 7, maxLength: 7 }), (paddings) => {
         const headers = USER_IMPORT_HEADERS.map(
           (header, index) => `${paddings[index] ?? ''}${header}${paddings[index] ?? ''}`,
@@ -38,8 +38,8 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('validateUserImportHeaders 允许解析器在末尾补齐的空列', () => {
-    fc.assert(
+  it('validateUserImportHeaders 允许解析器在末尾补齐的空列', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 5 }), (extra) => {
         const headers = [...USER_IMPORT_HEADERS, ...Array.from<string>({ length: extra }).fill('')]
         expect(validateUserImportHeaders(headers)).toEqual({ ok: true })
@@ -47,8 +47,8 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('validateUserImportHeaders 拒绝缺列、错序、改名与多余非空列', () => {
-    fc.assert(
+  it('validateUserImportHeaders 拒绝缺列、错序、改名与多余非空列', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: USER_IMPORT_HEADERS.length - 1 }), (index) => {
         const missing = USER_IMPORT_HEADERS.filter((_, position) => position !== index)
         expect(validateUserImportHeaders(missing).ok).toBe(false)
@@ -63,44 +63,56 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('validateUserImportRow 对合法示例行恒通过并保持密码与角色拆分不变量', () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 2, max: 10_000 }), (rowNumber) => {
-        const result = validateUserImportRow(VALID_ROW, rowNumber)
-        expect(result.ok).toBe(true)
-        if (!result.ok) {
-          return
-        }
-        expect(result.data.password).toBe(VALID_ROW[PASSWORD_COLUMN_INDEX])
-        expect(new Set(result.data.roleCodes).size).toBe(result.data.roleCodes.length)
-      }),
+  it.each([99, 100, 101])('角色数上限只计算去重后的 %i 个编码', (count) => {
+    const codes = Array.from({ length: count }, (_, i) => 'r' + i)
+    const row: string[] = [...VALID_ROW]
+    row[5] = [...codes, ' r0 ', '', 'r2'].join(',')
+    const result = validateUserImportRow(row, 2)
+    const expected =
+      count === 101
+        ? { ok: false, field: 'roleCodes', rowNumber: 2, rawRow: row }
+        : { ok: true, data: { roleCodes: codes } }
+    expect(result).toMatchObject(expected)
+  })
+
+  it('合法行按首次出现顺序去重，单字段错误指向原始行与对应列', async () => {
+    const roles = fc.uniqueArray(fc.integer({ min: 0, max: 999 }), { minLength: 1, maxLength: 30 })
+    const broken = fc.constantFrom(
+      [0, 'username', ''] as const,
+      [2, 'email', 'invalid'] as const,
+      [3, 'password', 'x'] as const,
+      [4, 'departmentCode', '  '] as const,
+      [6, 'status', 'invalid'] as const,
+    )
+    await fc.assert(
+      fc.property(
+        roles,
+        fc.integer({ min: 2, max: 10_000 }),
+        broken,
+        (ids, rowNumber, [column, field, value]) => {
+          const codes = ids.map((id) => 'r' + id)
+          const row: string[] = [...VALID_ROW]
+          row[0] = 'member' + rowNumber
+          row[5] = codes.map((code) => ' ' + code + ',,' + code + ' ').join(',')
+          expect(validateUserImportRow(row, rowNumber)).toMatchObject({
+            ok: true,
+            data: { roleCodes: codes, password: VALID_ROW[PASSWORD_COLUMN_INDEX] },
+          })
+          row[column] = value
+          expect(validateUserImportRow(row, rowNumber)).toMatchObject({
+            ok: false,
+            field,
+            rowNumber,
+            rawRow: row,
+            reason: expect.stringMatching(/.+/),
+          })
+        },
+      ),
     )
   })
 
-  it('validateUserImportRow 失败时携带原始行与行号，成功时角色编码去重且已 trim', () => {
-    fc.assert(
-      fc.property(rawRowArb, fc.integer({ min: 2, max: 10_000 }), (rawRow, rowNumber) => {
-        const result = validateUserImportRow(rawRow, rowNumber)
-        const expectedRoleCodes = [
-          ...new Set(
-            (rawRow[5] ?? '')
-              .split(',')
-              .map((code) => code.trim())
-              .filter((code) => code.length > 0),
-          ),
-        ]
-        const invariantsHold = result.ok
-          ? result.data.roleCodes.length === expectedRoleCodes.length &&
-            result.data.roleCodes.every((code, index) => code === expectedRoleCodes[index]) &&
-            result.data.password === (rawRow[3] ?? '')
-          : result.rowNumber === rowNumber && result.rawRow === rawRow && result.reason.length > 0
-        expect(invariantsHold).toBe(true)
-      }),
-    )
-  })
-
-  it('buildImportErrorReportDataset 恒清空初始密码列且行宽与表头一致', () => {
-    fc.assert(
+  it('buildImportErrorReportDataset 恒清空初始密码列且行宽与表头一致', async () => {
+    await fc.assert(
       fc.property(fc.array(failedRowArb, { maxLength: 20 }), (failedRows) => {
         const dataset = buildImportErrorReportDataset(failedRows)
         expect(dataset.headers).toEqual([...USER_IMPORT_HEADERS, '行号', '错误原因'])
@@ -114,8 +126,8 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('resolveImportFinalStatus 与行数构成保持穷尽一致', () => {
-    fc.assert(
+  it('resolveImportFinalStatus 与行数构成保持穷尽一致', async () => {
+    await fc.assert(
       fc.property(fc.nat({ max: 5_000 }), fc.nat({ max: 5_000 }), (successRows, failedRows) => {
         const totalRows = successRows + failedRows
         const status = resolveImportFinalStatus(totalRows, successRows, failedRows)
@@ -130,7 +142,7 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('evaluateImportFileType 仅放行扩展名与 MIME 相匹配的 csv / xlsx', () => {
+  it('evaluateImportFileType 仅放行扩展名与 MIME 相匹配的 csv / xlsx', async () => {
     const csvMimeArb = fc.constantFrom(
       'text/csv',
       'application/csv',
@@ -142,17 +154,17 @@ describe('imports logic（property-based）', () => {
       'application/vnd.ms-excel',
       'application/octet-stream',
     )
-    fc.assert(
+    await fc.assert(
       fc.property(csvMimeArb, (mimeType) => {
         expect(evaluateImportFileType('users.csv', mimeType).ok).toBe(true)
       }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(xlsxMimeArb, (mimeType) => {
         expect(evaluateImportFileType('users.xlsx', mimeType).ok).toBe(true)
       }),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string(), fc.string(), (filename, mimeType) => {
         const decision = evaluateImportFileType(filename, mimeType)
         const lowerName = filename.toLowerCase()
@@ -166,8 +178,8 @@ describe('imports logic（property-based）', () => {
     expect(evaluateImportFileType('users.exe', 'application/octet-stream').ok).toBe(false)
   })
 
-  it('evaluateImportFileType 失败原因恒为非空中文提示', () => {
-    fc.assert(
+  it('evaluateImportFileType 失败原因恒为非空中文提示', async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.string(), (filename, mimeType) => {
         const decision = evaluateImportFileType(filename, mimeType)
         expect(decision.ok || decision.reason.length > 0).toBe(true)

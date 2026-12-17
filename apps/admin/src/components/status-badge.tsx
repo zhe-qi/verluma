@@ -8,20 +8,20 @@ import { type RecordStatus } from '@verluma/contract'
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
-type BadgeVariant = 'default' | 'secondary' | 'outline' | 'destructive'
+type BadgeVariant = 'default' | 'secondary' | 'outline'
 
 /**
  * 状态语义到 shadcn Badge 主题变体的映射：
  * - 正常/完成：`secondary` 浅色胶囊；
  * - 进行中：`default` 主题主色胶囊，作为唯一强调；
  * - 中性/草稿/待处理：`outline` 描边胶囊；
- * - 失败/撤回：`destructive` 危险色胶囊。
+ * - 失败/撤回：描边胶囊配叉号，避免大量历史错误占据主色。
  * 全部复用 theme.css 的主题变量，不使用绿色等额外语义色。
  */
 const TONE_VARIANT: Record<StatusTone, BadgeVariant> = {
   success: 'secondary',
   warning: 'outline',
-  danger: 'destructive',
+  danger: 'outline',
   info: 'default',
   neutral: 'outline',
 }
@@ -49,7 +49,12 @@ export function StatusBadge({ tone = 'neutral', children, className }: StatusBad
       variant={TONE_VARIANT[tone]}
       className={cn('font-medium', className)}
     >
-      <Icon aria-hidden="true" className="hidden [[data-color-vision]_&]:inline-block" />
+      <Icon
+        aria-hidden="true"
+        className={
+          tone === 'danger' ? 'inline-block' : 'hidden [[data-color-vision]_&]:inline-block'
+        }
+      />
       {children}
     </Badge>
   )

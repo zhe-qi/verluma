@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { ApprovalGraphSchema, ApprovalFieldsSchema, type ApprovalGraph } from '@verluma/contract'
@@ -6,14 +6,14 @@ import { ApprovalGraphSchema, ApprovalFieldsSchema, type ApprovalGraph } from '@
 import { graphIssue, tallyVotes, traverse } from './logic.ts'
 
 describe('审批会签与条件图', () => {
-  it('只有所有剩余票均投同意也无法达标才驳回', () => {
+  it('只有所有剩余票均投同意也无法达标才驳回', async () => {
     expect(tallyVotes(2, 0, 2)).toBe('active')
     expect(tallyVotes(2, 1, 1)).toBe('active')
     expect(tallyVotes(2, 2, 0)).toBe('approved')
     expect(tallyVotes(2, 0, 1)).toBe('rejected')
     expect(tallyVotes(3, 0, 2)).toBe('rejected')
     expect(tallyVotes(1, 1, 2)).toBe('approved')
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 250 }),
         fc.integer({ min: 0, max: 250 }),

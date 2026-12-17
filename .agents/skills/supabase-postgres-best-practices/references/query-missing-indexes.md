@@ -1,13 +1,13 @@
 ---
 title: Add Indexes on WHERE and JOIN Columns
 impact: CRITICAL
-impactDescription: 100-1000x faster queries on large tables
+impactDescription: 根据选择性和执行计划评估扫描成本
 tags: indexes, performance, sequential-scan, query-optimization
 ---
 
 ## Add Indexes on WHERE and JOIN Columns
 
-Queries filtering or joining on unindexed columns cause full table scans, which become exponentially slower as tables grow.
+缺少合适索引时，过滤或连接可能用到顺序扫描，访问的行数通常随表大小线性增长。小表或低选择性条件下顺序扫描也可能更快，先用代表性数据对照执行计划。
 
 **Incorrect (sequential scan on large table):**
 

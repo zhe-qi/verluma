@@ -203,3 +203,27 @@ test('操作区默认固定，单表可关闭或覆盖全局设置', async ({ pa
   await displayButton.click()
   await expect(pinActions).not.toBeChecked()
 })
+
+test('拖动表头调整列宽，刷新后保留，键盘可调整和恢复', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟用户表格')
+  await installMockApi(page, 'admin')
+  await page.goto('/system/users')
+  const header = page.getByRole('columnheader', { name: '创建时间', exact: true })
+  const handle = header.getByRole('button', { name: /调整.*列宽/ })
+  await expect(handle).toBeVisible()
+  const original = (await header.boundingBox())!.width
+  await handle.hover()
+  await page.mouse.down()
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + 84, box.y + 8)
+  await page.mouse.up()
+  await expect.poll(async () => (await header.boundingBox())!.width).toBeGreaterThan(original + 60)
+  await page.reload()
+  await expect(handle).toBeVisible()
+  const stored = (await header.boundingBox())!.width
+  expect(stored).toBeGreaterThan(original + 60)
+  await handle.press('ArrowRight')
+  await expect.poll(async () => (await header.boundingBox())!.width).toBeGreaterThan(stored)
+  await handle.press('Enter')
+  await expect.poll(async () => (await header.boundingBox())!.width).toBeCloseTo(original, 0)
+})

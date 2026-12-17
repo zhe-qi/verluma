@@ -1,11 +1,10 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
-import { NOTICE_STATUSES, NOTICE_TARGET_SCOPES, NOTICE_TYPES } from '@verluma/contract'
+import { NOTICE_TYPES } from '@verluma/contract'
 
 import {
   buildUnreadSummary,
-  canUserViewNotice,
   extractNoticeVisibilityContext,
   toInboxNoticeItem,
   toUserNotification,
@@ -39,8 +38,8 @@ const inboxNoticeRowArbitrary = fc.record({
 })
 
 describe('notifications 纯函数核心（property-based）', () => {
-  it('buildUnreadSummary 输出非负整数且总数恒等于两项之和', () => {
-    fc.assert(
+  it('buildUnreadSummary 输出非负整数且总数恒等于两项之和', async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -1_000_000, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: -1_000_000, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
@@ -59,8 +58,8 @@ describe('notifications 纯函数核心（property-based）', () => {
     )
   })
 
-  it('extractNoticeVisibilityContext 对角色 ID 去重并保持首次出现顺序', () => {
-    fc.assert(
+  it('extractNoticeVisibilityContext 对角色 ID 去重并保持首次出现顺序', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid(),
         fc.option(fc.uuid(), { nil: null }),
@@ -81,35 +80,8 @@ describe('notifications 纯函数核心（property-based）', () => {
     )
   })
 
-  it('canUserViewNotice 仅在已发布且命中生效范围时可见', () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...NOTICE_STATUSES),
-        fc.constantFrom(...NOTICE_TARGET_SCOPES),
-        fc.array(fc.uuid(), { maxLength: 5 }),
-        fc.array(fc.uuid(), { maxLength: 5 }),
-        fc.option(fc.uuid(), { nil: null }),
-        fc.array(fc.uuid(), { maxLength: 5 }),
-        (status, targetScope, targetDepartmentIds, targetRoleIds, departmentId, roleIds) => {
-          const notice = { status, targetScope, targetDepartmentIds, targetRoleIds }
-          const ctx = { userId: 'user-1', departmentId, roleIds }
-          const visible = canUserViewNotice(notice, ctx)
-
-          const expected =
-            status === 'published' &&
-            (targetScope === 'all' ||
-              (targetScope === 'departments' &&
-                departmentId !== null &&
-                targetDepartmentIds.includes(departmentId)) ||
-              (targetScope === 'roles' && targetRoleIds.some((rid) => roleIds.includes(rid))))
-          expect(visible).toBe(expected)
-        },
-      ),
-    )
-  })
-
-  it('toUserNotification 白名单投影全部字段并把时间转 ISO 字符串', () => {
-    fc.assert(
+  it('toUserNotification 白名单投影全部字段并把时间转 ISO 字符串', async () => {
+    await fc.assert(
       fc.property(notificationRowArbitrary, (row) => {
         expect(toUserNotification(row)).toEqual({
           id: row.id,
@@ -126,8 +98,8 @@ describe('notifications 纯函数核心（property-based）', () => {
     )
   })
 
-  it('toInboxNoticeItem 由 readAt 派生 isRead 并映射时间列', () => {
-    fc.assert(
+  it('toInboxNoticeItem 由 readAt 派生 isRead 并映射时间列', async () => {
+    await fc.assert(
       fc.property(inboxNoticeRowArbitrary, (row) => {
         const item = toInboxNoticeItem(row)
         expect(item.id).toBe(row.id)

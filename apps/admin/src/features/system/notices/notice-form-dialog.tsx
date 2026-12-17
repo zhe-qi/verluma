@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
+import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayRoleName } from '@/lib/preset-labels'
 import { updateSelectedIds } from '@/lib/selected-ids'
@@ -196,9 +197,7 @@ export function NoticeFormDialog({
             ? m.notices_toast_published()
             : m.notices_toast_draft_created(),
       )
-      void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
-      void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-      void queryClient.invalidateQueries({ queryKey: orpc.notifications.listNotices.key() })
+      invalidateNoticeQueries(queryClient)
       onOpenChange(false)
     },
     onError: (err) => applyServerError(err, form),

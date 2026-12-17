@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
+  type GetObjectCommandOutput,
   HeadObjectCommand,
   ListObjectVersionsCommand,
   PutObjectCommand,
@@ -258,6 +259,25 @@ type StreamReadResult =
   | { readonly kind: 'ok'; readonly bytes: Uint8Array }
   | { readonly kind: 'too_large' }
 
+interface S3Download {
+  body?: GetObjectCommandOutput['Body']
+  reader?: ReadableStreamDefaultReader<Uint8Array>
+}
+
+async function closeDownload({ body, reader }: S3Download) {
+  if (reader) {
+    try {
+      await reader.cancel()
+    } finally {
+      reader.releaseLock()
+    }
+  } else if (body instanceof Readable) {
+    body.destroy()
+  } else {
+    await body?.transformToWebStream().cancel()
+  }
+}
+
 /**
  * 逐块读取 Web Stream 并累计字节数，超限时立即取消流并返回 DU，
  * 避免 `transformToByteArray()` 对超大对象做无界缓冲导致 OOM。
@@ -463,7 +483,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                     cause,
                     why: '读取对象存储内容失败',
                   })
-                return yield* Effect.acquireUseRelease(
+                const request = (download: S3Download) =>
                   Effect.tryPromise({
                     try: async (abortSignal) => {
                       try {
@@ -478,11 +498,13 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                           }),
                           { abortSignal },
                         )
-                        return {
-                          body: response.Body,
-                          contentLength: response.ContentLength,
-                          reader: undefined as ReadableStreamDefaultReader<Uint8Array> | undefined,
+                        // 交接前若已取消，终结器可能已退出，迟到的响应由当前回调负责回收。
+                        if (abortSignal.aborted) {
+                          await closeDownload({ body: response.Body })
+                          return null
                         }
+                        download.body = response.Body
+                        return response.ContentLength
                       } catch (cause) {
                         if (
                           isS3NotFoundError(cause) &&
@@ -502,23 +524,26 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                         ? objectVersionConflict()
                         : readError(cause)
                     },
-                  }),
+                  })
+                // 只保护流的所有权交接和释放。等待响应头必须能随 Fiber 一起中断。
+                return yield* Effect.acquireUseRelease(
+                  Effect.succeed<S3Download>({}),
                   Effect.fnUntraced(function* (object) {
-                    if (!object?.body) {
+                    const contentLength = yield* request(object)
+                    if (!object.body) {
                       return null
                     }
-                    const { body, contentLength } = object
                     if (
                       maxBytes !== undefined &&
-                      contentLength !== undefined &&
+                      contentLength != null &&
                       contentLength > maxBytes
                     ) {
                       return yield* appError('UNPROCESSABLE_ENTITY', {
                         reason: `对象大小 ${contentLength} 字节超过允许读取的上限 ${maxBytes} 字节`,
                       })
                     }
-                    object.reader = body.transformToWebStream().getReader()
-                    const reader = object.reader
+                    const reader = object.body.transformToWebStream().getReader()
+                    object.reader = reader
                     const read = yield* Effect.tryPromise({
                       try: () => readStreamWithLimit(reader, maxBytes ?? Number.POSITIVE_INFINITY),
                       catch: readError,
@@ -530,23 +555,8 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                     }
                     return read.bytes
                   }),
-                  (object) =>
-                    Effect.tryPromise({
-                      try: async () => {
-                        if (object?.reader) {
-                          try {
-                            await object.reader.cancel()
-                          } finally {
-                            object.reader.releaseLock()
-                          }
-                        } else if (object?.body instanceof Readable) {
-                          object.body.destroy()
-                        } else {
-                          await object?.body?.transformToWebStream().cancel()
-                        }
-                      },
-                      catch: readError,
-                    }).pipe(Effect.ignore),
+                  // 底层流在中断后可能已关闭，清理异常不覆盖原始读取结果。
+                  (object) => Effect.tryPromise(() => closeDownload(object)).pipe(Effect.ignore),
                 )
               }),
 

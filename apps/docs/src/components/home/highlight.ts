@@ -41,32 +41,20 @@ export function highlightLines(code: string, lang: SupportedLang): readonly High
     return cached;
   }
 
-  const lightResult = highlighter.codeToTokens(code, {
+  const highlighted = highlighter.codeToTokensWithThemes(code, {
     lang,
-    theme: 'vitesse-light',
-  });
-  const darkResult = highlighter.codeToTokens(code, {
-    lang,
-    theme: 'vitesse-dark',
+    themes: { light: 'vitesse-light', dark: 'vitesse-dark' },
   });
 
-  const lines: HighlightedLine[] = lightResult.tokens.map((lightLine, lineIdx) => {
-    const darkLine = darkResult.tokens[lineIdx] ?? [];
-    const tokens: HighlightToken[] = lightLine.map((token, tokenIdx) => {
-      const darkToken = darkLine[tokenIdx];
-      return {
-        content: token.content,
-        lightColor: token.color ?? '#393a34',
-        darkColor: darkToken?.color ?? '#dbd7ca',
-        fontStyle: token.fontStyle,
-      };
-    });
-
-    return {
-      lineNumber: lineIdx + 1,
-      tokens,
-    };
-  });
+  const lines: HighlightedLine[] = highlighted.map((line, lineIdx) => ({
+    lineNumber: lineIdx + 1,
+    tokens: line.map(({ content, variants }) => ({
+      content,
+      lightColor: variants.light.color ?? '#393a34',
+      darkColor: variants.dark.color ?? '#dbd7ca',
+      fontStyle: variants.light.fontStyle,
+    })),
+  }));
 
   tokenCache.set(cacheKey, lines);
   return lines;

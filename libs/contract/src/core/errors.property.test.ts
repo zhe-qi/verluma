@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { ERROR_CATALOG, extractPlaceholders, formatErrorMessage } from './errors.ts'
@@ -22,8 +22,8 @@ const templatePartsArbitrary = fc.array(
 )
 
 describe('ERROR_CATALOG（property-based）', () => {
-  it('formatErrorMessage 对任意参数值都完整替换占位符且保留值本身', () => {
-    fc.assert(
+  it('formatErrorMessage 对任意参数值都完整替换占位符且保留值本身', async () => {
+    await fc.assert(
       fc.property(errorParamValueArbitrary, (resource) => {
         const message = formatErrorMessage('NOT_FOUND', { resource })
         expect(message).not.toContain('{{')
@@ -31,7 +31,7 @@ describe('ERROR_CATALOG（property-based）', () => {
       }),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         errorParamValueArbitrary,
         errorParamValueArbitrary,
@@ -47,8 +47,8 @@ describe('ERROR_CATALOG（property-based）', () => {
     )
   })
 
-  it('extractPlaceholders 去重并按首次出现顺序返回模板变量', () => {
-    fc.assert(
+  it('extractPlaceholders 去重并按首次出现顺序返回模板变量', async () => {
+    await fc.assert(
       fc.property(templatePartsArbitrary, (parts) => {
         const template = parts.map(({ prefix, name }) => `${prefix}{{${name}}}`).join('')
         const expected = [...new Set(parts.map(({ name }) => name))]

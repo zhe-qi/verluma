@@ -66,6 +66,7 @@ import {
   reapExpiredImportSourcesRepo,
   findImportResourceRepo,
   findStalePendingImportJobsRepo,
+  importConflictField,
   incrementImportSuccessRepo,
   insertImportedUserRepo,
   inspectImportSourceTicketRepo,
@@ -701,7 +702,9 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
       const accepted = claimed.validation ? new Set(claimed.validation.accepted) : null
       const rejected = new Map(claimed.validation?.rejected.map((issue) => [issue.index, issue]))
       let successRows = 0
-      const failedRows: ImportFailedRow[] = []
+      const failedRows: Array<
+        Omit<ImportFailedRow, 'field'> & { field: ImportFailedRow['field'] | null }
+      > = []
 
       for (const [index, rawRow] of sheet.rows.entries()) {
         const rowNumber = sheet.rowNumbers?.[index] ?? index + 2
@@ -796,7 +799,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
             isAppErrorLike(failure) &&
             (failure.code === 'UNIQUE_VIOLATION' || failure.code === 'DEPENDENCY_IN_USE')
           ) {
-            const field = failure.message.includes('邮箱') ? 'email' : 'username'
+            const field = importConflictField(failure)
             failedRows.push({ ok: false, rowNumber, rawRow, field, reason: failure.message })
             continue
           }
@@ -844,7 +847,9 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
                             headers: ['原始行号', '字段', '错误原因'],
                             rows: failedRows.map((failed) => [
                               String(failed.rowNumber),
-                              USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(failed.field)],
+                              failed.field === null
+                                ? '整行'
+                                : USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(failed.field)],
                               failed.reason,
                             ]),
                           },

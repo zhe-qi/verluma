@@ -2,5 +2,5 @@
 # 使依赖、锁文件与 node_modules 完全收敛在 apps/docs 内，删掉此目录即彻底移除文档站。
 packages: []
 
-allowBuilds:
-  esbuild: true
+minimumReleaseAgeExclude:
+  - lucide-react@1.94.0

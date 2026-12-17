@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -15,8 +15,8 @@ const ALLOWED_TRANSITIONS = new Set<string>(['draft>published', 'published>archi
 const templateStatusArbitrary = fc.constantFrom<TemplateStatus>(...TEMPLATE_STATUSES)
 
 describe('_template logic（property-based）', () => {
-  it('normalizeTemplateCode 幂等且只产出安全字符集，不吃掉首尾连字符', () => {
-    fc.assert(
+  it('normalizeTemplateCode 幂等且只产出安全字符集，不吃掉首尾连字符', async () => {
+    await fc.assert(
       fc.property(fc.string(), (raw) => {
         const normalized = normalizeTemplateCode(raw)
         expect(normalized).toMatch(/^[a-z0-9._-]*$/)
@@ -26,8 +26,8 @@ describe('_template logic（property-based）', () => {
     )
   })
 
-  it('规范化折叠连续非法字符，并剥离任意长度的首尾连字符', () => {
-    fc.assert(
+  it('规范化折叠连续非法字符，并剥离任意长度的首尾连字符', async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[A-Z ]{1,12}$/),
         fc.integer({ min: 1, max: 5 }),
@@ -43,8 +43,8 @@ describe('_template logic（property-based）', () => {
     )
   })
 
-  it('evaluateTemplateTransition 与状态跃迁真理表逐对一致', () => {
-    fc.assert(
+  it('evaluateTemplateTransition 与状态跃迁真理表逐对一致', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 40 }),
         templateStatusArbitrary,

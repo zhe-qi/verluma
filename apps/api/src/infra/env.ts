@@ -4,6 +4,8 @@ import process from 'node:process'
 import { Context, Effect, Layer } from 'effect'
 import { z } from 'zod'
 
+import { CodeKeySchema } from '@verluma/contract'
+
 const BooleanStringSchema = z.enum(['true', 'false']).transform((value) => value === 'true')
 const ConcreteUrlSchema = z.url().pipe(
   z.string().refine((value) => !/[*?]/.test(value) && !/[*?]/.test(new URL(value).hostname), {
@@ -110,6 +112,12 @@ const EnvObjectSchema = z.object({
   // Better Auth
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET 长度不得少于 32 位'),
   BETTER_AUTH_URL: z.url(),
+  AUTH_2FA_POLICY: z.enum(['optional', 'super-admin', 'all']).default('optional'),
+  AUTH_2FA_ROLES: z
+    .string()
+    .default('')
+    .transform((value) => (value === '' ? [] : value.split(',')))
+    .pipe(z.array(CodeKeySchema)),
   AUTH_DBSC_ENABLED: BooleanStringSchema.default(false),
 
   // 通用 Webhook HMAC 示例（渠道无关；密钥留空则不注册任何回调渠道，严禁与 BETTER_AUTH_SECRET 复用）

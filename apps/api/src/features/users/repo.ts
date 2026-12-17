@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, getColumns, inArray, isNull, like, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getColumns, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -111,10 +111,7 @@ export const listUsersRepo = Effect.fnUntraced(function* (
       totalCount: entry.totalCount,
     })),
     input.page,
-    () =>
-      db
-        .use((d) => d.select({ total: count() }).from(users).where(whereClause))
-        .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    () => db.use((d) => d.$count(users, whereClause)),
   )
 
   const roleBindings = yield* loadUserRoleSummaries(rows.map((row) => row.user.id))

@@ -1,31 +1,55 @@
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
 import { parseEnv as parseDotEnv } from 'node:util'
 
+import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Context, Effect, Exit, Fiber, Layer, Option } from 'effect'
+import { vi } from 'vitest'
 
+import type { AppError } from '#shared/errors'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { storageLayerStub } from '#testing/stubs/index'
 
 import { parseEnv } from './env.ts'
 import { StorageService } from './storage.layer.ts'
 
-it.effect('S3 上传中断及下载长度超限时在适配器释放前关闭各自的 HTTP 流', () =>
+const testS3 = Effect.fnUntraced(function* (endpoint: string) {
+  const example = yield* Effect.promise(() =>
+    readFile(resolveWorkspacePath('.env.example'), 'utf8'),
+  )
+  const env = parseEnv({
+    ...parseDotEnv(example),
+    NODE_ENV: 'test',
+    S3_ENDPOINT: endpoint,
+    S3_BUCKET: 'test-bucket',
+    S3_FORCE_PATH_STYLE: 'true',
+  })
+  return Context.get(yield* Layer.build(StorageService.layerS3(env)), StorageService)
+})
+
+it.live.each([
+  'HEAD',
+  'PUT',
+  'GET 等响应头',
+  'GET 读响应体',
+  'GET 声明长度超限',
+  'GET 实际长度超限',
+])('S3 %s 在适配器释放前关闭 HTTP 流', (mode) =>
   Effect.gen(function* () {
-    const putSeen = Promise.withResolvers<string>()
-    const putClosed = Promise.withResolvers<void>()
-    const getClosed = Promise.withResolvers<void>()
+    const seen = Promise.withResolvers<{ url: string; response: ServerResponse }>()
+    const closed = Promise.withResolvers<void>()
     const server = createServer((request, response) => {
-      if (request.method === 'PUT') {
-        response.once('close', putClosed.resolve)
-        putSeen.resolve(request.url ?? '')
-      } else {
-        response.once('close', getClosed.resolve)
+      response.once('close', closed.resolve)
+      seen.resolve({ url: request.url ?? '', response })
+      // 保持响应未结束，只有读取方主动销毁或取消才能触发 close。
+      if (mode === 'GET 声明长度超限') {
         response.writeHead(200, { 'content-length': '100' })
-        // 保持响应未结束，只有读取方主动销毁或取消才能触发 close。
         response.write('x')
+      } else if (mode === 'GET 读响应体' || mode === 'GET 实际长度超限') {
+        response.write('test')
       }
     })
     yield* Effect.acquireRelease(
@@ -44,37 +68,75 @@ it.effect('S3 上传中断及下载长度超限时在适配器释放前关闭各
     if (!address || typeof address === 'string') {
       return yield* Effect.die('缺少测试端口')
     }
-    const example = yield* Effect.promise(() =>
-      readFile(resolveWorkspacePath('.env.example'), 'utf8'),
+    const storage = yield* testS3(`http://127.0.0.1:${address.port}`)
+    const objectKey = 'exports/scoped/cancel-test'
+    const tooLarge = mode.endsWith('超限')
+    using read = vi.spyOn(ReadableStreamDefaultReader.prototype, 'read')
+    using release = vi.spyOn(ReadableStreamDefaultReader.prototype, 'releaseLock')
+    const request: Effect.Effect<unknown, AppError> =
+      mode === 'PUT'
+        ? storage.putObject({ objectKey, mimeType: 'text/plain', body: Buffer.from('x') })
+        : mode === 'HEAD'
+          ? storage.headObject(objectKey)
+          : storage.getObject(objectKey, tooLarge ? { maxBytes: 3 } : undefined)
+    const fiber = yield* Effect.forkChild(request)
+    const { response, url } = yield* Effect.promise(() => seen.promise)
+    assert.strictEqual(url.split('?')[0], '/test-bucket/' + objectKey)
+    if (mode === 'GET 读响应体') {
+      yield* Effect.promise(() => vi.waitFor(() => assert.isAtLeast(read.mock.calls.length, 2)))
+    }
+    if (!tooLarge) {
+      yield* Effect.forkChild(Fiber.interrupt(fiber))
+    }
+    const observed = yield* Effect.all([
+      Fiber.await(fiber),
+      Effect.promise(() => closed.promise),
+    ]).pipe(
+      Effect.timeoutOption(2_000),
+      // 回归时也让屏蔽中断的请求退出，避免测试清理永远等待子 Fiber。
+      Effect.ensuring(Effect.sync(() => response.end())),
     )
-    const env = parseEnv({
-      ...parseDotEnv(example),
-      NODE_ENV: 'test',
-      S3_ENDPOINT: `http://127.0.0.1:${address.port}`,
-      S3_BUCKET: 'test-bucket',
-      S3_FORCE_PATH_STYLE: 'true',
-    })
-    yield* Effect.gen(function* () {
-      const storage = yield* StorageService
-      const objectKey = 'exports/scoped/cancel-test'
-      const upload = yield* Effect.forkChild(
-        storage.putObject({
-          objectKey,
-          mimeType: 'text/plain',
-          body: Buffer.from('x'),
-        }),
-      )
-      assert.strictEqual(
-        (yield* Effect.promise(() => putSeen.promise)).split('?')[0],
-        '/test-bucket/' + objectKey,
-      )
-      yield* Fiber.interrupt(upload)
-      yield* Effect.promise(() => putClosed.promise)
+    assert.isTrue(Option.isSome(observed), '中断或超限后请求和连接均应结束')
+    const [exit] = Option.getOrThrow(observed)
+    if (tooLarge) {
+      assert.strictEqual(Option.getOrThrow(Exit.findErrorOption(exit)).status, 422)
+    } else {
+      assert.isTrue(Exit.hasInterrupts(exit))
+    }
+    assert.strictEqual(
+      release.mock.calls.length,
+      mode === 'GET 读响应体' || mode === 'GET 实际长度超限' ? 1 : 0,
+    )
+  }),
+)
 
-      const error = yield* Effect.flip(storage.getObject(objectKey, { maxBytes: 3 }))
-      assert.strictEqual(error.status, 422)
-      yield* Effect.promise(() => getClosed.promise)
-    }).pipe(Effect.provide(StorageService.layerS3(env)))
+it.live.each(['中断时返回', '中断后返回'])('S3 GET 回收忽略取消且%s的响应体一次', (mode) =>
+  Effect.gen(function* () {
+    const seen = Promise.withResolvers<void>()
+    const body = new Readable()
+    const response = Promise.withResolvers<{ Body: Readable }>()
+    using destroy = vi.spyOn(body, 'destroy')
+    const s3: { send: (command: GetObjectCommand) => Promise<unknown> } = S3Client.prototype
+    using send = vi.spyOn(s3, 'send').mockImplementationOnce(() => {
+      seen.resolve()
+      return response.promise
+    })
+    const storage = yield* testS3('http://127.0.0.1:1')
+    const fiber = yield* Effect.forkChild(storage.getObject('exports/scoped/late-body'))
+    yield* Effect.promise(() => seen.promise)
+    if (mode === '中断时返回') {
+      response.resolve({ Body: body })
+    }
+    yield* Effect.forkChild(Fiber.interrupt(fiber), { startImmediately: true })
+    const exit = yield* Fiber.await(fiber).pipe(
+      Effect.timeoutOption(1_000),
+      Effect.ensuring(Effect.sync(() => response.resolve({ Body: body }))),
+    )
+    assert.isTrue(Option.isSome(exit), '中断无需等待迟到的响应体')
+    assert.isTrue(Exit.hasInterrupts(Option.getOrThrow(exit)))
+    yield* Effect.promise(() => vi.waitFor(() => assert.isTrue(body.destroyed)))
+    assert.strictEqual(destroy.mock.calls.length, 1)
+    assert.strictEqual(send.mock.calls.length, 1)
   }),
 )
 

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
-import { eq, inArray, sql } from 'drizzle-orm'
-import { Clock, Deferred, Effect, Fiber, Layer } from 'effect'
+import { eq, inArray } from 'drizzle-orm'
+import { Clock, Effect, Layer } from 'effect'
 
 import { removeRole, updateRole } from '#features/roles/service'
 import {
@@ -18,51 +18,14 @@ import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
-import { accounts, departments, roles, userRoles, users } from '@verluma/db/schema'
+import { accounts, auditLogs, departments, roles, userRoles, users } from '@verluma/db/schema'
 
 import { removeDepartment, updateDepartment } from './service.ts'
 
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
-
-// 两条业务连接分别持锁和等待，用 PG 锁表确认等待已经发生后才提交持锁事务。
-const whileWriterHoldsLock = Effect.fnUntraced(function* <A, E, R, B, F, S>(
-  writer: Effect.Effect<A, E, R>,
-  reader: Effect.Effect<B, F, S>,
-) {
-  const db = yield* DbService
-  const start = yield* Deferred.make<void>()
-  const pid = yield* Deferred.make<number>()
-  const waiter = yield* Effect.forkChild(
-    db.withTransaction(
-      Effect.gen(function* () {
-        const [row] = yield* db.executeRows<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)
-        yield* Deferred.succeed(pid, row!.pid)
-        yield* Deferred.await(start)
-        return yield* reader
-      }),
-    ),
-  )
-  const waiterPid = yield* Deferred.await(pid)
-  yield* db.withTransaction(
-    Effect.gen(function* () {
-      yield* writer
-      yield* Deferred.succeed(start, undefined)
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const [lock] = yield* db.executeRows<{ blocked: boolean }>(
-          sql`SELECT pg_backend_pid() = ANY(pg_blocking_pids(${waiterPid})) AS blocked`,
-        )
-        if (lock?.blocked) {
-          return
-        }
-        yield* db.executeRows(sql`SELECT pg_sleep(0.01)`)
-      }
-      return yield* Effect.die(new Error('等待方未进入预期的数据库行锁等待'))
-    }),
-  )
-  return yield* Fiber.join(waiter)
-})
 
 describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
   it.effect('并发全量覆盖保留最后一次结果，软删在等待后观察新增引用，角色更新检测新增成员', () =>
@@ -297,5 +260,144 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
         ),
       ),
     ),
+  )
+})
+
+const setupDepartment = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  const actor = yield* CurrentActor
+  const id = randomUUID()
+  const leaderId = randomUUID()
+  yield* Effect.acquireRelease(
+    db.withTransaction(
+      Effect.gen(function* () {
+        yield* db.use((d) => d.insert(departments).values({ id, code: id, name: 'v0' }))
+        yield* insertTestUsers({
+          id: leaderId,
+          name: '候选人',
+          username: leaderId.replaceAll('-', ''),
+          departmentId: id,
+        })
+      }),
+    ),
+    () =>
+      db
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.use((d) => d.delete(users).where(eq(users.id, leaderId)))
+            yield* db.use((d) => d.delete(departments).where(eq(departments.id, id)))
+          }),
+        )
+        .pipe(Effect.orDie),
+  )
+  const logs = db.use((d) => d.select().from(auditLogs).where(eq(auditLogs.resourceId, id)))
+  const current = db.use((d) => d.select().from(departments).where(eq(departments.id, id)))
+  return { db, actor, id, leaderId, logs, current }
+})
+
+describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
+  const testLayer = () =>
+    Layer.mergeAll(postgresAuditLayer(pgUrl!), AuthzService.layer, SessionStoreService.layer)
+
+  it.effect('更换负责人、保留和清空负责人时，审计前值均与上次提交的版本一致', () =>
+    Effect.gen(function* () {
+      const { actor, id, leaderId, logs, current } = yield* setupDepartment()
+      const next = yield* whileWriterHoldsLock(
+        updateDepartment({ id, name: 'v1', leaderUserId: leaderId }),
+        updateDepartment({ id, name: 'v2' }),
+      )
+      assert.include(next, { name: 'v2', leaderUserId: leaderId, leaderUserName: '候选人' })
+      assert.include((yield* current)[0], { name: 'v2', leaderUserId: leaderId })
+      const cleared = yield* whileWriterHoldsLock(
+        updateDepartment({ id, name: 'v3', leaderUserId: actor.id }),
+        updateDepartment({ id, name: 'v4', leaderUserId: null }),
+      )
+      assert.include(cleared, { name: 'v4', leaderUserId: null, leaderUserName: null })
+      const assigned = yield* whileWriterHoldsLock(
+        updateDepartment({ id, name: 'v5' }),
+        updateDepartment({ id, name: 'v6', leaderUserId: leaderId }),
+      )
+      assert.include(assigned, { name: 'v6', leaderUserId: leaderId, leaderUserName: '候选人' })
+      const audits = yield* logs
+      assert.lengthOf(audits, 6)
+      const atVersion = (version: number) =>
+        audits.find((entry) => entry.afterSnapshot?.name === 'v' + version)
+      for (let i = 1; i <= 6; i++) {
+        const entry = atVersion(i)
+        assert.include(entry, { actorId: actor.id, action: 'department:update' })
+        assert.equal(entry?.beforeSnapshot?.name, 'v' + (i - 1))
+        if (i > 1) {
+          assert.deepEqual(entry?.beforeSnapshot, atVersion(i - 1)?.afterSnapshot)
+        }
+      }
+      assert.deepEqual(atVersion(6)?.afterSnapshot, assigned)
+    }).pipe(Effect.scoped, Effect.provide(testLayer())),
+  )
+
+  it.effect('等待候选人调离或停用后拒绝设置负责人，部门和审计均不变', () =>
+    Effect.gen(function* () {
+      const { actor, id, leaderId, logs, current } = yield* setupDepartment()
+      const assign = updateDepartment({ id, leaderUserId: leaderId })
+      const restricted = {
+        ...actor,
+        isSuperAdmin: false,
+        departmentId: id,
+        dataScope: 'DEPT_ONLY' as const,
+      }
+      const hidden = yield* Effect.flip(
+        updateDepartment({ id, leaderUserId: randomUUID() }).pipe(
+          Effect.provideService(CurrentActor, { ...restricted, departmentId: null }),
+        ),
+      )
+      assert.include(hidden, { status: 403, code: 'DATA_SCOPE_DENIED' })
+      const moved = yield* whileWriterHoldsLock(
+        updateUser({ id: leaderId, departmentId: null }),
+        Effect.flip(assign.pipe(Effect.provideService(CurrentActor, restricted))),
+      )
+      assert.include(moved, { status: 403, code: 'DATA_SCOPE_DENIED' })
+      const disabled = yield* whileWriterHoldsLock(
+        updateUser({ id: leaderId, status: 'disabled' }),
+        Effect.flip(assign),
+      )
+      assert.include(disabled, { status: 404, code: 'NOT_FOUND' })
+      assert.include((yield* current)[0], { name: 'v0', leaderUserId: null })
+      assert.isEmpty(yield* logs)
+    }).pipe(Effect.scoped, Effect.provide(testLayer())),
+  )
+
+  it.effect('等待操作者或候选人时不占用部门锁，并发删除后更新返回 404', () =>
+    Effect.gen(function* () {
+      const { db, actor, id, leaderId, logs, current } = yield* setupDepartment()
+      for (const userId of [actor.id, leaderId]) {
+        const result = yield* whileWriterHoldsLock(
+          db.use((d) =>
+            d.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update'),
+          ),
+          updateDepartment({ id, leaderUserId: userId === actor.id ? null : leaderId }),
+          // 若等待方已先拿到部门锁，这一步会立即失败，无需等 PG 检测死锁。
+          db.use((d) =>
+            d
+              .select({ id: departments.id })
+              .from(departments)
+              .where(eq(departments.id, id))
+              .for('update', { noWait: true }),
+          ),
+        )
+        assert.equal(result.leaderUserId, userId === actor.id ? null : leaderId)
+      }
+      yield* updateUser({ id: leaderId, departmentId: null })
+      const removed = yield* whileWriterHoldsLock(
+        removeDepartment(id),
+        Effect.flip(updateDepartment({ id, name: '并发更新' })),
+      )
+      assert.include(removed, { status: 404, code: 'NOT_FOUND' })
+      const [row] = yield* current
+      assert.exists(row?.deletedAt)
+      assert.equal(row.name, 'v0')
+      assert.sameMembers(
+        (yield* logs).map((entry) => entry.action),
+        ['department:update', 'department:update', 'department:delete'],
+      )
+    }).pipe(Effect.scoped, Effect.provide(testLayer())),
   )
 })

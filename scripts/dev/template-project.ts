@@ -1,3 +1,18 @@
+// 需改写内容的文件。工作区清单在锁文件收敛后单独投影。
+export const projectedFiles = [
+  'package.json',
+  'AGENTS.md',
+  'apps/api/package.json',
+  'apps/admin/package.json',
+  'README.md',
+  'README.en.md',
+  'docs/ai-workflow.md',
+  'docs/testing.md',
+  'llms.txt',
+  '.agents/skills/admin-crud-page/SKILL.md',
+  '.agents/skills/new-vertical-slice/SKILL.md',
+]
+
 /** 上游内容经过与创建工程时相同的改写，才能与派生项目做三方合并。 */
 export function projectTemplateFile(path: string, content: Buffer, selected: ReadonlySet<string>) {
   const admin = [
@@ -12,6 +27,9 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       return Buffer.from(
         content
           .toString('utf8')
+          .replace(/^# module:([a-z-]+)\n([\s\S]*?)^# endmodule\n?/gm, (_match, id, body) =>
+            selected.has(id) ? body : '',
+          )
           .split('\n')
           .filter((line) => {
             if (/^[^\s#]/.test(line)) {
@@ -39,6 +57,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       if (!selected.has('ai')) {
         delete pkg.scripts['ai:eval']
       }
+      delete pkg.scripts['trial:pg']
       delete pkg.scripts.template
       delete pkg.scripts['template:check']
       delete pkg.scripts['test:scope']

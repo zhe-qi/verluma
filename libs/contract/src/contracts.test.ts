@@ -420,6 +420,7 @@ describe('管理端契约审计', () => {
       },
       { route: 'auth.revokeSession', resourceType: 'user', action: 'auth:revoke-session' },
       { route: 'auth.updateProfile', resourceType: 'user', action: 'auth:update-profile' },
+      { route: 'auth.verifyStepUp', resourceType: 'user', action: 'auth:verify-step-up' },
       { route: 'departments.create', resourceType: 'department', action: 'department:create' },
       { route: 'departments.remove', resourceType: 'department', action: 'department:delete' },
       { route: 'departments.update', resourceType: 'department', action: 'department:update' },

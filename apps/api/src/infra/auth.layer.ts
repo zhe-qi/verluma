@@ -14,10 +14,11 @@ import { bearer } from 'better-auth/plugins/bearer'
 import { openAPI } from 'better-auth/plugins/open-api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { username } from 'better-auth/plugins/username'
-import { and, defineRelations, eq, isNull } from 'drizzle-orm'
+import { and, defineRelations, DrizzleQueryError, eq, isNull } from 'drizzle-orm'
 import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
+import { hasMandatoryEnrollment } from '#shared/two-factor-policy'
 import { UsernameSchema } from '@verluma/contract'
 import { users, accounts, passkeys, twoFactors, verifications } from '@verluma/db/schema'
 
@@ -27,7 +28,7 @@ import {
   type AuthRequestState,
   BETTER_AUTH_CLIENT_IP_HEADER,
 } from './auth-hooks.ts'
-import { DbService, mapPgUniqueViolation } from './db.layer.ts'
+import { DbService, mapPgUniqueViolation, pgSqlState, pgUniqueConstraint } from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
 import { isProduction, type AppEnv } from './env.ts'
 import { LogDrainService } from './log-drain.layer.ts'
@@ -206,7 +207,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
       AppEnv,
       'NODE_ENV' | 'APP_PUBLIC_URL' | 'ADMIN_ORIGIN' | 'BETTER_AUTH_SECRET' | 'BETTER_AUTH_URL'
     > &
-      Partial<Pick<AppEnv, 'AUTH_DBSC_ENABLED'>>,
+      Partial<Pick<AppEnv, 'AUTH_DBSC_ENABLED' | 'AUTH_2FA_POLICY' | 'AUTH_2FA_ROLES'>>,
   ) {
     return Layer.effect(
       AuthService,
@@ -225,7 +226,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           ? maybeSessionStore.value
           : makeSessionStore(Option.getOrUndefined(maybeRedis), clock)
         const logDrain = Option.getOrUndefined(yield* Effect.serviceOption(LogDrainService))
-        const hooks = yield* makeAuthHooks(sessionStore, logDrain)
+        const hooks = yield* makeAuthHooks(sessionStore, logDrain, env)
         const adminUrl = new URL(env.ADMIN_ORIGIN)
         const dbsc = createDbsc(
           dbService,
@@ -424,13 +425,19 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 try {
                   return await base.create<T, R>(input)
                 } catch (error) {
-                  if (
-                    mapPgUniqueViolation(error)?.why ===
-                    'SQLSTATE=23505 operation=write constraint=two_factor_user_id_uq'
-                  ) {
+                  if (isAPIError(error)) {
+                    throw error
+                  }
+                  if (pgUniqueConstraint(mapPgUniqueViolation(error), 'two_factor_user_id_uq')) {
                     throw new APIError('CONFLICT', {
                       message: '两步验证已开启或正在初始化，请勿重复操作',
                     })
+                  }
+                  // Better Auth 与底层路由分别记录未处理异常，原始 cause 可能包含密钥和恢复码。
+                  if (error instanceof DrizzleQueryError) {
+                    throw new Error(
+                      `两步验证凭据写入失败（SQLSTATE=${pgSqlState(error) ?? 'unknown'}）`,
+                    )
                   }
                   throw error
                 }
@@ -842,6 +849,14 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             }
             state.sessionId = session?.sessionId
             state.sessionUserId = session?.userId
+          }
+          // 策略切换前签发的记住设备 Cookie 也不能跳过密码登录后的第二步。
+          if (
+            hasMandatoryEnrollment(env) &&
+            path === '/api/auth/sign-in/username' &&
+            headers.has('cookie')
+          ) {
+            return auth.handler(new Request(request, { headers: stripCookieHeader(headers) }))
           }
           return auth.handler(request)
         }

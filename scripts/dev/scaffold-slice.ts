@@ -312,7 +312,7 @@ export const adminRouter = adm${Pascal}.router({
 
 generatedFiles.set(
   testFileName,
-  `import fc from 'fast-check'
+  `import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -325,8 +325,8 @@ const STATUSES = ['draft', 'active', 'archived'] as const
 const ALLOWED_TRANSITIONS = new Set<string>(['draft>active', 'active>archived'])
 
 describe('${name} logic（property-based）', () => {
-  it('normalize${Pascal}Code 幂等且只产出安全字符集', () => {
-    fc.assert(
+  it('normalize${Pascal}Code 幂等且只产出安全字符集', async () => {
+    await fc.assert(
       fc.property(fc.string(), (raw) => {
         const normalized = normalize${Pascal}Code(raw)
         expect(normalized).toMatch(/^[a-z0-9._-]*$/)
@@ -336,8 +336,8 @@ describe('${name} logic（property-based）', () => {
     )
   })
 
-  it('规范化折叠连续非法字符，并剥离任意长度的首尾连字符', () => {
-    fc.assert(
+  it('规范化折叠连续非法字符，并剥离任意长度的首尾连字符', async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[A-Z ]{1,12}$/),
         fc.integer({ min: 1, max: 5 }),
@@ -353,12 +353,12 @@ describe('${name} logic（property-based）', () => {
     )
   })
 
-  it('evaluate${Pascal}Transition 与状态跃迁真理表逐对一致', () => {
+  it('evaluate${Pascal}Transition 与状态跃迁真理表逐对一致', async () => {
     expect(evaluate${Pascal}Transition({ code: 'Order Note', status: 'draft' }, 'active')).toEqual({
       kind: 'allowed',
       next: { code: 'order-note', status: 'active' },
     })
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 40 }),
         fc.constantFrom<${Pascal}Status>(...STATUSES),

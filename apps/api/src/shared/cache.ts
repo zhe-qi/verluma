@@ -5,7 +5,10 @@ import { CurrentTx } from '#infra/db.layer'
 import { RedisService, type CacheJsonOptions } from '#infra/redis.layer'
 
 const MAX_INFLIGHT_SINGLEFLIGHT_KEYS = 1024
-const inFlightCacheLoads = new Map<string, Promise<Exit.Exit<unknown, unknown> | undefined>>()
+type SharedResult = Exit.Exit<unknown, unknown> | undefined
+const loadsByRedis = new WeakMap<RedisService['Service'], Map<string, Promise<SharedResult>>>()
+// 不同运行时不共享结果，但仍共用整个进程的在途键额度。
+let inFlightKeyCount = 0
 
 /** 为 TTL 添加 ±10% 随机抖动，避免大批量键同秒失效引发缓存雪崩。 */
 export function applyTtlJitter(ttlSeconds: number, randomValue = Math.random()): number {
@@ -68,6 +71,7 @@ export const cachedJson = <T, E, R>(
       return yield* execute()
     }
 
+    const inFlightCacheLoads = loadsByRedis.getOrInsertComputed(redis, () => new Map())
     const existing = inFlightCacheLoads.get(key)
     if (existing) {
       const sharedExit = yield* Effect.promise(() => existing)
@@ -77,34 +81,25 @@ export const cachedJson = <T, E, R>(
       return yield* execute()
     }
 
-    if (inFlightCacheLoads.size >= MAX_INFLIGHT_SINGLEFLIGHT_KEYS) {
+    if (inFlightKeyCount >= MAX_INFLIGHT_SINGLEFLIGHT_KEYS) {
       return yield* execute()
     }
 
-    const deferred = Promise.withResolvers<Exit.Exit<unknown, unknown> | undefined>()
+    const deferred = Promise.withResolvers<SharedResult>()
     inFlightCacheLoads.set(key, deferred.promise)
+    inFlightKeyCount += 1
 
-    let settled = false
+    const settle = (result: SharedResult) =>
+      Effect.sync(() => {
+        if (inFlightCacheLoads.get(key) === deferred.promise) {
+          inFlightCacheLoads.delete(key)
+          inFlightKeyCount -= 1
+          deferred.resolve(result)
+        }
+      })
     const ownExit = yield* Effect.exit(execute()).pipe(
-      Effect.tap((resultExit) =>
-        Effect.sync(() => {
-          settled = true
-          if (inFlightCacheLoads.get(key) === deferred.promise) {
-            inFlightCacheLoads.delete(key)
-          }
-          deferred.resolve(resultExit)
-        }),
-      ),
-      Effect.onExit(() =>
-        Effect.sync(() => {
-          if (!settled) {
-            if (inFlightCacheLoads.get(key) === deferred.promise) {
-              inFlightCacheLoads.delete(key)
-            }
-            deferred.resolve(undefined)
-          }
-        }),
-      ),
+      Effect.tap(settle),
+      Effect.onExit(() => settle(undefined)),
     )
     return yield* ownExit
   })

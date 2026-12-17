@@ -1,6 +1,6 @@
 import process from 'node:process'
 
-import { Context, Effect, ManagedRuntime } from 'effect'
+import { Cause, Context, Effect, ManagedRuntime } from 'effect'
 
 import { HealthRegistry, type HealthRegistryShape, type WideEventSinkShape } from '@verluma/runtime'
 
@@ -18,7 +18,18 @@ import { WebhookService } from './infra/webhook.layer.ts'
 export function acquireCoreAppRuntime(env: AppEnv, options?: CoreAppLayerOptions) {
   return Effect.acquireRelease(
     Effect.sync(() => ManagedRuntime.make(buildCoreAppLayer(env, options))),
-    (rt) => Effect.tryPromise(() => rt.dispose()).pipe(Effect.ignore),
+    (rt) =>
+      rt.disposeEffect.pipe(
+        // 顶层会用 Cause.pretty 输出完整原因。保留失败与中断，避免驱动异常泄露连接信息。
+        Effect.catchCause((cause) => {
+          const reasons = cause.reasons.map((reason) =>
+            Cause.isInterruptReason(reason)
+              ? reason
+              : Cause.makeDieReason(new Error('核心运行时释放失败')),
+          )
+          return Effect.failCause(Cause.fromReasons<never>(reasons))
+        }),
+      ),
   )
 }
 

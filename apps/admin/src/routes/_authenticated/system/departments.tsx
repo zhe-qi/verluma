@@ -1,11 +1,12 @@
 import { departmentSearchOptions } from '@/features/system/departments/search-query'
-import { readListSearch } from '@/lib/list-search'
+import { readListSearch, validateListSearch } from '@/lib/list-search'
 import { orpc } from '@/lib/orpc'
 import { requireRoutePermission } from '@/lib/route-guard'
 import { type QueryClient, noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/system/departments')({
+  validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('department:read'),
   loader: ({ context, location }) => {
     void prefetchDepartmentsPage(context.queryClient, location.search)

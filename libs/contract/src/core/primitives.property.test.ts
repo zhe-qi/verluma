@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -23,12 +23,12 @@ const PATCH_FIELDS = ['name', 'description'] as const
 
 const patchSourceArbitrary = fc.dictionary(
   fc.constantFrom(...PATCH_FIELDS),
-  fc.oneof(fc.string(), fc.constant(null)),
+  fc.oneof(fc.string(), fc.constant(null), fc.constant(undefined)),
 )
 
 describe('primitives（property-based）', () => {
-  it('UUIDv7 任意大小写组合都解析为同一小写 ID', () => {
-    fc.assert(
+  it('UUIDv7 任意大小写组合都解析为同一小写 ID', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid({ version: 7 }),
         fc.array(fc.boolean(), { minLength: 36, maxLength: 36 }),
@@ -43,8 +43,8 @@ describe('primitives（property-based）', () => {
     )
   })
 
-  it('金额分与十进制字符串双向无损转换，并始终产出合法 DecimalAmount', () => {
-    fc.assert(
+  it('金额分与十进制字符串双向无损转换，并始终产出合法 DecimalAmount', async () => {
+    await fc.assert(
       fc.property(safeCentsArbitrary, (cents) => {
         const decimal = centsToDecimal(cents)
         expect(DecimalAmountSchema.safeParse(decimal).success).toBe(true)
@@ -53,16 +53,16 @@ describe('primitives（property-based）', () => {
     )
   })
 
-  it('escapeLike 对任意字符串都不会留下未转义的 LIKE 通配符或反斜杠', () => {
-    fc.assert(
+  it('escapeLike 对任意字符串都不会留下未转义的 LIKE 通配符或反斜杠', async () => {
+    await fc.assert(
       fc.property(fc.string(), (input) => {
         expect(escapeLike(input)).toMatch(ESCAPED_LIKE_PATTERN)
       }),
     )
   })
 
-  it('PATCH 白名单只挑显式提供的字段，undefined 丢弃、null 保留', () => {
-    fc.assert(
+  it('PATCH 白名单只挑显式提供的字段，undefined 丢弃、null 保留', async () => {
+    await fc.assert(
       fc.property(patchSourceArbitrary, (source) => {
         const provided = PATCH_FIELDS.filter((field) => source[field] !== undefined)
         const expected = Object.fromEntries(provided.map((field) => [field, source[field]]))

@@ -1,5 +1,13 @@
-import { createHmac, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
+import {
+  createHash,
+  createHmac,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+  type KeyObject,
+} from 'node:crypto'
 import process from 'node:process'
+import { format } from 'node:util'
 
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -7,24 +15,27 @@ import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
 import Fastify from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { adminRouter as authRouter } from '#features/auth/router'
 import { adminRouter as paramsRouter } from '#features/params/router'
+import { adminRouter as usersRouter } from '#features/users/router'
 import { AuditService } from '#infra/audit.layer'
 import { BETTER_AUTH_CLIENT_IP_HEADER } from '#infra/auth-hooks'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService, type AuthzServiceShape } from '#infra/authz.layer'
 import { CaptchaService, type CapChallenge } from '#infra/captcha.layer'
-import { DbService } from '#infra/db.layer'
-import { parseEnv } from '#infra/env'
+import * as database from '#infra/db.layer'
+import { EnvService, parseEnv } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { loadSseAccountState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
-import { loginLogs, users, params, twoFactors, passkeys } from '@verluma/db/schema'
+import { auditLogs, loginLogs, users, params, twoFactors, passkeys } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import { authPlugin } from './auth.plugin.ts'
@@ -75,7 +86,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     await db.update(users).set({ email: null, emailVerified: false }).where(eq(users.id, adminId))
   })
   afterAll(() => harness.close())
-  async function build(captcha = false, useDbsc = false) {
+  async function build(captcha = false, useDbsc = false, policy = 'optional', roles = '') {
     const authOrigin = useDbsc ? 'https://admin.example.test' : origin
     const baseClock = Context.get(Context.empty(), Clock.Clock)
     let nowOffset = 0
@@ -92,7 +103,24 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     const sessionStoreLayer = SessionStoreService.layer.pipe(
       Layer.provide(Layer.merge(redisLayer, clockLayer)),
     )
+    const env = parseEnv({
+      NODE_ENV: 'test',
+      ADMIN_ORIGIN: authOrigin,
+      APP_PUBLIC_URL: authOrigin,
+      BETTER_AUTH_URL: authOrigin,
+      BETTER_AUTH_SECRET: testSecret,
+      DATABASE_URL: 'postgres://localhost/test',
+      REDIS_URL: testRedisUrl ?? 'redis://localhost',
+      S3_ENDPOINT: authOrigin,
+      S3_BUCKET: 'test',
+      S3_ACCESS_KEY_ID: 'test',
+      S3_SECRET_ACCESS_KEY: 'test',
+      OTEL_EXPORTER_OTLP_ENDPOINT: authOrigin,
+      AUTH_2FA_POLICY: policy,
+      AUTH_2FA_ROLES: roles,
+    })
     const services = Layer.mergeAll(
+      Layer.succeed(EnvService, env),
       redisLayer,
       sessionStoreLayer,
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
@@ -114,6 +142,8 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       BETTER_AUTH_URL: authOrigin,
       BETTER_AUTH_SECRET: testSecret,
       AUTH_DBSC_ENABLED: useDbsc,
+      AUTH_2FA_POLICY: env.AUTH_2FA_POLICY,
+      AUTH_2FA_ROLES: env.AUTH_2FA_ROLES,
     })
     const runtime = ManagedRuntime.make(authLayer.pipe(Layer.provideMerge(deps)))
     const context = await runtime.context()
@@ -135,6 +165,24 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       publicUrl: authOrigin,
       baseContext: context,
     })
+    await app.register(rpcPlugin, {
+      auth: Context.get(context, AuthService),
+      effectRuntime: runtime,
+      env,
+      maxBodySize: 65536,
+      routers: {
+        admin: { params: paramsRouter, auth: authRouter, users: usersRouter },
+        client: {},
+        public: {},
+      },
+    })
+    const rpc = (path: string, headers: Record<string, string>, input?: unknown) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/' + path,
+        headers: { origin: authOrigin, ...headers },
+        payload: { json: input },
+      })
     const db = drizzle({ client: harness.pg })
     const post = (
       path: string,
@@ -154,6 +202,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
     return {
       app,
+      rpc,
       runtime,
       db,
       post,
@@ -161,7 +210,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       hub,
       redis,
       sessionStore,
-      dbService: Context.get(context, DbService),
+      dbService: Context.get(context, database.DbService),
       listSessions: (userId: string) => runtime.runPromise(sessionStore.listUserSessions(userId)),
       invalidate,
       advanceClock: (ms: number) => {
@@ -199,6 +248,191 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       },
     }
   }
+
+  it('删除用户必须复验，单次凭证绑定会话和输入，并发仅一次生效', async () => {
+    const { rpc, signIn, db, close } = await build()
+    try {
+      const headers = await signIn()
+      const other = await signIn()
+      const [target] = await db
+        .insert(users)
+        .values({ name: '复验测试', username: 'step-up-test' })
+        .returning({ id: users.id })
+      const read = () =>
+        db.select({ deletedAt: users.deletedAt }).from(users).where(eq(users.id, target!.id))
+      const challenge = async () => {
+        const denied = await rpc('users/remove', headers, target)
+        expect(denied.statusCode).toBe(403)
+        expect(denied.json().json).toMatchObject({
+          code: 'STEP_UP_REQUIRED',
+          data: { stepUp: { method: 'password', reusable: false } },
+        })
+        return denied.json().json.data.stepUp.challenge as string
+      }
+      const check = async () => {
+        const input = { challenge: await challenge(), method: 'password', password: admin.password }
+        const failed = await rpc('auth/verifyStepUp', headers, { ...input, password: 'wrong' })
+        expect(failed.statusCode).toBe(403)
+        const verified = await rpc('auth/verifyStepUp', headers, input)
+        expect(verified.statusCode).toBe(200)
+        expect((await rpc('auth/verifyStepUp', headers, input)).statusCode).toBe(403)
+        return { 'x-verluma-step-up': verified.json().json.proof as string }
+      }
+      const wrongTarget = await check()
+      expect(
+        (await rpc('users/remove', { ...headers, ...wrongTarget }, { id: adminId })).json().json
+          .code,
+      ).toBe('STEP_UP_REQUIRED')
+      const proof = await check()
+      expect((await rpc('users/remove', { ...other, ...proof }, target)).statusCode).toBe(403)
+      expect(await read()).toEqual([{ deletedAt: null }])
+      const run = () => rpc('users/remove', { ...headers, ...proof }, target)
+      const responses = await Promise.all([run(), run()])
+      expect(responses.map((r) => r.statusCode).sort((a, b) => a - b)).toEqual([200, 403])
+      expect((await read())[0]?.deletedAt).toBeTruthy()
+      const logs = await db
+        .select({ snapshot: auditLogs.afterSnapshot })
+        .from(auditLogs)
+        .where(eq(auditLogs.action, 'auth:verify-step-up'))
+      expect(logs.map((row) => row.snapshot)).toEqual(
+        expect.arrayContaining(
+          [true, false].map((success) => ({
+            operation: 'admin.users.remove',
+            method: 'password',
+            success,
+          })),
+        ),
+      )
+      expect(JSON.stringify(logs)).not.toContain(admin.password)
+    } finally {
+      await close()
+    }
+  })
+
+  it.each([
+    ['all', ''],
+    ['super-admin', ''],
+    ['optional', 'super_admin'],
+  ])('强制绑定策略 %s %s 限制业务访问并拒绝关闭，复验不能降级为密码', async (policy, roles) => {
+    const { rpc, signIn, post, db, close, runtime } = await build(false, false, policy, roles)
+    try {
+      const headers = await signIn()
+      const me = await rpc('auth/me', headers)
+      expect(me.json().json).toMatchObject({
+        twoFactorRequired: true,
+        user: { twoFactorEnabled: false },
+      })
+      expect((await runtime.runPromise(loadSseAccountState(adminId)))?.enrollmentRequired).toBe(
+        true,
+      )
+      const blocked = await rpc('auth/listSessions', headers)
+      expect(blocked.statusCode).toBe(403)
+      expect(blocked.json().json.code).toBe('TWO_FACTOR_REQUIRED')
+      const enabled = await post('two-factor/enable', { password: admin.password }, headers)
+      const code = await authenticatorCode(enabled.json().totpURI)
+      const bound = await post('two-factor/verify-totp', { code }, headers)
+      expect(bound.statusCode).toBe(200)
+      const current = { authorization: 'Bearer ' + bound.headers['set-auth-token'] }
+      expect((await runtime.runPromise(loadSseAccountState(adminId)))?.enrollmentRequired).toBe(
+        false,
+      )
+      const nextLogin = await post('sign-in/username', admin, {
+        cookie: 'better-auth.trust_device=old',
+      })
+      expect(nextLogin.json()).toMatchObject({ twoFactorRedirect: true })
+      expect(
+        (await post('two-factor/disable', { password: admin.password }, current)).statusCode,
+      ).toBe(403)
+      const input = { id: '0195b4e2-0000-7000-8000-000000009999', roleIds: [] }
+      const denied = await rpc('users/assignRoles', current, input)
+      expect(denied.json().json.data.stepUp).toMatchObject({ method: 'totp', reusable: true })
+      const { challenge } = denied.json().json.data.stepUp
+      const verify = (data: object) => rpc('auth/verifyStepUp', current, { challenge, ...data })
+      expect((await verify({ method: 'password', password: admin.password })).statusCode).toBe(403)
+      const ok = await verify({ method: 'totp', code })
+      expect(ok.statusCode).toBe(200)
+      const proof = { ...current, 'x-verluma-step-up': ok.json().json.proof }
+      // 两次均通过身份复验，随后业务层拒绝不存在的目标，不改动种子角色。
+      const send = () => rpc('users/assignRoles', proof, input)
+      expect((await send()).json().json.code).toBe('NOT_FOUND')
+      expect((await send()).json().json.code).toBe('NOT_FOUND')
+      const other = await rpc('users/remove', proof, { id: adminId })
+      expect(other.json().json.code).toBe('STEP_UP_REQUIRED')
+      const replay = await rpc('auth/verifyStepUp', current, {
+        challenge: other.json().json.data.stepUp.challenge,
+        method: 'totp',
+        code,
+      })
+      expect(replay.statusCode).toBe(403)
+    } finally {
+      await db.delete(twoFactors).where(eq(twoFactors.userId, adminId))
+      await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
+      await close()
+    }
+  })
+
+  it('通行密钥复验要求本人的有效签名、正确来源和用户验证，更新计数器但不换会话', async () => {
+    const { rpc, signIn, db, listSessions, close } = await build()
+    const credentialID = randomUUID()
+    try {
+      const headers = await signIn()
+      const before = await listSessions(adminId)
+      const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      const jwk = publicKey.export({ format: 'jwk' })
+      // COSE EC2 公钥，ES256 算法，P-256 曲线，随后是 x、y 坐标。
+      const cose = Buffer.concat([
+        Buffer.from('a5010203262001215820', 'hex'),
+        Buffer.from(jwk.x!, 'base64url'),
+        Buffer.from('225820', 'hex'),
+        Buffer.from(jwk.y!, 'base64url'),
+      ])
+      await db.insert(passkeys).values({
+        credentialID,
+        publicKey: cose.toString('base64'),
+        userId: adminId,
+        counter: 0,
+        deviceType: 'singleDevice',
+        backedUp: false,
+      })
+      const denied = await rpc('users/remove', headers, { id: adminId })
+      const { challenge } = denied.json().json.data.stepUp
+      const digest = (data: string | Buffer) => createHash('sha256').update(data).digest()
+      const assertion = (flags: number, source: string) => {
+        const client = Buffer.from(
+          JSON.stringify({ type: 'webauthn.get', challenge, origin: source }),
+        )
+        const auth = Buffer.concat([digest('localhost'), Buffer.from([flags, 0, 0, 0, 1])])
+        const signature = sign('sha256', Buffer.concat([auth, digest(client)]), privateKey)
+        return rpc('auth/verifyStepUp', headers, {
+          challenge,
+          method: 'passkey',
+          id: credentialID,
+          response: {
+            clientDataJSON: client.toString('base64url'),
+            authenticatorData: auth.toString('base64url'),
+            signature: signature.toString('base64url'),
+          },
+        })
+      }
+      const count = async () =>
+        (
+          await db
+            .select({ counter: passkeys.counter })
+            .from(passkeys)
+            .where(eq(passkeys.credentialID, credentialID))
+        )[0]?.counter
+      expect((await assertion(1, origin)).statusCode).toBe(403)
+      expect((await assertion(5, 'https://other.test')).statusCode).toBe(403)
+      expect(await count()).toBe(0)
+      const valid = await assertion(5, origin)
+      expect(valid.statusCode).toBe(200)
+      expect(await count()).toBe(1)
+      expect(await listSessions(adminId)).toEqual(before)
+    } finally {
+      await db.delete(passkeys).where(eq(passkeys.credentialID, credentialID))
+      await close()
+    }
+  })
 
   it('设备绑定限制 Cookie 和 Bearer，刷新要求原设备签名且同一挑战只能兑现一次', async () => {
     const { app, sessionStore, post, resolve, resolveBearer, advanceClock, close } = await build(
@@ -405,29 +639,8 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
   })
 
   it('参数管理端拒绝写入非法登录阈值和时长，保留数据库原值', async () => {
-    const { app, runtime, db, signIn, close } = await build()
+    const { app, db, signIn, close } = await build()
     try {
-      const context = await runtime.context()
-      await app.register(rpcPlugin, {
-        auth: Context.get(context, AuthService),
-        effectRuntime: runtime,
-        env: parseEnv({
-          NODE_ENV: 'test',
-          ADMIN_ORIGIN: origin,
-          APP_PUBLIC_URL: origin,
-          BETTER_AUTH_URL: origin,
-          BETTER_AUTH_SECRET: testSecret,
-          DATABASE_URL: 'postgres://localhost/test',
-          REDIS_URL: testRedisUrl ?? 'redis://localhost',
-          S3_ENDPOINT: origin,
-          S3_BUCKET: 'test',
-          S3_ACCESS_KEY_ID: 'test',
-          S3_SECRET_ACCESS_KEY: 'test',
-          OTEL_EXPORTER_OTLP_ENDPOINT: origin,
-        }),
-        maxBodySize: 65536,
-        routers: { admin: { params: paramsRouter }, client: {}, public: {} },
-      })
       const headers = await signIn()
       await Promise.all(
         ['sys.login_max_failures', 'sys.login_lock_minutes'].map(async (key) => {
@@ -669,6 +882,79 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(await listSessions(adminId)).toEqual(previous)
     } finally {
       await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
+      await close()
+    }
+  })
+
+  it('两步验证初始化唯一冲突不依赖诊断文案，保留原有会话且不写入凭据', async () => {
+    const { post, signIn, db, listSessions, close } = await build()
+    try {
+      const headers = await signIn()
+      const previous = await listSessions(adminId)
+      const mapUnique = database.mapPgUniqueViolation
+      using localized = vi.spyOn(database, 'mapPgUniqueViolation').mockImplementation((error) => {
+        const mapped = mapUnique(error)
+        return mapped && Object.assign(mapped, { why: 'duplicate key' })
+      })
+      await harness.pg.exec(`
+        CREATE FUNCTION race_two_factor() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO two_factor (user_id, secret, backup_codes) VALUES (NEW.user_id, 'test', 'test');
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER race_two_factor BEFORE INSERT ON two_factor
+        FOR EACH ROW WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION race_two_factor()
+      `)
+      const response = await post('two-factor/enable', { password: admin.password }, headers)
+      expect(localized).toHaveBeenCalled()
+      expect(response.statusCode).toBe(409)
+      expect(response.headers['set-auth-token']).toBeUndefined()
+      expect(await listSessions(adminId)).toEqual(previous)
+      expect(await db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))).toEqual([])
+      expect(
+        await db
+          .select({ enabled: users.twoFactorEnabled })
+          .from(users)
+          .where(eq(users.id, adminId)),
+      ).toEqual([{ enabled: false }])
+    } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS race_two_factor ON two_factor; DROP FUNCTION IF EXISTS race_two_factor()',
+      )
+      await close()
+    }
+  })
+
+  it.each([
+    ['23505', 'other_unique'],
+    ['23503', 'two_factor_user_id_uq'],
+  ])('两步验证创建遇到非目标约束 %s 时保留 500 并隔离数据库原值', async (code, constraint) => {
+    const { post, signIn, db, listSessions, close } = await build()
+    try {
+      const headers = await signIn()
+      const previous = await listSessions(adminId)
+      await harness.pg.exec(`
+        CREATE FUNCTION reject_two_factor() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE EXCEPTION 'synthetic-auth-secret' USING ERRCODE = '${code}', CONSTRAINT = '${constraint}';
+        END $$;
+        CREATE TRIGGER reject_two_factor BEFORE INSERT ON two_factor
+        FOR EACH ROW EXECUTE FUNCTION reject_two_factor()
+      `)
+      using stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const response = await post('two-factor/enable', { password: admin.password }, headers)
+      expect(response.statusCode).toBe(500)
+      expect(response.body).toBe('')
+      expect(response.headers['set-auth-token']).toBeUndefined()
+      expect(await listSessions(adminId)).toEqual(previous)
+      expect(await db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))).toEqual([])
+      const logs = stderr.mock.calls.map((args) => format(...args)).join('\n')
+      expect(/synthetic-auth-secret|insert into|params:|query:/i.test(logs)).toBe(false)
+      expect(logs.includes(code)).toBe(true)
+    } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS reject_two_factor ON two_factor; DROP FUNCTION IF EXISTS reject_two_factor()',
+      )
       await close()
     }
   })

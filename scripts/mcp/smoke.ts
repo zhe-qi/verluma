@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdtempDisposable, readFile, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
@@ -25,7 +26,8 @@ const main = Effect.gen(function* () {
   const files = {
     'tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true } }),
     'value.ts': 'export const originalValue = 1\n',
-    'consumer.ts': "import { originalValue } from './value'\nexport const result = originalValue\n",
+    'consumer.ts':
+      "import { originalValue } from './value'\nexport const result: number = originalValue\n",
   }
   const entries = Object.entries(files)
   yield* Effect.forEach(
@@ -59,18 +61,60 @@ const main = Effect.gen(function* () {
         `缺少 MCP 工具 ${name}`,
       )
     }
-    const result: { content: Array<{ text?: string }>; isError?: boolean } = await client.callTool({
-      name: 'rename',
-      arguments: {
-        file: 'value.ts',
-        line: 0,
-        character: 13,
-        new_name: 'updatedValue',
-        dry_run: true,
-      },
+    async function call(name: string, args: Record<string, unknown>) {
+      const result: { content: Array<{ text?: string }>; isError?: boolean } =
+        await client.callTool({ name, arguments: args })
+      const text = result.content.map((item) => item.text).join('\n')
+      assert.ok(!result.isError, text)
+      return text
+    }
+    const diagnostics = (file?: string) => call('diagnostics', file ? { file } : {})
+    // 对同一份磁盘输入核对编译器和常驻连接，避免工具刷新与真实编译结果分叉。
+    const compareConsumer = async (expected?: 2322 | 2307) => {
+      const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc')
+      const result = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false'], {
+        cwd: fixture.path,
+        encoding: 'utf8',
+      })
+      assert.equal(result.status, expected ? 1 : 0, result.stderr || result.stdout)
+      const report = await diagnostics('consumer.ts')
+      if (expected) {
+        assert.match(result.stdout, new RegExp('consumer\\.ts.*error TS' + expected + ':'))
+        assert.match(report, new RegExp('consumer\\.ts:.*' + expected))
+      } else {
+        assert.match(report, /no diagnostics/)
+      }
+    }
+    await assert.rejects(diagnostics('missing.ts'))
+    await assert.rejects(diagnostics(), /尚未打开文件/)
+    await diagnostics('value.ts')
+    await compareConsumer()
+    // 只改依赖，消费方 mtime 不变。保持同一连接，覆盖同步后和汇总时的诊断刷新。
+    await writeFile(join(fixture.path, 'value.ts'), "export const originalValue = 'changed'\n")
+    await diagnostics('value.ts')
+    await compareConsumer(2322)
+    assert.match(
+      await call('diagnostics', { files: ['consumer.ts', 'value.ts'] }),
+      /consumer\.ts:2:.*2322/,
+    )
+    assert.match(await diagnostics(), /consumer\.ts:2:.*2322/)
+    await call('code_action', { file: 'consumer.ts', line: 1, character: 14 })
+    await writeFile(join(fixture.path, 'value.ts'), files['value.ts'])
+    assert.match(await diagnostics(), /no diagnostics/)
+    await compareConsumer()
+    await unlink(join(fixture.path, 'value.ts'))
+    assert.match(await diagnostics(), /consumer\.ts:1:.*2307/)
+    await compareConsumer(2307)
+    await writeFile(join(fixture.path, 'value.ts'), files['value.ts'])
+    await diagnostics('value.ts')
+    await compareConsumer()
+    const preview = await call('rename', {
+      file: 'value.ts',
+      line: 0,
+      character: 13,
+      new_name: 'updatedValue',
+      dry_run: true,
     })
-    const preview = result.content.map((item) => item.text).join('\n')
-    assert.ok(!result.isError, preview)
     assert.match(preview, /\[preview\]/)
     assert.match(preview, /value\.ts/)
     assert.match(preview, /consumer\.ts/)
@@ -88,7 +132,7 @@ const main = Effect.gen(function* () {
       }),
     { concurrency: 3, discard: true },
   )
-  console.log('✓ MCP 工具清单与跨文件重命名预览通过，原文件内容一致。')
+  console.log('✓ MCP 工具清单、跨文件诊断与 tsc 对照、重命名预览通过，原文件内容一致。')
 })
 
 await runScript(Effect.scoped(main))

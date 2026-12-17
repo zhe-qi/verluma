@@ -11,8 +11,8 @@ import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { useAiListSearch } from '@/config/ai.gen'
-import { useDetailDrawer } from '@/hooks/use-detail-drawer'
-import { useKeywordPagination, useRouteKeywordPagination } from '@/hooks/use-list-pagination'
+import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { FileDiff } from 'lucide-react'
-import { createContext, startTransition, useContext, useState, ViewTransition } from 'react'
+import { createContext, startTransition, useContext, ViewTransition } from 'react'
 
 import {
   LOGIN_LOG_EVENTS,
@@ -105,12 +105,13 @@ function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
 }
 
 export function AuditLogsPage() {
-  const [activeTab, setActiveTab] = useState<AuditTab>('operations')
+  const { filters, changeAuditTab } = useRouteKeywordPagination()
+  const activeTab = filters.tab ?? 'operations'
 
   return activeTab === 'login' ? (
-    <LoginLogsTab activeTab={activeTab} onTabChange={setActiveTab} />
+    <LoginLogsTab activeTab={activeTab} onTabChange={changeAuditTab} />
   ) : (
-    <OperationLogsTab activeTab={activeTab} onTabChange={setActiveTab} />
+    <OperationLogsTab activeTab={activeTab} onTabChange={changeAuditTab} />
   )
 }
 
@@ -151,9 +152,6 @@ function AuditDiffCell({ row }: AdminCellContext<AuditLogSummary, unknown>) {
 function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/audit-logs', (keyword) => changeKeyword(keyword ?? ''), { keyword })
-  const logDrawer = useDetailDrawer<AuditLogSummary>()
-  const selectedLog = logDrawer.selected
-  const sharedLogId = logDrawer.open ? selectedLog?.id : undefined
   const listQuery = useQuery({
     ...orpc.auditLogs.list.queryOptions({
       input: {
@@ -165,6 +163,10 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     placeholderData: keepPreviousData,
   })
 
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const logDrawer = useLinkedDetailDrawer(items)
+  const selectedLog = items.find((item) => item.id === logDrawer.id)
+  const sharedLogId = logDrawer.drawerProps.open ? selectedLog?.id : undefined
   const columns: AdminColumnDef<AuditLogSummary>[] = [
     {
       accessorKey: 'createdAt',
@@ -202,7 +204,6 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
     },
   ]
 
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
   const { table, display } = useListTable('audit-operations', {
     data: items,
     columns,
@@ -212,6 +213,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   return (
     <>
       <ListPageShell
+        onClearSearch={keyword ? () => changeKeyword('') : undefined}
         tableDisplay={display}
         filters={
           <>
@@ -232,29 +234,33 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         )}
       >
         <AuditDrawerContext value={{ sharedLogId, show: logDrawer.show }}>
-          <DataTable table={table} />
+          <DataTable table={table} getRowProps={logDrawer.getRowProps} />
         </AuditDrawerContext>
       </ListPageShell>
 
       <AuditLogDetailDrawer
-        logId={selectedLog?.id}
-        open={logDrawer.open}
-        onOpenChange={(open) => startTransition(() => logDrawer.onOpenChange(open))}
-        onOpenChangeComplete={logDrawer.onOpenChangeComplete}
+        logId={logDrawer.id}
+        {...logDrawer.drawerProps}
         trace={
           selectedLog && (
             <>
               {m.audit_logs_trace_id_label()}
               {sharedLogId ? (
+                // 切换记录时卸载旧转场，让原列表行重新使用对应名称。
                 <ViewTransition
+                  key={sharedLogId}
                   name={`audit-log-${sharedLogId}`}
                   default="none"
                   share="audit-log-trace"
                 >
-                  <code className="inline-block tabular-nums">{selectedLog.traceId}</code>
+                  <code className="inline-block max-w-full wrap-anywhere tabular-nums">
+                    {selectedLog.traceId}
+                  </code>
                 </ViewTransition>
               ) : (
-                <code className="inline-block tabular-nums">{selectedLog.traceId}</code>
+                <code className="inline-block max-w-full wrap-anywhere tabular-nums">
+                  {selectedLog.traceId}
+                </code>
               )}
             </>
           )
@@ -266,9 +272,9 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
 }
 
 function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
-  const { listPagination, keyword, changeKeyword } = useKeywordPagination()
-  const [eventType, setEventType] = useState<LoginLogEvent | undefined>(undefined)
-  const [status, setStatus] = useState<LoginLogStatus | undefined>(undefined)
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
+  const { eventType, loginStatus: status } = filters
 
   const listQuery = useQuery({
     ...orpc.auditLogs.listLoginLogs.queryOptions({
@@ -385,6 +391,12 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
 
   return (
     <ListPageShell
+      onClearSearch={
+        keyword || eventType || status
+          ? () =>
+              changeFilters({ keyword: undefined, eventType: undefined, loginStatus: undefined })
+          : undefined
+      }
       tableDisplay={display}
       filters={
         <>
@@ -397,8 +409,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
           <ListFilterSelect<LoginLogEvent>
             value={eventType}
             onValueChange={(value) => {
-              setEventType(value)
-              listPagination.resetPage()
+              changeFilters({ eventType: value })
             }}
             options={getLoginEventOptions()}
             allLabel={m.audit_logs_login_all_events()}
@@ -406,8 +417,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
           <ListFilterSelect<LoginLogStatus>
             value={status}
             onValueChange={(value) => {
-              setStatus(value)
-              listPagination.resetPage()
+              changeFilters({ loginStatus: value })
             }}
             options={getLoginStatusOptions()}
             allLabel={m.audit_logs_login_all_results()}

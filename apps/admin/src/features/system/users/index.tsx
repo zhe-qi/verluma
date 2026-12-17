@@ -1,5 +1,6 @@
 import { Can, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
+import { EditorDialog } from '@/components/editor-dialog'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { PasswordInput } from '@/components/password-input'
 import { RowActionList } from '@/components/row-actions'
@@ -22,6 +23,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { CodeBlockCopyButton } from '@/components/ui/code-block'
 import { Combobox } from '@/components/ui/combobox'
 import {
   Dialog,
@@ -47,11 +49,13 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
 import { formatDateTime } from '@/lib/format-date'
+import { usersPageInput } from '@/lib/list-search'
 import { orpc, orpcClient } from '@/lib/orpc'
 import {
   displayUserDepartment,
@@ -89,6 +93,7 @@ import { z } from 'zod'
 
 import {
   CreateUserInputSchema,
+  EmailSchema,
   RecordStatusSchema,
   type AdminUser,
   type RecordStatus,
@@ -109,11 +114,13 @@ import { UserSessionsDrawer } from './user-sessions-drawer'
 const NONE_DEPT_VALUE = '__none__'
 
 const ROLES_PAGE_SIZE = 10
+// 批量启停、删除的契约都限制为 100 人，不拆分写请求。
+const BATCH_LIMIT = 100
 
 const userFormSchema = CreateUserInputSchema.pick({ name: true })
   .extend({
     mode: z.enum(['create', 'edit']),
-    email: z.union([z.literal(''), z.email()]),
+    email: z.union([z.literal(''), EmailSchema]),
     username: LocalizedUsernameSchema,
     password: z.string(),
     mustChangePassword: z.boolean(),
@@ -133,7 +140,18 @@ const userFormSchema = CreateUserInputSchema.pick({ name: true })
     }
   })
 
-type UserFormValues = z.infer<typeof userFormSchema>
+function createUserFormDefaults(): z.input<typeof userFormSchema> {
+  return {
+    mode: 'create',
+    name: '',
+    email: '',
+    username: '',
+    password: '',
+    mustChangePassword: true,
+    departmentId: NONE_DEPT_VALUE,
+    status: 'active',
+  }
+}
 
 type BatchConfirmKind = 'disable' | 'remove'
 
@@ -159,25 +177,24 @@ function UsersList({ userId }: { readonly userId: string }) {
   const canWrite = evaluateUserPermission(currentUser, 'user:write')
   const [savedViews, setSavedViews] = useState(() => readSavedUsersViews(userId))
   const defaultView = savedViews.views.find((view) => view.name === savedViews.defaultName)
-  const [activeViewName, setActiveViewName] = useState(defaultView?.name)
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination(defaultView)
+  const initialView = filters.view === 'all' ? undefined : defaultView
+  const [activeViewName, setActiveViewName] = useState(initialView?.name)
   const [viewDisplay, setViewDisplay] = useState<DisplayPreferences | undefined>(
-    defaultView?.display,
-  )
-  const { listPagination, keyword, changeKeyword, initialStatus } = useRouteKeywordPagination(
-    defaultView?.status,
+    initialView?.display,
   )
   const searchInput = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [exportSelection, setExportSelection] = useState<UsersExportSelection | null>(null)
-  const [status, setStatus] = useState<RecordStatus | undefined>(initialStatus)
-  const [departmentId, setDepartmentId] = useState(
-    departmentsInstalled ? defaultView?.departmentId : undefined,
-  )
+  const { status } = filters
+  const departmentId = departmentsInstalled ? filters.departmentId : undefined
   useAiListSearch(
     '/system/users',
-    (keyword, status) => {
-      changeKeyword(keyword ?? '')
-      setStatus(status)
+    (nextKeyword, nextStatus) => {
+      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
+        changeFilters({ keyword: nextKeyword, status: nextStatus })
+      }
     },
     { keyword, status, departmentId },
   )
@@ -185,7 +202,7 @@ function UsersList({ userId }: { readonly userId: string }) {
   const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
   const [departmentFilterLoaded, setDepartmentFilterLoaded] = useState(false)
   const [departmentFilterFallback, setDepartmentFilterFallback] = useState(
-    defaultView?.departmentLabel ?? '',
+    departmentId === defaultView?.departmentId ? (defaultView?.departmentLabel ?? '') : '',
   )
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
@@ -203,16 +220,19 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [deletingUser, setDeletingUser] = useState<AdminUser | null>(null)
   const sessionsDrawer = useDetailDrawer<AdminUser>()
 
+  const sortBy = filters.sortBy ?? 'createdAt'
+  const sortOrder = filters.sortBy ? (filters.sortOrder ?? 'desc') : 'desc'
+  function changeSort(id: string) {
+    if (id !== 'name' && id !== 'createdAt') {
+      return
+    }
+    const order =
+      id === sortBy ? (sortOrder === 'asc' ? 'desc' : 'asc') : id === 'name' ? 'asc' : 'desc'
+    changeFilters({ sortBy: id, sortOrder: order })
+  }
+
   const listQuery = useQuery({
-    ...orpc.users.list.queryOptions({
-      input: {
-        page: listPagination.page,
-        pageSize: listPagination.pageSize,
-        ...(keyword ? { keyword } : {}),
-        ...(status ? { status } : {}),
-        ...(departmentId ? { departmentId } : {}),
-      },
-    }),
+    ...orpc.users.list.queryOptions({ input: usersPageInput(filters, departmentsInstalled) }),
     placeholderData: keepPreviousData,
   })
   const filterDepartmentsQuery = useDepartmentOptions(
@@ -257,40 +277,34 @@ function UsersList({ userId }: { readonly userId: string }) {
   const allSelected =
     selectableIds.length > 0 && selectableIds.every((id) => selectedIds.includes(id))
 
+  const pageCount = selectableIds.filter((id) => selectedIds.includes(id)).length
+  const otherCount = selectedIds.length - pageCount
+  const [matchedIds, setMatchedIds] = useState<readonly string[]>([])
+  const [selecting, setSelecting] = useState(false)
+  const selectionRequest = useRef<AbortController | null>(null)
   useEffect(() => {
     setSelectedIds([])
-  }, [listPagination.page, listPagination.pageSize, keyword, status, departmentId])
+    setBatchConfirm(null)
+    setMatchedIds([])
+    setSelecting(false)
+    return () => selectionRequest.current?.abort()
+  }, [keyword, status, departmentId, canWrite])
 
   const form = useForm({
-    onSubmit: ({ value }) => saveMutation.mutate(value),
+    onSubmit: async ({ value }) => {
+      // TanStack Form 提交的是校验前的原值，写入时取契约规范化后的邮箱。
+      await saveMutation.mutateAsync(userFormSchema.parse(value))
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: userFormSchema },
-    defaultValues: {
-      mode: 'create',
-      name: '',
-      email: '',
-      username: '',
-      password: '',
-      mustChangePassword: true,
-      departmentId: NONE_DEPT_VALUE,
-      status: 'active',
-    } as z.input<typeof userFormSchema>,
+    defaultValues: createUserFormDefaults(),
   })
 
   function openCreateDialog() {
     setEditingUser(null)
     setDepartmentSearch('')
     setDepartmentFallback('')
-    form.reset({
-      mode: 'create',
-      name: '',
-      email: '',
-      username: '',
-      password: '',
-      mustChangePassword: true,
-      departmentId: NONE_DEPT_VALUE,
-      status: 'active',
-    })
+    form.reset(createUserFormDefaults())
     setDialogOpen(true)
   }
 
@@ -322,7 +336,7 @@ function UsersList({ userId }: { readonly userId: string }) {
   }
 
   const saveMutation = useMutation({
-    mutationFn: (values: UserFormValues) => {
+    mutationFn: (values: z.output<typeof userFormSchema>) => {
       const departmentId =
         values.departmentId && values.departmentId !== NONE_DEPT_VALUE ? values.departmentId : null
       if (editingUser) {
@@ -348,13 +362,14 @@ function UsersList({ userId }: { readonly userId: string }) {
     },
     onSuccess: (_data, values) => {
       toast.success(editingUser ? m.users_updated() : m.users_created())
-      setDialogOpen(false)
+      if (editingUser) {
+        flashRow(editingUser.id)
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
       if (editingUser && values.status === 'disabled') {
         void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
       }
     },
-    onError: (err) => applyServerError(err, form),
   })
 
   const assignRolesMutation = useMutation({
@@ -432,12 +447,55 @@ function UsersList({ userId }: { readonly userId: string }) {
     setSelectedRoleIds((prev) => updateSelectedIds(prev, visibleIds, checked))
   }
 
-  function toggleUser(userId: string, checked: boolean) {
-    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
+  const batchPending = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
+  const total = listQuery.data?.pagination.total ?? 0
+  function toggleUsers(ids: string[], checked: boolean) {
+    const next = updateSelectedIds(selectedIds, ids, checked)
+    if (next.length > BATCH_LIMIT) {
+      toast.error(m.users_batch_select_limit())
+      return
+    }
+    setSelectedIds(next)
   }
 
-  function toggleAll(checked: boolean) {
-    setSelectedIds((prev) => updateSelectedIds(prev, selectableIds, checked))
+  async function selectMatches() {
+    const controller = new AbortController()
+    selectionRequest.current = controller
+    setSelecting(true)
+    try {
+      const result = await orpcClient.users.list(
+        {
+          ...usersPageInput(filters, departmentsInstalled),
+          page: 1,
+          pageSize: BATCH_LIMIT,
+        },
+        { signal: controller.signal },
+      )
+      if (controller.signal.aborted) {
+        return
+      }
+      if (
+        result.pagination.total !== result.items.length ||
+        result.items.length !== total ||
+        selectedIds.some((id) => !result.items.some((user) => user.id === id))
+      ) {
+        toast.error(m.users_batch_list_changed())
+        return
+      }
+      const ids = result.items
+        .filter((user) => user.id !== userId && !user.isSuperAdmin)
+        .map((user) => user.id)
+      setMatchedIds(ids)
+      setSelectedIds(ids)
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        applyServerError(error)
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setSelecting(false)
+      }
+    }
   }
 
   const columns: AdminColumnDef<AdminUser>[] = [
@@ -449,7 +507,9 @@ function UsersList({ userId }: { readonly userId: string }) {
               <Checkbox
                 aria-label={m.users_select_all()}
                 checked={allSelected}
-                onCheckedChange={(value) => toggleAll(Boolean(value))}
+                indeterminate={pageCount > 0 && !allSelected}
+                disabled={batchPending || listQuery.isPlaceholderData || selectableIds.length === 0}
+                onCheckedChange={(value) => toggleUsers(selectableIds, Boolean(value))}
               />
             ),
             meta: { className: 'w-10 text-center' },
@@ -459,8 +519,8 @@ function UsersList({ userId }: { readonly userId: string }) {
                 <Checkbox
                   aria-label={m.users_select_one({ name: displayUserName(row.original) })}
                   checked={selectedIds.includes(row.original.id)}
-                  disabled={!selectable}
-                  onCheckedChange={(value) => toggleUser(row.original.id, Boolean(value))}
+                  disabled={!selectable || batchPending || listQuery.isPlaceholderData}
+                  onCheckedChange={(value) => toggleUsers([row.original.id], Boolean(value))}
                 />
               )
             },
@@ -474,7 +534,9 @@ function UsersList({ userId }: { readonly userId: string }) {
       cell: ({ row }) => (
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-1.5 font-medium">
-            <span>{displayUserName(row.original)}</span>
+            <span className="max-w-56 truncate" title={displayUserName(row.original)}>
+              {displayUserName(row.original)}
+            </span>
             {row.original.isSuperAdmin && (
               <Badge variant="secondary">{m.users_badge_super_admin()}</Badge>
             )}
@@ -485,13 +547,25 @@ function UsersList({ userId }: { readonly userId: string }) {
               <Badge variant="outline">{m.users_badge_must_change()}</Badge>
             )}
           </div>
-          <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 font-mono text-xs">
-            <span>
+          <div className="text-muted-foreground flex max-w-44 items-center gap-x-1.5 font-mono text-xs sm:max-w-80">
+            <span className="max-w-24 shrink-0 truncate sm:max-w-36" title={row.original.username}>
               {row.original.username
                 ? m.users_account({ username: row.original.username })
                 : m.users_no_username()}
             </span>
-            <span>{row.original.email}</span>
+            {row.original.username && (
+              <CodeBlockCopyButton
+                key={row.original.username}
+                value={row.original.username}
+                aria-label={m.list_copy_field({ field: m.users_field_username() })}
+                className="text-muted-foreground -my-1 -ms-1 group-hover/data-table-row:opacity-100 focus-visible:opacity-100 data-copied:opacity-100 [@media(hover:hover)]:opacity-0"
+              />
+            )}
+            {row.original.email && (
+              <span className="border-border truncate border-s ps-1.5" title={row.original.email}>
+                {row.original.email}
+              </span>
+            )}
           </div>
         </div>
       ),
@@ -609,6 +683,7 @@ function UsersList({ userId }: { readonly userId: string }) {
     },
   ]
 
+  const { flashRow, highlight } = useRowHighlight()
   const { table, display } = useListTable(
     'users',
     { data: items, columns },
@@ -628,9 +703,11 @@ function UsersList({ userId }: { readonly userId: string }) {
   function applyView(view: SavedUsersView | undefined) {
     setActiveViewName(view?.name)
     setViewDisplay(view?.display)
-    changeKeyword('')
-    setStatus(view?.status)
-    setDepartmentId(departmentsInstalled ? view?.departmentId : undefined)
+    changeFilters({
+      keyword: undefined,
+      status: view?.status,
+      departmentId: departmentsInstalled ? view?.departmentId : undefined,
+    })
     setDepartmentFilterFallback(view?.departmentLabel ?? '')
     setDepartmentFilterSearch('')
     setSelectedIds([])
@@ -645,6 +722,7 @@ function UsersList({ userId }: { readonly userId: string }) {
         departmentItems.find((department) => department.id === departmentId)?.name ??
         departmentFilterFallback,
       display: {
+        columnWidths: display.columnWidths,
         densityOverride: display.density,
         pinActionsOverride: display.pinActions,
         hiddenColumns: display.columns.flatMap((column) => (column.visible ? [] : [column.id])),
@@ -656,6 +734,27 @@ function UsersList({ userId }: { readonly userId: string }) {
   }
 
   function removeView(name: string) {
+    const removed = savedViews.views.find((view) => view.name === name)
+    if (!removed) {
+      return
+    }
+    toast.success(m.users_removed_view({ name }), {
+      action: {
+        label: m.list_undo(),
+        onClick: () => {
+          const current = readSavedUsersViews(userId)
+          if (current.views.some((view) => view.name === name)) {
+            toast.error(m.users_saved_views_duplicate())
+            return
+          }
+          commitViews({
+            views: [...current.views, removed],
+            defaultName:
+              current.defaultName ?? (savedViews.defaultName === name ? name : undefined),
+          })
+        },
+      },
+    })
     commitViews({
       views: savedViews.views.filter((view) => view.name !== name),
       defaultName: savedViews.defaultName === name ? undefined : savedViews.defaultName,
@@ -707,6 +806,25 @@ function UsersList({ userId }: { readonly userId: string }) {
         closeExport={() => setExportSelection(null)}
       />
       <ListPageShell
+        onClearSearch={
+          keyword || status || departmentId
+            ? () => {
+                changeFilters({ keyword: undefined, status: undefined, departmentId: undefined })
+                setDepartmentFilterSearch('')
+                setDepartmentFilterFallback('')
+                setActiveViewName(undefined)
+              }
+            : undefined
+        }
+        emptyTitle={m.users_empty_heading()}
+        emptyAction={
+          <Can permission="user:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.users_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         savedViews={
           <SavedViewsControl
@@ -731,8 +849,7 @@ function UsersList({ userId }: { readonly userId: string }) {
             <ListFilterSelect<RecordStatus>
               value={status}
               onValueChange={(value) => {
-                setStatus(value)
-                listPagination.resetPage()
+                changeFilters({ status: value })
               }}
               options={statusOptions}
               allLabel={m.users_all_status()}
@@ -760,12 +877,11 @@ function UsersList({ userId }: { readonly userId: string }) {
               <ListFilterSelect
                 value={departmentId}
                 onValueChange={(value) => {
-                  setDepartmentId(value)
+                  changeFilters({ departmentId: value })
                   setDepartmentFilterSearch('')
                   setDepartmentFilterFallback(
                     value ? (departmentItems.find((dept) => dept.id === value)?.name ?? '') : '',
                   )
-                  listPagination.resetPage()
                 }}
                 options={departmentOptions}
                 allLabel={m.users_all_departments()}
@@ -797,20 +913,18 @@ function UsersList({ userId }: { readonly userId: string }) {
                       m.users_selected(),
                   }),
                   onRemove: () => {
-                    setDepartmentId(undefined)
+                    changeFilters({ departmentId: undefined })
                     setDepartmentFilterFallback('')
                     setDepartmentFilterSearch('')
-                    listPagination.resetPage()
                   },
                 },
               ]
             : []
         }
         onResetFilters={() => {
-          setDepartmentId(undefined)
+          changeFilters({ departmentId: undefined })
           setDepartmentFilterFallback('')
           setDepartmentFilterSearch('')
-          listPagination.resetPage()
         }}
         {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
@@ -820,22 +934,53 @@ function UsersList({ userId }: { readonly userId: string }) {
           listPagination.handlePageSizeChange,
         )}
         selectionActions={
-          canWrite && selectedIds.length >= 2 ? (
+          canWrite && selectedIds.length > 0 ? (
             <Can permission="user:write">
-              <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">
+              <div className="bg-card flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs shadow-[0_-6px_16px_-12px_var(--border)] sm:px-4">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span
+                    role="status"
+                    className="bg-primary text-primary-foreground rounded-md px-2 py-1 font-medium tabular-nums"
+                  >
                     {m.users_selected_count({ count: selectedIds.length })}
                   </span>
-                  <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
+                  {otherCount > 0 && (
+                    <span className="text-muted-foreground">
+                      {m.users_batch_elsewhere({ count: otherCount })}
+                    </span>
+                  )}
+                  {allSelected &&
+                    total > items.length &&
+                    (total > BATCH_LIMIT ? (
+                      <span className="text-muted-foreground">{m.users_batch_select_limit()}</span>
+                    ) : (
+                      selectedIds.length < total &&
+                      (matchedIds.length === 0 ||
+                        matchedIds.some((id) => !selectedIds.includes(id))) && (
+                        <Button
+                          size="xs"
+                          variant="link"
+                          disabled={batchPending || listQuery.isFetching}
+                          onClick={() => void selectMatches()}
+                        >
+                          {m.users_batch_select_matches()}
+                        </Button>
+                      )
+                    ))}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={batchPending}
+                    onClick={() => setSelectedIds([])}
+                  >
                     {m.users_clear_selection()}
                   </Button>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={batchStatusMutation.isPending}
+                    disabled={batchPending}
                     onClick={() =>
                       batchStatusMutation.mutate({ ids: selectedIds, status: 'active' })
                     }
@@ -846,7 +991,7 @@ function UsersList({ userId }: { readonly userId: string }) {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={batchStatusMutation.isPending}
+                    disabled={batchPending}
                     onClick={() => setBatchConfirm('disable')}
                   >
                     <PowerOff className="size-3.5" />
@@ -854,8 +999,8 @@ function UsersList({ userId }: { readonly userId: string }) {
                   </Button>
                   <Button
                     size="sm"
-                    variant="destructive"
-                    disabled={batchRemoveMutation.isPending}
+                    variant="outline"
+                    disabled={batchPending}
                     onClick={() => setBatchConfirm('remove')}
                   >
                     <Trash2 className="size-3.5" />
@@ -869,193 +1014,192 @@ function UsersList({ userId }: { readonly userId: string }) {
       >
         {/* 表格实例保持同一引用，通过上下文让状态单元格跟随字典刷新。 */}
         <UserStatusLabels value={statusLabels}>
-          <DataTable table={table} />
+          <DataTable
+            table={table}
+            sort={{
+              id: sortBy,
+              order: sortOrder,
+              onChange: changeSort,
+              columns: ['name', 'createdAt'],
+            }}
+            getRowProps={({ original }) => ({
+              'data-state': selectedIds.includes(original.id) ? 'selected' : undefined,
+              className: highlight(original.id),
+            })}
+          />
         </UserStatusLabels>
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{editingUser ? m.users_edit_title() : m.users_create_title()}</DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void form.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            <FormField
-              form={form}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_field_name()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.users_name_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="username"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_field_username()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.users_username_placeholder()}
-                      autoComplete="off"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="email"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_field_email()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder="user@verluma.dev"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            {!editingUser ? (
-              <>
-                <FormField
-                  form={form}
-                  name="password"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{m.users_field_initial_password()}</FormLabel>
-                      <FormControl>
-                        <PasswordInput
-                          placeholder={m.users_password_placeholder()}
-                          autoComplete="new-password"
-                          value={field.state.value}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          onBlur={field.handleBlur}
-                        />
-                      </FormControl>
-                      <PasswordActions
-                        value={field.state.value}
-                        onGenerate={field.handleChange}
-                        disabled={saveMutation.isPending}
-                      />
-                      <FormMessage />
-                    </FormItem>
-                  )}
+      <EditorDialog
+        open={dialogOpen}
+        form={form}
+        title={editingUser ? m.users_edit_title() : m.users_create_title()}
+        saveLabel={m.users_save()}
+        className="sm:max-w-md"
+        onClose={() => setDialogOpen(false)}
+        onCreateAnother={editingUser ? undefined : openCreateDialog}
+      >
+        <FormField
+          form={form}
+          name="name"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.users_field_name()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.users_name_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
                 />
-                <FormField
-                  form={form}
-                  name="mustChangePassword"
-                  render={({ field }) => (
-                    <FormItem>
-                      <label className="flex cursor-pointer items-center gap-2 text-sm">
-                        <Checkbox
-                          checked={field.state.value}
-                          onCheckedChange={(value) => field.handleChange(Boolean(value))}
-                        />
-                        {m.users_force_change_password()}
-                      </label>
-                      <FormMessage />
-                    </FormItem>
-                  )}
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={form}
+          name="username"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.users_field_username()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.users_username_placeholder()}
+                  autoComplete="off"
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
                 />
-              </>
-            ) : null}
-            {departmentsInstalled && (
-              <FormField
-                form={form}
-                name="departmentId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.users_department_label()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        value={field.state.value ?? NONE_DEPT_VALUE}
-                        onValueChange={(next) => {
-                          field.handleChange(next)
-                          setDepartmentSearch('')
-                          setDepartmentFallback(
-                            next === NONE_DEPT_VALUE
-                              ? ''
-                              : (formDepartmentOptions.find((option) => option.value === next)
-                                  ?.label ?? ''),
-                          )
-                        }}
-                        options={[
-                          { value: NONE_DEPT_VALUE, label: m.users_no_department() },
-                          ...formDepartmentOptions,
-                        ]}
-                        searchable
-                        onSearchChange={setDepartmentSearch}
-                        loading={formDepartmentsQuery.isFetching}
-                        fallbackLabel={
-                          field.state.value !== NONE_DEPT_VALUE
-                            ? departmentFallback || undefined
-                            : undefined
-                        }
-                        placeholder={m.users_search_own_department()}
-                        emptyMessage={m.users_no_matching_department()}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={form}
+          name="email"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.users_field_email()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder="user@verluma.dev"
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        {!editingUser ? (
+          <>
+            <FormField
+              form={form}
+              name="password"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{m.users_field_initial_password()}</FormLabel>
+                  <FormControl>
+                    <PasswordInput
+                      placeholder={m.users_password_placeholder()}
+                      autoComplete="new-password"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      onBlur={field.handleBlur}
+                    />
+                  </FormControl>
+                  <PasswordActions
+                    value={field.state.value}
+                    onGenerate={field.handleChange}
+                    disabled={saveMutation.isPending}
+                  />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              form={form}
+              name="mustChangePassword"
+              render={({ field }) => (
+                <FormItem>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={field.state.value}
+                      onCheckedChange={(value) => field.handleChange(Boolean(value))}
+                    />
+                    {m.users_force_change_password()}
+                  </label>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </>
+        ) : null}
+        {departmentsInstalled && (
+          <FormField
+            form={form}
+            name="departmentId"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.users_department_label()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    value={field.state.value ?? NONE_DEPT_VALUE}
+                    onValueChange={(next) => {
+                      field.handleChange(next)
+                      setDepartmentSearch('')
+                      setDepartmentFallback(
+                        next === NONE_DEPT_VALUE
+                          ? ''
+                          : (formDepartmentOptions.find((option) => option.value === next)?.label ??
+                              ''),
+                      )
+                    }}
+                    options={[
+                      { value: NONE_DEPT_VALUE, label: m.users_no_department() },
+                      ...formDepartmentOptions,
+                    ]}
+                    searchable
+                    onSearchChange={setDepartmentSearch}
+                    loading={formDepartmentsQuery.isFetching}
+                    fallbackLabel={
+                      field.state.value !== NONE_DEPT_VALUE
+                        ? departmentFallback || undefined
+                        : undefined
+                    }
+                    placeholder={m.users_search_own_department()}
+                    emptyMessage={m.users_no_matching_department()}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
             )}
-            <FormField
-              form={form}
-              name="status"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_field_status()}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      value={field.state.value}
-                      onValueChange={field.handleChange}
-                      options={statusOptions}
-                      disabled={editingUser?.id === currentUser?.id}
-                      className="w-full"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                {m.users_cancel()}
-              </Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {m.users_save()}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          />
+        )}
+        <FormField
+          form={form}
+          name="status"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.users_field_status()}</FormLabel>
+              <FormControl>
+                <Combobox
+                  value={field.state.value}
+                  onValueChange={field.handleChange}
+                  options={statusOptions}
+                  disabled={editingUser?.id === currentUser?.id}
+                  className="w-full"
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+      </EditorDialog>
 
       <Dialog
         open={Boolean(assigningUser)}
@@ -1267,7 +1411,9 @@ function UsersList({ userId }: { readonly userId: string }) {
                 batchStatusMutation.mutate({ ids: selectedIds, status: 'disabled' })
               }}
             >
-              {m.users_confirm()}
+              {batchConfirm === 'remove'
+                ? m.users_batch_confirm_delete({ count: selectedIds.length })
+                : m.users_batch_confirm_disable({ count: selectedIds.length })}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

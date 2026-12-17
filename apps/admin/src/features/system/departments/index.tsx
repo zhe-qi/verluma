@@ -2,26 +2,21 @@ import { Can, evaluateUserPermission } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
+import { EditorDialog } from '@/components/editor-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { getListQueryState, ListPageShell } from '@/components/shells/list-page-shell'
 import { RecordStatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
-import { useInitialListSearch } from '@/hooks/use-list-pagination'
+import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -29,6 +24,7 @@ import { displayDepartmentName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef, type AdminRow } from '@/lib/table'
+import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
@@ -122,12 +118,12 @@ export function DepartmentsPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadUsers = evaluateUserPermission(currentUser, 'user:read')
-  const initialSearch = useInitialListSearch()
-  const [keyword, setKeyword] = useState(initialSearch.keyword ?? '')
+  const { keyword, changeKeyword: setKeyword } = useRouteKeywordPagination()
   const searchKeyword = keyword.trim()
   const isSearching = searchKeyword.length > 0
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [searchExpanded, setSearchExpanded] = useState<ExpandedState>(true)
+  const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDept, setEditingDept] = useState<Department | null>(null)
   const [deletingDept, setDeletingDept] = useState<Department | null>(null)
@@ -225,7 +221,9 @@ export function DepartmentsPage() {
   })
 
   const form = useForm({
-    onSubmit: ({ value }) => saveMutation.mutate(value),
+    onSubmit: async ({ value }) => {
+      await saveMutation.mutateAsync(value)
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: deptFormSchema },
     defaultValues: {
@@ -239,19 +237,23 @@ export function DepartmentsPage() {
   })
 
   function openCreateDialog(parent?: Department) {
-    setEditingDept(null)
-    setLeaderFallback('')
-    setUserSearch('')
-    setParentSearch('')
     setParentFallback(
       parent
         ? m.departments_option_label({ name: displayDepartmentName(parent), code: parent.code })
         : '',
     )
+    resetDepartmentForm(parent?.id ?? ROOT_PARENT_VALUE)
+  }
+
+  function resetDepartmentForm(parentId: string) {
+    setEditingDept(null)
+    setLeaderFallback('')
+    setUserSearch('')
+    setParentSearch('')
     // keepDefaultValues：保留空模板作为默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
     form.reset(
       {
-        parentId: parent?.id ?? ROOT_PARENT_VALUE,
+        parentId,
         code: '',
         name: '',
         sortOrder: 0,
@@ -310,10 +312,11 @@ export function DepartmentsPage() {
     },
     onSuccess: () => {
       toast.success(editingDept ? m.departments_updated() : m.departments_created())
-      setDialogOpen(false)
+      if (editingDept) {
+        flashRow(editingDept.id)
+      }
       invalidateDepartmentLists()
     },
-    onError: (err) => applyServerError(err, form),
   })
 
   const removeMutation = useMutation({
@@ -494,6 +497,16 @@ export function DepartmentsPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={searchKeyword ? () => changeKeyword('') : undefined}
+        emptyTitle={m.departments_empty_heading()}
+        emptyAction={
+          <Can permission="department:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.departments_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         actions={
           <Can permission="department:write">
@@ -513,7 +526,13 @@ export function DepartmentsPage() {
         {...getListQueryState(listQuery, treeData.length)}
         isError={listError}
       >
-        <DataTable table={table} getRowProps={treeKeyboard.getRowProps} />
+        <DataTable
+          table={table}
+          getRowProps={(row) => {
+            const props = treeKeyboard.getRowProps(row)
+            return { ...props, className: cn(props.className, highlight(row.original.id)) }
+          }}
+        />
         {isSearching && searchQuery.hasNextPage && (
           <Button
             variant="outline"
@@ -525,186 +544,172 @@ export function DepartmentsPage() {
         )}
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {editingDept ? m.departments_edit_title() : m.departments_create_title()}
-            </DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void form.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            {!editingDept && (
-              <FormField
-                form={form}
-                name="parentId"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.departments_parent_label()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        value={field.state.value}
-                        onValueChange={(next) => {
-                          field.handleChange(next)
-                          setParentSearch('')
-                          setParentFallback(
-                            next === ROOT_PARENT_VALUE
-                              ? ''
-                              : (parentOptions.find((option) => option.value === next)?.label ??
-                                  ''),
-                          )
-                        }}
-                        options={parentOptions}
-                        searchable
-                        onSearchChange={setParentSearch}
-                        loading={parentDepartmentsQuery.isFetching}
-                        fallbackLabel={
-                          field.state.value !== ROOT_PARENT_VALUE
-                            ? parentFallback || undefined
-                            : undefined
-                        }
-                        placeholder={m.departments_parent_search()}
-                        emptyMessage={m.departments_no_matching()}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+      <EditorDialog
+        open={dialogOpen}
+        form={form}
+        title={editingDept ? m.departments_edit_title() : m.departments_create_title()}
+        saveLabel={m.departments_save()}
+        className="sm:max-w-md"
+        onClose={() => setDialogOpen(false)}
+        onCreateAnother={
+          editingDept ? undefined : () => resetDepartmentForm(form.state.values.parentId)
+        }
+      >
+        {!editingDept && (
+          <FormField
+            form={form}
+            name="parentId"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.departments_parent_label()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    value={field.state.value}
+                    onValueChange={(next) => {
+                      field.handleChange(next)
+                      setParentSearch('')
+                      setParentFallback(
+                        next === ROOT_PARENT_VALUE
+                          ? ''
+                          : (parentOptions.find((option) => option.value === next)?.label ?? ''),
+                      )
+                    }}
+                    options={parentOptions}
+                    searchable
+                    onSearchChange={setParentSearch}
+                    loading={parentDepartmentsQuery.isFetching}
+                    fallbackLabel={
+                      field.state.value !== ROOT_PARENT_VALUE
+                        ? parentFallback || undefined
+                        : undefined
+                    }
+                    placeholder={m.departments_parent_search()}
+                    emptyMessage={m.departments_no_matching()}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
             )}
-            <FormField
-              form={form}
-              name="code"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.departments_col_code()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.departments_code_placeholder()}
-                      disabled={Boolean(editingDept)}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.departments_col_name()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.departments_name_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <FormField
-                form={form}
-                name="sortOrder"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.departments_col_sort()}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="number"
-                        value={field.state.value}
-                        onBlur={field.handleBlur}
-                        onChange={(e) => field.handleChange(Number(e.target.value) || 0)}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                form={form}
-                name="status"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.departments_col_status()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        value={field.state.value}
-                        onValueChange={field.handleChange}
-                        options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                          value: opt.value,
-                          label: opt.label,
-                        }))}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-            <FormField
-              form={form}
-              name="leaderUserId"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.departments_col_leader()}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      value={field.state.value ?? NONE_LEADER_VALUE}
-                      onValueChange={(next) => {
-                        field.handleChange(next)
-                        setUserSearch('')
-                        setLeaderFallback(
-                          next === NONE_LEADER_VALUE
-                            ? ''
-                            : (userOptions.find((option) => option.value === next)?.label ?? ''),
-                        )
-                      }}
-                      options={[
-                        { value: NONE_LEADER_VALUE, label: m.departments_no_leader() },
-                        ...userOptions,
-                      ]}
-                      searchable
-                      onSearchChange={setUserSearch}
-                      loading={usersQuery.isFetching}
-                      fallbackLabel={leaderFallback || undefined}
-                      placeholder={
-                        canReadUsers ? m.departments_leader_search() : m.departments_no_leader()
-                      }
-                      emptyMessage={m.departments_no_matching_user()}
-                      disabled={!canReadUsers}
-                      className="w-full"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                {m.departments_cancel()}
-              </Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {m.departments_save()}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          />
+        )}
+        <FormField
+          form={form}
+          name="code"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.departments_col_code()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.departments_code_placeholder()}
+                  disabled={Boolean(editingDept)}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={form}
+          name="name"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.departments_col_name()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.departments_name_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <div className="grid grid-cols-2 gap-3">
+          <FormField
+            form={form}
+            name="sortOrder"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.departments_col_sort()}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(Number(e.target.value) || 0)}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            form={form}
+            name="status"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.departments_col_status()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    value={field.state.value}
+                    onValueChange={field.handleChange}
+                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
+                      value: opt.value,
+                      label: opt.label,
+                    }))}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </div>
+        <FormField
+          form={form}
+          name="leaderUserId"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.departments_col_leader()}</FormLabel>
+              <FormControl>
+                <Combobox
+                  value={field.state.value ?? NONE_LEADER_VALUE}
+                  onValueChange={(next) => {
+                    field.handleChange(next)
+                    setUserSearch('')
+                    setLeaderFallback(
+                      next === NONE_LEADER_VALUE
+                        ? ''
+                        : (userOptions.find((option) => option.value === next)?.label ?? ''),
+                    )
+                  }}
+                  options={[
+                    { value: NONE_LEADER_VALUE, label: m.departments_no_leader() },
+                    ...userOptions,
+                  ]}
+                  searchable
+                  onSearchChange={setUserSearch}
+                  loading={usersQuery.isFetching}
+                  fallbackLabel={leaderFallback || undefined}
+                  placeholder={
+                    canReadUsers ? m.departments_leader_search() : m.departments_no_leader()
+                  }
+                  emptyMessage={m.departments_no_matching_user()}
+                  disabled={!canReadUsers}
+                  className="w-full"
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+      </EditorDialog>
 
       <ConfirmDialog
         open={Boolean(deletingDept)}

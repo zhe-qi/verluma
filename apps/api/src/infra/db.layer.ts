@@ -8,7 +8,7 @@ import * as Reactivity from 'effect/reactivity/Reactivity'
 import type { Base } from 'effect/sql/SqlClient'
 import { isSqlError } from 'effect/sql/SqlError'
 
-import { appError, AppError } from '#shared/errors'
+import { appError, AppError, type TaggedAppErrorShape } from '#shared/errors'
 import { UuidSchema } from '@verluma/contract'
 import { TENANT_SETTING_KEY } from '@verluma/db/columns'
 import {
@@ -119,6 +119,12 @@ function extractPgError(error: unknown): PgErrorShape | undefined {
   return undefined
 }
 
+/** 第三方适配器自行处理异常时仅传递已校验的 SQLSTATE。 */
+export function pgSqlState(error: unknown): string | undefined {
+  const code = extractPgError(error)?.code
+  return typeof code === 'string' ? code : undefined
+}
+
 /**
  * 统一解包 `@effect/sql-pg`、`PGlite` 与 Drizzle 包装异常中的 PG SQLSTATE 并映射至 `ERROR_CATALOG`。
  */
@@ -127,19 +133,46 @@ export function mapPgUniqueViolation(error: unknown): AppError | undefined {
   return violation?.code === '23505' ? uniqueViolationError(violation) : undefined
 }
 
+// 只在进程内按错误实例关联标识符，避免约束判别信息进入公共错误结构或序列化结果。
+const uniqueConstraints = new WeakMap<TaggedAppErrorShape, string>()
+
+export function pgUniqueConstraint<const T extends string>(
+  error: TaggedAppErrorShape | undefined,
+  ...allowed: readonly T[]
+): T | undefined {
+  if (error?.code !== 'UNIQUE_VIOLATION') {
+    return undefined
+  }
+  const constraint = uniqueConstraints.get(error)
+  return allowed.find((name) => name === constraint)
+}
+
+function pgIdentifier(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= 63 && SAFE_PG_IDENT.test(value)
+    ? value
+    : undefined
+}
+
 function uniqueViolationError(violation: PgErrorShape): AppError {
-  const constraint = typeof violation.constraint === 'string' ? violation.constraint : 'unknown'
+  const constraint = pgIdentifier(violation.constraint)
   // 驱动的 detail 与 Drizzle 包装异常可能包含冲突值和 SQL 参数，不保留原异常。
-  return appError(
+  const error = appError(
     'UNIQUE_VIOLATION',
     { resource: '数据记录', field: '唯一标识', value: '已存在重复值' },
-    { why: `SQLSTATE=23505 operation=write constraint=${constraint}` },
+    { why: `SQLSTATE=23505 operation=write constraint=${constraint ?? 'unknown'}` },
   )
+  if (constraint !== undefined) {
+    uniqueConstraints.set(error, constraint)
+  }
+  return error
 }
 
 export function mapPgError(error: unknown): AppError {
   if (error instanceof AppError) {
     return error
+  }
+  if (isSqlError(error) && error.reason.cause instanceof AppError) {
+    return error.reason.cause
   }
   const pgErr = extractPgError(error)
   const code = typeof pgErr?.code === 'string' ? pgErr.code : undefined
@@ -148,8 +181,8 @@ export function mapPgError(error: unknown): AppError {
   }
 
   if (code === '23503') {
-    const constraint = typeof pgErr?.constraint === 'string' ? pgErr.constraint : 'unknown'
-    const table = typeof pgErr?.table === 'string' ? pgErr.table : 'unknown'
+    const constraint = pgIdentifier(pgErr?.constraint) ?? 'unknown'
+    const table = pgIdentifier(pgErr?.table) ?? 'unknown'
     return appError(
       'DEPENDENCY_IN_USE',
       {
@@ -157,7 +190,6 @@ export function mapPgError(error: unknown): AppError {
         dependent: '关联数据',
       },
       {
-        cause: error,
         why: `PostgreSQL 外键约束冲突（23503: table=${table}, constraint=${constraint}）`,
       },
     )
@@ -168,7 +200,6 @@ export function mapPgError(error: unknown): AppError {
       'OPTIMISTIC_LOCK_CONFLICT',
       { resource: '数据' },
       {
-        cause: error,
         why:
           code === '40001'
             ? 'PostgreSQL 事务序列化冲突（40001）'
@@ -179,8 +210,7 @@ export function mapPgError(error: unknown): AppError {
   }
 
   return appError('INTERNAL_SERVER_ERROR', undefined, {
-    cause: error,
-    why: error instanceof Error ? error.message : '数据库查询执行异常',
+    why: code ? `数据库查询执行异常（SQLSTATE=${code}）` : '数据库查询执行异常',
   })
 }
 

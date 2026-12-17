@@ -90,6 +90,7 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.auth.presignAvatarUpload',
   'admin.auth.updateProfile',
   'admin.auth.changePassword',
+  'admin.auth.verifyStepUp',
   'admin.auth.listSessions',
   'admin.auth.revokeSession',
   'admin.auth.revokeOtherSessions',

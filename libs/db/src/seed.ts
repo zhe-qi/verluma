@@ -2,6 +2,7 @@ import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
 import { and, eq, inArray, isNull, like, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
@@ -42,33 +43,19 @@ const SCRYPT_PARAMS = {
   N: 16384,
   r: 16,
   p: 1,
-  dkLen: 64,
   maxmem: 128 * 16384 * 16 * 2,
 } as const
+
+// 显式选择带 options 的回调重载，生成与校验共用归一化和派生参数。
+const deriveCredentialKey = promisify(
+  (password: string, salt: string, done: (error: Error | null, key: Buffer) => void) =>
+    scrypt(password.normalize('NFKC'), salt, 64, SCRYPT_PARAMS, done),
+)
 
 /** 生成与 Better Auth 兼容的 `salt:derivedKey` scrypt 密码哈希 */
 async function hashCredentialPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString('hex')
-  const derivedKey = await new Promise<Buffer>((resolveKey, rejectKey) => {
-    scrypt(
-      password.normalize('NFKC'),
-      salt,
-      SCRYPT_PARAMS.dkLen,
-      {
-        N: SCRYPT_PARAMS.N,
-        r: SCRYPT_PARAMS.r,
-        p: SCRYPT_PARAMS.p,
-        maxmem: SCRYPT_PARAMS.maxmem,
-      },
-      (err, key) => {
-        if (err) {
-          rejectKey(err)
-          return
-        }
-        resolveKey(key)
-      },
-    )
-  })
+  const derivedKey = await deriveCredentialKey(password, salt)
   return `${salt}:${derivedKey.toString('hex')}`
 }
 
@@ -82,26 +69,7 @@ async function verifyCredentialPassword(password: string, storedHash: string): P
   if (!salt || !expectedHex) {
     return false
   }
-  const derivedKey = await new Promise<Buffer>((resolveKey, rejectKey) => {
-    scrypt(
-      password.normalize('NFKC'),
-      salt,
-      SCRYPT_PARAMS.dkLen,
-      {
-        N: SCRYPT_PARAMS.N,
-        r: SCRYPT_PARAMS.r,
-        p: SCRYPT_PARAMS.p,
-        maxmem: SCRYPT_PARAMS.maxmem,
-      },
-      (err, key) => {
-        if (err) {
-          rejectKey(err)
-          return
-        }
-        resolveKey(key)
-      },
-    )
-  })
+  const derivedKey = await deriveCredentialKey(password, salt)
   const expectedBuf = Buffer.from(expectedHex, 'hex')
   return derivedKey.length === expectedBuf.length && timingSafeEqual(derivedKey, expectedBuf)
 }

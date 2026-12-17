@@ -3,33 +3,10 @@ name: effect-ts
 description: Use this skill when setting up a repository that uses the Effect Typescript library.
 ---
 
-# Step 1: Install effect
+# 使用 Verluma 已安装的 Effect
 
-Use the users preferred package manager:
+仓库已通过 pnpm catalog 和锁文件统一 Effect 版本。不要重复安装或将开发依赖改为 latest。
 
-```
-pnpm add effect@latest
-```
+写 Effect 代码前完整阅读 [当前安装版指南](../../../apps/api/node_modules/effect/AGENTS.md)。同一会话已经完整读过且安装内容未变时可直接沿用。API 以本仓安装包的源码和类型为准。
 
-If in a monorepo, install it as a dev dependency at the root, so you can access
-the source code from `node_modules/effect/src`.
-
-```
-pnpm add -D effect@latest
-```
-
-# Step 2: Update AGENTS.md / CLAUDE.md
-
-Ensure that the agent instructions contain the following:
-
-```md
-# Learning more about Effect
-
-This repository uses the Effect Typescript library.
-
-Before writing any Effect code, first read `node_modules/effect/AGENTS.md`
-**completely**, and follow the links in the file when required.
-
-If you need to learn more about particular Effect apis and concepts that the
-guide doesn't cover, search through the source code in `node_modules/effect/src`.
-```
+服务约定见 [AGENTS.md](../../../AGENTS.md)。处理事务、授权和中断时结合 [服务回归测试](../write-service-test/SKILL.md) 检查业务结果和底层副作用。

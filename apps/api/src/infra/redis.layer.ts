@@ -142,7 +142,13 @@ export interface RedisServiceShape {
   ) => Effect.Effect<A, E | AppError, R>
 }
 
-const SENSITIVE_REDIS_KEY_PREFIXES = ['session:', 'verification:', 'captcha:', 'dbsc:'] as const
+const SENSITIVE_REDIS_KEY_PREFIXES = [
+  'session:',
+  'verification:',
+  'captcha:',
+  'dbsc:',
+  'step-up:',
+] as const
 
 /** 日志/错误诊断专用键名脱敏：严禁把会话令牌、验证码或设备绑定凭据写入日志/OTEL */
 export function redactRedisKeyForLog(key: string): string {

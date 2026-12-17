@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
-import { projectTemplateFile } from '../dev/template-project.ts'
+import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import { adminComponentManifest, adminLocaleFiles, isProjectFile } from './delivery.ts'
@@ -56,6 +56,9 @@ function sourceFiles() {
       file === adminComponentManifest ||
       /^apps\/admin\/src\/.+\.css$/.test(file) ||
       /^apps\/admin\/e2e\/approvals-[\w-]+\.spec\.ts$/.test(file) ||
+      /^apps\/admin\/e2e\/(?:user-email|detail-navigation|editor-dialog|list-navigation)\.spec\.ts$/.test(
+        file,
+      ) ||
       /^scripts\/(?:ai-eval|check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
@@ -163,20 +166,7 @@ const create = Effect.gen(function* () {
     }
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
     await Promise.all(
-      [
-        'package.json',
-        'pnpm-workspace.yaml',
-        'AGENTS.md',
-        'apps/api/package.json',
-        'apps/admin/package.json',
-        'README.md',
-        'README.en.md',
-        'docs/ai-workflow.md',
-        'docs/testing.md',
-        'llms.txt',
-        '.agents/skills/admin-crud-page/SKILL.md',
-        '.agents/skills/new-vertical-slice/SKILL.md',
-      ].map(async (path) => {
+      projectedFiles.map(async (path) => {
         const file = join(stage, path)
         await writeFile(file, projectTemplateFile(path, await readFile(file), selected))
       }),
@@ -192,6 +182,12 @@ const create = Effect.gen(function* () {
     if (!selected.has('ai') || !selected.has('approvals')) {
       run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')
     }
+    // pnpm 收敛前会先校验完整旧锁。等不再引用已裁剪的包，才移除对应 catalog 和精确例外。
+    const workspace = join(stage, 'pnpm-workspace.yaml')
+    await writeFile(
+      workspace,
+      projectTemplateFile('pnpm-workspace.yaml', await readFile(workspace), selected),
+    )
     run('install', '--frozen-lockfile')
     run('gen')
     run('--filter', '@verluma/authz', 'authz:sync')

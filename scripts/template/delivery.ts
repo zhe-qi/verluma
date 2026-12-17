@@ -1,6 +1,14 @@
 import { basename } from 'node:path'
 
-import { generatedFileKind, requiredModules } from './modules.mjs'
+import { projectedFiles } from '../dev/template-project.ts'
+import {
+  fixtureModules,
+  generatedFileKind,
+  moduleScenario,
+  optionalOwners,
+  requiredModules,
+  testModulesForPath,
+} from './modules.mjs'
 
 export const adminComponentManifest = 'apps/admin/component-manifest.json'
 const rootFiles = new Set([
@@ -52,7 +60,10 @@ export function isProjectFile(file: string) {
   }
   if (
     file.startsWith('scripts/template/') ||
+    file.startsWith('apps/api/dev/experiments/') ||
     file.startsWith('scripts/temp/') ||
+    // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
+    file.startsWith('docs/audits/') ||
     file.startsWith('apps/docs/')
   ) {
     return false
@@ -102,4 +113,17 @@ export function describeTemplateFile(file: string) {
     return { kind: 'source' as const, modules: requiredModules(file) as string[] }
   }
   return null
+}
+
+/** 交付规则、测试归属和实际依赖闭包分开展示，避免将跨模块测试当成业务依赖。 */
+export function explainTemplateFile(file: string) {
+  const rule = describeTemplateFile(file)
+  return {
+    kind: rule?.kind ?? 'excluded',
+    owners: optionalOwners(file),
+    fixtures: fixtureModules(file),
+    required: moduleScenario(rule?.modules ?? []).selected,
+    projected: projectedFiles.includes(file) || file === 'pnpm-workspace.yaml',
+    testModules: testModulesForPath(file),
+  }
 }

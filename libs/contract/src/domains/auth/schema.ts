@@ -50,7 +50,38 @@ export const AuthDepartmentSchema = z.object({
 })
 export type AuthDepartment = z.infer<typeof AuthDepartmentSchema>
 
+const challenge = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+const encoded = z
+  .string()
+  .min(1)
+  .max(8192)
+  .regex(/^[A-Za-z0-9_-]+$/)
+export const StepUpInputSchema = z.discriminatedUnion('method', [
+  z.strictObject({
+    challenge,
+    method: z.literal('password'),
+    password: z.string().min(1).max(256),
+  }),
+  z.strictObject({ challenge, method: z.literal('totp'), code: z.string().regex(/^\d{6}$/) }),
+  z.strictObject({
+    challenge,
+    method: z.literal('passkey'),
+    id: encoded,
+    response: z.strictObject({
+      clientDataJSON: encoded,
+      authenticatorData: encoded,
+      signature: encoded,
+    }),
+  }),
+])
+export type StepUpInput = z.infer<typeof StepUpInputSchema>
+export const StepUpOutputSchema = z.object({ proof: challenge })
+
 export const AuthMeOutputSchema = z.object({
+  twoFactorRequired: z
+    .boolean()
+    .optional()
+    .meta({ description: '当前登录策略是否强制开启两步验证' }),
   user: AuthUserSchema.meta({ description: '当前登录用户信息' }),
   department: AuthDepartmentSchema.nullable().meta({
     description: '所属部门摘要，未安装部门模块时为 null',

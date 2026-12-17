@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/pagination'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useLayout } from '@/context/layout-provider'
+import { useListScroll } from '@/hooks/use-list-scroll'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { DEFAULT_PIN_TABLE_ACTIONS, type TableDensity } from '@/lib/table-display'
@@ -35,6 +36,7 @@ import {
   Inbox,
   ListFilter,
   RefreshCw,
+  SearchX,
   Sparkles,
   X,
 } from 'lucide-react'
@@ -71,6 +73,7 @@ interface ListFilterChip {
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
 
 interface ListLoadingState {
+  readonly sizing?: Pick<ListTableDisplay, 'columnWidths' | 'setColumnWidth'>
   readonly isLoading: boolean
   readonly isCardScroll: boolean
   readonly tableDensity: TableDensity
@@ -335,6 +338,8 @@ interface ListPageShellProps {
   readonly errorMessage?: string
   readonly onRetry?: () => void
   readonly isEmpty?: boolean
+  readonly onClearSearch?: () => void
+  readonly emptyAction?: ReactNode
   readonly emptyTitle?: string
   readonly emptyDescription?: string
   readonly selectionActions?: ReactNode
@@ -362,6 +367,8 @@ export function ListPageShell({
   errorMessage = m.list_error_message(),
   onRetry,
   isEmpty = false,
+  onClearSearch,
+  emptyAction,
   emptyTitle = m.list_empty_title(),
   emptyDescription = m.list_empty_description(),
   selectionActions,
@@ -370,6 +377,7 @@ export function ListPageShell({
 }: ListPageShellProps) {
   const { tableScrollMode, pinTableActions, showTableAi } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
+  const listRows = useListScroll(isCardScroll, pagination?.page, pagination?.pageSize)
   const [filterPanelOpen, setFilterPanelOpen] = useState(false)
   const user = useAuthStore((state) => state.auth.user)
   const tableAssistantId = useId()
@@ -562,6 +570,7 @@ export function ListPageShell({
             )}
           >
             <div
+              ref={listRows}
               data-slot="list-table-rows"
               className={cn(
                 'min-w-0',
@@ -570,8 +579,14 @@ export function ListPageShell({
               )}
             >
               {isError ? (
-                <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-                  <div className="border-destructive/30 bg-destructive/10 text-destructive flex size-10 items-center justify-center rounded-full border">
+                <div
+                  role="alert"
+                  className={cn(
+                    'flex flex-col items-center justify-center gap-4 px-6 py-16 text-center',
+                    isCardScroll && 'min-h-full',
+                  )}
+                >
+                  <div className="bg-background text-muted-foreground ring-muted/50 flex size-11 items-center justify-center rounded-xl border shadow-xs ring-4">
                     <AlertCircle className="size-5" />
                   </div>
                   <div className="space-y-1">
@@ -586,20 +601,35 @@ export function ListPageShell({
                   )}
                 </div>
               ) : isEmpty ? (
-                <Empty className={cn('py-16', isCardScroll && 'min-h-full')}>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <Inbox />
+                <Empty className={cn('gap-5 py-16', isCardScroll && 'min-h-full')}>
+                  <EmptyHeader role="status">
+                    <EmptyMedia
+                      variant="icon"
+                      className="bg-background text-muted-foreground ring-muted/50 size-11 rounded-xl border shadow-xs ring-4 [&_svg]:size-5"
+                    >
+                      {onClearSearch ? <SearchX aria-hidden /> : <Inbox aria-hidden />}
                     </EmptyMedia>
-                    <EmptyTitle>{emptyTitle}</EmptyTitle>
-                    <EmptyDescription>{emptyDescription}</EmptyDescription>
+                    <EmptyTitle className="text-base">
+                      {onClearSearch ? m.list_no_match() : emptyTitle}
+                    </EmptyTitle>
+                    <EmptyDescription>
+                      {onClearSearch ? m.list_no_match_hint() : emptyDescription}
+                    </EmptyDescription>
                   </EmptyHeader>
+                  {onClearSearch ? (
+                    <Button size="sm" variant="outline" onClick={onClearSearch}>
+                      {m.list_clear_search()}
+                    </Button>
+                  ) : (
+                    emptyAction
+                  )}
                 </Empty>
               ) : (
                 <ListLoadingContext
                   value={{
                     isLoading,
                     isCardScroll,
+                    sizing: tableDisplay,
                     tableDensity: tableDisplay?.density ?? 'standard',
                     pinActions: tableDisplay?.pinActions ?? pinTableActions,
                   }}

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -134,8 +134,8 @@ const exportJobRowArb = fc.record({
 })
 
 describe('exports logic（property-based）', () => {
-  it('buildUtf8BomCsv 恒带 UTF-8 BOM 且以 CRLF 结尾', () => {
-    fc.assert(
+  it('buildUtf8BomCsv 恒带 UTF-8 BOM 且以 CRLF 结尾', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.array(SAFE_CELL), { maxLength: 5 }), (rows) => {
         const csv = buildUtf8BomCsv(['a', 'b'], rows)
         expect([...csv.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
@@ -144,8 +144,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('safe 单元格按 RFC 4180 逐行逐列无损往返', () => {
-    fc.assert(
+  it('safe 单元格按 RFC 4180 逐行逐列无损往返', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.array(SAFE_CELL, { maxLength: 3 }), { maxLength: 5 }), (rows) => {
         const lines = decodeCsv(buildUtf8BomCsv(['h'], rows))
           .replace(/^\uFEFF/, '')
@@ -156,8 +156,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('任何公式注入载荷都会被前置单引号中和', () => {
-    fc.assert(
+  it('任何公式注入载荷都会被前置单引号中和', async () => {
+    await fc.assert(
       fc.property(FORMULA_CELL, (cell) => {
         const csv = decodeCsv(buildUtf8BomCsv(['h'], [[cell]]))
         expect(csv).toContain(`'${cell}`)
@@ -165,8 +165,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('中和保持幂等：已加前导单引号的载荷与原载荷序列化结果一致', () => {
-    fc.assert(
+  it('中和保持幂等：已加前导单引号的载荷与原载荷序列化结果一致', async () => {
+    await fc.assert(
       fc.property(FORMULA_CELL, (cell) => {
         expect(decodeCsv(buildUtf8BomCsv(['h'], [[cell]]))).toBe(
           decodeCsv(buildUtf8BomCsv(['h'], [[`'${cell}`]])),
@@ -175,8 +175,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('仅 succeeded 且已登记产物资源时 ready，其余一律 not_ready 并回带原状态', () => {
-    fc.assert(
+  it('仅 succeeded 且已登记产物资源时 ready，其余一律 not_ready 并回带原状态', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...JOB_STATUSES),
         fc.option(fc.string(), { nil: null }),
@@ -191,8 +191,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('parseExportFilters 仅保留业务类型白名单字段，未知字段被剥离', () => {
-    fc.assert(
+  it('parseExportFilters 仅保留业务类型白名单字段，未知字段被剥离', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...JOB_TYPES), rawFiltersArb, (jobType, rawFilters) => {
         const parsed = parseExportFilters(jobType, rawFilters)
         expect(parsed.kind).toBe(jobType)
@@ -203,8 +203,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('keyword 统一 trim，空白串与超长串归一为 undefined', () => {
-    fc.assert(
+  it('keyword 统一 trim，空白串与超长串归一为 undefined', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...JOB_TYPES), fc.string(), (jobType, keyword) => {
         const parsed = parseExportFilters(jobType, { keyword })
         const trimmed = keyword.trim()
@@ -214,8 +214,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('params valueType 合法枚举原样保留', () => {
-    fc.assert(
+  it('params valueType 合法枚举原样保留', async () => {
+    await fc.assert(
       fc.property(fc.constantFrom(...PARAM_VALUE_TYPES), (valueType) => {
         const parsed = parseExportFilters('params', { valueType })
         if (parsed.kind !== 'params') {
@@ -226,8 +226,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('toExportJob 将 Temporal 统一转 ISO 8601，null 保持 null 且字段直通', () => {
-    fc.assert(
+  it('toExportJob 将 Temporal 统一转 ISO 8601，null 保持 null 且字段直通', async () => {
+    await fc.assert(
       fc.property(exportJobRowArb, (row) => {
         const job = toExportJob(row)
         expect(job.id).toBe(row.id)
@@ -242,8 +242,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('formatExportDataset 产出的每行单元格数与表头列数严格一致', () => {
-    fc.assert(
+  it('formatExportDataset 产出的每行单元格数与表头列数严格一致', async () => {
+    await fc.assert(
       fc.property(datasetArb, (dataset) => {
         const { headers, rows } = formatExportDataset(dataset)
         expect(headers.length).toBeGreaterThan(0)
@@ -254,8 +254,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('login_logs 缺失可选字段恒回填空串，时间统一转 ISO 8601', () => {
-    fc.assert(
+  it('login_logs 缺失可选字段恒回填空串，时间统一转 ISO 8601', async () => {
+    await fc.assert(
       fc.property(fc.array(loginLogsRowArb, { maxLength: 5 }), (rows) => {
         const formatted = formatExportDataset({ kind: 'login_logs', rows })
         expect(formatted.headers).toEqual([
@@ -284,8 +284,8 @@ describe('exports logic（property-based）', () => {
     )
   })
 
-  it('params 中 isPublic === false 的值恒被脱敏为 [PRIVATE]，公开值原样输出', () => {
-    fc.assert(
+  it('params 中 isPublic === false 的值恒被脱敏为 [PRIVATE]，公开值原样输出', async () => {
+    await fc.assert(
       fc.property(fc.array(paramsRowArb, { maxLength: 8 }), (rows) => {
         const formatted = formatExportDataset({ kind: 'params', rows })
         expect(formatted.headers).toEqual(['参数键', '参数名', '值', '值类型', '公开'])

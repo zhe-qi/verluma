@@ -1,6 +1,6 @@
 import { pgTable, text, uuid } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
@@ -93,7 +93,7 @@ describe('租户 RLS 与行级数据范围', () => {
     '$name · 只返回当前租户与数据范围的交集',
     async ({ hasDepartments }) => {
       await fc.assert(
-        fc.asyncProperty(actorArb, (actor) =>
+        fc.property(actorArb, (actor) =>
           Effect.runPromise(
             Effect.gen(function* () {
               const db = yield* DbService

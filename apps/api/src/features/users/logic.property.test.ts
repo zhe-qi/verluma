@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { DataScopeTypeSchema } from '@verluma/contract'
@@ -53,8 +53,8 @@ const userUpdatePatchArbitrary = fc.record({
 })
 
 describe('users logic（property-based）', () => {
-  it('toAdminUser 完整投影字段，并保持角色绑定顺序摊平 roleIds / roleCodes', () => {
-    fc.assert(
+  it('toAdminUser 完整投影字段，并保持角色绑定顺序摊平 roleIds / roleCodes', async () => {
+    await fc.assert(
       fc.property(adminUserSourceArbitrary, (source) => {
         expect(toAdminUser(source)).toEqual({
           id: source.user.id,
@@ -77,8 +77,8 @@ describe('users logic（property-based）', () => {
     )
   })
 
-  it('groupRoleBindingsByUser 与朴素顺序分组完全等价', () => {
-    fc.assert(
+  it('groupRoleBindingsByUser 与朴素顺序分组完全等价', async () => {
+    await fc.assert(
       fc.property(fc.array(roleBindingArbitrary, { maxLength: 50 }), (bindings) => {
         const grouped = groupRoleBindingsByUser(bindings)
         const expected = new Map<string, Array<{ roleId: string; roleCode: string }>>()
@@ -94,8 +94,8 @@ describe('users logic（property-based）', () => {
     )
   })
 
-  it('evaluateUserSelfMutation 对非自身操作一律放行，对自身敏感操作保持最小权限', () => {
-    fc.assert(
+  it('evaluateUserSelfMutation 对非自身操作一律放行，对自身敏感操作保持最小权限', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid(),
         fc.uuid(),
@@ -130,8 +130,8 @@ describe('users logic（property-based）', () => {
     )
   })
 
-  it('buildSoftDeletedIdentity 在 UUIDv7 前缀相同但尾段不同时始终生成不同标识', () => {
-    fc.assert(
+  it('buildSoftDeletedIdentity 在 UUIDv7 前缀相同但尾段不同时始终生成不同标识', async () => {
+    await fc.assert(
       fc.property(
         fc.emailAddress(),
         fc.string({ minLength: 3, maxLength: 32 }),
@@ -157,8 +157,8 @@ describe('users logic（property-based）', () => {
     )
   })
 
-  it('canManageUnassignedDepartmentUser 等价于超管或 ALL 数据范围', () => {
-    fc.assert(
+  it('canManageUnassignedDepartmentUser 等价于超管或 ALL 数据范围', async () => {
+    await fc.assert(
       fc.property(fc.boolean(), fc.constantFrom(...DATA_SCOPES), (isSuperAdmin, dataScope) => {
         expect(canManageUnassignedDepartmentUser({ isSuperAdmin, dataScope })).toBe(
           isSuperAdmin || dataScope === 'ALL',
@@ -167,8 +167,8 @@ describe('users logic（property-based）', () => {
     )
   })
 
-  it('shouldInvalidateAuthzCacheOnUserUpdate 仅当权限相关字段任一显式出现时为 true', () => {
-    fc.assert(
+  it('shouldInvalidateAuthzCacheOnUserUpdate 仅当权限相关字段任一显式出现时为 true', async () => {
+    await fc.assert(
       fc.property(userUpdatePatchArbitrary, (patch) => {
         expect(shouldInvalidateAuthzCacheOnUserUpdate(patch)).toBe(
           patch.status !== undefined ||

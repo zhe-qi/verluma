@@ -332,6 +332,10 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   const search = picker.getByRole('textbox', { name: '搜索流程名称或编码' })
   const inbox = picker.locator('[data-slot="inbox-scroll"]')
   await expect(inbox).toBeVisible()
+  // 弹窗入场时会缩放，等动画结束后再跨帧比较两个元素的边界。
+  await picker.evaluate(async (dialog) => {
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished))
+  })
   const searchBounds = await search.boundingBox()
   const listBounds = await inbox.boundingBox()
   expect(searchBounds?.x).toBe(listBounds?.x)

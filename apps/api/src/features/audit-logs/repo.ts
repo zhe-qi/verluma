@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, getColumns, gte, inArray, lt, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, getColumns, gte, inArray, lt, type SQL } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
@@ -71,9 +71,7 @@ export const listAuditLogsRepo = Effect.fnUntraced(function* (
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(auditLogs).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(auditLogs, whereClause)),
   )
 })
 
@@ -124,9 +122,7 @@ export const listLoginLogsRepo = Effect.fnUntraced(function* (
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(loginLogs).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(loginLogs, whereClause)),
   )
 })
 

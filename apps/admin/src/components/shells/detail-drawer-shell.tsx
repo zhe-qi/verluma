@@ -8,15 +8,19 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { DetailNavigation } from '@/hooks/use-linked-detail-drawer'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { AlertCircle, RefreshCw } from 'lucide-react'
-import { type ReactNode } from 'react'
+import type { ReactNode } from 'react'
+
+import { DetailNavigationActions } from './detail-navigation'
 
 interface DetailDrawerShellProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onOpenChangeComplete?: (open: boolean) => void
+  readonly navigation?: DetailNavigation
   readonly title: string
   readonly description?: ReactNode
   readonly keepMounted?: boolean
@@ -36,6 +40,7 @@ export function DetailDrawerShell({
   open,
   onOpenChange,
   onOpenChangeComplete,
+  navigation,
   title,
   description,
   keepMounted,
@@ -53,16 +58,31 @@ export function DetailDrawerShell({
     <Sheet open={open} onOpenChange={onOpenChange} onOpenChangeComplete={onOpenChangeComplete}>
       <SheetContent
         variant="inset"
+        finalFocus={navigation?.returnFocus}
         keepMounted={keepMounted}
         {...captureProps}
-        className={cn('flex flex-col gap-0 p-0 sm:max-w-xl', contentClassName)}
+        className={cn(
+          'flex flex-col gap-0 p-0 sm:max-w-xl',
+          navigation && '[&>[data-slot=sheet-close]]:top-4',
+          contentClassName,
+        )}
       >
-        <SheetHeader className="border-border border-b px-6 py-4">
-          <SheetTitle className="text-base font-semibold">{title}</SheetTitle>
-          {description && <SheetDescription className="text-xs">{description}</SheetDescription>}
+        <SheetHeader
+          className={cn(
+            'border-border border-b px-6 py-4',
+            navigation && 'gap-2 pe-12 sm:flex-row sm:items-start sm:justify-between',
+          )}
+        >
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <SheetTitle className="text-base font-semibold">{title}</SheetTitle>
+            {description && (
+              <SheetDescription className="text-xs wrap-anywhere">{description}</SheetDescription>
+            )}
+          </div>
+          {navigation && <DetailNavigationActions navigation={navigation} open={open} />}
         </SheetHeader>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div key={navigation?.id} className="flex-1 overflow-y-auto px-6 py-5">
           {isLoading ? (
             <div className="space-y-4">
               <Skeleton className="h-5 w-1/3" />

@@ -1,6 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, Effect, Exit } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { beforeAll, vi } from 'vitest'
 
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
@@ -12,6 +12,8 @@ import { SEED_IDS } from '@verluma/db/seed'
 import {
   createParam,
   getPublicStartupParams,
+  listParams,
+  listParamsCursor,
   listPublicParams,
   removeParam,
   updateParam,
@@ -34,10 +36,94 @@ describe('系统参数 PATCH 行锁回归', () => {
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
+    return () => harness.close()
   })
-  afterAll(async () => {
-    await harness.close()
-  })
+
+  it.effect('同一微秒的游标按 id 破同值，双向翻页保持筛选和首尾边界', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const moment = Temporal.Instant.from('2026-12-01T00:00:00.000123Z')
+          const rows = ['c', 'a', 'b'].map((name, index) => ({
+            id: '0195b4e2-0000-7000-8000-00000000000' + index,
+            key: 'cursor.' + name,
+            name,
+            value: name,
+            createdAt: index === 2 ? moment.add({ microseconds: 1 }) : moment,
+          }))
+          yield* db.use((d) =>
+            d
+              .insert(params)
+              .values([
+                ...rows,
+                { key: 'cursor.n', name: 'n', value: '1', valueType: 'number' },
+                { key: 'other', name: 'other', value: 'ignored' },
+              ]),
+          )
+          for (const sortBy of ['key', 'createdAt'] as const) {
+            for (const sortOrder of ['asc', 'desc'] as const) {
+              const input = {
+                sortBy,
+                sortOrder,
+                limit: 1,
+                valueType: 'string',
+                keyword: 'cursor',
+              } as const
+              const ordered = sortBy === 'key' ? ['a', 'b', 'c'] : ['c', 'a', 'b']
+              const expected = sortOrder === 'asc' ? ordered : ordered.toReversed()
+              let cursor: string | undefined
+              for (const [i, name] of expected.entries()) {
+                const page = yield* listParamsCursor({ ...input, cursor })
+                assert.deepEqual(
+                  page.items.map((item) => item.name),
+                  [name],
+                )
+                assert.strictEqual(page.hasMore, i < 2)
+                assert.strictEqual(page.nextCursor === null, i === 2)
+                cursor = page.nextCursor ?? undefined
+              }
+            }
+          }
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('有数据和首空页各查一次，仅越界时追加同范围计数', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.insert(params).values([
+              { key: 'data.first', name: 'first', value: '1' },
+              { key: 'other', name: 'other', value: '2' },
+            ]),
+          )
+          const query = vi.spyOn(harness.pg, 'query')
+          yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+          for (const [keyword, page, total, calls] of [
+            ['data', 1, 1, 1],
+            ['absent', 1, 0, 1],
+            ['data', 2, 1, 2],
+          ] as const) {
+            query.mockClear()
+            const result = yield* listParams({
+              keyword,
+              page,
+              pageSize: 1,
+              sortBy: 'key',
+              sortOrder: 'asc',
+            })
+            assert.strictEqual(result.pagination.total, total)
+            assert.lengthOf(result.items, page === 1 ? total : 0)
+            assert.lengthOf(query.mock.calls, calls)
+          }
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
 
   it.effect('两类日志保留参数创建和更新均拒绝非法天数与类型', () =>
     harness

@@ -77,8 +77,8 @@ export const ApprovalDefinitionSummarySchema = z.object({
   key,
   name: title,
   businessType: key,
-  revision: z.int().positive(),
-  publishedVersion: z.int().positive().nullable(),
+  revision: z.int32().positive(),
+  publishedVersion: z.int32().positive().nullable(),
   isActive: z.boolean(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -95,9 +95,9 @@ export const SaveApprovalDraftSchema = ApprovalDefinitionSchema.pick({
   name: true,
   businessType: true,
   graph: true,
-}).extend({ id: UuidSchema.optional(), expectedRevision: z.int().nonnegative() })
+}).extend({ id: UuidSchema.optional(), expectedRevision: z.int32().nonnegative() })
 const ApprovalDefinitionRevisionSchema = ApprovalIdSchema.extend({
-  expectedRevision: z.int().positive(),
+  expectedRevision: z.int32().positive(),
 })
 export const PublishApprovalSchema = ApprovalDefinitionRevisionSchema
 export const DeleteApprovalDraftSchema = ApprovalDefinitionRevisionSchema
@@ -107,7 +107,7 @@ export const SetApprovalActiveSchema = ApprovalDefinitionRevisionSchema.extend({
 export const ApprovalVersionSchema = z.object({
   id: UuidSchema,
   definitionId: UuidSchema,
-  version: z.int().positive(),
+  version: z.int32().positive(),
   graph: ApprovalGraphSchema,
   createdAt: IsoDateTimeSchema,
 })
@@ -161,7 +161,7 @@ export const ApprovalEventKindSchema = z.enum([
 export const ApprovalInstanceSummarySchema = z.object({
   id: UuidSchema,
   definitionId: UuidSchema,
-  version: z.int().positive(),
+  version: z.int32().positive(),
   definitionName: title,
   businessType: key,
   businessId: z.string(),

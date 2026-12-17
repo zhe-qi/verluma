@@ -22,6 +22,7 @@ import { Cause, Context, Effect, Exit, Option } from 'effect'
 
 import { AuthzService } from '#infra/authz.layer'
 import { mapPgUniqueViolation } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { isPermission } from '@verluma/authz/actions'
 import { getAccessMeta } from '@verluma/contract'
 import {
@@ -36,6 +37,8 @@ import { CurrentWideEvent, type WideEventCollector } from '@verluma/runtime'
 import { authorizeAction, type AuthenticatedUser } from './data-scope.ts'
 import { appError, compactDefined, isAppErrorLike, type AppError } from './errors.ts'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from './request-context.ts'
+import { guardStepUp } from './step-up.ts'
+import { requiresTwoFactor } from './two-factor-policy.ts'
 
 /** 传给 oRPC `RPCHandler` / `OpenAPIHandler` 的完整状态码映射表（8 业务码 + 5 设施码） */
 export const ORPC_ERROR_STATUS_MAP: Record<string, number> = {
@@ -75,7 +78,7 @@ export interface OrpcHandlerContext<Services = never> extends WithEffectContext<
    * 延迟身份解析 Effect：仅在 `createAccessMetaInterceptor` 命中 `access.auth === 'authenticated'` 时
    * 与 Cedar RBAC 守卫在同一次 Effect Fiber 内连续求值；`public` / 404 / 413 / 缺凭证头请求全程零开销。
    */
-  readonly resolveIdentity?: () => Effect.Effect<ResolvedIdentity, AppError>
+  readonly resolveIdentity?: (fresh?: boolean) => Effect.Effect<ResolvedIdentity, AppError>
 }
 
 export type { MiddlewareGenOptions }
@@ -226,6 +229,7 @@ function toVerlumaOrpcError(error: unknown, traceId?: string): ORPCError<string,
         : {}
     const { code, isClientError, isOutputValidation, causeIssues } = resolveOrpcValidation(error)
     const data: ErrorData = compactDefined({
+      stepUp: code === 'STEP_UP_REQUIRED' ? existingData.stepUp : undefined,
       params: isOutputValidation ? undefined : existingData.params,
       issues: isClientError ? (causeIssues ?? existingData.issues) : undefined,
       traceId:
@@ -242,6 +246,7 @@ function toVerlumaOrpcError(error: unknown, traceId?: string): ORPCError<string,
     return new ORPCError(error.code, {
       message: error.message,
       data: compactDefined({
+        stepUp: error.code === 'STEP_UP_REQUIRED' ? error.stepUp : undefined,
         params: error.params !== undefined ? { ...error.params } : undefined,
         issues:
           error.status >= 400 && error.status < 500 && error.issues !== undefined
@@ -274,6 +279,7 @@ export function encodeOpenApiErrorBody(error: AnyORPCError): ErrorResponse {
     code,
     message: isOutputValidation ? ERROR_CATALOG.INTERNAL_SERVER_ERROR.message : error.message,
     ...compactDefined({
+      stepUp: code === 'STEP_UP_REQUIRED' ? data?.stepUp : undefined,
       params: isOutputValidation ? undefined : data?.params,
       issues: isClientError ? (causeIssues ?? data?.issues) : undefined,
       traceId: data?.traceId,
@@ -358,7 +364,7 @@ export function createOrpcEffectContextFromBase<R>(
   options: {
     readonly requestContext: RequestContext
     readonly wideEvent?: WideEventCollector
-    readonly resolveIdentity?: () => Effect.Effect<ResolvedIdentity, AppError>
+    readonly resolveIdentity?: (fresh?: boolean) => Effect.Effect<ResolvedIdentity, AppError>
   },
 ): OrpcHandlerContext<R> {
   let effectContext = Context.add(baseContext, CurrentRequestContext, options.requestContext)
@@ -443,6 +449,11 @@ export function createAccessMetaInterceptor<
         authzService = maybeAuthz.value
       }
 
+      const env = Option.getOrUndefined(Context.getOption(effectContext, EnvService))
+      const enrollmentBlocked = (user: AuthenticatedUser) =>
+        !user.twoFactorEnabled &&
+        requiresTwoFactor(user, env) &&
+        !isPasswordChangeAllowedPath(options.path)
       const initialRequestContext = options.context.requestContext
       const resolveIdentity = options.context.resolveIdentity
 
@@ -452,7 +463,7 @@ export function createAccessMetaInterceptor<
       }
 
       // 仅需登录态（permission === 'self'）且外部已预注入主体时，无需启动额外 Fiber
-      if (access.permission === 'self' && initialRequestContext.user !== null) {
+      if (!access.stepUp && access.permission === 'self' && initialRequestContext.user !== null) {
         if (initialRequestContext.user.isDisabled) {
           throw recordAndNormalizeOrpcError(appError('ACCOUNT_DISABLED'), errorCtx)
         }
@@ -461,6 +472,9 @@ export function createAccessMetaInterceptor<
           !isPasswordChangeAllowedPath(options.path)
         ) {
           throw recordAndNormalizeOrpcError(appError('PASSWORD_CHANGE_REQUIRED'), errorCtx)
+        }
+        if (enrollmentBlocked(initialRequestContext.user)) {
+          throw recordAndNormalizeOrpcError(appError('TWO_FACTOR_REQUIRED'), errorCtx)
         }
         nextContext = {
           ...options.context,
@@ -472,7 +486,10 @@ export function createAccessMetaInterceptor<
         const guardEffect = Effect.gen(function* () {
           let requestContext = initialRequestContext
           if (requestContext.user === null && resolveIdentity !== undefined) {
-            const identity = yield* resolveIdentity()
+            // 复验请求与受保护写操作直接读取最新凭据状态，防止缓存失效延迟导致降级。
+            const identity = yield* resolveIdentity(
+              access.stepUp !== undefined || options.path.at(-1) === 'verifyStepUp',
+            )
             requestContext = {
               ...requestContext,
               sessionId: identity.sessionId,
@@ -492,6 +509,9 @@ export function createAccessMetaInterceptor<
             return yield* appError('PASSWORD_CHANGE_REQUIRED')
           }
 
+          if (enrollmentBlocked(user)) {
+            return yield* appError('TWO_FACTOR_REQUIRED')
+          }
           if (permission !== 'self' && authzService !== undefined) {
             yield* authorizeAction(permission).pipe(
               Effect.provideService(CurrentRequestContext, requestContext),
@@ -499,6 +519,9 @@ export function createAccessMetaInterceptor<
             )
           }
 
+          if (access.stepUp) {
+            yield* guardStepUp(requestContext, access.stepUp, options.path, options.input)
+          }
           return { requestContext, actor: user }
         })
 

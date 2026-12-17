@@ -80,6 +80,7 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       code:
         | 'UNAUTHORIZED'
         | 'ACCOUNT_DISABLED'
+        | 'TWO_FACTOR_REQUIRED'
         | 'PASSWORD_CHANGE_REQUIRED'
         | 'SERVICE_UNAVAILABLE',
     ) =>
@@ -132,6 +133,9 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       if (account.mustChangePassword) {
         return 'PASSWORD_CHANGE_REQUIRED' as const
       }
+      if (account.enrollmentRequired) {
+        return 'TWO_FACTOR_REQUIRED' as const
+      }
       return null
     }).pipe(checkLimit.withPermits(1))
 
@@ -152,12 +156,6 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         message: '该端点仅支持 text/event-stream 长连接',
         traceId,
       })
-    }
-
-    // 异步鉴权期间客户端若已断开，`@fastify/sse` 不会补调后续注册的 onClose，必须在建连订阅前拦截
-    if (isClientDisconnected(sse, request, reply)) {
-      sse.close()
-      return
     }
 
     // 用 Effect Scope 统一托管订阅、会话过期定时器与停机注销：幂等关闭，且对已关闭 Scope 注册的 finalizer 会立即执行
@@ -272,21 +270,13 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         dropSlowConnection()
         return
       }
-      void sse.send(message).then(
-        () => {
-          if (isClientDisconnected(sse, request, reply)) {
-            cleanup()
-            closeConnection()
-          }
-        },
-        () => {
-          cleanup()
-          closeConnection()
-        },
-      )
+      void sse.send(message).catch(() => {
+        cleanup()
+        closeConnection()
+      })
     }
 
-    // 先绑定断连回调再订阅 Hub，避免订阅后到注册前窗口断连引发配额泄漏
+    // 已断开的连接会在下一轮回调 onClose。订阅前同步检查，避免短暂占用配额。
     sse.onClose(cleanup)
     if (isClientDisconnected(sse, request, reply)) {
       cleanup()

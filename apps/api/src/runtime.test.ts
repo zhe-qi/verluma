@@ -1,13 +1,22 @@
 import { createHmac } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnv } from 'node:util'
 
 import { assert, describe, it } from '@effect/vitest'
-import { Clock, Effect, Layer } from 'effect'
+import { Clock, Deferred, Effect, Layer, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { createHatchetStub } from '#testing/stubs/index'
+import {
+  captchaLayerStub,
+  createHatchetStub,
+  redisLayerStub,
+  storageLayerStub,
+} from '#testing/stubs/index'
 import { webhookEvents } from '@verluma/db/schema'
+import type { ShutdownSignal } from '@verluma/runtime'
 
 import {
   DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS,
@@ -16,9 +25,12 @@ import {
   buildWebhookLayer,
 } from './composition/layers.ts'
 import { DbService } from './infra/db.layer.ts'
+import { parseEnv } from './infra/env.ts'
 import { WebhookService } from './infra/webhook.layer.ts'
+import { acquireCoreAppRuntime } from './runtime.ts'
+import { bootstrapWorkerEffect } from './worker.ts'
 
-describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护栏）', () => {
+describe('runtime（核心运行时与默认 HMAC Webhook 适配器）', () => {
   const signingSecret = 'prod-webhook-hmac-secret-at-least-32-chars'
   let harness: PgliteTestHarness
 
@@ -29,6 +41,79 @@ describe('runtime（默认 HMAC Webhook 适配器时间戳防重放时间窗护�
   afterAll(async () => {
     await harness.close()
   })
+
+  it.effect.each(['正常停机', '停机释放失败', '启动和释放均失败'])(
+    '%s 时保留退出码、清理和脱敏诊断',
+    (scenario) =>
+      Effect.gen(function* () {
+        const example = yield* Effect.promise(() =>
+          readFile(resolveWorkspacePath('.env.example'), 'utf8'),
+        )
+        const env = parseEnv({
+          ...parseDotEnv(example),
+          NODE_ENV: 'test',
+          APP_ROLE: 'worker',
+          WEBHOOK_HMAC_SECRET: '',
+        })
+        const shutdownSignal = yield* Deferred.make<ShutdownSignal>()
+        const errors: string[] = []
+        const codes: number[] = []
+        let released = 0
+        const exitCode = yield* bootstrapWorkerEffect({
+          shutdownSignal,
+          drainDelayMs: 0,
+          writeError: (line) => errors.push(line),
+          setExitCode: (code) => codes.push(code),
+          worker: {
+            env,
+            writeStdout: () => undefined,
+            acquireRuntime: (env, options) =>
+              acquireCoreAppRuntime(env, {
+                ...options,
+                dbLayer: harness.dbLayer,
+                redisLayer: redisLayerStub(),
+                hatchetLayer: createHatchetStub().layer,
+                captchaLayer: captchaLayerStub(),
+                storageLayer: storageLayerStub(),
+              }),
+            startWorker: ({ runtime }) =>
+              Effect.gen(function* () {
+                yield* Scope.addFinalizer(
+                  runtime.scope,
+                  Effect.sync(() => {
+                    released += 1
+                  }),
+                )
+                if (scenario !== '正常停机') {
+                  yield* Scope.addFinalizer(
+                    runtime.scope,
+                    Effect.die(new Error('secret-dispose-token')),
+                  )
+                }
+                if (scenario === '启动和释放均失败') {
+                  return yield* Effect.fail(new Error('Worker 测试启动失败'))
+                }
+              }),
+          },
+          onReady: () => Deferred.succeed(shutdownSignal, 'SIGTERM'),
+        })
+        assert.strictEqual(released, 1)
+        if (scenario === '正常停机') {
+          assert.strictEqual(exitCode, 0)
+          assert.deepStrictEqual(codes, [])
+          assert.deepStrictEqual(errors, [])
+          return
+        }
+        assert.strictEqual(exitCode, 1)
+        assert.deepStrictEqual(codes, [1])
+        assert.lengthOf(errors, 1)
+        assert.include(errors[0]!, '核心运行时释放失败')
+        assert.notInclude(errors[0]!, 'secret-dispose-token')
+        if (scenario === '启动和释放均失败') {
+          assert.include(errors[0]!, 'Worker 测试启动失败')
+        }
+      }),
+  )
 
   it('未配置 WEBHOOK_HMAC_SECRET 时不注册任何默认回调渠道', () => {
     const adapters = createDefaultWebhookAdapters({

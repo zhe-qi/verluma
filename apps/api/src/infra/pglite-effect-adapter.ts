@@ -16,6 +16,8 @@ import * as SqlClient from 'effect/sql/SqlClient'
 import type { Connection } from 'effect/sql/SqlConnection'
 import { SqlError, UnknownError } from 'effect/sql/SqlError'
 
+import { appError } from '#shared/errors'
+
 type Tx = EffectPgTransaction<EffectPgQueryResultHKT, EmptyRelations>
 
 class PgliteEffectSession extends PgEffectSession<EffectPgQueryEffectHKT, EffectPgQueryResultHKT> {
@@ -74,7 +76,7 @@ export const makePgliteBackend = Effect.fnUntraced(function* (pg: PGlite) {
         new SqlError({
           reason: new UnknownError({
             cause,
-            message: cause instanceof Error ? cause.message : 'PGlite 查询失败',
+            message: 'PGlite 查询失败',
           }),
         }),
     })
@@ -120,7 +122,12 @@ export const makePgliteBackend = Effect.fnUntraced(function* (pg: PGlite) {
         const results = await pg.exec('COMMIT')
         const command = results.at(-1)?.command
         if (command !== 'COMMIT') {
-          throw new Error(`顶层事务提交失败，数据库返回命令标签 ${command ?? '缺失'}`)
+          throw appError('INTERNAL_SERVER_ERROR', undefined, {
+            why:
+              command === 'ROLLBACK'
+                ? '顶层事务提交失败，数据库返回命令标签 ROLLBACK'
+                : '顶层事务提交失败，数据库未返回 COMMIT 标签',
+          })
         }
       }),
     onCommitFailure: (conn) => Effect.ignore(conn.executeUnprepared('ROLLBACK', [], undefined)),

@@ -17,7 +17,7 @@ Verluma is a full-stack TypeScript template for AI-assisted development, with a 
 
 ## Quick start
 
-Use Node.js `>=26` and pnpm `12.26.0`.
+Use Node.js `>=26` and pnpm `12.29.0`.
 
 ### Zero-Docker quick start
 
@@ -78,7 +78,7 @@ pnpm install --frozen-lockfile
 node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```
 
-Use Node 26 and pnpm 12.26.0. The cloned CLI starts directly. Install dependencies in the derived project for its verification commands. JSON results include `protocolVersion`, `status`, `reason`, and, when applicable, `id` and `next`. Exit code `0` indicates success, `2` indicates an actionable block or conflict, and `1` indicates a command or release manifest error. [v0.1.0 release notes](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+Use Node 26 and pnpm 12.29.0. The cloned CLI starts directly. Install dependencies in the derived project for its verification commands. JSON results include `protocolVersion`, `status`, `reason`, and, when applicable, `id` and `next`. Exit code `0` indicates success, `2` indicates an actionable block or conflict, and `1` indicates a command or release manifest error. [v0.1.0 release notes](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
 
 ### Compare one file with upstream
 

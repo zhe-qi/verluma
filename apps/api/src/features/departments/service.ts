@@ -28,23 +28,24 @@ import {
 } from './logic.ts'
 import {
   createDepartmentRepo,
-  findActiveUserByIdRepo,
-  findDepartmentByIdRepo,
   findDepartmentForShareRepo,
+  findLeaderDepartmentIdRepo,
   listDepartmentLevelRepo,
   listDepartmentsRepo,
+  lockDepartmentByIdRepo,
+  lockDepartmentUsersRepo,
   softDeleteDepartmentRepo,
   updateDepartmentRepo,
   semanticDepartmentsRepo,
 } from './repo.ts'
 
 /** 加载目标部门并统一完成 404 与行级数据范围校验 */
-const loadAccessibleDepartment = Effect.fnUntraced(function* (
+const lockAccessibleDepartment = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
   departmentId: string,
-  lock = false,
+  candidateId?: string | null,
 ) {
-  const dept = yield* findDepartmentByIdRepo(departmentId, lock)
+  const dept = yield* lockDepartmentByIdRepo(departmentId, candidateId)
   if (!dept) {
     return yield* appError('NOT_FOUND', { resource: '组织部门' })
   }
@@ -56,21 +57,18 @@ const loadAccessibleDepartment = Effect.fnUntraced(function* (
 })
 
 /** 校验部门负责人候选用户存在、启用且未软删除，并强制其归属部门落在操作者数据范围内 */
-const assertLeaderUserExists = Effect.fnUntraced(function* (
+const assertLeaderAccessible = Effect.fnUntraced(function* (
   actor: AuthenticatedUser,
-  leaderUserId: string | null | undefined,
+  candidateId: string | null,
+  departmentId: string | null,
 ) {
-  if (typeof leaderUserId !== 'string') {
-    return
-  }
-  const found = yield* findActiveUserByIdRepo(leaderUserId)
-  if (!found) {
+  if (!candidateId) {
     return yield* appError('NOT_FOUND', { resource: '部门负责人' })
   }
   yield* assertDataScopeAccess(actor, {
     resourceLabel: '部门负责人',
-    departmentId: found.departmentId,
-    ownerId: found.id,
+    departmentId,
+    ownerId: candidateId,
   })
 })
 
@@ -118,7 +116,11 @@ export const createDepartment = Effect.fn('departments.create')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      yield* assertLeaderUserExists(user, input.leaderUserId)
+      if (input.leaderUserId) {
+        const candidateId = yield* lockDepartmentUsersRepo(user.id, input.leaderUserId)
+        const departmentId = candidateId ? yield* findLeaderDepartmentIdRepo(candidateId) : null
+        yield* assertLeaderAccessible(user, candidateId, departmentId)
+      }
       // 父部门校验必须在事务内加 `FOR SHARE` 行锁，与并发软删除父部门串行化，杜绝孤儿部门
       const parent = input.parentId ? yield* findDepartmentForShareRepo(input.parentId) : null
       if (input.parentId && !parent) {
@@ -165,8 +167,12 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const before = yield* loadAccessibleDepartment(user, input.id)
-      yield* assertLeaderUserExists(user, input.leaderUserId)
+      const candidateId = yield* lockDepartmentUsersRepo(user.id, input.leaderUserId)
+      // 先校验目标部门，避免向无权操作的主体暴露候选人是否存在。
+      const before = yield* lockAccessibleDepartment(user, input.id, candidateId)
+      if (input.leaderUserId) {
+        yield* assertLeaderAccessible(user, candidateId, before.candidateDepartmentId)
+      }
       const updated = yield* updateDepartmentRepo(input, user.id)
       if (!updated) {
         return yield* appError('NOT_FOUND', { resource: '组织部门' })
@@ -192,7 +198,7 @@ export const removeDepartment = Effect.fn('departments.remove')(function* (id: s
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const before = yield* loadAccessibleDepartment(user, id, true)
+      const before = yield* lockAccessibleDepartment(user, id)
       const result = yield* softDeleteDepartmentRepo(id, user.id)
       yield* match(result)
         .with({ status: 'deleted' }, () => Effect.void)

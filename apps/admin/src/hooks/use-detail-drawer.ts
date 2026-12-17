@@ -11,9 +11,9 @@ export interface DetailDrawerController<T> {
 /**
  * 详情抽屉选中态：关闭动画结束后才清空选中项，避免退场时标题、描述与内容闪空。
  */
-export function useDetailDrawer<T>(): DetailDrawerController<T> {
-  const [selected, setSelected] = useState<T | null>(null)
-  const [open, setOpen] = useState(false)
+export function useDetailDrawer<T>(initial: T | null = null): DetailDrawerController<T> {
+  const [selected, setSelected] = useState<T | null>(initial)
+  const [open, setOpen] = useState(initial !== null)
 
   return {
     selected,

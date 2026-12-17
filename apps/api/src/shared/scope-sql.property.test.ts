@@ -1,5 +1,5 @@
 import { pgTable, uuid } from 'drizzle-orm/pg-core'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { ALL_PERMISSIONS } from '@verluma/authz/actions'
@@ -75,8 +75,8 @@ function rank(scope: DataScopeType): number {
 }
 
 describe('scope-sql 数据权限纯函数（property-based）', () => {
-  it('超管与 ALL 范围恒为 ALL，其余范围绝不退化为 ALL', () => {
-    fc.assert(
+  it('超管与 ALL 范围恒为 ALL，其余范围绝不退化为 ALL', async () => {
+    await fc.assert(
       fc.property(principalArb, (principal) => {
         const expectedAll = principal.isSuperAdmin || principal.dataScope === 'ALL'
         expect(resolveDataScope(principal).kind === 'ALL').toBe(expectedAll)
@@ -84,16 +84,16 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('任意主体对本人归属行恒可见（列表与单行共享同一真理源）', () => {
-    fc.assert(
+  it('任意主体对本人归属行恒可见（列表与单行共享同一真理源）', async () => {
+    await fc.assert(
       fc.property(principalArb, (principal) => {
         expect(canAccessRow(principal, { ownerId: principal.id })).toBe(true)
       }),
     )
   })
 
-  it('非 ALL 范围下，他人且无部门的行一律拒绝', () => {
-    fc.assert(
+  it('非 ALL 范围下，他人且无部门的行一律拒绝', async () => {
+    await fc.assert(
       fc.property(principalArb, (principal) => {
         const decision = canAccessRow(principal, { ownerId: `${principal.id}:other` })
         expect(decision).toBe(resolveDataScope(principal).kind === 'ALL')
@@ -101,8 +101,8 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('DEPT_AND_CHILDREN 恰放行可见部门集合内的非本人行', () => {
-    fc.assert(
+  it('DEPT_AND_CHILDREN 恰放行可见部门集合内的非本人行', async () => {
+    await fc.assert(
       fc.property(fc.uuid(), fc.array(fc.uuid(), { minLength: 1, maxLength: 5 }), (id, visible) => {
         const principal: DataScopePrincipal = {
           id,
@@ -118,8 +118,8 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('DEPT_ONLY 携带部门时恰放行本部门，缺部门时退化为仅本人', () => {
-    fc.assert(
+  it('DEPT_ONLY 携带部门时恰放行本部门，缺部门时退化为仅本人', async () => {
+    await fc.assert(
       fc.property(fc.uuid(), fc.uuid(), (id, departmentId) => {
         const withDepartment: DataScopePrincipal = {
           id,
@@ -138,8 +138,8 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('SELF_ONLY 仅本人行可见', () => {
-    fc.assert(
+  it('SELF_ONLY 仅本人行可见', async () => {
+    await fc.assert(
       fc.property(fc.uuid(), (id) => {
         const principal: DataScopePrincipal = {
           id,
@@ -156,13 +156,13 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('非 ALL 计划缺列时恒生成条件（fail-closed），ALL 恒不追加过滤', () => {
+  it('非 ALL 计划缺列时恒生成条件（fail-closed），ALL 恒不追加过滤', async () => {
     const planArb = fc.oneof(
       principalArb.map((principal) => resolveDataScope(principal)),
       fc.constant<DataScopePlan>({ kind: 'DEPT_SET', departmentIds: [], ownerId: 'owner-1' }),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(planArb, (plan) => {
         expect(toScopeSql(plan, {}) === undefined).toBe(plan.kind === 'ALL')
         expect(toScopeSql(plan, { ownerIdCol: sampleTable.ownerId }) === undefined).toBe(
@@ -175,8 +175,8 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('evaluateGrantAuthority：非超管授予时数据范围与权限点双向不可越界', () => {
-    fc.assert(
+  it('evaluateGrantAuthority：非超管授予时数据范围与权限点双向不可越界', async () => {
+    await fc.assert(
       fc.property(grantActorArb, grantTargetArb, (actor, target) => {
         const owned = new Set<string>(actor.permissions)
         const scopeExceeded = rank(target.dataScope) > rank(actor.dataScope)
@@ -187,9 +187,9 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('evaluateTargetUserAuthority：非超管禁止操作超管或角色范围/权限点越界的目标用户', () => {
+  it('evaluateTargetUserAuthority：非超管禁止操作超管或角色范围/权限点越界的目标用户', async () => {
     const fixedDeptId = '0195b4e2-0000-7000-8000-000000000091'
-    fc.assert(
+    await fc.assert(
       fc.property(actorWithIdArb, targetUserArb, (rawActor, rawTarget) => {
         const actor = {
           ...rawActor,
@@ -231,7 +231,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('DEPT_AND_CHILDREN + CUSTOM 组合不变量：授予 DEPT_AND_CHILDREN 仅允许落在子树闭合集合内的目标部门', () => {
+  it('DEPT_AND_CHILDREN + CUSTOM 组合不变量：授予 DEPT_AND_CHILDREN 仅允许落在子树闭合集合内的目标部门', async () => {
     const deptPool = ['d-sub-0', 'd-sub-1', 'd-sub-2', 'd-custom-0', 'd-custom-1', 'd-outside']
     const mixedArb = fc.record({
       subtreeDepts: fc.uniqueArray(fc.constantFrom('d-sub-0', 'd-sub-1', 'd-sub-2'), {
@@ -258,7 +258,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
       }),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(mixedArb, (input) => {
         const visibleDepts = [...input.subtreeDepts, ...input.customOnlyDepts]
         const actor = {
@@ -300,7 +300,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('DEPT_AND_CHILDREN + CUSTOM 双向防越级不变量：目标用户持有 DEPT_AND_CHILDREN 且不在操作者子树内时恒拒绝', () => {
+  it('DEPT_AND_CHILDREN + CUSTOM 双向防越级不变量：目标用户持有 DEPT_AND_CHILDREN 且不在操作者子树内时恒拒绝', async () => {
     const deptPool = ['d-sub-0', 'd-sub-1', 'd-custom-0', 'd-custom-1', 'd-outside']
     const scenarioArb = fc.record({
       subtreeDepts: fc.uniqueArray(fc.constantFrom('d-sub-0', 'd-sub-1'), {
@@ -321,7 +321,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
       withExtraCustomRole: fc.boolean(),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(scenarioArb, (input) => {
         const visibleDepts = [...input.subtreeDepts, ...input.customOnlyDepts]
         const actor = {

@@ -1,3 +1,4 @@
+import { StepUpCancelled } from '@/lib/step-up'
 import { m } from '@/paraglide/messages.js'
 import { ORPCError, ResponseError } from '@orpc/client'
 import { toast } from 'sonner'
@@ -36,6 +37,9 @@ const businessMessages = new Map<ErrorCode, () => string>([
   ['SESSION_EXPIRED', m.auth_session_expired],
   ['INVALID_CREDENTIALS', m.login_invalid_credentials],
   ['ACCOUNT_DISABLED', m.api_account_disabled],
+  ['STEP_UP_INVALID', m.step_up_invalid],
+  ['TWO_FACTOR_REQUIRED', m.step_up_enroll],
+  ['STEP_UP_REQUIRED', m.step_up_title],
   ['PASSWORD_CHANGE_REQUIRED', m.api_change_password],
   ['INTERNAL_SERVER_ERROR', m.api_internal],
 ])
@@ -208,6 +212,9 @@ export function applyServerError(
   form?: unknown,
   formatMessage?: (message: string) => string,
 ): ServerErrorPayload {
+  if (error instanceof StepUpCancelled) {
+    return { message: '' }
+  }
   const parsed = extractServerError(error)
 
   if (form && parsed.issues && parsed.issues.length > 0) {

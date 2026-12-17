@@ -31,6 +31,10 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
     const meta = getOpenAPIMeta(procedure)
     const access = getAccessMeta(procedure)
     const permission = access?.auth === 'authenticated' ? `权限：\`${access.permission}\`` : ''
+    const stepUp =
+      access?.auth === 'authenticated' && access.stepUp
+        ? `操作复验（${access.stepUp}）：收到 STEP_UP_REQUIRED 后使用 auth.verifyStepUp 验证，携带 X-Verluma-Step-Up 请求头重试一次。`
+        : ''
     const operationId = ['admin', ...path].join('.')
     const builder = os.meta(
       openapi({
@@ -40,7 +44,7 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
         tags: meta?.tags,
         summary: meta?.summary,
         deprecated: meta?.deprecated,
-        description: [meta?.description, permission].filter(Boolean).join('\n\n'),
+        description: [meta?.description, permission, stepUp].filter(Boolean).join('\n\n'),
         spec(operation) {
           const requestBody = operation.requestBody
           if (requestBody && 'content' in requestBody) {

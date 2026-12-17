@@ -133,10 +133,7 @@ export const listNoticesRepo = Effect.fnUntraced(function* (input: ListNoticesIn
       totalCount: entry.totalCount,
     })),
     input.page,
-    () =>
-      db
-        .use((d) => d.select({ total: count() }).from(notices).where(whereClause))
-        .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    () => db.use((d) => d.$count(notices, whereClause)),
   )
 
   const readCounts = yield* loadReadCountsRepo(rows.map((row) => row.id))

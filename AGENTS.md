@@ -69,6 +69,8 @@
 
 - `pnpm context` 列出领域，`pnpm context users --json` 返回已安装切片、页面、权限及测试。已有业务变更参考[扩展流程](.agents/skills/extend-existing-feature/SKILL.md)。
 - 先用 `pnpm verify --changed --plan` 查看检查范围，执行时去掉 `--plan`。可改用 `pnpm verify <文件路径>`。开发指引或工具变更运行 `pnpm agent:check`。
+- 用 `--explain --json` 只读查看逐文件依据和缺失测试。实际执行加 `--json`，检查 `unitResults` 与 `rerun`。脚本类型单独跑 `pnpm verify --scripts`，版本与信任例外查 `pnpm context --toolchain`。
+- 用 `pnpm verify <文件路径> --compare-tests --json` 核对根单测漏选线索。独立验收可用 `pnpm agent:eval` 记录实际报告并配对比较。
 - 任务评测、诊断、服务用例和模块接入见[开发流程](docs/ai-workflow.md#按任务选择入口)。
 
 ## 资产索引

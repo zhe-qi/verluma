@@ -1,3 +1,4 @@
+import { ColumnResizer } from '@/components/column-resizer'
 import { TableLoadingIndicator, useListLoading } from '@/components/shells/list-page-shell'
 import {
   Table,
@@ -13,10 +14,17 @@ import { flexRender, type AdminRow, type AdminTable } from '@/lib/table'
 import { tableDensityStyles } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { type RowData } from '@tanstack/react-table'
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { type ComponentProps } from 'react'
 
 interface DataTableProps<TData extends RowData> {
   readonly table: AdminTable<TData>
+  readonly sort?: {
+    readonly id?: string
+    readonly columns: readonly string[]
+    readonly order?: 'asc' | 'desc'
+    readonly onChange: (id: string) => void
+  }
   readonly display?: Pick<ListTableDisplay, 'density' | 'pinActions'>
   readonly getRowProps?: (row: AdminRow<TData>) => ComponentProps<'tr'> & {
     readonly 'data-state'?: 'selected'
@@ -44,6 +52,7 @@ const actionColumnScrollShadow = cn(
  */
 export function DataTable<TData extends RowData>({
   table,
+  sort,
   display,
   getRowProps,
 }: DataTableProps<TData>) {
@@ -76,9 +85,20 @@ export function DataTable<TData extends RowData>({
           <TableRow key={headerGroup.id}>
             {headerGroup.headers.map((header) => {
               const meta = header.column.columnDef.meta
+              const id = header.column.id
+              const label = header.column.columnDef.header
+              const resizable = list.sizing?.setColumnWidth
+              const width = list.sizing?.columnWidths?.[id]
+              const active = sort?.id === id
+              const Icon = !active ? ArrowUpDown : sort.order === 'asc' ? ArrowUp : ArrowDown
               return (
                 <TableHead
                   key={header.id}
+                  style={width ? { width, minWidth: width } : undefined}
+                  aria-label={typeof label === 'string' ? label : undefined}
+                  aria-sort={
+                    active ? (sort.order === 'asc' ? 'ascending' : 'descending') : undefined
+                  }
                   className={cn(
                     density.head,
                     meta?.className,
@@ -89,9 +109,37 @@ export function DataTable<TData extends RowData>({
                     ],
                   )}
                 >
-                  {header.isPlaceholder
-                    ? null
-                    : flexRender(header.column.columnDef.header, header.getContext())}
+                  {!header.isPlaceholder &&
+                    (sort?.columns.includes(id) ? (
+                      <button
+                        type="button"
+                        onClick={() => sort.onChange(id)}
+                        className="hover:text-foreground focus-visible:ring-ring inline-flex min-h-7 items-center gap-1 rounded outline-none focus-visible:ring-2"
+                      >
+                        {flexRender(label, header.getContext())}
+                        <Icon
+                          aria-hidden
+                          className={cn(
+                            'size-3.5',
+                            active ? 'text-primary' : 'text-muted-foreground/60',
+                          )}
+                        />
+                      </button>
+                    ) : (
+                      flexRender(label, header.getContext())
+                    ))}
+                  {resizable &&
+                    typeof label === 'string' &&
+                    label &&
+                    id !== 'actions' &&
+                    id !== 'select' &&
+                    !header.isPlaceholder && (
+                      <ColumnResizer
+                        label={label}
+                        width={width}
+                        onResize={(value) => resizable(id, value)}
+                      />
+                    )}
                 </TableHead>
               )
             })}

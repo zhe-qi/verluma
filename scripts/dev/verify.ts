@@ -7,7 +7,9 @@ import { parseArgs } from 'node:util'
 
 import { readDomainIndex } from '@verluma/registry-plugin'
 
-import { runScript, tryAsync } from '../effect-script.ts'
+import { errorMessage, runScript, tryAsync } from '../effect-script.ts'
+import { impactedTests } from './test-impact.ts'
+import { readUnitSummary, runCheck } from './verify-report.ts'
 
 type Change = { path: string; status: 'A' | 'M' | 'D' }
 
@@ -34,9 +36,20 @@ function changesSince(base: string): Change[] {
     .map((path) => ({ path, status: !existsSync(path) ? 'D' : previous.has(path) ? 'M' : 'A' }))
 }
 
-async function plan(changes: Change[]) {
+const isDocumentation = (path: string) =>
+  /\.mdx?$|^llms\.txt$|component-manifest\.json$|^docs\/audits\//.test(path)
+
+type DomainIndex = Awaited<ReturnType<typeof readDomainIndex>>
+
+function plan(changes: Change[], index: DomainIndex) {
   const paths = changes.map((c) => c.path)
   const steps: string[][] = []
+  const covered = new Set<string>()
+  const fallbackPaths: string[] = []
+  const notes: string[] = []
+  const candidates = impactedTests(paths)
+  const extraTests = candidates.filter((file) => existsSync(file))
+  const unavailableTests = candidates.filter((file) => !existsSync(file))
   const has = (pattern: RegExp) => paths.some((path) => pattern.test(path))
   const template = existsSync('scripts/template/modules.mjs')
   const assembly =
@@ -50,12 +63,15 @@ async function plan(changes: Change[]) {
   if (code.some((file) => file.startsWith('-'))) {
     throw new Error('无法传递以短横线起始的文件名，请先重命名')
   }
+  if (has(/^apps\/docs\//)) {
+    notes.push('文档站独立安装，本次未验证其类型和构建')
+  }
   const docs = has(/\.mdx?$|^llms\.txt$|component-manifest\.json$|^scripts\/(?:mcp|codegen|dev)\//)
   if (docs) {
     steps.push(['agent:check'])
   }
-  if (paths.every((path) => /\.mdx?$|^llms\.txt$|component-manifest\.json$/.test(path))) {
-    return { steps, domains: [] as string[] }
+  if (paths.every(isDocumentation)) {
+    return { steps, domains: [] as string[], fallbackPaths, extraTests, unavailableTests, notes }
   }
   const db = has(/^libs\/db\//)
   const contracts = has(/^libs\/contract\/|^libs\/authz\//)
@@ -97,9 +113,48 @@ async function plan(changes: Change[]) {
   }
   for (const path of code) {
     addTest(path)
+    if (units.has(path) || browser.has(path) || e2e.has(path)) {
+      covered.add(path)
+    }
   }
-  const index = await readDomainIndex(process.cwd())
-  const touchesAi = has(/^apps\/api\/src\/features\/.+\/ai(?:\.(?:repo|service|logic))?\.ts$/)
+  extraTests.forEach(addTest)
+  // 这些页面和交互跨越业务切片。浏览器用例单独补选，不参与根单测范围判定。
+  const uiChecks = [
+    [
+      /^apps\/admin\/src\/features\/settings\//,
+      'src/features/settings/settings-modal.browser.test.tsx',
+      'e2e/settings.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:lib\/step-up\.ts|features\/auth\/step-up-dialog\.tsx|stores\/auth-store\.ts)$/,
+      'src/features/auth/step-up-dialog.browser.test.tsx',
+    ],
+    [
+      /^apps\/admin\/src\/(?:components\/editor-dialog|features\/system\/(?:users|departments)\/index)\.tsx$/,
+      'e2e/editor-dialog.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:components\/shells\/detail-navigation\.tsx|hooks\/use-linked-detail-drawer\.ts|features\/system\/(?:audit-logs|notices|webhooks)\/index\.tsx)$/,
+      'e2e/detail-navigation.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:hooks\/use-(?:list-scroll|row-highlight)\.ts|features\/system\/(?:audit-logs|params|users)\/index\.tsx)$/,
+      'e2e/list-navigation.spec.ts',
+    ],
+  ] as const
+  for (const [pattern, ...files] of uiChecks) {
+    if (has(pattern)) {
+      for (const file of files) {
+        const test = 'apps/admin/' + file
+        if (existsSync(test)) {
+          addTest(test)
+        } else {
+          unavailableTests.push(test)
+        }
+      }
+    }
+  }
+  const aiContribution = /^apps\/api\/src\/features\/.+\/ai(?:\.(?:repo|service|logic))?\.ts$/
   if (contracts || has(/\/router\.ts$/)) {
     for (const file of [
       'libs/contract/src/contracts.test.ts',
@@ -111,20 +166,37 @@ async function plan(changes: Change[]) {
       }
     }
   }
-  if (has(/^libs\/registry-plugin\//)) {
-    globSync('libs/registry-plugin/src/**/*.test.ts').forEach(addTest)
+  for (const lib of ['registry-plugin', 'runtime', 'db-comments']) {
+    const root = 'libs/' + lib + '/'
+    const changed = paths.filter((path) => path.startsWith(root))
+    if (!changed.length) {
+      continue
+    }
+    const tests = globSync(root + 'src/**/*.test.ts')
+    if (tests.length) {
+      tests.forEach(addTest)
+      changed.forEach((path) => covered.add(path))
+    }
   }
   const specFiles = admin ? globSync('apps/admin/e2e/*.spec.ts').sort() : []
+  if (paths.includes('apps/admin/playwright.config.ts') && specFiles.length) {
+    covered.add('apps/admin/playwright.config.ts')
+    specFiles.forEach(addTest)
+  }
   for (const entry of index) {
     const roots = [entry.backend, entry.contract, ...entry.frontend].filter(Boolean)
     const touched = paths.filter(
-      (path) => roots.some((root) => path.startsWith(root + '/')) || entry.routes.includes(path),
+      (path) =>
+        roots.some((root) => path.startsWith(root + '/')) ||
+        entry.routes.includes(path) ||
+        (entry.id === 'ai' && aiContribution.test(path)),
     )
-    if (!touched.length && !(touchesAi && entry.id === 'ai')) {
+    if (!touched.length) {
       continue
     }
     targets.add(entry.domain)
-    const uiOnly = touched.length > 0 && touched.every((path) => path.startsWith('apps/admin/'))
+
+    const uiOnly = touched.every((path) => path.startsWith('apps/admin/'))
     if (touched.some((path) => path.startsWith('apps/admin/'))) {
       const specs = specFiles.filter((file) =>
         new RegExp('^apps/admin/e2e/' + RegExp.escape(entry.id) + '(?:-|\\.)').test(file),
@@ -133,10 +205,25 @@ async function plan(changes: Change[]) {
       if (!specs.length && specFiles.includes(smoke)) {
         specs.push(smoke)
       }
+      // 部分领域名为复数，专项文件按单数命名。已有的冒烟回退仍保留。
+      if (entry.id.endsWith('s')) {
+        const prefix = 'apps/admin/e2e/' + entry.id.slice(0, -1) + '-'
+        specs.push(...specFiles.filter((file) => file.startsWith(prefix)))
+      }
       specs.forEach(addTest)
+      if (specs.length) {
+        touched
+          .filter((path) => path.startsWith('apps/admin/'))
+          .forEach((path) => covered.add(path))
+      }
+    }
+    for (const path of touched) {
+      const ui = path.startsWith('apps/admin/')
+      if (entry.tests.some((file) => ui === file.startsWith('apps/admin/'))) {
+        covered.add(path)
+      }
     }
     if (
-      touched.length > 0 &&
       touched.every((p) => p.endsWith('/logic.ts')) &&
       entry.tests.some((p) => /\/logic(?:\.property)?\.test\.ts$/.test(p))
     ) {
@@ -145,18 +232,33 @@ async function plan(changes: Change[]) {
       entry.tests.filter((path) => !uiOnly || path.startsWith('apps/admin/')).forEach(addTest)
     }
   }
-  const shared =
-    global ||
-    db ||
-    has(
-      /^libs\/(?:authz|contract\/src\/(?:core|extensions))\/|^apps\/api\/src\/(?:shared|infra|http|composition)\/|^apps\/admin\/src\/(?:components|lib|hooks|config)\//,
-    )
-  const needsTests = has(
-    /^(?:apps\/(?:api|admin)|libs)\/.*\.[cm]?[jt]sx?$|^scripts\/(?:ai-eval|oxlint-verluma-plugin)/,
-  )
-  if (template && (assembly || shared)) {
-    steps.push(['test:scope', '--name-status0', '<changes>'])
-  } else if (shared || (needsTests && !units.size && !browser.size && !e2e.size)) {
+  const sharedPath =
+    /^(?:libs\/(?:authz|db|contract\/src\/(?:core|extensions))\/|apps\/api\/src\/(?:shared|infra|http|composition)\/|apps\/admin\/src\/(?:components|lib|hooks|config)\/)/
+  const shared = global || has(sharedPath)
+  // 每条路径独立判断。已有其他测试不能证明未知文件也得到了覆盖。
+  for (const path of paths) {
+    if (
+      /^(?:apps\/(?:api|admin)|libs)\/.*\.[cm]?[jt]sx?$|^scripts\/(?:ai-eval|oxlint-verluma-plugin)/.test(
+        path,
+      ) &&
+      !covered.has(path) &&
+      !sharedPath.test(path) &&
+      !impactedTests([path]).some((test) => units.has(test))
+    ) {
+      fallbackPaths.push(path)
+    }
+  }
+  if (fallbackPaths.length) {
+    steps.push(['test'])
+  } else if (template && (assembly || shared)) {
+    // 作用域筛选不能覆盖掉显式文件或本地已选中的跨模块测试。
+    steps.push([
+      'test:scope',
+      '--name-status0',
+      '<changes>',
+      ...[...units].sort().flatMap((file) => ['--include', file]),
+    ])
+  } else if (shared) {
     steps.push(['test'])
   } else if (units.size) {
     steps.push(['test', ...[...units].sort()])
@@ -182,15 +284,84 @@ async function plan(changes: Change[]) {
   if (assembly) {
     steps.push(['template:check', '--tagsFilter', '!preset'])
     steps.push(['exec', 'node', 'scripts/template/verify-matrix.ts', '--name-status0', '<changes>'])
-  } else if (template && has(/^scripts\/dev\/(?:context|verify|agent-check|agent-eval)\.ts$/)) {
-    steps.push(['template:check', 'scripts/template/agent-workflow.test.mjs'])
+  } else if (template) {
+    const tests: string[] = []
+    if (
+      has(
+        /^scripts\/dev\/(?:context|verify(?:-report)?|compare-tests|agent-check|agent-eval|agent-evidence|test-impact|toolchain)\.ts$/,
+      )
+    ) {
+      tests.push('scripts/template/agent-workflow.test.mjs')
+    }
+    if (has(/^scripts\/dev\/(?:upgrade(?:-catalog|-patch)?|verluma)\.ts$/)) {
+      tests.push('scripts/template/upgrade.test.mjs')
+    }
+    if (has(/^scripts\/(?:codegen\/rename|dev\/verluma)\.ts$/)) {
+      tests.push('scripts/template/verluma.test.mjs')
+    }
+    if (has(/^scripts\/dev\/test-impact\.ts$/)) {
+      tests.push('scripts/template/test-scopes.test.mjs')
+    }
+    if (has(/^scripts\/dev\/effect-diagnostics[^/]*\.ts$/)) {
+      tests.push('scripts/template/effect-diagnostics.test.mjs')
+    }
+    if (tests.length) {
+      steps.push(['template:check', ...tests])
+    }
+  }
+  if (!template && has(/^scripts\/(?:codegen\/rename|dev\/(?:upgrade[^/]*|verluma))\.ts$/)) {
+    notes.push('派生工程未携带模板专测，请在模板仓复核升级和改名')
   }
   if (!steps.length) {
     steps.push(['check:static'])
   }
-  return { steps, domains: [...targets] }
+  return { steps, domains: [...targets], fallbackPaths, extraTests, unavailableTests, notes }
 }
 
+// 每条路径用同一份源码索引单独规划，防止解释依据与实际执行分叉。
+async function explain(changes: Change[], index: DomainIndex, scripts: boolean) {
+  const delivery = existsSync('scripts/template/delivery.ts')
+    ? await import(new URL('../template/delivery.ts', import.meta.url).href)
+    : null
+  return changes.map((change) => {
+    const { path } = change
+    const { domains, steps, extraTests, unavailableTests, fallbackPaths } = plan([change], index)
+    const test = steps.find(([cmd]) => cmd === 'test' || cmd === 'test:scope')
+    const scope = !test
+      ? 'none'
+      : test[0] === 'test:scope'
+        ? 'scoped'
+        : test.length === 1
+          ? 'all'
+          : 'targeted'
+    return {
+      path,
+      domains,
+      delivery: delivery?.explainTemplateFile(path) ?? null,
+      unitScope: scope,
+      fallback: fallbackPaths.length > 0,
+      extraTests,
+      unavailableTests,
+      e2e: steps.find((args) => args[2] === 'test:e2e')?.slice(3) ?? [],
+      checks: [
+        ...(scripts ? ['scripts'] : []),
+        ...steps.map((args) =>
+          args[0] === '--filter'
+            ? args[2]
+            : args[0] === 'exec'
+              ? args[1] === 'node'
+                ? args[2]
+                : args[1]
+              : args[0],
+        ),
+      ],
+      rerun:
+        change.status === 'D' ? null : ['pnpm', 'verify', ...(scripts ? ['--scripts'] : []), path],
+    }
+  })
+}
+
+let phase = 'arguments'
 await runScript(
   tryAsync(async () => {
     const { values, positionals } = parseArgs({
@@ -199,18 +370,22 @@ await runScript(
         changed: { type: 'boolean' },
         base: { type: 'string' },
         plan: { type: 'boolean' },
+        explain: { type: 'boolean' },
+        'compare-tests': { type: 'boolean' },
+        scripts: { type: 'boolean' },
         json: { type: 'boolean' },
       },
     })
     if (
       (values.changed && positionals.length) ||
-      (!values.changed && !positionals.length) ||
+      (!values.changed && !positionals.length && !values.scripts) ||
       (!values.changed && values.base)
     ) {
       throw new Error(
-        '用法：pnpm verify --changed [--base <ref>] 或 pnpm verify <文件...> [--plan] [--json]',
+        '用法：pnpm verify --changed [--base <ref>] 或 pnpm verify <文件...> [--plan | --explain | --compare-tests] [--scripts] [--json]',
       )
     }
+    phase = values.changed ? 'git' : 'paths'
     const changes = values.changed
       ? changesSince(values.base ?? 'HEAD')
       : positionals.map((file) => {
@@ -227,29 +402,116 @@ await runScript(
           }
           return { path, status: 'M' as const }
         })
-    const result = await plan(changes)
-    const report = { changes, ...result, completed: 0, status: values.plan ? 'planned' : 'passed' }
+    phase = 'planning'
+    const index = changes.every(({ path }) => isDocumentation(path))
+      ? []
+      : await readDomainIndex(process.cwd())
+    const result = plan(changes, index)
+    if (values.scripts) {
+      result.steps.unshift(['exec', 'tsc', '--noEmit', '-p', '<scripts-project>'])
+    }
+    const planned = values.plan || values.explain || values['compare-tests']
+    const comparison = values['compare-tests']
+      ? await (await import('./compare-tests.ts')).compareTests(changes, result.steps)
+      : undefined
+    const executions: Awaited<ReturnType<typeof runCheck>>[] = []
+    const retry = ['pnpm', 'verify', ...process.argv.slice(2)]
+    const explanations = values.explain
+      ? await explain(changes, index, !!values.scripts)
+      : undefined
+    const report = {
+      changes,
+      ...result,
+      completed: 0,
+      status: planned ? 'planned' : 'passed',
+      explanations,
+      comparison,
+      executions,
+      failedStep: null as number | null,
+      rerun: null as string[] | null,
+      unitResults: null as ReturnType<typeof readUnitSummary> | null,
+    }
     if (!values.json) {
+      if (report.unavailableTests.length) {
+        console.log(
+          '当前工程缺少以下关联测试，请核对安装模块或文件名\n' + report.unavailableTests.join('\n'),
+        )
+      }
+      if (comparison !== undefined) {
+        console.log(comparison ? JSON.stringify(comparison, null, 2) : '计划不含根单测，无可对照项')
+      }
+      if (explanations) {
+        console.log(JSON.stringify(explanations, null, 2))
+      }
+      if (result.fallbackPaths.length) {
+        console.log('以下文件缺少定向测试，运行全部单测\n' + result.fallbackPaths.join('\n'))
+      }
+      for (const note of result.notes) {
+        console.log(note)
+      }
       console.log(
         result.steps.map((step) => 'pnpm ' + step.join(' ')).join('\n') || '没有需要验证的改动',
       )
     }
-    if (!values.plan) {
+    if (!planned) {
+      phase = 'execution'
       const dir = mkdtempSync(join(tmpdir(), 'verluma-verify-'))
       try {
+        const scripts = join(dir, 'tsconfig.json')
+        if (values.scripts) {
+          // verify-database 是投放至派生工程 libs/db 执行的输入，不能在原目录解析。
+          writeFileSync(
+            scripts,
+            JSON.stringify({
+              extends: resolve('tsconfig.base.json'),
+              compilerOptions: {
+                allowJs: true,
+                checkJs: false,
+                typeRoots: [resolve('node_modules/@types')],
+              },
+              include: [resolve('scripts/**/*.ts'), resolve('apps/api/dev/experiments/**/*.ts')],
+              exclude: [resolve('scripts/template/verify-database.ts')],
+            }),
+          )
+        }
         const diff = join(dir, 'changes')
         writeFileSync(diff, changes.map((c) => c.status + '\0' + c.path + '\0').join(''))
         for (const step of result.steps) {
-          const run = spawnSync(
-            'pnpm',
-            step.map((arg) => (arg === '<changes>' ? diff : arg)),
-            { stdio: ['inherit', values.json ? 2 : 1, 2] },
+          const args = step.map((arg) =>
+            arg === '<changes>' ? diff : arg === '<scripts-project>' ? scripts : arg,
           )
-          if (run.status !== 0) {
-            if (run.error) {
-              console.error(run.error.message)
+          const summary = join(dir, 'vitest.json')
+          const units = step[0] === 'test' || step[0] === 'test:scope'
+          if (values.json && units) {
+            if (step[0] === 'test:scope') {
+              args.push('--report', summary)
+            } else {
+              args.push('--reporter=default', '--reporter=json', '--outputFile.json=' + summary)
             }
+          }
+          // oxlint-disable-next-line no-await-in-loop -- 每步依赖上一步成功，失败时立即停止并提供复跑命令。
+          const run = await runCheck(args, !!values.json)
+          executions.push(run)
+          if (values.json && units) {
+            try {
+              report.unitResults = readUnitSummary(summary)
+            } catch {
+              // 不让中断留下的半份 JSON 掩盖子进程退出码，也不把异常正文写入报告。
+              report.notes.push('单测报告不完整，无法确认实际用例与跳过项')
+            }
+          }
+          if (run.exitCode !== 0) {
             report.status = 'failed'
+            report.failedStep = report.completed
+            const failed = units && report.unitResults?.failedFiles
+            report.rerun =
+              failed && failed.length
+                ? ['pnpm', 'test', ...failed]
+                : step.includes('<scripts-project>')
+                  ? ['pnpm', 'verify', '--scripts', '--json']
+                  : step.includes('<changes>')
+                    ? retry
+                    : ['pnpm', ...step]
             break
           }
           report.completed++
@@ -259,8 +521,26 @@ await runScript(
       }
     }
     if (values.json) {
+      if (report.status === 'passed' && report.unitResults?.skippedFiles.length) {
+        report.rerun = ['pnpm', 'test', ...report.unitResults.skippedFiles]
+      }
       console.log(JSON.stringify(report))
     }
     return report.status === 'failed' ? 1 : 0
   }),
+  (error) => {
+    console.error(errorMessage(error))
+    if (process.argv.slice(2).includes('--json')) {
+      console.log(
+        JSON.stringify({
+          status: 'failed',
+          phase,
+          completed: 0,
+          executions: [],
+          unitResults: null,
+        }),
+      )
+    }
+    return 1
+  },
 )

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { DataScopeTypeSchema } from '@verluma/contract'
@@ -25,8 +25,8 @@ const departmentRowArbitrary = fc.record({
 })
 
 describe('departments logic（property-based）', () => {
-  it('buildChildAncestors 始终以父链 + 当前 ID 结尾，顶级部门固定为 /', () => {
-    fc.assert(
+  it('buildChildAncestors 始终以父链 + 当前 ID 结尾，顶级部门固定为 /', async () => {
+    await fc.assert(
       fc.property(fc.uuid(), fc.string(), (parentId, ancestors) => {
         expect(buildChildAncestors(null)).toBe('/')
 
@@ -37,8 +37,8 @@ describe('departments logic（property-based）', () => {
     )
   })
 
-  it('evaluateDepartmentCreationScope 对所有超管/数据范围/父节点组合穷尽正确', () => {
-    fc.assert(
+  it('evaluateDepartmentCreationScope 对所有超管/数据范围/父节点组合穷尽正确', async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.constantFrom(...DATA_SCOPES),
@@ -72,8 +72,8 @@ describe('departments logic（property-based）', () => {
     )
   })
 
-  it('toDepartment 原样投影所有字段并合入负责人姓名，把 Temporal 实例转成 ISO 字符串', () => {
-    fc.assert(
+  it('toDepartment 原样投影所有字段并合入负责人姓名，把 Temporal 实例转成 ISO 字符串', async () => {
+    await fc.assert(
       fc.property(
         departmentRowArbitrary,
         fc.option(fc.string(), { nil: null }),

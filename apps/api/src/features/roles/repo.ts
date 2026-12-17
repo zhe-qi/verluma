@@ -70,9 +70,7 @@ export const listRolesRepo = Effect.fnUntraced(function* (input: ListRolesInput)
   )
 
   const { rows, total } = yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(roles).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(roles, whereClause)),
   )
 
   const departmentIdsByRole = yield* loadRoleDepartmentIds(rows.map((role) => role.id))
@@ -374,31 +372,36 @@ const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: read
 
 // 先按用户 ID 锁成员和操作者，再锁角色。用一个 PostgreSQL 数组保留加锁快照，
 // 避免把全体成员展开为绑定参数。操作者只有原本就是成员才进入快照。
+// 先排序再按 ID 关联锁读，避免统计信息落后时反向连接，为每个用户重新扫描全体成员。
 export const lockRoleMembersRepo = Effect.fnUntraced(function* (roleId: string, actorId: string) {
   const db = yield* DbService
   const [snapshot] = yield* db.executeRows<{ ids: string }>(sql`
-    with targets as (
+    with targets as materialized (
       select user_id as id, true as member from ${userRoles} where role_id = ${roleId}
       union all select ${actorId}::uuid, false
-    ), locked as (
-      select u.id, t.member from targets t join ${users} u on u.id = t.id
-      where u.deleted_at is null order by u.id for update of u
+      order by id
     )
-    select coalesce(array_agg(id) filter (where member), '{}')::text as ids from locked
+    select coalesce(array_agg(u.id) filter (where t.member), '{}')::text as ids
+    from targets t cross join lateral (
+      select id from ${users} where id = t.id and deleted_at is null for update
+    ) u
   `)
   return snapshot!.ids
 })
 
-// 等待角色锁期间允许移除绑定，新增成员未持有对应用户锁，必须重试。
+// 等待角色锁期间允许移除绑定。先求差集，仅为新增绑定检查软删状态。
 export const hasNewRoleMembersRepo = Effect.fnUntraced(function* (
   roleId: string,
   lockedIds: string,
 ) {
   const db = yield* DbService
   const rows = yield* db.executeRows(sql`
-    select ur.user_id from ${userRoles} ur join ${users} u on u.id = ur.user_id
-    where ur.role_id = ${roleId} and u.deleted_at is null
-    except select unnest(${lockedIds}::uuid[])
+    with added as materialized (
+      select user_id from ${userRoles} where role_id = ${roleId}
+      except select unnest(${lockedIds}::uuid[])
+    )
+    select u.id from added join ${users} u on u.id = added.user_id
+    where u.deleted_at is null
     limit 1
   `)
   return rows.length > 0

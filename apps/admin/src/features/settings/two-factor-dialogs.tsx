@@ -87,11 +87,16 @@ function extractTotpSecret(totpURI: string): string {
 }
 
 interface TwoFactorEnableDialogProps {
+  readonly required?: boolean
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
 }
 
-export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDialogProps) {
+export function TwoFactorEnableDialog({
+  open,
+  onOpenChange,
+  required = false,
+}: TwoFactorEnableDialogProps) {
   const setProfile = useAuthStore((state) => state.auth.setProfile)
   const { settingsModalStyle } = useLayout()
   const queryClient = useQueryClient()
@@ -178,10 +183,14 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
+    <Dialog open={open} onOpenChange={required ? undefined : handleOpenChange}>
+      <DialogContent
+        showCloseButton={!required}
+        data-settings-style={settingsModalStyle}
+        className="lg-subdialog sm:max-w-md"
+      >
         <DialogHeader>
-          <DialogTitle>{m.settings_enable_2fa()}</DialogTitle>
+          <DialogTitle>{required ? m.step_up_enroll() : m.settings_enable_2fa()}</DialogTitle>
           <DialogDescription>
             {step === 'password' ? m.settings_enable_2fa_identity() : m.settings_enable_2fa_scan()}
           </DialogDescription>
@@ -221,7 +230,7 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                 disabled={isLoading}
                 onClick={() => handleOpenChange(false)}
               >
-                {m.settings_cancel()}
+                {required ? m.login_sign_out() : m.settings_cancel()}
               </Button>
               <Button type="submit" disabled={isLoading}>
                 {isLoading ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
@@ -293,7 +302,7 @@ export function TwoFactorEnableDialog({ open, onOpenChange }: TwoFactorEnableDia
                   disabled={isLoading}
                   onClick={() => handleOpenChange(false)}
                 >
-                  {m.settings_cancel()}
+                  {required ? m.login_sign_out() : m.settings_cancel()}
                 </Button>
                 <Button type="submit" disabled={isLoading}>
                   {isLoading ? <Loader2 className="animate-spin" /> : <Check />}

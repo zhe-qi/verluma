@@ -10,7 +10,9 @@ import {
   CodeBlockTitle,
 } from '@/components/ui/code-block'
 import { AiAuditSource } from '@/config/ai.gen'
+import type { DetailNavigation } from '@/hooks/use-linked-detail-drawer'
 import { getRequestErrorStatus } from '@/lib/error-handler'
+import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { computeSnapshotDiff } from '@/lib/snapshot-diff'
 import { m } from '@/paraglide/messages.js'
@@ -21,6 +23,7 @@ import type { AuditLog } from '@verluma/contract'
 
 interface AuditLogDrawerProps {
   readonly logId: string | undefined
+  readonly navigation?: DetailNavigation
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onOpenChangeComplete?: (open: boolean) => void
@@ -39,6 +42,7 @@ export function AuditLogDetailDrawer(props: AuditLogDrawerProps) {
 
 function AuditLogDrawer({
   logId,
+  navigation,
   open,
   onOpenChange,
   onOpenChangeComplete,
@@ -59,6 +63,7 @@ function AuditLogDrawer({
 
   return (
     <DetailDrawerShell
+      navigation={navigation}
       open={open}
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}
@@ -69,7 +74,9 @@ function AuditLogDrawer({
         (log && (
           <>
             {m.audit_logs_trace_id_label()}
-            <code className="inline-block tabular-nums">{log.traceId}</code>
+            <code className="inline-block max-w-full wrap-anywhere tabular-nums">
+              {log.traceId}
+            </code>
           </>
         ))
       }
@@ -89,18 +96,36 @@ function AuditLogSnapshot({ log }: { readonly log: AuditLog }) {
   const snapshotDiff = computeSnapshotDiff(log.beforeSnapshot, log.afterSnapshot)
   return (
     <div className="space-y-5">
-      <dl className="border-border bg-muted/30 grid grid-cols-2 gap-y-2 rounded-lg border p-3 text-xs">
-        <dt className="text-muted-foreground">{m.audit_logs_detail_actor()}</dt>
-        <dd className="font-medium">{log.actorName}</dd>
-        <dt className="text-muted-foreground">{m.audit_logs_detail_action_resource()}</dt>
-        <dd className="font-mono">
-          {log.action} · {log.resourceType}
-        </dd>
-        <dt className="text-muted-foreground">{m.audit_logs_detail_resource_id()}</dt>
-        <dd className="font-mono tabular-nums">{log.resourceId ?? '—'}</dd>
-        <dt className="text-muted-foreground">{m.audit_logs_detail_source_ip()}</dt>
-        <dd className="font-mono tabular-nums">{log.ipAddress ?? '—'}</dd>
-      </dl>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <div className="min-w-0">
+            <span className="text-muted-foreground text-xs">
+              {m.audit_logs_detail_action_resource()}
+            </span>
+            <h3 className="mt-1 font-mono text-base font-semibold wrap-anywhere">
+              {log.action}{' '}
+              <span className="text-muted-foreground font-normal">· {log.resourceType}</span>
+            </h3>
+          </div>
+          <time dateTime={log.createdAt} className="text-muted-foreground text-xs tabular-nums">
+            {formatDateTime(log.createdAt)}
+          </time>
+        </div>
+        <dl className="border-border bg-muted/30 grid gap-3 rounded-lg border p-4 text-xs sm:grid-cols-[1fr_1fr_2fr]">
+          <div>
+            <dt className="text-muted-foreground">{m.audit_logs_detail_actor()}</dt>
+            <dd className="mt-1 font-medium wrap-anywhere">{log.actorName}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">{m.audit_logs_detail_source_ip()}</dt>
+            <dd className="mt-1 font-mono wrap-anywhere">{log.ipAddress ?? '—'}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">{m.audit_logs_detail_resource_id()}</dt>
+            <dd className="mt-1 font-mono wrap-anywhere">{log.resourceId ?? '—'}</dd>
+          </div>
+        </dl>
+      </div>
 
       <div className="text-muted-foreground text-xs">
         {snapshotDiff.removedCount === 0 && snapshotDiff.addedCount === 0
@@ -121,7 +146,11 @@ function AuditLogSnapshot({ log }: { readonly log: AuditLog }) {
           </CodeBlockHeader>
           <CodeBlockContent lineNumbers wrap className="max-h-96">
             {snapshotDiff.before.map((line, index) => (
-              <CodeBlockLine key={index} variant={line.changed ? 'removed' : 'default'}>
+              <CodeBlockLine
+                key={index}
+                variant={line.changed ? 'removed' : 'default'}
+                className={line.changed ? 'bg-muted/60 after:text-foreground' : undefined}
+              >
                 {line.text}
               </CodeBlockLine>
             ))}
@@ -136,7 +165,11 @@ function AuditLogSnapshot({ log }: { readonly log: AuditLog }) {
           </CodeBlockHeader>
           <CodeBlockContent lineNumbers wrap className="max-h-96">
             {snapshotDiff.after.map((line, index) => (
-              <CodeBlockLine key={index} variant={line.changed ? 'added' : 'default'}>
+              <CodeBlockLine
+                key={index}
+                variant={line.changed ? 'added' : 'default'}
+                className={line.changed ? 'bg-primary/10 after:text-primary' : undefined}
+              >
                 {line.text}
               </CodeBlockLine>
             ))}

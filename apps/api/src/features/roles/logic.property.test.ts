@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { ALL_PERMISSIONS, DataScopeTypeSchema } from '@verluma/contract'
@@ -32,8 +32,8 @@ const roleRowArbitrary = fc.record({
 })
 
 describe('roles logic（property-based）', () => {
-  it('内置角色只锁定显式提供的授权字段，包括空权限和空部门列表', () => {
-    fc.assert(
+  it('内置角色只锁定显式提供的授权字段，包括空权限和空部门列表', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid(),
         fc.boolean(),
@@ -58,8 +58,8 @@ describe('roles logic（property-based）', () => {
     )
   })
 
-  it('toRole 完整投影字段、拼接自定义部门 ID 并把 Temporal 转 ISO 字符串', () => {
-    fc.assert(
+  it('toRole 完整投影字段、拼接自定义部门 ID 并把 Temporal 转 ISO 字符串', async () => {
+    await fc.assert(
       fc.property(
         roleRowArbitrary,
         fc.array(fc.uuid(), { maxLength: 8 }),
@@ -75,8 +75,8 @@ describe('roles logic（property-based）', () => {
     )
   })
 
-  it('findUnknownPermissions 精确筛出未登记权限点且保持原顺序', () => {
-    fc.assert(
+  it('findUnknownPermissions 精确筛出未登记权限点且保持原顺序', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.oneof(fc.constantFrom(...ALL_PERMISSIONS), fc.string()), { maxLength: 20 }),
         (permissions) => {
@@ -88,8 +88,8 @@ describe('roles logic（property-based）', () => {
     )
   })
 
-  it('normalizeCustomDepartmentIds 对非 CUSTOM 归零、对 CUSTOM 去重且空集判为 empty', () => {
-    fc.assert(
+  it('normalizeCustomDepartmentIds 对非 CUSTOM 归零、对 CUSTOM 去重且空集判为 empty', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...DATA_SCOPES),
         fc.array(fc.uuid(), { maxLength: 10 }),

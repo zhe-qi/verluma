@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService, type DbServiceShape } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
@@ -15,6 +16,7 @@ import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
 import { isDataScopeReachable, resolveBaseScope } from './scope-plan.ts'
 import { userDepartment, userDepartmentId } from './scope-strategy.ts'
+import { hasMandatoryEnrollment, requiresTwoFactor } from './two-factor-policy.ts'
 
 interface PrincipalRoleRow {
   readonly id: string
@@ -217,12 +219,16 @@ function parseCachedPrincipal(raw: string, expectedUserId: string): Authenticate
 
 /**
  * 读路径优先走 Redis 版本化主体缓存（`verlumaGetPrincipalCache`），未命中/损坏/Redis 不可用时回源 PG
- * 并按读前版本号回填；处于活跃事务（`CurrentTx`）内时直读当前事务连接并禁止回填。
+ * 并按读前版本号回填。事务、危险操作及强制绑定策略下直读数据库，避免短暂使用旧角色或旧验证状态。
  */
-export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (userId: string) {
+export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (
+  userId: string,
+  fresh = false,
+) {
   const db = yield* DbService
   const activeTx = yield* CurrentTx
-  if (activeTx !== undefined) {
+  const policy = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
+  if (fresh || activeTx !== undefined || hasMandatoryEnrollment(policy)) {
     return yield* fetchPrincipalFromDb(db, userId)
   }
 
@@ -271,6 +277,12 @@ export const reauthorizeLockedActor = Effect.fn('authz.reauthorizeLockedActor')(
   if (actor.mustChangePassword) {
     return yield* appError('PASSWORD_CHANGE_REQUIRED')
   }
+  if (
+    !actor.twoFactorEnabled &&
+    requiresTwoFactor(actor, Option.getOrUndefined(yield* Effect.serviceOption(EnvService)))
+  ) {
+    return yield* appError('TWO_FACTOR_REQUIRED')
+  }
   const authz = yield* AuthzService
   yield* authz.authorize({
     principal: toAuthzPrincipalSlice(actor),
@@ -285,12 +297,35 @@ export const loadSseAccountState = Effect.fn('authz.loadSseAccountState')(functi
   userId: string,
 ) {
   const db = yield* DbService
+  const policy = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
+  const enforcedRoles = policy?.AUTH_2FA_ROLES ?? []
   const rows = yield* db.use((d) =>
     d
-      .select({ status: users.status, mustChangePassword: users.mustChangePassword })
+      .select({
+        status: users.status,
+        mustChangePassword: users.mustChangePassword,
+        twoFactorEnabled: users.twoFactorEnabled,
+        isSuperAdmin: users.isSuperAdmin,
+        roleRequired: enforcedRoles.length
+          ? sql<boolean>`exists(
+          select 1 from ${userRoles} ur join ${roles} r on ur.role_id=r.id
+          where ur.user_id=${users}.id and r.status='active' and r.deleted_at is null and r.code in ${enforcedRoles}
+        )`
+          : sql<boolean>`false`,
+      })
       .from(users)
       .where(and(eq(users.id, userId), isNull(users.deletedAt)))
       .limit(1),
   )
-  return rows[0] ?? null
+  const row = rows[0]
+  return row
+    ? {
+        status: row.status,
+        mustChangePassword: row.mustChangePassword,
+        enrollmentRequired:
+          !row.twoFactorEnabled &&
+          (row.roleRequired ||
+            requiresTwoFactor({ isSuperAdmin: row.isSuperAdmin, roles: [] }, policy)),
+      }
+    : null
 })

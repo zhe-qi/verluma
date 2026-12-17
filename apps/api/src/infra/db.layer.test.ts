@@ -17,6 +17,8 @@ import {
   CrossFiberTransactionDefect,
   DbService,
   mapPgError,
+  mapPgUniqueViolation,
+  pgUniqueConstraint,
 } from './db.layer.ts'
 
 describe('数据库启动时显式校验租户 RLS', () => {
@@ -116,6 +118,29 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     assert.include(mapped.why, 'sample_unique')
   })
 
+  it('仅真实匹配的唯一冲突可触发两步验证冲突，诊断和序列化均不保留原值', () => {
+    const constraint = 'two_factor_user_id_uq'
+    const sentinel = 'synthetic-secret@example.test'
+    for (const [code, name, expected] of [
+      ['23505', constraint, constraint],
+      ['23505', 'other_uq', undefined],
+      ['23505', sentinel, undefined],
+      ['23503', constraint, undefined],
+      ['40001', constraint, undefined],
+      ['40P01', constraint, undefined],
+      [undefined, undefined, undefined],
+    ] as const) {
+      const cause = Object.assign(new Error(sentinel), { code, constraint: name, table: sentinel })
+      const raw = new Error(`SQL: ${sentinel}`, { cause })
+      const error = mapPgError(raw)
+      assert.strictEqual(pgUniqueConstraint(mapPgUniqueViolation(raw), constraint), expected)
+      assert.strictEqual(pgUniqueConstraint(error, constraint), expected)
+      assert.isUndefined(error.cause)
+      assert.notInclude(JSON.stringify(error), sentinel)
+      assert.notInclude(Cause.pretty(Cause.fail(error)), sentinel)
+    }
+  })
+
   const probe = pgTable('adapter_roundtrip', {
     id: uuid().primaryKey().defaultRandom(),
     parent: uuid(),
@@ -133,6 +158,21 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     ...(pgUrl ? [['PostgreSQL', () => DbService.layerPostgres(pgUrl, { max: 1 })] as const] : []),
   ] as const
   for (const [backend, getLayer] of layers) {
+    it.effect(`${backend} SQL 异常只保留状态码，Cause 不含绑定值和 SQL`, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const sentinel = 'synthetic-invalid-number'
+        const error = yield* Effect.flip(
+          db.executeRows(sql`select ${sentinel}::integer as synthetic_column`),
+        )
+        assert.strictEqual(error.code, 'INTERNAL_SERVER_ERROR')
+        const summary = Cause.pretty(Cause.fail(error))
+        assert.notInclude(summary, sentinel)
+        assert.notInclude(summary, 'synthetic_column')
+        assert.include(error.why, '22P02')
+        assert.isUndefined(error.cause)
+      }).pipe(Effect.provide(getLayer())),
+    )
     it.effect(`${backend} 顶层提交返回 ROLLBACK 时丢弃钩子并归还可用连接`, () =>
       Effect.gen(function* () {
         const db = yield* DbService

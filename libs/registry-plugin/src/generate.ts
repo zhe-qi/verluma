@@ -16,7 +16,7 @@ import { format } from 'vite-plus/fmt'
 import formatConfig from '../../../.oxfmtrc.json' with { type: 'json' }
 import { deliveryGlobError, deliveryRoots, isDeliveryDirectory } from './module-deliverables.ts'
 import { resolveActiveModules } from './resolve-modules.ts'
-import { exportedConstants, readSourceFiles } from './source.ts'
+import { exportedConstants, withSourceReader, type ReadSources } from './source.ts'
 
 export const registrySourcePaths = {
   schema: 'libs/db/src/schema',
@@ -1054,7 +1054,9 @@ export async function validatePlannedSlice(options: {
     violations.push(`分组目录名「${group}」必须匹配 /^[a-z][a-z0-9-]*$/。`)
   }
 
-  const files = await readSourceFiles(rootDir, [registrySourcePaths.scopes], violations)
+  const files = await withSourceReader(rootDir, (read) =>
+    read([registrySourcePaths.scopes], violations),
+  )
   const scopes = parseScopes(files.get(registrySourcePaths.scopes), violations)
   const [domains, features] = await Promise.all([
     scanSlices(rootDir, 'domains', scopes, violations),
@@ -1089,7 +1091,11 @@ export async function validatePlannedSlice(options: {
   return [...new Set(violations)].sort(compareAscii)
 }
 
-async function scanWorkspace(rootDir: string) {
+function scanWorkspace(rootDir: string) {
+  return withSourceReader(rootDir, (read) => scanDeclarations(rootDir, read))
+}
+
+async function scanDeclarations(rootDir: string, read: ReadSources) {
   const violations: string[] = []
   const { schema, plugins, scopes: scopePath } = registrySourcePaths
   const [schemaDir, pluginDir] = await Promise.all(
@@ -1110,8 +1116,7 @@ async function scanWorkspace(rootDir: string) {
     .filter((f) => f.isFile() && f.name.endsWith('.module.ts'))
     .map((f) => `${plugins}/${f.name}`)
     .sort(compareAscii)
-  const sources = await readSourceFiles(
-    rootDir,
+  const sources = await read(
     [scopePath, ...comments.map((name) => `${schema}/${name}`)],
     violations,
   )
@@ -1167,7 +1172,7 @@ async function scanWorkspace(rootDir: string) {
     .map((f) => `${registrySourcePaths.features}/${f.relPath}/ai.ts`)
   const filesToParse = [...permissionFiles, ...moduleFiles.map((m) => m.path), ...aiFiles]
   const declarations = filesToParse.length
-    ? await readSourceFiles(rootDir, filesToParse, violations)
+    ? await read(filesToParse, violations)
     : new Map<string, ts.SourceFile>()
   if (violations.length > 0) {
     throw new RegistryValidationError(violations.sort(compareAscii))

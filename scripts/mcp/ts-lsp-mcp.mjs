@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { stat } from 'node:fs/promises'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 
 import { LspClient } from '@0xdeafcafe/tslsp-mcp/dist/lsp-client.js'
 import { registerTools } from '@0xdeafcafe/tslsp-mcp/dist/mcp.js'
@@ -24,39 +25,57 @@ const binPath = join(
   process.platform === 'win32' ? 'tsc.exe' : 'tsc',
 )
 
-class TypeScriptClient extends LspClient {
-  #pullDiagnostics = new Map()
+// 上游同步读取诊断。只在显式诊断或代码操作期间保存结果，避免并发调用互相覆盖。
+const pulls = new AsyncLocalStorage()
 
-  // TS 7 提供拉取式诊断，通过实例自身的缓存实现上游工具的同步读取接口。
-  async syncOpen(filePath) {
-    const { mtimeMs } = await stat(filePath)
-    const uri = await super.syncOpen(filePath)
-    if (this.#pullDiagnostics.get(uri)?.mtimeMs !== mtimeMs) {
-      try {
-        const report = await this.request('textDocument/diagnostic', { textDocument: { uri } })
-        this.#pullDiagnostics.set(uri, { mtimeMs, items: report.items })
-      } catch (error) {
-        log?.(`拉取 TypeScript 诊断失败，下次打开时重试：${error.message}`)
-      }
+class TypeScriptClient extends LspClient {
+  async refreshOpenFiles(all) {
+    // 先同步所有已打开的依赖，再请求消费方诊断。仅看消费方 mtime 会漏掉依赖变化。
+    await Promise.all(
+      [...this.opened.keys()].map(async (uri) => {
+        try {
+          await super.syncOpen(fileURLToPath(uri))
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            throw error
+          }
+          this.opened.delete(uri)
+          this.notify('textDocument/didClose', { textDocument: { uri } })
+          this.notify('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 3 }] })
+        }
+      }),
+    )
+    if (all) {
+      await Promise.all([...this.opened.keys()].map((uri) => this.pull(uri)))
+    }
+  }
+
+  async pull(uri) {
+    const report = await this.request('textDocument/diagnostic', { textDocument: { uri } })
+    if (!Array.isArray(report?.items)) {
+      throw new Error('TypeScript 未返回完整诊断，当前结果未知')
+    }
+    const { results } = pulls.getStore()
+    if (!results.has(this)) {
+      results.set(this, new Map())
+    }
+    results.get(this).set(uri, report.items)
+  }
+
+  async syncOpen(path) {
+    const uri = await super.syncOpen(path)
+    if (pulls.getStore()) {
+      await this.pull(uri)
     }
     return uri
   }
 
   diagnosticsFor(uri) {
-    return this.#pullDiagnostics.get(uri)?.items ?? super.diagnosticsFor(uri)
+    return pulls.getStore().results.get(this)?.get(uri)
   }
 
-  *diagnosticsAll() {
-    for (const [uri, { items }] of this.#pullDiagnostics) {
-      yield [uri, items]
-    }
-  }
-
-  async filesRenamedOnDisk(renames) {
-    for (const { oldUri } of renames) {
-      this.#pullDiagnostics.delete(oldUri)
-    }
-    await super.filesRenamedOnDisk(renames)
+  diagnosticsAll() {
+    return pulls.getStore().results.get(this)?.entries() ?? []
   }
 }
 
@@ -71,7 +90,15 @@ async function forRoot(root) {
     clients.set(root, client)
   }
   await client.ready()
-  await client.ensureProjectSeeded()
+  const pending = pulls.getStore()
+  if (pending) {
+    if (!pending.roots.has(root)) {
+      pending.roots.set(root, client.refreshOpenFiles(pending.all))
+    }
+    await pending.roots.get(root)
+  } else {
+    await client.ensureProjectSeeded()
+  }
   return client
 }
 
@@ -90,7 +117,28 @@ const pool = {
 
 const server = new McpServer({ name: 'tslsp-mcp', version: '0.1.0' })
 const transport = new StdioServerTransport()
-registerTools(server, { pool, cwd: process.cwd() })
+registerTools(
+  {
+    registerTool(name, config, handler) {
+      if (name !== 'diagnostics' && name !== 'code_action') {
+        return server.registerTool(name, config, handler)
+      }
+      return server.registerTool(name, config, async (input, extra) => {
+        const all = !input.file && !input.files?.length
+        const request = { all, roots: new Map(), results: new Map() }
+        const result = await pulls.run(request, () => handler(input, extra))
+        if (all && !result.isError && !request.results.size) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: '尚未打开文件，请指定诊断路径' }],
+          }
+        }
+        return result
+      })
+    },
+  },
+  { pool, cwd: process.cwd() },
+)
 server.server.onclose = () =>
   Promise.allSettled([...clients.values()].map((client) => client.dispose()))
 for (const signal of ['SIGINT', 'SIGTERM']) {

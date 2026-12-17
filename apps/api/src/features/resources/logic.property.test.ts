@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { RESOURCE_UPLOAD_STATUSES } from '@verluma/contract'
@@ -42,8 +42,8 @@ const resourceRowArb = fc.record({
 })
 
 describe('resources logic（property-based）', () => {
-  it('MIME 白名单判定对大小写与首尾空白不敏感', () => {
-    fc.assert(
+  it('MIME 白名单判定对大小写与首尾空白不敏感', async () => {
+    await fc.assert(
       fc.property(ASCII_MIME, (mimeType) => {
         expect(isAllowedUploadMimeType(`  ${mimeType.toUpperCase()}\t`)).toBe(
           isAllowedUploadMimeType(mimeType),
@@ -55,8 +55,8 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('存储型 XSS / 脚本载体无论如何变形都不在上传白名单内', () => {
-    fc.assert(
+  it('存储型 XSS / 脚本载体无论如何变形都不在上传白名单内', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...DANGEROUS_MIME),
         fc.constantFrom('', ' ', '  ', '\t'),
@@ -70,16 +70,16 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('所有声明的 MIME 和下载请求均使用附件下载', () => {
-    fc.assert(
+  it('所有声明的 MIME 和下载请求均使用附件下载', async () => {
+    await fc.assert(
       fc.property(ASCII_MIME, fc.constantFrom('inline', 'attachment'), (mimeType, requested) => {
         expect(resolveSafeDownloadDisposition(mimeType, requested)).toBe('attachment')
       }),
     )
   })
 
-  it('非超管仅能访问自己名下的私有任务产物，其余一律拒绝', () => {
-    fc.assert(
+  it('非超管仅能访问自己名下的私有任务产物，其余一律拒绝', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom('export_artifact', 'import_error_report'),
         fc.constantFrom('user-a', 'user-b'),
@@ -97,8 +97,8 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('仅 uploaded 可下载；allow 分支的处置方式与安全策略完全一致', () => {
-    fc.assert(
+  it('仅 uploaded 可下载；allow 分支的处置方式与安全策略完全一致', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...UPLOAD_STATUSES),
         ASCII_MIME,
@@ -117,8 +117,8 @@ describe('resources logic（property-based）', () => {
     )
   })
 
-  it('toResource 将 Temporal 统一转 ISO 8601 且字段直通', () => {
-    fc.assert(
+  it('toResource 将 Temporal 统一转 ISO 8601 且字段直通', async () => {
+    await fc.assert(
       fc.property(resourceRowArb, (row) => {
         const resource = toResource(row)
         expect(resource.id).toBe(row.id)

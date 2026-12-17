@@ -260,21 +260,20 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await expect(header.getByText(new RegExp(`草稿修订 ${definition.revision}`))).toBeVisible()
 
   failNextSave = true
-  await page.getByLabel('流程名称', { exact: true }).fill('公告复核')
+  await nameInput.fill('公告复核')
   await expect(page.getByRole('button', { name: '发布草稿' })).toBeDisabled()
   await expect(header.getByText(/草稿保存失败/)).toBeVisible()
-  await expect(page.getByLabel('流程名称', { exact: true })).toHaveValue('公告复核')
+  await expect(nameInput).toHaveValue('公告复核')
   await page.getByRole('button', { name: '重试保存' }).click()
   await expect(header.getByText(/草稿已保存/)).toBeVisible()
   expect(definition.name).toBe('公告复核')
 
   const pendingSave = Promise.withResolvers<void>()
   holdNextSave = pendingSave.promise
-  const workflowName = page.getByLabel('流程名称', { exact: true })
-  await workflowName.fill('第一笔保存')
+  await nameInput.fill('第一笔保存')
   try {
     await expect(header.getByText(/正在保存草稿/)).toBeVisible()
-    await workflowName.fill('第二笔保存')
+    await nameInput.fill('第二笔保存')
   } finally {
     pendingSave.resolve()
   }
@@ -303,9 +302,9 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await page.keyboard.press('Escape')
 
   conflictNextSave = true
-  await workflowName.fill('本地编辑内容')
+  await nameInput.fill('本地编辑内容')
   await expect(header.getByText(/草稿已有更新版本/)).toBeVisible()
-  await expect(workflowName).toHaveValue('本地编辑内容')
+  await expect(nameInput).toHaveValue('本地编辑内容')
   await expect(header.getByRole('button', { name: '保存草稿' })).toBeDisabled()
   expect(definition.name).toBe('他人已保存的版本')
   const closeEditor = editorTab.getByRole('button', { name: '关闭编辑流程标签' })
@@ -313,7 +312,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   const leave = page.getByRole('alertdialog', { name: '离开流程编辑' })
   await leave.getByRole('button', { name: '继续编辑' }).click()
   await expect(editorTab).toHaveAttribute('aria-selected', 'true')
-  await expect(workflowName).toHaveValue('本地编辑内容')
+  await expect(nameInput).toHaveValue('本地编辑内容')
   await closeEditor.click()
   await leave.getByRole('button', { name: '放弃修改' }).click()
   await expect(editorTab).toHaveCount(0)
@@ -328,14 +327,14 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
 
   await page.goto(`/approval-flow?id=${id}`)
   await expect(page).toHaveURL(new RegExp(`/approval-flow/${id}/edit$`))
-  await expect(workflowName).toHaveValue('他人已保存的版本')
+  await expect(nameInput).toHaveValue('他人已保存的版本')
   await page.locator('[data-tab-key="/approval-flow"]').click()
   await expect(page).toHaveURL(/\/approval-flow$/)
   await expect(editorTab).toHaveAttribute('aria-selected', 'false')
   await page.reload()
   await expect(editorTab).toHaveAttribute('aria-selected', 'false')
   await editorTab.click()
-  await expect(workflowName).toHaveValue('他人已保存的版本')
+  await expect(nameInput).toHaveValue('他人已保存的版本')
 })
 
 test('窄屏流程定义使用共享表格与分页', async ({ page }) => {

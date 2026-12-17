@@ -1,9 +1,10 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
+import { match } from 'ts-pattern'
 
-import { DbService } from '#infra/db.layer'
+import { DbService, pgUniqueConstraint } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { appError } from '#shared/errors'
+import { appError, type TaggedAppErrorShape } from '#shared/errors'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
@@ -86,10 +87,7 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
       totalCount,
     })),
     input.page,
-    () =>
-      db
-        .use((d) => d.select({ total: count() }).from(importJobs).where(whereClause))
-        .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    () => db.use((d) => d.$count(importJobs, whereClause)),
   )
 })
 
@@ -673,6 +671,15 @@ export const incrementImportSuccessRepo = Effect.fnUntraced(function* (jobId: st
     to: 'running',
   })
 })
+
+/** 仅用户表的这两个唯一索引能定位到列，其他约束冲突按整行报告。 */
+export function importConflictField(error: TaggedAppErrorShape) {
+  return match(pgUniqueConstraint(error, 'user_email_uq', 'user_username_uq'))
+    .with('user_email_uq', () => 'email' as const)
+    .with('user_username_uq', () => 'username' as const)
+    .with(undefined, () => null)
+    .exhaustive()
+}
 
 /**
  * 在单行事务内插入导入用户、凭据账号与角色绑定。

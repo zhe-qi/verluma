@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,12 +8,7 @@ import {
   NoticeSchema,
 } from '@verluma/contract'
 
-import {
-  isNoticeVisibleToUser,
-  normalizeNoticeTargetIds,
-  toNotice,
-  type NoticeRow,
-} from './logic.ts'
+import { normalizeNoticeTargetIds, toNotice, type NoticeRow } from './logic.ts'
 
 const instantArbitrary = fc
   .integer({ min: -8_640_000_000_000_000, max: 8_640_000_000_000_000 })
@@ -44,8 +39,8 @@ const noticeRowArbitrary: fc.Arbitrary<NoticeRow> = fc.record({
 })
 
 describe('notices logic（property-based）', () => {
-  it('normalizeNoticeTargetIds 去重且按范围清空对侧列表', () => {
-    fc.assert(
+  it('normalizeNoticeTargetIds 去重且按范围清空对侧列表', async () => {
+    await fc.assert(
       fc.property(
         targetScopeArbitrary,
         fc.array(fc.uuid(), { maxLength: 10 }),
@@ -80,42 +75,8 @@ describe('notices logic（property-based）', () => {
     )
   })
 
-  it('isNoticeVisibleToUser 严格遵循状态 + 受众范围语义', () => {
-    fc.assert(
-      fc.property(
-        statusArbitrary,
-        targetScopeArbitrary,
-        fc.array(fc.uuid(), { maxLength: 8 }),
-        fc.array(fc.uuid(), { maxLength: 8 }),
-        fc.option(fc.uuid(), { nil: null }),
-        fc.array(fc.uuid(), { maxLength: 8 }),
-        (status, targetScope, targetDepartmentIds, targetRoleIds, departmentId, roleIds) => {
-          const expected = (() => {
-            if (status !== 'published') {
-              return false
-            }
-            if (targetScope === 'all') {
-              return true
-            }
-            if (targetScope === 'departments') {
-              return departmentId !== null && targetDepartmentIds.includes(departmentId)
-            }
-            return targetRoleIds.some((roleId) => roleIds.includes(roleId))
-          })()
-
-          expect(
-            isNoticeVisibleToUser(
-              { status, targetScope, targetDepartmentIds, targetRoleIds },
-              { departmentId, roleIds },
-            ),
-          ).toBe(expected)
-        },
-      ),
-    )
-  })
-
-  it('toNotice 只投影契约字段，时间转 ISO 且可空时间保留 null', () => {
-    fc.assert(
+  it('toNotice 只投影契约字段，时间转 ISO 且可空时间保留 null', async () => {
+    await fc.assert(
       fc.property(noticeRowArbitrary, (row) => {
         const dto = toNotice(row)
         expect(Object.keys(dto).sort()).toEqual(Object.keys(NoticeSchema.shape).sort())

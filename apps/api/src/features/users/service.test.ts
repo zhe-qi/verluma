@@ -4,7 +4,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll, vi } from 'vitest'
+import { beforeAll, vi } from 'vitest'
 
 import { toLoginLog } from '#features/audit-logs/logic'
 import { type AuditLogInput } from '#infra/audit.layer'
@@ -62,9 +62,11 @@ describe('用户列表按角色筛选（PGlite）', () => {
   let harness: PgliteTestHarness
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
+    return () => harness.close()
+  })
+  beforeAll(async () => {
     await seedDatabase(drizzle({ client: harness.pg }))
   })
-  afterAll(() => harness.close())
 
   /** 新建一名同时绑定「成员」与「部门管理员」两个角色的用户，用于验证一对多不膨胀 */
   const createDualRoleUser = Effect.gen(function* () {

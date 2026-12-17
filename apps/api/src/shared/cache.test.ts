@@ -1,10 +1,24 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Exit, Fiber } from 'effect'
 import { z } from 'zod'
 
+import { CurrentTx } from '#infra/db.layer'
+import { RedisService } from '#infra/redis.layer'
 import { redisLayerStub } from '#testing/stubs/index'
 
 import { applyTtlJitter, cachedJson } from './cache.ts'
+
+// 只观察进程内合并，避免 Redis 写回后命中掩盖多次回源。
+const cacheMissRedis = Effect.gen(function* () {
+  const redis = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
+  return RedisService.of({ ...redis, getOrSetJson: (_key, _schema, _options, loader) => loader })
+})
+
+function read(redis: RedisService['Service'], key: string, loader: Effect.Effect<string>) {
+  return cachedJson(key, z.string(), { ttlSeconds: 60 }, loader).pipe(
+    Effect.provideService(RedisService, redis),
+  )
+}
 
 describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
   it('applyTtlJitter 保持小 TTL 不退化为 0 且大 TTL 落在 ±10% 区间', () => {
@@ -14,6 +28,121 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
     assert.strictEqual(applyTtlJitter(100, 0.5), 100)
     assert.strictEqual(applyTtlJitter(100, 1), 110)
   })
+
+  it.effect('不同 Redis 实例的同名键独立回源，各实例内部仍合并', () =>
+    Effect.gen(function* () {
+      const a = yield* cacheMissRedis
+      const b = yield* cacheMissRedis
+      const gate = yield* Deferred.make<void>()
+      const calls: string[] = []
+      const start = (redis: RedisService['Service'], value: string) =>
+        Effect.forkChild(
+          read(
+            redis,
+            'shared',
+            Effect.gen(function* () {
+              calls.push(value)
+              yield* Deferred.await(gate)
+              return value
+            }),
+          ),
+          { startImmediately: true },
+        )
+      const requests = [
+        yield* start(a, 'A'),
+        yield* start(b, 'B'),
+        yield* start(a, 'A'),
+        yield* start(b, 'B'),
+      ]
+      yield* Deferred.succeed(gate, undefined)
+      assert.deepStrictEqual(yield* Effect.forEach(requests, Fiber.join), ['A', 'B', 'A', 'B'])
+      assert.deepStrictEqual(calls, ['A', 'B'])
+    }),
+  )
+
+  it.effect.each(['首请求', '等待者'])('中断%s后，只有首请求退出才需要等待者重新回源', (target) =>
+    Effect.gen(function* () {
+      const redis = yield* cacheMissRedis
+      const gate = yield* Deferred.make<void>()
+      let calls = 0
+      const request = read(
+        redis,
+        'cancel',
+        Effect.gen(function* () {
+          const index = ++calls
+          yield* Deferred.await(gate)
+          return String(index)
+        }),
+      )
+      const leader = yield* Effect.forkChild(request, { startImmediately: true })
+      const follower = yield* Effect.forkChild(request, { startImmediately: true })
+      const [cancelled, remaining] = target === '首请求' ? [leader, follower] : [follower, leader]
+      yield* Fiber.interrupt(cancelled)
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(cancelled)))
+      yield* Deferred.succeed(gate, undefined)
+      const expected = target === '首请求' ? 2 : 1
+      assert.strictEqual(yield* Fiber.join(remaining), String(expected))
+      assert.strictEqual(calls, expected)
+      assert.strictEqual(yield* request, String(expected + 1))
+    }),
+  )
+
+  it.effect('事务中跳过同键在途请求，在事务所属 Fiber 上回源', () =>
+    Effect.gen(function* () {
+      const redis = yield* cacheMissRedis
+      const gate = yield* Deferred.make<void>()
+      const pending = yield* Effect.forkChild(
+        read(redis, 'tx', Deferred.await(gate).pipe(Effect.as('outside'))),
+        { startImmediately: true },
+      )
+      const ownerFiberId = yield* Effect.fiberId
+      // 即使事务误等在途请求，也让它拿到错误值并触发断言，避免测试挂起。
+      yield* Effect.forkChild(Deferred.succeed(gate, undefined))
+      const result = yield* read(redis, 'tx', Effect.fiberId.pipe(Effect.map(String))).pipe(
+        Effect.provideService(CurrentTx, {
+          ownerFiberId,
+          savepointCounter: { current: 0 },
+          afterCommitHooks: [],
+        }),
+      )
+      assert.strictEqual(result, String(ownerFiberId))
+      assert.strictEqual(yield* Fiber.join(pending), 'outside')
+    }),
+  )
+
+  it.effect('两个实例合计 1024 个键时仅跳过新键，已有键仍可合并，释放后恢复容量', () =>
+    Effect.gen(function* () {
+      const a = yield* cacheMissRedis
+      const b = yield* cacheMissRedis
+      const gate = yield* Deferred.make<void>()
+      let calls = 0
+      const start = (redis: RedisService['Service'], key: string) =>
+        Effect.forkChild(
+          read(
+            redis,
+            key,
+            Effect.gen(function* () {
+              calls += 1
+              yield* Deferred.await(gate)
+              return key
+            }),
+          ),
+          { startImmediately: true },
+        )
+      const first = yield* start(a, '0')
+      const requests = []
+      for (let index = 1; index < 1024; index += 1) {
+        requests.push(yield* start(index % 2 === 0 ? a : b, String(index)))
+      }
+      requests.push(yield* start(b, '1023'), yield* start(b, 'new'), yield* start(b, 'new'))
+      assert.strictEqual(calls, 1026)
+      yield* Fiber.interrupt(first)
+      requests.push(yield* start(b, 'again'), yield* start(b, 'again'))
+      assert.strictEqual(calls, 1027)
+      yield* Deferred.succeed(gate, undefined)
+      yield* Effect.forEach(requests, Fiber.join, { discard: true })
+    }),
+  )
 
   it.effect('同 key 并发未命中时 Singleflight 仅回源一次且结束后释放', () =>
     Effect.gen(function* () {

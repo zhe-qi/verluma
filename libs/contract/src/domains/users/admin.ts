@@ -52,7 +52,7 @@ export const contract = {
     .output(AdminUserSchema),
 
   create: audited(
-    adminProcedure('user:write')
+    adminProcedure('user:write', { stepUp: 'required' })
       .errors(userWriteErrors)
       .meta(
         contractRoute({
@@ -83,7 +83,7 @@ export const contract = {
   ),
 
   assignRoles: audited(
-    adminProcedure('user:write')
+    adminProcedure('user:write', { stepUp: 'required' })
       .errors(userWriteErrors)
       .meta(
         contractRoute({
@@ -98,7 +98,7 @@ export const contract = {
   ),
 
   remove: audited(
-    adminProcedure('user:write')
+    adminProcedure('user:write', { stepUp: 'always' })
       .errors(userRemoveErrors)
       .meta(
         contractRoute({
@@ -113,7 +113,7 @@ export const contract = {
   ),
 
   resetPassword: audited(
-    adminProcedure('user:write')
+    adminProcedure('user:write', { stepUp: 'always' })
       .errors(pickOrpcErrors(['UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({
@@ -143,7 +143,7 @@ export const contract = {
   ),
 
   batchRemove: audited(
-    adminProcedure('user:write')
+    adminProcedure('user:write', { stepUp: 'always' })
       .errors(userRemoveErrors)
       .meta(
         contractRoute({

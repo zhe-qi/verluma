@@ -1,4 +1,16 @@
-import { and, asc, desc, eq, exists, getColumns, isNull, notExists, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  getColumns,
+  inArray,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
@@ -73,18 +85,46 @@ export const listDepartmentLevelRepo = Effect.fnUntraced(function* ({
   })
 })
 
-export const findDepartmentByIdRepo = Effect.fnUntraced(function* (id: string, lock = false) {
+function leaderMembership(d: DrizzleDb, leaderId: string) {
+  return d
+    .select({ departmentId: userDepartments.departmentId })
+    .from(userDepartments)
+    .where(eq(userDepartments.userId, leaderId))
+    .for('share')
+}
+
+function departmentLeaderName(d: DrizzleDb) {
+  const query = d.select({ name: users.name }).from(users).where(LEADER_JOIN)
+  return sql<string | null>`(${query})`
+}
+
+export const findLeaderDepartmentIdRepo = Effect.fnUntraced(function* (leaderId: string) {
   const db = yield* DbService
-  const rows = yield* db.use((d) => {
-    const query = d
-      .select({ department: departments, leaderUserName: users.name })
+  const [row] = yield* db.use((d) => leaderMembership(d, leaderId))
+  return row?.departmentId ?? null
+})
+
+export const lockDepartmentByIdRepo = Effect.fnUntraced(function* (
+  id: string,
+  candidateId?: string | null,
+) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({
+        department: departments,
+        // 并发更换负责人时，LEFT JOIN 可能保留旧姓名。标量子查询按锁定行的负责人 ID 取值。
+        leaderUserName: departmentLeaderName(d),
+        // 用户锁等待结束后，再用这条新语句读取候选人归属。
+        candidateDepartmentId: candidateId
+          ? sql<string | null>`(${leaderMembership(d, candidateId)})`
+          : sql<null>`null`,
+      })
       .from(departments)
-      .leftJoin(users, LEADER_JOIN)
       .where(and(eq(departments.id, id), isNull(departments.deletedAt)))
-      .limit(1)
-    return lock ? query.for('update', { of: departments }) : query
-  })
-  return rows[0] ?? null
+      .for('update'),
+  )
+  return row ?? null
 })
 
 /**
@@ -105,30 +145,28 @@ export const findDepartmentForShareRepo = Effect.fnUntraced(function* (id: strin
   return rows[0]?.department ?? null
 })
 
-/** 校验部门负责人候选用户存在、启用且未软删除，返回归属部门用于数据范围校验 */
-export const findActiveUserByIdRepo = Effect.fnUntraced(function* (userId: string) {
+/** 与用户管理按相同 ID 顺序加锁，避免持有部门锁后才等待审计的操作者外键。 */
+export const lockDepartmentUsersRepo = Effect.fnUntraced(function* (
+  actorId: string,
+  leaderUserId: string | null | undefined,
+) {
   const db = yield* DbService
+  const hasLeader = typeof leaderUserId === 'string'
   const rows = yield* db.use((d) =>
     d
-      .select({
-        id: users.id,
-        name: users.name,
-        departmentId: userDepartments.departmentId,
-        status: users.status,
-      })
+      .select({ id: users.id, status: users.status, deletedAt: users.deletedAt })
       .from(users)
-      .leftJoin(userDepartments, eq(userDepartments.userId, users.id))
-      .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
-      .limit(1)
-      .for('share', { of: users }),
+      .where(inArray(users.id, hasLeader ? [actorId, leaderUserId] : [actorId]))
+      .orderBy(asc(users.id))
+      .for(hasLeader ? 'share' : 'key share'),
   )
-  return rows[0] ?? null
+  const leader = rows.find((row) => row.id === leaderUserId)
+  return leader?.status === 'active' && leader.deletedAt === null ? leader.id : null
 })
 
 /** 写入时投影负责人姓名，和列表共用未软删除的关联条件。 */
 function departmentReturning(d: DrizzleDb) {
-  const leaderName = d.select({ name: users.name }).from(users).where(LEADER_JOIN)
-  return { ...getColumns(departments), leaderUserName: sql<string | null>`(${leaderName})` }
+  return { ...getColumns(departments), leaderUserName: departmentLeaderName(d) }
 }
 
 export const createDepartmentRepo = Effect.fnUntraced(function* (

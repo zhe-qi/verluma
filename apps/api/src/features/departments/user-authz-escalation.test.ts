@@ -2,7 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { beforeAll } from 'vitest'
 
 import { createExportJob } from '#features/exports/service'
 import {
@@ -79,11 +79,10 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
-    await seedDatabase(drizzle({ client: harness.pg }))
+    return () => harness.close()
   })
-
-  afterAll(async () => {
-    await harness.close()
+  beforeAll(async () => {
+    await seedDatabase(drizzle({ client: harness.pg }))
   })
 
   function makeDeptAdminActor(): AuthenticatedUser {

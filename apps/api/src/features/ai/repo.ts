@@ -92,9 +92,7 @@ export const listConversationsRepo = Effect.fnUntraced(function* (
       .offset((input.page - 1) * input.pageSize),
   )
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(aiConversations).where(whereClause))
-      .pipe(Effect.map(([row]) => row?.total ?? 0)),
+    db.use((d) => d.$count(aiConversations, whereClause)),
   )
 })
 
@@ -343,8 +341,11 @@ export const listAuditExecutionsRepo = Effect.fnUntraced(function* (
     d
       .select({
         row: aiToolExecutions,
+        // 标量子查询不会继承内层 count() 的解码器，PostgreSQL 会返回 bigint。
         totalCount:
-          whereClause === undefined ? sql<number>`(${countExecutions(d)})` : windowTotalCountSql(),
+          whereClause === undefined
+            ? sql`(${countExecutions(d)})`.mapWith(Number)
+            : windowTotalCountSql(),
       })
       .from(aiToolExecutions)
       .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))

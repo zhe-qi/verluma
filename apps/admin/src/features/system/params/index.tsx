@@ -2,6 +2,7 @@ import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
+import { EditorDialog } from '@/components/editor-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
 import {
   getListQueryState,
@@ -13,13 +14,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
@@ -27,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch } from '@/config/ai.gen'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -61,6 +56,7 @@ export function ParamsPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/params', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingParam, setEditingParam] = useState<Param | null>(null)
   const [deletingParam, setDeletingParam] = useState<Param | null>(null)
@@ -77,7 +73,9 @@ export function ParamsPage() {
   })
 
   const form = useForm({
-    onSubmit: ({ value }) => saveMutation.mutate(value),
+    onSubmit: async ({ value }) => {
+      await saveMutation.mutateAsync(value)
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: paramFormSchema },
     defaultValues: {
@@ -147,11 +145,11 @@ export function ParamsPage() {
     },
     onSuccess: (saved) => {
       toast.success(editingParam ? m.params_updated() : m.params_created())
-      setDialogOpen(false)
-      form.reset()
+      if (editingParam) {
+        flashRow(editingParam.id)
+      }
       invalidateSystemParams(queryClient, saved.key)
     },
-    onError: (err) => applyServerError(err, form),
   })
 
   const removeMutation = useMutation({
@@ -256,6 +254,16 @@ export function ParamsPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={keyword ? () => changeKeyword('') : undefined}
+        emptyTitle={m.params_empty_heading()}
+        emptyAction={
+          <Can permission="param:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.params_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         actions={
           <Can permission="param:write">
@@ -280,169 +288,157 @@ export function ParamsPage() {
           listPagination.handlePageSizeChange,
         )}
       >
-        <DataTable table={table} />
+        <DataTable
+          table={table}
+          getRowProps={({ original }) => ({ className: highlight(original.id) })}
+        />
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {editingParam ? m.params_edit_title() : m.params_create_title()}
-            </DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void form.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            <FormField
-              form={form}
-              name="key"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.params_col_key()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.params_key_placeholder()}
-                      disabled={Boolean(editingParam)}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.params_col_name()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.params_name_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <div className="grid grid-cols-3 gap-3">
-              <FormField
-                form={form}
-                name="valueType"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.params_value_type_label()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        value={field.state.value}
-                        onValueChange={field.handleChange}
-                        options={['string', 'number', 'boolean', 'json'].map((value) => ({
-                          value,
-                          label: value,
-                        }))}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                form={form}
-                name="value"
-                render={({ field }) => (
-                  <FormItem className="col-span-2">
-                    <FormLabel>{m.params_col_value()}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={m.params_value_placeholder()}
-                        value={field.state.value}
-                        onChange={(e) => field.handleChange(e.target.value)}
-                        onBlur={field.handleBlur}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-            <FormField
-              form={form}
-              name="description"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.params_description_label()}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      rows={3}
-                      placeholder={m.params_description_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <div className="flex flex-wrap gap-6">
-              <FormField
-                form={form}
-                name="isPublic"
-                render={({ field }) => (
-                  <FormItem className="flex flex-row items-center gap-2 space-y-0">
-                    <FormControl>
-                      <Checkbox
-                        checked={field.state.value}
-                        onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
-                      />
-                    </FormControl>
-                    <FormLabel className="cursor-pointer font-normal">
-                      {m.params_public_read()}
-                    </FormLabel>
-                  </FormItem>
-                )}
-              />
-              {!editingParam && (
-                <FormField
-                  form={form}
-                  name="isReadonly"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-center gap-2 space-y-0">
-                      <FormControl>
-                        <Checkbox
-                          checked={field.state.value}
-                          onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
-                        />
-                      </FormControl>
-                      <FormLabel className="cursor-pointer font-normal">
-                        {m.params_readonly_hint()}
-                      </FormLabel>
-                    </FormItem>
-                  )}
+      <EditorDialog
+        open={dialogOpen}
+        form={form}
+        title={editingParam ? m.params_edit_title() : m.params_create_title()}
+        saveLabel={m.params_save()}
+        className="sm:max-w-md"
+        onClose={() => setDialogOpen(false)}
+        onCreateAnother={editingParam ? undefined : openCreateDialog}
+      >
+        <FormField
+          form={form}
+          name="key"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.params_col_key()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.params_key_placeholder()}
+                  disabled={Boolean(editingParam)}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
                 />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={form}
+          name="name"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.params_col_name()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.params_name_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <div className="grid grid-cols-3 gap-3">
+          <FormField
+            form={form}
+            name="valueType"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.params_value_type_label()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    value={field.state.value}
+                    onValueChange={field.handleChange}
+                    options={['string', 'number', 'boolean', 'json'].map((value) => ({
+                      value,
+                      label: value,
+                    }))}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            form={form}
+            name="value"
+            render={({ field }) => (
+              <FormItem className="col-span-2">
+                <FormLabel>{m.params_col_value()}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder={m.params_value_placeholder()}
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    onBlur={field.handleBlur}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </div>
+        <FormField
+          form={form}
+          name="description"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.params_description_label()}</FormLabel>
+              <FormControl>
+                <Textarea
+                  rows={3}
+                  placeholder={m.params_description_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <div className="flex flex-wrap gap-6">
+          <FormField
+            form={form}
+            name="isPublic"
+            render={({ field }) => (
+              <FormItem className="flex flex-row items-center gap-2 space-y-0">
+                <FormControl>
+                  <Checkbox
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
+                  />
+                </FormControl>
+                <FormLabel className="cursor-pointer font-normal">
+                  {m.params_public_read()}
+                </FormLabel>
+              </FormItem>
+            )}
+          />
+          {!editingParam && (
+            <FormField
+              form={form}
+              name="isReadonly"
+              render={({ field }) => (
+                <FormItem className="flex flex-row items-center gap-2 space-y-0">
+                  <FormControl>
+                    <Checkbox
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
+                    />
+                  </FormControl>
+                  <FormLabel className="cursor-pointer font-normal">
+                    {m.params_readonly_hint()}
+                  </FormLabel>
+                </FormItem>
               )}
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                {m.params_cancel()}
-              </Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {m.params_save()}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+            />
+          )}
+        </div>
+      </EditorDialog>
 
       <ConfirmDialog
         open={Boolean(deletingParam)}

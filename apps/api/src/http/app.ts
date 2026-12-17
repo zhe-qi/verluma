@@ -49,6 +49,7 @@ export type ModuleHttpPlugin = FastifyPluginAsync<
   Pick<CreateHttpAppOptions, 'env' | 'effectRuntime' | 'routers' | 'auth'> & {
     readonly baseContext: Awaited<ReturnType<EffectRuntimeLike['context']>>
     readonly getWideEvent: ReturnType<typeof createWideEventHooks>['get']
+    readonly shutdownSignal?: AbortSignal
     readonly publicUrl: string
     readonly maxBodySize: number
   }
@@ -122,6 +123,7 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     baseContext,
     routers: options.routers,
     getWideEvent: wideEvents.get,
+    shutdownSignal: options.shutdown?.signal,
     maxBodySize,
   }
 

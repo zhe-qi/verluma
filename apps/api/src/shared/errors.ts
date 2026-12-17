@@ -5,6 +5,7 @@ import {
   formatErrorMessage,
   type BusinessHttpStatus,
   type ErrorCode,
+  type StepUpChallenge,
   type ErrorIssue,
   type ErrorParamValue,
   type ErrorParamsFor,
@@ -15,6 +16,7 @@ export interface AppErrorFields {
   readonly status: BusinessHttpStatus
   readonly message: string
   readonly params?: Readonly<Record<string, ErrorParamValue>>
+  readonly stepUp?: StepUpChallenge
   readonly issues?: readonly ErrorIssue[]
   readonly why?: string
   readonly fix?: string
@@ -29,6 +31,7 @@ export class AppError extends Data.TaggedError('AppError')<AppErrorFields> {}
 
 export interface AppErrorOptions {
   readonly message?: string
+  readonly stepUp?: StepUpChallenge
   readonly issues?: readonly ErrorIssue[]
   readonly why?: string
   readonly fix?: string
@@ -82,6 +85,7 @@ export function appError<TCode extends ErrorCode>(
     message,
     ...compactDefined({
       params,
+      stepUp: code === 'STEP_UP_REQUIRED' ? options?.stepUp : undefined,
       issues: options?.issues,
       why: options?.why,
       fix: options?.fix,
@@ -125,6 +129,7 @@ export function defineAppError<const TTag extends string, const TCode extends Er
         message: base.message,
         ...compactDefined({
           params: base.params,
+          stepUp: base.stepUp,
           issues: base.issues,
           why: base.why,
           fix: base.fix,

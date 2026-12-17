@@ -43,6 +43,7 @@ import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { AiService, aiCacheReadUsage, type AiServiceShape } from '#infra/ai.layer'
 import type { AuthServiceShape } from '#infra/auth.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { authorizeAction } from '#shared/data-scope'
@@ -51,6 +52,7 @@ import type { AppRouterServices } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
+import { requiresTwoFactor } from '#shared/two-factor-policy'
 import {
   AI_PAGE_READ_TOOL,
   AiChatRequestSchema,
@@ -79,6 +81,7 @@ interface AiPluginOptions {
   readonly env: AppEnv
   readonly auth: AuthServiceShape
   readonly baseContext: Context.Context<never>
+  readonly shutdownSignal?: AbortSignal
   readonly getWideEvent?: (request: FastifyRequest) => WideEventCollector | undefined
 }
 
@@ -192,8 +195,12 @@ function recordBoundary(
   wide: WideEventCollector | undefined,
   error: unknown,
   stage: BoundaryStage,
+  shutdownSignal?: AbortSignal,
 ) {
-  const diagnostic = classifyAiBoundaryError(error, stage)
+  const diagnostic =
+    shutdownSignal?.aborted && error === shutdownSignal.reason
+      ? { errorTag: 'AbortError', errorCode: 'AI_SHUTDOWN', safeWhy: '服务停机，已中断生成' }
+      : classifyAiBoundaryError(error, stage)
   wide?.recordError({
     errorTag: diagnostic.errorTag,
     errorCode: diagnostic.errorCode,
@@ -206,9 +213,19 @@ interface StreamLifecycle {
   env: AiEnv
   wide: WideEventCollector | undefined
   disconnected: AbortSignal
+  shutdownSignal?: AbortSignal
   deferDisconnectEvent: () => void
   emitDisconnected: () => Promise<void> | undefined
   onStreamDone?: () => void
+}
+
+// 停机只中断模型准备和生成，审批、回执、用量结算与终态回写保留各自的生命周期。
+function generationSignal({ env, disconnected, shutdownSignal }: StreamLifecycle) {
+  return AbortSignal.any([
+    disconnected,
+    ...(shutdownSignal ? [shutdownSignal] : []),
+    AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS),
+  ])
 }
 
 function streamTurn(
@@ -288,7 +305,7 @@ function streamTurn(
       return providerErrorMessage
     }
     function abortStep() {
-      recordBoundary(wide, signal.reason, 'provider')
+      recordBoundary(wide, signal.reason, 'provider', lifecycle.shutdownSignal)
       if (!steps[stepIndex] && stepIndex < env.AI_MAX_STEPS) {
         steps[stepIndex] = { i: stepIndex, outcome: 'aborted', ms: elapsed() }
       }
@@ -874,10 +891,7 @@ function streamDecision(
           return
         }
 
-        const signal = AbortSignal.any([
-          disconnected,
-          AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS),
-        ])
+        const signal = generationSignal(lifecycle)
         const prepared = await run(
           prepareAiContinuation(decision, receipt, modelOptions, env, signal),
           {
@@ -885,8 +899,13 @@ function streamDecision(
           },
         )
         if (Exit.isFailure(prepared)) {
-          recordBoundary(wide, Cause.squash(prepared.cause), 'prepare')
-          const error = prepared.cause.reasons.find((reason) => reason._tag === 'Fail')?.error
+          recordBoundary(
+            wide,
+            signal.aborted ? signal.reason : Cause.squash(prepared.cause),
+            'prepare',
+            lifecycle.shutdownSignal,
+          )
+          const error = Option.getOrUndefined(Exit.findErrorOption(prepared))
           writer.write({
             type: 'data-continuation',
             data: {
@@ -970,6 +989,13 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
         if (user?.mustChangePassword) {
           return yield* appError('PASSWORD_CHANGE_REQUIRED')
         }
+        if (
+          user &&
+          !user.twoFactorEnabled &&
+          requiresTwoFactor(user, Option.getOrUndefined(yield* Effect.serviceOption(EnvService)))
+        ) {
+          return yield* appError('TWO_FACTOR_REQUIRED')
+        }
         const requestContext: RequestContext = {
           traceId,
           ipAddress: (request.ip as string | undefined) ?? null,
@@ -985,10 +1011,18 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       }),
       { signal: disconnected.signal },
     )
-    const reject = (exit: Exit.Failure<unknown, ReturnType<typeof appError>>) => {
-      const failure = exit.cause.reasons.find((reason) => reason._tag === 'Fail')
-      const error = failure?.error ?? appError('INTERNAL_SERVER_ERROR')
-      recordBoundary(wide, error, 'prepare')
+    const reject = (
+      exit: Exit.Failure<unknown, ReturnType<typeof appError>>,
+      signal?: AbortSignal,
+    ) => {
+      const error =
+        Option.getOrUndefined(Exit.findErrorOption(exit)) ?? appError('INTERNAL_SERVER_ERROR')
+      recordBoundary(
+        wide,
+        signal?.aborted ? signal.reason : error,
+        'prepare',
+        options.shutdownSignal,
+      )
       return sendHttpError(reply, {
         status: error.status,
         code: error.code,
@@ -1064,6 +1098,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       env,
       wide,
       disconnected: disconnected.signal,
+      shutdownSignal: options.shutdownSignal,
       deferDisconnectEvent: () => deferWideEventOnDisconnect(request),
       emitDisconnected: () =>
         emitWideEventOnce(request, reply.raw.headersSent ? reply.raw.statusCode : undefined),
@@ -1071,14 +1106,11 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
     }
     let stream: ReturnType<typeof streamTurn>
     if (input.trigger === 'submit-message') {
-      const signal = AbortSignal.any([
-        disconnected.signal,
-        AbortSignal.timeout(env.AI_STREAM_TIMEOUT_MS),
-      ])
+      const signal = generationSignal(lifecycle)
       const prepared = await run(prepareAiChat(input, env, signal), { signal })
       if (Exit.isFailure(prepared)) {
         unsubscribeSession?.()
-        return reject(prepared)
+        return reject(prepared, signal)
       }
       reply.header('X-Ai-Conversation-Id', prepared.value.conversation.id)
       stream = streamTurn(prepared.value, ai, signal, context, lifecycle)

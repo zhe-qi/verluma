@@ -129,15 +129,15 @@ test('个人概览未返回时，先展示可见范围内的统计', async ({ pa
   }
 })
 
-for (const [path, procedure, emptyTitle] of [
-  ['users', 'users/list', '暂无数据'],
-  ['roles', 'roles/list', '暂无数据'],
-  ['params', 'params/list', '暂无数据'],
-  ['dicts', 'dicts/list', '暂无数据'],
-  ['notices', 'notices/list', '暂无公告'],
-  ['audit-logs', 'auditLogs/list', '暂无数据'],
-  ['webhooks', 'ops/listWebhookEvents', '暂无 Webhook 事件'],
-  ['departments', 'departments/list', '暂无数据'],
+for (const [path, procedure] of [
+  ['users', 'users/list'],
+  ['roles', 'roles/list'],
+  ['params', 'params/list'],
+  ['dicts', 'dicts/list'],
+  ['notices', 'notices/list'],
+  ['audit-logs', 'auditLogs/list'],
+  ['webhooks', 'ops/listWebhookEvents'],
+  ['departments', 'departments/list'],
 ] as const) {
   test(`直达 ${path} 时只按网址筛选请求一次首屏`, async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟接口核对首屏请求')
@@ -181,7 +181,7 @@ for (const [path, procedure, emptyTitle] of [
     const search: Record<string, string> =
       path === 'users' ? { status: 'disabled' } : { keyword: 'site' }
     await page.goto(`/system/${path}?${new URLSearchParams(search)}`)
-    await expect(page.getByText(emptyTitle, { exact: true })).toBeVisible()
+    await expect(page.getByText('未找到匹配记录', { exact: true })).toBeVisible()
     expect(inputs).toEqual([
       path === 'departments'
         ? { keyword: 'site', limit: 50 }

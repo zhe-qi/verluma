@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { Effect, Option } from 'effect'
+import { Effect } from 'effect'
 import type { z } from 'zod'
 
 import { RedisService } from '#infra/redis.layer'
@@ -77,8 +77,7 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
     return unavailable
   },
   Effect.scoped,
-  Effect.timeoutOption(5_000),
-  Effect.map((result) => Option.getOrElse(result, () => unavailable)),
+  Effect.timeoutOrElse({ duration: 5_000, orElse: () => Effect.succeed(unavailable) }),
 )
 
 export const provideAiBrowserPage = Effect.fn('ai.provideBrowserPage')(function* (

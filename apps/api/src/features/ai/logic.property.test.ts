@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
@@ -41,8 +41,8 @@ import { digestAiModelProjection } from './service.ts'
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
 
 describe('AI 会话消息纯逻辑', () => {
-  it('合法序号游标往返且只能用于原会话', () => {
-    fc.assert(
+  it('合法序号游标往返且只能用于原会话', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid(),
         fc.uuid(),
@@ -57,8 +57,8 @@ describe('AI 会话消息纯逻辑', () => {
     )
   })
 
-  it('模型投影的 JSON 属性顺序变化不改变摘要输入，数组顺序仍有意义', () => {
-    fc.assert(
+  it('模型投影的 JSON 属性顺序变化不改变摘要输入，数组顺序仍有意义', async () => {
+    await fc.assert(
       fc.property(fc.dictionary(fc.string(), fc.jsonValue()), (object) => {
         const reordered = Object.fromEntries(Object.entries(object).reverse())
         expect(canonicalProjection(z.json().parse(object))).toBe(
@@ -74,8 +74,8 @@ describe('AI 会话消息纯逻辑', () => {
 })
 
 describe('AI 出站窗口不变量', () => {
-  it('递归字段过滤不会污染卡片数据，模型仅接收必要字段', () => {
-    fc.assert(
+  it('递归字段过滤不会污染卡片数据，模型仅接收必要字段', async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.string(), (name, secret) => {
         const card = {
           items: [{ id: 'user-id', name, email: secret, departmentId: 'department-id' }],
@@ -95,8 +95,8 @@ describe('AI 出站窗口不变量', () => {
     )
   })
 
-  it('小窗口内保留当前输入，原子裁剪调用和结果并折叠早期列表', () => {
-    fc.assert(
+  it('小窗口内保留当前输入，原子裁剪调用和结果并折叠早期列表', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.string({ maxLength: 500 }), { minLength: 3, maxLength: 15 }),
         fc.integer({ min: 1200, max: 5000 }),
@@ -202,8 +202,8 @@ describe('AI 出站窗口不变量', () => {
 })
 
 describe('AI 快照授权', () => {
-  it('部门集合规范化，范围包含与可见部门集合的包含关系一致', () => {
-    fc.assert(
+  it('部门集合规范化，范围包含与可见部门集合的包含关系一致', async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(fc.uuid(), { minLength: 2, maxLength: 4 }), (ids) => {
         expect(
           toScopeSnapshot({
@@ -239,8 +239,8 @@ describe('AI 快照授权', () => {
     )
   })
 
-  it('身份、部门、快照、权限、数据范围、外发与脱敏策略逐项校验', () => {
-    fc.assert(
+  it('身份、部门、快照、权限、数据范围、外发与脱敏策略逐项校验', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(fc.uuid(), { minLength: 3, maxLength: 3 }),
         fc.jsonValue(),
@@ -333,8 +333,8 @@ describe('AI 快照授权', () => {
     )
   })
 
-  it('脱敏指纹输入可无歧义还原并独立于字段顺序', () => {
-    fc.assert(
+  it('脱敏指纹输入可无歧义还原并独立于字段顺序', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.string()), (keys) => {
         const normalized = canonicalRedactFieldsString(new Set(keys))
         expect(JSON.parse(normalized)).toEqual([...new Set(keys)].sort())
@@ -345,7 +345,7 @@ describe('AI 快照授权', () => {
 })
 
 describe('AI 数据投影与上下文', () => {
-  it('递归剔除任意层级的禁用键，命中数等于被剪除的子树数', () => {
+  it('递归剔除任意层级的禁用键，命中数等于被剪除的子树数', async () => {
     const key = fc.oneof(fc.string(), fc.constantFrom('secret', 'username', 'nested', '__proto__'))
     const json = fc.letrec<{ value: AiJson }>((tie) => ({
       value: fc.oneof(
@@ -358,7 +358,7 @@ describe('AI 数据投影与上下文', () => {
         fc.dictionary(key, tie('value'), { maxKeys: 5 }),
       ),
     })).value
-    fc.assert(
+    await fc.assert(
       fc.property(json, fc.array(key), (child, extraKeys) => {
         const fields = new Set(['secret', 'username', ...extraKeys])
         const value = {
@@ -386,8 +386,8 @@ describe('AI 数据投影与上下文', () => {
     )
   })
 
-  it('数组、分页结果和指标聚合分别保留对应的白名单字段', () => {
-    fc.assert(
+  it('数组、分页结果和指标聚合分别保留对应的白名单字段', async () => {
+    await fc.assert(
       fc.property(fc.string(), fc.integer({ min: 0 }), (username, count) => {
         const user = { id: 'user', username, password: '未知字段' }
         expect(projectModelFields([user], ['id', 'username'], new Set())).toEqual({
@@ -411,8 +411,8 @@ describe('AI 数据投影与上下文', () => {
     )
   })
 
-  it('运行时数据经授权、脱敏、限长与转义后计入当前提问的预算', () => {
-    fc.assert(
+  it('运行时数据经授权、脱敏、限长与转义后计入当前提问的预算', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 100 }),
         fc.constantFrom(...registry.listPages()),
@@ -476,8 +476,8 @@ describe('AI 数据投影与上下文', () => {
     )
   })
 
-  it('写卡仅支持结构化提案，三参数调用不附带旧版兼容提示', () => {
-    fc.assert(
+  it('写卡仅支持结构化提案，三参数调用不附带旧版兼容提示', async () => {
+    await fc.assert(
       fc.property(fc.uuid(), fc.uuid(), fc.string(), (id, conversationId, displayName) => {
         const execution = {
           id,
@@ -578,11 +578,11 @@ describe('AI 数据投影与上下文', () => {
     ).toBe(false)
   })
 
-  it('指标与导出任务需要各自完整的复合读权限', () => {
+  it('指标与导出任务需要各自完整的复合读权限', async () => {
     const permissions = ['user:read', 'department:read', 'role:read', 'audit:read'].filter(
       isPermission,
     )
-    fc.assert(
+    await fc.assert(
       fc.property(fc.subarray(permissions), (grants) => {
         const allowed = new Set(grants)
         const metrics = allowedOrgMetrics(allowed)
@@ -605,8 +605,8 @@ describe('AI 数据投影与上下文', () => {
 })
 
 describe('AI 边界诊断', () => {
-  it('全部分类仅暴露受控诊断，异常字段中携带的敏感串不会出站', () => {
-    fc.assert(
+  it('全部分类仅暴露受控诊断，异常字段中携带的敏感串不会出站', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid(),
         fc.constantFrom('provider' as const, 'tool' as const, 'prepare' as const),

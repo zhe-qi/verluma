@@ -4,6 +4,8 @@ import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
   AuthMeOutputSchema,
+  StepUpInputSchema,
+  StepUpOutputSchema,
   AuthRevokeOtherSessionsOutputSchema,
   AuthRevokeSessionInputSchema,
   AuthRevokeSessionOutputSchema,
@@ -58,6 +60,22 @@ export const contract = {
       )
       .input(UpdateProfileInputSchema)
       .output(AuthUserSchema),
+    { resource: 'user' },
+  ),
+
+  verifyStepUp: audited(
+    adminProcedure('self')
+      .errors(pickOrpcErrors(['STEP_UP_INVALID']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/auth/verify-step-up',
+          summary: '复验当前会话身份并签发操作凭证',
+          tags: ['认证'],
+        }),
+      )
+      .input(StepUpInputSchema)
+      .output(StepUpOutputSchema),
     { resource: 'user' },
   ),
 

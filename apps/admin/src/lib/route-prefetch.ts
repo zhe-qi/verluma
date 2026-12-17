@@ -3,14 +3,12 @@ import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { prefetchOpsStats } from '@/config/ops.gen'
 import { readDefaultSavedUsersView } from '@/features/system/users/saved-views'
 import { dictQueryOptions } from '@/lib/dict-query'
-import { readListSearch } from '@/lib/list-search'
+import { listPageInput, readListSearch, usersPageInput } from '@/lib/list-search'
 import { orpc } from '@/lib/orpc'
 import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
 import { useAuthStore } from '@/stores/auth-store'
 import { type QueryClient, noop } from '@tanstack/react-query'
 
-// 与 useListPagination 的默认值保持一致：路由预热只覆盖当前筛选的首屏
-const FIRST_PAGE = { page: 1, pageSize: 20 } as const
 const DEFAULT_DASHBOARD_RANGE = '30d' as const
 
 /**
@@ -48,54 +46,64 @@ export function prefetchDashboardPage(queryClient: QueryClient) {
  */
 export function prefetchUsersPage(queryClient: QueryClient, search?: unknown) {
   const view = readDefaultSavedUsersView(useAuthStore.getState().auth.user?.id)
-  const { keyword, status } = readListSearch(search, view?.status)
-  const input = {
-    ...FIRST_PAGE,
-    ...(keyword ? { keyword } : {}),
-    ...(status ? { status } : {}),
-    ...(departmentsInstalled && view?.departmentId ? { departmentId: view.departmentId } : {}),
-  }
+  const filters = readListSearch(search, view)
+  const input = usersPageInput(filters, departmentsInstalled)
   return Promise.all([
     queryClient.query(orpc.users.list.queryOptions({ input })).then(noop, noop),
     queryClient.query(dictQueryOptions(RECORD_STATUS_DICT_CODE)).then(noop, noop),
   ])
 }
 
-function firstPage(search: unknown) {
-  const { keyword } = readListSearch(search)
-  return keyword ? { ...FIRST_PAGE, keyword } : FIRST_PAGE
-}
-
 export function prefetchAuditLogsPage(queryClient: QueryClient, search?: unknown) {
-  return queryClient
-    .query(orpc.auditLogs.list.queryOptions({ input: firstPage(search) }))
-    .then(noop, noop)
+  const filters = readListSearch(search)
+  const input = listPageInput(filters)
+  if (filters.tab === 'login') {
+    return queryClient
+      .query(
+        orpc.auditLogs.listLoginLogs.queryOptions({
+          input: { ...input, eventType: filters.eventType, status: filters.loginStatus },
+        }),
+      )
+      .then(noop, noop)
+  }
+  return queryClient.query(orpc.auditLogs.list.queryOptions({ input })).then(noop, noop)
 }
 
 export function prefetchDictsPage(queryClient: QueryClient, search?: unknown) {
   return queryClient
-    .query(orpc.dicts.list.queryOptions({ input: firstPage(search) }))
+    .query(orpc.dicts.list.queryOptions({ input: listPageInput(readListSearch(search)) }))
     .then(noop, noop)
 }
 
 export function prefetchParamsPage(queryClient: QueryClient, search?: unknown) {
   return queryClient
-    .query(orpc.params.list.queryOptions({ input: firstPage(search) }))
+    .query(orpc.params.list.queryOptions({ input: listPageInput(readListSearch(search)) }))
     .then(noop, noop)
 }
 
-export function prefetchResourcesPage(queryClient: QueryClient) {
-  return queryClient.query(orpc.resources.list.queryOptions({ input: FIRST_PAGE })).then(noop, noop)
+export function prefetchResourcesPage(queryClient: QueryClient, search?: unknown) {
+  return queryClient
+    .query(orpc.resources.list.queryOptions({ input: listPageInput(readListSearch(search)) }))
+    .then(noop, noop)
 }
 
 export function prefetchRolesPage(queryClient: QueryClient, search?: unknown) {
   return queryClient
-    .query(orpc.roles.list.queryOptions({ input: firstPage(search) }))
+    .query(orpc.roles.list.queryOptions({ input: listPageInput(readListSearch(search)) }))
     .then(noop, noop)
 }
 
 export function prefetchNoticesPage(queryClient: QueryClient, search?: unknown) {
+  const filters = readListSearch(search)
   return queryClient
-    .query(orpc.notices.list.queryOptions({ input: firstPage(search) }))
+    .query(
+      orpc.notices.list.queryOptions({
+        input: {
+          ...listPageInput(filters),
+          noticeType: filters.noticeType,
+          status: filters.noticeStatus,
+        },
+      }),
+    )
     .then(noop, noop)
 }

@@ -7,7 +7,6 @@ import {
   canDeleteNotice,
   canEditNotice,
   evaluateNoticeTransition,
-  isNoticeVisibleToUser,
   normalizeNoticeTargetIds,
   toNotice,
   type NoticeRow,
@@ -105,47 +104,6 @@ describe('notices logic（受众归一化）', () => {
   it('roles 范围空角色列表返回 empty_roles', () => {
     expect(normalizeNoticeTargetIds('roles', ['d1'], [])).toEqual({ kind: 'empty_roles' })
     expect(normalizeNoticeTargetIds('roles', ['d1'], undefined)).toEqual({ kind: 'empty_roles' })
-  })
-})
-
-describe('notices logic（可见性）', () => {
-  const publishedNotice = (overrides: Partial<NoticeRow> = {}) =>
-    baseRow({ status: 'published', ...overrides })
-
-  it('非已发布公告对任何人均不可见', () => {
-    for (const status of NOTICE_STATUSES.filter((value) => value !== 'published')) {
-      expect(
-        isNoticeVisibleToUser(baseRow({ status, targetScope: 'all' }), {
-          departmentId: 'd1',
-          roleIds: ['r1'],
-        }),
-      ).toBe(false)
-    }
-  })
-
-  it('all 范围对全体可见', () => {
-    expect(
-      isNoticeVisibleToUser(publishedNotice({ targetScope: 'all' }), {
-        departmentId: null,
-        roleIds: [],
-      }),
-    ).toBe(true)
-  })
-
-  it('departments 范围命中用户部门才可见', () => {
-    const notice = publishedNotice({
-      targetScope: 'departments',
-      targetDepartmentIds: ['d1', 'd2'],
-    })
-    expect(isNoticeVisibleToUser(notice, { departmentId: 'd2', roleIds: [] })).toBe(true)
-    expect(isNoticeVisibleToUser(notice, { departmentId: 'd3', roleIds: [] })).toBe(false)
-    expect(isNoticeVisibleToUser(notice, { departmentId: null, roleIds: [] })).toBe(false)
-  })
-
-  it('roles 范围命中任一角色即可见', () => {
-    const notice = publishedNotice({ targetScope: 'roles', targetRoleIds: ['r1', 'r2'] })
-    expect(isNoticeVisibleToUser(notice, { departmentId: null, roleIds: ['r9', 'r2'] })).toBe(true)
-    expect(isNoticeVisibleToUser(notice, { departmentId: 'd1', roleIds: ['r9'] })).toBe(false)
   })
 })
 

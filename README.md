@@ -17,7 +17,7 @@ Verluma 是为 AI 辅助开发设计的 TypeScript 全栈模板，内置 Fastify
 
 ## 快速开始
 
-准备 Node.js `>=26` 和 pnpm `12.26.0`。
+准备 Node.js `>=26` 和 pnpm `12.29.0`。
 
 ### 免 Docker 快速体验
 
@@ -78,7 +78,7 @@ pnpm install --frozen-lockfile
 node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```
 
-使用 Node 26 和 pnpm 12.26.0。克隆中的 CLI 可直接启动，依赖安装在派生工程中供其验证脚本使用。JSON 输出含 `protocolVersion`、`status`、`reason`，以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示存在可处理的阻塞或冲突，`1` 表示命令或发布清单出错。[v0.1.0 发布说明](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+使用 Node 26 和 pnpm 12.29.0。克隆中的 CLI 可直接启动，依赖安装在派生工程中供其验证脚本使用。JSON 输出含 `protocolVersion`、`status`、`reason`，以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示存在可处理的阻塞或冲突，`1` 表示命令或发布清单出错。[v0.1.0 发布说明](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
 
 ### 比对单个文件的上游修复
 

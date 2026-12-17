@@ -100,7 +100,7 @@ export function fromCommit(repo: string, commit: string, path: string): FileVers
     return undefined
   }
   const [mode, type, oid] = entry.slice(0, entry.indexOf('\t')).split(' ')
-  if (type !== 'blob') {
+  if (type !== 'blob' || !mode || !oid || !entry.includes('\t')) {
     throw new Error(`只能比对单个文件：${path}`)
   }
   return { mode, data: git(repo, ['cat-file', 'blob', oid]).output }
@@ -234,10 +234,11 @@ function diff() {
     allowPositionals: true,
     options: { base: { type: 'string' }, to: { type: 'string' }, upstream: { type: 'string' } },
   })
-  if (positionals.length !== 2 || positionals[0] !== 'diff') {
+  const [command, file] = positionals
+  if (positionals.length !== 2 || command !== 'diff' || !file) {
     throw new Error(usage)
   }
-  const path = normalize(positionals[1])
+  const path = normalize(file)
   if (
     isAbsolute(path) ||
     path === '.' ||

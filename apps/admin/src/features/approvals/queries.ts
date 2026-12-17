@@ -9,7 +9,7 @@ export function cacheApprovalActivation(queryClient: QueryClient, definition: Ap
     queryClient.removeQueries({ queryKey: orpc.approvals.getDefinition.key(), type: 'inactive' })
   }
   queryClient.setQueryData(
-    orpc.approvals.getDefinition.queryOptions({ input: { id: definition.id } }).queryKey,
+    orpc.approvals.getDefinition.queryKey({ input: { id: definition.id } }),
     definition,
   )
   void queryClient.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })

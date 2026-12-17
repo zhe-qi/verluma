@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -19,8 +19,8 @@ const dangerousTokenArb = fc.constantFrom('*', '?', '[', ']', ' ', '\t', '\n', '
 const countArb = fc.option(fc.nat({ max: 1_000_000_000 }), { nil: null })
 
 describe('ops logic（property-based）', () => {
-  it('任何包含通配符/空白/控制字符的精确单键永远被拒绝', () => {
-    fc.assert(
+  it('任何包含通配符/空白/控制字符的精确单键永远被拒绝', async () => {
+    await fc.assert(
       fc.property(allowedPrefixArb, fc.string(), dangerousTokenArb, (prefix, middle, token) => {
         const decision = resolvePurgeTarget({
           prefix,
@@ -33,8 +33,8 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('任何以权限命名空间开头的精确单键永远被拒绝', () => {
-    fc.assert(
+  it('任何以权限命名空间开头的精确单键永远被拒绝', async () => {
+    await fc.assert(
       fc.property(allowedPrefixArb, fc.string(), (prefix, middle) => {
         const decision = resolvePurgeTarget({
           prefix,
@@ -46,11 +46,11 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('任何不以所选前缀开头的精确单键永远被拒绝', () => {
+  it('任何不以所选前缀开头的精确单键永远被拒绝', async () => {
     const otherKeyArb = fc
       .stringMatching(/^[A-Za-z][A-Za-z0-9:._/-]*$/)
       .map((suffix) => `other:${suffix}`)
-    fc.assert(
+    await fc.assert(
       fc.property(allowedPrefixArb, otherKeyArb, (prefix, exactKey) => {
         const decision = resolvePurgeTarget({ prefix, exactKey, maxKeys: 100 })
         expect(decision.kind).toBe('invalid_target')
@@ -58,8 +58,8 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('命中率恒为 null 或落在 [0, 100]', () => {
-    fc.assert(
+  it('命中率恒为 null 或落在 [0, 100]', async () => {
+    await fc.assert(
       fc.property(countArb, countArb, (hits, misses) => {
         const rate = computeHitRatePercent(hits, misses)
         if (rate === null) {
@@ -71,14 +71,14 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('Event Loop 毫秒数恒为非负有限值', () => {
+  it('Event Loop 毫秒数恒为非负有限值', async () => {
     const nsArb = fc.oneof(
       fc.double({ min: -1e18, max: 1e18, noNaN: true }),
       fc.constant(Number.NaN),
       fc.constant(Number.POSITIVE_INFINITY),
       fc.constant(Number.NEGATIVE_INFINITY),
     )
-    fc.assert(
+    await fc.assert(
       fc.property(nsArb, (ns) => {
         const ms = nsToRoundedMs(ns)
         expect(Number.isFinite(ms)).toBe(true)
@@ -87,8 +87,8 @@ describe('ops logic（property-based）', () => {
     )
   })
 
-  it('CPU 占用率恒为非负有限值', () => {
-    fc.assert(
+  it('CPU 占用率恒为非负有限值', async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -1e15, max: 1e15, noNaN: true }),
         fc.double({ min: -1e15, max: 1e15, noNaN: true }),

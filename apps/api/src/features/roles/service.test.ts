@@ -5,7 +5,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
-import { afterAll, beforeAll, vi } from 'vitest'
+import { beforeAll, vi } from 'vitest'
 
 import { type AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -20,7 +20,7 @@ import { type UpdateRoleInput } from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { updateRoleRepo } from './repo.ts'
+import { hasNewRoleMembersRepo, lockRoleMembersRepo, updateRoleRepo } from './repo.ts'
 import {
   assignRoleMembers,
   createRole,
@@ -53,10 +53,10 @@ describe('内置角色的授权配置保护（PGlite）', () => {
   let harness: PgliteTestHarness
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
-    await seedDatabase(drizzle({ client: harness.pg }))
+    return () => harness.close()
   })
-  afterAll(async () => {
-    await harness.close()
+  beforeAll(async () => {
+    await seedDatabase(drizzle({ client: harness.pg }))
   })
 
   function runAs<A, E>(
@@ -113,6 +113,38 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         const input = { id: SEED_IDS.roleMember, userIds: [superAdmin.id.toUpperCase()] }
         assert.equal((yield* Effect.flip(assignRoleMembers(input))).code, 'FORBIDDEN')
         assert.equal((yield* Effect.flip(removeRoleMembers(input))).code, 'FORBIDDEN')
+      }),
+    ),
+  )
+
+  it.effect('锁定快照只计一次实际成员，复核时保留停用成员并排除软删成员', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const id = randomUUID()
+        yield* db.use((d) => d.insert(roles).values({ id, code: id, name: '快照角色' }))
+        const snapshot = lockRoleMembersRepo(id, superAdmin.id)
+        assert.equal(yield* snapshot, '{}')
+        yield* db.use((d) => d.insert(userRoles).values({ roleId: id, userId: superAdmin.id }))
+        const locked = yield* snapshot
+        assert.equal(locked, `{${superAdmin.id}}`)
+        const changed = hasNewRoleMembersRepo(id, locked)
+        assert.isFalse(yield* changed)
+        const member = SEED_IDS.userMember
+        yield* db.use((d) => d.insert(userRoles).values({ roleId: id, userId: member }))
+        yield* db.use((d) =>
+          d.update(users).set({ status: 'disabled' }).where(eq(users.id, member)),
+        )
+        assert.isTrue(yield* changed)
+        yield* db.use((d) =>
+          d
+            .update(users)
+            .set({ deletedAt: sql`now()` })
+            .where(eq(users.id, member)),
+        )
+        assert.isFalse(yield* changed)
+        assert.equal(yield* snapshot, locked)
       }),
     ),
   )

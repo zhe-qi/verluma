@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { assert, it as effectIt } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -6,9 +8,9 @@ import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { AuthzService } from '#infra/authz.layer'
-import { DbService } from '#infra/db.layer'
+import { DbService, mapPgError } from '#infra/db.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
-import { buildStyledXlsx } from '#infra/spreadsheet'
+import * as spreadsheet from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
@@ -21,6 +23,7 @@ import {
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { whileWriterHoldsLock } from '#testing/postgres-lock'
 import {
   auditLayerStub,
   hatchetLayerStub,
@@ -38,9 +41,16 @@ import {
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { collectStaleStorageObjects } from '../resources/tasks.ts'
+import { prepareUserProvisioning } from '../users/provisioning.ts'
 import { USER_IMPORT_HEADERS } from './logic.ts'
 import { moduleManifest } from './module.ts'
-import { claimImportJobAtomicRepo, createImportSourceTicketRepo } from './repo.ts'
+import {
+  claimImportJobAtomicRepo,
+  createImportSourceTicketRepo,
+  findExistingImportUsersRepo,
+  importConflictField,
+  insertImportedUserRepo,
+} from './repo.ts'
 import {
   createImportJob,
   executeImportJob,
@@ -667,7 +677,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
   const BOM_AND_XLSX_CASE = '合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入'
   itWithDepartments(BOM_AND_XLSX_CASE, async () => {
     const xlsxUsername = 'xlsx_service_ok'
-    const xlsxBuffer = await buildStyledXlsx({
+    const xlsxBuffer = await spreadsheet.buildStyledXlsx({
       sheetName: 'users',
       headers: [...USER_IMPORT_HEADERS],
       rows: [
@@ -733,6 +743,57 @@ describe('imports 服务失败路径与内容校验回归', () => {
 
     expect(inbox.filter((item) => item.title === '异步导入已完成').length).toBe(2)
     expect(sse.events.filter((event) => event.event === 'import.completed').length).toBe(2)
+  })
+
+  it('仅按已知唯一索引定位导入字段，忽略文案、未知约束和外键', () => {
+    for (const [code, constraint, field] of [
+      ['23505', 'user_email_uq', 'email'],
+      ['23505', 'user_username_uq', 'username'],
+      ['23505', 'other_email_uq', null],
+      ['23503', 'user_email_uq', null],
+    ] as const) {
+      const error = mapPgError({ code, constraint })
+      Object.assign(error, { why: 'constraint=user_email_uq', message: '邮箱已重复' })
+      expect(importConflictField(error)).toBe(field)
+    }
+  })
+
+  it('预检后邮箱和用户名被占用时，错误说明定位到原始行列且只提交成功行', async () => {
+    using report = vi.spyOn(spreadsheet, 'buildStyledXlsx')
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const rows = ['race_email', 'race_name', 'race_ok'].map(
+          (name) =>
+            `${name},导入测试,${name}@example.test,${IMPORT_PASSWORD},${hasDepartmentScope ? 'RD' : ''},,active`,
+        )
+        const csv = new TextEncoder().encode([USER_IMPORT_HEADERS.join(','), ...rows].join('\n'))
+        const { job } = yield* uploadAndCreateJob('race.csv', csv, 'text/csv')
+        expect(job.validatedRows).toBe(3)
+        yield* db.use((d) =>
+          d
+            .insert(users)
+            .values({ username: 'race_name', name: '先写入', email: 'race_email@example.test' }),
+        )
+
+        expect(yield* executeImportJob(job.id)).toMatchObject({
+          outcome: 'partial_failed',
+          successRows: 1,
+          failedRows: 2,
+        })
+        const [state] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(state).toMatchObject({ successRows: 1, failedRows: 2 })
+        expect(report).toHaveBeenCalledTimes(1)
+        const workbook = report.mock.calls[0]![0]
+        expect(workbook.rows.map((row) => row[3])).toEqual(['', ''])
+        expect(workbook.additionalSheets?.[0]?.rows.map((row) => row.slice(0, 2))).toEqual([
+          ['2', '邮箱'],
+          ['3', '用户名'],
+        ])
+      }),
+    )
   })
 
   const PERSISTED_BEFORE_FAILURE_CASE = '成功行在报告处理失败前已持久化，停用角色对应行不写入'
@@ -983,5 +1044,41 @@ describe('imports 服务失败路径与内容校验回归', () => {
         }),
       )
       .pipe(Effect.provide(harness.dbLayer)),
+  )
+})
+
+const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
+
+describe.skipIf(!pgUrl)('PostgreSQL 多连接导入', () => {
+  effectIt.effect('预检后另一连接抢占邮箱，实际写入等待提交后定位邮箱冲突', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const id = randomUUID()
+      const username = randomUUID().replaceAll('-', '')
+      const email = `${username}@example.test`
+      assert.isEmpty(yield* findExistingImportUsersRepo([username], [email]))
+      const provisioning = yield* prepareUserProvisioning({
+        username,
+        email,
+        password: IMPORT_PASSWORD,
+      })
+      const insert = insertImportedUserRepo({
+        provisioning,
+        name: '导入测试',
+        status: 'active',
+        departmentId: null,
+        roleIds: [],
+      })
+      const error = yield* whileWriterHoldsLock(
+        db.use((d) => d.insert(users).values({ id, username: id, name: '抢先写入', email })),
+        Effect.flip(db.withTransaction(insert)),
+      ).pipe(
+        Effect.ensuring(db.use((d) => d.delete(users).where(eq(users.id, id))).pipe(Effect.orDie)),
+      )
+      assert.include(error, { code: 'UNIQUE_VIOLATION', status: 409 })
+      assert.strictEqual(importConflictField(error), 'email')
+      assert.notInclude(Cause.pretty(Cause.fail(error)), email)
+      assert.isEmpty(yield* findExistingImportUsersRepo([username], [email]))
+    }).pipe(Effect.provide(DbService.layerPostgres(pgUrl!, { max: 2 }))),
   )
 })

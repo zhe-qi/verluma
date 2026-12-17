@@ -75,9 +75,7 @@ export const listExportJobsRepo = Effect.fnUntraced(function* (
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(exportJobs).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(exportJobs, whereClause)),
   )
 })
 

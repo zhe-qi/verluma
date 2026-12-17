@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -21,8 +21,8 @@ const cursorPayloadArbitrary = fc.record({
 })
 
 describe('pagination（property-based）', () => {
-  it('游标 Base64URL 编解码对任意合法载荷往返一致', () => {
-    fc.assert(
+  it('游标 Base64URL 编解码对任意合法载荷往返一致', async () => {
+    await fc.assert(
       fc.property(cursorPayloadArbitrary, (payload) => {
         const token = encodeCursor(payload)
         expect(token).toMatch(/^[A-Za-z0-9_-]+$/)
@@ -32,8 +32,8 @@ describe('pagination（property-based）', () => {
     )
   })
 
-  it('任意字符串或畸形 Base64URL 解码永不为抛错，非空结果必满足游标契约', () => {
-    fc.assert(
+  it('任意字符串或畸形 Base64URL 解码永不为抛错，非空结果必满足游标契约', async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.string({ maxLength: 200 }), fc.stringMatching(/^[A-Za-z0-9_-]{0,120}$/)),
         (input) => {
@@ -44,8 +44,8 @@ describe('pagination（property-based）', () => {
     )
   })
 
-  it('超长载荷要么被编码拒绝，要么产出长度受限且可解码的游标', () => {
-    fc.assert(
+  it('超长载荷要么被编码拒绝，要么产出长度受限且可解码的游标', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 4_000 }), fc.uuid(), (sortByVal, id) => {
         const outcome = (() => {
           try {
@@ -66,8 +66,8 @@ describe('pagination（property-based）', () => {
     )
   })
 
-  it('limit+1 行构建游标页：items / hasMore / nextCursor 与末条记录严格对应', () => {
-    fc.assert(
+  it('limit+1 行构建游标页：items / hasMore / nextCursor 与末条记录严格对应', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.uuid(), { maxLength: 20 }),
         fc.integer({ min: 1, max: 10 }),
@@ -95,8 +95,8 @@ describe('pagination（property-based）', () => {
     )
   })
 
-  it('Offset 分页元数据：totalPages 在 total=0 时为 0，否则严格为 ceil(total/pageSize)', () => {
-    fc.assert(
+  it('Offset 分页元数据：totalPages 在 total=0 时为 0，否则严格为 ceil(total/pageSize)', async () => {
+    await fc.assert(
       fc.property(
         fc.nat({ max: 1_000_000 }),
         fc.integer({ min: 1, max: 100 }),

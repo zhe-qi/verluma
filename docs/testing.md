@@ -29,11 +29,22 @@ pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 
 模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。裁剪部门的场景还在真实派生工程中运行用户与角色服务、主体缓存范围和历史计划 SQL 投影测试，覆盖仅本人可见及部门授权被拒绝的路径。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。
 
+可选对照见 [PostgreSQL 18 试验](audits/2026-12-17-engineering-review/evidence/phase3-pg.md)和 [Effect 样本](audits/2026-12-17-engineering-review/evidence/phase3-effect.md)。`pnpm trial:pg` 仅接受显式指定的本机独立空库 `vl_phase3_trials`，无需运行迁移。
+
 <!-- template:end -->
 
 - 异步流程评审/测试：明确故障前已提交状态、重试可见结果与幂等边界；用队列替身时标明覆盖阶段。
 - 安全负例与状态漂移：认证/鉴权拒绝用例须同时断言精确 4xx 状态码、错误码与持久态副作用（会话数、失败计数、待验证凭证），禁止 `>= 400` 宽泛断言；权限/脱敏回归须测“先存量写入 → 再撤权/停用角色/软删部门/收紧脱敏 → 重读业务与审计接口”。
 - 真实 SDK 窄测试：`layerStub()` 不代替第三方 SDK 契约测试——S3 预签名须用真实 `@aws-sdk/client-s3` 核对非空上传签名参数，AI 须核对 SDK `onAbort` 取消后的账本结算，环境配置须验证通过校验的值可令 Fastify `ready()` 成功，表格解析须覆盖领域行列上限。
+
+## 可选的本地初始化对照
+
+```bash
+node scripts/dev/pglite-trial.ts --baseline apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
+node scripts/dev/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
+```
+
+同一组文件去掉 `--baseline` 后，直接调用标准 PGlite 夹具的文件至少有两份时，共用本轮迁移生成的只读空库快照。每次恢复独立数据库，退出时清理快照。要单测消息编译开销，保持其他参数不变，另加 `--lazy-messages`，在 Vite 首次解析管理台消息导入时才编译。常规测试入口和隔离策略保持原样。
 
 ## Browser Mode 视觉回归
 
@@ -43,6 +54,7 @@ pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 
 ## Property Test（`fast-check`）
 
+- v5 使用 `import * as fc from 'fast-check'`。同步与异步谓词都用 `fc.property`，测试中必须等待 `await fc.assert(...)` 完成。
 - 命名：`*.property.test.ts` 与源码同目录，仅测纯函数（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
 - 断言不变量（往返、幂等、与 `*_TRANSITIONS` 逐对一致），禁止复制被测实现。
 

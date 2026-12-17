@@ -128,6 +128,24 @@ export const ERROR_CATALOG = {
     params: [],
     retryable: false,
   },
+  TWO_FACTOR_REQUIRED: {
+    status: 403,
+    message: '请先绑定验证器并开启两步验证',
+    params: [],
+    retryable: false,
+  },
+  STEP_UP_REQUIRED: {
+    status: 403,
+    message: '请再次验证身份后继续操作',
+    params: [],
+    retryable: false,
+  },
+  STEP_UP_INVALID: {
+    status: 403,
+    message: '身份验证失败或已过期，请重新验证',
+    params: [],
+    retryable: false,
+  },
   PASSWORD_CHANGE_REQUIRED: {
     status: 403,
     message: '首次登录或密码已被重置，请先修改密码后再继续操作',
@@ -248,7 +266,17 @@ export type ErrorIssue = z.infer<typeof ErrorIssueSchema>
 
 export const ErrorParamValueSchema = z.union([z.string(), z.number(), z.boolean()])
 
+export const StepUpChallengeSchema = z.object({
+  challenge: z.string().regex(/^[\w-]{43}$/),
+  operation: z.string(),
+  method: z.enum(['totp', 'password', 'passkey']),
+  rpId: z.string(),
+  reusable: z.boolean(),
+})
+export type StepUpChallenge = z.infer<typeof StepUpChallengeSchema>
+
 export const ErrorDataSchema = z.object({
+  stepUp: StepUpChallengeSchema.optional(),
   params: z.record(z.string(), ErrorParamValueSchema).optional(),
   issues: z.array(ErrorIssueSchema).optional(),
   traceId: z.string().optional(),
@@ -259,6 +287,7 @@ export type ErrorData = z.infer<typeof ErrorDataSchema>
  * 纯 JSON 扁平错误响应体结构，供 RPC 与 OpenAPI `/api/v1/*` 错误编码器共用。
  */
 export const ErrorResponseSchema = z.object({
+  stepUp: StepUpChallengeSchema.optional(),
   code: z.string(),
   message: z.string(),
   params: z.record(z.string(), ErrorParamValueSchema).optional(),

@@ -1,46 +1,25 @@
+import { openAsBlob } from 'node:fs'
+
 import { PGlite } from '@electric-sql/pglite'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
-import { drizzle } from 'drizzle-orm/pglite'
-import { migrate } from 'drizzle-orm/pglite/migrator'
 import { Effect, Exit } from 'effect'
 
 import { CurrentTx, DbService, type TransactionOptions } from '#infra/db.layer'
-import { resolveWorkspacePath } from '#shared/workspace-path'
 
-const MIGRATIONS_DIR = resolveWorkspacePath('libs/db/migrations')
+import { createPgliteTemplate, TEST_APP_ROLE } from './pglite-harness-template.ts'
 
-/** 非特权测试角色名称（NOSUPERUSER / NOBYPASSRLS，杜绝本地假绿） */
-const TEST_APP_ROLE = 'app_user'
+let templateSnapshotPromise: Promise<Blob> | undefined
 
-let templateSnapshotPromise: Promise<File | Blob> | undefined
-
-/**
- * 进程级单例初始化 PGlite 模板快照：
- * 1. 执行真实 `libs/db/migrations` 迁移链；
- * 2. 创建非特权角色 `app_user` 并授予公有 schema 表的 DML 权限；
- * 3. 调用 `dumpDataDir('none')` 生成内存二进制快照供各用例毫秒级克隆恢复。
- */
-function getPgliteTemplateSnapshot(): Promise<File | Blob> {
-  if (!templateSnapshotPromise) {
-    templateSnapshotPromise = (async () => {
-      const pg = new PGlite({ extensions: { pg_trgm } })
-      try {
-        await migrate(drizzle({ client: pg }), { migrationsFolder: MIGRATIONS_DIR })
-
-        await pg.exec(`
-          CREATE ROLE "${TEST_APP_ROLE}" NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOLOGIN;
-          GRANT USAGE ON SCHEMA public TO "${TEST_APP_ROLE}";
-          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "${TEST_APP_ROLE}";
-          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "${TEST_APP_ROLE}";
-        `)
-
-        return await pg.dumpDataDir('none')
-      } finally {
-        await pg.close()
-      }
-    })()
+async function getPgliteTemplateSnapshot(): Promise<Blob> {
+  // 仅接受 Vitest 主进程当次注入的文件，普通测试和独立脚本保留进程内模板。
+  if (process.env['VITEST_WORKER_ID']) {
+    const { inject } = await import('vitest')
+    const path = inject('pgliteTrialSnapshot')
+    if (path) {
+      return openAsBlob(path)
+    }
   }
-  return templateSnapshotPromise
+  return createPgliteTemplate()
 }
 
 interface RollbackTxControl {
@@ -73,7 +52,7 @@ export interface PgliteTestHarness {
 export async function createPgliteTestHarness(options?: {
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
-  const snapshot = await getPgliteTemplateSnapshot()
+  const snapshot = await (templateSnapshotPromise ??= getPgliteTemplateSnapshot())
   const pg = await PGlite.create({ extensions: { pg_trgm }, loadDataDir: snapshot })
   const defaultLocalRole = options?.defaultLocalRole ?? TEST_APP_ROLE
   const dbLayer = DbService.layerPglite(pg, { defaultLocalRole })

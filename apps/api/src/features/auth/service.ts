@@ -1,8 +1,17 @@
-import { Effect, Option } from 'effect'
+import { createHmac } from 'node:crypto'
+
+import { base32 } from '@better-auth/utils/base32'
+import { createOTP } from '@better-auth/utils/otp'
+import { verifyAuthenticationResponse } from '@simplewebauthn/server'
+import { symmetricDecrypt } from 'better-auth/crypto'
+import { Clock, Effect, Option } from 'effect'
+import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
+import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
@@ -10,11 +19,14 @@ import { appError } from '#shared/errors'
 import { hashPasswordEffect, verifyPasswordEffect } from '#shared/password'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
+import { issueProof, readChallenge } from '#shared/step-up'
+import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { ALL_PERMISSIONS, GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   AUTH_PROFILE_PATCH_FIELDS,
   pickProvidedPatch,
   type AvatarPresignUploadInput,
+  type StepUpInput,
   type ChangePasswordInput,
   type UpdateProfileInput,
 } from '@verluma/contract'
@@ -24,6 +36,9 @@ import {
   deletePendingTwoFactorChallengesRepo,
   findAuthProfileRepo,
   lockProfileSnapshotRepo,
+  advancePasskeyRepo,
+  findStepUpFactorRepo,
+  findStepUpPasskeyRepo,
   findCredentialAccountRepo,
   lockActiveUserByIdRepo,
   updateAuthProfileRepo,
@@ -56,7 +71,11 @@ export const getAuthMe = Effect.fn('auth.me')(function* () {
         ALL_PERMISSIONS,
       )
     : []
-  return toAuthMe(found, actor, permissions)
+  const policy = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
+  return {
+    ...toAuthMe(found, actor, permissions),
+    ...(requiresTwoFactor(actor, policy) && { twoFactorRequired: true }),
+  }
 })
 
 export const presignAvatarUpload = Effect.fn('auth.presignAvatarUpload')(function* (
@@ -274,4 +293,128 @@ export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(func
   )
 
   return { revokedCount: revokedIds.length }
+})
+
+const verifyFactor = Effect.fnUntraced(function* (userId: string, code: string) {
+  const factor = yield* findStepUpFactorRepo(userId)
+  if (!factor) {
+    return false
+  }
+  const env = yield* EnvService
+  const valid = yield* Effect.tryPromise({
+    try: async () => {
+      const secret = await symmetricDecrypt({ key: env.BETTER_AUTH_SECRET, data: factor.secret })
+      const otp = createOTP(
+        secret.startsWith('base32:') ? base32.decode(secret.slice(7).toUpperCase()) : secret,
+      )
+      return otp.verify(code)
+    },
+    catch: () => appError('INTERNAL_SERVER_ERROR', undefined, { why: '读取验证器密钥失败' }),
+  })
+  if (!valid) {
+    return false
+  }
+  const redis = yield* RedisService
+  // 同一验证器的同一码在整个容差窗口内只能复验一次，键中不保存动态码。
+  const fingerprint = createHmac('sha256', env.BETTER_AUTH_SECRET)
+    .update(JSON.stringify([factor.id, code]))
+    .digest('base64url')
+  return (yield* redis.incrWithExpire('step-up:otp:' + fingerprint, 90)) === 1
+})
+
+const verifyPasskey = Effect.fnUntraced(function* (
+  userId: string,
+  input: Extract<StepUpInput, { method: 'passkey' }>,
+) {
+  const credential = yield* findStepUpPasskeyRepo(userId, input.id)
+  if (!credential) {
+    return false
+  }
+  const origin = new URL((yield* EnvService).ADMIN_ORIGIN)
+  const verification = yield* Effect.tryPromise({
+    try: () =>
+      verifyAuthenticationResponse({
+        response: {
+          id: input.id,
+          rawId: input.id,
+          type: 'public-key',
+          clientExtensionResults: {},
+          response: input.response,
+        },
+        expectedOrigin: origin.origin,
+        expectedRPID: origin.hostname,
+        expectedChallenge: input.challenge,
+        credential: {
+          id: input.id,
+          publicKey: Buffer.from(credential.publicKey, 'base64'),
+          counter: credential.counter,
+        },
+        requireUserVerification: true,
+      }),
+    catch: () => appError('STEP_UP_INVALID'),
+  }).pipe(Effect.option)
+  if (verification._tag === 'None' || !verification.value.verified) {
+    return false
+  }
+  return yield* advancePasskeyRepo(
+    userId,
+    credential.id,
+    credential.counter,
+    verification.value.authenticationInfo.newCounter,
+  )
+})
+
+export const verifyStepUp = Effect.fn('auth.verifyStepUp')(function* (input: StepUpInput) {
+  const ctx = yield* CurrentRequestContext
+  const user = yield* CurrentActor
+  if (!ctx?.sessionId || ctx.user?.id !== user.id) {
+    return yield* appError('UNAUTHORIZED')
+  }
+  const redis = yield* RedisService
+  const audit = yield* AuditService
+  const sessions = yield* SessionStoreService
+  const { ticket, challengeKey, raw } = yield* readChallenge(ctx, input.challenge)
+  const record = (success: boolean) =>
+    audit.record('user', {
+      action: 'auth:verify-step-up',
+      resourceId: user.id,
+      afterSnapshot: { operation: ticket.operation, method: input.method, success },
+    })
+  const minute = Math.floor((yield* Clock.currentTimeMillis) / 60000)
+  const attempts = yield* redis.incrWithExpire(
+    'step-up:attempts:' + JSON.stringify([user.id, minute]),
+    60,
+  )
+  if (attempts > 10) {
+    yield* record(false)
+    return yield* appError('RATE_LIMITED', { retryAfterSeconds: 60 })
+  }
+  const valid = yield* match(input)
+    .with({ method: 'password' }, ({ password }) =>
+      Effect.gen(function* () {
+        if (ticket.enrolled || ticket.policy === 'mfa') {
+          return false
+        }
+        const account = yield* findCredentialAccountRepo(user.id)
+        if (!account?.password || !(yield* verifyPasswordEffect(password, account.password))) {
+          return false
+        }
+        return account.password === (yield* findCredentialAccountRepo(user.id))?.password
+      }),
+    )
+    .with({ method: 'totp' }, ({ code }) =>
+      ticket.enrolled ? verifyFactor(user.id, code) : Effect.succeed(false),
+    )
+    .with({ method: 'passkey' }, (assertion) => verifyPasskey(user.id, assertion))
+    .exhaustive()
+  if (
+    !valid ||
+    (yield* redis.getDel(challengeKey)) !== raw ||
+    !(yield* sessions.hasActiveSession(ctx.sessionId, user.id))
+  ) {
+    yield* record(false)
+    return yield* appError('STEP_UP_INVALID')
+  }
+  yield* record(true)
+  return yield* issueProof(ctx, ticket)
 })

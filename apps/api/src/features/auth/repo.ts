@@ -5,7 +5,14 @@ import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { userDepartment } from '#shared/scope-strategy'
 import { instantToDate } from '@verluma/db/columns'
-import { accounts, users, verifications, toDomainUser } from '@verluma/db/schema'
+import {
+  accounts,
+  users,
+  twoFactors,
+  passkeys,
+  verifications,
+  toDomainUser,
+} from '@verluma/db/schema'
 
 /** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
 const CREDENTIAL_PROVIDER_ID = 'credential'
@@ -150,4 +157,48 @@ export const lockActiveUserByIdRepo = Effect.fnUntraced(function* (userId: strin
       .limit(1),
   )
   return rows[0] ?? null
+})
+
+export const findStepUpFactorRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: twoFactors.id, secret: twoFactors.secret })
+      .from(twoFactors)
+      .where(and(eq(twoFactors.userId, userId), eq(twoFactors.verified, true)))
+      .limit(1),
+  )
+  return row
+})
+
+export const findStepUpPasskeyRepo = Effect.fnUntraced(function* (
+  userId: string,
+  credentialID: string,
+) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: passkeys.id, publicKey: passkeys.publicKey, counter: passkeys.counter })
+      .from(passkeys)
+      .where(and(eq(passkeys.userId, userId), eq(passkeys.credentialID, credentialID)))
+      .limit(1),
+  )
+  return row
+})
+
+export const advancePasskeyRepo = Effect.fnUntraced(function* (
+  userId: string,
+  id: string,
+  previous: number,
+  next: number,
+) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .update(passkeys)
+      .set({ counter: next })
+      .where(and(eq(passkeys.id, id), eq(passkeys.userId, userId), eq(passkeys.counter, previous)))
+      .returning({ id: passkeys.id }),
+  )
+  return Boolean(row)
 })

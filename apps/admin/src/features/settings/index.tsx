@@ -1145,6 +1145,7 @@ export function SettingsModal() {
                         )}
                         <Button
                           type="button"
+                          disabled={user?.twoFactorRequired && user.twoFactorEnabled}
                           variant={user?.twoFactorEnabled ? 'outline' : 'default'}
                           size="sm"
                           className={
@@ -1160,7 +1161,9 @@ export function SettingsModal() {
                         >
                           <Smartphone className="size-3.5" />
                           {user?.twoFactorEnabled
-                            ? m.settings_disable_2fa()
+                            ? user.twoFactorRequired
+                              ? m.step_up_required_badge()
+                              : m.settings_disable_2fa()
                             : m.settings_enable_2fa()}
                         </Button>
                       </div>

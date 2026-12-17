@@ -3,6 +3,7 @@ import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { DetailNavigation } from '@/hooks/use-linked-detail-drawer'
 import { formatDateTime } from '@/lib/format-date'
 import { m } from '@/paraglide/messages.js'
 import { Pencil, Pin, Send, Undo2 } from 'lucide-react'
@@ -15,6 +16,7 @@ import { NOTICE_STATUS_META, NOTICE_TARGET_SCOPE_META, NOTICE_TYPE_META } from '
 const RichTextContent = lazy(() => import('@/components/rich-text/rich-text-content'))
 
 interface NoticeDetailDrawerProps {
+  readonly navigation?: DetailNavigation
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onOpenChangeComplete: (open: boolean) => void
@@ -67,6 +69,7 @@ function NoticeAudience({ notice }: { readonly notice: Notice }) {
  * 并在底部按当前状态提供受权限保护的快捷操作。
  */
 export function NoticeDetailDrawer({
+  navigation,
   open,
   onOpenChange,
   onOpenChangeComplete,
@@ -108,6 +111,7 @@ export function NoticeDetailDrawer({
 
   return (
     <DetailDrawerShell
+      navigation={navigation}
       open={open}
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}

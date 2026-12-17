@@ -78,6 +78,23 @@ const checkGraph = Effect.fnUntraced(function* (type: string, graph: ApprovalGra
   return adapter
 })
 
+const MAX_DEFINITION_COUNTER = 2_147_483_647
+const definitionForUpdate = Effect.fnUntraced(function* (
+  repo: ReturnType<typeof approvalRepo>,
+  id: string,
+  expectedRevision: number,
+) {
+  const current = yield* repo.definition(id)
+  // 先核对行锁下的修订号，避免把过期请求误报成当前流程耗尽。
+  if (current.revision !== expectedRevision) {
+    return yield* conflict('审批流程已由其他请求更新')
+  }
+  if (current.revision >= MAX_DEFINITION_COUNTER) {
+    return yield* conflict('流程修订号已达上限，请新建流程')
+  }
+  return current
+})
+
 export const saveDraft = Effect.fn('approvals.saveDraft')(function* (
   input: z.infer<typeof SaveApprovalDraftSchema>,
 ) {
@@ -91,7 +108,7 @@ export const saveDraft = Effect.fn('approvals.saveDraft')(function* (
     return yield* invalid('新建草稿的期望修订号应为零，更新时需提供原修订号')
   }
   if (id) {
-    const current = yield* repo.definition(id)
+    const current = yield* definitionForUpdate(repo, id, expectedRevision)
     if (current.key !== key || current.businessType !== businessType) {
       return yield* invalid('流程键和业务类型在创建后不可修改')
     }
@@ -150,9 +167,12 @@ export const publish = Effect.fn('approvals.publish')(function* (
 ) {
   const actor = yield* authorizedActor('approval:design')
   const repo = yield* repository
-  const current = yield* repo.definition(input.id)
+  const current = yield* definitionForUpdate(repo, input.id, input.expectedRevision)
   yield* checkGraph(current.businessType, current.graph)
   const version = (current.publishedVersion ?? 0) + 1
+  if (version > MAX_DEFINITION_COUNTER) {
+    return yield* conflict('流程发布版本号已达上限，请新建流程')
+  }
   const now = yield* currentInstant
   yield* repo.updateDefinition(input.id, input.expectedRevision, {
     publishedVersion: version,
@@ -177,7 +197,7 @@ export const setActive = Effect.fn('approvals.setActive')(function* (
 ) {
   const actor = yield* authorizedActor('approval:design')
   const repo = yield* repository
-  const current = yield* repo.definition(input.id)
+  const current = yield* definitionForUpdate(repo, input.id, input.expectedRevision)
   if (input.active) {
     if (current.publishedVersion === null) {
       return yield* invalid('请先发布流程版本')

@@ -769,14 +769,14 @@ export const QUICKSTART_STEPS: readonly QuickstartStep[] = [
   {
     step: '01',
     title: '安装锁文件依赖',
-    subtitle: '前置 Node.js >= 26.0.0 与 pnpm 12.26.0，精确还原全仓 catalog 版本。',
+    subtitle: '前置 Node.js >= 26.0.0 与 pnpm 12.29.0，精确还原全仓 catalog 版本。',
     command: 'pnpm install --frozen-lockfile',
     duration: '~8s',
     outputLines: [
       { text: 'Scope: all workspace projects', tone: 'muted' },
       { text: 'Lockfile is up to date, resolution step is skipped', tone: 'muted' },
       { text: '✓ Catalog versions pinned (TS 7 / Fastify 5 / Effect 4 / React 19)', tone: 'ok' },
-      { text: 'Done in 7.8s using pnpm v12.26.0', tone: 'accent' },
+      { text: 'Done in 7.8s using pnpm v12.29.0', tone: 'accent' },
     ],
   },
   {

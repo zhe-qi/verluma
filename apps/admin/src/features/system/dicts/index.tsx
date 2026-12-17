@@ -2,6 +2,7 @@ import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
+import { EditorDialog } from '@/components/editor-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import {
@@ -16,13 +17,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
@@ -31,6 +25,7 @@ import { useAiListSearch } from '@/config/ai.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
+import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { dictQueryOptions, invalidateDictItems } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
@@ -39,6 +34,7 @@ import { displayDictLabel, displayDictName } from '@/lib/preset-labels'
 import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
+import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -89,6 +85,7 @@ export function DictsPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
   useAiListSearch('/system/dicts', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDict, setEditingDict] = useState<DictType | null>(null)
   const [deletingDict, setDeletingDict] = useState<DictType | null>(null)
@@ -138,7 +135,9 @@ export function DictsPage() {
   }, [itemPage, itemPageCount])
 
   const dictForm = useForm({
-    onSubmit: ({ value }) => saveDictMutation.mutate(value),
+    onSubmit: async ({ value }) => {
+      await saveDictMutation.mutateAsync(value)
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: dictFormSchema },
     defaultValues: defaultDictFormValues,
@@ -228,12 +227,12 @@ export function DictsPage() {
     },
     onSuccess: (saved) => {
       toast.success(editingDict ? m.dicts_type_updated() : m.dicts_type_created())
-      setDialogOpen(false)
-      dictForm.reset()
+      if (editingDict) {
+        flashRow(editingDict.id)
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
       invalidateDict(saved.code)
     },
-    onError: (err) => applyServerError(err, dictForm),
   })
 
   const removeDictMutation = useMutation({
@@ -385,6 +384,16 @@ export function DictsPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={keyword ? () => filterDicts('') : undefined}
+        emptyTitle={m.dicts_empty_heading()}
+        emptyAction={
+          <Can permission="dict:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.dicts_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         actions={
           <Can permission="dict:write">
@@ -415,146 +424,137 @@ export function DictsPage() {
           },
         )}
       >
-        <DataTable table={table} getRowProps={dictKeyboard.getRowProps} />
+        <DataTable
+          table={table}
+          getRowProps={(row) => {
+            const props = dictKeyboard.getRowProps(row)
+            return { ...props, className: cn(props.className, highlight(row.original.id)) }
+          }}
+        />
       </ListPageShell>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{editingDict ? m.dicts_edit_title() : m.dicts_create_title()}</DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void dictForm.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            <FormField
-              form={dictForm}
-              name="code"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.dicts_col_code()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.dicts_code_placeholder()}
-                      disabled={Boolean(editingDict)}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={dictForm}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.dicts_col_name()}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={m.dicts_name_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={dictForm}
-              name="description"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.dicts_description_label()}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      rows={3}
-                      placeholder={m.dicts_description_placeholder()}
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <FormField
-                form={dictForm}
-                name="sortOrder"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.dicts_col_sort()}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="number"
-                        value={field.state.value}
-                        onBlur={field.handleBlur}
-                        onChange={(e) => field.handleChange(Number(e.target.value) || 0)}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                form={dictForm}
-                name="status"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.dicts_col_status()}</FormLabel>
-                    <FormControl>
-                      <Combobox
-                        value={field.state.value}
-                        onValueChange={field.handleChange}
-                        options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                          value: opt.value,
-                          label: opt.label,
-                        }))}
-                        className="w-full"
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-            <FormField
-              form={dictForm}
-              name="isPublic"
-              render={({ field }) => (
-                <FormItem className="flex flex-row items-center gap-2 space-y-0">
-                  <FormControl>
-                    <Checkbox
-                      checked={field.state.value}
-                      onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
-                    />
-                  </FormControl>
-                  <FormLabel className="cursor-pointer font-normal">
-                    {m.dicts_public_read()}
-                  </FormLabel>
-                </FormItem>
-              )}
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-                {m.dicts_cancel()}
-              </Button>
-              <Button type="submit" disabled={saveDictMutation.isPending}>
-                {m.dicts_save()}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <EditorDialog
+        open={dialogOpen}
+        form={dictForm}
+        title={editingDict ? m.dicts_edit_title() : m.dicts_create_title()}
+        saveLabel={m.dicts_save()}
+        className="sm:max-w-md"
+        onClose={() => setDialogOpen(false)}
+        onCreateAnother={editingDict ? undefined : openCreateDialog}
+      >
+        <FormField
+          form={dictForm}
+          name="code"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.dicts_col_code()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.dicts_code_placeholder()}
+                  disabled={Boolean(editingDict)}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={dictForm}
+          name="name"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.dicts_col_name()}</FormLabel>
+              <FormControl>
+                <Input
+                  placeholder={m.dicts_name_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          form={dictForm}
+          name="description"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{m.dicts_description_label()}</FormLabel>
+              <FormControl>
+                <Textarea
+                  rows={3}
+                  placeholder={m.dicts_description_placeholder()}
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  onBlur={field.handleBlur}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <div className="grid grid-cols-2 gap-3">
+          <FormField
+            form={dictForm}
+            name="sortOrder"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.dicts_col_sort()}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(Number(e.target.value) || 0)}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            form={dictForm}
+            name="status"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{m.dicts_col_status()}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    value={field.state.value}
+                    onValueChange={field.handleChange}
+                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
+                      value: opt.value,
+                      label: opt.label,
+                    }))}
+                    className="w-full"
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        </div>
+        <FormField
+          form={dictForm}
+          name="isPublic"
+          render={({ field }) => (
+            <FormItem className="flex flex-row items-center gap-2 space-y-0">
+              <FormControl>
+                <Checkbox
+                  checked={field.state.value}
+                  onCheckedChange={(checked) => field.handleChange(Boolean(checked))}
+                />
+              </FormControl>
+              <FormLabel className="cursor-pointer font-normal">{m.dicts_public_read()}</FormLabel>
+            </FormItem>
+          )}
+        />
+      </EditorDialog>
 
       <DetailDrawerShell
         open={dictDrawer.open}

@@ -21,6 +21,7 @@ export default defineConfig({
     },
     {
       name: 'chromium',
+      testIgnore: /.*\.setup\.spec\.ts/,
       use: {
         ...devices['Desktop Chrome'],
         ...(browserChannel ? { channel: browserChannel } : {}),

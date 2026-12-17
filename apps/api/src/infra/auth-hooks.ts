@@ -12,8 +12,14 @@ import {
   LOGIN_LOCK_MINUTES_KEY,
   parseLoginLockoutValue,
 } from '#shared/login-lockout'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { userDepartmentId } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
+import {
+  requiresTwoFactor,
+  hasMandatoryEnrollment,
+  type TwoFactorPolicy,
+} from '#shared/two-factor-policy'
 import { UsernameSchema } from '@verluma/contract'
 import { type LoginLogEvent } from '@verluma/contract/enums'
 import type { AuditEvent } from '@verluma/db'
@@ -132,6 +138,7 @@ const credentialManagementPaths = new Set([
 export const makeAuthHooks = Effect.fnUntraced(function* (
   sessionStore: SessionStoreShape,
   logDrain?: LogDrainServiceShape,
+  policy?: TwoFactorPolicy,
 ) {
   const dbService = yield* DbService
   const redisService = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
@@ -390,6 +397,13 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
       ctx.path === '/passkey/generate-register-options' || passkeyWriteActions.has(ctx.path)
     const state = authRequestContext.getStore()
     const userId = state?.sessionUserId
+    if (
+      hasMandatoryEnrollment(policy) &&
+      ctx.path.startsWith('/two-factor/') &&
+      ctx.body?.trustDevice === true
+    ) {
+      throw new APIError('FORBIDDEN', { message: '强制两步验证策略下不能记住设备' })
+    }
     if (state && ctx.path === '/revoke-session' && userId) {
       const token =
         ctx.body && typeof ctx.body === 'object' ? Reflect.get(ctx.body, 'token') : undefined
@@ -440,6 +454,22 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
       if (user.mustChangePassword) {
         const error = appError('PASSWORD_CHANGE_REQUIRED')
         throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
+      }
+      if (hasMandatoryEnrollment(policy) && (passkeyWrite || ctx.path === '/two-factor/disable')) {
+        const principal = await runHook(
+          ctx.request,
+          loadPrincipalFromDb(userId, true).pipe(Effect.provideService(DbService, dbService)),
+        )
+        if (
+          !principal ||
+          (requiresTwoFactor(principal, policy) &&
+            (!principal.twoFactorEnabled || ctx.path === '/two-factor/disable'))
+        ) {
+          throw new APIError('FORBIDDEN', {
+            code: 'TWO_FACTOR_REQUIRED',
+            message: '当前账号必须开启两步验证',
+          })
+        }
       }
       if (ctx.path === '/two-factor/generate-backup-codes') {
         state.credential = { kind: 'backup-code-rotation' }

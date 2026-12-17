@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -81,9 +81,7 @@ export const listDictTypesRepo = Effect.fnUntraced(function* (input: ListDictTyp
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(dictTypes).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(dictTypes, whereClause)),
   )
 })
 
@@ -296,9 +294,7 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
-    db
-      .use((d) => d.select({ total: count() }).from(dictItems).where(whereClause))
-      .pipe(Effect.map(([row]) => Number(row?.total ?? 0))),
+    db.use((d) => d.$count(dictItems, whereClause)),
   )
 })
 

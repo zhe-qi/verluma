@@ -14,11 +14,12 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
-import { useDetailDrawer } from '@/hooks/use-detail-drawer'
+import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
+import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
@@ -33,7 +34,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { type NoticeSummary, type NoticeStatus, type NoticeType } from '@verluma/contract'
@@ -95,9 +96,12 @@ export function NoticesPage() {
   const canUseAi = canUseOptionalAction(user, 'ai:use')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   useAiPageSelection('/system/notices', canUseAi ? selectedIds : EMPTY_ARRAY)
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  const [noticeType, setNoticeType] = useState<NoticeType | undefined>(undefined)
-  const [status, setStatus] = useState<NoticeStatus | undefined>(undefined)
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
+  const { noticeType, noticeStatus: status } = filters
+  useEffect(() => {
+    setSelectedIds([])
+  }, [keyword, noticeType, status, canUseAi])
   useAiListSearch('/system/notices', (keyword) => changeKeyword(keyword ?? ''), {
     keyword,
     noticeType,
@@ -106,19 +110,6 @@ export function NoticesPage() {
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string>()
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
-  const detailDrawer = useDetailDrawer<NoticeSummary>()
-
-  // 从详情直接进入编辑时复用同一次查询。编辑期间禁止后台刷新覆盖尚未提交的正文。
-  const noticeId = formOpen ? editingId : detailDrawer.selected?.id
-  const detail = useQuery({
-    ...orpc.notices.getById.queryOptions({ input: { id: noticeId ?? '' } }),
-    enabled: Boolean(noticeId && (formOpen || detailDrawer.open)),
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  })
-  const notice = detail.isSuccess && !detail.isFetching ? detail.data : null
 
   const listQuery = useQuery({
     ...orpc.notices.list.queryOptions({
@@ -133,18 +124,26 @@ export function NoticesPage() {
     placeholderData: keepPreviousData,
   })
 
-  function refreshAfterMutation() {
-    void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.listNotices.key() })
-  }
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const detailDrawer = useLinkedDetailDrawer(items)
+  // 从详情直接进入编辑时复用同一次查询。编辑期间禁止后台刷新覆盖尚未提交的正文。
+  const noticeId = formOpen ? editingId : detailDrawer.id
+  const detail = useQuery({
+    ...orpc.notices.getById.queryOptions({ input: { id: noticeId ?? '' } }),
+    enabled: Boolean(noticeId && (formOpen || detailDrawer.drawerProps.open)),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const notice = detail.isSuccess && !detail.isFetching ? detail.data : null
 
   const publishMutation = useMutation({
     mutationFn: (id: string) => orpcClient.notices.publish({ id }),
     onSuccess: () => {
       toast.success(m.notices_toast_published())
       setPendingAction(null)
-      refreshAfterMutation()
+      invalidateNoticeQueries(queryClient)
     },
     onError: (err) => applyServerError(err),
   })
@@ -154,7 +153,7 @@ export function NoticesPage() {
     onSuccess: () => {
       toast.success(m.notices_toast_revoked())
       setPendingAction(null)
-      refreshAfterMutation()
+      invalidateNoticeQueries(queryClient)
     },
     onError: (err) => applyServerError(err),
   })
@@ -164,7 +163,7 @@ export function NoticesPage() {
     onSuccess: () => {
       toast.success(m.notices_toast_deleted())
       setPendingAction(null)
-      refreshAfterMutation()
+      invalidateNoticeQueries(queryClient)
     },
     onError: (err) => applyServerError(err),
   })
@@ -191,21 +190,20 @@ export function NoticesPage() {
   }
 
   function handleEditFromDetail(notice: NoticeSummary) {
-    detailDrawer.onOpenChange(false)
+    detailDrawer.drawerProps.onOpenChange(false)
     openEditDialog(notice)
   }
 
   function handlePublishFromDetail(notice: NoticeSummary) {
-    detailDrawer.onOpenChange(false)
+    detailDrawer.drawerProps.onOpenChange(false)
     requestAction('publish', notice)
   }
 
   function handleRevokeFromDetail(notice: NoticeSummary) {
-    detailDrawer.onOpenChange(false)
+    detailDrawer.drawerProps.onOpenChange(false)
     requestAction('revoke', notice)
   }
 
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
   const pageIds = items.map(({ id }) => id)
   const columns: AdminColumnDef<NoticeSummary>[] = [
     ...(canUseAi
@@ -215,6 +213,10 @@ export function NoticesPage() {
             header: () => (
               <Checkbox
                 aria-label={m.ai_select_page()}
+                indeterminate={
+                  pageIds.some((id) => selectedIds.includes(id)) &&
+                  pageIds.some((id) => !selectedIds.includes(id))
+                }
                 checked={pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))}
                 onCheckedChange={(checked) =>
                   setSelectedIds((ids) => updateSelectedIds(ids, pageIds, Boolean(checked)))
@@ -379,6 +381,25 @@ export function NoticesPage() {
   return (
     <>
       <ListPageShell
+        onClearSearch={
+          keyword || noticeType || status
+            ? () =>
+                changeFilters({
+                  keyword: undefined,
+                  noticeType: undefined,
+                  noticeStatus: undefined,
+                })
+            : undefined
+        }
+        emptyTitle={m.notices_empty_heading()}
+        emptyAction={
+          <Can permission="notice:write">
+            <Button size="sm" onClick={() => openCreateDialog()}>
+              <Plus />
+              {m.notices_empty_create()}
+            </Button>
+          </Can>
+        }
         tableDisplay={display}
         actions={
           <Can permission="notice:write">
@@ -399,8 +420,9 @@ export function NoticesPage() {
               size="lg"
               value={noticeType ?? ALL_FILTER_VALUE}
               onValueChange={(value) => {
-                setNoticeType(value === ALL_FILTER_VALUE ? undefined : (value as NoticeType))
-                listPagination.resetPage()
+                changeFilters({
+                  noticeType: value === ALL_FILTER_VALUE ? undefined : (value as NoticeType),
+                })
               }}
               options={[
                 { value: ALL_FILTER_VALUE, label: m.notices_all_types() },
@@ -416,8 +438,9 @@ export function NoticesPage() {
               size="lg"
               value={status ?? ALL_FILTER_VALUE}
               onValueChange={(value) => {
-                setStatus(value === ALL_FILTER_VALUE ? undefined : (value as NoticeStatus))
-                listPagination.resetPage()
+                changeFilters({
+                  noticeStatus: value === ALL_FILTER_VALUE ? undefined : (value as NoticeStatus),
+                })
               }}
               options={[
                 { value: ALL_FILTER_VALUE, label: m.notices_all_statuses() },
@@ -440,8 +463,6 @@ export function NoticesPage() {
             </Button>
           )
         }
-        emptyTitle={m.notices_empty_title()}
-        emptyDescription={m.notices_empty_description()}
         pagination={toPaginationState(
           listQuery.data?.pagination,
           listPagination.page,
@@ -449,7 +470,7 @@ export function NoticesPage() {
           listPagination.handlePageSizeChange,
         )}
       >
-        <DataTable table={table} />
+        <DataTable table={table} getRowProps={detailDrawer.getRowProps} />
       </ListPageShell>
 
       <NoticeFormDialog
@@ -462,10 +483,8 @@ export function NoticesPage() {
       />
 
       <NoticeDetailDrawer
-        open={detailDrawer.open}
-        onOpenChange={detailDrawer.onOpenChange}
-        onOpenChangeComplete={detailDrawer.onOpenChangeComplete}
-        notice={detailDrawer.selected?.id === notice?.id ? notice : null}
+        {...detailDrawer.drawerProps}
+        notice={detailDrawer.id === notice?.id ? notice : null}
         isLoading={detail.isFetching}
         isError={detail.isError}
         onRetry={() => void detail.refetch()}

@@ -10,6 +10,7 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from '@/components/ui/code-block'
+import type { DetailNavigation } from '@/hooks/use-linked-detail-drawer'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
@@ -21,6 +22,7 @@ import { type WebhookEventSummary } from '@verluma/contract'
 import { describeProvider, isReplayable, WEBHOOK_STATUS_META } from './webhook-meta'
 
 interface WebhookDetailDrawerProps {
+  readonly navigation?: DetailNavigation
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onOpenChangeComplete: (open: boolean) => void
@@ -33,6 +35,7 @@ interface WebhookDetailDrawerProps {
  * 并在底部按当前状态提供受权限保护的手工重放快捷入口。
  */
 export function WebhookDetailDrawer({
+  navigation,
   open,
   onOpenChange,
   onOpenChangeComplete,
@@ -66,6 +69,7 @@ export function WebhookDetailDrawer({
 
   return (
     <DetailDrawerShell
+      navigation={navigation}
       open={open}
       onOpenChange={onOpenChange}
       onOpenChangeComplete={onOpenChangeComplete}

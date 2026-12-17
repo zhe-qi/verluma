@@ -4,7 +4,7 @@ import { assert, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
+import { beforeAll, describe, expect, vi } from 'vitest'
 
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
@@ -66,11 +66,10 @@ describe('组织部门服务', () => {
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
-    await seedDatabase(drizzle({ client: harness.pg }))
+    return () => harness.close()
   })
-
-  afterAll(async () => {
-    await harness.close()
+  beforeAll(async () => {
+    await seedDatabase(drizzle({ client: harness.pg }))
   })
 
   it.effect('相同长路径和排序号的部门可逐页取全，末页没有续查游标', () =>

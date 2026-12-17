@@ -8,6 +8,7 @@ import {
   templateOutputPaths,
 } from '@verluma/registry-plugin'
 
+import { impactedTests } from '../dev/test-impact.ts'
 import { moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
 
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
@@ -31,6 +32,7 @@ const testRequirements = {
   'apps/api/src/shared/principal-loader.test.ts': ['departments'],
   // 纯核心的数据范围单测只断言「主体带 DEPT_* 范围时如何投影 SQL」，不依赖部门模块安装：
   // `resolveDataScope()` 不再读全局安装开关，因此这两份文件在所有矩阵场景里都保留。
+  'apps/api/src/testing/ai-quota-scripts.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
@@ -87,13 +89,13 @@ const modules = Object.entries(moduleDeliverables)
 const compareIds = (left, right) => (left < right ? -1 : left > right ? 1 : 0)
 const optionalModules = Object.keys(moduleDeliverables).sort(compareIds)
 
-function optionalOwners(file) {
+export function optionalOwners(file) {
   return modules
     .filter(([, { files: patterns }]) => patterns.some((pattern) => matchesGlob(file, pattern)))
     .map(([id]) => id)
 }
 
-function fixtureModules(file) {
+export function fixtureModules(file) {
   return Object.hasOwn(testRequirements, file) ? testRequirements[file] : []
 }
 
@@ -214,7 +216,7 @@ const fullMatrix = [
   scenario(new Set()),
 ]
 
-function moduleScenario(required) {
+export function moduleScenario(required) {
   const closure = new Set(required)
   // Set 遍历会继续访问新增项；核心插件也可能传递依赖某个可选模块。
   for (const id of closure) {
@@ -233,7 +235,7 @@ function moduleScenario(required) {
 
 const generatedPaths = new Set([...regeneratedFiles.keys(), ...Object.values(templateOutputPaths)])
 
-/** 装配基础设施变化要覆盖五种组合，普通核心代码只验证最小核。 */
+/** 装配基础设施变化要覆盖完整矩阵，普通核心代码只验证最小核。 */
 function isAssemblySource(file) {
   return (
     file.startsWith('scripts/template/') ||
@@ -259,7 +261,10 @@ export function planTemplateMatrix(changes) {
   let generated = false
   for (const change of changes) {
     const { path, status } = typeof change === 'string' ? { path: change, status: 'M' } : change
-    if (/^(?:README(?:\.[\w-]+)?\.md|(?:docs|apps\/docs)\/.+\.mdx?)$/.test(path)) {
+    if (
+      path.startsWith('docs/audits/') ||
+      /^(?:README(?:\.[\w-]+)?\.md|(?:docs|apps\/docs)\/.+\.mdx?)$/.test(path)
+    ) {
       continue
     }
     if (
@@ -297,10 +302,15 @@ export function planTemplateMatrix(changes) {
   if (generated && !core && !touched.size) {
     return { mode: 'full', scenarios: fullMatrix, testScopes: null }
   }
+  const extra = impactedTests(changes.map((c) => (typeof c === 'string' ? c : c.path)))
   return {
     mode: allScenarios ? 'full' : 'affected',
     scenarios: allScenarios ? fullMatrix : [...scenarios.values()],
-    testScopes: { core, modules: [...touched].sort(compareIds) },
+    testScopes: {
+      core,
+      modules: [...touched].sort(compareIds),
+      ...(extra.length ? { extra } : {}),
+    },
   }
 }
 

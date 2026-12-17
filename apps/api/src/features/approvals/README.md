@@ -2,6 +2,7 @@
 
 安装 `approvals` 后，管理端使用 `/approval-flow` 维护定义和发布版本，使用 `/approvals` 发起、处理及追踪审批。两个页面位于「审批管理」菜单。审批中心默认显示全部可见状态，也可在搜索旁按审批中、已通过或已驳回筛选。API 与 Worker 使用同一模块配置。真实审批由 Hatchet 持久任务推进。
 
+- 新建草稿传修订号 0。保存、发布和启停时须提供最新修订号，过期或已达到 2147483647 时返回冲突。达到上限后可新建流程，未发布的草稿仍可按原修订号删除。
 - 发布后版本不可修改。启用的流程使用最新发布版本，发起时保存业务版本和流程版本。
 - 待办要求当前节点仍开放、本人尚未投票、具备实时投票权限且当前角色或组织关系与原指派一致。详情向申请人、实际投票人和仍满足归属与投票权限的指派人开放。
 - 安装部门模块后，组织负责人指派读取申请人当时所属活跃部门的负责人。无有效负责人时该节点无法完成指派。历史指派保存在实例中，投票时校验当前负责人。
@@ -36,4 +37,7 @@
 
 ## 运行验收
 
-在模板仓库执行 `pnpm test:scope approvals`，在派生工程执行 `pnpm test apps/api/src/features/approvals`。要一并运行持久等待和并发测试，先对独立 PostgreSQL 测试库应用项目迁移，把连接串设为 `VERLUMA_TEST_APPROVAL_DATABASE_URL`，并把 Hatchet 的客户端令牌设为 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN`。测试进程应沿用 Worker 的 Hatchet 连接配置，包括 `HATCHET_CLIENT_TLS_STRATEGY`。集成测试自行启动和重启 Worker，每次使用独立的 Hatchet 命名空间，在测试库中保留该次实例和投票记录。
+在模板仓库执行 `pnpm test:scope approvals`，在派生工程执行 `pnpm test apps/api/src/features/approvals`。独立 PostgreSQL 测试库需先应用项目迁移。
+
+- 修订号测试默认使用 PGlite。配置 `VERLUMA_TEST_POSTGRES_URL` 后在真实数据库上再运行同一组断言，测试结束后回滚。
+- 持久等待与并发测试需要专用库 `VERLUMA_TEST_APPROVAL_DATABASE_URL` 和客户端令牌 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN`。测试进程沿用 Worker 的 Hatchet 连接配置，包括 `HATCHET_CLIENT_TLS_STRATEGY`。集成测试自行启动和重启 Worker，每次使用独立的 Hatchet 命名空间，在专用库中保留该次实例和投票记录。

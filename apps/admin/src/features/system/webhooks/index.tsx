@@ -13,7 +13,7 @@ import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAiListSearch } from '@/config/ai.gen'
-import { useDetailDrawer } from '@/hooks/use-detail-drawer'
+import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'
@@ -51,9 +51,9 @@ const WEBHOOK_STATUS_TONES: Record<WebhookEventStatus, StatusTone> = {
 
 export function WebhooksPage() {
   const queryClient = useQueryClient()
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  const [provider, setProvider] = useState<string | undefined>(undefined)
-  const [status, setStatus] = useState<WebhookEventStatus | undefined>(undefined)
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
+  const { provider, webhookStatus: status } = filters
   useAiListSearch('/system/webhooks', (keyword) => changeKeyword(keyword ?? ''), {
     keyword,
     provider,
@@ -61,7 +61,6 @@ export function WebhooksPage() {
   })
   const [pendingReplay, setPendingReplay] = useState<WebhookEventSummary | null>(null)
   const [reconcileOpen, setReconcileOpen] = useState(false)
-  const detailDrawer = useDetailDrawer<WebhookEventSummary>()
 
   const listQuery = useQuery({
     ...orpc.ops.listWebhookEvents.queryOptions({
@@ -76,6 +75,8 @@ export function WebhooksPage() {
     placeholderData: keepPreviousData,
   })
 
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const detailDrawer = useLinkedDetailDrawer(items)
   const replayMutation = useMutation({
     mutationFn: (id: string) => orpcClient.ops.replayWebhookEvent({ id }),
     onSuccess: () => {
@@ -210,12 +211,17 @@ export function WebhooksPage() {
     },
   ]
 
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
   const { table, display } = useListTable('webhooks', { data: items, columns })
 
   return (
     <>
       <ListPageShell
+        onClearSearch={
+          keyword || provider || status
+            ? () =>
+                changeFilters({ keyword: undefined, provider: undefined, webhookStatus: undefined })
+            : undefined
+        }
         tableDisplay={display}
         actions={
           <>
@@ -242,8 +248,7 @@ export function WebhooksPage() {
             <ListFilterSelect<WebhookEventStatus>
               value={status}
               onValueChange={(value) => {
-                setStatus(value)
-                listPagination.resetPage()
+                changeFilters({ webhookStatus: value })
               }}
               options={getWebhookStatusOptions()}
               allLabel={m.webhooks_all_statuses()}
@@ -251,8 +256,7 @@ export function WebhooksPage() {
             <ListFilterSelect<string>
               value={provider}
               onValueChange={(value) => {
-                setProvider(value)
-                listPagination.resetPage()
+                changeFilters({ provider: value })
               }}
               options={getWebhookProviderOptions()}
               allLabel={m.webhooks_all_providers()}
@@ -269,14 +273,12 @@ export function WebhooksPage() {
           listPagination.handlePageSizeChange,
         )}
       >
-        <DataTable table={table} />
+        <DataTable table={table} getRowProps={detailDrawer.getRowProps} />
       </ListPageShell>
 
       <WebhookDetailDrawer
-        open={detailDrawer.open}
-        onOpenChange={detailDrawer.onOpenChange}
-        onOpenChangeComplete={detailDrawer.onOpenChangeComplete}
-        eventId={detailDrawer.selected?.id ?? null}
+        {...detailDrawer.drawerProps}
+        eventId={detailDrawer.id ?? null}
         onRequestReplay={(event) => setPendingReplay(event)}
       />
 
