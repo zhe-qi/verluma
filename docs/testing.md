@@ -29,7 +29,7 @@ pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
 
 模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。裁剪部门的场景还在真实派生工程中运行用户与角色服务、主体缓存范围和历史计划 SQL 投影测试，覆盖仅本人可见及部门授权被拒绝的路径。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。
 
-可选对照见 [PostgreSQL 18 试验](audits/2026-12-17-engineering-review/evidence/phase3-pg.md)和 [Effect 样本](audits/2026-12-17-engineering-review/evidence/phase3-effect.md)。`pnpm trial:pg` 仅接受显式指定的本机独立空库 `vl_phase3_trials`，无需运行迁移。
+[PostgreSQL 18 试验](../scripts/template/experiments/pg-trials.ts)通过 `pnpm trial:pg` 运行，仅接受显式指定的本机独立空库 `vl_phase3_trials`，无需运行迁移。
 
 <!-- template:end -->
 
