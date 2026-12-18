@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { parseEnv as parseDotEnv } from 'node:util'
 
 import { describe, it } from '@effect/vitest'
-import { eq, sql } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Effect, Layer } from 'effect'
+import { Deferred, Effect, Fiber, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll, expect, vi } from 'vitest'
 import { z } from 'zod'
@@ -32,6 +32,7 @@ import {
   type AiWriteToolCapability,
 } from '#shared/ai-capabilities'
 import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
+import { redactAiFields } from '#shared/ai-snapshot-projection'
 import { updatePreview } from '#shared/ai-write-proposal'
 import { currentInstant } from '#shared/current-instant'
 import { ModuleRegistry } from '#shared/module-manifest'
@@ -42,6 +43,7 @@ import {
   type AuthenticatedUser,
 } from '#shared/request-context'
 import { setUserDepartment } from '#shared/scope-strategy'
+import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createQuotaScriptStub } from '#testing/ai-quota-scripts'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -69,6 +71,7 @@ import {
   roles,
   userRoles,
   dictItems,
+  dictTypes,
   params,
   notices,
   exportJobs,
@@ -311,19 +314,20 @@ describe('AI 会话基础切片', () => {
   let env: AiEnv
   const services = (
     capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities(),
+    dbLayer: ReturnType<typeof DbService.layerPostgres> = harness.dbLayer,
   ) => {
     const hatchetLayer = hatchetLayerStub()
     const quotaRedisLayer = createQuotaStubRedisLayer()
     return Layer.mergeAll(
-      harness.dbLayer,
+      dbLayer,
       authzLayer,
       quotaRedisLayer,
       SessionStoreService.layer.pipe(Layer.provide(quotaRedisLayer)),
-      AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
-      IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
+      AuditService.layerLive.pipe(Layer.provide(dbLayer)),
+      IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
       hatchetLayer,
       storageLayerStub(),
-      WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),
+      WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(dbLayer, hatchetLayer))),
       AiService.layer(env),
       AiCapabilityRegistry.layer(capabilities),
       Layer.succeed(ModuleRegistry, moduleRegistry),
@@ -844,6 +848,77 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.effect('审批停用按用户升序加锁，业务审计缺失回滚时保留会话，提交后仅吊销一次', () =>
+    Effect.gen(function* () {
+      yield* syncClockToDatabase
+      const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      const db = yield* DbService
+      const store = yield* SessionStoreService
+      const sse = yield* SseHubService
+      const [target] = yield* insertTestUsers({ name: '审批停用', username: 'approval-disable' })
+      const userId = target!.id
+      yield* Effect.addFinalizer(() =>
+        db.use((d) => d.delete(users).where(eq(users.id, userId))).pipe(Effect.orDie),
+      )
+      const sessionId = randomUUID()
+      yield* store.seedSession({
+        id: sessionId,
+        userId,
+        token: randomUUID(),
+        expiresAt: (yield* currentInstant).add({ hours: 1 }),
+      })
+      const disconnect = vi.fn<() => void>()
+      sse.subscribe(userId, () => undefined, { onDisconnect: disconnect })
+      const turn = yield* requestActor(submit(env), admin)
+      const card = yield* requestActor(
+        proposeAiWriteTool(
+          turn,
+          'setUserStatus',
+          { id: userId, status: 'disabled' },
+          'disable',
+          [],
+        ),
+        admin,
+      )
+      const revoke = vi.fn<typeof store.revokeUserSessions>((id) =>
+        Effect.gen(function* () {
+          expect(yield* CurrentTx).toBeUndefined()
+          return yield* store.revokeUserSessions(id)
+        }),
+      )
+      const decide = requestActor(approve(card, turn.conversation.id), admin).pipe(
+        Effect.provideService(SessionStoreService, { ...store, revokeUserSessions: revoke }),
+      )
+      const query = vi.spyOn(harness.pg, 'query')
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+      const audit = yield* AuditService
+      const missing = AuditService.of({
+        record: (resource, details) =>
+          audit
+            .record(resource, details)
+            .pipe(Effect.provideService(CurrentAuditLogCollector, undefined)),
+      })
+      expect(
+        yield* Effect.flip(decide.pipe(Effect.provideService(AuditService, missing))),
+      ).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', why: '审批写入缺少同事务业务审计' })
+      expect(revoke).not.toHaveBeenCalled()
+      expect(disconnect).not.toHaveBeenCalled()
+      expect(yield* store.hasActiveSession(sessionId, userId)).toBe(true)
+      expect((yield* loadPrincipalFromDb(userId, true))?.isDisabled).toBe(false)
+      const firstLock = query.mock.calls.find(([q]) =>
+        /from "user" .*for (no key )?update/i.test(q),
+      )
+      expect(firstLock?.[0]).toMatch(/is_super_admin.*order by "user"."id" asc for update/i)
+      expect(firstLock?.[1]).toEqual(expect.arrayContaining([admin.id, userId]))
+      expect((yield* decide).changed).toBe(true)
+      expect((yield* decide).changed).toBe(false)
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(userId)
+      expect(disconnect).toHaveBeenCalledTimes(1)
+      expect(yield* store.hasActiveSession(sessionId, userId)).toBe(false)
+      yield* turn.quota.release()
+    }).pipe(Effect.scoped, Effect.provide(services()), Effect.provide(SseHubService.layer())),
+  )
+
   it.effect('审批停用后仍使用首次查询的快照，续聊和续写共用计费上下文', () =>
     Effect.gen(function* () {
       yield* syncClockToDatabase
@@ -942,6 +1017,295 @@ describe('AI 会话基础切片', () => {
         admin,
       )
     }).pipe(Effect.scoped, Effect.provide(services())),
+  )
+
+  it.effect('技能停用后隐藏旧正文、衍生消息和审计流水中的摘要', () => {
+    const skill = {
+      name: 'test-skill',
+      description: '测试业务指引',
+      requiredTools: ['queryUsers'],
+      version: 'v1',
+      body: '已停用的业务指引正文',
+    }
+    const capabilities = createFeatureAiCapabilities()
+    return Effect.gen(function* () {
+      const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(env)
+          const id = turn.conversation.id
+          const read = yield* executeAiReadTool(
+            turn,
+            'readBusinessSkill',
+            { name: skill.name },
+            'skill',
+          )
+          expect(read.modelOutput).toMatchObject({ body: skill.body })
+          yield* finishAiChat(
+            turn,
+            {
+              parts: [read.part, ...text(skill.body)],
+              sourceExecutionIds: [read.part.executionId],
+              inputTokens: 0,
+              outputTokens: 0,
+              searchText: skill.body,
+              finishReason: 'stop',
+            },
+            0,
+          )
+          const history = listMessages({ id, limit: 1 })
+          const audit = listAuditToolExecutions(
+            ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id }),
+          )
+          expect(JSON.stringify(yield* history)).toContain(skill.body)
+          expect(JSON.stringify(yield* audit)).toContain(skill.body)
+          const upgraded = AiCapabilityRegistry.layer([
+            ...capabilities,
+            { skills: [{ ...skill, version: 'v2' }] },
+          ])
+          expect((yield* history.pipe(Effect.provide(upgraded))).items[0]).toMatchObject({
+            content: HIDDEN_HISTORY,
+            toolCards: [HIDDEN_HISTORY],
+          })
+          const disabled = AiCapabilityRegistry.layer(capabilities)
+          expect((yield* history.pipe(Effect.provide(disabled))).items[0]).toMatchObject({
+            content: HIDDEN_HISTORY,
+            toolCards: [HIDDEN_HISTORY],
+          })
+          expect((yield* audit.pipe(Effect.provide(disabled))).items).toMatchObject([
+            { argsJson: null, resultSummary: null },
+          ])
+        }),
+        actor,
+      )
+    }).pipe(Effect.provide(services([...capabilities, { skills: [skill] }])))
+  })
+
+  it.effect('菜单诊断仅供本轮，审计保留状态且历史不保留参数、判定和模型衍生文本', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(env)
+          const id = turn.conversation.id
+          const input = { id: userMember, pathname: '/system/users' }
+          const read = yield* executeAiReadTool(turn, 'diagnoseMenuAccess', input, 'menu')
+          expect(read.modelOutput).toMatchObject({ decision: 'denied' })
+          expect(JSON.stringify(read.modelOutput)).not.toContain(userMember)
+          expect(read.part.projectionDigest).toBe(digestAiModelProjection(null))
+          const restricted = { ...actor, isSuperAdmin: false, roles: member.roles }
+          const denied = yield* requestActor(
+            Effect.flip(executeAiReadTool(turn, 'diagnoseMenuAccess', input, 'forbidden')),
+            restricted,
+          )
+          expect(denied.code).toBe('FORBIDDEN')
+          const stored = yield* db.use((d) =>
+            d.select().from(aiToolExecutions).where(eq(aiToolExecutions.conversationId, id)),
+          )
+          expect(stored).toMatchObject([
+            { executionStatus: 'succeeded', argsJson: {}, snapshotJson: null, resultSummary: null },
+          ])
+          const marker = '本轮菜单判定衍生文本'
+          yield* finishAiChat(
+            turn,
+            {
+              parts: [read.part, ...text(marker), { type: 'reasoning', text: marker }],
+              sourceExecutionIds: [read.part.executionId],
+              inputTokens: 0,
+              outputTokens: 0,
+              searchText: marker,
+              finishReason: 'stop',
+            },
+            0,
+          )
+          const [answer] = yield* db.use((d) =>
+            d.select().from(aiMessages).where(eq(aiMessages.id, turn.assistantId)),
+          )
+          expect(answer).toMatchObject({ parts: [read.part], searchText: '' })
+          expect((yield* listMessages({ id, limit: 1 })).items[0]).toMatchObject({
+            content: HIDDEN_HISTORY,
+            toolCards: [HIDDEN_HISTORY],
+          })
+          expect((yield* listAuditMessages({ id, limit: 1 })).items[0]).toMatchObject(
+            HIDDEN_HISTORY,
+          )
+          const audit = yield* listAuditToolExecutions(
+            ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id }),
+          )
+          expect(audit.items).toMatchObject([
+            { executionStatus: 'succeeded', argsJson: null, resultSummary: null },
+          ])
+          const next = yield* submit(env, id)
+          expect(next.replayStats.hidden).toBe(1)
+          expect(JSON.stringify(next.history)).not.toContain(marker)
+          expect(JSON.stringify(next.history)).not.toContain(userMember)
+          yield* finishAiChat(
+            next,
+            {
+              parts: [],
+              sourceExecutionIds: [],
+              inputTokens: 0,
+              outputTokens: 0,
+              searchText: '',
+              finishReason: 'stop',
+            },
+            0,
+          )
+        }),
+        actor,
+      )
+    }).pipe(Effect.provide(services())),
+  )
+
+  it.effect('系统参数详情与列表在生成卡片、模型投影、快照和审计摘要之前遮蔽私有值', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      const secret = 'private-sentinel'
+      const safe = '[REDACTED_PRIVATE_PARAM]'
+      const rows = [
+        { key: 'test.ai_private', name: '测试私有', isPublic: false, value: secret },
+        { key: 'test.ai_public', name: '测试公开', isPublic: true, value: 'public-sentinel' },
+      ]
+      yield* db.use((d) => d.insert(params).values(rows))
+      yield* Effect.addFinalizer(() =>
+        db
+          .use((d) =>
+            d.delete(params).where(
+              inArray(
+                params.key,
+                rows.map(({ key }) => key),
+              ),
+            ),
+          )
+          .pipe(Effect.orDie),
+      )
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(env)
+          for (const row of rows) {
+            const read = yield* executeAiReadTool(turn, 'queryParams', { key: row.key }, row.key)
+            const expected = { value: row.isPublic ? row.value : safe }
+            expect(read.card.result).toMatchObject(expected)
+            expect(read.modelOutput).toMatchObject(expected)
+          }
+          const list = yield* executeAiReadTool(
+            turn,
+            'queryParams',
+            { keyword: 'test.ai_' },
+            'list',
+          )
+          for (const output of [list.card.result, list.modelOutput]) {
+            expect(output).toMatchObject({
+              items: expect.arrayContaining([
+                expect.objectContaining({ key: rows[0]!.key, value: safe }),
+                expect.objectContaining({ key: rows[1]!.key, value: rows[1]!.value }),
+              ]),
+            })
+          }
+          const stored = yield* db.use((d) =>
+            d
+              .select()
+              .from(aiToolExecutions)
+              .where(eq(aiToolExecutions.conversationId, turn.conversation.id)),
+          )
+          expect(stored).toHaveLength(3)
+          expect(JSON.stringify(stored)).not.toContain(secret)
+          yield* turn.quota.release()
+        }),
+        actor,
+      )
+    }).pipe(Effect.scoped, Effect.provide(services())),
+  )
+
+  it.effect('旧参数快照按公开标记重裁，私有或标记缺失时隔离衍生回答和审计明文', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+          const { id } = yield* conversation({ userId: actor.id, departmentId: actor.departmentId })
+          const secret = 'old-secret'
+          const safe = '[REDACTED_PRIVATE_PARAM]'
+          const pub = { key: 'public', isPublic: true, value: 'public-value' }
+          const hidden = { key: 'private', isPublic: false, value: secret }
+          const unknown = { key: 'unknown', value: secret }
+          const values = [hidden, unknown, pub, { items: [hidden, unknown, pub] }]
+          const db = yield* DbService
+          const ids: string[] = []
+          for (const [i, cardResult] of values.entries()) {
+            const msg = yield* message({
+              conversationId: id,
+              sequence: i + 1,
+              departmentId: actor.departmentId,
+            })
+            // 旧模型投影不含 isPublic，详情摘要也只保留模型可见字段。
+            const modelOutput = redactAiFields(cardResult, new Set(['isPublic']))
+            const row = yield* execution({
+              conversationId: id,
+              messageId: msg.id,
+              actorId: actor.id,
+              departmentId: actor.departmentId,
+              toolName: 'queryParams',
+              toolCallId: randomUUID(),
+              requiredPermission: 'param:read',
+              scopeSnapshot: { kind: 'ALL' },
+              snapshotJson: snapshot({
+                cardResult,
+                modelOutput,
+                requiredReadPermissions: ['param:read'],
+              }),
+              resultSummary: modelOutput,
+            })
+            ids.push(row.id)
+            const prose = i === 2 ? pub.value : secret
+            yield* db.use((d) =>
+              d
+                .update(aiMessages)
+                .set({
+                  parts: [
+                    {
+                      ...toolPart(row.id),
+                      type: 'tool-queryParams',
+                      requiredReadPermission: 'param:read',
+                    },
+                    ...text(prose),
+                  ],
+                  sourceExecutionIds: [row.id],
+                  searchText: prose,
+                })
+                .where(eq(aiMessages.id, msg.id)),
+            )
+          }
+          const history = yield* asActor(listMessages({ id, limit: 10 }), actor)
+          const audit = yield* asActor(listAuditMessages({ id, limit: 10 }), actor)
+          const entries = yield* asActor(
+            listAuditToolExecutions(
+              ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id }),
+            ),
+            actor,
+          )
+          for (const result of [history, audit, entries]) {
+            expect(JSON.stringify(result)).not.toContain(secret)
+            expect(JSON.stringify(result)).toContain(pub.value)
+          }
+          const card = (sequence: number) =>
+            history.items.find((m) => m.sequence === sequence)?.toolCards[0]
+          for (const i of [0, 1]) {
+            expect(card(i + 1)).toMatchObject({ result: { value: safe } })
+            expect(entries.items.find((e) => 'id' in e && e.id === ids[i])).toMatchObject({
+              resultSummary: { value: safe },
+            })
+          }
+          expect(card(4)).toMatchObject({
+            result: { items: [{ value: safe }, { value: safe }, pub] },
+          })
+          const next = yield* requestActor(submit(env, id), actor)
+          expect(JSON.stringify(next.history)).not.toContain(secret)
+          yield* next.quota.release()
+        }),
+      )
+      .pipe(Effect.provide(services())),
   )
 
   it.effect('成功读冻结四种投影和完整权限集合，缺失目标留下失败流水', () =>
@@ -1244,6 +1608,111 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.live.skipIf(!pgUrl)('PostgreSQL 审批等待操作者角色变更提交，撤权后不创建字典项', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const userId = randomUUID()
+      const roleId = randomUUID()
+      const dictTypeId = randomUUID()
+      yield* Effect.addFinalizer(() =>
+        db
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* db.use((d) =>
+                d.delete(aiConversations).where(eq(aiConversations.userId, userId)),
+              )
+              yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, userId)))
+              yield* db.use((d) => d.delete(users).where(eq(users.id, userId)))
+              yield* db.use((d) => d.delete(roles).where(eq(roles.id, roleId)))
+              yield* db.use((d) => d.delete(dictTypes).where(eq(dictTypes.id, dictTypeId)))
+            }),
+          )
+          .pipe(Effect.orDie),
+      )
+      yield* db.use((d) =>
+        d.insert(users).values({ id: userId, name: '测试操作者', username: userId }),
+      )
+      yield* db.use((d) =>
+        d.insert(roles).values({
+          id: roleId,
+          code: roleId,
+          name: '测试写入',
+          dataScope: 'ALL',
+          permissions: ['ai:use', 'ai:mutate', 'dict:read', 'dict:write'],
+        }),
+      )
+      yield* db.use((d) => d.insert(userRoles).values({ userId, roleId }))
+      yield* db.use((d) =>
+        d.insert(dictTypes).values({ id: dictTypeId, name: '并发撤权', code: dictTypeId }),
+      )
+      const actor = (yield* loadPrincipalFromDb(userId, true))!
+      const turn = yield* requestActor(submit(env), actor)
+      const card = yield* requestActor(
+        proposeAiWriteTool(
+          turn,
+          'upsertDictItem',
+          {
+            dictTypeId,
+            value: 'new',
+            label: '新增项',
+          },
+          'dict',
+          [],
+        ),
+        actor,
+      )
+      yield* turn.quota.release()
+      const start = yield* Deferred.make<void>()
+      const pid = yield* Deferred.make<number>()
+      const approving = yield* Effect.forkChild(
+        db
+          .withTransaction(
+            Effect.gen(function* () {
+              const [row] = yield* db.executeRows<{ pid: number }>(
+                sql`select pg_backend_pid() as pid`,
+              )
+              yield* Deferred.succeed(pid, row!.pid)
+              yield* Deferred.await(start)
+              return yield* requestActor(approve(card, turn.conversation.id), actor)
+            }),
+          )
+          .pipe(Effect.flip),
+      )
+      const waiter = yield* Deferred.await(pid)
+      yield* db.withTransaction(
+        Effect.gen(function* () {
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: ['ai:use', 'ai:mutate', 'dict:read'] })
+              .where(eq(roles.id, roleId)),
+          )
+          yield* Deferred.succeed(start, undefined)
+          for (let attempt = 0; attempt < 100; attempt++) {
+            const [lock] = yield* db.executeRows<{ blocked: boolean }>(
+              sql`select pg_backend_pid() = any(pg_blocking_pids(${waiter})) as blocked`,
+            )
+            if (lock?.blocked) {
+              return
+            }
+            yield* db.executeRows(sql`select pg_sleep(0.01)`)
+          }
+          return yield* Effect.die(new Error('审批未等待操作者角色行锁'))
+        }),
+      )
+      expect(yield* Fiber.join(approving)).toMatchObject({ code: 'FORBIDDEN', status: 403 })
+      expect(
+        yield* db.use((d) =>
+          d.select().from(dictItems).where(eq(dictItems.dictTypeId, dictTypeId)),
+        ),
+      ).toEqual([])
+      const [row] = yield* db.use((d) =>
+        d.select().from(aiToolExecutions).where(eq(aiToolExecutions.id, card.executionId)),
+      )
+      expect(row).toMatchObject({ approvalStatus: 'pending', executionStatus: 'pending' })
+    }).pipe(Effect.scoped, Effect.provide(services(undefined, DbService.layerPostgres(pgUrl!)))),
+  )
+
   it.effect('冻结用户、参数与字典更新前值，目标漂移和新增值冲突逐单回滚', () =>
     harness
       .runInRollbackTx(() =>
@@ -1508,6 +1977,60 @@ describe('AI 会话基础切片', () => {
               .where(eq(aiToolExecutions.toolCallId, `${turn.assistantId}:bad-args`)),
           )
           expect(failed).toMatchObject([{ executionStatus: 'failed', errorCode: 'INVALID_INPUT' }])
+        }),
+      )
+      .pipe(Effect.provide(services())),
+  )
+
+  it.effect('失败导出缺少类型时审计隐藏载荷、审批返回冲突，同会话合法导出仍可批准', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          yield* syncClockToDatabase
+          const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+          const turn = yield* requestActor(submit(env), admin)
+          const id = turn.conversation.id
+          const failed = yield* requestActor(
+            recordAiFailedToolExecution(turn, {
+              toolName: 'createExportJob',
+              callId: 'bad',
+              requiredPermission: 'export:create',
+              riskTier: 'write',
+              errorCode: 'INVALID_INPUT',
+            }),
+            admin,
+          )
+          expect(failed).toBeTruthy()
+          const card = yield* requestActor(
+            proposeAiWriteTool(turn, 'createExportJob', { jobType: 'dicts' }, 'valid', []),
+            admin,
+          )
+          const audit = yield* asActor(
+            listAuditToolExecutions(
+              ListAiAuditToolExecutionsInputSchema.parse({ conversationId: id }),
+            ),
+            admin,
+          )
+          expect(audit.items.find((row) => 'id' in row && row.id === failed)).toMatchObject({
+            proposal: null,
+            argsJson: null,
+            resultSummary: null,
+          })
+          expect(
+            audit.items.find((row) => 'id' in row && row.id === card.executionId),
+          ).toMatchObject({
+            proposal: { kind: 'create' },
+            argsJson: { jobType: 'dicts' },
+          })
+          const messages = yield* asActor(listAuditMessages({ id, limit: 1 }), admin)
+          expect(JSON.stringify(messages)).not.toContain(failed!)
+          expect(JSON.stringify(messages)).toContain(card.executionId)
+          expect(
+            yield* Effect.flip(requestActor(approve({ executionId: failed! }, id), admin)),
+          ).toMatchObject({ code: 'CONFLICT', status: 409 })
+          expect((yield* requestActor(approve(card, id), admin)).execution.executionStatus).toBe(
+            'succeeded',
+          )
         }),
       )
       .pipe(Effect.provide(services())),

@@ -1,83 +1,71 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawnSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { on, once } from 'node:events'
+import { once } from 'node:events'
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
 import process from 'node:process'
-import { emitKeypressEvents } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { styleText } from 'node:util'
+import { parseEnv } from 'node:util'
 
 import { Effect } from 'effect'
 
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 import { waitForDevApi } from './api-endpoint.ts'
+import { openConsole } from './dev-console.ts'
+import { discoverApps, type DevApp } from './workspace.ts'
 
-const { stdin, stdout } = process
-const api = { packageName: '@verluma/api' }
-const admin = { packageName: '@verluma/admin' }
-const targets = {
-  all: [api, admin],
-  api: [api],
-  admin: [admin],
-} as const
-type Target = keyof typeof targets
-type App = typeof api | typeof admin
-type Launch = (app: App, env?: NodeJS.ProcessEnv) => ChildProcess
-// 无参数启动时只提供这四个入口；lite 是 all 的免 Docker 变体。
-const choices = [
-  { target: 'all', label: 'API + 管理台' },
-  { target: 'lite', label: 'API + 管理台（免 Docker）' },
-  { target: 'admin', label: '仅管理台' },
-  { target: 'api', label: '仅 API' },
-] as const
+type Launch = (app: DevApp, env?: NodeJS.ProcessEnv) => ChildProcess
 
-async function selectTarget() {
-  let index = 0
-  let rendered = 0
-  const hint = '↑ ↓ 选择 · Enter 启动 · Ctrl+C 取消'
-  const render = () => {
-    if (rendered > 0) {
-      stdout.moveCursor(0, -rendered)
-      stdout.clearScreenDown()
-    }
-    const lines = ['选择要启动的应用']
-    for (const [option, { label }] of choices.entries()) {
-      const selected = option === index
-      const marker = selected ? styleText(['bold', 'yellow'], '❯') : ' '
-      lines.push(`${marker} ${selected ? styleText(['bold'], label) : label}`)
-    }
-    lines.push(hint)
-    stdout.write(`${lines.join('\n')}\n`)
-    rendered = lines.length
+const workspace = resolve(import.meta.dirname, '../..')
+
+export async function resetLiteDataDir(source: NodeJS.ProcessEnv) {
+  if (source.NODE_ENV === 'production' || source.APP_ROLE === 'worker') {
+    throw new Error('禁止在 NODE_ENV=production 或 APP_ROLE=worker 下重置 dev:lite 数据')
   }
-
-  const { isRaw } = stdin
-  emitKeypressEvents(stdin)
-  stdin.setRawMode(true)
-  try {
-    render()
-    stdin.resume()
-    for await (const [, key] of on(stdin, 'keypress', { close: ['end'] }) as AsyncIterable<
-      [string, { ctrl?: boolean; name?: string }]
-    >) {
-      if ((key.ctrl && key.name === 'c') || key.name === 'escape') {
-        return null
-      }
-      if (key.name === 'return' || key.name === 'enter') {
-        return choices[index]?.target ?? null
-      }
-      if (key.name === 'up' || key.name === 'down') {
-        const step = key.name === 'up' ? -1 : 1
-        index = (index + step + choices.length) % choices.length
-        render()
-      }
+  // API 由 vp 在 apps/api 下启动，重置与启动要使用同一个相对路径基准。
+  const configured = source.VERLUMA_DEV_LITE_DIR?.trim()
+  const dir = configured
+    ? resolve(workspace, 'apps/api', configured)
+    : join(workspace, '.cache/dev-lite')
+  for (let path = dir; path !== dirname(path); path = dirname(path)) {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`拒绝重置经过符号链接的 dev:lite 目录：${path}`)
     }
-    return null
-  } finally {
-    stdin.pause()
-    stdin.setRawMode(isRaw)
   }
+  if (!lstatSync(dir, { throwIfNoEntry: false })) {
+    return dir
+  }
+  const root = realpathSync(dir)
+  if (
+    root === dirname(root) ||
+    [workspace, homedir()].some((path) => {
+      const protectedPath = realpathSync(path)
+      return protectedPath === root || protectedPath.startsWith(root + sep)
+    })
+  ) {
+    throw new Error(`拒绝重置受保护的目录：${root}`)
+  }
+  if (readdirSync(root).length === 0) {
+    return root
+  }
+  const marker = join(root, '.verluma-dev-lite')
+  if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(
+      `拒绝重置非空目录：${root}。请确认仅用于 dev:lite 后手动创建 .verluma-dev-lite 标记文件`,
+    )
+  }
+  // 先检查所有子目录，再清理，保留标记与无关文件。
+  const targets = ['pglite', 'storage'].map((name) => join(root, name))
+  for (const target of targets) {
+    const stat = lstatSync(target, { throwIfNoEntry: false })
+    if (stat && !stat.isDirectory()) {
+      throw new Error(`拒绝重置符号链接或非目录：${target}`)
+    }
+  }
+  await Promise.all(targets.map((path) => rm(path, { recursive: true, force: true })))
+  return root
 }
 
 /** `dev:lite [api|all] [--reset] [-- 其他参数]`：子目标与重置标记不进 vp 的转发参数。 */
@@ -99,13 +87,9 @@ function parseLiteArgs(rawArgs: string[]) {
 
 const start = Effect.gen(function* () {
   const [rawTarget = '', ...rawArgs] = process.argv.slice(2)
-  // 交互终端给四项固定选择；CI 与管道没有 TTY，沿用只启动 API 的行为。
-  const interactive = stdin.isTTY && stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
-  const selected =
-    rawTarget === '' ? (interactive ? yield* tryAsync(selectTarget) : 'api') : rawTarget
-  if (selected === null) {
-    return 0
-  }
+  const interactive =
+    process.stdin.isTTY && process.stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
+  const selected = rawTarget || (interactive ? 'all' : 'api')
   let targetName = selected
   let args = rawArgs
   let liteMode = false
@@ -116,29 +100,33 @@ const start = Effect.gen(function* () {
     targetName = lite.target
     args = lite.args
     if (lite.reset) {
-      const liteDir =
-        process.env.VERLUMA_DEV_LITE_DIR?.trim() ||
-        resolve(import.meta.dirname, '../../.cache/dev-lite')
-      yield* tryAsync(() => rm(liteDir, { recursive: true, force: true }))
-      stdout.write(`[dev:lite] 已重置本地数据目录：${liteDir}\n`)
+      const liteDir = yield* tryAsync(() => {
+        // 与 dev.ts 子进程的 --env-file-if-exists 一致，显式环境变量优先。
+        const file = join(workspace, '.env')
+        const defaults = lstatSync(file, { throwIfNoEntry: false })
+          ? parseEnv(readFileSync(file, 'utf8'))
+          : {}
+        return resetLiteDataDir({ ...defaults, ...process.env })
+      })
+      process.stdout.write(`[dev:lite] 已重置本地数据目录：${liteDir}\n`)
     }
   }
 
-  // 必须用 hasOwn：直接下标会命中 `toString`、`constructor` 等继承属性，把「未知目标」变成崩溃。
-  const apps = Object.hasOwn(targets, targetName) ? targets[targetName as Target] : undefined
-  if (!apps) {
+  const vp = yield* trySync(() => fileURLToPath(import.meta.resolve('vite-plus/bin')))
+  const apps = yield* trySync(() => discoverApps(vp))
+  const together = targetName === 'all'
+  const target = apps.find((app) => app.name === (together ? 'api' : targetName))
+  if (!target) {
     return yield* Effect.fail(
       new Error(
-        targetName === ''
-          ? '缺少启动目标：在交互终端运行 pnpm dev，或直接指定 pnpm dev:all / dev:lite / dev:api / dev:admin'
-          : `未知的开发启动目标：${targetName}`,
+        `找不到开发应用 ${together ? 'api' : targetName}，可用目标：all、lite、${apps.map((app) => app.name).join('、')}`,
       ),
     )
   }
-
+  const dashboard =
+    together && interactive && process.env.TERM !== 'dumb' && process.env.VERLUMA_DEV_PLAIN !== '1'
   const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
   // 用 Node 直接执行项目本地的 vp，避免在 Windows 上经过 .cmd 转发终端输入。
-  const vp = yield* trySync(() => fileURLToPath(import.meta.resolve('vite-plus/bin')))
   const taskArgs = args[0] === '--' ? args.slice(1) : args
   const run: Launch = (app, env = baseEnv) =>
     spawn(
@@ -149,19 +137,31 @@ const start = Effect.gen(function* () {
         '--parallel',
         '--no-cache',
         '--fail-if-no-match',
-        '--log=labeled',
+        dashboard ? '--log=interleaved' : '--log=labeled',
         `--filter=${app.packageName}`,
         'dev',
         ...taskArgs,
       ],
-      { stdio: 'inherit', env },
+      {
+        detached: dashboard && process.platform !== 'win32',
+        stdio: dashboard ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+        env,
+      },
     )
 
   if (targetName === 'all') {
-    return yield* tryAsync(() => startTogether(run, baseEnv))
+    return yield* tryAsync(() =>
+      startTogether(
+        run,
+        baseEnv,
+        target,
+        apps.filter((app) => app !== target),
+        dashboard,
+      ),
+    )
   }
 
-  return yield* tryAsync(() => startSingle(run(apps[0], baseEnv)))
+  return yield* tryAsync(() => startSingle(run(target, baseEnv)))
 })
 
 async function startSingle(child: ChildProcess) {
@@ -187,15 +187,22 @@ async function exitCode(child: ChildProcess) {
   return code ?? (signal === 'SIGINT' ? 130 : 1)
 }
 
-async function startTogether(run: Launch, baseEnv = process.env) {
+async function startTogether(
+  run: Launch,
+  baseEnv: NodeJS.ProcessEnv,
+  api: DevApp,
+  clients: DevApp[],
+  dashboard: boolean,
+) {
   const session = randomUUID().replaceAll('-', '')
   const stopped = new AbortController()
   const timeout = AbortSignal.timeout(60_000)
   const children: ChildProcess[] = []
   const exits: Promise<number>[] = []
-  const launch = (app: App, env: NodeJS.ProcessEnv) => {
+  const launch = (app: DevApp, env: NodeJS.ProcessEnv) => {
     const child = run(app, env)
     children.push(child)
+    ui?.attach(app, child)
     const exited = exitCode(child)
     exits.push(exited)
     void exited.then(
@@ -204,39 +211,83 @@ async function startTogether(run: Launch, baseEnv = process.env) {
     )
     return exited
   }
+  let stopping = false
   const stop = (signal: NodeJS.Signals) => {
+    if (stopping) {
+      return
+    }
+    stopping = true
     stopped.abort()
     for (const child of children) {
-      if (child.exitCode === null && child.signalCode === null) {
+      // vp 退出后实际的 Vite 和 API 仍可能持有管道。只终止本次启动独占的进程组。
+      if (dashboard && child.pid && process.platform !== 'win32') {
+        try {
+          process.kill(-child.pid, signal)
+        } catch (error) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) {
+            console.error('关闭开发进程组失败', error)
+          }
+        }
+      } else if (child.exitCode === null && child.signalCode === null) {
+        if (dashboard && child.pid && process.platform === 'win32') {
+          const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+          })
+          if (result.status === 0) {
+            continue
+          }
+        }
         child.kill(signal)
       }
     }
   }
+  const quit = new AbortController()
+  const ui = dashboard
+    ? openConsole([api, ...clients], () => {
+        quit.abort()
+        stop('SIGTERM')
+      })
+    : undefined
+  process.on('SIGHUP', stop)
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
     const apiExit = launch(api, { ...baseEnv, VERLUMA_DEV_SESSION: session })
     try {
-      await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
+      const origin = await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
+      ui?.ready(origin)
     } catch (error) {
       if (stopped.signal.aborted) {
-        return (await apiExit) || 1
+        return quit.signal.aborted ? 0 : (await apiExit) || 1
       }
       if (timeout.aborted) {
         throw new Error('等待 API 的 /readyz 就绪超时', { cause: error })
       }
       throw error
     }
-    void launch(admin, baseEnv)
-    return await Promise.race(exits)
+    for (const app of clients) {
+      void launch(app, baseEnv)
+    }
+    const result = await Promise.race(exits)
+    return quit.signal.aborted ? 0 : result
   } finally {
     stop('SIGTERM')
+    ui?.close(!quit.signal.aborted)
+    if (ui && quit.signal.aborted) {
+      process.stdout.write('正在关闭开发服务…')
+    }
     await Promise.allSettled(exits)
+    if (ui && quit.signal.aborted) {
+      process.once('beforeExit', () => process.stdout.write(' 已退出。\n'))
+    }
+    process.off('SIGHUP', stop)
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
   }
 }
 
-await runScript(start, (error) => {
-  console.error('启动开发环境失败', errorMessage(error))
-})
+if (import.meta.main) {
+  await runScript(start, (error) => {
+    console.error('启动开发环境失败', errorMessage(error))
+  })
+}

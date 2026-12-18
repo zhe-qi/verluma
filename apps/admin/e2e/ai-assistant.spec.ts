@@ -6,7 +6,10 @@ import type { z } from 'zod'
 import {
   AiChatRequestSchema,
   AiPageReadResponseSchema,
+  AiRunSchema,
   AiToolExecutionOutputSchema,
+  ContinueAiRunInputSchema,
+  type AiRun,
   type AiActionableToolError,
   type AiPageReadTargetSchema,
   type AiMessageSchema,
@@ -104,6 +107,8 @@ function decidedCard(card: ApprovalCard, trigger: DecisionBody['trigger']): Appr
 
 type AiMock = {
   calls: ChatCall[]
+  selectionIds?: string[]
+  dictRun?: AiRun
   pageReadTargets: Partial<Record<string, z.output<typeof AiPageReadTargetSchema>>>
   pageReadResponses: z.output<typeof AiPageReadResponseSchema>[]
   decisions: DecisionBody[]
@@ -328,6 +333,35 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
             },
           ]
         : []
+  const diagnosis: object[] = []
+  if (text === '核实菜单权限') {
+    const card = {
+      visibility: 'current',
+      notice: '当前可见结果',
+      toolName: 'diagnoseMenuAccess',
+      executionId: ids.history,
+      approvalStatus: 'not_required',
+      executionStatus: 'succeeded',
+      expiresAt: null,
+      args: null,
+      result: { rowScope: 'self' },
+    }
+    diagnosis.push(
+      {
+        type: 'tool-input-available',
+        dynamic: true,
+        toolName: card.toolName,
+        toolCallId: 'diagnosis',
+        input: {},
+      },
+      {
+        type: 'tool-output-available',
+        dynamic: true,
+        toolCallId: 'diagnosis',
+        output: { kind: 'card', card },
+      },
+    )
+  }
   const target = mock.pageReadTargets[text]
   const pageRead =
     target && body.browserPageRead
@@ -338,10 +372,53 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
         })
       : ''
   const initial = chunks.map(frame).join('') + pageRead
+  mock.dictRun = undefined
+  if (text === '核对订单状态并预填' && body.dictView) {
+    mock.dictRun = AiRunSchema.parse({
+      ...body.dictView,
+      runId: crypto.randomUUID(),
+      version: 1,
+      callId: crypto.randomUUID(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      action: { type: 'draft', code: 'order_status', name: '订单状态' },
+    })
+  }
   const final = [
     { type: 'text-delta', id: 'text', delta: `已回答 ${text}` },
     { type: 'text-end', id: 'text' },
     ...extras,
+    ...diagnosis,
+    ...(mock.selectionIds && body.selectionView && text === '筛选并选中研发中心全部停用账号'
+      ? [
+          {
+            type: 'data-user-selection',
+            transient: true,
+            data: {
+              ...body.selectionView,
+              runId: crypto.randomUUID(),
+              version: 1,
+              callId: crypto.randomUUID(),
+              expiresAt: new Date(Date.now() + 60000).toISOString(),
+              departmentId: MEMBER_PROFILE.department.id,
+              status: 'disabled',
+              ids: mock.selectionIds,
+            },
+          },
+        ]
+      : []),
+    ...(mock.dictRun
+      ? [
+          {
+            type: 'data-page-run',
+            data: {
+              ...mock.dictRun,
+              action: { type: 'draft', code: 'old_status', name: '历史记录' },
+            },
+          },
+          { type: 'data-page-run', transient: true, data: mock.dictRun },
+          { type: 'data-page-run', transient: true, data: mock.dictRun },
+        ]
+      : []),
     { type: 'finish' },
     '[DONE]' as const,
   ]
@@ -355,6 +432,10 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
         visibility: 'visible',
         parts: [{ type: 'text', text: `正在返回数据。已回答 ${text}` }],
         contextUsage: { modelId: body.modelId ?? 'stub-fast', usedTokens: 2048 },
+      }
+      if (diagnosis.length) {
+        assistant.content = { visibility: 'hidden', notice: '历史业务数据已隐藏' }
+        assistant.toolCards = [assistant.content]
       }
       for (const part of extras) {
         if (part.type === 'reasoning-delta' && part.delta) {
@@ -375,7 +456,7 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
             'access-control-expose-headers': 'X-Ai-Conversation-Id',
           }
         : streamHeaders,
-    hold: text === '保持流式输出' ? mock.hold : undefined,
+    hold: text === '保持流式输出' || mock.dictRun || mock.selectionIds ? mock.hold : undefined,
   }
 }
 
@@ -708,6 +789,87 @@ async function chooseModel(page: Page, label: string) {
   await page.getByRole('option', { name: new RegExp(label) }).click()
   await expect(drawer(page).getByRole('button', { name: '选择模型' })).toContainText(label)
 }
+
+test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
+  await page.goto('/')
+  await openAssistant(page)
+  const replay = page.waitForResponse(
+    async (response) =>
+      response.url().endsWith('/ai/listMessages') &&
+      (await response.text()).includes('历史业务数据已隐藏'),
+  )
+  await send(page, '核实菜单权限')
+  await replay
+  const reply = drawer(page).getByText(/已回答 核实菜单权限/)
+  await expect(prompt(page)).toBeEnabled()
+  await expect(reply).toBeVisible()
+  await closeAssistant(page)
+  await openAssistant(page)
+  await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible()
+  await expect(reply).toHaveCount(0)
+})
+
+test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授权复现', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
+  await page.goto('/')
+  await openAssistant(page)
+  const checked = page.waitForResponse((response) => response.url().endsWith('/auth/me'))
+  await send(page, '核实菜单权限')
+  await checked
+  const reply = drawer(page).getByText(/已回答 核实菜单权限/)
+  await expect(reply).toBeVisible()
+  await page.route(
+    '**/api/rpc/admin/auth/me',
+    (route) =>
+      route.fulfill({
+        headers: cors,
+        json: { json: { ...ADMIN_PROFILE, permissions: ['ai:use', 'user:read'] } },
+      }),
+    { times: 1 },
+  )
+  await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible({ timeout: 4000 })
+  await expect(reply).toHaveCount(0)
+  await closeAssistant(page)
+  await openAssistant(page)
+  await expect(reply).toHaveCount(0)
+  const fresh = page.waitForResponse((response) => response.url().endsWith('/auth/me'), {
+    timeout: 5000,
+  })
+  await send(page, '核实菜单权限')
+  await fresh
+  await expect(reply).toBeVisible()
+  await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible()
+})
+
+test('重新核权失去角色读取权限时不保留本轮诊断', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
+  await page.goto('/')
+  await openAssistant(page)
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({
+      headers: cors,
+      json: { json: { ...ADMIN_PROFILE, permissions: ['ai:use', 'user:read'] } },
+    }),
+  )
+  const recheck = page.waitForResponse((response) => response.url().endsWith('/auth/me'))
+  await send(page, '核实菜单权限')
+  await recheck
+  await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible()
+  await expect(drawer(page).getByText(/已回答 核实菜单权限/)).toHaveCount(0)
+})
+
+test('普通回答不推荐无关追问，查询用户只推荐账号追问', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read'])
+  await page.goto('/')
+  await openAssistant(page)
+  await send(page, '普通问题')
+  await expect(drawer(page).getByText(/已回答 普通问题/)).toBeVisible()
+  await expect(drawer(page).getByText('解释统计中最值得关注的变化')).toHaveCount(0)
+  await send(page, '查看卡片')
+  await expect(drawer(page).getByText('按账号状态概括上面的结果')).toBeVisible()
+  await expect(drawer(page).getByText('解释统计中最值得关注的变化')).toHaveCount(0)
+})
 
 test('窄屏单模型也能在输入框底部选择思考深度并随消息发送', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 })
@@ -1569,9 +1731,12 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
     {
       ...users,
       selectedIds: [MEMBER_PROFILE.user.id],
+      selectedCount: 1,
     },
   )
-  await expect(page).toHaveURL(/\/system\/params$/)
+  const paramsPage = (url: URL) =>
+    url.pathname === '/system/params' && url.searchParams.get('keyword') === '参数筛选'
+  await expect(page).toHaveURL(paramsPage)
   await page.getByRole('button', { name: '关闭用户管理标签' }).click()
   await askForPage(
     page,
@@ -1581,5 +1746,243 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
       status: 'unavailable',
     },
   )
+  await expect(page).toHaveURL(paramsPage)
+})
+
+test('用户管理跨页选中 80 项时仅回传 20 个 ID 和实际总量', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:write'])
+  const members = Array.from({ length: 80 }, (_, index) => ({
+    ...MEMBER_PROFILE.user,
+    id: crypto.randomUUID(),
+    name: '成员' + index,
+    isSuperAdmin: false,
+    roleIds: [],
+    roleCodes: MEMBER_PROFILE.roles,
+    updatedAt: timestamp,
+  }))
+  await page.route('**/api/rpc/admin/users/list', async (route) => {
+    const { page, pageSize } = route.request().postDataJSON().json
+    await route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          items: members.slice((page - 1) * pageSize, page * pageSize),
+          pagination: { page, pageSize, total: 80, totalPages: Math.ceil(80 / pageSize) },
+        },
+      },
+    })
+  })
+  await page.goto('/system/users')
+  await page.getByRole('checkbox', { name: '全选当前页可操作用户' }).check()
+  await page.getByRole('button', { name: '选择全部匹配用户' }).click()
+  await expect(page.getByText('已选 80 个用户', { exact: true })).toBeVisible()
+  await openAssistant(page)
+  await askForPage(
+    page,
+    '选中了哪些用户？',
+    { field: 'selection' },
+    {
+      status: 'available',
+      pathname: '/system/users',
+      title: '用户管理',
+      selectedIds: members.slice(0, 20).map(({ id }) => id),
+      selectedCount: 80,
+    },
+  )
+})
+
+test('助手筛选后跨页勾选全部稳定 ID，换页可取消，改筛选后清空', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:write'])
+  const departmentId = MEMBER_PROFILE.department.id
+  const members = Array.from({ length: 80 }, (_, i) => ({
+    ...MEMBER_PROFILE.user,
+    id: crypto.randomUUID(),
+    name: '样本' + i,
+    status: 'disabled',
+    departmentId,
+    isSuperAdmin: false,
+    roleIds: [],
+    roleCodes: [],
+    updatedAt: timestamp,
+  }))
+  mock.selectionIds = members.map((row) => row.id).toReversed()
+  const verified: string[][] = []
+  await page.route('**/api/rpc/admin/ai/verifyUserSelection', async (route) => {
+    const input = route.request().postDataJSON().json
+    expect(input).toMatchObject({ departmentId, status: 'disabled' })
+    verified.push(input.ids)
+    await route.fulfill({ headers: cors, json: { json: { count: 80 } } })
+  })
+  await page.route('**/api/rpc/admin/users/list', async (route) => {
+    const input = route.request().postDataJSON().json
+    const { page, pageSize } = input
+    const filtered =
+      input.status === 'disabled' && input.departmentId === departmentId && !input.keyword
+    await route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          items: filtered ? members.slice((page - 1) * pageSize, page * pageSize) : [],
+          pagination: { page, pageSize, total: filtered ? 80 : 0, totalPages: filtered ? 4 : 0 },
+        },
+      },
+    })
+  })
+  await page.goto('/system/users')
+  await openAssistant(page)
+  await send(page, '筛选并选中研发中心全部停用账号')
+  await expect(page.getByText('已选 80 个用户', { exact: true })).toBeVisible()
+  await expect.poll(() => verified).toEqual([mock.selectionIds])
+  await openAssistant(page)
+  await askForPage(
+    page,
+    '核对选中的用户',
+    { field: 'selection' },
+    {
+      status: 'available',
+      pathname: '/system/users',
+      title: '用户管理',
+      selectedIds: mock.selectionIds.slice(0, 20),
+      selectedCount: 80,
+    },
+  )
+  await closeAssistant(page)
+  await page.getByRole('button', { name: '下一页' }).click()
+  const member = page.getByRole('checkbox', { name: '选择用户 样本20', exact: true })
+  await expect(member).toBeChecked()
+  await member.uncheck()
+  await expect(page.getByText('已选 79 个用户', { exact: true })).toBeVisible()
+  await page.locator('[data-slot="table-search"] input').first().fill('other')
+  await expect(page.getByText('已选 79 个用户', { exact: true })).toBeHidden()
+  expect(verified).toHaveLength(1)
+})
+
+test('用户页切走再返回，迟到的全选不更改筛选和选择', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.hold = gate.promise
+  mock.release = gate.resolve
+  mock.selectionIds = [MEMBER_PROFILE.user.id]
+  await installAiApi(page, ['ai:use', 'user:write'])
+  await page.goto('/system/users')
+  await openAssistant(page)
+  await send(page, '筛选并选中研发中心全部停用账号')
+  await expect.poll(() => mock.calls[0]?.body.selectionView).toBeDefined()
+  const commands = await openCommands(page)
+  await commands.getByRole('option', { name: '系统参数', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/params$/)
+  await page.goBack()
+  await expect(page.getByRole('checkbox', { name: '全选当前页可操作用户' })).toBeVisible()
+  gate.resolve()
+  await expect(drawer(page).getByText(/已回答 筛选并选中/)).toBeVisible()
+  await expect(page).toHaveURL(/\/system\/users$/)
+  expect(mock.entered.some((path) => path.startsWith('verifyUserSelection:'))).toBe(false)
+})
+
+async function installDictChat(page: Page) {
+  const receipts: string[] = []
+  await installAiApi(page, ['ai:use'])
+  await page.route('**/api/rpc/admin/ai/continueRun', async (route) => {
+    const { receipt, ...cursor } = ContinueAiRunInputSchema.parse(
+      route.request().postDataJSON()?.json,
+    )
+    expect(mock.dictRun).toMatchObject(cursor)
+    receipts.push(receipt.type)
+    mock.dictRun = AiRunSchema.parse({
+      ...mock.dictRun,
+      version: cursor.version + 1,
+      callId: crypto.randomUUID(),
+      action:
+        receipt.type === 'resume'
+          ? { type: 'done', result: 'notFound', code: 'order_status' }
+          : receipt.type === 'drafted'
+            ? { type: 'awaitSave', code: 'order_status' }
+            : receipt.type === 'saved'
+              ? { type: 'done', result: 'verified', code: 'order_status' }
+              : { type: 'done', result: receipt.type },
+    })
+    await route.fulfill({ headers: cors, json: { json: mock.dictRun } })
+  })
+  await page.goto('/system/dicts')
+  await expect(page.getByRole('button', { name: '字典助手' })).toBeVisible()
+  await openAssistant(page)
+  return receipts
+}
+
+test('聊天预填允许接管，只在人工保存一次后回报核实结果', async ({ page }) => {
+  const receipts = await installDictChat(page)
+  const saves: unknown[] = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/dicts/create')) {
+      saves.push(request.postDataJSON().json)
+    }
+  })
+  await send(page, '核对订单状态并预填')
+  await expect.poll(() => receipts).toEqual(['drafted'])
+  const editor = page.getByRole('dialog', { name: '新建数据字典' })
+  await editor.getByLabel('字典名称').fill('接管后的订单状态')
+  expect(saves).toHaveLength(0)
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('已核实字典 order_status 保存成功。')).toBeVisible()
+  expect(saves).toMatchObject([{ code: 'order_status', name: '接管后的订单状态' }])
+  expect(receipts).toEqual(['drafted', 'saved'])
+  expect(mock.calls).toHaveLength(1)
+})
+
+test('聊天预填刷新后只复查一次，不重放草稿或新建任务', async ({ page }) => {
+  const receipts = await installDictChat(page)
+  await send(page, '核对订单状态并预填')
+  await expect.poll(() => receipts).toEqual(['drafted'])
+  await page.reload()
+  await expect.poll(() => receipts).toEqual(['drafted', 'resume'])
+  await expect(page.getByRole('dialog', { name: '新建数据字典' })).toHaveCount(0)
+  expect(mock.calls).toHaveLength(1)
+  expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
+})
+
+for (const width of [1440, 375]) {
+  test(`字典页聊天复用服务端任务，收起助手且只预填一次（${width}px）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 860 })
+    const receipts = await installDictChat(page)
+    await send(page, '核对订单状态并预填')
+    const editor = page.getByRole('dialog', { name: '新建数据字典' })
+    await expect(editor.getByLabel('字典编码')).toHaveValue('order_status')
+    await expect(drawer(page)).toBeHidden()
+    await editor.getByRole('button', { name: '取消' }).click()
+    await expect.poll(() => receipts).toEqual(['drafted', 'cancelled'])
+    expect(mock.calls).toHaveLength(1)
+    expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
+    await openAssistant(page)
+    await expect(drawer(page).getByText('正在返回数据。已回答 核对订单状态并预填')).toBeVisible()
+  })
+}
+
+test('聊天等待期间用户已输入下一条草稿，不强行切换至预填表单', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.hold = gate.promise
+  mock.release = gate.resolve
+  const receipts = await installDictChat(page)
+  await send(page, '核对订单状态并预填')
+  await expect.poll(() => Boolean(mock.dictRun)).toBe(true)
+  await prompt(page).fill('我的新问题')
+  gate.resolve()
+  await expect.poll(() => receipts).toEqual(['blocked'])
+  await expect(prompt(page)).toHaveValue('我的新问题')
+  await expect(page.getByRole('dialog', { name: '新建数据字典' })).toHaveCount(0)
+})
+
+test('聊天等待期间切走再切回字典页，原请求无权操作新视图', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.hold = gate.promise
+  mock.release = gate.resolve
+  const receipts = await installDictChat(page)
+  await send(page, '核对订单状态并预填')
+  await expect.poll(() => Boolean(mock.dictRun)).toBe(true)
+  const commands = await openCommands(page)
+  await commands.getByRole('option', { name: '系统参数', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/params$/)
+  await page.goBack()
+  await expect(page.getByRole('button', { name: '字典助手' })).toBeVisible()
+  gate.resolve()
+  await expect.poll(() => receipts).toEqual(['blocked'])
+  await expect(page.getByRole('dialog', { name: '新建数据字典' })).toHaveCount(0)
 })

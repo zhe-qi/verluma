@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { crc32 } from 'node:zlib'
 
 import { init } from 'excelize-wasm'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -10,9 +11,47 @@ const encoder = new TextEncoder()
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
+const sheetPath = 'xl/worksheets/sheet1.xml'
+const testExcelize = init(fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz')))
+
+function centralDirectory(zip: Buffer) {
+  return zip.readUInt32LE(zip.length - 22 + 16)
+}
+
+/** 仅用 8 行模拟稀疏表。让首个 stored 条目的数据覆盖后两个本地头，中央目录仍单独引用它们。 */
+async function overlappingWorkbook() {
+  const parts = unzipSync(await buildWorkbook(1))
+  const rels = 'xl/_rels/workbook.xml.rels'
+  const sheet = strToU8(
+    '<worksheet><sheetData><row r="8"><c r="A8"><v>1</v></c></row></sheetData></worksheet>',
+  )
+  const relationships = parts[rels]!
+  delete parts[sheetPath]
+  delete parts[rels]
+  const zip = Buffer.from(
+    zipSync(
+      {
+        'pad.bin': new Uint8Array([0]),
+        [sheetPath]: sheet,
+        [rels]: relationships,
+        ...parts,
+      },
+      { level: 0 },
+    ),
+  )
+  const start = 30 + 'pad.bin'.length
+  const size = 1 + 30 + sheetPath.length + sheet.length + 30 + rels.length + relationships.length
+  const checksum = crc32(zip.subarray(start, start + size))
+  for (const offset of [14, centralDirectory(zip) + 16]) {
+    zip.writeUInt32LE(checksum, offset)
+    zip.writeUInt32LE(size, offset + 4)
+    zip.writeUInt32LE(size, offset + 8)
+  }
+  return zip
+}
+
 async function buildWorkbook(sheetCount: number): Promise<Uint8Array> {
-  const wasmPath = fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz'))
-  const excelize = await init(wasmPath)
+  const excelize = await testExcelize
   const file = excelize.NewFile()
   for (let number = 1; number <= sheetCount; number += 1) {
     const name = `Sheet${number}`
@@ -35,8 +74,7 @@ async function buildWorkbook(sheetCount: number): Promise<Uint8Array> {
 
 /** 构造仅含离散单元引用的稀疏工作簿（模拟恶意超大维度表） */
 async function buildSparseXlsx(cellRef: string): Promise<Uint8Array> {
-  const wasmPath = fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz'))
-  const excelize = await init(wasmPath)
+  const excelize = await testExcelize
   const file = excelize.NewFile()
   file.SetSheetRow('Sheet1', 'A1', ['列A', '列B'])
   file.SetCellValue('Sheet1', cellRef, '稀疏值')
@@ -234,6 +272,130 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     })
   })
 
+  it('在解压前拒绝中央目录指向 pad.bin 载荷内的稀疏工作表', async () => {
+    const buffer = await overlappingWorkbook()
+    expect(strFromU8(unzipSync(buffer)[sheetPath]!)).toContain('r="A8"')
+    await expect(
+      parseSpreadsheetBuffer({ buffer, filename: 'overlap.xlsx', maxRows: 5 }),
+    ).rejects.toMatchObject({
+      code: 'UNPROCESSABLE_ENTITY',
+      status: 422,
+      message: expect.stringContaining('ZIP 条目区间'),
+    })
+  })
+
+  it.each([
+    ['文件名', 30],
+    ['压缩方式', 8],
+    ['压缩大小', 18],
+    ['原始大小', 22],
+    ['校验和', 14],
+  ] as const)('拒绝本地头与中央目录的%s冲突', async (_field, offset) => {
+    const buffer = Buffer.from(zipSync(unzipSync(await buildWorkbook(1)), { level: 0 }))
+    buffer[offset] = buffer[offset]! ^ 1
+    await expect(
+      parseSpreadsheetBuffer({ buffer, filename: 'mismatch.xlsx' }),
+    ).rejects.toMatchObject({
+      code: 'UNPROCESSABLE_ENTITY',
+      status: 422,
+      message: expect.stringContaining('ZIP'),
+    })
+  })
+
+  it('拒绝未列入中央目录的本地条目', async () => {
+    const zip = Buffer.from(
+      zipSync({ 'pad.bin': new Uint8Array([1]), ...unzipSync(await buildWorkbook(1)) }),
+    )
+    const cd = centralDirectory(zip)
+    const buffer = Buffer.concat([zip.subarray(0, cd), zip.subarray(cd + 46 + 'pad.bin'.length)])
+    const end = buffer.length - 22
+    for (const field of [8, 10]) {
+      buffer.writeUInt16LE(buffer.readUInt16LE(end + field) - 1, end + field)
+    }
+    buffer.writeUInt32LE(end - cd, end + 12)
+    await expect(parseSpreadsheetBuffer({ buffer, filename: 'gap.xlsx' })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('ZIP 条目区间'),
+    })
+  })
+
+  it('接受单卷 ZIP64 目录，拒绝定位器指向其他位置', async () => {
+    const zip = Buffer.from(await buildWorkbook(1))
+    const end = zip.length - 22
+    const count = BigInt(zip.readUInt16LE(end + 10))
+    const record = Buffer.alloc(56 + 20)
+    record.writeUInt32LE(0x06064b50)
+    record.writeBigUInt64LE(44n, 4)
+    record.writeUInt16LE(45, 12)
+    record.writeUInt16LE(45, 14)
+    record.writeBigUInt64LE(count, 24)
+    record.writeBigUInt64LE(count, 32)
+    record.writeBigUInt64LE(BigInt(end - centralDirectory(zip)), 40)
+    record.writeBigUInt64LE(BigInt(centralDirectory(zip)), 48)
+    record.writeUInt32LE(0x07064b50, 56)
+    record.writeBigUInt64LE(BigInt(end), 64)
+    record.writeUInt32LE(1, 72)
+    zip.fill(0xff, end + 8, end + 20)
+    const buffer = Buffer.concat([zip.subarray(0, end), record, zip.subarray(end)])
+    const input = { buffer, filename: 'zip64.xlsx' }
+    await expect(parseSpreadsheetBuffer(input)).resolves.toMatchObject({ headers: ['甲', '乙'] })
+    buffer.writeBigUInt64LE(0n, end + 64)
+    await expect(parseSpreadsheetBuffer(input)).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('ZIP'),
+    })
+  })
+
+  it('拒绝重复部件、失真的解压大小与描述符、损坏的载荷和尾部附加数据', async () => {
+    const workbook = Buffer.from(await buildWorkbook(1))
+    const descriptor = workbook.indexOf('PK\x07\x08')
+    expect(descriptor).toBeGreaterThan(0)
+    const parts = unzipSync(workbook)
+    const duplicate = zipSync({ ...parts, [sheetPath.toUpperCase()]: parts[sheetPath]! })
+    const badSize = Buffer.from(zipSync(parts))
+    badSize.writeUInt32LE(1, 22)
+    badSize.writeUInt32LE(1, centralDirectory(badSize) + 24)
+    const badCrc = Buffer.from(zipSync({ 'pad.bin': new Uint8Array([1]), ...parts }, { level: 0 }))
+    badCrc[30 + 'pad.bin'.length] = 2
+    const trailing = Buffer.concat([workbook, Buffer.from([0])])
+    workbook.writeUInt32LE(0, descriptor + 8)
+    await Promise.all(
+      [duplicate, badSize, badCrc, trailing, workbook].map((buffer) =>
+        expect(parseSpreadsheetBuffer({ buffer, filename: 'bad.xlsx' })).rejects.toMatchObject({
+          status: 422,
+          message: expect.stringContaining('ZIP'),
+        }),
+      ),
+    )
+  })
+
+  it.each([
+    ['DOCTYPE', sheetPath, '<!DOCTYPE worksheet><worksheet/>'],
+    [
+      '重叠行号',
+      sheetPath,
+      '<worksheet><sheetData><row r="1"/><row r="1"/></sheetData></worksheet>',
+    ],
+    [
+      '行号与命名空间混淆',
+      sheetPath,
+      '<worksheet><sheetData><row xmlns:r="8"/></sheetData></worksheet>',
+    ],
+    [
+      '外部工作表',
+      'xl/_rels/workbook.xml.rels',
+      '<Relationships><Relationship Type="test/worksheet" TargetMode="External" Target="sheet.xml"/></Relationships>',
+    ],
+  ])('在打开工作簿前拒绝%s', async (_case, part, xml) => {
+    const buffer = zipSync({ [part]: strToU8(xml) })
+    await expect(parseSpreadsheetBuffer({ buffer, filename: 'unsafe.xlsx' })).rejects.toMatchObject(
+      {
+        status: 422,
+        message: expect.stringContaining('XML'),
+      },
+    )
+  })
+
   it('xlsx 稀疏超大行在 GetRows 展开前即以 422 拒绝，避免按最大行分配巨量数组', async () => {
     const buffer = await buildSparseXlsx('A100')
     await expect(
@@ -315,6 +477,9 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it.each([
     ['显式维度', "<dimension ref = 'A1:A8'/>", '数据行数'],
+    ['单独的行号', '<sheetData><row r="8"/></sheetData>', '数据行数'],
+    ['单元格行号', '<sheetData><row r="1"><c r="A8"/></row></sheetData>', '数据行数'],
+    ['单元格列号', '<sheetData><row r="1"><c r="C1"/></row></sheetData>', '列数'],
     ['无坐标的物理行', '<sheetData>' + '<row/>'.repeat(8) + '</sheetData>', '数据行数'],
     [
       '重复坐标的物理列',
@@ -416,8 +581,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       `描述-${index}-${'x'.repeat(40)}`,
     ])
     const buffer = await buildStyledXlsx({ headers: ['序号', '描述'], rows })
-    // 触发内部 1 KiB 分块推送，覆盖跨块解压路径
-    expect(buffer.byteLength).toBeGreaterThan(1024)
+    expect(unzipSync(buffer)[sheetPath]!.byteLength).toBeGreaterThan(16 * 1024)
 
     const parsed = await parseSpreadsheetBuffer({ buffer, filename: 'chunked.xlsx' })
     expect(parsed.headers).toEqual(['序号', '描述'])

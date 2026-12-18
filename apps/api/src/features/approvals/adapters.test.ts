@@ -329,9 +329,30 @@ describe('审批示例与站内信集成', () => {
             (yield* listPublished({ limit: 10 })).items.map(({ id }) => id),
             [first],
           )
+          using query = vi.spyOn(harness.pg, 'query')
           const instance = yield* asUser(
             owner,
             start({ definitionId: first, businessId: draft.id }),
+          )
+          const calls = query.mock.calls
+          const typeLock = calls.findIndex(([sql]) => sql.includes('pg_advisory_xact_lock_shared'))
+          const binding = calls.findIndex(([sql]) =>
+            sql.includes('from "approval_active_definitions"'),
+          )
+          const definition = calls.findIndex(([sql]) =>
+            /from "approval_definitions".*for share/i.test(sql),
+          )
+          assert.isAtLeast(definition, 0)
+          assert.isBelow(definition, typeLock)
+          assert.deepEqual(calls[typeLock]![1], [
+            JSON.stringify(['approval-business-type', 'notice.publish']),
+          ])
+          assert.isBelow(typeLock, binding)
+          const instanceLock = calls.findIndex(([sql]) => sql.includes('pg_advisory_xact_lock('))
+          assert.isBelow(binding, instanceLock)
+          assert.isBelow(
+            instanceLock,
+            calls.findIndex(([sql]) => /from "notices".*for update/i.test(sql)),
           )
 
           const other = yield* asUser(owner, createNotice(input))

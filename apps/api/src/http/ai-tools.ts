@@ -1,11 +1,24 @@
+import process from 'node:process'
+
 import { dynamicTool, jsonSchema, type ToolSet } from 'ai'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
+import {
+  USER_SELECTION_TOOL,
+  selectionGoal,
+  DICT_PAGE_TOOL,
+  dictPageDescription,
+  goalSchema,
+} from '#features/ai-runs/logic'
 import { estimateAiTokens, type AiJson } from '#features/ai/logic'
+import { requiredActions } from '#features/proposals/logic'
+import { newProposalsEnabled } from '#features/proposals/ports'
 import { type AiCapabilityRegistryShape } from '#shared/ai-capabilities'
 import { AppError } from '#shared/errors'
 import {
+  ProposedChangeSchema,
+  isPermission,
   AI_PAGE_READ_TOOL,
   AiNavigationSchema,
   AiPageReadTargetSchema,
@@ -15,6 +28,8 @@ import {
   type AiToolExecutionOutput,
   type Permission,
 } from '@verluma/contract'
+
+import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
 
 type AiToolDefinition = ReturnType<typeof describeAiTools>[number]
 
@@ -79,6 +94,8 @@ export function describeAiTools(
   registry: AiCapabilityRegistryShape,
   allowed: ReadonlySet<Permission>,
   browserPageRead = false,
+  dictView = false,
+  selectionView = false,
 ) {
   const read = registry.listReadTools().flatMap((tool) => {
     const schema = tool.inputSchema(allowed)
@@ -88,7 +105,10 @@ export function describeAiTools(
   })
   const canUse = allowed.has('ai:use')
   const write = registry.listWriteTools().flatMap((tool) =>
-    canUse && allowed.has('ai:mutate') && allowed.has(tool.permission)
+    !legacyWriteBlocked(tool.name) &&
+    canUse &&
+    allowed.has('ai:mutate') &&
+    allowed.has(tool.permission)
       ? [
           {
             name: tool.name,
@@ -100,6 +120,23 @@ export function describeAiTools(
       : [],
   )
   const definitions = [...read, ...write]
+  const changes = ProposedChangeSchema.options.filter((schema) =>
+    requiredActions(schema.shape.kind.value, false).every(
+      (action) => isPermission(action) && allowed.has(action),
+    ),
+  )
+  const proposalTools =
+    newProposalsEnabled() && canUse && allowed.has('ai:mutate') && changes.length
+      ? [
+          {
+            name: 'proposeChange',
+            riskTier: 'client' as const,
+            description:
+              '仅用户明确要求变更时单独提出一项操作，等待管理台决定。item 为已有类型下新增普通字典项，export 为按明确状态及关键词（无则空串）导出字典 CSV，disable 仅接受用户明确提供的完整账号 ID 列表，禁止从样本推断全选。不可声称已执行。',
+            schema: z.toJSONSchema(z.strictObject({ change: z.union(changes) }), { io: 'input' }),
+          },
+        ]
+      : []
   const pagePathnames = registry
     .listPages()
     .filter((page) => allowed.has(page.permission))
@@ -107,6 +144,33 @@ export function describeAiTools(
   const clientTools =
     canUse && pagePathnames.length > 0
       ? [
+          ...(selectionView &&
+          hasDepartmentScope &&
+          pagePathnames.includes('/system/users') &&
+          allowed.has('user:write')
+            ? [
+                {
+                  name: USER_SELECTION_TOOL,
+                  description:
+                    '仅在明确要求筛选并全选某部门停用账号时单独调用，原样提供部门名称或编码。最多 100 人，只勾选，不修改账号。部门有歧义时先澄清。',
+                  schema: z.toJSONSchema(selectionGoal, { io: 'input' }),
+                  riskTier: 'client' as const,
+                },
+              ]
+            : []),
+          ...(dictView &&
+          pagePathnames.includes('/system/dicts') &&
+          allowed.has('dict:read') &&
+          read.some(({ name }) => name === 'findDictTypeByCode')
+            ? [
+                {
+                  name: DICT_PAGE_TOOL,
+                  description: dictPageDescription,
+                  schema: z.toJSONSchema(goalSchema, { io: 'input' }),
+                  riskTier: 'client' as const,
+                },
+              ]
+            : []),
           {
             name: 'navigateToPage',
             description: '用户明确要求打开管理台页面时才调用，可附带列表筛选条件。',
@@ -138,7 +202,7 @@ export function describeAiTools(
             : []),
         ]
       : []
-  return [...definitions, ...clientTools].sort((a, b) =>
+  return [...definitions, ...clientTools, ...proposalTools].sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   )
 }
@@ -247,4 +311,12 @@ export function classifyAiToolError(failure: unknown): AiActionableToolError {
       message: '服务暂时不可用，请稍后重试',
       retryable: false,
     }))
+}
+
+export function legacyWriteBlocked(name: string) {
+  return (
+    process.env['AGENT_WRITES'] !== undefined &&
+    process.env['AGENT_WRITES'] !== 'off' &&
+    ['setUserStatus', 'upsertDictItem', 'createExportJob'].includes(name)
+  )
 }

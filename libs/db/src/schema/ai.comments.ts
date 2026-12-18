@@ -1,11 +1,34 @@
 import { describeTable } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
-import { aiConversations, aiMessages, aiToolExecutionAuditLogs, aiToolExecutions } from './ai.ts'
+import {
+  aiConversations,
+  aiMessages,
+  aiRuns,
+  aiToolExecutionAuditLogs,
+  aiToolExecutions,
+} from './ai.ts'
 
 const { id, createdAt, updatedAt } = baseColumnComments
 
 export const aiComments = [
+  describeTable(aiRuns, {
+    table: 'AI 助手独立页面任务及只读执行摘要',
+    columns: {
+      id,
+      actorId: '发起人 ID',
+      departmentId: '发起时的所属部门',
+      tabId: '发起任务的浏览器标签实例',
+      viewVersion: '允许接收指令的页面版本',
+      version: '每次成功推进后递增的任务版本',
+      callId: '当前待处理操作的关联 ID，终态不可再推进',
+      lastReceiptHash: '上次受理的回执摘要，用于重复请求去重',
+      state: '待办、模型与用量、工具版本及核实结果，不含原始提示或推理过程',
+      traceId: '首次发起请求的链路 ID',
+      createdAt,
+      expiresAt: '任务最晚可推进时间，独立于证据留存期',
+    },
+  }),
   describeTable(aiConversations, {
     table: 'AI 会话主表',
     columns: {

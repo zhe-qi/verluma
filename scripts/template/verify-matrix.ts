@@ -12,6 +12,7 @@ import { Effect } from 'effect'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import { moduleDeliverables } from './modules.gen.mjs'
 import {
+  anyOfModules,
   guardExemptTables,
   planTemplateMatrix,
   readMatrixChanges,
@@ -70,7 +71,23 @@ const verify = Effect.fnUntraced(function* (
   const initial = entries[0] ?? ''
   assert.match(initial, /_initial$/)
   const sql = yield* tryAsync(() => readFile(join(migrations, initial, 'migration.sql'), 'utf8'))
+  const agent = selected.includes('ai') || selected.includes('external')
+  for (const file of [
+    'apps/api/src/features/proposals/router.ts',
+    'apps/admin/src/features/proposals/review.tsx',
+    'libs/contract/src/domains/proposals/admin.ts',
+    'apps/api/src/features/dict-health/agent.ts',
+  ]) {
+    assert.equal(existsSync(join(cwd, file)), agent, file)
+  }
+  assert.equal(createdTables(sql).includes('proposals'), agent)
+  assert.equal(createdTables(sql).includes('ai_runs'), selected.includes('ai'))
   const expectedTables = schemaSources
+    .filter(
+      ({ file }) =>
+        !anyOfModules(file).length ||
+        anyOfModules(file).some((id: string) => selected.includes(id)),
+    )
     .filter(({ file }) => requiredModules(file).every((id: string) => selected.includes(id)))
     .flatMap(({ tables }) => tables)
   assert.deepEqual(createdTables(sql), [...new Set(expectedTables)].sort(compareNames))
@@ -166,6 +183,8 @@ const verify = Effect.fnUntraced(function* (
     'test',
     'apps/admin/src/config/module-fallbacks.test.ts',
     'apps/api/src/features/dashboard/core.test.ts',
+    ...(selected.includes('external') ? ['apps/api/src/http/plugins/external.plugin.test.ts'] : []),
+    ...(selected.includes('ai') ? ['apps/api/src/features/dict-health/ai.test.ts'] : []),
     ...scopeTests,
   )
   // check:static 的 check:registry 已执行 gen:check，注册表漂移会使该步骤失败。

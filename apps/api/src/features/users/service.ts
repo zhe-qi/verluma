@@ -1,9 +1,9 @@
-import { Effect, Option } from 'effect'
+import { Context, Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { DbService } from '#infra/db.layer'
+import { CurrentTx, DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { LogDrainService } from '#infra/log-drain.layer'
 import { toLoginSecurityLogEvent } from '#infra/security-log-event'
@@ -14,7 +14,7 @@ import {
   assertDataScopeAccess,
   type AuthenticatedUser,
 } from '#shared/data-scope'
-import { appError } from '#shared/errors'
+import { appError, type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
@@ -218,13 +218,81 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
   )
 })
 
+type SessionRevocation = Effect.Effect<void, AppError>
+const CurrentSessionRevocations = Context.Reference<SessionRevocation[] | undefined>(
+  '@verluma/api/CurrentSessionRevocations',
+  { defaultValue: () => undefined },
+)
+
+/** 只有最外层事务负责执行吊销。提交后直接等待结果，避免普通通知钩子的超时及错误隔离。 */
+export const withSessionRevocationTransaction = Effect.fnUntraced(function* <A, E, R>(
+  program: Effect.Effect<A, E, R>,
+) {
+  const db = yield* DbService
+  if (yield* CurrentTx) {
+    return yield* db.withTransaction(program)
+  }
+  const pending: SessionRevocation[] = []
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const result = yield* db.withTransaction(
+        restore(program).pipe(Effect.provideService(CurrentSessionRevocations, pending)),
+      )
+      for (const revoke of pending) {
+        yield* revoke
+      }
+      return result
+    }),
+  )
+})
+
+const scheduleDisabledSessions = Effect.fnUntraced(function* (target: string | readonly string[]) {
+  const db = yield* DbService
+  const authz = yield* AuthzService
+  const sessionStore = yield* SessionStoreService
+  const sse = Option.getOrUndefined(yield* Effect.serviceOption(SseHubService))
+  const ids = typeof target === 'string' ? [target] : target
+  const revoke = Effect.gen(function* () {
+    // 缓存失效失败也必须尝试权威吊销，断开长连接不依赖 Redis 成功。
+    const invalidations = yield* Effect.forEach(
+      ids,
+      (id) => authz.invalidateUserCache(id).pipe(Effect.result),
+      { concurrency: 5 },
+    )
+    const sessions =
+      typeof target === 'string'
+        ? sessionStore.revokeUserSessions(target).pipe(Effect.asVoid)
+        : sessionStore.revokeUsersSessions(target)
+    yield* sessions.pipe(
+      Effect.ensuring(
+        sse
+          ? Effect.forEach(ids, (id) => sse.disconnectUser(id).pipe(Effect.ignore), {
+              concurrency: 5,
+              discard: true,
+            })
+          : Effect.void,
+      ),
+    )
+    for (const invalidation of invalidations) {
+      yield* Effect.fromResult(invalidation)
+    }
+  })
+  const pending = yield* CurrentSessionRevocations
+  // 借用保存点的回滚语义，提交钩子只入队。未接管吊销的外层事务仍须等到提交。
+  yield* db.onAfterCommit(
+    pending
+      ? Effect.sync(() => {
+          pending.push(revoke)
+        })
+      : revoke,
+  )
+})
+
 export const updateUser = Effect.fn('users.update')(function* (input: UpdateUserInput) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
-  const sessionStore = yield* SessionStoreService
-  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   yield* match(
     evaluateUserSelfMutation(requestActor, input.id, {
@@ -236,7 +304,7 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
 
-  const after = yield* db.withTransaction(
+  const after = yield* withSessionRevocationTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
         [requestActor.id, input.id],
@@ -289,21 +357,15 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         afterSnapshot: toAdminUser(afterDetail),
       })
 
-      if (shouldInvalidateAuthzCacheOnUserUpdate(input)) {
+      if (input.status === 'disabled') {
+        yield* scheduleDisabledSessions(afterDetail.user.id)
+      } else if (shouldInvalidateAuthzCacheOnUserUpdate(input)) {
         yield* db.onAfterCommit(authz.invalidateUserCache(afterDetail.user.id))
       }
 
       return afterDetail
     }),
   )
-
-  // Redis 是会话权威存储：提交后显式吊销并透传失败，避免 afterCommit 吞错后仍返回 200
-  if (input.status === 'disabled') {
-    yield* sessionStore.revokeUserSessions(after.user.id)
-    if (Option.isSome(maybeSseHub)) {
-      yield* maybeSseHub.value.disconnectUser(after.user.id).pipe(Effect.ignore)
-    }
-  }
 
   return toAdminUser(after)
 })
@@ -474,7 +536,7 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
   return removed
 })
 
-/** 批量启用 / 禁用用户；禁用时同事务撤销其全部会话并断开 SSE 连接 */
+/** 批量启用 / 禁用用户，禁用提交后撤销全部会话并断开 SSE 连接。 */
 export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   input: BatchUserStatusInput,
 ) {
@@ -482,8 +544,6 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
-  const sessionStore = yield* SessionStoreService
-  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
   const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
@@ -497,7 +557,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
     )
   }
 
-  const updated = yield* db.withTransaction(
+  return yield* withSessionRevocationTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
         [requestActor.id, ...uniqueIds],
@@ -546,26 +606,19 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
         action: 'user:batch-status',
         afterSnapshot: { ids: updatedIds, status: input.status },
       })
-      yield* db.onAfterCommit(
-        Effect.forEach(updatedIds, (userId) => authz.invalidateUserCache(userId), {
-          concurrency: 5,
-        }).pipe(Effect.asVoid),
-      )
-      return { updatedCount: updatedIds.length, ids: updatedIds }
+      if (input.status === 'disabled') {
+        yield* scheduleDisabledSessions(updatedIds)
+      } else {
+        yield* db.onAfterCommit(
+          Effect.forEach(updatedIds, (id) => authz.invalidateUserCache(id), {
+            concurrency: 5,
+            discard: true,
+          }),
+        )
+      }
+      return { updatedCount: updatedIds.length }
     }),
   )
-
-  // 禁用提交后显式吊销 Redis 会话并透传失败，SSE 断连保持 best-effort
-  if (input.status === 'disabled') {
-    yield* sessionStore.revokeUsersSessions(updated.ids)
-    if (Option.isSome(maybeSseHub)) {
-      const sseHub = maybeSseHub.value
-      yield* Effect.forEach(updated.ids, (userId) => sseHub.disconnectUser(userId), {
-        concurrency: 5,
-      }).pipe(Effect.ignore)
-    }
-  }
-  return { updatedCount: updated.updatedCount }
 })
 
 /** 批量软删除用户；任一目标为当前账号或超级管理员时整体拒绝，保证原子性 */

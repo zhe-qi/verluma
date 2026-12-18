@@ -49,6 +49,14 @@ export interface AiPageCapability {
   readonly title: string
   readonly permission: Permission
   readonly search?: readonly AiPageSearchField[]
+  /** 除可导航设置的 search 外，允许读取但不允许模型设置的筛选项。 */
+  readonly observedFilters?: readonly string[]
+  /** 未声明时不接受选中项回执。带行级范围的页面还需批量复核所选 ID。 */
+  readonly selectionPermission?: Permission
+  readonly filterVisibleSelectionIds?: (
+    ids: readonly string[],
+    scope: DataScopePlan,
+  ) => Effect.Effect<ReadonlySet<string>, AppError, DbService>
 }
 
 interface AiReadToolPlan {
@@ -58,12 +66,25 @@ interface AiReadToolPlan {
   readonly execute: () => Effect.Effect<unknown, AppError, AiToolServices>
 }
 
+type ReadPermissions = readonly [Permission, ...Permission[]]
+
 export interface AiReadToolCapability {
   readonly name: string
   readonly description: string
   readonly fallbackPermission: Permission
+  /** 仅固定权限且无自定义可见性分支的工具能作为业务技能的必要能力。 */
+  readonly fixedReadPermissions?: ReadPermissions
+  /** 目标可见性不能仅靠主体范围快照复核时，只保留本次调用的状态。 */
+  readonly currentTurnOnly?: boolean
+  /** 对须严格区分已核实和未知项的判定，用脱敏投影直接结束本轮。 */
+  readonly finalAnswer?: (result: AiJson, args: AiJson) => string
   readonly inputSchema: (allowed: ReadonlySet<Permission>) => Record<string, unknown> | null
   readonly parse: (input: unknown) => AiReadToolPlan
+  /** 旧卡片按当前业务规则重裁，模型投影和审计摘要由重裁后的卡片重建。 */
+  readonly reprojectStoredResult?: (
+    value: AiJson,
+    redactFields: ReadonlySet<string>,
+  ) => { cardResult: AiJson; modelOutput: AiJson }
   readonly projectForModel: (
     value: AiJson,
     redactFields: ReadonlySet<string>,
@@ -82,7 +103,9 @@ export interface AiWriteToolCapability {
   readonly schema: z.ZodType
   readonly proposalSpec: ProposalFormatSpec
   readonly createFieldProjection?: AiCreateFieldProjection
-  readonly readPermissions?: (args?: unknown) => readonly Permission[]
+  readonly readPermissions?: (args?: unknown) => readonly Permission[] | null
+  /** 同时涉及多个账号时，须在审批框架单独锁操作者之前按统一顺序锁定。 */
+  readonly lockApprovalUsers?: (args: AiJson) => Effect.Effect<void, AppError, AiToolServices>
   readonly normalizeArgs?: (
     args: Record<string, AiJson>,
     proposal: AiWriteProposal,
@@ -100,8 +123,17 @@ export interface AiWriteToolCapability {
   ) => Effect.Effect<ReadonlySet<string>, AppError, AiToolServices>
 }
 
+export interface AiBusinessSkill {
+  readonly name: string
+  readonly description: string
+  readonly requiredTools: readonly string[]
+  readonly version: string
+  readonly body: string
+}
+
 export interface AiCapabilityContribution {
   readonly pages?: readonly AiPageCapability[]
+  readonly skills?: readonly AiBusinessSkill[]
   readonly readTools?: readonly AiReadToolCapability[]
   readonly writeTools?: readonly AiWriteToolCapability[]
   readonly verifyAuditLogAccess?: (
@@ -148,28 +180,44 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
   shape: S
   required:
     | Permission
-    | ((input: z.output<z.ZodObject<S>>) => Permission | readonly [Permission, ...Permission[]])
+    | ReadPermissions
+    | ((input: z.output<z.ZodObject<S>>) => Permission | ReadPermissions)
+  currentTurnOnly?: boolean
+  finalAnswer?: AiReadToolCapability['finalAnswer']
   inputSchema?: (
     allowed: ReadonlySet<Permission>,
     baseSchema: z.ZodObject<S>,
   ) => Record<string, unknown> | null
   modelFields?: readonly string[]
+  sanitizeResult?: (value: AiJson) => AiJson
   projectForModel?: AiReadToolCapability['projectForModel']
   projectCardArgs?: AiReadToolCapability['projectCardArgs']
   failureReadPermissions?: AiReadToolCapability['failureReadPermissions']
   execute: (input: z.output<z.ZodObject<S>>) => Effect.Effect<unknown, AppError, AiToolServices>
 }): AiReadToolCapability {
-  const { name, description, required } = config
+  const { name, description, required, sanitizeResult } = config
+  const project: AiReadToolCapability['projectForModel'] =
+    config.projectForModel ??
+    ((value, fields) => projectModelFields(value, config.modelFields ?? [], fields))
   const schema = z.strictObject(config.shape)
+  const fixed =
+    typeof required === 'function'
+      ? undefined
+      : typeof required === 'string'
+        ? ([required] as const)
+        : required
   return {
     name,
     description,
-    fallbackPermission: typeof required === 'string' ? required : 'ai:use',
+    fallbackPermission: fixed?.[0] ?? 'ai:use',
+    fixedReadPermissions: config.inputSchema ? undefined : fixed,
+    currentTurnOnly: config.currentTurnOnly,
+    finalAnswer: config.finalAnswer,
     inputSchema(allowed) {
       if (config.inputSchema) {
         return config.inputSchema(allowed, schema)
       }
-      if (typeof required === 'string' && !allowed.has(required)) {
+      if (fixed?.some((permission) => !allowed.has(permission))) {
         return null
       }
       return z.toJSONSchema(schema, { io: 'input' })
@@ -177,7 +225,7 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
     parse(input) {
       const parsed = schema.parse(input)
       const args = JsonSchema.parse(parsed)
-      const selected = typeof required === 'string' ? required : required(parsed)
+      const selected = typeof required === 'function' ? required(parsed) : required
       const requiredReadPermissions =
         typeof selected === 'string' ? ([selected] as const) : selected
       return {
@@ -187,9 +235,15 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
         execute: () => config.execute(parsed),
       }
     },
-    projectForModel:
-      config.projectForModel ??
-      ((value, redactFields) => projectModelFields(value, config.modelFields ?? [], redactFields)),
+    reprojectStoredResult: sanitizeResult
+      ? (value, fields) => {
+          const cardResult = sanitizeResult(value)
+          return { cardResult, modelOutput: project(cardResult, fields).value }
+        }
+      : undefined,
+    projectForModel: sanitizeResult
+      ? (value, fields) => project(sanitizeResult(value), fields)
+      : project,
     projectCardArgs: config.projectCardArgs,
     failureReadPermissions: config.failureReadPermissions,
   }
@@ -214,6 +268,7 @@ export function defineWriteTool<S extends z.ZodType>(config: {
   proposalSpec: ProposalFormatSpec
   createFieldProjection?: AiCreateFieldProjection
   readPermissions?: AiWriteToolCapability['readPermissions']
+  lockApprovalUsers?: (input: z.output<S>) => Effect.Effect<void, AppError, AiToolServices>
   normalizeArgs?: AiWriteToolCapability['normalizeArgs']
   buildProposal: (
     input: z.output<S>,
@@ -226,8 +281,12 @@ export function defineWriteTool<S extends z.ZodType>(config: {
   ) => Effect.Effect<{ readonly id: string }, AppError, AiToolServices>
   filterVisibleAuditTargetIds?: AiWriteToolCapability['filterVisibleAuditTargetIds']
 }): AiWriteToolCapability {
+  const { lockApprovalUsers } = config
   return {
     ...config,
+    lockApprovalUsers: lockApprovalUsers
+      ? (args) => parseToolInput(config.schema, args).pipe(Effect.flatMap(lockApprovalUsers))
+      : undefined,
     buildProposal: (rawArgs, options) =>
       parseToolInput(config.schema, rawArgs).pipe(
         Effect.flatMap((input) => config.buildProposal(input, rawArgs, options)),

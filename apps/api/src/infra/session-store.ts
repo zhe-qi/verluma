@@ -1,9 +1,10 @@
 import { type SecondaryStorage } from 'better-auth'
+import { APIError } from 'better-auth/api'
 import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
 
-import { authRequestContext } from './auth-hooks.ts'
+import { authRequestContext, type AuthRequestState } from './auth-hooks.ts'
 import { RedisService, type RedisServiceShape } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
 
@@ -22,24 +23,6 @@ const BETTER_AUTH_VERIFICATION_PREFIX = 'verification:'
 const DEFAULT_SESSION_EXPIRATION_SECONDS = 7 * 24 * 60 * 60
 const MIN_REVOKED_BEFORE_TTL_SECONDS = 86_400
 
-/**
- * 原子写入用户活跃会话 ZSET 并清理已过期成员、按最大过期时间续期 TTL。
- * 消除 Better Auth GET→JSON→SET 覆盖式读写在并发登录/续期/单条吊销时丢失引用的竞态。
- */
-const ZADD_ACTIVE_SESSION_LUA = `
-redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[2])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[3]))
-local maxEntry = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-if #maxEntry >= 2 then
-  local maxExp = tonumber(maxEntry[2])
-  local ttl = math.max(1, math.ceil((maxExp - tonumber(ARGV[3])) / 1000))
-  redis.call('EXPIRE', KEYS[1], ttl)
-else
-  redis.call('DEL', KEYS[1])
-end
-return 1
-`
-
 /** 原子移除用户活跃会话 ZSET 指定 token 并清理过期成员、同步 TTL */
 const ZREM_ACTIVE_SESSION_LUA = `
 redis.call('ZREM', KEYS[1], ARGV[1])
@@ -56,22 +39,48 @@ return 1
 `
 
 /**
- * 原子写入会话与反向索引：若对应 `dbsc:session:{sessionId}` 已存在，
- * 强制保留 `deviceBound = true` 并同步续期 DBSC 键 TTL，防止滑动续期将已绑定会话降级。
+ * 创建须通过吊销水位和登录代次检查。续期和用户快照刷新只能更新仍属于同一会话的键。
+ * 主键、反向索引、DBSC 与活跃集合一起提交，避免吊销后在另一条命令中补回 ZSET 成员。
  */
 const SET_SESSION_PRESERVE_DBSC_LUA = `
-local payload = ARGV[1]
-local ttl = math.max(1, tonumber(ARGV[2]))
-if redis.call('EXISTS', KEYS[3]) == 1 then
-  local ok, decoded = pcall(cjson.decode, payload)
-  if ok and type(decoded) == 'table' and type(decoded.session) == 'table' then
-    decoded.session.deviceBound = true
-    payload = cjson.encode(decoded)
+local payload, ttl, token, id, userId = ARGV[1], tonumber(ARGV[2]), ARGV[3], ARGV[4], ARGV[5]
+local createdAt, expiresAt, now = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
+local revokedBefore = tonumber(redis.call('GET', KEYS[4]) or '0')
+if not revokedBefore or createdAt < revokedBefore or expiresAt <= now then
+  return 0
+end
+local bound = redis.call('EXISTS', KEYS[3]) == 1
+if ARGV[9] == 'create' then
+  if (redis.call('GET', KEYS[6]) or '0') ~= ARGV[10] then
+    return 0
   end
+else
+  local raw = redis.call('GET', KEYS[1])
+  if not raw or redis.call('GET', KEYS[2]) ~= token then
+    return 0
+  end
+  local ok, previous = pcall(cjson.decode, raw)
+  if not ok or type(previous) ~= 'table' or type(previous.session) ~= 'table' then
+    return 0
+  end
+  local s = previous.session
+  if s.id ~= id or s.userId ~= userId or s.token ~= token then
+    return 0
+  end
+  bound = bound or s.deviceBound == true
+end
+if bound then
+  local decoded = cjson.decode(payload)
+  decoded.session.deviceBound = true
+  payload = cjson.encode(decoded)
   redis.call('EXPIRE', KEYS[3], ttl)
 end
 redis.call('SET', KEYS[1], payload, 'EX', ttl)
-redis.call('SET', KEYS[2], ARGV[3], 'EX', ttl)
+redis.call('SET', KEYS[2], token, 'EX', ttl)
+redis.call('ZADD', KEYS[5], expiresAt, token)
+redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
+local maxEntry = redis.call('ZREVRANGE', KEYS[5], 0, 0, 'WITHSCORES')
+redis.call('EXPIRE', KEYS[5], math.ceil((tonumber(maxEntry[2]) - now) / 1000))
 return 1
 `
 
@@ -153,6 +162,10 @@ export interface SessionOverlayEntry {
   readonly ttl?: number
 }
 
+type SessionIdentity = Pick<StoredSessionData, 'id' | 'userId' | 'token'>
+type CreationScope = AuthRequestState | ReadonlyMap<string, SessionOverlayEntry>
+type SessionCreation = SessionIdentity & { readonly epoch: number }
+
 interface ActiveSessionReference {
   readonly token: string
   readonly expiresAt: number
@@ -173,6 +186,11 @@ interface SeedSessionInput {
 
 export interface SessionStoreShape {
   readonly secondaryStorage: SecondaryStorage
+  readonly markSessionCreation: (
+    state: AuthRequestState,
+    session: SessionIdentity,
+    epoch: number,
+  ) => void
   readonly flushOverlay: (overlay: ReadonlyMap<string, SessionOverlayEntry>) => Promise<void>
   readonly listUserSessions: (
     userId: string,
@@ -309,7 +327,10 @@ function parseStoredSessionRecord(raw: string | null): StoredSessionRecord | nul
   if (!id || !userId || !token || !expiresAt) {
     return null
   }
-  const createdAt = parseSessionExpiry(s.createdAt) ?? expiresAt
+  const createdAt = parseSessionExpiry(s.createdAt)
+  if (!createdAt) {
+    return null
+  }
   const updatedAt = parseSessionExpiry(s.updatedAt) ?? createdAt
   const user =
     obj.user && typeof obj.user === 'object' && !Array.isArray(obj.user)
@@ -449,39 +470,30 @@ export function makeSessionStore(
 
   const runWithContext = <A>(effect: Effect.Effect<A, AppError>) => {
     const baseContext = authRequestContext.getStore()?.context ?? Context.empty()
-    return Effect.runPromiseWith(Context.add(baseContext, Clock.Clock, clock))(effect)
+    return Effect.runPromiseWith(Context.add(baseContext, Clock.Clock, clock))(
+      effect.pipe(
+        Effect.mapError((error) =>
+          error.code === 'SESSION_EXPIRED'
+            ? new APIError('UNAUTHORIZED', { code: error.code, message: error.message })
+            : error,
+        ),
+      ),
+    )
   }
 
-  const addActiveSessionRef = Effect.fnUntraced(function* (
+  // 绑定到具体请求或其事务叠加层。刷盘时已退出 enrollment 的异步上下文，仍须一次性核销。
+  const creations = new WeakMap<CreationScope, SessionCreation>()
+  const markSessionCreation: SessionStoreShape['markSessionCreation'] = (state, session, epoch) => {
+    const { id, userId, token } = session
+    creations.set(state.enrollment?.sessionOverlay ?? state, { id, userId, token, epoch })
+  }
+
+  const addMemorySessionRef = (
     userId: string,
     token: string,
     expiresAtMs: number,
     nowMs: number,
-  ) {
-    if (expiresAtMs <= nowMs) {
-      return
-    }
-    if (rawRedis) {
-      const client = rawRedis
-      yield* Effect.tryPromise({
-        try: async () => {
-          await client.eval(
-            ZADD_ACTIVE_SESSION_LUA,
-            1,
-            activeSessionsKey(userId),
-            String(expiresAtMs),
-            token,
-            String(nowMs),
-          )
-        },
-        catch: (cause) =>
-          appError('INTERNAL_SERVER_ERROR', undefined, {
-            cause: sanitizeLuaErrorCause(cause),
-            why: '原子更新用户活跃会话索引失败',
-          }),
-      })
-      return
-    }
+  ) => {
     let set = memoryActiveZsets.get(userId)
     if (!set) {
       set = new Map()
@@ -493,7 +505,7 @@ export function makeSessionStore(
         set.delete(candidate)
       }
     }
-  })
+  }
 
   const removeActiveSessionRef = Effect.fnUntraced(function* (
     userId: string,
@@ -583,87 +595,125 @@ export function makeSessionStore(
     return refs
   })
 
-  /** 写入会话键并同步反向索引、DBSC 绑定标记保留及活跃 ZSET */
   const writeSessionPayload = Effect.fnUntraced(function* (
     mappedKey: string,
     rawValue: string,
-    ttlSeconds?: number,
+    ttlSeconds: number | undefined,
+    create?: SessionCreation,
   ) {
     const parsed = parseStoredSessionRecord(rawValue)
-    if (!parsed) {
-      yield* kv.set(mappedKey, rawValue, ttlSeconds)
-      return
+    if (
+      !parsed ||
+      mappedKey !== sessionTokenKey(parsed.session.token) ||
+      (parsed.user.id !== undefined && parsed.user.id !== parsed.session.userId)
+    ) {
+      return false
+    }
+    const { id, userId, token, createdAt, expiresAt } = parsed.session
+    if (create && (create.id !== id || create.userId !== userId || create.token !== token)) {
+      return false
     }
     const nowMs = getNowMs()
+    const expiresAtMs = expiresAt.epochMilliseconds
     const effectiveTtl =
-      ttlSeconds !== undefined
-        ? Math.max(1, Math.trunc(ttlSeconds))
-        : ttlSecondsFrom(parsed.session.expiresAt.epochMilliseconds, nowMs)
-    if (effectiveTtl <= 0) {
-      return
+      ttlSeconds === undefined ? ttlSecondsFrom(expiresAtMs, nowMs) : Math.trunc(ttlSeconds)
+    if (effectiveTtl <= 0 || expiresAtMs <= nowMs) {
+      return false
     }
+    const indexKey = sessionIdIndexKey(id)
+    const dbscKey = dbscSessionKey(id)
     if (rawRedis) {
       const client = rawRedis
-      yield* Effect.tryPromise({
-        try: async () => {
-          await client.eval(
+      const result = yield* Effect.tryPromise({
+        try: () =>
+          client.eval(
             SET_SESSION_PRESERVE_DBSC_LUA,
-            3,
+            6,
             mappedKey,
-            sessionIdIndexKey(parsed.session.id),
-            dbscSessionKey(parsed.session.id),
+            indexKey,
+            dbscKey,
+            revokedBeforeKey(userId),
+            activeSessionsKey(userId),
+            sessionEpochKey(userId),
             rawValue,
             String(effectiveTtl),
-            parsed.session.token,
-          )
-        },
+            token,
+            id,
+            userId,
+            String(createdAt.epochMilliseconds),
+            String(expiresAtMs),
+            String(nowMs),
+            create ? 'create' : 'update',
+            create ? String(create.epoch) : '',
+          ),
         catch: (cause) =>
           appError('INTERNAL_SERVER_ERROR', undefined, {
             cause: sanitizeLuaErrorCause(cause),
             why: '原子写入 Redis 会话失败',
           }),
       })
-    } else {
-      let valueToStore = rawValue
-      const existingDbsc = yield* kv.get(dbscSessionKey(parsed.session.id))
-      if (existingDbsc !== null) {
-        const rawObj = parseJsonSafe(rawValue)
-        if (rawObj && typeof rawObj === 'object' && 'session' in rawObj) {
-          const obj = rawObj as { session: Record<string, unknown>; user?: unknown }
-          if (typeof obj.session === 'object') {
-            valueToStore = JSON.stringify({
-              ...obj,
-              session: { ...obj.session, deviceBound: true },
-            })
-          }
-        }
-        yield* kv.set(dbscSessionKey(parsed.session.id), existingDbsc, effectiveTtl)
-      }
-      yield* kv.set(mappedKey, valueToStore, effectiveTtl)
-      yield* kv.set(sessionIdIndexKey(parsed.session.id), parsed.session.token, effectiveTtl)
+      return Number(result) === 1
     }
-    yield* addActiveSessionRef(
-      parsed.session.userId,
-      parsed.session.token,
-      parsed.session.expiresAt.epochMilliseconds,
-      nowMs,
-    )
+
+    const revokedBefore = Number((yield* kv.get(revokedBeforeKey(userId))) ?? '0')
+    if (!Number.isFinite(revokedBefore) || createdAt.epochMilliseconds < revokedBefore) {
+      return false
+    }
+    let valueToStore = rawValue
+    const existingDbsc = yield* kv.get(dbscKey)
+    let bound = existingDbsc !== null
+    if (create) {
+      if (((yield* kv.get(sessionEpochKey(userId))) ?? '0') !== String(create.epoch)) {
+        return false
+      }
+    } else {
+      const previous = parseStoredSessionRecord(yield* kv.get(mappedKey))?.session
+      if (
+        !previous ||
+        previous.id !== id ||
+        previous.userId !== userId ||
+        previous.token !== token ||
+        (yield* kv.get(indexKey)) !== token
+      ) {
+        return false
+      }
+      bound ||= previous.deviceBound
+    }
+    if (bound) {
+      const obj = JSON.parse(rawValue) as { session: Record<string, unknown> }
+      valueToStore = JSON.stringify({ ...obj, session: { ...obj.session, deviceBound: true } })
+    }
+    if (existingDbsc !== null) {
+      yield* kv.set(dbscKey, existingDbsc, effectiveTtl)
+    }
+    yield* kv.set(mappedKey, valueToStore, effectiveTtl)
+    yield* kv.set(indexKey, token, effectiveTtl)
+    addMemorySessionRef(userId, token, expiresAtMs, nowMs)
+    return true
   })
 
   const applySetDirect = Effect.fnUntraced(function* (
     mappedKey: string,
     value: string,
-    ttl?: number,
+    ttl: number | undefined,
+    scope: CreationScope | undefined,
   ) {
     if (isSessionTokenKey(mappedKey)) {
-      yield* writeSessionPayload(mappedKey, value, ttl)
+      const pending = scope && creations.get(scope)
+      const create = pending && mappedKey === sessionTokenKey(pending.token) ? pending : undefined
+      if (scope && create) {
+        creations.delete(scope)
+      }
+      const written = yield* writeSessionPayload(mappedKey, value, ttl, create)
+      // 刷新已吊销的会话直接丢弃；新建被拒则必须阻止签发 Cookie 和后续叠加层删除。
+      if (create && !written) {
+        return yield* appError('SESSION_EXPIRED')
+      }
       return
     }
-    if (mappedKey.startsWith(ACTIVE_SESSIONS_PREFIX)) {
-      // 活跃会话索引已由原子 ZSET 维护，忽略 Better Auth 的整数组覆盖写入以防并发丢失引用
-      return
+    if (mappedKey.startsWith(REVOKED_BEFORE_PREFIX)) {
+      yield* kv.set(mappedKey, value, ttl)
     }
-    yield* kv.set(mappedKey, value, ttl)
   })
 
   const applyDeleteDirect = Effect.fnUntraced(function* (mappedKey: string) {
@@ -786,12 +836,17 @@ export function makeSessionStore(
       if (mapped.kind === 'verification' || mapped.kind === 'active_sessions') {
         return
       }
-      const overlay = authRequestContext.getStore()?.enrollment?.sessionOverlay
+      const state = authRequestContext.getStore()
+      const overlay = state?.enrollment?.sessionOverlay
       if (overlay) {
+        // 事务中已安排删除的旧会话，不能被稍后完成的用户快照刷新覆盖。
+        if (mapped.kind === 'session' && overlay.get(mapped.key)?.kind === 'delete') {
+          return
+        }
         overlay.set(mapped.key, { kind: 'set', value, ttl })
         return
       }
-      await runWithContext(applySetDirect(mapped.key, value, ttl))
+      await runWithContext(applySetDirect(mapped.key, value, ttl, state))
     },
     delete: async (rawKey) => {
       const mapped = classifySecondaryStorageKey(rawKey)
@@ -832,7 +887,7 @@ export function makeSessionStore(
             }
           }
           for (const [mappedKey, value, ttl] of sets) {
-            yield* applySetDirect(mappedKey, value, ttl)
+            yield* applySetDirect(mappedKey, value, ttl, overlay)
           }
           for (const mappedKey of deletes) {
             yield* applyDeleteDirect(mappedKey)
@@ -1135,11 +1190,15 @@ export function makeSessionStore(
       },
       user: input.user ?? { id: input.userId },
     }
-    yield* writeSessionPayload(sessionTokenKey(input.token), JSON.stringify(payload), ttl)
+    yield* writeSessionPayload(sessionTokenKey(input.token), JSON.stringify(payload), ttl, {
+      ...input,
+      epoch: yield* getUserEpoch(input.userId),
+    })
   })
 
   return {
     secondaryStorage,
+    markSessionCreation,
     flushOverlay,
     listUserSessions,
     findSessionById,

@@ -19,13 +19,11 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { findDepartmentForShareRepo } from './repo.ts'
 import { createDepartment, listDepartmentLevel, listDepartments } from './service.ts'
 
-const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
-
 function makeActor(): AuthenticatedUser {
   return {
-    id: MEMBER_USER_ID,
-    email: 'member@verluma.dev',
-    name: '研发成员',
+    id: SEED_IDS.userSuperAdmin,
+    email: 'admin@verluma.dev',
+    name: '系统超管',
     departmentId: null,
     isSuperAdmin: true,
     isDisabled: false,

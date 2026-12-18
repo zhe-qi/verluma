@@ -424,3 +424,21 @@ export const softDeleteDictItemRepo = Effect.fnUntraced(function* (id: string, a
   )
   return rows[0] ?? null
 })
+
+/** 与编码唯一索引使用相同的条件，停用和未公开的类型也会占用编码。 */
+export const findDictTypeByCodeRepo = Effect.fnUntraced(function* (code: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({
+        id: dictTypes.id,
+        code: dictTypes.code,
+        name: dictTypes.name,
+        status: dictTypes.status,
+      })
+      .from(dictTypes)
+      .where(and(eq(dictTypes.code, code), isNull(dictTypes.deletedAt)))
+      .limit(1),
+  )
+  return row ?? null
+})

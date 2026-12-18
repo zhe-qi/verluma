@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
 import { and, eq, inArray } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { CurrentActor } from '#shared/request-context'
 import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
-import { auditLogs, notices } from '@verluma/db/schema'
+import { auditLogs, notices, users } from '@verluma/db/schema'
 
 import { publishNotice, removeNotice, updateNotice } from './service.ts'
 
@@ -44,6 +45,19 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发删除公告', () => {
       )
       assert.include(repeated, { status: 404, code: 'NOT_FOUND' })
 
+      const denied = yield* whileWriterHoldsLock(
+        db.use((d) => d.update(users).set({ status: 'disabled' }).where(eq(users.id, actor.id))),
+        Effect.flip(removeNotice(publishedId)),
+        db.use((d) =>
+          d
+            .select()
+            .from(notices)
+            .where(eq(notices.id, publishedId))
+            .for('update', { noWait: true }),
+        ),
+      )
+      assert.include(denied, { status: 403, code: 'ACCOUNT_DISABLED' })
+
       const rows = yield* db.use((d) => d.select().from(notices).where(inArray(notices.id, ids)))
       const deleted = rows.find((row) => row.id === id)
       assert.equal(deleted?.title, 'v1')
@@ -67,6 +81,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发删除公告', () => {
       assert.equal(audit?.actorId, actor.id)
       assert.include(audit?.beforeSnapshot, { id, title: 'v1', status: 'draft' })
       assert.isNull(audit?.afterSnapshot)
-    }).pipe(Effect.scoped, Effect.provide(postgresAuditLayer(pgUrl!))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(postgresAuditLayer(pgUrl!), AuthzService.layer)),
+    ),
   )
 })

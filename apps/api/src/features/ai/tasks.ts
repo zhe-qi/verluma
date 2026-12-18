@@ -14,7 +14,7 @@ export function createTasks() {
   return [
     defineEffectTask({
       ...retentionTask,
-      description: '按保留天数分批清理过期 AI 会话与关联明细',
+      description: '按保留天数分批清理过期 AI 任务、会话与关联明细',
       retries: 1,
       executionTimeout: '300s',
       onCrons: ['15 3 * * *'],

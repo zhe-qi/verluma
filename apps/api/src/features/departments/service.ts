@@ -10,7 +10,8 @@ import {
   type AuthenticatedUser,
 } from '#shared/data-scope'
 import { appError } from '#shared/errors'
-import { CurrentActor } from '#shared/request-context'
+import { reauthorizeLockedActor } from '#shared/principal-loader'
+import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { createRowAccessCheck, resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
@@ -106,18 +107,34 @@ export const listDepartmentLevel = Effect.fn('departments.listLevel')(function* 
   return { items: rows.map((row) => ({ ...mapDepartment(row), hasChildren: row.hasChildren })) }
 })
 
+const withDepartmentWriter = Effect.fnUntraced(function* <A, E, R>(
+  leaderUserId: string | null | undefined,
+  write: (actor: AuthenticatedUser, candidateId: string | null) => Effect.Effect<A, E, R>,
+) {
+  const requestActor = yield* CurrentActor
+  const db = yield* DbService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const candidateId = yield* lockDepartmentUsersRepo(requestActor.id, leaderUserId)
+      const actor = yield* reauthorizeLockedActor(requestActor.id, 'department:write')
+      // 审计从请求上下文读取姓名和部门，保留请求元数据并刷新主体。
+      return yield* write(actor, candidateId).pipe(
+        Effect.updateService(CurrentRequestContext, (ctx) => ctx && { ...ctx, user: actor }),
+      )
+    }),
+  )
+})
+
 export const createDepartment = Effect.fn('departments.create')(function* (
   input: CreateDepartmentInput,
 ) {
-  const user = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withDepartmentWriter(input.leaderUserId, (user, candidateId) =>
     Effect.gen(function* () {
       if (input.leaderUserId) {
-        const candidateId = yield* lockDepartmentUsersRepo(user.id, input.leaderUserId)
         const departmentId = candidateId ? yield* findLeaderDepartmentIdRepo(candidateId) : null
         yield* assertLeaderAccessible(user, candidateId, departmentId)
       }
@@ -160,14 +177,12 @@ export const createDepartment = Effect.fn('departments.create')(function* (
 export const updateDepartment = Effect.fn('departments.update')(function* (
   input: UpdateDepartmentInput,
 ) {
-  const user = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withDepartmentWriter(input.leaderUserId, (user, candidateId) =>
     Effect.gen(function* () {
-      const candidateId = yield* lockDepartmentUsersRepo(user.id, input.leaderUserId)
       // 先校验目标部门，避免向无权操作的主体暴露候选人是否存在。
       const before = yield* lockAccessibleDepartment(user, input.id, candidateId)
       if (input.leaderUserId) {
@@ -191,12 +206,11 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
 })
 
 export const removeDepartment = Effect.fn('departments.remove')(function* (id: string) {
-  const user = yield* CurrentActor
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withDepartmentWriter(undefined, (user) =>
     Effect.gen(function* () {
       const before = yield* lockAccessibleDepartment(user, id)
       const result = yield* softDeleteDepartmentRepo(id, user.id)

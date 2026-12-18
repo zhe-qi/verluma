@@ -7,6 +7,7 @@ import { moduleManifest as approvalsModule } from '#features/approvals/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
+import { moduleManifest as externalModule } from '#features/external/module'
 import { moduleManifest as importsModule } from '#features/imports/module'
 import { moduleManifest as noticesModule } from '#features/notices/module'
 import { moduleManifest as opsModule } from '#features/ops/module'
@@ -19,19 +20,23 @@ import { moduleManifest as mcpModule } from '../http/plugins/mcp.module.ts'
 const installedModuleIds = [
   'a2a',
   'ai',
+  'ai-runs',
   'approvals',
   'audit-logs',
   'auth',
   'dashboard',
   'departments',
+  'dict-health',
   'dicts',
   'exports',
+  'external',
   'imports',
   'mcp',
   'notices',
   'notifications',
   'ops',
   'params',
+  'proposals',
   'resources',
   'roles',
   'users',
@@ -43,6 +48,7 @@ const activeModules = [
   departmentsModule,
   dictsModule,
   exportsModule,
+  externalModule,
   importsModule,
   noticesModule,
   opsModule,
@@ -59,6 +65,7 @@ export function buildModuleLayers(env: AppEnv) {
     ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(exportsModule, env),
+    ...moduleLayers(externalModule, env),
     ...moduleLayers(importsModule, env),
     ...moduleLayers(noticesModule, env),
     ...moduleLayers(opsModule, env),
@@ -74,6 +81,7 @@ export function createModuleTasks() {
     ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
     ...moduleTasks(exportsModule),
+    ...moduleTasks(externalModule),
     ...moduleTasks(importsModule),
     ...moduleTasks(noticesModule),
     ...moduleTasks(opsModule),

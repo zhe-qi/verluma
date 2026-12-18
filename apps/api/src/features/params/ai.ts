@@ -8,6 +8,7 @@ import {
   defineReadTool,
   defineWriteTool,
   type AiCapabilityContribution,
+  type AiJson,
 } from '#shared/ai-capability-types'
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError, type AppError } from '#shared/errors'
@@ -19,7 +20,7 @@ import {
   type UpdateParamInput,
 } from '@verluma/contract'
 
-import { parseAiConversationRetentionDays } from './logic.ts'
+import { parseAiConversationRetentionDays, sanitizeParamSnapshot } from './logic.ts'
 import { getParam, getParamByKey, listParams, updateParam } from './service.ts'
 
 const ACTION_LABEL = '更新白名单内系统参数的值或说明'
@@ -54,6 +55,24 @@ function isMutableAiParam(param: { key: string; isReadonly: boolean }) {
   return AI_MUTABLE_PARAM_KEYS.has(param.key) && !param.isReadonly
 }
 
+// 旧快照可能已被字段策略裁掉公开标记，只有明确公开才允许保留原值。
+function sanitizeStoredParam(value: AiJson): AiJson {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeStoredParam)
+  }
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      key === 'value' && value.isPublic !== true
+        ? '[REDACTED_PRIVATE_PARAM]'
+        : sanitizeStoredParam(child),
+    ]),
+  )
+}
+
 function parseUpdateParam(input: unknown): Effect.Effect<UpdateParamInput, AppError> {
   const parsed = UpdateParamInputSchema.safeParse(input)
   return parsed.success
@@ -85,6 +104,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           keyword: aiKeywordSchema,
         },
         required: 'param:read',
+        sanitizeResult: sanitizeStoredParam,
         modelFields: [
           'id',
           'key',
@@ -97,7 +117,11 @@ export function createAiCapabilities(): AiCapabilityContribution {
           'status',
         ],
         execute: ({ key, ...input }) =>
-          key ? getParamByKey(key) : listParams(ListParamsInputSchema.parse(input)),
+          key
+            ? getParamByKey(key).pipe(Effect.map(sanitizeParamSnapshot))
+            : listParams(ListParamsInputSchema.parse(input)).pipe(
+                Effect.map((page) => ({ ...page, items: page.items.map(sanitizeParamSnapshot) })),
+              ),
       }),
     ],
     writeTools: [

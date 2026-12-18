@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { downloadExport } from '@/config/exports.gen'
 import { useListTable } from '@/hooks/use-list-table'
 import { useListPagination } from '@/hooks/use-pagination'
 import { applyServerError } from '@/lib/error-handler'
@@ -94,10 +95,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   })
 
   const downloadMutation = useMutation({
-    mutationFn: (id: string) => orpcClient.exports.presignDownload({ id }),
-    onSuccess: (res) => {
-      window.open(res.downloadUrl, '_blank', 'noopener,noreferrer')
-    },
+    mutationFn: downloadExport,
     onError: (err) => applyServerError(err),
   })
 

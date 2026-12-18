@@ -103,7 +103,7 @@ export async function waitForDevApi(session: string, signal: AbortSignal) {
         .catch(() => false)
       if (ready) {
         signal.throwIfAborted()
-        return
+        return endpoint.origin
       }
     }
     // eslint-disable-next-line no-await-in-loop

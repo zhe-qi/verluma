@@ -48,6 +48,57 @@ export function getLiveToolCard(part: AiUiMessage['parts'][number]) {
   return output?.kind === 'card' ? output.card : undefined
 }
 
+// 诊断结果只供当前窗口阅读。只取流中的正文，不缓存工具参数、返回值或推理。
+export function getTurnDiagnosis(message: AiUiMessage) {
+  const cards = message.parts.map(getLiveToolCard).filter((card) => card !== undefined)
+  const diagnoses = cards.filter(
+    (card) =>
+      card.visibility === 'current' &&
+      card.toolName === 'diagnoseMenuAccess' &&
+      card.executionStatus === 'succeeded',
+  )
+  if (!diagnoses.length || message.role !== 'assistant') {
+    return null
+  }
+  // 诊断工具直接给出最后一段结论，略去调用工具前模型的推测。
+  const parts = message.parts.filter((part) => part.type === 'text').slice(-1)
+  return {
+    id: message.id,
+    parts,
+    hiddenCount: diagnoses.length,
+    otherIds: cards.flatMap((card) =>
+      card.visibility === 'current' && !diagnoses.includes(card) ? [card.executionId] : [],
+    ),
+  }
+}
+
+export function withTurnDiagnosis(
+  message: HistoryMessage,
+  diagnosis: ReturnType<typeof getTurnDiagnosis>,
+): HistoryMessage {
+  if (
+    !diagnosis ||
+    message.id !== diagnosis.id ||
+    message.role !== 'assistant' ||
+    message.content.visibility !== 'hidden'
+  ) {
+    return message
+  }
+  // 同轮其他数据仍须通过服务端回放核验，不能用本轮诊断绕过其他工具的隐藏判定。
+  const visible = message.toolCards.filter((card) => card.visibility === 'current')
+  if (
+    message.toolCards.length - visible.length !== diagnosis.hiddenCount ||
+    !diagnosis.otherIds.every((id) => visible.some((card) => card.executionId === id))
+  ) {
+    return message
+  }
+  return {
+    ...message,
+    content: { visibility: 'visible', parts: diagnosis.parts },
+    toolCards: visible,
+  }
+}
+
 export function ReadToolCard({
   card,
   openPage,

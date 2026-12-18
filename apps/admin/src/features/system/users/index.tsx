@@ -214,7 +214,6 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [roleKeyword, setRoleKeyword] = useState('')
   const [rolePage, setRolePage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  useAiPageSelection('/system/users', canWrite ? selectedIds : EMPTY_ARRAY)
   const [batchConfirm, setBatchConfirm] = useState<BatchConfirmKind | null>(null)
   const [resettingUser, setResettingUser] = useState<AdminUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<AdminUser | null>(null)
@@ -447,8 +446,37 @@ function UsersList({ userId }: { readonly userId: string }) {
     setSelectedRoleIds((prev) => updateSelectedIds(prev, visibleIds, checked))
   }
 
-  const batchPending = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
   const total = listQuery.data?.pagination.total ?? 0
+  const batchBusy = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
+  const verifying = useAiPageSelection(
+    '/system/users',
+    canWrite ? selectedIds : EMPTY_ARRAY,
+    departmentsInstalled && canWrite
+      ? {
+          blocked:
+            batchBusy ||
+            dialogOpen ||
+            Boolean(batchConfirm || assigningUser || deletingUser || resettingUser),
+          keyword,
+          status,
+          departmentId,
+          total,
+          items,
+          page: filters.page,
+          pageSize: filters.pageSize,
+          loading: listQuery.isFetching || listQuery.isPlaceholderData,
+          failed: listQuery.isError,
+          applyFilters: (id) => {
+            setActiveViewName(undefined)
+            setDepartmentFilterFallback('')
+            setDepartmentFilterSearch('')
+            changeFilters({ keyword: undefined, status: 'disabled', departmentId: id })
+          },
+          select: setSelectedIds,
+        }
+      : undefined,
+  )
+  const batchPending = batchBusy || verifying
   function toggleUsers(ids: string[], checked: boolean) {
     const next = updateSelectedIds(selectedIds, ids, checked)
     if (next.length > BATCH_LIMIT) {

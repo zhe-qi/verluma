@@ -67,7 +67,8 @@ export function Tool({
   const result = card?.result
   const status = card?.executionStatus ?? state
   const candidates = failure?.candidates ?? []
-  const resultCard = result != null && (
+  const missingDict = name === 'findDictTypeByCode' && status === 'succeeded' && result === null
+  const resultCard = (result != null || missingDict) && (
     <ToolResultCards toolName={name} result={result} args={args} onOpen={onOpen} />
   )
   const summary = (

@@ -1,5 +1,5 @@
 import { execFile, type ExecFileException } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -26,6 +26,16 @@ const routersOutput = 'apps/api/src/composition/routers.gen.ts'
 const tasksOutput = 'apps/api/src/composition/tasks.gen.ts'
 const aiCapabilitiesOutput = 'apps/api/src/composition/ai-capabilities.gen.ts'
 const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
+const skillSource = [
+  '---',
+  'name: order-lookup',
+  'description: 核对订单状态',
+  'metadata:',
+  '  verluma-status: enabled',
+  '  verluma-requires: findOrder queryUsers',
+  '---',
+  '按订单编号查询。',
+].join('\n')
 const outputPaths = [
   domainsOutput,
   routersOutput,
@@ -37,6 +47,9 @@ const outputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
+  'apps/admin/src/config/proposals.gen.ts',
+  'apps/admin/src/config/external.gen.ts',
+  'libs/contract/src/extensions/external-audit.gen.ts',
   'apps/admin/src/config/ai.gen.ts',
   'apps/admin/src/config/approvals.gen.ts',
   'apps/admin/src/config/departments.gen.ts',
@@ -394,6 +407,89 @@ describe('注册表同步', () => {
     )
   })
 
+  it('单装外部入口只聚合显式发布的能力与指南，关闭技能或卸载后移除正文', async () => {
+    const output = 'apps/api/src/composition/external.gen.ts'
+    const file = featuresPath + '/external/skills/order-lookup/SKILL.md'
+    await Promise.all([
+      addFile(featuresPath + '/external/service.ts'),
+      addFile(featuresPath + '/sales/orders/external.ts'),
+      addFile(featuresPath + '/internal/ai.ts'),
+      addFile(file, skillSource),
+    ])
+    await syncRegistries({ rootDir })
+    const generated = await read(output)
+    expect(generated).toContain('#features/sales/orders/external')
+    expect(generated).not.toContain('internal')
+    expect(generated).toContain("body: '按订单编号查询。'")
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+    await addFile(file, skillSource.replace('enabled', 'disabled'))
+    await syncRegistries({ rootDir })
+    await expect(read(output)).resolves.not.toContain('order-lookup')
+    await rm(join(rootDir, featuresPath, 'external'), { recursive: true })
+    await syncRegistries({ rootDir })
+    await expect(read(output)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('业务技能按切片生成，内容变化更新版本，停用和移除模块均不留下正文', async () => {
+    const feature = featuresPath + '/sales/orders'
+    const file = feature + '/skills/order-lookup/SKILL.md'
+    await Promise.all([
+      addFile(featuresPath + '/ai/service.ts'),
+      addFile(feature + '/ai.ts'),
+      addFile(file, skillSource),
+    ])
+    await syncRegistries({ rootDir })
+    const generated = await read(aiCapabilitiesOutput)
+    expect(generated).toContain("name: 'order-lookup'")
+    expect(generated).toContain("requiredTools: ['findOrder', 'queryUsers']")
+    expect(generated).toContain("body: '按订单编号查询。'")
+    const version = generated.match(/version: '([a-f0-9]{64})'/)?.[1]
+    expect(version).toBeDefined()
+    await addFile(file, skillSource.replaceAll('\n', '\r\n'))
+    expect((await syncRegistries({ rootDir, check: true })).ok).toBe(true)
+    await addFile(file, skillSource + '\n核对状态。')
+    expect((await syncRegistries({ rootDir, check: true })).driftedFiles).toEqual([
+      aiCapabilitiesOutput,
+    ])
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain(version!)
+    await addFile(file, skillSource.replace('enabled', 'disabled'))
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain('order-lookup')
+    await addFile(file, skillSource)
+    await addFile(
+      feature + '/module.ts',
+      "export const moduleManifest = { id: 'orders', deps: ['missing'] }",
+    )
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain('按订单编号查询')
+  })
+
+  it('拒绝技能重名、目录与声明不一致、错误状态、脚本和文件链接', async () => {
+    const skill = '/skills/order-lookup/SKILL.md'
+    const file = featuresPath + '/orders' + skill
+    await Promise.all([
+      addFile(featuresPath + '/ai/service.ts'),
+      addFile(featuresPath + '/orders/ai.ts'),
+      addFile(featuresPath + '/users/ai.ts'),
+      addFile(featuresPath + '/users' + skill, skillSource),
+      addFile(file, skillSource),
+    ])
+    const check = () => syncRegistries({ rootDir, check: true })
+    await expect(check()).rejects.toThrow('业务技能重复注册')
+    await addFile(file, skillSource.replace('order-lookup', 'other'))
+    await expect(check()).rejects.toThrow('与目录同名')
+    await addFile(file, skillSource.replace('enabled', 'unknown'))
+    await expect(check()).rejects.toThrow('verluma-status')
+    await rm(join(rootDir, file))
+    await symlink(join(rootDir, featuresPath + '/users' + skill), join(rootDir, file))
+    await expect(check()).rejects.toThrow('只允许一个常规文件')
+    await rm(join(rootDir, file))
+    await addFile(file, skillSource)
+    await addFile(dirname(file) + '/scripts/run.ts')
+    await expect(check()).rejects.toThrow('只允许一个常规文件')
+  })
+
   it('从各切片 ai.ts 的 pages 派生前端 navigation.gen.ts', async () => {
     await Promise.all([
       addFile(featuresPath + '/ai/service.ts'),
@@ -402,7 +498,7 @@ describe('注册表同步', () => {
         [
           'export function createAiCapabilities() {',
           '  return {',
-          "    pages: [{ pathname: '/system/users', title: '用户管理', permission: 'user:read', search: ['keyword', 'status'] }],",
+          "    pages: [{ pathname: '/system/users', title: '用户管理', permission: 'user:read', selectionPermission: 'user:write', search: ['keyword', 'status'] }],",
           '  }',
           '}',
         ].join('\n'),
@@ -423,6 +519,8 @@ describe('注册表同步', () => {
     const nav = await read(aiNavigationOutput)
     expect(nav).toContain("'/': 'ai:use'")
     expect(nav).toContain("'/system/users': 'user:read'")
+    expect(nav).toContain('AI_PAGE_SELECTION_PERMISSIONS')
+    expect(nav).toContain("'/system/users': 'user:write'")
     expect(nav).toContain('AI_KEYWORD_SEARCH_PATHNAMES')
     expect(nav).toContain('AI_STATUS_SEARCH_PATHNAMES')
   })

@@ -16,6 +16,7 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { storageLayerStub } from '#testing/stubs/index'
 import {
   aiConversations,
+  aiRuns,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
   auditLogs,
@@ -36,6 +37,47 @@ beforeAll(async () => {
   return harness.close
 })
 beforeEach(() => harness.truncateAllTables())
+
+it.effect('任务按证据保留期清理，不依赖会话，也不按页面回执期限删除', () =>
+  Effect.gen(function* () {
+    const db = drizzle({ client: harness.pg })
+    const actorId = randomUUID()
+    const kept = randomUUID()
+    const now = yield* currentInstant
+    const cutoff = now.subtract({ hours: 180 * 24 })
+    yield* Effect.promise(async () => {
+      await db.insert(params).values({
+        key: 'sys.ai_conversation_retention_days',
+        name: 'AI 会话保留天数',
+        value: '180',
+        valueType: 'number',
+      })
+      await db.insert(users).values({ id: actorId, name: '试点', username: 'ai-run-test' })
+      const input = {
+        actorId,
+        tabId: randomUUID(),
+        viewVersion: 1,
+        callId: randomUUID(),
+        traceId: 'trace-ai-run',
+        state: {},
+        expiresAt: cutoff.add({ minutes: 15 }),
+      }
+      await db.insert(aiRuns).values([
+        { ...input, createdAt: cutoff.subtract({ seconds: 1 }) },
+        { ...input, id: kept, createdAt: cutoff },
+      ])
+    })
+    assert.strictEqual((yield* cleanupExpiredAiConversations()).deletedCount, 1)
+    assert.strictEqual((yield* cleanupExpiredAiConversations()).deletedCount, 0)
+    assert.deepEqual(yield* Effect.promise(() => db.select({ id: aiRuns.id }).from(aiRuns)), [
+      { id: kept },
+    ])
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(harness.dbLayer, AiCapabilityRegistry.layer(createFeatureAiCapabilities())),
+    ),
+  ),
+)
 
 it.effect.each([false, true])(
   '会话先清理 %s 时保留归档执行单 ID，并保护未到期会话',

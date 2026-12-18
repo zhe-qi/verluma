@@ -82,13 +82,14 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
           sortOrder: 0,
         })
         assert.isNull(department.leaderUserName)
-        checkQueryLimit('无负责人部门创建', 2)
+        // 含事务内锁操作者行、角色行与重载主体（+3 SQL），防止并发撤权写入
+        checkQueryLimit('无负责人部门创建', 5)
         const withLeader = yield* updateDepartment({ id: department.id, leaderUserId: actor.id })
         assert.equal(withLeader.leaderUserName, profile.name)
-        checkQueryLimit('更新部门负责人', 4)
+        checkQueryLimit('更新部门负责人', 6)
         const blocked = yield* Effect.flip(removeDepartment(SEED_IDS.deptHq))
         assert.equal(blocked.code, 'DEPENDENCY_IN_USE')
-        checkQueryLimit('有子部门时拒绝删除', 3)
+        checkQueryLimit('有子部门时拒绝删除', 6)
         const draft = yield* createNotice({
           title: '草稿',
           content: '内容',
@@ -100,10 +101,10 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
           publishNow: false,
         })
         assert.equal(draft.status, 'draft')
-        checkQueryLimit('草稿创建', 2)
+        checkQueryLimit('草稿创建', 5)
         const edited = yield* updateNotice({ id: draft.id, title: '修改后' })
         assert.deepEqual(edited, { ...draft, title: '修改后', updatedAt: edited.updatedAt })
-        checkQueryLimit('草稿编辑', 4)
+        checkQueryLimit('草稿编辑', 7)
         const param = {
           key: 'cost.param',
           name: '测试',

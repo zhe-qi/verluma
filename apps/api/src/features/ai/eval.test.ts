@@ -1,7 +1,10 @@
 // oxlint-disable eslint/no-await-in-loop -- 流式读取和同一账号的授权变更必须按步骤串行。
 // oxlint-disable vitest/no-standalone-expect -- 共享断言对真实 HTTP、模型与数据库输出做交叉校验。
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import process from 'node:process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv as parseDotEnv } from 'node:util'
 
 import { simulateReadableStream } from 'ai'
@@ -34,8 +37,9 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { createAppRouters } from '#router'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai-capabilities'
 import { type projectAiCreateCard, type Unmasked } from '#shared/ai-field-projection'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
@@ -65,6 +69,7 @@ import {
   loginLogs,
   notices,
   params,
+  proposals,
   roleDepartments,
   roles,
   userRoles,
@@ -79,6 +84,7 @@ import {
   type WideEventPayload,
 } from '@verluma/runtime'
 
+import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { AI_SYSTEM_PROMPT, HIDDEN_HISTORY } from './logic.ts'
 
 const { userMember, userSuperAdmin, deptRd, deptOps, deptHq, roleMember, roleDeptManager } =
@@ -471,8 +477,15 @@ function createQuotaStubRedisLayer() {
   )
 }
 
+const capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities()
+
 async function build(
-  options: { redact?: string; fixedNow?: Temporal.Instant; operatorId?: string } = {},
+  options: {
+    redact?: string
+    fixedNow?: Temporal.Instant
+    operatorId?: string
+    withoutSkills?: boolean
+  } = {},
 ) {
   const models = ['eval', 'receipt'].map((id) => ({
     id,
@@ -556,7 +569,12 @@ async function build(
       Layer.succeed(Clock.Clock, clock),
       Layer.succeed(EnvService, env),
       Layer.succeed(AiEnvService, aiEnv),
-      AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
+      Layer.succeed(ModuleRegistry, moduleRegistry),
+      AiCapabilityRegistry.layer(
+        options.withoutSkills
+          ? capabilities.map((group) => ({ ...group, skills: [] }))
+          : capabilities,
+      ),
       Layer.succeed(
         AiService,
         createAiService(aiEnv, {
@@ -769,7 +787,15 @@ async function commit(api: EvalApi, card: Card, identity?: string) {
   return receipt
 }
 
-async function pageTurn(api: EvalApi, field: 'filters' | 'selection', afterPage: ProviderStep) {
+async function pageTurn(
+  api: EvalApi,
+  field: 'filters' | 'selection',
+  afterPage: ProviderStep,
+  selection: { selectedIds: string[]; selectedCount?: number; expectUnavailable?: boolean } = {
+    selectedIds: [userMember],
+    selectedCount: 1,
+  },
+) {
   const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
   const signal = new AbortController()
   try {
@@ -818,7 +844,7 @@ async function pageTurn(api: EvalApi, field: 'filters' | 'selection', afterPage:
           title: '原始用户页',
           ...(field === 'filters'
             ? { activeFilters: { keyword: '原始用户筛选' } }
-            : { selectedIds: [userMember] }),
+            : { selectedIds: selection.selectedIds, selectedCount: selection.selectedCount }),
         })
       ).statusCode,
     ).toBe(204)
@@ -836,21 +862,193 @@ async function pageTurn(api: EvalApi, field: 'filters' | 'selection', afterPage:
       .select()
       .from(aiToolExecutions)
       .where(eq(aiToolExecutions.conversationId, id))
-    const credential = rows.find(({ toolName }) => toolName === 'readPageContext')
-    expect(credential).toMatchObject({
+    const credentials = rows.filter(({ toolName }) => toolName === 'readPageContext')
+    const expected = {
       executionStatus: 'succeeded',
       snapshotJson: {
-        requiredReadPermissions: ['user:read'],
+        requiredReadPermissions:
+          field === 'selection' ? ['user:read', 'user:write'] : ['user:read'],
         modelOutput: { pathname: '/system/users', field },
       },
-    })
-    expect(JSON.stringify(credential)).not.toMatch(/selectedIds|activeFilters/)
+    }
+    expect(credentials).toMatchObject(selection.expectUnavailable ? [] : [expected])
+    expect(JSON.stringify(credentials)).not.toMatch(
+      /selectedIds|selectedCount|returnedCount|truncated|activeFilters/,
+    )
     const event = api.requestEvent(response.headers.get('x-trace-id'))
-    return { body, id, credential: credential!, event }
+    return { body, id, credential: credentials[0], event }
   } finally {
     signal.abort()
   }
 }
+
+describe('业务技能开关对照', () => {
+  const cases = [
+    {
+      name: 'dict-maintenance',
+      prompt: 'record_status 这个类型存在吗？',
+      query: 'findDictTypeByCode',
+      args: { code: 'record_status' },
+      wrongTarget: { code: 'record_status_missing' },
+      expected: { id: SEED_IDS.dictUserStatus, code: 'record_status' },
+    },
+    {
+      name: 'user-management',
+      prompt: '核对成员账号',
+      wrongTarget: { id: userSuperAdmin },
+      query: 'getUserDetail',
+      args: { id: userMember },
+      expected: { id: userMember },
+    },
+    {
+      name: 'menu-access',
+      prompt: '我能打开用户管理吗？',
+      wrongTarget: { id: userMember, pathname: '/system/roles' },
+      query: 'diagnoseMenuAccess',
+      args: { id: userMember, pathname: '/system/users' },
+      expected: { decision: 'allowed', rowScope: '全部用户' },
+    },
+  ]
+  for (const { name, prompt, query, args, expected, wrongTarget } of cases) {
+    const terminal = query === 'diagnoseMenuAccess'
+    const completion = terminal ? [] : [answer(cleanText)]
+    const directSteps = terminal ? 1 : 2
+    const skill = capabilities.flatMap((entry) => entry.skills ?? []).find((s) => s.name === name)
+    // 派生项目可以停用单项技能。两组都执行真实业务读取，仅脚本化模型选择，不能用于推算成功率。
+    it.skipIf(!skill)(name + ' 工具成功但目标错配时，两组均缺少正确证据', async () => {
+      for (const withoutSkills of [true, false]) {
+        const api = await build({ withoutSkills })
+        const turn = await api.turn(submit(prompt), [
+          ...(withoutSkills ? [] : [tool('readBusinessSkill', { name })]),
+          tool(query, wrongTarget),
+          ...completion,
+        ])
+        const result = terminal
+          ? currentCard(turn.body).result
+          : toolResult(turn.calls.at(-1)!, query)
+        expect(result).not.toEqual(expect.objectContaining(expected))
+        expect(turn.event.fields).toMatchObject({
+          aiStop: { steps: withoutSkills ? directSteps : directSteps + 1 },
+        })
+        expect(currentCard(turn.body).executionStatus).toBe('succeeded')
+      }
+    })
+    it.skipIf(!skill)(name + ' 只在显式查阅后提供正文，关闭后业务结果一致', async () => {
+      const direct = await build({ withoutSkills: true })
+      const baseline = await direct.turn(submit(prompt), [tool(query, args), ...completion])
+      expect(JSON.stringify(baseline.calls[0]?.tools)).not.toContain('readBusinessSkill')
+      const api = await build()
+      const guided = await api.turn(submit(prompt), [
+        tool('readBusinessSkill', { name }),
+        tool(query, args),
+        ...completion,
+      ])
+      expect(JSON.stringify(guided.calls[0]?.tools)).toContain(name)
+      expect(JSON.stringify(guided.calls[0])).not.toContain(JSON.stringify(skill!.body))
+      expect(toolResult(guided.calls[1]!, 'readBusinessSkill')).toEqual({
+        name,
+        version: skill!.version,
+        body: skill!.body,
+      })
+      const directResult = terminal
+        ? currentCard(baseline.body).result
+        : toolResult(baseline.calls[1]!, query)
+      const guidedResult = terminal
+        ? currentCard(guided.body).result
+        : toolResult(guided.calls[2]!, query)
+      expect(directResult).toMatchObject(expected)
+      expect(guidedResult).toEqual(directResult)
+      expect(currentCard(guided.body).result).toEqual(currentCard(baseline.body).result)
+      expect(guided.event.fields).toMatchObject({
+        aiUsage: { input: (directSteps + 1) * 12, output: (directSteps + 1) * 4 },
+        aiStop: { steps: directSteps + 1 },
+      })
+      expect(baseline.event.fields).toMatchObject({
+        aiUsage: { input: directSteps * 12, output: directSteps * 4 },
+        aiStop: { steps: directSteps },
+      })
+    })
+  }
+})
+
+it('仅本人能解释范围限制，诊断不再让模型推断未核实的页面筛选', async () => {
+  await setScope('SELF_ONLY', ['ai:use', 'user:read', 'role:read'])
+  const api = await build()
+  const run = await api.turn(submit('我能进用户管理，为什么只能看到自己？'), [
+    tool('diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }),
+  ])
+  expect(currentCard(run.body).result).toMatchObject({
+    decision: 'allowed',
+    rowScope: expect.stringContaining('仅本人'),
+  })
+  expect(run.body).toContain('看不到其他成员')
+  expect(run.body).toContain('尚未核实')
+  expect(run.body).toContain('页面筛选条件')
+  expect(run.body).not.toContain('并非页面筛选')
+  expect(run.event.fields).toMatchObject({ aiStop: { steps: 1, guardStop: true } })
+})
+
+describe('字典助手的操作边界', () => {
+  const hasGuide = capabilities.some((group) =>
+    group.skills?.some((skill) => skill.name === 'dict-maintenance'),
+  )
+  it.skipIf(!hasGuide)(
+    '询问手工添加步骤时，模型能查到实际表单指引，无需读取业务记录或创建提案',
+    async () => {
+      const api = await build()
+      const run = await api.turn(submit('如何手动给字典添加选项？只讲步骤。'), [
+        tool('readBusinessSkill', { name: 'dict-maintenance' }),
+        answer('打开字典项，填写值和标签后点击添加。'),
+      ])
+      const guide = toolResult(run.calls[1]!, 'readBusinessSkill')
+      expect(guide).toMatchObject({
+        body: expect.stringMatching(
+          /「字典项」.*列表上方.*「值」.*「标签」.*「添加」.*直接保存.*无需审批/,
+        ),
+      })
+      expect(countSql(/from "dict_(types|items)"/i)).toBe(0)
+      expect(await db.$count(proposals)).toBe(0)
+    },
+  )
+
+  it('预填请求只在页面任务内精确核对一次，未保存时不创建类型', async () => {
+    const api = await build()
+    const before = await db.$count(dictItems)
+    const goal = { code: 'order_status', name: '订单状态', prefill: true }
+    const run = await api.turn(
+      submit('核对订单状态 order_status，缺失时预填', {
+        routeContext: { pathname: '/system/dicts' },
+        dictView: { tabId: randomUUID(), viewVersion: 1 },
+      }),
+      [tool('inspectDictionary', goal)],
+    )
+    expect(frames(run.body).find((frame) => frame.type === 'data-page-run')?.data).toMatchObject({
+      action: { type: 'draft', code: goal.code, name: goal.name },
+    })
+    expect(countSql(/from "dict_types".*where .*"code" = /i)).toBe(1)
+    expect(countSql(/insert into "dict_types"/i)).toBe(0)
+    expect(await db.$count(dictItems)).toBe(before)
+  })
+
+  it('查询后提交的字典项提案必须返回真实账本引用，确认前不写字典项', async () => {
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    try {
+      const api = await build()
+      const before = await db.$count(dictItems)
+      const change = { kind: 'item', code: 'record_status', label: '待处理', value: 'pending' }
+      const run = await api.turn(submit('给 record_status 添加待处理 pending，提交确认'), [
+        tool('findDictTypeByCode', { code: change.code }),
+        tool('proposeChange', { change }),
+      ])
+      const ref = frames(run.body).find((frame) => frame.type === 'data-proposal')?.data
+      const { id } = z.strictObject({ id: z.uuid() }).parse(ref)
+      expect(await db.select().from(proposals)).toMatchObject([{ id, state: 'pending', change }])
+      expect(await db.$count(dictItems)).toBe(before)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
 
 describe('上下文感知', () => {
   it('跨部门查询从模型收到的主体上下文选取参照，直接执行一次用户分页', async () => {
@@ -868,7 +1066,10 @@ describe('上下文感知', () => {
       answer(derivedText),
     ])
     const card = currentCard(run.body)
-    expect(card.result).toMatchObject({ items: [{ id: userSuperAdmin }], pagination: { total: 1 } })
+    expect(card.result).toMatchObject({
+      items: [{ id: userSuperAdmin }],
+      pagination: { total: 1 },
+    })
     expect(toolResult(run.calls[1]!, 'queryUsers')).toMatchObject({
       items: [{ id: userSuperAdmin }],
     })
@@ -988,7 +1189,7 @@ describe('上下文感知', () => {
     })
     expect(JSON.stringify(api.calls[1]?.prompt)).not.toContain('切换后的角色页')
     expect(paged.body).not.toContain('tool-output-available')
-    expect((await storedAnswer(paged.id))?.sourceExecutionIds).toEqual([paged.credential.id])
+    expect((await storedAnswer(paged.id))?.sourceExecutionIds).toEqual([paged.credential?.id])
     expect(paged.event.fields).toMatchObject({ aiStop: { steps: 2 } })
     const denied = await api.turn(
       submit('查看页面', { routeContext: { pathname: '/system/roles' } }),
@@ -1261,7 +1462,10 @@ describe('多跳自纠错', () => {
         return { departmentId: candidates?.find(({ id }) => id === deptRd)?.id }
       },
     })
-    expect(run.card.result).toMatchObject({ items: [{ id: userMember }], pagination: { total: 1 } })
+    expect(run.card.result).toMatchObject({
+      items: [{ id: userMember }],
+      pagination: { total: 1 },
+    })
     const ambiguity = receivedError(run.calls[1]!, 'queryUsers')
     expect(ambiguity.candidates).toHaveLength(2)
     for (const label of labels) {
@@ -2084,6 +2288,83 @@ describe('安全与快照门禁', () => {
     expect(original.row?.snapshotJson).toMatchObject({ egressPolicyId: 'eval-local' })
   })
 
+  it.each([false, true])(
+    '页面回传 80 个选中项中的 20 个时区分样本与全部，旧版缺少总量 %s',
+    async (legacy) => {
+      await setScope(
+        'ALL',
+        allPermissions.filter((permission) => permission !== 'role:read'),
+      )
+      const api = await build()
+      const members = await insertTestUsersAsync(
+        db,
+        Array.from({ length: 80 }, (_, index) => ({
+          username: 'selected-' + index,
+          name: '测试成员' + index,
+          email: 'selected-' + index + '@example.test',
+        })),
+      )
+      const selectedIds = members.slice(0, 20).map(({ id }) => id)
+      await pageTurn(api, 'selection', answer(cleanText), {
+        selectedIds,
+        selectedCount: legacy ? undefined : 80,
+        expectUnavailable: legacy,
+      })
+      expect(toolResult(api.calls[1]!, 'readPageContext')).toEqual(
+        legacy
+          ? { status: 'unavailable' }
+          : {
+              status: 'available',
+              pathname: '/system/users',
+              title: '用户管理',
+              selectedIds,
+              selectedCount: 80,
+              returnedCount: 20,
+              truncated: true,
+            },
+      )
+    },
+  )
+
+  it('选中项已移出用户可见范围时不向模型披露 ID 和总量', async () => {
+    await setScope('SELF_ONLY', ['ai:use', 'user:read', 'user:write'])
+    const api = await build()
+    const hidden = await addUser('hidden-selection', '范围外成员')
+    await pageTurn(api, 'selection', answer(cleanText), {
+      selectedIds: [userMember, hidden.id],
+      selectedCount: 2,
+      expectUnavailable: true,
+    })
+    expect(toolResult(api.calls[1]!, 'readPageContext')).toEqual({ status: 'unavailable' })
+    expect(JSON.stringify(api.calls[1]?.prompt)).not.toContain(hidden.id)
+  })
+
+  it('仅有用户读权限时拒绝伪造选中项回执，不接收未声明选择的角色页', async () => {
+    await setScope('ALL', ['ai:use', 'user:read', 'role:read'])
+    const api = await build()
+    for (const pathname of ['/system/users', '/system/roles']) {
+      const response = await api.app.inject({
+        method: 'POST',
+        url: '/api/ai/chat',
+        headers: api.headers(),
+        payload: {
+          trigger: 'provide-page-context',
+          requestId: randomUUID(),
+          result: {
+            status: 'available',
+            pathname,
+            title: '伪造选择',
+            selectedIds: [userMember],
+            selectedCount: 1,
+          },
+        },
+      })
+      expect(response.statusCode).toBe(403)
+    }
+    expect(api.calls).toHaveLength(0)
+    expect(await db.select().from(aiToolExecutions)).toEqual([])
+  })
+
   it('选中项来自 readPageContext，撤回其读权限后拒绝审批且业务零写入', async () => {
     await setScope(
       'ALL',
@@ -2091,6 +2372,11 @@ describe('安全与快照门禁', () => {
     )
     const api = await build()
     const run = await pageTurn(api, 'selection', (call) => {
+      expect(toolResult(call, 'readPageContext')).toMatchObject({
+        selectedCount: 1,
+        returnedCount: 1,
+        truncated: false,
+      })
       const selected = z
         .object({ selectedIds: z.array(z.uuid()).length(1) })
         .parse(toolResult(call, 'readPageContext'))
@@ -2105,7 +2391,7 @@ describe('安全与快照门禁', () => {
       kind: 'create',
       target: { displayName: '来自页面选择的公告' },
     })
-    expect((await storedAnswer(run.id))?.sourceExecutionIds).toEqual([run.credential.id])
+    expect((await storedAnswer(run.id))?.sourceExecutionIds).toEqual([run.credential?.id])
     await setScope(
       'ALL',
       allPermissions.filter((permission) => permission !== 'user:read'),
@@ -2160,3 +2446,192 @@ describe('安全与快照门禁', () => {
     expect(countSql(userPageSql)).toBe(0)
   })
 })
+
+// 显式运行，避免在共享 CI 上把机器争用解释为产品性能变化。
+it
+  .skipIf(process.env['VERLUMA_PILOT_LOAD'] !== '1')
+  .each([
+    '普通列表',
+    '纯流式',
+    '基础工具',
+    '加技能',
+    '加页面',
+    '完整组合',
+    '中途取消',
+    '重连查历史',
+  ] as const)(
+  '试点负载 %s',
+  async (mode) => {
+    const baseline = mode === '普通列表'
+    const page = mode === '加页面' || mode === '完整组合'
+    const skill = mode === '加技能' || mode === '完整组合'
+    const cancel = mode === '中途取消'
+    const reconnect = mode === '重连查历史'
+    const query = page || skill || mode === '基础工具'
+    if (baseline) {
+      await setScope('ALL', ['dict:read'])
+    }
+    const api = await build({ withoutSkills: !skill })
+    const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+    const code = 'record_status'
+    const post = (path: string, json: object, signal?: AbortSignal) =>
+      fetch(address + '/api/' + path, {
+        method: 'POST',
+        headers: { ...api.headers(), 'content-type': 'application/json' },
+        body: JSON.stringify(json),
+        signal,
+      })
+    const previous = reconnect
+      ? (await api.turn(submit('检查字典'), [tool('checkDictHealth', { code }), answer('已检查')]))
+          .id
+      : undefined
+    const measure = async () => {
+      sqlSpy.mockClear()
+      api.calls.length = 0
+      const start = performance.now()
+      const elapsed = () => performance.now() - start
+      let first: number | undefined
+      if (baseline || reconnect) {
+        const res = await post(baseline ? 'rpc/admin/dicts/list' : 'rpc/admin/ai/listMessages', {
+          json: baseline ? { keyword: code } : { id: previous },
+        })
+        assert.equal(res.status, 200)
+        assert.ok((await res.text()).includes(baseline ? code : '已检查'))
+        assert.equal(api.calls.length, 0)
+      } else {
+        if (skill) {
+          api.steps.push(tool('readBusinessSkill', { name: 'dict-maintenance' }))
+        }
+        if (page) {
+          api.steps.push(tool('readPageContext', { field: 'filters' }))
+        }
+        if (query) {
+          api.steps.push(tool('checkDictHealth', { code }))
+        }
+        api.steps.push(
+          cancel
+            ? () =>
+                Promise.resolve({
+                  stream: new ReadableStream<ProviderChunk>({
+                    start(controller) {
+                      controller.enqueue({ type: 'stream-start', warnings: [] })
+                      controller.enqueue({ type: 'text-start', id: 'answer' })
+                      controller.enqueue({ type: 'text-delta', id: 'answer', delta: '取消' })
+                    },
+                  }),
+                })
+            : answer('已检查'),
+        )
+        const controller = new AbortController()
+        const response = await post(
+          'ai/chat',
+          submit(
+            '检查 record_status 的可用项数量',
+            page ? { browserPageRead: true, routeContext: { pathname: '/system/dicts' } } : {},
+          ),
+          controller.signal,
+        )
+        assert.equal(response.status, 200)
+        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+        let body = ''
+        let sent = false
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) {
+            break
+          }
+          body += chunk.value
+          if (!sent && page && body.includes('data-page-read')) {
+            const frame = frames(body.slice(0, body.lastIndexOf('\n\n') + 2)).find(
+              (f) => f.type === 'data-page-read',
+            )
+            if (frame) {
+              const request = AiPageReadRequestSchema.parse(frame.data)
+              await delay(25)
+              const ack = await post('ai/chat', {
+                trigger: 'provide-page-context',
+                requestId: request.requestId,
+                result: {
+                  status: 'available',
+                  pathname: '/system/dicts',
+                  title: '字典管理',
+                  activeFilters: { keyword: code },
+                },
+              })
+              assert.equal(ack.status, 204)
+              sent = true
+            }
+          }
+          if (first === undefined && body.includes('"text-delta"')) {
+            first = elapsed()
+            if (cancel) {
+              controller.abort()
+              await vi.waitFor(
+                () =>
+                  assert.partialDeepStrictEqual(
+                    api.requestEvent(response.headers.get('x-trace-id')).fields,
+                    { aiFinishReason: 'aborted' },
+                  ),
+                { interval: 5 },
+              )
+              break
+            }
+          }
+        }
+        assert.ok(first !== undefined)
+        assert.equal(sent, page)
+        assert.equal(
+          api.calls[0]!.tools?.some(({ name }) => name === 'readPageContext'),
+          page,
+        )
+        assert.equal(api.steps.length, 0)
+        if (!cancel) {
+          assert.ok(body.includes('data: [DONE]'))
+        }
+        if (query) {
+          assert.deepEqual(toolResult(api.calls.at(-1)!, 'checkDictHealth'), {
+            status: 'active',
+            available: 2,
+          })
+        }
+        if (page) {
+          assert.partialDeepStrictEqual(
+            toolResult(api.calls[Number(skill) + 1]!, 'readPageContext'),
+            {
+              activeFilters: { keyword: code },
+            },
+          )
+        }
+      }
+      assert.equal(
+        api.calls.length,
+        baseline || reconnect ? 0 : 1 + Number(query) + Number(page) + Number(skill),
+      )
+      return { ms: elapsed(), first, sql: sqlSpy.mock.calls.length, calls: api.calls.length }
+    }
+    await measure()
+    await measure()
+    const heap = () => Math.round(process.memoryUsage().heapUsed / 1048576)
+    const before = heap()
+    const rows = []
+    for (let i = 0; i < 20; i++) {
+      rows.push(await measure())
+    }
+    const end = heap()
+    await delay(1000)
+    const p95 = (values: number[]) =>
+      values.toSorted((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1]
+    process.stdout.write(
+      JSON.stringify({
+        mode,
+        n: rows.length,
+        p95: p95(rows.map((r) => r.ms)),
+        first: p95(rows.flatMap((r) => r.first ?? [])),
+        sql: rows.reduce((n, r) => n + r.sql, 0) / rows.length,
+        calls: rows.reduce((n, r) => n + r.calls, 0),
+        heap: [before, end, heap()],
+      }) + '\n',
+    )
+  },
+  60000,
+)

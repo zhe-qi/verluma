@@ -65,6 +65,22 @@ CREATE TABLE "ai_messages" (
 	CONSTRAINT "ai_messages_latency_ms_non_negative" CHECK ("latency_ms" >= 0)
 );
 --> statement-breakpoint
+CREATE TABLE "ai_runs" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"actor_id" uuid NOT NULL,
+	"department_id" uuid,
+	"tab_id" uuid NOT NULL,
+	"view_version" integer NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"call_id" uuid NOT NULL,
+	"last_receipt_hash" text,
+	"state" jsonb NOT NULL,
+	"trace_id" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "ai_runs_version_positive" CHECK ("version" > 0 AND "view_version" > 0)
+);
+--> statement-breakpoint
 CREATE TABLE "ai_tool_execution_audit_logs" (
 	"execution_id" uuid,
 	"audit_log_id" uuid,
@@ -506,6 +522,31 @@ CREATE TABLE "params" (
 	"is_readonly" boolean DEFAULT false NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "proposals" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"actor_id" uuid NOT NULL,
+	"department_id" uuid,
+	"source" text NOT NULL,
+	"client" text NOT NULL,
+	"call_id" text NOT NULL,
+	"delegation" jsonb,
+	"retry_key" text NOT NULL UNIQUE,
+	"change" jsonb NOT NULL,
+	"diff" jsonb NOT NULL,
+	"digest" text NOT NULL,
+	"revision" integer NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"state" text DEFAULT 'pending' NOT NULL,
+	"reviewer_id" uuid,
+	"submitted_at" timestamp with time zone,
+	"decided_by" uuid,
+	"decided_at" timestamp with time zone,
+	"result" jsonb,
+	"audit_ids" uuid[],
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "resources" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -595,6 +636,8 @@ CREATE INDEX "ai_conversations_dept_created_idx" ON "ai_conversations" ("departm
 CREATE INDEX "ai_conversations_created_at_idx" ON "ai_conversations" ("created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_messages_trace_id_idx" ON "ai_messages" ("trace_id");--> statement-breakpoint
 CREATE INDEX "ai_messages_dept_created_idx" ON "ai_messages" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_runs_actor_created_idx" ON "ai_runs" ("actor_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_runs_created_idx" ON "ai_runs" ("created_at","id");--> statement-breakpoint
 CREATE INDEX "ai_tool_exec_audit_logs_audit_id_idx" ON "ai_tool_execution_audit_logs" ("audit_log_id");--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_pending_idx" ON "ai_tool_executions" ("actor_id","approval_status","expires_at") WHERE "approval_status" = 'pending';--> statement-breakpoint
 CREATE INDEX "ai_tool_executions_created_idx" ON "ai_tool_executions" ("created_at","id");--> statement-breakpoint
@@ -678,6 +721,9 @@ CREATE UNIQUE INDEX "params_key_uq" ON "params" ("key");--> statement-breakpoint
 CREATE INDEX "params_public_idx" ON "params" ("is_public");--> statement-breakpoint
 CREATE INDEX "params_public_key_idx" ON "params" ("key") WHERE "is_public";--> statement-breakpoint
 CREATE INDEX "params_created_at_id_idx" ON "params" ("created_at","id");--> statement-breakpoint
+CREATE INDEX "proposals_actor_idx" ON "proposals" ("actor_id","id");--> statement-breakpoint
+CREATE INDEX "proposals_reviewer_idx" ON "proposals" ("reviewer_id","id");--> statement-breakpoint
+CREATE INDEX "proposals_decider_idx" ON "proposals" ("decided_by");--> statement-breakpoint
 CREATE UNIQUE INDEX "resources_object_key_uq" ON "resources" ("object_key");--> statement-breakpoint
 CREATE INDEX "resources_owner_id_idx" ON "resources" ("owner_id");--> statement-breakpoint
 CREATE INDEX "resources_department_id_idx" ON "resources" ("department_id");--> statement-breakpoint
@@ -693,6 +739,7 @@ CREATE INDEX "webhook_events_received_idx" ON "webhook_events" ("received_at","i
 CREATE INDEX "webhook_events_reconcile_idx" ON "webhook_events" ("status","received_at");--> statement-breakpoint
 ALTER TABLE "ai_conversations" ADD CONSTRAINT "ai_conversations_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "ai_messages" ADD CONSTRAINT "ai_messages_conversation_id_ai_conversations_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "ai_conversations"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "ai_runs" ADD CONSTRAINT "ai_runs_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "ai_tool_execution_audit_logs" ADD CONSTRAINT "ai_tool_execution_audit_logs_audit_log_id_audit_logs_id_fkey" FOREIGN KEY ("audit_log_id") REFERENCES "audit_logs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_conversation_id_ai_conversations_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "ai_conversations"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_message_id_ai_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "ai_messages"("id") ON DELETE SET NULL;--> statement-breakpoint
@@ -736,5 +783,8 @@ ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_notice_id_notices_id_fke
 ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "notices" ADD CONSTRAINT "notices_publisher_id_user_id_fkey" FOREIGN KEY ("publisher_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "user_notifications" ADD CONSTRAINT "user_notifications_recipient_id_user_id_fkey" FOREIGN KEY ("recipient_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "proposals" ADD CONSTRAINT "proposals_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "proposals" ADD CONSTRAINT "proposals_reviewer_id_user_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "proposals" ADD CONSTRAINT "proposals_decided_by_user_id_fkey" FOREIGN KEY ("decided_by") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "resources" ADD CONSTRAINT "resources_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 CREATE POLICY "rls_opt_in_tenant_isolation" ON "rls_opt_in_records" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));

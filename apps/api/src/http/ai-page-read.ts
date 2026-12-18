@@ -4,11 +4,16 @@ import { Effect } from 'effect'
 import type { z } from 'zod'
 
 import { RedisService } from '#infra/redis.layer'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
-import { authorizeAction } from '#shared/data-scope'
-import { appError } from '#shared/errors'
-import { CurrentRequestContext } from '#shared/request-context'
 import {
+  AiCapabilityRegistry,
+  authorizeAiPageRead,
+  type AiPageCapability,
+} from '#shared/ai-capabilities'
+import { appError } from '#shared/errors'
+import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+import { resolveDataScope } from '#shared/scope-plan'
+import {
+  AI_PAGE_SELECTION_LIMIT,
   AiPageReadResultSchema,
   type AiPageReadResponseSchema,
   type AiPageReadTargetSchema,
@@ -18,6 +23,19 @@ import {
 type AiPageReadResultPath = Extract<AiPageReadResult, { status: 'available' }>['pathname']
 
 const unavailable = { status: 'unavailable' } as const
+
+function projectFilters(page: AiPageCapability, filters: Record<string, string>): AiPageReadResult {
+  const fields = new Set([...(page.search ?? []), ...(page.observedFilters ?? [])])
+  if (!fields.size) {
+    return unavailable
+  }
+  return {
+    status: 'available',
+    pathname: page.pathname,
+    title: page.title,
+    activeFilters: Object.fromEntries(Object.entries(filters).filter(([key]) => fields.has(key))),
+  }
+}
 
 function responseChannel(sessionId: string, requestId: string) {
   const digest = createHash('sha256').update(sessionId).update(requestId).digest('hex')
@@ -34,10 +52,14 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
     const pathname = target.pathname ?? sourcePathname
     const registry = yield* AiCapabilityRegistry
     const page = pathname ? registry.getPage(pathname) : undefined
-    if (!request?.sessionId || !page) {
+    if (
+      !request?.sessionId ||
+      !page ||
+      (target.field === 'selection' && !page.selectionPermission)
+    ) {
       return unavailable
     }
-    yield* authorizeAction(page.permission)
+    yield* authorizeAiPageRead(page, target.field)
     const redis = yield* RedisService
     const requestId = crypto.randomUUID()
     const response = Promise.withResolvers<string>()
@@ -57,22 +79,26 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
     if (result.status === 'unavailable' || result.pathname !== page.pathname) {
       return unavailable
     }
-    const { title, activeFilters, selectedIds } = result
+    const { activeFilters, selectedIds } = result
     if (target.field === 'filters' && activeFilters !== undefined) {
-      return {
-        status: 'available',
-        pathname: page.pathname,
-        title,
-        activeFilters,
-      } satisfies AiPageReadResult
+      return projectFilters(page, activeFilters)
     }
     if (target.field === 'selection' && selectedIds !== undefined) {
+      const returnedCount = selectedIds.length
+      // 旧客户端到达上限后无法判断是否还有其他选中项，避免把样本误报为全部。
+      if (result.selectedCount === undefined && returnedCount === AI_PAGE_SELECTION_LIMIT) {
+        return unavailable
+      }
+      const selectedCount = result.selectedCount ?? returnedCount
       return {
-        status: 'available',
+        status: 'available' as const,
         pathname: page.pathname,
-        title,
+        title: page.title,
         selectedIds,
-      } satisfies AiPageReadResult
+        selectedCount,
+        returnedCount,
+        truncated: returnedCount < selectedCount,
+      }
     }
     return unavailable
   },
@@ -87,17 +113,30 @@ export const provideAiBrowserPage = Effect.fn('ai.provideBrowserPage')(function*
   if (!request?.sessionId) {
     return yield* appError('UNAUTHORIZED')
   }
-  if (input.result.status === 'available') {
+  let result = input.result
+  if (result.status === 'available') {
     const registry = yield* AiCapabilityRegistry
-    const page = registry.getPage(input.result.pathname)
+    const page = registry.getPage(result.pathname)
     if (!page) {
       return yield* appError('FORBIDDEN', { action: 'ai:use' })
     }
-    yield* authorizeAction(page.permission)
+    const { selectedIds } = result
+    yield* authorizeAiPageRead(page, selectedIds ? 'selection' : 'filters')
+    // 发布前移除未声明的页面数据，订阅端再按本次请求核验路径和字段。
+    result = selectedIds
+      ? { ...result, title: page.title }
+      : result.activeFilters
+        ? projectFilters(page, result.activeFilters)
+        : unavailable
+    if (selectedIds?.length && page.filterVisibleSelectionIds) {
+      // 回执请求重新加载了主体。范围收窄时整组选中项失效，避免保留过期总量。
+      const scope = resolveDataScope(yield* CurrentActor)
+      const visible = yield* page.filterVisibleSelectionIds(selectedIds, scope)
+      if (!selectedIds.every((id) => visible.has(id))) {
+        result = unavailable
+      }
+    }
   }
   const redis = yield* RedisService
-  yield* redis.publish(
-    responseChannel(request.sessionId, input.requestId),
-    JSON.stringify(input.result),
-  )
+  yield* redis.publish(responseChannel(request.sessionId, input.requestId), JSON.stringify(result))
 })

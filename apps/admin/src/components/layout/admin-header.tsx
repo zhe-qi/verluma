@@ -10,6 +10,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
+import { ProposalReview } from '@/config/proposals.gen'
 import { useLayout } from '@/context/layout-provider'
 import { NotificationBell } from '@/features/system/notifications/notification-bell'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -107,6 +108,7 @@ export function AdminHeader({ className, children }: AdminHeaderProps) {
         {children}
 
         <div className="ms-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          <ProposalReview />
           {isMobile ? (
             <MobileHeaderActions />
           ) : (

@@ -1,9 +1,11 @@
 import type { AiReasoningEffort } from '@/config/ai.gen'
+import { replaceEqualDeep } from '@tanstack/react-query'
 import { create } from 'zustand'
 
 interface PageSnapshot {
   readonly activeFilters?: Readonly<Record<string, string>>
   readonly selectedIds?: string[]
+  readonly selectedCount?: number
 }
 
 export interface AiLaunch {
@@ -100,12 +102,15 @@ export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
   selectReasoningEffort: (effort) => set({ selectedReasoningEffort: effort }),
   consumeLaunch: () => set({ pendingLaunch: null }),
   updatePageSnapshot: (pathname, snapshot) =>
-    set((state) => ({
-      pageSnapshots: {
-        ...state.pageSnapshots,
-        [pathname]: { ...state.pageSnapshots[pathname], ...snapshot },
-      },
-    })),
+    set((state) => {
+      const previous = state.pageSnapshots[pathname]
+      // 渲染时会重新组装筛选对象。只有实际发生变化的字段才废弃发问时的引用。
+      const next = replaceEqualDeep(previous, { ...previous, ...snapshot })
+      if (next === previous) {
+        return state
+      }
+      return { pageSnapshots: { ...state.pageSnapshots, [pathname]: next } }
+    }),
   forgetPageSnapshots: (pathnames) =>
     set((state) => {
       const pageSnapshots = { ...state.pageSnapshots }

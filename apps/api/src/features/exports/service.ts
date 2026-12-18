@@ -14,10 +14,12 @@ import { recordWorkflowIntents } from '#infra/outbox'
 import { buildStyledXlsx } from '#infra/spreadsheet'
 import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
+import type { ProposalExports } from '#shared/controlled-export'
 import { buildUtf8BomCsv } from '#shared/csv'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
@@ -41,6 +43,7 @@ import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
   EXPORT_JOB_READ_PERMISSION,
   FULL_USER_EXPORT_VERSION_FIELD,
+  PROPOSAL_VERSION_FIELD,
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
@@ -291,6 +294,34 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   return outcome.response.body
 })
 
+// 仅服务端写入已确认数据集的摘要，普通导出输入仍按原白名单解析。
+export const proposalExports: ProposalExports['Service'] = {
+  accept: Effect.fnUntraced(function* (diff) {
+    const actor = yield* CurrentActor
+    const job = yield* persistExportJob({
+      actor,
+      jobType: 'dicts',
+      format: 'csv',
+      a2a: false,
+      filters: {
+        status: diff.status,
+        ...(diff.keyword ? { keyword: diff.keyword } : {}),
+        [PROPOSAL_VERSION_FIELD]: diff.digest,
+      },
+    })
+    return job.id
+  }),
+  status: Effect.fnUntraced(function* (id) {
+    const actor = yield* CurrentActor
+    const row = yield* findExportJobByIdRepo(id)
+    if (!row) {
+      return null
+    }
+    yield* assertExportOwnerAccess(actor, row.ownerId)
+    return row.status
+  }),
+}
+
 export const createUsersListExportJob = (input: CreateUsersExportInput) =>
   createExportJob({ jobType: 'users', format: input.format }, undefined, input)
 
@@ -366,7 +397,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
       const authorizeAndLoadDataset = Effect.gen(function* () {
         const principal =
           approvalVersion === undefined
-            ? yield* loadPrincipalFromDb(claimed.ownerId)
+            ? yield* loadPrincipalFromDb(claimed.ownerId, true)
             : yield* lockFullUserExportActor(claimed.ownerId)
         if (!principal) {
           return yield* appError('UNAUTHORIZED', undefined, {
@@ -400,7 +431,9 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
             claimed.jobType !== 'users' ||
             (userList.data.filters.departmentId && !scopeStrategy))
         ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', { reason: '用户导出任务的筛选或字段无效' })
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: '用户导出任务的筛选或字段无效',
+          })
         }
         const parsedFilter = userList
           ? { kind: 'users' as const, filter: userList.data.filters }
@@ -430,6 +463,15 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
         ) {
           return yield* appError('UNPROCESSABLE_ENTITY', {
             reason: '导出数据已变更，请重新发起审批',
+          })
+        }
+        const approved = claimed.filters?.[PROPOSAL_VERSION_FIELD]
+        if (
+          approved !== undefined &&
+          (dataset.kind !== 'dicts' || digest(dataset.rows) !== approved)
+        ) {
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: '字典导出范围已变化，请重新确认',
           })
         }
         if (dataset.rows.length > EXPORT_DATASET_LIMIT) {
@@ -721,7 +763,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
     files.push({ job, resource })
   }
 
-  const principal = yield* loadPrincipalFromDb(actor.id)
+  const principal = yield* loadPrincipalFromDb(actor.id, true)
   if (!principal) {
     return yield* appError('UNAUTHORIZED')
   }

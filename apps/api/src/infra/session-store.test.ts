@@ -1,17 +1,208 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
-import { Cause, Clock, Effect, Exit, Layer } from 'effect'
+import { betterAuth } from 'better-auth'
+import { memoryAdapter } from 'better-auth/adapters/memory'
+import { isAPIError } from 'better-auth/api'
+import { Cause, Clock, Context, Effect, Exit, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
+import { instantToDate } from '@verluma/db/columns'
 
+import { authRequestContext, type AuthRequestState } from './auth-hooks.ts'
 import { AuthService } from './auth.layer.ts'
 import { RedisService, redactRedisKeyForLog } from './redis.layer.ts'
 import { SessionStoreService, makeSessionStore, type SessionOverlayEntry } from './session-store.ts'
 
 const redisUrl = process.env['VERLUMA_TEST_REDIS_URL']
+
+function enrollmentState(sessionOverlay: Map<string, SessionOverlayEntry>): AuthRequestState {
+  return {
+    context: Context.empty(),
+    enrollment: { adapter: memoryAdapter({})({}), afterCommit: [], sessionOverlay },
+  }
+}
+
+const sessionFixture = Effect.gen(function* () {
+  const redis = yield* RedisService
+  const store = makeSessionStore(redis, yield* Clock.Clock)
+  const userId = randomUUID()
+  const createdAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+  const expiresAt = createdAt.add({ seconds: 120 })
+  const keys = [
+    `active-sessions:${userId}`,
+    `session-epoch:${userId}`,
+    `revoked-sessions-before:${userId}`,
+  ]
+  const session = () => {
+    const id = randomUUID()
+    const token = randomUUID()
+    keys.push(`session:${token}`, `session:id:${id}`)
+    return { id, token, userId, createdAt, expiresAt }
+  }
+  yield* Effect.addFinalizer(() => redis.del(...keys).pipe(Effect.orDie))
+  return { redis, store, session }
+})
+
+for (const backend of ['Stub', 'Redis'] as const) {
+  describe.skipIf(backend === 'Redis' && !redisUrl)(`Better Auth 并发吊销（${backend}）`, () => {
+    const redisLayer = backend === 'Redis' ? RedisService.layerLive(redisUrl!) : redisLayerStub()
+    it.effect('创建标记不能用于其他会话，签发期间发生全量吊销时拒绝创建', () =>
+      Effect.gen(function* () {
+        const { redis, store, session: makeSession } = yield* sessionFixture
+        const state = { context: Context.empty() }
+        const session = makeSession()
+        const { id, userId, token } = session
+        const payload = JSON.stringify({ session, user: { id: userId } })
+        const write = () =>
+          Effect.tryPromise({
+            try: async () =>
+              authRequestContext.run(state, () => store.secondaryStorage.set(token, payload, 120)),
+            catch: (error) => error,
+          }).pipe(Effect.flip)
+        store.markSessionCreation(state, { ...session, id: randomUUID() }, 0)
+        const mismatch = yield* write()
+        assert.isTrue(isAPIError(mismatch) && mismatch.statusCode === 401)
+        store.markSessionCreation(state, session, 0)
+        yield* store.revokeUserSessions(userId)
+        const revoked = yield* write()
+        assert.isTrue(isAPIError(revoked) && revoked.statusCode === 401)
+        assert.deepEqual(yield* redis.mget(`session:${token}`, `session:id:${id}`), [null, null])
+        assert.isNull(
+          yield* Effect.promise(async () =>
+            store.secondaryStorage.get(`active-sessions-${userId}`),
+          ),
+        )
+      }).pipe(Effect.scoped, Effect.provide(redisLayer)),
+    )
+
+    it.live.each([
+      { operation: 'updateSession', keepCurrent: false },
+      { operation: 'updateSession', keepCurrent: true },
+      { operation: 'refreshUserSessions', keepCurrent: false },
+      { operation: 'refreshUserSessions', keepCurrent: true },
+    ] as const)(
+      '$operation 读后吊销，回写不能复活会话（保留当前设备 $keepCurrent）',
+      ({ operation, keepCurrent }) =>
+        Effect.gen(function* () {
+          const { redis, store, session } = yield* sessionFixture
+          const target = session()
+          const { id, userId, token, createdAt: now, expiresAt } = target
+          const keep = session()
+          const user = {
+            id: userId,
+            name: '更新后',
+            email: 'test@example.test',
+            emailVerified: false,
+            createdAt: instantToDate(now),
+            updatedAt: instantToDate(now),
+          }
+          let revoked = false
+          const auth = betterAuth({
+            baseURL: 'https://auth.example.test',
+            secret: randomUUID(),
+            database: memoryAdapter({ user: [user] }),
+            secondaryStorage: {
+              ...store.secondaryStorage,
+              // 在 SDK 已读出旧值、尚未写入时完成吊销，避免靠计时碰撞。
+              async set(key, value, ttl) {
+                if (key === token) {
+                  if (keepCurrent) {
+                    const ids = await Effect.runPromise(
+                      store.revokeUserSessions(userId, { keepSessionId: keep.id }),
+                    )
+                    assert.deepEqual(ids, [id])
+                  } else {
+                    assert.isNotNull(await Effect.runPromise(store.revokeSessionById(id, userId)))
+                  }
+                  revoked = true
+                }
+                await store.secondaryStorage.set(key, value, ttl)
+              },
+            },
+          })
+          const { internalAdapter } = yield* Effect.promise(() => auth.$context)
+          yield* store.seedSession(target)
+          yield* store.seedSession(keep)
+          if (operation === 'updateSession') {
+            yield* Effect.promise(() =>
+              internalAdapter.updateSession(token, {
+                expiresAt: instantToDate(now.add({ hours: 168 })),
+              }),
+            )
+          } else {
+            yield* Effect.promise(() => internalAdapter.refreshUserSessions(user))
+          }
+          assert.isTrue(revoked)
+          assert.deepEqual(yield* redis.mget(`session:${token}`, `session:id:${id}`), [null, null])
+          const client = redis.rawClient
+          if (client) {
+            assert.isNull(
+              yield* Effect.promise(() => client.zscore(`active-sessions:${userId}`, token)),
+            )
+          }
+          const refs = yield* Effect.promise(async () =>
+            store.secondaryStorage.get(`active-sessions-${userId}`),
+          )
+          assert.strictEqual(
+            refs,
+            JSON.stringify([{ token: keep.token, expiresAt: expiresAt.epochMilliseconds }]),
+          )
+          const kept = yield* store.findSessionById(keep.id)
+          assert.strictEqual(kept?.session.token, keep.token)
+          if (operation === 'refreshUserSessions') {
+            assert.strictEqual(kept?.user.name, user.name)
+          }
+        }).pipe(Effect.scoped, Effect.provide(redisLayer)),
+    )
+
+    it.effect('更新拒绝错配的身份和缺失或错指的反向索引，不修改主键和活跃集合', () =>
+      Effect.gen(function* () {
+        const { redis, store, session } = yield* sessionFixture
+        const target = session()
+        const { id, userId, token, expiresAt } = target
+        const key = `session:${token}`
+        const index = `session:id:${id}`
+        const otherId = session().id
+        const otherUserId = randomUUID()
+        yield* Effect.addFinalizer(() =>
+          redis.del(`active-sessions:${otherUserId}`).pipe(Effect.orDie),
+        )
+        yield* store.seedSession(target)
+        const original = yield* redis.get(key)
+        const update = (change: Partial<typeof target>) => {
+          const next = { ...target, expiresAt: expiresAt.add({ hours: 1 }), ...change }
+          const value = JSON.stringify({ session: next, user: { id: next.userId } })
+          return Effect.promise(async () => store.secondaryStorage.set(token, value, 3720))
+        }
+        yield* redis.set(`session:id:${otherId}`, token, 120)
+        yield* update({ id: otherId })
+        yield* update({ userId: otherUserId })
+        yield* update({ token: randomUUID() })
+        yield* redis.del(index)
+        yield* update({})
+        assert.isNull(yield* redis.get(index))
+        yield* redis.set(index, 'another-token', 120)
+        yield* update({})
+        assert.strictEqual(yield* redis.get(index), 'another-token')
+        assert.strictEqual(yield* redis.get(key), original)
+        assert.isNull(
+          yield* Effect.promise(async () =>
+            store.secondaryStorage.get(`active-sessions-${otherUserId}`),
+          ),
+        )
+        assert.strictEqual(
+          yield* Effect.promise(async () =>
+            store.secondaryStorage.get(`active-sessions-${userId}`),
+          ),
+          JSON.stringify([{ token, expiresAt: expiresAt.epochMilliseconds }]),
+        )
+      }).pipe(Effect.scoped, Effect.provide(redisLayer)),
+    )
+  })
+}
 
 describe('SessionStoreService 安全边界、原子性与时钟一致性', () => {
   it.effect('secondaryStorage 绝不透传含冒号键名，隔离限流键并跳过 verification:* 镜像', () =>
@@ -79,23 +270,23 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
         const nowMs = yield* Clock.currentTimeMillis
         const expiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 5_000)
 
-        yield* Effect.promise(async () =>
-          sessionStore.secondaryStorage.set(
-            token,
-            JSON.stringify({
-              session: {
-                id: sessionId,
-                userId,
-                token,
-                expiresAt: expiresAt.toString(),
-                createdAt: Temporal.Instant.fromEpochMilliseconds(nowMs).toString(),
-                updatedAt: Temporal.Instant.fromEpochMilliseconds(nowMs).toString(),
-              },
-              user: { id: userId, name: '时钟用户', email: 'clock@verluma.dev' },
-            }),
-            5,
-          ),
-        )
+        const state = { context: Context.empty() }
+        const session = {
+          id: sessionId,
+          userId,
+          token,
+          expiresAt,
+          createdAt: Temporal.Instant.fromEpochMilliseconds(nowMs),
+        }
+        const payload = JSON.stringify({ session, user: { id: userId } })
+        const write = () =>
+          Effect.promise(async () =>
+            authRequestContext.run(state, () =>
+              sessionStore.secondaryStorage.set(token, payload, 5),
+            ),
+          )
+        sessionStore.markSessionCreation(state, session, 0)
+        yield* write()
 
         assert.isNotNull(
           yield* Effect.promise(async () => sessionStore.secondaryStorage.get(token)),
@@ -161,6 +352,10 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
       )
       const reloaded = yield* sessionStore.findSessionByToken(boundToken)
       assert.isTrue(reloaded?.session.deviceBound)
+      assert.strictEqual(
+        reloaded.session.expiresAt.epochMilliseconds,
+        renewedExpiry.epochMilliseconds,
+      )
     }).pipe(
       Effect.provide(
         (() => {
@@ -200,6 +395,9 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
         createdAt: Temporal.Instant.fromEpochMilliseconds(nowMs + 1),
       })
 
+      assert.isNull(
+        yield* Effect.promise(async () => sessionStore.secondaryStorage.get(sameMsToken)),
+      )
       assert.isNull(yield* sessionStore.findSessionByToken(sameMsToken))
       assert.isNotNull(yield* sessionStore.findSessionByToken(laterToken))
     }).pipe(
@@ -213,6 +411,48 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
         })(),
       ),
     ),
+  )
+
+  it.effect('2FA 叠加层只允许新会话创建一次，提交前已吊销的其他会话不能随用户刷新复活', () =>
+    Effect.gen(function* () {
+      const { store, session } = yield* sessionFixture
+      const overlay = new Map<string, SessionOverlayEntry>()
+      const state = enrollmentState(overlay)
+      const current = session()
+      const other = session()
+      const next = session()
+      yield* store.seedSession(current)
+      yield* store.seedSession(other)
+      const write = (s: typeof next) =>
+        store.secondaryStorage.set(
+          s.token,
+          JSON.stringify({
+            session: s,
+            user: { id: s.userId, twoFactorEnabled: true },
+          }),
+          120,
+        )
+      yield* Effect.promise(() =>
+        authRequestContext.run(state, async () => {
+          await write(other)
+          store.markSessionCreation(state, next, 0)
+          await write(next)
+          await store.secondaryStorage.delete(current.token)
+          await write(current)
+        }),
+      )
+      assert.isNull(yield* store.findSessionById(next.id))
+      yield* store.revokeSessionById(other.id)
+      yield* Effect.promise(() => store.flushOverlay(overlay))
+      assert.deepEqual(
+        (yield* store.listUserSessions(current.userId)).map((r) => r.session.id),
+        [next.id],
+      )
+      assert.strictEqual((yield* store.findSessionById(next.id))?.session.token, next.token)
+      yield* store.revokeSessionById(next.id)
+      yield* Effect.promise(() => store.flushOverlay(overlay))
+      assert.isNull(yield* store.findSessionByToken(next.token))
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('flushOverlay 两阶段先写后删：写新会话失败时不提前删除旧会话', () =>
@@ -266,6 +506,7 @@ describe('SessionStoreService 安全边界、原子性与时钟一致性', () =>
         ],
       ])
 
+      store.markSessionCreation(enrollmentState(overlay), { id: newId, userId, token: newToken }, 0)
       const exit = yield* Effect.exit(
         Effect.tryPromise({
           try: () => store.flushOverlay(overlay),
@@ -341,6 +582,36 @@ describe.skipIf(!redisUrl)('SessionStoreService 真实 Redis Lua 原子路径', 
             publicKey: '{"kty":"EC","x":"1"}',
             refreshSlot: 0,
           })
+          const renewed = expiresAt.add({ seconds: 120 })
+          yield* Effect.promise(async () =>
+            store.secondaryStorage.set(
+              tokA,
+              JSON.stringify({
+                session: {
+                  id: sessA,
+                  userId,
+                  token: tokA,
+                  deviceBound: false,
+                  expiresAt: renewed,
+                  createdAt: Temporal.Instant.fromEpochMilliseconds(nowMs),
+                },
+                user: { id: userId },
+              }),
+              240,
+            ),
+          )
+          const refreshed = yield* store.findSessionById(sessA)
+          assert.isTrue(refreshed?.session.deviceBound)
+          assert.strictEqual(
+            refreshed.session.expiresAt.epochMilliseconds,
+            renewed.epochMilliseconds,
+          )
+          const client = (yield* RedisService).rawClient!
+          assert.isAbove(yield* Effect.promise(() => client.ttl(`dbsc:session:${sessA}`)), 120)
+          assert.strictEqual(
+            yield* Effect.promise(() => client.zscore(`active-sessions:${userId}`, tokA)),
+            String(renewed.epochMilliseconds),
+          )
           assert.isTrue(yield* store.advanceDeviceRefreshSlot(sessA, 1))
           assert.isFalse(yield* store.advanceDeviceRefreshSlot(sessA, 1))
 

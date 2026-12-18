@@ -58,7 +58,13 @@ const DEPT_OTHER_ID = '0195b4e2-0000-7000-8000-000000000001'
 const ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000101'
 const DEPT_MANAGER_ROLE_ID = '0195b4e2-0000-7000-8000-000000000102'
 const TEST_DEPT_ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000198'
-const DEPT_ADMIN_PERMISSIONS = ['user:read', 'user:write', 'role:read', 'role:write'] as const
+const DEPT_ADMIN_PERMISSIONS = [
+  'user:read',
+  'user:write',
+  'role:read',
+  'role:write',
+  'department:write',
+] as const
 const HIGHER_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000298'
 const JUNIOR_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000299'
 const SUPER_SESSION_ID = '0195b4e2-0000-7000-8000-000000000901'
@@ -292,6 +298,39 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     }),
   )
 
+  it.effect('请求进入后撤销部门写权限，创建、更新和删除均拒绝且不改动部门', () =>
+    Effect.gen(function* () {
+      const exit = yield* runAsDeptTreeAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const snapshot = db.use((d) => d.select().from(departments).orderBy(departments.id))
+          const before = yield* snapshot
+          yield* db.use((d) =>
+            d.update(roles).set({ permissions: [] }).where(eq(roles.id, TEST_DEPT_ADMIN_ROLE_ID)),
+          )
+          const id = DEPT_ENGINEERING_ID
+          for (const operation of [
+            createDepartment({
+              parentId: id,
+              code: 'DENIED',
+              name: '子部门',
+              sortOrder: 0,
+              status: 'active',
+            }).pipe(Effect.asVoid),
+            updateDepartment({ id, name: '撤权后更新' }).pipe(Effect.asVoid),
+            removeDepartment(id).pipe(Effect.asVoid),
+          ]) {
+            const result = yield* Effect.exit(operation)
+            assert(Exit.isFailure(result))
+            assert.include(Cause.squash(result.cause), { code: 'FORBIDDEN', status: 403 })
+          }
+          assert.deepEqual(yield* snapshot, before)
+        }),
+      )
+      assert.isTrue(Exit.isSuccess(exit))
+    }),
+  )
+
   it.effect('混合数据范围仅允许在已授权的子树内创建子部门', () =>
     Effect.gen(function* () {
       const actor = {
@@ -299,7 +338,33 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         visibleDepartmentIds: [DEPT_ENGINEERING_ID, DEPT_OTHER_ID],
       }
       const input = { code: 'CHILD_SCOPE', name: '子部门', status: 'active' as const, sortOrder: 0 }
-      const denied = yield* runAs(actor, createDepartment({ ...input, parentId: DEPT_OTHER_ID }))
+      const denied = yield* runAs(
+        actor,
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.insert(roles).values({
+              id: CUSTOM_OUT_SCOPE_ROLE_ID,
+              code: 'custom_parent',
+              name: '仅可见上级部门',
+              dataScope: 'CUSTOM',
+            }),
+          )
+          yield* db.use((d) =>
+            d.insert(roleDepartments).values({
+              roleId: CUSTOM_OUT_SCOPE_ROLE_ID,
+              departmentId: DEPT_OTHER_ID,
+            }),
+          )
+          yield* db.use((d) =>
+            d.insert(userRoles).values({
+              roleId: CUSTOM_OUT_SCOPE_ROLE_ID,
+              userId: MEMBER_ID,
+            }),
+          )
+          return yield* createDepartment({ ...input, parentId: DEPT_OTHER_ID })
+        }),
+      )
       assert.equal(extractErrorCode(denied), 'DATA_SCOPE_DENIED')
       const allowed = yield* runAs(
         actor,

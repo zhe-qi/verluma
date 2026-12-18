@@ -1,4 +1,4 @@
-import { access, mkdir } from 'node:fs/promises'
+import { access, mkdir, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
@@ -149,8 +149,17 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
   const migrationsFolder = resolveWorkspacePath('libs/db/migrations')
 
   yield* Effect.tryPromise({
-    try: () =>
-      Promise.all([mkdir(pgliteDir, { recursive: true }), mkdir(storageDir, { recursive: true })]),
+    try: async () => {
+      await mkdir(dataDir, { recursive: true })
+      // 仅认领空目录，避免普通启动把已有业务目录自动授权给 --reset。
+      if ((await readdir(dataDir)).length === 0) {
+        await writeFile(join(dataDir, '.verluma-dev-lite'), '', { flag: 'wx' })
+      }
+      await Promise.all([
+        mkdir(pgliteDir, { recursive: true }),
+        mkdir(storageDir, { recursive: true }),
+      ])
+    },
     catch: (cause) =>
       new Error(
         `初始化 dev:lite 本地数据目录失败：${cause instanceof Error ? cause.message : String(cause)}`,

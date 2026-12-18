@@ -8,7 +8,11 @@ import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import { invalidateCachePrefix, NOTIFICATIONS_UNREAD_CACHE_PREFIX } from '#shared/cache'
 import { appError } from '#shared/errors'
-import { CurrentActor } from '#shared/request-context'
+import {
+  CurrentActor,
+  CurrentRequestContext,
+  type AuthenticatedUser,
+} from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import {
   buildOffsetPage,
@@ -126,12 +130,30 @@ export const getNoticeById = Effect.fn('notices.getById')(function* (id: string)
   return toNotice(row)
 })
 
+const withNoticeWriter = Effect.fnUntraced(function* <A, E, R>(
+  actorId: string,
+  write: (actor: AuthenticatedUser) => Effect.Effect<A, E, R>,
+) {
+  const db = yield* DbService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const actor = yield* lockApprovalBusinessActor(actorId, 'notice:write')
+      return yield* write(actor).pipe(
+        // 审批执行器保留系统审计身份，直接操作使用锁后主体。
+        Effect.updateService(CurrentRequestContext, (ctx) =>
+          ctx?.user?.id === actor.id ? { ...ctx, user: actor } : ctx,
+        ),
+      )
+    }),
+  )
+})
+
 export const createNotice = Effect.fn('notices.create')(function* (input: CreateNoticeInput) {
-  const user = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withNoticeWriter(requestActor.id, (user) =>
     Effect.gen(function* () {
       if (input.publishNow && (yield* requiresApproval('notice.publish'))) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
@@ -160,11 +182,10 @@ export const createNotice = Effect.fn('notices.create')(function* (input: Create
 })
 
 export const updateNotice = Effect.fn('notices.update')(function* (input: UpdateNoticeInput) {
-  const user = yield* CurrentActor
-  const db = yield* DbService
+  const requestActor = yield* CurrentActor
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withNoticeWriter(requestActor.id, (user) =>
     Effect.gen(function* () {
       const before = yield* findNoticeByIdRepo(input.id, true)
       if (!before) {
@@ -221,8 +242,8 @@ export const updateNotice = Effect.fn('notices.update')(function* (input: Update
 })
 
 export const publishNotice = Effect.fn('notices.publish')(function* (id: string) {
-  const user = yield* CurrentActor
-  return yield* publishNoticeForActor(id, user.id)
+  const requestActor = yield* CurrentActor
+  return yield* publishNoticeForActor(id, requestActor.id)
 })
 
 function noticeVersion(notice: NonNullable<Effect.Success<ReturnType<typeof findNoticeByIdRepo>>>) {
@@ -273,7 +294,6 @@ export const executeNoticeApproval = Effect.fn('notices.executeApproval')(functi
   instanceId: string
   applicantId: string
 }) {
-  yield* lockApprovalBusinessActor(input.applicantId, 'notice:write')
   yield* publishNoticeForActor(input.businessId, input.applicantId, input)
 })
 
@@ -285,7 +305,7 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
   const db = yield* DbService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withNoticeWriter(actorId, (user) =>
     Effect.gen(function* () {
       if (!approval && (yield* requiresApproval('notice.publish'))) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
@@ -312,7 +332,7 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
         draft.targetRoleIds,
       )
       yield* assertTargetsExist(draft.targetScope, targets)
-      const result = yield* publishNoticeAtomicRepo(id, actorId)
+      const result = yield* publishNoticeAtomicRepo(id, user.id)
       const dto = yield* match(result)
         .with({ status: 'published' }, ({ row }) => Effect.succeed(toNotice(row)))
         .with({ status: 'missing' }, () => appError('NOT_FOUND', { resource: '系统公告' }))
@@ -337,11 +357,11 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
 })
 
 export const revokeNotice = Effect.fn('notices.revoke')(function* (id: string) {
-  const user = yield* CurrentActor
+  const requestActor = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withNoticeWriter(requestActor.id, (user) =>
     Effect.gen(function* () {
       const result = yield* revokeNoticeAtomicRepo(id, user.id)
       const dto = yield* match(result)
@@ -367,11 +387,10 @@ export const revokeNotice = Effect.fn('notices.revoke')(function* (id: string) {
 })
 
 export const removeNotice = Effect.fn('notices.remove')(function* (id: string) {
-  const user = yield* CurrentActor
-  const db = yield* DbService
+  const requestActor = yield* CurrentActor
   const audit = yield* AuditService
 
-  return yield* db.withTransaction(
+  return yield* withNoticeWriter(requestActor.id, (user) =>
     Effect.gen(function* () {
       const before = yield* findNoticeByIdRepo(id, true)
       if (!before) {

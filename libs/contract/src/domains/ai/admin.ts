@@ -1,11 +1,19 @@
+import { z } from 'zod'
+
+import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
 
+import { ProposalLookupSchema } from '../proposals/schema.ts'
 import {
   AiConversationDetailSchema,
   AiConversationIdInputSchema,
   AiConversationSchema,
   AiModelsSchema,
+  AiRunSchema,
+  VerifyUserSelectionInputSchema,
+  VerifiedUserSelectionSchema,
+  ContinueAiRunInputSchema,
   GetAiConversationInputSchema,
   ListAiAuditConversationsInputSchema,
   ListAiAuditConversationsOutputSchema,
@@ -17,9 +25,57 @@ import {
   ListAiMessagesInputSchema,
   ListAiMessagesOutputSchema,
   RenameAiConversationInputSchema,
+  StartAiRunInputSchema,
 } from './schema.ts'
 
 export const contract = {
+  explainProposal: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/proposals/{id}/explain',
+        summary: '按本人已提交的操作回执获取一次核对建议',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(ProposalLookupSchema)
+    .output(z.strictObject({ hint: z.string() })),
+  verifyUserSelection: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/runs/{runId}/selection',
+        summary: '复核用户页实际筛选和完整选择',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(VerifyUserSelectionInputSchema)
+    .output(VerifiedUserSelectionSchema),
+  startRun: adminProcedure('ai:use')
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/runs',
+        summary: '从字典管理页发起独立助手任务',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(StartAiRunInputSchema)
+    .output(AiRunSchema),
+  continueRun: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/runs/{runId}/continue',
+        summary: '提交任务补充信息或页面回执',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(ContinueAiRunInputSchema)
+    .output(AiRunSchema),
   listModels: adminProcedure('ai:use')
     .meta(
       contractRoute({

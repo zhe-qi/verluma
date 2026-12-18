@@ -21,7 +21,8 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch } from '@/config/ai.gen'
+import { useAiListSearch, useDictRun } from '@/config/ai.gen'
+import { useExternalHandoff } from '@/config/external.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -52,6 +53,7 @@ import {
 } from '@verluma/contract'
 
 import { DictItemsTable } from './dict-items-table'
+import type { DictRunPage } from './dict-run-page'
 import { useDictItemRename } from './use-dict-item-rename'
 import { useDictTypeKeyboard } from './use-dict-type-keyboard'
 import { useDictWebMcp, type DictDraft } from './use-dict-webmcp'
@@ -229,6 +231,8 @@ export function DictsPage() {
       toast.success(editingDict ? m.dicts_type_updated() : m.dicts_type_created())
       if (editingDict) {
         flashRow(editingDict.id)
+      } else {
+        dictRun.finishDraft(saved.id)
       }
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
       invalidateDict(saved.code)
@@ -354,13 +358,25 @@ export function DictsPage() {
     columns,
     getRowId: (dict) => dict.id,
   })
+  const blocked =
+    dialogOpen || Boolean(deletingDict || activeDict || deletingItem) || saveDictMutation.isPending
+  const dictPage: DictRunPage = {
+    blocked,
+    onOpen: openDictItems,
+    onDraft: ({ code, name }) => {
+      if (!dictFormSchema.safeParse({ ...defaultDictFormValues, code, name }).success) {
+        return false
+      }
+      openCreateDialog({ code, name })
+      return dictForm.state.values.code === code && dictForm.state.values.name === name
+    },
+  }
+  useExternalHandoff(dictPage)
+  const dictRun = useDictRun(dictPage)
   const dictKeyboard = useDictTypeKeyboard({
     dicts: items,
     rowsReady: !listQuery.isPlaceholderData && !listQuery.isError,
-    blocked:
-      dialogOpen ||
-      Boolean(deletingDict || activeDict || deletingItem) ||
-      saveDictMutation.isPending,
+    blocked,
     onCreate: openCreateDialog,
     onOpenItems: openDictItems,
     onEdit: openEditDialog,
@@ -404,11 +420,14 @@ export function DictsPage() {
           </Can>
         }
         filters={
-          <TableSearchInput
-            value={keyword}
-            onChange={filterDicts}
-            placeholder={m.dicts_search_placeholder()}
-          />
+          <>
+            <TableSearchInput
+              value={keyword}
+              onChange={filterDicts}
+              placeholder={m.dicts_search_placeholder()}
+            />
+            {dictRun.control}
+          </>
         }
         {...getListQueryState(listQuery, items.length)}
         pagination={toPaginationState(
@@ -439,7 +458,10 @@ export function DictsPage() {
         title={editingDict ? m.dicts_edit_title() : m.dicts_create_title()}
         saveLabel={m.dicts_save()}
         className="sm:max-w-md"
-        onClose={() => setDialogOpen(false)}
+        onClose={() => {
+          dictRun.finishDraft()
+          setDialogOpen(false)
+        }}
         onCreateAnother={editingDict ? undefined : openCreateDialog}
       >
         <FormField

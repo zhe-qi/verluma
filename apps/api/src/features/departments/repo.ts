@@ -27,7 +27,14 @@ import {
   type ListDepartmentsInput,
   type UpdateDepartmentInput,
 } from '@verluma/contract'
-import { departments, roleDepartments, roles, userDepartments, users } from '@verluma/db/schema'
+import {
+  departments,
+  roleDepartments,
+  roles,
+  userDepartments,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 
 const LEADER_JOIN = and(eq(departments.leaderUserId, users.id), isNull(users.deletedAt))
 const childDepartment = alias(departments, 'child_department')
@@ -145,7 +152,7 @@ export const findDepartmentForShareRepo = Effect.fnUntraced(function* (id: strin
   return rows[0]?.department ?? null
 })
 
-/** 与用户管理按相同 ID 顺序加锁，避免持有部门锁后才等待审计的操作者外键。 */
+/** 先按 ID 锁操作者和候选人，再锁操作者全部未软删角色。KEY SHARE 无法阻止停用账号。 */
 export const lockDepartmentUsersRepo = Effect.fnUntraced(function* (
   actorId: string,
   leaderUserId: string | null | undefined,
@@ -158,7 +165,16 @@ export const lockDepartmentUsersRepo = Effect.fnUntraced(function* (
       .from(users)
       .where(inArray(users.id, hasLeader ? [actorId, leaderUserId] : [actorId]))
       .orderBy(asc(users.id))
-      .for(hasLeader ? 'share' : 'key share'),
+      .for('share'),
+  )
+  yield* db.use((d) =>
+    d
+      .select({ id: roles.id })
+      .from(userRoles)
+      .innerJoin(roles, eq(roles.id, userRoles.roleId))
+      .where(and(eq(userRoles.userId, actorId), isNull(roles.deletedAt)))
+      .orderBy(asc(roles.id))
+      .for('share', { of: roles }),
   )
   const leader = rows.find((row) => row.id === leaderUserId)
   return leader?.status === 'active' && leader.deletedAt === null ? leader.id : null

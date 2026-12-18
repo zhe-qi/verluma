@@ -29,8 +29,21 @@ import {
   type Permission,
 } from '@verluma/contract'
 
-import { getUserForAiProposal, listVisibleUserIdsForAiAudit } from './ai.service.ts'
+import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
+import {
+  diagnoseMenuAccess,
+  getUserForAiProposal,
+  lockUserStatusForAiApproval,
+  listVisibleUserIdsForAiAudit,
+} from './ai.service.ts'
 import { getUserById, listUsers, updateUser } from './service.ts'
+
+const menuTarget = z.object({ pathname: z.enum(['/system/users', '/system/roles']) })
+const menuEvidence = z.object({
+  decision: z.enum(['allowed', 'denied', 'unknown']),
+  reason: z.string(),
+  rowScope: z.string().optional(),
+})
 
 const semanticName = z.string().trim().min(1).max(100).optional()
 const statusActionLabel = '启用或停用单个用户'
@@ -46,10 +59,50 @@ export function createAiCapabilities(): AiCapabilityContribution {
         pathname: '/system/users',
         title: '用户管理',
         permission: 'user:read',
+        selectionPermission: 'user:write',
+        filterVisibleSelectionIds: listVisibleUserIdsForAiAudit,
         search: ['keyword', 'status'],
+        observedFilters: hasDepartmentScope ? ['departmentId'] : [],
       },
     ],
     readTools: [
+      defineReadTool({
+        name: 'diagnoseMenuAccess',
+        description:
+          '核对指定成员对用户管理或角色管理的当前访问权限。工具直接给出已核实的授权、数据范围和待核实项，调用后结束本轮。请直接调用，不预判原因，不推断或排除页面筛选。只读。',
+        shape: {
+          ...UserIdInputSchema.shape,
+          ...menuTarget.shape,
+        },
+        required: ['user:read', 'role:read'],
+        currentTurnOnly: true,
+        finalAnswer(result, args) {
+          const target = menuTarget.safeParse(args).data
+          const check = menuEvidence.safeParse(result).data
+          if (!target || !check) {
+            return '无法核实该菜单的访问权限，请联系管理员核对。'
+          }
+          const users = target.pathname === '/system/users'
+          const menu = users ? '用户管理' : '角色管理'
+          if (check.decision !== 'allowed') {
+            return menu + '：' + check.reason + '。'
+          }
+          const scope = users && check.rowScope ? '数据范围为“' + check.rowScope + '”。' : ''
+          const selfOnly = users && check.rowScope?.startsWith('仅本人')
+          return (
+            '当前授权允许访问' +
+            menu +
+            '。' +
+            scope +
+            (selfOnly ? '在此范围内，清空筛选后也看不到其他成员。' : '') +
+            (users
+              ? '尚未核实实际登录会话、菜单显示和页面筛选条件。'
+              : '尚未核实实际登录会话和菜单显示。')
+          )
+        },
+        modelFields: ['decision', 'reason', 'rowScope', 'unverified'],
+        execute: ({ id, pathname }) => diagnoseMenuAccess(id, pathname),
+      }),
       defineReadTool({
         name: 'getUserDetail',
         description: '按 ID 查询单个用户及已分配角色。仅在需要列表未提供的详情时使用。',
@@ -205,9 +258,10 @@ export function createAiCapabilities(): AiCapabilityContribution {
           .strictObject({ ...UserIdInputSchema.shape, status: RecordStatusSchema })
           .refine((input) => UpdateUserInputSchema.safeParse(input).success),
         proposalSpec,
+        lockApprovalUsers: lockUserStatusForAiApproval,
         buildProposal: (input, rawArgs, options) =>
           Effect.gen(function* () {
-            const user = yield* getUserForAiProposal(input.id, options.lock)
+            const user = yield* getUserForAiProposal(input.id)
             if (!user) {
               return yield* options.lock
                 ? aiTargetChangedError()

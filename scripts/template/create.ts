@@ -51,11 +51,14 @@ function sourceFiles() {
       ) ||
       file === 'docs/third-party-notices.md' ||
       file === 'apps/api/src/features/approvals/README.md' ||
+      /^apps\/api\/src\/features\/(?:[a-z][a-z0-9-]*\/){1,2}skills\/[a-z][a-z0-9-]*\/SKILL\.md$/.test(
+        file,
+      ) ||
       file === 'apps/admin/src/features/_approval-flow/README.md' ||
       adminLocaleFiles.has(file) ||
       file === adminComponentManifest ||
       /^apps\/admin\/src\/.+\.css$/.test(file) ||
-      /^apps\/admin\/e2e\/approvals-[\w-]+\.spec\.ts$/.test(file) ||
+      /^apps\/admin\/e2e\/(?:ai|approvals|external)-[\w-]+\.spec\.ts$/.test(file) ||
       /^apps\/admin\/e2e\/(?:user-email|detail-navigation|editor-dialog|list-navigation)\.spec\.ts$/.test(
         file,
       ) ||

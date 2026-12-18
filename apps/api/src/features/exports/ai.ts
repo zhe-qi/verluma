@@ -8,6 +8,8 @@ import { CreateExportJobInputSchema } from '@verluma/contract'
 import { EXPORT_JOB_READ_PERMISSION } from './logic.ts'
 import { createExportJob } from './service.ts'
 
+const exportJobType = CreateExportJobInputSchema.pick({ jobType: true })
+
 /** 创建导出任务创建卡的展示规则：字段中文标签同时充当展示白名单。 */
 const proposalSpec = {
   fieldLabels: {
@@ -34,8 +36,10 @@ export function createAiCapabilities(): AiCapabilityContribution {
         schema: z.strictObject(CreateExportJobInputSchema.shape),
         proposalSpec,
         readPermissions: (args) => {
-          const { jobType } = CreateExportJobInputSchema.pick({ jobType: true }).parse(args)
-          return ['export:read', EXPORT_JOB_READ_PERMISSION[jobType]]
+          const parsed = exportJobType.safeParse(args)
+          return parsed.success
+            ? ['export:read', EXPORT_JOB_READ_PERMISSION[parsed.data.jobType]]
+            : null
         },
         buildProposal: (_input, rawArgs, options) =>
           Effect.succeed(

@@ -36,7 +36,14 @@ const testRequirements = {
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
-  'libs/contract/src/contracts.test.ts': ['ai', 'approvals', 'departments', 'exports', 'ops'],
+  'libs/contract/src/contracts.test.ts': [
+    'external',
+    'ai',
+    'approvals',
+    'departments',
+    'exports',
+    'ops',
+  ],
   'libs/db/src/db.test.ts': ['departments', 'exports'],
 }
 
@@ -142,12 +149,42 @@ export function testModulesForPath(file) {
   return fixtures
 }
 
+// 两个独立入口共享同一份账本。导出消费者仍需校验已受理任务的数据集摘要。
+export function anyOfModules(file) {
+  if (
+    [
+      'apps/api/src/features/**/agent.ts',
+      'apps/api/src/features/proposals/**',
+      'apps/api/src/features/users/queries.ts',
+      'apps/api/src/shared/agent-query.ts',
+      'apps/admin/src/config/proposals.installed.ts',
+      'apps/admin/src/features/proposals/**',
+      'libs/contract/src/domains/proposals/**',
+      'libs/db/src/schema/proposals*.ts',
+    ].some((pattern) => matchesGlob(file, pattern))
+  ) {
+    return ['ai', 'external']
+  }
+  if (
+    ['apps/api/src/shared/controlled-export.ts', 'apps/api/src/shared/proposal-digest.ts'].includes(
+      file,
+    )
+  ) {
+    return ['ai', 'external', 'exports']
+  }
+  return []
+}
+
 /** 先装配核心，再追加选中模块的文件。输入只来自交付源文件白名单。 */
 export function selectTemplateFiles(sourceFiles, selected) {
   const files = []
   const filesByModule = new Map(modules.map(([id]) => [id, []]))
   for (const file of new Set(sourceFiles)) {
     if (regeneratedFiles.has(file) || file.startsWith('libs/db/migrations/')) {
+      continue
+    }
+    const consumers = anyOfModules(file)
+    if (consumers.length && !consumers.some((id) => selected.has(id))) {
       continue
     }
     const [owner, ...requires] = requiredModules(file)
@@ -208,12 +245,13 @@ function scenario(selected) {
 }
 
 const fullMatrix = [
+  scenario(new Set()),
+  scenario(selectedModules(new Set(['ai', 'external']))),
   ...optionalModules
     .filter((id) => id !== 'imports')
     .map((id) =>
       scenario(selectedModules(new Set(id === 'exports' ? ['exports', 'imports'] : [id]))),
     ),
-  scenario(new Set()),
 ]
 
 export function moduleScenario(required) {
@@ -274,6 +312,9 @@ export function planTemplateMatrix(changes) {
     ) {
       generated = true
       continue
+    }
+    if (anyOfModules(path).length) {
+      allScenarios = true
     }
     const owners = testModulesForPath(path)
     const manifest = /(?:\/module|\.module)\.ts$/.test(path)

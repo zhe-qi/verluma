@@ -301,7 +301,10 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
 
   it.effect('更换负责人、保留和清空负责人时，审计前值均与上次提交的版本一致', () =>
     Effect.gen(function* () {
-      const { actor, id, leaderId, logs, current } = yield* setupDepartment()
+      const { db, actor, id, leaderId, logs, current } = yield* setupDepartment()
+      yield* db.use((d) =>
+        d.update(users).set({ name: '锁后操作者' }).where(eq(users.id, actor.id)),
+      )
       const next = yield* whileWriterHoldsLock(
         updateDepartment({ id, name: 'v1', leaderUserId: leaderId }),
         updateDepartment({ id, name: 'v2' }),
@@ -324,7 +327,11 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
         audits.find((entry) => entry.afterSnapshot?.name === 'v' + version)
       for (let i = 1; i <= 6; i++) {
         const entry = atVersion(i)
-        assert.include(entry, { actorId: actor.id, action: 'department:update' })
+        assert.include(entry, {
+          actorId: actor.id,
+          actorName: '锁后操作者',
+          action: 'department:update',
+        })
         assert.equal(entry?.beforeSnapshot?.name, 'v' + (i - 1))
         if (i > 1) {
           assert.deepEqual(entry?.beforeSnapshot, atVersion(i - 1)?.afterSnapshot)
@@ -334,22 +341,31 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer())),
   )
 
-  it.effect('等待候选人调离或停用后拒绝设置负责人，部门和审计均不变', () =>
+  it.effect('等待候选人调离、停用或操作者角色范围收窄后拒绝设置负责人，部门和审计均不变', () =>
     Effect.gen(function* () {
-      const { actor, id, leaderId, logs, current } = yield* setupDepartment()
-      const assign = updateDepartment({ id, leaderUserId: leaderId })
-      const restricted = {
-        ...actor,
-        isSuperAdmin: false,
-        departmentId: id,
-        dataScope: 'DEPT_ONLY' as const,
-      }
-      const hidden = yield* Effect.flip(
-        updateDepartment({ id, leaderUserId: randomUUID() }).pipe(
-          Effect.provideService(CurrentActor, { ...restricted, departmentId: null }),
-        ),
+      const { db, id, leaderId, logs, current } = yield* setupDepartment()
+      const userId = randomUUID()
+      const roleId = randomUUID()
+      yield* Effect.acquireRelease(
+        insertTestUsers({ id: userId, username: userId, name: '部门管理员', departmentId: id }),
+        () => db.use((d) => d.delete(users).where(eq(users.id, userId))).pipe(Effect.orDie),
       )
-      assert.include(hidden, { status: 403, code: 'DATA_SCOPE_DENIED' })
+      yield* Effect.acquireRelease(
+        db.use((d) =>
+          d.insert(roles).values({
+            id: roleId,
+            code: roleId,
+            name: '部门管理',
+            dataScope: 'DEPT_ONLY',
+            permissions: ['department:write'],
+          }),
+        ),
+        () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
+      )
+      yield* db.use((d) => d.insert(userRoles).values({ userId, roleId }))
+      const restricted = yield* loadPrincipalFromDb(userId)
+      assert.isOk(restricted)
+      const assign = updateDepartment({ id, leaderUserId: leaderId })
       const moved = yield* whileWriterHoldsLock(
         updateUser({ id: leaderId, departmentId: null }),
         Effect.flip(assign.pipe(Effect.provideService(CurrentActor, restricted))),
@@ -360,6 +376,15 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
         Effect.flip(assign),
       )
       assert.include(disabled, { status: 404, code: 'NOT_FOUND' })
+      const hidden = yield* whileWriterHoldsLock(
+        db.use((d) => d.update(roles).set({ dataScope: 'SELF_ONLY' }).where(eq(roles.id, roleId))),
+        Effect.flip(
+          updateDepartment({ id, leaderUserId: randomUUID() }).pipe(
+            Effect.provideService(CurrentActor, restricted),
+          ),
+        ),
+      )
+      assert.include(hidden, { status: 403, code: 'DATA_SCOPE_DENIED' })
       assert.include((yield* current)[0], { name: 'v0', leaderUserId: null })
       assert.isEmpty(yield* logs)
     }).pipe(Effect.scoped, Effect.provide(testLayer())),

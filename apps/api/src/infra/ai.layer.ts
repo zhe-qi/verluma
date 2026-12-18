@@ -62,7 +62,21 @@ function makeStub(config: AiModelConfig, options?: StubOptions): ProviderModel {
       const chunks: ProviderChunk[] = [{ type: 'stream-start', warnings: [] }]
       const latest = call.prompt.at(-1)
       const command = /^\/tool ([A-Za-z]+)(?: ([^\n]+))?/.exec(text)
-      const toolName = command?.[1] ?? (/查.*用户/.test(text) ? 'queryUsers' : undefined)
+      const dictTask =
+        (call.tools?.length === 1 || /订单状态|record_status|order_status/.test(text)) &&
+        call.tools?.some((tool) => tool.type === 'function' && tool.name === 'inspectDictionary')
+      const selectionTask =
+        /选中.*研发中心.*停用/.test(text) &&
+        call.tools?.some((tool) => tool.type === 'function' && tool.name === 'selectDisabledUsers')
+      const toolName =
+        command?.[1] ??
+        (selectionTask
+          ? 'selectDisabledUsers'
+          : dictTask
+            ? 'inspectDictionary'
+            : /查.*用户/.test(text)
+              ? 'queryUsers'
+              : undefined)
       const invoke =
         latest?.role === 'user' &&
         call.tools?.some((tool) => tool.type === 'function' && tool.name === toolName)
@@ -78,7 +92,23 @@ function makeStub(config: AiModelConfig, options?: StubOptions): ProviderModel {
           type: 'tool-call',
           toolCallId: 'stub-read',
           toolName,
-          input: command?.[2] ?? '{}',
+          input:
+            command?.[2] ??
+            (selectionTask
+              ? JSON.stringify({ departmentName: '研发中心' })
+              : dictTask
+                ? JSON.stringify({
+                    code: text.includes('record_status')
+                      ? 'record_status'
+                      : /订单状态|order_status/.test(text)
+                        ? 'order_status'
+                        : null,
+                    name: text.includes('订单状态')
+                      ? '订单状态'
+                      : (/order status/i.exec(text)?.[0] ?? null),
+                    prefill: /填|草稿|fill|draft/i.test(text),
+                  })
+                : '{}'),
         })
       } else {
         chunks.push(

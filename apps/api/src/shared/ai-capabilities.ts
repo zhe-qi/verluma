@@ -8,19 +8,41 @@ import {
   type AiToolServices,
   type AiWriteToolCapability,
 } from '#shared/ai-capability-types'
-import { type AppError } from '#shared/errors'
+import { AI_SKILL_READ_TOOL, createAiSkillCatalog } from '#shared/ai-skills'
+import { authorizeAction } from '#shared/data-scope'
+import { appError, type AppError } from '#shared/errors'
 import { type Permission } from '@verluma/contract'
 
 export * from './ai-capability-types.ts'
+
+export const authorizeAiPageRead = Effect.fnUntraced(function* (
+  page: AiPageCapability,
+  field: 'filters' | 'selection',
+) {
+  const permissions = [page.permission]
+  if (field === 'selection') {
+    if (!page.selectionPermission) {
+      return yield* appError('FORBIDDEN', { action: page.permission })
+    }
+    if (page.selectionPermission !== page.permission) {
+      permissions.push(page.selectionPermission)
+    }
+  }
+  for (const permission of permissions) {
+    yield* authorizeAction(permission)
+  }
+  return permissions
+})
 
 export interface AiCapabilityRegistryShape {
   readonly listPages: () => readonly AiPageCapability[]
   readonly getPage: (pathname: string) => AiPageCapability | undefined
   readonly listReadTools: () => readonly AiReadToolCapability[]
   readonly getReadTool: (name: string) => AiReadToolCapability | undefined
+  readonly isCurrentSkill: ReturnType<typeof createAiSkillCatalog>['isCurrentSkill']
   readonly listWriteTools: () => readonly AiWriteToolCapability[]
   readonly getWriteTool: (name: string) => AiWriteToolCapability | undefined
-  readonly writeToolReadPermissions: (name: string, args?: unknown) => readonly Permission[]
+  readonly writeToolReadPermissions: (name: string, args?: unknown) => readonly Permission[] | null
   readonly verifyAuditLogAccess: (
     auditLogId: string,
   ) => Effect.Effect<void, AppError, AiToolServices>
@@ -54,6 +76,17 @@ export function createAiCapabilityRegistry(
     }
   }
 
+  if (readTools.has(AI_SKILL_READ_TOOL) || writeTools.has(AI_SKILL_READ_TOOL)) {
+    throw new Error(`AI 工具名称重复注册：${AI_SKILL_READ_TOOL}`)
+  }
+  const skills = createAiSkillCatalog(
+    contributions.flatMap((entry) => entry.skills ?? []),
+    readTools,
+  )
+  if (skills.tool) {
+    readTools.set(skills.tool.name, skills.tool)
+  }
+
   const sortedPages = Object.freeze(
     [...pages.values()].sort((a, b) => a.pathname.localeCompare(b.pathname)),
   )
@@ -70,11 +103,15 @@ export function createAiCapabilityRegistry(
     getPage: (pathname) => pages.get(pathname),
     listReadTools: () => sortedReadTools,
     getReadTool: (name) => readTools.get(name),
+    isCurrentSkill: skills.isCurrentSkill,
     listWriteTools: () => sortedWriteTools,
     getWriteTool: (name) => writeTools.get(name),
     writeToolReadPermissions(name, args) {
       const tool = writeTools.get(name)
-      return tool ? (tool.readPermissions?.(args) ?? [tool.readPermission]) : []
+      if (!tool) {
+        return null
+      }
+      return tool.readPermissions ? tool.readPermissions(args) : [tool.readPermission]
     },
     verifyAuditLogAccess: (auditLogId) => audit?.verifyAuditLogAccess?.(auditLogId) ?? Effect.void,
     resolveRetentionDays: () => retention?.resolveRetentionDays?.() ?? Effect.succeed(180),

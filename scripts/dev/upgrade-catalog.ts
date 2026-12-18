@@ -11,7 +11,7 @@ export const releaseDirectory = 'scripts/template/releases'
 export const generatedKinds = ['registry', 'routes', 'cedar', 'migration', 'dependencies'] as const
 
 type GeneratedKind = (typeof generatedKinds)[number]
-export type FileRule = { kind: 'source' | GeneratedKind; modules: string[] }
+export type FileRule = { kind: 'source' | GeneratedKind; modules: string[]; anyOf?: string[] }
 export type Change = { path: string; before: FileRule | null; after: FileRule | null }
 export type Verification = { label: string; script: string; args: string[] }
 export type Fix = {
@@ -114,7 +114,9 @@ function validRule(rule: unknown) {
     (object(rule) &&
       (rule.kind === 'source' || isGeneratedKind(rule.kind)) &&
       strings(rule.modules) &&
-      rule.modules.every(isId))
+      rule.modules.every(isId) &&
+      (rule.anyOf === undefined ||
+        (strings(rule.anyOf) && rule.anyOf.length > 0 && rule.anyOf.every(isId))))
   )
 }
 

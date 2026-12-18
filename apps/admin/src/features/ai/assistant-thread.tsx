@@ -36,6 +36,8 @@ import {
 } from './approval'
 import {
   getLiveToolCard,
+  getTurnDiagnosis,
+  withTurnDiagnosis,
   HistoryChatMessage,
   LiveChatMessage,
   ReadToolCard,
@@ -51,9 +53,13 @@ import {
 } from './chat-transport'
 import { getAiCommands } from './commands'
 import { ConversationHistory, useConversationList } from './conversation-history'
+import { captureDictRun } from './dict-run-bridge'
 import { DrawerSurface } from './drawer-surface'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
-import { readAiPageContext } from './page-context'
+import { captureAiPageContext, readAiPageContext } from './page-context'
+import { captureUserSelection } from './user-selection'
+
+const diagnosisPermissions = ['ai:use', 'user:read', 'role:read'] as const
 
 const continuationSchema = z.object({ message: z.string() })
 const continuationLabels: Record<string, () => string> = {
@@ -97,11 +103,20 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const submitting = useRef(false)
-  const lastRequest = useRef<{ id: string; text: string; pathname: string } | null>(null)
+  const selection = useRef<ReturnType<typeof captureUserSelection>>(undefined)
+  const dictRun = useRef<ReturnType<typeof captureDictRun>>(undefined)
+  const lastRequest = useRef<
+    ({ id: string; text: string } & Parameters<typeof readAiPageContext>[1]) | null
+  >(null)
   const decision = useRef<ApprovalCard | null>(null)
   const [submittingId, setSubmittingId] = useState<string | null>(null)
   const [receipts, setReceipts] = useState<ReadonlyMap<string, ExecutionReceipt>>(() => new Map())
   const [continuation, setContinuation] = useState<string | null>(null)
+  const [localTurn, setLocalTurn] = useState<{
+    owner: typeof user
+    conversationId?: string
+    diagnosis?: ReturnType<typeof getTurnDiagnosis>
+  } | null>(null)
   const [roundVisible, setRoundVisible] = useState(false)
   const [finishedAfter, setFinishedAfter] = useState<number | null>(null)
   const [wasOpen, setWasOpen] = useState(open)
@@ -115,6 +130,12 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   )
 
   const latest = useConversationList(open && historyId === undefined)
+  useEffect(() => {
+    if (!open) {
+      selection.current?.revoke()
+      dictRun.current?.revoke()
+    }
+  }, [open])
   const models = useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: open })
   const detail = useQuery({
     ...orpc.ai.getConversation.queryOptions({ input: { id: activeId ?? '' } }),
@@ -185,6 +206,16 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             setSession(parsed.data)
           }
         }
+      } else if (part.type === 'data-proposal' && 'transient' in part && part.transient === true) {
+        window.dispatchEvent(new CustomEvent('verluma:proposal', { detail: part.data }))
+      } else if (part.type === 'data-user-selection') {
+        if (lastRequest.current && 'transient' in part && part.transient === true) {
+          selection.current?.receive(part.data)
+        }
+      } else if (part.type === 'data-page-run') {
+        if (lastRequest.current && 'transient' in part && part.transient === true) {
+          dictRun.current?.receive(part.data)
+        }
       } else if (part.type === 'data-page-read') {
         const request = AiPageReadRequestSchema.safeParse(part.data).data
         const source = lastRequest.current
@@ -192,7 +223,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           void sendAiPageReadResponse({
             trigger: 'provide-page-context',
             requestId: request.requestId,
-            result: readAiPageContext(request, source.pathname),
+            result: readAiPageContext(request, source),
           })
         }
       } else if (part.type === 'data-execution') {
@@ -265,11 +296,15 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         void queryClient.invalidateQueries({ queryKey: orpc.ai.listModels.key() })
       }
     },
-    onFinish: () => {
+    onFinish: ({ message, isAbort, isDisconnect, isError }) => {
       const id = useAiAssistantStore.getState().activeConversationId
       if (!canStartThread(threadKey) || !id) {
         return
       }
+      const diagnosis = isAbort || isDisconnect || isError ? null : getTurnDiagnosis(message)
+      setLocalTurn((turn) =>
+        turn && diagnosis ? { ...turn, conversationId: id, diagnosis } : null,
+      )
       const messagesKey = orpc.ai.listMessages.key({ input: { id } })
       setFinishedAfter(
         queryClient.getQueryState(messageHistoryOptions(id).queryKey)?.dataUpdatedAt ?? 0,
@@ -314,6 +349,41 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   }
   const detailError = detail.isError && detail.fetchStatus === 'idle'
   const historyError = detailReady && history.isError && history.fetchStatus === 'idle'
+  // 历史接口不会返回诊断内容，无法凭隐藏占位区分正常回放和撤权。只在本轮展示期间复核。
+  const authority = useQuery({
+    // 每次诊断单独核权，不使用登录时或上一轮的允许、拒绝结果。
+    ...orpc.auth.me.queryOptions({
+      queryKey: [...orpc.auth.me.key(), 'diagnosis', localTurn?.diagnosis?.id],
+    }),
+    gcTime: 0,
+    enabled: open && Boolean(localTurn?.diagnosis),
+    staleTime: 0,
+    refetchInterval: 2_000,
+    networkMode: 'always',
+    retry: false,
+  })
+  // 复核请求挂起或后台计时器暂停时，不可无限延长上一份授权。
+  useEffect(() => {
+    if (!localTurn?.diagnosis) {
+      return
+    }
+    const timeout = window.setTimeout(() => setLocalTurn(null), 5_000)
+    return () => window.clearTimeout(timeout)
+  }, [localTurn, authority.dataUpdatedAt])
+  const lostAccess =
+    localTurn?.diagnosis &&
+    (authority.isError ||
+      (authority.isSuccess &&
+        (authority.data.user.id !== user?.id ||
+          authority.data.user.mustChangePassword ||
+          authority.data.twoFactorRequired ||
+          !evaluateUserPermission(authority.data, diagnosisPermissions, 'all'))))
+  if (
+    localTurn &&
+    (!open || localTurn.owner !== user || archived || detailError || historyError || lostAccess)
+  ) {
+    setLocalTurn(null)
+  }
   const replayReady =
     detailReady && history.isSuccess && !history.isRefetching && history.fetchStatus !== 'paused'
   const loadingHistory = historyId === undefined || (Boolean(activeId) && !replayReady)
@@ -340,6 +410,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   // 助手消息会先写入空占位。同一 ID 的活跃流覆盖落库占位，最终再交回服务端快照。
   const liveIds = new Set(liveMessages.map(({ id }) => id))
   const historyMessages = storedMessages.filter(({ id }) => !liveIds.has(id)).toReversed()
+  const diagnosis =
+    authority.isSuccess && localTurn?.conversationId === activeId ? localTurn.diagnosis : null
   const pendingApprovals = replayReady ? detail.data.pendingApprovals : []
   const shownApprovals = new Set(
     [
@@ -362,11 +434,16 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   )
 
   function startRound() {
+    selection.current?.revoke()
+    dictRun.current?.revoke()
+    selection.current = undefined
+    dictRun.current = undefined
     submitting.current = true
     chat.setMessages([])
     setReceipts(new Map())
     setContinuation(null)
     setFinishedAfter(null)
+    setLocalTurn(user ? { owner: user } : null)
     setRoundVisible(true)
   }
 
@@ -427,9 +504,23 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const commands = getAiCommands(user, pathname)
   const readCommands = commands.filter(({ mode }) => mode === 'submit')
   const suggestions = readCommands.map(({ label }) => label()).slice(0, 4)
-  const followUps = readCommands
-    .flatMap(({ followUp }) => (followUp ? [followUp()] : []))
-    .slice(0, 3)
+  const last = storedMessages.at(0)
+  const followUps =
+    last?.role === 'assistant' && last.content.visibility === 'visible'
+      ? readCommands
+          .flatMap(({ followUp }) =>
+            followUp &&
+            last.toolCards.some(
+              (card) =>
+                card.visibility === 'current' &&
+                card.executionStatus === 'succeeded' &&
+                followUp.tools.includes(card.toolName),
+            )
+              ? [followUp.text()]
+              : [],
+          )
+          .slice(0, 3)
+      : []
   const isEmpty = historyMessages.length === 0 && liveMessages.length === 0 && !loadingHistory
 
   function send(text: string) {
@@ -440,8 +531,14 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     const store = useAiAssistantStore.getState()
     const id = crypto.randomUUID()
     const route = AdminAiPathnameSchema.safeParse(pathname)
-    lastRequest.current = { id, text: value, pathname }
+    lastRequest.current = { id, text: value, ...captureAiPageContext(pathname) }
     startRound()
+    if (pathname === '/system/users' && model.supportsTools) {
+      selection.current = captureUserSelection(threadKey)
+    }
+    if (pathname === '/system/dicts' && model.supportsTools) {
+      dictRun.current = captureDictRun(threadKey)
+    }
     setDraft('')
     void chat
       .sendMessage(
@@ -452,6 +549,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             modelId: model.id,
             reasoningEffort: model.supportsReasoningEffort ? selectedEffort : undefined,
             routeContext: route.success ? { pathname: route.data } : undefined,
+            selectionView: selection.current?.view,
+            dictView: dictRun.current?.view,
             browserPageRead: model.supportsTools ? true : undefined,
           },
         },
@@ -481,6 +580,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       }
       return
     }
+    selection.current?.revoke()
+    dictRun.current?.revoke()
     setDraft(action.text)
     store.consumeLaunch()
     if (!disabled) {
@@ -606,7 +707,13 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         )}
         {historyMessages.map((message) => (
           <MessageScrollerItem key={message.id} messageId={message.id}>
-            <HistoryChatMessage message={message} openPage={openSource} approval={approval} />
+            <HistoryChatMessage
+              message={
+                diagnosis && message === last ? withTurnDiagnosis(message, diagnosis) : message
+              }
+              openPage={openSource}
+              approval={approval}
+            />
           </MessageScrollerItem>
         ))}
         {liveMessages.map((message) => (
@@ -653,7 +760,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             {m.ai_generating()}
           </p>
         )}
-        {!isEmpty && !busy && !disabled && chat.status === 'ready' && (
+        {followUps.length > 0 && !showRound && !disabled && chat.status === 'ready' && (
           <Suggestions items={followUps} onSelect={send} />
         )}
       </Conversation>
@@ -694,7 +801,11 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         <PromptInput
           inputRef={inputRef}
           draft={draft}
-          onDraftChange={setDraft}
+          onDraftChange={(value) => {
+            selection.current?.revoke()
+            dictRun.current?.revoke()
+            setDraft(value)
+          }}
           model={
             <>
               <ModelSelector
@@ -725,7 +836,11 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           disabled={Boolean(archived || conflict || !model || (loadingHistory && !busy))}
           busy={busy}
           onSend={() => send(draft)}
-          onStop={() => void chat.stop()}
+          onStop={() => {
+            selection.current?.revoke()
+            dictRun.current?.revoke()
+            void chat.stop()
+          }}
         />
       </div>
     </DrawerSurface>

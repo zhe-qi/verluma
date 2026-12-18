@@ -15,6 +15,7 @@ import { noticesComments } from './schema/notices.comments.ts'
 import { notificationsComments } from './schema/notifications.comments.ts'
 import { outboxComments } from './schema/outbox.comments.ts'
 import { paramsComments } from './schema/params.comments.ts'
+import { proposalsComments } from './schema/proposals.comments.ts'
 import { resourcesComments } from './schema/resources.comments.ts'
 import { rlsOptInComments } from './schema/rls-opt-in.comments.ts'
 import { rolesComments } from './schema/roles.comments.ts'
@@ -36,6 +37,7 @@ export const commentDescriptors = [
   ...notificationsComments,
   ...outboxComments,
   ...paramsComments,
+  ...proposalsComments,
   ...resourcesComments,
   ...rlsOptInComments,
   ...rolesComments,

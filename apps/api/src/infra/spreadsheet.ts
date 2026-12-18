@@ -1,9 +1,9 @@
 import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32, createInflateRaw } from 'node:zlib'
 
 import { CsvError, parse as parseCsvStream } from 'csv-parse'
 import { init, type Border, type Style } from 'excelize-wasm'
-import { Unzip, UnzipInflate } from 'fflate'
 import { SaxesParser } from 'saxes'
 import stringWidth from 'string-width'
 
@@ -314,9 +314,6 @@ function decodeUtf8(bytes: Uint8Array): string {
   return text
 }
 
-/** 流式 ZIP 解压每次推入的字节数，覆盖跨块条目并验证分块解压路径 */
-const ZIP_PUSH_CHUNK_BYTES = 1024
-
 const CELL_REFERENCE = /^([A-Za-z]+)([1-9]\d*)$/
 
 function invalidWorksheetXml(): never {
@@ -363,12 +360,13 @@ function worksheetBudget(
 
   function countPosition(name: string, ref: string | undefined) {
     if (name === 'row') {
-      if (ref !== undefined && !/^[1-9]\d*$/.test(ref)) {
+      // Excelize 可能将重复或倒序行的单元格合并到同一行，不能在这里重置列预算。
+      if (ref !== undefined && (!/^[1-9]\d*$/.test(ref) || Number(ref) <= row)) {
         invalidWorksheetXml()
       }
       physicalRows += 1
       physicalColumns = 0
-      row = Math.max(row + 1, Number(ref ?? 0))
+      row = ref === undefined ? row + 1 : Number(ref)
       column = 0
       maxRow = Math.max(maxRow, row, physicalRows)
     } else if (name === 'c') {
@@ -418,7 +416,11 @@ function worksheetBudget(
     let coordinate: string | undefined
     const attrs = relationship ? new Map<string, string>() : undefined
     for (const { local, uri, value } of Object.values(tag.attributes)) {
+      // Go 按属性本地名读取坐标，不能跳过同名的 xmlns:r 或 xmlns:ref。
       if (uri === 'http://www.w3.org/2000/xmlns/') {
+        if (!attrs && local === coordinateKey) {
+          invalidWorksheetXml()
+        }
         continue
       }
       if (attrs) {
@@ -453,8 +455,226 @@ function worksheetBudget(
   }
 }
 
+function invalidZip(): never {
+  throw appError('UNPROCESSABLE_ENTITY', { reason: 'Excel ZIP 目录或条目无效' })
+}
+
+interface XlsxEntry {
+  readonly part: string
+  readonly method: number
+  readonly crc: number
+  readonly size: number
+  readonly start: number
+  readonly bytes: Buffer
+  readonly end: number
+}
+
+/** 与 Go archive/zip 一样从末尾定位 EOCD，仅接受单卷、无前缀且目录紧邻结束记录的归档。 */
+function xlsxDirectory(zip: Buffer) {
+  const end = zip.lastIndexOf('PK\x05\x06', zip.length - 22)
+  if (
+    end < 0 ||
+    end + 22 + zip.readUInt16LE(end + 20) !== zip.length ||
+    zip.readUInt32LE(end + 4) !== 0
+  ) {
+    invalidZip()
+  }
+  let count = zip.readUInt16LE(end + 10)
+  let size = zip.readUInt32LE(end + 12)
+  let offset = zip.readUInt32LE(end + 16)
+  let directoryEnd = end
+  if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) {
+    const locator = end - 20
+    const record = locator - 56
+    if (
+      record < 0 ||
+      zip.readUInt32LE(locator) !== 0x07064b50 ||
+      zip.readUInt32LE(locator + 4) !== 0 ||
+      zip.readBigUInt64LE(locator + 8) !== BigInt(record) ||
+      zip.readUInt32LE(locator + 16) !== 1 ||
+      zip.readUInt32LE(record) !== 0x06064b50 ||
+      zip.readBigUInt64LE(record + 4) !== 44n ||
+      zip.readBigUInt64LE(record + 16) !== 0n ||
+      zip.readBigUInt64LE(record + 24) !== zip.readBigUInt64LE(record + 32)
+    ) {
+      invalidZip()
+    }
+    const field = (at: number, original: number, sentinel: number) => {
+      const value = Number(zip.readBigUInt64LE(record + at))
+      if (original !== sentinel && original !== value) {
+        invalidZip()
+      }
+      return value
+    }
+    count = field(32, count, 0xffff)
+    size = field(40, size, 0xffffffff)
+    offset = field(48, offset, 0xffffffff)
+    directoryEnd = record
+  }
+  const diskCount = zip.readUInt16LE(end + 8)
+  if (
+    (diskCount !== count && !(directoryEnd !== end && diskCount === 0xffff)) ||
+    !count ||
+    offset + size !== directoryEnd
+  ) {
+    invalidZip()
+  }
+  if (count > MAX_XLSX_ZIP_ENTRIES) {
+    throw appError('UNPROCESSABLE_ENTITY', {
+      reason: `Excel ZIP 条目数量超过上限 ${MAX_XLSX_ZIP_ENTRIES} 个`,
+    })
+  }
+  return { offset, count, directoryEnd }
+}
+
+/** ZIP64 扩展中只有对应 32 位字段为占位值时才读取，顺序为原始大小、压缩大小、本地头偏移。 */
+function zipFields(extra: Buffer, size: number, packed: number, offset = 0) {
+  const zip64 = size === 0xffffffff || packed === 0xffffffff
+  const needsExtra = zip64 || offset === 0xffffffff
+  let found = false
+  for (let at = 0; at < extra.length;) {
+    const id = extra.readUInt16LE(at)
+    const end = at + 4 + extra.readUInt16LE(at + 2)
+    if (end > extra.length) {
+      invalidZip()
+    }
+    if (id === 1) {
+      if (found || !needsExtra) {
+        invalidZip()
+      }
+      found = true
+      let cursor = at + 4
+      const read = (value: number) => {
+        if (value !== 0xffffffff) {
+          return value
+        }
+        const result = Number(extra.readBigUInt64LE(cursor))
+        cursor += 8
+        return result
+      }
+      size = read(size)
+      packed = read(packed)
+      offset = read(offset)
+      if (cursor !== end) {
+        invalidZip()
+      }
+    }
+    at = end
+  }
+  if (needsExtra && !found) {
+    invalidZip()
+  }
+  return { size, packed, offset, zip64 }
+}
+
+function xlsxEntries(zip: Buffer) {
+  const { offset, count, directoryEnd } = xlsxDirectory(zip)
+  const names = new Set<string>()
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const entries: XlsxEntry[] = []
+  let at = offset
+  for (let index = 0; index < count; index++) {
+    if (
+      at + 46 > directoryEnd ||
+      zip.readUInt32LE(at) !== 0x02014b50 ||
+      zip.readUInt16LE(at + 34) !== 0
+    ) {
+      invalidZip()
+    }
+    const flags = zip.readUInt16LE(at + 8)
+    const method = zip.readUInt16LE(at + 10)
+    const crc = zip.readUInt32LE(at + 16)
+    const nameEnd = at + 46 + zip.readUInt16LE(at + 28)
+    const extraEnd = nameEnd + zip.readUInt16LE(at + 30)
+    const next = extraEnd + zip.readUInt16LE(at + 32)
+    if (next > directoryEnd || (flags & ~0x080e) !== 0 || (method !== 0 && method !== 8)) {
+      invalidZip()
+    }
+    const name = zip.subarray(at + 46, nameEnd)
+    const part = posix.normalize(decoder.decode(name).replace(/^\/+/, ''))
+    const key = part.toLowerCase()
+    if (!name.length || name.includes(0) || name.includes('\\') || names.has(key)) {
+      invalidZip()
+    }
+    names.add(key)
+    const central = zipFields(
+      zip.subarray(nameEnd, extraEnd),
+      zip.readUInt32LE(at + 24),
+      zip.readUInt32LE(at + 20),
+      zip.readUInt32LE(at + 42),
+    )
+    const start = central.offset
+    if (
+      start + 30 > offset ||
+      zip.readUInt32LE(start) !== 0x04034b50 ||
+      zip.readUInt16LE(start + 6) !== flags ||
+      zip.readUInt16LE(start + 8) !== method ||
+      zip.readUInt16LE(start + 26) !== name.length ||
+      !zip.subarray(start + 30, start + 30 + name.length).equals(name)
+    ) {
+      invalidZip()
+    }
+    const localExtra = start + 30 + name.length
+    const data = localExtra + zip.readUInt16LE(start + 28)
+    let end = data + central.packed
+    if (end > offset || (method === 0 && central.size !== central.packed)) {
+      invalidZip()
+    }
+    const local = zipFields(
+      zip.subarray(localExtra, data),
+      zip.readUInt32LE(start + 22),
+      zip.readUInt32LE(start + 18),
+    )
+    // 流式写入可在本地头留零值，实际 CRC 和大小必须由紧随数据的描述符确认。
+    const descriptor = (flags & 8) !== 0
+    const matches = (value: number, expected: number) =>
+      value === expected || (descriptor && value === 0)
+    if (
+      !matches(zip.readUInt32LE(start + 14), crc) ||
+      !matches(local.size, central.size) ||
+      !matches(local.packed, central.packed)
+    ) {
+      invalidZip()
+    }
+    const bytes = zip.subarray(data, end)
+    if (descriptor) {
+      if (zip.readUInt32LE(end) === 0x08074b50) {
+        end += 4
+      }
+      const wide = central.zip64 || local.zip64
+      const readSize = (at: number) =>
+        wide ? Number(zip.readBigUInt64LE(at)) : zip.readUInt32LE(at)
+      if (
+        zip.readUInt32LE(end) !== crc ||
+        readSize(end + 4) !== central.packed ||
+        readSize(end + (wide ? 12 : 8)) !== central.size
+      ) {
+        invalidZip()
+      }
+      end += wide ? 20 : 12
+    }
+    entries.push({ part, method, crc, size: central.size, start, bytes, end })
+    at = next
+  }
+  if (at !== directoryEnd) {
+    invalidZip()
+  }
+  // 所有本地记录必须恰好覆盖中央目录之前的区间，排除隐藏条目、空洞与嵌套本地头。
+  entries.sort((a, b) => a.start - b.start)
+  if (
+    entries.some((entry, i) => entry.start !== (entries[i - 1]?.end ?? 0)) ||
+    entries.at(-1)?.end !== offset
+  ) {
+    throw appError('UNPROCESSABLE_ENTITY', { reason: 'Excel ZIP 条目区间重叠或不连续' })
+  }
+  return entries
+}
+
 /** 流式校验 ZIP 字节与工作表坐标预算，在 Excelize 分配稀疏表之前中断。 */
-function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLimits): void {
+async function assertXlsxBoundsBeforeExpand(
+  buffer: Buffer,
+  limits: SpreadsheetLimits,
+): Promise<void> {
   let totalUncompressed = 0
   let declaredSheets = 0
   let totalCells = 0
@@ -462,9 +682,6 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
   const maxWorkbookCells = limits.maxCells + limits.maxColumns
   const worksheetParts = new Set<string>()
   const worksheetTargets = new Set<string>()
-  const entryNames = new Set<string>()
-  const unzipper = new Unzip()
-  unzipper.register(UnzipInflate)
   const assertWorksheetCount = (count: number) => {
     if (count > MAX_XLSX_WORKSHEETS) {
       throw appError('UNPROCESSABLE_ENTITY', {
@@ -472,18 +689,8 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
       })
     }
   }
-  unzipper.onfile = (file) => {
-    if (entryNames.size >= MAX_XLSX_ZIP_ENTRIES) {
-      throw appError('UNPROCESSABLE_ENTITY', {
-        reason: `Excel ZIP 条目数量超过上限 ${MAX_XLSX_ZIP_ENTRIES} 个`,
-      })
-    }
-    const part = posix.normalize(file.name.replace(/^\/+/, ''))
+  const inspectEntry = async ({ part, method, crc, bytes, size }: XlsxEntry) => {
     const partKey = part.toLowerCase()
-    if (entryNames.has(partKey)) {
-      invalidWorksheetXml()
-    }
-    entryNames.add(partKey)
 
     const makeInspector = () =>
       worksheetBudget(
@@ -523,12 +730,14 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
     let inspect = /\.(xml|rels)$/i.test(part) ? makeInspector() : undefined
     let sniffXml = inspect === undefined
     let entryBytes = 0
-    file.ondata = (error, chunk, final) => {
-      if (error) {
-        throw error
-      }
+    let checksum = 0
+    const consume = (chunk: Uint8Array) => {
       entryBytes += chunk.byteLength
       totalUncompressed += chunk.byteLength
+      if (entryBytes > size) {
+        invalidZip()
+      }
+      checksum = crc32(chunk, checksum)
       let xmlChunk = chunk
       if (sniffXml) {
         const first = chunk.findIndex(
@@ -560,14 +769,29 @@ function assertXlsxBoundsBeforeExpand(buffer: Uint8Array, limits: SpreadsheetLim
           reason: `工作簿解压后总体积超过上限 ${MAX_TOTAL_UNCOMPRESSED_BYTES} 字节，疑似压缩炸弹`,
         })
       }
-      inspect?.(xmlChunk, final)
+      inspect?.(xmlChunk, false)
     }
-    file.start()
+    if (method === 0) {
+      for (let at = 0; at < bytes.length; at += 16384) {
+        consume(bytes.subarray(at, at + 16384))
+      }
+    } else {
+      const inflater = createInflateRaw({ rejectGarbageAfterEnd: true })
+      inflater.end(bytes)
+      for await (const chunk of inflater) {
+        consume(chunk)
+      }
+    }
+    if (entryBytes !== size || checksum !== crc) {
+      invalidZip()
+    }
+    inspect?.(new Uint8Array(), true)
   }
   try {
-    for (let offset = 0; offset < buffer.byteLength; offset += ZIP_PUSH_CHUNK_BYTES) {
-      const end = Math.min(offset + ZIP_PUSH_CHUNK_BYTES, buffer.byteLength)
-      unzipper.push(buffer.subarray(offset, end), end >= buffer.byteLength)
+    for (const entry of xlsxEntries(buffer)) {
+      // 逐个解压才能在达到工作簿累计上限时立即中止。
+      // eslint-disable-next-line no-await-in-loop
+      await inspectEntry(entry)
     }
     if ([...worksheetTargets].some((target) => !worksheetParts.has(target))) {
       throw appError('UNPROCESSABLE_ENTITY', { reason: 'Excel 工作表关系指向无法校验的部件' })
@@ -649,10 +873,11 @@ function assertSpreadsheetBounds(
 }
 
 async function parseXlsx(buffer: Uint8Array, limits: SpreadsheetLimits): Promise<SpreadsheetData> {
-  // 先用工作表 XML 的真实行列引用拒绝超大/超稀疏表，避免 `GetRows` 全量展开导致 OOM
-  assertXlsxBoundsBeforeExpand(buffer, limits)
+  // excelize-wasm 0.1.4 未暴露 Go 的 Rows/Next/Columns。对同一份私有快照先校验所有工作表，再允许 GetRows 展开。
+  const archive = Buffer.from(buffer)
+  await assertXlsxBoundsBeforeExpand(archive, limits)
   const excelize = await loadExcelize()
-  const file = excelize.OpenReader(buffer, {
+  const file = excelize.OpenReader(archive, {
     UnzipSizeLimit: MAX_TOTAL_UNCOMPRESSED_BYTES,
     UnzipXMLSizeLimit: MAX_UNCOMPRESSED_XML_BYTES,
   })

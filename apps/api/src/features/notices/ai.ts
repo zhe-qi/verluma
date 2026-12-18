@@ -68,7 +68,9 @@ export function createAiCapabilities(): AiCapabilityContribution {
         pathname: '/system/notices',
         title: '通知公告',
         permission: 'notice:read',
+        selectionPermission: 'notice:read',
         search: ['keyword'],
+        observedFilters: ['noticeType', 'status'],
       },
     ],
     writeTools: [

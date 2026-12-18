@@ -212,6 +212,7 @@ const loadDictsExportDataset = Effect.fnUntraced(function* (
   return {
     kind: 'dicts' as const,
     rows: rows.map((r) => ({
+      id: r.id,
       code: r.code,
       name: r.name,
       status: r.status,

@@ -19,6 +19,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
         title: 'Webhook 回调',
         permission: 'ops:read',
         search: ['keyword'],
+        observedFilters: ['provider', 'status'],
       },
     ],
     readTools: [

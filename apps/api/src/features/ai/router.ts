@@ -1,5 +1,7 @@
 import { implement } from '@orpc/server'
 
+import { verifyUserSelection } from '#features/ai-runs/ai.service'
+import { continueRun, startRun, explainProposal } from '#features/ai-runs/service'
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
@@ -19,6 +21,26 @@ import {
 const ai = implement(adminContract.ai).$context<AppRouterContext>().use(requireAuthMiddleware)
 
 export const adminRouter = ai.router({
+  explainProposal: ai.explainProposal.handler(
+    handlerGen(function* ({ input }) {
+      return yield* explainProposal(input.id)
+    }),
+  ),
+  verifyUserSelection: ai.verifyUserSelection.handler(
+    handlerGen(function* ({ input }) {
+      return yield* verifyUserSelection(input)
+    }),
+  ),
+  startRun: ai.startRun.handler(
+    handlerGen(function* ({ input }) {
+      return yield* startRun(input)
+    }),
+  ),
+  continueRun: ai.continueRun.handler(
+    handlerGen(function* ({ input }) {
+      return yield* continueRun(input)
+    }),
+  ),
   listModels: ai.listModels.handler(
     handlerGen(function* () {
       return yield* listModels()

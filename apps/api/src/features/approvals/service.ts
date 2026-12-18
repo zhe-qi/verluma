@@ -382,6 +382,8 @@ export const start = Effect.fn('approvals.start')(function* (
   if (!def.publishedVersion) {
     return yield* invalid('流程尚未发布')
   }
+  // 切换到其他定义不会锁住当前定义，起单须持有业务类型共享锁直到业务快照落库。
+  yield* repo.lockBusinessType(def.businessType, 'share')
   if ((yield* repo.activeDefinitionId(def.businessType)) !== def.id) {
     return yield* conflict('该流程当前未启用，请刷新流程列表')
   }

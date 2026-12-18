@@ -31,6 +31,7 @@ import {
 import {
   aiConversations,
   aiMessages,
+  aiRuns,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
   auditLogs,
@@ -688,20 +689,22 @@ export const completeApprovalRepo = Effect.fnUntraced(function* (
   return row
 })
 
-export const deleteExpiredAiConversationsBatchRepo = Effect.fnUntraced(function* (
+export const deleteExpiredAiBatchRepo = Effect.fnUntraced(function* (
+  kind: 'conversations' | 'runs',
   cutoff: Temporal.Instant,
   batchLimit: number,
 ) {
   const db = yield* DbService
+  const source = kind === 'runs' ? aiRuns : aiConversations
   const result = yield* db.use((d) => {
     const expired = d
-      .select({ id: aiConversations.id })
-      .from(aiConversations)
-      .where(lt(aiConversations.createdAt, cutoff))
-      .orderBy(asc(aiConversations.createdAt))
+      .select({ id: source.id })
+      .from(source)
+      .where(lt(source.createdAt, cutoff))
+      .orderBy(asc(source.createdAt), asc(source.id))
       .limit(batchLimit)
       .for('update', { skipLocked: true })
-    return d.delete(aiConversations).where(inArray(aiConversations.id, expired))
+    return d.delete(source).where(inArray(source.id, expired))
   })
   return result.rowCount
 })

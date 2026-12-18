@@ -1,6 +1,6 @@
 ---
 name: extend-ai-capability
-description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具、待审批写工具、页面导航与上下文读取时使用。
+description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具、运行时业务技能、待审批写工具、页面导航与上下文读取时使用。
 ---
 
 # 扩展 Verluma AI 助手能力
@@ -10,6 +10,15 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 - 查询和写入由所属业务切片贡献。参考[用户查询与更新](../../../apps/api/src/features/users/ai.ts)、[参数白名单与更新提案](../../../apps/api/src/features/params/ai.ts)或[公告创建提案](../../../apps/api/src/features/notices/ai.ts)。
 - 页面导航和上下文读取按页面实际需要接入。仅新增普通 CRUD 页面或接口时，使用 `admin-crud-page` 或 `new-vertical-slice`。
 - 定时清理等后台任务沿用 `tasks.ts` 的 `createTasks()` 与 Hatchet 验证流程。参考 [AI 保留期清理任务](../../../apps/api/src/features/ai/tasks.ts)。
+
+## 一份只读声明接入两个入口
+
+已具备领域查询和读权限时，在切片新增一个 `agent.ts`，导出 `agentQuery = defineAgentQuery({...})`。示例见[字典可用性](../../../apps/api/src/features/dict-health/agent.ts)和[共享查询构造器](../../../apps/api/src/shared/agent-query.ts)。每个文件贡献一个固定权限查询。只填稳定工具名、用途、契约输入 `shape`、读权限 `required`、出站白名单 `output` 和 `execute`。返回值是成功证据，行范围、软删、启停与汇总口径由领域查询负责。无需新增页面、菜单、路由或表。
+
+- 默认只供 Embedded 使用，沿用模型字段脱敏、权限和历史投影。仅在已审查的外部范围内显式设置 `external: true`。当前试点只接受 `dict:read`，其他权限须先独立设计委托、出站及审计范围。不要借用字典权限代理其他领域。
+- 外部工具每次按委托和当前账号权限取交集，输入禁止未知字段，结果先按 `output` 投影。外部宿主可以看到该投影的所有字段，勿依赖模型脱敏保护外部数据。普通共享查询不得产生写入、返回原始记录、生成交接令牌或接收调用者提供的主体。
+- 运行 `pnpm gen`，检查已安装的入口是否自动导入该声明。同一名称不要再写入 `ai.ts` 或 `external.ts`。前者保留页面、动态权限与专用模型能力，后者只处理额外交接等协议需求。运行 `pnpm test apps/api/src/features/dict-health/ai.test.ts`，另装 External 时再跑 `pnpm test apps/api/src/http/plugins/external.plugin.test.ts`。检查缺权、未显式发布、额外参数与出站字段，移除模块后检查目录消失。
+- 受控写入须另走[提案服务](../../../apps/api/src/features/proposals/service.ts)。切换时先停收，在途提案按编号查账，未决项不得自动转换为新请求。下方旧审批流程只适用于保留的聊天工具。
 
 ## 注册能力
 
@@ -21,6 +30,13 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 
 - 用 `defineReadTool` 声明 Zod 输入、业务读权限与工具执行，复用业务 Service 的权限和数据范围。输入选项对应不同权限时，参考现有工具同步裁剪模型可见选项并在执行时校验。
 - 模型所见字段用构造器的投影能力控制，卡片参数另按展示需要投影。查询按现有分页和筛选执行，只向模型提供完成任务所需的数据。可恢复的参数错误或歧义沿用已有结构化错误。疑似敏感字段按根 `AGENTS.md` 的人工闸门处理。
+- 依赖其他成员当前授权的诊断可以声明 `currentTurnOnly: true`。参考[菜单权限核对](../../../apps/api/src/features/users/ai.service.ts)，先查目标可见性，再按目标的有效主体求值。该轮不留存诊断正文和回答，历史回放需要重新查询。
+
+## 随领域提供业务技能
+
+在切片的 `skills/<name>/SKILL.md` 写审查过的业务说明，参考[字典维护](../../../apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md)。目录名与 `name` 相同，`description` 说明何时使用。元数据 `verluma-status` 取 `enabled` 或 `disabled`，`verluma-requires` 用空格分隔必需的固定读权限工具名。正文给出核对依据、歧义处理和停止条件。不要放密钥、个人信息或可执行脚本。
+
+运行 `pnpm gen`，核对生成的版本和工具名。模型先看到获授权的目录，再通过 `readBusinessSkill` 读取正文。缺任一必需工具或权限时该技能隐藏，禁用后重新生成并构建。技能不能授权工具。关闭技能后用相同权限重做查询，确认业务规则保持一致。
 
 ## 待审批写工具
 
@@ -32,10 +48,13 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 ## 接入管理台页面
 
 - 业务切片的 `pages` 登记路径、标题和读权限，执行 `pnpm gen` 同步导航映射，由 [`navigation.ts`](../../../apps/admin/src/features/ai/navigation.ts) 消费。新增快捷提示词时按需更新 [`commands.ts`](../../../apps/admin/src/features/ai/commands.ts)。
-- 需要让助手应用或读取列表筛选时复用 `useAiListSearch`，需要读取选中项时按业务权限接入 `useAiPageSelection`。参考[用户页](../../../apps/admin/src/features/system/users/index.tsx)。这些快照随当前路由更新，实际业务记录仍通过服务端权限和数据范围读取。
+- 列表页面在 `pages` 中用字面量声明路径、权限和允许导航设置的 `search` 字段，后者只支持 `keyword` 和 `status`。额外只读筛选项放入 `observedFilters`。在页面容器从 `@/config/ai.gen` 引入 `useAiListSearch`，传路径、应用筛选的回调、当前实际筛选。只传允许读取的字符串值或 `undefined`，不要传整个表单或地址栏。参考[角色页](../../../apps/admin/src/features/system/roles/index.tsx)。
+- 用发问时的请求分别验证筛选变化、切到别处再返回、关闭并重开同路径。旧请求均应读不到状态。再用新请求点名仍打开的标签，应能读取当前获准的字段。
+- 确有多选的页面声明 `selectionPermission`，按行限制访问的页面同时提供 `filterVisibleSelectionIds` 批量复核样本。参考[用户能力](../../../apps/api/src/features/users/ai.ts)和[用户页](../../../apps/admin/src/features/system/users/index.tsx)。将当前完整选择传给 `useAiPageSelection`，不要自行截断。总量来自浏览器，最多 20 个 ID 供当前轮观察，批量业务必须独立核定范围。未声明选择权限时不接受选中项。
+- 表单试点参考[字典页](../../../apps/admin/src/features/system/dicts/index.tsx)与[页面任务](../../../apps/admin/src/features/ai/use-dict-run.tsx)。页面只提供占用状态、打开详情和校验后预填的回调，用现有保存接口成功返回的 ID 报告结果。切页、关页、接管或撤权时撤销动作。服务端按编码和 ID 核实保存。当前任务只处理字典类型，其他表单需独立声明允许字段和结果核验逻辑。
 
 ## 验收
 
 - 执行 `pnpm gen:check` 与 `pnpm typecheck`。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
 - 查询核对无权调用、行级范围和模型出站字段。写操作核对审批前无业务写入、批准后记录业务审计、目标或权限变化时拒绝执行、重复批准只写一次。页面能力核对无权路由及切换标签后的上下文归属。
-- 需要对比提示词和工具调用效果时，按 [AI 评估与 OTel 链路](../../../docs/ai-workflow.md#ai-评估与-otel-链路)运行真模型评估。
+- 离线原型用 `pnpm test apps/api/src/features/ai/eval-pilot.test.ts`。字典页用 `pnpm --filter @verluma/admin test:e2e e2e/ai-dict-run.spec.ts`。真模型评估会产生出站请求和费用，按已获授权的模型、样本及预算执行，见 [AI 评估与 OTel 链路](../../../docs/ai-workflow.md#ai-评估与-otel-链路)。

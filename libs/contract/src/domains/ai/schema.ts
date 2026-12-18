@@ -18,6 +18,79 @@ import {
 } from '#enums'
 import { PermissionSchema } from '#permissions'
 
+import { CreateDictTypeInputSchema } from '../dicts/schema.ts'
+
+const { code, name } = CreateDictTypeInputSchema.shape
+const runView = {
+  tabId: UuidSchema,
+  viewVersion: z.int().min(1).max(2_147_483_647),
+}
+export const AiRunViewSchema = z.strictObject(runView)
+const runCursor = {
+  ...runView,
+  runId: UuidSchema,
+  version: z.int().positive(),
+  callId: UuidSchema,
+}
+
+export const VerifyUserSelectionInputSchema = z.strictObject({
+  ...runCursor,
+  departmentId: UuidSchema,
+  status: z.literal('disabled'),
+  ids: z.array(UuidSchema).max(100),
+})
+export const AiUserSelectionSchema = VerifyUserSelectionInputSchema.extend({
+  expiresAt: IsoDateTimeSchema,
+})
+export const VerifiedUserSelectionSchema = z.strictObject({ count: z.int().min(0).max(100) })
+
+export const StartAiRunInputSchema = z.strictObject({
+  ...runView,
+  intent: z.string().trim().min(1).max(500),
+})
+export type StartAiRunInput = z.infer<typeof StartAiRunInputSchema>
+
+export const ContinueAiRunInputSchema = z.strictObject({
+  ...runCursor,
+  receipt: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('resume') }),
+    z.strictObject({ type: z.literal('clarified'), code, name }),
+    z.strictObject({ type: z.literal('opened'), id: UuidSchema }),
+    z.strictObject({ type: z.literal('drafted') }),
+    z.strictObject({ type: z.literal('saved'), id: UuidSchema }),
+    z.strictObject({ type: z.literal('blocked') }),
+    z.strictObject({ type: z.literal('cancelled') }),
+  ]),
+})
+export type ContinueAiRunInput = z.infer<typeof ContinueAiRunInputSchema>
+
+/** 页面只能回报动作结果。是否命中、是否已保存由服务端核实。 */
+export const AiRunSchema = z.strictObject({
+  ...runCursor,
+  expiresAt: IsoDateTimeSchema,
+  action: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('clarify'), code: code.optional(), name: name.optional() }),
+    z.strictObject({ type: z.literal('open'), id: UuidSchema, code }),
+    z.strictObject({ type: z.literal('draft'), code, name }),
+    z.strictObject({ type: z.literal('awaitSave'), code }),
+    z.strictObject({
+      type: z.literal('done'),
+      result: z.enum([
+        'opened',
+        'verified',
+        'exhausted',
+        'found',
+        'notFound',
+        'unverified',
+        'blocked',
+        'cancelled',
+      ]),
+      code: code.optional(),
+    }),
+  ]),
+})
+export type AiRun = z.infer<typeof AiRunSchema>
+
 const ModelIdSchema = z.string().trim().min(1).max(128)
 export const AiReasoningEffortSchema = z.enum(['off', 'low', 'high', 'max'])
 export type AiReasoningEffort = z.infer<typeof AiReasoningEffortSchema>
@@ -55,6 +128,8 @@ export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
       text: z.string().trim().min(1).max(8000),
     }),
     routeContext: AiRouteContextSchema.optional(),
+    selectionView: AiRunViewSchema.optional(),
+    dictView: AiRunViewSchema.optional(),
     browserPageRead: z.literal(true).optional(),
   }),
   z.object({
@@ -401,21 +476,37 @@ export const ListAiAuditToolExecutionsOutputSchema = createOffsetPageSchema(
 )
 
 export const AI_PAGE_READ_TOOL = 'readPageContext'
+export const AI_PAGE_SELECTION_LIMIT = 20
 export const AiPageReadTargetSchema = z.strictObject({
   pathname: AiNavigationSchema.shape.pathname.optional().describe('省略时读取当前页面'),
-  field: z.enum(['filters', 'selection']).describe('只读取筛选条件或选中项'),
+  field: z
+    .enum(['filters', 'selection'])
+    .describe('只读取筛选条件或选中项。选中项截断时，返回的 ID 仅代表部分选择。'),
 })
 
 export const AiPageReadRequestSchema = AiPageReadTargetSchema.extend({ requestId: UuidSchema })
 export const AiPageReadResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('unavailable') }),
-  z.strictObject({
-    status: z.literal('available'),
-    pathname: AiNavigationSchema.shape.pathname,
-    title: z.string().max(128),
-    activeFilters: z.record(z.string().max(64), z.string().max(500)).optional(),
-    selectedIds: z.array(UuidSchema).max(20).optional(),
-  }),
+  z
+    .strictObject({
+      status: z.literal('available'),
+      pathname: AiNavigationSchema.shape.pathname,
+      title: z.string().max(128),
+      activeFilters: z.record(z.string().max(64), z.string().max(500)).optional(),
+      selectedIds: z.array(UuidSchema).max(AI_PAGE_SELECTION_LIMIT).optional(),
+      selectedCount: z.int().nonnegative().optional(),
+    })
+    .refine(({ selectedIds, selectedCount, activeFilters }) => {
+      if (!selectedIds) {
+        return selectedCount === undefined
+      }
+      return (
+        activeFilters === undefined &&
+        new Set(selectedIds.map((id) => id.toLowerCase())).size === selectedIds.length &&
+        (selectedCount === undefined ||
+          selectedIds.length === Math.min(selectedCount, AI_PAGE_SELECTION_LIMIT))
+      )
+    }, '选中项与总量不一致'),
 ])
 export const AiPageReadResponseSchema = z.strictObject({
   trigger: z.literal('provide-page-context'),

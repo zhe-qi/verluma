@@ -31,6 +31,32 @@ import {
   aiToolRiskTierEnum,
 } from './enums.ts'
 
+/** 页面任务独立留存，不创建占位会话，也不随会话删除。 */
+export const aiRuns = pgTable(
+  'ai_runs',
+  {
+    id: baseColumns.id,
+    actorId: uuid('actor_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    departmentId: uuid('department_id'),
+    tabId: uuid('tab_id').notNull(),
+    viewVersion: integer('view_version').notNull(),
+    version: integer('version').notNull().default(1),
+    callId: uuid('call_id').notNull(),
+    lastReceiptHash: text('last_receipt_hash'),
+    state: jsonb('state').notNull(),
+    traceId: text('trace_id').notNull(),
+    createdAt: baseColumns.createdAt,
+    expiresAt: pgInstant('expires_at').notNull(),
+  },
+  (table) => [
+    check('ai_runs_version_positive', sql`${table.version} > 0 AND ${table.viewVersion} > 0`),
+    index('ai_runs_actor_created_idx').on(table.actorId, table.createdAt.desc()),
+    index('ai_runs_created_idx').on(table.createdAt, table.id),
+  ],
+)
+
 export const aiConversations = pgTable(
   'ai_conversations',
   {

@@ -445,6 +445,25 @@
       "statementTarget": [
         "table",
         "public",
+        "ai_runs"
+      ],
+      "writes": [
+        "s|tbl|public.ai_runs",
+        "n|tbl|public.ai_runs",
+        "e|tbl|public.ai_runs",
+        "n|rel|public.ai_runs",
+        "n|type|public.ai_runs",
+        "n|rel|public.ai_runs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "ai_tool_execution_audit_logs"
       ],
       "writes": [
@@ -1098,6 +1117,26 @@
       "statementTarget": [
         "table",
         "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|tbl|public.proposals",
+        "n|tbl|public.proposals",
+        "e|tbl|public.proposals",
+        "n|rel|public.proposals",
+        "n|type|public.proposals",
+        "n|rel|public.proposals_pkey",
+        "n|rel|public.proposals_retry_key_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "resources"
       ],
       "writes": [
@@ -1313,6 +1352,48 @@
         "n|sch|public",
         "n|col|public.ai_messages.department_id",
         "n|col|public.ai_messages.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ai_runs",
+        "ai_runs_actor_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.ai_runs_actor_created_idx",
+        "n|idx|public.ai_runs_actor_created_idx",
+        "e|idx|public.ai_runs_actor_created_idx",
+        "n|rel|public.ai_runs_actor_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ai_runs",
+        "n|sch|public",
+        "n|col|public.ai_runs.actor_id",
+        "n|col|public.ai_runs.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ai_runs",
+        "ai_runs_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.ai_runs_created_idx",
+        "n|idx|public.ai_runs_created_idx",
+        "e|idx|public.ai_runs_created_idx",
+        "n|rel|public.ai_runs_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ai_runs",
+        "n|sch|public",
+        "n|col|public.ai_runs.created_at",
+        "n|col|public.ai_runs.id"
       ]
     },
     {
@@ -3023,6 +3104,68 @@
       "statementTarget": [
         "index",
         "public",
+        "proposals",
+        "proposals_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_actor_idx",
+        "n|idx|public.proposals_actor_idx",
+        "e|idx|public.proposals_actor_idx",
+        "n|rel|public.proposals_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.actor_id",
+        "n|col|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_reviewer_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_reviewer_idx",
+        "n|idx|public.proposals_reviewer_idx",
+        "e|idx|public.proposals_reviewer_idx",
+        "n|rel|public.proposals_reviewer_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.reviewer_id",
+        "n|col|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_decider_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_decider_idx",
+        "n|idx|public.proposals_decider_idx",
+        "e|idx|public.proposals_decider_idx",
+        "n|rel|public.proposals_decider_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.decided_by"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "resources",
         "resources_object_key_uq"
       ],
@@ -3328,6 +3471,29 @@
         "n|col|public.ai_messages.conversation_id",
         "n|col|public.ai_conversations.id",
         "e|uniqueness|public.ai_conversations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ai_runs"
+      ],
+      "writes": [
+        "s|fk|public.ai_runs.ai_runs_actor_id_user_id_fkey",
+        "n|fk|public.ai_runs.ai_runs_actor_id_user_id_fkey",
+        "e|fk|public.ai_runs.ai_runs_actor_id_user_id_fkey",
+        "n|con|public.ai_runs.ai_runs_actor_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.ai_runs",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.ai_runs.actor_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
       ]
     },
     {
@@ -4330,6 +4496,75 @@
       "statementTarget": [
         "table",
         "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_actor_id_user_id_fkey",
+        "n|fk|public.proposals.proposals_actor_id_user_id_fkey",
+        "e|fk|public.proposals.proposals_actor_id_user_id_fkey",
+        "n|con|public.proposals.proposals_actor_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.proposals.actor_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_reviewer_id_user_id_fkey",
+        "n|fk|public.proposals.proposals_reviewer_id_user_id_fkey",
+        "e|fk|public.proposals.proposals_reviewer_id_user_id_fkey",
+        "n|con|public.proposals.proposals_reviewer_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.proposals.reviewer_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_decided_by_user_id_fkey",
+        "n|fk|public.proposals.proposals_decided_by_user_id_fkey",
+        "e|fk|public.proposals.proposals_decided_by_user_id_fkey",
+        "n|con|public.proposals.proposals_decided_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.proposals.decided_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "resources"
       ],
       "writes": [
@@ -4377,6 +4612,12 @@
     {
       "schema": "public",
       "name": "ai_messages",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "ai_runs",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -4575,6 +4816,12 @@
     {
       "schema": "public",
       "name": "params",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "proposals",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -5241,6 +5488,162 @@
       "notNull": true,
       "dimensions": 0,
       "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "actor_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "tab_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "view_version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "call_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "last_receipt_hash",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "state",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "trace_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "expires_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -9381,6 +9784,292 @@
     },
     {
       "schema": "public",
+      "table": "proposals",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "actor_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "source",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "client",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "call_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "delegation",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "retry_key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "change",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "diff",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "digest",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "revision",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "state",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'pending'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "reviewer_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "submitted_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "decided_by",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "decided_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "result",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "audit_ids",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "expires_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
       "table": "resources",
       "name": "id",
       "type": "uuid",
@@ -10270,6 +10959,60 @@
           "value": "created_at",
           "isExpression": false,
           "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "ai_runs_actor_created_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "actor_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "ai_runs_created_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": true,
           "nullsFirst": false,
           "opclass": null
         }
@@ -12246,6 +12989,80 @@
     },
     {
       "schema": "public",
+      "table": "proposals",
+      "name": "proposals_actor_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "actor_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "proposals_reviewer_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "reviewer_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "proposals_decider_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "decided_by",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "resources",
       "name": "resources_object_key_uq",
       "nameExplicit": true,
@@ -12578,6 +13395,23 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "ai_runs_actor_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "actor_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
       "entityType": "fks"
     },
     {
@@ -13319,6 +14153,57 @@
     },
     {
       "schema": "public",
+      "table": "proposals",
+      "name": "proposals_actor_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "actor_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "proposals_reviewer_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "reviewer_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
+      "name": "proposals_decided_by_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "decided_by"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "resources",
       "name": "resources_owner_id_user_id_fkey",
       "nameExplicit": false,
@@ -13437,6 +14322,16 @@
       "schema": "public",
       "table": "ai_messages",
       "name": "ai_messages_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "ai_runs_pkey",
       "columns": [
         "id"
       ],
@@ -13705,6 +14600,16 @@
     },
     {
       "schema": "public",
+      "table": "proposals",
+      "name": "proposals_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "resources",
       "name": "resources_pkey",
       "columns": [
@@ -13849,6 +14754,17 @@
     },
     {
       "schema": "public",
+      "table": "proposals",
+      "name": "proposals_retry_key_key",
+      "nameExplicit": false,
+      "columns": [
+        "retry_key"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "ai_conversations",
       "name": "ai_conversations_message_count_non_negative",
       "value": "\"message_count\" >= 0",
@@ -13894,6 +14810,13 @@
       "table": "ai_messages",
       "name": "ai_messages_latency_ms_non_negative",
       "value": "\"latency_ms\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "ai_runs",
+      "name": "ai_runs_version_positive",
+      "value": "\"version\" > 0 AND \"view_version\" > 0",
       "entityType": "checks"
     },
     {

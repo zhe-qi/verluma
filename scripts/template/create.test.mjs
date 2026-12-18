@@ -7,6 +7,7 @@ import process from 'node:process'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { fixFiles } from '../dev/upgrade-patch.ts'
 import { describeTemplateFile, isProjectFile } from './delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 
@@ -60,12 +61,39 @@ it.each([
   expect(selectTemplateFiles(candidates, new Set(selected))).toEqual([...core, ...expected])
 })
 
+it('仅 External 保留管理端发布、技能和交接，内置助手不携带外部授权入口', () => {
+  const assets = [
+    'apps/api/src/features/external/skills/dict-handoff/SKILL.md',
+    'apps/api/src/features/dicts/external.ts',
+    'apps/api/src/infra/external-keycloak.ts',
+    'apps/admin/src/config/external.installed.ts',
+    'apps/admin/e2e/external-handoff.spec.ts',
+  ]
+  expect(selectTemplateFiles(assets, new Set(['ai']))).toEqual([])
+  expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['external']))).toEqual(assets)
+})
+
+it('独立任务、评测和业务技能随内置助手装配', () => {
+  const assets = [
+    'apps/api/src/features/ai-runs/service.ts',
+    'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
+    'apps/api/src/features/users/ai.test.ts',
+    'apps/api/src/testing/ai-pilot/run.ts',
+    'apps/admin/e2e/ai-dict-run.spec.ts',
+  ]
+  expect(selectTemplateFiles(assets, new Set())).toEqual([])
+  expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['ai']))).toEqual(assets)
+})
+
 it('模板维护档案整体留在上游，交付和修复清单使用同一规则', () => {
   const history = ['README.md', 'evidence/files.tsv', 'evidence/plan.json', 'evidence/log.txt'].map(
     (name) => 'docs/audits/review/' + name,
   )
   const guide = 'docs/ai-workflow.md'
-  for (const modules of [[], ['ai', 'approvals', 'departments', 'exports', 'imports', 'ops']]) {
+  for (const modules of [
+    [],
+    ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops'],
+  ]) {
     expect(
       selectTemplateFiles(
         [...history, 'apps/api/dev/experiments/pg-batch.ts', guide].filter(isProjectFile),
@@ -248,8 +276,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
   expect(lock.modules).toEqual(
     preset === 'full'
-      ? ['ai', 'approvals', 'departments', 'exports', 'imports', 'ops']
-      : ['ai', 'approvals', 'departments', 'ops'],
+      ? ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops']
+      : ['ai', 'approvals', 'departments', 'external', 'ops'],
   )
   expect(lock.baselineTree).toBe(
     execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {
@@ -271,6 +299,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   expect(existsSync(join(cwd, '.env.example'))).toBe(true)
   for (const asset of [
     'apps/admin/public/images/login-glass.webp',
+    'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
     'docs/third-party-notices.md',
     '.github/workflows/ci.yml',
     '.vite-hooks/pre-commit',
@@ -371,4 +400,22 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   }
   const expectedModules = slim ? [...retained.modules, 'templateProbe'] : retained.modules
   expect(inspect(cwd).modules.toSorted()).toEqual(expectedModules.toSorted())
+})
+
+it('共享查询、提案账本及管理台入口只随至少一个消费者交付', () => {
+  const files = [
+    'apps/api/src/features/dict-health/agent.ts',
+    'apps/api/src/shared/agent-query.ts',
+    'apps/api/src/features/proposals/service.ts',
+    'apps/admin/src/features/proposals/review.tsx',
+    'libs/contract/src/domains/proposals/admin.ts',
+    'libs/db/src/schema/proposals.ts',
+  ]
+  const changes = files.map((path) => ({ path, before: null, after: describeTemplateFile(path) }))
+  for (const ids of [[], ['exports', 'imports'], ['ai'], ['external'], ['external', 'ai']]) {
+    const selected = selectTemplateFiles(files, new Set(ids))
+    const patch = fixFiles({ commits: [{ files: changes }] }, new Set(ids))
+    expect([...patch.paths]).toEqual(selected)
+    expect(selected).toEqual(ids.includes('ai') || ids.includes('external') ? files : [])
+  }
 })

@@ -42,6 +42,12 @@ pnpm dev:all
 
 初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm run doctor`。
 
+### 开发终端
+
+交互终端运行 `pnpm dev`，API 就绪后自动启动工作区内带 `dev` 脚本的 `apps/*` 客户端。用 ← → 切换应用，↑ ↓ 选日志，Enter 查看详情，Esc 跟随新日志，`e` 筛选异常，`q` 停止本次启动的服务。最近 500 条日志保留在工作台，历史宽事件用 `pnpm logs` 查询。
+
+单独启动可用 `pnpm dev:api`、`pnpm dev:admin` 或 `pnpm dev <应用目录名>`。设置 `VERLUMA_DEV_PLAIN=1` 使用普通输出。非交互环境的 `pnpm dev` 仅启动 API，全部启动用 `pnpm dev:all`。
+
 <!-- template:start -->
 
 ### 从模板创建项目

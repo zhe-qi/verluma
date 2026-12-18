@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { type Dirent } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, matchesGlob, resolve } from 'node:path'
@@ -26,7 +26,11 @@ export const registrySourcePaths = {
   features: 'apps/api/src/features',
 } as const
 
+const externalOutput = 'apps/api/src/composition/external.gen.ts'
 const moduleBindings = [
+  { module: 'proposals', path: 'apps/admin/src/config/proposals' },
+  { module: 'external', path: 'apps/admin/src/config/external' },
+  { module: 'external', path: 'libs/contract/src/extensions/external-audit' },
   { module: 'ai', path: 'apps/admin/src/config/ai' },
   { module: 'approvals', path: 'apps/admin/src/config/approvals' },
   { module: 'departments', path: 'apps/admin/src/config/departments' },
@@ -46,6 +50,7 @@ export const registryOutputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
+  externalOutput,
   ...moduleBindings.map(({ path }) => `${path}.gen.ts`),
 ] as const
 
@@ -95,6 +100,8 @@ const featureFiles = [
   'service.ts',
   'router.ts',
   'tasks.ts',
+  'external.ts',
+  'agent.ts',
   'ai.ts',
   'ai.repo.ts',
   'ai.logic.ts',
@@ -115,6 +122,15 @@ interface Slice {
   readonly relPath: string
   readonly key: string
   readonly files: ReadonlySet<string>
+  readonly skills?: readonly BusinessSkill[]
+}
+
+interface BusinessSkill {
+  readonly name: string
+  readonly description: string
+  readonly requiredTools: readonly string[]
+  readonly body: string
+  readonly version: string
 }
 
 interface RegistryFile {
@@ -260,6 +276,64 @@ function validateSegment(path: string, name: string, violations: string[]) {
   }
 }
 
+/** 仅接受仓库审查的单文件说明和固定的单行 YAML 字段，禁止跟随链接或打包脚本。 */
+async function readBusinessSkills(rootDir: string, path: string, violations: string[]) {
+  const dirs = (await readDirectory(rootDir, path, violations)) ?? []
+  if (!dirs.length) {
+    violations.push(`${path}：至少需要一个技能目录。`)
+  }
+  const skills = await Promise.all(
+    dirs.map(async (dir): Promise<BusinessSkill | undefined> => {
+      const folder = `${path}/${dir.name}`
+      if (
+        !dir.isDirectory() ||
+        dir.name.length > 64 ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(dir.name)
+      ) {
+        violations.push(`${folder}：业务技能目录只允许小写字母、数字和单个连接符，最长 64 个字符。`)
+        return
+      }
+      const files = await readDirectory(rootDir, folder, violations)
+      if (files?.length !== 1 || files[0]?.name !== 'SKILL.md' || !files[0].isFile()) {
+        violations.push(`${folder}：业务技能只允许一个常规文件 SKILL.md。`)
+        return
+      }
+      const file = `${folder}/SKILL.md`
+      const source = normalizeEol(await readFile(join(rootDir, file), 'utf8'))
+      const [start, name, summary, metadata, state, tools, end, ...lines] = source.split('\n')
+      const description = summary?.match(/^description: (.+)$/)?.[1]?.trim()
+      const status = state?.match(/^  verluma-status: (enabled|disabled)$/)?.[1]
+      const requiredTools = tools
+        ?.match(/^  verluma-requires: ([a-zA-Z][\w-]*(?: [a-zA-Z][\w-]*)*)$/)?.[1]
+        ?.split(' ')
+      const body = lines.join('\n').trim()
+      if (
+        start !== '---' ||
+        name !== `name: ${dir.name}` ||
+        !description ||
+        description.length > 1024 ||
+        metadata !== 'metadata:' ||
+        !status ||
+        !requiredTools ||
+        end !== '---' ||
+        !body ||
+        body.length > 4096
+      ) {
+        violations.push(
+          `${file}：依次声明与目录同名的 name、单行 description 和 metadata 下的 verluma-status、verluma-requires，正文限 1 至 4096 字符。`,
+        )
+        return
+      }
+      if (status === 'disabled') {
+        return
+      }
+      const version = createHash('sha256').update(source).digest('hex')
+      return { name: dir.name, description, requiredTools, body, version }
+    }),
+  )
+  return skills.filter((skill) => skill !== undefined).sort((a, b) => compareAscii(a.name, b.name))
+}
+
 async function scanSlices(
   rootDir: string,
   kind: 'domains' | 'features',
@@ -300,8 +374,14 @@ async function scanSlices(
       violations.push(`${path}：不允许空目录。`)
       return []
     }
-    const dirs = entries.filter((entry) => entry.isDirectory())
     const files = entries.filter((entry) => !entry.isDirectory())
+    const hasSkills =
+      !isDomain &&
+      (relPath === 'external' || files.some((entry) => entry.name === 'ai.ts' && entry.isFile())) &&
+      entries.some((entry) => entry.name === 'skills' && entry.isDirectory())
+    const dirs = entries.filter(
+      (entry) => entry.isDirectory() && !(hasSkills && entry.name === 'skills'),
+    )
     validateFiles(path, files)
     if (dirs.length > 0) {
       if (files.length > 0) {
@@ -330,7 +410,10 @@ async function scanSlices(
         violations.push(`${path}：至少需要一个作用域文件（${scopeFiles.join('、')}）。`)
       }
     }
-    return [{ relPath, key: routeKey(name), files: fileNames }]
+    const skills = hasSkills
+      ? await readBusinessSkills(rootDir, `${path}/skills`, violations)
+      : undefined
+    return [{ relPath, key: routeKey(name), files: fileNames, skills }]
   }
 
   const entries = await readDirectory(rootDir, sourcePath, violations)
@@ -539,6 +622,15 @@ function generateTasks(features: readonly Slice[]): string {
   )
 }
 
+function agentQueries(features: readonly Slice[]) {
+  return features
+    .filter((f) => f.files.has('agent.ts'))
+    .map(({ relPath }, i) => ({
+      path: `#features/${relPath}/agent`,
+      alias: `agentQuery${i}`,
+    }))
+}
+
 function generateAiCapabilities(features: readonly Slice[]): string {
   const capabilities = features.filter((feature) => feature.files.has('ai.ts'))
   const allocate = createAliasAllocator(new Set(['createFeatureAiCapabilities']))
@@ -547,15 +639,38 @@ function generateAiCapabilities(features: readonly Slice[]): string {
     alias: allocate(`create_${key}_aiCapabilities`),
   }))
   const calls = entries.map(({ alias }) => `${alias}()`)
+  const queries = agentQueries(features)
+  if (queries.length) {
+    calls.push(
+      `{ skills: [], readTools: [${queries.map(({ alias }) => `defineReadTool(${alias})`).join(', ')}] }`,
+    )
+  }
+  const skills = capabilities.flatMap((feature) => feature.skills ?? [])
+  const names = new Set<string>()
+  for (const skill of skills) {
+    if (names.has(skill.name)) {
+      throw new RegistryValidationError([`业务技能重复注册：${skill.name}`])
+    }
+    names.add(skill.name)
+  }
+  if (skills.length) {
+    calls.push(`{ skills: ${JSON.stringify(skills)} }`)
+  }
   const inlineReturn = `  return [${calls.join(', ')}] as const`
   const returnLine =
     inlineReturn.length <= 100
       ? inlineReturn
       : `  return ${genArrayFromRaw(calls, '  ').replace(/(\n *\])$/, ',$1')} as const`
   return renderFile(
-    entries.map(({ alias, relPath }) =>
-      renderImport(`#features/${relPath}/ai`, [{ name: 'createAiCapabilities', as: alias }]),
-    ),
+    [
+      ...(queries.length
+        ? [renderImport('#shared/ai-capability-types', [{ name: 'defineReadTool' }])]
+        : []),
+      ...queries.map(({ path, alias }) => renderImport(path, [{ name: 'agentQuery', as: alias }])),
+      ...entries.map(({ alias, relPath }) =>
+        renderImport(`#features/${relPath}/ai`, [{ name: 'createAiCapabilities', as: alias }]),
+      ),
+    ],
     ['export function createFeatureAiCapabilities() {', returnLine, '}'],
   )
 }
@@ -563,6 +678,7 @@ function generateAiCapabilities(features: readonly Slice[]): string {
 interface ParsedAiPage {
   readonly pathname: string
   readonly permission: string
+  readonly selectionPermission?: string
   readonly search: readonly ('keyword' | 'status')[]
 }
 
@@ -627,6 +743,11 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
         `${path}：pages 条目的 pathname 和 permission 须为字符串字面量。`,
       ])
     }
+    const selection = props.get('selectionPermission')
+    const selectionNode = selection && ts.skipOuterExpressions(selection)
+    if (selectionNode && !ts.isStringLiteral(selectionNode)) {
+      throw new RegistryValidationError([`${path}：pages.selectionPermission 须为字符串字面量。`])
+    }
     const searchExpr = props.get('search')
     const searchNode = searchExpr && ts.skipOuterExpressions(searchExpr)
     const search: ('keyword' | 'status')[] = []
@@ -647,6 +768,7 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
     return {
       pathname: pathnameNode.text,
       permission: permissionNode.text,
+      selectionPermission: selectionNode?.text,
       search,
     }
   })
@@ -679,6 +801,9 @@ function generateAiNavigation(
     p.pathname,
     JSON.stringify(p.permission),
   ])
+  const selectionEntries = pages.flatMap<[string, string]>((page) =>
+    page.selectionPermission ? [[page.pathname, JSON.stringify(page.selectionPermission)]] : [],
+  )
   const keywordPaths = pages
     .filter((p) => p.search.includes('keyword'))
     .map((p) => JSON.stringify(p.pathname))
@@ -688,6 +813,7 @@ function generateAiNavigation(
   return renderFile([
     `export const AI_PAGE_PATHNAMES = ${genArrayFromRaw(pathnames)} as const`,
     `export const AI_PAGE_PERMISSIONS = ${genObjectFromRawEntries(permissionEntries)} as const`,
+    `export const AI_PAGE_SELECTION_PERMISSIONS: Readonly<Partial<Record<(typeof AI_PAGE_PATHNAMES)[number], string>>> = ${genObjectFromRawEntries(selectionEntries)}`,
     `export const AI_KEYWORD_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(keywordPaths)})`,
     `export const AI_STATUS_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(statusPaths)})`,
   ])
@@ -1324,10 +1450,37 @@ async function runSyncRegistries(options: {
   const activePaths = new Set(activeFeatures.map((f) => f.relPath))
   const activeDomains = domains.filter((d) => activePaths.has(d.relPath))
   const aiEnabled = activeFeatures.some((f) => f.relPath === 'ai')
+  const external = activeFeatures.find((f) => f.relPath === 'external')
+  const queries = agentQueries(activeFeatures)
+  const contributions = activeFeatures.filter((f) => f.files.has('external.ts'))
   const registries: RegistryFile[] = [
     { path: registryOutputPaths[0], content: generateDomains(scopes, activeDomains, domains) },
     { path: registryOutputPaths[1], content: generateRouters(scopes, activeDomains) },
     { path: registryOutputPaths[2], content: generateTasks(activeFeatures) },
+    ...(external
+      ? [
+          {
+            path: externalOutput,
+            content: renderFile(
+              [
+                ...queries.map(({ path, alias }) =>
+                  renderImport(path, [{ name: 'agentQuery', as: alias }]),
+                ),
+                ...contributions.map(({ relPath }, i) =>
+                  renderImport(`#features/${relPath}/external`, [
+                    { name: 'registerExternal', as: `register${i}` },
+                  ]),
+                ),
+              ],
+              [
+                `export const externalQueries = [${queries.map(({ alias }) => alias).join(', ')}] as const`,
+                `export const externalRegistrars = [${contributions.map((_, i) => `register${i}`).join(', ')}] as const`,
+                `export const externalSkills = ${JSON.stringify(external.skills ?? [])} as const`,
+              ],
+            ),
+          },
+        ]
+      : []),
     ...(aiEnabled
       ? [
           { path: registryOutputPaths[3], content: generateAiCapabilities(activeFeatures) },
@@ -1350,14 +1503,14 @@ async function runSyncRegistries(options: {
     ...moduleBindings.map(({ module, path }) => ({
       path: `${path}.gen.ts`,
       content: renderFile([
-        `export * from './${path.split('/').at(-1)}.${modules.ids.has(module) ? 'installed' : 'absent'}.ts'`,
+        `export * from './${path.split('/').at(-1)}.${(module === 'proposals' ? activePaths.has(module) : modules.ids.has(module)) ? 'installed' : 'absent'}.ts'`,
       ]),
     })),
     ...templateOutputs,
   ]
   const generated = await Promise.all(
     registries.map(async (entry, index) => {
-      if (index < 3 || entry.path === registryOutputPaths[3] || entry.path.endsWith('.sql')) {
+      if (index < 3 || entry.path.endsWith('.sql')) {
         return entry
       }
       const output = await format(
@@ -1372,7 +1525,10 @@ async function runSyncRegistries(options: {
     }),
   )
   const files = generated.map(({ path }) => path)
-  const retired = aiEnabled ? [] : [registryOutputPaths[3], aiNavigationOutput]
+  const retired = [
+    ...(aiEnabled ? [] : [registryOutputPaths[3], aiNavigationOutput]),
+    ...(external ? [] : [externalOutput]),
+  ]
   const oldFiles = await Promise.all(retired.map((path) => readText(join(rootDir, path))))
   const obsolete = retired.filter((_, i) => oldFiles[i]?.startsWith(header))
   const current = await Promise.all(files.map((path) => readText(join(rootDir, path))))

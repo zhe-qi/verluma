@@ -1,5 +1,5 @@
 import type { ListRouteShellConfig } from '@/components/shells/route-shell-manifest'
-import { orpc } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { Download, FileSpreadsheet, RefreshCw, Upload } from 'lucide-react'
 
@@ -143,3 +143,8 @@ export {
 } from '@/features/system/exports/user-transfer-dialogs'
 export { subscribeJobEvents } from '@/features/system/exports/sse'
 export const exportListKeys = () => [orpc.exports.list.key()]
+
+export async function downloadExport(id: string) {
+  const result = await orpcClient.exports.presignDownload({ id })
+  window.open(result.downloadUrl, '_blank', 'noopener,noreferrer')
+}

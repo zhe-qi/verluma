@@ -83,7 +83,8 @@ export function createAiCapabilities(): AiCapabilityContribution {
       }),
       defineReadTool({
         name: 'queryOrgMetrics',
-        description: '按指标统计当前权限范围内的组织数据。range 仅用于按动作统计审计事件。',
+        description:
+          '只统计当前操作者权限范围内的组织数据，不应用页面筛选，不能用于判断成员权限。range 仅用于按动作统计审计事件。',
         shape: { metric: AiOrgMetricSchema, range: metricRange },
         required: ({ metric }) => AI_ORG_METRICS[metric].requiredPermissions,
         inputSchema(allowed, baseSchema) {

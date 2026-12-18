@@ -1,12 +1,14 @@
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { useAuthStore } from '@/stores/auth-store'
+import { useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
+import { useTabsStore } from '@/stores/tabs-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AiChatRequestSchema } from '@verluma/contract'
+import { AiChatRequestSchema, AiPageReadResultSchema } from '@verluma/contract'
 
 import { AiChatError, createAiChatTransport, resolveAiModel } from './chat-transport'
 import { getAiCommands } from './commands'
 import { resolveAiNavigation } from './navigation'
+import { captureAiPageContext, observeAiPageTabs, readAiPageContext } from './page-context'
 
 const conversationId = '0195b4e2-0000-7000-8000-000000000001'
 const messageId = '0195b4e2-0000-7000-8000-000000000002'
@@ -214,4 +216,87 @@ it('按标签保存页面状态，清理单个标签时保留其他标签', () =
   expect(useAiAssistantStore.getState().pageSnapshots).toEqual({
     '/system/notices': { selectedIds: [conversationId] },
   })
+})
+
+it('读取选择时核对发问页、标签刷新、当前权限和原选择', ({ onTestFinished }) => {
+  const initialTabs = useTabsStore.getState()
+  const { auth } = useAuthStore.getState()
+  const stop = observeAiPageTabs()
+  onTestFinished(() => {
+    stop()
+    useTabsStore.setState(initialTabs)
+    useAuthStore.setState({ auth })
+  })
+  const user: AdminAuthProfile = {
+    id: 'viewer',
+    username: null,
+    name: '列表测试',
+    avatarUrl: null,
+    departmentName: null,
+    dataScope: 'ALL',
+    roles: [],
+    permissions: ['ai:use', 'user:read', 'user:write'],
+    isSuperAdmin: false,
+    mustChangePassword: false,
+    twoFactorEnabled: false,
+  }
+  useAuthStore.setState({ auth: { ...auth, user } })
+  const pathname = '/system/users'
+  initialTabs.openTab({
+    key: pathname,
+    href: pathname,
+    title: '用户管理',
+    routeId: '/_authenticated/system/users',
+  })
+  const store = useAiAssistantStore.getState()
+  store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
+  store.updatePageSnapshot(pathname, { activeFilters: { keyword: '原条件' } })
+  let source = captureAiPageContext(pathname)
+  const read = () => readAiPageContext({ field: 'selection' }, source)
+  const filters = () => readAiPageContext({ field: 'filters' }, source)
+  const unavailable = { status: 'unavailable' }
+  expect(read()).toMatchObject({ status: 'available', selectedIds: [messageId], selectedCount: 1 })
+  store.updatePageSnapshot(pathname, { activeFilters: { keyword: '原条件' } })
+  expect(filters()).toMatchObject({ activeFilters: { keyword: '原条件' } })
+  useTabsStore.setState({ activeKey: '/' })
+  expect(read()).toEqual(unavailable)
+  expect(filters()).toEqual(unavailable)
+  useTabsStore.setState({ activeKey: pathname })
+  expect(read()).toEqual(unavailable)
+  expect(filters()).toEqual(unavailable)
+  source = captureAiPageContext(pathname)
+  expect(read()).toMatchObject({ status: 'available' })
+  store.updatePageSnapshot(pathname, { activeFilters: { keyword: '新条件' } })
+  expect(filters()).toEqual(unavailable)
+  useAuthStore.setState({
+    auth: { ...auth, user: { ...user, permissions: ['ai:use', 'user:read'] } },
+  })
+  expect(read()).toEqual(unavailable)
+  useAuthStore.setState({ auth: { ...auth, user } })
+  store.updatePageSnapshot(pathname, { selectedIds: [conversationId], selectedCount: 1 })
+  expect(read()).toEqual(unavailable)
+  initialTabs.refreshTab(pathname)
+  expect(useAiAssistantStore.getState().pageSnapshots[pathname]).toBeUndefined()
+  store.updatePageSnapshot(pathname, { activeFilters: { keyword: '原条件' } })
+  expect(filters()).toEqual(unavailable)
+  store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
+  expect(read()).toEqual(unavailable)
+})
+
+it.each([
+  { selectedIds: [messageId, messageId.toUpperCase()], selectedCount: 2 },
+  { selectedIds: [messageId], selectedCount: 80 },
+  { selectedIds: [messageId], selectedCount: 0 },
+  { selectedIds: [messageId], selectedCount: 1, activeFilters: { status: 'active' } },
+  { selectedIds: [messageId], selectedCount: 1, truncated: true },
+  { selectedCount: 1 },
+])('拒绝重复、错配或伪造截断标识的选择 %j', (selection) => {
+  expect(
+    AiPageReadResultSchema.safeParse({
+      status: 'available',
+      pathname: '/system/users',
+      title: '用户管理',
+      ...selection,
+    }).success,
+  ).toBe(false)
 })

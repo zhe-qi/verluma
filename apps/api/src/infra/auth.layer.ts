@@ -34,7 +34,7 @@ import { isProduction, type AppEnv } from './env.ts'
 import { LogDrainService } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
-import { makeSessionStore, SessionStoreService } from './session-store.ts'
+import { makeSessionStore, type SessionOverlayEntry, SessionStoreService } from './session-store.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
@@ -505,10 +505,13 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           if (!ctx) {
             throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
           }
-          // 在进入 PG FOR UPDATE 事务前先校验当前 Redis 会话存活，避免持锁做 Redis IO
+          // 在加锁前记录代次，提交后刷盘时再核对，避免事务期间的吊销被轮换覆盖。
+          const sessionCreateEpoch = await Effect.runPromiseWith(state.context)(
+            sessionStore.getUserEpoch(userId),
+          )
           await requireLiveSession(userId)
           const pending: (() => Promise<void>)[] = []
-          const sessionOverlay = new Map()
+          const sessionOverlay = new Map<string, SessionOverlayEntry>()
           const result = await db
             .transaction(async (tx) => {
               const [allowed] = await tx
@@ -533,7 +536,9 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 assertSessionCreatable: (targetUserId: string) =>
                   verifyCredentialAndLockUser(tx, targetUserId),
               }
-              return authRequestContext.run({ ...state, enrollment }, () => verifyTotp(...args))
+              return authRequestContext.run({ ...state, enrollment, sessionCreateEpoch }, () =>
+                verifyTotp(...args),
+              )
             })
             .catch((error: unknown) => {
               // SDK 可能已在待返回的错误上附加轮换 Cookie，回滚后必须丢弃。
@@ -625,19 +630,26 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               create: {
                 before: async (session) => {
                   const state = authRequestContext.getStore()
-                  const enrollment = state?.enrollment
-                  if (enrollment?.assertSessionCreatable) {
-                    await enrollment.assertSessionCreatable(session.userId)
-                    return
+                  if (!state) {
+                    throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
                   }
-                  const runCtx = Context.add(state?.context ?? Context.empty(), Clock.Clock, clock)
-                  const epochBefore = await Effect.runPromiseWith(runCtx)(
-                    sessionStore.getUserEpoch(session.userId),
-                  )
-                  if (state) {
-                    state.sessionCreateEpoch = epochBefore
+                  if (state.enrollment) {
+                    if (
+                      state.sessionUserId !== session.userId ||
+                      state.sessionCreateEpoch === undefined ||
+                      !state.enrollment.assertSessionCreatable
+                    ) {
+                      throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
+                    }
+                    await state.enrollment.assertSessionCreatable(session.userId)
+                  } else {
+                    const runCtx = Context.add(state.context, Clock.Clock, clock)
+                    state.sessionCreateEpoch = await Effect.runPromiseWith(runCtx)(
+                      sessionStore.getUserEpoch(session.userId),
+                    )
+                    await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
                   }
-                  await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
+                  sessionStore.markSessionCreation(state, session, state.sessionCreateEpoch)
                 },
                 after: async (session) => {
                   const state = authRequestContext.getStore()

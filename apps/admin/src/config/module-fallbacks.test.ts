@@ -9,16 +9,24 @@ import * as approvals from './approvals.absent'
 import * as departments from './departments.absent'
 import * as exportsModule from './exports.absent'
 import { exportListKeys } from './exports.gen'
+import * as external from './external.absent'
 import * as ops from './ops.absent'
+import { ProposalReview } from './proposals.absent'
 
 it('卸载的管理台模块不提供页面、命令、操作和预取入口', async () => {
   expect(ai.installed).toBe(false)
+  expect(ProposalReview()).toBeNull()
   expectTypeOf<ai.AiReasoningEffort>().toBeNever()
   const apply = vi.fn<() => void>()
   ai.useAiListSearch('/system/users', apply, { keyword: '研发' })
   ai.useAiPageSelection('/system/users', ['user'])
+  external.useExternalHandoff({ blocked: false, onOpen: apply, onDraft: () => false })
+  const dictRun = ai.useDictRun({ blocked: false, onOpen: apply, onDraft: () => false })
+  expect(dictRun.control).toBeNull()
+  dictRun.finishDraft('dict')
   expect(apply).not.toHaveBeenCalled()
   expect(ai.getAiCommands({ isSuperAdmin: true, permissions: [] }, '/')).toEqual([])
+  expect(ai.ProposalHint({ id: 'proposal' })).toBeNull()
   expect(ai.AiAssistantDrawer()).toBeNull()
   expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
   expect(departments.installed).toBe(false)
@@ -39,6 +47,7 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   const onClick = vi.fn<() => void>()
   expect(exportsModule.batchImportAction(onClick)).toBeUndefined()
   expect(onClick).not.toHaveBeenCalled()
+  await expect(exportsModule.downloadExport('job')).rejects.toThrow('未安装导出模块')
   expect(exportsModule.exportListKeys()).toEqual([])
   const source = new EventTarget()
   const subscribe = vi.spyOn(source, 'addEventListener')

@@ -15,6 +15,7 @@ import {
 
 import {
   AI_SYSTEM_PROMPT,
+  AI_TEXT_PROMPT,
   AI_SNAPSHOT_PROJECTION_VERSION,
   currentToolCard,
   hasAuditProposalReadScope,
@@ -115,16 +116,31 @@ describe('AI 出站窗口不变量', () => {
           const current = makeAiUserContext('当前请求')
           const maxOutputTokens = 128
           const maxMessages = 17
+          const instructions = supportsTools ? AI_SYSTEM_PROMPT : AI_TEXT_PROMPT
+          const toolTokens = supportsTools ? 80 : 0
+          const budget = Math.min(
+            2000,
+            contextWindowTokens -
+              maxOutputTokens -
+              estimateAiTokens(instructions) -
+              toolTokens -
+              192,
+          )
           const result = buildModelContextWindow({
+            instructions,
             current,
             history,
             supportsTools,
             contextWindowTokens,
             maxOutputTokens,
             maxInputTokens: 2000,
-            toolTokens: 80,
+            toolTokens,
             maxMessages,
           })
+          if (budget < estimateAiTokens(current.messages[0]) + 24) {
+            expect(result).toBeNull()
+            return
+          }
           expect(result).not.toBeNull()
           expect(result?.messages.at(-1)).toEqual(current.messages[0])
           expect(result!.tokens + maxOutputTokens).toBeLessThanOrEqual(contextWindowTokens)
@@ -138,11 +154,8 @@ describe('AI 出站窗口不变量', () => {
             ).length,
             hiddenSources: 0,
             estInput: result!.tokens,
-            toolBudget: 80,
-            budget: Math.min(
-              2000,
-              contextWindowTokens - maxOutputTokens - estimateAiTokens(AI_SYSTEM_PROMPT) - 80 - 192,
-            ),
+            toolBudget: toolTokens,
+            budget,
           })
           expect(windowStats.included + windowStats.dropped + windowStats.foldedTools).toBe(
             1 + names.length * 2,
@@ -176,14 +189,15 @@ describe('AI 出站窗口不变量', () => {
 
   it('过大的当前请求被拒绝且待审批数据不挤占窗口', () => {
     const options = {
+      instructions: AI_TEXT_PROMPT,
       current: makeAiUserContext('追问'),
       history: [],
       contextWindowTokens: 1024,
       maxOutputTokens: 128,
       maxInputTokens: 2000,
       maxMessages: 16,
-      toolTokens: 32,
-      supportsTools: true,
+      toolTokens: 0,
+      supportsTools: false,
     }
     const tooLarge = '超出预算'.repeat(800)
     expect(
@@ -195,9 +209,17 @@ describe('AI 出站窗口不变量', () => {
     const pending = Array.from({ length: 40 }, (_, i) => ({ id: i, content: tooLarge }))
     expect(estimateAiTokens(pending)).toBeGreaterThan(options.contextWindowTokens)
     expect(buildModelContextWindow(options)?.tokens).toBeGreaterThan(
-      estimateAiTokens(AI_SYSTEM_PROMPT),
+      estimateAiTokens(AI_TEXT_PROMPT),
     )
     expect(buildModelContextWindow(options)?.messages).toEqual(options.current.messages)
+    expect(
+      buildModelContextWindow({
+        ...options,
+        instructions: AI_SYSTEM_PROMPT,
+        supportsTools: true,
+        toolTokens: 32,
+      }),
+    ).toBeNull()
   })
 })
 
@@ -458,6 +480,7 @@ describe('AI 数据投影与上下文', () => {
           const current = makeAiUserContext(text, block)
           expect(current.messages[0]?.content).toBe(text + '\n' + block)
           const options = {
+            instructions: AI_SYSTEM_PROMPT,
             history: [],
             maxInputTokens: estimateAiTokens(original.messages[0]) + 24,
             contextWindowTokens: 32000,

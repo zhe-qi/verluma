@@ -486,9 +486,12 @@ export function createAccessMetaInterceptor<
         const guardEffect = Effect.gen(function* () {
           let requestContext = initialRequestContext
           if (requestContext.user === null && resolveIdentity !== undefined) {
-            // 复验请求与受保护写操作直接读取最新凭据状态，防止缓存失效延迟导致降级。
+            // AI 会话、身份复核与受保护操作都读取最新主体，避免流式回答与历史回放使用不同授权。
             const identity = yield* resolveIdentity(
-              access.stepUp !== undefined || options.path.at(-1) === 'verifyStepUp',
+              access.stepUp !== undefined ||
+                options.path.at(-1) === 'verifyStepUp' ||
+                options.path.at(-2) === 'ai' ||
+                (options.path.at(-2) === 'auth' && options.path.at(-1) === 'me'),
             )
             requestContext = {
               ...requestContext,

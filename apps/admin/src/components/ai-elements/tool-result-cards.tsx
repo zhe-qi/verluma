@@ -61,6 +61,7 @@ const tools = {
   queryDepartments: [m.ai_query_departments, '/system/departments', ['name', 'code', 'status']],
   queryRoles: [m.ai_query_roles, '/system/roles', ['name', 'code', 'dataScope', 'status']],
   queryDictTypes: [m.ai_query_dicts, '/system/dicts', ['name', 'code', 'status']],
+  findDictTypeByCode: [m.ai_query_dicts, '/system/dicts', ['name', 'code', 'status']],
   queryDictItems: [m.ai_tool_dict_items, '/system/dicts', ['label', 'value', 'status']],
   queryParams: [m.ai_query_params, '/system/params', ['key', 'value', 'description']],
   queryAuditLogs: [
@@ -107,6 +108,8 @@ function descriptor(name: string) {
 }
 
 const actionLabels: Record<string, () => string> = {
+  readBusinessSkill: m.ai_read_business_skill,
+  diagnoseMenuAccess: m.ai_diagnose_menu_access,
   navigateToPage: m.ai_tool_navigate,
   setUserStatus: m.ai_write_user,
   createNoticeDraft: m.ai_write_notice,
@@ -171,6 +174,9 @@ export function ToolResultCards({
   readonly onOpen?: (target: AiToolTarget) => void
 }) {
   const config = descriptor(toolName)
+  if (toolName === 'findDictTypeByCode' && result === null) {
+    return <p className="text-muted-foreground px-2 text-xs">{m.ai_tool_empty()}</p>
+  }
   const data = record(result)
   if (!config || !data) {
     return null

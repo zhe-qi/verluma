@@ -4,6 +4,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
 import { beforeAll, vi } from 'vitest'
 
 import { toLoginLog } from '#features/audit-logs/logic'
@@ -333,12 +334,26 @@ describe('用户列表按角色筛选（PGlite）', () => {
             assert.equal(revokedLogs.filter((row) => row.eventType === 'session_revoked').length, 2)
 
             // 停用、批量停用与批量删除也会撤销目标用户在 Redis 中的活跃会话
+            // 刚吊销的同毫秒登录会被会话水位线拦截，推进测试时钟后再模拟新登录。
+            yield* TestClock.adjust('1 second')
             yield* sessionStore.seedSession({
               id: sessC,
               userId: targetUserId,
               token: `tok-${sessC}`,
               expiresAt,
             })
+            assert.isTrue(yield* sessionStore.hasActiveSession(sessC, targetUserId))
+            // 调用方自有事务未提交时，内部保存点成功也不能踢掉用户。
+            const rolledBack = yield* Effect.flip(
+              db.withTransaction(
+                Effect.gen(function* () {
+                  yield* updateUser({ id: targetUserId, status: 'disabled' })
+                  return yield* Effect.fail('rollback' as const)
+                }),
+              ),
+            )
+            assert.equal(rolledBack, 'rollback')
+            assert.isTrue(yield* sessionStore.hasActiveSession(sessC, targetUserId))
             yield* updateUser({ id: targetUserId, status: 'disabled' })
             assert.isNull(yield* sessionStore.findSessionById(sessC))
 
@@ -353,12 +368,14 @@ describe('用户列表按角色筛选（PGlite）', () => {
             assert.isNull(yield* sessionStore.findSessionById(sessD))
 
             const sessE = randomUUID()
+            yield* TestClock.adjust('1 second')
             yield* sessionStore.seedSession({
               id: sessE,
               userId: batchUserId,
               token: `tok-${sessE}`,
               expiresAt,
             })
+            assert.isTrue(yield* sessionStore.hasActiveSession(sessE, batchUserId))
             yield* batchRemoveUsers({ ids: [batchUserId] })
             assert.isNull(yield* sessionStore.findSessionById(sessE))
           }).pipe(Effect.scoped),
@@ -509,6 +526,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
 
           // 4. 超长 UA(1000) / traceId(200) 调用 revokeAllUserSessions 必须截断并通过 LoginLogSchema 校验
           const longUaSessId = randomUUID()
+          yield* TestClock.adjust('1 second')
           yield* sessionStore.seedSession({
             id: longUaSessId,
             userId: targetUserId,

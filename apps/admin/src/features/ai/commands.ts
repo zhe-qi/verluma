@@ -10,7 +10,7 @@ type Command = {
   readonly permission: string | readonly string[]
   readonly mode: 'submit' | 'prefill'
   readonly text?: () => string
-  readonly followUp?: () => string
+  readonly followUp?: { tools: readonly string[]; text: () => string }
 }
 
 const commands: readonly Command[] = [
@@ -20,7 +20,7 @@ const commands: readonly Command[] = [
     label: m.ai_query_users,
     permission: 'user:read',
     mode: 'submit',
-    followUp: m.ai_follow_users,
+    followUp: { tools: ['queryUsers'], text: m.ai_follow_users },
   },
   {
     id: 'departments',
@@ -28,7 +28,10 @@ const commands: readonly Command[] = [
     label: m.ai_query_departments,
     permission: 'department:read',
     mode: 'submit',
-    followUp: m.ai_follow_departments,
+    followUp: {
+      tools: ['queryDepartmentLevel', 'queryDepartments'],
+      text: m.ai_follow_departments,
+    },
   },
   {
     id: 'roles',
@@ -42,6 +45,7 @@ const commands: readonly Command[] = [
     pathname: '/system/dicts',
     label: m.ai_query_dicts,
     permission: 'dict:read',
+    followUp: { tools: ['queryDictTypes'], text: m.ai_follow_dicts },
     mode: 'submit',
   },
   {
@@ -64,7 +68,7 @@ const commands: readonly Command[] = [
     label: m.ai_query_dashboard,
     permission: 'ai:use',
     mode: 'submit',
-    followUp: m.ai_follow_dashboard,
+    followUp: { tools: ['queryDashboardStats'], text: m.ai_follow_dashboard },
   },
   {
     id: 'ops',

@@ -4,7 +4,8 @@ import { Clock, Effect, Exit, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { describeAiTools, aiToolTokens } from '#http/ai-tools'
+import { withSessionRevocationTransaction } from '#features/users/service'
+import { legacyWriteBlocked, describeAiTools, aiToolTokens } from '#http/ai-tools'
 import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { acquireAiStream } from '#infra/ai-quota'
 import { AiService } from '#infra/ai.layer'
@@ -13,14 +14,20 @@ import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { AiCapabilityRegistry, AI_TARGET_CHANGED_MESSAGE } from '#shared/ai-capabilities'
+import {
+  AiCapabilityRegistry,
+  AI_TARGET_CHANGED_MESSAGE,
+  authorizeAiPageRead,
+} from '#shared/ai-capabilities'
 import {
   type AiCreateFieldProjection,
   projectAiCreateCard,
   Unmasked,
 } from '#shared/ai-field-projection'
+import { AI_SKILL_READ_TOOL } from '#shared/ai-skills'
 import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
 import { publicProposal } from '#shared/ai-write-proposal'
+import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
@@ -59,6 +66,8 @@ import { CurrentWideEvent } from '@verluma/runtime'
 
 import {
   AI_APPROVAL_TRANSITIONS,
+  AI_SYSTEM_PROMPT,
+  AI_TEXT_PROMPT,
   AI_SNAPSHOT_PROJECTION_VERSION,
   buildRuntimeContextData,
   canAccessExecutionSnapshot,
@@ -91,7 +100,7 @@ import {
   recordFailedToolRepo,
   completeApprovalRepo,
   decideApprovalRepo,
-  deleteExpiredAiConversationsBatchRepo,
+  deleteExpiredAiBatchRepo,
   findApprovalRepo,
   finishAiTurnRepo,
   insertPendingApprovalRepo,
@@ -186,7 +195,7 @@ function redactHash(fields: ReadonlySet<string>) {
   return createHash('sha256').update(canonicalRedactFieldsString(fields)).digest('hex')
 }
 
-const allowedActions = Effect.fnUntraced(function* (
+export const allowedActions = Effect.fnUntraced(function* (
   actor: AuthenticatedUser,
   permissions: readonly Permission[],
 ) {
@@ -307,6 +316,7 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
         visibleTargets.get(writeTool.name)?.has(parsedProposal.data.target.resourceId) === true
       if (
         !parsedProposal.success ||
+        readPermissions === null ||
         !readPermissions.every((permission) => allowed.has(permission)) ||
         !targetVisible
       ) {
@@ -340,10 +350,18 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       })
       .with('allowed', () => undefined)
       .exhaustive()
-    if (gate.status === 'denied') {
+    // 停用或更新后的旧技能正文不再进入聊天历史或模型上下文。
+    if (
+      gate.status === 'denied' ||
+      (execution.toolName === AI_SKILL_READ_TOOL &&
+        !registry.isCurrentSkill(gate.modelOutput, allowed))
+    ) {
       continue
     }
     const projection = writeTool?.createFieldProjection
+    const restored = write
+      ? undefined
+      : registry.getReadTool(execution.toolName)?.reprojectStoredResult?.(gate.cardResult, fields)
     const projectedCard = projection ? projectCreateExecution(projection, execution, fields) : null
     if (projection && !projectedCard) {
       continue
@@ -358,13 +376,19 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       ? projectedCard.result
       : write && execution.executionStatus === 'succeeded'
         ? redactAiFields(execution.resultSummary, fields)
-        : gate.cardResult
+        : restored
+          ? restored.cardResult
+          : gate.cardResult
     const modelArgs = projection
       ? Unmasked.from(gate.modelArgs).project(projection.modelArgs)
       : gate.modelArgs
-    const modelOutput = projection ? null : gate.modelOutput
+    const modelOutput = projection ? null : restored ? restored.modelOutput : gate.modelOutput
     const sourceMatches =
       gate.proseAllowed &&
+      // 旧回答可能复述原始结果，重裁后只能展示安全卡片，禁止复用回答及衍生提案。
+      (!restored ||
+        (canonicalProjection(restored.cardResult) === canonicalProjection(gate.cardResult) &&
+          canonicalProjection(modelOutput) === canonicalProjection(gate.modelOutput))) &&
       (!projection ||
         (modelArgs !== null &&
           canonicalProjection(modelArgs) === canonicalProjection(gate.modelArgs) &&
@@ -669,7 +693,11 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
   const readVisibleIds = new Set(
     rows
       .filter(
-        (row) => visibleIds.has(row.id) && hasAuditReadPayloadScope(row, allowed, currentScope),
+        (row) =>
+          visibleIds.has(row.id) &&
+          hasAuditReadPayloadScope(row, allowed, currentScope) &&
+          (row.toolName !== AI_SKILL_READ_TOOL ||
+            registry.isCurrentSkill(row.resultSummary, allowed)),
       )
       .map(({ id }) => id),
   )
@@ -746,6 +774,14 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       // 欠权时读工具的完整业务投影与写工具的结果回执都不得出现在审计响应中。
       const readVisible = readVisibleIds.has(execution.id)
       const publicWrite = publicWrites.get(execution.id)
+      const restored = readVisible
+        ? registry
+            .getReadTool(execution.toolName)
+            ?.reprojectStoredResult?.(execution.snapshotJson?.cardResult ?? null, fields)
+        : undefined
+      const summary = restored
+        ? summarizeAiToolProjection(restored.modelOutput)
+        : execution.resultSummary
       return {
         ...toAuditExecution(execution),
         ...(execution.riskTier === 'write'
@@ -756,7 +792,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
             }
           : {
               argsJson: readVisible ? redactAiFields(execution.argsJson, fields) : null,
-              resultSummary: readVisible ? redactAiFields(execution.resultSummary, fields) : null,
+              resultSummary: readVisible ? redactAiFields(summary, fields) : null,
             }),
         visibility: 'visible' as const,
         auditLogIds: linkedIds.get(execution.id) ?? [],
@@ -809,7 +845,7 @@ export const verifyAiSessionActive = Effect.fn('ai.verifySessionActive')(functio
 
 export function withCurrentAiAuthority<A, E, R>(
   program: Effect.Effect<A, E, R>,
-  options?: { readonly verifySession?: boolean },
+  mode: 'request' | 'approval' = 'request',
 ) {
   return Effect.gen(function* () {
     const initial = yield* CurrentActor
@@ -817,20 +853,22 @@ export function withCurrentAiAuthority<A, E, R>(
     if (!request?.sessionId) {
       return yield* appError('UNAUTHORIZED')
     }
-    if (
-      options?.verifySession !== false &&
-      !(yield* hasActiveSession(request.sessionId, initial.id))
-    ) {
-      return yield* appError('UNAUTHORIZED')
+    let current: AuthenticatedUser
+    if (mode === 'approval') {
+      // Redis 会话已在事务外核实。持有账号和角色行锁直至审批结果与业务写入一起提交。
+      current = yield* lockApprovalBusinessActor(initial.id, 'ai:use')
+    } else {
+      if (!(yield* hasActiveSession(request.sessionId, initial.id))) {
+        return yield* appError('UNAUTHORIZED')
+      }
+      const user = yield* loadPrincipalFromDb(initial.id, true)
+      if (user?.mustChangePassword) {
+        return yield* appError('PASSWORD_CHANGE_REQUIRED')
+      }
+      current = yield* authorizeAction('ai:use').pipe(
+        Effect.provideService(CurrentRequestContext, { ...request, user }),
+      )
     }
-    const user = yield* loadPrincipalFromDb(initial.id)
-    if (user?.mustChangePassword) {
-      return yield* appError('PASSWORD_CHANGE_REQUIRED')
-    }
-    const currentRequest = { ...request, user }
-    const current = yield* authorizeAction('ai:use').pipe(
-      Effect.provideService(CurrentRequestContext, currentRequest),
-    )
     // 已经交给模型的上下文绑定本轮权限。权限变化后终止本轮，防止再次传输旧数据。
     if (
       initial.departmentId !== current.departmentId ||
@@ -846,7 +884,7 @@ export function withCurrentAiAuthority<A, E, R>(
     }
     return yield* program.pipe(
       Effect.provideService(CurrentActor, current),
-      Effect.provideService(CurrentRequestContext, currentRequest),
+      Effect.provideService(CurrentRequestContext, { ...request, user: current }),
     )
   })
 }
@@ -955,10 +993,25 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   )
   const current = makeAiUserContext(input.message.text, runtimeContextBlock)
   const registry = yield* AiCapabilityRegistry
+  const dictTask =
+    sourcePathname === '/system/dicts' && input.dictView
+      ? { ...input.dictView, intent: input.message.text }
+      : undefined
+  const selectionTask =
+    sourcePathname === '/system/users' && input.selectionView
+      ? { ...input.selectionView, intent: input.message.text }
+      : undefined
   const definitions = model.supportsTools
-    ? describeAiTools(registry, allowed, input.browserPageRead)
+    ? describeAiTools(
+        registry,
+        allowed,
+        input.browserPageRead,
+        Boolean(dictTask),
+        Boolean(selectionTask),
+      )
     : []
   const limits = {
+    instructions: definitions.length ? AI_SYSTEM_PROMPT : AI_TEXT_PROMPT,
     current,
     supportsTools: model.supportsTools,
     contextWindowTokens: model.contextWindowTokens,
@@ -1008,6 +1061,11 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     ...turn,
     model,
     reasoningEffort: input.reasoningEffort,
+    proposalRequest: definitions.some((d) => d.name === 'proposeChange')
+      ? { key: input.message.id, intent: input.message.text }
+      : undefined,
+    dictTask,
+    selectionTask,
     definitions,
     limits: { ...limits, hiddenSources },
     windowStats: window.windowStats,
@@ -1083,9 +1141,9 @@ export const recordAiPageReadCredential = Effect.fn('ai.recordPageReadCredential
     return yield* appError('FORBIDDEN', { action: 'ai:use' })
   }
   const requiredPermission = page.permission
-  yield* authorizeAction(requiredPermission)
+  const permissions = yield* authorizeAiPageRead(page, field)
   const metadata = { pathname, field }
-  const { snapshotJson } = captureSnapshot(turn, [requiredPermission], {
+  const { snapshotJson } = captureSnapshot(turn, permissions, {
     cardArgs: metadata,
     cardResult: metadata,
     modelArgs: metadata,
@@ -1245,14 +1303,20 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
       })
       const execution = yield* insertToolExecutionRepo({
         ...metadata,
-        argsJson: { toolVersion: 2, input: snapshotJson.modelArgs },
         executionStatus: 'succeeded',
-        resultSummary: summarizeAiToolProjection(snapshotJson.modelOutput),
-        snapshotJson,
+        // 仅当轮结果不落快照，历史、审计及依赖它的提案统一按无来源凭证处理。
+        ...(tool.currentTurnOnly
+          ? { argsJson: {} }
+          : {
+              argsJson: { toolVersion: 2, input: snapshotJson.modelArgs },
+              resultSummary: summarizeAiToolProjection(snapshotJson.modelOutput),
+              snapshotJson,
+            }),
       })
       const { modelArgs, modelOutput } = snapshotJson
       return {
         card: currentToolCard(execution, snapshotJson.cardArgs, snapshotJson.cardResult),
+        finalAnswer: tool.finalAnswer?.(modelOutput, modelArgs),
         modelArgs,
         modelOutput,
         redactHits,
@@ -1261,7 +1325,10 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
           executionId: execution.id,
           requiredReadPermission: plan.permission,
           projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
-          projectionDigest: digestAiModelProjection({ input: modelArgs, output: modelOutput }),
+          // 菜单判定只有少量可能结果，已知目标时也不能通过摘要反推出结论。
+          projectionDigest: digestAiModelProjection(
+            tool.currentTurnOnly ? null : { input: modelArgs, output: modelOutput },
+          ),
         } satisfies AiJson,
       }
     }),
@@ -1288,7 +1355,16 @@ export const finishAiChat = Effect.fn('ai.finishChat')(function* (
     },
     aiLatencyMs: latencyMs,
   })
-  yield* finishAiTurnRepo(turn.assistantId, turn.conversation.id, { ...result, latencyMs }).pipe(
+  const registry = yield* AiCapabilityRegistry
+  const references = result.parts.flatMap((part) => {
+    const ref = AiStoredToolPartSchema.safeParse(part)
+    return ref.success ? [ref.data] : []
+  })
+  const currentOnly = references.some(
+    (ref) => registry.getReadTool(ref.type.slice('tool-'.length))?.currentTurnOnly,
+  )
+  const stored = currentOnly ? { ...result, parts: references, searchText: '' } : result
+  yield* finishAiTurnRepo(turn.assistantId, turn.conversation.id, { ...stored, latencyMs }).pipe(
     Effect.ensuring(
       turn.quota.release().pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额'))),
     ),
@@ -1316,7 +1392,12 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
   const request = yield* CurrentRequestContext
   const registry = yield* AiCapabilityRegistry
   const tool = registry.getWriteTool(name)
-  if (!tool || !request || !turn.definitions.some((definition) => definition.name === name)) {
+  if (
+    legacyWriteBlocked(name) ||
+    !tool ||
+    !request ||
+    !turn.definitions.some((definition) => definition.name === name)
+  ) {
     return yield* invalidChat('此写工具不可用')
   }
   yield* authorizeAction('ai:use')
@@ -1324,6 +1405,9 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
   yield* authorizeAction(tool.permission)
   const parsed = yield* parseToolInput(tool.schema, input)
   const permissions = registry.writeToolReadPermissions(tool.name, parsed)
+  if (!permissions) {
+    return yield* invalidChat('无法核验工具参数所需的读权限')
+  }
   for (const permission of permissions) {
     yield* authorizeAction(permission)
   }
@@ -1406,8 +1490,12 @@ const authorizeApproval = Effect.fnUntraced(function* (
     return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
   }
   yield* authorizeAction(tool.permission)
+  const permissions = registry.writeToolReadPermissions(tool.name, execution.argsJson)
+  if (!permissions) {
+    return yield* conflictChat('审批参数缺失或已损坏，请重新发起')
+  }
   if (requireReadPermissions) {
-    for (const permission of registry.writeToolReadPermissions(tool.name, execution.argsJson)) {
+    for (const permission of permissions) {
       yield* authorizeAction(permission)
     }
   }
@@ -1430,7 +1518,6 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
   const actor = yield* CurrentActor
   yield* authorizeAction('ai:use')
   const conversation = yield* requireActiveConversation(input.conversationId)
-  const db = yield* DbService
   const identity = {
     conversationId: input.conversationId,
     executionId: input.executionId,
@@ -1443,6 +1530,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
       return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
     }
     yield* authorizeApproval(entry.execution, !isCommittedApprovalReplay(entry.execution))
+    if (
+      legacyWriteBlocked(entry.execution.toolName) &&
+      !isCommittedApprovalReplay(entry.execution)
+    ) {
+      return yield* conflictChat('旧提案已隔离，请核对账本后重新发起')
+    }
     if (canClaimApproval(entry.execution, yield* currentInstant)) {
       if (
         !AiWriteProposalSchema.safeParse(entry.execution.proposalJson).success ||
@@ -1462,15 +1555,24 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
     return yield* appError('UNAUTHORIZED')
   }
 
-  const { execution, changed } = yield* db.withTransaction(
+  const { execution, changed } = yield* withSessionRevocationTransaction(
     Effect.gen(function* () {
       yield* lockActiveConversationRepo(conversation.id, actor.id, actor.departmentId)
+      const entry = yield* findApprovalRepo(identity)
+      if (!entry || entry.execution.departmentId !== actor.departmentId) {
+        return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
+      }
+      const registry = yield* AiCapabilityRegistry
+      const tool = registry.getWriteTool(entry.execution.toolName)
+      if (
+        input.trigger === 'approve-tool' &&
+        tool?.lockApprovalUsers &&
+        entry.execution.approvalStatus === 'pending'
+      ) {
+        yield* tool.lockApprovalUsers(entry.execution.argsJson)
+      }
       return yield* withCurrentAiAuthority(
         Effect.gen(function* () {
-          const entry = yield* findApprovalRepo(identity)
-          if (!entry || entry.execution.departmentId !== actor.departmentId) {
-            return yield* appError('NOT_FOUND', { resource: 'AI 审批单' })
-          }
           if (input.trigger === 'approve-tool') {
             yield* authorizeApproval(entry.execution, !isCommittedApprovalReplay(entry.execution))
             if (
@@ -1512,10 +1614,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
             return { execution: claimed, changed: true }
           }
 
-          const registry = yield* AiCapabilityRegistry
-          const tool = registry.getWriteTool(claimed.toolName)
-          if (!tool) {
-            return yield* invalidChat('工具参数无效')
+          if (
+            !tool ||
+            tool.name !== claimed.toolName ||
+            canonicalProjection(claimed.argsJson) !== canonicalProjection(entry.execution.argsJson)
+          ) {
+            return yield* conflictChat(AI_TARGET_CHANGED_MESSAGE)
           }
           const frozen = AiWriteProposalSchema.safeParse(claimed.proposalJson).data
           if (
@@ -1583,7 +1687,7 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
           )
           return { execution, changed: true }
         }),
-        { verifySession: false },
+        'approval',
       )
     }),
   )
@@ -1654,6 +1758,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
   const { redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(options, env)
   const current = makeAiUserContext(`请简短说明以下审批结果。\n${text}`, runtimeContextBlock)
   const limits = {
+    instructions: AI_TEXT_PROMPT,
     current: { ...current, sourceIds: description ? [receipt.executionId] : [] },
     hiddenSources,
     supportsTools: false,
@@ -1692,6 +1797,9 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     ...added,
     model,
     reasoningEffort,
+    proposalRequest: undefined,
+    dictTask: undefined,
+    selectionTask: undefined,
     started,
     quota,
     limits,
@@ -1717,11 +1825,13 @@ export const cleanupExpiredAiConversations = Effect.fn('ai.cleanupRetention')(fu
     hours: retentionDays * 24,
   })
   let deletedCount = 0
-  for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch += 1) {
-    const deleted = yield* deleteExpiredAiConversationsBatchRepo(cutoff, CLEANUP_BATCH_LIMIT)
-    deletedCount += deleted
-    if (deleted < CLEANUP_BATCH_LIMIT) {
-      break
+  for (const kind of ['conversations', 'runs'] as const) {
+    for (let batch = 0; batch < CLEANUP_MAX_BATCHES; batch += 1) {
+      const deleted = yield* deleteExpiredAiBatchRepo(kind, cutoff, CLEANUP_BATCH_LIMIT)
+      deletedCount += deleted
+      if (deleted < CLEANUP_BATCH_LIMIT) {
+        break
+      }
     }
   }
   return { retentionDays, deletedCount }

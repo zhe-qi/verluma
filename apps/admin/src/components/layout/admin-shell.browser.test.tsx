@@ -25,7 +25,7 @@ import { LAYOUT_MODES } from './layout-capabilities'
 import { Main } from './main'
 
 vi.mock('@tanstack/react-router', () => {
-  const location = { href: '/', pathname: '/', state: {} }
+  const location = { href: '/', pathname: '/', hash: '', state: {} }
   const matches = [{ pathname: '/', staticData: {} }]
   const navigate = () => Promise.resolve()
   const router = { state: { location } }

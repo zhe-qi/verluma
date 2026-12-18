@@ -21,6 +21,7 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import {
   AI_SYSTEM_PROMPT,
+  AI_TEXT_PROMPT,
   HIDDEN_HISTORY,
   buildModelContextWindow,
   estimateAiTokens,
@@ -44,6 +45,7 @@ import { createAppRouters } from '#router'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
@@ -56,7 +58,13 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
+import { insertTestUsersAsync } from '#testing/user-membership'
 import {
+  AiRunSchema,
+  isPermission,
+  AiUserSelectionSchema,
+  type AiRun,
+  type ContinueAiRunInput,
   AiToolExecutionOutputSchema,
   AiPageReadRequestSchema,
   type AiChatRequestSchema,
@@ -65,6 +73,8 @@ import {
 import {
   aiConversations,
   aiMessages,
+  aiRuns,
+  dictTypes,
   aiToolExecutionAuditLogs,
   aiToolExecutions,
   auditLogs,
@@ -470,6 +480,751 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   }
 
+  const view = () => ({ tabId: randomUUID(), viewVersion: 1 })
+  function reply(run: AiRun, receipt: ContinueAiRunInput['receipt']): ContinueAiRunInput {
+    const { runId, version, callId, tabId, viewVersion } = run
+    return { runId, version, callId, tabId, viewVersion, receipt }
+  }
+
+  it('跨页选中研发中心全部停用账号，拒绝同量换人、截断、条件变化与撤权', async () => {
+    const permissions: Permission[] = ['user:write', 'department:read']
+    await setScope('ALL', true, true, permissions)
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const ids = Array.from({ length: 81 }, () => randomUUID())
+    const expected = ids.slice(0, 80)
+    const other = ids[80]!
+    const api = await build()
+    async function request() {
+      const selectionView = view()
+      const result = await api.chat({
+        ...aiRequest('筛选并选中研发中心全部停用账号'),
+        routeContext: { pathname: '/system/users' },
+        selectionView,
+      })
+      expect(result.statusCode).toBe(200)
+      const event = frames(result.body).find(({ type }) => type === 'data-user-selection')
+      expect(event).toMatchObject({
+        transient: true,
+        data: { ...selectionView, departmentId: deptRd, status: 'disabled' },
+      })
+      return AiUserSelectionSchema.parse(event?.data)
+    }
+    try {
+      await insertTestUsersAsync(
+        db,
+        ids.map((id, i) => ({
+          id,
+          name: 'pilot-' + i,
+          username: 'pilot-' + i,
+          email: id + '@example.invalid',
+          status: 'disabled',
+          departmentId: id === other ? deptOps : deptRd,
+        })),
+      )
+      const selection = await request()
+      expect(selection.ids.toSorted()).toEqual(expected.toSorted())
+      expect(JSON.stringify(api.visits)).not.toContain(expected[0])
+      const verify = (input: unknown) => api.rpc('verifyUserSelection', input)
+      const { expiresAt: _, ...receipt } = selection
+      expect((await verify({ ...receipt, ids: expected.slice(0, 20) })).statusCode).toBe(409)
+      expect((await verify({ ...receipt, ids: [...expected.slice(1), other] })).statusCode).toBe(
+        409,
+      )
+      expect((await verify({ ...receipt, departmentId: deptOps })).statusCode).toBe(409)
+      const full = { ...receipt, ids: expected.toReversed() }
+      const results = await Promise.all([verify(full), verify(full)])
+      expect(results.map((r) => r.statusCode)).toEqual([200, 200])
+      const [stored] = await db.select().from(aiRuns).where(eq(aiRuns.id, receipt.runId))
+      expect(stored).toMatchObject({ version: 2, state: { verified: true, count: 80 } })
+      expect(JSON.stringify(stored)).not.toContain(expected[0])
+      const next = await request()
+      const { expiresAt: _expiry, ...changed } = next
+      await setTestDepartmentAsync(db, expected[79]!, deptOps)
+      await setTestDepartmentAsync(db, other, deptRd)
+      expect((await verify(changed)).statusCode).toBe(409)
+      expect(
+        (await verify({ ...changed, ids: [...expected.slice(0, 79), other] })).statusCode,
+      ).toBe(409)
+      await setScope('SELF_ONLY', true, true, permissions)
+      expect((await verify(changed)).statusCode).toBe(409)
+      await setScope('ALL', true, true, ['department:read'])
+      expect((await verify(changed)).statusCode).toBe(403)
+      expect(
+        await db.$count(users, and(inArray(users.id, ids), eq(users.status, 'disabled'))),
+      ).toBe(81)
+    } finally {
+      await db.delete(users).where(inArray(users.id, ids))
+      await api.close()
+    }
+  })
+
+  it.skipIf(!moduleAvailable('approvals'))(
+    'P4 聊天只接受明确的完整名单，指定的另一账号登录后才能批准',
+    async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope(
+        'ALL',
+        true,
+        true,
+        ['user:write', 'ai:mutate', 'approval:read', 'approval:start'].filter(isPermission),
+      )
+      const ids = [randomUUID(), randomUUID(), randomUUID()]
+      let proposed = ids.slice(0, 2)
+      const api = await build(
+        {},
+        {
+          doStream: async () =>
+            toolStep(randomUUID(), 'proposeChange', { change: { kind: 'disable', ids: proposed } }),
+        },
+      )
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const ask = async (targets: string[]) =>
+        frames((await api.chat(aiRequest('批量停用 ' + targets.join('、')))).body).find(
+          (f) => f.type === 'data-proposal',
+        )?.data
+      const rpc = (name: string, json: unknown, admin = false) =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/proposals/' + name,
+          headers: admin
+            ? { ...api.headers, cookie: 'better-auth.session_token=ai-admin' }
+            : api.headers,
+          payload: { json },
+        })
+      try {
+        await insertTestUsersAsync(
+          db,
+          ids.map((id) => ({ id, username: 'pilot-' + id, name: '虚构用户' })),
+        )
+        expect(await ask(ids)).toBeUndefined()
+        expect(await ask(ids.slice(1))).toBeUndefined()
+        proposed = ids
+        const ref = await ask(ids)
+        expect(ref).toEqual({ id: expect.any(String) })
+        const card = (await rpc('get', ref)).json().json
+        const submit = {
+          id: card.id,
+          digest: card.digest,
+          version: card.version,
+          decision: { action: 'submit', reviewerId: userSuperAdmin },
+        }
+        // 即使是超管，在指派前也不是该提案的参与者。
+        const hidden = await rpc('get', ref, true)
+        expect(hidden.statusCode).toBe(404)
+        expect(hidden.body).not.toContain(ids[0]!)
+        const personal = await rpc('list', {}, true)
+        expect(personal.statusCode).toBe(200)
+        expect(personal.body).not.toContain(card.id)
+        expect((await rpc('decide', submit, true)).statusCode).toBe(404)
+        expect((await rpc('get', ref)).json().json).toEqual(card)
+        expect(
+          await db.$count(users, and(inArray(users.id, ids), eq(users.status, 'disabled'))),
+        ).toBe(0)
+        const review = (await rpc('decide', submit)).json().json
+        expect(review).toMatchObject({ state: 'review', reviewerId: userSuperAdmin })
+        const disabled = () =>
+          db.$count(users, and(inArray(users.id, ids), eq(users.status, 'disabled')))
+        expect(await disabled()).toBe(0)
+        const approveInput = { ...submit, version: review.version, decision: { action: 'approve' } }
+        expect((await rpc('decide', approveInput)).statusCode).toBe(404)
+        expect(await disabled()).toBe(0)
+        const result = (await rpc('decide', approveInput, true)).json().json
+        expect(result).toMatchObject({
+          state: 'approved',
+          decidedBy: userSuperAdmin,
+          result: { ids: ids.toSorted() },
+        })
+        expect(await disabled()).toBe(3)
+      } finally {
+        vi.unstubAllEnvs()
+        await db.delete(users).where(inArray(users.id, ids))
+        await api.close()
+      }
+    },
+  )
+
+  it.each([true, false])(
+    'P4 聊天只交接引用，跨主体不可确认，续写故障 %s 不重复业务',
+    async (fail) => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope('ALL', false, true, ['dict:read', 'dict:write', 'ai:mutate'])
+      const code = 'p4_' + randomUUID().slice(0, 8)
+      const change = { kind: 'item', code, label: '待处理', value: 'pending' }
+      const api = await build(
+        {},
+        {
+          doStream: async (_id, call) => {
+            if (JSON.stringify(call).includes('suggestNext')) {
+              if (fail) {
+                throw new Error('模拟提交后的模型故障')
+              }
+              return toolStep('hint', 'suggestNext', { next: 'item' })
+            }
+            return toolStep('p4', 'proposeChange', { change })
+          },
+        },
+      )
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const rpc = (name: string, json: unknown, headers = api.headers) =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/proposals/' + name,
+          headers,
+          payload: { json },
+        })
+      try {
+        const [parent] = await db.insert(dictTypes).values({ code, name: '试验' }).returning()
+        const response = await api.chat(aiRequest('给 ' + code + ' 新增待处理 pending'))
+        const ref = frames(response.body).find((frame) => frame.type === 'data-proposal')?.data
+        expect(ref).toEqual({ id: expect.any(String) })
+        expect(JSON.stringify(api.visits[0]?.payload)).not.toContain('upsertDictItem')
+        expect(response.body).not.toContain('"value":"pending"')
+        const card = (await rpc('get', ref)).json().json
+        expect(card).toMatchObject({
+          state: 'pending',
+          diff: { parent: { id: parent!.id }, value: 'pending' },
+        })
+        const decision = {
+          id: card.id,
+          digest: card.digest,
+          version: card.version,
+          decision: { action: 'confirm' },
+        }
+        expect(
+          (
+            await rpc('decide', decision, {
+              ...api.headers,
+              cookie: 'better-auth.session_token=ai-admin',
+            })
+          ).statusCode,
+        ).toBe(404)
+        const items = () => db.select().from(dictItems).where(eq(dictItems.dictTypeId, parent!.id))
+        expect(await items()).toHaveLength(0)
+        const result = (await rpc('decide', decision)).json().json
+        expect(result).toMatchObject({ state: 'confirmed', decidedBy: userMember })
+        const explain = () =>
+          api.app.inject({
+            method: 'POST',
+            url: '/api/rpc/admin/ai/explainProposal',
+            headers: api.headers,
+            payload: { json: ref },
+          })
+        const hint = await explain()
+        expect(hint.statusCode).toBe(fail ? 500 : 200)
+        expect(hint.json().json?.hint?.includes('字典管理页')).toBe(fail ? undefined : true)
+        expect((await explain()).statusCode).toBe(409)
+        expect(JSON.stringify(api.visits.at(-1)?.payload)).toContain('suggestNext')
+        expect(JSON.stringify(api.visits.at(-1)?.payload)).not.toContain(code)
+        expect((await rpc('decide', decision)).json().json).toEqual(result)
+        expect(await items()).toEqual([
+          expect.objectContaining({ id: result.result.id, value: 'pending' }),
+        ])
+        expect(api.visits).toHaveLength(2)
+      } finally {
+        vi.unstubAllEnvs()
+        await api.close()
+      }
+    },
+  )
+
+  it('聊天只向发起请求的字典页下发临时任务，回执不再推理，历史不能重新触发动作', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    const dictView = view()
+    const text = '查一下有没有订单状态，没有就帮我填好新增表单'
+    try {
+      const response = await api.chat({
+        ...aiRequest(text),
+        routeContext: { pathname: '/system/dicts' },
+        dictView,
+      })
+      expect(response.statusCode).toBe(200)
+      const events = frames(response.body)
+      const { conversationId } = sessionFrame.parse(events[0]).data
+      const actions = events.filter(({ type }) => type === 'data-page-run')
+      expect(actions).toHaveLength(1)
+      expect(actions[0]).toHaveProperty('transient', true)
+      const draft = AiRunSchema.parse(actions[0]?.data)
+      expect(draft).toMatchObject({
+        ...dictView,
+        action: { type: 'draft', name: '订单状态', code: 'order_status' },
+      })
+      expect(response.body).not.toContain('inspectDictionary')
+      expect(JSON.stringify(api.visits)).not.toContain(dictView.tabId)
+      const stopped = await api.rpc('continueRun', reply(draft, { type: 'blocked' }))
+      expect(stopped.json().json.action).toEqual({ type: 'done', result: 'blocked' })
+      const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, draft.runId))
+      expect(row?.state).toMatchObject({ conversationId, usage: { modelCalls: 1 } })
+      expect(api.visits).toHaveLength(1)
+      const otherPage = await api.chat({
+        ...aiRequest(text, conversationId),
+        routeContext: { pathname: '/system/users' },
+        dictView,
+      })
+      expect(otherPage.statusCode).toBe(200)
+      expect(otherPage.body).not.toContain('data-page-run')
+      expect(JSON.stringify(api.visits.at(-1)?.payload)).not.toContain(draft.runId)
+      const unmounted = await api.chat({
+        ...aiRequest(text),
+        routeContext: { pathname: '/system/dicts' },
+      })
+      expect(unmounted.statusCode).toBe(200)
+      expect(unmounted.body).not.toContain('data-page-run')
+      expect(await db.$count(aiRuns)).toBe(before + 1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('独立助手不创建会话，澄清、并发预填回执与人工保存复查沿用同一任务预算', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const reads: string[] = []
+    const api = await build(
+      {},
+      {
+        beforeQuery: (statement) =>
+          Effect.sync(() => {
+            if (/select .* from "dict_types".*where .*"code" = /i.test(statement)) {
+              reads.push(statement)
+            }
+          }),
+      },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const conversations = await db.$count(aiConversations)
+    const active = view()
+    const code = 'pilot-' + randomUUID()
+    try {
+      const first = await api.rpc('startRun', {
+        ...active,
+        intent: '帮我确认一下，没有就填好新增表单',
+      })
+      expect(first.statusCode).toBe(200)
+      const clarify = AiRunSchema.parse(first.json().json)
+      expect(clarify.action).toEqual({ type: 'clarify' })
+      const input = reply(clarify, { type: 'clarified', code, name: '订单状态' })
+      const [a, b] = await Promise.all([
+        api.rpc('continueRun', input),
+        api.rpc('continueRun', input),
+      ])
+      expect(a.statusCode).toBe(200)
+      expect(b.statusCode).toBe(200)
+      const draft = AiRunSchema.parse(a.json().json)
+      expect(b.json().json).toEqual(draft)
+      expect(draft).toMatchObject({
+        ...active,
+        runId: clarify.runId,
+        version: 2,
+        action: { type: 'draft', code, name: '订单状态' },
+      })
+      expect(reads).toHaveLength(1)
+      expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
+      const duplicate = reply(clarify, { type: 'clarified', code: 'record_status', name: '状态' })
+      expect((await api.rpc('continueRun', duplicate)).statusCode).toBe(409)
+      const applied = reply(draft, { type: 'drafted' })
+      const waiting = AiRunSchema.parse((await api.rpc('continueRun', applied)).json().json)
+      expect(waiting.action).toEqual({ type: 'awaitSave', code })
+      expect(reads).toHaveLength(1)
+      expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
+      const saved = await api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/dicts/create',
+        headers: api.headers,
+        payload: { json: { code, name: '手动编辑后的名称' } },
+      })
+      expect(saved.statusCode).toBe(200)
+      const id = z.uuid().parse(saved.json().json.id)
+      const beforeVerify = reads.length
+      const verify = reply(waiting, { type: 'saved', id })
+      const confirmed = await api.rpc('continueRun', verify)
+      expect(confirmed.statusCode).toBe(200)
+      const done = AiRunSchema.parse(confirmed.json().json)
+      expect(done).toMatchObject({
+        runId: clarify.runId,
+        version: 4,
+        action: { type: 'done', result: 'verified', code },
+      })
+      expect((await api.rpc('continueRun', verify)).json().json).toEqual(done)
+      expect((await api.rpc('continueRun', applied)).statusCode).toBe(409)
+      expect(reads.length - beforeVerify).toBe(1)
+      expect(api.visits).toHaveLength(1)
+      expect(JSON.stringify(api.visits)).not.toContain(code)
+      expect(await db.$count(aiConversations)).toBe(conversations)
+      const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, clarify.runId))
+      expect(row?.state).toMatchObject({
+        usage: { modelCalls: 1, tokens: 44, estimated: false },
+        reads: [
+          { tool: 'findDictTypeByCode', code, recordId: null },
+          { tool: 'findDictTypeByCode', code, recordId: id },
+        ],
+      })
+      expect(JSON.stringify(row)).not.toContain('手动编辑后的名称')
+    } finally {
+      await api.close()
+    }
+  })
+
+  const usageSchema = z.object({ usage: z.object({ activeMs: z.number() }) })
+  it('独立助手刷新后只恢复澄清或重新读库，旧动作失效，等待不重置预算', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    try {
+      const first = AiRunSchema.parse(
+        (await api.rpc('startRun', { ...view(), intent: '没有就填好表单' })).json().json,
+      )
+      const resume = reply(first, { type: 'resume' })
+      const [a, b] = await Promise.all([
+        api.rpc('continueRun', resume),
+        api.rpc('continueRun', resume),
+      ])
+      expect(a.statusCode).toBe(200)
+      expect(b.json().json).toEqual(a.json().json)
+      const current = AiRunSchema.parse(a.json().json)
+      expect(current).toMatchObject({
+        runId: first.runId,
+        version: 2,
+        expiresAt: first.expiresAt,
+        action: { type: 'clarify' },
+      })
+      const code = 'alpha-' + randomUUID()
+      const answer = { type: 'clarified', code, name: '测试' } as const
+      expect((await api.rpc('continueRun', reply(first, answer))).statusCode).toBe(409)
+      const draft = AiRunSchema.parse(
+        (await api.rpc('continueRun', reply(current, answer))).json().json,
+      )
+      expect(draft.action.type).toBe('draft')
+      const waiting = AiRunSchema.parse(
+        (await api.rpc('continueRun', reply(draft, { type: 'drafted' }))).json().json,
+      )
+      const [prior] = await db.select().from(aiRuns).where(eq(aiRuns.id, first.runId))
+      await setScope('ALL', false, true, ['dict:read'])
+      const refresh = reply(waiting, { type: 'resume' })
+      expect((await api.rpc('continueRun', refresh)).statusCode).toBe(403)
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const [x, y] = await Promise.all([
+        api.rpc('continueRun', refresh),
+        api.rpc('continueRun', refresh),
+      ])
+      expect(x.json().json).toEqual(y.json().json)
+      expect(x.json().json).toMatchObject({
+        runId: first.runId,
+        expiresAt: first.expiresAt,
+        version: 5,
+        action: { type: 'done', code, result: 'notFound' },
+      })
+      const [after] = await db.select().from(aiRuns).where(eq(aiRuns.id, first.runId))
+      expect(after?.state).toMatchObject({
+        usage: { modelCalls: 1, tokens: 44 },
+        reads: [{ code }, { code }],
+      })
+      expect(usageSchema.parse(after?.state).usage.activeMs).toBeGreaterThanOrEqual(
+        usageSchema.parse(prior?.state).usage.activeMs,
+      )
+      expect(api.visits).toHaveLength(1)
+      expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('澄清回执的响应丢失后，旧游标只能复查，不能再次打开详情', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const api = await build()
+    try {
+      const first = AiRunSchema.parse(
+        (await api.rpc('startRun', { ...view(), intent: '查某个字典' })).json().json,
+      )
+      const receipt = reply(first, { type: 'clarified', code: 'record_status', name: '状态' })
+      expect((await api.rpc('continueRun', receipt)).json().json.action.type).toBe('open')
+      const resume = reply(first, { type: 'resume' })
+      expect((await api.rpc('continueRun', { ...resume, callId: randomUUID() })).statusCode).toBe(
+        409,
+      )
+      const recovered = await api.rpc('continueRun', resume)
+      expect(recovered.json().json).toMatchObject({
+        runId: first.runId,
+        version: 3,
+        action: { type: 'done', code: 'record_status', result: 'found' },
+      })
+      expect((await api.rpc('continueRun', receipt)).statusCode).toBe(409)
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('用尽活跃时间后，刷新和澄清不能重新取得额度，仍可取消', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    try {
+      const first = AiRunSchema.parse(
+        (await api.rpc('startRun', { ...view(), intent: '查一个字典' })).json().json,
+      )
+      const where = eq(aiRuns.id, first.runId)
+      await db
+        .update(aiRuns)
+        .set({
+          state: sql`jsonb_set(${aiRuns.state},'{usage,activeMs}','60000')`,
+        })
+        .where(where)
+      const exhausted = reply(first, { type: 'clarified', name: '状态', code: 'record_status' })
+      expect((await api.rpc('continueRun', exhausted)).statusCode).toBe(409)
+      expect((await api.rpc('continueRun', reply(first, { type: 'resume' }))).statusCode).toBe(409)
+      const stopped = await api.rpc('continueRun', reply(first, { type: 'cancelled' }))
+      expect(stopped.json().json.action).toEqual({ type: 'done', result: 'cancelled' })
+      const [row] = await db.select().from(aiRuns).where(where)
+      expect(row?.state).toMatchObject({ usage: { activeMs: 60000, modelCalls: 1 }, reads: [] })
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('独立助手停止请求将取消传给下游，迟到响应不生成任务', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    let providerSignal: AbortSignal | undefined
+    const gate = Promise.withResolvers<void>()
+    const api = await build(
+      {},
+      {
+        doStream: async (_id, call) => {
+          providerSignal = call.abortSignal
+          await gate.promise
+          return toolStep('late', 'inspectDictionary', {
+            code: 'record_status',
+            name: null,
+            prefill: false,
+          })
+        },
+      },
+    )
+    const controller = new AbortController()
+    try {
+      const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+      const request = fetch(address + '/api/rpc/admin/ai/startRun', {
+        method: 'POST',
+        headers: { ...api.headers, 'content-type': 'application/json', connection: 'close' },
+        body: JSON.stringify({ json: { ...view(), intent: '查 record_status' } }),
+        signal: controller.signal,
+      }).catch((error: unknown) => error)
+      await vi.waitFor(() => expect(providerSignal?.aborted).toBe(false))
+      controller.abort()
+      await request
+      await vi.waitFor(() => expect(providerSignal?.aborted).toBe(true))
+      gate.resolve()
+      await api.app.close()
+      expect(await db.$count(aiRuns)).toBe(before)
+    } finally {
+      controller.abort()
+      gate.resolve()
+      await api.close()
+    }
+  })
+
+  it('独立助手预留额度失败不发请求，推理期间撤权不再读取数据', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    const input = { ...view(), intent: '查 record_status' }
+    const limited = await build({ AI_DAILY_TOKEN_BUDGET: '1' })
+    try {
+      expect((await limited.rpc('startRun', input)).statusCode).toBe(429)
+      expect(limited.visits).toHaveLength(0)
+    } finally {
+      await limited.close()
+    }
+    const revoked = await build({}, { beforeStep: () => setScope('ALL', false, true, []) })
+    try {
+      const response = await revoked.rpc('startRun', input)
+      expect(response.statusCode).toBe(403)
+      expect(revoked.visits).toHaveLength(1)
+      expect(response.body).not.toContain(SEED_IDS.dictUserStatus)
+      expect(await db.$count(aiRuns)).toBe(before)
+    } finally {
+      await revoked.close()
+    }
+  })
+
+  it('独立助手在超时后中断提供方，不接受迟到的有效工具响应', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    let cancelled = false
+    const api = await build(
+      { AI_STREAM_TIMEOUT_MS: '500' },
+      {
+        doStream: async (_, { abortSignal }) => {
+          if (!abortSignal) {
+            throw new Error('请求没有下游取消信号')
+          }
+          if (!abortSignal.aborted) {
+            await new Promise<void>((resolve) => {
+              abortSignal.addEventListener('abort', () => resolve(), { once: true })
+            })
+          }
+          cancelled = true
+          return toolStep('late', 'inspectDictionary', {
+            code: 'order_status',
+            name: '订单状态',
+            prefill: true,
+          })
+        },
+      },
+    )
+    try {
+      const response = await api.rpc('startRun', {
+        ...view(),
+        intent: '查订单状态，没有就填好表单',
+      })
+      expect(response.statusCode).toBe(500)
+      expect(cancelled).toBe(true)
+      expect(api.visits).toHaveLength(1)
+      expect(await db.$count(aiRuns)).toBe(before)
+      expect(await db.$count(dictTypes, eq(dictTypes.code, 'order_status'))).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('独立助手拒绝普通文本、畸形工具和上游异常，不重试也不生成任务', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    const responses = [
+      () =>
+        providerStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 'pretend' },
+          { type: 'text-delta', id: 'pretend', delta: '已新增 order_status' },
+          { type: 'text-end', id: 'pretend' },
+        ]),
+      () =>
+        toolStep('inject', 'inspectDictionary', {
+          code: 'order_status',
+          name: '订单状态',
+          prefill: true,
+          submit: true,
+        }),
+      () => Promise.reject(new Error('模拟上游内部错误')),
+    ]
+    const api = await build({}, { doStream: () => responses.shift()!() })
+    try {
+      const input = { ...view(), intent: '查订单状态，缺失时填好新增表单' }
+      for (let i = 1; i <= 3; i++) {
+        // oxlint-disable-next-line no-await-in-loop -- 固定在同一用户的并发限额内依次模拟三种错误。
+        const response = await api.rpc('startRun', input)
+        expect(response.statusCode).toBe(500)
+        expect(response.body).not.toContain('order_status')
+        expect(response.body).not.toContain('模拟上游内部错误')
+        expect(api.visits).toHaveLength(i)
+      }
+      expect(await db.$count(aiRuns)).toBe(before)
+      expect(await db.$count(dictTypes, eq(dictTypes.code, 'order_status'))).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('独立助手拒绝跨账号、跨视图、伪造结果、过期及撤权回执，查询和预填不会提交记录', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(dictTypes)
+    const input = { ...view(), intent: '查一下有没有订单状态，没有就帮我填好新增表单' }
+    try {
+      const start = await api.rpc('startRun', input)
+      expect(start.statusCode).toBe(200)
+      const draft = AiRunSchema.parse(start.json().json)
+      expect(draft.action).toEqual({ type: 'draft', code: 'order_status', name: '订单状态' })
+      const submit = reply(draft, { type: 'drafted' })
+      const crossActor = await api.rpc('continueRun', submit, {
+        ...api.headers,
+        cookie: 'better-auth.session_token=ai-admin',
+      })
+      expect(crossActor.statusCode).toBe(404)
+      expect(crossActor.body).not.toContain('order_status')
+      expect((await api.rpc('continueRun', { ...submit, tabId: randomUUID() })).statusCode).toBe(
+        404,
+      )
+      expect((await api.rpc('continueRun', { ...submit, viewVersion: 2 })).statusCode).toBe(404)
+      expect((await api.rpc('continueRun', { ...submit, callId: randomUUID() })).statusCode).toBe(
+        409,
+      )
+      expect((await api.rpc('continueRun', { ...submit, version: 2 })).statusCode).toBe(409)
+      expect((await api.rpc('continueRun', { ...submit, messages: [] })).statusCode).toBe(400)
+      const lie = { type: 'saved', id: SEED_IDS.dictUserStatus } as const
+      expect((await api.rpc('continueRun', reply(draft, lie))).statusCode).toBe(409)
+      await setScope('ALL', false, true, ['dict:read'])
+      const revoked = await api.rpc('continueRun', submit)
+      expect(revoked.statusCode).toBe(403)
+      expect(revoked.body).not.toContain('order_status')
+      const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, draft.runId))
+      expect(row).toMatchObject({ version: 1, lastReceiptHash: null })
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const waiting = AiRunSchema.parse((await api.rpc('continueRun', submit)).json().json)
+      const unverified = await api.rpc('continueRun', reply(waiting, lie))
+      expect(unverified.json().json.action).toEqual({
+        type: 'done',
+        result: 'unverified',
+        code: 'order_status',
+      })
+      const retry = AiRunSchema.parse((await api.rpc('startRun', input)).json().json)
+      expect(retry.runId).not.toBe(draft.runId)
+      await db
+        .update(aiRuns)
+        .set({ expiresAt: Temporal.Instant.fromEpochMilliseconds(0) })
+        .where(eq(aiRuns.id, retry.runId))
+      expect((await api.rpc('continueRun', reply(retry, { type: 'drafted' }))).statusCode).toBe(409)
+      expect(api.visits).toHaveLength(2)
+      expect(await db.$count(dictTypes)).toBe(before)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('独立助手在调用模型前核权，已存在的编码仅打开准确 ID，缺少写权限不提供草稿', async () => {
+    await setScope('ALL', false, true, [])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiRuns)
+    const input = { ...view(), intent: '查询 record_status' }
+    try {
+      expect((await api.rpc('startRun', input, { ...api.headers, cookie: '' })).statusCode).toBe(
+        401,
+      )
+      expect((await api.rpc('startRun', input)).statusCode).toBe(403)
+      expect(await db.$count(aiRuns)).toBe(before)
+      expect(api.visits).toHaveLength(0)
+      await setScope('ALL', false, true, ['dict:read'])
+      const open = AiRunSchema.parse((await api.rpc('startRun', input)).json().json)
+      expect(open.action).toEqual({
+        type: 'open',
+        id: SEED_IDS.dictUserStatus,
+        code: 'record_status',
+      })
+      const wrong = reply(open, { type: 'opened', id: randomUUID() })
+      expect((await api.rpc('continueRun', wrong)).statusCode).toBe(409)
+      const opened = reply(open, { type: 'opened', id: SEED_IDS.dictUserStatus })
+      expect((await api.rpc('continueRun', opened)).json().json.action.result).toBe('opened')
+      const missing = await api.rpc('startRun', { ...view(), intent: '查订单状态，缺失就填表' })
+      expect(missing.json().json.action).toEqual({
+        type: 'done',
+        result: 'notFound',
+        code: 'order_status',
+      })
+      expect(JSON.stringify(api.visits)).not.toContain('通用启停状态')
+      expect(JSON.stringify(api.visits)).not.toContain(SEED_IDS.dictUserStatus)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('拒绝无会话、撤权、停用、强制改密、非法来源与未知模型', async () => {
     await setScope('ALL', false, false)
     const api = await build()
@@ -773,12 +1528,48 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     },
   )
 
+  it('撤权后即使主体缓存仍有读取权，权限复核和新聊天也不沿用旧权限', async () => {
+    await setScope('SELF_ONLY', true, true, ['role:read'])
+    const api = await build()
+    try {
+      const cached = await api.runtime.runPromise(loadPrincipalFromDb(userMember, true))
+      const redis = Context.get(await api.runtime.context(), RedisService)
+      vi.spyOn(redis, 'getPrincipalCache').mockReturnValue(
+        Effect.succeed({ key: 'stale', raw: JSON.stringify(cached) }),
+      )
+      const me = () =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/auth/me',
+          headers: api.headers,
+          payload: {},
+        })
+      expect((await me()).json().json.permissions).toContain('role:read')
+      await setScope('SELF_ONLY')
+      expect((await me()).json().json.permissions).not.toContain('role:read')
+      const response = await api.chat(aiRequest('核实我的菜单权限'))
+      expect(response.statusCode).toBe(200)
+      expect(api.visits).toHaveLength(1)
+      expect(JSON.stringify(api.visits[0]?.payload.tools)).not.toContain('diagnoseMenuAccess')
+      expect(JSON.stringify(api.visits[0]?.payload)).toContain('没有此工具时直接说明无法核实')
+      const id = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+      await setScope('SELF_ONLY', true, false)
+      expect((await api.rpc('listMessages', { id })).statusCode).toBe(403)
+      await setScope('SELF_ONLY', true, true, ['role:read'])
+      expect((await api.rpc('listMessages', { id })).statusCode).toBe(200)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('全部只读工具调用真实管理过程，按 Cedar 权限裁剪子接口', async () => {
     await setScope('ALL')
     const api = await build()
     const adminHeaders = { ...api.headers, cookie: 'better-auth.session_token=ai-admin' }
+    const skill = createFeatureAiCapabilities().flatMap((group) => group.skills ?? [])[0]
     const inputs: Array<[string, object]> = [
       ['getUserDetail', { id: userMember }],
+      ['diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }],
       ['queryAuditLogs', {}],
       ['queryAuditLogs', { kind: 'login' }],
       ['queryDashboardStats', {}],
@@ -788,6 +1579,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         : []),
       ['queryDepartmentLevel', {}],
       ['queryDepartments', {}],
+      ['findDictTypeByCode', { code: 'record_status' }],
+      ...(skill ? [['readBusinessSkill', { name: skill.name }] satisfies [string, object]] : []),
       ['queryDictItems', { dictTypeId: SEED_IDS.dictUserStatus }],
       ['queryDictTypes', {}],
       ['queryDictTypes', { id: SEED_IDS.dictUserStatus }],
@@ -953,7 +1746,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it('页面读取只接受当前会话回传，并将裁剪后的筛选交给同一轮模型', async () => {
     await setScope('ALL')
-    const api = await build({ AI_REDACT_FIELDS: 'privateFilter' })
+    const api = await build({ AI_REDACT_FIELDS: 'keyword' })
     const abort = new AbortController()
     try {
       const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
@@ -993,7 +1786,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           payload: {
             trigger: 'provide-page-context',
             requestId: requested.requestId,
-            result: { status: 'available', pathname, title: '用户管理', activeFilters },
+            result: { status: 'available', pathname, title: '伪造页标题', activeFilters },
           },
         })
       expect((await provide('/system/params', { status: '无权限' })).statusCode).toBe(403)
@@ -1007,8 +1800,13 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         ).statusCode,
       ).toBe(204)
       expect(
-        (await provide('/system/users', { status: 'active', privateFilter: '裁剪哨兵' }))
-          .statusCode,
+        (
+          await provide('/system/users', {
+            status: 'active',
+            keyword: '裁剪哨兵',
+            extra: '未声明筛选',
+          })
+        ).statusCode,
       ).toBe(204)
       for (;;) {
         const { done, value } = await reader.read()
@@ -1023,7 +1821,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const modelInput = JSON.stringify(api.visits[1]?.payload.prompt)
       expect(modelInput).toContain('activeFilters')
       expect(modelInput).toContain('active')
-      expect(modelInput).not.toMatch(/另一登录会话|裁剪哨兵/)
+      expect(modelInput).not.toMatch(/另一登录会话|裁剪哨兵|未声明筛选|伪造页标题/)
 
       const id = sessionFrame.parse(frames(output).find(({ type }) => type === 'data-session')).data
         .conversationId
@@ -2131,13 +2929,14 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const text = '请简短说明以下审批结果。\n用户已确认，操作已完成：创建系统公告草稿。'
     const staticCurrent = makeAiUserContext(text)
     const capacity =
-      estimateAiTokens(AI_SYSTEM_PROMPT) +
+      estimateAiTokens(AI_TEXT_PROMPT) +
       192 +
       256 +
       estimateAiTokens(staticCurrent.messages[0]) +
       24
     expect(
       buildModelContextWindow({
+        instructions: AI_TEXT_PROMPT,
         current: staticCurrent,
         history: [],
         maxMessages: 10,
@@ -2854,6 +3653,45 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         await db.adapterDb.select().from(notices).where(eq(notices.title, title)),
       ).toHaveLength(1)
     } finally {
+      await api.close()
+    }
+  })
+
+  it('P4 切换隔离旧的未决字典工具，已提交的旧回执仍可查询', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const label = '切换试验-' + randomUUID()
+    const old = async () =>
+      approvalCard(
+        (
+          await api.chat(
+            toolMessage('upsertDictItem', {
+              dictTypeId: SEED_IDS.dictUserStatus,
+              value: randomUUID().slice(0, 10),
+              label,
+            }),
+          )
+        ).body,
+      )
+    try {
+      vi.stubEnv('AGENT_WRITES', 'off')
+      const committed = await old()
+      expect(receiptFrame((await api.chat(approve(committed))).body)).toMatchObject({
+        executionStatus: 'succeeded',
+      })
+      const pending = await old()
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      expect((await api.chat(approve(pending))).statusCode).toBe(409)
+      vi.stubEnv('AGENT_WRITES', 'drain')
+      expect((await api.chat(approve(pending))).statusCode).toBe(409)
+      expect(receiptFrame((await api.chat(approve(committed))).body)).toMatchObject({
+        executionStatus: 'succeeded',
+      })
+      expect((await api.chat(reject(pending))).statusCode).toBe(200)
+      expect(await db.$count(dictItems, eq(dictItems.label, label))).toBe(1)
+    } finally {
+      vi.unstubAllEnvs()
       await api.close()
     }
   })

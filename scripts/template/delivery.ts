@@ -2,6 +2,7 @@ import { basename } from 'node:path'
 
 import { projectedFiles } from '../dev/template-project.ts'
 import {
+  anyOfModules,
   fixtureModules,
   generatedFileKind,
   moduleScenario,
@@ -110,7 +111,12 @@ export function describeTemplateFile(file: string) {
     return { kind, modules: requiredModules(file) as string[] }
   }
   if (isProjectFile(file)) {
-    return { kind: 'source' as const, modules: requiredModules(file) as string[] }
+    const anyOf = anyOfModules(file)
+    return {
+      kind: 'source' as const,
+      modules: requiredModules(file) as string[],
+      ...(anyOf.length ? { anyOf } : {}),
+    }
   }
   return null
 }
@@ -121,6 +127,7 @@ export function explainTemplateFile(file: string) {
   return {
     kind: rule?.kind ?? 'excluded',
     owners: optionalOwners(file),
+    ...(anyOfModules(file).length ? { anyOf: anyOfModules(file) } : {}),
     fixtures: fixtureModules(file),
     required: moduleScenario(rule?.modules ?? []).selected,
     projected: projectedFiles.includes(file) || file === 'pnpm-workspace.yaml',

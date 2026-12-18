@@ -1,0 +1,179 @@
+import { evaluateUserPermission } from '@/components/can'
+import { applyServerError } from '@/lib/error-handler'
+import { orpcClient } from '@/lib/orpc'
+import { normalizeTabKey } from '@/lib/route-tabs'
+import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
+import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { isSigningOut, useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
+import type { z } from 'zod'
+
+import {
+  AiRunSchema,
+  ContinueAiRunInputSchema,
+  type AiRun,
+  type AiRunViewSchema,
+  type ContinueAiRunInput,
+} from '@verluma/contract'
+
+type View = z.output<typeof AiRunViewSchema>
+
+export interface DictChatRun {
+  readonly view: View
+  readonly run: AiRun
+  readonly takeOver: () => boolean
+}
+
+interface MountedPage {
+  readonly actorId: string
+  reserve(): View | undefined
+  accept(input: DictChatRun): void
+}
+
+export function canUseDictRun(user: AdminAuthProfile | null) {
+  return !user?.mustChangePassword && evaluateUserPermission(user, ['ai:use', 'dict:read'], 'all')
+}
+
+function sameActor(actorId: string) {
+  const user = useAuthStore.getState().auth.user
+  return !isSigningOut() && user?.id === actorId && canUseDictRun(user)
+}
+
+export function continueInput(
+  run: AiRun,
+  receipt: ContinueAiRunInput['receipt'],
+): ContinueAiRunInput {
+  const { tabId, viewVersion, runId, version, callId } = run
+  return { tabId, viewVersion, runId, version, callId, receipt }
+}
+
+const storageKey = 'ai.dict.pending'
+
+export function rememberDictRun(actorId: string, run?: AiRun) {
+  if (!run || run.action.type === 'done') {
+    removeStoredValue(storageKey, 'sessionStorage')
+    return
+  }
+  // 仅保存回执定位信息，原始目标、表单和页面指令不落浏览器存储。
+  setStoredValue(
+    storageKey,
+    JSON.stringify([actorId, continueInput(run, { type: 'resume' })]),
+    'sessionStorage',
+  )
+}
+
+export function previousDictRun(actorId: string, reconnect: boolean) {
+  const raw = getStoredValue(storageKey, 'sessionStorage')
+  if (!raw) {
+    return
+  }
+  const navigation = performance.getEntriesByType('navigation')[0]
+  if (
+    !reconnect &&
+    (!(navigation instanceof PerformanceNavigationTiming) || navigation.type !== 'reload')
+  ) {
+    rememberDictRun(actorId)
+    return
+  }
+  try {
+    const pair: unknown = JSON.parse(raw)
+    if (Array.isArray(pair) && pair[0] === actorId) {
+      const input = ContinueAiRunInputSchema.safeParse(pair[1]).data
+      if (input?.receipt.type === 'resume') {
+        return input
+      }
+    }
+  } catch {
+    // 损坏的定位信息无法安全续接，丢弃并保留普通表单。
+    rememberDictRun(actorId)
+    return
+  }
+  rememberDictRun(actorId)
+}
+
+export function releaseDictRun(run: AiRun, actorId: string, type: 'cancelled' | 'blocked') {
+  if (
+    !sameActor(actorId) ||
+    run.action.type === 'done' ||
+    Date.parse(run.expiresAt) <= Date.now() ||
+    ((run.action.type === 'draft' || run.action.type === 'awaitSave') &&
+      !evaluateUserPermission(useAuthStore.getState().auth.user, 'dict:write'))
+  ) {
+    return
+  }
+  // 切页不等回执。网络中断时服务端会按期限回收任务，不重放原动作。
+  void orpcClient.ai
+    .continueRun(continueInput(run, { type }), {
+      signal: AbortSignal.timeout(3000),
+    })
+    .catch((error: unknown) => {
+      if (sameActor(actorId)) {
+        applyServerError(error)
+      }
+    })
+}
+
+// 只保留 Activity 中当前可操作页面的引用，不缓存聊天消息或表单内容。
+let mounted: MountedPage | undefined
+
+export function registerDictRunPage(page: MountedPage) {
+  mounted = page
+  return () => {
+    if (mounted === page) {
+      mounted = undefined
+    }
+  }
+}
+
+export function captureDictRun(threadKey: number) {
+  const page = mounted
+  if (!page) {
+    return
+  }
+  let revoked = false
+  let used = false
+  const available = () => {
+    const store = useAiAssistantStore.getState()
+    return (
+      !revoked &&
+      mounted === page &&
+      !document.hidden &&
+      normalizeTabKey(window.location.pathname) === '/system/dicts' &&
+      sameActor(page.actorId) &&
+      store.open &&
+      store.threadKey === threadKey
+    )
+  }
+  const view = available() ? page.reserve() : undefined
+  if (!view) {
+    return
+  }
+  return {
+    view,
+    revoke() {
+      revoked = true
+    },
+    receive(data: unknown) {
+      const run = AiRunSchema.safeParse(data).data
+      if (!run || used || run.tabId !== view.tabId || run.viewVersion !== view.viewVersion) {
+        return
+      }
+      used = true
+      if (!available()) {
+        releaseDictRun(run, page.actorId, 'blocked')
+        return
+      }
+      page.accept({
+        view,
+        run,
+        takeOver() {
+          // 详情读取期间也可能发生手动接管。实际交接前才关闭聊天面板，保留会话。
+          if (!available()) {
+            return false
+          }
+          useAiAssistantStore.getState().setOpen(false)
+          return true
+        },
+      })
+    },
+  }
+}

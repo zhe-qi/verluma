@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { NULL_CACHE_VALUE, RedisService } from '#infra/redis.layer'
@@ -302,6 +303,7 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
             harness.dbLayer,
             auditLayerStub(),
             redisLayerStub(),
+            AuthzService.layer,
             InboxService.layerLive.pipe(Layer.provide(harness.dbLayer)),
             Layer.succeed(CurrentActor, adminActor),
           ),

@@ -103,6 +103,10 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   // 与列表共用当前主体的可见范围。跨部门、草稿和停用账号由 notices-inbox.test.ts 验证。
   'admin.notifications.getNotice',
   'admin.notifications.markNoticeRead',
+  // 仅本人和已指派审批人可查，决定另验版本、来源及业务权限。见 ai.plugin.test.ts。
+  'admin.proposals.list',
+  'admin.proposals.get',
+  'admin.proposals.decide',
   'client.auth.me',
 ] as const
 

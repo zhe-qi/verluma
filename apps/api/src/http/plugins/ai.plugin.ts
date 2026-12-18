@@ -11,8 +11,10 @@ import { Cause, Context, Effect, Exit, Option } from 'effect'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 
+import { startUserSelection } from '#features/ai-runs/ai.service'
+import { USER_SELECTION_TOOL, DICT_PAGE_TOOL } from '#features/ai-runs/logic'
+import { startChatRun } from '#features/ai-runs/service'
 import {
-  AI_SYSTEM_PROMPT,
   AI_SNAPSHOT_PROJECTION_VERSION,
   classifyAiBoundaryError,
   estimateAiTokens,
@@ -39,6 +41,7 @@ import {
   type AiDecision,
   type AiChatTurn,
 } from '#features/ai/service'
+import { propose } from '#features/proposals/service'
 import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { AiService, aiCacheReadUsage, type AiServiceShape } from '#infra/ai.layer'
 import type { AuthServiceShape } from '#infra/auth.layer'
@@ -54,6 +57,7 @@ import { CurrentActor, CurrentRequestContext, type RequestContext } from '#share
 import { SseHubService } from '#shared/sse-hub'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import {
+  ProposedChangeSchema,
   AI_PAGE_READ_TOOL,
   AiChatRequestSchema,
   AiPageReadResponseSchema,
@@ -484,7 +488,7 @@ function streamTurn(
       const generation = ai.generate({
         model: turn.model,
         reasoningEffort: turn.reasoningEffort,
-        instructions: AI_SYSTEM_PROMPT,
+        instructions: turn.limits.instructions,
         tools,
         messages: initial.messages,
         signal,
@@ -559,7 +563,13 @@ function streamTurn(
           // 客户端工具或成功提案可能直接结束；SDK 的步数上限也可能同时命中。
           guardStop = toolCalls.some(
             ({ toolName, toolCallId, invalid }) =>
-              (!invalid && toolName === 'navigateToPage') || proposals.has(toolCallId),
+              (!invalid &&
+                (toolName === 'proposeChange' ||
+                  toolName === 'navigateToPage' ||
+                  toolName === USER_SELECTION_TOOL ||
+                  toolName === DICT_PAGE_TOOL)) ||
+              calls.get(toolCallId)?.finalAnswer !== undefined ||
+              proposals.has(toolCallId),
           )
           const errors = new Set(
             content.flatMap((part) =>
@@ -622,6 +632,95 @@ function streamTurn(
             cacheReadTokens = (cacheReadTokens ?? 0) + hit
           }
           finishReason = storedFinishReason(reason)
+          const proposal = toolCalls.find((call) => call.toolName === 'proposeChange')
+          if (proposal && !proposal.invalid) {
+            const change = z
+              .strictObject({ change: ProposedChangeSchema })
+              .safeParse(proposal.input).data?.change
+            const request = turn.proposalRequest
+            const requestedIds = new Set(
+              request?.intent
+                .toLowerCase()
+                .match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g),
+            )
+            if (
+              !request ||
+              !change ||
+              proposal.providerExecuted ||
+              toolCalls.length !== 1 ||
+              reason !== 'tool-calls' ||
+              proposals.size ||
+              signal.aborted ||
+              Exit.isFailure(settledExit) ||
+              !turn.definitions.some((def) => def.name === 'proposeChange') ||
+              (change.kind === 'disable' &&
+                (requestedIds.size !== change.ids.length ||
+                  !change.ids.every((id) => requestedIds.has(id.toLowerCase()))))
+            ) {
+              reportGenerationFailure()
+              return
+            }
+            const handoff = await run(
+              withCurrentAiAuthority(
+                propose(change, {
+                  source: 'embedded',
+                  callId: proposal.toolCallId,
+                  key: request.key,
+                }),
+              ),
+              { signal },
+            )
+            signal.throwIfAborted()
+            writer.write({ type: 'data-proposal', data: { id: handoff.id }, transient: true })
+            const id = 'proposal-handoff'
+            const text = '已提出变更，尚未执行。请在管理台「受控操作」核对差异和处理进度。'
+            parts.set(id, { type: 'text', text })
+            writer.write({ type: 'text-start', id })
+            writer.write({ type: 'text-delta', id, delta: text })
+            writer.write({ type: 'text-end', id })
+            return
+          }
+          const request = toolCalls.find(
+            ({ toolName }) => toolName === USER_SELECTION_TOOL || toolName === DICT_PAGE_TOOL,
+          )
+          if (request && !request.invalid) {
+            // 同一轮不能同时移交多个页面动作，混合调用和非本页请求均不下发。
+            if (
+              request.providerExecuted ||
+              toolCalls.length !== 1 ||
+              reason !== 'tool-calls' ||
+              !(request.toolName === USER_SELECTION_TOOL ? turn.selectionTask : turn.dictTask) ||
+              proposals.size ||
+              signal.aborted ||
+              Exit.isFailure(settledExit)
+            ) {
+              reportGenerationFailure()
+              return
+            }
+            const selecting = request.toolName === USER_SELECTION_TOOL
+            const usage = {
+              modelCalls: stepSettlement.started,
+              tokens: inputTokens + outputTokens,
+              estimated: usageEstimated,
+            }
+            const page = selecting
+              ? await run(startUserSelection(turn, request.input, usage), { signal })
+              : await run(startChatRun(turn, request.input, usage), { signal })
+            signal.throwIfAborted()
+            writer.write({
+              type: selecting ? 'data-user-selection' : 'data-page-run',
+              data: page,
+              transient: true,
+            })
+            const id = 'page-handoff'
+            const text = selecting
+              ? '已发送筛选条件，请在用户页查看选择核对结果。'
+              : '已将核对结果发往当前字典页，请在页面查看进度。'
+            parts.set(id, { type: 'text', text })
+            writer.write({ type: 'text-start', id })
+            writer.write({ type: 'text-delta', id, delta: text })
+            writer.write({ type: 'text-end', id })
+          }
         },
       })
       const chunks = generation.toUIMessageStream({
@@ -711,6 +810,19 @@ function streamTurn(
           default:
             writer.write(chunk)
         }
+      }
+      // 工具卡先到达，再发出经业务规则核定的结论。只在成功完成时发送，避免错误时续写。
+      const answers = [...calls.values()].flatMap(({ finalAnswer }) =>
+        finalAnswer ? [finalAnswer] : [],
+      )
+      if (answers.length && !signal.aborted && !report.failed) {
+        await run(withCurrentAiAuthority(Effect.void), { signal })
+        const id = 'verified-answer'
+        const text = answers.join('\n\n')
+        parts.set(id, { type: 'text', text })
+        writer.write({ type: 'text-start', id })
+        writer.write({ type: 'text-delta', id, delta: text })
+        writer.write({ type: 'text-end', id })
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -985,7 +1097,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
         if (Option.isNone(Context.getOption(options.baseContext, DbService))) {
           return yield* appError('INTERNAL_SERVER_ERROR')
         }
-        const user = yield* loadPrincipalFromDb(session.userId)
+        const user = yield* loadPrincipalFromDb(session.userId, true)
         if (user?.mustChangePassword) {
           return yield* appError('PASSWORD_CHANGE_REQUIRED')
         }

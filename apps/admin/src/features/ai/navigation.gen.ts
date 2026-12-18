@@ -26,6 +26,12 @@ export const AI_PAGE_PERMISSIONS = {
   '/system/users': 'user:read',
   '/system/webhooks': 'ops:read',
 } as const
+export const AI_PAGE_SELECTION_PERMISSIONS: Readonly<
+  Partial<Record<(typeof AI_PAGE_PATHNAMES)[number], string>>
+> = {
+  '/system/notices': 'notice:read',
+  '/system/users': 'user:write',
+}
 export const AI_KEYWORD_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(
   [
     '/system/audit-logs',

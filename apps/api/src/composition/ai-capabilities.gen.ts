@@ -3,6 +3,7 @@
 import { createAiCapabilities as create_auditLogs_aiCapabilities } from '#features/audit-logs/ai'
 import { createAiCapabilities as create_dashboard_aiCapabilities } from '#features/dashboard/ai'
 import { createAiCapabilities as create_departments_aiCapabilities } from '#features/departments/ai'
+import { agentQuery as agentQuery0 } from '#features/dict-health/agent'
 import { createAiCapabilities as create_dicts_aiCapabilities } from '#features/dicts/ai'
 import { createAiCapabilities as create_exports_aiCapabilities } from '#features/exports/ai'
 import { createAiCapabilities as create_notices_aiCapabilities } from '#features/notices/ai'
@@ -10,6 +11,7 @@ import { createAiCapabilities as create_ops_aiCapabilities } from '#features/ops
 import { createAiCapabilities as create_params_aiCapabilities } from '#features/params/ai'
 import { createAiCapabilities as create_roles_aiCapabilities } from '#features/roles/ai'
 import { createAiCapabilities as create_users_aiCapabilities } from '#features/users/ai'
+import { defineReadTool } from '#shared/ai-capability-types'
 
 export function createFeatureAiCapabilities() {
   return [
@@ -23,5 +25,32 @@ export function createFeatureAiCapabilities() {
     create_params_aiCapabilities(),
     create_roles_aiCapabilities(),
     create_users_aiCapabilities(),
+    { skills: [], readTools: [defineReadTool(agentQuery0)] },
+    {
+      skills: [
+        {
+          name: 'dict-maintenance',
+          description:
+            '手动添加字典项的页面步骤、字段规则，以及区分类型、选项与预填草稿。只问操作方法时直接查阅本指南。',
+          requiredTools: ['findDictTypeByCode', 'queryDictTypes', 'queryDictItems'],
+          body: '# 维护字典\n\n## 手工添加字典项\n\n只问方法时按以下步骤回答。即使提到具体编码，也不必查询记录或发起变更。\n\n在「字典管理」按编码找到已有类型，点该行的「字典项」。列表上方已显示添加表单，直接填写「值」（系统存储的编码）和「标签」（页面显示的文字），点「添加」直接保存，无需审批。没有写权限时看不到添加表单。只有委托助手代办变更才走助手确认流程。\n\n值应在同一类型下唯一，长度 1 到 64 个字符，以字母或数字开头，可含英文字母、数字、点、下划线、冒号和短横线。标签最多 100 个字符。示例值仅供参考，不能代替用户指定业务编码。\n\n## 核对类型与预填\n\n要求打开详情或查不到就预填类型时，若当前页面提供 inspectDictionary，直接单独调用。它已按编码核对，不要再先查一遍。没有页面动作时，按下方步骤核对后提供手填建议。\n\n“订单状态”可以是字典类型，“已付款”是该类型下的一个选项。先分清目标。仅给出名称时，用 queryDictTypes 找候选，遇到多个同名类型或编码不明确时请用户确认编码。\n\n拿到完整编码后，用 findDictTypeByCode 精确查询。编码区分大小写，停用类型仍占用编码。只有查询成功且结果为 null 才能说明该编码未占用。首屏未命中、无权查询和接口报错都不能作为依据。\n\n命中时给出已核实的名称、编码和状态。若要查询选项，用返回的类型 ID 调用 queryDictItems。不要创建字典项替代类型，不要覆盖用户输入或自动提交。用户保存后再按编码核对返回的 ID。',
+          version: 'e879c11301dd346c613efb85746ec273b596830336054e8ea12f723e0fe06a8b',
+        },
+        {
+          name: 'menu-access',
+          description: '排查成员看不到菜单、能进页面但看不到其他成员等权限和数据范围问题。',
+          requiredTools: ['diagnoseMenuAccess'],
+          body: '# 排查访问问题\n\n确认目标成员与菜单。缺少 ID 时仅在当前可见范围内核对用户，同名时请用户确认。已有账号 ID 时直接用 diagnoseMenuAccess 查用户管理（/system/users）或角色管理（/system/roles）。不需要逐个读取角色。不要披露不可见角色或仅凭角色名推断权限。\n\n区分当前的访问判定和浏览器实际表现。允许访问用户管理时，检查返回的数据范围。仅本人限制了范围上限，不能据此判断是否还存在筛选条件。没有页面回执时，不能断言筛选生效、未生效或已排除。范围允许访问更多人时，仍需核实列表筛选和有效部门归属。调查者的查询结果不能代替目标成员的可见范围。\n\n诊断工具直接展示已核实的事实和缺少的证据，调用前不预判结论。无法取得有效访问判定、部门关系或模块状态时，明确说明还需核实哪一项。只要求排查时不生成改权提案。',
+          version: '8f375e8afbd419fde4fb7639a3dfde9be71785b8abae4ce10eee2168a9888998',
+        },
+        {
+          name: 'user-management',
+          description: '查找成员、按部门和启停状态筛选，或核对所选账号范围时使用。',
+          requiredTools: ['queryUsers', 'getUserDetail'],
+          body: '# 核对用户范围\n\n按 ID 查单个账号用 getUserDetail。筛选列表用 queryUsers，带上用户指定的条件。例如筛选研发部门的停用账号时指定部门和 disabled。部门或角色同名时展示可见候选，请用户确认后再查。部门信息不可用时说明缺失条件，避免省略条件后扩大范围。\n\n按返回的分页信息区分匹配总数、当页数量和实际选中数量。查询没有结果时说明当前可见范围。用户指向“这几条”时，先核对当前页面的选中 ID 和截断信息。页面变化、跨页选择不完整或选中项无法核实时，请用户重新确认范围。\n\n筛选、选中和停用是独立动作。只要求筛选或调查时不申请任何变更。未取得选择回执时只报告查询结果。',
+          version: '16f29404cffd1f46e3c995c31639cf746f5655a49118b8b56afce2a0b98734ec',
+        },
+      ],
+    },
   ] as const
 }

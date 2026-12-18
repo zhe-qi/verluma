@@ -17,7 +17,11 @@ type Conflict = {
 }
 
 function hasModules(rule: FileRule | null, modules: ReadonlySet<string>) {
-  return rule?.modules.every((id) => modules.has(id)) ?? false
+  return (
+    !!rule &&
+    rule.modules.every((id) => modules.has(id)) &&
+    (!rule.anyOf || rule.anyOf.some((id) => modules.has(id)))
+  )
 }
 
 export function fixFiles(fix: ReleasedFix, modules: ReadonlySet<string>) {

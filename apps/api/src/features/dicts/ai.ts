@@ -22,6 +22,7 @@ import {
 } from '@verluma/contract'
 
 import { canCreateDictItemForAiProposal, getDictItemForAiProposal } from './ai.service.ts'
+import { exactDictQuery } from './queries.ts'
 import {
   createDictItem,
   getDictTypeById,
@@ -31,6 +32,7 @@ import {
 } from './service.ts'
 
 const JsonSchema = z.json()
+const dictTypeModelFields = ['id', 'code', 'name', 'status'] as const
 
 const ACTION_LABEL = '按字典项 ID 更新，或按字典类型 ID 新增字典项'
 
@@ -89,9 +91,10 @@ export function createAiCapabilities(): AiCapabilityContribution {
         modelFields: ['id', 'dictTypeId', 'label', 'value', 'sortOrder', 'status'],
         execute: (input) => listDictItems(ListDictItemsInputSchema.parse(input)),
       }),
+      defineReadTool(exactDictQuery),
       defineReadTool({
         name: 'queryDictTypes',
-        description: '查询字典类型列表，传 ID 时查询详情',
+        description: '分页搜索字典类型，传 ID 时查询详情。核对编码是否存在用 findDictTypeByCode',
         shape: {
           ...aiPaginationShape,
           id: aiOptionalRecordIdSchema,
@@ -99,7 +102,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           status: aiRecordStatusSchema,
         },
         required: 'dict:read',
-        modelFields: ['id', 'code', 'name', 'status'],
+        modelFields: dictTypeModelFields,
         execute: ({ id, ...input }) =>
           id ? getDictTypeById(id) : listDictTypes(ListDictTypesInputSchema.parse(input)),
       }),

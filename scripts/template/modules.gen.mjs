@@ -5,10 +5,13 @@ export const moduleDeliverables = {
     files: [
       '.agents/skills/extend-ai-capability/SKILL.md',
       'apps/api/src/features/ai/**',
+      'apps/api/src/features/ai-runs/**',
+      'apps/api/src/testing/ai-pilot/**',
       'libs/contract/src/domains/ai/**',
       'libs/db/src/schema/ai*.ts',
       'apps/api/src/features/**/ai.ts',
-      'apps/api/src/features/**/ai.{logic,repo,service}.ts',
+      'apps/api/src/features/**/ai.{logic,repo,service,test}.ts',
+      'apps/api/src/features/**/!(external)/skills/*/SKILL.md',
       'apps/admin/src/components/ui/{bubble,input-group,item,message-scroller,message,trace,dropdown-menu-radio}.tsx',
       'apps/api/src/http/ai-*.ts',
       'apps/api/src/http/plugins/ai.plugin*.ts',
@@ -66,6 +69,19 @@ export const moduleDeliverables = {
     ],
     guardExempt: [],
   },
+  external: {
+    files: [
+      'apps/api/src/features/external/**',
+      'apps/api/src/features/**/external.ts',
+      'apps/api/src/http/plugins/external.plugin*.ts',
+      'apps/api/src/infra/external*.ts',
+      'libs/contract/src/domains/external/**',
+      'libs/contract/src/extensions/external-audit.installed.ts',
+      'apps/admin/src/config/external.installed.ts',
+      'apps/admin/e2e/external-*.spec.ts',
+    ],
+    guardExempt: [],
+  },
   imports: {
     files: [
       'apps/api/src/features/imports/**',
@@ -97,6 +113,7 @@ export const moduleDependencies = {
   departments: [],
   dicts: [],
   exports: ['resources'],
+  external: ['dicts'],
   imports: ['resources'],
   mcp: [],
   notices: [],

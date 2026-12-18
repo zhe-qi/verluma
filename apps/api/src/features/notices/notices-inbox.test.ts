@@ -33,10 +33,12 @@ import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
+import { CreateNoticeInputSchema } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
 import {
   departments,
   noticeReads,
+  notices,
   roles,
   userNotifications,
   userRoles,
@@ -140,6 +142,49 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       assert.strictEqual(failure.code, expectedCode)
     }
   }
+
+  it.effect('请求进入后撤销公告写权限，五个写入口均拒绝且不写公告或审计', () => {
+    const audit: AuditLogInput[] = []
+    const actor: AuthenticatedUser = {
+      ...makeMember(),
+      roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['notice:write'] }],
+    }
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = randomUUID()
+          const publishedId = randomUUID()
+          yield* db.use((d) =>
+            d.insert(notices).values([
+              { id, title: '草稿', content: '原文' },
+              { id: publishedId, title: '已发布', content: '原文', status: 'published' },
+            ]),
+          )
+          const snapshot = db.use((d) => d.select().from(notices).orderBy(notices.id))
+          const before = yield* snapshot
+          const input = CreateNoticeInputSchema.parse({ title: '撤权后创建', content: '正文' })
+          for (const operation of [
+            createNotice(input).pipe(Effect.asVoid),
+            updateNotice({ id, title: '撤权后更新' }).pipe(Effect.asVoid),
+            publishNotice(id).pipe(Effect.asVoid),
+            revokeNotice(publishedId).pipe(Effect.asVoid),
+            removeNotice(id).pipe(Effect.asVoid),
+          ]) {
+            const result = yield* Effect.exit(operation)
+            assert(Exit.isFailure(result))
+            assert.include(Cause.squash(result.cause), { code: 'FORBIDDEN', status: 403 })
+          }
+          assert.deepEqual(yield* snapshot, before)
+          assert.isEmpty(audit)
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provideService(CurrentRequestContext, makeContext(actor)),
+        Effect.provide(buildTestLayer(audit)),
+      )
+  })
 
   it.effect('公告状态机原子跃迁、非草稿禁止编辑、已发布禁止删除且全流程写审计', () =>
     Effect.gen(function* () {
