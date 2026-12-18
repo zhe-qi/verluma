@@ -389,8 +389,10 @@ test('色觉辅助为状态增加符号，独立保存并在关闭时恢复自�
   await page.goto('/system/users')
   const badge = page.locator('table [data-status-tone="success"]').first()
   const icon = badge.locator('svg')
+  const dot = badge.locator('span[aria-hidden=true]')
   await expect(badge).toBeVisible()
   await expect(icon).toBeHidden()
+  await expect(dot).toBeVisible()
   await openSettingsByShortcut(page)
   const dialog = page.getByRole('dialog', { name: '设置', exact: true })
   const navigation = dialog.getByRole('navigation', { name: '设置分类' })
@@ -412,6 +414,7 @@ test('色觉辅助为状态增加符号，独立保存并在关闭时恢复自�
     await expect(root).toHaveCSS('--primary', '#335577')
     await expect(root).not.toHaveCSS('--chart-1', '#335577')
     await expect(icon).toBeVisible()
+    await expect(dot).toBeHidden()
     /* oxlint-enable no-await-in-loop */
   }
   const lightInk = await badge.evaluate((el) => getComputedStyle(el).color)
@@ -426,6 +429,7 @@ test('色觉辅助为状态增加符号，独立保存并在关闭时恢复自�
   await choices.getByRole('button', { name: '标准' }).click()
   await expect(root).toHaveCSS('--chart-1', '#335577')
   await expect(icon).toBeHidden()
+  await expect(dot).toBeVisible()
 
   await choices.getByRole('button', { name: '红绿辅助' }).click()
   await appearance.click()
@@ -724,4 +728,26 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   await expect(palette).toHaveCSS('backdrop-filter', 'none')
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => options.first().evaluate(highlightColors)).toEqual(darkHighlight)
+})
+
+test('标签栏底色与顶栏分割线互斥，刷新后保留选择', async ({ page }) => {
+  await installMockApi(page, 'admin')
+  await page.goto('/system/users')
+  const header = page.locator('[data-slot="admin-header"]')
+  const bar = page.locator('[data-slot="tab-bar"]')
+  const transparent = 'rgba(0, 0, 0, 0)'
+  await expect(header).toHaveCSS('border-bottom-color', transparent)
+  await expect(bar).not.toHaveCSS('background-color', transparent)
+
+  await page.locator('[data-sidebar="footer"]').getByRole('button').click()
+  await page.getByRole('menuitem', { name: '偏好设置与账号信息' }).click()
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+  await dialog.getByRole('button', { name: '布局与密度' }).click()
+  const background = dialog.getByRole('group', { name: '标签栏背景' })
+  await background.getByRole('button', { name: '分割线' }).click()
+  await expect(header).not.toHaveCSS('border-bottom-color', transparent)
+  await expect(bar).toHaveCSS('background-color', transparent)
+  await page.reload()
+  await expect(header).not.toHaveCSS('border-bottom-color', transparent)
+  await expect(bar).toHaveCSS('background-color', transparent)
 })

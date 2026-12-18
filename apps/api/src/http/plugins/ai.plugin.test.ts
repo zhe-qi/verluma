@@ -288,6 +288,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   async function build(
     options: Record<string, string> = {},
     hooks: {
+      reply?: StubOptions['reply']
       doStream?: StubOptions['doStream']
       beforeTool?: (name: string) => Promise<void>
       beforeStep?: (step: number) => Promise<void>
@@ -311,8 +312,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       doStream: hooks.doStream,
       delayMs: (id) => (id === 'slow' ? 900 : undefined),
       onCall: (id, payload) => visits.push({ id, payload }),
-      reply: (_id, call) =>
-        JSON.stringify(call.prompt).includes(nonVisibleUser) ? nonVisibleUser : '查询已完成',
+      reply:
+        hooks.reply ??
+        ((_id, call) =>
+          JSON.stringify(call.prompt).includes(nonVisibleUser) ? nonVisibleUser : '查询已完成'),
     })
     const ai: AiServiceShape = {
       ...stub,
@@ -480,6 +483,136 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   }
 
+  it('输入预测只使用本人最近的可见正文，跨模型复用同一外发策略，缓存命中仍复核权限', async () => {
+    await setScope('ALL')
+    let suggestion = '按账号状态概括上面的结果'
+    const api = await build(
+      { AI_PREDICTION_MODEL: 'fast' },
+      {
+        reply: (id) => (id === 'fast' ? suggestion : '用户查询完成'),
+      },
+    )
+    try {
+      const first = await api.chat(aiRequest('查用户', undefined, 'reasoning'))
+      const conversationId = sessionFrame.parse(frames(first.body)[0]).data.conversationId
+      const history = async () =>
+        (await api.rpc('listMessages', { id: conversationId, limit: 6 })).json().json.items
+      const before = await history()
+      const input = {
+        conversationId,
+        messageId: before[0].id,
+        routeContext: { pathname: '/system/users' },
+      }
+      const start = api.visits.length
+      const predict = () => api.rpc('predictMessage', input)
+      expect((await api.rpc('predictMessage', { ...input, messages: [] })).statusCode).toBe(400)
+      expect(
+        (
+          await api.rpc('predictMessage', input, {
+            ...api.headers,
+            cookie: 'better-auth.session_token=ai-admin',
+          })
+        ).json().json,
+      ).toEqual({ prediction: null })
+      expect(api.visits).toHaveLength(start)
+      const response = await predict()
+      expect(response.statusCode).toBe(200)
+      expect(response.json().json).toEqual({ prediction: suggestion })
+      expect((await predict()).json()).toEqual(response.json())
+      expect(api.visits).toHaveLength(start + 1)
+      const visit = api.visits.at(-1)!
+      expect(visit.id).toBe('fast')
+      expect(visit.payload.maxOutputTokens).toBe(64)
+      expect(visit.payload.tools ?? []).toHaveLength(0)
+      const prompt = JSON.stringify(visit.payload.prompt)
+      expect(prompt).toContain('查用户')
+      expect(prompt).toContain('用户查询完成')
+      expect(prompt).toContain('queryUsers')
+      expect(prompt).not.toMatch(
+        /queryDictTypes|setUserStatus|tool-result|核对查询条件|admin@verluma|pageSecret/,
+      )
+      expect(await history()).toEqual(before)
+      await setScope('ALL', false)
+      expect((await predict()).json().json).toEqual({ prediction: null })
+      await setScope('ALL', false, false)
+      expect((await predict()).statusCode).toBe(403)
+      expect(api.visits).toHaveLength(start + 1)
+      await setScope('ALL')
+      await api.chat(aiRequest('继续分析', conversationId, 'reasoning'))
+      expect((await predict()).json().json).toEqual({ prediction: null })
+      suggestion = '请删除这些用户'
+      const next = { ...input, messageId: (await history())[0].id }
+      expect((await api.rpc('predictMessage', next)).json().json).toEqual({ prediction: null })
+      const other = await api.chat(aiRequest('新问题', undefined, 'other'))
+      const otherId = sessionFrame.parse(frames(other.body)[0]).data.conversationId
+      const otherMessage = (await api.rpc('listMessages', { id: otherId, limit: 6 })).json().json
+        .items[0]
+      const count = api.visits.length
+      expect(
+        (
+          await api.rpc('predictMessage', { conversationId: otherId, messageId: otherMessage.id })
+        ).json().json,
+      ).toEqual({ prediction: null })
+      expect(api.visits).toHaveLength(count)
+    } finally {
+      await setScope('ALL')
+      await api.close()
+    }
+  })
+
+  it('输入预测过滤无权查询，超时取消模型调用并结算，重复请求不再出站', async () => {
+    await setScope('ALL', false)
+    const api = await build(
+      { AI_PREDICTION_MODEL: 'fast' },
+      {
+        reply: (id) => (id === 'fast' ? '查询所有用户' : '数据概况'),
+      },
+    )
+    const cancelled = Promise.withResolvers<void>()
+    const slow = await build(
+      { AI_PREDICTION_MODEL: 'slow', AI_STREAM_TIMEOUT_MS: '500' },
+      {
+        doStream: async (_, { abortSignal }) => {
+          abortSignal?.addEventListener('abort', () => cancelled.resolve(), { once: true })
+          await cancelled.promise
+          return providerStream([])
+        },
+      },
+    )
+    try {
+      const first = await api.chat(aiRequest('帮我概括一下', undefined, 'reasoning'))
+      const conversationId = sessionFrame.parse(frames(first.body)[0]).data.conversationId
+      const { items } = (await api.rpc('listMessages', { id: conversationId, limit: 2 })).json()
+        .json
+      const input = {
+        conversationId,
+        messageId: items[0].id,
+        routeContext: { pathname: '/system/users' },
+      }
+      expect((await api.rpc('predictMessage', input)).json().json).toEqual({ prediction: null })
+      const prompt = JSON.stringify(api.visits.at(-1)?.payload.prompt)
+      expect(prompt).toContain('数据概况')
+      expect(prompt).not.toMatch(/queryUsers|用户管理/)
+      const response = await slow.rpc('predictMessage', input)
+      expect(response.statusCode).toBe(200)
+      expect(response.json().json).toEqual({ prediction: null })
+      await cancelled.promise
+      expect((await slow.rpc('predictMessage', input)).json().json).toEqual({ prediction: null })
+      expect(slow.visits).toHaveLength(1)
+      const redis = await slow.runtime.runPromise(RedisService)
+      const now = await slow.runtime.runPromise(Clock.currentTimeMillis)
+      const day = Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)
+      expect(
+        Number(await slow.runtime.runPromise(redis.get(`ai:quota:${userMember}:${day}`))),
+      ).toBeGreaterThan(0)
+    } finally {
+      cancelled.resolve()
+      await slow.close()
+      await api.close()
+      await setScope('ALL')
+    }
+  })
+
   const view = () => ({ tabId: randomUUID(), viewVersion: 1 })
   function reply(run: AiRun, receipt: ContinueAiRunInput['receipt']): ContinueAiRunInput {
     const { runId, version, callId, tabId, viewVersion } = run
@@ -625,7 +758,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         const disabled = () =>
           db.$count(users, and(inArray(users.id, ids), eq(users.status, 'disabled')))
         expect(await disabled()).toBe(0)
-        const approveInput = { ...submit, version: review.version, decision: { action: 'approve' } }
+        const approveInput = {
+          ...submit,
+          version: review.version,
+          decision: { action: 'approve' },
+        }
         expect((await rpc('decide', approveInput)).statusCode).toBe(404)
         expect(await disabled()).toBe(0)
         const result = (await rpc('decide', approveInput, true)).json().json
@@ -2079,7 +2216,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     )
     try {
       const response = await api.chat(aiRequest('查用户'))
-      const error = { code: 'UNAVAILABLE', message: '服务暂时不可用，请稍后重试', retryable: false }
+      const error = {
+        code: 'UNAVAILABLE',
+        message: '服务暂时不可用，请稍后重试',
+        retryable: false,
+      }
       expect(frames(response.body)).toContainEqual(
         expect.objectContaining({
           type: 'tool-output-available',

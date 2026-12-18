@@ -1,5 +1,7 @@
 import {
   approvalLabels,
+  approvalTones,
+  executionTones,
   executionLabels,
   riskLabels,
 } from '@/components/ai-elements/execution-labels'
@@ -15,6 +17,7 @@ import {
   ListPageShell,
   toPaginationState,
 } from '@/components/shells/list-page-shell'
+import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
@@ -183,7 +186,9 @@ function ConversationsTab({
       accessorKey: 'status',
       header: m.ai_tool_field_status(),
       cell: ({ row }) => (
-        <Badge variant="secondary">{conversationLabels[row.original.status]()}</Badge>
+        <StatusBadge tone={row.original.status === 'active' ? 'success' : 'neutral'}>
+          {conversationLabels[row.original.status]()}
+        </StatusBadge>
       ),
     },
     {
@@ -318,13 +323,21 @@ function ToolsTab({
       id: 'approval',
       header: m.ai_audit_approval_status(),
       cell: ({ row }) =>
-        row.original.visibility === 'visible' && approvalLabels[row.original.approvalStatus](),
+        row.original.visibility === 'visible' && (
+          <StatusBadge tone={approvalTones[row.original.approvalStatus]}>
+            {approvalLabels[row.original.approvalStatus]()}
+          </StatusBadge>
+        ),
     },
     {
       id: 'execution',
       header: m.ai_audit_execution_status(),
       cell: ({ row }) =>
-        row.original.visibility === 'visible' && executionLabels[row.original.executionStatus](),
+        row.original.visibility === 'visible' && (
+          <StatusBadge tone={executionTones[row.original.executionStatus]}>
+            {executionLabels[row.original.executionStatus]()}
+          </StatusBadge>
+        ),
     },
     {
       id: 'time',

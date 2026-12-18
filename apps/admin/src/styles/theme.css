@@ -22,7 +22,7 @@
   --border: oklch(0.915 0.008 255);
   --input: oklch(0.915 0.008 255);
   --ring: oklch(0.32 0 0);
-  --chart-1: oklch(0.28 0 0);
+  --chart-1: var(--primary);
   --chart-2: oklch(0.42 0 0);
   --chart-3: oklch(0.55 0 0);
   --chart-4: oklch(0.68 0 0);
@@ -33,6 +33,7 @@
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
   /* 悬停与当前项均由主题色派生：悬停更淡、当前项更实，保证两者可区分且不偏离主题色 */
+  --sidebar-menu-hover: 5%;
   --sidebar-accent: color-mix(in srgb, var(--primary) 7%, transparent);
   --sidebar-accent-foreground: oklch(0.18 0.02 260);
   --sidebar-active: color-mix(in srgb, var(--primary) 12%, transparent);
@@ -107,7 +108,7 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 14%);
   --ring: oklch(0.955 0 0);
-  --chart-1: oklch(0.95 0 0);
+  --chart-1: var(--primary);
   --chart-2: oklch(0.82 0 0);
   --chart-3: oklch(0.68 0 0);
   --chart-4: oklch(0.54 0 0);
@@ -117,6 +118,7 @@
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-menu-hover: 7%;
   --sidebar-accent: color-mix(in srgb, var(--primary) 10%, transparent);
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-active: color-mix(in srgb, var(--primary) 16%, transparent);
@@ -176,7 +178,7 @@
   --primary: oklch(0.955 0 0);
   --primary-foreground: oklch(0.205 0 0);
   --ring: var(--primary);
-  --chart-1: oklch(0.95 0 0);
+  --chart-1: var(--primary);
   --chart-2: oklch(0.82 0 0);
   --chart-3: oklch(0.68 0 0);
   --chart-4: oklch(0.54 0 0);
@@ -257,12 +259,29 @@
   color: var(--warning);
 }
 
+/* 仅调整侧栏菜单，顶栏和设置弹窗继续使用原有配色。 */
+[data-sidebar='menu-button'],
+[data-sidebar='menu-sub-button'],
+[data-sidebar='rail-item'] {
+  --sidebar-accent: color-mix(
+    in srgb,
+    var(--sidebar-primary) var(--sidebar-menu-hover),
+    transparent
+  );
+  --sidebar-active-foreground: color-mix(
+    in oklab,
+    var(--sidebar-primary) 75%,
+    var(--sidebar-foreground)
+  );
+}
+
 /* 浅色模式下的半深色侧边栏（仅作用于侧栏子树，不污染主内容区） */
 :root:not(.dark) [data-sidebar-theme='dark'] {
   --sidebar: oklch(0.165 0.014 260);
   --sidebar-foreground: oklch(0.925 0.008 255);
   --sidebar-primary: var(--surface-dark-primary);
   --sidebar-primary-foreground: oklch(0.18 0.012 260);
+  --sidebar-menu-hover: 7%;
   --sidebar-accent: color-mix(in srgb, var(--surface-dark-primary) 11%, transparent);
   --sidebar-accent-foreground: oklch(0.97 0.005 255);
   --sidebar-active: color-mix(in srgb, var(--surface-dark-primary) 18%, transparent);

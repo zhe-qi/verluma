@@ -1,13 +1,11 @@
+import type { StatusTone } from '@/components/status-badge'
 import { m } from '@/paraglide/messages.js'
 
 import { WEBHOOK_EVENT_STATUSES, type WebhookEventStatus } from '@verluma/contract'
 
-/** 徽章配色变体：限定为 `Badge` 组件已支持的语义变体，禁止硬编码颜色。 */
-type WebhookBadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline'
-
 interface WebhookStatusMetaEntry {
   readonly label: () => string
-  readonly badgeVariant: WebhookBadgeVariant
+  readonly tone: StatusTone
 }
 
 interface WebhookFilterOption<TValue extends string> {
@@ -17,10 +15,10 @@ interface WebhookFilterOption<TValue extends string> {
 
 /** Webhook 事件状态标签与徽章变体（编译期完备，枚举新增字段会强制补齐）。 */
 export const WEBHOOK_STATUS_META: Record<WebhookEventStatus, WebhookStatusMetaEntry> = {
-  received: { label: m.webhooks_status_received, badgeVariant: 'outline' },
-  processing: { label: m.webhooks_status_processing, badgeVariant: 'default' },
-  processed: { label: m.webhooks_status_processed, badgeVariant: 'secondary' },
-  failed: { label: m.webhooks_status_failed, badgeVariant: 'destructive' },
+  received: { label: m.webhooks_status_received, tone: 'warning' },
+  processing: { label: m.webhooks_status_processing, tone: 'info' },
+  processed: { label: m.webhooks_status_processed, tone: 'success' },
+  failed: { label: m.webhooks_status_failed, tone: 'danger' },
 }
 
 /** Webhook 状态筛选选项：由枚举真理源投影，供列表筛选复用。 */

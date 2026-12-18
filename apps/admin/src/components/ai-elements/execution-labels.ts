@@ -1,3 +1,4 @@
+import type { StatusTone } from '@/components/status-badge'
 import { m } from '@/paraglide/messages.js'
 
 import type {
@@ -32,4 +33,20 @@ export const riskLabels: Record<(typeof AiToolRiskTierSchema)['options'][number]
   read: m.ai_risk_read,
   client: m.ai_risk_client,
   write: m.ai_risk_write,
+}
+
+export const approvalTones: Record<keyof typeof approvalLabels, StatusTone> = {
+  not_required: 'neutral',
+  pending: 'info',
+  approved: 'success',
+  rejected: 'danger',
+  expired: 'warning',
+}
+
+export const executionTones: Record<keyof typeof executionLabels, StatusTone> = {
+  pending: 'neutral',
+  running: 'info',
+  succeeded: 'success',
+  failed: 'danger',
+  cancelled: 'neutral',
 }

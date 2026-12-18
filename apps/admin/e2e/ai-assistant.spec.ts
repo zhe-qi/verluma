@@ -871,6 +871,109 @@ test('普通回答不推荐无关追问，查询用户只推荐账号追问', as
   await expect(drawer(page).getByText('解释统计中最值得关注的变化')).toHaveCount(0)
 })
 
+test.describe('触屏输入框', () => {
+  test.use({ hasTouch: true })
+  test('点按灰字只填入草稿，窄屏仍可以关闭建议后自行输入', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 720 })
+    await installAiApi(page, ['ai:use'])
+    const prediction = '对比最近两个月的数据，按变化幅度列出前三项并简要解释可能原因'
+    await page.route('**/api/rpc/admin/ai/listModels', (route) =>
+      route.fulfill({
+        headers: cors,
+        json: { json: [{ ...models[0], supportsPredictions: true }] },
+      }),
+    )
+    await page.route('**/api/rpc/admin/ai/predictMessage', (route) =>
+      route.fulfill({ headers: cors, json: { json: { prediction } } }),
+    )
+    await page.goto('/system/users')
+    await expect(page.getByRole('row', { name: /研发成员/ })).toBeVisible()
+    await openAssistant(page)
+    await send(page, '查看本月数据')
+    const suggestion = drawer(page).getByText(prediction, { exact: true })
+    await expect(suggestion).toBeVisible()
+    const box = await suggestion.boundingBox()
+    const toolbar = await drawer(page)
+      .locator('[data-slot="input-group-addon"][data-align="block-end"]')
+      .boundingBox()
+    expect(box!.y + box!.height).toBeLessThanOrEqual(toolbar!.y)
+    await suggestion.tap()
+    await expect(prompt(page)).toHaveValue(prediction)
+    expect(mock.calls).toHaveLength(1)
+    await send(page, '继续')
+    await drawer(page).getByRole('button', { name: '忽略建议' }).tap()
+    await expect(prompt(page)).toBeFocused()
+    await expect(prompt(page)).toHaveAttribute('placeholder', '输入你的问题')
+  })
+})
+
+test('输入预测只填草稿，支持拒绝、中文输入、取消在途请求和关闭偏好', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read'])
+  const prediction = '对比最近两个月的数据，看看哪些指标变化最大'
+  const late = Promise.withResolvers<void>()
+  let calls = 0
+  await page.route('**/api/rpc/admin/ai/listModels', (route) =>
+    route.fulfill({ headers: cors, json: { json: [{ ...models[0], supportsPredictions: true }] } }),
+  )
+  await page.route('**/api/rpc/admin/ai/predictMessage', async (route) => {
+    calls++
+    expect(route.request().postDataJSON().json).toEqual({
+      conversationId: ids.first,
+      messageId: mock.messages.get(ids.first)?.[0]?.id,
+      routeContext: { pathname: '/' },
+    })
+    if (calls === 4) {
+      await late.promise
+    }
+    await route.fulfill({ headers: cors, json: { json: { prediction } } })
+  })
+  await page.goto('/')
+  await openAssistant(page)
+  const input = prompt(page)
+  const accept = drawer(page).getByRole('button', { name: /采纳建议/ })
+  expect(calls).toBe(0)
+  await send(page, '查看卡片')
+  await expect(input).toHaveAttribute('placeholder', prediction)
+  await expect(input).toHaveValue('')
+  await expect(drawer(page).getByText('按账号状态概括上面的结果')).toHaveCount(0)
+  await expect(drawer(page).getByRole('button', { name: '发送', exact: true })).toBeDisabled()
+  await input.dispatchEvent('keydown', { key: 'Tab', isComposing: true })
+  await expect(input).toHaveValue('')
+  await input.press('Tab')
+  await expect(input).toHaveValue(prediction)
+  expect(mock.calls).toHaveLength(1)
+  await send(page, '查看本月数据')
+  await expect(accept).toBeVisible()
+  await input.press('Escape')
+  await expect(input).toHaveAttribute('placeholder', '输入你的问题')
+  await send(page, '查看上月数据')
+  await accept.click()
+  await expect(input).toHaveValue(prediction)
+  await expect(input).toBeFocused()
+  await send(page, '继续分析')
+  await expect.poll(() => calls).toBe(4)
+  const aborted = page.waitForEvent('requestfailed', (request) =>
+    request.url().endsWith('/ai/predictMessage'),
+  )
+  await input.fill('我自己的草稿')
+  // 先放行拦截的响应，避免等待 Chromium 报告被暂停请求的取消事件时互相阻塞。
+  late.resolve()
+  await aborted
+  await expect(input).toHaveValue('我自己的草稿')
+  await input.clear()
+  await expect(input).toHaveAttribute('placeholder', '输入你的问题')
+  await drawer(page).getByRole('button', { name: '输入预测' }).click()
+  await send(page, '最后一次')
+  await expect(drawer(page).getByText(/已回答 最后一次/)).toBeVisible()
+  await closeAssistant(page)
+  await openAssistant(page)
+  await expect(drawer(page).getByRole('button', { name: '输入预测' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  )
+  expect(calls).toBe(4)
+})
+
 test('窄屏单模型也能在输入框底部选择思考深度并随消息发送', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 })
   await installAiApi(page, ['ai:use'])

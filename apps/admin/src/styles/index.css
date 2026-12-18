@@ -212,9 +212,9 @@
   }
 }
 
-/* 贴底标签栏的背景色 */
-.tab-bar-fused {
+.tab-bar-tinted {
   --tab-bar-track: color-mix(in srgb, var(--muted) 65%, var(--background));
+  background-color: var(--tab-bar-track);
 }
 /* 底线分段绘制，选中标签下方直接留空，避免缩放时遮盖层边缘漏色。 */
 .tab-bar-list {

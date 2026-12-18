@@ -662,6 +662,59 @@ export function aiToolContext(
   }
 }
 
+function replayText(row: ReplayMessage, decisions: ReadonlyMap<string, AiReplayDecision>) {
+  const { content } = replayMessage(row, decisions)
+  if (content.visibility !== 'visible') {
+    return null
+  }
+  // 发出写工具调用的同轮自由文本可能复述模型自己提交的完整参数。
+  if (
+    row.role === 'assistant' &&
+    toolReferences(row.parts).some(
+      (reference) =>
+        reference.success && decisions.get(reference.data.executionId)?.hasFieldProjection,
+    )
+  ) {
+    return ''
+  }
+  return content.parts
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('')
+}
+
+// 只取连续、可回放的完整问答对，遇到隐藏消息、审批续写或未完成的回合就停止。
+export function predictionMessages(
+  rows: readonly ReplayMessage[],
+  departmentId: string | null,
+  decisions: ReadonlyMap<string, AiReplayDecision>,
+) {
+  const messages: Array<{ role: 'user' | 'assistant'; text: string }> = []
+  for (let index = 0; index < rows.length; index += 2) {
+    const answer = rows[index]
+    const question = rows[index + 1]
+    if (
+      answer?.role !== 'assistant' ||
+      answer.finishReason !== 'stop' ||
+      question?.role !== 'user' ||
+      answer.departmentId !== departmentId ||
+      question.departmentId !== departmentId
+    ) {
+      break
+    }
+    const response = replayText(answer, decisions)?.trim()
+    const request = replayText(question, decisions)?.trim()
+    if (!response || !request) {
+      break
+    }
+    messages.unshift(
+      { role: 'user', text: request.slice(0, 320) },
+      { role: 'assistant', text: response.slice(0, 320) },
+    )
+  }
+  return messages
+}
+
 export function projectReplayHistory(
   rows: readonly ReplayMessage[],
   departmentId: string | null,
@@ -676,22 +729,11 @@ export function projectReplayHistory(
     if (row.role === 'user') {
       newerTurns += 1
     }
-    const { content } = replayMessage(row, decisions)
-    if (content.visibility !== 'visible') {
+    const text = replayText(row, decisions)
+    if (text === null) {
       continue
     }
-    const text = content.parts
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text)
-      .join('')
-    // 发出写工具调用的同轮自由文本可能复述模型自己提交的完整参数。
-    const omitModelProse =
-      row.role === 'assistant' &&
-      toolReferences(row.parts).some(
-        (reference) =>
-          reference.success && decisions.get(reference.data.executionId)?.hasFieldProjection,
-      )
-    if (text && !omitModelProse) {
+    if (text) {
       history.push({
         messages: [{ role: row.role, content: text }],
         sourceIds: messageExecutionIds(row),

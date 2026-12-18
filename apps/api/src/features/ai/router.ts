@@ -14,6 +14,7 @@ import {
   listConversations,
   listMessages,
   listModels,
+  predictMessage,
   removeConversation,
   renameConversation,
 } from './service.ts'
@@ -39,6 +40,11 @@ export const adminRouter = ai.router({
   continueRun: ai.continueRun.handler(
     handlerGen(function* ({ input }) {
       return yield* continueRun(input)
+    }),
+  ),
+  predictMessage: ai.predictMessage.handler(
+    handlerGen(function* ({ input }) {
+      return yield* predictMessage(input)
     }),
   ),
   listModels: ai.listModels.handler(

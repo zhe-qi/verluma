@@ -95,7 +95,7 @@ export function AppSidebar({
     >
       {showHeaderAndFooter ? (
         <>
-          <SidebarHeader className="pb-1">
+          <SidebarHeader className="pb-1 group-data-[variant=inset]:pt-0">
             <AppTitle />
           </SidebarHeader>
           <SidebarSeparator />

@@ -301,6 +301,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     'apps/admin/public/images/login-glass.webp',
     'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
     'docs/third-party-notices.md',
+    'scripts/splinter.sql',
     '.github/workflows/ci.yml',
     '.vite-hooks/pre-commit',
     'apps/api/vite.config.ts',

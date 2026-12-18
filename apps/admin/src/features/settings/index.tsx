@@ -1,5 +1,6 @@
 import { getLayoutCapabilities } from '@/components/layout/layout-capabilities'
 import { LayoutModePicker, type LayoutModeOption } from '@/components/layout/layout-mode-picker'
+import { StatusBadge } from '@/components/status-badge'
 import { ThemeColorPicker } from '@/components/theme-color-picker'
 import {
   AlertDialog,
@@ -158,6 +159,11 @@ const LAYOUT_NAV_MODE_OPTIONS = [
   { value: 'multiple', label: m.settings_multi_expand() },
 ] as const
 
+const TAB_BAR_BACKGROUND_OPTIONS = [
+  { value: 'tinted', label: m.settings_tab_bar_background_tinted() },
+  { value: 'divider', label: m.settings_tab_bar_background_divider() },
+] as const
+
 const TAB_BAR_STYLE_OPTIONS = [
   { value: 'fused', label: m.settings_tab_bar_style_fused() },
   { value: 'classic', label: m.settings_tab_bar_style_classic() },
@@ -273,6 +279,10 @@ export function SettingsModal() {
     setTableActionButtonType,
     showTableAi,
     setShowTableAi,
+    tabBarBackground,
+    setTabBarBackground,
+    brandStyle,
+    setBrandStyle,
     tabBarStyle,
     setTabBarStyle,
     settingsModalStyle,
@@ -747,6 +757,22 @@ export function SettingsModal() {
                     ),
                   },
                   {
+                    title: m.settings_brand_style(),
+                    description: m.settings_brand_style_description(),
+                    keywords: m.settings_brand_style_keywords(),
+                    control: (
+                      <FrostedSegmented
+                        value={brandStyle}
+                        options={[
+                          { value: 'card', label: m.settings_brand_style_card() },
+                          { value: 'flat', label: m.settings_brand_style_flat() },
+                        ]}
+                        onChange={setBrandStyle}
+                        ariaLabel={m.settings_brand_style()}
+                      />
+                    ),
+                  },
+                  {
                     title: m.settings_sidebar_width(),
                     description: capabilities.supportsSidebarWidth
                       ? m.settings_sidebar_width_description({
@@ -812,6 +838,22 @@ export function SettingsModal() {
                         options={TAB_BAR_STYLE_OPTIONS}
                         onChange={setTabBarStyle}
                         ariaLabel={m.settings_tab_bar_style()}
+                        disabled={!capabilities.hasTabBar}
+                      />
+                    ),
+                  },
+                  {
+                    title: m.settings_tab_bar_background(),
+                    description: capabilities.hasTabBar
+                      ? m.settings_tab_bar_background_description()
+                      : m.settings_layout_option_unavailable(),
+                    keywords: m.settings_tab_bar_background_keywords(),
+                    control: (
+                      <FrostedSegmented
+                        value={tabBarBackground}
+                        options={TAB_BAR_BACKGROUND_OPTIONS}
+                        onChange={setTabBarBackground}
+                        ariaLabel={m.settings_tab_bar_background()}
                         disabled={!capabilities.hasTabBar}
                       />
                     ),
@@ -1139,9 +1181,9 @@ export function SettingsModal() {
                     control: (
                       <div className="flex items-center gap-2">
                         {user?.twoFactorEnabled ? (
-                          <Badge variant="secondary">{m.settings_enabled()}</Badge>
+                          <StatusBadge tone="success">{m.settings_enabled()}</StatusBadge>
                         ) : (
-                          <Badge variant="outline">{m.settings_disabled()}</Badge>
+                          <StatusBadge tone="neutral">{m.settings_disabled()}</StatusBadge>
                         )}
                         <Button
                           type="button"

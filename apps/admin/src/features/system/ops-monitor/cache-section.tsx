@@ -2,6 +2,7 @@ import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { RowAction, RowActions } from '@/components/row-actions'
+import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -206,9 +207,9 @@ export function CacheSection() {
                 label={m.ops_cache_mode_label()}
                 value={
                   <span className="flex items-center gap-1.5">
-                    <Badge variant={CACHE_MODE_META[overview.mode].variant}>
+                    <StatusBadge tone={CACHE_MODE_META[overview.mode].tone}>
                       {CACHE_MODE_META[overview.mode].label()}
-                    </Badge>
+                    </StatusBadge>
                     <span className="text-muted-foreground text-xs">
                       {overview.connected ? m.ops_cache_connected() : m.ops_cache_disconnected()}
                     </span>

@@ -35,7 +35,7 @@ import type {
   DashboardTrend,
 } from '@verluma/contract'
 
-/** 单色图表明度令牌：操作/当前值使用最深一档，登录/基线使用较浅一档。 */
+/** 操作与当前值使用主序列色，登录与基线使用虚线辅助区分。 */
 const PRIMARY_TONE = 'var(--chart-1)'
 const SECONDARY_TONE = 'var(--chart-4)'
 const CHANNEL_TONES = [
@@ -151,7 +151,7 @@ export function TrendCard({
     <Card className="border-border flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="flex flex-wrap items-start justify-between gap-2 px-3.5 pt-4 @[36rem]/dashboard:gap-3 @[36rem]/dashboard:px-5 @[36rem]/dashboard:pt-5">
         <div className="min-w-0 flex-1 basis-24">
-          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.08em] uppercase">
             {scoped ? m.dashboard_scoped_trend() : m.dashboard_personal_trend()}
           </p>
           <div className="mt-3 flex flex-wrap items-end gap-3">
@@ -259,7 +259,7 @@ export function ClientDistributionCard({
   return (
     <Card className="border-border @container/distribution flex h-full flex-col gap-0 overflow-hidden py-0 shadow-none">
       <div className="px-5 pt-5">
-        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
+        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.08em] uppercase">
           {m.dashboard_client_distribution()}
         </p>
         <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
@@ -365,7 +365,7 @@ export function HealthRadarCard({
   return (
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none">
       <div className="px-5 pt-5">
-        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
+        <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.08em] uppercase">
           {m.dashboard_health_radar()}
         </p>
         <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">

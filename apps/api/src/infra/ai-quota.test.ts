@@ -389,3 +389,29 @@ it.effect('dev:lite 显式注入进程内配额上下文时支持并发槽、在
     ),
   ),
 )
+
+const predictionBudget = Effect.gen(function* () {
+  const actor = randomUUID()
+  const first = yield* acquireAiStream(actor, 2_000, 100, 10, 'prediction')
+  const second = yield* acquireAiStream(actor, 2_000, 100, 20, 'prediction')
+  expect((yield* Effect.flip(acquireAiStream(actor, 2_000, 100, 1, 'prediction'))).code).toBe(
+    'RATE_LIMITED',
+  )
+  const chat = yield* acquireAiStream(actor, 60_000, 100, 70)
+  expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 1))).code).toBe('RATE_LIMITED')
+  yield* first.settleStep(0, 5)
+  yield* first.release()
+  yield* second.release()
+  yield* chat.release()
+  expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 96))).code).toBe('RATE_LIMITED')
+})
+it.effect('预测单独限流，共享聊天预算与在途预留', () =>
+  predictionBudget.pipe(Effect.provide(createQuotaTestRedisLayer())),
+)
+it.effect('轻量开发环境的预测同样单独限流并共享预算', () =>
+  predictionBudget.pipe(
+    Effect.provide(
+      Layer.merge(redisLayerStub(), Layer.succeedContext(createInMemoryAiQuotaContext())),
+    ),
+  ),
+)

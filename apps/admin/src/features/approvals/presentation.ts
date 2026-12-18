@@ -38,6 +38,13 @@ export const statusTones: Record<ApprovalSummary['status'], StatusTone> = {
   expired: 'warning',
 }
 
+export const executionTones: Record<ApprovalSummary['executionStatus'], StatusTone> = {
+  none: 'neutral',
+  pending: 'info',
+  succeeded: 'success',
+  failed: 'danger',
+}
+
 export const executionLabels: Record<ApprovalSummary['executionStatus'], () => string> = {
   none: m.approvals_execution_none,
   pending: m.approvals_execution_pending,

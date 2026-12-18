@@ -8,7 +8,7 @@ import {
   ListPageShell,
   toPaginationState,
 } from '@/components/shells/list-page-shell'
-import { StatusBadge, type StatusTone } from '@/components/status-badge'
+import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -42,13 +42,6 @@ import {
  * Webhook 回调运维页：列表筛选、详情抽屉、手工重放与兜底巡检。
  * 手工重放与兜底巡检均为写操作，统一包裹在 `ops:write` 权限门禁内。
  */
-const WEBHOOK_STATUS_TONES: Record<WebhookEventStatus, StatusTone> = {
-  received: 'warning',
-  processing: 'info',
-  processed: 'success',
-  failed: 'danger',
-}
-
 export function WebhooksPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
@@ -137,9 +130,7 @@ export function WebhooksPage() {
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => {
         const meta = WEBHOOK_STATUS_META[row.original.status]
-        return (
-          <StatusBadge tone={WEBHOOK_STATUS_TONES[row.original.status]}>{meta.label()}</StatusBadge>
-        )
+        return <StatusBadge tone={meta.tone}>{meta.label()}</StatusBadge>
       },
     },
     {

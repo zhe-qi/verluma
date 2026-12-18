@@ -8,22 +8,12 @@ import { type RecordStatus } from '@verluma/contract'
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
-type BadgeVariant = 'default' | 'secondary' | 'outline'
-
-/**
- * 状态语义到 shadcn Badge 主题变体的映射：
- * - 正常/完成：`secondary` 浅色胶囊；
- * - 进行中：`default` 主题主色胶囊，作为唯一强调；
- * - 中性/草稿/待处理：`outline` 描边胶囊；
- * - 失败/撤回：描边胶囊配叉号，避免大量历史错误占据主色。
- * 全部复用 theme.css 的主题变量，不使用绿色等额外语义色。
- */
-const TONE_VARIANT: Record<StatusTone, BadgeVariant> = {
-  success: 'secondary',
-  warning: 'outline',
-  danger: 'outline',
-  info: 'default',
-  neutral: 'outline',
+const TONE_CLASS: Record<StatusTone, string> = {
+  success: 'bg-secondary text-secondary-foreground border-transparent',
+  warning: 'border-transparent bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-300',
+  danger: 'border-transparent bg-rose-50 text-rose-700 dark:bg-rose-400/10 dark:text-rose-300',
+  info: 'border-transparent bg-primary/10 text-foreground',
+  neutral: 'text-muted-foreground',
 }
 
 const TONE_ICON = {
@@ -44,15 +34,19 @@ interface StatusBadgeProps {
 export function StatusBadge({ tone = 'neutral', children, className }: StatusBadgeProps) {
   const Icon = TONE_ICON[tone]
   return (
-    <Badge
-      data-status-tone={tone}
-      variant={TONE_VARIANT[tone]}
-      className={cn('font-medium', className)}
-    >
+    <Badge data-status-tone={tone} variant="outline" className={cn(TONE_CLASS[tone], className)}>
+      {tone === 'success' && (
+        <span
+          aria-hidden="true"
+          className="size-1.5 rounded-full bg-emerald-500 [[data-color-vision]_&]:hidden"
+        />
+      )}
       <Icon
         aria-hidden="true"
         className={
-          tone === 'danger' ? 'inline-block' : 'hidden [[data-color-vision]_&]:inline-block'
+          tone === 'danger' || tone === 'info'
+            ? 'inline-block'
+            : 'hidden [[data-color-vision]_&]:inline-block'
         }
       />
       {children}
@@ -60,7 +54,7 @@ export function StatusBadge({ tone = 'neutral', children, className }: StatusBad
   )
 }
 
-/** 通用启停状态徽标：启用为实心主题胶囊、停用为描边胶囊，文案来自契约枚举映射。 */
+/** 通用启停状态徽标：文案来自契约枚举映射。 */
 export function RecordStatusBadge({ status }: { readonly status: RecordStatus }) {
   return (
     <StatusBadge tone={status === 'active' ? 'success' : 'neutral'}>

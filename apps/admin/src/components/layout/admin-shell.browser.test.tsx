@@ -59,7 +59,12 @@ vi.mock('@/lib/route-chunks', () => ({ preloadRouteChunk: () => {} }))
 
 type LayoutControls = Pick<
   ReturnType<typeof useLayout>,
-  'setLayoutMode' | 'setSidebarTheme' | 'setHeaderTheme' | 'setVariant'
+  | 'setLayoutMode'
+  | 'setSidebarTheme'
+  | 'setHeaderTheme'
+  | 'setVariant'
+  | 'setBrandStyle'
+  | 'resetLayout'
 >
 
 function LayoutHarness({
@@ -69,12 +74,15 @@ function LayoutHarness({
   controls: Ref<LayoutControls>
   children: ReactNode
 }) {
-  const { setLayoutMode, setSidebarTheme, setHeaderTheme, setVariant } = useLayout()
+  const { setLayoutMode, setSidebarTheme, setHeaderTheme, setVariant, setBrandStyle, resetLayout } =
+    useLayout()
   useImperativeHandle(controls, () => ({
     setLayoutMode,
     setSidebarTheme,
     setHeaderTheme,
     setVariant,
+    setBrandStyle,
+    resetLayout,
   }))
 
   return (
@@ -154,6 +162,39 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
 
   return { host, controls }
 }
+
+test('侧栏品牌默认卡片，平铺后保持高度并在重新挂载时恢复，重置回卡片', () => {
+  const storage = window.localStorage
+  const previous = Object.entries(storage)
+  onTestFinished(() => {
+    for (const key of Object.keys(storage)) {
+      if (key.startsWith('layout_')) {
+        storage.removeItem(key)
+      }
+    }
+    for (const [key, value] of previous) {
+      if (key.startsWith('layout_')) {
+        storage.setItem(key, value)
+      }
+    }
+  })
+  storage.removeItem('layout_brand_style')
+  const brand = (host: HTMLElement) =>
+    host.querySelector<HTMLElement>('[data-sidebar="header"] [data-sidebar="menu-item"]')!
+  const first = renderShell(<div />)
+  const item = brand(first.host)
+  const height = item.offsetHeight
+  expect(getComputedStyle(item).boxShadow).not.toBe('none')
+  flushSync(() => first.controls.current!.setBrandStyle('flat'))
+  expect(getComputedStyle(item).boxShadow).toBe('none')
+  expect(item.offsetHeight).toBe(height)
+
+  const second = renderShell(<div />)
+  expect(getComputedStyle(brand(second.host)).boxShadow).toBe('none')
+  flushSync(() => second.controls.current!.resetLayout())
+  expect(getComputedStyle(brand(second.host)).boxShadow).not.toBe('none')
+  expect(storage.getItem('layout_brand_style')).toBe('card')
+})
 
 function StatefulProbe({ mounts }: { mounts: RefObject<number> }) {
   const [value, setValue] = useState('')

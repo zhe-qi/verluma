@@ -14,7 +14,7 @@ import { orpcClient } from '@/lib/orpc'
 import { useAuthStore } from '@/stores/auth-store'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
-import { ClipboardCheck } from 'lucide-react'
+import { ArrowLeft, ClipboardCheck, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -150,7 +150,7 @@ function Changes({ card }: { card: ProposalCard }) {
       )
   }
 }
-function Detail({ id, userId }: { id: string; userId: string }) {
+function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: () => void }) {
   const [reviewer, setReviewer] = useState('')
   const query = useQuery({
     queryKey: ['proposal', userId, id],
@@ -164,10 +164,23 @@ function Detail({ id, userId }: { id: string; userId: string }) {
     onSettled: () => query.refetch(),
   })
   const card = query.data
+  const backButton = (
+    <Button className="text-muted-foreground" variant="ghost" onClick={onBack}>
+      <ArrowLeft />
+      全部操作
+    </Button>
+  )
   if (query.isError || !card) {
-    return <p>{query.isError ? '无法核对该操作，请检查登录、委托和当前权限。' : '正在核对操作…'}</p>
+    return (
+      <>
+        <p>{query.isError ? '无法核对该操作，请检查登录、委托和当前权限。' : '正在核对操作…'}</p>
+        <div>{backButton}</div>
+      </>
+    )
   }
   const owner = card.actorId === userId
+  const pending = owner && card.state === 'pending'
+  const reviewing = !owner && card.reviewerId === userId && card.state === 'review'
   const person = (actorId: string) => (actorId === userId ? '我' : '用户 ' + shortId(actorId))
   const busy = decision.isPending || query.isFetching
   const act = (action: ProposalDecision['decision']) =>
@@ -201,17 +214,40 @@ function Detail({ id, userId }: { id: string; userId: string }) {
           <ProposalHint id={card.id} key={card.jobStatus} />
         )}
       {decision.isError && <p role="alert">未取得决定回执。请先刷新核对状态，避免重复提交。</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        {owner &&
-          card.state === 'pending' &&
-          (card.diff.kind === 'disable' ? (
-            <>
-              <Input
-                aria-label="审批人用户 ID"
-                placeholder="输入另一位审批人的用户 ID"
-                value={reviewer}
-                onChange={(e) => setReviewer(e.target.value.trim())}
-              />
+      {pending && card.diff.kind === 'disable' && (
+        <Input
+          aria-label="审批人用户 ID"
+          placeholder="输入另一位审批人的用户 ID"
+          value={reviewer}
+          onChange={(e) => setReviewer(e.target.value.trim())}
+        />
+      )}
+      <div className="flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center justify-between gap-1 sm:-ms-2">
+          {backButton}
+          <Button
+            className="text-muted-foreground"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw className={query.isFetching ? 'animate-spin' : undefined} />
+            刷新回执
+          </Button>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2 empty:hidden max-sm:*:grow">
+          {owner && (card.state === 'review' || card.state === 'pending') && (
+            <Button disabled={busy} variant="ghost" onClick={() => act({ action: 'cancel' })}>
+              取消任务
+            </Button>
+          )}
+          {((pending && card.diff.kind !== 'disable') || reviewing) && (
+            <Button disabled={busy} variant="outline" onClick={() => act({ action: 'reject' })}>
+              拒绝
+            </Button>
+          )}
+          {pending &&
+            (card.diff.kind === 'disable' ? (
               <Button
                 disabled={
                   busy ||
@@ -223,19 +259,12 @@ function Detail({ id, userId }: { id: string; userId: string }) {
               >
                 提交独立审批
               </Button>
-            </>
-          ) : (
-            <>
+            ) : (
               <Button disabled={busy} onClick={() => act({ action: 'confirm' })}>
                 确认执行
               </Button>
-              <Button disabled={busy} variant="outline" onClick={() => act({ action: 'reject' })}>
-                拒绝
-              </Button>
-            </>
-          ))}
-        {!owner && card.reviewerId === userId && card.state === 'review' && (
-          <>
+            ))}
+          {reviewing && (
             <Button
               disabled={busy}
               variant="destructive"
@@ -243,19 +272,8 @@ function Detail({ id, userId }: { id: string; userId: string }) {
             >
               批准并停用
             </Button>
-            <Button disabled={busy} variant="outline" onClick={() => act({ action: 'reject' })}>
-              拒绝
-            </Button>
-          </>
-        )}
-        {owner && (card.state === 'review' || card.state === 'pending') && (
-          <Button disabled={busy} variant="outline" onClick={() => act({ action: 'cancel' })}>
-            取消任务
-          </Button>
-        )}
-        <Button variant="ghost" disabled={busy} onClick={() => void query.refetch()}>
-          刷新回执
-        </Button>
+          )}
+        </div>
       </div>
     </>
   )
@@ -355,12 +373,12 @@ export function ProposalReview() {
             </DialogDescription>
           </DialogHeader>
           {active ? (
-            <>
-              <Detail key={userId + active} id={active} userId={userId} />
-              <Button variant="ghost" onClick={() => setActive('')}>
-                全部操作
-              </Button>
-            </>
+            <Detail
+              key={userId + active}
+              id={active}
+              userId={userId}
+              onBack={() => setActive('')}
+            />
           ) : active === '' ? (
             <Inbox userId={userId} select={setActive} />
           ) : null}

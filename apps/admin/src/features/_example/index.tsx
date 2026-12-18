@@ -29,7 +29,6 @@ import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDictName } from '@/lib/preset-labels'
-import { RECORD_STATUS_LABELS } from '@/lib/record-status'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
@@ -334,7 +333,9 @@ function ExampleCrudContent() {
             <dt className="text-muted-foreground">{m.example_name()}</dt>
             <dd>{selectedRow.name}</dd>
             <dt className="text-muted-foreground">{m.example_status()}</dt>
-            <dd>{RECORD_STATUS_LABELS[selectedRow.status]}</dd>
+            <dd>
+              <RecordStatusBadge status={selectedRow.status} />
+            </dd>
             <dt className="text-muted-foreground">{m.example_created_at()}</dt>
             <dd className="text-xs tabular-nums">{selectedRow.createdAt}</dd>
             <dt className="text-muted-foreground">{m.example_description()}</dt>

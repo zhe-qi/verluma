@@ -1,3 +1,4 @@
+import type { StatusTone } from '@/components/status-badge'
 import { m } from '@/paraglide/messages.js'
 
 import {
@@ -7,22 +8,20 @@ import {
   type OpsPurgeablePrefix,
 } from '@verluma/contract'
 
-type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost' | 'link'
-
 export interface StatusMeta {
   readonly label: () => string
-  readonly variant: BadgeVariant
+  readonly tone: StatusTone
 }
 
 export const PROBE_STATUS_META: Record<OpsProbeStatus, StatusMeta> = {
-  ok: { label: m.ops_probe_ok, variant: 'secondary' },
-  fail: { label: m.ops_probe_fail, variant: 'destructive' },
-  timeout: { label: m.ops_probe_timeout, variant: 'outline' },
+  ok: { label: m.ops_probe_ok, tone: 'success' },
+  fail: { label: m.ops_probe_fail, tone: 'danger' },
+  timeout: { label: m.ops_probe_timeout, tone: 'warning' },
 }
 
 export const CACHE_MODE_META: Record<OpsCacheMode, StatusMeta> = {
-  redis: { label: m.ops_cache_mode_redis, variant: 'secondary' },
-  stub: { label: m.ops_cache_mode_stub, variant: 'outline' },
+  redis: { label: m.ops_cache_mode_redis, tone: 'success' },
+  stub: { label: m.ops_cache_mode_stub, tone: 'warning' },
 }
 
 export const CACHE_NAMESPACE_LABELS: Record<OpsCacheNamespace, () => string> = {

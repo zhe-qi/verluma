@@ -178,6 +178,7 @@ interface AiQuotaBackendShape {
     timeoutMs: number,
     budget: number,
     estimatedTokens?: number,
+    lane?: 'prediction',
   ) => Effect.Effect<AiQuotaHandle, AppError>
 }
 
@@ -222,7 +223,7 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
   }
 
   const backend: AiQuotaBackendShape = {
-    acquire: Effect.fnUntraced(function* (userId, timeoutMs, budget, estimatedTokens = 0) {
+    acquire: Effect.fnUntraced(function* (userId, timeoutMs, budget, estimatedTokens = 0, lane) {
       const now = yield* Clock.currentTimeMillis
       const day = Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)
       const dayKey = `${userId}:${day}`
@@ -239,7 +240,8 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
         }
       }
 
-      const active = activeByUser.get(userId) ?? new Map<string, number>()
+      const streamKey = lane ? `${lane}:${userId}` : userId
+      const active = activeByUser.get(streamKey) ?? new Map<string, number>()
       for (const [id, exp] of active.entries()) {
         if (exp <= now) {
           active.delete(id)
@@ -252,7 +254,7 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
         })
       }
 
-      const rate = rateByUser.get(userId) ?? new Map<string, number>()
+      const rate = rateByUser.get(streamKey) ?? new Map<string, number>()
       for (const [id, ts] of rate.entries()) {
         if (ts <= now - 60_000) {
           rate.delete(id)
@@ -266,9 +268,9 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
       }
 
       active.set(requestId, now + ttl)
-      activeByUser.set(userId, active)
+      activeByUser.set(streamKey, active)
       rate.set(requestId, now)
-      rateByUser.set(userId, rate)
+      rateByUser.set(streamKey, rate)
       if (safeBudget > 0 && precheckReserve > 0) {
         const entries = inflightByDay.get(dayKey) ?? new Map()
         entries.set(`${requestId}:precheck`, { tokens: precheckReserve, expiresAt: now + ttl })
@@ -326,7 +328,7 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
           }),
         release: () =>
           Effect.sync(() => {
-            activeByUser.get(userId)?.delete(requestId)
+            activeByUser.get(streamKey)?.delete(requestId)
             const entries = inflightByDay.get(dayKey)
             if (!entries) {
               return
@@ -350,10 +352,11 @@ export const acquireAiStream = Effect.fnUntraced(function* (
   timeoutMs: number,
   budget: number,
   estimatedTokens = 0,
+  lane?: 'prediction',
 ): Effect.fn.Return<AiQuotaHandle, AppError, RedisService> {
   const override = yield* AiQuotaBackend
   if (override !== undefined) {
-    return yield* override.acquire(userId, timeoutMs, budget, estimatedTokens)
+    return yield* override.acquire(userId, timeoutMs, budget, estimatedTokens, lane)
   }
   const redis = yield* RedisService
   const client = redis.rawClient
@@ -367,8 +370,10 @@ export const acquireAiStream = Effect.fnUntraced(function* (
   const quotaKey = `ai:quota:${userId}:${day}`
   const inflightKey = `ai:inflight:${userId}:${day}`
   const settledKey = `ai:quota:settled:${userId}:${day}`
-  const activeKey = `ai:active:${userId}`
-  const rateKey = `ai:rate:${userId}`
+  // 预测共享每日用量和在途预留，独立限流，避免自动请求挤占用户发言名额。
+  const streamKey = lane ? `${lane}:${userId}` : userId
+  const activeKey = `ai:active:${streamKey}`
+  const rateKey = `ai:rate:${streamKey}`
   const requestId = randomUUID()
   const ttl = timeoutMs + 5_000
   const safeBudget = sanitizeTokenCount(budget)

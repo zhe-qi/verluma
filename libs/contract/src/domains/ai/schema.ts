@@ -118,6 +118,13 @@ export const AiRouteContextSchema = z.strictObject({
 })
 export type AiRouteContext = z.infer<typeof AiRouteContextSchema>
 
+export const PredictAiMessageInputSchema = z.strictObject({
+  conversationId: UuidSchema,
+  messageId: UuidSchema,
+  routeContext: AiRouteContextSchema.optional(),
+})
+export type PredictAiMessageInput = z.infer<typeof PredictAiMessageInputSchema>
+
 export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
   z.object({
     trigger: z.literal('submit-message'),
@@ -156,6 +163,7 @@ export const AiModelsSchema = z.array(
     supportsReasoning: z.boolean(),
     supportsReasoningEffort: z.boolean().optional(),
     supportsTools: z.boolean(),
+    supportsPredictions: z.boolean().optional(),
     isDefault: z.boolean(),
   }),
 )

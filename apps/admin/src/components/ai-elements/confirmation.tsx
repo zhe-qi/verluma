@@ -1,4 +1,5 @@
 import { Can } from '@/components/can'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item'
@@ -21,7 +22,13 @@ import { m } from '@/paraglide/messages.js'
 import { ShieldAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { approvalLabels, executionLabels, riskLabels } from './execution-labels'
+import {
+  approvalLabels,
+  approvalTones,
+  executionTones,
+  executionLabels,
+  riskLabels,
+} from './execution-labels'
 import { JsonSummary } from './tool'
 import { getToolLabel } from './tool-result-cards'
 import { WriteProposal } from './write-proposal'
@@ -77,10 +84,14 @@ export function Confirmation({
         <ItemTitle className="max-w-full flex-wrap pe-6">
           {getToolLabel(card.toolName)}
           <Badge variant="outline">{riskLabels.write()}</Badge>
-          <Badge variant={card.executionStatus === 'failed' ? 'destructive' : 'secondary'}>
+          <StatusBadge tone={approvalTones[expired ? 'expired' : card.approvalStatus]}>
             {approvalLabels[expired ? 'expired' : card.approvalStatus]()}
-          </Badge>
-          {!pending && <Badge variant="outline">{executionLabels[card.executionStatus]()}</Badge>}
+          </StatusBadge>
+          {!pending && (
+            <StatusBadge tone={executionTones[card.executionStatus]}>
+              {executionLabels[card.executionStatus]()}
+            </StatusBadge>
+          )}
         </ItemTitle>
         {card.proposal ? (
           <WriteProposal proposal={card.proposal} />

@@ -1,5 +1,6 @@
 import { Can } from '@/components/can'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -106,7 +107,7 @@ export function WebhookDetailDrawer({
 
             <dt className="text-muted-foreground">{m.webhooks_detail_status()}</dt>
             <dd>
-              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label()}</Badge>
+              <StatusBadge tone={statusMeta.tone}>{statusMeta.label()}</StatusBadge>
             </dd>
 
             <dt className="text-muted-foreground">{m.webhooks_detail_attempts()}</dt>

@@ -1,5 +1,5 @@
 import { Can } from '@/components/can'
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Card } from '@/components/ui/card'
 import { formatCount } from '@/features/dashboard/dashboard-format'
 import { DeltaBadge } from '@/features/dashboard/delta-badge'
@@ -125,24 +125,10 @@ const ACTIVITY_ICON: Readonly<Record<DashboardActivityKind, LucideIcon>> = {
   security_login: ShieldAlert,
 }
 
-const SEVERITY_META: Readonly<
-  Record<
-    ActivitySeverity,
-    {
-      readonly label: string
-      readonly variant: 'secondary' | 'destructive'
-      readonly className?: string
-    }
-  >
-> = {
-  info: { label: m.dashboard_severity_info(), variant: 'secondary' },
-  warning: {
-    label: m.dashboard_severity_warning(),
-    variant: 'secondary',
-    className:
-      'bg-warning/15 text-[color:color-mix(in_oklch,var(--warning)_62%,var(--foreground))]',
-  },
-  danger: { label: m.dashboard_severity_danger(), variant: 'destructive' },
+const SEVERITY_LABELS: Record<ActivitySeverity, () => string> = {
+  info: m.dashboard_severity_info,
+  warning: m.dashboard_severity_warning,
+  danger: m.dashboard_severity_danger,
 }
 
 /**
@@ -182,13 +168,18 @@ const LazyKpiSparkline = lazy(async () => ({
 export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
   const { icon: Icon, label, hint } = KPI_COPY[kpi.key]
   const suffix = KPI_SUFFIX[kpi.key]
+  // 未安装异步任务模块时，当前值、环比和走势均为零。
+  const critical =
+    kpi.key === 'asyncHealthRate' &&
+    kpi.numericValue < 50 &&
+    (kpi.numericValue > 0 || kpi.delta !== 0 || kpi.spark.some((value) => value > 0))
   const displayValue = COUNT_KPI_KEYS.has(kpi.key) ? formatCount(kpi.numericValue) : kpi.value
 
   return (
     <Card className="border-border group/kpi @container/kpi flex flex-col gap-0 rounded-xl py-0 shadow-none">
       <div className="grid h-full grid-cols-[minmax(0,1fr)_auto] content-start p-3 @[15rem]/kpi:grid-rows-[auto_auto_1fr_auto] @[15rem]/kpi:gap-x-3 @[15rem]/kpi:p-5">
         <div className="col-span-2 flex items-center justify-between gap-1 @[15rem]/kpi:col-span-1">
-          <span className="text-muted-foreground text-xs font-medium @[15rem]/kpi:text-[0.6875rem] @[15rem]/kpi:font-semibold @[15rem]/kpi:tracking-[0.13em] @[15rem]/kpi:uppercase">
+          <span className="text-muted-foreground text-xs font-medium @[15rem]/kpi:text-[0.6875rem] @[15rem]/kpi:font-semibold @[15rem]/kpi:tracking-[0.08em] @[15rem]/kpi:uppercase">
             {label()}
           </span>
           <Icon
@@ -196,7 +187,12 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
             className="text-muted-foreground/75 size-4 shrink-0 stroke-[1.6] @[15rem]/kpi:hidden"
           />
         </div>
-        <p className="col-span-2 row-start-2 mt-2 text-[1.75rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums @[15rem]/kpi:mt-3.5 @[15rem]/kpi:text-[1.875rem] @[15rem]/kpi:font-bold">
+        <p
+          className={cn(
+            'col-span-2 row-start-2 mt-2 text-[1.75rem] leading-none font-semibold tracking-tight wrap-anywhere tabular-nums @[15rem]/kpi:mt-3.5 @[15rem]/kpi:text-[1.875rem] @[15rem]/kpi:font-bold',
+            critical && 'text-rose-600 dark:text-rose-400 [[data-color-vision]_&]:text-destructive',
+          )}
+        >
           {displayValue}
           {suffix && (
             <span className="text-muted-foreground text-xs font-medium tracking-normal @[15rem]/kpi:text-sm">
@@ -209,7 +205,12 @@ export function KpiCard({ kpi }: { readonly kpi: DashboardKpi }) {
           <DeltaBadge
             delta={kpi.delta}
             unit={kpi.deltaUnit}
-            className="@max-[15rem]/kpi:shrink-0 @max-[15rem]/kpi:rounded-none @max-[15rem]/kpi:border-0 @max-[15rem]/kpi:p-0 @max-[15rem]/kpi:font-medium @[15rem]/kpi:col-start-2 @[15rem]/kpi:row-start-1 @[15rem]/kpi:self-start"
+            className={cn(
+              '@max-[15rem]/kpi:shrink-0 @max-[15rem]/kpi:rounded-none @max-[15rem]/kpi:border-0 @max-[15rem]/kpi:p-0 @max-[15rem]/kpi:font-medium @[15rem]/kpi:col-start-2 @[15rem]/kpi:row-start-1 @[15rem]/kpi:self-start',
+              critical &&
+                kpi.delta < 0 &&
+                'text-rose-600 dark:text-rose-400 [[data-color-vision]_&]:text-destructive',
+            )}
           />
           <div className="w-11 min-w-0 opacity-55 @[15rem]/kpi:col-span-2 @[15rem]/kpi:row-start-4 @[15rem]/kpi:w-full @[15rem]/kpi:pt-3 @[15rem]/kpi:opacity-100">
             <Suspense fallback={<div className="h-4 w-full @[15rem]/kpi:h-9" />}>
@@ -233,7 +234,7 @@ export function ModuleRankCard({ activity }: { readonly activity: DashboardModul
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none">
       <div className="flex items-start justify-between gap-2 px-5 pt-5">
         <div>
-          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.08em] uppercase">
             {m.dashboard_top_modules()}
           </p>
           <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
@@ -299,7 +300,7 @@ export function ActivityFeedCard({
     <Card className="border-border flex h-full flex-col gap-0 py-0 shadow-none sm:max-h-[360px]">
       <div className="flex shrink-0 items-start justify-between gap-2 px-5 pt-5 pb-3">
         <div>
-          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.16em] uppercase">
+          <p className="text-muted-foreground text-[0.6875rem] font-semibold tracking-[0.08em] uppercase">
             {m.dashboard_recent_activity()}
           </p>
           <p className="text-muted-foreground mt-1.5 text-[0.71875rem]">
@@ -326,7 +327,7 @@ export function ActivityFeedCard({
           <ol className="before:bg-border relative space-y-4 before:absolute before:top-2 before:bottom-2 before:left-[15px] before:w-px before:content-['']">
             {activities.map((item) => {
               const Icon = ACTIVITY_ICON[item.kind]
-              const severity = SEVERITY_META[ACTIVITY_SEVERITY[item.kind]]
+              const severity = ACTIVITY_SEVERITY[item.kind]
               const route = resolveActivityRoute(item.actionPath)
               const permission = route && ACTIVITY_ROUTE_PERMISSIONS[route]
               const title = (
@@ -360,12 +361,12 @@ export function ActivityFeedCard({
                       title
                     )}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <Badge
-                        variant={severity.variant}
-                        className={cn('h-4 px-1.5 text-[0.625rem]', severity.className)}
+                      <StatusBadge
+                        tone={severity === 'info' ? 'neutral' : severity}
+                        className="h-4 px-1.5 text-[0.625rem]"
                       >
-                        {severity.label}
-                      </Badge>
+                        {SEVERITY_LABELS[severity]()}
+                      </StatusBadge>
                       <time
                         className="text-muted-foreground text-[0.6875rem] tabular-nums"
                         dateTime={item.createdAt}

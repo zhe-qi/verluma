@@ -14,14 +14,18 @@ import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
 const rootDir = process.cwd()
 const strictMode = process.argv.includes('--strict') || process.env.CI === 'true'
 const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url))
+const inspectDb = process.argv.includes('--db')
+const json = inspectDb && process.argv.includes('--json')
+const log = json ? console.error : console.log
+let findings: { id: string; level: string; detail: string }[] | null = null
 let failures = 0
 
 function pass(label: string, detail = '') {
-  console.log(`✓ ${label}${detail ? `：${detail}` : ''}`)
+  log(`✓ ${label}${detail ? `：${detail}` : ''}`)
 }
 
 function warn(label: string, detail = '') {
-  console.log(`! ${label}${detail ? `：${detail}` : ''}`)
+  log(`! ${label}${detail ? `：${detail}` : ''}`)
 }
 
 function fail(label: string, detail = '') {
@@ -35,7 +39,9 @@ async function importFromApi(specifier: string) {
 }
 
 const main = Effect.gen(function* () {
-  console.log(`Verluma 运行环境体检（pnpm run doctor${strictMode ? ' --strict' : ''}）\n`)
+  log(
+    `Verluma 运行环境体检（pnpm run doctor${inspectDb ? ' --db' : ''}${strictMode ? ' --strict' : ''}）\n`,
+  )
 
   // 1. Node & pnpm 版本
   const nodeMajor = Number(process.versions.node.split('.')[0])
@@ -110,6 +116,20 @@ const main = Effect.gen(function* () {
                 `${role?.rolname ?? 'unknown'} 建议禁用 SUPERUSER 与 BYPASSRLS`,
               )
             }
+
+            if (inspectDb) {
+              // 仅读取随项目分发的固定 SQL，事务结束时还原超时和搜索路径。
+              const rows = await sql.begin('read only', async (tx: typeof sql) => {
+                await tx`SET LOCAL statement_timeout = '10s'`
+                await tx`SET LOCAL search_path = pg_catalog`
+                return await tx.file(resolve(import.meta.dirname, 'splinter.sql'))
+              })
+              findings = rows
+              log(`Splinter 数据库诊断（9 条规则，${rows.length} 项待复核）`)
+              for (const row of rows) {
+                log(`  [${row.id} ${row.level}] ${row.detail}`)
+              }
+            }
           } finally {
             await sql.end()
           }
@@ -117,7 +137,9 @@ const main = Effect.gen(function* () {
       )
       if (checked._tag === 'Failure') {
         const msg = errorMessage(checked.failure)
-        if (strictMode) {
+        if (inspectDb) {
+          fail('PostgreSQL 连接或数据库诊断失败', msg)
+        } else if (strictMode) {
           fail('PostgreSQL 未连接', msg)
         } else {
           warn('PostgreSQL 未连接', msg)
@@ -175,14 +197,18 @@ const main = Effect.gen(function* () {
     }
   }
 
-  console.log('')
+  log('')
   if (failures > 0) {
     console.error(`体检未通过：共 ${failures} 项严重问题。`)
     return 1
   }
-  console.log('✓ 环境体检通过。')
+  log(findings?.length ? '✓ 环境体检通过，数据库诊断建议请单独复核。' : '✓ 环境体检通过。')
 })
 
 await runScript(main, (error) => {
   console.error(`✗ doctor 执行异常：${errorMessage(error)}`)
 })
+
+if (json) {
+  console.log(JSON.stringify({ ok: !process.exitCode, findings }))
+}

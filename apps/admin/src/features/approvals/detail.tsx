@@ -1,5 +1,6 @@
 import { Can } from '@/components/can'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { StatusBadge } from '@/components/status-badge'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -9,7 +10,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -29,6 +29,8 @@ import {
   executionLabels,
   nodeStatusLabels,
   statusLabels,
+  statusTones,
+  executionTones,
 } from './presentation'
 import { invalidateApprovalInstances } from './queries'
 
@@ -90,10 +92,12 @@ function InstanceHistory({ detail }: { detail: ApprovalDetail }) {
     <div className="space-y-5">
       <div className="space-y-2">
         <div className="flex flex-wrap gap-2">
-          <Badge>{statusLabels[detail.status]()}</Badge>
-          <Badge variant={detail.executionStatus === 'failed' ? 'destructive' : 'outline'}>
+          <StatusBadge tone={statusTones[detail.status]}>
+            {statusLabels[detail.status]()}
+          </StatusBadge>
+          <StatusBadge tone={executionTones[detail.executionStatus]}>
             {executionLabels[detail.executionStatus]()}
-          </Badge>
+          </StatusBadge>
         </div>
         <p className="text-sm wrap-break-word">{detail.summary}</p>
         {detail.executionError && (
@@ -124,9 +128,9 @@ function InstanceHistory({ detail }: { detail: ApprovalDetail }) {
               <p className="min-w-0 text-sm font-medium wrap-break-word">
                 {node.title || node.stepId}
               </p>
-              <Badge variant={node.id === detail.currentNodeId ? 'default' : 'outline'}>
+              <StatusBadge tone={node.status === 'active' ? 'info' : statusTones[node.status]}>
                 {nodeStatusLabels[node.status]()}
-              </Badge>
+              </StatusBadge>
             </div>
             <div className="text-muted-foreground flex flex-wrap gap-x-2 text-xs tabular-nums">
               <span>{m.approvals_node_quorum({ count: node.quorum })}</span>

@@ -44,7 +44,7 @@ const EDGE_FADE_PX = 32
 export function TabBar() {
   const navigate = useNavigate()
   const router = useRouter()
-  const { tabBarStyle } = useLayout()
+  const { tabBarStyle, tabBarBackground } = useLayout()
   const isMobile = useIsMobile()
   const isFused = tabBarStyle === 'fused'
   const tabs = useTabsStore((state) => state.tabs)
@@ -60,6 +60,8 @@ export function TabBar() {
   const listRef = useRef<HTMLDivElement>(null)
   const [scrollState, setScrollState] = useState<ScrollState>(INITIAL_SCROLL_STATE)
 
+  // 有滚动按钮时首项不再贴边，保留完整圆角。
+  const flushStart = isFused && !isMobile && !scrollState.hasOverflow
   const activeTab = tabs.find((item) => item.key === activeKey)
   const activeIndex = tabs.findIndex((item) => item.key === activeKey)
   const hasClosableLeft = tabs.some((item, index) => index < activeIndex && !item.pinned)
@@ -204,7 +206,9 @@ export function TabBar() {
       data-tab-bar-style={tabBarStyle}
       className={cn(
         'relative flex h-10 items-center justify-between gap-2 overflow-clip px-3',
-        isMobile ? 'border-border/70 border-b' : isFused && 'tab-bar-fused',
+        isMobile ? 'border-border/70 border-b' : isFused && 'h-8.5 ps-1',
+        flushStart && 'ps-0',
+        !isMobile && tabBarBackground === 'tinted' && 'tab-bar-tinted',
       )}
     >
       <div className="flex h-full min-w-0 flex-1 items-center gap-1">
@@ -227,13 +231,13 @@ export function TabBar() {
           {scrollState.canLeft && (
             <div
               aria-hidden="true"
-              className="from-background pointer-events-none absolute start-0 top-0 bottom-0 z-10 w-8 bg-linear-to-r to-transparent"
+              className="pointer-events-none absolute start-0 top-0 bottom-0 z-10 w-8 bg-linear-to-r from-[var(--tab-bar-track,var(--background))] to-transparent"
             />
           )}
           {scrollState.canRight && (
             <div
               aria-hidden="true"
-              className="from-background pointer-events-none absolute end-0 top-0 bottom-0 z-10 w-8 bg-linear-to-l to-transparent"
+              className="pointer-events-none absolute end-0 top-0 bottom-0 z-10 w-8 bg-linear-to-l from-[var(--tab-bar-track,var(--background))] to-transparent"
             />
           )}
           <div
@@ -247,14 +251,21 @@ export function TabBar() {
               isMobile
                 ? 'items-stretch gap-2'
                 : isFused
-                  ? 'items-end gap-0.5 pe-3 pt-1'
+                  ? 'items-end gap-0.5 ps-[8px] pe-3'
                   : 'items-center gap-1 py-1',
+              flushStart && 'ps-0',
             )}
           >
             {!isMobile && (
-              <TabOutline key={tabBarStyle} activeKey={activeKey} fused={isFused} tabs={tabs} />
+              <TabOutline
+                key={tabBarStyle}
+                activeKey={activeKey}
+                fused={isFused}
+                flushLeft={flushStart && activeKey === tabs[0]?.key}
+                tabs={tabs}
+              />
             )}
-            {tabs.map((tab) => {
+            {tabs.map((tab, index) => {
               const isActive = tab.key === activeKey
               const actionVisibility = isActive
                 ? 'opacity-80 hover:opacity-100'
@@ -280,7 +291,8 @@ export function TabBar() {
                       ? 'text-muted-foreground gap-1.5 px-1.5 aria-selected:text-foreground aria-selected:font-semibold aria-selected:after:absolute aria-selected:after:inset-x-1 aria-selected:after:bottom-0 aria-selected:after:h-0.5 aria-selected:after:rounded-full aria-selected:after:bg-primary'
                       : isFused
                         ? cn(
-                            'z-3 h-full gap-1 rounded-t-[10px] px-2',
+                            'z-3 h-full gap-1.5 rounded-t-lg px-2',
+                            flushStart && index === 0 && 'ps-4',
                             isActive
                               ? 'text-foreground font-medium'
                               : 'text-muted-foreground hover:text-foreground hover:before:bg-foreground/[0.06] before:pointer-events-none before:absolute before:inset-x-0 before:inset-y-1 before:-z-1 before:rounded-md before:transition-colors',

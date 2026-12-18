@@ -192,6 +192,7 @@ export interface AiServiceShape {
     contextWindowTokens?: number
     supportsReasoning: boolean
     supportsReasoningEffort?: boolean
+    supportsPredictions?: boolean
     supportsTools: boolean
     isDefault: boolean
   }[]
@@ -199,7 +200,9 @@ export interface AiServiceShape {
 }
 
 export function createAiService(
-  env: Pick<AiEnv, 'aiModels' | 'AI_DEFAULT_MODEL' | 'AI_MAX_STEPS'>,
+  env: Pick<AiEnv, 'aiModels' | 'AI_DEFAULT_MODEL' | 'AI_MAX_STEPS'> & {
+    AI_PREDICTION_MODEL?: string
+  },
   stub?: StubOptions,
 ): AiServiceShape {
   const models = new Map(
@@ -211,6 +214,8 @@ export function createAiService(
       },
     ]),
   )
+  const predictionPolicy =
+    env.AI_PREDICTION_MODEL && models.get(env.AI_PREDICTION_MODEL)?.config.egressPolicyId
   return {
     resolveModel: (id = env.AI_DEFAULT_MODEL) => models.get(id)?.config,
     listPublicModels: () =>
@@ -223,6 +228,7 @@ export function createAiService(
         ...(isDeepSeekReasoningModel(config.model, config.baseUrl) && {
           supportsReasoningEffort: true,
         }),
+        ...(config.egressPolicyId === predictionPolicy && { supportsPredictions: true }),
         supportsTools: config.supportsTools,
         isDefault: config.id === env.AI_DEFAULT_MODEL,
       })),

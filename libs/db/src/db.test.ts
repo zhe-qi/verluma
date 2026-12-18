@@ -290,6 +290,11 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       const db = drizzle({ client: pg })
       await migrate(db, { migrationsFolder: realMigrationsDir })
 
+      const config = await pg.query<{ proconfig: string[] | null }>(
+        `SELECT proconfig FROM pg_proc WHERE oid = 'public.set_updated_at()'::regprocedure`,
+      )
+      expect(config.rows[0]?.proconfig).toContain('search_path=pg_catalog')
+
       const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
       const [created] = await db
         .insert(schema.params)
@@ -312,6 +317,13 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .from(schema.params)
         .where(eq(schema.params.id, created!.id))
       expect(reloaded?.updatedAt.equals(fixed)).toBe(false)
+
+      const [explicit] = await db
+        .update(schema.params)
+        .set({ updatedAt: fixed })
+        .where(eq(schema.params.id, created!.id))
+        .returning({ updatedAt: schema.params.updatedAt })
+      expect(explicit?.updatedAt.equals(fixed)).toBe(true)
 
       // CHECK 约束拒绝负的 size_bytes（原生 SQL 以校验具体约束名）
       await expect(

@@ -1,3 +1,4 @@
+import type { StatusTone } from '@/components/status-badge'
 import { m } from '@/paraglide/messages.js'
 
 import {
@@ -30,10 +31,10 @@ export const NOTICE_TYPE_META: Record<NoticeType, NoticeMetaEntry> = {
 }
 
 /** 公告状态标签与徽章变体（编译期完备）。 */
-export const NOTICE_STATUS_META: Record<NoticeStatus, NoticeMetaEntry> = {
-  draft: { label: m.notices_status_draft, badgeVariant: 'outline' },
-  published: { label: m.notices_status_published, badgeVariant: 'secondary' },
-  revoked: { label: m.notices_status_revoked, badgeVariant: 'destructive' },
+export const NOTICE_STATUS_META: Record<NoticeStatus, { label: () => string; tone: StatusTone }> = {
+  draft: { label: m.notices_status_draft, tone: 'neutral' },
+  published: { label: m.notices_status_published, tone: 'success' },
+  revoked: { label: m.notices_status_revoked, tone: 'danger' },
 }
 
 /** 公告受众范围标签与徽章变体（编译期完备）。 */

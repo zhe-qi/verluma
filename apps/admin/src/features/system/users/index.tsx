@@ -78,6 +78,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Crown,
   KeyRound,
   MonitorSmartphone,
   Pencil,
@@ -566,13 +567,16 @@ function UsersList({ userId }: { readonly userId: string }) {
               {displayUserName(row.original)}
             </span>
             {row.original.isSuperAdmin && (
-              <Badge variant="secondary">{m.users_badge_super_admin()}</Badge>
+              <Badge variant="secondary">
+                <Crown aria-hidden="true" />
+                {m.users_badge_super_admin()}
+              </Badge>
             )}
             {row.original.twoFactorEnabled && (
               <Badge variant="outline">{m.users_badge_2fa()}</Badge>
             )}
             {row.original.mustChangePassword && (
-              <Badge variant="outline">{m.users_badge_must_change()}</Badge>
+              <StatusBadge tone="warning">{m.users_badge_must_change()}</StatusBadge>
             )}
           </div>
           <div className="text-muted-foreground flex max-w-44 items-center gap-x-1.5 font-mono text-xs sm:max-w-80">

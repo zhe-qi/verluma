@@ -25,6 +25,10 @@ type TableActionButtonType = 'icon' | 'text'
 
 type TableActionSeparator = 'shadow' | 'border'
 
+type TabBarBackground = 'tinted' | 'divider'
+
+type BrandStyle = 'card' | 'flat'
+
 export type TabBarStyle = 'fused' | 'classic'
 
 export type SettingsModalStyle = 'frosted' | 'shadcn'
@@ -49,6 +53,8 @@ const LAYOUT_TABLE_PIN_ACTIONS_STORAGE_KEY = 'layout_table_pin_actions'
 const LAYOUT_TABLE_ACTION_SEPARATOR_STORAGE_KEY = 'layout_table_action_separator'
 const LAYOUT_TABLE_ACTION_BUTTON_TYPE_STORAGE_KEY = 'layout_table_action_button_type'
 const LAYOUT_TABLE_AI_STORAGE_KEY = 'layout_table_ai'
+const LAYOUT_TAB_BAR_BACKGROUND_STORAGE_KEY = 'layout_tab_bar_background'
+const LAYOUT_BRAND_STYLE_STORAGE_KEY = 'layout_brand_style'
 const LAYOUT_TAB_BAR_STYLE_STORAGE_KEY = 'layout_tab_bar_style'
 const LAYOUT_SETTINGS_MODAL_STYLE_STORAGE_KEY = 'layout_settings_modal_style'
 const LAYOUT_SIDEBAR_THEME_STORAGE_KEY = 'layout_sidebar_theme'
@@ -63,6 +69,8 @@ const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
 const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
 const DEFAULT_TABLE_ACTION_BUTTON_TYPE: TableActionButtonType = 'icon'
 const DEFAULT_TABLE_ACTION_SEPARATOR: TableActionSeparator = 'shadow'
+const DEFAULT_TAB_BAR_BACKGROUND: TabBarBackground = 'tinted'
+const DEFAULT_BRAND_STYLE: BrandStyle = 'card'
 const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
 const DEFAULT_SETTINGS_MODAL_STYLE: SettingsModalStyle = 'shadcn'
 const DEFAULT_SIDEBAR_THEME: SurfaceTheme = 'light'
@@ -150,6 +158,13 @@ type LayoutContextType = {
 
   showTableAi: boolean
   setShowTableAi: (show: boolean) => void
+
+  tabBarBackground: TabBarBackground
+  setTabBarBackground: (value: TabBarBackground) => void
+
+  defaultBrandStyle: BrandStyle
+  brandStyle: BrandStyle
+  setBrandStyle: (brandStyle: BrandStyle) => void
 
   defaultTabBarStyle: TabBarStyle
   tabBarStyle: TabBarStyle
@@ -255,6 +270,17 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     () => getStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY) === 'true',
   )
 
+  const [tabBarBackground, setBackground] = useState<TabBarBackground>(() =>
+    getStoredValue(LAYOUT_TAB_BAR_BACKGROUND_STORAGE_KEY) === 'divider'
+      ? 'divider'
+      : DEFAULT_TAB_BAR_BACKGROUND,
+  )
+
+  const [brandStyle, _setBrandStyle] = useState<BrandStyle>(() => {
+    const saved = getStoredValue(LAYOUT_BRAND_STYLE_STORAGE_KEY)
+    return saved === 'card' || saved === 'flat' ? saved : DEFAULT_BRAND_STYLE
+  })
+
   const [tabBarStyle, _setTabBarStyle] = useState<TabBarStyle>(() => {
     const saved = getStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY)
     return saved === 'fused' || saved === 'classic' ? saved : DEFAULT_TAB_BAR_STYLE
@@ -350,6 +376,16 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setStoredValue(LAYOUT_TABLE_AI_STORAGE_KEY, String(show))
   }
 
+  const setTabBarBackground = (value: TabBarBackground) => {
+    setBackground(value)
+    setStoredValue(LAYOUT_TAB_BAR_BACKGROUND_STORAGE_KEY, value)
+  }
+
+  const setBrandStyle = (newBrandStyle: BrandStyle) => {
+    _setBrandStyle(newBrandStyle)
+    setStoredValue(LAYOUT_BRAND_STYLE_STORAGE_KEY, newBrandStyle)
+  }
+
   const setTabBarStyle = (newTabBarStyle: TabBarStyle) => {
     _setTabBarStyle(newTabBarStyle)
     setStoredValue(LAYOUT_TAB_BAR_STYLE_STORAGE_KEY, newTabBarStyle)
@@ -375,6 +411,8 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableActionSeparator(DEFAULT_TABLE_ACTION_SEPARATOR)
     setTableActionButtonType(DEFAULT_TABLE_ACTION_BUTTON_TYPE)
     setShowTableAi(false)
+    setTabBarBackground(DEFAULT_TAB_BAR_BACKGROUND)
+    setBrandStyle(DEFAULT_BRAND_STYLE)
     setTabBarStyle(DEFAULT_TAB_BAR_STYLE)
     setSettingsModalStyle(DEFAULT_SETTINGS_MODAL_STYLE)
   }
@@ -418,6 +456,11 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setTableActionButtonType,
     showTableAi,
     setShowTableAi,
+    tabBarBackground,
+    setTabBarBackground,
+    defaultBrandStyle: DEFAULT_BRAND_STYLE,
+    brandStyle,
+    setBrandStyle,
     defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,
     tabBarStyle,
     setTabBarStyle,

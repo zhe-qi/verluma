@@ -13,6 +13,7 @@ import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
+import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import {
   AiCapabilityRegistry,
@@ -59,11 +60,13 @@ import {
   type ListAiConversationsInput,
   type ListAiMessagesInput,
   type Permission,
+  type PredictAiMessageInput,
   type RenameAiConversationInput,
   UuidSchema,
 } from '@verluma/contract'
 import { CurrentWideEvent } from '@verluma/runtime'
 
+import { generatePrediction, predictionSchema, isPredictionAllowed } from './ai.service.ts'
 import {
   AI_APPROVAL_TRANSITIONS,
   AI_SYSTEM_PROMPT,
@@ -74,6 +77,7 @@ import {
   canShowAuditMessage,
   hasAuditProposalReadScope,
   hasAuditReadPayloadScope,
+  predictionMessages,
   projectReplayHistory,
   canonicalRedactFieldsString,
   toScopeSnapshot,
@@ -898,17 +902,15 @@ const acquirePreparedStream = (actorId: string, env: AiEnv, estimatedTokens: num
         : Effect.void,
   )
 
-const loadChatHistory = Effect.fnUntraced(function* (
+const loadReplay = Effect.fnUntraced(function* (
   conversationId: string,
   env: AiEnv,
   model: { id: string; egressPolicyId: string },
-  additionalSourceIds: readonly string[] = [],
+  additionalSourceIds: readonly string[],
+  limit: number,
 ) {
   const actor = yield* CurrentActor
-  const rows = yield* listMessagesRepo(
-    { id: conversationId, limit: env.AI_CONTEXT_MAX_MESSAGES },
-    null,
-  )
+  const rows = yield* listMessagesRepo({ id: conversationId, limit }, null)
   const ids = [...new Set([...additionalSourceIds, ...rows.flatMap(messageExecutionIds)])]
   const entries = yield* listReplayExecutionsRepo(conversationId, actor.id, ids)
   const { decisions, replayStats, hiddenSources } = yield* replayExecutions(
@@ -917,12 +919,122 @@ const loadChatHistory = Effect.fnUntraced(function* (
     ids,
     env,
   )
+  return { rows, decisions, replayStats, hiddenSources }
+})
+
+const loadChatHistory = Effect.fnUntraced(function* (
+  conversationId: string,
+  env: AiEnv,
+  model: { id: string; egressPolicyId: string },
+  additionalSourceIds: readonly string[] = [],
+) {
+  const actor = yield* CurrentActor
+  const { rows, decisions, replayStats, hiddenSources } = yield* loadReplay(
+    conversationId,
+    env,
+    model,
+    additionalSourceIds,
+    env.AI_CONTEXT_MAX_MESSAGES,
+  )
   return {
     history: projectReplayHistory(rows, actor.departmentId, decisions),
     replayStats,
     hiddenSources,
     decisions,
   }
+})
+
+const predictLatest = Effect.fnUntraced(function* (input: PredictAiMessageInput) {
+  const actor = yield* CurrentActor
+  const env = yield* currentAiEnv
+  const ai = yield* AiService
+  const model = env.AI_PREDICTION_MODEL && ai.resolveModel(env.AI_PREDICTION_MODEL)
+  if (!model) {
+    return null
+  }
+  const conversation = yield* findConversationRepo(input.conversationId, { userId: actor.id })
+  if (
+    !conversation ||
+    conversation.status !== 'active' ||
+    conversation.departmentId !== actor.departmentId ||
+    conversation.egressPolicyId !== model.egressPolicyId ||
+    ai.resolveModel(conversation.modelId)?.egressPolicyId !== model.egressPolicyId
+  ) {
+    return null
+  }
+  // 仓储额外读取一行作游标探测，最多取三轮。回放校验和正文投影与主对话一致。
+  const { rows, decisions } = yield* loadReplay(
+    conversation.id,
+    env,
+    model,
+    [],
+    Math.min(6, env.AI_CONTEXT_MAX_MESSAGES) - 1,
+  )
+  const latest = rows[0]
+  if (latest?.id !== input.messageId) {
+    return null
+  }
+  const messages = predictionMessages(rows, actor.departmentId, decisions)
+  if (!messages.length) {
+    return null
+  }
+  const registry = yield* AiCapabilityRegistry
+  const allowed = yield* allowedActions(actor, ALL_PERMISSIONS)
+  const page = input.routeContext && registry.getPage(input.routeContext.pathname)
+  const reads = ai.resolveModel(conversation.modelId)?.supportsTools
+    ? registry
+        .listReadTools()
+        .filter(
+          (tool) =>
+            !tool.currentTurnOnly && tool.name !== AI_SKILL_READ_TOOL && tool.inputSchema(allowed),
+        )
+        .map(({ name }) => name)
+    : []
+  const context = JSON.stringify({
+    page: page && allowed.has(page.permission) ? page.title : null,
+    reads,
+    messages,
+  })
+  const redis = yield* RedisService
+  const key = digestAiModelProjection([
+    actor.id,
+    actor.departmentId,
+    aiAuthority(actor),
+    conversation.id,
+    latest.id,
+    model.id,
+    model.egressPolicyId,
+    context,
+  ])
+  const prediction = yield* redis.getOrSetJson(
+    'ai:prediction:' + key,
+    predictionSchema,
+    { ttlSeconds: 120 },
+    Effect.gen(function* () {
+      // 同一条回答只领取一次，切页、并发打开或中止后均不重复发起付费调用。
+      if ((yield* redis.incrWithExpire('ai:prediction:claim:' + latest.id, 120)) !== 1) {
+        return null
+      }
+      return yield* generatePrediction(actor.id, env, model, context)
+    }),
+  )
+  if (
+    !prediction ||
+    messages.some(({ text }) => text === prediction) ||
+    !isPredictionAllowed(prediction, reads)
+  ) {
+    return null
+  }
+  return prediction
+})
+
+export const predictMessage = Effect.fn('ai.predictMessage')(function* (
+  input: PredictAiMessageInput,
+) {
+  const prediction = yield* withCurrentAiAuthority(predictLatest(input))
+  return prediction
+    ? yield* withCurrentAiAuthority(Effect.succeed({ prediction }))
+    : { prediction: null }
 })
 
 const requireActiveConversation = Effect.fnUntraced(function* (id: string) {

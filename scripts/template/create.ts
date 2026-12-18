@@ -46,6 +46,7 @@ function sourceFiles() {
       file === 'vite.config.ts' ||
       file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
+      file === 'scripts/splinter.sql' ||
       /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
         file,
       ) ||

@@ -17,7 +17,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useChat } from '@ai-sdk/react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
-import { Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
+import { TextCursorInput, Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -57,6 +57,7 @@ import { captureDictRun } from './dict-run-bridge'
 import { DrawerSurface } from './drawer-surface'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
 import { captureAiPageContext, readAiPageContext } from './page-context'
+import { useComposerPrediction } from './use-composer-prediction'
 import { captureUserSelection } from './user-selection'
 
 const diagnosisPermissions = ['ai:use', 'user:read', 'role:read'] as const
@@ -301,6 +302,15 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       if (!canStartThread(threadKey) || !id) {
         return
       }
+      if (
+        !isAbort &&
+        !isDisconnect &&
+        !isError &&
+        !decision.current &&
+        message.role === 'assistant'
+      ) {
+        prediction.finish(id, message.id)
+      }
       const diagnosis = isAbort || isDisconnect || isError ? null : getTurnDiagnosis(message)
       setLocalTurn((turn) =>
         turn && diagnosis ? { ...turn, conversationId: id, diagnosis } : null,
@@ -438,6 +448,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     dictRun.current?.revoke()
     selection.current = undefined
     dictRun.current = undefined
+    prediction.dismiss()
     submitting.current = true
     chat.setMessages([])
     setReceipts(new Map())
@@ -505,6 +516,29 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const readCommands = commands.filter(({ mode }) => mode === 'submit')
   const suggestions = readCommands.map(({ label }) => label()).slice(0, 4)
   const last = storedMessages.at(0)
+  const prediction = useComposerPrediction({
+    available: Boolean(
+      open &&
+      model?.supportsPredictions &&
+      !draft &&
+      !archived &&
+      !conflict &&
+      !pendingLaunch &&
+      !historyError &&
+      !detailError,
+    ),
+    conversationId: activeId,
+    pathname,
+    visibleMessageId:
+      persisted &&
+      !showRound &&
+      !disabled &&
+      last?.role === 'assistant' &&
+      last.content.visibility === 'visible' &&
+      !pendingApprovals.length
+        ? last.id
+        : undefined,
+  })
   const followUps =
     last?.role === 'assistant' && last.content.visibility === 'visible'
       ? readCommands
@@ -760,9 +794,11 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             {m.ai_generating()}
           </p>
         )}
-        {followUps.length > 0 && !showRound && !disabled && chat.status === 'ready' && (
-          <Suggestions items={followUps} onSelect={send} />
-        )}
+        {!model?.supportsPredictions &&
+          followUps.length > 0 &&
+          !showRound &&
+          !disabled &&
+          chat.status === 'ready' && <Suggestions items={followUps} onSelect={send} />}
       </Conversation>
       <div className="shrink-0 space-y-2 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {archived && (
@@ -801,6 +837,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         <PromptInput
           inputRef={inputRef}
           draft={draft}
+          prediction={prediction.text}
+          onDismissPrediction={prediction.dismiss}
           onDraftChange={(value) => {
             selection.current?.revoke()
             dictRun.current?.revoke()
@@ -828,10 +866,27 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             </>
           }
           context={
-            <Context
-              usedTokens={historyId === null && activeId === null ? 0 : contextUsage?.usedTokens}
-              contextWindowTokens={model?.contextWindowTokens}
-            />
+            <>
+              {model?.supportsPredictions && (
+                <Button
+                  type="button"
+                  variant={prediction.enabled ? 'secondary' : 'ghost'}
+                  size="icon-xs"
+                  aria-pressed={prediction.enabled}
+                  aria-label={m.ai_predictions()}
+                  title={
+                    prediction.enabled ? m.ai_predictions_disable() : m.ai_predictions_enable()
+                  }
+                  onClick={prediction.toggle}
+                >
+                  <TextCursorInput />
+                </Button>
+              )}
+              <Context
+                usedTokens={historyId === null && activeId === null ? 0 : contextUsage?.usedTokens}
+                contextWindowTokens={model?.contextWindowTokens}
+              />
+            </>
           }
           disabled={Boolean(archived || conflict || !model || (loadingHistory && !busy))}
           busy={busy}

@@ -53,6 +53,23 @@ describe('AI 模型环境边界', () => {
   })
 })
 describe('AI 服务端模型注册表', () => {
+  it('预测默认仅选已注册的官方 Flash，可单独指定或留空关闭', () => {
+    const flash = {
+      ...liveAi,
+      id: 'quick',
+      model: 'deepseek-flash',
+      baseUrl: 'https://api.deepseek.com',
+    }
+    const prod = { ...productionOverrides, AI_MODELS_JSON: JSON.stringify([liveAi, flash]) }
+    expect(parseAiEnv(productionOverrides).AI_PREDICTION_MODEL).toBeUndefined()
+    expect(parseAiEnv(prod).AI_PREDICTION_MODEL).toBe('quick')
+    expect(parseAiEnv({ ...prod, AI_PREDICTION_MODEL: '' }).AI_PREDICTION_MODEL).toBeUndefined()
+    expect(parseAiEnv({ ...prod, AI_PREDICTION_MODEL: 'live' }).AI_PREDICTION_MODEL).toBe('live')
+    expect(() => parseAiEnv({ ...prod, AI_PREDICTION_MODEL: 'unknown' })).toThrow(
+      /AI_PREDICTION_MODEL/,
+    )
+  })
+
   it('规范化端点及字段规则，凭证轮换不影响策略标识', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     const model = {

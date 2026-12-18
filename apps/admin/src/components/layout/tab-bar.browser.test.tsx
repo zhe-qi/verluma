@@ -11,7 +11,7 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => () => {},
   useRouter: () => ({}),
 }))
-const layout = vi.hoisted(() => ({ tabBarStyle: 'fused' }))
+const layout = vi.hoisted(() => ({ tabBarStyle: 'fused', tabBarBackground: 'tinted' }))
 vi.mock('@/context/layout-provider', () => ({ useLayout: () => layout }))
 
 test('固定图标只在标签悬停或选中时显示', async () => {
@@ -112,7 +112,8 @@ test.each([
     ctx.drawImage(img, 0, 0)
     const selected = host.querySelector('[aria-selected=true]')!.getBoundingClientRect()
     const x = Math.floor((selected.left + selected.right) / 2)
-    const y = Math.floor(bar.getBoundingClientRect().bottom)
+    // 34px 在 125% 缩放下为 42.5px，按浏览器绘制边界取最近的像素。
+    const y = Math.round(bar.getBoundingClientRect().bottom)
     const sample = (col: number, row: number) => Array.from(ctx.getImageData(col, row, 1, 1).data)
     const bg = sample(x, y + 4)
     if (style === 'classic') {
@@ -125,28 +126,30 @@ test.each([
     for (let row = y - 3; row <= y + 1; row++) {
       expect(sample(x, row)).toEqual(bg)
     }
+    const track = sample(Math.floor(bar.getBoundingClientRect().right) - 4, y - 5)
+    expect(track).not.toEqual(bg)
     if (activeKey === '/') {
-      const edge = Math.floor(selected.left)
-      const border = sample(edge, Math.floor(selected.top + selected.height / 2))
-      expect(border).not.toEqual(bg)
-      expect(sample(edge, Math.ceil(selected.top))).toEqual(bg)
-      const rightEdge = edge + Math.round(selected.width) - 1
-      for (let row = Math.ceil(selected.top); row < selected.top + 10; row++) {
-        expect(sample(edge, row).join() === border.join()).toBe(
-          sample(rightEdge, row).join() === border.join(),
-        )
+      const edge = Math.floor(bar.getBoundingClientRect().left)
+      const top = Math.floor(selected.top)
+      const rightEdge = Math.round(selected.right) - 1
+      expect(selected.left - edge).toBeCloseTo(0)
+      expect(sample(edge, top)).toEqual(sample(x, top))
+      expect(sample(edge, top)).not.toEqual(track)
+      for (let row = top + 1; row < y; row++) {
+        expect(sample(edge, row)).toEqual(bg)
       }
-      for (let row = Math.ceil(selected.top) + 10; row < y - 1; row++) {
-        expect(sample(edge, row)).toEqual(border)
-      }
+      expect(sample(rightEdge, top)).toEqual(track)
+      expect(sample(rightEdge, y - 3)).toEqual(bg)
+      expect(sample(rightEdge + 6, y - 1)).not.toEqual(track)
+      expect(sample(rightEdge + 6, y - 1)).not.toEqual(bg)
     }
     const left = Math.max(
       Math.floor(bar.getBoundingClientRect().left),
       Math.floor(selected.left - 18 * zoom),
     )
-    expect(sample(left, y - 1)).not.toEqual(bg)
-    expect(bar.getBoundingClientRect().height / zoom).toBeCloseTo(40)
-    expect((selected.top - bar.getBoundingClientRect().top) / zoom).toBeCloseTo(4)
+    expect(sample(left, y - 1)).not.toEqual(track)
+    expect(bar.getBoundingClientRect().height / zoom).toBeCloseTo(34)
+    expect((selected.top - bar.getBoundingClientRect().top) / zoom).toBeCloseTo(0)
   } finally {
     root.unmount()
     host.remove()

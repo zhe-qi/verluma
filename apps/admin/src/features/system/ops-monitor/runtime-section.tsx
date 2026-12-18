@@ -1,4 +1,4 @@
-import { Badge } from '@/components/ui/badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { CardContent, CardHeader, CardTitle } from '@/components/ui/card-sections'
@@ -40,7 +40,7 @@ function ProbeCard({ probe }: { readonly probe: OpsHealthProbe }) {
       <CardContent className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="font-mono text-xs font-medium wrap-anywhere">{probe.name}</span>
-          <Badge variant={meta.variant}>{meta.label()}</Badge>
+          <StatusBadge tone={meta.tone}>{meta.label()}</StatusBadge>
         </div>
         <div className="flex flex-wrap items-start gap-x-3 gap-y-1 text-xs">
           {probe.detail ? (

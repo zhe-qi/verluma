@@ -7,7 +7,7 @@ import {
   ListPageShell,
   toPaginationState,
 } from '@/components/shells/list-page-shell'
-import { StatusBadge, type StatusTone } from '@/components/status-badge'
+import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -50,13 +50,6 @@ import {
 } from './notice-meta'
 
 const ALL_FILTER_VALUE = '__all__'
-
-/** 公告发布状态语义：草稿中性、已发布完成、已撤回危险；与详情抽屉的 Badge 变体保持一致。 */
-const NOTICE_STATUS_TONES: Record<NoticeStatus, StatusTone> = {
-  draft: 'neutral',
-  published: 'success',
-  revoked: 'danger',
-}
 
 type PendingActionKind = 'publish' | 'revoke' | 'delete'
 
@@ -271,9 +264,7 @@ export function NoticesPage() {
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => {
         const meta = NOTICE_STATUS_META[row.original.status]
-        return (
-          <StatusBadge tone={NOTICE_STATUS_TONES[row.original.status]}>{meta.label()}</StatusBadge>
-        )
+        return <StatusBadge tone={meta.tone}>{meta.label()}</StatusBadge>
       },
     },
     {

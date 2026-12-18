@@ -24,6 +24,7 @@ import {
   ListAiConversationsOutputSchema,
   ListAiMessagesInputSchema,
   ListAiMessagesOutputSchema,
+  PredictAiMessageInputSchema,
   RenameAiConversationInputSchema,
   StartAiRunInputSchema,
 } from './schema.ts'
@@ -76,6 +77,17 @@ export const contract = {
     )
     .input(ContinueAiRunInputSchema)
     .output(AiRunSchema),
+  predictMessage: adminProcedure('ai:use')
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/conversations/{conversationId}/prediction',
+        summary: '根据本人会话最近一次回答预测下一条输入',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(PredictAiMessageInputSchema)
+    .output(z.strictObject({ prediction: z.string().min(1).max(30).nullable() })),
   listModels: adminProcedure('ai:use')
     .meta(
       contractRoute({

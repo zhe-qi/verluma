@@ -1,11 +1,14 @@
 import {
   approvalLabels,
+  approvalTones,
+  executionTones,
   executionLabels,
   riskLabels,
 } from '@/components/ai-elements/execution-labels'
 import { JsonSummary } from '@/components/ai-elements/tool'
 import { getToolLabel } from '@/components/ai-elements/tool-result-cards'
 import { WriteProposal } from '@/components/ai-elements/write-proposal'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatDateTime } from '@/lib/format-date'
@@ -52,10 +55,12 @@ export function AuditExecutionCard({
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{getToolLabel(execution.toolName)}</span>
         <Badge variant="outline">{riskLabels[execution.riskTier]()}</Badge>
-        <Badge variant="secondary">{approvalLabels[execution.approvalStatus]()}</Badge>
-        <Badge variant={execution.executionStatus === 'failed' ? 'destructive' : 'outline'}>
+        <StatusBadge tone={approvalTones[execution.approvalStatus]}>
+          {approvalLabels[execution.approvalStatus]()}
+        </StatusBadge>
+        <StatusBadge tone={executionTones[execution.executionStatus]}>
           {executionLabels[execution.executionStatus]()}
-        </Badge>
+        </StatusBadge>
       </div>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
         <dt className="text-muted-foreground">{m.ai_audit_execution_id()}</dt>

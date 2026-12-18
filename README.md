@@ -42,6 +42,8 @@ pnpm dev:all
 
 初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm run doctor`。
 
+加 `--db` 可用 `DATABASE_URL` 在只读事务中运行 9 条 [Splinter](docs/third-party-notices.md#supabase-splinter) 规则，检查外键索引、主键、重复索引、RLS 策略、函数搜索路径、升级兼容性和自动清理。命中仅提示复核，查询超时（10 秒）或执行失败会返回非零退出码。`pnpm run doctor --db --json` 将体检日志写入标准错误，标准输出的 `ok` 表示体检是否成功，`findings` 为诊断结果，未完成时为 `null`。
+
 ### 开发终端
 
 交互终端运行 `pnpm dev`，API 就绪后自动启动工作区内带 `dev` 脚本的 `apps/*` 客户端。用 ← → 切换应用，↑ ↓ 选日志，Enter 查看详情，Esc 跟随新日志，`e` 筛选异常，`q` 停止本次启动的服务。最近 500 条日志保留在工作台，历史宽事件用 `pnpm logs` 查询。

@@ -357,7 +357,11 @@ function ExportDetails({ job }: { job: ExportJob }) {
         <dt className="text-muted-foreground">{m.exports_col_format()}</dt>
         <dd>{EXPORT_FORMAT_BADGES[job.format]()}</dd>
         <dt className="text-muted-foreground">{m.exports_col_status()}</dt>
-        <dd>{EXPORT_STATUS_LABELS[job.status]()}</dd>
+        <dd>
+          <StatusBadge tone={EXPORT_STATUS_TONES[job.status]}>
+            {EXPORT_STATUS_LABELS[job.status]()}
+          </StatusBadge>
+        </dd>
         <dt className="text-muted-foreground">{m.transfer_export_actual_count()}</dt>
         <dd className="tabular-nums">{job.rowCount ?? '—'}</dd>
         <dt className="text-muted-foreground">{m.transfer_file_status()}</dt>

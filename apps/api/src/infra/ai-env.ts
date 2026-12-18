@@ -105,6 +105,7 @@ const AiEnvSchema = z
     AI_MODEL: AiIdSchema.default('stub-model'),
     AI_MODELS_JSON: z.string().trim().default(''),
     AI_DEFAULT_MODEL: z.union([AiIdSchema, z.literal('')]).default(''),
+    AI_PREDICTION_MODEL: z.union([AiIdSchema, z.literal('')]).optional(),
     AI_REASONING_TAG: AiReasoningTagSchema,
     AI_MAX_STEPS: z.coerce.number().pipe(z.int().min(1).max(10)).default(5),
     AI_CONTEXT_MAX_MESSAGES: z.coerce.number().pipe(z.int().min(4).max(100)).default(30),
@@ -225,8 +226,24 @@ const AiEnvSchema = z
       })
       return z.NEVER
     }
+    // 未指定时仅自动选用已注册的官方 Flash，显式留空可关闭。
+    const predictionId =
+      env.AI_PREDICTION_MODEL ??
+      models.find(
+        (model) =>
+          model.model === 'deepseek-flash' && isDeepSeekReasoningModel(model.model, model.baseUrl),
+      )?.id
+    if (predictionId && !ids.has(predictionId)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AI_PREDICTION_MODEL'],
+        message: '输入预测模型必须存在于注册表',
+      })
+      return z.NEVER
+    }
     return {
       ...publicEnv,
+      AI_PREDICTION_MODEL: predictionId || undefined,
       AI_DEFAULT_MODEL: defaultId,
       AI_REDACT_FIELDS: redactFields,
       aiModels: Object.freeze(models),

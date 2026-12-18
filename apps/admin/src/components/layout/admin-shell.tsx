@@ -6,6 +6,7 @@ import { MixedSidebar } from '@/components/layout/mixed-sidebar'
 import { TabBar } from '@/components/layout/tab-bar'
 import { SkipToMain } from '@/components/skip-to-main'
 import { useLayout } from '@/context/layout-provider'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { type CSSProperties, type ReactNode } from 'react'
 
@@ -14,7 +15,6 @@ interface AdminShellProps {
 }
 
 const HEADER_HEIGHT = '3.5rem'
-const TAB_BAR_HEIGHT = '2.5rem'
 
 /**
  * 后台统一布局外壳：
@@ -24,7 +24,8 @@ const TAB_BAR_HEIGHT = '2.5rem'
  *   让卡片内滚动（`[data-layout=fixed]`）与设置页吸顶在所有布局下保持精确零溢出。
  */
 export function AdminShell({ children }: AdminShellProps) {
-  const { layoutMode, variant, sidebarTheme } = useLayout()
+  const { layoutMode, variant, sidebarTheme, tabBarStyle } = useLayout()
+  const isMobile = useIsMobile()
   const capabilities = getLayoutCapabilities(layoutMode)
 
   const isHeaderFirst = capabilities.shellKind === 'header-first'
@@ -33,7 +34,11 @@ export function AdminShell({ children }: AdminShellProps) {
   const isSidebarDark = capabilities.supportsSidebarTheme && sidebarTheme === 'dark'
 
   const headerHeight = capabilities.hasHeader ? HEADER_HEIGHT : '0px'
-  const tabBarHeight = capabilities.hasTabBar ? TAB_BAR_HEIGHT : '0px'
+  const tabBarHeight = capabilities.hasTabBar
+    ? !isMobile && tabBarStyle === 'fused'
+      ? '2.125rem'
+      : '2.5rem'
+    : '0px'
   const shellStyle = {
     '--shell-header-height': headerHeight,
     '--shell-tabbar-height': tabBarHeight,

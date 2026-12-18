@@ -46,7 +46,8 @@ function HeaderBrand() {
 }
 
 export function AdminHeader({ className, children }: AdminHeaderProps) {
-  const { layoutMode, headerTheme, mixedSidebarFixed, setMixedSidebarFixed } = useLayout()
+  const { layoutMode, headerTheme, tabBarBackground, mixedSidebarFixed, setMixedSidebarFixed } =
+    useLayout()
   const isMobile = useIsMobile()
   const capabilities = getLayoutCapabilities(layoutMode)
   const hasHorizontalNav = capabilities.headerNavKind !== 'none'
@@ -61,6 +62,10 @@ export function AdminHeader({ className, children }: AdminHeaderProps) {
       data-header-theme={headerTheme}
       className={cn(
         '@container/admin-header bg-header/95 text-header-foreground border-header-border z-40 h-14 w-full shrink-0 border-b backdrop-blur-xs',
+        capabilities.hasTabBar &&
+          !isMobile &&
+          tabBarBackground === 'tinted' &&
+          'border-b-transparent',
         className,
       )}
     >

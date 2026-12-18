@@ -1,5 +1,6 @@
 import { Can } from '@/components/can'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -133,7 +134,7 @@ export function NoticeDetailDrawer({
                 </Badge>
               )}
               <Badge variant={typeMeta.badgeVariant}>{typeMeta.label()}</Badge>
-              <Badge variant={statusMeta.badgeVariant}>{statusMeta.label()}</Badge>
+              <StatusBadge tone={statusMeta.tone}>{statusMeta.label()}</StatusBadge>
             </div>
             <h3 className="text-base font-semibold break-words">{notice.title}</h3>
           </div>

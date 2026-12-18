@@ -224,6 +224,7 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                   key={entry.key}
                   type="button"
                   data-rail-key={entry.key}
+                  data-sidebar="rail-item"
                   aria-current={entry.isActive ? 'true' : undefined}
                   aria-expanded={entry.children.length > 0 ? isExpanded : undefined}
                   aria-controls={isExpanded ? activePanelId : undefined}
@@ -250,7 +251,7 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                   className={cn(
                     'focus-visible:ring-sidebar-ring flex w-full flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-center transition-colors outline-none focus-visible:ring-2',
                     entry.isActive
-                      ? 'bg-sidebar-active text-sidebar-active-foreground font-semibold'
+                      ? 'bg-sidebar-active text-sidebar-active-foreground font-semibold [&>svg]:text-sidebar-primary [&>svg]:stroke-[2.25]'
                       : isSelected
                         ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
                         : 'text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',

@@ -1,23 +1,26 @@
 import { useLayoutEffect, useRef } from 'react'
 
 // 描边中心落在半像素上，与两侧的 1px 底线接平。
-function tabContour(tab: HTMLElement, fused: boolean, isFirst: boolean) {
+function tabContour(tab: HTMLElement, fused: boolean, flushLeft: boolean) {
   const left = tab.offsetLeft + 0.5
   const right = tab.offsetLeft + tab.offsetWidth - 0.5
   const top = tab.offsetTop + 0.5
   const bottom = tab.offsetTop + tab.offsetHeight - 0.5
-  const radius = fused ? 9.5 : 5.5
+  const radius = fused ? 7.5 : 5.5
   const foot = fused ? -radius : radius
-  const flushLeft = fused && isFirst
-  const start = flushLeft ? left : left + foot
+  const start = flushLeft ? 0 : left + foot
   const end = right - foot
   const footSweep = fused ? 0 : 1
   const arc = (turn: number, x: number, y: number) => `A ${radius} ${radius} 0 0 ${turn} ${x} ${y}`
   const path = [
-    `M ${start} ${bottom}`,
-    ...(flushLeft ? [] : [arc(footSweep, left, bottom - radius)]),
-    `V ${top + radius}`,
-    arc(1, left + radius, top),
+    ...(flushLeft
+      ? [`M 0 ${top}`]
+      : [
+          `M ${start} ${bottom}`,
+          arc(footSweep, left, bottom - radius),
+          `V ${top + radius}`,
+          arc(1, left + radius, top),
+        ]),
     `H ${right - radius}`,
     arc(1, right, top + radius),
     `V ${bottom - radius}`,
@@ -29,10 +32,12 @@ function tabContour(tab: HTMLElement, fused: boolean, isFirst: boolean) {
 export function TabOutline({
   activeKey,
   fused,
+  flushLeft,
   tabs,
 }: {
   readonly activeKey: string
   readonly fused: boolean
+  readonly flushLeft: boolean
   readonly tabs: readonly { key: string }[]
 }) {
   const svgRef = useRef<SVGSVGElement>(null)
@@ -54,7 +59,7 @@ export function TabOutline({
     }
 
     const position = () => {
-      const { path, start, end } = tabContour(target, fused, target === items[0])
+      const { path, start, end } = tabContour(target, fused, flushLeft)
       list.style.setProperty('--tab-start', `${start}px`)
       list.style.setProperty('--tab-end', `${end}px`)
       fill.setAttribute('d', fused ? `${path} v 2 H ${start} Z` : path + ' Z')
@@ -68,7 +73,7 @@ export function TabOutline({
       observer.observe(item)
     }
     return () => observer.disconnect()
-  }, [activeKey, tabs, fused])
+  }, [activeKey, tabs, fused, flushLeft])
 
   return (
     <svg
