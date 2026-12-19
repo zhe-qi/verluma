@@ -45,8 +45,8 @@ export const makeApprovalNotifications = Effect.fnUntraced(function* () {
   const record = Effect.fn('approvals.recordNotification')(function* (
     event: ApprovalNotificationEvent,
   ) {
-    const recipients = [...new Set(event.recipients)]
-    if (recipients.length === 0) {
+    const recipients = new Set(event.recipients)
+    if (recipients.size === 0) {
       return
     }
     if (!(yield* CurrentTx)) {
@@ -79,8 +79,14 @@ export const makeApprovalNotifications = Effect.fnUntraced(function* () {
           .from(approvalNotifications)
           .where(eq(approvalNotifications.eventId, event.eventId)),
       )
-      const delivered = new Set(existing.map(({ recipientId }) => recipientId))
-      const missing = recipients.filter((id) => !delivered.has(id))
+      // 补投只为新增收件人写信和推送，纯状态变更事件仍通知全部相关人。
+      for (const { recipientId } of existing) {
+        recipients.delete(recipientId)
+      }
+      if (recipients.size === 0) {
+        return
+      }
+      const missing = [...recipients]
       const now = yield* currentInstant
       for (let offset = 0; offset < missing.length; offset += 1000) {
         const batch = missing.slice(offset, offset + 1000)

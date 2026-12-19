@@ -84,6 +84,8 @@ function DraftActions({
         void client.invalidateQueries({
           queryKey: orpc.approvals.getDefinition.queryKey({ input: { id: definition.id } }),
         })
+        // 放弃本地草稿后，列表上的启停操作也必须使用服务端的新修订号。
+        void client.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })
       }
     },
     onSettled: () => {

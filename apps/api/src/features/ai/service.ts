@@ -1025,7 +1025,11 @@ const predictLatest = Effect.fnUntraced(function* (input: PredictAiMessageInput)
   ) {
     return null
   }
-  return prediction
+  // 模型返回前，另一页可能已删除、归档会话或开始下一轮。
+  const current = yield* findConversationRepo(conversation.id, { userId: actor.id })
+  return current?.status === 'active' && current.messageCount === conversation.messageCount
+    ? prediction
+    : null
 })
 
 export const predictMessage = Effect.fn('ai.predictMessage')(function* (

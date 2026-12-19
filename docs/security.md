@@ -1,29 +1,52 @@
 # 安全与迁移不变量
 
+新增接口时，先确定调用方如何登录，再检查接口权限和记录的可见范围。如果接口会删除用户或修改角色，还要确定是否需要[再次验证身份](#登录两步验证与危险操作复验)。数据库发布前请核对[迁移步骤](#数据库与迁移边界)。
+
 ## HTTP 与认证边界
 
-- `trustProxy`：仅允许显式 CIDR / IP、`loopback` / `linklocal` / `uniquelocal` 或 `false`；严禁 `true`、通配符或数字跳数。
-- oRPC 原始流作用域：必须挂载 `RequestLimitHandlerPlugin`（设置 `maxBodySize`）。
-- 浏览器 Cookie 作用域（`/api/rpc/admin/*`、`/api/rpc/client/*`）：非 `GET` 校验 `Origin` / `Sec-Fetch-Site`；`GET` 挂载 `GetMethodCsrfProtectionHandlerPlugin`。
-- OpenAPI REST（`/api/v1/client/*`）：使用 Better Auth `bearer`，调用 `getSession` 前必须剥离 `Cookie` 头。
-- Passkey：RP ID 取 `ADMIN_ORIGIN` 主机名（生产 HTTPS）；管理台增删凭证需 5 分钟内重登；变更主机名须重新注册。
-- DBSC：`AUTH_DBSC_ENABLED=true` 时须 `BETTER_AUTH_URL` 与 `ADMIN_ORIGIN` 同源且 HTTPS；反代透传 `Secure-Session-*`、`Sec-Secure-Session-Id`、`Set-Cookie`；已绑定会话须同时持有主 Cookie 与 5 分钟短效 Cookie，撤销会话同步清绑定；管理台 Cookie、Bearer 与 SSE 共用绑定状态。
-- 会话签发与凭据对称：所有会话签发入口（密码 / Passkey / 2FA）须统一执行活跃态核验与防并发锁，禁用/删除账号不得返回 500 或跳过锁定计数；`mustChangePassword` 须拦截所有认证后凭据管理（含 `two-factor/*` 与 `passkey/*`）；重置密码或停用用户须同步清理会话与待验证凭证。
-- 安全前置查询 Fail-Closed：登录锁定、主体加载等安全前置查库必须区分「查无此人」与「存储不可用（503）」，严禁 `catch(() => null)` 降级放行；运行时鉴权只读活跃角色，而防越级、目标管理与审计前快照须包含未软删的停用角色。
-- 历史投影二次门控：AI 审计与历史回放对读工具与写提案适用同一套“当前业务权限 + 当前数据范围 + 最新脱敏字段”二次过滤；S3 预签名客户端须显式设置 `requestChecksumCalculation` 避免空文件 CRC32 拒收上传。
+### 接入路由和反向代理
+
+| 接口                                    | 认证方式             | 接入时要检查什么                                                                  |
+| --------------------------------------- | -------------------- | --------------------------------------------------------------------------------- |
+| `/api/rpc/admin/*`、`/api/rpc/client/*` | 浏览器 Cookie        | `GET` 挂载 `GetMethodCsrfProtectionHandlerPlugin`。携带 Cookie 的写请求要核验来源 |
+| `/api/v1/client/*`                      | Better Auth `bearer` | 调用 `getSession` 前先移除 `Cookie` 请求头，避免误用浏览器会话                    |
+
+对于携带 Cookie 的请求，除 `GET`、`HEAD` 和 `OPTIONS` 外，遇到 `Sec-Fetch-Site: cross-site` 一律拒绝。请求提供了 `Origin` 时，必须命中可信来源列表。缺少 `Origin` 时，必须有可信的 `Referer` 或 `Sec-Fetch-Site: same-origin`。
+
+所有直接读取原始请求流的 oRPC 接口都要挂载 `RequestLimitHandlerPlugin`，并通过 `maxBodySize` 限制请求体大小。
+
+没有反向代理时将 `trustProxy` 设为 `false`。接入代理时，只允许显式指定 CIDR、IP 或 `loopback`、`linklocal`、`uniquelocal`，禁用 `true`、通配符和数字跳数。生产环境还须拒绝测试提供方。若安装了 AI 模块，逐一检查最终注册的模型，包括多模型清单里的每一项，不能出现 `stub`。
+
+### 改动登录和会话管理
+
+- **签发会话时**，密码、通行密钥（Passkey）和两步验证入口都要用锁防止并发修改，并核验账号仍然有效。禁用或已删除的账号不能触发 500，也不能绕过锁定计数。
+- **加载用户或检查锁定状态时**，区分查无此人和存储不可用。后者返回 503，不能用 `catch(() => null)` 忽略故障后继续放行。运行时鉴权只读取活跃角色。防越级检查、管理目标角色和记录变更前的审计快照时，还须包含未软删的停用角色。
+- **修改凭据时**，`mustChangePassword` 要拦截登录后的所有凭据管理入口，包括 `two-factor/*` 和 `passkey/*`。重置密码或停用用户时同步清理会话和待验证凭证。
+- **增删通行密钥时**，管理台要求用户在最近 5 分钟内重新登录过。RP ID 取自 `ADMIN_ORIGIN` 的主机名，生产环境使用 HTTPS。更换主机名后需要重新注册通行密钥。
+
+启用设备绑定会话（`AUTH_DBSC_ENABLED=true`）时，`BETTER_AUTH_URL` 与 `ADMIN_ORIGIN` 必须同源且使用 HTTPS。反向代理须透传 `Secure-Session-*`、`Sec-Secure-Session-Id` 和 `Set-Cookie`。已绑定的会话同时需要主 Cookie 和有效期 5 分钟的短效 Cookie。管理台 Cookie、Bearer 和 SSE 共用绑定状态，撤销会话时同步清除绑定。
 
 ## 登录两步验证与危险操作复验
 
-登录默认由用户在个人设置中开启两步验证。可在 API 环境变量中配置强制范围，所有实例使用相同的配置和认证密钥，重启后生效。
+**两步验证决定登录时要提供哪些凭据。危险操作复验决定登录后哪些操作需要再次确认身份。** 即使允许用户自行选择是否启用两步验证，删除用户时也要复验。
+
+### 哪些人必须绑定验证器
+
+默认由用户在个人设置里开启两步验证。要强制某些人绑定，在所有 API 实例上使用相同的策略和认证密钥，重启后生效。
 
 | 环境变量          | 默认值     | 作用                                                                                      |
 | ----------------- | ---------- | ----------------------------------------------------------------------------------------- |
 | `AUTH_2FA_POLICY` | `optional` | 可选 `super-admin` 强制超级管理员绑定验证器，或 `all` 强制全员绑定                        |
 | `AUTH_2FA_ROLES`  | 空         | 额外强制的角色编码，按大小写精确匹配，逗号分隔，如 `dept_manager,auditor`。只匹配生效角色 |
 
-强制范围取并集。开启任一强制策略后，密码登录统一忽略记住设备，已绑定用户按原流程输入动态码或备用码。通行密钥登录保留本机用户验证。未绑定的受限账号只能在管理台完成必要的改密和绑定，或退出。服务端允许读取本人资料，阻止普通业务、AI 对话和 SSE，并拒绝受限账号关闭两步验证。上线前确认角色编码与现有数据匹配，并妥善保管备用码。
+两项配置同时生效。例如设置 `AUTH_2FA_POLICY=super-admin` 和 `AUTH_2FA_ROLES=auditor` 后，超级管理员和拥有生效 `auditor` 角色的用户都必须绑定。上线前确认角色编码与现有数据匹配，并提醒用户保管好备用码。
 
-危险操作复验独立生效。默认保护用户创建、分配角色、单个和批量删除用户、重置密码，以及角色创建、编辑、删除、添加和移出成员。新增保护时在管理端契约中声明，例如 `adminProcedure('role:write', { stepUp: 'required' })`。系统先校验权限，再复验身份，业务内的范围和状态检查继续生效。
+- 只要启用任一强制策略，所有密码登录都会忽略「记住设备」。已绑定用户照常输入动态码或备用码。通行密钥登录保留本机用户验证。
+- 必须绑定但尚未绑定的用户可以查看本人资料、完成必要的改密和绑定，或退出登录。服务端会拦截普通业务、AI 对话和 SSE，并拒绝受限账号关闭两步验证。
+
+### 哪些操作需要复验
+
+默认受保护的有用户创建、分配角色、单个和批量删除用户、重置密码，以及角色创建、编辑、删除、添加和移出成员。新增保护时在管理端契约中声明，例如 `adminProcedure('role:write', { stepUp: 'required' })`。服务端先校验权限，再复验身份，最后仍要检查业务数据范围和状态。
 
 | stepUp     | 复验方式                                                             | 凭证范围                                                                              |
 | ---------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -31,17 +54,38 @@
 | `always`   | 同上                                                                 | 绑定本次请求内容，60 秒内仅一次。删除用户、批量删除用户、删除角色和重置密码使用此模式 |
 | `mfa`      | 仅动态码或通行密钥，不能用密码。使用前确保账号已绑定可用凭据         | 同 `always`                                                                           |
 
-管理台收到 `403 STEP_UP_REQUIRED` 自动弹窗。自建客户端从错误的 `data.stepUp` 读取挑战，3 分钟内调用 `auth.verifyStepUp`，将返回的 `proof` 放入 `X-Verluma-Step-Up` 请求头，按原始输入重发一次。反向代理应透传该请求头，禁止记录凭证、验证请求体和响应体。取消或网络异常时不得自动重放写请求。单次凭证在执行业务前核销，业务失败也要重新验证。
+### 收到 `403 STEP_UP_REQUIRED` 怎么处理
+
+管理台会自动弹出验证窗口。自建客户端按以下顺序处理。
+
+1. 从错误的 `data.stepUp` 中读取本次挑战和验证方式。
+2. 在 3 分钟内调用 `auth.verifyStepUp`，验证成功后取得 `proof`。
+3. 将 `proof` 放入 `X-Verluma-Step-Up` 请求头，使用原始输入重发一次请求。用户取消或网络异常时，不得自动重放写请求。
+
+反向代理要透传该请求头，禁止记录凭证、验证请求体和响应体。单次凭证在执行业务前就已核销，业务执行失败后也要重新验证。
 
 每账号每自然分钟最多尝试 10 次。同一动态码在有效窗口中只能用于一次操作复验。审计动作 `auth:verify-step-up` 记录目标接口、方式和结果，业务变更另有独立审计。挑战、凭证和限流计数存放在 Redis，存储故障时拒绝执行受保护操作。
 
+## 业务数据、助手与文件
+
+以下约束按实际安装的模块适用。
+
+- AI 工具查询、审批卡、历史回放和审计都要检查当前业务权限、数据范围和脱敏字段。历史快照还要核对主体、部门和外发策略。模型提供的 ID 或浏览器选中项只能用于定位记录。
+- 外部助手入口 `/api/admin/mcp` 默认关闭。启用后按外部委托范围与本地权限的交集授权。交接链接打开时重新校验身份和委托。涉及受控写入时，外部宿主只可发起提案，确认在管理台完成。
+- 普通写卡片与受控提案分别保存执行证据。确认时重新校验权限、预览内容和目标状态。助手发起的批量停用提案要求另一名合资格人员复核。业务审批还要核对流程版本、业务版本和申请人当前权限，单独追踪执行结果。
+- S3 预签名客户端设置 `requestChecksumCalculation: 'WHEN_REQUIRED'`，避免签入空文件 CRC32。按服务端签发的对象键、大小与请求头上传。确认时核对存储元数据及已登记的 SHA-256，下载按资源用途检查权限。事务内登记删除队列，提交后回收对象。
+- 用户导入绑定上传人、源文件和校验结果，按确认范围逐行复核权限、独立提交。部分成功后先核对已写入的行。导出在生成和签发下载时分别校验，撤权或范围收窄后不得再为超出权限的文件签发链接。已签发的链接在到期前仍可能有效。
+
 ## 数据库与迁移边界
 
-- 双账号：`DATABASE_MIGRATE_URL` 为表 Owner；`DATABASE_URL` 为 `NOSUPERUSER`、`NOBYPASSRLS`、无 DDL 权限。
-- 认证全局表（`user` / `session` / `account` / `verification` / `passkey` / `two_factor`）永不开租户 RLS。
-- 演进策略：Expand → Contract（不回滚库）；禁止 `server.ts` 启动时自动迁移，发布前独立执行 `node dist/migrate.js`（单连接 `pg_advisory_lock` + `lock_timeout=5s` + `statement_timeout=30s`）。
-- DDL 门禁：`squawk-cli` + `.squawk.toml`；豁免时在 SQL 前单独写一行中文原因，下一行仅写 `-- squawk-ignore <rule>`。`CREATE INDEX CONCURRENTLY` 不可放 Drizzle 事务迁移内，需窗口期事务外单独执行。
-- 生产迁移前强制快照 + PITR，快照失败中止发布。
+应用和迁移使用两个数据库账号。`DATABASE_MIGRATE_URL` 连接表的所有者。`DATABASE_URL` 连接日常读写的应用账号，该账号必须是 `NOSUPERUSER`、`NOBYPASSRLS`，且没有 DDL 权限。全局认证表 `user`、`session`、`account`、`verification`、`passkey` 和 `two_factor` 永远不开租户 RLS。
+
+### 发布数据库变更
+
+1. **先让新旧代码都能运行。** 采用 Expand → Contract，先扩展结构，等旧代码不再依赖旧结构后再清理。回退应用时不回滚数据库。
+2. **检查 DDL。** 使用 `squawk-cli` 和 `.squawk.toml`。需要豁免时，在 SQL 前单独写一行中文原因，下一行只写 `-- squawk-ignore <rule>`。`CREATE INDEX CONCURRENTLY` 要安排在维护窗口内、事务外单独执行，不能放入 Drizzle 事务迁移。
+3. **准备生产备份。** 生产迁移前要求具备时间点恢复（PITR）能力并完成快照。快照失败就中止发布。
+4. **单独执行迁移。** 发布前在 API 镜像的工作目录运行 `node apps/api/dist/migrate.js`。迁移器在同一连接上获取 `pg_advisory_lock`，设置 `lock_timeout=5s` 和 `statement_timeout=30s`。禁止在 `server.ts` 启动时自动迁移。
 
 ### 租户 RLS 与行级数据范围
 
@@ -56,11 +100,24 @@
 
 ## 工作流投递
 
-导入、导出、Webhook 收单与手工重放在业务事务内写入 `outbox_events`。提交或定时补投时，投递器先在 PostgreSQL 领取意图，再在事务外调用 Hatchet。Worker 每分钟执行 `system.outbox.dispatch`，每批最多 32 行、4 路并发。失败指数退避至最多一小时，领取进程退出后两分钟可接管。已确认的意图保留七天并分批清理。
+Webhook 收单和手工重放、导入、导出、审批都会在业务事务内把待投递任务写入 `outbox_events`。业务提交后，投递器在 PostgreSQL 领取记录，再在事务外调用 Hatchet。
 
-`subject_id` 关联业务对象。同一工作流的非空 `dedupe_key` 仅在待投递期间唯一，传 `NULL` 时每条意图独立入队。导入、导出与 Webhook 使用各自的任务或事件 ID 作去重键。
+### 任务一直没执行
 
-同一意图每次投递携带相同的 `outboxEventId`。导入和导出按业务任务主键原子领取，Webhook 处理器按稳定的入库事件 ID 对自己的写入做持久去重。`pnpm logs` 可查看 `outboxPending`、`outboxOldestAgeMs` 和 `outboxLastFailure`。无引擎开发模式保存意图，启用相应工作流后补投。
+先用 `pnpm logs` 查看待投递数量 `outboxPending`、最早一条已等待的时间 `outboxOldestAgeMs` 和最近的失败原因 `outboxLastFailure`。
+
+- 未启用引擎的开发环境会保留待投递记录。同一数据库启用相应工作流后，Worker 会补投。
+- Worker 每分钟运行 `system.outbox.dispatch`，每批最多 32 条，最多同时投递 4 条。失败后按指数退避重试，最长间隔一小时。领取进程退出后，其他进程可在两分钟后接管。已确认的记录保留七天，再分批清理。
+- 审批通过后还要检查业务执行状态。`approvals.run` 等待审批，`approvals.signal` 唤醒流程，唤醒后回读数据库确认节点状态。`approvals.execute` 负责执行审批结果。
+
+### 同一任务收到多次
+
+`subject_id` 关联业务对象。同一工作流的非空 `dedupe_key` 仅在待投递期间唯一。传 `NULL` 时每条记录独立入队。导入、导出和 Webhook 分别使用任务或事件 ID 作去重键。
+
+同一条记录重投时，`outboxEventId` 保持不变。业务处理仍须防止重复写入。
+
+- 导入和导出按业务任务主键原子领取。Webhook 处理器按稳定的入库事件 ID 持久化去重记录。
+- 审批的业务执行凭证按实例唯一，和业务写入一起提交。人工重试后，`approvals.execute` 会在锁内核对 `priorFailures` 和已记录的失败次数，跳过旧轮次的任务。升级前的任务缺少这个字段，仍可执行，但无法据此识别旧轮次。
 
 ## 审计与登录日志边界
 
@@ -72,6 +129,7 @@
 
 ## 供应链与提交门禁
 
-- `pnpm-workspace.yaml` 启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true`、`allowBuilds` 白名单。
+- 主工作区的 `pnpm-workspace.yaml` 启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true` 和 `allowBuilds` 白名单。`minimumReleaseAge: 0` 表示未设置发布时间冷却期。用 `pnpm context --toolchain --json` 核对锁文件及精确版本的信任例外。
 - `package.json` 通过 `packageManager` 与 `devEngines.packageManager` 锁定 pnpm 版本（禁 `npx only-allow`）。
-- 提交前跑 `oxlint`、`oxfmt`、`tsc --noEmit` 与本地 `gitleaks`；CI 跑密钥历史扫描与 `pnpm check:ci`。
+- 提交钩子依次执行 `pnpm gen:check --staged`、`pnpm exec vp staged`、`pnpm typecheck` 和 `pnpm check:secrets`。
+- 本地交付前运行 `pnpm check:ci`。主 CI 单独执行 Git 历史密钥扫描、静态检查、开发工具检查、[单测](testing.md#分层与命令)、DDL 和 Cedar 校验。发布标签或手动触发时额外验证镜像入口和静态资源。

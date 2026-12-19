@@ -37,6 +37,20 @@ const inboxNoticeRowArbitrary = fc.record({
   readAt: fc.option(instantArbitrary, { nil: null }),
 })
 
+const createdAt = Temporal.Instant.from('2026-11-27T08:30:00Z')
+const readAt = createdAt.add({ minutes: 30 })
+const message = {
+  id: '0195b4e2-0000-7000-8000-000000000101',
+  recipientId: '0195b4e2-0000-7000-8000-000000000001',
+  category: 'system' as const,
+  title: '系统维护通知',
+  content: '今晚 22:00 进行例行维护',
+  actionUrl: '/system/notices',
+  meta: { noticeId: '0195b4e2-0000-7000-8000-000000000201' },
+  createdAt,
+  readAt,
+}
+
 describe('notifications 纯函数核心（property-based）', () => {
   it('buildUnreadSummary 输出非负整数且总数恒等于两项之和', async () => {
     await fc.assert(
@@ -44,17 +58,28 @@ describe('notifications 纯函数核心（property-based）', () => {
         fc.double({ min: -1_000_000, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
         fc.double({ min: -1_000_000, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
         (personal, notice) => {
-          const summary = buildUnreadSummary(personal, notice)
-          expect(summary.personalUnreadCount).toBe(Math.max(0, Math.trunc(personal)))
-          expect(summary.noticeUnreadCount).toBe(Math.max(0, Math.trunc(notice)))
-          expect(summary.personalUnreadCount).toBeGreaterThanOrEqual(0)
-          expect(summary.noticeUnreadCount).toBeGreaterThanOrEqual(0)
-          expect(summary.totalUnreadCount).toBe(
-            summary.personalUnreadCount + summary.noticeUnreadCount,
+          const result = buildUnreadSummary(personal, notice)
+          for (const [input, count] of [
+            [personal, result.personalUnreadCount],
+            [notice, result.noticeUnreadCount],
+          ] as const) {
+            expect(Number.isInteger(count)).toBe(true)
+            const nonNegative = Math.max(0, input)
+            expect(count).toBeLessThanOrEqual(nonNegative)
+            expect(count + 1).toBeGreaterThan(nonNegative)
+          }
+          expect(result.totalUnreadCount).toBe(
+            result.personalUnreadCount + result.noticeUnreadCount,
           )
-          expect(Number.isInteger(summary.totalUnreadCount)).toBe(true)
         },
       ),
+      {
+        examples: [
+          [3, 4],
+          [-5, 2.9],
+          [0, 0],
+        ],
+      },
     )
   })
 
@@ -73,10 +98,16 @@ describe('notifications 纯函数核心（property-based）', () => {
           expect(ctx).toEqual({
             userId: id,
             departmentId,
-            roleIds: [...new Set(roleIds)],
+            roleIds: roleIds.filter((role, index) => roleIds.indexOf(role) === index),
           })
         },
       ),
+      {
+        examples: [
+          ['user-1', 'dept-1', ['role-a', 'role-b', 'role-a']],
+          ['user-2', null, []],
+        ],
+      },
     )
   })
 
@@ -95,23 +126,40 @@ describe('notifications 纯函数核心（property-based）', () => {
           createdAt: row.createdAt.toString(),
         })
       }),
+      { examples: [[message], [{ ...message, readAt: null, actionUrl: null, meta: null }]] },
     )
   })
 
   it('toInboxNoticeItem 由 readAt 派生 isRead 并映射时间列', async () => {
+    const notice = {
+      id: message.meta.noticeId,
+      title: '安全公告',
+      content: '请及时修改弱口令',
+      noticeType: 'security' as const,
+      isPinned: true,
+      publishedAt: createdAt,
+      publisherName: '安全管理员',
+      readAt,
+    }
     await fc.assert(
       fc.property(inboxNoticeRowArbitrary, (row) => {
-        const item = toInboxNoticeItem(row)
-        expect(item.id).toBe(row.id)
-        expect(item.title).toBe(row.title)
-        expect(item).not.toHaveProperty('content')
-        expect(item.noticeType).toBe(row.noticeType)
-        expect(item.isPinned).toBe(row.isPinned)
-        expect(item.publisherName).toBe(row.publisherName)
-        expect(item.isRead).toBe(row.readAt !== null)
-        expect(item.readAt).toBe(row.readAt === null ? null : row.readAt.toString())
-        expect(item.publishedAt).toBe(row.publishedAt === null ? null : row.publishedAt.toString())
+        expect(toInboxNoticeItem(row)).toStrictEqual({
+          id: row.id,
+          title: row.title,
+          noticeType: row.noticeType,
+          isPinned: row.isPinned,
+          publisherName: row.publisherName,
+          isRead: row.readAt !== null,
+          readAt: row.readAt?.toString() ?? null,
+          publishedAt: row.publishedAt?.toString() ?? null,
+        })
       }),
+      {
+        examples: [
+          [notice],
+          [{ ...notice, publishedAt: null, publisherName: null, readAt: null, isPinned: false }],
+        ],
+      },
     )
   })
 })

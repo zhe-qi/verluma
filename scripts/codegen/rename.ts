@@ -1,5 +1,13 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import {
+  globSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
+import { extname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 
 import { Effect } from 'effect'
@@ -23,12 +31,14 @@ const pascalName = targetName
   .split('-')
   .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
   .join('')
+const camelName = pascalName.charAt(0).toLowerCase() + pascalName.slice(1)
 
 const SKIP_DIRS = new Set([
   'node_modules',
   '.git',
   '.agents',
   '.tanstack',
+  '.cache',
   'dist',
   '.logs',
   'coverage',
@@ -56,7 +66,8 @@ const TEXT_EXTS = new Set([
 const fixedToolNames = [
   /https:\/\/github\.com\/zhe-qi\/verluma(?:\.git)?(?=[/\s)"'<>]|$)/,
   /oxlint-verluma-plugin(?:\.test)?\.mjs/,
-  /verluma\.(?:lock|ts)\b/,
+  /verluma-banner\.jpg/,
+  /verluma\.(?:accept\.lock|lock|ts)\b/,
   /pnpm verluma\b/,
   /"verluma"(?=\s*:\s*"node scripts\/dev\/verluma\.ts")/,
   /VERLUMA_UPSTREAM(?:=\.\.\/verluma)?/,
@@ -96,18 +107,29 @@ function collectFiles(dir: string, acc: string[] = []) {
 
 await runScript(
   Effect.gen(function* () {
-    const files = yield* trySync(() => collectFiles(resolve(process.cwd())))
-    let changedCount = 0
+    const root = resolve(process.cwd())
+    const files = yield* trySync(() => {
+      // 只纳入仓库技能入口，保留其他本地代理配置和链接目标。
+      const guides = globSync('.agents/skills/*/SKILL.md', { cwd: root })
+        .map((file) => join(root, file))
+        .filter((file) => lstatSync(file).isFile() && realpathSync(file) === file)
+      return collectFiles(root, guides)
+    })
+    const changed: string[] = []
 
     for (const file of files) {
       const original = yield* trySync(() => readFileSync(file, 'utf8'))
       const projectName = extname(file) === '.sql' ? snakeName : targetName
-      const updated = original.replace(renameTokens, (token) =>
-        token === 'verluma' ? projectName : (replacements.get(token) ?? token),
-      )
+      const updated = original.replace(renameTokens, (token, offset: number) => {
+        if (token !== 'verluma') {
+          return replacements.get(token) ?? token
+        }
+        // 包名允许连字符，TypeScript 标识符和同名的 Redis 命令须保留驼峰写法。
+        return /[A-Z]/.test(original.charAt(offset + token.length)) ? camelName : projectName
+      })
 
       if (updated !== original) {
-        changedCount += 1
+        changed.push(relative(root, file))
         if (dryRun) {
           console.log(`[dry-run] ${file}`)
         } else {
@@ -116,10 +138,29 @@ await runScript(
       }
     }
 
+    if (!dryRun && changed.length && root === resolve(import.meta.dirname, '../..')) {
+      // 只整理本次更名影响的文件，避免改动其他业务代码。
+      const sources = changed.filter((file) => /\.(?:[jt]sx?|mjs|json|css)$/.test(file))
+      if (sources.length) {
+        yield* trySync(() =>
+          execFileSync(
+            'pnpm',
+            ['exec', 'vp', 'fmt', '-c', '.oxfmtrc.json', '--write', '--', ...sources],
+            {
+              stdio: 'inherit',
+            },
+          ),
+        )
+      }
+      // 包名长度变化会影响生成代码的折行。重装依赖前，新名称的 bin 还未链接。
+      yield* trySync(() =>
+        execFileSync(process.execPath, ['libs/registry-plugin/src/cli.ts'], { stdio: 'inherit' }),
+      )
+    }
     console.log(
       dryRun
-        ? `✓ [dry-run] 共扫描 ${files.length} 个文件，将更新 ${changedCount} 个文件。`
-        : `✓ 已将项目重命名为 ${targetName}（共更新 ${changedCount} 个文件），请随后执行 pnpm install 刷新 lockfile。`,
+        ? `✓ [dry-run] 共扫描 ${files.length} 个文件，将更新 ${changed.length} 个文件。`
+        : `✓ 已将项目重命名为 ${targetName}（共更新 ${changed.length} 个文件），请随后执行 pnpm install 刷新 lockfile。`,
     )
   }),
 )

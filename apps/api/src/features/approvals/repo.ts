@@ -334,6 +334,16 @@ export function approvalRepo(db: DbServiceShape) {
             .where(eq(approvalAssignments.nodeId, nodeId)),
         )
         .pipe(Effect.map(([row]) => row!)),
+    executionFailureCount: (instanceId: string) =>
+      db.use((d) =>
+        d.$count(
+          approvalEvents,
+          and(
+            eq(approvalEvents.instanceId, instanceId),
+            eq(approvalEvents.kind, 'executionFailed'),
+          ),
+        ),
+      ),
     event: (v: typeof approvalEvents.$inferInsert) =>
       db
         .use((d) => d.insert(approvalEvents).values(v).returning({ id: approvalEvents.id }))

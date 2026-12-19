@@ -46,6 +46,8 @@ const readVerification = Schema.decodeUnknownOption(
         passed: count,
         failed: count,
         skipped: count,
+        todo: Schema.optional(count),
+        todoFiles: Schema.optional(Schema.Array(Schema.String)),
         skippedFiles: Schema.Array(Schema.String),
         failedFiles: Schema.Array(Schema.String),
       }),
@@ -70,16 +72,21 @@ export async function captureEvidence(task: { id: string }, variant: string, fil
   ) {
     throw new Error('报告的退出状态与实际执行步骤不一致')
   }
-  const needsUnits = steps.some(([name]) => name === 'test' || name === 'test:scope')
+  const unitStep = steps.findIndex(([name]) => name === 'test' || name === 'test:scope')
+  const ranUnits = unitStep >= 0 && unitStep < executions.length
+  // 加载失败可能没有失败断言，仍须核对失败文件与对应子进程的退出状态。
+  if (units && (!ranUnits || ((units.failed || units.failedFiles.length) && failed !== unitStep))) {
+    throw new Error('单测摘要与实际执行步骤不一致')
+  }
   const complete =
     status === 'passed' &&
-    (!needsUnits ||
+    (!ranUnits ||
       (!!units &&
         units.files > 0 &&
         units.passed > 0 &&
-        !units.failed &&
         !units.skipped &&
-        !units.failedFiles.length &&
+        !units.todo &&
+        !units.todoFiles?.length &&
         !units.skippedFiles.length))
   const git = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' })
   const head = git.status === 0 ? git.stdout.trim() : null

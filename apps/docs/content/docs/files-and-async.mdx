@@ -1,26 +1,23 @@
 ---
 title: 文件、异步任务与实时推送
-description: S3 预签名直传、Hatchet v1 异步任务与 SSE 实时通知三条完整链路，以及孤儿文件补偿与幂等边界。
+description: 配置私有文件上传、导入导出、Hatchet 任务与业务审批，区分公告、个人站内信和审批通知。
 icon: CloudUpload
 ---
 
-文件上传、后台批处理、实时提醒是后台系统绕不开的三块能力。本篇按「一次请求的完整路径」讲清楚 Verluma 里它们各自怎么串起来，以及哪些坑已经在代码里堵掉了。
+上传头像、批量导入用户和发布公告，完成的标志各不相同。如果你已提交请求，却没等到结果，可以从这里查。
+
+| 遇到的情况 | 先看哪里 |
+| --- | --- |
+| 浏览器上传成功，文件却不能下载 | [上传确认](#三步流转)。对象写入后还要确认资源，状态才会从 `pending` 变成 `uploaded` |
+| 导入或导出一直在等待 | [任务派发](#派发与运行)。检查使用的数据库、Hatchet 和 Worker |
+| 审批通过，公告仍是草稿 | [审批中心](#业务审批与通知)。查看时间线里的业务执行结果 |
+| 通知已读，审批待办数没变 | [审批与通知](#业务审批与通知)。读过消息和投过票是两件事 |
+
+通用文件和个人收件箱在精简工程里也能使用。若找不到导入、导出或审批入口，用 `pnpm context` 确认安装了相应模块。要实际执行后台任务，按[快速开始](/docs/quickstart#初始化本地基础设施)配置真实 Hatchet 并启动 Worker。
 
 ## 对象存储与预签名直传
 
-私有桶是默认前提：对象不允许匿名读取，任何人都拿不到稳定 URL。所有访问都靠短有效期预签名，字节流不经过 Node 进程，既不占内存带宽，也不会因为反向代理缓冲而卡住。
-
-`StorageService`（`apps/api/src/infra/storage.layer.ts`）是唯一的出站适配器，业务切片只依赖这个接口：
-
-| 方法                | 用途                                            | 关键约束                                              |
-| :------------------ | :---------------------------------------------- | :---------------------------------------------------- |
-| `presignUpload`     | 生成直传 URL，服务端随机生成对象键              | 同时签名 `Content-Length`；默认 TTL 300s，范围 1～3600s |
-| `headObject`        | `confirmUpload` 前核验对象真实存在与字节大小    | 不存在返回 `null`，由 service 映射为 `422`            |
-| `presignDownload`   | 生成下载 URL，不经内存转发文件流                | 可指定 `inline` / `attachment` 与响应 `Content-Type`  |
-| `putObject` / `getObject` | 导出、归档、导入等服务端读写私有桶        | `getObject` 传 `maxBytes` 可在超限第一时间中止读取    |
-| `deleteObject`      | 删除对象，用于补偿与清理                        | 删除失败必须留下可检索信号，不能静默吞掉              |
-
-对象键由服务端生成，前缀只有 `uploads`、`avatars`、`exports`、`imports`、`archives` 几类，并由 `SAFE_OBJECT_KEY_PATTERN` 兜底校验。上传侧提交的对象键永远不会被直接信任。
+生产环境使用私有桶。通用文件可由浏览器直接上传到对象存储或通过短期签名下载。服务端也会读取对象来校验内容、处理导入，或主动写入导出文件与归档。
 
 ### 三步流转
 
@@ -28,7 +25,7 @@ icon: CloudUpload
 <Step>
 **申请预签名上传 URL**
 
-调用管理台契约 `POST /resources/presign-upload`（oRPC 过程 `resources.presignUpload`）。服务端先做 MIME 白名单校验，再生成随机对象键并写入一条 `pending` 状态的资源记录，返回 `uploadUrl`、`objectKey`、`headers`、`minSizeBytes`、`maxSizeBytes` 与 `expiresAt`。
+调用管理台 oRPC 过程 `resources.presignUpload`。服务端先做 MIME 白名单校验，再生成随机对象键并写入一条 `pending` 状态的资源记录，返回 `resourceId`、`uploadUrl`、`objectKey`、`headers`、`minSizeBytes`、`maxSizeBytes` 与 `expiresAt`。
 </Step>
 <Step>
 **前端直传 PUT**
@@ -36,58 +33,77 @@ icon: CloudUpload
 浏览器（或客户端）把文件字节直接 PUT 到 `uploadUrl`，必须原样带上服务端返回的 `headers`。对象键与 `Content-Length` 已在签发时绑定，改动任何一项签名都会失效。
 </Step>
 <Step>
-**`confirmUpload` 确认落库**
+**确认服务器已经收到预期文件**
 
-调用 `POST /resources/{id}/confirm`。服务端先判状态（`pending` 只能跃迁到 `uploaded`，重复确认直接 `409`），再 `headObject` 核验对象存在且 `contentLength` 与登记值一致，最后用条件原子 SQL 更新状态。
+把返回的 `resourceId` 作为 `id` 传给 `resources.confirmUpload`。服务端检查访问范围和 `pending` 状态，然后通过 `headObject` 核对对象及大小。如果双方都有 ETag 则比对，登记了 SHA-256 时再校验摘要。存储未返回摘要时，服务端会在字节上限内读取对象并计算摘要。
 
-```ts
-const updated = yield* confirmResourceUploadAtomicRepo({
-  id: input.id,
-  etag: head.etag ?? input.etag ?? null,
-  actorId: user.id,
-})
-if (!updated) {
-  return yield* appError('STATE_TRANSITION_CONFLICT', { resource: '文件资源', from: existing.status, to: 'uploaded' })
-}
-```
+条件更新成功后，资源进入 `uploaded`，记录存储返回的 ETag 与版本 ID。文件缺失或校验不符返回 `422`，重复确认返回 `409`。
 
 </Step>
 </Steps>
 
-顺序不能调：先判状态可以避免已确认资源的二次请求白白多一次 S3 往返；先 `headObject` 再写库，才能挡住「签了 URL 却从没传文件」的空记录。
+通用文件按附件下载，响应类型为 `application/octet-stream`。有版本 ID 时，下载链接指向已确认的版本。没有版本 ID 但登记过 ETag 时，服务端会在签发前重新查询对象。对象已删除返回 `404`，ETag 缺失或与登记值不符返回 `409`。这时先查对象是否被覆盖，不要反复申请新链接。
 
-<Callout type="warn" title="上传限制不要写死在前端">
-MIME 白名单在 `apps/api/src/features/resources/logic.ts` 的 `ALLOWED_UPLOAD_MIME_TYPES`，明确拒绝 `text/html`、`image/svg+xml` 等存储型 XSS 载体；默认单文件上限 20MB。前端校验只是体验优化，服务端这一层才是真正的边界。
+导出文件和导入错误报告还要通过对应模块的下载权限检查。裁掉模块后缺少相应的下载处理器，旧文件也无法重新签名。
+
+<Callout type="warn" title="核对文件大小和类型">
+
+通用上传按 `features/resources/logic.ts` 的 MIME 白名单校验。系统参数 `sys.upload_max_mb` 缺失时默认 20 MiB，配置非法时拒绝签发。声明的 MIME 类型不能证明实际文件内容。
+
 </Callout>
+
+### 业务代码怎样访问对象存储
+
+`StorageService`（`apps/api/src/infra/storage.layer.ts`）封装了对象存储。业务代码通过这个接口访问文件。
+
+| 方法                | 用途                                            | 关键约束                                              |
+| :------------------ | :---------------------------------------------- | :---------------------------------------------------- |
+| `presignUpload`     | 生成直传 URL，服务端随机生成对象键              | 同时签名 `Content-Length`。默认有效期 300 秒，可设 1 至 3600 秒 |
+| `headObject`        | `confirmUpload` 前核验对象真实存在与字节大小    | 不存在返回 `null`，由 service 映射为 `422`            |
+| `presignDownload`   | 生成下载 URL，不经内存转发文件流                | 可指定 `inline` / `attachment` 与响应 `Content-Type`  |
+| `putObject` / `getObject` | 导出、归档、导入等服务端读写私有桶        | `getObject` 传 `maxBytes` 可在超限第一时间中止读取    |
+| `deleteObject`      | 删除对象，用于补偿与清理                        | 删除失败要登记重试或记录能定位对象的错误              |
+
+对象键由服务端生成，`SAFE_OBJECT_KEY_PATTERN` 约束路径格式。确认时由服务端根据资源 ID 取回登记的对象键。
 
 ### 孤儿文件补偿
 
-预签名直传天然会产生孤儿对象：签了 URL、对象传上去了、但业务落库失败或被取消。补偿分两条路：
+删除一条资源记录后，如果 `storage_delete_queue` 里仍有对应任务，先看最初那条上传链接是否已过期。只要链接仍然有效，客户端就可能再次写入同一个对象键。
 
-- **业务失败回写**：先删对象，再把失败写回业务表。删对象这类「必须完成」的补偿要包 `Effect.uninterruptible`，否则请求被中断时对象会残留。
-- **已确认资源删除**：先提交事务，再在 `db.onAfterCommit` 里删对象。薄事务原则下 S3 调用绝不能进事务，但删除失败必须写进宽事件字段（如 `s3CleanupFailedKey`），后续巡检才有据可查。
+- 删除通用资源时，软删除、审计和清理任务在同一事务中提交。提交后立即尝试删除对象及其版本。若开始删除时上传链接仍有效，即使删除完成时刚好过期，也会保留队列记录，再清理一次。
+- 导出产物或导入错误报告已上传、登记失败时，`compensateUnregisteredObject` 在不可中断区间尝试删除。删除失败则登记重试，入队也失败时记录错误。
+- Worker 每 5 分钟执行 `system.resources.cleanup`，回收超过 24 小时仍未确认的通用上传，领取到期删除记录并处理失败重试。排障时同时核对数据库资源状态、`storage_delete_queue` 和对象存储中的版本。
 
-```ts
-// 失败补偿：不可中断
-yield* Effect.uninterruptible(storage.deleteObject(pendingObjectKey).pipe(Effect.ignore))
+## 导入与导出
 
-// 提交后清理：失败留信号
-yield* db.onAfterCommit(
-  storage.deleteObject(deleted.objectKey).pipe(
-    Effect.catchCause((cause) =>
-      Effect.sync(() => wideEvent?.addField('s3CleanupFailedKey', deleted.objectKey)),
-    ),
-  ),
-)
-```
+导入和导出共用任务中心。在 `libs/contract/src/domains/imports/schema.ts` 与 `exports/schema.ts` 查看当前业务限制。
+
+### 用户导入
+
+1. 下载 CSV 或 XLSX 用户模板，保留列顺序。文件上限 20 MiB，最多 2,000 行数据。安装部门模块时须填有效的部门编码。
+2. 通过 `imports.presignUpload` 申请专用链接并直传。上传凭证绑定发起人，15 分钟内可用于创建一次任务。上传链接自身的有效期看 `expiresAt`。
+3. 调用 `imports.validateSource` 查看通过与失败行。确认后把校验 ID 和通过行数作为 `validationId`、`confirmedRows` 提交。没有通过行、对象变化或预览失效时，重新核对源文件并校验。
+4. Worker 读取已绑定的对象并检查摘要。只处理确认通过的行，每行在独立事务里复查发起人状态、权限及分配范围。执行中撤权可中止后续写入，已经提交的行仍保留。
+
+**例如，导入 100 人，有 3 行失败。** 先在任务中心核对实际成功的 97 行，重新上传时只带修正过的 3 行。不要把原表再交一次。每行独立提交，后续出错不会撤销前面已写入的账号。
+
+全部成功时状态为 `succeeded`，部分成功为 `partial_failed`。没有成功行或执行异常时，任务可能进入 `failed`。报告会清空初始密码列。如果站内信提示错误报告生成失败，仍以任务详情里的成功数和错误信息为准。系统不会整批自动重跑。
+
+### 业务导出
+
+- 支持字典、系统参数、审计日志、登录日志和用户，格式为 CSV 或 XLSX。单次最多 5,000 行，超出时需缩小筛选范围。用户列表入口可选字段并指定顺序。
+- Worker 在生成前重查发起人状态、`export:create`、对应业务读权限和数据范围。下载签发时再检查任务归属、`export:read` 和业务读权限。用户及日志导出还要求当前范围覆盖文件生成时的完整查询范围。
+- 全量用户导出启用业务审批后，必须按[审批中心流程](#业务审批与通知)申请。助手发起的受控字典导出另按已确认的数据摘要复核。任务成功后才可下载。
+
+两类任务均有定时清理。超过 90 天的终态任务分批清理，关联的导出文件与导入错误报告登记对象删除队列。导入源文件在任务结束或未使用的凭证过期时另行回收。
 
 ## Hatchet v1 异步任务
 
-导出一百万行 CSV、批量导入几千条用户，这类活不能挂在 HTTP 请求里。Verluma 用 Hatchet v1 承接：任务状态落 PostgreSQL、自带重试与控制台，`packages` 侧只需要声明「任务是什么」。
+业务任务保存在 PostgreSQL 中，Hatchet 负责调度。排查时应分别看业务任务状态、投递记录与 Worker 执行结果。
 
 ### 声明任务
 
-任务写在业务切片的 `tasks.ts`，用 `defineTaskDescriptor` 锁定任务名与载荷 Schema，再用 `defineEffectTask` 补上执行语义：
+要添加一种后台任务，在对应业务目录的 `tasks.ts` 里用 `defineTaskDescriptor` 声明任务名和输入格式，再用 `defineEffectTask` 设置超时、重试和执行函数。下面以 CSV 导出为例。
 
 ```ts
 export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
@@ -109,15 +125,21 @@ export function createTasks() {
 }
 ```
 
-`defineEffectTask` 会自动接管四件事：执行前的 Zod 运行时校验（非法载荷映射为不可重试的 `VALIDATION_ERROR`）、按 Step 落 Wide Event、`AbortSignal` 中断透传，以及基于 `ERROR_CATALOG.retryable` 的重试分类。**不要自己写 `try/catch` 判重试**，`classifyTaskFailure` 已经是唯一真理源。
+`defineEffectTask` 在执行前用 Zod 检查输入。非法输入会得到 `VALIDATION_ERROR`，再次投递相同数据也不会成功，因此不重试。其他错误由 `classifyTaskFailure` 根据 `ERROR_CATALOG.retryable` 判断是否可重试，无需各任务分别写 `try/catch`。适配器还会为每个步骤记录宽事件，并向业务代码传递 `AbortSignal`。
 
-`createTasks()` 不需要手工登记。`pnpm gen` 扫描 `features/*/tasks.ts` 生成 `apps/api/src/composition/tasks.gen.ts`，Worker 启动时全量注册；`pnpm gen:check` 会拦住只加了文件却忘了重新生成的情况。
+新增 `createTasks()` 后运行 `pnpm gen`。它会扫描 `features/*/tasks.ts` 并生成 `apps/api/src/composition/tasks.gen.ts`，Worker 启动时据此注册任务。用 `pnpm gen:check` 检查是否漏掉了生成文件。
 
 ### 派发与运行
 
 创建导入或导出任务时，API 在同一数据库事务中写入业务任务和 `outbox_events` 投递记录。提交后，投递器尝试调用 Hatchet。若 API 在提交后退出，或引擎暂时不可用，Worker 的 `system.outbox.dispatch` 每分钟领取到期记录并重试。
 
-`delivered_at` 表示 Hatchet 已接单。要判断文件是否生成或导入是否完成，请查看业务任务的状态。重复投递沿用相同的 `outboxEventId`，消费者按业务任务 ID 领取执行权。旧版本已经排队的任务仍可凭业务 ID 消费。
+排查「已经提交，为什么还没有文件」时，按下面的顺序看。
+
+1. 先查 `outbox_events.delivered_at`。没有值时，检查任务是否到了重试时间、API 与 Worker 是否连接同一数据库，以及 `HATCHET_PROVIDER` 是否为 `stub`。
+2. 已有值时，Hatchet 已经接单。到控制台查看对应 Worker 是否开始执行、有没有报错。
+3. 回到任务中心核对业务状态。导出成功后才有文件可下载，导入还要看成功行数和失败行数。
+
+重复投递沿用相同的 `outboxEventId`，消费者按业务任务 ID 领取执行权。旧版本已经排队的任务仍可凭业务 ID 消费。
 
 <Tabs items={['本地 stub', '本地 real', '生产']}>
 <Tab value="本地 stub">
@@ -127,13 +149,11 @@ export function createTasks() {
 <Tab value="本地 real">
 `pnpm run setup --workflows` 会拉起 Hatchet Lite（控制台 `http://localhost:8888`）并写入连接配置，同时设置 `HATCHET_PROVIDER=real` 与 `HATCHET_CLIENT_TOKEN`。
 
-API 进程只负责派发，执行要单独起 Worker：
+默认 `APP_ROLE=all` 时，后端进程同时服务 HTTP 和运行 Worker。若显式指定 `APP_ROLE=api`，再在另一终端单独启动 Worker。
 
 ```bash
 pnpm --filter @verluma/api dev:worker
 ```
-
-也可以 `APP_ROLE=all` 让一个进程既服务 HTTP 又跑 Worker。
 
 </Tab>
 <Tab value="生产">
@@ -144,36 +164,60 @@ pnpm --filter @verluma/api dev:worker
 
 ### 状态追踪与幂等边界
 
-以导出为例：任务表状态是 `pending` → `running` → `succeeded` / `failed`，导入多一个 `partial_failed`（部分行失败但产出错误报告）。三条实践：
+导出由 `pending` 进入 `running`，成功或最终失败后结束。普通导出遇到可重试错误且还有重试次数时可以回到 `pending`，Hatchet 最多重试两次。A2A 导出、用户导入的执行任务均关闭自动重试。消费者按业务任务 ID 原子领取，未领取到的重复请求跳过。
 
-- **状态跃迁用条件原子 SQL**，不要先查后改。抢占执行权写成 `UPDATE ... WHERE id = $1 AND status IN ('pending') RETURNING *`，0 行就直接返回，天然防并发重复消费。
-- **任务入口必须幂等**。Hatchet 会重试，`executionTimeout` 到期也会补投。执行体先核对自己拿到的这一行是否仍处于可执行状态，已终态就早返回成功。
-- **兜底巡检单独成任务**。导出每 5 分钟跑一次 `system.export.reconcile`，导入与 Webhook 同理；巡检只负责把卡死的任务重新派发或标记失败，不与主流程共享逻辑。
+每 5 分钟运行 `system.export.reconcile` 和 `system.import.reconcile`，检查滞留的待处理任务和长时间未结束的执行。Webhook 使用[独立巡检](/docs/webhooks)。
 
-完成与失败通过 `InboxService.deliver` 写个人站内信，并推送 `export.completed` / `export.failed` / `import.failed` 事件，前端体验才闭环。
+执行完成后，发起人可在个人站内信查看结果。导出实时事件有 `export.completed` 和 `export.failed`。导入的 `succeeded` 与 `partial_failed` 都发送 `import.completed`，请同时读取事件中的状态和失败行数。导入失败发送 `import.failed`。
+
+## 业务审批与通知
+
+以发布公告为例，先安装 `approvals`，让 API 和真实 Hatchet Worker 使用相同的模块配置。
+
+1. 打开「审批管理 → 流程定义」（`/approval-flow`），点「新建流程」。填写流程名称和编码，业务类型选「公告发布」，点「保存草稿」。
+2. 新画布上只有开始节点。先搭一个人审批的流程。把开始节点连到审批节点，指定一名审批人，再将通过和驳回两个分支分别连到对应的结束节点。等页面提示「草稿已保存」。
+3. 先点「发布草稿」，再点**「启用流程」**。每种业务同时只有一个生效流程。改用其他版本或停用，只影响后续申请，已发起的申请仍按原版本处理。
+4. 申请人在「通知公告」保存一份草稿，点该行的「查看」。保持「公告详情」打开，复制浏览器地址里 `detailId=` 后面的 UUID。
+5. 在「审批中心」（`/approvals`）点「发起审批」，选择刚启用的流程，把复制的 UUID 填进「业务记录 ID」，再提交。
+6. 审批人打开待办并投票。通过后，回到申请详情看执行结果，再去公告列表确认实际发布状态。
+
+**设计器提示「草稿已有更新版本」怎么办？** 你编辑时，可能有人先保存了修改。先用「导出流程」保存本地流程图，另行记下改过的名称。关闭编辑页签时，选「继续编辑」可以留下当前内容。选「放弃修改」会回到列表，再打开时就能对照最新草稿重新编辑。
+
+| 业务 | 申请入口与对象 | 执行时复核 |
+| --- | --- | --- |
+| 公告发布 `notice.publish` | 先保存草稿，在审批中心提交草稿 UUID | 申请人权限、草稿版本与受众 |
+| 全量用户导出 `export.users.full` | 需安装导出模块。全量范围且无筛选时，以申请人本人 UUID 发起，可按 `rowCount` 分流 | 用户读权限、导出创建权限、全量范围和用户数据指纹。通过后创建 CSV 任务 |
+
+发起需 `approval:start`。审批人须同时具备 `approval:read` 和 `approval:vote`，且投票时仍满足指派条件。首节点人数不足会拒绝发起，后续节点不足则自动驳回并记录原因。
+
+**为什么已通过却没发布？** 审批结论和业务执行结果分别记录。先查申请详情里的时间线和执行错误。
+
+- 审批期间有人改过公告草稿，当前内容和当初送审的版本不同。请核对新内容，重新发起申请。
+- 执行因临时故障失败，业务数据没有变化。故障排除后，具备 `approval:retry` 的申请人或超级管理员可点「重试业务执行」。这一步沿用原审批结论，无需再投票。
+
+审批通知与对应事件同事务写入，按事件和收件人去重。提交后向相关用户发送 `approval.changed`，触发刷新详情、待办和未读数。待办数反映当前可投票的节点，未读数反映尚未阅读的审批消息。普通站内信列表、未读汇总和全部已读操作均排除审批频道。详见[业务适配器与验收说明](https://github.com/zhe-qi/verluma/blob/main/apps/api/src/features/approvals/README.md)。
 
 ## SSE 实时推送与通知
 
-实时通道是 `@fastify/sse` 提供的 `GET /api/events/stream`（`apps/api/src/http/plugins/sse.plugin.ts`）。建连时先做完整鉴权，成功后才发 `connected` 帧；`keepAlive` 心跳、断连清理、慢消费者背压熔断、会话过期定时踢断都在插件里处理完了。
+管理台用 `GET /api/events/stream` 接收实时消息。排查没有推送时，先确认连接鉴权成功并收到 `connected` 帧。`apps/api/src/http/plugins/sse.plugin.ts` 用 `@fastify/sse` 的 `keepAlive()` 保持连接，负责心跳、断连清理、处理来不及接收消息的客户端，并在会话到期时断开连接。
 
-跨实例广播靠 Redis Pub/Sub：`SseHubService` 订阅固定频道 `verluma:sse:broadcast`，消息带 `originId`，本机发出的广播不再回灌自己。
+跨实例广播使用 Redis Pub/Sub。`SseHubService` 订阅固定频道 `verluma:sse:broadcast`，消息带 `originId`，同一实例会忽略自己发出的广播，避免重复推送。
 
-`SseHubService`（`apps/api/src/shared/sse-hub.ts`）的四个投递口子按用途分：
+`SseHubService`（`apps/api/src/shared/sse-hub.ts`）提供四种发送方式。
 
 | 方法                          | 场景                                       |
 | :---------------------------- | :----------------------------------------- |
 | `publish(userId, message)`    | 单用户定向推送，如导出完成                  |
-| `publishAll(message)`         | 平台级全员广播，仅限运维通告这类真全员场景  |
-| `publishNotice(audience, …)`  | 定向公告：按部门 / 角色筛选后投递           |
+| `publishAll(message)`         | 平台级全员广播，仅用于所有用户都应收到的运维通告等消息  |
+| `publishNotice(audience, …)`  | 按部门或角色筛选收件人，投递定向公告           |
 | `publishScope(scope, …)`      | 租户等作用域广播（多租户下才有意义）        |
 
-两条业务链路正好一重一轻：
-
-- **`notices`（系统公告）**：管理端发布时先跑条件原子状态跃迁（草稿 → 已发布），事务提交后用 `db.onAfterCommit` 推 `notice.published`。受众是「全员」时走 `publishAll`；是「部门 / 角色」时走 `publishNotice`，由**每个实例**在自己本机的在线用户里查询受众再投递，不跨实例搬用户列表。
-- **`notifications`（个人收件箱）**：`InboxService.deliver` 是唯一写入口，落 `user_notifications` 后在提交后推 `notification.created`。管理台 Header 铃铛订阅这个事件，收到就刷新未读数并弹提示。离线用户下次拉列表也能看到，SSE 只是「快」，不是「唯一真相」。
+- **系统公告**在事务提交后推送 `notice.published`。定向公告由各实例在本机在线用户中筛选。收件箱列表、详情、已读和未读汇总按当前部门和角色核对受众。归属变化时不能直接复用旧受众的未读缓存。
+- **个人站内信**通过 `InboxService.deliver` 写入 `user_notifications`，提交后刷新未读缓存并发送 `notification.created`。离线时仍可在下次打开收件箱时查询。
+- **通知偏好**在当前浏览器按账号保存。公告、导入和导出可分别选择弹出提示或仅在收件箱查看。关闭弹窗不会取消消息入库。
 
 <Callout type="warn" title="不要绕过 onAfterCommit">
-在事务内直接调用 `sseHub.publish` 会在回滚时给客户端推送幽灵红点。所有推送必须挂在 `db.onAfterCommit` 上，或者干脆放在事务外。`SseHubService` 是可选设施，未装配时 `Effect.serviceOption` 会返回 `None`，按静默跳过处理即可，别写成必选依赖。
+如果在提交前就调用 `sseHub.publish`，事务回滚后用户可能仍看到未读提示，点开却找不到消息。用 `db.onAfterCommit` 注册推送，或在事务提交后发送。项目未安装 `SseHubService` 时，`Effect.serviceOption` 返回 `None`，此时跳过推送即可。
 </Callout>
 
 排查实时链路时优先看宽事件里的 `traceId`，再用 `pnpm logs --trace <traceId> --verbose` 对齐「落库 → 提交 → 推送」三段是否都发生。

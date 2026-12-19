@@ -8,9 +8,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
+import { parseEnv } from 'node:util'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
@@ -188,23 +190,74 @@ it('新增和删除按文件存在性判断，包括空文件和特殊路径字�
   expect(diff(file, '--to', 'HEAD').stdout).toContain('双方都改（结果相同）')
 })
 
-it('改名后工具入口、基线文件和上游定位保持可用，lint 插件随工作区解析', () => {
+function renameProject(files) {
   const root = join(import.meta.dirname, '../..')
-  const files = [
-    'package.json',
-    '.oxlintrc.json',
-    'README.md',
-    'scripts/dev/verluma.ts',
-    'scripts/oxlint-verluma-plugin.mjs',
-  ]
-  mkdirSync(join(adopter, 'scripts/dev'), { recursive: true })
   for (const path of files) {
+    mkdirSync(dirname(join(adopter, path)), { recursive: true })
     cpSync(join(root, path), join(adopter, path))
   }
   execFileSync(process.execPath, [join(root, 'scripts/codegen/rename.ts'), 'acme-cloud'], {
     cwd: adopter,
   })
-  const pkg = JSON.parse(readFileSync(join(adopter, 'package.json'), 'utf8'))
+  return (path) => readFileSync(join(adopter, path), 'utf8')
+}
+
+it('带连字符的项目名保持注册表和 Redis 命令的 TypeScript 标识符有效', () => {
+  const files = [
+    'libs/registry-plugin/src/vite-plugin.ts',
+    'libs/registry-plugin/src/index.ts',
+    'apps/api/dev/dev.ts',
+    'apps/api/src/infra/redis.layer.ts',
+  ]
+  const read = renameProject(files)
+  for (const file of files) {
+    expect(() => stripTypeScriptTypes(read(file), { sourceUrl: file })).not.toThrow()
+  }
+})
+
+it('带连字符的项目名使 Compose、连接 URL 和数据库初始化授权保持一致', async () => {
+  const sql = 'scripts/docker/postgres/init-roles.sql'
+  const read = renameProject(['.env.example', 'docker-compose.yml', sql])
+  const env = parseEnv(read('.env.example'))
+  const { username, pathname } = new URL(env.DATABASE_URL)
+  expect(username).toBe('acme_cloud_app')
+  expect(pathname).toBe('/acme-cloud')
+  expect(new URL(env.DATABASE_MIGRATE_URL).pathname).toBe(pathname)
+  expect(read('docker-compose.yml')).toContain('POSTGRES_DB: ' + pathname.slice(1))
+
+  const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
+  const { PGlite } = dbPackage('@electric-sql/pglite')
+  const pg = new PGlite()
+  try {
+    // 默认 PUBLIC 即可连接，须先移除才能判定初始化脚本是否真的给应用角色授权。
+    await pg.exec('REVOKE CONNECT ON DATABASE postgres FROM PUBLIC')
+    await pg.exec(read(sql).split("SELECT 'CREATE DATABASE hatchet'")[0])
+    const { rows } = await pg.query(
+      "SELECT has_database_privilege($1, current_database(), 'CONNECT') AS allowed",
+      [username],
+    )
+    expect(rows).toEqual([{ allowed: true }])
+  } finally {
+    await pg.close()
+  }
+})
+
+it('改名后工具入口、基线文件和上游定位保持可用，lint 插件随工作区解析', () => {
+  const guide = '.agents/skills/admin-crud-page/SKILL.md'
+  for (const dir of ['.agents', '.cache']) {
+    mkdirSync(join(adopter, dir))
+    put(adopter, 'Verluma', dir + '/private.md')
+  }
+  const read = renameProject([
+    'package.json',
+    '.oxlintrc.json',
+    'README.md',
+    'docs/assets/verluma-banner.jpg',
+    guide,
+    'scripts/dev/verluma.ts',
+    'scripts/oxlint-verluma-plugin.mjs',
+  ])
+  const pkg = JSON.parse(read('package.json'))
   expect(pkg.name).toBe('acme-cloud')
   expect(pkg.scripts.verluma).toBe('node scripts/dev/verluma.ts')
   const result = execFileSync(
@@ -213,13 +266,17 @@ it('改名后工具入口、基线文件和上游定位保持可用，lint 插�
     { cwd: adopter, encoding: 'utf8', env: { ...process.env, VERLUMA_UPSTREAM: template } },
   )
   expect(result).toContain('仅上游改')
-  const readme = readFileSync(join(adopter, 'README.md'), 'utf8')
+  const readme = read('README.md')
+  expect(existsSync(join(adopter, readme.match(/<img src="([^"]+)"/)[1]))).toBe(true)
   expect(readme).toContain('pnpm verluma diff')
   expect(readme).toContain('verluma.lock')
   expect(readme).toContain('VERLUMA_UPSTREAM=../verluma')
-  const plugin = readFileSync(join(adopter, 'scripts/oxlint-verluma-plugin.mjs'), 'utf8')
+  expect(read(guide)).toContain('pnpm --filter @acme-cloud/admin typecheck')
+  expect(read('.agents/private.md')).toBe('Verluma')
+  expect(read('.cache/private.md')).toBe('Verluma')
+  const plugin = read('scripts/oxlint-verluma-plugin.mjs')
   expect(plugin).toContain("'@acme-cloud/registry-plugin/deliverables'")
-  const config = JSON.parse(readFileSync(join(adopter, '.oxlintrc.json'), 'utf8'))
+  const config = JSON.parse(read('.oxlintrc.json'))
   expect(config.jsPlugins).toContain('./scripts/oxlint-verluma-plugin.mjs')
   expect(config.rules['acme-cloud/module-manifest-file-glob']).toBe('error')
 })

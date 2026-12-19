@@ -41,7 +41,7 @@ const isDocumentation = (path: string) =>
 
 type DomainIndex = Awaited<ReturnType<typeof readDomainIndex>>
 
-function plan(changes: Change[], index: DomainIndex) {
+export function plan(changes: Change[], index: DomainIndex) {
   const paths = changes.map((c) => c.path)
   const steps: string[][] = []
   const covered = new Set<string>()
@@ -126,8 +126,12 @@ function plan(changes: Change[], index: DomainIndex) {
       'e2e/settings.spec.ts',
     ],
     [
-      /^apps\/admin\/src\/(?:lib\/step-up\.ts|features\/auth\/step-up-dialog\.tsx|stores\/auth-store\.ts)$/,
+      /^apps\/admin\/src\/(?:lib\/step-up\.ts|features\/auth\/step-up-dialog\.tsx|features\/settings\/two-factor-dialogs\.tsx|stores\/auth-store\.ts)$/,
       'src/features/auth/step-up-dialog.browser.test.tsx',
+    ],
+    [
+      /^apps\/admin\/src\/features\/auth\/(?:sign-in\/|auth-layout\.)/,
+      'e2e/sign-in-motion.spec.ts',
     ],
     [
       /^apps\/admin\/src\/(?:components\/editor-dialog|features\/system\/(?:users|departments)\/index)\.tsx$/,
@@ -166,19 +170,34 @@ function plan(changes: Change[], index: DomainIndex) {
       }
     }
   }
-  for (const lib of ['registry-plugin', 'runtime', 'db-comments']) {
-    const root = 'libs/' + lib + '/'
+  // 独立包和 MCP 应用没有切片索引，按各自实际存在的测试判断覆盖。
+  const standaloneTests = {
+    'libs/registry-plugin/': 'src/**/*.test.ts',
+    'libs/runtime/': 'src/**/*.test.ts',
+    'libs/db-comments/': 'src/**/*.test.ts',
+    'apps/admin/src/mcp-apps/public-dict/': '*.browser.test.{ts,tsx}',
+  }
+  for (const [root, pattern] of Object.entries(standaloneTests)) {
     const changed = paths.filter((path) => path.startsWith(root))
     if (!changed.length) {
       continue
     }
-    const tests = globSync(root + 'src/**/*.test.ts')
+    const tests = globSync(root + pattern).sort()
     if (tests.length) {
       tests.forEach(addTest)
       changed.forEach((path) => covered.add(path))
     }
   }
-  const specFiles = admin ? globSync('apps/admin/e2e/*.spec.ts').sort() : []
+  // Playwright 自动运行依赖的 setup。单独选到它不能证明业务页面通过。
+  const specFiles = admin
+    ? globSync('apps/admin/e2e/*.spec.ts')
+        .filter((file) => !file.endsWith('.setup.spec.ts'))
+        .sort()
+    : []
+  const browserConfig = 'apps/admin/vitest.browser.config.ts'
+  if (paths.includes(browserConfig)) {
+    covered.add(browserConfig)
+  }
   if (paths.includes('apps/admin/playwright.config.ts') && specFiles.length) {
     covered.add('apps/admin/playwright.config.ts')
     specFiles.forEach(addTest)
@@ -189,7 +208,8 @@ function plan(changes: Change[], index: DomainIndex) {
       (path) =>
         roots.some((root) => path.startsWith(root + '/')) ||
         entry.routes.includes(path) ||
-        (entry.id === 'ai' && aiContribution.test(path)),
+        (entry.id === 'ai' &&
+          (aiContribution.test(path) || path === 'apps/admin/src/stores/ai-assistant-store.ts')),
     )
     if (!touched.length) {
       continue
@@ -263,7 +283,10 @@ function plan(changes: Change[], index: DomainIndex) {
   } else if (units.size) {
     steps.push(['test', ...[...units].sort()])
   }
-  if (has(/^apps\/admin\/src\/(?:components|lib|hooks|config)\//)) {
+  if (
+    paths.includes(browserConfig) ||
+    has(/^apps\/admin\/src\/(?:components|lib|hooks|config)\//)
+  ) {
     steps.push(['--filter', '@verluma/admin', 'test:browser'])
   } else if (browser.size) {
     steps.push([
@@ -288,7 +311,7 @@ function plan(changes: Change[], index: DomainIndex) {
     const tests: string[] = []
     if (
       has(
-        /^scripts\/dev\/(?:context|verify(?:-report)?|compare-tests|agent-check|agent-eval|agent-evidence|test-impact|toolchain)\.ts$/,
+        /^scripts\/dev\/(?:context|verify(?:-report)?|compare-tests|agent-check|agent-eval|agent-evidence|test-(?:impact|env)|toolchain)\.ts$/,
       )
     ) {
       tests.push('scripts/template/agent-workflow.test.mjs')
@@ -304,6 +327,9 @@ function plan(changes: Change[], index: DomainIndex) {
     }
     if (has(/^scripts\/dev\/effect-diagnostics[^/]*\.ts$/)) {
       tests.push('scripts/template/effect-diagnostics.test.mjs')
+    }
+    if (has(/^scripts\/(?:doctor\.ts|splinter\.sql)$/)) {
+      tests.push('scripts/template/splinter.test.mjs')
     }
     if (tests.length) {
       steps.push(['template:check', ...tests])
@@ -362,8 +388,8 @@ async function explain(changes: Change[], index: DomainIndex, scripts: boolean) 
 }
 
 let phase = 'arguments'
-await runScript(
-  tryAsync(async () => {
+const cli = {
+  program: tryAsync(async () => {
     const { values, positionals } = parseArgs({
       allowPositionals: true,
       options: {
@@ -528,7 +554,7 @@ await runScript(
     }
     return report.status === 'failed' ? 1 : 0
   }),
-  (error) => {
+  onError: (error: unknown) => {
     console.error(errorMessage(error))
     if (process.argv.slice(2).includes('--json')) {
       console.log(
@@ -543,4 +569,8 @@ await runScript(
     }
     return 1
   },
-)
+}
+
+if (import.meta.main) {
+  await runScript(cli.program, cli.onError)
+}

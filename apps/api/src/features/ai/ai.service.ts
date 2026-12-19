@@ -6,7 +6,7 @@ import { acquireAiStream } from '#infra/ai-quota'
 import { AiService } from '#infra/ai.layer'
 import { appError } from '#shared/errors'
 
-import { estimateAiTokens } from './logic.ts'
+import { estimateAiTokens, measuredAiTokens } from './logic.ts'
 
 const instructions = [
   '预测管理员最可能输入的下一句话。只输出一句不超过30个字符的纯文本，没有明确下一步就输出 NONE。',
@@ -89,7 +89,7 @@ export const generatePrediction = Effect.fn('ai.generatePrediction')(function* (
         stopWhen: () => true,
         onError,
         onStepEnd: ({ usage, finishReason, text, toolCalls }) => {
-          tokens = z.int().nonnegative().safeParse(usage.totalTokens).data ?? tokens
+          tokens = measuredAiTokens.safeParse(usage).data ?? tokens
           if (finishReason === 'stop' && !toolCalls.length) {
             result.text = text
           }

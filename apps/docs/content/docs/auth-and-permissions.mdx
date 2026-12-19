@@ -4,13 +4,25 @@ description: 理解 Better Auth 会话、Cedar 功能权限和部门树行级过
 icon: ShieldCheck
 ---
 
-一次受保护的请求要回答三个问题。Better Auth 确认调用者是谁，Cedar 决定是否授予某个动作，数据范围进一步确定哪些记录可见或可操作。以系统用户管理为例，通过列表动作权限后，查询仍需按操作者的数据范围筛选用户。
+同一个用户管理页，有人打不开，有人打开后只看到自己的记录。先看请求的结果。
+
+- 返回 `401`，先检查 [Better Auth 会话](#better-auth-与会话)和当前入口需要的凭证。
+- 返回 `403`，先看[错误码](#排查-403)。可能需要复验身份，也可能是 Cedar 拒绝了这项操作。
+- 列表请求成功，但缺少某些记录，先检查筛选条件，再核对[部门和本人可见范围](#部门树与五级数据范围)。
 
 ## Better Auth 与会话
 
 认证配置在 `apps/api/src/infra/auth.layer.ts`。密码使用 `scrypt` 哈希，`username()` 提供用户名登录，`bearer()` 支持开放 REST 的令牌认证。插件的通用用法可参考 [Better Auth Bearer 文档](https://better-auth.com/docs/plugins/bearer)。
 
-用户、凭证与验证记录使用 PostgreSQL 18（`advanced.database.generateId` 对 `session` 由服务端生成 UUIDv7，其余表由数据库 `DEFAULT uuidv7()` 生成）。活跃会话、索引、单用户批量失效标记及 DBSC 设备绑定态统一由 Redis 权威维护（`secondaryStorage` + `session.storeSessionInDatabase: false`），并经 PG 冷审计表（`login_logs` / `audit_logs`）留存登录与强退记录。
+**为什么用户能登录，在 PostgreSQL 里却查不到活跃会话？** 项目启用了 `secondaryStorage`，并设置 `session.storeSessionInDatabase: false`。判断一个会话是否仍有效，以 Redis 为准。
+
+| 要查的内容 | 存放位置 |
+| --- | --- |
+| 用户、凭证、验证记录 | PostgreSQL 18 |
+| 活跃会话、会话索引、单个用户的批量失效标记、DBSC 设备绑定状态 | Redis |
+| 登录、强制退出的历史记录 | PostgreSQL 的 `login_logs` 和 `audit_logs` |
+
+会话 ID 由服务端通过 `advanced.database.generateId` 生成 UUIDv7，其他表由数据库的 `DEFAULT uuidv7()` 生成。
 
 ### Cookie 与 Bearer 的边界
 
@@ -24,11 +36,25 @@ icon: ShieldCheck
 
 ### TOTP 和 Passkey
 
-`twoFactor()` 支持 TOTP。启用两步验证的账号走密码登录时，还需完成第二步验证。
+用户可在个人设置中绑定验证器。默认 `AUTH_2FA_POLICY=optional`。设为 `super-admin` 或 `all` 时，分别强制超管或全员绑定。`AUTH_2FA_ROLES` 以逗号分隔额外要求绑定的生效角色编码，强制范围取并集。
+
+启用任一强制策略后，密码登录统一忽略记住设备。已绑定用户使用动态码或备用码完成第二步，通行密钥登录保留本机用户验证。需绑定但尚未完成的用户仅能读取本人资料、完成必要改密和绑定或退出，普通业务、AI 对话和 SSE 受限。
 
 Passkey 使用 WebAuthn，RP ID 取 `ADMIN_ORIGIN` 的主机名，生产环境使用 HTTPS。凭证绑定到 RP ID，主机名变化后需要重新注册。浏览器与 WebAuthn 的通用行为可参考 [Better Auth Passkey 文档](https://better-auth.com/docs/plugins/passkey)。
 
 管理台注册、删除或更新凭证时，服务端检查登录是否在最近 5 分钟内。超过窗口后重新登录，再继续操作。相关判断在 `apps/api/src/infra/auth-hooks.ts`。
+
+### 危险操作复验
+
+用户与角色管理的部分写操作会在授权后再次核验身份。管理台收到 `403 STEP_UP_REQUIRED` 时打开复验弹窗。开启两步验证后使用动态码或通行密钥，未开启时可用密码或通行密钥。具体策略写在契约的 `adminProcedure` 元数据中。
+
+| `stepUp` | 凭证适用范围 |
+| --- | --- |
+| `required` | 同一账号、会话和接口内可复用 5 分钟，例如分配角色 |
+| `always` | 绑定本次请求内容，60 秒内使用一次。例如重置密码、删除用户或角色 |
+| `mfa` | 同样绑定本次请求，仅接受动态码或通行密钥 |
+
+自建客户端从错误的 `data.stepUp` 取挑战，3 分钟内调用 `auth.verifyStepUp`。成功后将 `proof` 放入 `X-Verluma-Step-Up`，按原输入重发一次。用户取消或网络异常时不要自动重放写请求。单次凭证在业务执行前核销，业务失败也须重新复验。
 
 ### DBSC 设备绑定
 
@@ -48,7 +74,7 @@ Cap.js 适合管理台轻量防护。C 端公开入口，尤其是可能产生�
 
 ## Cedar 功能权限
 
-权限点由 `libs/contract/src/permissions.ts` 的 `ACTIONS` 唯一定义。它同时提供 `Permission` 类型，以及生成 Cedar Action 所需的动作集合。
+每个领域在 `libs/contract/src/domains/<领域>/permissions.ts` 导出 `permissions`。运行 `pnpm gen` 后，`permissions.gen.ts` 聚合这些声明，`libs/contract/src/permissions.ts` 再导出 `ACTIONS` 与 `Permission`。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -61,6 +87,7 @@ Cap.js 适合管理台轻量防护。C 端公开入口，尤其是可能产生�
 新增动作后，在过程上声明对应权限。例如管理台系统参数列表使用 `adminProcedure('param:read')`，写入口使用 `param:write`。运行时 Cedar 做服务端授权，前端的 `<Can />` 控制按钮或菜单显示。
 
 ```bash
+pnpm gen
 pnpm --filter @verluma/authz authz:sync
 pnpm --filter @verluma/authz authz:validate
 pnpm test libs/authz/src/authz.test.ts
@@ -80,7 +107,9 @@ pnpm test libs/authz/src/authz.test.ts
 
 ## 部门树与五级数据范围
 
-部门的 `ancestors` 是物化路径。根部门的路径为 `/`，下级部门沿用父部门的祖先路径并追加父部门 ID。加载主体时，可以按完整路径段查子树，避免把具有相同字符串前缀的不同部门误判为后代。
+部门模块可选。未安装时，仅超管或带显式 `ALL` 的生效角色可见全量数据，其他范围收窄为本人。即使旧计划还包含部门，SQL 也只用归属人列过滤，缺少归属列时不返回数据。
+
+安装部门模块后，部门的 `ancestors` 是物化路径。根部门的路径为 `/`，下级部门沿用父部门的祖先路径并追加父部门 ID。加载主体时，可以按完整路径段查子树，避免把具有相同字符串前缀的不同部门误判为后代。
 
 | 范围 | 可见数据 |
 | --- | --- |
@@ -90,13 +119,13 @@ pnpm test libs/authz/src/authz.test.ts
 | `CUSTOM` | 显式选中的部门和本人记录，选中部门按平面集合处理 |
 | `SELF_ONLY` | 本人记录 |
 
-本人记录依赖业务表定义的归属列。用户有多个角色时，主体加载器会合并标准部门可见范围和自定义部门集合。用于授权其他用户的子树闭包单独处理，`CUSTOM` 的可见部门不会自动获得对子树的授权能力。
+哪条记录属于本人，取决于业务表用哪一列标记归属人。用户有多个角色时，系统会合并各角色允许查看的部门。能给哪些人授权另算，例如通过 `CUSTOM` 看到设计部，并不代表能给设计部的所有下级部门授权。
 
 ### 同步约束列表与单条操作
 
-在 Service 使用 `resolveDataScope()` 生成纯计划，传给 repo。仓储通过 `toScopeSql()` 投影为 `WHERE` 条件，并和列表筛选、统计与所需的业务谓词组合。
+Service 调用 `resolveDataScope()` 算出当前用户能看到哪些记录。仓储用 `toScopeSql()` 把结果转成 `WHERE` 条件。列表和统计要带上相同的范围与筛选条件。
 
-单条操作按业务入口用 `assertDataScopeAccess()` 检查记录的部门或归属，和列表侧共享数据范围语义。对受限主体，缺少部门列时可使用本人列，两者都缺少时 SQL 返回恒假条件。
+访问详情或修改单条记录时，用 `assertDataScopeAccess()` 检查这条记录的部门或归属人。对于受限用户，业务表没有部门列时还可以按归属人过滤。两列都没有时，SQL 不返回记录。
 
 开发新列表时，用本部门、下级部门、自定义部门、无部门和本人数据覆盖边界。默认单租户的部门范围由应用处理，按需启用的 PostgreSQL RLS 见[多租户](/docs/multi-tenant)。
 
@@ -112,11 +141,18 @@ pnpm test libs/authz/src/authz.test.ts
 
 ## 排查 403
 
-1. 从响应或管理台错误提示复制 `traceId`，先检查请求命中了哪个作用域。Cookie 跨站校验失败也会返回 `403`，要核对浏览器发出的 `Origin` 和 `Sec-Fetch-Site`。
-2. 看宽事件中的 `errorCode`、`why` 与 `cedarPolicy`。若是动作权限拒绝，检查过程绑定的动作、用户角色、可用动作集，以及适用的静态策略和模板。
-3. 动作已允许时，检查目标记录的部门和归属列，再核对主体的 `dataScope`、可见部门和 `toScopeSql()` 的投影。列表无结果也可能源于行级过滤，回归时同时验证详情与写操作。
-4. 用同一个受限账号重现，验证应该允许与应该拒绝的用例。涉及动作定义或策略改动时再跑 `authz:validate`。
+从响应或管理台错误提示中复制 `traceId`，再查看这次请求的日志。
 
 ```bash
 pnpm logs --errors --trace <traceId> --verbose
 ```
+
+| 看到的结果 | 下一步 |
+| --- | --- |
+| `TWO_FACTOR_REQUIRED` | 在个人设置完成两步验证绑定，检查当前账号是否落在强制策略范围内 |
+| `STEP_UP_REQUIRED` | 按[危险操作复验](#危险操作复验)完成身份核验，确认重发的请求内容没变 |
+| `DATA_SCOPE_DENIED` | 比对记录的部门和归属人、当前用户的 `dataScope` 与可见部门，再检查 `toScopeSql()` |
+| Cedar 拒绝操作 | 在宽事件中看 `errorCode`、`why` 和 `cedarPolicy`。对照接口绑定的动作、角色授予的动作、静态策略和模板 |
+| Cookie 请求在进入业务前就被拒绝 | 确认请求的作用域，检查浏览器发出的 `Origin` 和 `Sec-Fetch-Site` 是否满足跨站校验 |
+
+修复后，用同一个受限账号各试一次应该允许和应该拒绝的操作。如果改动涉及权限定义或策略，再运行 `pnpm --filter @verluma/authz authz:validate`。

@@ -25,10 +25,10 @@ const runChild = Effect.fnUntraced(function* (activeChildRef: Ref.Ref<ChildProce
   const child = fork(import.meta.filename, [serveFlag], {
     execArgv: [...process.execArgv, `--env-file-if-exists=${envFile}`],
   })
-  let reload = false
+  const reload = yield* Ref.make(false)
   const onMessage = (message: unknown) => {
     if (message === restart) {
-      reload = true
+      Effect.runSync(Ref.set(reload, true))
     }
   }
   child.on('message', onMessage)
@@ -39,7 +39,7 @@ const runChild = Effect.fnUntraced(function* (activeChildRef: Ref.Ref<ChildProce
       child.off('message', onMessage)
     }),
   )
-  return { code, signal, reload } as const
+  return { code, signal, reload: yield* Ref.get(reload) } as const
 })
 
 const supervise = Effect.scoped(

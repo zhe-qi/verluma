@@ -375,9 +375,17 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
  * 3. 通过 `StorageService.putObject` 写入私有桶 `exports/` 前缀 → 原子登记 `resources` 并置 `succeeded`（DB 失败时补偿删对象）；
  * 4. 通过 `SseHubService` 向任务发起人推送 `export.completed` 实时通知。
  */
-export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* (
+export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(
+  (exportJobId: string, hasRetryRemaining = false) =>
+    Effect.uninterruptibleMask((restore) =>
+      runExportJobWithCleanup(exportJobId, hasRetryRemaining, restore),
+    ),
+)
+
+const runExportJobWithCleanup = Effect.fnUntraced(function* (
   exportJobId: string,
-  hasRetryRemaining = false,
+  hasRetryRemaining: boolean,
+  restoreRun: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
 ) {
   const claimed = yield* claimExportJobAtomicRepo(exportJobId)
   if (!claimed) {
@@ -610,7 +618,7 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
         rowCount: rows.length,
         resourceId,
       }
-    }),
+    }).pipe(restoreRun),
   )
 
   if (Exit.isSuccess(runResult)) {
@@ -624,50 +632,48 @@ export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(function* 
     isRetryableTaskFailure(failure) &&
     !Cause.hasInterruptsOnly(runResult.cause)
   ) {
-    yield* Effect.uninterruptible(
-      finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, { status: 'pending' }),
-    )
+    yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, { status: 'pending' })
     return yield* Effect.failCause(runResult.cause)
   }
   const safeErrorMessage = isAppErrorLike(failure)
     ? failure.message
     : '导出任务执行失败，请稍后重试或联系管理员'
-  // 在不可中断区回写 failed 与推送通知，防止超时取消导致任务永久卡死在 running
-  yield* Effect.uninterruptible(
-    Effect.gen(function* () {
-      const transitioned = yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, {
-        status: 'failed',
-        errorMessage: safeErrorMessage,
-      }).pipe(Effect.catch(() => Effect.succeed(false)))
-      // 仅当真正从 running 跃迁为 failed 时才补发失败通知；已终态（0 行命中）说明
-      // 事务内已发出成功通知，此时不得再发失败站内信/SSE 造成前后矛盾
-      if (!transitioned) {
-        return
-      }
-      if (Option.isSome(maybeInbox)) {
-        yield* maybeInbox.value
-          .deliver({
-            recipientId: claimed.ownerId,
-            category: 'export',
-            title: '异步导出失败',
-            content: `导出任务（${claimed.jobType}）执行失败：${safeErrorMessage}`,
-            actionUrl: '/system/exports',
-            meta: {
-              jobId: claimed.id,
-              jobType: claimed.jobType,
-              status: 'failed',
-            },
-          })
-          .pipe(Effect.ignore)
-      }
-      yield* sseHub
-        .publish(claimed.ownerId, {
-          event: 'export.failed',
-          data: { jobId: claimed.id, jobType: claimed.jobType },
-        })
-        .pipe(Effect.ignore)
-    }),
+  // 领取和失败回写共用中断掩码，只有实际结束本次尝试的 Worker 才发送失败通知。
+  const transitioned = yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, {
+    status: 'failed',
+    errorMessage: safeErrorMessage,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning('导出失败状态回写失败，交给任务巡检', { code: error.code }).pipe(
+        Effect.as(false),
+      ),
+    ),
   )
+  if (!transitioned) {
+    return yield* Effect.failCause(runResult.cause)
+  }
+  if (Option.isSome(maybeInbox)) {
+    yield* maybeInbox.value
+      .deliver({
+        recipientId: claimed.ownerId,
+        category: 'export',
+        title: '异步导出失败',
+        content: `导出任务（${claimed.jobType}）执行失败：${safeErrorMessage}`,
+        actionUrl: '/system/exports',
+        meta: {
+          jobId: claimed.id,
+          jobType: claimed.jobType,
+          status: 'failed',
+        },
+      })
+      .pipe(Effect.ignore)
+  }
+  yield* sseHub
+    .publish(claimed.ownerId, {
+      event: 'export.failed',
+      data: { jobId: claimed.id, jobType: claimed.jobType },
+    })
+    .pipe(Effect.ignore)
 
   return yield* Effect.failCause(runResult.cause)
 })

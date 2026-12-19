@@ -1,78 +1,71 @@
 ---
 title: 认识 Verluma
-description: 了解 Verluma 的全栈架构、内置系统模块，以及开始开发的入口。
+description: 从本地登录开始，试用现有功能，或生成一个只保留所需模块的新项目。
 icon: BookOpen
 ---
 
-Verluma 是一个全栈 TypeScript 模板。后端使用 Fastify 5、Effect v4 和 oRPC，数据存储使用 PostgreSQL 18，权限由 AWS Cedar 判定，管理台基于 React 19。你可以先用演示账号体验现成的系统，再从模板生成自己的项目。
-
-## 为什么这样设计
-
-- **一份契约贯通前后端**。在 `libs/contract` 用 Zod v4 定义请求、响应和权限点。同一份契约驱动 oRPC 调用、OpenAPI 文档和管理台的类型检查。
-- **用工具守住代码边界**。业务规则、流程编排和数据库访问放在各自的文件中。Lint 会拦截服务层直接引入 Drizzle、跨模块访问仓储等违规写法。CI 还会校验数据库迁移和 Cedar 策略。
-- **直接从业务功能开始**。项目已接好认证、部门数据权限、对象存储、异步任务和审计日志。例如给管理台加一个列表页时，可以从现有用户列表了解分页、权限和表单错误怎么接。
-
-## 从哪里读代码
-
-- `libs/contract/src/domains/` 按业务域存放接口定义，可从这里确认一个操作接收什么参数、返回什么数据。
-- `apps/api/src/features/` 按业务切片存放后端实现，可沿路由、服务和仓储找到业务校验与数据库查询。
-- `apps/admin/src/features/` 存放管理台的功能页面和交互，可从用户管理等现有页面了解契约如何落到界面上。
-
-## 15 个内置系统模块
-
-| 分组 | 模块 | 能力 |
-| --- | --- | --- |
-| 账号与权限 | `auth` | 登录认证、个人资料、两步验证、Passkey、设备绑定与在线设备管理 |
-| 账号与权限 | `users` | 用户启停、角色分配、部门归属与在线设备管理 |
-| 账号与权限 | `roles` | 角色权限、数据范围和成员维护 |
-| 账号与权限 | `departments` | 部门树、负责人和组织成员管理 |
-| 系统配置 | `dicts` | 字典类型与字典项维护 |
-| 系统配置 | `params` | 系统参数管理 |
-| 文件与任务 | `resources` | 对象存储直传、上传确认和签名下载 |
-| 文件与任务 | `exports` | 异步导出 CSV 或 XLSX，查看进度和下载结果 |
-| 文件与任务 | `imports` | 模板下载、批量导入和错误行报告 |
-| 消息 | `notices` | 公告发布、撤回、定向可见和已读回执 |
-| 消息 | `notifications` | 个人收件箱、未读计数和 SSE 实时推送 |
-| 审计与运维 | `audit-logs` | 管理操作审计和登录日志 |
-| 审计与运维 | `dashboard` | 运营指标、趋势和近期动态 |
-| 审计与运维 | `ops` | 健康检查、缓存管理和 Webhook 重放 |
-| 审计与运维 | `ai` | 管理台 AI 助手、写操作审批和审计 |
-
-## 下一步去哪看
+Verluma 是一个全栈 TypeScript 管理后台模板。你可以直接登录管理台，创建用户、分配角色、发布公告，也可以把这些功能带进自己的项目。
 
 <Cards>
   <Card
-    title="快速开始"
-    href="/docs/quickstart"
-    description="在本地启动 API 和管理台，登录体验系统模块。"
+    title="我想先看看管理台"
+    href="/docs/quickstart#轻量启动"
+    description="装好 Node.js 和 pnpm 就能启动。用两个演示账号看看管理员和普通用户各能做什么。"
   />
   <Card
-    title="创建新项目"
+    title="我要用它开一个新项目"
     href="/docs/create-project"
-    description="选择模板预设，生成独立项目并更换项目名。"
-  />
-  <Card
-    title="核心架构"
-    href="/docs/architecture"
-    description="了解契约、业务规则和数据库访问的分工。"
-  />
-  <Card
-    title="后端开发指南"
-    href="/docs/backend-guide"
-    description="了解后端业务切片如何接入契约、路由和权限。"
-  />
-  <Card
-    title="管理台开发指南"
-    href="/docs/admin-guide"
-    description="了解管理台的路由、页面骨架和权限控制。"
-  />
-  <Card
-    title="生产部署"
-    href="/docs/deployment"
-    description="了解生产配置、数据库迁移和服务部署。"
+    description="选好模块，生成独立目录。第一次建库前可以改好项目名。"
   />
 </Cards>
 
+## 从哪里读代码
+
+以「用户列表里能看到哪些人」为例。在项目根目录运行 `pnpm context users --json`，可以找到相关页面、接口、权限和测试。顺着一次请求往下读就能把它们串起来。
+
+1. 打开 `apps/admin/src/features/system/users/`，看管理台如何把搜索条件和页码发给 API。
+2. 在 `libs/contract/src/domains/users/` 查看接口接受的字段和返回值。前端类型检查、oRPC 调用和 OpenAPI 文档都使用这份 Zod v4 契约。
+3. 在 `apps/api/src/features/users/` 从 `router.ts` 进入 `service.ts`，再到 `repo.ts` 看最终查询。两个账号能打开同一页面却看到不同记录时，先查[数据范围](/docs/auth-and-permissions)。
+
+## 为什么这样设计
+
+后端用 Fastify 5 接收请求，Effect v4 组织业务流程，AWS Cedar 判断账号能否执行操作，PostgreSQL 18 保存数据。管理台用 React 19。
+
+每一层的职责都可以在代码里找到。比如给用户列表加筛选项，先改契约，再改查询和页面。漏传字段时类型检查能指出调用位置。若直接在服务层引入 Drizzle，或跨模块访问仓储，Lint 会报错。CI 还会校验数据库迁移和 Cedar 策略。
+
+## 系统能力与可选模块
+
+下表覆盖完整模板。派生工程运行 `pnpm context` 可查看已安装的业务领域。带「可选」的模块可在[创建项目](/docs/create-project)时裁剪。
+
+| 分组 | 模块 | 能力 |
+| --- | --- | --- |
+| 账号与权限 | `auth` | 登录认证、个人资料、两步验证、Passkey、设备绑定与本人会话管理 |
+| 账号与权限 | `users` | 用户启停、角色分配与在线设备管理，保留部门模块时可维护部门归属 |
+| 账号与权限 | `roles` | 角色权限、数据范围和成员维护 |
+| 账号与权限 | `departments`（可选） | 部门树、负责人和组织成员管理 |
+| 系统配置 | `dicts` | 字典类型与字典项维护 |
+| 系统配置 | `params` | 系统参数管理 |
+| 文件与任务 | `resources` | 对象存储直传、上传确认和签名下载 |
+| 文件与任务 | `exports`（可选） | 异步导出 CSV 或 XLSX，查看任务、下载结果，支持字典 CSV 的 A2A 接口 |
+| 文件与任务 | `imports`（可选） | 用户模板下载、预校验、确认导入和错误行报告 |
+| 消息 | `notices` | 公告发布、撤回、定向可见和已读回执 |
+| 消息 | `notifications` | 个人收件箱、未读计数和 SSE 实时推送 |
+| 审批 | `approvals`（可选） | 流程设计器、版本发布与启用、审批中心、待办与独立审批通知 |
+| 审计与运维 | `audit-logs` | 管理操作审计和登录日志 |
+| 审计与运维 | `dashboard` | 运营指标、趋势和近期动态 |
+| 审计与运维 | `ops`（可选） | 运维工作台、缓存管理和 Webhook 重放 |
+| 助手与集成 | `ai`（可选） | [管理台 AI 助手](/docs/ai-assistant)、业务技能、输入预测与工具审计 |
+| 助手与集成 | `external`（可选） | 通过 Keycloak 委托的管理端 MCP，默认关闭 |
+| 助手与集成 | `mcp` | 对外提供公开契约工具 |
+
+导入和导出需成对选择。安装 `ai` 或 `external` 时会保留共享的操作提案能力。用户确认助手提案与业务审批流程使用不同的权限和记录，详见[审批与通知](/docs/files-and-async#业务审批与通知)。
+
+## 下一步去哪看
+
+- 想改一张表单或列表，读[管理台开发指南](/docs/admin-guide)。
+- 想给前端加接口，读[后端开发指南](/docs/backend-guide)。需要先了解各目录如何配合，读[核心架构](/docs/architecture)。
+- 准备上线，先按[生产部署](/docs/deployment)分开配置 API、Worker 和数据库迁移任务。
+
 ## 文档与技术专栏
 
-`/docs` 面向正在使用 Verluma 的开发者，记录启动、开发和部署时要用到的步骤与约定。技术专栏 `/blog` 讨论可应用于其他项目的工程方法，例如如何用 [Harness Engineering](/blog/harness-engineering) 约束代码变更，以及[何时使用 Zod](/blog/when-should-you-use-zod)。
+这里的操作步骤面向 Verluma 项目。想了解设计背后的取舍，可以读技术专栏里的 [Harness Engineering](/blog/harness-engineering) 和[何时使用 Zod](/blog/when-should-you-use-zod)。

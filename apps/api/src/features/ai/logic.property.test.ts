@@ -137,23 +137,23 @@ describe('AI 出站窗口不变量', () => {
             toolTokens,
             maxMessages,
           })
-          if (budget < estimateAiTokens(current.messages[0]) + 24) {
-            expect(result).toBeNull()
+          const insufficient = budget < estimateAiTokens(current.messages[0]) + 24
+          expect(result === null).toBe(insufficient)
+          if (result === null) {
             return
           }
-          expect(result).not.toBeNull()
-          expect(result?.messages.at(-1)).toEqual(current.messages[0])
-          expect(result!.tokens + maxOutputTokens).toBeLessThanOrEqual(contextWindowTokens)
-          expect(result!.messages.length).toBeLessThanOrEqual(maxMessages)
-          const { windowStats } = result!
+          expect(result.messages.at(-1)).toEqual(current.messages[0])
+          expect(result.tokens + maxOutputTokens).toBeLessThanOrEqual(contextWindowTokens)
+          expect(result.messages.length).toBeLessThanOrEqual(maxMessages)
+          const { windowStats } = result
           expect(windowStats).toEqual({
-            included: result!.messages.length,
-            dropped: 2 * (names.length - result!.sourceIds.length),
-            foldedTools: result!.messages.filter(
+            included: result.messages.length,
+            dropped: 2 * (names.length - result.sourceIds.length),
+            foldedTools: result.messages.filter(
               (message) => message.role === 'assistant' && typeof message.content === 'string',
             ).length,
             hiddenSources: 0,
-            estInput: result!.tokens,
+            estInput: result.tokens,
             toolBudget: toolTokens,
             budget,
           })
@@ -163,7 +163,7 @@ describe('AI 出站窗口不变量', () => {
           const callIds: string[] = []
           const resultIds: string[] = []
           const text: string[] = []
-          for (const message of result!.messages) {
+          for (const message of result.messages) {
             if (typeof message.content === 'string') {
               text.push(message.content)
               continue

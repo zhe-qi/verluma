@@ -36,10 +36,12 @@ async function lintDiagnostics(filename, examples) {
   }
 }
 
-function expectedLintErrors(examples) {
+function expectedDiagnostics(examples) {
   return {
     status: 1,
-    diagnostics: examples.flatMap(([, rule], index) => (rule ? [[index + 1, rule, 'error']] : [])),
+    diagnostics: examples.flatMap(([, rule, severity = 'error'], index) =>
+      rule ? [[index + 1, rule, severity]] : [],
+    ),
   }
 }
 
@@ -57,6 +59,7 @@ it('项目 lint 拦截静默吞错和原样重抛，允许恢复、诊断和有�
     ['try { run() } catch (error) { throw error }', 'eslint(no-useless-catch)'],
     ['try { run() } catch { return undefined }'],
     ['try { run() } catch (error) { report(error) }'],
+    ['promise.catch()', 'promise(valid-params)', 'warning'],
     ['promise.catch(() => fallback)'],
     ['promise.catch((error) => void report(error))'],
     ['promise[method](() => undefined)'],
@@ -64,7 +67,7 @@ it('项目 lint 拦截静默吞错和原样重抛，允许恢复、诊断和有�
     ['promise.catch(() => undefined)'],
     ['}'],
   ]
-  expect(await lintDiagnostics('callbacks.mjs', examples)).toEqual(expectedLintErrors(examples))
+  expect(await lintDiagnostics('callbacks.mjs', examples)).toEqual(expectedDiagnostics(examples))
 })
 
 it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', async () => {
@@ -93,6 +96,7 @@ it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', asy
     ['{ const db = new Map(); db.delete(users) }'],
     ['const items = new Set([users])'],
     ['items.delete(users)'],
+    ['yield caches.delete("preview")'],
     ['// oxlint-disable-next-line verluma/require-drizzle-write-where -- 清空一次性测试表。'],
     ['yield db.delete(users)'],
     ['}'],
@@ -105,7 +109,7 @@ it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', asy
       missingWhere,
     ],
   ]
-  expect(await lintDiagnostics('queries.ts', examples)).toEqual(expectedLintErrors(examples))
+  expect(await lintDiagnostics('queries.ts', examples)).toEqual(expectedDiagnostics(examples))
 })
 
 it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策略、未传表格行数上限与原始 CORS origin', async () => {
@@ -129,7 +133,7 @@ it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策
     ['app.register(fastifyCors, { origin: [normalizeOrigin(options.env.ADMIN_ORIGIN)] })'],
     ['}'],
   ]
-  expect(await lintDiagnostics('guardrails.ts', examples)).toEqual(expectedLintErrors(examples))
+  expect(await lintDiagnostics('guardrails.ts', examples)).toEqual(expectedDiagnostics(examples))
 })
 
 it('契约作用域缺失、语法损坏或无法识别认证类别时中止门禁', async () => {
@@ -174,7 +178,7 @@ it('受保护契约的实现器必须挂认证中间件', async () => {
     ['}'],
   ]
   expect(await lintDiagnostics('apps/api/src/features/probe/router.ts', examples)).toEqual(
-    expectedLintErrors(examples),
+    expectedDiagnostics(examples),
   )
 })
 
@@ -206,5 +210,5 @@ it('Effect lint 拦截吞 Defect、生成器 try、Cause 序列化与嵌套运�
     [']'],
     ['}'],
   ]
-  expect(await lintDiagnostics('effect-probe.ts', examples)).toEqual(expectedLintErrors(examples))
+  expect(await lintDiagnostics('effect-probe.ts', examples)).toEqual(expectedDiagnostics(examples))
 })

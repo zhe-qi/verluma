@@ -1,5 +1,5 @@
 import { P, match } from 'ts-pattern'
-import { type z } from 'zod'
+import { z } from 'zod'
 
 import { type AiPageCapability } from '#shared/ai-capabilities'
 import { isScopeSubsumedBy, redactAiFields } from '#shared/ai-snapshot-projection'
@@ -431,6 +431,13 @@ const utf8 = new TextEncoder()
 export function estimateAiTokens(value: unknown): number {
   return utf8.encode(JSON.stringify(value)).length
 }
+
+// SDK 只收到单侧用量时也会生成 totalTokens，不能把它当作完整实测值。
+const tokenCount = z.int().nonnegative()
+export const measuredAiTokens = z
+  .object({ inputTokens: tokenCount, outputTokens: tokenCount })
+  .transform(({ inputTokens, outputTokens }) => inputTokens + outputTokens)
+  .pipe(tokenCount)
 
 interface AiContextWindowStats {
   readonly included: number

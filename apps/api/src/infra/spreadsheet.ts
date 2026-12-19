@@ -932,12 +932,13 @@ function mapCsvParseError(error: unknown): unknown {
  * 通过 `on_record` 在逐条解析时增量校验列数、行数与单元格总数，超限即抛 422 中止解析流，
  * 避免把超大 CSV 全量展开为二维数组后再校验。
  */
-function parseCsv(text: string, limits: SpreadsheetLimits) {
+function parseCsv(text: string, limits: SpreadsheetLimits, includeRowNumbers = false) {
   return new Promise<{ rows: string[][]; rowNumbers: number[] }>((resolve, reject) => {
     const rows: string[][] = []
     const rowNumbers: number[] = []
     let nextLine = 1
     let dataCellCount = 0
+    const embeddedLineBreak = /\r\n?|\n/g
 
     const parser = parseCsvStream({
       bom: true,
@@ -950,10 +951,6 @@ function parseCsv(text: string, limits: SpreadsheetLimits) {
       cast: false,
       on_record: (record: string[], context) => {
         const isHeader = context.records === 1
-        if (!isHeader) {
-          rowNumbers.push(nextLine)
-        }
-        nextLine = context.lines + 1
         if (record.length > limits.maxColumns) {
           throw appError('UNPROCESSABLE_ENTITY', {
             reason: `CSV 列数超过上限 ${limits.maxColumns} 列`,
@@ -970,6 +967,18 @@ function parseCsv(text: string, limits: SpreadsheetLimits) {
             throw appError('UNPROCESSABLE_ENTITY', {
               reason: `CSV 单元格总数超过上限 ${limits.maxCells} 个`,
             })
+          }
+        }
+        if (includeRowNumbers) {
+          if (!isHeader) {
+            rowNumbers.push(nextLine)
+          }
+          // csv-parse 的 lines 会把引号内的 CRLF 计为两行。记录分隔符和字段内换行分别计数。
+          nextLine += 1
+          for (const cell of record) {
+            while (embeddedLineBreak.test(cell)) {
+              nextLine += 1
+            }
           }
         }
         return record
@@ -1006,24 +1015,30 @@ export async function parseSpreadsheetBuffer(
     })
   }
 
-  if (isZipBuffer(buffer)) {
+  const lowerFilename = filename.toLowerCase()
+  const isCsv = lowerFilename.endsWith('.csv')
+  const isXlsx = lowerFilename.endsWith('.xlsx')
+  const isZip = isZipBuffer(buffer)
+  if ((isCsv && isZip) || (isXlsx && !isZip)) {
+    throw appError('UNPROCESSABLE_ENTITY', { reason: '表格文件内容与扩展名不符' })
+  }
+  if (isZip) {
     return parseXlsx(buffer, limits)
   }
 
-  const lowerFilename = filename.toLowerCase()
   const lowerMimeType = (mimeType ?? '').toLowerCase()
-  if (
-    lowerFilename.endsWith('.csv') ||
-    lowerMimeType.includes('csv') ||
-    lowerMimeType === 'text/plain'
-  ) {
-    const { rows, rowNumbers } = await parseCsv(decodeUtf8(buffer), limits)
+  if (isCsv || lowerMimeType.includes('csv') || lowerMimeType === 'text/plain') {
+    const { rows, rowNumbers } = await parseCsv(
+      decodeUtf8(buffer),
+      limits,
+      params.includeRowNumbers,
+    )
     const data = toSpreadsheetData(rows, limits)
     return params.includeRowNumbers
       ? { ...data, rowNumbers: rowNumbers.slice(0, data.rows.length) }
       : data
   }
-  if (lowerFilename.endsWith('.xlsx') || lowerMimeType.includes('spreadsheetml')) {
+  if (lowerMimeType.includes('spreadsheetml')) {
     return parseXlsx(buffer, limits)
   }
   throw appError('UNPROCESSABLE_ENTITY', {

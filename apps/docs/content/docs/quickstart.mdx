@@ -1,16 +1,50 @@
 ---
 title: 快速开始
-description: 在本地初始化 Verluma，启动 API 与管理台，并使用演示账号登录。
+description: 先登录管理台。需要实际跑导入、导出和审批时，再启动完整的本地服务。
 icon: Rocket
 ---
 
 ## 环境前置
 
-- **Node.js** `>= 26.0.0`。
-- **pnpm** `12.29.0`。可通过 `npm install --global pnpm@12.29.0` 安装。
-- **Docker**（完整环境）。Docker Compose 将启动 PostgreSQL 18、Valkey 8.1、MinIO 和 Hatchet Lite；若只想免容器快速体验，可直接跳到下文[免 Docker 轻量启动](#轻量启动)。
+准备 Node.js 26 或更高版本和 pnpm 12.29.0。用 `node -v` 和 `pnpm -v` 检查版本。缺少 pnpm 时，可运行 `npm install --global pnpm@12.29.0`。
+
+第一次试用建议走[轻量启动](#轻量启动)。要调试后台任务、用 `psql` 连库或验证并发写入，准备好 Docker 和 Docker Compose，按[五步启动](#五步启动)操作。两种方式各用自己的数据库，切换时看不到另一边刚创建的数据。
+
+## 轻量启动
+
+### 免 Docker 一键启动（`pnpm dev:lite`）
+
+```bash
+git clone https://github.com/zhe-qi/verluma.git
+cd verluma
+pnpm install --frozen-lockfile
+pnpm dev:lite
+```
+
+已经在装好依赖的项目根目录里，只需最后一行。无需先建 `.env` 或运行 `setup`。如果你已配置模型地址和密钥，内置助手仍可能调用真实模型，发起对话前先核对设置。
+
+**试着登录一次。** 打开终端显示的管理台地址，默认是 [http://localhost:5173](http://localhost:5173)。在「快速填入测试账号」下选择 `admin`，再点「登录」。看到概览看板后，退出并换 `member` 登录，对比两个账号能打开的菜单。`admin` 有完整管理权限，`member` 仅有基础只读权限，数据范围限本人。这些账号只用于本地开发。
+
+头像上传和普通文件下载可以直接试。**如果导入、导出或审批一直在等待，先看启动方式。** 轻量模式会记下待投递任务，但没有真正的 Hatchet Worker 执行它们，也不会定时清理文件。请在完整环境中重新发起任务。
+
+轻量模式下的数据会保留到下次启动。
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 只启动 API | 运行 `pnpm dev:lite api` |
+| 找本地数据 | PGlite 数据库在 `.cache/dev-lite/pglite/`，上传的文件在 `.cache/dev-lite/storage/` |
+| 换数据目录 | 设置 `VERLUMA_DEV_LITE_DIR`，建议用绝对路径。相对路径从 `apps/api/` 算起 |
+| 从空库重新体验 | 关掉开发服务，确认数据可以丢弃，再运行 `pnpm dev:lite --reset`。它会重建轻量目录里的 `pglite/` 和 `storage/` |
+
+首次启动会应用 `libs/db/migrations` 中的迁移，创建非特权账号 `app_user`（`NOSUPERUSER NOBYPASSRLS`），并向空库写入演示数据。缓存和限流在进程内运行，可以试单进程 SSE。PGlite 不接受 `psql` 或 `drizzle-kit push` 的 TCP 连接。
+
+轻量模式默认使用 `NODE_ENV=development`，拒绝在 `NODE_ENV=production` 或 `APP_ROLE=worker` 下运行。
 
 ## 五步启动
+
+这条路线会用 Docker 启动 PostgreSQL 18、Valkey 8.1、S3 兼容存储和 Hatchet Lite。对象存储在 Compose 里的服务名是 `minio`，使用 `pgsty/silo` 镜像。
+
+如果你刚试过轻量模式，先退出开发服务，从第 3 步继续。
 
 <Steps>
 <Step>
@@ -40,7 +74,9 @@ pnpm install --frozen-lockfile
 pnpm run setup --workflows
 ```
 
-首次运行会从 `.env.example` 生成 `.env` 和随机认证密钥。脚本会启动本地容器、执行数据库迁移、写入演示数据，并创建对象存储私有桶和直传 CORS 配置。启用工作流后，Hatchet Lite 控制台在 `http://localhost:8888`。
+首次运行会从 `.env.example` 生成 `.env` 和随机认证密钥。已有 `.env` 时会沿用现有配置，**执行前确认连的是开发库**。脚本会启动容器、执行迁移、写入演示数据，再检查或创建私有桶。
+
+看到「初始化完成」后，可以打开 [Hatchet 控制台](http://localhost:8888)。如果脚本提示跳过直传 CORS，登录后还要实际上传一个文件，确认浏览器能把文件发给对象存储。
 
 </Step>
 <Step>
@@ -51,7 +87,7 @@ pnpm run setup --workflows
 pnpm run doctor
 ```
 
-体检按后端启动规则校验配置，检查基础服务连通性和运行账号的数据库权限。遇到启动错误时，可以先看体检输出。
+它会检查后端通用配置、服务连通性和运行账号的数据库权限。加 `--strict` 可让部分警告导致检查失败。需要[只读数据库诊断](/docs/database#只读数据库诊断)时运行 `pnpm run doctor --db --json`。AI 模型和外部助手还需单独配置并启动验证。
 
 </Step>
 <Step>
@@ -62,52 +98,39 @@ pnpm run doctor
 pnpm dev
 ```
 
-在四项中选择：`API + 管理台`、`API + 管理台（免 Docker）`、`仅管理台`、`仅 API`。无交互终端时只启动 API，也可直接用 `pnpm dev:all` 等命令跳过选择。
+在交互终端里，API 就绪后会自动启动管理台及工作区内其他带 `dev` 脚本的客户端。打开 [管理台](http://localhost:5173)，用上面的 `admin` 演示账号登录。如果只看到 API 日志，先看是否在 CI 或非交互终端里，这时要用 `pnpm dev:all` 同时启动两端。
 
-- 打开管理台 `http://localhost:5173`，在登录页点击「快速填入测试账号」。选 `admin` 体验完整管理权限，或选 `member` 体验基础只读权限和仅本人数据范围，再点击登录。测试账号由本地演示种子创建，仅用于开发体验。
-- 打开 Scalar 接口文档 `http://localhost:3000/doc`，可以按 `admin`、`client` 和 `public` 查看接口。API 从 `APP_PORT`（默认 `3000`）开始寻找可用端口，实际文档地址见启动日志中的「API 文档」。
+默认 `APP_ROLE=all`，后端进程也运行 Worker。想把 Worker 分开部署，见[文件与异步任务](/docs/files-and-async)。
 
 </Step>
 </Steps>
 
-## 轻量启动
+两个环境都可以打开 [Scalar 接口文档](http://localhost:3000/doc)，按 `admin`、`client` 和 `public` 查看接口。端口被占用时，API 会从 `APP_PORT`（默认 `3000`）向后寻找空闲端口，以启动日志中的「API 文档」地址为准。
 
-### 免 Docker 一键启动（`pnpm dev:lite`）
-
-没有 Docker 或不想先跑 `pnpm setup` 时，安装依赖后可直接运行：
-
-```bash
-pnpm dev:lite
-```
-
-该模式仅限开发态（`NODE_ENV=development`），无需预先准备 `.env`（若根目录已有 `.env`，其中的 AI Provider/Key 等有效配置会自动保留），并按以下方式装配本地基础设施：
-
-- **数据库**：持久化 PGlite（落盘在 `.cache/dev-lite/pglite/`），启动时自动跑通真实 `libs/db/migrations` 迁移链、创建非特权角色 `app_user`（`NOSUPERUSER NOBYPASSRLS`），空库首次启动自动写入演示种子；
-- **缓存、限流与后台任务**：复用进程内对称实现，SSE 广播、权限缓存与同进程异步任务均可直接体验；
-- **文件上传与下载**：使用本地磁盘对象存储（落盘在 `.cache/dev-lite/storage/`），配合开发态签名直传路由承接头像上传、资源管理和 Excel/CSV 导入导出；
-- **数据管理**：可通过 `pnpm dev:lite api` 单独启动后端，`pnpm dev:lite --reset` 清空 `.cache/dev-lite/` 重建数据，或通过 `VERLUMA_DEV_LITE_DIR` 指定独立数据目录。
-
-注意：`dev:lite` 为单进程嵌入式模式（不支持 `APP_ROLE=worker` 或外部 TCP 直连 `drizzle-kit push` / `psql`）。需要修改 Schema 推库、验证真实多连接并发锁或调试 Hatchet 控制台时，请使用上方 Docker 完整环境。
+在交互控制台里，用 ← → 切换应用，↑ ↓ 选择日志，Enter 看详情，Esc 跟随新日志，`e` 筛选异常，`q` 退出。设置 `VERLUMA_DEV_PLAIN=1` 可改用普通输出。
 
 ### 精简 Docker / 外部基础设施
 
-只想体验管理台且暂时用不到真实异步任务时，初始化可省略 `--workflows`，并在 `.env` 使用 `HATCHET_PROVIDER=stub`。导入和导出的投递记录会留在数据库中。之后沿用该库、切换到真实引擎并启动相应 Worker，待投递任务就会被处理。
+**只需要数据库、缓存和对象存储。** 运行 `pnpm run setup` 时省略 `--workflows`，在 `.env` 使用 `HATCHET_PROVIDER=stub`。导入和导出的投递记录会留在这个数据库里。以后沿用同一数据库、切换到真实引擎并启动相应 Worker，已排队的任务也会开始执行。
 
-已有 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储时，可先根据 `.env.example` 配好服务连接，再执行 `pnpm run setup --no-docker`。脚本仍会执行迁移、写入演示数据并初始化对象存储。请使用开发数据库。`--no-docker` 与 `--workflows` 不能同时使用。
+**已经有开发用的 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储。** 先参照 `.env.example` 配好连接，再执行 `pnpm run setup --no-docker`。它只跳过容器启动，仍会迁移数据库、写入演示数据并初始化对象存储。`--no-docker` 与 `--workflows` 不能同时使用。
 
 ## 日常命令速查
 
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm dev:lite` | 免 Docker 启动 API 和管理台（PGlite + 本地存储） |
-| `pnpm dev:lite --reset` | 清空 `.cache/dev-lite/` 后重新启动轻量模式 |
-| `pnpm dev` | 选择启动目标（all / lite / admin / api） |
+| `pnpm dev:lite --reset` | 重建轻量数据库与对象存储后启动 |
+| `pnpm dev` | 交互终端启动 API 和客户端，非交互终端仅启动 API |
 | `pnpm dev:all` | 同时启动 API 和管理台（连接 Docker/外部基础设施） |
 | `pnpm dev:api` | 单独启动 API |
 | `pnpm dev:admin` | 单独启动管理台 |
 | `pnpm run doctor` | 检查环境配置与基础服务 |
 | `pnpm gen` | 重新生成契约、路由、任务和 AI 能力注册表 |
-| `pnpm test` | 运行仓库测试 |
-| `pnpm check` | 运行生成物、类型、Lint、格式、测试和未使用代码检查 |
+| `pnpm context users --json` | 定位业务代码、权限和测试 |
+| `pnpm verify --changed --plan` | 预览变更检查，去掉 `--plan` 后执行 |
+| `pnpm test` | 运行根单测。浏览器、端到端和模板检查另行执行 |
+| `pnpm check` | 运行生成物、类型、Lint、格式、单测和未使用代码检查 |
+| `pnpm check:ci` | 追加开发资产、DDL、Cedar 校验，模板仓另跑模板测试 |
 
-准备基于 Verluma 开发正式项目时，前往[创建与定制项目](/docs/create-project)选择预设并生成独立目录。
+找不到刚才的数据、导出一直在等待，或遇到 403 时，可以先查[本地开发常见问题](/docs/faq#本地开发遇到问题)。准备开发自己的项目时，前往[创建与定制项目](/docs/create-project)选择模块并生成独立目录。

@@ -1,11 +1,13 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
-import { beforeAll } from 'vitest'
+import { Deferred, Effect, Fiber } from 'effect'
+import { beforeAll, vi } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
+import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { redisLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
 import { noticeReads, notices, users } from '@verluma/db/schema'
 
@@ -37,6 +39,51 @@ beforeAll(async () => {
   harness = await createPgliteTestHarness()
   return () => harness.close()
 })
+
+it.effect('同一账号的未读请求在途时，移出部门后的请求不能复用旧受众的计数', () =>
+  Effect.gen(function* () {
+    // 事务内不会合并在途读取。先提交夹具，让每个请求独立查询。
+    const db = yield* DbService
+    yield* db.use((d) =>
+      d.insert(users).values({ id: member.id, username: 'member', name: member.name }),
+    )
+    const publishedAt = yield* currentInstant
+    yield* db.use((d) =>
+      d.insert(notices).values({
+        title: '本部门',
+        content: '公告正文',
+        status: 'published',
+        publishedAt,
+        targetScope: 'departments',
+        targetDepartmentIds: [id(10)],
+      }),
+    )
+    const redis = yield* RedisService
+    const gate = yield* Deferred.make<void>()
+    const delayed: RedisServiceShape = {
+      ...redis,
+      getOrSetJson: (key, schema, options, load) =>
+        redis.getOrSetJson(key, schema, options, Deferred.await(gate).pipe(Effect.andThen(load))),
+    }
+    const request = (actor: AuthenticatedUser) =>
+      Effect.forkChild(
+        getUnreadSummary().pipe(
+          Effect.provideService(CurrentActor, actor),
+          Effect.provideService(RedisService, delayed),
+        ),
+        { startImmediately: true },
+      )
+    const previous = yield* request(member)
+    const current = yield* request({ ...member, departmentId: null })
+    yield* Deferred.succeed(gate, undefined)
+    assert.equal((yield* Fiber.join(previous)).noticeUnreadCount, 1)
+    assert.equal((yield* Fiber.join(current)).noticeUnreadCount, 0)
+  }).pipe(
+    Effect.provide(harness.dbLayer),
+    Effect.provide(redisLayerStub()),
+    Effect.ensuring(Effect.promise(harness.truncateAllTables)),
+  ),
+)
 
 it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账号访问受众内的已发布公告', () =>
   harness
@@ -129,8 +176,24 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
         assert.isEmpty(yield* db.use((d) => d.select().from(noticeReads)))
         const receipt = yield* markMyNoticeRead(byRole)
         assert.equal(receipt.noticeId, byRole)
-        assert.equal((yield* getUnreadSummary()).noticeUnreadCount, 2)
+        const summary = yield* getUnreadSummary()
+        assert.deepEqual(summary, {
+          personalUnreadCount: 0,
+          noticeUnreadCount: 2,
+          totalUnreadCount: 2,
+        })
+        using query = vi.spyOn(harness.pg, 'query')
+        const reordered = { ...member, roles: member.roles.toReversed() }
+        assert.deepEqual(
+          yield* getUnreadSummary().pipe(Effect.provideService(CurrentActor, reordered)),
+          summary,
+        )
+        assert.isEmpty(query.mock.calls)
       }),
     )
-    .pipe(Effect.provideService(CurrentActor, member), Effect.provide(harness.dbLayer)),
+    .pipe(
+      Effect.provideService(CurrentActor, member),
+      Effect.provide(harness.dbLayer),
+      Effect.provide(redisLayerStub()),
+    ),
 )

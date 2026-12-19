@@ -672,14 +672,10 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   await page.goto('/system/dicts')
   const palette = page.getByRole('dialog', { name: '快捷搜索' })
   await expect(page.locator('[data-slot="admin-shell"]')).toBeVisible()
-  const activeMenuLink = page.locator(
-    '[data-sidebar="sidebar"] a[href="/system/dicts"][data-active]',
-  )
   function highlightColors(element: Element) {
     const { backgroundColor, color } = getComputedStyle(element)
     return [backgroundColor, color]
   }
-  const lightHighlight = await activeMenuLink.evaluate(highlightColors)
   const trigger = page.getByRole('button', { name: '快捷指令和快捷搜索', exact: true })
   await expect(trigger).toHaveAttribute('title', '快捷指令和快捷搜索')
   await expect(trigger.locator('kbd')).toHaveText(/^(⌘K|Ctrl\+K)$/)
@@ -697,6 +693,11 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
 
   await openSettingsByShortcut(page)
   const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  // 侧栏菜单单独调色。快捷指令的高亮沿用经典设置窗口的当前分类。
+  const currentCategory = settings.locator('button[aria-current="page"]')
+  await expect(settings).toHaveAttribute('data-settings-style', 'shadcn')
+  const lightHighlight = await currentCategory.evaluate(highlightColors)
+  expect(lightHighlight[0]).not.toBe('rgba(0, 0, 0, 0)')
   await settings.getByRole('button', { name: '磨砂玻璃', exact: true }).click()
   await expect(settings).toHaveAttribute('data-settings-style', 'frosted')
   const glass = await settings.evaluate((el) => getComputedStyle(el).backdropFilter)
@@ -719,11 +720,13 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
 
   await openSettingsByShortcut(page)
   await settings.getByRole('button', { name: '经典 shadcn', exact: true }).click()
-  await page.keyboard.press('Escape')
-  await expect(settings).toBeHidden()
+  await expect(settings).toHaveAttribute('data-settings-style', 'shadcn')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/\bdark\b/)
-  const darkHighlight = await activeMenuLink.evaluate(highlightColors)
+  const darkHighlight = await currentCategory.evaluate(highlightColors)
+  expect(darkHighlight).not.toEqual(lightHighlight)
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
   await page.keyboard.press('Meta+k')
   await expect(palette).toHaveCSS('backdrop-filter', 'none')
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')

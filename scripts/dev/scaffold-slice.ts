@@ -397,60 +397,71 @@ if (values.wire && !isPermission(permission) && !existsSync(permissionFile)) {
 
 generatedFiles.set(
   readmeFileName,
-  `# \`${name}\` — ${label}垂直切片
+  `# ${label}（\`${name}\`）
 
-由 \`${sliceCommand}\` 生成。当前是**纯规则切片**；使用 \`--wire\` 后可直接编译、测试与挂路由，未接线时按下方清单完成聚合。
+当前接口根据请求中的 \`from\` 和 \`to\` 判断能否变更状态。草稿可以启用，启用后可以归档。接口会返回规范化后的编码和新状态，**不会查询或保存记录，也不会写入审计**。
 
-## 已生成
+脚手架的基础命令是 \`${sliceCommand}\`。文件已生成，接下来按业务修改契约和实现。
 
-- \`libs/contract/src/domains/${domainSubpath}/\`：状态跃迁契约与 admin 路由（禁止新建胶水 \`index.ts\`）
-- \`apps/api/src/features/${featureSubpath}/\`：FCIS 纯核心 / Effect 壳 / 薄路由 / property test（禁止新建胶水 \`index.ts\`）
-- 认证主体：\`router.ts\` 已挂 \`requireAuthMiddleware\` 注入 \`CurrentActor\`；\`service.ts\` 需要主体时用 \`yield* CurrentActor\`（\`public\` 路由不挂中间件）
+- \`libs/contract/src/domains/${domainSubpath}/\` 下的 \`schema.ts\` 定义输入、输出和状态，\`admin.ts\` 声明管理端接口与权限。
+- \`apps/api/src/features/${featureSubpath}/\` 下的 [logic.ts](./logic.ts) 判断状态变化，[service.ts](./service.ts) 处理结果和业务错误，[router.ts](./router.ts) 绑定接口。修改规则时同步更新 [属性测试](./logic.property.test.ts)。
 
-## 手动接线清单（未使用 \`--wire\` 时）
+这两个目录都由注册表自动发现，无需新建 \`index.ts\`。管理端路由已挂 \`requireAuthMiddleware\`，服务需要当前用户时用 \`yield* CurrentActor\`。公开路由不挂这个中间件。
 
-### 1. 注册权限点
+## 注册接口和权限
 
-在 \`libs/contract/src/domains/${domainSubpath}/permissions.ts\` 声明本域权限（已有权限可直接复用）：
+如果生成时用了 \`--wire\` 且命令成功，直接[验证接口](#验证接口)。
+
+没有使用 \`--wire\` 时，先检查 \`${permission}\` 是否已注册。已有权限可直接复用。新增权限时，在 \`libs/contract/src/domains/${domainSubpath}/permissions.ts\` 写入下面的声明。若文件已存在，只需把新条目加到原有的 \`permissions\` 中。
 
 \`\`\`ts
 ${permissionSource.trimEnd()}
 \`\`\`
 
-### 2. 自动刷新契约与路由注册表
+在仓库根目录刷新注册表，再同步 Cedar Schema。
 
-执行 \`pnpm gen\`（开发态启动 \`pnpm dev:api\` 时 Vite 插件也会自动同步），将自动更新：
+\`\`\`bash
+pnpm gen
+pnpm --filter @verluma/authz authz:sync
+\`\`\`
+
+\`pnpm dev:api\` 启动后，Vite 插件也会刷新注册表。以下文件由工具维护，不要手动修改。
 
 - \`libs/contract/src/domains.gen.ts\`
+- \`libs/contract/src/permissions.gen.ts\`
 - \`apps/api/src/composition/routers.gen.ts\`
 - \`apps/api/src/composition/modules.gen.ts\`
-- \`libs/contract/src/permissions.gen.ts\`
 
-### 3. 同步 Cedar 策略 Schema
+## 验证接口
 
-执行 \`pnpm --filter @verluma/authz authz:sync\`。
+\`\`\`bash
+pnpm context ${featureSubpath} --json
+pnpm test apps/api/src/features/${featureSubpath}/logic.property.test.ts
+pnpm check:static
+\`\`\`
 
-### 4. 查看接口文档
+先核对领域目录和权限。属性测试只检查纯函数，接口还要单独试。用具备 \`${permission}\` 的账号登录，在非生产 API 的 \`/doc\` 选择「管理端（admin）」，找到 \`POST /admin/${camel}/transition\`，提交这个请求体。
 
-启动 API 后打开 \`/doc\`，在 Scalar 中选择「管理端（admin）」。
+\`\`\`json
+{ "json": { "code": "Demo_01", "from": "draft", "to": "active" } }
+\`\`\`
 
-## 扩展为 DB-backed CRUD
+响应中的 \`json\` 应为 \`{ "code": "demo_01", "status": "active" }\`。再把 \`from\` 改为 \`archived\`，应收到 \`409\` 和 \`STATE_TRANSITION_CONFLICT\`。
 
-当前切片不落库。需要持久化时，按黄金参考切片扩展：
+## 需要保存数据时
 
-| 场景 | 契约 | 后端 |
-| :--- | :--- | :--- |
-| 基础单表 + Offset / Cursor 分页 | \`libs/contract/src/domains/params/\` | \`apps/api/src/features/params/\` |
-| 软删除 + 依赖检查 + 缓存失效 | \`libs/contract/src/domains/roles/\` | \`apps/api/src/features/roles/\` |
-| 行级数据范围 + 薄事务审计 | \`libs/contract/src/domains/users/\` | \`apps/api/src/features/users/\` |
+按业务需要选择相近的实现。契约在 \`libs/contract/src/domains/\`，后端在 \`apps/api/src/features/\`。
 
-新增表时：
+| 参考切片 | 可以参考的做法 |
+| --- | --- |
+| \`params\` | 单表读写、页码分页和游标分页 |
+| \`roles\` | 软删除时检查关联用户，提交后清除权限缓存 |
+| \`users\` | 限制可见范围，在同一事务中写入业务数据和审计 |
 
-1. 在 \`libs/db/src/schema/\` 用 \`baseColumns\` 定义表并导出；
-2. 执行 \`pnpm --filter @verluma/db db:generate\` 生成迁移；
-3. 为 \`repo.ts\` 补充 Drizzle 查询；状态跃迁用条件原子 SQL；
-4. 建表并接入审计后：在契约 \`admin.ts\` 用 \`#core/audit\` 的 \`audited(...)\` 包裹会产生审计的写路由（不规则复数或跨表主资源显式传 \`resource\`，已发布路由改名时显式固定旧 \`action\`），再在 \`service.ts\` 调用 \`AuditService.record(...)\`，无需再手工登记 DB 层审计动作表；
-5. 运行 \`pnpm check\` 与 \`pnpm --filter @verluma/db db:check-ddl\`。
+1. 在 \`libs/db/src/schema/\` 用 \`baseColumns\` 定义并导出表，补齐字段注释。运行 \`pnpm gen\`，再用 \`pnpm --filter @verluma/db db:generate\` 生成迁移。检查迁移 SQL 并运行 \`pnpm --filter @verluma/db db:check-ddl\`。
+2. 新增 \`repo.ts\`，通过 \`DbService\` 执行 Drizzle 查询。状态变更时把记录 ID 和旧状态写进同一条 \`UPDATE ... WHERE ... RETURNING ...\`。若记录已被别人更新，服务应返回 \`409\`。
+3. 建表后，在契约 \`admin.ts\` 里用 \`#core/audit\` 的 \`audited(...)\` 声明需要审计的写操作。不规则复数或跨表操作需指定 \`resource\`，已发布接口改名时用 \`action\` 保留原动作名。服务用 \`yield* AuditService\` 取得 \`audit\`，在同一事务中写业务数据并调用 \`audit.record(...)\`，无需手动登记数据库审计动作。
+4. 补充服务测试。两个人同时启用同一条草稿时，检查只有一个人成功。让审计写入失败，检查业务数据也已回滚。最后运行 \`pnpm check\`。
 `,
 )
 
@@ -617,10 +628,14 @@ await runScript(
 
     console.log('')
     console.log('下一步：')
-    console.log(`  1. 按真实业务修改 ${name} 的 schema.ts / logic.ts 与 README 清单`)
+    console.log(
+      `  1. 查看 apps/api/src/features/${featureSubpath}/README.md，确认权限和路由已注册。`,
+    )
     console.log(
       `  2. pnpm test apps/api/src/features/${featureSubpath}/logic.property.test.ts && pnpm check:static`,
     )
-    console.log('  3. 需要持久化时按生成 README 从 params / roles / users 黄金切片扩展')
+    console.log(
+      '  3. 按业务修改 schema.ts、logic.ts 和测试。需要保存数据时，参考 params、roles 或 users。',
+    )
   }),
 )

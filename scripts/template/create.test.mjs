@@ -1,6 +1,6 @@
 import { execFileSync, execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -119,19 +119,19 @@ it('跨域文件须同时满足目录归属、额外交付规则和测试依赖'
   expect(select('departments', 'ai', 'exports', 'imports')).toEqual(candidates)
 })
 
-it('配额测试工具跟随使用它的套件，公告可见性和并发测试在精简版仍可运行', () => {
-  const ai = 'apps/api/src/testing/ai-quota-scripts.ts'
+it('数据库核心、公告和并发测试始终交付，导入导出和 AI 的专属测试随模块安装', () => {
+  const ai = ['apps/api/src/infra/ai-quota.test.ts', 'apps/api/src/testing/ai-quota-scripts.ts']
   const core = [
+    'libs/db/src/db.test.ts',
     'apps/api/src/features/notifications/notice-visibility.test.ts',
     'apps/api/src/features/notices/remove-concurrency.test.ts',
     'apps/api/src/testing/postgres-lock.ts',
   ]
-  expect(selectTemplateFiles([...core, ai], new Set())).toEqual(core)
-  expect(selectTemplateFiles([...core, ai], new Set(['ai']))).toEqual(core)
-  expect(selectTemplateFiles([...core, ai], new Set(['ai', 'departments', 'exports']))).toEqual([
-    ...core,
-    ai,
-  ])
+  const transfers = 'libs/db/src/transfer-jobs.test.ts'
+  const files = [...core, ...ai, transfers]
+  expect(selectTemplateFiles(files, new Set())).toEqual(core)
+  expect(selectTemplateFiles(files, new Set(['ai']))).toEqual([...core, ...ai])
+  expect(selectTemplateFiles(files, new Set(['imports', 'exports']))).toEqual([...core, transfers])
 })
 
 it('独立模块分别验收，跨域能力须在同一份派生工程验收', () => {
@@ -365,42 +365,70 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   for (const name of ['imports', 'exports']) {
     expect(existsSync(join(cwd, 'apps/api/src/features', name))).toBe(!slim)
   }
-  if (slim) {
-    const preview = execSync(
-      'pnpm slice template-probe --group acceptance --label 验收示例 --wire --dry-run',
-      { cwd, encoding: 'utf8' },
-    )
-    expect(preview).toContain('modules.gen.ts')
-    expect(preview).not.toContain('tasks.gen.ts')
-    expect(existsSync(join(cwd, 'apps/api/src/features/acceptance/template-probe'))).toBe(false)
-    execSync('pnpm slice template-probe --group acceptance --label 验收示例 --wire', {
+  if (!slim) {
+    return
+  }
+
+  // 用裁剪工程验证新增切片和改名，不再对未修改的完整工程重复加载注册表。
+  const preview = execSync(
+    'pnpm slice template-probe --group acceptance --label 验收示例 --wire --dry-run',
+    { cwd, encoding: 'utf8' },
+  )
+  expect(preview).toContain('modules.gen.ts')
+  expect(preview).not.toContain('tasks.gen.ts')
+  expect(existsSync(join(cwd, 'apps/api/src/features/acceptance/template-probe'))).toBe(false)
+  execSync('pnpm slice template-probe --group acceptance --label 验收示例 --wire', {
+    cwd,
+    stdio: 'inherit',
+  })
+  // 两个项目都依赖刚生成的契约，均不能沿用上一次静态检查的类型结果。
+  const { plan } = JSON.parse(
+    execSync('pnpm exec vp run --dry-run --json check:static:graph', { cwd, encoding: 'utf8' }),
+  )
+  for (const task of ['check:types', 'check:admin:types']) {
+    expect(plan[task].steps[0].cache.status).not.toBe('hit')
+  }
+  const index = JSON.parse(
+    execSync('pnpm context acceptance/template-probe --json', {
       cwd,
-      stdio: 'inherit',
-    })
-    const index = JSON.parse(
-      execSync('pnpm context acceptance/template-probe --json', {
-        cwd,
-        encoding: 'utf8',
+      encoding: 'utf8',
+    }),
+  )
+  expect(index).toMatchObject({
+    key: 'templateProbe',
+    backend: 'apps/api/src/features/acceptance/template-probe',
+    contract: 'libs/contract/src/domains/acceptance/template-probe',
+    permissions: ['template-probe:transition'],
+  })
+  for (const command of [
+    'pnpm gen:check',
+    'pnpm check:static',
+    'pnpm agent:check',
+    'pnpm --filter @verluma/authz authz:validate',
+  ]) {
+    execSync(command, { cwd, stdio: 'inherit' })
+  }
+  // 单测与开发服务器可同时运行。重复编译相同文案不能让 Vite 刷新页面。
+  const messageTimes = () =>
+    Promise.all(
+      ['messages.js', 'runtime.js'].map(async (file) => {
+        const path = join(cwd, 'apps/admin/src/paraglide', file)
+        return (await stat(path, { bigint: true })).mtimeNs
       }),
     )
-    expect(index).toMatchObject({
-      key: 'templateProbe',
-      backend: 'apps/api/src/features/acceptance/template-probe',
-      contract: 'libs/contract/src/domains/acceptance/template-probe',
-      permissions: ['template-probe:transition'],
-    })
-    for (const command of [
-      'pnpm gen:check',
-      'pnpm check:static',
-      'pnpm agent:check',
-      'pnpm --filter @verluma/authz authz:validate',
-      'pnpm exec vp test run template-probe',
-    ]) {
-      execSync(command, { cwd, stdio: 'inherit' })
-    }
-  }
-  const expectedModules = slim ? [...retained.modules, 'templateProbe'] : retained.modules
-  expect(inspect(cwd).modules.toSorted()).toEqual(expectedModules.toSorted())
+  const before = await messageTimes()
+  execSync('pnpm exec vp test run template-probe', { cwd, stdio: 'inherit' })
+  expect(await messageTimes()).toEqual(before)
+  const compareModules = (a, b) => a.localeCompare(b, 'en')
+  expect(inspect(cwd).modules.toSorted(compareModules)).toEqual(
+    [...retained.modules, 'templateProbe'].toSorted(compareModules),
+  )
+  execSync('pnpm rename my-app', { cwd, stdio: 'inherit' })
+  execSync('pnpm format:check', { cwd, stdio: 'inherit' })
+  execFileSync(process.execPath, ['libs/registry-plugin/src/cli.ts', '--check'], {
+    cwd,
+    stdio: 'inherit',
+  })
 })
 
 it('共享查询、提案账本及管理台入口只随至少一个消费者交付', () => {

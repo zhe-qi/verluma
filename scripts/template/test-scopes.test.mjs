@@ -34,6 +34,31 @@ it('混合改动合并用例，跨模块用例只出现一次', () => {
   expect(selectScopeTests(files, null)).toEqual(files)
 })
 
+it('共享查询和提案随实际消费者选测，受控导出还需覆盖导出服务', () => {
+  const proposals = 'apps/api/src/features/proposals/service.test.ts'
+  const health = 'apps/api/src/features/dict-health/ai.test.ts'
+  const external = 'apps/api/src/http/plugins/external.plugin.test.ts'
+  const exports = 'apps/api/src/features/exports/service.test.ts'
+  const discovered = [core, proposals, health, external, exports]
+  const affected = (...paths) => selectScopeTests(discovered, planTemplateMatrix(paths).testScopes)
+  for (const path of [
+    'apps/api/src/features/proposals/service.ts',
+    'apps/api/src/features/dict-health/agent.ts',
+    'apps/api/src/shared/agent-query.ts',
+  ]) {
+    expect(affected(path)).toEqual([proposals, health, external])
+  }
+  expect(affected('apps/api/src/shared/controlled-export.ts')).toEqual([
+    proposals,
+    health,
+    external,
+    exports,
+  ])
+  expect(affected('apps/api/src/features/ai/service.ts')).toEqual([proposals, health])
+  expect(affected('apps/api/src/features/external/service.ts')).toEqual([proposals, external])
+  expect(affected('apps/api/src/shared/scope-sql.ts')).toEqual([core])
+})
+
 it('追踪导出、数据库错误和缓存消费者均补跑跨域集成用例', () => {
   const cache = 'apps/api/src/features/cache-integration.test.ts'
   const traces = 'apps/api/src/http/plugins/ai.plugin.test.ts'
@@ -45,7 +70,8 @@ it('追踪导出、数据库错误和缓存消费者均补跑跨域集成用例'
     expect(affected('apps/api/src/infra/' + file + '.ts')).toContain(traces)
   }
   for (const domain of ['dicts', 'params', 'notifications', 'notices', 'dashboard']) {
-    expect(affected('apps/api/src/features/' + domain + '/service.ts')).toContain(cache)
+    const path = 'apps/api/src/features/' + domain + '/service.ts'
+    expect(planTemplateMatrix([path]).testScopes.extra).toContain(cache)
   }
 })
 

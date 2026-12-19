@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+
 import { expect, test } from '@playwright/test'
 
 import { installMockApi } from './fixtures/mock-api'
@@ -32,7 +34,14 @@ test('移动端从顶栏菜单打开搜索、消息、主题、账户和语言�
   const header = page.locator('[data-slot="admin-header"]')
   const more = header.getByRole('button', { name: '更多操作' })
   const github = header.getByRole('link', { name: 'GitHub', exact: true })
-  await expect(header.getByRole('button')).toHaveCount(2)
+  const showProposals =
+    process.env.VITE_AGENT_WRITES === 'true' &&
+    existsSync(new URL('../src/config/proposals.installed.ts', import.meta.url))
+  await expect(header.getByRole('button', { name: '切换侧边栏', exact: true })).toBeVisible()
+  await expect(header.getByRole('button', { name: '受控操作', exact: true })).toHaveCount(
+    showProposals ? 1 : 0,
+  )
+  await expect(header.getByRole('button')).toHaveCount(showProposals ? 3 : 2)
   await expect(github).toHaveAttribute('href', 'https://github.com/zhe-qi/verluma')
   const githubBox = await github.boundingBox()
   const moreBox = await more.boundingBox()

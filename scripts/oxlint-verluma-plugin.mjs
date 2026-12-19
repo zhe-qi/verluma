@@ -336,14 +336,16 @@ const plugin = {
             return undefined
           }
           let scope = context.sourceCode.getScope(identifier)
-          while (scope) {
+          for (;;) {
             const binding = scope.set.get(identifier.name)
             if (binding) {
               return binding.defs[0]
             }
+            if (!scope.upper) {
+              return undefined
+            }
             scope = scope.upper
           }
-          return undefined
         }
 
         const importedFrom = (identifier, name, source) => {
@@ -767,16 +769,14 @@ const plugin = {
             checkBody(node.body, false)
           },
           CallExpression(node) {
-            const {
-              callee,
-              arguments: [handler],
-            } = node
+            const { callee } = node
             if (
               callee.type !== 'MemberExpression' ||
               (callee.computed ? callee.property.value : callee.property.name) !== 'catch'
             ) {
               return
             }
+            const handler = node.arguments.at(0)
             if (
               handler?.type === 'ArrowFunctionExpression' ||
               handler?.type === 'FunctionExpression'

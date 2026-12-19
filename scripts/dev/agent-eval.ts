@@ -129,6 +129,11 @@ await runScript(
         json: { type: 'boolean' },
       },
     })
+    for (const [name, value] of Object.entries(values)) {
+      if (typeof value === 'string' && !value.trim()) {
+        throw new Error('--' + name + ' 不能为空')
+      }
+    }
     if (
       (values.artifact !== undefined || values.variant !== undefined) &&
       (!values.task || !values.artifact || !values.variant?.trim())

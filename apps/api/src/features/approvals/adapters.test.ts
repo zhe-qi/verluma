@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { and, eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
-import { afterAll, beforeAll, vi } from 'vitest'
+import { beforeAll, vi } from 'vitest'
 
 import {
   createExportJob,
@@ -24,6 +24,7 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
+import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
@@ -37,6 +38,7 @@ import {
   auditLogs,
   departments,
   exportJobs,
+  outboxEvents,
   users,
   roles,
   userDepartments,
@@ -54,12 +56,14 @@ import {
   inspectWaitingNode,
   publish,
   remind,
+  retry,
   saveDraft,
   setActive,
   start,
   vote,
   withdraw,
 } from './service.ts'
+import { createTasks } from './tasks.ts'
 
 const env = parseEnv({
   NODE_ENV: 'test',
@@ -209,10 +213,7 @@ describe('审批示例与站内信集成', () => {
         yield* db.use((d) => d.insert(userRoles).values({ userId: reviewer, roleId: reviewerRole }))
       }).pipe(Effect.provide(harness.dbLayer)),
     )
-  })
-
-  afterAll(async () => {
-    await harness.close()
+    return () => harness.close()
   })
 
   function testLayer() {
@@ -648,9 +649,9 @@ describe('审批示例与站内信集成', () => {
       .pipe(Effect.provide(testLayer())),
   )
 
-  it.effect('同一审批事件按批投递，重复通知复用已有关联', () =>
+  it.effect('同一审批事件按批投递，重放只给新增收件人写信和推送', () =>
     harness
-      .runInRollbackTx(() =>
+      .runInRollbackTx(({ flushAfterCommit }) =>
         Effect.gen(function* () {
           const db = yield* DbService
           const definitionId = yield* createDefinition('notice.publish')
@@ -668,6 +669,13 @@ describe('审批示例与站内信集成', () => {
               .values(people.map((id) => ({ id, name: '审批通知接收人', username: id }))),
           )
           const notifications = yield* ApprovalNotifications
+          const hub = yield* SseHubService
+          const pushed: string[] = []
+          for (const id of [reviewer, people[0]!]) {
+            const unsubscribe = hub.subscribe(id, () => pushed.push(id))
+            assert.isOk(unsubscribe)
+            yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
+          }
           const input = {
             eventId: assigned.id,
             kind: assigned.kind,
@@ -693,9 +701,49 @@ describe('审批示例与站内信集成', () => {
             ),
             people.length + 1,
           )
+          assert.isEmpty(pushed)
+          yield* flushAfterCommit
+          assert.sameMembers(pushed, [reviewer, people[0]!])
         }),
       )
       .pipe(Effect.scoped, Effect.provide(testLayer())),
+  )
+
+  it.effect('同一时刻的审批通知按 ID 续页，首条已读不影响后续未读页', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const definitionId = yield* createDefinition('notice.publish')
+          const draft = yield* asUser(
+            owner,
+            createNotice(CreateNoticeInputSchema.parse({ title: '催办分页', content: '正文' })),
+          )
+          const { id } = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
+          const { currentNodeId } = yield* asUser(owner, detail({ id }))
+          yield* asUser(owner, remind({ id, nodeId: currentNodeId! }))
+          const input = { limit: 1, unreadOnly: true }
+          using query = vi.spyOn(harness.pg, 'query')
+          const first = yield* asUser(reviewer, listNotifications(input))
+          assert.isOk(first.nextCursor)
+          yield* asUser(reviewer, readNotification({ id: first.items[0]!.id }))
+          const last = yield* asUser(
+            reviewer,
+            listNotifications({ ...input, cursor: first.nextCursor }),
+          )
+          assert.isNull(last.nextCursor)
+          assert.sameMembers(
+            [...first.items, ...last.items].map(({ kind }) => kind),
+            ['assigned', 'reminded'],
+          )
+          assert.strictEqual(first.items[0]!.createdAt, last.items[0]!.createdAt)
+          assert.isTrue(first.items[0]!.id > last.items[0]!.id)
+          assert.lengthOf(
+            query.mock.calls.filter(([sql]) => sql.includes('from "user_notifications"')),
+            2,
+          )
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
   )
 
   it.effect('后续节点指派人数不足时记录原因并驳回，旧的空搜索导出任务也须经审批', () =>
@@ -782,6 +830,75 @@ describe('审批示例与站内信集成', () => {
           )
           assert.strictEqual(failed?.status, 'failed')
           assert.isNull(failed?.resourceId)
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
+  it.effect('人工重试后，上一轮执行任务的末次补投不能耗尽本轮重试机会', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const definitionId = yield* createDefinition('notice.publish')
+          const draft = yield* asUser(
+            owner,
+            createNotice(CreateNoticeInputSchema.parse({ title: '队列恢复', content: '正文' })),
+          )
+          const instance = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
+          yield* approveStep(instance.id, 'first')
+
+          const [, , task] = createTasks()
+          const queued = db.use((d) =>
+            d
+              .select({ id: outboxEvents.id, input: outboxEvents.input })
+              .from(outboxEvents)
+              .where(
+                and(eq(outboxEvents.subjectId, instance.id), eq(outboxEvents.taskName, task.name)),
+              ),
+          )
+          const run = (row: { id: string; input: Record<string, unknown> }, attempt: number) =>
+            task.execute(
+              { ...row.input, outboxEventId: row.id },
+              {
+                taskName: task.name,
+                runId: row.id,
+                traceId: instance.id,
+                attempt,
+                signal: new AbortController().signal,
+              },
+            )
+          const adapters = yield* ApprovalBusinessAdapters
+          const outage = Effect.provideService(ApprovalBusinessAdapters, {
+            'notice.publish': {
+              ...adapters['notice.publish']!,
+              execute: () =>
+                appError('INTERNAL_SERVER_ERROR', undefined, { why: '模拟业务临时故障' }),
+            },
+          })
+          const [original] = yield* queued
+          const lastAttempt = run(original!, task.retries + 1).pipe(outage)
+          yield* lastAttempt
+          assert.strictEqual((yield* asUser(owner, detail(instance))).executionStatus, 'failed')
+          yield* asUser(owner, retry(instance))
+          const current = (yield* queued).find((row) => row.id !== original!.id)
+          assert.isOk(current)
+          yield* lastAttempt
+          const waiting = yield* asUser(owner, detail(instance))
+          assert.strictEqual(waiting.executionStatus, 'pending')
+          assert.lengthOf(
+            waiting.events.filter((event) => event.kind === 'executionFailed'),
+            1,
+          )
+          yield* run(current, 1)
+          yield* run(current, 1)
+          const done = yield* asUser(owner, detail(instance))
+          assert.strictEqual(done.executionStatus, 'succeeded')
+          assert.lengthOf(
+            done.events.filter((event) => event.kind === 'executionSucceeded'),
+            1,
+          )
+          assert.strictEqual((yield* asUser(owner, getNoticeById(draft.id))).status, 'published')
         }),
       )
       .pipe(Effect.provide(testLayer())),

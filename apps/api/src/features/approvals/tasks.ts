@@ -7,6 +7,8 @@ import { appError } from '#shared/errors'
 import { APPROVAL_CHANGED, runTask, signalTask, executeTask } from './ports.ts'
 import { executeResult, inspectWaitingNode } from './service.ts'
 
+const EXECUTION_RETRIES = 3
+
 export function createTasks() {
   return [
     defineEffectTask({
@@ -67,10 +69,10 @@ export function createTasks() {
     defineEffectTask({
       ...executeTask,
       outbox: true,
-      retries: 3,
+      retries: EXECUTION_RETRIES,
       description: '按审批实例幂等执行业务结果',
       run: Effect.fnUntraced(function* (input, ctx) {
-        yield* executeResult(input.instanceId, ctx.attempt >= 4)
+        yield* executeResult(input.instanceId, ctx.attempt > EXECUTION_RETRIES, input.priorFailures)
         return { completed: true }
       }),
     }),

@@ -1,43 +1,76 @@
 ---
 title: 内置 AI 助手
-description: 管理台 AI 抽屉、业务切片 ai.ts 能力声明、待审批写操作与 ai:eval 评估回归。
+description: 从查询字典到确认批量操作，了解助手能看到哪些数据、何时会写入，以及如何验证模型和工具。
 icon: Bot
 ---
 
-Verluma 的 AI 助手不是外挂聊天窗，而是**带权限、带审计、带审批闸门**的运维/业务协作者。它读的数据和你登录后能读的一样多，写操作必须你点头。
+如果你想先试一下助手，直接看[页面操作示例](#能力全景)。如果没看到入口，先运行 `pnpm context` 确认安装了 `ai`，再检查账号是否有 `ai:use`。助手沿用你的业务权限，发起写操作还需要 `ai:mutate`。
 
-默认 `AI_PROVIDER=stub`，不接任何真实模型，只用于本地跑通链路和确定性测试。接真实模型时配置 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`（或多模型清单 `AI_MODELS_JSON` 与默认模型 `AI_DEFAULT_MODEL`），容量与上下文上限见 `apps/api/src/infra/ai-env.ts`。
+## 配置模型
+
+开发和测试默认用 `AI_PROVIDER=stub` 跑固定用例，适合检查卡片、按钮和错误处理。要验证自然语言请求能否选对工具，请配置真实模型。API 和 Worker 使用相同的模块与模型配置。
+
+| 使用方式 | 配置 |
+| --- | --- |
+| 单模型 | 指定 `AI_PROVIDER=openai-compatible`、`AI_BASE_URL`、`AI_API_KEY` 和 `AI_MODEL`。按实际模型填写 `AI_MODEL_CONTEXT_TOKENS` 与 `AI_MODEL_MAX_OUTPUT_TOKENS`，输出上限必须小于窗口 |
+| 多模型 | `AI_MODELS_JSON` 以非空数组替代单模型配置。每项提供唯一的 `id`、`label`、`provider`、`providerName`、`baseUrl`、`apiKey`、`model`、`contextWindowTokens` 和 `maxOutputTokens`。`AI_DEFAULT_MODEL` 填已注册的 ID，缺省使用第一项 |
+| 工具与预算 | 不支持工具的注册项设 `supportsTools: false`。默认每轮最多 5 步，流式超时 120 秒。`AI_DAILY_TOKEN_BUDGET` 默认 500,000，`AI_REDACT_FIELDS` 用逗号分隔需脱敏的字段名 |
+
+如果改了 `AI_MODEL` 却没有生效，先看 `AI_MODELS_JSON` 是否仍有内容。非空清单会替代单模型设置。生产环境逐个检查最终注册的模型，只要清单里还留着一项 `stub`，即使没有选它作默认模型，服务也会拒绝启动。
+
+当前真实模型统一通过 OpenAI 兼容的聊天接口访问。即使把 `provider` 标为 `openai` 或 `anthropic`，所填端点也必须兼容该接口。单模型模式下，官方 DeepSeek 端点的 `deepseek-flash` 和 `deepseek-v4-pro` 有预设容量。其他端点和多模型清单应显式提供容量。校验规则见 `apps/api/src/infra/ai-env.ts`，实际适配器见 `ai.layer.ts`。
 
 ## 能力全景
 
-面向使用者，管理台右上角的 AI 抽屉（`apps/admin/src/features/ai/assistant-drawer.tsx`）提供四类能力：
+打开管理台右上角的 AI 助手，先试一次不会改变数据的操作。比如在字典页请助手查询 `order_status`。有查询权限时，它可以打开已有字典的详情。若字典不存在，且你有写权限，可以让它预填新增表单，最后由你决定是否保存。
 
-<Cards>
-<Card title="对话流" description="多轮会话、流式输出、模型切换与历史会话管理，端点 POST /api/ai/chat" />
-<Card title="页面上下文" description="根据当前路由理解指代，按需读取有权访问页面的筛选条件或选中项" />
-<Card title="只读查询工具" description="按业务权限与数据范围查询，结果按投影裁剪后才送出" />
-<Card title="待审批写操作" description="生成不可变提案卡片，你确认后才真正落库，15 分钟未处理即过期" />
-</Cards>
+一次对话通过 `POST /api/ai/chat` 流式返回。你可以继续追问、切换模型或查看历史。要判断一句「帮我处理一下」究竟会做什么，先看管理台显示的结果。
 
-再往下是两层治理：**不可变授权快照**与**审计回放**。
+| 助手返回了什么 | 接下来会发生什么 |
+| --- | --- |
+| 一段查询结果 | 只读取当前账号有权访问的记录，返回给模型前会筛掉无关字段 |
+| 已筛选的列表、勾选项或预填表单 | 页面发生变化，业务记录还没有改动 |
+| 一张待确认卡片 | 先核对对象和变更内容。提交时服务端会再次检查权限、范围和数据是否变化 |
 
-- 每次工具执行把当时的 `requiredPermission`、`scopeSnapshot`（数据可见范围）、`snapshotJson`（脱敏卡片与模型投影）冻结进 `ai_tool_executions`。历史回放读取快照，并按查看者当前的业务权限、数据范围和脱敏规则重新判断可展示的内容。
-- 写操作额外冻结 `proposalJson`：目标摘要、改动预览、更新前置条件。审批时若目标已变化，执行会被拒绝并提示重新发起。
-- 管理台「AI 审计」页（`/audit/ai`，权限点 `ai:audit:read`）可查看会话、消息与工具执行单，并通过 `ai_tool_execution_audit_logs` 关联到精确的业务审计日志 ID。
+**断网后要不要再发一次？** 如果发出问题后还没收到响应，助手会把原问题放回空输入框，方便你修改后再发。已经在写下一条时，会保留新草稿。若回复到一半才中断，先打开历史会话查看进度。刚确认过写操作时，还要核对提案或业务记录，避免重复提交。
 
-业务写入永远发生在审批之后，且复用原切片的写 Service 与同事务业务审计——审计里看到的是「某人通过 AI 助手改了用户状态」，而不是一条脱离业务上下文的影子写入。
+### 页面操作与业务技能
+
+- 在字典页输入「核对订单状态（order_status），不存在就预填」。`inspectDictionary` 会按完整编码查询。
+- 安装部门模块后，在用户管理页要求「筛选并全选研发部停用的账号」。`selectDisabledUsers` 要求用户读写权限和唯一可见的部门，最多勾选 100 人。浏览器回执绑定标签页和视图版本，服务端再次核对可见账号集合。勾选不改变账号状态。
+- `readBusinessSkill` 按需读取业务切片中 `skills/<名称>/SKILL.md` 的指引。技能要求的只读工具必须已注册、权限固定且当前用户可用。技能不能授予权限，结论仍需查询实时数据。
+
+### 普通写卡片与受控操作
+
+例如要求助手创建公告草稿时，普通写工具会把目标摘要、预览和执行前提保存到 `ai_tool_executions`。卡片 15 分钟后过期。确认时复核当前权限、来源和目标状态，按执行 ID 幂等写入并关联业务审计。
+
+`AGENT_WRITES` 未设置或为 `off` 时，单个用户状态、字典项和创建导出任务沿用原写工具。设为 `enabled` 后，这三项原工具停止提供，助手按当前权限和已安装模块开放 `proposeChange` 的以下操作。
+
+| 受控操作 | 条件和结果 |
+| --- | --- |
+| 新增字典项 | 已有字典类型下新增普通项，发起人 15 分钟内确认 |
+| 导出字典 CSV | 需导出模块。按明确状态和关键词筛选，预览 1 至 100 行，发起人 15 分钟内确认。生成时再次核对数据摘要 |
+| 批量停用账号 | 需审批模块。明确提供 2 至 100 个不同账号 ID，发起人提交后由另一名合资格的指定人员复核，提案有效期 60 分钟 |
+
+以批量停用为例，发起人提交名单后仍需等另一人复核。即使管理台提示「已提交」，也要看提案的执行结果，才能确认账号状态是否已改变。
+
+管理台构建时可设置 `VITE_AGENT_WRITES=true`，让「受控操作」入口常驻。按钮可见性不改变服务端开关和权限。受控提案记录与[流程设计器的业务审批](/docs/files-and-async#业务审批与通知)分开，启用其中一项不会自动启用另一项。
+
+### 历史与审计
+
+「AI 审计」页（`/audit/ai`，权限 `ai:audit:read`）展示会话、消息和工具执行记录。普通工具的业务审计关联见 `ai_tool_execution_audit_logs`。可回放的工具读取当时保存的脱敏快照，展示前再检查当前业务权限、数据范围和脱敏规则。仅限当轮的查询结果不会作为普通历史正文回放，例如菜单访问诊断。受控操作请另查提案状态、业务审计和导出任务结果。
 
 ## 输入预测
 
-回答正常结束后，空输入框会显示至多一条灰色建议。按 `Tab` 或点按采纳按钮填入草稿，编辑后按 `Enter` 发送。按 `Esc` 或直接输入即可忽略。输入框底部的「输入预测」开关会在当前浏览器记住偏好。打开历史会话不会触发预测。
+回答正常结束后，空输入框会显示至多一条灰色建议。按 `Tab` 或点按采纳按钮填入草稿，编辑后按 `Enter` 发送。按 `Esc` 或直接输入即可忽略。输入框底部的「输入预测」开关会在当前浏览器记住偏好。打开历史会话、清空草稿和重开抽屉不会再次请求预测。账号、会话或页面切换后，原建议会被丢弃。
 
-服务端默认选用已注册的 DeepSeek 官方 `deepseek-flash`。多模型部署可用 `AI_PREDICTION_MODEL` 指定注册表中的模型 ID，显式设为空字符串可关闭。只对外发策略与预测模型一致的会话开放。不同模型默认策略独立，仅在确认允许共享上下文后才为它们配置相同的 `egressPolicyId`。
+如果始终没有建议，先查看输入框开关，再查模型设置。未指定预测模型时，服务端只自动选择已注册的 DeepSeek 官方 `deepseek-flash`。多模型部署可用 `AI_PREDICTION_MODEL` 指定注册表中的模型 ID，显式设为空字符串可关闭。只对外发策略与预测模型一致的会话开放。不同模型默认策略独立，仅在确认允许共享上下文后才为它们配置相同的 `egressPolicyId`。
 
-每次预测最多增加一次模型调用，与聊天共享每日 token 预算，独立限流。仅发送最近三轮可回放的问答正文片段、可见页面标题和允许的只读能力名称，不传工具结果、推理过程或草稿。预测不调用工具，不写入聊天记录。结果按用户、权限范围、会话、消息和上下文短暂缓存，最多两分钟。超时两秒或没有合适的建议时保留普通占位文案。
+每次预测最多增加一次模型调用，与聊天共享每日 token 预算，独立限流。仅发送最近三轮可回放的问答正文片段、可见页面标题和允许的只读能力名称，不传工具结果、推理过程或草稿。预测不调用工具，不写入聊天记录。结果按用户、权限范围、会话、消息和上下文短暂缓存，最多两分钟。最多等待两秒，超时或没有合适的建议时保留普通占位文案。取消和超时仍会结算配额，缺少实际用量时按预留量结算。
 
 ## 在业务切片声明能力
 
-能力归属业务切片，不集中在 `features/ai` 里。参照 `apps/api/src/features/users/ai.ts`、`params/ai.ts`、`notices/ai.ts`，在切片内导出：
+要给已有业务增加工具，先看对应目录里的 `ai.ts`。用户查询可参考 `apps/api/src/features/users/ai.ts`，系统参数和公告分别参考 `params/ai.ts`、`notices/ai.ts`。在自己的业务目录中导出以下函数。
 
 ```ts
 export function createAiCapabilities(): AiCapabilityContribution {
@@ -49,7 +82,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
 }
 ```
 
-跑 `pnpm gen` 重新生成 `apps/api/src/composition/ai-capabilities.gen.ts`，注册表由组合层注入；`pnpm gen:check` 拦住「加了文件忘了生成」。
+运行 `pnpm gen` 更新后端 `apps/api/src/composition/ai-capabilities.gen.ts` 与管理台 `apps/admin/src/features/ai/navigation.gen.ts`，再用 `pnpm gen:check` 检查漂移。需要同时向内置助手和外部助手开放的查询，可参考 `features/dict-health/agent.ts` 的 `defineAgentQuery`，显式声明 `external: true`。
 
 ### 查询工具与写工具的区别
 
@@ -59,19 +92,18 @@ export function createAiCapabilities(): AiCapabilityContribution {
 defineReadTool({
   name: 'getUserDetail',
   description: '按 ID 查询单个用户及已分配角色。仅在需要列表未提供的详情时使用。',
-  shape: { id: UuidSchema.describe('记录 ID') },
+  shape: { id: aiRecordIdSchema },
   required: 'user:read',
   modelFields: ['id', 'name', 'username', 'status'],
   execute: (input) => getUserById(input.id),
 })
 ```
 
-要点：
+上例中，`user:read` 决定能否查询用户详情。只有 `ai:use` 的账号能聊天，却看不到这个工具。缺少业务权限时，`inputSchema` 返回 `null`。
 
-- `required` 是业务读权限，不是 `ai:use`。**没有 `user:read` 的用户，这个工具在模型眼里根本不存在**——`inputSchema` 会直接返回 `null` 不暴露。
-- 输入选项对应不同权限时（例如「查本部门」vs「查全公司」），要在 `inputSchema` 里按 `allowed` 裁剪模型可见选项，并在 `execute` 里再次校验，不能只做展示层裁剪。
-- `modelFields` 决定模型能看到哪些字段；未列出的字段不会出站。疑似敏感字段（手机号、身份证、真实姓名）按根 `AGENTS.md` 的人工闸门先停下来问人，**不要自作主张加脱敏或加密**。
-- 查询必须走现有 Service 的分页与筛选，别在工具里另写一套 SQL 或全表扫描。
+- 如果「查本部门」和「查全公司」需要不同权限，在 `inputSchema` 里根据 `allowed` 只提供可用选项，在 `execute` 里再次校验。
+- `modelFields` 决定模型能看到哪些字段。未列出的字段不会发给模型。涉及手机号、身份证或真实姓名时，按根目录 `AGENTS.md` 的要求，先和需求方确认加密或脱敏方式。
+- 查询必须走现有 Service 的分页与筛选，避免在工具里重写 SQL 或扫描整张表。
 
 </Tab>
 <Tab value="写工具 defineWriteTool">
@@ -85,44 +117,56 @@ defineWriteTool({
     .strictObject({ ...UserIdInputSchema.shape, status: RecordStatusSchema })
     .refine((input) => UpdateUserInputSchema.safeParse(input).success),
   proposalSpec,
+  lockApprovalUsers: lockUserStatusForAiApproval,
   buildProposal,
   execute: (input) => updateUser(input),
 })
 ```
 
-要点：
+让助手停用单个用户，需要两次检查。生成预览时用 `readPermission` 确认操作者能查看目标账号，执行时用 `permission` 确认操作者能修改它。
 
-- `permission` 是执行所需的业务写权限，`readPermission` 是生成预览所需的读权限。两者都要判，缺一个就能构造「看得到但改不了」或「改得了但看不到」的裂缝。
 - `buildProposal` 的完整实现见 `apps/api/src/features/users/ai.ts`。它按 `options.lock` 读取目标并生成预览。实际写入由 `decideAiTool`（`apps/api/src/features/ai/service.ts`）在审批后执行，审批时复核当前权限、来源和提案前置条件，并按执行 ID 做幂等处理。
 - 创建公告草稿使用 `createFieldProjection` 分别声明审批卡和模型回放的字段。审批卡可按当前脱敏规则显示正文与受众 ID。后续模型回放的工具参数仅包含标题、公告类型、受众类型和置顶标记，并继续受脱敏规则约束。
-- 提案过期时间 15 分钟；重复批准只写一次。
-- 需要在审计页展示目标时，用 `filterVisibleAuditTargetIds` 按当前数据范围批量检查可见性，别把不可见目标的 ID 泄露出去。
+- 这类卡片的有效期为 15 分钟，重复批准只写一次。
+- 需要在审计页展示目标时，用 `filterVisibleAuditTargetIds` 按当前数据范围批量检查可见性，只展示当前可见的目标 ID。
 
 </Tab>
 </Tabs>
 
-### 页面上下文接线
+### 让助手读取当前页面的选择
 
 发送消息时，管理台向服务端提交当前路由，使用支持工具的模型时同时提交 `browserPageRead` 标记。筛选条件和选中项保存在浏览器中，由助手在需要时调用 `readPageContext` 读取。服务端先校验页面权限，再向浏览器请求对应字段。
 
-- `apps/admin/src/features/ai/navigation.ts`：路径与权限映射，与服务端 `pages` 声明保持一致。
-- `useAiListSearch`：登记当前列表的筛选快照，供工具按需读取。
-- `useAiPageSelection`：登记当前选中行的 ID（最多 20 个），随路由变化更新快照。
-- `apps/admin/src/features/ai/commands.ts`：快捷提示词。
+- `apps/admin/src/features/ai/navigation.ts` 使用生成的路径和权限映射，并核对实际安装的页面。`search` 声明可导航的筛选，`observedFilters` 声明额外可读取的筛选。
+- `useAiListSearch` 登记当前列表的筛选快照，供工具按需读取。
+- `useAiPageSelection` 登记选中项。读取时最多回传 20 个 ID 和总数。页面须声明 `selectionPermission`，有行级范围时用 `filterVisibleSelectionIds` 复核。
+- 在 `apps/admin/src/features/ai/commands.ts` 维护快捷提示词。
 
-快照只是**指代**，真实业务记录仍然走服务端权限与数据范围读取。前端把 ID 传过去不等于有权限读——这一条永远成立。
+例如，用户跨页勾选了 80 人，助手读到的是「选中 80 人」和最多 20 个 ID。不能把这 20 个 ID 当成完整名单。用户改动选中项后，即使前 20 个 ID 没变，旧问题也不能借用新选择。浏览器提供的 ID 仅用于定位，服务端还要按当前权限和数据范围重新查询。
 
-<Callout type="warn" title="权限与数据范围不能绕过">
-AI 工具是入口，不是特权通道。它调用的 Service、走的 `resolveDataScope()`、产生的审计日志，与人工操作完全同一条路径。任何「AI 场景下先放宽一下」的念头都在给自己挖坑：模型会被提示词注入，而权限判定不会。
-</Callout>
+## 外部助手与管理端 MCP
+
+`external` 可独立安装，默认关闭。启用条件见[生产部署](/docs/deployment#按模块配置)。外部助手通过 `POST /api/admin/mcp` 提交 Keycloak Bearer 令牌。服务端按委托范围与本地业务权限的交集开放字典查询、健康检查和业务技能。公开契约的 `/api/mcp` 是另一入口。
+
+- `dict:read` 是基础委托范围。`skills:read` 允许读取满足依赖的业务技能。
+- 具备本地字典写权限及 `dict:draft` 委托时可生成草稿链接。页面、详情和草稿交接链接有效期 5 分钟，打开时复核账号、部门和委托状态。预填后由原用户自行保存。
+- `dict:propose` 配合本地字典写权限和 `AGENT_WRITES=enabled` 可提出新增字典项。只返回状态和管理台确认入口，外部宿主不能代替用户决定。
 
 ## 评估与追踪
 
 ### 确定性回归
 
-`apps/api/src/features/ai/eval.test.ts` 随 `pnpm test` 运行，用 stub 模型验证工具注册、权限裁剪、提案结构这类**不依赖模型随机性**的行为。改工具描述或权限映射后，这是第一道也是最该守住的门。
+改过工具描述或权限映射，可以先用固定响应确认工具注册、权限筛选和提案结构。完整模板的 `pnpm test` 会运行这组用例，也可以单独运行。
+
+```bash
+pnpm test apps/api/src/features/ai/eval.test.ts
+```
+
+这份测试还用到部门和导出模块。精简工程若找不到它，运行 `pnpm context ai --json` 查看实际保留的用例。
 
 ### 真模型评估
+
+先用 `--dry-run` 查看要跑的用例。下面后三条命令会调用真实模型，可能产生费用。执行前先启动配好模型的 API，按已装模块和测试账号权限选择用例，启用 `--judge` 还会请求裁判模型。
 
 ```bash
 # 预览用例与评分维度，不请求模型
@@ -138,13 +182,13 @@ pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --baseline .ai-eval/baseline.json
 pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --judge --json
 ```
 
-用例在 `scripts/ai-eval-cases.json`，需要启动已配置真实模型的 API。常用参数：`--cookie` / `--token`（也可用 `AI_EVAL_COOKIE` / `AI_EVAL_TOKEN`）、`--base-url`（`AI_EVAL_BASE_URL`，默认 `http://127.0.0.1:3000`）、`--cases`、`--judge-model` / `--judge-base-url` / `--judge-api-key`。
+默认用例在 `scripts/ai-eval-cases.json`，可用 `--cases` 换成自己的文件。API 默认地址是 `http://127.0.0.1:3000`，端口不同时用 `--base-url` 或 `AI_EVAL_BASE_URL` 覆盖。当前 `/api/ai/chat` 需要已登录测试账号的 Cookie，请用 `AI_EVAL_COOKIE` 或 `--cookie`。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。如果请求来源校验失败，核对 `AI_EVAL_ORIGIN` 是否是服务端信任的来源。裁判模型另有 `--judge-model`、`--judge-base-url`、`--judge-api-key`。
 
-建议在**改 prompt、改工具描述、改 `AI_REDACT_FIELDS`** 之后都跑一次 `--baseline` 对比。这类改动最容易在不报错的前提下悄悄拉低工具选择准确率。真模型评估默认不进 CI。
+调整提示词、工具描述或 `AI_REDACT_FIELDS` 后，用同一组用例加 `--baseline` 对比。即使接口都返回成功，模型也可能开始选错工具。真实模型评估默认不在 CI 中执行。
 
 ### 三层 OTel Span
 
-`apps/api/src/infra/ai-telemetry.ts` 用 tracer `verluma-ai` 生成三层链路：
+`apps/api/src/infra/ai-telemetry.ts` 使用 `verluma-ai` 记录一次对话中的生成步骤和工具调用。
 
 ```text
 ai.generate        # 一次完整生成（含多步）
@@ -154,4 +198,4 @@ ai.generate        # 一次完整生成（含多步）
 
 导出端点由 `OTEL_EXPORTER_OTLP_ENDPOINT`（拼 `/v1/traces` 与 `/v1/logs`）与 `OTEL_SERVICE_NAME` 决定，本地 Docker 已预配 Aspire Dashboard。当前未读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头的环境要走 Collector 或自行扩展 exporter。
 
-排障时把 Span 上的 `traceId` 拿去 `pnpm logs --trace <traceId> --verbose`，能同时看到宽事件里的 SQL 次数、AI 配额消耗与工具执行结果。想快速核对一次工具调用的完整证据链，直接查 `ai_tool_executions` 的 `traceId` 与 `snapshotJson`。
+排障时把 Span 上的 `traceId` 拿去 `pnpm logs --trace <traceId> --verbose`，能同时看到宽事件里的 SQL 次数、AI 配额消耗与工具执行结果。要核对某次工具调用当时保存了什么，再查 `ai_tool_executions` 对应记录的 `traceId` 与 `snapshotJson`。

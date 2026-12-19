@@ -1,14 +1,14 @@
 import { pgTable, text, uuid } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 import * as fc from 'fast-check'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { describe, expect, it as baseTest } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
 import { hasDepartmentScope } from '#testing/module-availability'
-import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { assertTenantIsolation } from '#testing/tenant-isolation'
 import { type DataScopeType } from '@verluma/contract/enums'
-import { tenantColumns } from '@verluma/db/columns'
+import { TENANT_SETTING_KEY, tenantColumns } from '@verluma/db/columns'
 
 import { resolveBaseScope, resolveDataScope } from './scope-plan.ts'
 import { toScopeSql } from './scope-sql.ts'
@@ -59,10 +59,10 @@ const actorArb = fc.record({
 })
 
 describe('租户 RLS 与行级数据范围', () => {
-  let harness: PgliteTestHarness
-
-  beforeAll(async () => {
-    harness = await createPgliteTestHarness()
+  const it = baseTest.extend('harness', async ({ signal }, { onCleanup }) => {
+    const harness = await createPgliteTestHarness()
+    onCleanup(() => harness.close())
+    signal.throwIfAborted()
     // 沿用正式迁移中的验证表与策略，只在隔离的测试库增加范围列。
     await harness.pg.exec(
       'ALTER TABLE rls_opt_in_records ADD COLUMN owner_id uuid, ADD COLUMN department_id uuid',
@@ -80,18 +80,18 @@ describe('租户 RLS 与行级数据范围', () => {
         }
       }).pipe(Effect.provide(harness.dbLayer)),
     )
-  }, 30_000)
+    return harness
+  })
 
-  afterAll(() => harness?.close())
-
-  it.each(
+  it.for(
     [
       { name: '有部门', hasDepartments: true },
       { name: '无部门', hasDepartments: false },
     ].filter(({ hasDepartments }) => !hasDepartments || hasDepartmentScope),
   )(
     '$name · 只返回当前租户与数据范围的交集',
-    async ({ hasDepartments }) => {
+    { timeout: 30_000 },
+    async ({ hasDepartments }, { harness }) => {
       await fc.assert(
         fc.property(actorArb, (actor) =>
           Effect.runPromise(
@@ -171,7 +171,12 @@ describe('租户 RLS 与行级数据范围', () => {
           ],
         },
       )
+      // 下一次查询可能复用同一个连接，最后一次 withTenant 也必须恢复会话状态。
+      const session = await harness.pg.query(
+        "SELECT NULLIF(current_setting($1, true), '') AS tenant",
+        [TENANT_SETTING_KEY],
+      )
+      expect(session.rows).toEqual([{ tenant: null }])
     },
-    30_000,
   )
 })

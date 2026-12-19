@@ -27,6 +27,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       return Buffer.from(
         content
           .toString('utf8')
+          .replaceAll('\r\n', '\n')
           .replace(/^# module:([a-z-]+)\n([\s\S]*?)^# endmodule\n?/gm, (_match, id, body) =>
             selected.has(id) ? body : '',
           )
@@ -75,6 +76,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       return Buffer.from(
         content
           .toString('utf8')
+          .replaceAll('\r\n', '\n')
           .replace(/<!-- template:start -->[\s\S]*?<!-- template:end -->\n\n?/g, '')
           .replace(
             /<!-- module:([a-z-]+) -->\n([\s\S]*?)<!-- endmodule -->\n?/g,

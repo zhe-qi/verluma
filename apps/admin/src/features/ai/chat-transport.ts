@@ -37,6 +37,9 @@ export class AiChatError extends Error {
   }
 }
 
+// SDK 通过 TypeError 和原始消息区分断网。只标记收到响应头之前的失败。
+export class AiChatConnectionError extends TypeError {}
+
 export function createAiChatTransport(onSessionHeader: (id: string) => void) {
   return new DefaultChatTransport<AiUiMessage>({
     api: buildApiUrl('/api/ai/chat'),
@@ -70,7 +73,12 @@ export function createAiChatTransport(onSessionHeader: (id: string) => void) {
       }
     },
     fetch: async (url, init) => {
-      const response = await fetch(url, init)
+      const response = await fetch(url, init).catch((cause: unknown) => {
+        if (init?.signal?.aborted || !(cause instanceof TypeError)) {
+          throw cause
+        }
+        throw new AiChatConnectionError(cause.message, { cause })
+      })
       if (!response.ok) {
         const envelope = errorSchema.safeParse(await response.json().catch(() => null))
         throw new AiChatError(

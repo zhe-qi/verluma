@@ -15,10 +15,22 @@ it('普通角色在只读事务中执行九条 Splinter 规则，区分正常对
       CREATE TABLE parent (id integer PRIMARY KEY);
       CREATE TABLE healthy (id integer PRIMARY KEY, parent_id integer REFERENCES parent);
       CREATE INDEX healthy_fk ON healthy(parent_id, id);
+      CREATE TABLE pair (a int, b int, PRIMARY KEY(a, b));
+      CREATE TABLE reversed (id int PRIMARY KEY, a int, b int, FOREIGN KEY(a,b) REFERENCES pair);
+      CREATE INDEX reversed_fk ON reversed(b, a, id);
+      CREATE TABLE included (id int PRIMARY KEY, a int, b int, FOREIGN KEY(a,b) REFERENCES pair);
+      CREATE INDEX included_fk ON included(a) INCLUDE (b);
+      CREATE TABLE partial_fk (id int PRIMARY KEY, parent_id int REFERENCES parent);
+      CREATE INDEX active_only ON partial_fk(parent_id) WHERE id > 100;
+      CREATE TABLE nullable_fk (id int PRIMARY KEY, "owner id" int REFERENCES parent);
+      CREATE INDEX non_null_owner ON nullable_fk("owner id") WHERE "owner id" IS NOT NULL;
+      CREATE TABLE distinct_columns (id int PRIMARY KEY, col_a int, col_b int);
+      CREATE INDEX col_a ON distinct_columns(col_a);
+      CREATE INDEX col_b ON distinct_columns(col_b);
       CREATE TABLE child (parent_id integer REFERENCES parent, item regconfig, value integer)
         WITH (autovacuum_enabled=false);
-      CREATE INDEX first_idx ON child(value);
-      CREATE INDEX second_idx ON child(value);
+      CREATE INDEX value ON child(value);
+      CREATE INDEX "second ON index" ON child(value);
       CREATE POLICY offline ON child USING (true);
       CREATE TABLE restricted (id integer PRIMARY KEY);
       ALTER TABLE restricted ENABLE ROW LEVEL SECURITY;
@@ -34,6 +46,8 @@ it('普通角色在只读事务中执行九条 Splinter 规则，区分正常对
     const { rows } = await pg.query(sql)
     expect(rows.map((row) => [row.id, row.metadata.name])).toEqual([
       ['0001', 'child'],
+      ['0001', 'included'],
+      ['0001', 'partial_fk'],
       ['0004', 'child'],
       ['0006', 'overlapping'],
       ['0007', 'child'],

@@ -6,213 +6,17 @@ import { it } from '@effect/vitest'
 import { Clock, Effect, Layer } from 'effect'
 import { expect } from 'vitest'
 
+import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
 import { redisLayerStub } from '#testing/stubs/index'
 
-import { AI_QUOTA_SCRIPTS, acquireAiStream, createInMemoryAiQuotaContext } from './ai-quota.ts'
-import { RedisService, type RedisServiceShape } from './redis.layer.ts'
+import { acquireAiStream, createInMemoryAiQuotaContext } from './ai-quota.ts'
+import { RedisService } from './redis.layer.ts'
 
 const quotaKeyOf = (actor: string, now: number) =>
   `ai:quota:${actor}:${Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)}`
 
-/** 测试用内存 Redis Lua 模拟器：仅在测试内仿真配额 Lua 原子脚本，生产代码严格要求真实 Redis rawClient。 */
-const createQuotaTestRedisLayer = (options?: { readonly failEvalOnSettle?: boolean }) =>
-  Layer.effect(
-    RedisService,
-    Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-      const strings = new Map<string, string>()
-      const hashes = new Map<string, Map<string, string>>()
-      const sets = new Map<string, Set<string>>()
-      const zsets = new Map<string, Map<string, number>>()
-
-      const validateUsed = (quotaKey: string) => {
-        const raw = strings.get(quotaKey)
-        if (raw === undefined) {
-          return 0
-        }
-        if (!/^\d+$/.test(raw)) {
-          return -1
-        }
-        const used = Number(raw)
-        return Number.isSafeInteger(used) && used >= 0 ? used : -1
-      }
-
-      const pruneAndSumInflight = (inflightKey: string, now: number) => {
-        const map = hashes.get(inflightKey)
-        if (!map) {
-          return 0
-        }
-        let sum = 0
-        for (const [field, val] of map.entries()) {
-          const match = /^(\d+):(\d+)$/.exec(val)
-          if (!match || Number(match[2]) <= now) {
-            map.delete(field)
-          } else {
-            sum += Number(match[1])
-          }
-        }
-        return sum
-      }
-
-      const fakeClient = {
-        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
-          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
-            const [
-              activeKey,
-              rateKey,
-              quotaKey,
-              inflightKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              rawRequestId,
-              rawPrecheck,
-            ] = args as [string, string, string, string, number, number, number, string, number]
-            const now = Number(rawNow)
-            const ttl = Number(rawTtl)
-            const budget = Number(rawBudget)
-            const requestId = String(rawRequestId)
-            const precheck = Number(rawPrecheck) || 0
-            const used = validateUsed(quotaKey)
-            if (used < 0) {
-              return -1
-            }
-            if (budget > 0) {
-              const inflight = pruneAndSumInflight(inflightKey, now)
-              if (used + inflight + precheck > budget) {
-                return 86_400
-              }
-            }
-            const active = zsets.get(activeKey) ?? new Map<string, number>()
-            for (const [id, score] of active.entries()) {
-              if (score <= now) {
-                active.delete(id)
-              }
-            }
-            if (active.size >= 2) {
-              return Math.max(1, Math.ceil((Math.min(...active.values()) - now) / 1_000))
-            }
-            const rate = zsets.get(rateKey) ?? new Map<string, number>()
-            for (const [id, score] of rate.entries()) {
-              if (score <= now - 60_000) {
-                rate.delete(id)
-              }
-            }
-            if (rate.size >= 20) {
-              return Math.max(1, Math.ceil((Math.min(...rate.values()) + 60_000 - now) / 1_000))
-            }
-            active.set(requestId, now + ttl)
-            zsets.set(activeKey, active)
-            rate.set(requestId, now)
-            zsets.set(rateKey, rate)
-            if (budget > 0 && precheck > 0) {
-              const map = hashes.get(inflightKey) ?? new Map<string, string>()
-              map.set(`${requestId}:precheck`, `${precheck}:${now + ttl}`)
-              hashes.set(inflightKey, map)
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
-            const [
-              quotaKey,
-              inflightKey,
-              settledKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              rawRequestId,
-              rawStepId,
-              rawReserve,
-            ] = args as [string, string, string, number, number, number, string, string, number]
-            const now = Number(rawNow)
-            const ttl = Number(rawTtl)
-            const budget = Number(rawBudget)
-            const requestId = String(rawRequestId)
-            const stepId = String(rawStepId)
-            const stepReserve = Number(rawReserve) || 0
-            const used = validateUsed(quotaKey)
-            if (used < 0) {
-              return -1
-            }
-            if (sets.get(settledKey)?.has(stepId)) {
-              return 0
-            }
-            const map = hashes.get(inflightKey) ?? new Map<string, string>()
-            if (map.has(stepId)) {
-              return 0
-            }
-            map.delete(`${requestId}:precheck`)
-            hashes.set(inflightKey, map)
-            if (budget > 0) {
-              const inflight = pruneAndSumInflight(inflightKey, now)
-              if (used + inflight + stepReserve > budget) {
-                return 86_400
-              }
-              if (stepReserve > 0) {
-                map.set(stepId, `${stepReserve}:${now + ttl}`)
-              }
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
-            if (options?.failEvalOnSettle) {
-              throw new Error('simulated redis settle failure')
-            }
-            const [quotaKey, inflightKey, settledKey, rawStepId, rawActual, rawRequestId] =
-              args as [string, string, string, string, number, string]
-            const stepId = String(rawStepId)
-            const actual = Number(rawActual) || 0
-            const requestId = String(rawRequestId)
-            const settled = sets.get(settledKey) ?? new Set<string>()
-            if (settled.has(stepId)) {
-              return 0
-            }
-            const map = hashes.get(inflightKey)
-            map?.delete(stepId)
-            map?.delete(`${requestId}:precheck`)
-            const used = validateUsed(quotaKey)
-            if (used < 0) {
-              return -1
-            }
-            if (actual > 0) {
-              strings.set(quotaKey, String(used + actual))
-            }
-            settled.add(stepId)
-            sets.set(settledKey, settled)
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
-            const [activeKey, inflightKey, rawRequestId] = args as [string, string, string]
-            const requestId = String(rawRequestId)
-            zsets.get(activeKey)?.delete(requestId)
-            const map = hashes.get(inflightKey)
-            if (map) {
-              for (const field of map.keys()) {
-                if (field.startsWith(`${requestId}:`)) {
-                  map.delete(field)
-                }
-              }
-            }
-            return 0
-          }
-          throw new Error('unexpected Lua script in test')
-        },
-      }
-
-      return {
-        ...base,
-        get: (key) => Effect.succeed(strings.get(key) ?? null),
-        set: (key, value) =>
-          Effect.sync(() => {
-            strings.set(key, value)
-          }),
-        rawClient: fakeClient as never,
-      } satisfies RedisServiceShape
-    }),
-  )
-
 const testRedis = process.env.VERLUMA_AI_TEST_REDIS_URL
-const layer = testRedis ? RedisService.layerLive(testRedis) : createQuotaTestRedisLayer()
+const layer = testRedis ? RedisService.layerLive(testRedis) : createQuotaStubRedisLayer()
 
 it.effect('缺少真实 Redis 客户端时严格失败关闭，不再回退生产内存分支', () =>
   Effect.gen(function* () {
@@ -297,7 +101,7 @@ it.effect('结算值收敛为有限非负整数，相同步骤幂等结算绝不
     yield* second.release()
     expect(yield* redis.get(quotaKey)).toBe('110')
     expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 150, 41))).code).toBe('RATE_LIMITED')
-  }).pipe(Effect.provide(createQuotaTestRedisLayer())),
+  }).pipe(Effect.provide(createQuotaStubRedisLayer())),
 )
 
 const budgetBoundary = Effect.gen(function* () {
@@ -336,7 +140,7 @@ const budgetBoundary = Effect.gen(function* () {
   yield* afterRelease.release()
 })
 it.effect('模拟配额覆盖并发步预留、边界、重复结算与未结算释放', () =>
-  budgetBoundary.pipe(Effect.provide(createQuotaTestRedisLayer())),
+  budgetBoundary.pipe(Effect.provide(createQuotaStubRedisLayer())),
 )
 
 it.effect.skipIf(!testRedis)('真实 Redis Lua 允许恰好用满、拒绝超额并幂等结算和释放', () =>
@@ -358,7 +162,7 @@ it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预
     expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
     yield* third.release()
     yield* second.release()
-  }).pipe(Effect.provide(createQuotaTestRedisLayer({ failEvalOnSettle: true }))),
+  }).pipe(Effect.provide(createQuotaStubRedisLayer({ failEvalOnSettle: true }))),
 )
 
 it.effect('dev:lite 显式注入进程内配额上下文时支持并发槽、在途预留与预算上限控制', () =>
@@ -406,7 +210,10 @@ const predictionBudget = Effect.gen(function* () {
   expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 96))).code).toBe('RATE_LIMITED')
 })
 it.effect('预测单独限流，共享聊天预算与在途预留', () =>
-  predictionBudget.pipe(Effect.provide(createQuotaTestRedisLayer())),
+  predictionBudget.pipe(Effect.provide(createQuotaStubRedisLayer())),
+)
+it.effect.skipIf(!testRedis)('真实 Redis 的预测限流和聊天预算使用相同边界', () =>
+  predictionBudget.pipe(Effect.provide(layer)),
 )
 it.effect('轻量开发环境的预测同样单独限流并共享预算', () =>
   predictionBudget.pipe(

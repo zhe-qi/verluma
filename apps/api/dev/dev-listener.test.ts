@@ -1,8 +1,9 @@
+import { rejects } from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createServer as createTcpServer } from 'node:net'
 
-import { it } from '@effect/vitest'
+import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { expect } from 'vitest'
 
@@ -27,8 +28,13 @@ it.effect('跳过已占用的回环端口，并用选中的监听器接收后续
     const api = createServer((_req, res) => res.end('ready'))
     const loopback = createServer((_req, res) => res.end('ready'))
     const endpoint = yield* listenDevApi(api, loopback, '0.0.0.0', address.port)
-    expect(endpoint.port).toBeGreaterThan(address.port)
-    expect(yield* Effect.promise(async () => (await fetch(endpoint.origin)).text())).toBe('ready')
+    assert.isAbove(endpoint.port, address.port)
+    const original = yield* Effect.promise(() => fetch(`http://127.0.0.1:${address.port}`))
+    assert.strictEqual(original.status, 401)
+    assert.strictEqual(
+      yield* Effect.promise(async () => (await fetch(endpoint.origin)).text()),
+      'ready',
+    )
 
     const late = yield* Effect.acquireRelease(
       Effect.sync(() => createTcpServer()),
@@ -39,9 +45,7 @@ it.effect('跳过已占用的回环端口，并用选中的监听器接收后续
         }).pipe(Effect.ignore),
     )
     late.listen(endpoint.port, '127.0.0.1')
-    yield* Effect.promise(() =>
-      expect(once(late, 'listening')).rejects.toMatchObject({ code: 'EADDRINUSE' }),
-    )
+    yield* Effect.promise(() => rejects(once(late, 'listening'), { code: 'EADDRINUSE' }))
   }),
 )
 

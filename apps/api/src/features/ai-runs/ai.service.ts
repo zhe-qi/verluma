@@ -121,7 +121,9 @@ export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(
   function* (input: z.infer<typeof VerifyUserSelectionInputSchema>) {
     const actor = yield* selectionActor
     const db = yield* DbService
-    const hash = digestAiModelProjection(input)
+    // 选中的是账号集合，跨页调整顺序不应使同一回执的重试变成冲突。
+    const sortedIds = input.ids.toSorted()
+    const hash = digestAiModelProjection({ ...input, ids: sortedIds })
     return yield* db.withTransaction(
       Effect.gen(function* () {
         const row = yield* lockRunRepo(input, actor.id, actor.departmentId)
@@ -130,7 +132,7 @@ export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(
           !state ||
           state.departmentId !== input.departmentId ||
           Temporal.Instant.compare(row.expiresAt, yield* currentInstant) <= 0 ||
-          digestAiModelProjection(input.ids.toSorted()) !== state.digest
+          digestAiModelProjection(sortedIds) !== state.digest
         ) {
           return yield* changed()
         }

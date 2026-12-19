@@ -1,16 +1,21 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 
-import { expect, it } from 'vitest'
+import { beforeAll, expect, it } from 'vitest'
 
+import { readDomainIndex } from '@verluma/registry-plugin'
+
+import { checkDocumentLinks } from '../dev/agent-check.ts'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { trustReport } from '../dev/toolchain.ts'
 import { readUnitSummary } from '../dev/verify-report.ts'
-import { selectTemplateFiles } from './modules.mjs'
+import { plan as planVerification } from '../dev/verify.ts'
+import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
+import { selectScopeTests } from './test-scopes.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 function run(script, ...args) {
@@ -22,7 +27,83 @@ function run(script, ...args) {
     }),
   )
 }
-const plan = (...files) => run('verify', '--plan', ...files)
+// 规划用例共用本批只读源码索引，参数解析、Git、解释和报告仍走真实 CLI。
+let domainIndex
+beforeAll(async () => {
+  domainIndex = await readDomainIndex(root)
+})
+const plan = (...files) =>
+  planVerification(
+    files.map((path) => ({ path, status: 'M' })),
+    domainIndex,
+  )
+
+it.each(['', 'guide.md'])('检查章节链接 %s#heading，忽略代码示例中的标题', async (prefix) => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-links-'))
+  const file = join(dir, 'guide.md')
+  try {
+    await writeFile(
+      file,
+      '# 本地 验证\n[步骤](' + prefix + '#' + encodeURIComponent('本地-验证') + ')',
+    )
+    expect(() => checkDocumentLinks(file)).not.toThrow()
+    await writeFile(file, '```md\n# Missing\n```\n[失效](' + prefix + '#missing)')
+    expect(() => checkDocumentLinks(file)).toThrow(/引用不存在的章节/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('章节标题去掉分隔符后保留两侧空格对应的两个连字符', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-anchor-'))
+  const file = join(dir, 'guide.mdx')
+  try {
+    const heading = '### 精简 Docker / 外部基础设施\n'
+    await writeFile(file, heading + '[查看](#精简-docker--外部基础设施)')
+    expect(() => checkDocumentLinks(file)).not.toThrow()
+    await writeFile(file, heading + '[查看](#精简-docker-外部基础设施)')
+    expect(() => checkDocumentLinks(file)).toThrow(/引用不存在的章节/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('文档站检查首页、跨页章节和卡片路由，忽略围栏内的示例链接', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-mdx-'))
+  const file = join(dir, 'docs/index.mdx')
+  try {
+    await Promise.all([mkdir(join(dir, 'docs')), mkdir(join(dir, 'blog'))])
+    await writeFile(join(dir, 'docs/start.mdx'), '# 开发环境')
+    await writeFile(join(dir, 'blog/post.mdx'), '# 新版')
+    await writeFile(
+      file,
+      [
+        '## 轻量启动',
+        '[首页](/docs#轻量启动)',
+        '[本页](#轻量启动)',
+        '[开始](/docs/start?from=index#开发环境)',
+        '[外站](https://zheqi.mom.example/docs/missing)',
+        '<Card href="/blog/post" />',
+        '```md\n[示例](/docs/missing)\n```',
+      ].join('\n'),
+    )
+    expect(() => checkDocumentLinks(file, dir)).not.toThrow()
+    await writeFile(file, '[缺少页面](/docs/missing)')
+    expect(() => checkDocumentLinks(file, dir)).toThrow(/引用不存在的 .*missing/)
+    await writeFile(file, '[缺少章节](/docs/start#missing)')
+    expect(() => checkDocumentLinks(file, dir)).toThrow(/引用不存在的章节/)
+    await writeFile(file, '[手册](https://zheqi.mom/docs/start#missing)')
+    expect(() => checkDocumentLinks(file, dir)).toThrow(/引用不存在的章节/)
+    // 派生工程不包含文档站。
+    expect(() => checkDocumentLinks(file)).not.toThrow()
+    await writeFile(file, '<Card href="/blog/missing" />')
+    expect(() => checkDocumentLinks(file, dir)).toThrow(/引用不存在的 .*missing/)
+    await writeFile(file, '<img src="./missing-banner.jpg" alt="项目横幅" />')
+    expect(() => checkDocumentLinks(file)).toThrow(/missing-banner\.jpg/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 it('按文件解释交付、夹具和实际验证计划，解释模式不会执行检查', () => {
   const files = [
@@ -42,7 +123,7 @@ it('按文件解释交付、夹具和实际验证计划，解释模式不会执�
     executions: [],
     unitResults: null,
   })
-  expect(report.steps).toEqual(plan('--scripts', ...files).steps)
+  expect(report.steps).toEqual(run('verify', '--plan', '--scripts', ...files).steps)
   const [user, ai, visibility, dicts, notices, notifications, routes, guide] = report.explanations
   expect(user).toMatchObject({
     domains: ['ai', 'users'],
@@ -80,7 +161,17 @@ it('真实依赖对照只读，不改变执行计划或把未记录测试列为�
   expect(result.extraTests).toContain('apps/api/src/features/imports/service.test.ts')
   const { discovered, planned, recorded, static: related } = result.comparison
   expect(discovered).toBeGreaterThan(planned)
-  expect(planned).toBe(3)
+  const files = result.steps.find(([command]) => command === 'test').slice(1)
+  expect(files).toEqual([
+    'apps/api/src/features/imports/logic.property.test.ts',
+    'apps/api/src/features/imports/logic.test.ts',
+    'apps/api/src/features/imports/service.test.ts',
+    'apps/api/src/features/system-closed-loop.test.ts',
+  ])
+  expect(planned).toBe(files.length)
+  expect(related.comparableInPlan).toBeGreaterThan(0)
+  expect(related.matches).toBeGreaterThan(0)
+  expect(related.onlyInPlan).not.toContain('apps/api/src/features/imports/logic.test.ts')
   for (const source of [recorded, related]) {
     expect(source.unconditional + source.matches).toBeLessThanOrEqual(discovered)
     expect(source.comparableInPlan).toBeLessThanOrEqual(planned)
@@ -92,18 +183,110 @@ it('真实依赖对照只读，不改变执行计划或把未记录测试列为�
   expect(run('verify', 'docs/security.md', '--compare-tests').comparison).toBeNull()
 })
 
+it('本地和 PR 单独改动业务代码时，均选中跨领域的实际消费者', () => {
+  const cases = [
+    ['exports/tasks', 'http/app', 'features/slices'],
+    ['exports/service', 'http/app', 'features/slices'],
+    ['users/service', 'features/slices'],
+    ['departments/repo', 'features/slices'],
+    ['resources/router', 'features/slices'],
+    ['imports/service', 'features/slices'],
+    ['notifications/service', 'features/notices/notices-inbox', 'features/approvals/adapters'],
+    ['users/provisioning', 'features/imports/service'],
+    ['users/queries', 'features/proposals/service'],
+    ['proposals/service', 'http/plugins/external.plugin', 'features/exports/ai'],
+    ['imports/logic', 'features/system-closed-loop'],
+  ]
+  const paths = cases.map(([module]) => 'apps/api/src/features/' + module + '.ts')
+  const report = run('verify', '--explain', ...paths)
+  for (const [i, path] of paths.entries()) {
+    const consumers = cases[i].slice(1).map((file) => 'apps/api/src/' + file + '.test.ts')
+    expect.soft(report.explanations[i].extraTests, path).toEqual(expect.arrayContaining(consumers))
+    expect.soft(plan(path).steps.flat(), path).toEqual(expect.arrayContaining(consumers))
+    expect
+      .soft(selectScopeTests(consumers, planTemplateMatrix([path]).testScopes), path)
+      .toEqual(consumers)
+  }
+})
+
+it('表格适配器和助手状态变化时，本地与 PR 都覆盖直接调用者', () => {
+  const cases = [
+    [
+      'apps/api/src/infra/spreadsheet.ts',
+      'apps/api/src/features/imports/service.test.ts',
+      'apps/api/src/features/exports/service.test.ts',
+    ],
+    ['apps/admin/src/stores/ai-assistant-store.ts', 'apps/admin/src/features/ai/assistant.test.ts'],
+  ]
+  for (const [source, ...tests] of cases) {
+    expect.soft(plan(source).steps.flat(), source).toEqual(expect.arrayContaining(tests))
+    expect
+      .soft(selectScopeTests(tests, planTemplateMatrix([source]).testScopes), source)
+      .toEqual(tests)
+  }
+})
+
+it('可选模块表定义变更时，本地与 PR 都对照真实迁移和注释', () => {
+  const db = 'libs/db/src/db.test.ts'
+  const transfer = 'libs/db/src/transfer-jobs.test.ts'
+  for (const module of ['ai', 'approvals', 'imports', 'exports']) {
+    const file = 'libs/db/src/schema/' + module + '.ts'
+    expect(plan(file).steps.flat()).toContain(db)
+    expect(selectScopeTests([db, transfer], planTemplateMatrix([file]).testScopes)).toEqual(
+      ['imports', 'exports'].includes(module) ? [db, transfer] : [db],
+    )
+  }
+  expect(
+    selectScopeTests([db, transfer], planTemplateMatrix(['libs/db/src/seed.ts']).testScopes),
+  ).toEqual([db])
+})
+
+it('独立选择登录动效、公开字典组件及浏览器配置对应的测试', () => {
+  const dict = 'apps/admin/src/mcp-apps/public-dict/'
+  const result = run(
+    'verify',
+    '--explain',
+    'apps/admin/src/features/auth/sign-in/index.tsx',
+    'apps/admin/src/features/auth/auth-layout.css',
+    dict + 'host.ts',
+    dict + 'public-dict.tsx',
+    'apps/admin/vitest.browser.config.ts',
+  )
+  for (const entry of result.explanations.slice(0, 2)) {
+    expect.soft(entry.e2e, entry.path).toContain('e2e/sign-in-motion.spec.ts')
+    expect.soft(entry.e2e, entry.path).not.toContain('e2e/auth.setup.spec.ts')
+  }
+  for (const entry of result.explanations.slice(2)) {
+    expect.soft(entry.checks, entry.path).toContain('test:browser')
+    expect.soft(entry.unitScope, entry.path).toBe('none')
+  }
+  expect(plan(dict + 'host.ts').steps.flat()).toContain(
+    'src/mcp-apps/public-dict/public-dict.browser.test.ts',
+  )
+  expect(result.steps).toContainEqual(['--filter', '@verluma/admin', 'test:browser'])
+})
+
 it('跨领域的设置、复验和导航改动保留专用浏览器用例', () => {
+  expect(plan('apps/admin/src/stores/ai-assistant-store.ts').steps.flat()).toEqual(
+    expect.arrayContaining([
+      'apps/admin/src/features/ai/assistant.test.ts',
+      'src/features/ai/assistant-layout.browser.test.tsx',
+      'e2e/ai-assistant.spec.ts',
+    ]),
+  )
   expect(plan('apps/admin/src/features/system/audit-logs/index.tsx').steps.flat()).toEqual(
     expect.arrayContaining(['e2e/detail-navigation.spec.ts', 'e2e/list-navigation.spec.ts']),
   )
-  const result = plan(
-    'apps/admin/src/features/settings/two-factor-dialogs.tsx',
-    'apps/admin/src/stores/auth-store.ts',
-  )
+  const dialog = 'apps/admin/src/features/settings/two-factor-dialogs.tsx'
+  const store = 'apps/admin/src/stores/auth-store.ts'
+  const stepUp = 'src/features/auth/step-up-dialog.browser.test.tsx'
+  expect(plan(dialog).steps.flat()).toContain(stepUp)
+  expect(plan(store).steps.flat()).toContain(stepUp)
+  const result = plan(dialog, store)
+  expect(result.steps.flat().filter((file) => file === stepUp)).toHaveLength(1)
   expect(result.steps.flat()).toEqual(
     expect.arrayContaining([
       'src/features/settings/settings-modal.browser.test.tsx',
-      'src/features/auth/step-up-dialog.browser.test.tsx',
       'e2e/settings.spec.ts',
     ]),
   )
@@ -139,14 +322,46 @@ it('无效参数、路径或基线在 stdout 留下可解析的失败阶段', ()
       completed: 0,
       executions: [],
     })
-    expect(result.stderr).not.toBe('')
+    expect(result.stderr).toMatch(phase === 'paths' ? /无效项目文件/ : /\S/)
   }
+})
+
+it('只启用导出提案或试点负载时，Vitest 接收配置且任务图禁用单测缓存', () => {
+  // 用独立进程覆盖开发机的 .env，避免预设的测试库掩盖单个开关漏配。
+  const result = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+        import config from './vitest.config.ts'
+        const env = () => config({ mode: 'test' }).test.env
+        for (const key of Object.keys(env())) process.env[key] = ''
+        const cache = async (tag) =>
+          (await import('./vite.config.ts?' + tag)).default.run.tasks['check:graph'].cache
+        const result = { defaultCache: await cache('default') !== false }
+        for (const name of ['VERLUMA_PROPOSAL_TEST_DATABASE_URL', 'VERLUMA_PILOT_LOAD']) {
+          process.env[name] = '1'
+          result[name] = { enabled: env()[name] === '1', cache: await cache(name) }
+          process.env[name] = ''
+        }
+        console.log(JSON.stringify(result))
+      `,
+    ],
+    { cwd: root, stdio: 'pipe', encoding: 'utf8' },
+  )
+  expect(JSON.parse(result)).toEqual({
+    defaultCache: true,
+    VERLUMA_PROPOSAL_TEST_DATABASE_URL: { enabled: true, cache: false },
+    VERLUMA_PILOT_LOAD: { enabled: true, cache: false },
+  })
 })
 
 it('复跑清单包括加载失败的文件，环境线索只给出跳过文件中的变量名', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'verluma-unit-report-'))
   const file = join(dir, 'report.json')
   const skipped = 'apps/api/src/features/approvals/engine.integration.test.ts'
+  const proposal = 'apps/api/src/features/exports/ai.test.ts'
   try {
     expect(readUnitSummary(file)).toBeNull()
     await writeFile(
@@ -154,8 +369,19 @@ it('复跑清单包括加载失败的文件，环境线索只给出跳过文件�
       JSON.stringify({
         numPassedTests: 0,
         numFailedTests: 1,
-        numPendingTests: 1,
+        numPendingTests: 2,
+        numTodoTests: 1,
         testResults: [
+          {
+            name: join(root, 'todo.test.ts'),
+            status: 'passed',
+            assertionResults: [{ status: 'todo' }],
+          },
+          {
+            name: join(root, proposal),
+            status: 'passed',
+            assertionResults: [{ status: 'skipped' }],
+          },
           { name: join(root, 'load.test.ts'), status: 'failed', assertionResults: [] },
           {
             name: join(root, 'unit.test.ts'),
@@ -171,13 +397,16 @@ it('复跑清单包括加载失败的文件，环境线索只给出跳过文件�
       }),
     )
     expect(readUnitSummary(file)).toEqual({
-      files: 3,
+      files: 5,
       passed: 0,
       failed: 1,
-      skipped: 1,
+      skipped: 2,
+      todo: 1,
+      todoFiles: ['todo.test.ts'],
       failedFiles: ['load.test.ts', 'unit.test.ts'],
-      skippedFiles: [skipped],
+      skippedFiles: [proposal, skipped],
       environmentHints: [
+        { file: proposal, variables: ['VERLUMA_PROPOSAL_TEST_DATABASE_URL'] },
         {
           file: skipped,
           variables: ['VERLUMA_TEST_APPROVAL_DATABASE_URL', 'VERLUMA_TEST_APPROVAL_HATCHET_TOKEN'],
@@ -228,6 +457,8 @@ it('相同模块清单再次投影时，已交付的内容逐字节不变', () =
       const selected = new Set(ids)
       const first = projectTemplateFile(path, original, selected)
       expect(projectTemplateFile(path, first, selected).equals(first)).toBe(true)
+      const checkout = Buffer.from(original.toString().replaceAll(/\r?\n/g, '\r\n'))
+      expect(projectTemplateFile(path, checkout, selected)).toEqual(first)
     }
   }
 })
@@ -249,7 +480,7 @@ it('领域索引包含权限、真实测试与共用任务中心，支持路由�
 })
 
 it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运行指引检查', () => {
-  expect(plan('docs/ai-workflow.md')).toMatchObject({
+  expect(run('verify', '--plan', 'docs/ai-workflow.md')).toMatchObject({
     steps: [['agent:check']],
     completed: 0,
     status: 'planned',
@@ -274,8 +505,7 @@ it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运�
   )
   const page = plan('apps/admin/src/features/system/roles/index.tsx')
   expect(page.steps.flat()).toContain('e2e/roles.spec.ts')
-  expect(() => plan('apps')).toThrow(/无效项目文件/)
-  expect(() => plan('../package.json')).toThrow(/无效项目文件/)
+  expect(() => run('verify', '--plan', 'apps')).toThrow(/无效项目文件/)
 })
 
 it('合并路径时保留独立验证，未归属的代码回退全量，升级与改名各有专测', () => {
@@ -295,11 +525,16 @@ it('合并路径时保留独立验证，未归属的代码回退全量，升级�
   const unknown = plan(users, 'apps/api/src/server.ts')
   expect(unknown.steps).toContainEqual(['test'])
   expect(unknown.fallbackPaths).toEqual(['apps/api/src/server.ts'])
-  const tooling = plan('scripts/dev/upgrade-patch.ts', 'scripts/codegen/rename.ts')
+  const tooling = plan(
+    'scripts/dev/upgrade-patch.ts',
+    'scripts/codegen/rename.ts',
+    'scripts/splinter.sql',
+  )
   expect(tooling.steps.flat()).toEqual(
     expect.arrayContaining([
       'scripts/template/upgrade.test.mjs',
       'scripts/template/verluma.test.mjs',
+      'scripts/template/splinter.test.mjs',
     ]),
   )
   const userRepo = plan('apps/api/src/features/users/repo.ts')
@@ -445,6 +680,9 @@ it('任务评测区分人工干预、未知用量和缺失任务，拒绝无证�
     })
     await writeFile(file, JSON.stringify([{ ...row, evidence: '' }]))
     expect(() => run('agent-eval', '--report', file)).toThrow(/验收证据/)
+    for (const option of ['--report', '--task']) {
+      expect(() => run('agent-eval', option, '')).toThrow(/不能为空/)
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -478,6 +716,31 @@ it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移�
     )
     const partial = capture()
     expect(partial.verification).toBe('incomplete')
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...report,
+        unitResults: { ...report.unitResults, todo: 1, todoFiles: ['later.test.ts'] },
+      }),
+    )
+    expect(capture().verification).toBe('incomplete')
+    await writeFile(file, JSON.stringify({ ...report, steps: [['lint']] }))
+    expect(capture).toThrow(/不一致/)
+    const failedUnits = { ...report.unitResults, failed: 1, failedFiles: ['example.test.ts'] }
+    await writeFile(file, JSON.stringify({ ...report, unitResults: failedUnits }))
+    expect(capture).toThrow(/不一致/)
+    const failedRun = { exitCode: 1, signal: null, durationMs: 5 }
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...report,
+        status: 'failed',
+        completed: 0,
+        executions: [failedRun],
+        unitResults: failedUnits,
+      }),
+    )
+    expect(capture().verification).toBe('failed')
     await writeFile(file, JSON.stringify({ ...report, raw: 'sensitive detail' }))
     const receipt = capture()
     expect(receipt).toMatchObject({
@@ -513,7 +776,10 @@ it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移�
     })
     await writeFile(after, JSON.stringify([{ ...row, receipt: partial }]))
     expect(() => run('agent-eval', '--report', after)).toThrow(/冲突/)
+    await writeFile(before, await readFile(after))
+    await writeFile(after, JSON.stringify([row]))
     expect(compare).toThrow(/冲突/)
+    await writeFile(before, JSON.stringify([row]))
     await writeFile(after, JSON.stringify([row, row]))
     expect(compare).toThrow(/重复测量/)
     await writeFile(

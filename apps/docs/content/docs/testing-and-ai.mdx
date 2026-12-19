@@ -1,77 +1,125 @@
 ---
 title: 测试、排障与 AI 协作
-description: 五层测试体系与常用命令、机械门禁清单、Wide Events 排障路径，以及仓库内置的 AI 协作工具箱。
+description: 确定一处改动要跑哪些测试，读懂跳过和失败的报告，按追踪号定位请求问题。
 icon: TestTube
 ---
 
-Verluma 的验证策略只有一条主线：**能交给机器判定的规则，绝不依赖人工 Review 记忆**。测试负责守住行为，lint 与门禁负责守住结构，Wide Events 负责线上兜底定位。
+改了用户管理，先看哪些测试会跑。拿到报错的 `traceId`，可以直接跳到[查请求日志](#wide-events-排障与性能核验)。如果你关心的是审批、并发等测试为什么被跳过，先检查[真实服务](#真实服务与跳过的测试)。
 
 ## 从需求定位到验证
 
-运行 `pnpm context users --json` 找到用户管理的契约、后端、页面、权限和测试。用 `pnpm verify --changed --plan` 预览验证范围，去掉 `--plan` 执行。未初始化 Git 时直接运行 `pnpm verify apps/api/src/features/users/logic.ts`。
+先找代码和测试，再看验证计划。下面两条命令都不会执行测试。
 
-`pnpm agent:check` 校验开发指引、示例和工具。用 `pnpm agent:eval --json` 查看开发评测任务，独立验收后用 `pnpm agent:eval --report results.json --json` 汇总。具体格式见仓库的 `docs/ai-workflow.md`。
+```bash
+pnpm context users --json
+pnpm verify --changed --explain --json
+```
+
+看 `steps` 里有没有你预期的检查，再看 `unavailableTests` 和 `notes`。只看步骤可用 `--plan`。没有 Git 历史时，将 `--changed` 换成文件路径。确认范围后再执行。
+
+```bash
+pnpm verify --changed --json
+```
+
+脚本将 JSON 报告写到标准输出，子进程日志写到标准错误。即使命令成功，也要看看哪些用例没有跑。
+
+| 报告里看到什么 | 接下来做什么 |
+| --- | --- |
+| `failedStep` 有值 | 找到失败步骤，按 `rerun` 里的参数复跑 |
+| `unitResults.skippedFiles` 有文件 | 查看 `environmentHints` 提示的变量名，补齐测试服务后重跑。报告不会显示变量值 |
+| `unitResults.todoFiles` 有文件 | 查看这些用例还有哪些断言待实现。独立验收时，跳过或 TODO 都计为 `incomplete` |
+| `unitResults` 为 `null` | 这次没有根单测摘要，回到 `steps` 和各工具输出确认实际执行了什么 |
+
+如果怀疑漏选了测试，用 `--compare-tests` 对比计划和 Vitest 找到的依赖。这一步只提供线索，不会运行测试。
+
+```bash
+pnpm verify apps/api/src/features/users/logic.ts --compare-tests --json
+pnpm verify --scripts                 # 单独检查脚本类型
+pnpm context --toolchain --json       # 核对本机版本、锁文件和信任例外
+```
 
 ## 五层测试与常用命令
 
 | 层                | 工具                                        | 主要目标                                    |
 | :---------------- | :------------------------------------------ | :------------------------------------------ |
 | 契约原语 / 纯函数 | Vitest + `fast-check`                       | 不变量、边界输入、往返与幂等                |
-| `logic.ts` / 契约 | Stryker + `@stryker-mutator/vitest-runner`  | 增量变异，暴露"永远通过"的弱测试            |
+| `logic.ts` / 契约 | Stryker + `@stryker-mutator/vitest-runner`  | 增量变异，找出代码改错后依然通过的测试            |
 | 服务与仓库        | `@effect/vitest` + PGlite + Fastify `inject` | 事务、数据范围、错误码、SQL 次数            |
 | 管理台组件        | Vitest Browser Mode + Chromium              | 交互行为与截图视觉回归                      |
 | 管理台页面        | Playwright Smoke E2E（模拟 API）            | 登录、CRUD、错误映射、403 兜底              |
 
-### 契约与纯函数：属性测试 + 增量变异
+### 怎样发现一条总能通过的测试
+
+例如游标的编码和解码应该能往返。先用属性测试覆盖相同时间、不同 ID 等边界，再让 Stryker 临时改动实现，看看测试能否识别错误。
 
 ```bash
-pnpm test                                            # 全量单测；指定路径零匹配即失败
-pnpm mutation                                        # 仅变异相对 HEAD 变更的目标
+pnpm test                                         # 全量单测，指定路径零匹配即失败
+pnpm mutation                                     # 仅变异相对 HEAD 变更的目标
 pnpm mutation --since origin/main                 # 对比主干增量
 pnpm mutation --files apps/api/src/features/users/logic.ts
 pnpm mutation --dry-run                           # 只看会跑哪些目标
-pnpm mutation:all                                    # 全量变异
+pnpm mutation:all                                 # 全量变异
 ```
 
-- 属性测试命名为 `*.property.test.ts`，与源码同目录，**仅测纯函数**（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
-- 断言写不变量（往返一致、幂等、与 `*_TRANSITIONS` 表逐对一致），**禁止复制被测实现**来当断言。
-- 变异目标配置在 `stryker.config.mjs`；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标须两处同步。
-- `stryker.config.mjs` 故意把 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json`，用于绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，**这行不能删**。
-- 报告查看 `reports/mutation.html`；优先消灭 **Survived**，等价变异只在测试或 `logic.ts` 局部说明，禁止全局关规则。
+纯函数的属性测试放在源码旁边，文件名以 `.property.test.ts` 结尾。金额转换、游标编解码、错误模板、状态变更、PATCH 白名单和数据范围都适合这样测。断言写出你期望保持的性质，例如重复操作结果相同，或逐对检查 `*_TRANSITIONS` 允许的状态。不要在测试里重写一遍被测函数。
 
-### 后端服务与仓库：Effect 测试 + PGlite
+打开 `reports/mutation.html`，先看标为 **Survived** 的改动。能改变行为的，补一条能识别它的断言。确实等价的，在对应测试或 `logic.ts` 局部说明，保留全局规则。
+
+维护变异测试时有两处容易遗漏。新增目标要同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。配置里的 `tsconfigFile` 刻意指向不存在的 `stryker.tsconfig.json`，用来绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，请保留这项配置。
+
+### 怎样验证事务和 SQL
 
 - 统一用 `@effect/vitest` 的 `it.effect`，生产实现与 `layerStub()` 直接切换，无需全局 mock。
-- 仓库层测试跑在 PGlite 上，覆盖真实 SQL 行为；入站适配器用 Fastify `inject`，不监听端口。
-- 查询成本回归参考用例：`apps/api/src/features/departments/user-query-cost.test.ts`。
+- 仓储测试用 PGlite 执行 SQL。测试 HTTP 入口时用 Fastify `inject`，无需监听端口。
+- 安装部门模块后，查询成本回归可参考 `apps/api/src/features/departments/user-query-cost.test.ts`。
 
-### 管理台：组件视觉回归 + Smoke E2E
+所有派生项目都保留 `libs/db/src/db.test.ts`，可以用它验证迁移、时间类型、种子和可选的行级安全策略。同时安装导入和导出模块时，另有 `libs/db/src/transfer-jobs.test.ts` 检查这两个模块的表和约束。
+
+### 真实服务与跳过的测试
+
+**只使用隔离的测试服务。** 有些用例会提交数据。先为每个 PostgreSQL 测试库运行一次迁移，再把对应的测试变量写入进程环境或根目录 `.env.test.local`。
+
+例如，已在当前终端把 `VERLUMA_TEST_POSTGRES_URL` 设为专用测试库地址，并确认账号有迁移权限时，可以这样准备通用并发测试。
+
+```bash
+DATABASE_MIGRATE_URL="$VERLUMA_TEST_POSTGRES_URL" pnpm --filter @verluma/db db:migrate
+```
+
+| 测试 | 需要的环境变量 |
+| --- | --- |
+| 事务、行锁、并发 | `VERLUMA_TEST_POSTGRES_URL` |
+| 通用缓存、认证 | 分别使用 `VERLUMA_TEST_REDIS_URL`、`VERLUMA_AUTH_TEST_REDIS_URL` 连接 Valkey |
+| AI 配额 | `VERLUMA_AI_TEST_REDIS_URL` |
+| 导出提案 | `VERLUMA_PROPOSAL_TEST_DATABASE_URL`，需要同时安装 AI 和导出模块 |
+| 审批执行器 | `VERLUMA_TEST_APPROVAL_DATABASE_URL` 和能访问真实 Hatchet 的 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN` |
+
+设置 `VERLUMA_PILOT_LOAD=1` 可用本地模拟模型做负载对照。其他可选项见[测试指南](https://github.com/zhe-qi/verluma/blob/main/docs/testing.md#可选的真实服务)。新增变量前缀时要同步 `scripts/dev/test-env.ts`，测试环境加载、全量单测缓存和跳过提示都依赖它。
+
+### 怎样检查管理台交互和截图
 
 ```bash
 pnpm --filter @verluma/admin test:browser:install      # 首次安装 Chromium
 pnpm --filter @verluma/admin test:browser              # 组件与截图测试（无需起服务）
 pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更新基线
-pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
+PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
 ```
 
-- 命名 `*.browser.test.{ts,tsx}`，与组件同目录；用角色与可访问名称定位，`toMatchScreenshot()` 比对稳定态。
-- `__screenshots__/` 基线按操作系统随测试提交；Linux 基线基于 Playwright 官方镜像 + Node 26，跨平台差异属预期。
-- 失败现场与 Trace 在 `apps/admin/.vitest/index.html`。
+- 命名 `*.browser.test.{ts,tsx}`，与组件同目录。用角色与可访问名称定位，`toMatchScreenshot()` 比对稳定态。
+- `__screenshots__/` 基线按操作系统随测试提交。组件测试报告在 `apps/admin/.vitest/index.html`，升级 Playwright 后重新安装匹配的 Chromium。
+- 安装脚本使用 `--no-shell`，示例让 E2E 复用完整 Chromium。E2E 默认在 `http://localhost:4173` 启动或复用管理台，设置 `E2E_BASE_URL` 后改用指定服务。模拟 API 的冒烟测试无法验证真实后端权限和数据库写入。
 
-### 全量门禁：本地与 CI
+### 提交前还要跑什么
 
 ```bash
 pnpm check      # 先执行静态检查任务图，再跑全量单测
-pnpm check:ci   # 追加 DDL 和 Cedar 校验，模板仓还会运行 template:check
+pnpm check:ci   # 追加 agent:check、DDL 和 Cedar 校验，模板仓还会运行 template:check
 ```
 
 模板仓的 PR 按变更文件选择单测和装配场景。例如 `pnpm test:scope notices departments --plan` 可预览这两个模块会运行的测试文件。该命令仅随模板仓提供，派生项目用 `pnpm test` 或 `pnpm test <文件路径>`。
 
-<Callout type="info" title="提交前跑哪一条？">
-日常 PR 提交前跑 `pnpm check` 即可；改动迁移、Cedar 策略或模板生成器时，本地直接跑 `pnpm check:ci`，避免 CI 才发现门禁失败。
-</Callout>
+主 CI 提供 PostgreSQL 18 与 Valkey，另扫 Git 历史中的密钥。浏览器、E2E、变异测试和真实模型评估需按改动范围单独运行，`pnpm check:ci` 不会自动执行这些验证。
 
-## 机械门禁一览
+## 单独运行一项检查
 
 | 门禁              | 命令                                              | 拦截内容                                                       |
 | :---------------- | :------------------------------------------------ | :------------------------------------------------------------- |
@@ -82,16 +130,16 @@ pnpm check:ci   # 追加 DDL 和 Cedar 校验，模板仓还会运行 template:c
 | Cedar 策略        | `pnpm --filter @verluma/authz authz:validate`     | 权限点与 `cedar.schema.json` 漂移、策略语法错误                 |
 | 密钥扫描          | `pnpm check:secrets`                              | `gitleaks` 阻断凭据入库                                         |
 
-`verluma/*` 规则是这套门禁的核心，按坏味道归类记忆即可：
+遇到 `verluma/*` 的 lint 错误时，从规则名可以看出该检查哪段代码。
 
-- **并发与时序**：`no-unbounded-concurrency`（无界并发）、`no-bare-date` / `no-temporal-now` / `no-hardcoded-timestamp`（裸时间与占位时间戳）。
-- **边界泄漏**：`no-cross-feature-repo`（跨切片导入 `repo.ts`）、`no-sql-in-service`、`no-io-in-logic`、`no-side-effects-in-repo`、`no-require-auth-in-feature`、`require-auth-middleware-on-router`。
-- **Effect 四类幻觉**：`no-promise-ignore`、`no-try-in-effect-gen`、`no-string-cause`、`no-nested-run-promise`。
-- **业务安全**：`require-drizzle-write-where`（无 `WHERE` 的写操作）、`no-discriminant-if-chain`（判别字段 `if` 瀑布）、`no-double-assertion`、`no-empty-catch`。
+| 先检查什么 | 相关规则 |
+| --- | --- |
+| 并发是否有上限，时间是否来自统一时钟 | `no-unbounded-concurrency`、`no-bare-date`、`no-temporal-now`、`no-hardcoded-timestamp` |
+| 有没有跨切片引用仓储、在 Service 写 SQL、在纯函数中做 IO 或漏挂认证中间件 | `no-cross-feature-repo`、`no-sql-in-service`、`no-io-in-logic`、`no-side-effects-in-repo`、`no-require-auth-in-feature`、`require-auth-middleware-on-router` |
+| Effect 能否捕获异步失败、保留诊断信息和请求上下文 | `no-promise-ignore`、`no-try-in-effect-gen`、`no-string-cause`、`no-nested-run-promise` |
+| 写入是否带条件，分支和异常是否处理完整，类型是否可靠 | `require-drizzle-write-where`、`no-discriminant-if-chain`、`no-double-assertion`、`no-empty-catch` |
 
-<Callout type="warn" title="别关规则换速度">
-遇到规则报错先改结构，而不是加 `oxlint-disable`。确需忽略时只能单行忽略并写明原因：`oxlint-disable-next-line verluma/no-empty-catch -- 原因`。
-</Callout>
+先修复触发规则的代码。确需忽略时，只在对应行上方用 `oxlint-disable-next-line verluma/no-empty-catch -- 原因` 这样的格式解释理由。
 
 ## Wide Events 排障与性能核验
 
@@ -101,36 +149,45 @@ pnpm check:ci   # 追加 DDL 和 Cedar 校验，模板仓还会运行 template:c
 pnpm logs --trace <traceId> --verbose          # 按 traceId 还原单次请求全链路
 pnpm logs --warnings --limit 50                # 近期告警
 pnpm logs --errors --status 5xx --summary      # 5xx 错误聚合
-pnpm logs --job export-csv --follow            # 跟踪某个异步任务
+pnpm logs --job system.resources.cleanup --follow  # 跟踪资源清理任务
 pnpm logs --min-duration 500 --json            # 慢请求，输出机读 JSON
 ```
 
 排查中断的 HTTP 请求时，用 `--trace <traceId> --verbose` 查看对应宽事件。客户端提前断开时记录 `clientAborted`，连接超时时记录 `connectionTimedOut`。若连接关闭时尚未发送响应头，事件会省略 `statusCode`。
 
-可用过滤器：`--trace` / `--status 4xx,5xx` / `--path` / `--job` / `--kind` / `--min-db` / `--min-tx` / `--min-duration` / `--since`。
+可以按 `--trace`、`--status 4xx,5xx`、`--path`、`--job` 或 `--kind` 筛选。查慢请求时还可以组合 `--min-db`、`--min-tx`、`--min-duration` 和 `--since`。
 
-宽事件里 `dbQueries > 10` 是**可疑信号而非结论**，按场景逐条核验：
+看到 `dbQueries > 10` 时，可以试着把每页记录从 1 条调到 20 条。如果 SQL 次数也随记录数增长，再检查是否逐行读取了关联数据。
 
 | 场景         | 核验方式                                                                                   |
 | :----------- | :----------------------------------------------------------------------------------------- |
-| 首屏 / 搜索  | 树折叠只拉根层、展开只拉对应子节点；分页核对页大小与游标。                                 |
+| 首屏 / 搜索  | 树折叠时只取根层，展开时只取对应子节点。分页核对页大小与游标。                                 |
 | 逐行读关联   | 对比 1 条与多条主记录的非空页，确认 SQL 次数不随主记录数线性增长。                          |
-| 写后回读     | 记录写路径 SQL，断言多余读取消失；需加锁或重鉴权时读取必须保留。                            |
+| 写后回读     | 记录写入时执行的 SQL，确认省去了多余的回读，保留加锁或重新鉴权需要的查询。                            |
 | 大表聚合     | 用代表性数据对比修复前后 `EXPLAIN (ANALYZE, BUFFERS)` 的实际行数、循环次数与缓冲块。        |
 
-跨层故障的定位顺序固定：前端请求 → 响应 `traceId` → `pnpm logs --trace <traceId> --verbose` → SQL / 业务错误码，找到**首次偏离预期**的环节再动手。
+如果数据库结果正确，继续对照接口响应和页面显示。比如 SQL 已经查到 20 条、接口也返回 20 条，页面却只显示 10 条，就从前端分页和渲染查起。
 
 ## AI 协作工具箱
 
-### `AGENTS.md` 规范体系
+### 检查开发指引，评测开发任务
 
-根目录 `AGENTS.md` 硬性控制在 150 行内，只写静态工具抓不到的红线；安全不变量、版本差异、测试细节分流到 `docs/`，由 Agent 按需深入。`apps/admin/AGENTS.md` 承载前端专属约定。改架构前先读对应 `docs/`，而不是在根文件里堆规则。
+根目录 `AGENTS.md` 保持在 150 行以内，写静态检查无法覆盖的项目约定。前端专属约定放在 `apps/admin/AGENTS.md`，安全要求、版本差异和测试细节放在 `docs/`。改完指引、示例或开发工具后，运行 `pnpm agent:check`。
+
+想评估编程助手完成开发任务的效果，用 `pnpm agent:eval --json` 列出任务。独立验收后用 `pnpm agent:eval --report results.json --json` 汇总。配对比较需要附上实际验证记录，格式见[开发任务评测](https://github.com/zhe-qi/verluma/blob/main/docs/ai-workflow.md#开发任务评测)。
+
+如果要评测产品里的[管理台 AI 助手](/docs/ai-assistant)，用 `pnpm ai:eval --dry-run` 预览用例。
 
 ### 内置技能速查（`.agents/skills/`）
 
 | 技能                 | 何时使用                                                       |
 | :------------------- | :------------------------------------------------------------- |
-| `new-vertical-slice` | 新增后端业务域或垂直切片：契约先行、四文件定责、脚手架与验收   |
+| `extend-existing-feature` | 修改已有字段、筛选或批量操作 |
+| `add-optional-module` | 接入可裁剪模块，验证保留与移除两种装配 |
+| `debug-runtime` | 定位请求或任务失败的首个异常环节 |
+| `write-service-test` | 补充事务、权限与并发测试 |
+| `optimize-query` | 核对 SQL 次数与执行计划 |
+| `new-vertical-slice` | 用脚手架新增后端业务，补齐契约、实现和验收   |
 | `admin-crud-page`    | 新增管理台列表 / 详情抽屉 / 表单，含路由、权限、预取与双语文案 |
 | `extend-ai-capability` | 给管理台 AI 助手加查询工具、待审批写工具、页面上下文           |
 | `cedar-policy`       | 新增权限点、调整静态策略或排查 403                             |
@@ -147,14 +204,14 @@ pnpm codemod --pattern '<match>' --rewrite '<rewrite>'   # ast-grep 预览
 pnpm codemod --pattern '<match>' --rewrite '<rewrite>' --apply
 ```
 
-- 语义级重命名走 `pnpm mcp:ts` 的 references / rename，别用正则硬替换。
+- 重命名符号时用 `pnpm mcp:ts` 的 references / rename，避免误改同名变量。
 - 批量语法迁移用 `pnpm codemod`，**默认只预览**，确认 diff 后再 `--apply` 写盘。
-- 新增切片优先 `pnpm slice <name> --group <分组> --label "<中文名>" --wire`，生成后按 `params` / `roles` / `users` 扩展 DB-backed CRUD。
+- 新增切片优先 `pnpm slice <name> --group <分组> --label "<中文名>" --wire`，生成后参考 `params`、`roles` 或 `users` 接入数据库读写。
 
 ## 相关章节
 
 <Cards>
-  <Card title="后端开发指南" href="/docs/backend-guide" description="FCIS 四文件定责与 Effect v4 约束" />
+  <Card title="后端开发指南" href="/docs/backend-guide" description="从生成切片到验证写入和审计" />
   <Card title="架构总览" href="/docs/architecture" description="契约、注册表与依赖方向" />
   <Card title="安全与权限" href="/docs/auth-and-permissions" description="Cedar 鉴权与数据范围" />
   <Card title="生产部署" href="/docs/deployment" description="环境变量、镜像与日志外发" />

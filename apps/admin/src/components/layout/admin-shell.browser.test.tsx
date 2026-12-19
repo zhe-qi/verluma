@@ -17,7 +17,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { assert, expect, onTestFinished, test, vi } from 'vitest'
 import { page } from 'vitest/browser'
 
 import { AdminShell } from './admin-shell'
@@ -322,9 +322,12 @@ test('桌面内嵌布局使用轻阴影，所有暗色背景另加细轮廓', as
 
   for (const preset of ['black', 'cool', 'charcoal', 'custom']) {
     root.dataset.darkBackground = preset
-    expect(getComputedStyle(content).boxShadow).toBe(lightShadow)
-    expect(getComputedStyle(content).outlineStyle, preset).toBe('solid')
-    expect(getComputedStyle(content).outlineWidth, preset).toBe('1px')
+    const { boxShadow, outlineStyle, outlineWidth } = getComputedStyle(content)
+    assert.deepStrictEqual(
+      { boxShadow, outlineStyle, outlineWidth },
+      { boxShadow: lightShadow, outlineStyle: 'solid', outlineWidth: '1px' },
+      preset,
+    )
   }
 
   flushSync(() => controls.current!.setVariant('sidebar'))

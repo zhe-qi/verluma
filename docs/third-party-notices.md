@@ -363,7 +363,7 @@ SOFTWARE.
 
 ## Supabase Splinter
 
-`scripts/splinter.sql` 从 [上游规则](https://github.com/supabase/splinter/tree/cc529aa9d3eeffd2e64576c7591e60b22abd205c/lints) 提取 0001、0004、0006、0007、0008、0009、0011、0018、0030 的查询体，合并执行并调整输出字段和中文提示。
+`scripts/splinter.sql` 从 [上游规则](https://github.com/supabase/splinter/tree/cc529aa9d3eeffd2e64576c7591e60b22abd205c/lints) 提取 0001、0004、0006、0007、0008、0009、0011、0018、0030 的查询体，合并执行并调整输出字段和中文提示。0001 按外键等值条件匹配索引前缀，排除 `INCLUDE` 列，部分索引仅自动识别外键列上的单个 `IS NOT NULL` 条件。0009 比较索引定义时只去掉开头的索引名。
 
 ```text
 The PostgreSQL License

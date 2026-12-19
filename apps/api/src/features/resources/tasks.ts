@@ -15,8 +15,10 @@ import {
 
 export const deleteQueuedObjectImmediately = Effect.fnUntraced(function* (objectKey: string) {
   const storage = yield* StorageService
+  // 删除生效后、响应返回前仍可能有上传完成。仅移除发起删除时就已到期的记录。
+  const startedAt = yield* currentInstant
   yield* storage.deleteObject(objectKey, { purgeVersions: true }).pipe(
-    Effect.andThen(deleteStorageQueueByKeyRepo(objectKey)),
+    Effect.andThen(deleteStorageQueueByKeyRepo({ kind: 'immediate', objectKey, startedAt })),
     Effect.catch((error) =>
       Effect.logWarning('对象即时删除失败，保留删除队列记录', { code: error.code }),
     ),
@@ -34,7 +36,7 @@ export const collectStaleStorageObjects = Effect.fn('resources.collectStaleStora
       (claim) =>
         storage.deleteObject(claim.objectKey, { purgeVersions: true }).pipe(
           Effect.matchEffect({
-            onSuccess: () => deleteStorageQueueByKeyRepo(claim.objectKey, claim),
+            onSuccess: () => deleteStorageQueueByKeyRepo({ kind: 'claimed', claim }),
             onFailure: (error) => markStorageDeleteRetryRepo(claim, error.code),
           }),
         ),

@@ -5,7 +5,7 @@ import { Clock, Effect, Exit } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { estimateAiTokens } from '#features/ai/logic'
+import { estimateAiTokens, measuredAiTokens } from '#features/ai/logic'
 import {
   allowedActions,
   digestAiModelProjection,
@@ -125,7 +125,7 @@ const requestSuggestion = Effect.fn('ai.requestSuggestion')(function* (
         stopWhen: () => true,
         onError,
         onStepEnd: ({ usage, toolCalls, finishReason }) => {
-          const measured = z.int().nonnegative().safeParse(usage.totalTokens)
+          const measured = measuredAiTokens.safeParse(usage)
           if (measured.success) {
             tokens = measured.data
             estimated = false

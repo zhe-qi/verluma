@@ -1,43 +1,63 @@
 ---
 title: 生产部署与运维
-description: 生产环境变量清单、API / Worker / 管理台三套镜像的发布顺序、健康探针，以及安全日志外发与 OTLP 可观测性接法。
+description: 构建后端和管理台镜像，给迁移任务、API 与 Worker 分配配置，再用健康检查和实际任务验证发布。
 icon: Ship
 ---
 
-先运行独立迁移任务，再发布 API、Worker 和管理台。配置按进程或构建阶段注入。
+第一次发布，先决定 **Worker 是否和 API 一起运行**。根目录的 Dockerfile 默认用 `APP_ROLE=all`，一个进程同时处理 HTTP 请求和后台任务。准备部署多个 API 副本时，把每个 API 实例设为 `APP_ROLE=api`，再单独启动 Worker，避免每个副本都跑后台任务。
 
-- **迁移任务**启动时读取 `DATABASE_MIGRATE_URL`，使用表拥有者账号执行迁移。
-- **API 和 Worker**启动时按 `apps/api/src/infra/env.ts` 校验运行环境，使用受限账号的 `DATABASE_URL`。
-- **管理台**是静态站。构建时通过 `VITE_API_BASE_URL` 配置 API 地址，使用同源反代时留空。
+发布顺序是先迁移数据库，再启动 API 和 Worker，最后上线管理台。先把配置分给各自的使用方，尤其留意哪些值在构建时就已写进镜像。
 
-## 生产环境必配清单
+| 使用方 | 什么时候配置 | 容易弄错的地方 |
+| --- | --- | --- |
+| 迁移任务 | 每次发布前单独执行 | 只给它 `DATABASE_MIGRATE_URL`，其他进程不需要表拥有者账号 |
+| API 和 Worker | 启动时 | 使用受限账号 `DATABASE_URL`。同一环境要连同一套数据库、Redis 和 Hatchet |
+| 管理台 | 构建静态文件时 | 按域名方案设置 `VITE_API_BASE_URL`。构建后再改容器环境变量不会更新浏览器里的地址 |
+
+## 生产环境配置
+
+在 `apps/api/src/infra/env.ts` 可以查到后端通用校验。遇到启动报错，先核对报错变量在对应进程里的实际配置，避免直接打印整份环境变量。
 
 | 变量                                            | 生产取值与约束                                                              |
 | :---------------------------------------------- | :-------------------------------------------------------------------------- |
 | `NODE_ENV`                                      | 必须 `production`（镜像已内置）                                             |
 | `APP_ROLE`                                      | `api`、`worker` 或单实例 `all`                                              |
 | `APP_HOST` / `APP_PORT`                         | 默认 `0.0.0.0:3000`                                                         |
-| `APP_TRUST_PROXY`                               | 默认 `loopback`；只接受 `false`、`loopback` / `linklocal` / `uniquelocal` 或明确 IP/CIDR |
+| `APP_TRUST_PROXY`                               | 默认 `loopback`。只接受 `false`、`loopback` / `linklocal` / `uniquelocal` 或明确 IP/CIDR |
 | `APP_PUBLIC_URL` / `ADMIN_ORIGIN`               | 对外可访问的具体 URL，`ADMIN_ORIGIN` 即管理台源                             |
-| `BETTER_AUTH_SECRET`                            | 至少 32 位，独立随机生成；`dev-only-` 前缀在生产会被拒绝                    |
-| `BETTER_AUTH_URL`                               | Better Auth 服务地址；启用 DBSC 时须与 `ADMIN_ORIGIN` 同源且 HTTPS          |
+| `BETTER_AUTH_SECRET`                            | 独立生成至少 32 个字符的随机密钥。生产环境拒绝 `dev-only-` 前缀                    |
+| `BETTER_AUTH_URL`                               | Better Auth 服务地址。启用 DBSC 时须与 `ADMIN_ORIGIN` 同源且 HTTPS          |
 | `DATABASE_MIGRATE_URL`                          | 表 Owner 账号，**仅注入迁移任务**                                           |
 | `DATABASE_URL`                                  | 受限账号（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL），供 API 与 Worker          |
 | `REDIS_URL`                                     | 鉴权缓存、版本号 `INCR`、SSE Pub/Sub 与分布式锁                             |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
-| `CAPTCHA_PROVIDER`                              | 生产必须 `cap`；`aliyun` 尚未接入生产适配器，禁止静默降级                   |
+| `CAPTCHA_PROVIDER`                              | 生产仅接受 `cap`，开发和测试可使用 `stub` |
 | `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
-| `WEBHOOK_HMAC_SECRET`                           | 配置后至少 32 位，禁止复用 `BETTER_AUTH_SECRET`                             |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接入点与 `service.name`，默认 `verluma-api`                     |
+| `WEBHOOK_HMAC_SECRET`                           | 选配。配置后至少 32 位，禁止复用 `BETTER_AUTH_SECRET`，且 API 和 Worker 均须装配业务处理器 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接收地址与 `service.name`，默认 `verluma-api`                     |
 | `LOG_DRAIN_MODE` / `LOG_ARCHIVE_ENABLED`        | 日志外发与冷归档开关，默认全关闭                                            |
 
-<Callout type="error" title="三个最常见的上线事故">
-`APP_TRUST_PROXY=true` 或通配符会让 `X-Forwarded-*` 可被伪造；把 `DATABASE_MIGRATE_URL` 注入 API 会让运行态拿到 DDL 权限；在 API 启动流程里顺手跑迁移，会在多副本滚动发布时互相踩锁。
+<Callout type="warn" title="反向代理">
+`APP_TRUST_PROXY` 只填实际会转发请求的受信代理地址或网段。`true` 和通配符都会被拒绝。发布后检查一条正常请求的客户端地址，确认网关和应用对 `X-Forwarded-*` 的处理一致。
 </Callout>
+
+### 按模块配置
+
+- **内置助手**。安装 `ai` 后，API 和 Worker 均须提供可用的[模型配置](/docs/ai-assistant#配置模型)。生产环境逐项拒绝 `stub`，只改默认模型不能排除清单内的模拟模型。无需助手时，生成项目时可排除 `ai`。
+- **外部助手**。安装 `external` 后默认关闭。启用时设 `EXTERNAL_ENABLED=true`、`EXTERNAL_ISSUER`（以 `/realms/<realm>` 结尾）、`EXTERNAL_HOST_CLIENT`、`EXTERNAL_RESOURCE_CLIENT` 和至少 24 位的 `EXTERNAL_RESOURCE_SECRET`。生产的签发者、API 和管理台地址均需 HTTPS。
+- **受控操作**。`AGENT_WRITES=enabled` 切换可用提案类型。管理台的 `VITE_AGENT_WRITES=true` 只控制入口是否常驻，需在前端构建时注入。现有管理台 Dockerfile 只声明了 `VITE_API_BASE_URL` 构建参数。
+- **审批**需要真实 Worker 等待审批人投票，再按结果执行业务操作。首次部署或从旧示例开关升级后，在「审批管理 → 流程定义」核对每种业务的启用状态。发布草稿后还要点「启用流程」。
+- **Webhook**。没有业务处理器时留空 `WEBHOOK_HMAC_SECRET`。启用前按[接入指南](/docs/webhooks)完成 API 和 Worker 装配，并将 `/webhooks/*` 转发到 API。
+
+外部助手的宿主与资源客户端必须不同。宿主需启用标准流程并要求用户同意，关闭服务账号和直接授权。资源客户端用于检查令牌及查询委托状态，需能读取宿主、用户、会话和同意记录。令牌受众要包含 API 的完整 `/api/admin/mcp` 地址，用户主体须对应本地账号 ID。网关同时转发 `/.well-known/oauth-protected-resource/api/admin/mcp`。提供 A2A 字典导出时，还需转发 `/.well-known/agent-card.json`。
+
+### 登录与操作复验
+
+通过 `AUTH_2FA_POLICY=optional|super-admin|all` 设置登录策略，`AUTH_2FA_ROLES` 可追加逗号分隔的角色编码。各实例保持一致。反代需透传 `X-Verluma-Step-Up`，禁止记录复验凭证。详见[认证与权限](/docs/auth-and-permissions#危险操作复验)。
 
 ## 后端多角色镜像部署
 
-根目录 `Dockerfile` 用 `vp pack` 产出独立产物 `dist/{server,worker,migrate}.js`，同一镜像按角色拆分启动。
+在仓库根目录执行下面的 `docker build` 命令。根目录的 `Dockerfile` 会用 `vp pack` 生成 `server.js`、`worker.js` 和 `migrate.js`。以下 `node` 命令都从**镜像内的 `/app` 目录**运行。
 
 <Steps>
 
@@ -59,12 +79,14 @@ docker build -t verluma-api .
 node apps/api/dist/migrate.js
 ```
 
-- 只向该任务注入 `DATABASE_MIGRATE_URL`。
-- 从模板新建的派生工程使用按所选模块生成的初始迁移初始化空库。
-- 仓库的 `init` 和 `custom` 迁移可直接初始化空库，涵盖工作流 Outbox、资源用途文本字段、导入校验列和审批模块。迁移器会按名称跳过已登记的迁移。已应用旧基线的数据库仍需执行其缺少的原始增量迁移，例如审批模块的 `20261211090437_approval_activation`。
-- 迁移器自带单连接 `pg_advisory_lock`、`lock_timeout=5s`、`statement_timeout=30s`。
-- **严禁在 API 进程启动时自动迁移**；`CREATE INDEX CONCURRENTLY` 不能放进 Drizzle 事务迁移，需单独开窗口在事务外执行。
-- 生产迁移前强制快照 + PITR，快照失败直接中止发布；表结构演进走 Expand → Contract，不靠回滚数据库。
+把这条命令设为一次性任务的启动命令，使用上一步的 `verluma-api` 镜像，单独注入 `DATABASE_MIGRATE_URL`。不要把迁移命令写进 API 的启动脚本。
+
+- **新项目接空库**。使用生成项目时按所选模块创建的初始迁移。模板仓的 `init` 和 `custom` 是模板当前的空库基线。
+- **已有业务库升级**。先在上一版库的隔离副本里对照迁移记录与目标表结构，补上缺失的增量迁移。迁移器会跳过已经登记的同名迁移。把新工程的初始迁移复制过来，可能仍然缺列或缺索引。
+
+生产执行前先确认快照和时间点恢复（PITR）可用。快照失败就停止发布。大表变更按[数据库迁移指南](/docs/database#从个人试验到发布迁移)分阶段安排，先扩展再收缩（Expand → Contract），让新旧版本在切换期间都能读写。
+
+迁移器用单连接 `pg_advisory_lock` 串行执行，默认 `lock_timeout=5s`、`statement_timeout=30s`。超时时先检查阻塞会话和耗时 SQL。`CREATE INDEX CONCURRENTLY` 需要独立窗口，在 Drizzle 迁移事务之外执行。
 
 </Step>
 
@@ -75,18 +97,20 @@ node apps/api/dist/migrate.js
 APP_ROLE=api node apps/api/dist/server.js
 ```
 
-多副本横向扩容时统一用 `APP_ROLE=api`；只有单实例部署或需要同进程跑 Worker 时才用 `APP_ROLE=all`。应用层无状态，会话与任务状态都在 PostgreSQL / Redis。
+默认镜像已运行 `server.js`。分开部署时只需覆盖 `APP_ROLE=api`，无需额外启动第二个进程。应用层无状态，会话和任务状态由 PostgreSQL、Redis 等服务保存。
 
 </Step>
 
 <Step>
 ### 部署独立 Worker
 
+选择单实例 `APP_ROLE=all` 时跳过这一步。
+
 ```bash
 docker build --target worker -t verluma-worker .
 ```
 
-Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `dist/worker.js`，**不暴露 HTTP 端口**，因此只给 API 镜像配置 HTTP 健康探针。Worker 必须与 API 使用同一套 `DATABASE_URL`、Redis 与 Hatchet 配置。
+Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `node apps/api/dist/worker.js`，**不暴露 HTTP 端口**，因此只给 API 镜像配置 HTTP 健康探针。Worker 必须与 API 使用同一套 `DATABASE_URL`、Redis 与 Hatchet 配置。
 
 </Step>
 
@@ -99,7 +123,9 @@ Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `dist/worker.js`，**不�
 | `/healthz` | 存活探针，零外部依赖（不触碰 DB / Redis），且豁免全局限流                 |
 | `/readyz`  | 就绪探针，优先响应 `draining -> 503`，否则以有界并发 + 短超时跑已注册探针  |
 
-发布时把 `readinessProbe` 指向 `/readyz`、`livenessProbe` 指向 `/healthz`。收到停止信号后，Effect `bootstrap(Layer)` 先标记 `draining` 让 `/readyz` 立刻返回 503 摘流量，再按 Layer 依赖拓扑**逆序**释放资源；宽事件与 OTel 批次随 Scope 关闭自动 flush。
+把 `readinessProbe` 指向 `/readyz`，`livenessProbe` 指向 `/healthz`。如果存活检查通过、就绪检查却返回 503，先看实例是否正在关停。没有收到停止信号时，再查依赖探针的结果。
+
+关停时，Effect 的 `bootstrap(Layer)` 先把实例标记为 `draining`，`/readyz` 立即返回 503，让网关停止转入新流量。随后按依赖的逆序释放资源。Scope 关闭时，宽事件和 OTel 批次会一起写出。
 
 <Callout type="warn" title="反代必须透传的头部">
 启用 DBSC 时，反代需透传 `Set-Cookie`、`Secure-Session-*` 与 `Sec-Secure-Session-Id`。Passkey 的 RP ID 取 `ADMIN_ORIGIN` 主机名，更换主机名等于所有凭证作废，需重新注册。
@@ -107,7 +133,7 @@ Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `dist/worker.js`，**不�
 
 ## 管理台前端部署
 
-`apps/admin/Dockerfile` 用 Nginx 托管 SPA，与 API 容器彻底解耦，可独立扩缩容与独立发版。
+管理台由 Nginx 托管，可以独立发版和扩缩容。先选好浏览器访问 API 的方式，再从下面两条构建命令中选一条。
 
 ```bash
 # 同站点的独立 API 子域
@@ -123,7 +149,7 @@ docker build -f apps/admin/Dockerfile -t verluma-admin .
 
 <Tabs items={['同域反代', '同站跨源']}>
   <Tab value="同域反代">
-    默认 `admin.conf` 只做静态托管，**不含** `/api` 代理。需要在你自己的网关补一条 `/api/*` → API 服务的反向代理，并把 `ADMIN_ORIGIN` 设为管理台对外域名。此模式最省心：无跨域、Cookie 作用域天然同源、DBSC 与 Passkey 都只需一次 HTTPS 配置。
+    在自己的网关把 `/api/*` 转发给 API，将 `ADMIN_ORIGIN` 设为管理台对外的源。默认 `admin.conf` 只提供静态文件。如果登录请求拿到一段 HTML 而非接口数据，先检查它是否误进了管理台的 SPA 回退路由。
   </Tab>
   <Tab value="同站跨源">
     管理台与 API 可以使用同站点的不同 HTTPS 子域，例如 `https://admin.example.com` 和 `https://api.example.com`。构建时将 `VITE_API_BASE_URL` 指向 API，服务端将 `ADMIN_ORIGIN` 设为管理台源，并验证浏览器可以携带会话 Cookie。使用不同站点时，通过管理台同源网关代理 `/api/*`。服务端会拒绝带 Cookie 且标记为 `Sec-Fetch-Site: cross-site` 的非 GET RPC 请求。启用 DBSC 时，将 `BETTER_AUTH_URL` 和 `ADMIN_ORIGIN` 配成同一个 HTTPS 源。
@@ -132,21 +158,21 @@ docker build -f apps/admin/Dockerfile -t verluma-admin .
 
 ## 安全日志外发、归档与可观测性
 
-管理审计与登录日志以本地 PostgreSQL 为权威数据源，再按需外发与冷归档——两者都不阻塞业务事务。
+先在本地 PostgreSQL 查管理审计和登录日志。需要把新事件实时交给日志平台，开启外发。需要长期保留过期记录，开启归档。这两个开关可以分别设置，均不占用业务事务。
 
-### 实时外发：`LogDrainService`
+### 用 `LogDrainService` 实时外发日志
 
 | 变量                     | 说明                                                          |
 | :----------------------- | :------------------------------------------------------------ |
 | `LOG_DRAIN_MODE`         | `disabled`（默认）/ `stdout` / `http`                         |
-| `LOG_DRAIN_HTTP_URL`     | 仅接受 http(s) 且禁止内嵌凭据；`http` 模式必填                |
+| `LOG_DRAIN_HTTP_URL`     | `http` 模式必填。仅接受 http(s) 且禁止内嵌凭据                |
 | `LOG_DRAIN_HTTP_TOKEN`   | Bearer 令牌，生产禁止 `dev-only-` 前缀                        |
 | `LOG_DRAIN_HTTP_FORMAT`  | `json` 或 `ndjson`（默认）                                    |
 | `LOG_DRAIN_TIMEOUT_MS`   | 单次投递超时，默认 `5000`                                     |
 
-外发通过 `db.onAfterCommit` 在**事务提交后**投递统一的 5W `SecurityLogEvent`。适配器故障只单独记录，已提交的业务请求继续成功；需要接自建系统时可从组合根注入 `logDrainAdapters`，不必改业务代码。
+事务提交后，`db.onAfterCommit` 才投递统一的 5W `SecurityLogEvent`。如果业务已成功而外部平台查不到对应事件，先查外发适配器的错误日志。投递失败不会撤销已提交的业务。接入自建系统时，在应用组装处注入 `logDrainAdapters` 即可。
 
-### 冷归档：`LogArchiveService`
+### 用 `LogArchiveService` 归档历史记录
 
 设置 `LOG_ARCHIVE_ENABLED=true` 后，过期审计 / 登录日志先经 `StorageService` 写成 `.jsonl.gz` 归档，**归档成功后**才按该批 ID 删除数据库行。归档失败会保留当前批次并中止清理，重试可能重复归档同一批事件，消费端按 `eventId` 去重即可。关闭归档时退化为直接分批删除过期行，两类日志分别按各自保留天数清理。
 
@@ -157,21 +183,22 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
 OTEL_SERVICE_NAME=verluma-api
 ```
 
-导出器会把基地址拼成 `/v1/traces` 与 `/v1/logs`（兼容尾斜杠与已带路径的配置），并以 `deployment.environment` 标记环境；AI 链路额外生成 `ai.generate` → `ai.step` → `ai.tool` 三层 span。当前未读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请走 OTel Collector 转发，或扩展 `apps/api/src/infra/otel.layer.ts`。
+导出器会把基地址拼成 `/v1/traces` 与 `/v1/logs`（兼容尾斜杠与已带路径的配置），并以 `deployment.environment` 标记环境。AI 链路额外生成 `ai.generate` → `ai.step` → `ai.tool` 三层 span。当前未读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请走 OTel Collector 转发，或扩展 `apps/api/src/infra/otel.layer.ts`。
 
 <Callout type="info" title="生产排障从哪里开始">
-先看 `/readyz` 是否 `503`（摘流量还是依赖故障），再看宽事件里的 `traceId`、`dbQueries` 与慢事务告警，最后才下钻 OTLP 链路。开发态对应命令见[测试、排障与 AI 协作](/docs/testing-and-ai)。
+先看 `/readyz` 是否返回 `503`。若只有个别请求异常，用响应中的 `traceId` 找到对应的宽事件，核对 `dbQueries` 和慢事务告警，再查看这次请求的 OTLP 链路。开发态对应命令见[测试、排障与 AI 协作](/docs/testing-and-ai)。
 </Callout>
 
 ## 发布检查清单
 
 - [ ] 迁移任务已用 `DATABASE_MIGRATE_URL` 独立执行成功，API 与 Worker 只持有 `DATABASE_URL`。
-- [ ] `BETTER_AUTH_SECRET` 和 `WEBHOOK_HMAC_SECRET` 互不相同且均非 `dev-only-`。
+- [ ] `BETTER_AUTH_SECRET` 已独立生成。若启用 Webhook，另配独立密钥及业务处理器。生产密钥均不使用 `dev-only-` 前缀。
 - [ ] `CAPTCHA_PROVIDER=cap`、`HATCHET_PROVIDER=real`、`HATCHET_CLIENT_TOKEN` 非空。
+- [ ] 已按安装结果核对模型、委托、审批流程与 Worker，验证实际业务任务能执行到终态。
 - [ ] `APP_TRUST_PROXY` 为 `loopback` 或明确 CIDR，反代已透传真实客户端地址与 Secure-Session 头部。
 - [ ] `readinessProbe` 打 `/readyz`、`livenessProbe` 打 `/healthz`，停机窗口覆盖优雅停机耗时。
 - [ ] `LOG_DRAIN_MODE` 与 `LOG_ARCHIVE_ENABLED` 按合规要求开启，归档桶生命周期与保留天数对齐。
-- [ ] OTLP 端点可连通，`/doc` 与 Scalar 在非生产环境之外不对外开放。
+- [ ] OTLP 端点可连通，生产环境不提供 `/doc` 和 Scalar 文档。
 
 ## 相关章节
 

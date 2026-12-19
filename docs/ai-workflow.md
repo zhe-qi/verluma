@@ -1,67 +1,165 @@
-# AI 开发命令与核验清单
+# 在 Verluma 中开发和验证功能
 
 ## 按任务选择入口
 
-`pnpm context` 列出当前业务领域。用 `pnpm context users --json` 查询契约、后端、权限、前端路径、路由和同目录测试。支持分组路径和路由键。单领域结果中，`extraTests` 是当前安装下与该领域有关的额外回归。`guides`、`skills` 和 `versions` 提供适用指引、技能入口与本地版本。索引从当前源码即时生成，dependencies 表示模块清单声明的硬依赖，跨域调用另查引用。
-
-| 任务                 | 入口                                                               |
-| -------------------- | ------------------------------------------------------------------ |
-| 字段、筛选、批量操作 | [扩展已有业务](../.agents/skills/extend-existing-feature/SKILL.md) |
-| 接入模块             | [可选模块](../.agents/skills/add-optional-module/SKILL.md)         |
-| 请求或任务失败       | [运行时排障](../.agents/skills/debug-runtime/SKILL.md)             |
-| 事务、权限或并发     | [服务回归测试](../.agents/skills/write-service-test/SKILL.md)      |
-| 查询数量和执行计划   | [查询优化](../.agents/skills/optimize-query/SKILL.md)              |
+假设你接到一个需求，要给用户列表加一个筛选条件。先看这个功能现有的页面、接口和测试，再决定改哪些文件。自己开发和让助手写代码，都可以从同一条命令开始。
 
 ```bash
-pnpm verify --changed --plan --json
-pnpm verify --changed
-pnpm verify --changed --base origin/main --plan
-pnpm verify apps/api/src/features/users/logic.ts
-pnpm verify apps/api/src/features/users/repo.ts --explain --json
-pnpm verify --scripts --json
-pnpm context --toolchain --json
-pnpm agent:check
+pnpm context users --json
 ```
 
-默认比较 HEAD 与当前文件，并包含未跟踪源码。无 Git 历史的派生项目直接传文件路径。计划只读，运行遇错即停。加 `--json` 时 stdout 输出计划、状态和完成步数，子进程日志进入 stderr。
+先找管理台页面、路由、契约和 API 实现，再看权限与同目录测试。`extraTests` 会列出本项目已安装的跨模块回归用例。比如修改用户查询时，还要核对列表总数和数据范围。
 
-- `--explain` 只生成计划。逐项看 `explanations` 中的领域、单测范围、端到端用例和单文件复跑命令。模板仓另有 `delivery`，列出交付规则、可选模块归属、测试夹具、所需模块组合和内容改写标记。派生工程该项为 `null`。实际执行以合并后的 `steps` 为准。
-- `fallbackPaths` 列出导致全量回退的未覆盖路径。`extraTests` 是当前可用的跨域回归，`unavailableTests` 是规则命中但本地不存在的测试，先核对安装模块和文件名。`notes` 标注未纳入验证的内容。
-- 执行后按顺序查看 `executions` 的退出码、信号和耗时。仅当本次静态检查明确报告缓存命中时填写 `cache`。失败时 `failedStep` 是从零开始的步骤下标，规划前错误看 `phase`。可将 `rerun` 按参数数组交给进程执行，修复后仍要跑完整原计划。
-- 真实运行的根单测结果写入 `unitResults`。先看 `failedFiles`、`skippedFiles` 和 `skipped`，文件加载失败时失败断言数可能仍为零。跳过时 `environmentHints` 只提示源码引用的环境变量名，具体原因以日志为准。`null` 表示没有根单测报告。Browser、Playwright 和模板用例另看各自输出。
-- `--scripts` 可以单独运行，也能加到文件或变更验证前。它在临时目录生成项目，检查 `scripts/**/*.ts` 及存在时的 `apps/api/dev/experiments/**/*.ts`，不检查 JS 文件本身，排除需放入派生工程数据库包才能运行的 `verify-database.ts`。默认检查范围不变。
-- `context --toolchain` 读取当前 Node、pnpm、安装包版本和锁文件摘要，按精确版本对照信任例外与锁定依赖，只显示来源主机。该报告无法证明包的发布者身份或线上镜像版本。
-- 多个路径一起验证时按文件合并需求。单独改 `users/repo.ts` 会补选已安装的跨域成本与并发用例，追加 `libs/runtime/src/health.ts` 仍会覆盖健康检查。
-- TypeScript MCP 的单文件、批量诊断与代码操作会刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开文件或拉取失败时不能据此判定类型通过，最终以编译结果为准。
+不确定领域名时，运行 `pnpm context` 列出当前项目的领域。查询也接受分组路径和路由键。结果来自本地源码，`guides`、`skills` 和 `versions` 分别指向开发说明、任务指南和本机版本。`dependencies` 只列模块清单声明的硬依赖。要找其他模块对这段代码的调用，请再查符号引用。
 
-共享代码可能触发全量测试，模板装配变更还会生成临时工程。浏览器测试需安装 Chromium。交付前仍运行 `pnpm check:ci`。
+| 现在要做什么             | 先读哪份指南                                                       |
+| ------------------------ | ------------------------------------------------------------------ |
+| 添加字段、筛选或批量操作 | [扩展已有业务](../.agents/skills/extend-existing-feature/SKILL.md) |
+| 接入可选模块             | [模块接入](../.agents/skills/add-optional-module/SKILL.md)         |
+| 排查请求或后台任务失败   | [运行时排障](../.agents/skills/debug-runtime/SKILL.md)             |
+| 验证事务、权限或并发     | [服务回归测试](../.agents/skills/write-service-test/SKILL.md)      |
+| 分析查询次数和执行计划   | [查询优化](../.agents/skills/optimize-query/SKILL.md)              |
 
-`pnpm agent:check` 核验本地指引、组件示例、关键依赖版本、日志查询、结构化搜索、测试筛选、切片预览、MCP 跨文件诊断和重命名预览。pnpm 12 直接转发参数，测试路径紧跟 `pnpm test`，不要额外插入参数结束标记。
+## 改完代码后怎么验证
+
+先预览，再执行。默认比较 HEAD 与当前工作树，包括暂存、未暂存和未被 Git 忽略的新文件。计划只读，实际运行遇到第一项失败就停止。
+
+```bash
+pnpm verify --changed --plan
+pnpm verify --changed
+```
+
+想检查整个分支时，用 `pnpm verify --changed --base origin/main --plan` 切换比较起点。还没初始化 Git 的项目可以用 `pnpm verify apps/api/src/features/users/logic.ts` 直接指定文件。多个路径可以一起传，系统会合并各自的检查。例如同时改了用户查询和运行时健康检查，两边的用例都会保留。
+
+共享代码可能触发全量单测，模板装配改动还会生成临时工程。若计划包含浏览器测试，先[安装 Chromium](testing.md#browser-mode-视觉回归)。提交前运行 `pnpm check:ci`。
+
+### 想知道为什么选了这些测试
+
+```bash
+pnpm verify apps/api/src/features/users/repo.ts --explain --json
+```
+
+`--explain` 只做规划。打开 `explanations`，按文件查看领域、单测范围、端到端用例和复跑命令。改了多个文件时，最终会执行合并后的 `steps`。
+
+- 看见意料之外的全量单测时，先查 `fallbackPaths`。这里列出缺少定向覆盖的文件。
+- 看见额外的用例时，查 `extraTests`。如果预期的用例没有出现，查 `unavailableTests` 里是否有已移除的模块或改过名的文件。`notes` 提醒哪些内容还没验证。
+- 在模板仓里，`delivery` 说明文件随哪些模块交付、测试依赖哪些夹具，以及生成项目时是否改写内容。派生工程里的这个字段为 `null`。
+
+### 检查失败后怎么复跑
+
+```bash
+pnpm verify --changed --json > /tmp/verify.json
+```
+
+加 `--json` 后，标准输出只写报告，子进程日志仍从标准错误输出。读报告时先看失败位置，再判断哪些测试实际运行过。
+
+1. **找到失败步骤。** `failedStep` 是从零开始的下标，对应 `steps` 中的命令。若连计划都没生成，查看 `phase`。`executions` 按顺序给出退出码、信号和耗时。`cache` 只记录本次静态检查明确报告的缓存情况。
+2. **看失败文件。** 根单测的 `unitResults.failedFiles` 包括加载失败的文件。即使失败断言数为零，文件也可能根本没有加载成功。`unitResults` 为 `null` 表示没有根单测报告。浏览器、Playwright 和模板测试分别看自己的输出。
+3. **核对未执行的用例。** `skipped` 和 `skippedFiles` 记录跳过项，`todo` 和 `todoFiles` 记录尚待实现的用例。`environmentHints` 只列源码里的[测试服务变量](testing.md#可选的真实服务)，具体跳过原因仍需查看日志。
+4. **先复现，再跑原计划。** `rerun` 有值时，可以按其中的参数数组执行复跑命令。修复后再完整运行一次原计划，把前次失败后没跑到的步骤补齐。
+
+### 改了开发脚本或文档
+
+- `pnpm verify --scripts --json` 单独检查 TypeScript 脚本，也可以把 `--scripts` 加到现有验证命令中。它在临时目录建立项目，检查 `scripts/**/*.ts` 和存在时的 `apps/api/dev/experiments/**/*.ts`。JavaScript 文件本身不做类型检查。`verify-database.ts` 需要放在派生工程的数据库包中执行，因此单独排除。
+- `pnpm agent:check` 检查本地链接和章节、组件示例、关键依赖版本、日志查询、结构化搜索、选测、切片预览，以及 MCP 跨文件诊断和重命名预览。pnpm 12 会直接转发参数，测试路径紧跟 `pnpm test` 即可。
+- `pnpm context --toolchain --json` 列出本机 Node、pnpm、安装包版本和锁文件摘要，按精确版本核对信任例外。来源只显示主机名。发布者身份和线上镜像版本需要另行核实。
+- TypeScript MCP 能刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开或读取失败的文件不会因此得到验证，最终以编译结果为准。
+
+<!-- template:start -->
+
+维护文档站时，`pnpm agent:check` 还会核对站内指南指向的本地页面和章节。请再按照[文档站说明](../apps/docs/README.md)进入独立工作区，构建站点并检查类型。
+
+<!-- template:end -->
 
 ## 核对测试是否漏选
 
-当业务改动只选出几份测试，或怀疑导入关系跨领域时，先对照当前计划和 Vitest 的依赖判断。第一条命令只生成计划，第二条才执行测试并记录本轮依赖。记录后重跑第一条。
+如果你改了用户逻辑，却只看见很少的用例，可以把验证计划与 Vitest 发现的依赖做一次对照。先运行第一条命令看现状，再用第二条命令真正执行测试并记录依赖，最后重跑第一条。
 
 ```bash
 pnpm verify apps/api/src/features/users/logic.ts --compare-tests --json
 pnpm test --experimental.recordDependencies apps/api/src/features/users/logic.test.ts
 ```
 
-- `comparison.planned` 是原计划选中的根单测文件数。`static` 分析源码引用，`recorded` 依赖本机 Vitest 缓存。浏览器、端到端和模板检查另见 `steps`。计划没有根单测时 `comparison` 为 `null`。
-- 先看 `unconditional`。用不存在的探测路径也被选中的文件可能尚无依赖记录，或上次执行失败。两份差集都排除这些文件。若它等于 `discovered`，这一组没有可用的比较依据。`comparableInPlan` 表示计划中有多少文件可参与比较。
-- `outsidePlan` 是依赖分析找到、计划未选的候选，`onlyInPlan` 是相反方向。结合实际调用和断言确认是否应补充关联。共享注册表、已过期的记录或尚未执行的条件分支都会影响结果。差集为空也不能替代测试。
+`comparison.planned` 是计划中的根单测文件数。`static` 来自源码引用，`recorded` 来自本机的 Vitest 运行记录。若计划没有根单测，`comparison` 为 `null`。浏览器、端到端和模板检查另见 `steps`。
+
+先看 `unconditional`。这些文件在用一个不存在的路径试探时也会被选中，常见原因是还没有依赖记录，或上次运行失败。比较时已将它们排除。若这个数等于 `discovered`，这一组还没有可用的比较依据。`comparableInPlan` 是计划中真正参与比较的文件数。
+
+然后查 `outsidePlan`，这些是依赖分析找到、计划却没选中的文件。`onlyInPlan` 则是计划选中、依赖分析没找到的文件。打开相关用例，看它们是否真的断言了这次改动的行为。共享注册表、过期缓存和没有执行过的条件分支都可能影响结果。即使两个列表都为空，仍要运行测试。
+
+## 脚手架：`pnpm slice`
+
+以销售模块下的「订单备注」为例。先预览要写入的路径，确认名称和分组后再去掉 `--dry-run`。
+
+```bash
+pnpm slice order-note --group sales --label "订单备注" --wire --dry-run
+pnpm slice order-note --group sales --label "订单备注" --wire
+pnpm context sales/order-note --json
+```
+
+生成结果包含契约、`logic.ts`、`service.ts`、`router.ts`、属性测试和切片 README。`--wire` 同步权限、注册表与 `cedar.schema.json`。第三条命令能查到新接口和权限时，就可以继续补业务逻辑。
+
+脚手架生成的是纯规则示例。若需要数据库增删改查，参考 `params`、`roles` 或 `users`。遇到同名文件会停止写入。使用 `--force` 之前，先查看已有文件里的业务改动。
+
+## 新增管理台页面与业务能力
+
+- 按[管理台页面指南](../.agents/skills/admin-crud-page/SKILL.md)接入路由、权限、预取、加载骨架和双语文案。
+- 扩展管理台助手时，按 [AI 能力接入指南](../.agents/skills/extend-ai-capability/SKILL.md)在业务切片的 `ai.ts` 声明能力。运行 `pnpm gen` 后用 `pnpm gen:check` 校验注册表，再核对工具权限、数据范围、审批和页面上下文。
+
+## 宽事件日志：`pnpm logs`
+
+开发环境把一次请求或后台任务的关键信息集中写成一条宽事件，默认保存在 `.logs/dev.ndjson`。用户报错时，从响应里找到 `traceId`，用第一条命令查看该次请求。没有具体请求编号时，可以按告警、状态码、任务名或耗时查找。
+
+```bash
+pnpm logs --trace <traceId> --verbose
+pnpm logs --warnings --limit 50
+pnpm logs --errors --status 5xx --summary
+pnpm logs --job system.resources.cleanup --follow
+pnpm logs --min-duration 500 --json
+```
+
+`--status 4xx,5xx` 可以同时筛选两类状态。需要缩小范围时加 `--path`、`--job`、`--kind` 或 `--since <ISO>`。`--min-db` 按查询次数过滤，`--min-tx` 和 `--min-duration` 分别按事务和总耗时过滤，单位为毫秒。
+
+## 查询成本回归
+
+一条宽事件里 `dbQueries > 10` 是排查线索。判断是否存在 N+1 查询，关键在于同一请求里多返回几行数据，SQL 次数会不会随行数增长。
+
+| 场景           | 怎么验证                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| 首屏或搜索     | 看实际发出的请求。树折叠时只取根层，展开后只查对应子节点。列表要核对每页条数与游标。                      |
+| 逐行读取关联   | 固定筛选条件和页大小，分别让结果返回 1 条和多条。先确认新增数据确实在这一页，再比较 SQL 次数。            |
+| 写入后回读     | 连同缓存失效后的回退路径一起记录。删掉多余查询后，核对响应和审计快照。加锁或重新鉴权所需的读取应保留。    |
+| 大表扫描或聚合 | 在有代表性的数据上用相同参数执行 `EXPLAIN (ANALYZE, BUFFERS)`，比较修复前后的实际行数、循环次数和缓冲块。 |
+
+<!-- module:departments -->
+
+可以对照[用户查询成本用例](../apps/api/src/features/departments/user-query-cost.test.ts)查看如何同时验证业务结果和查询次数。
+
+<!-- endmodule -->
+
+## 缺陷与排障验证
+
+先让同一条行为断言在旧实现上失败，修复后重跑，保留两次结果。如果连续修改仍未解决问题，回到浏览器发出的请求，用响应中的 `traceId` 找到对应宽事件，再检查 SQL 和业务错误码。从第一个偏离预期的环节开始做最小复现。
+
+修订审查指南时，可以从历史缺陷里挑一对修复前后的改动，在新对话中分别交给审查助手，不提前告诉它答案。记录漏报和误报，才能判断指南是否真的有帮助。
 
 ## 可选的 Effect 诊断
 
-在 PATH 提供 [@effect/tsgo 0.78.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.78.0/README.md) 的 `effect-tsgo`，或用 `EFFECT_TSGO_BIN` 指向该可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
+把 [@effect/tsgo 0.78.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.78.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
 
-脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，只展示经正反样本验证的 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 0 表示覆盖完整且三条规则无命中，1 表示有命中，2 表示工具或覆盖检查失败。先看 `coverage`、`error` 和 `findings`，交付仍需类型检查与行为测试。
+脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，报告三个用正反样本验证过的规则，分别是 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 `0` 表示覆盖完整且没有命中，`1` 表示发现问题，`2` 表示工具或覆盖检查失败。遇到 `2` 先看 `coverage` 和 `error`，遇到 `1` 看 `findings`。交付前仍需类型检查和行为测试。
 
 ## 开发任务评测
 
-`pnpm agent:eval --json` 列出五个固定任务和验收点。每次使用同一基线的独立工程和新对话，给开发助手提供 `pnpm agent:eval --task filter` 中的 prompt，验收人逐项执行 checks，保存测试输出与差异。裁剪任务使用最小模板。计入所有失败尝试，每轮验收算一次尝试，人工纠正计一次干预，未采集到的 token 数填 null。
+`pnpm agent:eval` 用来比较开发助手完成同一任务的表现。它列出任务、核对证据、汇总结果，不会调用模型。以给用户列表加筛选条件为例，可以先查看题目和验收点。
 
-将结果保存为 JSON 数组，例如以下格式示意。用 `pnpm agent:eval --report <文件> --json` 统计通过率、首次无干预通过率、平均尝试次数、已知 token 均值、人工干预与遗漏项。逐次通过率 `passRate` 可能受高频任务影响。对照 `byTask` 的样本量、首次通过与人工介入，`coveredTaskPassRate` 对已覆盖任务等权，`lowestTaskPassRate` 指出最低通过率。未覆盖的任务单独列在 `missingTasks`，不能当作已验收。只比较同一任务集和条件下的结果，统计命令不启动模型。
+```bash
+pnpm agent:eval --json
+pnpm agent:eval --task filter
+```
+
+每轮使用同一基线的独立工程和新对话。把 `prompt` 交给开发助手，验收人按 `checks` 逐项验证并保存测试输出与差异。裁剪任务使用最小模板。验收一次记一次尝试，失败也计入。每次人工纠正记一次干预。没有采集到 token 用量时填 `null`。
+
+将每轮结果保存成 JSON 数组中的一行。例如，助手加好了筛选，但清空筛选后仍停留在第二页，就可以这样记录。
 
 ```json
 [
@@ -77,87 +175,47 @@ pnpm test --experimental.recordDependencies apps/api/src/features/users/logic.te
 ]
 ```
 
+用 `pnpm agent:eval --report results.json --json` 查看通过率、首次无干预通过率、平均尝试次数、已知 token 均值、人工干预和遗漏项。先看 `missingTasks` 还有哪些任务没测，再查 `byTask` 的样本量与结果。做得多的任务会更影响 `passRate`。若希望每个已测任务权重一样，看 `coveredTaskPassRate`。最低的单项通过率见 `lowestTaskPassRate`。
+
 ### 记录证据与前后配对
 
-在每个独立工程里完成验证后立即生成记录。以下命令演示采集格式，实际路径应覆盖该变体的全部改动。
+每轮验证完成后，在对应工程中立即生成记录。以下示例假设 `--changed` 覆盖了本轮全部改动。
 
 ```bash
 pnpm verify --changed --json > /tmp/verify-filter.json
 pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --json
+```
+
+把第二条命令返回的完整对象放进对应结果行的 `receipt`。前后两份报告用相同的任务和变体编号，每组各一行。准备好后再比较。
+
+```bash
 pnpm agent:eval --report candidate.json --baseline baseline.json --json
 ```
 
-把第二条输出的整个对象放入对应结果行的 `receipt` 字段。前后两份结果用相同的任务和变体编号，每组各一行。第三条命令核对 Git 基线或派生锁、Node、依赖锁摘要、安装领域和任务定义，输出改善、退步及每组的尝试、干预、验证步骤和耗时差值。差值为候选减基线。未附记录的旧数据只支持单份汇总。
+比较时会核对 Git 基线或派生锁、Node、依赖锁摘要、已安装领域和任务定义。结果列出哪些组进步或退步，以及尝试次数、人工干预、验证步骤和耗时的变化。差值按候选减基线计算。没有 `receipt` 的旧报告只能单独汇总。
 
-记录保留原报告的 SHA-256，不复制日志或执行其中的命令。计划、空报告和步骤状态矛盾会被拒绝。根单测有跳过或缺少应有结果时，记录标为 `incomplete`。验证失败或不完整的行不得填通过。环境按采集时的工程读取，不能证明未提交内容相同或报告来源可信。验收人仍须保留原报告、差异和业务断言，单独检查权限、持久化、界面和裁剪结果。
+显式传入的参数值不能为空。计划、空报告、执行状态矛盾或单测摘要与步骤不符的报告会被拒绝。根单测有跳过、TODO 或缺少应有结果时，记录会标为 `incomplete`。验证失败或不完整的行不能填通过。
 
-## 脚手架：`pnpm slice`
-
-```bash
-pnpm slice <name> --group system --label "<中文名>" --wire --dry-run
-pnpm slice <name> --group system --label "<中文名>" --wire
-```
-
-- 生成纯规则切片（contract、`logic.ts`、`service.ts`、`router.ts`、`*.property.test.ts`、切片 README）；`--wire` 同步权限、`pnpm gen` 与 `cedar.schema.json`。
-- DB-backed CRUD 参照 `params` / `roles` / `users` 扩展；文件冲突默认拒写，`--force` 前核对 diff。
-
-## 新增管理台页面与 AI 能力
-
-- 新增管理台页面按 [管理台 CRUD Skill](../.agents/skills/admin-crud-page/SKILL.md)接入路由、权限、预取、加载骨架和双语文案。
-- 扩展管理台 AI 助手时，按 [AI 能力接入 Skill](../.agents/skills/extend-ai-capability/SKILL.md)在业务切片的 `ai.ts` 声明能力。`pnpm gen` 更新能力注册表，`pnpm gen:check` 校验生成结果。按改动范围核对工具权限、数据范围、审批和页面上下文。
-
-## 宽事件日志：`pnpm logs`
-
-开发态 Wide Event 落盘 `.logs/dev.ndjson`（含 `suspected N+1` / `slow transaction`）：
-
-```bash
-pnpm logs --trace <traceId> --verbose
-pnpm logs --warnings --limit 50
-pnpm logs --errors --status 5xx --summary
-pnpm logs --job export-csv --follow
-pnpm logs --min-duration 500 --json
-```
-
-- 过滤器：`--trace` / `--status 4xx,5xx` / `--path` / `--job` / `--kind` / `--min-db` / `--min-tx` / `--min-duration` / `--since <ISO>`。
+记录保留原报告的 SHA-256，不复制日志，也不执行报告中的命令。环境信息采集自当时的工程，无法证明未提交内容相同或报告来源可信。请保留原报告、代码差异和业务断言，并单独检查权限、持久化、界面和模块裁剪结果。
 
 <!-- module:ai -->
 
 ## AI 评估与 OTel 链路
 
-- 确定性回归：`apps/api/src/features/ai/eval.test.ts`（纳入 `pnpm test`）。
-- `--dry-run` 预览用例和评分维度。真模型评估使用 `scripts/ai-eval-cases.json`，需启动配置了实际模型的 API，默认不进入 CI。模型端点、凭证和容量配置见 [后端环境变量定义](../apps/api/src/infra/env.ts)。
+要评估管理台里的 AI 助手，使用 `pnpm ai:eval`。若要比较开发助手改代码的效果，见[开发任务评测](#开发任务评测)。完整模板还有随 `pnpm test` 运行的 `apps/api/src/features/ai/eval.test.ts`。裁剪部门或导出模块后，这份跨模块用例不会交付。
+
+先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai-env.ts)配置并启动 API。真实模型评估默认不进入 CI。
+
+本项目的 `/api/ai/chat` 要求使用已登录测试账号的 Cookie。可通过环境变量 `AI_EVAL_COOKIE` 或参数 `--cookie` 提供。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。
 
 ```bash
-pnpm ai:eval --dry-run
-pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --save-baseline .ai-eval/baseline.json
-pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --baseline .ai-eval/baseline.json
-pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --judge --json
+pnpm ai:eval --save-baseline .ai-eval/baseline.json
+pnpm ai:eval --baseline .ai-eval/baseline.json
+pnpm ai:eval --judge --json
 ```
 
-- 参数/环境：`--cookie` / `--token`（`AI_EVAL_COOKIE` / `AI_EVAL_TOKEN`）、`--base-url`（`AI_EVAL_BASE_URL`，默认 `http://127.0.0.1:3000`）、`AI_EVAL_ORIGIN`。改 prompt / 工具描述 / `AI_REDACT_FIELDS` 后用 `--baseline` 对比回归。
-- OTel 导出：`apps/api/src/infra/otel.layer.ts` 读取 `OTEL_EXPORTER_OTLP_ENDPOINT`（拼 `/v1/traces` 与 `/v1/logs`）与 `OTEL_SERVICE_NAME`（当前未读 `OTEL_EXPORTER_OTLP_HEADERS`，需认证头须扩展 exporter 或走 Collector）。`apps/api/src/infra/ai-telemetry.ts` 以 tracer `verluma-ai` 生成 `ai.generate` → `ai.step` → `ai.tool` 三层 span。
+第一条保存基线。修改提示词、工具描述或 `AI_REDACT_FIELDS` 后再跑第二条对照。第三条额外启用模型评分。API 地址默认 `http://127.0.0.1:3000`，可通过 `AI_EVAL_BASE_URL` 或 `--base-url` 修改。来源校验失败时核对 `AI_EVAL_ORIGIN`。
+
+追踪一次模型调用时，在 `verluma-ai` 下依次查看 `ai.generate`、`ai.step`、`ai.tool`。这些 span 由 `apps/api/src/infra/ai-telemetry.ts` 写入。`apps/api/src/infra/otel.layer.ts` 读取 `OTEL_SERVICE_NAME` 和 `OTEL_EXPORTER_OTLP_ENDPOINT`，为后者拼接 `/v1/traces` 与 `/v1/logs`。当前没有读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请扩展 exporter 或通过 Collector 转发。
 
 <!-- endmodule -->
-
-## 查询成本回归
-
-Wide Event 的 `dbQueries > 10` 为可疑信号，逐场景核验：
-
-| 场景         | 核验方式                                                                                 |
-| :----------- | :--------------------------------------------------------------------------------------- |
-| 首屏/搜索    | 核对入口请求：树折叠只拉根层、展开只拉对应子节点；分页核对页大小与游标。                 |
-| 逐行读关联   | 同条件对比 1 条与多条主记录非空页，确认新增记录在页内且 SQL 次数不随主记录数线性增长。   |
-| 写后回读     | 记录写路径（含缓存回退）SQL，断言多余读取消失并核对响应与审计快照；需加锁/重鉴权时保留。 |
-| 大表扫描聚合 | 用代表性数据与同参数对比修复前后 `EXPLAIN (ANALYZE, BUFFERS)` 的实际行数、循环与缓冲块。 |
-
-<!-- module:departments -->
-
-参考用例：[user-query-cost.test.ts](../apps/api/src/features/departments/user-query-cost.test.ts)。
-
-<!-- endmodule -->
-
-## 缺陷与排障验证
-
-- **可复现 Bug**：先在旧实现上运行目标行为断言确认按预期失败，修复后重跑同一断言并记录两次结果。
-- **跨层故障 / 连续修复未果**：保留改动与证据，沿前端请求 → 响应 `traceId` → `pnpm logs --trace <traceId> --verbose` → SQL/业务码定位首次偏离预期的环节，最小复现后再改。
-- **修订审查 Skill**：选历史缺陷/修复 diff 对，在新上下文盲测漏报与误报。

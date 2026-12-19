@@ -443,6 +443,34 @@ describe('资源服务访问与下载安全边界', () => {
     }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
+  it.effect('无版本文件的 ETag 无法复核或对象已丢失时不签发下载链接', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const { resourceId: id, objectKey } = yield* upload('private')
+      yield* storage.putObject({ objectKey, mimeType: 'image/png', body: Buffer.alloc(12) })
+      yield* confirmResourceUpload({ id })
+      const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
+      const download = (headObject: typeof storage.headObject) =>
+        presignResourceDownload({ id, disposition: 'attachment' }).pipe(
+          Effect.provideService(StorageService, { ...storage, headObject, presignDownload: sign }),
+          Effect.flip,
+        )
+      const unknown = yield* download((key) =>
+        storage.headObject(key).pipe(Effect.map((head) => head && { ...head, etag: null })),
+      )
+      assert.strictEqual(unknown.code, 'STATE_TRANSITION_CONFLICT')
+      assert.strictEqual(unknown.status, 409)
+      yield* storage.deleteObject(objectKey)
+      const missing = yield* download(storage.headObject)
+      assert.strictEqual(missing.code, 'NOT_FOUND')
+      assert.strictEqual(missing.status, 404)
+      assert.isEmpty(sign.mock.calls)
+    }).pipe(
+      Effect.provideService(CurrentActor, owner),
+      Effect.provide(downloadServices(storageLayerStub(undefined, { versioned: false }))),
+    ),
+  )
+
   it.effect('通用资源锁定审计前值并在同一事务软删入队，删除失败后回收对象', () => {
     let failDelete = true
     const audits: AuditLogInput[] = []

@@ -12,16 +12,61 @@ const pnpm = (...args: string[]) =>
 const compact = (text: string) => text.replaceAll(/\s+/g, '')
 const skillPath = (name: string) => '.agents/skills/' + name + '/SKILL.md'
 
+const markdownText = (path: string) =>
+  read(path).replaceAll(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, '')
+
+export function checkDocumentLinks(file: string, contentRoot?: string) {
+  const source = markdownText(file)
+  const links = /\]\(([^)\s]+)\)|\b(?:href|src)\s*=\s*["']([^"'\s]+)["']/g
+  for (const [, markdown, attribute] of source.matchAll(links)) {
+    // README 在站外使用完整网址。模板仓可以直接对照同一版本的 MDX，不依赖已发布的站点。
+    const href = (markdown || attribute).replace(/^https:\/\/zheqi\.mom\//i, '/')
+    if (!href || /^[a-z]+:/i.test(href)) {
+      continue
+    }
+    const [location = '', anchor] = href.split('#')
+    const [path = ''] = location.split('?')
+    let target = path ? resolve(dirname(file), path) : resolve(file)
+    if (path.startsWith('/')) {
+      if (!contentRoot || !/^\/(?:docs(?:\/|$)|blog\/)/.test(path)) {
+        continue
+      }
+      // 文档站的绝对路由可以对应单页，也可以对应目录首页。
+      const stem = join(contentRoot, path)
+      target = existsSync(stem + '.mdx') ? stem + '.mdx' : join(stem, 'index.mdx')
+    }
+    assert.ok(existsSync(target), file + ' 引用不存在的 ' + href)
+    if (anchor && /\.mdx?$/.test(target)) {
+      const headings = [...markdownText(target).matchAll(/^#{1,6}[ \t]+(.+)$/gm)].map((match) =>
+        match[1]!
+          .trim()
+          .toLowerCase()
+          .replaceAll(/[^\p{L}\p{N}\s_-]/gu, '')
+          // 标题「Docker / 外部基础设施」去掉斜线后，两个空格各自生成一个连字符。
+          .replaceAll(' ', '-'),
+      )
+      assert.ok(headings.includes(decodeURIComponent(anchor)), file + ' 引用不存在的章节 ' + href)
+    }
+  }
+}
+
 function checkDocs() {
   const skills = globSync('.agents/skills/*/SKILL.md')
-  const guides = [
+  const contentRoot = 'apps/docs/content'
+  const pages = globSync(contentRoot + '/docs/**/*.mdx')
+  const guides = new Set([
     'AGENTS.md',
     'apps/admin/AGENTS.md',
     'llms.txt',
+    'README.md',
+    'README.en.md',
+    ...globSync('apps/docs/README.md'),
+    ...globSync('apps/{api,admin}/src/features/**/README.md'),
     'docs/testing.md',
     'docs/ai-workflow.md',
+    ...globSync('docs/*.md'),
     ...skills,
-  ]
+  ])
   for (const name of [
     'new-vertical-slice',
     'admin-crud-page',
@@ -40,30 +85,12 @@ function checkDocs() {
     ai,
     'AI 评估命令与安装模块不一致',
   )
-  for (const file of guides) {
-    const source = read(file)
-    for (const [, href] of source.matchAll(/\]\(([^)\s]+)\)/g)) {
-      if (!href || /^(?:[a-z]+:|#|\/)/i.test(href)) {
-        continue
-      }
-      const [path, anchor] = href.split('#')
-      const target = resolve(dirname(file), path!)
-      assert.ok(existsSync(target), file + ' 引用不存在的 ' + href)
-      if (anchor && target.endsWith('.md')) {
-        const headings = [...read(target).matchAll(/^#{1,6}\s+(.+)$/gm)].map((match) =>
-          match[1]!
-            .trim()
-            .toLowerCase()
-            .replaceAll(/[^\p{L}\p{N}\s_-]/gu, '')
-            .replaceAll(/\s+/g, '-'),
-        )
-        assert.ok(headings.includes(anchor), file + ' 引用不存在的章节 ' + href)
-      }
-    }
+  for (const file of [...guides, ...pages]) {
+    checkDocumentLinks(file, pages.length ? contentRoot : undefined)
   }
   for (const file of [
     ...guides,
-    ...globSync('apps/docs/content/docs/**/*.mdx'),
+    ...pages,
     'scripts/dev/logs.ts',
     'scripts/codegen/ast-codemod.ts',
   ]) {
@@ -172,13 +199,16 @@ function smoke() {
     rmSync(dir, { recursive: true, force: true })
   }
 }
-await runScript(
-  trySync(() => {
-    const skills = checkDocs()
-    const components = checkComponents()
-    smoke()
-    console.log(
-      '✓ 已核验 ' + skills + ' 个技能入口、' + components + ' 个组件、文档引用与开发命令。',
-    )
-  }),
-)
+
+if (import.meta.main) {
+  await runScript(
+    trySync(() => {
+      const skills = checkDocs()
+      const components = checkComponents()
+      smoke()
+      console.log(
+        '✓ 已核验 ' + skills + ' 个技能入口、' + components + ' 个组件、文档引用与开发命令。',
+      )
+    }),
+  )
+}

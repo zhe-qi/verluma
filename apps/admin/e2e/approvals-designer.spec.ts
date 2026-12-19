@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import type { ApprovalDefinition, ApprovalGraph, ApprovalVersion } from '@verluma/contract'
 
@@ -9,9 +9,10 @@ const versionId = '0195b4e2-0000-7000-8000-000000000991'
 const roleId = '0195b4e2-0000-7000-8000-000000000992'
 const date = '2026-11-25T00:00:00Z'
 
-test('自动保存节点与草稿，发布后模拟历史版本', async ({ page }) => {
+const editPath = `/approval-flow/${id}/edit`
+
+test.beforeEach(async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批设计接口模拟')
-  await page.addInitScript(() => localStorage.setItem('layout_tab_cache_enabled', 'true'))
   await installMockApi(page)
   await page.route('**/api/rpc/admin/auth/me', (route) =>
     route.fulfill({
@@ -20,6 +21,10 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
       },
     }),
   )
+})
+
+async function installDesigner(page: Page, { published = false } = {}) {
+  await page.addInitScript(() => localStorage.setItem('layout_tab_cache_enabled', 'true'))
   const initialGraph: ApprovalGraph = {
     version: 3,
     steps: [
@@ -61,17 +66,23 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
     businessType: 'notice.publish',
     graph: initialGraph,
     revision: 1,
-    publishedVersion: null,
+    publishedVersion: published ? 1 : null,
     isActive: false,
     createdAt: date,
     updatedAt: date,
   }
-  let version: ApprovalVersion | null = null
-  let versionsRequests = 0
-  let failNextSave = false
-  let conflictNextSave = false
-  let holdNextSave: Promise<void> | undefined
-  const directoryRequests: string[] = []
+  let version: ApprovalVersion | null = published
+    ? { id: versionId, definitionId: id, version: 1, graph: initialGraph, createdAt: date }
+    : null
+  const mock = {
+    get definition() {
+      return definition
+    },
+    versionsRequests: 0,
+    directoryRequests: [] as string[],
+    saves: [] as string[],
+    nextSave: undefined as 'fail' | 'conflict' | Promise<void> | undefined,
+  }
   await page.route('**/api/rpc/admin/approvals/**', async (route) => {
     const path = new URL(route.request().url()).pathname.split('/').at(-1)
     const { json: input } = route.request().postDataJSON() as { json: Record<string, unknown> }
@@ -98,9 +109,12 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
           ],
         }
         break
-      case 'saveDraft':
-        if (conflictNextSave) {
-          conflictNextSave = false
+      case 'saveDraft': {
+        expect(input.expectedRevision).toBe(definition.revision)
+        mock.saves.push(String(input.name))
+        const next = mock.nextSave
+        mock.nextSave = undefined
+        if (next === 'conflict') {
           definition = {
             ...definition,
             revision: definition.revision + 1,
@@ -112,9 +126,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
           })
           return
         }
-        expect(input.expectedRevision).toBe(definition.revision)
-        if (failNextSave) {
-          failNextSave = false
+        if (next === 'fail') {
           await route.fulfill({
             status: 500,
             json: {
@@ -123,10 +135,8 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
           })
           return
         }
-        if (holdNextSave) {
-          const pending = holdNextSave
-          holdNextSave = undefined
-          await pending
+        if (next) {
+          await next
         }
         definition = {
           ...definition,
@@ -136,6 +146,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
         }
         response = definition
         break
+      }
       case 'publish':
         expect(input).toEqual({ id, expectedRevision: definition.revision })
         definition = { ...definition, publishedVersion: 1, revision: definition.revision + 1 }
@@ -162,7 +173,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
         response = definition
         break
       case 'listVersions':
-        versionsRequests += 1
+        mock.versionsRequests += 1
         response = { items: version ? [version] : [], hasMore: false, nextCursor: null }
         break
       case 'simulate':
@@ -172,6 +183,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
           decisions: { review: 'approve' },
         })
         expect(input.graph).toEqual(version?.graph)
+        expect(input.graph).not.toEqual(definition.graph)
         response = { result: 'approved', path: ['start', 'review', 'approve'] }
         break
     }
@@ -180,7 +192,7 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
 
   await page.route('**/api/rpc/admin/roles/list', async (route) => {
     const { json: input } = route.request().postDataJSON() as { json: { keyword?: string } }
-    directoryRequests.push(input.keyword ?? '')
+    mock.directoryRequests.push(input.keyword ?? '')
     await route.fulfill({
       json: {
         json: {
@@ -191,6 +203,17 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
     })
   })
 
+  const nameInput = page.getByRole('textbox', { name: '流程名称', exact: true })
+  return {
+    mock,
+    nameInput,
+    header: page.locator('header').filter({ has: nameInput }),
+    editorTab: page.locator(`[data-tab-key="${editPath}"]`),
+  }
+}
+
+test('新建流程按业务目录提供选项，编辑页签适配桌面和窄屏', async ({ page }) => {
+  const { editorTab, nameInput, header } = await installDesigner(page)
   await page.goto('/approval-flow')
   await page.getByRole('button', { name: '新建流程' }).click()
   const create = page.getByRole('dialog', { name: '新建流程' })
@@ -206,15 +229,10 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
     .getByRole('row', { name: /公告签审/ })
     .getByRole('button', { name: '编辑' })
     .click()
-  await expect(page).toHaveURL(new RegExp(`/approval-flow/${id}/edit$`))
-  const editorTab = page.locator(`[data-tab-key="/approval-flow/${id}/edit"]`)
+  await expect(page).toHaveURL(editPath)
   await expect(editorTab).toHaveAttribute('aria-selected', 'true')
   await expect(editorTab).toContainText('编辑流程')
-  await expect(
-    page.locator(`[data-sidebar="menu-button"][href="/approval-flow/${id}/edit"]`),
-  ).toHaveCount(0)
-  const nameInput = page.getByRole('textbox', { name: '流程名称', exact: true })
-  const header = page.locator('header').filter({ has: nameInput })
+  await expect(page.locator(`[data-sidebar="menu-button"][href="${editPath}"]`)).toHaveCount(0)
   const save = header.getByRole('button', { name: '保存草稿' })
   const viewport = page.viewportSize()!
   await expect(header.getByRole('button', { name: '返回流程定义' })).toHaveCount(0)
@@ -232,10 +250,14 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   expect(mobile.name.x - mobile.header.x).toBeLessThanOrEqual(24)
   expect(mobile.save.y).toBeGreaterThanOrEqual(mobile.name.y + mobile.name.height)
   expect(mobile.save.x + mobile.save.width).toBeLessThan(mobile.header.x + mobile.header.width)
-  await page.setViewportSize(viewport)
+})
+
+test('选择审批角色和时限后切换节点，草稿自动保存有效值', async ({ page }) => {
+  const { mock, header } = await installDesigner(page)
+  await page.goto(editPath)
   await page.getByLabel('选中节点').selectOption('review')
   await expect(page.getByRole('radio', { name: '申请人所在组织负责人' })).toBeChecked()
-  expect(directoryRequests).toEqual([])
+  expect(mock.directoryRequests).toEqual([])
   await page.getByRole('radio', { name: '按角色' }).check()
   await page.getByRole('button', { name: '选择角色' }).click()
   await page.getByRole('textbox', { name: '搜索审批角色' }).fill('公告')
@@ -251,34 +273,47 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await page.getByLabel('选中节点').selectOption('review')
   await expect(timeout).toHaveValue('90')
   await expect
-    .poll(() => definition.graph.steps.find(({ id }) => id === 'review')?.config)
+    .poll(() => mock.definition.graph.steps.find(({ id }) => id === 'review')?.config)
     .toMatchObject({
       role: roleId,
       assignment: { kind: 'role' },
       timeoutMinutes: 90,
     })
-  await expect(header.getByText(new RegExp(`草稿修订 ${definition.revision}`))).toBeVisible()
+  await expect(header.getByText(new RegExp(`草稿修订 ${mock.definition.revision}`))).toBeVisible()
 
-  failNextSave = true
+  expect(mock.directoryRequests).toContain('公告')
+})
+
+test('草稿保存失败可重试，保存期间的下一次编辑按修订顺序提交', async ({ page }) => {
+  const { mock, nameInput, header } = await installDesigner(page)
+  await page.goto(editPath)
+  mock.nextSave = 'fail'
   await nameInput.fill('公告复核')
   await expect(page.getByRole('button', { name: '发布草稿' })).toBeDisabled()
   await expect(header.getByText(/草稿保存失败/)).toBeVisible()
   await expect(nameInput).toHaveValue('公告复核')
   await page.getByRole('button', { name: '重试保存' }).click()
   await expect(header.getByText(/草稿已保存/)).toBeVisible()
-  expect(definition.name).toBe('公告复核')
+  expect(mock.definition.name).toBe('公告复核')
 
   const pendingSave = Promise.withResolvers<void>()
-  holdNextSave = pendingSave.promise
+  mock.nextSave = pendingSave.promise
   await nameInput.fill('第一笔保存')
   try {
     await expect(header.getByText(/正在保存草稿/)).toBeVisible()
+    await expect.poll(() => mock.saves.at(-1)).toBe('第一笔保存')
     await nameInput.fill('第二笔保存')
   } finally {
     pendingSave.resolve()
   }
-  await expect.poll(() => definition.name).toBe('第二笔保存')
+  await expect.poll(() => mock.definition.name).toBe('第二笔保存')
   await expect(header.getByText(/草稿已保存/)).toBeVisible()
+  expect(mock.saves).toEqual(['公告复核', '公告复核', '第一笔保存', '第二笔保存'])
+})
+
+test('发布、启停后修改草稿，模拟仍使用选中的历史版本', async ({ page }) => {
+  const { mock, header } = await installDesigner(page)
+  await page.goto(editPath)
   await page.getByRole('button', { name: '发布草稿' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '发布草稿' }).click()
   await expect(page.getByText(/版本 1 · 未启用/)).toBeVisible()
@@ -288,7 +323,16 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await page.getByRole('button', { name: '停用流程' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '停用流程' }).click()
   await expect(page.getByText(/版本 1 · 未启用/)).toBeVisible()
-  expect(versionsRequests).toBe(0)
+  // 让草稿和发布版本的图实际不同，才能检出误用当前草稿的模拟请求。
+  await page.getByLabel('选中节点').selectOption('review')
+  const timeout = page.getByLabel('审批时限（分钟）')
+  await timeout.fill('120')
+  await timeout.press('Tab')
+  await expect
+    .poll(() => mock.definition.graph.steps.find(({ id }) => id === 'review')?.config)
+    .toMatchObject({ timeoutMinutes: 120 })
+  await expect(header.getByText(/草稿已保存/)).toBeVisible()
+  expect(mock.versionsRequests).toBe(0)
   await page.getByRole('button', { name: '服务端模拟' }).click()
   const dialog = page.getByRole('dialog', { name: '服务端模拟' })
   await expect(dialog.getByText(/模拟版本 · 当前草稿/)).toBeVisible()
@@ -298,15 +342,25 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await dialog.getByRole('button', { name: '开始模拟' }).click()
   await expect(dialog.getByText('模拟结果：审批通过')).toBeVisible()
   await expect(dialog.getByRole('listitem')).toHaveText(['开始', '签审', '同意'])
-  expect(versionsRequests).toBe(1)
+  expect(mock.versionsRequests).toBe(1)
   await page.keyboard.press('Escape')
 
-  conflictNextSave = true
+  await expect(dialog).toBeHidden()
+})
+
+test('修订冲突保留本地输入，放弃修改后从列表启用他人已保存的版本', async ({ page }) => {
+  const { mock, nameInput, header, editorTab } = await installDesigner(page, { published: true })
+  await page.goto('/approval-flow')
+  await page
+    .getByRole('row', { name: /公告签审/ })
+    .getByRole('button', { name: '编辑' })
+    .click()
+  mock.nextSave = 'conflict'
   await nameInput.fill('本地编辑内容')
   await expect(header.getByText(/草稿已有更新版本/)).toBeVisible()
   await expect(nameInput).toHaveValue('本地编辑内容')
   await expect(header.getByRole('button', { name: '保存草稿' })).toBeDisabled()
-  expect(definition.name).toBe('他人已保存的版本')
+  expect(mock.definition.name).toBe('他人已保存的版本')
   const closeEditor = editorTab.getByRole('button', { name: '关闭编辑流程标签' })
   await closeEditor.click()
   const leave = page.getByRole('alertdialog', { name: '离开流程编辑' })
@@ -325,29 +379,29 @@ test('自动保存节点与草稿，发布后模拟历史版本', async ({ page 
   await expect(publishedRow.getByText('已启用')).toBeVisible()
   await expect(publishedRow.getByRole('button', { name: '停用流程' })).toBeVisible()
 
+  await expect(publishedRow.getByRole('link', { name: '他人已保存的版本' })).toBeVisible()
+})
+
+test('旧编辑链接跳转到独立页签，刷新列表再切回仍能读取草稿', async ({ page }) => {
+  const { nameInput, editorTab, header } = await installDesigner(page)
+  await page.goto('/approval-flow')
+  await expect(page.getByRole('row', { name: /公告签审/ })).toBeVisible()
   await page.goto(`/approval-flow?id=${id}`)
-  await expect(page).toHaveURL(new RegExp(`/approval-flow/${id}/edit$`))
-  await expect(nameInput).toHaveValue('他人已保存的版本')
+  await expect(page).toHaveURL(editPath)
+  await expect(nameInput).toHaveValue('公告签审')
+  await nameInput.fill('重新打开的草稿')
+  await expect(header.getByText(/草稿已保存/)).toBeVisible()
   await page.locator('[data-tab-key="/approval-flow"]').click()
   await expect(page).toHaveURL(/\/approval-flow$/)
   await expect(editorTab).toHaveAttribute('aria-selected', 'false')
   await page.reload()
   await expect(editorTab).toHaveAttribute('aria-selected', 'false')
   await editorTab.click()
-  await expect(nameInput).toHaveValue('他人已保存的版本')
+  await expect(nameInput).toHaveValue('重新打开的草稿')
 })
 
 test('窄屏流程定义使用共享表格与分页', async ({ page }) => {
-  test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批流程定义接口模拟')
   await page.setViewportSize({ width: 360, height: 760 })
-  await installMockApi(page)
-  await page.route('**/api/rpc/admin/auth/me', (route) =>
-    route.fulfill({
-      json: {
-        json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, 'approval:design'] },
-      },
-    }),
-  )
   await page.route('**/api/rpc/admin/approvals/counts', (route) =>
     route.fulfill({ json: { json: { pending: 0, unread: 0 } } }),
   )

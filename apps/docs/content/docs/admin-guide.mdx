@@ -4,7 +4,12 @@ description: 用类型安全的路由、共享页面骨架和 oRPC 接入一个�
 icon: LayoutDashboard
 ---
 
-管理台位于 `apps/admin`。新增业务功能时，可以从 `src/features/_example/index.tsx` 看完整样板，再对照 `src/features/system/params/index.tsx` 或用户管理页接入真实接口。
+改现有列表时，先在 `apps/admin` 里找到对应页面。比如在系统参数的第 3 页换了搜索词，列表却空了，可以按这两个位置排查。
+
+1. 看 `src/features/system/params/index.tsx`。它用 `useRouteKeywordPagination` 从地址栏读出关键词和页码。搜索词变化时，`changeKeyword` 应该清掉旧页码，让查询回到第 1 页。
+2. 看 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`。预取用 `listPageInput(readListSearch(search))` 生成参数。刷新页面后，预取和页面查询应该请求同一页、同一组搜索结果。
+
+从零开发页面时，先看 `src/features/_example/index.tsx` 的完整样板，再对照系统参数或用户管理页接入真实接口。下文路径均相对 `apps/admin`。
 
 ## 技术栈和分工
 
@@ -32,12 +37,12 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 需要入口时，在 `src/components/layout/data/sidebar-data.ts` 声明侧栏标题、链接和权限，在 `src/lib/route-chunks.ts` 登记页面组件与路径映射。随后检查面包屑、标签页和入口预加载。
 
-路由和导航由前端代码静态声明。系统无需维护 `sys_menu` 表，数据库中的角色权限可以控制不同用户看到哪些入口。
+路由和导航由前端代码声明。可选模块通过 `src/config/*.gen.ts` 装配，菜单、路由、预取和加载骨架须一同随模块裁剪。变更文件路由后可运行 `pnpm --filter @verluma/admin routes:generate` 刷新路由树。
 
 </Step>
 <Step>
 
-### 复用透明骨架和表格状态
+### 让加载时的布局与列表一致
 
 | 骨架 | 适用位置 |
 | --- | --- |
@@ -50,7 +55,7 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 在 `src/components/shells/route-shell-manifest.ts` 登记路由加载骨架，按真实页面对齐工具栏、列、表格高度和分页区。页面自己的接口加载、空态与错误态通过 `getListQueryState(query, itemCount)` 处理。
 
 - 偏移分页用 `toPaginationState(...)` 读取服务端元数据。游标分页传递契约返回的下一页游标。
-- 搜索用 `TableSearchInput`，需要换词时重置页码就接 `useKeywordPagination`。
+- 搜索用 `TableSearchInput`。需要刷新或分享链接后保留筛选条件时，使用 `useRouteKeywordPagination`。只在当前组件内保存搜索词和页码时，用 `useKeywordPagination`。
 - 搜索与次要操作需要适配窄窗口时，复用 `responsiveToolbar`。跨页勾选用 `updateSelectedIds`，批量操作接 `selectionActions`。
 
 </Step>
@@ -60,27 +65,29 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 系统参数页用 `orpc.params.list.queryOptions({ input })` 构造查询选项。页面将当前页码、页大小和关键词交给这个过程，响应类型随契约推导。
 
-路由可参考 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`，只预取首屏真正需要的查询。保持预取和页面实际使用的参数与缓存键相同，否则进入页面仍会发出第二次请求。
+路由可参考 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`。使用 `queryClient.query(options).then(noop, noop)` 预热首屏，让页面与组件分块并行加载。由 QueryCache 统一处理请求错误。预取和页面须共用解析后的参数与缓存键。
+
+用户列表把状态、部门和表格显示设置按账号保存在当前浏览器。默认视图仅在没有显式关键词、状态、部门和 `view` 参数时提供筛选。清空默认筛选后用 `view=all` 保留「全部」状态。复用 `src/lib/list-search.ts` 解析地址栏参数，未安装部门模块时省略部门筛选。
 
 提交可以通过 TanStack Query 的 `useMutation` 调用 `orpcClient.params.create` 或 `orpcClient.params.update`。成功后按实际变更刷新相关列表、详情和业务缓存。删除后核对当前页为空或已超出页数时的页面表现。
 
 </Step>
 <Step>
 
-### 让操作和页面入口遵循权限
+### 分别检查路由和按钮权限
 
-用强类型 `Permission` 检查按钮、菜单和敏感区域，系统参数的写入口用 `<Can permission="param:write">…</Can>` 包裹。
+用强类型 `Permission` 检查按钮、菜单和敏感区域，系统参数的写操作用 `<Can permission="param:write">…</Can>` 包裹。
 
-新增、编辑和删除都要检查。侧栏可见性、路由守卫与操作按钮分别负责不同入口，最终的动作权限和记录访问范围由服务端校验。
+用只有 `param:read` 的账号直接访问系统参数页。它能打开列表，但看不到新增、编辑和删除操作。服务端仍需检查每次请求的动作权限和记录访问范围。
 
 </Step>
 <Step>
 
-### 从契约派生表单并回填错误
+### 提交表单并显示字段错误
 
 用 TanStack Form 和 Zod v4 Standard Schema。优先从契约的 `Create*InputSchema` 用 `.pick()`、`.omit()` 或 `.extend()` 派生界面字段，只覆盖确有差异的值，例如受控文本框中的空字符串。
 
-PATCH 优先提交真正改动的字段。表单中的空值根据字段语义转换为省略或 `null`，避免把「保留」误当成「清空」。
+PATCH 优先提交真正改动的字段。例如，用户没改过的可选字段可以省略。用户主动删除了原值，且契约允许清空时，才传 `null`。
 
 变更失败时统一调用 `applyServerError(err, form)`。后端的 `400` 或 `422` 若携带 `issues`，工具会回填对应的字段。错误提示包含可一键复制的 `traceId`，也支持无表单的 `applyServerError(err)`。
 
@@ -93,6 +100,7 @@ pnpm logs --trace <id>
 
 ## 主题、文案与交互
 
+- 「设置」可搜索配置项，外观支持切换设置窗口风格。公告与任务通知可按账号选择弹出或仅在收件箱查看。验收时检查窄屏导航、键盘操作和切换账号后的偏好。
 - 从 `src/styles/theme.css` 取 OKLCH 语义令牌，例如 `bg-background`、`text-muted-foreground`。避免硬编码 `#hex`，颜色可以随主题同步切换。
 - 时间展示复用 `formatDateTime` 及 `date-fns` v4 和 `@date-fns/tz`。金额、ID 和时间等表格值使用 `tabular-nums`，便于纵向比较。
 - Paraglide JS v3 文案通过 `m.*` 调用。新增消息同时更新 `messages/zh-CN.json` 和 `messages/en.json`，保持消息键和插值参数一致。
@@ -101,20 +109,29 @@ pnpm logs --trace <id>
 
 ## 用真实操作验收
 
-宽窄窗口各打开一次页面，关注加载骨架高度、表格主列、搜索重置页码及批量操作。用只读角色确认入口和操作是否与权限一致，再提交一次字段校验错误，检查就地回填和追踪号复制。
-
 | 操作 | 检查结果 |
 | --- | --- |
 | 刷新页面或从侧栏进入 | 预取覆盖当前首屏参数，页面复用对应缓存 |
 | 切到后续页，再输入新关键词 | 页码重置，列表与分页元数据同步 |
 | 在窄窗口打开列表或详情 | 工具栏操作仍可达，抽屉关闭后能继续使用键盘操作 |
 | 用只读账号打开记录 | 可执行契约授予的读取操作，写入口按权限裁切 |
+| 刷新带筛选、页码或详情 ID 的链接 | 预取与页面恢复同一组参数，关闭详情后保留列表位置 |
+| 提交一个校验不通过的值 | 错误显示在对应字段旁，服务端返回的 `traceId` 可以复制 |
 | 切换主题和语言 | 文案插值完整，状态色与表格文字可读 |
+
+如果只改了搜索和翻页，先跑对应的 Playwright 用例。第一次运行可以用 `pnpm --filter @verluma/admin test:browser:install` 安装 Chromium。
+
+```bash
+PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e e2e/list-pagination.spec.ts
+```
+
+新增整个页面时，再检查类型、构建、浏览器组件和完整交互。下面的命令都从仓库根目录执行。
 
 ```bash
 pnpm --filter @verluma/admin typecheck
 pnpm --filter @verluma/admin build
-pnpm --filter @verluma/admin test:e2e
+pnpm --filter @verluma/admin test:browser
+PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
 ```
 
 路由、中间件和服务端校验的关系见[认证、权限与数据范围](/docs/auth-and-permissions)。

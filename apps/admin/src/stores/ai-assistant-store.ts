@@ -104,8 +104,10 @@ export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
   updatePageSnapshot: (pathname, snapshot) =>
     set((state) => {
       const previous = state.pageSnapshots[pathname]
-      // 渲染时会重新组装筛选对象。只有实际发生变化的字段才废弃发问时的引用。
-      const next = replaceEqualDeep(previous, { ...previous, ...snapshot })
+      const merged = { ...previous, ...snapshot }
+      // 筛选对象在渲染时反复组装，等值时复用。选择来自独立的状态变更，
+      // 即使截断后的样本相同，也可能更换了后面的行，必须废弃旧引用。
+      const next = snapshot.selectedIds ? merged : replaceEqualDeep(previous, merged)
       if (next === previous) {
         return state
       }

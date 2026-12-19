@@ -2,37 +2,32 @@
 
 [English](./README.en.md) · [官方文档](https://zheqi.mom) · [在线演示](https://demo.zheqi.mom)
 
-Verluma 是为 AI 辅助开发设计的 TypeScript 全栈模板，内置 Fastify 后端和 React 管理台。前后端共享一份 Zod 契约，由它生成 oRPC 调用类型、OpenAPI 文档和 MCP 工具。
+Verluma 是一套 TypeScript 全栈模板，包含 React 管理台和 Fastify 后端。它自带用户、角色、会话、字典、公告和审计功能。要扩展现有功能，你和开发助手都可以用 `pnpm context` 查找对应的页面、接口和测试。
 
 <p align="center">
   <img src="./docs/assets/verluma-banner.jpg" alt="Verluma 项目横幅" />
 </p>
 
-## 核心能力
-
-- **管理台与权限**：内置用户、角色、部门、字典、公告和审计等模块。AWS Cedar 负责功能权限，数据范围默认按部门和角色控制。
-- **AI 助手**：支持按需读取页面上下文和查询业务数据，写操作经用户审批后执行，并留下审计记录。
-- **后端基础设施**：PostgreSQL 18、Hatchet 异步任务、S3 预签名直传、SSE 通知和 Webhook。迁移与应用运行使用独立数据库角色。
-- **开发约束**：用 Effect v4 编排业务逻辑，按垂直切片组织代码。类型检查、Lint、迁移校验和测试覆盖关键边界。
-
 ## 快速开始
 
-准备 Node.js `>=26` 和 pnpm `12.29.0`。
+准备 Node.js `>=26` 和 pnpm `12.29.0`。在仓库根目录选择一种启动方式。第一次看项目，先试轻量模式就够了。要跑后台任务或验证数据库并发，直接用 Docker。
 
 ### 免 Docker 快速体验
-
-无需 Docker 或提前配置 `.env`，在仓库根目录运行：
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev:lite
 ```
 
-`dev:lite` 会自动使用持久化 PGlite、内存缓存和本地磁盘对象存储（数据落盘在 `.cache/dev-lite/`），执行迁移并写入演示数据。打开[管理台](http://localhost:5173)，通过登录页的「快速填入测试账号」登录；如需清空本地数据重建，运行 `pnpm dev:lite --reset`。
+不需要提前配置 `.env`。打开[管理台](http://localhost:5173)，在「快速填入测试账号」下选 `admin`，再点「登录」。看到概览看板后，可以去用户管理页试试筛选。想看看普通用户能看到哪些数据，退出后换 `member` 登录。
+
+轻量模式用 PGlite 保存数据，用内存做缓存，上传的文件留在本机。首次启动会自动迁移并向空库写入演示数据。重启会保留数据。**只有想清空轻量数据库和上传文件时**才运行 `pnpm dev:lite --reset`，默认目录为 `.cache/dev-lite/`。
+
+如果任务一直显示待处理，先确认启动方式。轻量模式只记录待投递任务，Hatchet 替身不会执行它们。切到下面的完整环境后，需要在新环境里重新发起任务。
 
 ### 完整本地环境（Docker）
 
-需要真实 PostgreSQL 18、Valkey、S3 与 Hatchet 工作流时，准备 Docker 后运行：
+先启动 Docker。已有 `.env` 时，确认数据库连接指向可写入演示数据的开发库。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -40,44 +35,76 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-初始化会生成 `.env`、启动本地基础服务、执行迁移并写入演示数据。接口文档地址见启动日志中的「API 文档」。环境排查可用 `pnpm run doctor`。
+`setup` 会在缺少 `.env` 时创建它，启动 PostgreSQL 18、Valkey、S3 兼容存储和 Hatchet Lite，执行迁移并写入演示数据。默认配置下，API 进程也会启动 Worker。打开[管理台](http://localhost:5173)登录，接口文档的实际地址见启动日志中的「API 文档」。
 
-加 `--db` 可用 `DATABASE_URL` 在只读事务中运行 9 条 [Splinter](docs/third-party-notices.md#supabase-splinter) 规则，检查外键索引、主键、重复索引、RLS 策略、函数搜索路径、升级兼容性和自动清理。命中仅提示复核，查询超时（10 秒）或执行失败会返回非零退出码。`pnpm run doctor --db --json` 将体检日志写入标准错误，标准输出的 `ok` 表示体检是否成功，`findings` 为诊断结果，未完成时为 `null`。
+启动失败时先运行 `pnpm run doctor`，查看哪项配置或连接有问题。需要检查数据库时，再运行 `pnpm run doctor --db --json`。它使用 `DATABASE_URL` 的应用账号，在只读事务中运行 9 条 [Splinter](docs/third-party-notices.md#supabase-splinter) 规则，检查主键、索引、行级安全策略、函数搜索路径、升级兼容性和自动清理。
+
+日志写入标准错误，标准输出为 JSON。`ok` 表示体检是否成功，即使为 `true` 也要看 `findings` 中的建议。`findings: null` 表示诊断未完成。查询出错或超时（10 秒）时，命令会以非零状态退出。
 
 ### 开发终端
 
-交互终端运行 `pnpm dev`，API 就绪后自动启动工作区内带 `dev` 脚本的 `apps/*` 客户端。用 ← → 切换应用，↑ ↓ 选日志，Enter 查看详情，Esc 跟随新日志，`e` 筛选异常，`q` 停止本次启动的服务。最近 500 条日志保留在工作台，历史宽事件用 `pnpm logs` 查询。
+日常开发用 `pnpm dev`。在交互终端中，它先启动 API，等 API 就绪再启动工作区 `apps/*` 下带 `dev` 脚本的客户端。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
 
-单独启动可用 `pnpm dev:api`、`pnpm dev:admin` 或 `pnpm dev <应用目录名>`。设置 `VERLUMA_DEV_PLAIN=1` 使用普通输出。非交互环境的 `pnpm dev` 仅启动 API，全部启动用 `pnpm dev:all`。
+- 用 ← → 切换应用，↑ ↓ 选日志，Enter 看详情，Esc 回到最新日志。按 `e` 筛选异常，`q` 停止本次启动的服务。终端保留最近 500 条日志，更早的宽事件用 `pnpm logs` 查。
+- 单独启动某个应用用 `pnpm dev:api`、`pnpm dev:admin` 或 `pnpm dev <应用目录名>`。设置 `VERLUMA_DEV_PLAIN=1` 可切换为普通文本输出。
 
 <!-- template:start -->
 
 ### 从模板创建项目
 
+在模板仓库根目录运行下面的命令。目标必须是仓库外的新目录或空目录。
+
 ```bash
 pnpm install --frozen-lockfile
 pnpm template create --out ../my-app
 cd ../my-app
+pnpm install --frozen-lockfile
+pnpm context
 ```
 
-目标需为仓库外的新目录或空目录。用 `--without approvals`、`--without ai`、`--without exports,imports`、`--without ops` 或 `--without departments` 排除模块。生成器按所选模块重建初始迁移；可用 `--dry-run` 预览。进入新项目后按上面的快速开始安装和启动。[模板定制指南](https://zheqi.mom/docs/create-project)
+最后一条命令列出新工程的业务领域。默认保留全部模块。要先看将生成哪些内容，可在 `template create` 命令后加 `--dry-run`。只想保留核心功能时加 `--without ai,external,approvals,departments,exports,imports,ops`，也可以只列出要移除的几项。导入和导出共用页面，必须同时保留或移除。
 
-安装审批模块后，可以在管理台「流程设计器」选择已接入的业务，发布并启用流程。
+生成器会根据所选模块重建注册表、路由树、Cedar Schema 和初始迁移。`my-app` 是目录名。要一起更换包名和数据库角色名，建议在首次初始化数据库前按[模板定制指南](https://zheqi.mom/docs/create-project)运行 `pnpm rename`。随后按上文启动新工程。
 
 <!-- template:end -->
 
+## 核心能力
+
+- **前后端契约**由 Zod 定义。oRPC 调用类型和 OpenAPI 文档共用这份定义，公开的只读接口还可以作为 MCP 工具。
+- **权限**分两步检查。Cedar 判断用户能否执行某项操作，数据范围再决定列表里有哪些记录、单条记录能否读写。
+- **AI 助手**按需读取当前页面的筛选条件和选中项，只查询用户有权查看的数据。用户确认[写操作提案](https://zheqi.mom/docs/ai-assistant)后，服务端会在执行前重新检查权限和目标状态，并记录操作以供审计。
+- **后端**用 Effect v4 编排业务流程，按功能组织代码。Hatchet 执行异步任务，浏览器通过预签名链接直传 S3，SSE 推送通知。数据库迁移和日常读写使用不同账号。
+
+## AI 辅助开发
+
+比如要给用户列表加一个筛选条件，可以先找到页面、接口、权限和已有测试。改完后预览要跑的检查，确认范围再执行。
+
+```bash
+pnpm context users --json
+pnpm verify --changed --plan
+pnpm verify --changed
+```
+
+还没初始化 Git 的新工程可以直接传入文件路径。如何读验证报告、查漏选用例或评估开发助手，见[开发流程](docs/ai-workflow.md)。
+
+## 维护派生工程
+
+把生成的 `verluma.lock` 和源码一起提交。以后可以按需采纳某一项上游修复，也可以先只看一个文件改了什么。
+
 ### 选择性采纳上游修复
 
-在派生工程根目录运行，按输出中的 `next` 执行选定修复：
+在派生工程的 Git 根目录运行。第二行的 `rename-upstream-links` 是示例，请换成第一行结果里状态为 `available` 的修复 ID。
 
 ```bash
 pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-`patch` 返回预检过的 Git 补丁和应用命令。应用命令重新比较当前工作树，保留既有暂存内容。重叠修改返回可查看的三方内容。执行输出中的重建和增量步骤后，用 `patch <修复 ID> --verify` 检查，再用 `patch <修复 ID> --accept` 复验并写入 `verluma.lock`。中断后可以在同一工作树重跑 `patch`。
+1. `patch` 先生成补丁并预检。查看输出中的 `next`，运行它给出的应用命令。应用前会重新检查工作树并保留已有暂存内容。
+2. 遇到冲突时，对照基线、本地和上游三份内容，保留本地业务改动。完成输出列出的重建或增量步骤。中断后可在同一工作树重跑 `patch`。
+3. 运行 `pnpm verluma patch <修复 ID> --verify`。检查通过后，再用 `pnpm verluma patch <修复 ID> --accept` 复验并写入 `verluma.lock`。重跑 `updates` 查看剩余修复。
 
-旧工程若缺少新子命令，在项目根目录执行：
+旧工程如果没有这些子命令，可在工程根目录用 [v0.1.0 发布版](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)的工具。以下命令把上游克隆到临时目录，依赖仍装在你的项目里，供后续验证使用。
 
 ```bash
 upstream="$(mktemp -d)/verluma"
@@ -86,13 +113,11 @@ pnpm install --frozen-lockfile
 node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```
 
-使用 Node 26 和 pnpm 12.29.0。克隆中的 CLI 可直接启动，依赖安装在派生工程中供其验证脚本使用。JSON 输出含 `protocolVersion`、`status`、`reason`，以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示存在可处理的阻塞或冲突，`1` 表示命令或发布清单出错。[v0.1.0 发布说明](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+脚本接入时读取 JSON 的 `protocolVersion`、`status`、`reason` 以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示有冲突或前置条件未满足，`1` 表示命令或发布清单出错。
 
 ### 比对单个文件的上游修复
 
-派生工程会生成 `verluma.lock`，请随项目提交。它记录所选模块、模板的基线提交和树哈希，以及恰好指向该提交的 release tag（可空）。生成器会复制受支持的未提交源码。`sourceDirty` 记录生成时模板工作树是否有改动。复制的改动和生成器对文件的改写都会计入本地差异。
-
-在派生工程根目录运行以下命令。若模板历史与业务仓库分开，将 `VERLUMA_UPSTREAM` 指向已有的本地模板克隆，也可逐次使用 `--upstream <目录>`。
+假设模板克隆就在相邻的 `../verluma`，可以在派生工程根目录这样比较一个文件。若只想本次指定模板目录，用 `--upstream <目录>`。
 
 ```bash
 export VERLUMA_UPSTREAM=../verluma
@@ -101,17 +126,30 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts
 pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 ```
 
-默认目标是模板克隆中版本号最高的稳定标签（`v1.2.3` 或 `1.2.3`）。没有 release tag 时用 `--to <ref>`，基线丢失时用 `--base <ref>` 指定已知分叉点。命令读取当前工作树，打印仅上游、仅本地或双方的差异。重叠文本以三方冲突标记展示。查看差异本身可完全离线，工作树、Git 索引和 lock 均保持原样。
+只有 `fetch` 需要联网。`diff` 会显示哪些改动只在上游、哪些只在本地、哪些两边都改了。重叠的文本用三方冲突标记展示，工作树、Git 索引和锁文件保持原样。
 
-## AI 辅助开发
-
-用 `pnpm context users --json` 找到已有业务入口。用 `pnpm verify --changed --plan` 预览变更对应的检查，再运行 `pnpm verify --changed`。开发指引自检与任务评测见[开发流程](docs/ai-workflow.md)。
+- **比较起点**来自 `verluma.lock`。它记录所选模块、基线提交、树哈希，以及恰好指向该提交的发布标签（可能为空）。找不到基线时可用 `--base <ref>` 指定已知分叉点。
+- **比较终点**默认取本地模板克隆中版本号最高的稳定标签，例如 `v1.2.3` 或 `1.2.3`。没有标签时用 `--to <ref>` 指定版本。
+- **刚生成就有本地差异**时，先看 `sourceDirty`。生成器会复制受支持的未提交源码。复制进来的改动和生成器本身对文件的改写，都算本地差异。
 
 ## 开发与部署
 
 - [架构与开发指南](https://zheqi.mom/docs/architecture) · [技术选型 FAQ](https://zheqi.mom/docs/faq) · [仓库约定](./AGENTS.md) · [测试说明](./docs/testing.md)
-- [生产部署](https://zheqi.mom/docs/deployment) · [数据库与迁移](https://zheqi.mom/docs/database) · [Webhook 接入](https://zheqi.mom/docs/webhooks)
+- [生产部署](https://zheqi.mom/docs/deployment) · [数据库与迁移](https://zheqi.mom/docs/database) · [文件、异步任务与通知](https://zheqi.mom/docs/files-and-async)
 - 提交 PR 前运行 `pnpm check:ci`。
+
+<!-- module:approvals -->
+
+[接入业务审批](apps/api/src/features/approvals/README.md)时，先启动真实 Hatchet Worker。进入「审批管理 → 流程定义」，打开要使用的流程，先点「发布草稿」，再点「启用流程」。
+
+<!-- endmodule -->
+<!-- module:external -->
+
+[外部助手](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp)默认关闭。启用前需配置 Keycloak 委托和本地业务权限。
+
+<!-- endmodule -->
+
+[接入 Webhook](https://zheqi.mom/docs/webhooks)时，除了启动 Hatchet，还要配置验签渠道并接入处理事件的业务代码。
 
 ## 开源协议
 

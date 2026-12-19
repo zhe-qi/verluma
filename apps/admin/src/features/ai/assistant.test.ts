@@ -1,11 +1,20 @@
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { AiChatRequestSchema, AiPageReadResultSchema } from '@verluma/contract'
+import {
+  AI_PAGE_SELECTION_LIMIT,
+  AiChatRequestSchema,
+  AiPageReadResultSchema,
+} from '@verluma/contract'
 
-import { AiChatError, createAiChatTransport, resolveAiModel } from './chat-transport'
+import {
+  AiChatConnectionError,
+  AiChatError,
+  createAiChatTransport,
+  resolveAiModel,
+} from './chat-transport'
 import { getAiCommands } from './commands'
 import { resolveAiNavigation } from './navigation'
 import { captureAiPageContext, observeAiPageTabs, readAiPageContext } from './page-context'
@@ -127,18 +136,43 @@ describe('AI 助手传输层', () => {
     )
   })
 
-  it('保留冲突状态与业务错误码', async () => {
-    vi.stubGlobal('fetch', async () =>
-      Response.json({ code: 'CONFLICT', message: '此模型需要新建对话' }, { status: 409 }),
-    )
-    const transport = createAiChatTransport(vi.fn())
-    const request = transport.sendMessages({
+  function sendMessage(abortSignal?: AbortSignal) {
+    return createAiChatTransport(vi.fn()).sendMessages({
       chatId: 'local',
-      abortSignal: undefined,
+      abortSignal,
       trigger: 'submit-message',
       messageId,
       messages: [message],
     })
+  }
+
+  it('断网保留 SDK 识别的类型和错误消息，主动取消透传原错误', async () => {
+    const offline = new TypeError('Failed to fetch')
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(offline))
+    const request = sendMessage()
+    await expect(request).rejects.toBeInstanceOf(AiChatConnectionError)
+    await expect(request).rejects.toBeInstanceOf(TypeError)
+    await expect(request).rejects.toMatchObject({ message: offline.message, cause: offline })
+    await expect(sendMessage(AbortSignal.abort(offline))).rejects.toBe(offline)
+  })
+
+  it('响应流中途断开不标记为发送失败', async () => {
+    const interrupted = new TypeError('network error')
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(interrupted)
+      },
+    })
+    vi.stubGlobal('fetch', async () => new Response(stream))
+    const reply = await sendMessage()
+    await expect(reply.getReader().read()).rejects.toBe(interrupted)
+  })
+
+  it('保留冲突状态与业务错误码', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ code: 'CONFLICT', message: '此模型需要新建对话' }, { status: 409 }),
+    )
+    const request = sendMessage()
     await expect(request).rejects.toBeInstanceOf(AiChatError)
     await expect(request).rejects.toMatchObject({ status: 409, code: 'CONFLICT' })
   })
@@ -218,7 +252,7 @@ it('按标签保存页面状态，清理单个标签时保留其他标签', () =
   })
 })
 
-it('读取选择时核对发问页、标签刷新、当前权限和原选择', ({ onTestFinished }) => {
+function setupUserPage() {
   const initialTabs = useTabsStore.getState()
   const { auth } = useAuthStore.getState()
   const stop = observeAiPageTabs()
@@ -249,6 +283,11 @@ it('读取选择时核对发问页、标签刷新、当前权限和原选择', (
     routeId: '/_authenticated/system/users',
   })
   const store = useAiAssistantStore.getState()
+  return { store, pathname, initialTabs, auth, user }
+}
+
+it('读取选择时核对发问页、标签刷新、当前权限和原选择', () => {
+  const { store, pathname, initialTabs, auth, user } = setupUserPage()
   store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
   store.updatePageSnapshot(pathname, { activeFilters: { keyword: '原条件' } })
   let source = captureAiPageContext(pathname)
@@ -281,6 +320,25 @@ it('读取选择时核对发问页、标签刷新、当前权限和原选择', (
   expect(filters()).toEqual(unavailable)
   store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
   expect(read()).toEqual(unavailable)
+})
+
+it('跨页追加或更换截断样本之外的行后，旧提问不能读取新选择', () => {
+  const { store, pathname } = setupUserPage()
+  const sample = Array.from({ length: AI_PAGE_SELECTION_LIMIT }, () => crypto.randomUUID())
+  const select = (selectedCount: number) =>
+    store.updatePageSnapshot(pathname, { selectedIds: [...sample], selectedCount })
+  select(sample.length)
+  const original = captureAiPageContext(pathname)
+  select(sample.length + 1)
+  const appended = captureAiPageContext(pathname)
+  const target = { field: 'selection' } as const
+  expect(readAiPageContext(target, original)).toEqual({ status: 'unavailable' })
+  expect(readAiPageContext(target, appended)).toMatchObject({
+    selectedIds: sample,
+    selectedCount: sample.length + 1,
+  })
+  select(sample.length + 1)
+  expect(readAiPageContext(target, appended)).toEqual({ status: 'unavailable' })
 })
 
 it.each([

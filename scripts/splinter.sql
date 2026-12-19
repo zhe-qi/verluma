@@ -1,5 +1,5 @@
 -- 改编自 Supabase Splinter cc529aa，来源与 PostgreSQL 许可见 docs/third-party-notices.md。
--- 仅合并查询体，避免在业务库安装 lint 视图。
+-- 合并查询体，避免在业务库安装 lint 视图。索引检查针对 PostgreSQL 18 调整。
 (
 with foreign_keys as (
     select
@@ -24,22 +24,12 @@ with foreign_keys as (
         and ns.nspname not in (
             'pg_catalog', 'information_schema', 'auth', 'storage', 'vault', 'extensions'
         )
-),
-index_ as (
-    select
-        pi.indrelid as table_oid,
-        indexrelid::regclass as index_,
-        string_to_array(indkey::text, ' ')::smallint[] as col_attnums
-    from
-        pg_catalog.pg_index pi
-    where
-        indisvalid
 )
 select
     '0001' as id, 'unindexed_foreign_keys' as name,
     'INFO' as level,
     format(
-        '%s.%s 的外键 %s 未匹配到前缀索引，请结合查询计划评估',
+        '%s.%s 的外键 %s 未匹配到覆盖引用行的前缀索引，请结合查询计划评估',
         fk.schema_name,
         fk.table_name,
         fk.fkey_name
@@ -55,19 +45,24 @@ select
     format('unindexed_foreign_keys_%s_%s_%s', fk.schema_name, fk.table_name, fk.fkey_name) as cache_key
 from
     foreign_keys fk
-    left join index_ idx
-        on fk.table_oid = idx.table_oid
-        and fk.col_attnums = idx.col_attnums[1:array_length(fk.col_attnums, 1)]
-    left join pg_catalog.pg_depend dep
-        on idx.table_oid = dep.objid
-        and dep.deptype = 'e'
-        and dep.classid = 'pg_catalog.pg_class'::regclass
 where
-    idx.index_ is null
+    not exists (
+        select 1 from pg_catalog.pg_index idx
+        where idx.indrelid = fk.table_oid
+          and idx.indisvalid
+          -- 外键按所有列等值匹配，前缀内顺序不限。indkey 从 0 开始，INCLUDE 列不参与查找。
+          and idx.indnkeyatts >= cardinality(fk.col_attnums)
+          and (idx.indkey::smallint[])[0:cardinality(fk.col_attnums) - 1] @> fk.col_attnums
+          -- 任何匹配的外键列都非空，单列 IS NOT NULL 不会漏掉引用行。复杂谓词交由人工复核。
+          and (idx.indpred is null or exists (
+              select 1 from pg_catalog.pg_attribute a
+              where a.attrelid = fk.table_oid and a.attnum = any(fk.col_attnums)
+                and pg_get_expr(idx.indpred, idx.indrelid) = format('(%I IS NOT NULL)', a.attname)
+          ))
+    )
     and fk.schema_name not in (
         '_timescaledb_cache', '_timescaledb_catalog', '_timescaledb_config', '_timescaledb_internal', 'auth', 'cron', 'extensions', 'graphql', 'graphql_public', 'information_schema', 'net', 'pgmq', 'pgroonga', 'pgsodium', 'pgsodium_masks', 'pgtle', 'pgbouncer', 'pg_catalog', 'realtime', 'repack', 'storage', 'supabase_functions', 'supabase_migrations', 'tiger', 'topology', 'vault'
     )
-    and dep.objid is null -- exclude tables owned by extensions
 order by
     fk.schema_name,
     fk.table_name,
@@ -325,7 +320,8 @@ group by
     n.nspname,
     c.relkind,
     c.relname,
-    replace(pi.indexdef, pi.indexname, '')
+    -- 只移除定义开头的索引名，保留列、表达式和谓词中的同名内容及 UNIQUE 语义。
+    regexp_replace(pi.indexdef, '^(CREATE (?:UNIQUE )?INDEX )(?:"(?:[^"]|"")*"|[^" ]+) ON ', '\1ON ')
 having
     count(*) > 1
 )

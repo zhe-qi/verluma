@@ -150,7 +150,6 @@ const moduleJobInput = {
 
 // 部门模块缺失时数据范围恒退化为 SELF_ONLY，涉及停用角色/部门范围的用例不可达。
 // 跳过会在 CI 报告中可见，删除测试文件会让其余用例的覆盖静默消失。
-const itWithDepartments = hasDepartmentScope ? it : it.skip
 const effectItWithDepartments = hasDepartmentScope ? effectIt.effect : effectIt.effect.skip
 
 describe('imports 服务失败路径与内容校验回归', () => {
@@ -674,8 +673,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   })
 
-  const BOM_AND_XLSX_CASE = '合法 UTF-8 BOM CSV 与 .xlsx 魔数内容均通过校验并成功导入'
-  itWithDepartments(BOM_AND_XLSX_CASE, async () => {
+  it.skipIf(!hasDepartmentScope)('带 BOM 的 CSV 和 XLSX 均可导入，重复任务跳过', async () => {
     const xlsxUsername = 'xlsx_service_ok'
     const xlsxBuffer = await spreadsheet.buildStyledXlsx({
       sheetName: 'users',
@@ -796,6 +794,49 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   })
 
+  effectIt.effect('报告上传失败时保留成功行和准确统计，站内信说明失败行文件不可用', () => {
+    const inbox: DeliveredUserNotification[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const storage = yield* StorageService
+          const csv = Buffer.concat([
+            buildValidCsv('missing_report'),
+            Buffer.from('\ninvalid,,,,,,'),
+          ])
+          const { job, objectKey } = yield* uploadAndCreateJob('missing.csv', csv, 'text/csv')
+          const result = yield* executeImportJob(job.id).pipe(
+            Effect.provideService(StorageService, {
+              ...storage,
+              putObject: () => appError('INTERNAL_SERVER_ERROR'),
+            }),
+          )
+          assert.deepEqual(result, {
+            outcome: 'partial_failed',
+            totalRows: 2,
+            successRows: 1,
+            failedRows: 1,
+            errorResourceId: null,
+          })
+          assert.isNull(yield* storage.headObject(objectKey))
+          const [state] = yield* db.use((d) =>
+            d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+          )
+          const reportError = '失败行文件生成失败，请联系管理员'
+          assert.strictEqual(state?.errorMessage, reportError)
+          assert.strictEqual(
+            yield* db.use((d) => d.$count(users, eq(users.username, 'missing_report'))),
+            1,
+          )
+          assert.lengthOf(inbox, 1)
+          assert.include(inbox[0]!.content, reportError)
+          assert.notInclude(inbox[0]!.content, '下载错误报告')
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer(inbox, makeSseHarness())))
+  })
+
   const PERSISTED_BEFORE_FAILURE_CASE = '成功行在报告处理失败前已持久化，停用角色对应行不写入'
   effectItWithDepartments(PERSISTED_BEFORE_FAILURE_CASE, () =>
     harness
@@ -912,8 +953,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   }
 
-  const SSE_INTERRUPTED_CASE = '终态提交后 SSE 中断时不再补发失败站内信与 import.failed'
-  itWithDepartments(SSE_INTERRUPTED_CASE, async () => {
+  it.skipIf(!hasDepartmentScope)('提交后 SSE 中断不会再发导入失败通知', async () => {
     const { inbox, sse } = await runScenario({ failEvents: ['import.completed'] }, () =>
       Effect.gen(function* () {
         const { job } = yield* uploadAndCreateJob(

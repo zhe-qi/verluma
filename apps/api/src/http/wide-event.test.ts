@@ -111,7 +111,8 @@ it.each(['客户端取消', '服务端连接超时', '流式收尾'])(
       expect(events[0]?.fields).not.toHaveProperty(
         timedOut ? 'clientAborted' : 'connectionTimedOut',
       )
-      expect(events[0]?.fields?.eventsBeforeCleanup).toBe(cause === '流式收尾' ? 0 : undefined)
+      expect(Object.hasOwn(events[0]!.fields, 'eventsBeforeCleanup')).toBe(cause === '流式收尾')
+      expect(events[0]?.fields.eventsBeforeCleanup).toBe(cause === '流式收尾' ? 0 : undefined)
       expect(events[0]).not.toHaveProperty('statusCode')
       expect(events[0]).not.toHaveProperty('errorTag')
     } finally {

@@ -1,43 +1,55 @@
 # 审批流程设计器与采购示例
 
-拥有「设计与发布审批流程」权限时，从「审批管理」打开「流程定义」进入 `/approval-flow`。可搜索流程定义、新建草稿，或打开已有定义进入独立编辑页 `/approval-flow/<id>/edit`。可通过面包屑或「流程定义」页签切回列表。业务类型和条件字段由项目已接入的业务适配器提供。节点文字和数值在失焦或按 Enter 时应用，单选、下拉和已确认的人员选择即时应用。服务端草稿在编辑暂停后自动保存并检查修订号，保存失败时可重试。发布会创建独立版本，审批申请使用发起时的发布版本。「服务端模拟」可选择当前画布或历史发布版本，输入条件数值和节点决定后查看模拟路径。
+有「设计与发布审批流程」权限后，打开「审批管理 → 流程定义」（`/approval-flow`）。
 
-真实节点可指定角色、人员或申请人所在组织的负责人。人员和角色选择器使用管理台目录并复用其读取权限。组织负责人选项随服务端能力启用，实际负责人在发起时解析。
+- 想试试金额分支和多人会签，点「采购审批示例」（`/approval-flow/example`）。示例流程和自定义场景按登录账号保存在当前浏览器，不会产生真实待办。
+- 要让公告发布等业务走审批，点「新建流程」，或搜索流程名称、编码后点「编辑」。真实流程的草稿和发布版本保存在服务端。编辑页 `/approval-flow/<id>/edit` 单独打开，可从面包屑或「流程定义」页签返回列表。
 
-点击「采购审批示例」进入 `/approval-flow?mode=example`。预置流程先由主管审批。主管通过后，低于 ¥10,000 的申请直接通过，达到 ¥10,000 的申请进入财务会签。财务三人中两人通过即达标，剩余票数已不足以达标时立即驳回。
+## 让流程生效
 
-| 场景             | 投票顺序                                   | 预期结果 |
-| ---------------- | ------------------------------------------ | -------- |
-| ¥9,999           | 主管通过                                   | 直接通过 |
-| ¥10,000          | 主管通过、两名财务审批人通过               | 会签通过 |
-| ¥10,001          | 主管通过、一名财务审批人驳回、其余两人通过 | 会签通过 |
-| 主管驳回         | 主管驳回                                   | 提前结束 |
-| 财务会签未达门槛 | 主管通过、两名财务审批人驳回               | 提前结束 |
+1. 填写流程名称、编码并选择业务类型。编码以小写字母开头，例如 `notice.review`。创建后可以改名称，编码和业务类型固定。可选业务和条件字段取决于项目接入了哪些业务，例如公告发布没有条件字段，全量用户导出可按行数分支。
+2. 以公告发布为例，点「添加节点」，把起点连到一个审批节点，再把「通过」和「驳回」分别连到对应终点。按角色或指定人员审批时，搜索目录需有相应的角色或用户读取权限。安装部门模块后，还可以选「申请人所在组织负责人」。
+3. 修改节点文字或数值后按 Enter 或移开焦点，选择项在确认后生效。暂停编辑约一秒，页面会自动保存草稿，未完成的连线可以稍后补齐。在「校验」中点击问题，定位需要修改的分支、指派或条件字段。每条通向「审批通过」的路径都要经过至少一个人工审批节点的「通过」分支。
+4. 点「服务端模拟」，填入条件值并指定各节点的审批结果。选「等待审批」可查看流程停在哪一步。默认模拟当前草稿，也可从「发布版本」中选择历史版本，按当时的流程试跑。模拟只展示路径和结果，不会发起申请或执行业务。
+5. 草稿已保存且校验通过后，点「发布草稿」。**首次发布后还要点「启用流程」**，流程才会出现在「审批中心 → 发起审批」中。已启用的流程再次发布后，新申请直接使用新版，进行中的申请继续走原版。
 
-在「场景」页签可一次重跑上述场景并展开预期路径和实际路径。手动模拟完成后可保存当前金额、投票顺序、结果与路径为自定义场景。
+每种业务只能启用一个流程。启用另一条会替换原流程，停用后新操作按原业务权限执行。只能删除从未发布过的草稿。发起申请、处理待办和排查执行失败，见[通用审批](../../../../api/src/features/approvals/README.md)。
 
-## 集成方式
+## 保存失败或两人同时编辑
 
-在仓库根目录运行以下命令，可从 xyflow 的 React Flow UI registry 获取节点和端口组件。组件源码落在 `apps/admin/src/components`。依赖版本由工作区 catalog 管理。
+看到「草稿保存失败」时，本地修改还在。排除故障后点「重试保存」。保存期间继续修改，页面会等上一次保存完成，再提交后续改动。
 
-```sh
-cd apps/admin
-pnpm dlx shadcn@latest add https://ui.reactflow.dev/base-node https://ui.reactflow.dev/base-handle
-```
+如果同事先保存了同一份草稿，页面会提示「草稿已有更新版本」，保留当前输入并停用保存按钮。关闭「编辑流程」页签时有两个选择。
 
-React Flow 的 JS 和样式随审批流路由按需加载。全局 CSS 声明 `base`、`xyflow`、`components` 和 `utilities` 的层级顺序。画布继承管理台的主题变量和明暗模式。[React Flow UI 安装说明](https://reactflow.dev/ui) · [React Flow 13 样式说明](https://reactflow.dev/learn/troubleshooting/migrate-to-v13#styles-now-live-in-a-css-layer)
+- 选「继续编辑」会留在当前页，保存按钮仍不可用。想保留自己的画布，可以先点「导出流程」。JSON 包含节点、位置和连线，改过的流程名称需另记。
+- 选「放弃修改」会丢弃本地未保存的内容。回到列表就能看到同事保存的版本，并按最新修订启停流程。启用时生效的是最新发布版本。
 
-## 实现约定
+要合并改动，重新打开流程，点「导入流程」预览差异。**「应用到草稿」会替换整张画布**，并按平时的规则自动保存。若只需保留部分改动，可对照预览手动修改。
 
-- [workflow.ts](workflow.ts) 维护版本化流程和端口规则。版本 3 支持按角色、指定人员或申请人所在组织的负责人指派，也可为条件节点指定业务字段。导入版本 1 或 2 时，原审批人和票数会转换为指定人员配置。示例审批人 ID 用于识别跨角色的重复投票。
-- [workflow-directory.ts](workflow-directory.ts) 提供纯前端演示组织目录，角色与人员按稳定 ID 引用。属性面板支持搜索角色、按角色解析候选人数，以及在分页选择器中按名称、编号和部门跨页选择人员。真实目录选择器在审批模块中通过 RPC 按需检索与分页。
-- [workflow-canvas.tsx](workflow-canvas.tsx) 将流程投影为 React Flow 节点和连线。拖动结束只提交一次历史记录。属性面板支持键盘修改或断开分支。[React Flow 无障碍指南](https://reactflow.dev/learn/advanced-use/accessibility)
-- [workflow-layout.ts](workflow-layout.ts) 按拓扑层整理画布，单次整理可以撤销。同层延续手动布局的上下顺序，未连通节点放在图下方。[React Flow 布局指南](https://reactflow.dev/learn/layouting/layouting)
-- [workflow-transfer.tsx](workflow-transfer.tsx) 导出带版本的流程 JSON。导入复用草稿校验，预览节点、属性、位置与连线差异，确认后一次应用，可以撤销。[approvals-ui 变更复核](https://github.com/DylanMerigaud/approvals-ui#editing-ops-not-regeneration)
-- [workflow-run.ts](workflow-run.ts) 为手动模拟和场景回放提供同一套选路与投票逻辑。同一审批人在一个节点只能投一票。模拟结束可将结果保存到当前浏览器。[Camunda 流程测试模式](https://docs.camunda.io/docs/components/hub/workspace/modeler/validation/test-your-process/)
+## 试跑采购示例
 
-## 审批策略提醒
+预置流程先由主管审批。主管通过后，低于 ¥10,000 的申请直接通过，达到 ¥10,000 的申请进入财务会签。三名财务审批人中有两人同意就通过，两人驳回就提前结束。
 
-真实草稿校验检查缺失端口、不可达节点、条件字段和指派设置，还要求每条通过路径经过人工通过。发布与服务端模拟会再次校验图。采购示例会按金额区间识别相互矛盾的分支，也会提醒高额采购缺少跨角色复核及重复审批。点击问题可以定位画布节点，模拟会标出实际重复投通过票的示例审批人。[approvals-ui 策略校验](https://github.com/DylanMerigaud/approvals-ui#the-policy-lint)
+| 采购金额 | 投票顺序                                   | 预期结果     |
+| -------- | ------------------------------------------ | ------------ |
+| ¥9,999   | 主管通过                                   | 直接通过     |
+| ¥10,000  | 主管通过、两名财务审批人通过               | 会签通过     |
+| ¥10,001  | 主管通过、一名财务审批人驳回、其余两人通过 | 会签通过     |
+| ¥10,000  | 主管驳回                                   | 主管驳回     |
+| ¥10,000  | 主管通过、两名财务审批人驳回               | 财务会签驳回 |
 
-示例流程和自定义场景按登录账号分别保存在当前浏览器。真实流程定义、草稿与已发布版本保存在服务端。流程 JSON 包含节点位置，可以复制到其他浏览器。导入未接完线的草稿后，可在画布修复问题再开始模拟。
+在「场景」页签点「重跑全部」，可展开对照预期路径和实际路径。手动模拟完成后，点「保存为场景」记下金额、投票顺序、结果和路径，方便改动后重跑。
+
+示例会提示互相矛盾的金额分支、高额采购缺少跨角色复核及重复审批。点击提示可定位节点，模拟时还能看到谁在多个节点投了通过票。[策略校验参考 approvals-ui](https://github.com/DylanMerigaud/approvals-ui#the-policy-lint)
+
+## 维护画布
+
+画布按路由加载 React Flow 和样式，沿用管理台主题及明暗模式。[节点](../../components/base-node.tsx)和[端口](../../components/base-handle.tsx)来自 xyflow 的 [React Flow UI](https://reactflow.dev/ui)，已按项目主题调整。全局样式将 `xyflow` 层放在 `base` 与 `components` 之间，详见 [React Flow 13 样式说明](https://reactflow.dev/learn/troubleshooting/migrate-to-v13#styles-now-live-in-a-css-layer)。
+
+- [workflow.ts](workflow.ts) 定义流程 JSON 格式和连线规则。导入第 1、2 版时，会把原审批人和票数转换为第 3 版的指定人员配置。
+- [workflow-directory.ts](workflow-directory.ts) 提供示例角色与人员，按稳定 ID 识别跨角色的同一人。真实流程通过[目录选择器](../approvals/directory-picker.tsx)分页检索。
+- [workflow-canvas.tsx](workflow-canvas.tsx) 渲染节点和连线。一次拖动只记一次历史，属性面板也支持用键盘调整或断开分支。[React Flow 无障碍指南](https://reactflow.dev/learn/advanced-use/accessibility)
+- [workflow-layout.ts](workflow-layout.ts) 按层整理画布，保留同层节点的上下顺序，把未连通节点放在图下方。一次整理可以整体撤销。[React Flow 布局指南](https://reactflow.dev/learn/layouting/layouting)
+- [workflow-transfer.tsx](workflow-transfer.tsx) 预览节点、属性、位置和连线的差异。导入可以整体撤销。[approvals-ui 变更复核](https://github.com/DylanMerigaud/approvals-ui#editing-ops-not-regeneration)
+- [workflow-run.ts](workflow-run.ts) 处理示例的手动模拟和场景回放，每人在同一节点只能投一票。[Camunda 流程测试模式](https://docs.camunda.io/docs/components/hub/workspace/modeler/validation/test-your-process/)
+- [designer.tsx](../approvals/designer.tsx) 处理真实草稿的保存、发布与启停。[设计器浏览器用例](../../../e2e/approvals-designer.spec.ts)用模拟接口检查保存顺序、修订冲突与历史版本模拟。

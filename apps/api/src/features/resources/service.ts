@@ -265,7 +265,10 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
   // 未启用对象版本控制时，下载前通过 HeadObject 核对已确认的 ETag，防止无版本对象被覆盖后静默下发篡改内容
   if (!row.versionId && row.etag) {
     const head = yield* storage.headObject(row.objectKey)
-    if (head && head.etag && normalizeObjectEtag(head.etag) !== normalizeObjectEtag(row.etag)) {
+    if (!head) {
+      return yield* appError('NOT_FOUND', { resource: '文件资源' })
+    }
+    if (!head.etag || normalizeObjectEtag(head.etag) !== normalizeObjectEtag(row.etag)) {
       return yield* appError('STATE_TRANSITION_CONFLICT', {
         resource: '文件资源',
         from: 'uploaded',

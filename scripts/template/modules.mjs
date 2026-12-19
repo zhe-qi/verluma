@@ -32,7 +32,7 @@ const testRequirements = {
   'apps/api/src/shared/principal-loader.test.ts': ['departments'],
   // 纯核心的数据范围单测只断言「主体带 DEPT_* 范围时如何投影 SQL」，不依赖部门模块安装：
   // `resolveDataScope()` 不再读全局安装开关，因此这两份文件在所有矩阵场景里都保留。
-  'apps/api/src/testing/ai-quota-scripts.ts': ['ai', 'departments', 'exports'],
+  'apps/api/src/testing/ai-quota-scripts.ts': ['ai'],
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
@@ -44,7 +44,7 @@ const testRequirements = {
     'exports',
     'ops',
   ],
-  'libs/db/src/db.test.ts': ['departments', 'exports'],
+  'libs/db/src/transfer-jobs.test.ts': ['imports', 'exports'],
 }
 
 // R1 双向断言的另一半：登记的路径必须真实存在，避免矩阵悄悄漏删一个已改名文件。
@@ -130,7 +130,8 @@ function businessOwners(file) {
   const permanent = permanentNamespaces
     .filter(([, patterns]) => patterns.some((pattern) => matchesGlob(file, pattern)))
     .map(([id]) => id)
-  return [...optionalOwners(file), ...permanent]
+  // 任一入口即可交付共享实现，但修改它时须分别验证所有消费者。
+  return [...new Set([...optionalOwners(file), ...permanent, ...anyOfModules(file)])]
 }
 
 /** 业务测试优先归属被测模块；独立的跨模块夹具才以它登记的依赖为归属。 */

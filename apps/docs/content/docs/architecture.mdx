@@ -4,7 +4,18 @@ description: 从 Zod 契约到 HTTP 入口，理解垂直切片、Effect 运行�
 icon: Layers
 ---
 
-读一个业务功能时，可以从 `libs/contract/src/domains/` 找到它的输入、输出和权限，再到 `apps/api/src/features/` 看实现。以系统参数为例，契约在 `domains/params/`，后端实现在 `features/params/`，管理台页面在 `apps/admin/src/features/system/params/`。
+为什么在系统参数页能搜到参数名，却搜不到参数值？运行 `pnpm context params --json` 找出这个功能的文件，再跟着一次请求往下读。
+
+## 从系统参数读取走一遍
+
+1. 在 `apps/admin/src/features/system/params/index.tsx` 中找 `orpc.params.list.queryOptions(...)`。页面把搜索词作为 `keyword` 和页码一起发送。
+2. 打开 `libs/contract/src/domains/params/admin.ts`。`list` 声明了 `param:read` 权限，还指定了请求与响应的 Schema。
+3. 在 `apps/api/src/features/params/router.ts` 中，`adminRouter` 用 `handlerGen` 把请求交给 `service.ts` 的 `listParams`。
+4. 打开同目录的 `repo.ts`。`listParamsOffsetRepo` 用 `keywordFilter(input.keyword, [params.key, params.name])` 搜索参数键和名称。参数值没有参与匹配。
+
+如果你要改搜索范围，也要检查同文件的游标查询 `listParamsCursorRepo`，以免切换分页方式后搜出不同的结果。
+
+返回数据时，管理端用 `logic.ts` 里的 `toParam` 选出契约声明的字段。公开读取走 `publicRouter`，用 `toClientParam` 选出可公开的字段。给表加一列前，先想清楚谁应该看见它。
 
 ## 契约定义接口
 
@@ -23,20 +34,11 @@ icon: Layers
 - 非生产环境的 `/doc` 提供 Scalar 文档，可按作用域核对路径、请求、响应和权限点。
 - 管理端文档有独立的 `/spec/admin.json`，它为阅读和联调提供说明，管理业务请求仍走 RPC。
 
-### 从系统参数读取走一遍
-
-1. 在 `domains/params/admin.ts` 找到列表过程 `list`。它声明 `param:read`，并引用参数列表的输入和输出 Schema。
-2. 到 `features/params/router.ts` 看 `adminRouter` 如何绑定过程，沿 `handlerGen` 调用找到 `service.ts` 的 `listParams`。
-3. Service 调用仓储读取当前页，再用 `logic.ts` 中的 `toParam` 投影结果。接口输出只包含契约声明的字段。
-4. 管理台用 `orpc.params.list.queryOptions(...)` 构造列表查询。新增筛选字段时，沿着这条链核对页面参数、输入 Schema 和实际 SQL。
-
-同一切片的公开读取会经过 `publicRouter`，用 `toClientParam` 投影公开字段。新增字段前先确定它属于管理视图、公开视图，还是仅供存储层使用。
-
 ### JSON、错误与追踪
 
-Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`，契约中的时间字段用 ISO 字符串，通过投影完成转换。
+Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`，契约中的时间字段用 ISO 字符串，由字段映射函数完成转换。
 
-`ERROR_CATALOG` 定义业务与设施错误的通用语义。过程的 `.errors()` 声明该接口实际可能抛出的业务错误。壳层把纯核心的结果映射成稳定的错误码，调用方可以据此处理冲突、字段问题或权限拒绝。
+`ERROR_CATALOG` 定义业务错误和重试语义，`INFRA_ERROR_CATALOG` 定义基础设施与网关错误。过程的 `.errors()` 声明该接口实际可能抛出的业务错误。Service 将规则判断的结果映射成稳定的错误码，调用方可以据此处理冲突、字段问题或权限拒绝。
 
 排查一次失败时，从响应的 `traceId` 查对应宽事件。业务错误码帮助定位契约分支，字段级 `issues` 可以交给管理台表单回填。
 
@@ -51,35 +53,35 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 
 ## 垂直切片和六边形边界
 
-FCIS 把业务判断放进纯函数核心，把 IO 和运行环境留在外层。切片内按职责查找代码，改一条规则通常从 `logic.ts` 和它的测试开始。
+同一项业务的代码放在同一个目录里，这就是垂直切片。切片内部把业务规则和读写操作分开（FCIS）。例如，判断游标是否合法只需要输入字符串和排序字段，测这条规则时无需启动数据库。
 
 | 文件 | 职责 | 常见内容 |
 | --- | --- | --- |
-| `logic.ts` | 纯函数核心 | 校验、状态跃迁规则、语义化结果、DTO 投影 |
-| `service.ts` | Effect 编排壳 | 读认证主体、检查权限、调用 repo、编排事务、映射错误 |
-| `repo.ts` | 数据库出站适配器 | 通过 `DbService` 执行 SQL，返回壳层所需结果 |
-| `router.ts` | HTTP 入站适配器 | 实现契约，挂中间件，把输入转交 Service |
+| `logic.ts` | 业务规则 | 校验、判断能否变更状态、把数据库行转成响应对象 |
+| `service.ts` | 业务流程 | 读取当前用户、检查权限、调用仓储、管理事务、映射错误 |
+| `repo.ts` | 数据库读写 | 通过 `DbService` 执行 SQL，返回 Service 需要的结果 |
+| `router.ts` | HTTP 入口 | 实现契约，挂中间件，把输入转交 Service |
 
-异步入口放在按需新增的 `tasks.ts`，复用同一个业务 Service。数据库支持的切片有 `repo.ts`，纯规则切片可以只写核心、壳层和路由。
+异步入口放在按需新增的 `tasks.ts`，复用同一个业务 Service。数据库支持的切片有 `repo.ts`，只做规则判断的切片可以省略它。
 
-### 用可穷尽结果表达业务分支
+### 让编译器提醒你漏掉了哪种结果
 
-以系统参数的游标解析为例，`parseParamCursor` 用 `kind` 区分 `none`、`decoded`、`invalid`。调用方用 `ts-pattern` 的 `.exhaustive()` 收口，把 `invalid` 映射为 `INVALID_CURSOR`。将来新增结果类型时，编译器会指出需要补分支的调用点。
+以系统参数的游标解析为例，`parseParamCursor` 用 `kind` 区分 `none`、`decoded`、`invalid`。调用方用 `ts-pattern` 的 `.exhaustive()` 检查是否处理了每一种结果，把 `invalid` 映射为 `INVALID_CURSOR`。将来新增结果类型时，编译器会指出需要补分支的调用点。
 
 有多个结果的删除也采用同样写法。例如依赖未清理和已经删除需要不同处理，仓储可以将它们表达为不同成员，Service 负责映射为明确的响应。
 
 ### 静态规则守住边界
 
 - `logic.ts` 禁止导入 `effect`、基础设施、数据库包与 Node 内置模块。纯判定可直接用普通输入测试。
-- `service.ts` 禁止导入 `drizzle-orm` 和数据库 Schema。SQL 细节由 `repo.ts` 收口，切片间通过 Service 复用业务。
+- `service.ts` 禁止导入 `drizzle-orm` 和数据库 Schema。SQL 写在 `repo.ts` 中，切片间通过 Service 复用业务。
 - `verluma/no-discriminant-if-chain` 检查对同一判别字段的连续 `if`。
-- 单表投影优先复用 `createRowMapper` 保留契约声明的字段。
+- 返回单表记录时优先复用 `createRowMapper` 保留契约声明的字段。
 
 项目自定义规则集中在 `scripts/oxlint-verluma-plugin.mjs`。
 
 ## Fastify HTTP 插件
 
-`apps/api/src/http/app.ts` 负责装配。八个基础插件各自拥有入口的解析、认证或协议边界，让业务切片可以专注在同一套 Service 上。
+`apps/api/src/http/app.ts` 装配基础插件和已安装模块贡献的 HTTP 插件。各入口分别处理解析、认证与协议边界。
 
 | 插件 | 负责的边界 |
 | --- | --- |
@@ -92,7 +94,11 @@ FCIS 把业务判断放进纯函数核心，把 IO 和运行环境留在外层�
 | `sse.plugin.ts` | `/api/events/stream` 的会话校验与事件流 |
 | `webhook.plugin.ts` | `/webhooks/:provider` 的提供方回调入口 |
 
-HTTP 入口还注册了 `ai.plugin.ts` 的管理台对话和 `a2a.plugin.ts` 的 Agent 协议入口，它们拥有各自的请求边界。
+按装配结果，还可能提供以下独立入口。
+
+- `ai.plugin.ts` 提供管理台助手对话，入口为 `POST /api/ai/chat`。
+- `external.plugin.ts` 在启用外部委托后提供 `POST /api/admin/mcp`，按 Keycloak 委托与当前业务权限开放工具，详见[外部助手](/docs/ai-assistant#外部助手与管理端-mcp)。
+- `a2a.plugin.ts` 随导出模块交付。通过 `/.well-known/agent-card.json` 发现 `/api/a2a`，使用 Bearer 认证提交字典 CSV 任务、查询状态和获取下载链接。当前不支持流式响应或推送。
 
 ## Effect v4 编排
 
@@ -105,7 +111,7 @@ HTTP 入口还注册了 `ai.plugin.ts` 的管理台对话和 `a2a.plugin.ts` 的
 | `Layer.effect` | 构造依赖其他服务或需要资源管理的 Layer |
 | `Effect.gen` | 用 `yield*` 顺序编排依赖、业务步骤与错误 |
 
-### 四条红线
+### Effect 中的错误处理和资源释放
 
 1. `Effect.promise` 拒绝时产生 Defect，`Effect.ignore` 只忽略失败通道。明确允许忽略时，用 `Effect.tryPromise(...).pipe(Effect.ignore)` 或按预期用 `Effect.ignoreCause`。
 2. 禁止在 `Effect.gen` 或 `Effect.fn` 内用 JS `try/catch/finally` 包住 `yield*`。按语义选 `Effect.exit`、`Effect.ensuring` 或 `Effect.acquireUseRelease`。
@@ -116,7 +122,9 @@ HTTP 入口还注册了 `ai.plugin.ts` 的管理台对话和 `a2a.plugin.ts` 的
 
 `@verluma/registry-plugin` 按目录、文件名和导出约定发现契约、路由、任务与 AI 能力。生成产物包括 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。
 
-添加切片后执行 `pnpm gen` 刷新，再用 `pnpm gen:check` 检查漂移和目录约定。开发态 `pnpm dev:api` 中的 Vite 插件也会自动刷新。聚合由生成器维护，新增切片时按约定导出即可，无需添加胶水 `index.ts`。
+可选切片在 `features/<领域>/module.ts` 导出 `moduleManifest`。用 `id`、`deps` 和 `contributes` 说明依赖及扩展，例如部门范围策略、审批业务适配器和文件下载处理器。模板根据文件归属和依赖交付源码。后端 `composition/modules.gen.ts` 与管理台 `src/config/*.gen.ts` 反映实际装配。
+
+添加切片后执行 `pnpm gen` 刷新，再用 `pnpm gen:check` 检查生成文件是否过期、目录是否符合约定。开发态 `pnpm dev:api` 中的 Vite 插件也会自动刷新。聚合由生成器维护，新增切片时按约定导出即可，无需手写用于汇总的 `index.ts`。
 
 如果生成后仍找不到过程，先检查作用域文件是否导出 `contract`，实现是否导出对应的 Router，再核对生成的契约与路由注册表是否包含该切片。
 

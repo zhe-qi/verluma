@@ -38,7 +38,7 @@ import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { buildOtelLayer } from '#infra/otel.layer'
-import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
+import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
 import { createAppRouters } from '#router'
@@ -49,15 +49,10 @@ import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
-import { createQuotaScriptStub } from '#testing/ai-quota-scripts'
+import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import {
-  authLayerStub,
-  hatchetLayerStub,
-  redisLayerStub,
-  storageLayerStub,
-} from '#testing/stubs/index'
+import { authLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   AiRunSchema,
@@ -106,41 +101,6 @@ const nonVisibleUser = '哨兵-仅全局可读姓名'
 const personalName = '哨兵-本人名字'
 const personalEmail = 'ai-email-sentinel@example.test'
 
-function createQuotaStubRedisLayer() {
-  return Layer.effect(
-    RedisService,
-    Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-      const { strings, client } = createQuotaScriptStub()
-      return {
-        ...base,
-        get: (key) => Effect.succeed(strings.get(key) ?? null),
-        mget: (...keys) => Effect.succeed(keys.map((key) => strings.get(key) ?? null)),
-        getDel: (key) =>
-          Effect.sync(() => {
-            const val = strings.get(key) ?? null
-            strings.delete(key)
-            return val
-          }),
-        set: (key, value) =>
-          Effect.sync(() => {
-            strings.set(key, value)
-          }),
-        del: (...keys) =>
-          Effect.sync(() => {
-            let deleted = 0
-            for (const key of keys) {
-              if (strings.delete(key)) {
-                deleted += 1
-              }
-            }
-            return deleted
-          }),
-        rawClient: client as never,
-      } satisfies RedisServiceShape
-    }),
-  )
-}
 const sessionFrame = z.object({
   type: z.literal('data-session'),
   data: z.object({ conversationId: z.uuid(), title: z.string(), status: z.literal('active') }),
@@ -183,7 +143,24 @@ function providerStream(chunks: ProviderChunk[]) {
   })
 }
 
-function toolStep(id: string, name: string, args: object | string) {
+function stepUsage(input: number | undefined, output: number | undefined) {
+  return {
+    inputTokens: { total: input, noCache: input, cacheRead: undefined, cacheWrite: undefined },
+    outputTokens: { total: output, text: output, reasoning: undefined },
+  }
+}
+
+function textStep(text: string, usage: ReturnType<typeof stepUsage>) {
+  return providerStream([
+    { type: 'stream-start', warnings: [] },
+    { type: 'text-start', id: 'answer' },
+    { type: 'text-delta', id: 'answer', delta: text },
+    { type: 'text-end', id: 'answer' },
+    { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage },
+  ])
+}
+
+function toolStep(id: string, name: string, args: object | string, usage = stepUsage(10, 2)) {
   return providerStream([
     { type: 'stream-start', warnings: [] },
     {
@@ -195,10 +172,7 @@ function toolStep(id: string, name: string, args: object | string) {
     {
       type: 'finish',
       finishReason: { unified: 'tool-calls', raw: undefined },
-      usage: {
-        inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
-        outputTokens: { total: 2, text: 2, reasoning: undefined },
-      },
+      usage,
     },
   ])
 }
@@ -560,6 +534,42 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it('输入预测返回前会话已删除时丢弃迟到建议', async () => {
+    await setScope('ALL')
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let predicting = false
+    const api = await build(
+      { AI_PREDICTION_MODEL: 'fast' },
+      {
+        reply: (id) => (id === 'fast' ? '再总结一下要点' : '查询完成'),
+        beforeStep: async () => {
+          if (predicting) {
+            entered.resolve()
+            await release.promise
+          }
+        },
+      },
+    )
+    try {
+      const first = await api.chat(aiRequest('帮我分析一下', undefined, 'reasoning'))
+      const id = sessionFrame.parse(frames(first.body)[0]).data.conversationId
+      const { items } = (await api.rpc('listMessages', { id, limit: 2 })).json().json
+      predicting = true
+      const pending = Promise.resolve(
+        api.rpc('predictMessage', { conversationId: id, messageId: items[0].id }),
+      )
+      await entered.promise
+      expect((await api.rpc('removeConversation', { id })).statusCode).toBe(200)
+      release.resolve()
+      expect((await pending).json().json).toEqual({ prediction: null })
+      expect(api.visits).toHaveLength(2)
+    } finally {
+      release.resolve()
+      await api.close()
+    }
+  })
+
   it('输入预测过滤无权查询，超时取消模型调用并结算，重复请求不再出站', async () => {
     await setScope('ALL', false)
     const api = await build(
@@ -619,6 +629,53 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     return { runId, version, callId, tabId, viewVersion, receipt }
   }
 
+  it('独立助手和输入预测只收到单侧用量时按预留量结算', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const api = await build(
+      { AI_PREDICTION_MODEL: 'fast' },
+      {
+        doStream: (id, call) => {
+          if (id === 'fast' && call.tools?.length) {
+            return toolStep(
+              'lookup',
+              'inspectDictionary',
+              { code: null, name: null, prefill: false },
+              stepUsage(10, undefined),
+            )
+          }
+          return id === 'fast'
+            ? textStep('请总结要点', stepUsage(undefined, 2))
+            : textStep('数据概况', stepUsage(10, 2))
+        },
+      },
+    )
+    try {
+      const redis = await api.runtime.runPromise(RedisService)
+      using quota = vi.spyOn(redis.rawClient!, 'eval')
+      const reservations = () =>
+        quota.mock.calls
+          .filter(([script]) => script === AI_QUOTA_SCRIPTS.RESERVE_STEP)
+          .map((call) => Number(call.at(-1)))
+      const first = await api.chat(aiRequest('帮我看看', undefined, 'reasoning'))
+      const id = sessionFrame.parse(frames(first.body)[0]).data.conversationId
+      const { items } = (await api.rpc('listMessages', { id, limit: 2 })).json().json
+      const guess = await api.rpc('predictMessage', { conversationId: id, messageId: items[0].id })
+      expect(guess.json().json).toEqual({ prediction: '请总结要点' })
+      const run = await api.rpc('startRun', { ...view(), intent: '查一个字典' })
+      const { runId } = AiRunSchema.parse(run.json().json)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, runId))
+      const [, predicted, lookup] = reservations()
+      expect(row?.state).toMatchObject({ usage: { estimated: true, tokens: lookup } })
+      const now = await api.runtime.runPromise(Clock.currentTimeMillis)
+      const day = Temporal.Instant.fromEpochMilliseconds(now).toString().slice(0, 10)
+      const used = await api.runtime.runPromise(redis.get(`ai:quota:${userMember}:${day}`))
+      expect(Number(used)).toBe(12 + predicted! + lookup!)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('跨页选中研发中心全部停用账号，拒绝同量换人、截断、条件变化与撤权', async () => {
     const permissions: Permission[] = ['user:write', 'department:read']
     await setScope('ALL', true, true, permissions)
@@ -664,9 +721,13 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         409,
       )
       expect((await verify({ ...receipt, departmentId: deptOps })).statusCode).toBe(409)
-      const full = { ...receipt, ids: expected.toReversed() }
-      const results = await Promise.all([verify(full), verify(full)])
+      // 跨页重排后重试的是同一个集合，两个并发回执只推进一次版本。
+      const results = await Promise.all([
+        verify({ ...receipt, ids: expected }),
+        verify({ ...receipt, ids: expected.toReversed() }),
+      ])
       expect(results.map((r) => r.statusCode)).toEqual([200, 200])
+      expect(results.map((r) => r.json().json)).toEqual([{ count: 80 }, { count: 80 }])
       const [stored] = await db.select().from(aiRuns).where(eq(aiRuns.id, receipt.runId))
       expect(stored).toMatchObject({ version: 2, state: { verified: true, count: 80 } })
       expect(JSON.stringify(stored)).not.toContain(expected[0])
@@ -674,6 +735,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const { expiresAt: _expiry, ...changed } = next
       await setTestDepartmentAsync(db, expected[79]!, deptOps)
       await setTestDepartmentAsync(db, other, deptRd)
+      expect((await verify({ ...receipt, ids: expected })).statusCode).toBe(409)
       expect((await verify(changed)).statusCode).toBe(409)
       expect(
         (await verify({ ...changed, ids: [...expected.slice(0, 79), other] })).statusCode,
@@ -1699,42 +1761,58 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
-  it('全部只读工具调用真实管理过程，按 Cedar 权限裁剪子接口', async () => {
+  // 每组独占应用与真实语义的配额替身，避免同一用户的分钟用量在场景间累积。
+  const firstSkill = createFeatureAiCapabilities().flatMap((group) => group.skills ?? [])[0]
+  const readCases: Array<[string, Array<[string, object]>]> = [
+    [
+      '账号与组织',
+      [
+        ['getUserDetail', { id: userMember }],
+        ['diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }],
+        ['queryDepartmentLevel', {}],
+        ['queryDepartments', {}],
+        ['queryRoles', {}],
+        ['queryRoles', { id: roleMember }],
+        ['queryUsers', {}],
+        ['queryOrgMetrics', { metric: 'users_by_department' }],
+      ],
+    ],
+    [
+      '字典与参数',
+      [
+        ['findDictTypeByCode', { code: 'record_status' }],
+        ...(firstSkill
+          ? [['readBusinessSkill', { name: firstSkill.name }] satisfies [string, object]]
+          : []),
+        ['queryDictItems', { dictTypeId: SEED_IDS.dictUserStatus }],
+        ['queryDictTypes', {}],
+        ['queryDictTypes', { id: SEED_IDS.dictUserStatus }],
+        ['queryParams', {}],
+        ['queryParams', { key: 'sys.ai_conversation_retention_days' }],
+      ],
+    ],
+    [
+      '看板与审计',
+      [
+        ['queryAuditLogs', {}],
+        ['queryAuditLogs', { kind: 'login' }],
+        ['queryDashboardStats', {}],
+        ['queryDashboardStats', { scope: 'audit' }],
+        ...(moduleAvailable('ops')
+          ? ([
+              ['queryDashboardStats', { scope: 'ops' }],
+              ['queryOpsStatus', {}],
+              ['queryOpsStatus', { kind: 'cache' }],
+              ['queryOpsStatus', { kind: 'webhooks' }],
+            ] satisfies Array<[string, object]>)
+          : []),
+      ],
+    ],
+  ]
+  it.each(readCases)('只读工具调用真实管理过程（%s）', async (_, inputs) => {
     await setScope('ALL')
     const api = await build()
     const adminHeaders = { ...api.headers, cookie: 'better-auth.session_token=ai-admin' }
-    const skill = createFeatureAiCapabilities().flatMap((group) => group.skills ?? [])[0]
-    const inputs: Array<[string, object]> = [
-      ['getUserDetail', { id: userMember }],
-      ['diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }],
-      ['queryAuditLogs', {}],
-      ['queryAuditLogs', { kind: 'login' }],
-      ['queryDashboardStats', {}],
-      ['queryDashboardStats', { scope: 'audit' }],
-      ...(moduleAvailable('ops')
-        ? ([['queryDashboardStats', { scope: 'ops' }]] satisfies Array<[string, object]>)
-        : []),
-      ['queryDepartmentLevel', {}],
-      ['queryDepartments', {}],
-      ['findDictTypeByCode', { code: 'record_status' }],
-      ...(skill ? [['readBusinessSkill', { name: skill.name }] satisfies [string, object]] : []),
-      ['queryDictItems', { dictTypeId: SEED_IDS.dictUserStatus }],
-      ['queryDictTypes', {}],
-      ['queryDictTypes', { id: SEED_IDS.dictUserStatus }],
-      ...(moduleAvailable('ops')
-        ? ([
-            ['queryOpsStatus', {}],
-            ['queryOpsStatus', { kind: 'cache' }],
-            ['queryOpsStatus', { kind: 'webhooks' }],
-          ] satisfies Array<[string, object]>)
-        : []),
-      ['queryParams', {}],
-      ['queryParams', { key: 'sys.ai_conversation_retention_days' }],
-      ['queryRoles', {}],
-      ['queryRoles', { id: roleMember }],
-      ['queryUsers', {}],
-      ['queryOrgMetrics', { metric: 'users_by_department' }],
-    ]
     try {
       for (const [tool, input] of inputs) {
         // oxlint-disable-next-line no-await-in-loop -- 共用同一用户的限流状态，逐次校验管理过程。
@@ -1742,7 +1820,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           aiRequest(`/tool ${tool} ${JSON.stringify(input)}`),
           adminHeaders,
         )
-        expect(response.statusCode).toBe(200)
+        expect({ tool, status: response.statusCode }).toEqual({ tool, status: 200 })
         const out = frames(response.body).find(({ type }) => type === 'tool-output-available')
         expect(liveCard(out?.output)).toMatchObject({
           toolName: tool,
@@ -1750,8 +1828,22 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           approvalStatus: 'not_required',
         })
       }
-      const rejected = await api.chat(aiRequest('/tool queryDashboardStats {"scope":"audit"}'))
+      const defs = api.visits[0]?.payload.tools?.flatMap((tool) =>
+        tool.type === 'function' ? [tool.name] : [],
+      )
+      expect(defs).toEqual(defs?.toSorted())
+      expect(defs).toEqual(expect.arrayContaining([...new Set(inputs.map(([name]) => name))]))
+    } finally {
+      await api.close()
+    }
+  })
 
+  it('普通成员查询看板审计子接口时按 Cedar 权限返回可恢复错误', async () => {
+    await setScope('ALL')
+    const api = await build()
+    try {
+      const rejected = await api.chat(aiRequest('/tool queryDashboardStats {"scope":"audit"}'))
+      expect(rejected.statusCode).toBe(200)
       expect(frames(rejected.body)).toContainEqual(
         expect.objectContaining({
           type: 'tool-output-available',
@@ -1761,11 +1853,6 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           }),
         }),
       )
-      const defs = api.visits[0]?.payload.tools?.flatMap((tool) =>
-        tool.type === 'function' ? [tool.name] : [],
-      )
-      expect(defs).toEqual(defs?.toSorted())
-      expect(defs).toEqual(expect.arrayContaining([...new Set(inputs.map(([name]) => name))]))
     } finally {
       await api.close()
     }
@@ -2482,36 +2569,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           const invoke =
             callStep === 1 &&
             call.tools?.some((t) => t.type === 'function' && t.name === 'queryUsers')
-          return providerStream([
-            { type: 'stream-start', warnings: [] },
-            ...(invoke
-              ? [
-                  {
-                    type: 'tool-call' as const,
-                    toolCallId: 'budget-tool',
-                    toolName: 'queryUsers',
-                    input: '{}',
-                  },
-                ]
-              : [
-                  { type: 'text-start' as const, id: 'a' },
-                  { type: 'text-delta' as const, id: 'a', delta: '完成' },
-                  { type: 'text-end' as const, id: 'a' },
-                ]),
-            {
-              type: 'finish',
-              finishReason: { unified: invoke ? 'tool-calls' : 'stop', raw: undefined },
-              usage: {
-                inputTokens: {
-                  total: 6000,
-                  noCache: 6000,
-                  cacheRead: undefined,
-                  cacheWrite: undefined,
-                },
-                outputTokens: { total: 100, text: 100, reasoning: undefined },
-              },
-            },
-          ])
+          const usage = stepUsage(6000, 100)
+          return invoke ? toolStep('budget-tool', 'queryUsers', {}, usage) : textStep('完成', usage)
         },
         beforeQuery: (sql) =>
           Effect.sync(() => {
@@ -2553,43 +2612,17 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           const invoke =
             stepCalls === 1 &&
             call.tools?.some((t) => t.type === 'function' && t.name === 'queryUsers')
-          return providerStream([
-            { type: 'stream-start', warnings: [] },
-            ...(invoke
-              ? [
-                  {
-                    type: 'tool-call' as const,
-                    toolCallId: 'missing-usage-tool',
-                    toolName: 'queryUsers',
-                    input: '{}',
-                  },
-                ]
-              : [
-                  { type: 'text-start' as const, id: 'a' },
-                  { type: 'text-delta' as const, id: 'a', delta: '完成' },
-                  { type: 'text-end' as const, id: 'a' },
-                ]),
-            {
-              type: 'finish',
-              finishReason: { unified: invoke ? 'tool-calls' : 'stop', raw: undefined },
-              usage: {
-                inputTokens: {
-                  total: undefined,
-                  noCache: undefined,
-                  cacheRead: undefined,
-                  cacheWrite: undefined,
-                },
-                outputTokens: { total: undefined, text: undefined, reasoning: undefined },
-              },
-            },
-          ])
+          const usage = stepUsage(undefined, undefined)
+          return invoke
+            ? toolStep('missing-usage-tool', 'queryUsers', {}, usage)
+            : textStep('完成', usage)
         },
       },
     )
     try {
       const response = await api.chat(aiRequest('查用户'))
       expect(response.statusCode).toBe(200)
-      // Step 0 缺失 usage 保守扣留 estInput + maxOutputTokens（> 3000），Step 1 步前检查 5000 预算不足被立即阻断，绝不再调用模型
+      // 首步缺失用量，按预留值结算后下一步将超出日预算，必须在调用模型前拦截。
       expect(api.visits).toHaveLength(1)
       expect(frames(response.body)).toContainEqual(expect.objectContaining({ type: 'error' }))
       const id = sessionFrame.parse(frames(response.body)[0]).data.conversationId
@@ -2641,25 +2674,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
               }),
             })
           }
-          return providerStream([
-            { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 'answer' },
-            { type: 'text-delta', id: 'answer', delta: '另一会话仍可用' },
-            { type: 'text-end', id: 'answer' },
-            {
-              type: 'finish',
-              finishReason: { unified: 'stop', raw: undefined },
-              usage: {
-                inputTokens: {
-                  total: 10,
-                  noCache: 10,
-                  cacheRead: undefined,
-                  cacheWrite: undefined,
-                },
-                outputTokens: { total: 5, text: 5, reasoning: undefined },
-              },
-            },
-          ])
+          return textStep('另一会话仍可用', stepUsage(10, 5))
         },
       },
     )
@@ -3725,28 +3740,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       { AI_DAILY_TOKEN_BUDGET: '25000' },
       {
         doStream: () =>
-          providerStream([
-            { type: 'stream-start', warnings: [] },
-            {
-              type: 'tool-call',
-              toolCallId: 'quota-write',
-              toolName: 'createNoticeDraft',
-              input: JSON.stringify({ title: '续写额度用尽', content: '等待人工审核的公告内容' }),
-            },
-            {
-              type: 'finish',
-              finishReason: { unified: 'tool-calls', raw: undefined },
-              usage: {
-                inputTokens: {
-                  total: 24500,
-                  noCache: 24500,
-                  cacheRead: undefined,
-                  cacheWrite: undefined,
-                },
-                outputTokens: { total: 200, text: 200, reasoning: undefined },
-              },
-            },
-          ]),
+          toolStep(
+            'quota-write',
+            'createNoticeDraft',
+            { title: '续写额度用尽', content: '等待人工审核的公告内容' },
+            stepUsage(24500, 200),
+          ),
       },
     )
     try {

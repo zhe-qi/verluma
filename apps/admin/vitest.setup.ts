@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
 import type { TestProject } from 'vitest/node'
 
 declare module 'vitest' {
@@ -15,6 +18,6 @@ export async function setup(project: TestProject) {
 }
 
 export async function prepareAdminMessages() {
-  const { compileAdminMessages } = await import('./project.inlang/paraglide.config.ts')
-  await compileAdminMessages()
+  // CLI 会先比对磁盘上的生成物。重复运行单测时不重写相同文件，避免刷新正在开发的页面。
+  await promisify(execFile)('pnpm', ['run', 'i18n:compile'], { cwd: import.meta.dirname })
 }

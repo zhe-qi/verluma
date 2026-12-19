@@ -26,7 +26,6 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createHttpApp } from '#http/app'
 import { AiEnvService, parseAiEnv } from '#infra/ai-env'
-import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
@@ -43,8 +42,9 @@ import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
+import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
-import { authLayerStub, hatchetLayerStub, redisLayerStub } from '#testing/stubs/index'
+import { authLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   AiActionableToolErrorSchema,
@@ -355,134 +355,12 @@ afterAll(async () => {
   await harness.close()
 })
 
-function createQuotaStubRedisLayer() {
-  return Layer.effect(
-    RedisService,
-    Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-      const strings = new Map<string, string>()
-      const hashes = new Map<string, Map<string, string>>()
-      const sets = new Map<string, Set<string>>()
-      const zsets = new Map<string, Map<string, number>>()
-      const client = {
-        eval: async (script: string, _numKeys: number, ...args: Array<string | number>) => {
-          if (script === AI_QUOTA_SCRIPTS.ACQUIRE_STREAM) {
-            const [
-              activeKey,
-              rateKey,
-              quotaKey,
-              inflightKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              reqId,
-              pre,
-            ] = args as [string, string, string, string, number, number, number, string, number]
-            const now = Number(rawNow)
-            const ttl = Number(rawTtl)
-            const budget = Number(rawBudget)
-            const active = zsets.get(activeKey) ?? new Map<string, number>()
-            for (const [id, score] of active.entries()) {
-              if (score <= now) {
-                active.delete(id)
-              }
-            }
-            if (budget > 0 && Number(strings.get(quotaKey) ?? '0') + (Number(pre) || 0) > budget) {
-              return 86_400
-            }
-            if (active.size >= 2) {
-              return 1
-            }
-            active.set(String(reqId), now + ttl)
-            zsets.set(activeKey, active)
-            const rate = zsets.get(rateKey) ?? new Map<string, number>()
-            rate.set(String(reqId), now)
-            zsets.set(rateKey, rate)
-            if (budget > 0 && Number(pre) > 0) {
-              const map = hashes.get(inflightKey) ?? new Map<string, string>()
-              map.set(`${reqId}:precheck`, `${Number(pre)}:${now + ttl}`)
-              hashes.set(inflightKey, map)
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RESERVE_STEP) {
-            const [
-              quotaKey,
-              inflightKey,
-              settledKey,
-              rawNow,
-              rawTtl,
-              rawBudget,
-              reqId,
-              stepId,
-              res,
-            ] = args as [string, string, string, number, number, number, string, string, number]
-            if (sets.get(settledKey)?.has(String(stepId))) {
-              return 0
-            }
-            const map = hashes.get(inflightKey) ?? new Map<string, string>()
-            map.delete(`${reqId}:precheck`)
-            hashes.set(inflightKey, map)
-            if (Number(rawBudget) > 0) {
-              const used = Number(strings.get(quotaKey) ?? '0')
-              if (used + (Number(res) || 0) > Number(rawBudget)) {
-                return 86_400
-              }
-              if (Number(res) > 0) {
-                map.set(String(stepId), `${Number(res)}:${Number(rawNow) + Number(rawTtl)}`)
-              }
-            }
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.SETTLE_STEP) {
-            const [quotaKey, inflightKey, settledKey, stepId, actual, reqId] = args as [
-              string,
-              string,
-              string,
-              string,
-              number,
-              string,
-            ]
-            const settled = sets.get(settledKey) ?? new Set<string>()
-            if (settled.has(String(stepId))) {
-              return 0
-            }
-            hashes.get(inflightKey)?.delete(String(stepId))
-            hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
-            if (Number(actual) > 0) {
-              strings.set(quotaKey, String(Number(strings.get(quotaKey) ?? '0') + Number(actual)))
-            }
-            settled.add(String(stepId))
-            sets.set(settledKey, settled)
-            return 0
-          }
-          if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
-            const [activeKey, inflightKey, reqId] = args as [string, string, string]
-            zsets.get(activeKey)?.delete(String(reqId))
-            const map = hashes.get(inflightKey)
-            if (map) {
-              for (const field of map.keys()) {
-                if (field.startsWith(`${reqId}:`)) {
-                  map.delete(field)
-                }
-              }
-            }
-            return 0
-          }
-          return 0
-        },
-      }
-      return { ...base, rawClient: client as never } satisfies RedisServiceShape
-    }),
-  )
-}
-
 const capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities()
 
 async function build(
   options: {
     redact?: string
-    fixedNow?: Temporal.Instant
+    now?: (live: Clock.Clock) => Temporal.Instant
     operatorId?: string
     withoutSkills?: boolean
   } = {},
@@ -509,14 +387,14 @@ async function build(
   const steps: ProviderStep[] = []
   const events: WideEventPayload[] = []
   const redis = createQuotaStubRedisLayer()
-  const now = options.fixedNow
+  const now = options.now
   const live = await dbRuntime.runPromise(Clock.Clock)
   const clock = now
     ? {
-        currentTimeMillisUnsafe: () => now.epochMilliseconds,
-        currentTimeMillis: Effect.succeed(now.epochMilliseconds),
-        currentTimeNanosUnsafe: () => now.epochNanoseconds,
-        currentTimeNanos: Effect.succeed(now.epochNanoseconds),
+        currentTimeMillisUnsafe: () => now(live).epochMilliseconds,
+        currentTimeMillis: Effect.sync(() => now(live).epochMilliseconds),
+        currentTimeNanosUnsafe: () => now(live).epochNanoseconds,
+        currentTimeNanos: Effect.sync(() => now(live).epochNanoseconds),
         monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
         monotonicTimeNanos: live.monotonicTimeNanos,
         sleep: (duration: Parameters<Clock.Clock['sleep']>[0]) => live.sleep(duration),
@@ -1100,7 +978,7 @@ describe('上下文感知', () => {
         ),
       )
       .returning()
-    const api = await build({ fixedNow: now })
+    const api = await build({ now: () => now })
     const run = await api.turn(submit('查今天 UTC 的登录安全日志'), [
       (call) => {
         const context = runtimeContext(call)
@@ -2471,7 +2349,14 @@ it
     if (baseline) {
       await setScope('ALL', ['dict:read'])
     }
-    const api = await build({ withoutSkills: !skill })
+    // 在同一实例预热，让正式的 20 个样本独占下一分钟的请求窗口。
+    // 只平移业务时钟，计时和网络等待仍走真实的单调时钟。
+    let offsetMs = 0
+    const api = await build({
+      withoutSkills: !skill,
+      now: (clock) =>
+        Temporal.Instant.fromEpochMilliseconds(clock.currentTimeMillisUnsafe() + offsetMs),
+    })
     const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
     const code = 'record_status'
     const post = (path: string, json: object, signal?: AbortSignal) =>
@@ -2611,6 +2496,7 @@ it
     }
     await measure()
     await measure()
+    offsetMs = 60_000
     const heap = () => Math.round(process.memoryUsage().heapUsed / 1048576)
     const before = heap()
     const rows = []

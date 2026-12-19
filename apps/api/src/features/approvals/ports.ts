@@ -16,7 +16,10 @@ export const signalTask = defineTaskDescriptor(
   'approvals.signal',
   instanceInput.extend({ nodeId: UuidSchema }),
 )
-export const executeTask = defineTaskDescriptor('approvals.execute', instanceInput)
+export const executeTask = defineTaskDescriptor(
+  'approvals.execute',
+  instanceInput.extend({ priorFailures: z.int().nonnegative().optional() }),
+)
 export const APPROVAL_CHANGED = 'approvals.changed'
 
 export type ApprovalBusinessAdapter = Effect.Success<ApprovalBusinessRegistration['make']>

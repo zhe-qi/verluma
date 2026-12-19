@@ -427,6 +427,52 @@ describe('exports 服务失败路径回归', () => {
     })
   }
 
+  effectIt.effect('上传已写入对象时中断导出，清理文件并即时结束任务，重复投递不再执行', () => {
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness()
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const [job] = yield* db.use((d) =>
+        d.insert(exportJobs).values(moduleJobInput).returning({ id: exportJobs.id }),
+      )
+      const uploaded = yield* Deferred.make<string>()
+      const release = yield* Deferred.make<void>()
+      const worker = yield* Effect.forkChild(
+        executeExportCsvJob(job!.id, true).pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            putObject: (input) =>
+              storage.putObject(input).pipe(
+                Effect.tap(({ objectKey }) => Deferred.succeed(uploaded, objectKey)),
+                Effect.tap(() => Deferred.await(release)),
+              ),
+          }),
+        ),
+      )
+      const objectKey = yield* Deferred.await(uploaded)
+      yield* Effect.forkChild(Fiber.interrupt(worker), { startImmediately: true })
+      yield* Deferred.succeed(release, undefined)
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(worker)))
+      assert.isNull(yield* storage.headObject(objectKey))
+      const [row] = yield* db.use((d) =>
+        d.select().from(exportJobs).where(eq(exportJobs.id, job!.id)),
+      )
+      assert.strictEqual(row?.status, 'failed')
+      assert.isNull(row?.resourceId)
+      assert.instanceOf(row.completedAt, Temporal.Instant)
+      assert.strictEqual((yield* executeExportCsvJob(job!.id)).outcome, 'skipped')
+      assert.deepEqual(
+        inbox.map((item) => item.title),
+        ['异步导出失败'],
+      )
+      assert.deepEqual(
+        sse.events.map((event) => event.event),
+        ['export.failed'],
+      )
+    }).pipe(Effect.provide(buildTestLayer(inbox, sse)))
+  })
+
   for (const deleteFails of [false, true]) {
     effectIt.effect(
       deleteFails ? '导出落库失败且彻底删除失败时入队' : '导出落库失败时彻底删除对象版本',

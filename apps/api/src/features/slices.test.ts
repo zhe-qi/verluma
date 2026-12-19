@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { describe, expect, it as baseTest } from 'vitest'
 
 import { createHttpApp } from '#http/app'
 import { AuditService } from '#infra/audit.layer'
@@ -27,7 +27,6 @@ import { exportJobs, importJobs, resources, roles, userRoles, users } from '@ver
 import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
-import { buildUtf8BomCsv } from './exports/logic.ts'
 import { EXPORT_GENERATE_CSV_TASK, EXPORT_RECONCILE_TASK } from './exports/service.ts'
 import { createTasks as createExportHatchetTasks } from './exports/tasks.ts'
 
@@ -36,9 +35,16 @@ const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const DEPT_ROOT_ID = '0195b4e2-0000-7000-8000-000000000001'
 const DEPT_ENG_ID = '0195b4e2-0000-7000-8000-000000000002'
 
-describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resources/departments/roles/users/audit/exports）', () => {
-  let harness: PgliteTestHarness
+// 只共享迁移快照。每个场景都要写数据，独立恢复可避免执行顺序改变列表总数或账号状态。
+const it = baseTest.extend('harness', async ({ signal }, { onCleanup }) => {
+  const harness = await createPgliteTestHarness()
+  onCleanup(() => harness.close())
+  signal.throwIfAborted()
+  await seedDatabase(drizzle({ client: harness.pg }))
+  return harness
+})
 
+describe('管理台跨模块接口集成', () => {
   const env = parseEnv({
     NODE_ENV: 'test',
     APP_ROLE: 'all',
@@ -66,16 +72,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     LOG_LEVEL: 'info',
   })
 
-  beforeAll(async () => {
-    harness = await createPgliteTestHarness()
-    await seedDatabase(drizzle({ client: harness.pg }))
-  })
-
-  afterAll(async () => {
-    await harness.close()
-  })
-
-  async function buildFullSliceApp(importReaderId?: string) {
+  async function buildFullSliceApp(harness: PgliteTestHarness, importReaderId?: string) {
     const stubHatchet = createHatchetStub()
     const redisLayer = redisLayerStub()
     const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
@@ -208,7 +205,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     }
   }
 
-  it('导入专员可列出自己的任务和下载报告，导出读权限仍独立校验', async () => {
+  it('导入专员可列出自己的任务和下载报告，导出读权限仍独立校验', async ({ harness }) => {
     const db = drizzle({ client: harness.pg })
     const readerId = randomUUID()
     const roleId = randomUUID()
@@ -247,7 +244,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
         errorResourceId: reportId,
       })
     })
-    const ctx = await buildFullSliceApp(readerId)
+    const ctx = await buildFullSliceApp(harness, readerId)
     try {
       const cookie = 'better-auth.session_token=import-reader-cookie'
       const jobs = await ctx.rpcCall<{ items: { id: string }[] }>('admin/imports/list', {}, cookie)
@@ -266,11 +263,10 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
     }
   })
 
-  it('严格导出入口拒绝无效筛选且不创建任务', async () => {
-    const ctx = await buildFullSliceApp()
+  it('严格导出入口拒绝无效筛选且不创建任务', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
     try {
       const db = drizzle({ client: harness.pg })
-      const before = await db.select({ id: exportJobs.id }).from(exportJobs)
       const responses = await Promise.all(
         [{ departmentId: 'invalid' }, { status: 'invalid' }, { roleId: randomUUID() }].map(
           (filters) =>
@@ -278,14 +274,14 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
         ),
       )
       expect(responses.map(({ statusCode }) => statusCode)).toEqual([400, 400, 400])
-      expect(await db.select({ id: exportJobs.id }).from(exportJobs)).toEqual(before)
+      expect(await db.$count(exportJobs)).toBe(0)
     } finally {
       await ctx.close()
     }
   })
 
-  it('dicts / params（含值类型校验、只读保护与 Cursor 分页）/ resources（双预签名 + 原子 confirm 409）全链路打通', async () => {
-    const ctx = await buildFullSliceApp()
+  it('字典与参数校验、游标分页、资源预签名及重复确认冲突', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
     try {
       // 1. Dicts CRUD + 子项 CRUD + 审计日志落库
       const createdDict = await ctx.rpcCall<{ id: string; code: string }>('admin/dicts/create', {
@@ -454,143 +450,150 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
   })
 
   // 未安装部门模块时无法验证部门归属与跨部门可见性，在测试报告中显式标记跳过。
-  it.skipIf(!hasDepartmentScope)('部门范围、会话撤销、审计详情与异步导出全链路', async () => {
-    const ctx = await buildFullSliceApp()
-    const pgDb = drizzle({ client: harness.pg })
+  it.skipIf(!hasDepartmentScope)(
+    '角色扩展到下级部门时仍看不到兄弟部门用户',
+    async ({ harness }) => {
+      const ctx = await buildFullSliceApp(harness)
 
+      try {
+        // 子部门要继承完整路径，存在子部门或成员时不能删除父部门。
+        const subDept = await ctx.rpcCall<{ id: string; ancestors: string }>(
+          'admin/departments/create',
+          {
+            parentId: DEPT_ENG_ID,
+            code: 'platform',
+            name: '基础架构组',
+          },
+        )
+        expect(subDept.statusCode).toBe(200)
+        expect(subDept.data?.ancestors).toBe(`/${DEPT_ROOT_ID}/${DEPT_ENG_ID}`)
+
+        const deleteParentRes = await ctx.rpcCall('admin/departments/remove', { id: DEPT_ENG_ID })
+        expect(deleteParentRes.statusCode).toBe(422)
+
+        // 权限点必须在契约中声明。
+        const badRole = await ctx.rpcCall('admin/roles/create', {
+          code: 'bad_role',
+          name: '非法角色',
+          permissions: ['nonexistent:action'],
+        })
+        expect(badRole.statusCode).toBe(400)
+
+        const createdRole = await ctx.rpcCall<{ id: string }>('admin/roles/create', {
+          code: 'dept_lead',
+          name: '部门主管',
+          dataScope: 'DEPT_AND_CHILDREN',
+          permissions: ['user:read', 'audit:read', 'export:read', 'export:create'],
+        })
+        expect(createdRole.statusCode).toBe(200)
+
+        // 在研发中心的子部门和兄弟部门各建一位用户，区分两种可见范围。
+        const otherDept = await ctx.rpcCall<{ id: string }>('admin/departments/create', {
+          parentId: DEPT_ROOT_ID,
+          code: 'finance',
+          name: '财务部',
+        })
+        expect(otherDept.statusCode).toBe(200)
+
+        const financeUser = await ctx.rpcCall<{ id: string }>('admin/users/create', {
+          name: '财务专员',
+          email: 'finance@verluma.dev',
+          username: 'finance_user',
+          password: 'Password123!',
+          departmentId: otherDept.data!.id,
+        })
+        expect(financeUser.statusCode).toBe(200)
+
+        const subDeptUser = await ctx.rpcCall<{ id: string }>('admin/users/create', {
+          name: '架构工程师',
+          email: 'arch@verluma.dev',
+          username: 'arch_user',
+          password: 'Password123!',
+          departmentId: subDept.data!.id,
+          roleIds: [createdRole.data!.id],
+        })
+        expect(subDeptUser.statusCode).toBe(200)
+
+        const allRoles = await ctx.rpcCall<{ items: Array<{ id: string; code: string }> }>(
+          'admin/roles/list',
+          { page: 1, pageSize: 20 },
+        )
+        const memberRole = allRoles.data!.items.find((r) => r.code === 'member')!
+
+        // 内置角色（dept_manager 无关联用户）：删除由 is_system 条件 SQL 拒绝，返回 409 而非 422
+        const builtinRole = allRoles.data!.items.find((r) => r.code === 'dept_manager')!
+        const removeBuiltin = await ctx.rpcCall('admin/roles/remove', { id: builtinRole.id })
+        expect(removeBuiltin.statusCode).toBe(409)
+        expect(JSON.stringify(removeBuiltin.body ?? {})).toContain('IMMUTABLE_RESOURCE')
+
+        // 内置角色的权限由系统维护。
+        const lockedMemberAuthz = await ctx.rpcCall('admin/roles/update', {
+          id: memberRole.id,
+          permissions: ['user:read'],
+        })
+        expect(lockedMemberAuthz.statusCode).toBe(409)
+        expect(JSON.stringify(lockedMemberAuthz.body ?? {})).toContain('IMMUTABLE_RESOURCE')
+
+        // 不改内置角色，改为新建自定义角色并分配给研发成员，验证 DEPT_ONLY 行级范围
+        const deptReaderRole = await ctx.rpcCall<{ id: string }>('admin/roles/create', {
+          code: 'eng_dept_reader',
+          name: '研发部门只读',
+          dataScope: 'DEPT_ONLY',
+          permissions: ['user:read'],
+        })
+        expect(deptReaderRole.statusCode).toBe(200)
+        const assignedReader = await ctx.rpcCall('admin/roles/assignMembers', {
+          id: deptReaderRole.data!.id,
+          userIds: [MEMBER_USER_ID],
+        })
+        expect(assignedReader.statusCode).toBe(200)
+
+        // 研发成员（member 内置 SELF_ONLY + 自定义 DEPT_ONLY）仅能看到本部门成员，不可见子部门与兄弟部门
+        const deptOnlyUsers = await ctx.rpcCall<{ items: Array<{ email: string }> }>(
+          'admin/users/list',
+          { page: 1, pageSize: 50 },
+          'better-auth.session_token=member-cookie',
+        )
+        expect(deptOnlyUsers.statusCode).toBe(200)
+        const deptOnlyEmails = deptOnlyUsers.data!.items.map((u) => u.email)
+        expect(deptOnlyEmails).toContain('member@verluma.dev')
+        expect(deptOnlyEmails).not.toContain('arch@verluma.dev')
+        expect(deptOnlyEmails).not.toContain('finance@verluma.dev')
+
+        // 将自定义角色数据范围提升至 DEPT_AND_CHILDREN 后，可穿透看到子部门（基础架构组）成员，仍绝不可见财务部成员
+        const promotedReader = await ctx.rpcCall('admin/roles/update', {
+          id: deptReaderRole.data!.id,
+          dataScope: 'DEPT_AND_CHILDREN',
+        })
+        expect(promotedReader.statusCode).toBe(200)
+
+        const deptAndChildrenUsers = await ctx.rpcCall<{ items: Array<{ email: string }> }>(
+          'admin/users/list',
+          { page: 1, pageSize: 50 },
+          'better-auth.session_token=member-cookie',
+        )
+        expect(deptAndChildrenUsers.statusCode).toBe(200)
+        const emails = deptAndChildrenUsers.data!.items.map((u) => u.email)
+        expect(emails).toContain('member@verluma.dev')
+        expect(emails).toContain('arch@verluma.dev')
+        expect(emails).not.toContain('finance@verluma.dev')
+      } finally {
+        await ctx.close()
+      }
+    },
+  )
+
+  it('撤销用户会话后会话失效，审计详情保留撤销前的快照', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
     try {
-      // 1. Departments：创建子部门验证物化路径 + 删除含子部门/成员部门必须 422
-      const subDept = await ctx.rpcCall<{ id: string; ancestors: string }>(
-        'admin/departments/create',
-        {
-          parentId: DEPT_ENG_ID,
-          code: 'platform',
-          name: '基础架构组',
-        },
-      )
-      expect(subDept.statusCode).toBe(200)
-      expect(subDept.data?.ancestors).toBe(`/${DEPT_ROOT_ID}/${DEPT_ENG_ID}`)
-
-      const deleteParentRes = await ctx.rpcCall('admin/departments/remove', { id: DEPT_ENG_ID })
-      expect(deleteParentRes.statusCode).toBe(422)
-
-      // 2. Roles：契约层 `PermissionSchema` 在入站校验即拒绝非法权限点（400）；合法角色创建并分配给新用户
-      const badRole = await ctx.rpcCall('admin/roles/create', {
-        code: 'bad_role',
-        name: '非法角色',
-        permissions: ['nonexistent:action'],
-      })
-      expect(badRole.statusCode).toBe(400)
-
-      const createdRole = await ctx.rpcCall<{ id: string }>('admin/roles/create', {
-        code: 'dept_lead',
-        name: '部门主管',
-        dataScope: 'DEPT_AND_CHILDREN',
-        permissions: ['user:read', 'audit:read', 'export:read', 'export:create'],
-      })
-      expect(createdRole.statusCode).toBe(200)
-
-      // 创建一个属于“基础架构组”（研发中心子部门）的测试用户，验证 member(DEPT_AND_CHILDREN) 与其他独立部门的数据范围
-      const otherDept = await ctx.rpcCall<{ id: string }>('admin/departments/create', {
-        parentId: DEPT_ROOT_ID,
-        code: 'finance',
-        name: '财务部',
-      })
-      expect(otherDept.statusCode).toBe(200)
-
-      const financeUser = await ctx.rpcCall<{ id: string }>('admin/users/create', {
-        name: '财务专员',
-        email: 'finance@verluma.dev',
-        username: 'finance_user',
-        password: 'Password123!',
-        departmentId: otherDept.data!.id,
-      })
-      expect(financeUser.statusCode).toBe(200)
-
-      const subDeptUser = await ctx.rpcCall<{ id: string }>('admin/users/create', {
-        name: '架构工程师',
-        email: 'arch@verluma.dev',
-        username: 'arch_user',
-        password: 'Password123!',
-        departmentId: subDept.data!.id,
-        roleIds: [createdRole.data!.id],
-      })
-      expect(subDeptUser.statusCode).toBe(200)
-
-      // 研发成员（member，默认 DEPT_ONLY）授予 user:read 后仅能看到本部门成员，不可见子部门与兄弟部门
-      const allRoles = await ctx.rpcCall<{ items: Array<{ id: string; code: string }> }>(
-        'admin/roles/list',
-        { page: 1, pageSize: 20 },
-      )
-      const memberRole = allRoles.data!.items.find((r) => r.code === 'member')!
-
-      // 内置角色（dept_manager 无关联用户）：删除由 is_system 条件 SQL 拒绝，返回 409 而非 422
-      const builtinRole = allRoles.data!.items.find((r) => r.code === 'dept_manager')!
-      const removeBuiltin = await ctx.rpcCall('admin/roles/remove', { id: builtinRole.id })
-      expect(removeBuiltin.statusCode).toBe(409)
-      expect(JSON.stringify(removeBuiltin.body ?? {})).toContain('IMMUTABLE_RESOURCE')
-
-      // M7：内置角色授权字段锁定，直接篡改 member 的 permissions 必须 409 IMMUTABLE_RESOURCE
-      const lockedMemberAuthz = await ctx.rpcCall('admin/roles/update', {
-        id: memberRole.id,
-        permissions: ['user:read'],
-      })
-      expect(lockedMemberAuthz.statusCode).toBe(409)
-      expect(JSON.stringify(lockedMemberAuthz.body ?? {})).toContain('IMMUTABLE_RESOURCE')
-
-      // 不改内置角色，改为新建自定义角色并分配给研发成员，验证 DEPT_ONLY 行级范围
-      const deptReaderRole = await ctx.rpcCall<{ id: string }>('admin/roles/create', {
-        code: 'eng_dept_reader',
-        name: '研发部门只读',
-        dataScope: 'DEPT_ONLY',
-        permissions: ['user:read'],
-      })
-      expect(deptReaderRole.statusCode).toBe(200)
-      const assignedReader = await ctx.rpcCall('admin/roles/assignMembers', {
-        id: deptReaderRole.data!.id,
-        userIds: [MEMBER_USER_ID],
-      })
-      expect(assignedReader.statusCode).toBe(200)
-
-      // 研发成员（member 内置 SELF_ONLY + 自定义 DEPT_ONLY）仅能看到本部门成员，不可见子部门与兄弟部门
-      const deptOnlyUsers = await ctx.rpcCall<{ items: Array<{ email: string }> }>(
-        'admin/users/list',
-        { page: 1, pageSize: 50 },
-        'better-auth.session_token=member-cookie',
-      )
-      expect(deptOnlyUsers.statusCode).toBe(200)
-      const deptOnlyEmails = deptOnlyUsers.data!.items.map((u) => u.email)
-      expect(deptOnlyEmails).toContain('member@verluma.dev')
-      expect(deptOnlyEmails).not.toContain('arch@verluma.dev')
-      expect(deptOnlyEmails).not.toContain('finance@verluma.dev')
-
-      // 将自定义角色数据范围提升至 DEPT_AND_CHILDREN 后，可穿透看到子部门（基础架构组）成员，仍绝不可见财务部成员
-      const promotedReader = await ctx.rpcCall('admin/roles/update', {
-        id: deptReaderRole.data!.id,
-        dataScope: 'DEPT_AND_CHILDREN',
-      })
-      expect(promotedReader.statusCode).toBe(200)
-
-      const deptAndChildrenUsers = await ctx.rpcCall<{ items: Array<{ email: string }> }>(
-        'admin/users/list',
-        { page: 1, pageSize: 50 },
-        'better-auth.session_token=member-cookie',
-      )
-      expect(deptAndChildrenUsers.statusCode).toBe(200)
-      const emails = deptAndChildrenUsers.data!.items.map((u) => u.email)
-      expect(emails).toContain('member@verluma.dev')
-      expect(emails).toContain('arch@verluma.dev')
-      expect(emails).not.toContain('finance@verluma.dev')
-
-      // 3. 在线会话管理：写入 Redis 会话 → 查询用户在线会话 → 管理员强制踢人下线
       const seededSessionId = randomUUID()
       await ctx.runtime.runPromise(
         Effect.gen(function* () {
           const sessionStore = yield* SessionStoreService
           yield* sessionStore.seedSession({
             id: seededSessionId,
-            userId: financeUser.data!.id,
-            token: 'sess-token-finance-live',
+            userId: MEMBER_USER_ID,
+            token: 'sess-token-member-live',
             ipAddress: '10.0.0.88',
             userAgent: 'Chrome/131 Windows',
             expiresAt: ctx.sessionExpiry,
@@ -600,7 +603,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
 
       const sessionList = await ctx.rpcCall<{ items: Array<{ id: string; ipAddress: string }> }>(
         'admin/users/listSessions',
-        { id: financeUser.data!.id },
+        { id: MEMBER_USER_ID },
       )
       expect(sessionList.statusCode).toBe(200)
       expect(sessionList.data!.items.some((s) => s.id === seededSessionId)).toBe(true)
@@ -608,7 +611,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       const kicked = await ctx.rpcCall<{ id: string; revoked: boolean }>(
         'admin/users/revokeSession',
         {
-          id: financeUser.data!.id,
+          id: MEMBER_USER_ID,
           sessionId: seededSessionId,
         },
       )
@@ -622,7 +625,7 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       )
       expect(remaining).toBeNull()
 
-      // 4. 列表只返回摘要，按同一条审计 ID 获取撤销会话前的快照。
+      // 列表只返回摘要，按同一条审计 ID 获取撤销会话前的快照。
       const audits = await ctx.rpcCall<{
         items: Array<{ id: string; action: string }>
       }>('admin/auditLogs/list', { page: 1, pageSize: 20, action: 'user:revoke-session' })
@@ -641,31 +644,26 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
         sessionId: seededSessionId,
         ipAddress: '10.0.0.88',
       })
+    } finally {
+      await ctx.close()
+    }
+  })
 
-      // 5. 异步 CSV 导出一条龙：create -> Hatchet 生成 UTF-8 BOM CSV -> 私有资源 -> SSE 推完成通知 -> 预签名下载
-      const csvCheck = buildUtf8BomCsv(['标题', '公式'], [['中文', '=SUM(A1:A2)']])
-      expect([...csvCheck.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
-      expect(new TextDecoder().decode(csvCheck)).toContain("'=SUM(A1:A2)")
-
+  it('导出结果可下载且只通知一次，巡检能区分待派发和执行中超时', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
+    const pgDb = drizzle({ client: harness.pg })
+    try {
       const sseMessages: SseEventMessage[] = []
-      const sseHub = await ctx.runtime.runPromise(
-        Effect.gen(function* () {
-          return yield* SseHubService
-        }),
-      )
-      const unsubscribe = sseHub.subscribe(ADMIN_USER_ID, (msg) => {
-        sseMessages.push(msg)
-      })
-
-      const hatchetSvc = await ctx.runtime.runPromise(
-        Effect.gen(function* () {
-          return yield* HatchetService
-        }),
-      )
-
-      await Effect.runPromise(
+      await ctx.runtime.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
+            const sseHub = yield* SseHubService
+            const hatchetSvc = yield* HatchetService
+            const unsubscribe = yield* Effect.acquireRelease(
+              Effect.sync(() => sseHub.subscribe(ADMIN_USER_ID, (msg) => sseMessages.push(msg))),
+              (stop) => Effect.sync(() => stop?.()),
+            )
+            expect(unsubscribe).toBeTypeOf('function')
             yield* hatchetSvc.startWorker({
               workerName: 'test-export-worker',
               tasks: createExportHatchetTasks(),
@@ -779,19 +777,17 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
             )
             expect(outOfRange.statusCode).toBe(200)
             expect(outOfRange.data?.items).toEqual([])
-            expect(outOfRange.data?.pagination.total).toBeGreaterThanOrEqual(3)
+            expect(outOfRange.data?.pagination.total).toBe(3)
           }),
         ),
       )
-
-      unsubscribe?.()
     } finally {
       await ctx.close()
     }
   })
 
-  it('认证中间件注入 CurrentActor：已认证路由可用、未登录 401、禁用账号 403、公开路由免认证', async () => {
-    const ctx = await buildFullSliceApp()
+  it('公开路由免认证，受保护路由区分未登录和禁用账号', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
     const pgDb = drizzle({ client: harness.pg })
 
     try {
@@ -820,7 +816,6 @@ describe('Step 9 黄金垂直切片全链路集成测试（dicts/params/resource
       expect(publicList.statusCode).toBe(200)
       expect(Array.isArray(publicList.data?.items)).toBe(true)
     } finally {
-      await pgDb.update(users).set({ status: 'active' }).where(eq(users.id, MEMBER_USER_ID))
       await ctx.close()
     }
   })

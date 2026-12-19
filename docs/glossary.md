@@ -1,79 +1,109 @@
 # 领域词汇表
 
-> 跨切片统一标识符、中文规范名、禁用混用与源码真理源。与源码冲突时以源码为准。
+这份词汇表以完整模板为例。手上的项目少了某个目录时，先用 `pnpm context` 看已安装的业务领域，再用 `pnpm context users --json` 这样的命令查实际路径、权限和测试。
+
+如果正在排查「能进页面，为什么看不到这条数据」，先区分三个问题。**认证**确认请求来自谁，**操作权限**决定能不能调用接口，**数据范围**决定能看到哪些记录。启用多租户后，记录还必须属于当前租户。
 
 ## 1. 身份、认证与鉴权
 
-| 英文首选词                 | 中文规范名          | 边界                                                                                                                  | 禁用混用                                                      | 真理源                                                     |
-| :------------------------- | :------------------ | :-------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------ | :--------------------------------------------------------- |
-| `AuthenticatedUser`        | 已认证主体          | `requireAuthMiddleware` 注入，经禁用态校验；含 `roles`、`dataScope`、`visibleDepartmentIds`、`subtreeDepartmentIds`。 | 非 `session`；勿用泛称 `user` 指代。                          | `apps/api/src/shared/request-context.ts`                   |
-| `CurrentActor`             | 当前主体服务        | Effect `Context.Service`（无默认值，进 `R` 通道）；`public` 路由误调编译报错。                                        | 区分 `CurrentRequestContext`（`Context.Reference`，可缺省）。 | `apps/api/src/shared/request-context.ts`                   |
-| `AuthzPrincipalSlice`      | 鉴权主体切片        | 进 Cedar WASM 的最小切片；角色实体 uid 用不可变 `id`。                                                                | 非完整 `AuthenticatedUser`；禁整行入 WASM。                   | `libs/authz/src/evaluator.ts`                              |
-| `Permission` / `ACTIONS`   | 权限点 / 权限动作表 | `'user:read'`、`'ai:mutate'` 等 SSOT（含 `label`/`group`/`mutating`），三端共用。                                     | 禁裸 `string` 或另建枚举。                                    | `libs/contract/src/permissions.ts`                         |
-| `Resource`（鉴权语境）     | 鉴权资源切片        | `AuthzResourceSlice`；动作级校验用 `GLOBAL_RESOURCE`（`resourceType: 'system'`）。                                    | 勿与文件资源混用。                                            | `libs/authz/src/evaluator.ts`                              |
-| `Resource`（文件资源语境） | 文件资源            | `resources` 表对象存储实体（`resource:read`/`write`、`visibility`、预签名状态）。                                     | 勿称「文件」「附件」。                                        | `libs/contract/src/domains/resources/schema.ts`            |
-| `Role`                     | 角色                | 权限点集合 + 部门范围；`id`（UUIDv7）不可变，`code` 仅可读属性。                                                      | 非 `Department`；禁 `code` 作 Cedar uid。                     | `libs/db/src/schema/org.ts`、`libs/authz/src/evaluator.ts` |
-| `Session` / `authMode`     | 会话 / 认证方式     | Better Auth 会话；`authMode` 为 `cookie`/`bearer`/`public`；`sessionId` 用于 SSE 与 `readPageContext` 路由。          | 勿用 token / 凭证泛称。                                       | `apps/api/src/shared/request-context.ts`                   |
+### 请求来自谁
+
+- **会话 `Session`** 由 Better Auth 管理。`authMode` 标记本次请求使用 `cookie`、`bearer` 还是 `public`。`sessionId` 还用来把 SSE 和 `readPageContext` 请求发给对应会话。
+- **已认证主体 `AuthenticatedUser`** 是 `requireAuthMiddleware` 核验账号状态后提供的用户信息。它带有 `roles`、`dataScope`、`visibleDepartmentIds` 和 `subtreeDepartmentIds`。判断权限时需要这些信息，只有会话 ID 不够。
+- **当前主体服务 `CurrentActor`** 让 Effect 代码读取已认证主体。它是没有默认值的 `Context.Service`，必须在 Effect 的环境类型 `R` 中提供。公开路由误调依赖它的服务会在编译时暴露。可缺省的请求上下文则用 `CurrentRequestContext`，类型是 `Context.Reference`。
+
+定义见 `apps/api/src/shared/request-context.ts`。
+
+### 能做什么
+
+- **权限点 `Permission`** 代表一项操作，例如 `user:read`。`pnpm gen` 汇总各领域的 `permissions.ts`，生成包含 `label`、`group` 和 `mutating` 的动作表 `ACTIONS`。复用 `libs/contract/src/permissions.ts` 的类型，避免另建字符串枚举。
+- **角色 `Role`** 同时携带权限点和数据范围。创建后不能改 `code`，Cedar 识别角色时使用不可变的 UUIDv7 主键 `id`。表定义见 `libs/db/src/schema/roles.ts`。
+- **鉴权主体 `AuthzPrincipalSlice`** 只包含 Cedar WASM 求值需要的字段。完整用户记录留在应用层。**鉴权资源 `AuthzResourceSlice`** 表示本次操作的对象，仅检查动作时使用 `GLOBAL_RESOURCE`，其 `resourceType` 为 `system`。见 `libs/authz/src/evaluator.ts`。
+- **文件资源 `Resource`** 指 `resources` 表中关联存储对象的记录。讨论上传、下载或 `visibility` 时，用「文件资源」区分鉴权语境中的资源。对应权限点有 `resource:read` 和 `resource:write`，契约见 `libs/contract/src/domains/resources/schema.ts`。
+- **危险操作复验 `StepUp`** 在用户已经登录后发起。管理端契约可声明 `required`、`always` 或 `mfa`，凭证绑定账号、会话和接口。与登录两步验证的区别见[复验说明](security.md#登录两步验证与危险操作复验)，实现见 `apps/api/src/shared/step-up.ts`。
 
 ## 2. 组织与行级数据权限
 
-| 英文首选词                     | 中文规范名       | 边界                                                                                                                | 禁用混用                                             | 真理源                                                    |
-| :----------------------------- | :--------------- | :------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------- | :-------------------------------------------------------- |
-| `Department`                   | 组织部门         | 部门树节点，行级可见性基本单位。                                                                                    | 角色管功能权限，部门管可见行。                       | `libs/db/src/schema/org.ts`                               |
-| `DataScope`（`DataScopeType`） | 数据范围         | `ALL` / `DEPT_AND_CHILDREN` / `DEPT_ONLY` / `CUSTOM` / `SELF_ONLY`；强弱排序见 `DATA_SCOPE_RANK`。                  | 勿用 `scope` 泛指权限点；`CUSTOM` 是扁平子集非子树。 | `libs/contract/src/enums.ts`                              |
-| `visibleDepartmentIds`         | 可见部门全集     | 标准部门范围 ∪ `CUSTOM` 扁平部门并集。                                                                              | 不可与 `subtreeDepartmentIds` 互换。                 | `apps/api/src/shared/request-context.ts`                  |
-| `subtreeDepartmentIds`         | 子树闭合部门集合 | 仅 `DEPT_AND_CHILDREN` 展开的子树闭合集，排除 `CUSTOM`；缺省 fail-closed 为空集。                                   | 勿用于 `CUSTOM` 判定。                               | `apps/api/src/shared/request-context.ts`                  |
-| `DataScopePlan`（`ScopePlan`） | 数据范围计划     | `resolveDataScope()` 产出的纯 DU：`ALL` / `DEPT_SET` / `DEPT` / `SELF`，零 SQL/ORM。                                | 禁在 `logic.ts`/`service.ts` 拼 `where`。            | `apps/api/src/shared/scope-plan.ts`                       |
-| `toScopeSql()`                 | 范围 SQL 投影    | 唯一接触 Drizzle 列对象的适配器，列缺失 fail-closed 返回恒假。                                                      | 勿叫 `applyScope` / `scopeWhere`。                   | `apps/api/src/shared/scope-sql.ts`                        |
-| `assertDataScopeAccess()`      | 单行范围守卫     | 目标行读写前防越级/跨部门校验。                                                                                     | 勿与 `resolveDataScope()` 混淆。                     | `apps/api/src/shared/data-scope.ts`                       |
-| `Tenant` / `CurrentTenant`     | 租户 / 当前租户  | Opt-in PG RLS 边界：`tenantColumns` + `TENANT_SETTING_KEY = 'app.tenant_id'` + `tenantRlsPolicy()` + `withTenant`。 | 主干默认单租户；勿指代部门。                         | `libs/db/src/columns.ts`、`apps/api/src/shared/tenant.ts` |
+**组织部门 `Department`** 是部门树上的节点。**数据范围 `DataScopeType`** 是角色能看到哪些记录的规则。给角色授权时，除了比较 `DATA_SCOPE_RANK`，还要检查实际可见的部门。部门表在 `libs/db/src/schema/departments.ts`，范围枚举在 `libs/contract/src/enums.ts`。
+
+| 范围                | 含义                               |
+| ------------------- | ---------------------------------- |
+| `ALL`               | 全量数据。已启用的租户隔离仍然生效 |
+| `DEPT_AND_CHILDREN` | 本部门及下级部门                   |
+| `DEPT_ONLY`         | 本部门                             |
+| `CUSTOM`            | 明确选中的部门，不自动包含子部门   |
+| `SELF_ONLY`         | 归本人所有的记录                   |
+
+部门范围还会放行归本人所有的记录。未安装部门模块时，角色只能配置 `ALL` 和 `SELF_ONLY`。超管或显式全量角色保留全量范围，历史部门范围收窄为本人。
+
+`visibleDepartmentIds` 和 `subtreeDepartmentIds` 都在 `apps/api/src/shared/request-context.ts` 中。前者合并标准部门范围和 `CUSTOM` 选中的部门，后者只保留 `DEPT_AND_CHILDREN` 展开的部门子树，缺省为空。比如手动勾选另一个部门后，这个部门可以进入前者，但不能因此获得它所有下级部门的权限。
+
+### 从范围规则到查询
+
+1. `resolveDataScope()` 根据主体信息计算**数据范围计划 `DataScopePlan`**，只会得到 `ALL`、`DEPT_SET`、`DEPT` 或 `SELF`，这一步不查库。见 `apps/api/src/shared/scope-plan.ts`。
+2. 列表和统计用 `toScopeSql()` 把计划转换为部门或归属人条件。受限计划缺少可用条件时返回恒假。SQL 放在查询层，避免在 `logic.ts` 或 `service.ts` 拼接 `where`。见 `apps/api/src/shared/scope-sql.ts`。
+3. 单条记录另用 `assertDataScopeAccess()` 检查当前用户能否读写目标行。见 `apps/api/src/shared/data-scope.ts`。
+
+**租户 `Tenant`** 是业务数据的隔离单位。一个租户里可以有多个部门。项目默认单租户。按需启用 PostgreSQL 行级安全策略（RLS）后，`tenantColumns` 和 `tenantRlsPolicy()` 定义表级约束，`CurrentTenant` 提供当前租户，`withTenant` 在事务中设置 `TENANT_SETTING_KEY` 对应的 `app.tenant_id`。见 `libs/db/src/columns.ts` 和 `apps/api/src/shared/tenant.ts`。
 
 ## 3. 架构与契约
 
-| 英文首选词                                               | 中文规范名                     | 边界                                                                                                            | 禁用混用                                                     | 真理源                                                              |
-| :------------------------------------------------------- | :----------------------------- | :-------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------- | :------------------------------------------------------------------ |
-| `Vertical Slice`                                         | 垂直切片                       | `libs/contract/src/domains/<domain>/` + `apps/api/src/features/<slice>/`；切片目录禁建子目录。                  | 勿混用 `module`/`feature`。                                  | `libs/registry-plugin/src/generate.ts`                              |
-| `logic.ts` / `service.ts` / `repo.ts` / `router.ts`      | FCIS 四文件                    | 纯函数核心 / Effect 编排壳 / 仓储适配器 / 路由适配器。                                                          | `logic` 禁 effect/db；`service` 禁 drizzle；`repo` 只用 Db。 | `AGENTS.md`                                                         |
-| `Contract`                                               | 契约                           | 纯 JSON Zod v4 Schema + 相对路径路由（无 `/api`/`/v1`，禁 `.transform()` 为 `Temporal`）。                      | 区分普通 TS `interface`。                                    | `libs/contract/src/core/meta.ts`                                    |
-| `adminProcedure` / `clientProcedure` / `publicProcedure` | 契约路由三入口                 | 管理端 / 客户端 / 公开入口构造器。                                                                              | 禁切片内手调 `requireAuthenticatedUser`。                    | `libs/contract/src/core/meta.ts`                                    |
-| `createRowMapper`                                        | 行映射器                       | 单表 1:1 投影；复杂投影用 `WithInstant<Dto, ...>` 派生行端口。                                                  | 禁手抄映射与 `{ ...row }` 透传。                             | `apps/api/src/shared/row-types.ts`                                  |
-| `Wide Event`                                             | 单请求宽事件                   | 每请求/任务一条事件（`http`/`job`/`system`），含 `dbQueries`/事务/Cedar/N+1 告警；开发态写 `.logs/dev.ndjson`。 | 非 Pino 逐行日志。                                           | `libs/runtime/src/wide-event.ts`                                    |
-| `ERROR_CATALOG` / `AppError`                             | 错误目录 / 应用错误            | 8 业务码 + 5 设施码（`INFRA_ERROR_CATALOG`）；`AppError` 由 `appError(code, ...)` 构造。                        | 禁裸 `throw` / 自造字符串码；区分 `ActionableToolError`。    | `libs/contract/src/core/errors.ts`、`apps/api/src/shared/errors.ts` |
-| `CurrentTx` / `withTransaction` / `onAfterCommit`        | 当前事务 / 事务体 / 提交后钩子 | Fiber `Context.Reference`；事务内仅纯 DB 读写，外部 IO 放 `onAfterCommit`。                                     | 禁跨并发 Fiber 共享（`CrossFiberTransactionDefect`）。       | `apps/api/src/infra/db.layer.ts`                                    |
-| `currentInstant` / `pgInstant`                           | 当前时刻 / 库内瞬时            | 经 Effect `Clock` + `Temporal` 生成；库列用 `pgInstant`。                                                       | 禁裸 `Date` / `Temporal.Now` / 硬编码 ISO。                  | `apps/api/src/shared/current-instant.ts`、`libs/db/src/columns.ts`  |
-| `SseHub`                                                 | SSE 集线器                     | `SseHubService` 按作用域推送（`publishScope`/`disconnectScope`）。                                              | 非 WebSocket / `WebhookEvent`。                              | `apps/api/src/shared/sse-hub.ts`                                    |
+**垂直切片（Vertical Slice）** 把同一个业务功能的实现放在一起。契约从 `libs/contract/src/domains/<domain>/` 查起，服务端从 `apps/api/src/features/<slice>/` 查起。两边都支持分组目录。注册表生成逻辑见 `libs/registry-plugin/src/generate.ts`。
+
+**模块清单 `ModuleManifest`** 描述一个模块怎样接入工程。要改变模块标识、依赖、扩展点或可选模块交付的文件，改对应的 `module.ts`，再运行 `pnpm gen`。清单定义见 `apps/api/src/shared/module-manifest.ts`。
+
+| 在切片里要做什么   | 文件         | 职责                                         |
+| ------------------ | ------------ | -------------------------------------------- |
+| 修改计算或状态规则 | `logic.ts`   | 纯函数，不访问数据库或 Effect 服务           |
+| 串起业务步骤       | `service.ts` | 用 Effect 组织业务流程，把数据库操作交给仓储 |
+| 调整查询或写入     | `repo.ts`    | 通过 `DbService` 访问数据库                  |
+| 接收请求           | `router.ts`  | 把契约输入交给服务，依赖中间件提供的身份     |
+
+- **契约 `Contract`** 用 Zod v4 校验运行时数据，路径相对，不带 `/api` 或 `/v1`。传输内容必须是纯 JSON，日期保留 ISO 字符串，不能在契约里用 `.transform()` 转成 `Temporal`。管理端、客户端和公开入口分别用 `adminProcedure`、`clientProcedure` 和 `publicProcedure`，切片内无需手动调用 `requireAuthenticatedUser`。见 `libs/contract/src/core/meta.ts`。
+- **行映射器 `createRowMapper`** 用于单表到响应字段的一一映射。复杂查询用 `WithInstant<Dto, ...>` 描述返回行，按契约挑选字段，避免用 `{ ...row }` 透传数据库整行。见 `apps/api/src/shared/row-types.ts`。
+- **应用错误 `AppError`** 用 `appError(code, ...)` 构造。业务错误登记在 `ERROR_CATALOG`，基础设施错误登记在 `INFRA_ERROR_CATALOG`。见 `libs/contract/src/core/errors.ts` 和 `apps/api/src/shared/errors.ts`。
+- **当前事务 `CurrentTx`** 是当前 Fiber 的 `Context.Reference`。在 `withTransaction` 中执行数据库操作，把外部调用放到 `onAfterCommit`。并发 Fiber 共享事务会触发 `CrossFiberTransactionDefect`。见 `apps/api/src/infra/db.layer.ts`。
+- **当前时刻 `currentInstant`** 从 Effect `Clock` 获取，用 `Temporal` 表达。数据库时间列用 `pgInstant`，业务代码避免直接读取系统时间或写死 ISO 时间。见 `apps/api/src/shared/current-instant.ts` 和 `libs/db/src/columns.ts`。
+- **宽事件（Wide Event）** 把一次请求、任务或系统操作的关键信息记在一起。按 `http`、`job`、`system` 区分来源，可查看 `dbQueries`、事务耗时、Cedar 求值和 N+1 告警。开发环境写入 `.logs/dev.ndjson`。见 `libs/runtime/src/wide-event.ts`。
+- **SSE 集线器 `SseHubService`** 通过 `publishScope` 按范围推送消息，用 `disconnectScope` 断开对应连接。见 `apps/api/src/shared/sse-hub.ts`。
 
 ## 4. AI 助手与治理域
 
-| 英文首选词                              | 中文规范名         | 边界                                                                                                                                                                    | 禁用混用                                           | 真理源                                                                               |
-| :-------------------------------------- | :----------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------- | :----------------------------------------------------------------------------------- |
-| `RuntimeContext`（`<runtime_context>`） | 运行时上下文数据段 | 每轮构造的不可信数据段（`nowIso`/`timezone`/`actor`/路由标题）；`<` 转 `\u003c`，经 `redactAiFields`；静态 Prompt 保持不变。                                            | 非 System Prompt，禁拼进 `instructions`。          | `apps/api/src/features/ai/logic.ts`                                                  |
-| `RouteContext`（`AiRouteContext`）      | 路由上下文         | 前端仅传 `{ pathname }`（`AiRouteContextSchema`），服务端按能力注册表检查页面权限并取得标题。                                                                           | 禁止在 `routeContext` 中提交客户端自定的 `title`。 | `libs/contract/src/domains/ai/schema.ts`                                             |
-| `PageRead`（工具 `readPageContext`）    | 页面深拉           | SSE `data-page-read` → `provide-page-context` → Redis Pub/Sub；读 `filters`/`selection`，绑定提问时 `sourcePathname`。                                                  | 服务端函数为 `readAiBrowserPage`。                 | `apps/api/src/http/ai-page-read.ts`                                                  |
-| `ActionableToolError`                   | 可执行工具错误     | `{ kind: 'recoverable_error', error: { code, message, hint, candidates(≤5), retryable } }`。                                                                            | 区别于 `ERROR_CATALOG`；禁吞成泛化字符串。         | `libs/contract/src/domains/ai/schema.ts`                                             |
-| `WriteProposal`（`AiWriteProposal`）    | 写操作提案         | 停在 `pending` 的待审批写卡片（`version`/`kind`/`target`/`changes`），`createPreview`/`updatePreview` 冻结前置条件、`publicProposal` 生成可展示预览，审批后执行真实写。 | 区别于已执行写操作与普通卡片。                     | `libs/contract/src/domains/ai/schema.ts`、`apps/api/src/shared/ai-write-proposal.ts` |
-| `AiToolExecution`                       | 工具执行账本       | `ai_tool_executions` 行：状态、`scopeSnapshot`、`egressPolicyId`、脱敏指纹与 `ai_tool_execution_audit_logs` 关联。                                                      | 区分管理操作 `audit_logs`。                        | `libs/db/src/schema/ai.ts`                                                           |
-| `Policy-Gated Immutable Snapshot`       | 授权闸门不可变快照 | 历史回放读当年脱敏快照 + `AiScopeSnapshot`（`redactSnapshotValues` 统一四投影裁剪）；校验同 actor/同部门/读权限/范围未收缩/脱敏未收紧/外发策略不变；写操作仍查现态。    | 非「回放重跑实时查询」。                           | `apps/api/src/shared/ai-snapshot-projection.ts`（`canAccessExecutionSnapshot`）      |
-| `Department Anchor`                     | 部门锚点           | 会话/消息/执行行 `departmentId`；调岗即失配：历史卡片隐藏、依赖审批返 `409`。                                                                                           | 非 `DataScope`；勿称「部门快照」。                 | `libs/db/src/schema/ai.ts`                                                           |
-| `AI_REDACT_FIELDS`                      | 外发脱敏字段       | 逗号分隔出站过滤字段；先结构化投影脱敏再拼接；变更使 `redactFieldsHash` 变化并裁剪历史正文。                                                                            | 疑似 PII 字段须先询问用户。                        | `apps/api/src/infra/env.ts`                                                          |
-| `AiPageCapability`                      | 页面权限映射       | 切片声明页面路径、标题与权限，服务端按注册表解析。                                                                                                                      | 禁信前端 `title`/自由路径。                        | `apps/api/src/shared/ai-capabilities.ts`                                             |
+### 助手能读到哪些页面信息
+
+- **路由上下文 `AiRouteContext`** 只接受 `{ pathname }`。服务端从切片的 `AiPageCapability` 声明中查找路径、标题和所需权限，核验后才使用标题。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai-capability-types.ts`。
+- **按需读取页面 `readPageContext`** 需要筛选条件或选中项时才发起。服务端 `readAiBrowserPage` 通过 SSE 的 `data-page-read` 请求数据，浏览器用 `provide-page-context` 回传，Redis Pub/Sub 负责转发。读取绑定提问时的 `sourcePathname`。见 `apps/api/src/http/ai-page-read.ts`。
+- **运行时上下文 `<runtime_context>`** 每轮包含 `nowIso`、`timezone`、`actor` 和路由标题等不可信数据。先用 `redactAiFields` 脱敏，再将 `<` 转义成 `\u003c`，与静态 `instructions` 分开。见 `apps/api/src/features/ai/logic.ts`。
+- **可恢复的工具错误 `AiActionableToolError`** 用 `kind: 'recoverable_error'` 返回。保留 `code`、`message` 和 `retryable`，必要时附上 `hint` 和最多五个 `candidates`，便于用户重试或消除歧义。见 `libs/contract/src/domains/ai/schema.ts`。
+
+### 提案、执行和历史记录
+
+- **写操作提案 `AiWriteProposal`** 对应普通写卡片。`createPreview` 和 `updatePreview` 固定执行前提，`publicProposal` 生成可展示的预览。卡片处于 `pending` 时仍在等待确认。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai-write-proposal.ts`。
+- **受控操作提案 `Proposal`** 由内置或外部助手发起。`proposals` 保存变更预览、摘要和决定，具体操作决定由本人确认还是由另一名合资格人员复核。见 `libs/contract/src/domains/proposals/schema.ts`。
+- **工具执行记录 `AiToolExecution`** 在 `ai_tool_executions` 中保存状态、`scopeSnapshot`、`egressPolicyId` 和脱敏指纹。查工具审计看 `ai_tool_execution_audit_logs`，查管理操作看 `audit_logs`。见 `libs/db/src/schema/ai.ts`。
+- **历史快照** 保存当时的结果。回放前，`canAccessExecutionSnapshot` 重新检查主体、部门、读取权限、数据范围和外发策略，无需重跑当时的查询。见 `apps/api/src/shared/ai-snapshot-projection.ts`。
+- **部门锚点** 是会话、消息或执行记录保存的 `departmentId`。调岗后若当前部门与它不匹配，历史卡片会隐藏，依赖原部门的审批返回 `409`。见 `libs/db/src/schema/ai.ts`。
+- **外发脱敏字段 `AI_REDACT_FIELDS`** 用逗号分隔。先按字段脱敏，再组装发送给模型的内容。配置变化会改变 `redactFieldsHash`，历史正文随之隐藏，卡片和模型输入输出按新规则处理。遇到疑似个人信息先确认脱敏需求。见 `apps/api/src/infra/ai-env.ts`。
 
 ## 5. 异步与集成
 
-| 英文首选词                         | 中文规范名       | 边界                                                                                              | 禁用混用                | 真理源                                        |
-| :--------------------------------- | :--------------- | :------------------------------------------------------------------------------------------------ | :---------------------- | :-------------------------------------------- |
-| `ExportJob`                        | 异步导出任务     | `export_jobs`（`pending`/`running`/`succeeded`/`failed`，`csv`/`xlsx`；`export:read`/`create`）。 | 勿与 `ImportJob` 混称。 | `libs/contract/src/domains/exports/schema.ts` |
-| `ImportJob`                        | 异步导入任务     | `import_jobs`（另含 `partial_failed` 与错误报告；`import:read`/`create`）。                       | 同上。                  | `libs/contract/src/domains/imports/schema.ts` |
-| `WebhookEvent`                     | Webhook 回调事件 | `webhook_events` 原始回调（验签/重放；`ops:read`/`write`）。                                      | 勿与 `Notice` 混用。    | `libs/db/src/schema/ops.ts`                   |
-| `Idempotency`（`Idempotency-Key`） | 幂等键           | `idempotency_keys`（`in_flight`/`succeeded`/`failed`，`(scope, key)` 唯一，24h TTL）。            | 勿用业务主键替代。      | `libs/db/src/schema/ops.ts`                   |
+审批通过后，业务数据还没变，先查执行状态。「已投递」只表示引擎收到了任务，「审批通过」表示审批人同意了这次操作。等执行成功，变更才真正写入。
+
+| 记录                                | 说明                                                                                                                                       | 到哪里查                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `OutboxEvent` 工作流投递记录        | 在业务事务内登记，提交后投递。待投递时，按任务名和非空去重键去重。送达只表示引擎已接单。                                                   | `libs/db/src/schema/outbox.ts`                  |
+| `ApprovalInstance` 业务审批实例     | 按发起时的流程和业务版本表决。审批结束后，另看业务执行状态。                                                                               | `libs/db/src/schema/approvals.ts`               |
+| `ApprovalNotification` 审批通知     | 按审批事件和收件人去重。正文和已读时间复用个人站内信，普通站内信未读数排除审批频道。                                                       | `libs/db/src/schema/approvals-notifications.ts` |
+| `ExportJob` 导出任务                | `export_jobs` 记录 `pending`、`running`、`succeeded`、`failed`。支持 CSV 和 XLSX，权限为 `export:read` 和 `export:create`。                | `libs/contract/src/domains/exports/schema.ts`   |
+| `ImportJob` 导入任务                | `import_jobs` 还可能出现 `partial_failed`。先核对成功行和错误报告，再决定哪些行需要重试。权限为 `import:read` 和 `import:create`。         | `libs/contract/src/domains/imports/schema.ts`   |
+| `storage_delete_queue` 对象删除队列 | 资源软删除后，实际对象可能仍在等待回收。队列保存对象键、重试时间和失败原因。                                                               | `libs/db/src/schema/resources.ts`               |
+| `WebhookEvent` 回调事件             | `webhook_events` 按渠道、商户和事件 ID 去重。运维模块用 `ops:read` 查看，用 `ops:write` 手工重放与补漏。                                   | `libs/db/src/schema/webhooks.ts`                |
+| `Idempotency-Key` 幂等键            | `idempotency_keys` 按 `(scope, key)` 唯一，默认保留 24 小时，执行中的短租约为 2 分钟。一个业务对象可对应不同操作，不能直接用业务主键替代。 | `libs/db/src/schema/idempotency.ts`             |
 
 ## 6. 命名规则
 
-| 类别     | 规则                                                                  | 禁用                                         |
-| :------- | :-------------------------------------------------------------------- | :------------------------------------------- |
-| 权限点   | `资源:动作`，动作限定 `read`/`write`/`create`/`revoke`/`use`/`mutate` | `user:view`、`user:delete`、`user.*`         |
-| 状态机   | `*_TRANSITIONS` 表，条件原子 SQL 与壳层 `409` 共用                    | `service.ts` 手写 `if (status === ...)` 瀑布 |
-| 语义 DU  | 判别字段用 `kind`/`status`/`state`，壳层 `match(...).exhaustive()`    | 对同一判别字段写连续 `if`                    |
-| 错误码   | `UPPER_SNAKE`，登记于 `ERROR_CATALOG` / `INFRA_ERROR_CATALOG`         | 自造码、与 `ActionableToolError.code` 混用   |
-| 环境变量 | `UPPER_SNAKE` 按前缀分组：`AI_`/`OTEL_`/`S3_`/`DATABASE_`/`HATCHET_`  | 无前缀变量、复用 `BETTER_AUTH_SECRET`        |
-| 导入路径 | 相对路径带 `.ts` 后缀；契约禁 `/api`/`/v1` 前缀                       | `libs/*` 与 `apps/api` 用 `@/` 别名          |
+- 权限点按领域声明，例如 `user:read`、`approval:vote`、`ai:audit:read`。`ops:webhook_replay` 这样的审计动作仅用于记录发生了什么。
+- 状态机用 `*_TRANSITIONS` 声明允许的变化，数据库按旧状态做条件更新，冲突时由服务返回 `409`。判别联合用 `kind`、`status` 或 `state` 区分分支，并用 `match(...).exhaustive()` 处理所有情况。
+- 错误码使用全大写下划线命名，登记到对应错误目录。工具错误的 `code` 以工具契约为准。
+- 环境变量按 `AI_`、`OTEL_`、`S3_`、`DATABASE_`、`HATCHET_` 等前缀分组。`BETTER_AUTH_SECRET` 只用于认证。
+- `libs/*` 和 `apps/api` 的相对导入带 `.ts` 后缀。`@/` 别名用于管理台。

@@ -790,6 +790,42 @@ async function chooseModel(page: Page, label: string) {
   await expect(drawer(page).getByRole('button', { name: '选择模型' })).toContainText(label)
 }
 
+test('收到响应前断网可编辑原问题，延迟失败不覆盖下一条草稿', async ({ page }) => {
+  await installAiApi(page, ['ai:use'])
+  await page.goto('/')
+  await openAssistant(page)
+  let attempts = 0
+  const pending = Promise.withResolvers<void>()
+  await page.route('**/api/ai/chat', async (route) => {
+    if (route.request().method() !== 'POST') {
+      return route.fallback()
+    }
+    attempts++
+    if (attempts === 2) {
+      await pending.promise
+    }
+    await route.abort('internetdisconnected')
+  })
+  const input = prompt(page)
+  const error = drawer(page).getByText('发送失败，请重试', { exact: true })
+  await send(page, '帮我核对这周的记录')
+  await expect(error).toBeVisible()
+  await expect(input).toHaveValue('帮我核对这周的记录')
+  expect(attempts).toBe(1)
+
+  try {
+    await input.press('Enter')
+    await expect.poll(() => attempts).toBe(2)
+    await expect(error).toBeHidden()
+    await input.fill('这是另一条草稿')
+  } finally {
+    pending.resolve()
+  }
+  await expect(error).toBeVisible()
+  await expect(input).toHaveValue('这是另一条草稿')
+  expect(attempts).toBe(2)
+})
+
 test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
   await page.goto('/')

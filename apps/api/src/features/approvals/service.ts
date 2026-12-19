@@ -327,7 +327,7 @@ const finish = Effect.fnUntraced(function* (
     updatedAt: now,
   })
   yield* event(instance, status, instance.currentNodeId, actorId, [instance.applicantId, ...others])
-  yield* intent(executeTask, { instanceId: instance.id })
+  yield* intent(executeTask, { instanceId: instance.id, priorFailures: 0 })
 })
 
 /** 每个节点拥有独立的持久等待。旧运行重放只接触原节点，新节点的等待意图与指派一同提交。 */
@@ -601,7 +601,10 @@ export const retry = Effect.fn('approvals.retry')(function* (input: { id: string
     { executionStatus: 'pending', executionError: null, updatedAt: yield* currentInstant },
     'failed',
   )
-  yield* intent(executeTask, { instanceId: instance.id })
+  yield* intent(executeTask, {
+    instanceId: instance.id,
+    priorFailures: yield* repo.executionFailureCount(instance.id),
+  })
   yield* (yield* AuditService).record('approval_instance', {
     action: 'approval:retry',
     resourceId: instance.id,
@@ -655,10 +658,18 @@ export const inspectWaitingNode = Effect.fn('approvals.advance')(function* (
 export const executeResult = Effect.fn('approvals.execute')(function* (
   instanceId: string,
   lastAttempt: boolean,
+  priorFailures?: number,
 ) {
   const repo = yield* repository
   const instance = yield* repo.instance(instanceId)
   if (instance.status === 'pending' || instance.executionStatus !== 'pending') {
+    return
+  }
+  // 人工重试会再次进入 pending。持锁核对失败事件数，隔离旧轮次补投，兼容升级前无轮次的任务。
+  if (
+    priorFailures !== undefined &&
+    priorFailures !== (yield* repo.executionFailureCount(instanceId))
+  ) {
     return
   }
   const result = instance.status

@@ -17,12 +17,13 @@ import {
 } from '../dev/upgrade-catalog.ts'
 import { git, revision } from '../dev/verluma.ts'
 
-const [version, mode, ...extra] = process.argv.slice(2)
+const version = process.argv.at(2)
+const mode = process.argv.at(3)
 if (
   !version ||
   !/^v?\d+\.\d+\.\d+$/.test(version) ||
   (mode !== undefined && mode !== '--write') ||
-  extra.length
+  process.argv.length > 4
 ) {
   throw new Error('用法：node scripts/template/upgrade-release.ts <版本标签> [--write]')
 }

@@ -1,45 +1,19 @@
 ---
 title: 数据库与迁移
-description: 在 PostgreSQL 18 和 Drizzle 上设计表结构，验证版本化迁移并同步中文注释。
+description: 从修改表定义到验证升级，分清个人试验库、上一版验证库和生产库各自该跑的命令。
 icon: Database
 ---
 
-表结构位于 `libs/db/src/schema/`，版本化迁移位于 `libs/db/migrations/`。个人可重建库可以快速试验，团队共享环境按迁移历史逐步演进。
+改表之前，先确认你连的是哪一个库。表定义在 `libs/db/src/schema/`，版本化迁移在 `libs/db/migrations/`。
 
-用户的姓名、账号和邮箱包含搜索使用 PostgreSQL 的 `pg_trgm` 扩展。迁移会执行 `CREATE EXTENSION IF NOT EXISTS pg_trgm`。托管环境如果限制扩展安装，请由数据库管理员提前在目标库启用，并确认迁移账号能访问 `gin_trgm_ops`。本地 PGlite 已注册同一扩展。
+| 当前任务 | 从哪里开始 |
+| --- | --- |
+| 在自己的数据库里反复试字段 | [在个人库验证结构](#在个人库验证结构)，使用 `DATABASE_PUSH_URL` |
+| 把改动交给同事或随版本上线 | [生成迁移](#定稿并生成迁移)，再用上一版数据库的副本验证升级 |
+| 核对现有数据库的索引和配置 | [只读数据库诊断](#只读数据库诊断)，使用应用账号 |
+| 新建业务表或处理并发更新 | [表结构约定](#表结构约定)和[状态跃迁示例](#用一条-sql-完成状态跃迁) |
 
-## 表结构约定
-
-项目使用 PostgreSQL 18 与 Drizzle 1.0 RC。常用列来自 `@verluma/db/columns` 的 `baseColumns`。
-
-| 字段 | 数据库约定 | 应用内表示 |
-| --- | --- | --- |
-| `id` | `uuid DEFAULT uuidv7()`，由 PostgreSQL 生成 | 字符串 |
-| `createdAt` | `created_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
-| `updatedAt` | `updated_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
-
-数据库表、列、枚举和索引用现有的 snake_case 风格。契约层仍然传输纯 JSON，服务端读模型用 `createRowMapper` 等投影把指定的时间列转成 ISO 字符串。
-
-### 外键和关系元数据
-
-跨表引用需要保证目标存在时，默认建物理外键并明确删除行为。选择删除行为时，先确认子记录的保留要求，再决定是否随父记录一起删除。
-
-`defineRelations` 可供嵌套读取和适配器使用。关系元数据和外键各承担自己的职责。遇到软删除、停用或权限限制，查询或写入还需要显式检查这些业务条件。
-
-对一对多、多对多关系，先定分页和计数单位。例如列表按主记录分页时，用主记录关联多条子记录的数据检查总数和页边界。
-
-### 用一条 SQL 完成状态跃迁
-
-库存、金额和状态变更的前置条件应出现在写入 SQL 中。以下 SQL 使用表名占位符，实际仓储通过 Drizzle 表和列构造条件。
-
-```sql
-UPDATE <table>
-SET status = $3
-WHERE id = $1 AND status = $2
-RETURNING *;
-```
-
-`*_TRANSITIONS` 存放允许的状态转换，由仓储的条件谓词与壳层的冲突判断共用。状态更新匹配 0 行时，按契约报告 `409`，让调用方知道当前状态已无法完成该操作。只需要 ID 或少量列时，按调用方实际用途收窄 `RETURNING`。
+用户搜索支持按姓名、账号或邮箱的一部分查找，依赖 PostgreSQL 的 `pg_trgm` 扩展。迁移会运行 `CREATE EXTENSION IF NOT EXISTS pg_trgm`。托管数据库若限制安装扩展，请管理员先在目标库启用，并确认迁移账号能访问 `gin_trgm_ops`。本地 PGlite 已注册同一扩展。
 
 ## 从个人试验到发布迁移
 
@@ -48,24 +22,28 @@ RETURNING *;
 
 ### 在个人库验证结构
 
-如需反复调表结构，把 `DATABASE_PUSH_URL` 指向一份已经用现有迁移初始化、可以重建的个人库。在根目录执行以下命令。
+这一步可以跳过。如果要反复调整表结构，把 `DATABASE_PUSH_URL` 指向一份已经用现有迁移初始化、可以重建的个人库。在根目录执行以下命令。
 
 ```bash
 pnpm --filter @verluma/db db:push
 ```
 
-试验库里的结构可能已领先于迁移账本，它适合检查读写和字段定义。正式迁移在另一份上一版数据库中重放。
+`db:push` 会直接调整表结构。即使这份库里读写正常，也不能证明同事从上一版升级时会成功。请另备一份未执行过 `db:push` 的上一版数据库副本。
 
 </Step>
 <Step>
 
 ### 定稿并生成迁移
 
+新建或移动表与注释文件后，先刷新注册表。Drizzle 通过 `schema/index.ts` 读取自动聚合的表定义。
+
 ```bash
+pnpm gen
+pnpm gen:check
 pnpm --filter @verluma/db db:generate
 ```
 
-审查新生成的 `libs/db/migrations/<tag>/migration.sql`。重点找意外的删表、删列、清空数据、类型重写与对已有大表的锁影响。
+打开新生成的 `libs/db/migrations/<tag>/migration.sql`。如果只是改了字段名，却看到先删列再加列，停下来确认旧数据如何迁移。也要检查删表、清空数据、类型重写，以及大表会持锁多久。
 
 </Step>
 <Step>
@@ -77,7 +55,7 @@ pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```
 
-`.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时，先用独立注释写明原因，下一行只写指令和规则名，再写对应的 SQL。以资源用途从枚举迁移到文本为例：
+`.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时，先用独立注释写明原因，下一行只写指令和规则名，再写对应的 SQL。以下示例把资源用途从枚举转为文本。
 
 ```sql
 -- 保留全部用途字面值，资源表在迁移窗口内持锁转换。
@@ -89,7 +67,7 @@ ALTER TABLE "resources" ALTER COLUMN "purpose" SET DATA TYPE text USING "purpose
 
 Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONCURRENTLY` 在事务外执行。已有大表需要并发建索引时，安排独立的运维执行窗口，再对齐索引定义及迁移记录。
 
-查询索引已并入初始基线。自定义迁移先启用 `pg_trgm`，再创建依赖它的 `user_live_search_idx`。已应用旧基线的数据库需要单独补齐缺失的扩展和索引，并通过 `pg_index.indisvalid` 和 `pg_get_indexdef` 核对索引有效性和定义。
+新库的初始迁移已经包含查询索引。自定义迁移先启用 `pg_trgm`，再创建依赖它的 `user_live_search_idx`。已应用旧基线的数据库需要单独补齐缺失的扩展和索引，并通过 `pg_index.indisvalid` 和 `pg_get_indexdef` 核对索引有效性和定义。
 
 </Callout>
 
@@ -104,9 +82,11 @@ Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONC
 pnpm --filter @verluma/db db:migrate
 ```
 
-检查数据回填、约束、索引和应用读写。需要种子数据时运行 `pnpm --filter @verluma/db db:seed`。本地回归可用 `pnpm test libs/db/src/db.test.ts`。
+用旧数据检查回填结果，再用应用账号实际读写一遍。检查新增约束能否拒绝无效输入、索引是否生效。只有在开发或测试库需要演示数据时才运行 `pnpm --filter @verluma/db db:seed`。
 
-发布时由独立任务运行 `node dist/migrate.js`。迁移器使用单连接会话锁串行化迁移，并设置 `lock_timeout=5s` 和 `statement_timeout=30s`。API 启动与执行迁移是独立步骤。生产执行前确认快照和 PITR 就绪，快照失败时中止发布。
+用 `pnpm test libs/db/src` 验证当前工程的迁移、字段注释、种子幂等和租户隔离。精简工程也保留这些检查，安装导入导出后还会验证任务约束和索引。
+
+发布时由独立任务在后端镜像工作目录运行 `node apps/api/dist/migrate.js`。迁移器使用单连接会话锁串行化迁移，并设置 `lock_timeout=5s` 和 `statement_timeout=30s`。API 启动与执行迁移是独立步骤。生产执行前确认快照和 PITR 就绪，快照失败时中止发布。
 
 </Step>
 </Steps>
@@ -116,9 +96,57 @@ pnpm --filter @verluma/db db:migrate
 | 连接配置 | 使用方 | 权限 |
 | --- | --- | --- |
 | `DATABASE_MIGRATE_URL` | 独立迁移任务 | 表拥有者，执行结构变更 |
-| `DATABASE_URL` | API 和 Worker | `verluma_app` 受限角色，无超级用户、绕过 RLS 和 DDL 权限 |
+| `DATABASE_URL` | API 和 Worker | 本地默认使用受限角色 `verluma_app`，无超级用户、绕过 RLS 和 DDL 权限 |
 
-只向迁移任务注入拥有者凭据。应用运行连接使用其业务所需的读写权限。启用多租户时，认证全局表保持全局作用域，租户业务表按需启用 RLS。相关接线见[多租户](/docs/multi-tenant)。
+只向迁移任务注入拥有者凭据。应用只用运行账号读写业务数据。启用多租户时，认证表仍由所有租户共享，租户业务表按需启用 RLS。具体步骤见[多租户](/docs/multi-tenant)。
+
+## 只读数据库诊断
+
+在配置好完整环境的工程根目录运行以下命令。
+
+```bash
+pnpm run doctor --db
+pnpm run doctor --db --json
+```
+
+体检使用 `DATABASE_URL` 在只读事务中执行 `scripts/splinter.sql` 的 9 条规则，语句超时为 10 秒。检查包括外键索引、主键、重复索引、RLS 策略、函数搜索路径、升级兼容性和自动清理。命中仅提示复核。数据库连接失败、SQL 执行失败或超时返回非零退出码。
+
+加 `--json` 后，日志写入标准错误，标准输出只保留报告。`ok` 表示体检本身是否成功。如果 `ok` 为 `true` 但 `findings` 有内容，请逐条复核。空数组表示没有命中，`null` 表示尚未完成诊断。
+
+体检不会改表。看到索引建议时，先用典型查询和数据量核对执行计划，再决定是否建索引。新迁移仍需在上一版库上重放。
+
+## 表结构约定
+
+项目使用 PostgreSQL 18 与 Drizzle 1.0 RC。常用列来自 `@verluma/db/columns` 的 `baseColumns`。
+
+| 字段 | 数据库约定 | 应用内表示 |
+| --- | --- | --- |
+| `id` | `uuid DEFAULT uuidv7()`，由 PostgreSQL 生成 | 字符串 |
+| `createdAt` | `created_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
+| `updatedAt` | `updated_at` 带时区时间戳 | `pgInstant` 映射为 `Temporal.Instant` |
+
+表名、列名、枚举和索引都用 snake_case。API 返回 JSON 时，用 `createRowMapper` 等工具把时间列转成 ISO 字符串。
+
+### 外键和关系元数据
+
+用户被删除时，历史记录要保留、一起删除，还是阻止删除用户？先确定答案，再给物理外键设置对应的删除行为。`defineRelations` 方便 Drizzle 和适配器读取关联数据，数据库仍要靠外键保证引用的记录确实存在。
+
+软删除、停用和权限限制要另外检查。例如用户拥有三个角色，关联后会产生三行。用户列表应显示一个人，总数也只增加一。用这种数据检查分页和计数，很容易发现重复记录。
+
+### 用一条 SQL 完成状态跃迁
+
+假设两个 Worker 同时拿到同一个导出任务。它们都可能先读到 `pending`。要让其中一个领取成功，就把任务 ID 和前置状态写进同一个 `UPDATE`。下面是简化后的条件，完整实现见 `apps/api/src/features/exports/repo.ts` 的 `claimExportJobAtomicRepo`。
+
+```sql
+UPDATE export_jobs
+SET status = 'running'
+WHERE id = $1 AND status = 'pending'
+RETURNING id;
+```
+
+拿到 ID 的 Worker 才能开始导出。没有返回行时，任务可能已经被其他 Worker 领取。用户主动提交状态变更时，如果当前状态已不允许操作，就按契约返回 `409`。
+
+库存和金额变更也应在写入时检查前置条件。把允许的状态转换放在 `*_TRANSITIONS` 中，供仓储构造 SQL 条件、服务判断冲突。`RETURNING` 只取下一步要用的列。
 
 ## Expand → Contract
 

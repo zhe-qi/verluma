@@ -145,6 +145,21 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     ])
   })
 
+  it('CSV 按记录起始行定位错误，带引号字段内的 CRLF 只计一次换行', async () => {
+    const csv = '\uFEFFa,b\r\n1,"甲\r\n乙"\r\n2,"丙\n丁\r戊"\n3,末行\r\n\r\n'
+    const data = await parseSpreadsheetBuffer({
+      buffer: encoder.encode(csv),
+      filename: 'multi-line.csv',
+      includeRowNumbers: true,
+    })
+    expect(data.rows).toEqual([
+      ['1', '甲\r\n乙'],
+      ['2', '丙\n丁\r戊'],
+      ['3', '末行'],
+    ])
+    expect(data.rowNumbers).toEqual([2, 4, 7])
+  })
+
   it('CSV 仅用扩展名也能识别，并跳过末尾空行', async () => {
     const parsed = await parseSpreadsheetBuffer({
       buffer: encoder.encode('a,b\n1,2\n,\n'),
@@ -152,6 +167,20 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     })
     expect(parsed.headers).toEqual(['a', 'b'])
     expect(parsed.rows).toEqual([['1', '2']])
+  })
+
+  it('显式 CSV 或 XLSX 扩展名必须与内容匹配，格式不由 MIME 或 ZIP 文件头覆盖', async () => {
+    const xlsx = await buildWorkbook(1)
+    await expect(
+      parseSpreadsheetBuffer({ buffer: xlsx, filename: 'mismatch.CSV', mimeType: XLSX_MIME }),
+    ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
+    await expect(
+      parseSpreadsheetBuffer({
+        buffer: encoder.encode('a,b\n1,2'),
+        filename: 'mismatch.xlsx',
+        mimeType: 'text/csv',
+      }),
+    ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
   })
 
   it('无法识别的格式抛出统一的 422 应用错误', async () => {
@@ -212,6 +241,23 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
         filename: 'cells.csv',
         maxCells: 5,
       }),
+    ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
+  })
+
+  it('CSV 文件大小按 UTF-8 字节计算，恰好达到字节、行列和单元格上限时保留全部数据', async () => {
+    const buffer = encoder.encode('\uFEFF甲,乙\r\n一,二\r\n三,四\r\n')
+    const input = { buffer, filename: 'exact.csv', maxRows: 2, maxColumns: 2, maxCells: 4 }
+    await expect(
+      parseSpreadsheetBuffer({ ...input, maxBytes: buffer.byteLength }),
+    ).resolves.toEqual({
+      headers: ['甲', '乙'],
+      rows: [
+        ['一', '二'],
+        ['三', '四'],
+      ],
+    })
+    await expect(
+      parseSpreadsheetBuffer({ ...input, maxBytes: buffer.byteLength - 1 }),
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
   })
 

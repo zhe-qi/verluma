@@ -173,10 +173,16 @@ const verify = Effect.fnUntraced(function* (
   )
   const scopeTests = without.includes('departments')
     ? [
+        // 纯核心和保留导入导出的无部门工程都应能执行种子与迁移回归。
+        'libs/db/src/db.test.ts',
+        ...(selected.includes('imports')
+          ? ['libs/db/src/transfer-jobs.test.ts', 'apps/api/src/features/slices.test.ts']
+          : []),
         'apps/api/src/features/users/service.test.ts',
         'apps/api/src/features/roles/service.test.ts',
         'apps/api/src/shared/scope-plan.test.ts',
         'apps/api/src/shared/scope-sql.test.ts',
+        'apps/api/src/shared/tenant-scope.test.ts',
       ]
     : []
   yield* pnpm(

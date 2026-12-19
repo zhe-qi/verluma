@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
+import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
@@ -206,21 +207,25 @@ export const enqueueStorageDeleteRepo = Effect.fnUntraced(function* (input: {
 })
 
 export const deleteStorageQueueByKeyRepo = Effect.fnUntraced(function* (
-  objectKey: string,
-  claim?: StorageDeleteClaim,
+  deletion:
+    | {
+        readonly kind: 'immediate'
+        readonly objectKey: string
+        readonly startedAt: Temporal.Instant
+      }
+    | { readonly kind: 'claimed'; readonly claim: StorageDeleteClaim },
 ) {
   const db = yield* DbService
-  const now = yield* currentInstant
-  yield* db.use((d) =>
-    d
-      .delete(storageDeleteQueue)
-      .where(
-        and(
-          eq(storageDeleteQueue.objectKey, objectKey),
-          claim ? storageDeleteClaimFilter(claim) : lte(storageDeleteQueue.nextRetryAt, now),
-        ),
+  const where = match(deletion)
+    .with({ kind: 'immediate' }, ({ objectKey, startedAt }) =>
+      and(
+        eq(storageDeleteQueue.objectKey, objectKey),
+        lte(storageDeleteQueue.nextRetryAt, startedAt),
       ),
-  )
+    )
+    .with({ kind: 'claimed' }, ({ claim }) => storageDeleteClaimFilter(claim))
+    .exhaustive()
+  yield* db.use((d) => d.delete(storageDeleteQueue).where(where))
 })
 
 interface StorageDeleteClaim {
@@ -232,6 +237,7 @@ interface StorageDeleteClaim {
 function storageDeleteClaimFilter(claim: StorageDeleteClaim) {
   return and(
     eq(storageDeleteQueue.id, claim.id),
+    eq(storageDeleteQueue.objectKey, claim.objectKey),
     sql`${storageDeleteQueue.nextRetryAt} = ${claim.leaseUntil}::timestamptz`,
   )
 }

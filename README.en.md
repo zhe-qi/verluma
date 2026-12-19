@@ -2,37 +2,32 @@
 
 [简体中文](./README.md) · [Documentation](https://zheqi.mom) · [Live demo](https://demo.zheqi.mom)
 
-Verluma is a full-stack TypeScript template for AI-assisted development, with a Fastify backend and a React admin console. Both share a Zod contract that drives typed oRPC calls, OpenAPI documentation, and MCP tools.
+Verluma is a full-stack TypeScript template with a React admin console and a Fastify API. It comes with user, role, and session management, data dictionaries, announcements, and audit logs. When you want to extend a feature, you or your coding assistant can use `pnpm context` to find the relevant pages, API endpoints, and tests.
 
 <p align="center">
   <img src="./docs/assets/verluma-banner.jpg" alt="Verluma project banner" />
 </p>
 
-## Key capabilities
-
-- **Admin and authorization.** Built-in user, role, department, dictionary, announcement, and audit modules. AWS Cedar controls action permissions, and roles and departments determine data access.
-- **AI assistant.** Reads page context on demand, queries business data, and performs audited writes after user approval.
-- **Backend infrastructure.** PostgreSQL 18, Hatchet background jobs, presigned S3 uploads, SSE notifications, and webhooks. Migrations and application runtime use separate database roles.
-- **Engineering guardrails.** Effect v4 orchestrates business operations, and vertical slices organize the code. Type checks, lint rules, migration checks, and tests enforce key boundaries.
-
 ## Quick start
 
-Use Node.js `>=26` and pnpm `12.29.0`.
+Use Node.js `>=26` and pnpm `12.29.0`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for background jobs and database concurrency tests.
 
-### Zero-Docker quick start
-
-No Docker or `.env` setup is required. From the repository root, run:
+### Try it without Docker
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev:lite
 ```
 
-`dev:lite` runs with persistent PGlite, in-memory cache/queue stubs, and local disk object storage under `.cache/dev-lite/`, automatically running migrations and seeding demo data. Open the [admin console](http://localhost:5173) and use the test account shortcut on the sign-in page. Run `pnpm dev:lite --reset` to wipe and recreate the local data.
+You can skip creating an `.env` file. Open the [admin console](http://localhost:5173), choose `admin` under 快速填入测试账号 (test accounts), and click 登录 (sign in). Once the dashboard appears, try filtering the user list. Sign out and choose `member` to see what a regular user can access.
+
+The lightweight setup stores data in PGlite, caches it in memory, and saves uploads to local disk. It runs migrations automatically and seeds an empty database with demo data. Your data survives restarts. **To erase the local database and uploads**, run `pnpm dev:lite --reset`. The default data directory is `.cache/dev-lite/`.
+
+If a job stays pending, check how you started the app. The lightweight setup records the job, but the Hatchet stub never executes it. Start the full stack below and submit the job again there.
 
 ### Full local stack (Docker)
 
-When you need real PostgreSQL 18, Valkey, S3, and Hatchet workflows, start Docker and run:
+Start Docker first. If you already have an `.env` file, check that it points to a development database where you can safely load demo data.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -40,36 +35,76 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env`, starts local services, runs migrations, and seeds demo data. The API startup log includes the API reference URL. Run `pnpm run doctor` to diagnose setup issues.
+Setup creates `.env` if missing, starts PostgreSQL 18, Valkey, S3-compatible storage, and Hatchet Lite, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
+
+If startup fails, run `pnpm run doctor` to pinpoint configuration or connection problems. For a database health check, run `pnpm run doctor --db --json`. It uses the application role from `DATABASE_URL` to run nine [Splinter](docs/third-party-notices.md#supabase-splinter) checks in a read-only transaction. These cover primary keys, indexes, row-level security policies, function search paths, upgrade compatibility, and autovacuum.
+
+Logs go to stderr. In the JSON on stdout, `ok` reports overall success. Review `findings` even when `ok` is `true`. A value of `null` for `findings` means diagnostics did not finish. A query failure or timeout (10 seconds) results in a nonzero exit code.
+
+### Development console
+
+For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and waits for it to become ready before launching workspace clients under `apps/*` that have a `dev` script. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
+
+- Switch apps with ← and →. Select a log entry with ↑ and ↓, press Enter to inspect it, and press Esc to follow new entries. Press `e` to filter errors or `q` to stop the services started by this session. The console keeps the last 500 entries. Use `pnpm logs` to query older events.
+- To start a single app, use `pnpm dev:api`, `pnpm dev:admin`, or `pnpm dev <app-directory>`. Set `VERLUMA_DEV_PLAIN=1` for plain text output.
 
 <!-- template:start -->
 
 ### Create a project from the template
 
+From the template repository root, choose a new or empty directory outside the repository.
+
 ```bash
 pnpm install --frozen-lockfile
 pnpm template create --out ../my-app
 cd ../my-app
+pnpm install --frozen-lockfile
+pnpm context
 ```
 
-Choose a new or empty directory outside the source repository. Use `--without approvals`, `--without ai`, `--without exports,imports`, `--without ops`, or `--without departments` to exclude modules. The generator builds a fresh initial migration for the selected modules. Use `--dry-run` to preview. Then follow the quick start above in the new project. [Template customization guide](https://zheqi.mom/docs/create-project)
+The last command lists the features in your new project. The generator includes all modules by default. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
 
-With the approvals module installed, select a registered business type in the admin workflow designer, then publish and activate its workflow.
+The generator rebuilds the registries, routes, Cedar schema, and initial migration for your selection. The directory name `my-app` does not determine the package names. To rename packages and database roles, run `pnpm rename` before initializing the database. See the [template customization guide](https://zheqi.mom/docs/create-project), then follow the quick start above.
 
 <!-- template:end -->
 
+## Key capabilities
+
+- **Shared contracts** use Zod to define the data for both typed oRPC calls and OpenAPI documentation. Read-only public procedures can also be exposed as MCP tools.
+- **Authorization** works at two levels. Cedar checks whether a user can perform an action. The user's data scope determines which records they can list, read, or change.
+- **AI assistant** tools read page filters and selections on demand and query data the user can access. After the user confirms a [proposed change](https://zheqi.mom/docs/ai-assistant), the server rechecks permissions and the target record's state before writing. It also records the operation in the audit log.
+- **Backend services** are organized by feature and use Effect v4 to coordinate operations. Hatchet runs background jobs, browsers upload directly to S3 using presigned URLs, and SSE delivers notifications. Migrations and application queries use separate database roles.
+
+## AI-assisted development
+
+Suppose you want to add a filter to the user list. Use the first command to find the page, API, permissions, and tests. After editing the code, preview the checks and then run them.
+
+```bash
+pnpm context users --json
+pnpm verify --changed --plan
+pnpm verify --changed
+```
+
+If the project has no Git history yet, pass file paths directly to `pnpm verify`. The [development guide](docs/ai-workflow.md) explains how to read reports, spot missing tests, and evaluate coding assistants.
+
+## Maintaining a project created from the template
+
+Commit the generated `verluma.lock` with your code. You can then adopt a specific upstream fix or inspect the changes to a single file before deciding what to bring over.
+
 ### Adopt individual upstream fixes
 
-Run these commands from the derived project's root, then follow the `next` command returned for the selected fix:
+Run these commands from the Git root of your project. Replace `rename-upstream-links` in the second line with the ID of a fix marked `available` in the first command's output.
 
 ```bash
 pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-`patch` returns a preflighted Git patch and a command to apply it. That command rechecks the current worktree and preserves existing staged changes. Overlapping edits return three-way merge evidence. Complete any rebuild or incremental steps shown in the output, then run `patch <fix-id> --verify` and `patch <fix-id> --accept` to recheck and record the fix in `verluma.lock`. After an interruption, rerun `patch` in the same worktree.
+1. `patch` prepares and checks the patch. Review the `next` field and run the command it provides. That command checks the working tree again and preserves staged changes.
+2. If edits overlap, compare the base, local, and upstream versions and resolve conflicts with your business logic in mind. Run the listed rebuilds or incremental steps. If interrupted, rerun `patch` in the same working tree.
+3. Run `pnpm verluma patch <fix-id> --verify`. Once the checks pass, use `pnpm verluma patch <fix-id> --accept` to run them again and record the fix in `verluma.lock`. Run `updates` again to see what remains.
 
-For older projects that lack these subcommands, run from the project root:
+If your project predates these commands, use the CLI from the [v0.1.0 release](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0). From your project root, clone the release into a temporary directory. The verification scripts use dependencies installed in your project.
 
 ```bash
 upstream="$(mktemp -d)/verluma"
@@ -78,13 +113,11 @@ pnpm install --frozen-lockfile
 node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```
 
-Use Node 26 and pnpm 12.29.0. The cloned CLI starts directly. Install dependencies in the derived project for its verification commands. JSON results include `protocolVersion`, `status`, `reason`, and, when applicable, `id` and `next`. Exit code `0` indicates success, `2` indicates an actionable block or conflict, and `1` indicates a command or release manifest error. [v0.1.0 release notes](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)
+For scripts, read `protocolVersion`, `status`, `reason`, and, where present, `id` and `next` from the JSON. Exit code `0` means the command completed, `2` means a conflict or unmet prerequisite needs attention, and `1` indicates a command or release manifest error.
 
 ### Compare one file with upstream
 
-Commit the generated `verluma.lock` alongside your project. It records the selected modules, the template commit and its tree hash, and the release tag pointing exactly at that commit, if any. Creation includes supported uncommitted sources. The `sourceDirty` flag records whether the template checkout had pending changes. Copied edits and generator transformations count as local differences.
-
-Run these commands from the generated project root. When its Git history is separate, point `VERLUMA_UPSTREAM` at a local template clone, or pass `--upstream <directory>` for one invocation.
+If you have a copy of the template in the adjacent `../verluma` directory, run these commands from your project root. For a single invocation, you can pass `--upstream <directory>` instead of setting the environment variable.
 
 ```bash
 export VERLUMA_UPSTREAM=../verluma
@@ -93,17 +126,30 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts
 pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 ```
 
-The default target is the highest stable version tag in the template clone (`v1.2.3` or `1.2.3`). Use `--to <ref>` if there are no release tags, or `--base <ref>` to supply a known fork point if the locked baseline is unavailable. The offline diff reports upstream-only, local-only and two-sided changes, with three-way conflict markers for overlapping text. The command leaves the working tree, Git index and lock untouched.
+Only `fetch` needs a network connection. The diff shows edits made upstream, locally, or on both sides, with three-way conflict markers where edits overlap. It leaves the working tree, Git index, and lock file untouched.
 
-## AI-assisted development
-
-Use `pnpm context users --json` to locate a feature. Preview checks with `pnpm verify --changed --plan`, then run `pnpm verify --changed`. See the [development guide](docs/ai-workflow.md) for agent checks and task evaluation.
+- The **base version** comes from `verluma.lock`, which records the selected modules, baseline commit, tree hash, and any release tag pointing exactly at that commit. If the baseline is missing, use `--base <ref>` to specify a known fork point.
+- The **target version** defaults to the highest stable version tag in the local template clone, such as `v1.2.3` or `1.2.3`. If the clone has no release tags, specify a target with `--to <ref>`.
+- If a **new project already has local changes**, check `sourceDirty` to see whether the template had pending changes. The generator copies supported uncommitted source files. Both those edits and the generator's own transformations count as local differences.
 
 ## Development and deployment
 
 - [Architecture and development guide](https://zheqi.mom/docs/architecture) · [Technical FAQ](https://zheqi.mom/docs/faq) · [Repository conventions](./AGENTS.md) · [Testing](./docs/testing.md)
-- [Production deployment](https://zheqi.mom/docs/deployment) · [Database and migrations](https://zheqi.mom/docs/database) · [Webhook integration](https://zheqi.mom/docs/webhooks)
+- [Production deployment](https://zheqi.mom/docs/deployment) · [Database and migrations](https://zheqi.mom/docs/database) · [Files, background jobs, and notifications](https://zheqi.mom/docs/files-and-async)
 - Run `pnpm check:ci` before submitting a pull request.
+
+<!-- module:approvals -->
+
+For [business approvals](apps/api/src/features/approvals/README.md), start a real Hatchet worker. Go to **Approval management → Workflow definitions**, open the workflow, and select **Publish draft**, then **Activate workflow**.
+
+<!-- endmodule -->
+<!-- module:external -->
+
+[External assistants](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp) are disabled by default. Configure Keycloak delegation and local permissions before enabling them.
+
+<!-- endmodule -->
+
+[Webhook integration](https://zheqi.mom/docs/webhooks) requires a signature verifier and application code to handle incoming events in addition to Hatchet.
 
 ## License
 

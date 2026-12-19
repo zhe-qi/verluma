@@ -142,69 +142,6 @@ const requireAvailableImportSourceTicket = Effect.fnUntraced(function* (
     .exhaustive()
 })
 
-/** xlsx 为 ZIP 容器，文件头必须为 `PK\x03\x04` */
-function hasZipMagic(buffer: Uint8Array): boolean {
-  return (
-    buffer.length >= 4 &&
-    buffer[0] === 0x50 &&
-    buffer[1] === 0x4b &&
-    buffer[2] === 0x03 &&
-    buffer[3] === 0x04
-  )
-}
-
-/**
- * 判断字节内容是否为可接受的 UTF-8 文本：
- * - 用 `TextDecoder` 严格模式拒绝非法 UTF-8 序列（兼容并自动剥离 UTF-8 BOM）；
- * - 拒绝 NUL 与除 `\t` / `\n` / `\r` 外的 C0 控制字节，避免把伪装成文本的二进制内容当作 CSV。
- */
-function isUtf8TextContent(buffer: Uint8Array): boolean {
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(buffer)
-  } catch {
-    return false
-  }
-  for (const byte of buffer) {
-    if (byte === 0x00) {
-      return false
-    }
-    if (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) {
-      return false
-    }
-  }
-  return true
-}
-
-/**
- * 以真实文件字节校验内容与扩展名一致，杜绝伪造后缀或 `Content-Type`：
- * - `.xlsx` 必须为合法 ZIP 容器（`PK\x03\x04`）；
- * - `.csv` 必须为合法 UTF-8 文本且不含 NUL 等二进制控制字节（允许 UTF-8 BOM）。
- * 预签名 PUT 的 `Content-Type` 未被纳入签名头，不能作为安全控制边界。
- */
-function assertImportContentMatchesFilename(
-  filename: string,
-  buffer: Uint8Array,
-): Effect.Effect<void, AppError> {
-  const lowerFilename = filename.toLowerCase()
-  if (lowerFilename.endsWith('.xlsx')) {
-    if (!hasZipMagic(buffer)) {
-      return appError('UNPROCESSABLE_ENTITY', {
-        reason: '导入文件内容与扩展名不符：.xlsx 必须为合法的 ZIP 容器',
-      })
-    }
-    return Effect.void
-  }
-  if (lowerFilename.endsWith('.csv')) {
-    if (!isUtf8TextContent(buffer)) {
-      return appError('UNPROCESSABLE_ENTITY', {
-        reason: '导入文件内容与扩展名不符：.csv 必须为合法的 UTF-8 文本',
-      })
-    }
-    return Effect.void
-  }
-  return appError('UNPROCESSABLE_ENTITY', { reason: '仅支持 .xlsx 或 .csv 格式的表格文件' })
-}
-
 export const listImportJobs = Effect.fn('imports.list')(function* (input: ListImportJobsInput) {
   const actor = yield* CurrentActor
   const { rows, total } = yield* listImportJobsRepo(input, {
@@ -386,7 +323,12 @@ const inspectImportSource = Effect.fnUntraced(function* (
 })
 
 const parseImportSource = Effect.fnUntraced(function* (filename: string, buffer: Uint8Array) {
-  yield* assertImportContentMatchesFilename(filename, buffer)
+  // 历史任务同样只接受两种扩展名。字节上限、格式匹配与 UTF-8 校验由解析器一次完成。
+  if (!/\.(csv|xlsx)$/i.test(filename)) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: '仅支持 .xlsx 或 .csv 格式的表格文件',
+    })
+  }
   const sheet = yield* Effect.tryPromise({
     try: () =>
       parseSpreadsheetBuffer({
@@ -933,12 +875,12 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
                   .with(
                     'partial_failed',
                     () =>
-                      `文件 ${claimed.originalFilename} 导入完成：成功 ${successRows} 行、失败 ${failedRows.length} 行，请前往任务中心下载错误报告。`,
+                      `文件 ${claimed.originalFilename} 导入完成：成功 ${successRows} 行、失败 ${failedRows.length} 行，${done.job.errorMessage ?? '请前往任务中心下载错误报告'}。`,
                   )
                   .with(
                     'failed',
                     () =>
-                      `文件 ${claimed.originalFilename} 导入失败（共 ${totalRows} 行），请前往任务中心查看错误报告。`,
+                      `文件 ${claimed.originalFilename} 导入失败（共 ${totalRows} 行），${done.job.errorMessage ?? '请前往任务中心查看错误报告'}。`,
                   )
                   .exhaustive()
                 yield* maybeInbox.value.deliver({

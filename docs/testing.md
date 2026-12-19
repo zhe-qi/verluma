@@ -2,80 +2,165 @@
 
 ## 分层与命令
 
-| 层                         | 工具                                         | 目标                              |
-| :------------------------- | :------------------------------------------- | :-------------------------------- |
-| 契约原语 / `logic.ts`      | Vitest + `fast-check`                        | 不变量与边界输入                  |
-| `logic.ts` / contract core | Stryker + `@stryker-mutator/vitest-runner`   | 增量变异检测漏测分支              |
-| `service.ts` / `repo.ts`   | `@effect/vitest` + PGlite + Fastify `inject` | 事务、数据范围、错误码、SQL 次数  |
-| 管理台组件                 | Vitest Browser Mode + Chromium               | 交互与视觉回归                    |
-| 管理台页面                 | Playwright Smoke E2E（模拟 API）             | 登录 / CRUD / 错误映射 / 403 兜底 |
+刚改完一个功能，可以先在仓库根目录看系统为你选了哪些检查。如果范围合适，去掉 `--plan` 就会执行。
 
 ```bash
-pnpm test                                              # 全量单测；pnpm test <路径> 零匹配即失败
-pnpm test:scope core                                   # 模板仓的核心单测
-pnpm test:scope ai                                     # AI 模块及相关集成用例
-pnpm test:scope notices departments --plan              # 预览两组实际选中的测试文件
-pnpm --filter @verluma/admin test:browser:install      # 首次安装 Chromium
-pnpm --filter @verluma/admin test:browser              # 组件与截图测试（无需起服务）
-pnpm --filter @verluma/admin test:browser --update=all # 确认 UI 变更后更新当前平台基线
-pnpm --filter @verluma/admin test:e2e                  # Playwright Smoke E2E
+pnpm verify --changed --plan
+pnpm verify --changed
 ```
 
-`pnpm check` 通过 `vp run` 执行任务图。管理台类型检查、类型感知 lint 和 Knip 等待 Paraglide 消息生成，全量单测等待静态检查通过。用 `pnpm exec vp run --dry-run --json check` 查看依赖和缓存状态，用 `pnpm exec vp run --no-cache check` 强制重新执行。有外部测试服务配置时，全量单测始终实际执行。
+想复现一个问题时，直接指定测试文件。例如 `pnpm test apps/api/src/features/users/logic.test.ts` 只运行用户模块的逻辑测试。文件名写错、没有匹配的用例时，命令会失败。还没有 Git 历史的新工程也可以这样运行。
+
+| 你改了什么            | 先验证什么                                | 适合的工具                                 |
+| --------------------- | ----------------------------------------- | ------------------------------------------ |
+| 契约原语或 `logic.ts` | 边界输入、往返转换和状态变化              | Vitest、`fast-check`                       |
+| 服务或数据库查询      | 事务是否提交、可见范围、错误码和 SQL 次数 | `@effect/vitest`、PGlite、Fastify `inject` |
+| 组件或布局            | 键盘和鼠标操作、不同尺寸下的显示效果      | Vitest Browser Mode、Chromium              |
+| 管理台页面            | 从登录到实际操作，含失败提示和 403 页面   | Playwright                                 |
+| 已有纯函数的测试      | 把判断条件改错后，测试能否发现            | Stryker、`@stryker-mutator/vitest-runner`  |
+
+### 提交前检查
+
+- `pnpm test` 跑根目录 Vitest 配置收集的全部单测。管理台浏览器和端到端测试需要[单独运行](#browser-mode-视觉回归)。
+- `pnpm check` 先检查注册表、类型、lint、格式和未使用代码，再跑根单测。管理台类型检查、类型感知 lint 和 Knip 会等待 Paraglide 的消息文件生成完毕。
+- `pnpm check:ci` 还会运行 `pnpm agent:check`、数据库 DDL 和 Cedar 校验。它不包含浏览器测试、变异测试或真实模型评估。主 CI 另用 PostgreSQL 18 和 Valkey 检查相关集成场景，并扫描 Git 历史中的密钥。
+
+如果怀疑某一步复用了旧结果，用 `pnpm exec vp run --dry-run --json check:graph` 查看每个任务的缓存状态。比如改了共享契约，`check:types` 和 `check:admin:types` 都应该重新检查。要排除缓存影响，可用 `pnpm exec vp run --no-cache check:graph` 强制重跑。配置了可选测试服务或启用了负载测试时，全量单测会自动禁用结果缓存。
+
+### 修改数据库
+
+运行 `pnpm test libs/db/src`。每个派生工程都保留 [db.test.ts](../libs/db/src/db.test.ts)，用 PGlite 执行本项目的真实迁移文件，验证表和字段注释、时间精度、重复写入种子数据的结果，以及非特权账号下的租户隔离。涉及多连接或行锁时，还要[使用真实 PostgreSQL](#可选的真实服务)。
+
+<!-- module:exports -->
+
+安装导入导出后，同一命令还会运行 [transfer-jobs.test.ts](../libs/db/src/transfer-jobs.test.ts)。它检查导入源文件的 ETag 或版本约束、错误报告索引，以及导出表是否已移除旧的范围字段。
+
+<!-- endmodule -->
 
 <!-- template:start -->
 
-模板仓的 PR 按文件归属选择 Vitest 用例。core 和业务模块各跑自己的测试，同时改动多个范围时，合并文件清单后只执行一次。整文件依赖其他模块的测试可以使用这些模块的夹具。主分支推送、发布标签和手动触发的主 CI 保留全量单测。
+### 维护模板和派生工程
 
-模板验收单独验证交付结果。普通核心改动验证最小核，可选模块改动验证「核心 + 受影响模块及其装配依赖」。共享装配逻辑改动验证完整矩阵。每个派生工程检查迁移、注册表、权限、类型、构建和模块入口，并运行装配冒烟用例。裁剪部门的场景还在真实派生工程中运行用户与角色服务、主体缓存范围和历史计划 SQL 投影测试，覆盖仅本人可见及部门授权被拒绝的路径。新增模块复用同一套流程。可用 `node scripts/template/verify-matrix.ts --plan` 查看完整场景。
+模板仓可以按模块选测。下面第三条命令只列出计划里的测试文件。
 
-[PostgreSQL 18 试验](../scripts/template/experiments/pg-trials.ts)通过 `pnpm trial:pg` 运行，仅接受显式指定的本机独立空库 `vl_phase3_trials`，无需运行迁移。
+```bash
+pnpm test:scope core
+pnpm test:scope ai
+pnpm test:scope notices departments --plan
+```
+
+模板仓的 PR 按变更文件选测。涉及多个模块时，合并清单并去重。跨模块用例可以使用其他模块的测试数据。主分支推送、发布标签和手动触发的主 CI 仍跑全量单测。
+
+本地 `pnpm check:ci` 最后会执行 `pnpm template:check`。如果你改了模块装配或生成器，再用下面两条命令查看和执行完整装配矩阵。过程会生成临时项目、安装依赖并构建前后端。
+
+```bash
+node scripts/template/verify-matrix.ts --plan
+node scripts/template/verify-matrix.ts
+```
+
+PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑时验证完整矩阵。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
+
+若要单独做 [PostgreSQL 18 试验](../scripts/template/experiments/pg-trials.ts)，运行 `pnpm trial:pg`。这项试验只接受显式指定的本机独立空库 `vl_phase3_trials`，无需先运行迁移。
 
 <!-- template:end -->
 
-- 异步流程评审/测试：明确故障前已提交状态、重试可见结果与幂等边界；用队列替身时标明覆盖阶段。
-- 安全负例与状态漂移：认证/鉴权拒绝用例须同时断言精确 4xx 状态码、错误码与持久态副作用（会话数、失败计数、待验证凭证），禁止 `>= 400` 宽泛断言；权限/脱敏回归须测“先存量写入 → 再撤权/停用角色/软删部门/收紧脱敏 → 重读业务与审计接口”。
-- 真实 SDK 窄测试：`layerStub()` 不代替第三方 SDK 契约测试——S3 预签名须用真实 `@aws-sdk/client-s3` 核对非空上传签名参数，AI 须核对 SDK `onAbort` 取消后的账本结算，环境配置须验证通过校验的值可令 Fastify `ready()` 成功，表格解析须覆盖领域行列上限。
+## 可选的真实服务
+
+看到 `skipped` 时，先运行 `pnpm verify <文件路径> --json`，看 `unitResults.skippedFiles` 和 `environmentHints`。提示列出测试源码引用的环境变量，跳过的实际原因以测试日志为准。若文件本身不在派生工程里，先用 `pnpm context` 确认对应模块是否安装。
+
+**只使用隔离的临时服务。** 部分用例会写入并提交数据。为每个 PostgreSQL 测试库分别运行一次迁移，然后把相应测试变量指向这个库。下面以通用并发用例为例，假设 `VERLUMA_TEST_POSTGRES_URL` 已在当前终端中指向一个新建的专用测试库，且账号有迁移权限。
+
+```bash
+DATABASE_MIGRATE_URL="${VERLUMA_TEST_POSTGRES_URL:?请先指定独立测试库}" pnpm --filter @verluma/db db:migrate
+```
+
+测试变量可设置在进程环境或根目录的 `.env.test.local` 中。上面的命令读取终端变量。若使用单独的迁移账号，请把 `DATABASE_MIGRATE_URL` 设置为该账号连接同一测试库的地址。[变量前缀清单](../scripts/dev/test-env.ts)供 Vitest 加载环境、任务缓存和跳过提示共同使用。
+
+- **事务和缓存**用 `VERLUMA_TEST_POSTGRES_URL` 验证事务、行锁和并发。通用缓存与认证用例分别用 `VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AUTH_TEST_REDIS_URL` 连接 Valkey。
+
+<!-- module:ai -->
+
+- **AI 配额与流式请求**用 `VERLUMA_AI_TEST_REDIS_URL` 验证配额脚本。流式 HTTP 测试默认使用 PGlite，配置 `VERLUMA_AI_TEST_DATABASE_URL` 后会往指定的独立空库写入种子数据。这组 HTTP 测试和负载测试还需要部门和导出模块。
+- **AI 负载对照**用 `VERLUMA_PILOT_LOAD=1` 启用。它使用本地模拟模型。请在同一台空闲机器上比较各场景的耗时和查询次数。
+
+<!-- endmodule -->
+<!-- module:exports -->
+
+- **导出提案**的跨请求事务测试使用 `VERLUMA_PROPOSAL_TEST_DATABASE_URL`。它还需要 AI 模块，运行结束后会保留已提交的记录。
+
+<!-- endmodule -->
+<!-- module:approvals -->
+
+- **审批执行器**同时需要 `VERLUMA_TEST_APPROVAL_DATABASE_URL` 和 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN`。准备独立测试库，并确认本机能连接令牌指向的 Hatchet 实例。
+
+<!-- endmodule -->
+
+## Browser Mode 视觉回归
+
+首次运行或升级 Playwright 后，先安装匹配的 Chromium。第二条命令在浏览器中测试组件，无需另起开发服务。第三条从登录开始，测试整个页面流程。
+
+```bash
+pnpm --filter @verluma/admin test:browser:install
+pnpm --filter @verluma/admin test:browser
+PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
+```
+
+**登录准备失败时先检查 `E2E_BASE_URL`。** 默认情况下，Playwright 在 `http://localhost:4173` 启动管理台，本地已有服务时可复用。`installMockApi` 会模拟后端响应，权限、持久化和异步执行还要靠服务测试验证。设置 `E2E_BASE_URL` 后，Playwright 直接访问指定地址，跳过自动启动和这组模拟响应，部分依赖模拟数据的用例也会跳过。仅想复用本地开发服务器时，保留默认设置。
+
+安装脚本用 `--no-shell` 下载完整浏览器，因此端到端命令指定 `PLAYWRIGHT_CHANNEL=chromium`。若需要默认的 headless shell，可运行 `pnpm --filter @verluma/admin exec playwright install chromium`。
+
+组件用例与源码放在同一目录，文件名用 `*.browser.test.{ts,tsx}`。按角色和可访问名称定位元素，等界面稳定后再用 `toMatchScreenshot()` 比对。失败时打开 `apps/admin/.vitest/index.html` 查看报告和 Trace。确认差异符合预期后，才用 `pnpm --filter @verluma/admin test:browser --update=all` 更新当前平台的基线。把 `__screenshots__/` 中对应系统的截图随用例一起提交。
+
+## 怎样判断回归测试有效
+
+- **异步任务**先确定故障发生时哪些数据已提交，再重试同一个任务，核对结果和副作用次数。若只用队列替身，注明测到了任务入队还是执行完成。
+- **请求被拒绝**时同时检查确切的 HTTP 状态码、业务错误码和持久化结果。例如登录失败后核对会话数、失败计数和待验证凭证。仅检查 `>= 400` 会把服务器异常也当成通过。
+- **权限发生变化**时，先写入数据，再撤权、停用角色、软删部门或收紧脱敏规则。重新读取业务接口和审计记录，确认旧数据也遵守新权限。
+- **第三方接口**保留小范围的真实 SDK 测试。用 `@aws-sdk/client-s3` 对照非空上传的签名参数，验证模型 SDK 在 `onAbort` 后如何结算用量。配置通过校验后还要能让 Fastify `ready()` 成功。表格解析覆盖业务允许的最大行列数及刚超限的情况。
+
+## Property Test（`fast-check`）
+
+把 `*.property.test.ts` 放在被测代码旁边。优先验证能用一句话说明的性质。例如，游标编码再解码应得到原值，状态变更应与 `*_TRANSITIONS` 逐项一致，PATCH 结果不应包含白名单以外的字段。用另一份相同的实现计算期望值，会把同一个错误复制进测试。
+
+v5 使用 `import * as fc from 'fast-check'`。同步和异步判断都用 `fc.property`，测试中要等待 `await fc.assert(...)` 完成。
+
+## 增量变异测试（Stryker）
+
+想知道某个判断条件写反后，现有测试能否发现，可以先预览变异范围，再运行对应命令。
+
+```bash
+pnpm mutation --dry-run
+pnpm mutation
+pnpm mutation --since origin/main
+pnpm mutation --files apps/api/src/features/users/logic.ts
+pnpm mutation:all
+```
+
+`pnpm mutation` 默认只处理相对 HEAD 改过的目标文件。`--since` 指定比较基线，`--files` 限定文件，`mutation:all` 运行全部目标。打开 `reports/mutation.html`，优先检查标为 **Survived** 的变更。若变更确实不影响行为，在对应测试或 `logic.ts` 说明原因，保留全局规则。机器报告与增量记录分别是 `reports/mutation.json` 和 `reports/stryker-incremental.json`。
+
+维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts` 和 `libs/contract/src/core/**/*.ts`。`tsconfigFile` 指向不存在的 `stryker.tsconfig.json` 是有意为之，用来跳过 TypeScript 7 已移除的 `parseConfigFileTextToJson` 调用。
 
 ## 可选的本地初始化对照
+
+如果多份服务测试都花了很长时间初始化 PGlite，可以用同一组文件比较两次运行。第一条命令记录原始开销，第二条尝试复用迁移后的空库快照。
 
 ```bash
 node scripts/dev/pglite-trial.ts --baseline apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
 node scripts/dev/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
 ```
 
-同一组文件去掉 `--baseline` 后，直接调用标准 PGlite 夹具的文件至少有两份时，共用本轮迁移生成的只读空库快照。每次恢复独立数据库，退出时清理快照。要单测消息编译开销，保持其他参数不变，另加 `--lazy-messages`，在 Vite 首次解析管理台消息导入时才编译。常规测试入口和隔离策略保持原样。
-
-## Browser Mode 视觉回归
-
-- 命名：`*.browser.test.{ts,tsx}` 与组件同目录；用角色与可访问名称定位，`toMatchScreenshot()` 比对稳定态。
-- `__screenshots__/` 按 OS 随测试提交；Linux 基线基于 `mcr.microsoft.com/playwright:v1.59.1-noble` + Node 26。
-- 失败现场与 Trace 位于 `apps/admin/.vitest/index.html`。
-
-## Property Test（`fast-check`）
-
-- v5 使用 `import * as fc from 'fast-check'`。同步与异步谓词都用 `fc.property`，测试中必须等待 `await fc.assert(...)` 完成。
-- 命名：`*.property.test.ts` 与源码同目录，仅测纯函数（金额转换、游标编解码、错误模板、状态跃迁、PATCH 白名单、数据范围计划）。
-- 断言不变量（往返、幂等、与 `*_TRANSITIONS` 逐对一致），禁止复制被测实现。
-
-## 增量变异测试（Stryker）
-
-```bash
-pnpm mutation                                          # 仅变异相对 HEAD 变更目标
-pnpm mutation --since origin/main
-pnpm mutation --files apps/api/src/features/users/logic.ts
-pnpm mutation --dry-run
-pnpm mutation:all
-```
-
-- 目标配置：`stryker.config.mjs`（`apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts`、`libs/contract/src/core/**/*.ts`）；增量筛选正则在 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`，新增目标两处同步改。
-- **TS 7 绕过勿删**：`stryker.config.mjs` 将 `tsconfigFile` 指向不存在的 `stryker.tsconfig.json` 以跳过 TS 7 移除的 `parseConfigFileTextToJson`。
-- 报告：`reports/mutation.json`（机读）/ `reports/mutation.html` / `reports/stryker-incremental.json`。优先消灭 **Survived**；等价变异在测试或 `logic.ts` 局部说明，禁全局关规则。
+至少两份文件直接调用标准 PGlite 夹具时才会生成快照。每份测试仍恢复到独立数据库，退出时清理快照。要单独比较管理台消息编译开销，保持其他参数不变，再加 `--lazy-messages`，让 Vite 在第一次解析消息导入时才编译。这个试验不改变常规测试的初始化方式。
 
 <!-- module:exports -->
 
-## 本地导出 Smoke（完整预设）
+## 本地导出 Smoke（已安装导出模块）
 
-`pnpm run setup --workflows` 并启动 API + Worker，设 `SMOKE_ADMIN_PASSWORD`（可选 `SMOKE_ADMIN_USERNAME`，默认 `admin`），运行 `node --env-file=.env scripts/dev/smoke-export.ts` 验证导出终态、资源 ID、UTF-8 BOM 与 CSV 表头。
+要验证从发起任务到下载文件的完整流程，先运行 `pnpm run setup --workflows` 并启动 API 和 Worker。在另一个终端中设置 `SMOKE_ADMIN_PASSWORD`，必要时用 `SMOKE_ADMIN_USERNAME` 更换默认的 `admin` 测试账号，然后运行以下命令。
+
+```bash
+node --env-file=.env scripts/dev/smoke-export.ts
+```
+
+脚本会创建字典导出任务，等待成功后下载 CSV，核对资源 ID、UTF-8 BOM 和表头。看到「字典导出 … 已完成」及行数、字节数，说明这次导出和下载都通过了。
 
 <!-- endmodule -->

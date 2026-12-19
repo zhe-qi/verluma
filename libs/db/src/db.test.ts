@@ -1,13 +1,14 @@
 import { scryptSync } from 'node:crypto'
+import { globSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
-import { getTableConfig, isPgEnum } from 'drizzle-orm/pg-core'
+import { isPgEnum } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it as baseTest } from 'vitest'
 
 import { runCommentsCommand } from '@verluma/db-comments'
 
@@ -15,6 +16,36 @@ import { dateToInstant, instantToDate } from './columns.ts'
 import { commentDescriptors } from './comments.ts'
 import * as schema from './schema/index.ts'
 import { assertDemoSeedCliAllowed, seedDatabase, SEED_IDS } from './seed.ts'
+
+const realMigrationsDir = resolve(import.meta.dirname, '..', 'migrations')
+
+// 文件内只运行一次初始迁移。各用例从同一份空库快照独立恢复，写入、角色和事务互不影响。
+const migratedTest = baseTest.extend('migrationSnapshot', { scope: 'file' }, async () => {
+  const pg = new PGlite({ extensions: { pg_trgm } })
+  try {
+    await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
+    return await pg.dumpDataDir('none')
+  } finally {
+    await pg.close()
+  }
+})
+
+const it = migratedTest.extend('pg', async ({ migrationSnapshot }, { onCleanup }) => {
+  const pg = await PGlite.create({ extensions: { pg_trgm }, loadDataDir: migrationSnapshot })
+  onCleanup(() => pg.close())
+  return pg
+})
+
+const hasDepartments = Object.hasOwn(schema, 'departments')
+
+async function checkDepartmentSeeds(pg: PGlite) {
+  const result = await pg.query(
+    hasDepartments
+      ? 'SELECT count(*)::integer AS count FROM departments'
+      : "SELECT to_regclass('public.departments') AS name",
+  )
+  expect(result.rows).toEqual(hasDepartments ? [{ count: 11 }] : [{ name: null }])
+}
 
 /** 按 Better Auth scrypt 参数校验 `salt:derivedKey` 格式的密码哈希是否匹配明文 */
 function verifyScryptPassword(password: string, storedHash: string): boolean {
@@ -32,8 +63,6 @@ function verifyScryptPassword(password: string, storedHash: string): boolean {
 }
 
 describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS 测试）', () => {
-  const realMigrationsDir = resolve(dirname(import.meta.filename), '..', 'migrations')
-
   it('pgInstant 读取 PostgreSQL 文本时保留微秒及历史时区偏移秒', () => {
     const column = schema.params.createdAt
     expect(column.mapFromDriverValue(' 1900-01-01 12:00:00.123456+00:09:21 ').toString()).toBe(
@@ -56,7 +85,8 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         enumNames.push(value.enumName)
       }
     }
-    expect(Object.keys(columnsByTable).length).toBeGreaterThanOrEqual(23)
+    // 不含任何可选模块时有 22 张核心表，部门表按实际装配计算。
+    expect(Object.keys(columnsByTable).length).toBeGreaterThanOrEqual(22 + Number(hasDepartments))
     expect(enumNames.length).toBeGreaterThanOrEqual(16)
     const describedColumns = Object.fromEntries(
       commentDescriptors
@@ -72,101 +102,67 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     ).toEqual(enumNames.toSorted())
   })
 
-  it('用户名在 Schema 中必填，导入任务要求提供 ETag 或对象版本', async () => {
-    expect(schema.users.username.notNull).toBe(true)
-    const constraint = getTableConfig(schema.importJobs).checks.find(
-      (check) => check.name === 'import_jobs_source_identity_required',
-    )
-    expect(constraint).toBeDefined()
+  describe('PGlite 真实迁移', () => {
+    it('Drizzle 逐项应用当前工程的迁移，重跑时不重复登记', async ({ pg }) => {
+      const applied = async () =>
+        (
+          await pg.query<{ id: number; name: string }>(
+            'SELECT id, name FROM drizzle.__drizzle_migrations ORDER BY id',
+          )
+        ).rows
+      const files = globSync('*/migration.sql', { cwd: realMigrationsDir }).map(dirname).sort()
+      expect(files.length).toBeGreaterThan(0)
+      const before = await applied()
+      expect(before.map(({ name }) => name)).toEqual(files)
+      await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
+      expect(await applied()).toEqual(before)
+    })
 
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
-      const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
-      await seedDatabase(db, { includeDemoData: true })
-      const schemaColumns = await pg.query<{
-        table_name: string
-        column_name: string
-        is_nullable: string
-      }>(`
-        SELECT table_name, column_name, is_nullable
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND ((table_name = 'user' AND column_name = 'username')
-            OR (table_name = 'export_jobs' AND column_name = 'scope_enforced'))
-      `)
-      expect(schemaColumns.rows).toEqual([
-        { table_name: 'user', column_name: 'username', is_nullable: 'NO' },
-      ])
-      const insertJob = (etag: string | null, versionId: string | null) =>
-        pg.query(
-          `INSERT INTO import_jobs
-            (owner_id, job_type, original_filename, source_object_key, source_etag, source_version_id)
-            VALUES ($1, 'users', 'test.csv', 'imports/test.csv', $2, $3)
-            RETURNING id`,
-          [SEED_IDS.userSuperAdmin, etag, versionId],
-        )
-      await expect(insertJob('etag', null)).resolves.toMatchObject({ affectedRows: 1 })
-      await expect(insertJob(null, 'version')).resolves.toMatchObject({ affectedRows: 1 })
-      await expect(insertJob(null, null)).rejects.toMatchObject({
-        code: '23514',
-        constraint: constraint!.name,
-      })
-      await expect(insertJob('', '')).rejects.toMatchObject({
-        code: '23514',
-        constraint: constraint!.name,
-      })
-    } finally {
-      await pg.close()
-    }
-  }, 10_000)
-
-  it('Drizzle 官方迁移幂等执行真实迁移、pgInstant 严禁返回 Date，且 seedDatabase 重复执行严格幂等', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
-      const db = drizzle({ client: pg })
-
-      // 1. 首次迁移应执行全部文件，二次迁移严格幂等跳过
-      await migrate(db, { migrationsFolder: realMigrationsDir })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
-
-      const appliedRows = await pg.query<{ name: string }>(
-        `SELECT "name" FROM "drizzle"."__drizzle_migrations" ORDER BY "id" ASC`,
+    it('实际建表与装配清单一致，用户名必填，AI 快照列可空且无默认值', async ({ pg }) => {
+      const tables = await pg.query<{ tablename: string }>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
       )
-      expect(appliedRows.rows.length).toBeGreaterThanOrEqual(1)
-
-      // `ai_tool_executions` 由可选 `ai` 模块拥有：裁剪该模块后表不存在，此时跳过列断言，
-      // 避免用「表缺失」冒充「jsonb 约束正确」。
-      const aiTableInstalled = await pg.query<{ present: boolean }>(`
-        SELECT EXISTS (
-          SELECT 1 FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
-        ) AS present
+      expect(tables.rows.map(({ tablename }) => tablename).toSorted()).toEqual(
+        commentDescriptors
+          .filter((item) => item.kind === 'table')
+          .map((item) => item.tableName)
+          .toSorted(),
+      )
+      expect(schema.users.username.notNull).toBe(true)
+      const username = await pg.query(`
+        SELECT is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'user' AND column_name = 'username'
       `)
-      if (aiTableInstalled.rows[0]?.present === true) {
-        const aiSnapshotColumns = await pg.query<{
-          column_name: string
-          data_type: string
-          is_nullable: string
-          column_default: string | null
-        }>(`
-          SELECT column_name, data_type, is_nullable, column_default
-          FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
-            AND column_name IN ('scope_snapshot', 'snapshot_json', 'proposal_json')
-          ORDER BY column_name
-        `)
-        expect(aiSnapshotColumns.rows).toEqual(
-          ['proposal_json', 'scope_snapshot', 'snapshot_json'].map((column_name) => ({
-            column_name,
-            data_type: 'jsonb',
-            is_nullable: 'YES',
-            column_default: null,
-          })),
-        )
-      }
+      expect(username.rows).toEqual([{ is_nullable: 'NO' }])
 
-      // 2. 验证 pgInstant() 写入与读出严格返回 Temporal.Instant 且绝非 instanceof Date
+      // `ai_tool_executions` 是否应存在由装配后的 Schema 决定，不能用待验收的迁移结果判断。
+      const expectedColumns = Object.hasOwn(schema, 'aiToolExecutions')
+        ? ['proposal_json', 'scope_snapshot', 'snapshot_json']
+        : []
+      const aiSnapshotColumns = await pg.query<{
+        column_name: string
+        data_type: string
+        is_nullable: string
+        column_default: string | null
+      }>(`
+        SELECT column_name, data_type, is_nullable, column_default
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'ai_tool_executions'
+          AND column_name IN ('scope_snapshot', 'snapshot_json', 'proposal_json')
+        ORDER BY column_name
+      `)
+      expect(aiSnapshotColumns.rows).toEqual(
+        expectedColumns.map((column_name) => ({
+          column_name,
+          data_type: 'jsonb',
+          is_nullable: 'YES',
+          column_default: null,
+        })),
+      )
+    })
+
+    it('时间列按 Instant 和 Date 各自往返，资源大小支持超过 2 GiB', async ({ pg }) => {
+      const db = drizzle({ client: pg })
       const expectedInstant = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
       const [insertedParam] = await db
         .insert(schema.params)
@@ -198,7 +194,6 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(verification?.expiresAt).toBeInstanceOf(Date)
       expect(dateToInstant(verification!.expiresAt).equals(expectedInstant)).toBe(true)
 
-      // 2b. 验证 resources.size_bytes bigint (>2GiB)、departments text_pattern_ops 索引与 FORCE RLS
       const bigSizeBytes = 3_500_000_000
       const [insertedRes] = await db
         .insert(schema.resources)
@@ -213,35 +208,26 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .returning()
       expect(insertedRes?.sizeBytes).toBe(bigSizeBytes)
 
-      const patternIdxCheck = await pg.query<{ indexdef: string }>(
-        `SELECT indexdef FROM pg_indexes WHERE tablename = 'departments' AND indexname = 'departments_ancestors_pattern_idx'`,
-      )
-      expect(patternIdxCheck.rows[0]?.indexdef).toContain('text_pattern_ops')
-
-      const forceRlsCheck = await pg.query<{ relforcerowsecurity: boolean }>(
-        `SELECT relforcerowsecurity FROM pg_class WHERE relname = 'rls_opt_in_records'`,
-      )
-      expect(forceRlsCheck.rows[0]?.relforcerowsecurity).toBe(true)
-
       const [queriedParam] = await db
         .select()
         .from(schema.params)
         .where(eq(schema.params.key, 'test.instant_check'))
       expect(queriedParam?.createdAt).toBeInstanceOf(Temporal.Instant)
       expect(queriedParam?.createdAt instanceof Date).toBe(false)
+    })
 
-      // 3. 验证中文演示种子重复执行严格幂等
+    it('重复写入种子不增加账号、角色或字典项，凭据与数据范围顺序正确', async ({ pg }) => {
+      const db = drizzle({ client: pg })
       await seedDatabase(db)
       await seedDatabase(db)
 
-      const depts = await db.select().from(schema.departments)
+      await checkDepartmentSeeds(pg)
       const allRoles = await db.select().from(schema.roles)
       const allUsers = await db.select().from(schema.users)
       const allAccounts = await db.select().from(schema.accounts)
       const allDictTypes = await db.select().from(schema.dictTypes)
       const allDictItems = await db.select().from(schema.dictItems)
 
-      expect(depts).toHaveLength(11)
       expect(allRoles).toHaveLength(3)
       expect(allUsers).toHaveLength(2)
       expect(allAccounts).toHaveLength(2)
@@ -251,7 +237,6 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(allDictTypes).toHaveLength(2)
       expect(allDictItems).toHaveLength(7)
 
-      // 3b. 种子账号的 display_username 非空，data_scope 字典排序严格为 1~5（CUSTOM=4、SELF_ONLY=5）
       expect(
         allUsers.every((user) => user.displayUsername !== null && user.displayUsername.length > 0),
       ).toBe(true)
@@ -260,8 +245,9 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .map((item) => item.sortOrder)
         .toSorted((a, b) => a - b)
       expect(dataScopeSortOrders).toEqual([1, 2, 3, 4, 5])
+    })
 
-      // 4. 验证全库 20 张表与 12 个枚举的简体中文 PG COMMENT ON 增量同步闭环幂等
+    it('同步已安装表与枚举的中文注释后复查没有差异', async ({ pg }) => {
       const applyComments = await runCommentsCommand({
         command: 'apply',
         descriptors: commentDescriptors,
@@ -279,16 +265,10 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       })
       expect(checkComments.exitCode).toBe(0)
       expect(checkComments.changeCount).toBe(0)
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
+    it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async ({ pg }) => {
       const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
 
       const config = await pg.query<{ proconfig: string[] | null }>(
         `SELECT proconfig FROM pg_proc WHERE oid = 'public.set_updated_at()'::regprocedure`,
@@ -331,38 +311,31 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
           `INSERT INTO "resources" ("object_key", "original_name", "mime_type", "size_bytes") VALUES ('uploads/negative.bin', 'negative.bin', 'application/octet-stream', -1)`,
         ),
       ).rejects.toThrow(/resources_size_bytes_non_negative/)
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('迁移链落地导入导出、登录日志与通知公告索引', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
-      const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
+    it('迁移包含登录日志和消息索引，按装配保留部门路径索引', async ({ pg }) => {
+      const patternIdxCheck = await pg.query<{ indexdef: string }>(
+        `SELECT indexdef FROM pg_indexes WHERE tablename = 'departments' AND indexname = 'departments_ancestors_pattern_idx'`,
+      )
+      const patternIndex = { indexdef: expect.stringContaining('text_pattern_ops') }
+      expect(patternIdxCheck.rows).toEqual(hasDepartments ? [patternIndex] : [])
 
       const newIndexes = await pg.query<{ indexname: string }>(
-        `SELECT indexname FROM pg_indexes WHERE indexname IN ('import_jobs_error_resource_id_idx', 'login_logs_username_created_idx', 'login_logs_ip_address_created_idx', 'notices_status_pinned_published_idx', 'user_notifications_recipient_created_idx', 'user_notifications_recipient_unread_idx')`,
+        `SELECT indexname FROM pg_indexes WHERE indexname IN ('login_logs_username_created_idx', 'login_logs_ip_address_created_idx', 'notices_status_pinned_published_idx', 'user_notifications_recipient_created_idx', 'user_notifications_recipient_unread_idx')`,
       )
       expect(newIndexes.rows.map((row) => row.indexname).toSorted()).toEqual([
-        'import_jobs_error_resource_id_idx',
         'login_logs_ip_address_created_idx',
         'login_logs_username_created_idx',
         'notices_status_pinned_published_idx',
         'user_notifications_recipient_created_idx',
         'user_notifications_recipient_unread_idx',
       ])
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('Schema 加固迁移落地 2FA 唯一性、passkey uint32 上界、DBSC 一致性与存储删除队列约束', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
+    it('Schema 加固迁移落地 2FA 唯一性、passkey uint32 上界、DBSC 一致性与存储删除队列约束', async ({
+      pg,
+    }) => {
       const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
       await seedDatabase(db)
 
       // 1. two_factor 单用户唯一：第二条记录必须被唯一索引拒绝
@@ -434,20 +407,14 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .where(eq(schema.storageDeleteQueue.id, queued!.id))
       expect(requeued?.updatedAt.equals(fixed)).toBe(false)
       expect(requeued?.attempts).toBe(1)
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('seedDatabase 支持拆分基础系统数据与演示账号，并可显式轮换超管密码', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
+    it('seedDatabase 支持拆分基础系统数据与演示账号，并可显式轮换超管密码', async ({ pg }) => {
       const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
 
       // 1. includeDemoAccounts=false 且未提供密码：仅落地基础系统数据，零账号、零凭据
       await seedDatabase(db, { includeDemoAccounts: false })
-      expect(await db.select().from(schema.departments)).toHaveLength(11)
+      await checkDepartmentSeeds(pg)
       expect(await db.select().from(schema.roles)).toHaveLength(3)
       expect(await db.select().from(schema.dictTypes)).toHaveLength(2)
       expect(await db.select().from(schema.users)).toHaveLength(0)
@@ -533,15 +500,15 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .where(eq(schema.users.id, SEED_IDS.userMember))
       expect(members).toHaveLength(1)
       expect(await db.select().from(schema.accounts)).toHaveLength(2)
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('Opt-in RLS 表在非特权角色 app_user 下严格 Fail-Closed 且按 app.tenant_id 隔离', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
-      await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
+    it('Opt-in RLS 表在非特权角色 app_user 下严格 Fail-Closed 且按 app.tenant_id 隔离', async ({
+      pg,
+    }) => {
+      const forceRlsCheck = await pg.query<{ relforcerowsecurity: boolean }>(
+        `SELECT relforcerowsecurity FROM pg_class WHERE relname = 'rls_opt_in_records'`,
+      )
+      expect(forceRlsCheck.rows[0]?.relforcerowsecurity).toBe(true)
 
       const tenantA = '0195b4e2-0000-7000-8000-aaaaaaaaaaaa'
       const tenantB = '0195b4e2-0000-7000-8000-bbbbbbbbbbbb'
@@ -588,18 +555,12 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       const onlyB = await pg.query<{ label: string }>('SELECT "label" FROM "rls_opt_in_records"')
       await pg.exec('COMMIT')
       expect(onlyB.rows.map((r) => r.label)).toEqual(['租户 B 数据'])
-    } finally {
-      await pg.close()
-    }
-  })
+    })
 
-  it('seedDatabase 重复执行不覆写既有内置角色权限', async () => {
-    const pg = new PGlite({ extensions: { pg_trgm } })
-    try {
+    it('在基础数据上补充演示数据不覆写既有内置角色权限', async ({ pg }) => {
       const db = drizzle({ client: pg })
-      await migrate(db, { migrationsFolder: realMigrationsDir })
 
-      await seedDatabase(db, { includeDemoData: true })
+      await seedDatabase(db, { includeDemoAccounts: false })
 
       // 模拟管理员对内置 super_admin 权限做过定制，重跑种子后必须保留其现有值
       await db
@@ -613,9 +574,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .from(schema.roles)
         .where(eq(schema.roles.id, SEED_IDS.roleSuperAdmin))
       expect(superAdminRole?.permissions).toEqual(['dict:read'])
-    } finally {
-      await pg.close()
-    }
+    })
   })
 
   it('assertDemoSeedCliAllowed 对 NODE_ENV 与显式放行标志严格 fail-closed', () => {

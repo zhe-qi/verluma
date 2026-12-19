@@ -1,58 +1,61 @@
 ---
 title: 接入 Webhook
-description: HMAC 验签、先落库再异步消费、SKIP LOCKED 兜底巡检与运维工作台重放，四步接完第三方回调。
+description: 接收第三方回调，确认事件是否已处理，并在 Worker 中断后安全重试。
 icon: Webhook
 ---
 
-Webhook 是第三方把「事情发生了」推给你的唯一入口。它有三个天然属性：突发（对方批量重推）、无序（同一事件可能早于上一条到达）、会重复（超时重试是标配）。因此这条链路的第一原则是**先把事实存下来，再谈怎么处理**。
+对方收到 `204`，业务数据却还没变，先查事件状态。内置 HMAC 渠道在事件入库后就会应答，实际的业务操作由 Worker 异步执行。只有处理器成功返回后，事件才会变成 `processed`。
+
+第一次接入时，先按[四步接入](#四步接入)实现处理器，再配置验签渠道。`pnpm run setup --workflows` 只配置 Hatchet。需要在管理台查询和重放事件时，再安装可选的 `ops` 模块。
 
 ## 为什么先验签落库，再异步消费
 
-`POST /webhooks/<provider>` 的处理顺序固定为四步（`apps/api/src/infra/webhook.layer.ts` 的 `handleIncoming`）：
+`POST /webhooks/<provider>` 的处理逻辑在 `apps/api/src/infra/webhook.layer.ts` 的 `handleIncoming` 中。
 
 <Steps>
 <Step>
-**验签并解析原始字节体**
+**核对签名并解析原始请求体**
 
-适配器读取 `x-webhook-timestamp` 与 `x-webhook-signature`，对「时间戳 + 换行 + 原始请求体」做 HMAC-SHA256 常量时间比对。验签失败直接 `401`，**绝不写入事件表**，避免未授权流量把防重表打满。
+适配器读取 `x-webhook-timestamp` 与 `x-webhook-signature`，对「时间戳 + 换行 + 原始请求体」做 HMAC-SHA256 常量时间比对。验签失败返回 `401`，不写入事件表。
 </Step>
 <Step>
-**幂等落库**
+**记录事件并去重**
 
 在同一事务写入去重键、`webhook_events` 和 `outbox_events`。重复的 `(provider, merchant_account, event_id)` 命中已有去重键，直接返回渠道应答。
 </Step>
 <Step>
-**尽力即时派发**
+**提交后投递任务**
 
-提交后立即尝试投递。即使 API 在提交后退出，Worker 的 `system.outbox.dispatch` 也会每分钟扫描到期意图，直到 Hatchet 确认接单。
+API 在事务提交后立即尝试投递。如果这时 API 退出，Worker 的 `system.outbox.dispatch` 会每分钟扫描发件箱，继续投递已经到期的任务。
 </Step>
 <Step>
-**返回渠道合规应答**
+**按渠道约定返回响应**
 
-内置 HMAC 适配器返回 `204` 空体。其他渠道的应答格式由 `acceptedReply()` 决定（有些支付渠道要求返回特定 JSON），别在这里自作主张改 `200`。
+内置 HMAC 适配器返回 `204` 空体。其他渠道可能要求特定的 JSON 或状态码，按对方的约定实现 `acceptedReply()`。
 </Step>
 </Steps>
 
-这样做的收益很直接：
+同一个事件重复送达时，渠道仍能收到成功响应，业务处理器只需要围绕这条入库记录处理重试。
 
-- **抗突发**：HTTP 端负责验签和收单，Worker 异步运行业务处理器。
-- **防丢事件**：业务处理失败、Worker 挂掉、进程重启都不影响事实留存。应答发出去之后，事件状态完全由自己的巡检逻辑收口。
-- **可重放**：出了 Bug 不用求对方重推，直接在运维工作台点重放。
+| 事件状态 | 下一步看哪里 |
+| --- | --- |
+| `received` | 事件已保存。若迟迟未执行，检查发件箱投递和 Worker 是否在线 |
+| `processing` | Worker 已开始执行，检查本次任务日志和执行时间 |
+| `processed` | 处理器已成功返回。若业务数据没有变化，检查是否误把异常当作成功 |
+| `failed` | 查看 `lastError` 和重试次数。修复原因后，按需在[运维工作台](#管理台运维工作台)重放 |
 
-<Callout type="info" title="事件状态机只有四态">
-`received` → `processing` → `processed` / `failed`。抢占执行权用的是条件原子 SQL（`UPDATE ... WHERE id = $1 AND status IN ('received','failed') RETURNING *`），0 行说明别人已经拿走了，直接返回 `skipped`，天然防并发重复消费。
-</Callout>
+Worker 用条件更新领取事件（`UPDATE ... WHERE id = $1 AND status IN ('received','failed') RETURNING *`）。更新 0 行表示这次无法领取，任务返回 `skipped`。
 
-### `SKIP LOCKED` 兜底巡检
+### Worker 中断后如何恢复
 
-`webhook.reconcile` 任务每分钟跑一次（`onCrons: ['* * * * *']`），做两件事：
+`webhook.reconcile` 每分钟运行一次（`onCrons: ['* * * * *']`）。
 
-- 为长期未被消费的 `received` 及可重试的 `failed` 事件重新登记意图，已有待投递意图的事件沿用 outbox 的退避时间。
-- 回收超时的 `processing`：Worker 拿到任务后进程被 kill，记录会卡在 `processing`。巡检按独立的执行超时阈值把它重新标回 `failed` 并允许再投。
+- 对已滞留的 `received` 和允许重试的 `failed` 事件，重新登记投递任务。发件箱已有待投递任务时，沿用原来的重试时间。
+- 如果 Worker 退出后事件停在 `processing`，巡检会按独立的执行超时阈值把它标回 `failed`，再根据重试条件判断是否重新投递。
 
 `FOR UPDATE SKIP LOCKED` 让多个 Worker 分别领取可用行。引擎接单后、数据库确认前若发生崩溃，同一 `outboxEventId` 会再次投递，业务处理器须使用下文的事件幂等键。
 
-未装配业务处理器时，定时巡检会直接跳过、返回 `requeued: 0`；这是刻意的——不给没接业务的部署刷一堆无意义的任务。
+未接入业务处理器时，定时巡检会跳过并返回 `requeued: 0`。
 
 ## 四步接入
 
@@ -60,7 +63,7 @@ Webhook 是第三方把「事情发生了」推给你的唯一入口。它有三
 <Step>
 **实现幂等的 `WebhookEventProcessor`**
 
-签名很短，语义很重：
+先决定一条回调要完成什么业务操作。下面是 Worker 调用的处理器类型。
 
 ```ts
 export type WebhookEventProcessor = (
@@ -68,24 +71,27 @@ export type WebhookEventProcessor = (
 ) => Effect.Effect<void, AppError | Error>
 ```
 
-`StoredWebhookEvent` 携带 `id`、`provider`、`merchantAccount`、`eventId`、`payload`、`attempts`。实现时有四条硬要求：
+`StoredWebhookEvent` 携带 `id`、`provider`、`merchantAccount`、`eventId`、`payload`、`attempts`。处理时注意以下几点。
 
 - **用入库事件的 `id` 或 `(provider, merchantAccount, eventId)` 做业务幂等**。不同渠道或商户可能使用相同的 `eventId`，而 Hatchet 重试可能再次处理同一条入库事件。
-- **业务写与审计同事务**，用 `db.withTransaction` 包住；外部通知（站内信、SSE、下游 HTTP）一律走 `db.onAfterCommit`。
-- **预期业务错误用 `Data.TaggedError`**（基于 `ERROR_CATALOG`），瞬时故障返回可重试错误即可，`classifyTaskFailure` 会按 `retryable` 决定重试还是判死。
-- **不要 `try/catch` 吞错**。吞掉就等于把事件标记成 `processed` 却什么也没做，这是最难查的一类线上事故。
+- 用 `db.withTransaction` 同时提交业务数据与审计记录。站内信、SSE、下游 HTTP 等通知通过 `db.onAfterCommit` 在提交后发送。
+- 预期业务错误用基于 `ERROR_CATALOG` 的 `Data.TaggedError`。临时故障返回可重试错误，`classifyTaskFailure` 会根据 `retryable` 判断是否重试。
+- 处理失败时把错误返回给 Worker。若捕获异常后仍返回成功，事件会被标记成 `processed`，后续不会自动重试。
 </Step>
 <Step>
 **在 API 与 Worker 入口装配同一个处理器**
 
-两个进程必须传**同一个处理器引用**，不能各写一份：
+API 和独立 Worker 都应装配同一份业务处理器实现。保留原入口的其他 Layer 选项，以下只示意新增参数。
 
 ```ts
-// apps/api/src/composition/server.ts 与 apps/api/src/worker.ts
-const runtime = yield* acquireCoreAppRuntime(env, { health, webhookProcessor })
+// apps/api/src/composition/server.ts
+const runtime = yield* acquireCoreAppRuntime(env, { ...layerOptions, health, webhookProcessor })
+
+// 独立入口 apps/api/src/worker.ts 的默认运行时分支
+const workerRuntime = yield* acquireCoreAppRuntime(env, { health, webhookProcessor })
 ```
 
-API 进程负责收单与即时派发，Worker 进程负责真正执行。只在一侧装配会出现「收得到、没人处理」或「能处理、收不到」的半死状态。启动期 `buildWebhookLayer` 会检查：配置了密钥却没装配处理器，直接抛错拒绝启动。
+API 接收请求并投递任务，Worker 执行处理器。两边需要相同的处理器配置。已配置验签密钥却未接入处理器时，`buildWebhookLayer` 会在启动时报告配置错误。
 </Step>
 <Step>
 **配置环境变量**
@@ -95,12 +101,10 @@ WEBHOOK_PROVIDER_NAME=generic        # 必须与 /webhooks/<provider> 路径段�
 WEBHOOK_HMAC_SECRET=<至少 32 位随机串>
 ```
 
-- `WEBHOOK_PROVIDER_NAME` 默认 `generic`。
-- `WEBHOOK_HMAC_SECRET` 不配置（空串）时**不注册任何适配器**，回调入口直接不可用——这是刻意的 fail-safe，避免默认暴露弱验签入口。
-- 配置后长度不得少于 32 位，不得全空白，**禁止复用 `BETTER_AUTH_SECRET`**；启动校验会拦。
+`WEBHOOK_PROVIDER_NAME` 默认是 `generic`。`WEBHOOK_HMAC_SECRET` 为空时不注册渠道，请求未注册的渠道会返回 `404`。配置密钥后，启动时会检查长度至少为 32 个字符，且不能全为空白或与 `BETTER_AUTH_SECRET` 相同。
 </Step>
 <Step>
-**对方按约定发送请求**
+**在本地发送一条测试回调**
 
 ```
 POST /webhooks/generic
@@ -113,10 +117,10 @@ Content-Type: application/json
 
 - `x-webhook-timestamp` 是**秒级** Unix 时间戳，允许偏差 ±300s（`DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS`），超出即 `401`，这就是防重放窗口。
 - `x-webhook-signature` = `HMAC-SHA256(secret, "<timestamp>\n<rawBody>")` 的十六进制串，常量时间比对。
-- 报文必须是 JSON，且包含事件 ID；默认依次读 `id`、`event_id`、`notify_id`。
+- 报文必须是 JSON，且包含事件 ID。默认依次读 `id`、`event_id`、`notify_id`。
 - 商户账号默认依次读 `merchant_account`、`mchid`、`seller_id`、`app_id`，都没有则用 `default`。
 
-自己造签名时最容易踩的坑：**签的是原始字节体，不是重新序列化后的 JSON**。中间任何反序列化再序列化都会改变空白与键序，签名必然对不上。
+上面的时间戳和签名只展示格式。测试时让当前终端和 API 使用相同的测试密钥。下面的命令只生成一次 `BODY`，签名和发送都用这份原始字节。重新序列化 JSON 可能改变空白或键的顺序，导致验签失败。
 
 ```bash
 BODY='{"id":"evt-001","amount":1234}'
@@ -129,12 +133,14 @@ curl -X POST http://127.0.0.1:3000/webhooks/generic \
   --data-raw "$BODY" -i
 ```
 
+预期返回 `204`。再发送一次相同的事件，检查只生成一条 `evt-001` 记录，业务结果也只生效一次。要测试一条新事件，换一个 `id` 并重新计算签名。
+
 </Step>
 </Steps>
 
 ### 自定义 `WebhookProviderAdapter`
 
-内置适配器只是「渠道无关的 HMAC 示例」，**真实支付渠道多为 RSA / 平台证书验签，切勿直接套用**。接入自有协议时实现 `WebhookProviderAdapter`（`apps/api/src/infra/webhook-adapters.ts`）：
+内置示例使用 HMAC。渠道要求 RSA、平台证书或其他验签方式时，按渠道协议实现 `apps/api/src/infra/webhook-adapters.ts` 中的 `WebhookProviderAdapter`。
 
 ```ts
 export interface WebhookProviderAdapter {
@@ -150,17 +156,19 @@ export interface WebhookProviderAdapter {
 }
 ```
 
-契约只有两条：验签失败必须返回 `{ ok: false, reply }` 且不落库；验签通过返回 `{ ok: true, event }`，后续幂等落库与回包由框架接管。扩展点在 `apps/api/src/composition/layers.ts` 的 `buildWebhookLayer`，把 `adapters` 换成自己的实现即可，多个渠道可以并存。
+验签失败返回 `{ ok: false, reply }`，不写入数据库。通过后返回 `{ ok: true, event }`，由框架去重、保存和应答。在 `apps/api/src/composition/layers.ts` 的 `buildWebhookLayer` 中注册自己的 `adapters`，可以同时接入多个渠道。
 
 ## 管理台运维工作台
 
-回调事件在管理台「Webhook 回调」页（`/system/webhooks`）可以按事件 ID、渠道、状态查询，看到重试次数、`receivedAt` / `processedAt` 与 `lastError`。所需权限点是 `ops:read`。
+安装 `ops` 后，有 `ops:read` 权限的账号可在「Webhook 回调」页（`/system/webhooks`）按事件 ID、渠道或状态查询事件，查看重试次数、`receivedAt`、`processedAt` 和 `lastError`。
 
-| 操作     | 契约路径                          | 权限点                  | 说明                                                |
-| :------- | :-------------------------------- | :---------------------- | :-------------------------------------------------- |
-| 手动重放 | `POST /ops/webhooks/{id}/replay`  | `ops:webhook_replay`    | 走与巡检相同的抢占逻辑，重新派发 `webhook.process-event` |
-| 手动巡检 | `POST /ops/webhooks/reconcile`    | `ops:webhook_reconcile` | 立即捞一次滞留事件，不用等下一分钟                  |
+手动重放和巡检都需要 **`ops:write`**。下表列的是管理端契约路径，管理台通过 RPC 调用。排查操作记录时按最后一列的审计动作查找。
 
-重放不是「重置状态再执行」：它先用条件原子 SQL 抢占（写入派发租约），抢不到就返回 `409` 说明当前状态不允许重放。已 `processed` 的事件、正处于 `processing` 且租约未过期的事件都不会被重放，这是防手抖的关键。
+| 操作 | 契约路径 | 审计动作 |
+| --- | --- | --- |
+| 重放单个失败或滞留的事件 | `POST /ops/webhooks/{id}/replay` | `ops:webhook_replay` |
+| 立即巡检一批滞留事件 | `POST /ops/webhooks/reconcile` | `ops:webhook_reconcile` |
 
-未装配处理器时，手动重放返回 `422` 并提示先配置业务处理器；此时页面仍可用于核对事件是否收到、验签是否通过。**验签失败连一行都不会落库**，所以页面查不到记录通常意味着对方的签名或时间戳不对，而不是存储出了问题。
+重放时先用条件更新取得派发租约，再派发 `webhook.process-event`。收到 `409` 时，先看事件是否已处理、仍在执行或已有任务等待投递。已成功处理的事件不能重放。
+
+手动操作返回 `422` 时，检查是否已经接入处理器。如果按事件 ID 根本查不到记录，先查入口日志、时间戳和签名。验签失败的请求不会生成事件记录。

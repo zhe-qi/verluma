@@ -21,7 +21,6 @@ import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
-import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
 import {
@@ -45,7 +44,7 @@ import {
 import { setUserDepartment } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
-import { createQuotaScriptStub } from '#testing/ai-quota-scripts'
+import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
@@ -210,16 +209,6 @@ function snapshot(overrides: Partial<AiExecutionSnapshot> = {}): AiExecutionSnap
     ...overrides,
   }
 }
-
-const createQuotaStubRedisLayer = () =>
-  Layer.effect(
-    RedisService,
-    Effect.gen(function* () {
-      const base = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-      const { client } = createQuotaScriptStub()
-      return { ...base, rawClient: client as never } satisfies RedisServiceShape
-    }),
-  )
 
 const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayerStub()))
 const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>

@@ -1,7 +1,7 @@
 import { orpcClient } from '@/lib/orpc'
 import { getStoredValue, setStoredValue } from '@/lib/storage'
 import { useAuthStore } from '@/stores/auth-store'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { AdminAiPathnameSchema } from './navigation'
 
@@ -20,6 +20,7 @@ export function useComposerPrediction({
 }) {
   const owner = useAuthStore((state) => state.auth.user)
   const [enabled, setEnabled] = useState(() => getStoredValue(preference) !== 'false')
+  const requestedMessageId = useRef<string | undefined>(undefined)
   const [turn, setTurn] = useState<{
     id: string
     messageId: string
@@ -41,9 +42,11 @@ export function useComposerPrediction({
   }
   const ready = turn !== null && turn.messageId === visibleMessageId
   useEffect(() => {
-    if (!turn || !ready || turn.text) {
+    if (!turn || !ready || turn.text || requestedMessageId.current === turn.messageId) {
       return
     }
+    // 重新核对历史会暂时隐藏消息。已取消的预测也占用本轮机会，避免恢复可见后重发。
+    requestedMessageId.current = turn.messageId
     const controller = new AbortController()
     const timeout = AbortSignal.timeout(2_000)
     const signal = AbortSignal.any([controller.signal, timeout])

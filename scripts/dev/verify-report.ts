@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, relative } from 'node:path'
 import process from 'node:process'
 
+import { testEnvPrefixes } from './test-env.ts'
+
 type CacheSummary = { hits: number; total: number } | null
 
 interface Suite {
@@ -23,25 +25,30 @@ export function readUnitSummary(file: string) {
   const skippedFiles = paths((suite) =>
     suite.assertionResults.some((test) => test.status === 'pending' || test.status === 'skipped'),
   )
+  const todoFiles = paths((suite) => suite.assertionResults.some((test) => test.status === 'todo'))
   // 仅提示测试文件实际引用的变量名，无法从进程环境判断 Vitest 加载后的跳过原因。
   const environmentHints = skippedFiles.flatMap((file) => {
     if (isAbsolute(file) || file.startsWith('../') || !existsSync(file)) {
       return []
     }
-    const references = readFileSync(file, 'utf8').match(/\bVERLUMA_(?:AUTH_|AI_)?TEST_[A-Z_]+\b/g)
-    return references ? [{ file, variables: [...new Set(references)].sort() }] : []
+    const references = readFileSync(file, 'utf8')
+      .match(/\b[A-Z][A-Z_0-9]+\b/g)
+      ?.filter((name) => testEnvPrefixes.some((prefix) => name.startsWith(prefix)))
+    return references?.length ? [{ file, variables: [...new Set(references)].sort() }] : []
   })
   return {
     files: suites.length,
     passed: data.numPassedTests as number,
     failed: data.numFailedTests as number,
     skipped: data.numPendingTests as number,
+    todo: (data.numTodoTests ?? 0) as number,
     failedFiles: paths(
       (suite) =>
         suite.status === 'failed' ||
         suite.assertionResults.some((test) => test.status === 'failed'),
     ),
     skippedFiles,
+    todoFiles,
     environmentHints,
   }
 }

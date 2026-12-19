@@ -128,17 +128,16 @@ describe('toScopeSql 与 canAccessRow 语义对齐', () => {
     const dialect = new PgDialect()
     const deptQuery = dialect.sqlToQuery(deptSql!)
     const deptSetQuery = dialect.sqlToQuery(deptSetSql!)
-    if (!hasDepartmentScope) {
-      for (const query of [deptQuery, deptSetQuery]) {
-        expect(query.sql).not.toContain('department_id')
-        expect(query.params).toEqual([MEMBER_ID])
-      }
-      return
+    for (const query of [deptQuery, deptSetQuery]) {
+      expect(query.sql.includes('department_id')).toBe(hasDepartmentScope)
+      expect(query.sql.includes(' or ')).toBe(hasDepartmentScope)
     }
-    expect(deptQuery.sql).toContain(' or ')
-    expect(deptQuery.params).toEqual([ENGINEERING_DEPT_ID, MEMBER_ID])
-    expect(deptSetQuery.sql).toContain(' or ')
-    expect(deptSetQuery.params).toEqual([ENGINEERING_DEPT_ID, CHILD_DEPT_ID, MEMBER_ID])
+    expect(deptQuery.params).toEqual(
+      hasDepartmentScope ? [ENGINEERING_DEPT_ID, MEMBER_ID] : [MEMBER_ID],
+    )
+    expect(deptSetQuery.params).toEqual(
+      hasDepartmentScope ? [ENGINEERING_DEPT_ID, CHILD_DEPT_ID, MEMBER_ID] : [MEMBER_ID],
+    )
   })
 })
 

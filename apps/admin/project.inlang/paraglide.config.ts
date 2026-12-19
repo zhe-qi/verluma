@@ -1,15 +1,12 @@
 import { resolve } from 'node:path'
 
-import {
-  compile,
-  defineConfig,
-  type ParaglideConfig,
-  paraglideVitePlugin,
-} from '@inlang/paraglide-js'
+import { defineConfig, type ParaglideConfig, paraglideVitePlugin } from '@inlang/paraglide-js'
 
 const config = {
   outdir: resolve(import.meta.dirname, '../src/paraglide'),
   strategy: ['localStorage', 'baseLocale'],
+  // 与 Vite 插件的默认表达式一致，避免 CLI 在开发期间改写 runtime.js。
+  isServer: "import.meta.env?.SSR ?? typeof window === 'undefined'",
   outputStructure: 'locale-modules',
   emitTsDeclarations: true,
   emitGitIgnore: false,
@@ -29,8 +26,4 @@ export function adminParaglidePlugin(productionOutdir?: string) {
       emitTsDeclarations: false,
     }),
   })
-}
-
-export async function compileAdminMessages() {
-  await compile({ ...config, project: import.meta.dirname, cleanOutdir: false })
 }

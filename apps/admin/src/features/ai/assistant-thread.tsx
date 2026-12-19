@@ -44,6 +44,7 @@ import {
   type ApprovalControls,
 } from './chat-messages'
 import {
+  AiChatConnectionError,
   AiChatError,
   createAiChatTransport,
   resolveAiModel,
@@ -269,14 +270,18 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       )
     },
     onError: (error) => {
-      if (!canStartThread(threadKey) || !(error instanceof AiChatError)) {
+      const responseError = error instanceof AiChatError ? error : undefined
+      if (
+        !canStartThread(threadKey) ||
+        (!responseError && !(error instanceof AiChatConnectionError))
+      ) {
         return
       }
       const request = lastRequest.current
       if (request) {
         chat.setMessages((messages) => messages.filter(({ id }) => id !== request.id))
       }
-      if (error.status === 409 && error.code === 'CONFLICT') {
+      if (responseError?.status === 409 && responseError.code === 'CONFLICT') {
         if (error.message === '此模型需要新建对话') {
           setConflict(true)
           return
@@ -290,10 +295,10 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       if (request) {
         setDraft((value) => value || request.text)
       }
-      if (error.status === 403) {
+      if (responseError?.status === 403) {
         void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
       }
-      if (error.status === 400) {
+      if (responseError?.status === 400) {
         void queryClient.invalidateQueries({ queryKey: orpc.ai.listModels.key() })
       }
     },
