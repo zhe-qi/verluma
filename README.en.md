@@ -35,7 +35,7 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env` if missing, starts PostgreSQL 18, Valkey, S3-compatible storage, and Hatchet Lite, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
+Setup creates `.env` if missing, starts PostgreSQL 18, S3-compatible storage, Hatchet Lite, and Valkey, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
 
 If startup fails, run `pnpm run doctor` to pinpoint configuration or connection problems. For a database health check, run `pnpm run doctor --db --json`. It uses the application role from `DATABASE_URL` to run nine [Splinter](docs/third-party-notices.md#supabase-splinter) checks in a read-only transaction. These cover primary keys, indexes, row-level security policies, function search paths, upgrade compatibility, and autovacuum.
 
