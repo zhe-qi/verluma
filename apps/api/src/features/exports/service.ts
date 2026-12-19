@@ -18,6 +18,7 @@ import type { ProposalExports } from '#shared/controlled-export'
 import { buildUtf8BomCsv } from '#shared/csv'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike } from '#shared/errors'
+import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
@@ -377,17 +378,16 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
  */
 export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(
   (exportJobId: string, hasRetryRemaining = false) =>
-    Effect.uninterruptibleMask((restore) =>
-      runExportJobWithCleanup(exportJobId, hasRetryRemaining, restore),
+    withJobClaim(claimExportJobAtomicRepo(exportJobId), (claimed, run) =>
+      runExportJobWithCleanup(claimed, run, hasRetryRemaining),
     ),
 )
 
 const runExportJobWithCleanup = Effect.fnUntraced(function* (
-  exportJobId: string,
+  claimed: Effect.Success<ReturnType<typeof claimExportJobAtomicRepo>>,
+  run: RunAttempt,
   hasRetryRemaining: boolean,
-  restoreRun: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
 ) {
-  const claimed = yield* claimExportJobAtomicRepo(exportJobId)
   if (!claimed) {
     return { outcome: 'skipped' as const, rowCount: 0, resourceId: null }
   }
@@ -399,7 +399,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
   const maybeInbox = yield* Effect.serviceOption(InboxService)
   const maybeAudit = yield* Effect.serviceOption(AuditService)
 
-  const runResult = yield* Effect.exit(
+  const runResult = yield* run(
     Effect.gen(function* () {
       const approvalVersion = claimed.filters?.[FULL_USER_EXPORT_VERSION_FIELD]
       const authorizeAndLoadDataset = Effect.gen(function* () {
@@ -618,7 +618,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
         rowCount: rows.length,
         resourceId,
       }
-    }).pipe(restoreRun),
+    }),
   )
 
   if (Exit.isSuccess(runResult)) {
@@ -653,27 +653,33 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     return yield* Effect.failCause(runResult.cause)
   }
   if (Option.isSome(maybeInbox)) {
-    yield* maybeInbox.value
-      .deliver({
-        recipientId: claimed.ownerId,
-        category: 'export',
-        title: '异步导出失败',
-        content: `导出任务（${claimed.jobType}）执行失败：${safeErrorMessage}`,
-        actionUrl: '/system/exports',
-        meta: {
-          jobId: claimed.id,
-          jobType: claimed.jobType,
-          status: 'failed',
-        },
-      })
-      .pipe(Effect.ignore)
+    yield* (
+      maybeInbox.value
+        .deliver({
+          recipientId: claimed.ownerId,
+          category: 'export',
+          title: '异步导出失败',
+          content: `导出任务（${claimed.jobType}）执行失败：${safeErrorMessage}`,
+          actionUrl: '/system/exports',
+          meta: {
+            jobId: claimed.id,
+            jobType: claimed.jobType,
+            status: 'failed',
+          },
+        })
+        // 忽略原因：站内信投递失败不能覆盖导出错误。
+        .pipe(Effect.ignore)
+    )
   }
-  yield* sseHub
-    .publish(claimed.ownerId, {
-      event: 'export.failed',
-      data: { jobId: claimed.id, jobType: claimed.jobType },
-    })
-    .pipe(Effect.ignore)
+  yield* (
+    sseHub
+      .publish(claimed.ownerId, {
+        event: 'export.failed',
+        data: { jobId: claimed.id, jobType: claimed.jobType },
+      })
+      // 忽略原因：推送失败不能覆盖导出错误。
+      .pipe(Effect.ignore)
+  )
 
   return yield* Effect.failCause(runResult.cause)
 })

@@ -39,6 +39,15 @@ export const CurrentTx = Context.Reference<ActiveTxState | undefined>('@verluma/
   defaultValue: () => undefined,
 })
 
+/** 在执行时检查，构造后交给 onAfterCommit 的延迟操作仍可正常运行。 */
+export const assertOutsideTransaction = Effect.fnUntraced(function* (operation: string) {
+  if (yield* CurrentTx) {
+    return yield* Effect.die(
+      new Error(`数据库事务内禁止执行 ${operation}，请移至事务外或通过 onAfterCommit 调用`),
+    )
+  }
+})
+
 export class CrossFiberTransactionDefect extends Error {
   readonly ownerFiberId: number
   readonly callerFiberId: number
@@ -318,6 +327,7 @@ function buildDbService(
           existingTx.afterCommitHooks.length = hookStartIndex
           yield* control(`ROLLBACK TO SAVEPOINT ${spName}`).pipe(
             Effect.andThen(control(`RELEASE SAVEPOINT ${spName}`)),
+            // 忽略原因：保存点清理失败时保留触发回滚的原始错误。
             Effect.ignore,
           )
         })

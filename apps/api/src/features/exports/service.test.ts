@@ -42,6 +42,7 @@ import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
 import { moduleManifest } from './module.ts'
 import {
   claimExportJobAtomicRepo,
+  completeExportJobWithResourceRepo,
   getFullUserExportSnapshotRepo,
   loadExportDatasetRepo,
   finishFailedExportAttemptRepo,
@@ -241,9 +242,13 @@ describe('exports 服务失败路径回归', () => {
           )
 
           const execute = yield* Effect.exit(executeExportCsvJob(pending.id))
-          assert.deepInclude(squashFailure(execute), { code: 'FORBIDDEN' })
+          assert.deepInclude(squashFailure(execute), { code: 'FORBIDDEN', status: 403 })
+          const [rejected] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, pending.id)),
+          )
+          assert.include(rejected, { status: 'failed', resourceId: null })
           const sign = yield* Effect.exit(presignExportDownload(completed.id))
-          assert.deepInclude(squashFailure(sign), { code: 'DATA_SCOPE_DENIED' })
+          assert.deepInclude(squashFailure(sign), { code: 'DATA_SCOPE_DENIED', status: 403 })
         }),
       )
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
@@ -328,6 +333,32 @@ describe('exports 服务失败路径回归', () => {
               status: 'failed',
               errorMessage: '旧 Worker 结束',
             }),
+          )
+          const objectKey = 'exports/stale-attempt.csv'
+          const stale = yield* Effect.flip(
+            db.withTransaction(
+              completeExportJobWithResourceRepo({
+                jobId: job.id,
+                claimedAt: first!.updatedAt,
+                filters: {},
+                ownerId: adminActor.id,
+                departmentId: null,
+                objectKey,
+                filename: 'stale.csv',
+                mimeType: 'text/csv',
+                sizeBytes: 1,
+                checksumSha256: 'a'.repeat(64),
+                etag: null,
+                versionId: null,
+                rowCount: 1,
+              }),
+            ),
+          )
+          assert.include(stale, { code: 'STATE_TRANSITION_CONFLICT', status: 409 })
+          assert.isEmpty(
+            yield* db.use((d) =>
+              d.select().from(resources).where(eq(resources.objectKey, objectKey)),
+            ),
           )
           const [current] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),

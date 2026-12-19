@@ -56,6 +56,20 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
         assert.isAbove(first.pagination.total, 1)
         assert.notMatch(query.mock.calls[0]![0], /count\(\*\)\s*over/i)
         checkQueryLimit('全量用户首页', 2)
+        const self = yield* listUsers({ ...defaults, pageSize: 20 }).pipe(
+          Effect.provideService(CurrentActor, {
+            ...actor,
+            id: SEED_IDS.userMember,
+            isSuperAdmin: false,
+            dataScope: 'SELF_ONLY',
+          }),
+        )
+        assert.deepEqual(
+          self.items.map((item) => item.id),
+          [SEED_IDS.userMember],
+        )
+        assert.strictEqual(self.pagination.total, 1)
+        checkQueryLimit('本人范围的用户列表与计数', 2)
         const empty = yield* listUsers({ ...defaults, page: first.pagination.total + 1 })
         assert.isEmpty(empty.items)
         assert.strictEqual(empty.pagination.total, first.pagination.total)

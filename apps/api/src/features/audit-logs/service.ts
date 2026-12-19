@@ -227,9 +227,12 @@ export const cleanupExpiredLogs = Effect.fn('auditLogs.cleanupRetention')(functi
   if (audit.deleted + login.deleted > 0) {
     const maybeAudit = yield* Effect.serviceOption(AuditService)
     if (Option.isSome(maybeAudit)) {
-      yield* maybeAudit.value
-        .record('audit_log', { action: 'audit:cleanup', afterSnapshot: summary })
-        .pipe(Effect.ignore)
+      yield* (
+        maybeAudit.value
+          .record('audit_log', { action: 'audit:cleanup', afterSnapshot: summary })
+          // 忽略原因：清理已完成，摘要写入失败不能触发重复清理。
+          .pipe(Effect.ignore)
+      )
     }
   }
 

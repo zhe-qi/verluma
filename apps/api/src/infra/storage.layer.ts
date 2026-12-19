@@ -18,6 +18,7 @@ import { Clock, Context, Effect, Layer } from 'effect'
 import { appError, type AppError } from '#shared/errors'
 import { type ResourceDownloadDisposition } from '@verluma/contract/enums'
 
+import { assertOutsideTransaction } from './db.layer.ts'
 import { type AppEnv } from './env.ts'
 
 type StorageKeyPrefix =
@@ -403,6 +404,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
 
             putObject: (req) =>
               Effect.gen(function* () {
+                yield* assertOutsideTransaction('S3.putObject')
                 const objectKey =
                   req.objectKey ?? (yield* createStorageObjectKey(req.prefix ?? 'objects'))
                 yield* assertSafeObjectKey(objectKey)
@@ -434,6 +436,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
 
             headObject: (objectKey) =>
               Effect.gen(function* () {
+                yield* assertOutsideTransaction('S3.headObject')
                 yield* assertSafeObjectKey(objectKey)
                 return yield* Effect.tryPromise({
                   try: async (abortSignal): Promise<StoredObjectHead | null> => {
@@ -476,6 +479,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
 
             getObject: (objectKey, options) =>
               Effect.gen(function* () {
+                yield* assertOutsideTransaction('S3.getObject')
                 yield* assertSafeObjectKey(objectKey)
                 const maxBytes = options?.maxBytes
                 const readError = (cause: unknown) =>
@@ -555,7 +559,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                     }
                     return read.bytes
                   }),
-                  // 底层流在中断后可能已关闭，清理异常不覆盖原始读取结果。
+                  // 忽略原因：底层流在中断后可能已关闭，清理异常不覆盖原始读取结果。
                   (object) => Effect.tryPromise(() => closeDownload(object)).pipe(Effect.ignore),
                 )
               }),
@@ -594,6 +598,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
 
             deleteObject: (objectKey, options) =>
               Effect.gen(function* () {
+                yield* assertOutsideTransaction('S3.deleteObject')
                 yield* assertSafeObjectKey(objectKey)
                 yield* Effect.tryPromise({
                   try: async (abortSignal) => {

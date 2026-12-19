@@ -13,6 +13,8 @@ import { type z } from 'zod'
 import { type AppError, appError } from '#shared/errors'
 import { HealthRegistry } from '@verluma/runtime'
 
+import { assertOutsideTransaction } from './db.layer.ts'
+
 /** 缓存空值占位符：防止高频查询不存在的 ID 穿透击穿 PostgreSQL */
 export const NULL_CACHE_VALUE = '__VERLUMA_NULL__'
 export const DEFAULT_NULL_CACHE_TTL_SECONDS = 60
@@ -527,6 +529,7 @@ function makeLockHelper(adapter: RedisAdapter) {
           }
           yield* Effect.tryPromise(() => usingPromise).pipe(
             Effect.timeoutOption(2_000),
+            // 忽略原因：锁释放等待失败不覆盖临界区执行结果。
             Effect.ignore,
           )
         })
@@ -575,7 +578,7 @@ export function makeCommonRedisHelpers(base: {
             return validated.data
           }
         }
-        // 缓存 JSON 损坏或结构漂移时自动清理脏键并回源重建，严禁返回未校验对象或抛出 SyntaxError Defect
+        // 忽略原因：脏键清除失败仍须回源，不能返回未校验值。
         yield* base.del(key).pipe(Effect.ignore)
       }
 
@@ -698,6 +701,7 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                   redis.disconnect()
                 })
               }
+              // 忽略原因：停机时关闭连接的异常不覆盖退出原因。
             }).pipe(Effect.ignoreCause),
         )
 
@@ -708,7 +712,7 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
 
         yield* registerRedisHealthIfAvailable(ping)
 
-        return makeCommonRedisHelpers({
+        const service = makeCommonRedisHelpers({
           get: (key) =>
             Effect.tryPromise({
               try: () => client.get(key),
@@ -980,10 +984,12 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                   if (sub.status === 'ready') {
                     yield* Effect.tryPromise(() => sub.unsubscribe(channel)).pipe(
                       Effect.timeoutOption(1_000),
+                      // 忽略原因：取消订阅失败仍要继续关闭连接。
                       Effect.ignore,
                     )
                     yield* Effect.tryPromise(() => sub.quit()).pipe(
                       Effect.timeoutOption(2_000),
+                      // 忽略原因：正常退出失败后继续强制断开。
                       Effect.ignore,
                     )
                   }
@@ -993,6 +999,7 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                     }
                     sub.removeAllListeners()
                   })
+                  // 忽略原因：最终断连失败不覆盖停机原因。
                 }).pipe(Effect.ignoreCause)
 
               const sub = yield* Effect.acquireRelease(
@@ -1084,10 +1091,41 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
 
               // 绑定调用方 Scope 在后台异步发起初始建连与订阅，绝不阻塞 Layer 构建与 SIGTERM 停机；
               // 初始不可达时由 retryStrategy 接管退避重连，ready 事件负责补订。
+              // 忽略原因：初始连接失败由重连策略和 ready 事件恢复订阅。
               yield* Effect.forkScoped(Effect.tryPromise(() => sub.connect()).pipe(Effect.ignore))
             }),
           rawClient: client,
           lockAdapter: new IoredisAdapter(client),
+        })
+        // 在真实适配器统一检查，组合操作（例如缓存回源和加锁）也必须在事务外启动。
+        const outsideTx = assertOutsideTransaction('Redis')
+        const guard =
+          <Args extends readonly unknown[], A, E, R>(
+            fn: (...args: Args) => Effect.Effect<A, E, R>,
+          ) =>
+          (...args: Args) =>
+            Effect.andThen(outsideTx, () => fn(...args))
+        return RedisService.of({
+          rawClient: client,
+          ping: Effect.andThen(outsideTx, service.ping),
+          get: guard(service.get),
+          mget: guard(service.mget),
+          getDel: guard(service.getDel),
+          set: guard(service.set),
+          del: guard(service.del),
+          incr: guard(service.incr),
+          incrWithExpire: guard(service.incrWithExpire),
+          getAuthzVersion: guard(service.getAuthzVersion),
+          bumpAuthzVersion: guard(service.bumpAuthzVersion),
+          bumpUserAuthzVersion: guard(service.bumpUserAuthzVersion),
+          getPrincipalCache: guard(service.getPrincipalCache),
+          infoOverview: guard(service.infoOverview),
+          scanKeys: guard(service.scanKeys),
+          unlinkByPrefix: guard(service.unlinkByPrefix),
+          publish: guard(service.publish),
+          subscribeScoped: guard(service.subscribeScoped),
+          getOrSetJson: guard(service.getOrSetJson),
+          withLock: guard(service.withLock),
         })
       }),
     )

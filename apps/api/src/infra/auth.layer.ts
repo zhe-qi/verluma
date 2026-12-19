@@ -662,6 +662,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                       Effect.uninterruptible(
                         sessionStore
                           .revokeSessionById(session.id, session.userId)
+                          // 忽略原因：撤销补偿失败不改变本次认证拒绝结果。
                           .pipe(Effect.ignore),
                       ),
                     )

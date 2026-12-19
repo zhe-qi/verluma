@@ -187,6 +187,7 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
     if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
       yield* Effect.forEach(
         revokedIds,
+        // 忽略原因：会话已撤销，断开推送连接失败不改变撤销结果。
         (sessionId) => maybeSseHub.value.disconnectSession(sessionId).pipe(Effect.ignore),
         { discard: true },
       )
@@ -282,6 +283,7 @@ export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(func
         yield* db.onAfterCommit(
           Effect.forEach(
             revokedIds,
+            // 忽略原因：会话已撤销，断开推送连接失败不改变撤销结果。
             (sessionId) => sseHub.disconnectSession(sessionId).pipe(Effect.ignore),
             {
               discard: true,

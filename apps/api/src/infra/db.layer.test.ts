@@ -14,6 +14,7 @@ import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
 
 import {
   AFTER_COMMIT_HOOK_TIMEOUT_MS,
+  assertOutsideTransaction,
   CrossFiberTransactionDefect,
   DbService,
   mapPgError,
@@ -340,6 +341,28 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
       // 外层测试事务已自动回滚，数据表保持干净
       const remaining = yield* db.use((d) => d.select().from(params))
       assert.strictEqual(remaining.length, 0)
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('间接外发在事务内被拦截，提交后才执行且回滚时丢弃', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      let calls = 0
+      const send = assertOutsideTransaction('测试外发').pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            calls++
+          }),
+        ),
+      )
+      const blocked = yield* Effect.exit(db.withTransaction(send))
+      assert.match(String(Cause.squash(requireFailureCause(blocked))), /事务内禁止执行 测试外发/)
+      yield* Effect.flip(
+        db.withTransaction(db.onAfterCommit(send).pipe(Effect.andThen(Effect.fail('回滚')))),
+      )
+      assert.strictEqual(calls, 0)
+      yield* db.withTransaction(db.onAfterCommit(send))
+      assert.strictEqual(calls, 1)
     }).pipe(Effect.provide(harness.dbLayer)),
   )
 

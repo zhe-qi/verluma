@@ -16,6 +16,7 @@ const listenHttpEffect = Effect.fn('listenHttp')(function* (options: Parameters<
   yield* Effect.tryPromise({
     try: () => app.listen({ port: options.env.APP_PORT, host: options.env.APP_HOST }),
     catch: toError,
+    // 忽略原因：监听失败后的关闭异常不能掩盖启动错误。
   }).pipe(Effect.onError(() => Effect.tryPromise(() => app.close()).pipe(Effect.ignore)))
   return () => app.close()
 })

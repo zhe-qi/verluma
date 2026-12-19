@@ -9,7 +9,7 @@ import { beforeAll, expect, it } from 'vitest'
 
 import { readDomainIndex } from '@verluma/registry-plugin'
 
-import { checkDocumentLinks } from '../dev/agent-check.ts'
+import { checkDocumentLinks, checkRootGuide } from '../dev/agent-check.ts'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { trustReport } from '../dev/toolchain.ts'
 import { readUnitSummary } from '../dev/verify-report.ts'
@@ -37,6 +37,13 @@ const plan = (...files) =>
     files.map((path) => ({ path, status: 'M' })),
     domainIndex,
   )
+
+it('根指引限制在 150 行以内，校验显式根脚本并允许子包命令', () => {
+  const guide = '`pnpm run gen:check` 和 `pnpm --filter app build`\r\n'
+  expect(() => checkRootGuide(guide.repeat(149), { 'gen:check': 'gen' })).not.toThrow()
+  expect(() => checkRootGuide(guide.repeat(150), { 'gen:check': 'gen' })).toThrow(/150 行/)
+  expect(() => checkRootGuide('`pnpm run verify --changed`', {})).toThrow(/根脚本 verify/)
+})
 
 it.each(['', 'guide.md'])('检查章节链接 %s#heading，忽略代码示例中的标题', async (prefix) => {
   const dir = await mkdtemp(join(tmpdir(), 'verluma-links-'))
@@ -616,6 +623,8 @@ it('裁剪技能、指引和包依赖时保留开发工具和非 catalog 配置'
   expect(await project('docs/ai-workflow.md')).not.toMatch(/extend-ai-capability|pnpm ai:eval/)
   expect(await project('README.md')).not.toContain('**AI 助手**')
   const scripts = JSON.parse(await project('package.json')).scripts
+  checkRootGuide(await project('AGENTS.md'), scripts)
+  expect(await project('README.md')).toContain('### 选择性采纳上游修复')
   expect(scripts['agent:eval']).toBeTruthy()
   expect(scripts['trial:pg']).toBeUndefined()
   expect(scripts['ai:eval']).toBeUndefined()

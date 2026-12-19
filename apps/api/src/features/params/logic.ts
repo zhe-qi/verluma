@@ -45,8 +45,15 @@ export function isValidParamValueForType(value: string, valueType: ParamValueTyp
     .exhaustive()
 }
 
+export const AI_CONVERSATION_RETENTION_DAYS_KEY = 'sys.ai_conversation_retention_days'
+
 /** AI 会话保留期沿用独立策略，缺失或非法时取 180 天，正整数限制在允许区间。 */
 export function parseAiConversationRetentionDays(raw: string | undefined): number {
+  const configured = parseConfiguredRetentionDays(raw ?? '', 'number')
+  if (configured !== null) {
+    return configured
+  }
+  // 兼容旧库中带空白或超出区间的值，新写入只接受规范格式。
   const value = raw?.trim()
   const days = Number(value)
   if (!value || !/^\d+$/.test(value) || !Number.isSafeInteger(days) || days < 1) {
@@ -66,7 +73,10 @@ export function isValidParamValue(key: string, value: string, valueType: ParamVa
   if (key === SITE_NAME_PARAM_KEY) {
     return parseSiteName(value, valueType) !== null
   }
-  if (Object.values(LOG_RETENTION_KEYS).some((retentionKey) => key === retentionKey)) {
+  if (
+    key === AI_CONVERSATION_RETENTION_DAYS_KEY ||
+    Object.values(LOG_RETENTION_KEYS).some((retentionKey) => key === retentionKey)
+  ) {
     return parseConfiguredRetentionDays(value, valueType) !== null
   }
   if (key === LOGIN_MAX_FAILURES_KEY || key === LOGIN_LOCK_MINUTES_KEY) {

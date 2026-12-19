@@ -20,11 +20,14 @@ import {
   type UpdateParamInput,
 } from '@verluma/contract'
 
-import { parseAiConversationRetentionDays, sanitizeParamSnapshot } from './logic.ts'
+import {
+  AI_CONVERSATION_RETENTION_DAYS_KEY,
+  parseAiConversationRetentionDays,
+  sanitizeParamSnapshot,
+} from './logic.ts'
 import { getParam, getParamByKey, listParams, updateParam } from './service.ts'
 
 const ACTION_LABEL = '更新白名单内系统参数的值或说明'
-const AI_CONVERSATION_RETENTION_DAYS_KEY = 'sys.ai_conversation_retention_days'
 
 // 仅纳入已评估的业务参数，登录策略和留存参数不进入白名单。
 const AI_MUTABLE_PARAM_KEYS: ReadonlySet<string> = new Set(['sys.site_name', 'sys.upload_max_mb'])

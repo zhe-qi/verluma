@@ -18,6 +18,7 @@ import { appError } from '#shared/errors'
 import { loadActiveActionPrincipals } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import { createRowMapper } from '#shared/row-types'
+import { tupleKey } from '#shared/tuple-key'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   ApprovalDefinitionSchema,
@@ -304,8 +305,7 @@ function intent<T extends { instanceId: string; nodeId?: string; outboxEventId?:
       {
         subjectId: input.instanceId,
         // 终态重试必须产生新意图，即使上一轮派发已执行、ACK 仍在回写途中。
-        dedupeKey:
-          input.nodeId === undefined ? null : JSON.stringify([input.instanceId, input.nodeId]),
+        dedupeKey: input.nodeId === undefined ? null : tupleKey(input.instanceId, input.nodeId),
         input,
       },
     ])

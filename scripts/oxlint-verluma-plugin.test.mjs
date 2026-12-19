@@ -212,3 +212,61 @@ it('Effect lint 拦截吞 Defect、生成器 try、Cause 序列化与嵌套运�
   ]
   expect(await lintDiagnostics('effect-probe.ts', examples)).toEqual(expectedDiagnostics(examples))
 })
+
+it('业务代码拒绝虚构记录、无理由忽略失败和事务内直接外发', async () => {
+  const fake = 'verluma(no-fabricated-record)'
+  const io = 'verluma(no-transaction-io)'
+  const reason = 'verluma(require-ignore-reason)'
+  const examples = [
+    ['export function probe(row, db, work, redis) {'],
+    ['return ['],
+    ["row?.id ?? '',", fake],
+    ['row?.createdAt ?? currentInstant,', fake],
+    ['row?.id ?? null,'],
+    ["row?.description ?? '',"],
+    ['db.withTransaction(Effect.promise(() => fetch(url))),', io],
+    ['db.withTransaction(redis.del(key)),', io],
+    ['db.withTransaction(db.onAfterCommit(redis.del(key))),'],
+    ['db.withTransaction(db.onAfterCommit(Effect.promise(() => fetch(url)))),'],
+    ['db.withTransaction(db.onAfterCommit(fetch(url))),', io],
+    ['work.pipe(Effect.ignore),', reason],
+    ['// 忽略原因：提交后的通知失败不能回滚数据。'],
+    ['work.pipe(Effect.ignore),'],
+    ['] }'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/features/probe/service.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it('任务状态写入同时检查旧状态、返回行及结果消费', async () => {
+  const rule = 'verluma(require-job-transition)'
+  const update = "db.update(syncJobs).set({status:'done'})"
+  const guard = "eq(syncJobs.status,'running')"
+  const examples = [
+    ['export async function probe(db) {'],
+    [`await ${update}.where(${guard}).returning()`, rule],
+    [`const a = await ${update}.where(eq(syncJobs.id,id)).returning()`, rule],
+    [`const b = await ${update}.where(${guard})`, rule],
+    [`const c = await ${update}.where(and(eq(syncJobs.id,id),${guard})).returning()`],
+    [`const d = await ${update}.where(or(eq(syncJobs.id,id),${guard})).returning()`, rule],
+    ['return [a,b,c,d] }'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/features/probe/repo.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it('纯逻辑禁止经相对路径、动态导入或全局函数直接执行副作用', async () => {
+  const rule = 'verluma(no-io-in-logic)'
+  const examples = [
+    ["import { client } from '../../infra/redis.layer.ts'", rule],
+    ["export const load = () => import('./repo.ts')", rule],
+    ['export const run = () => fetch(client.url)', rule],
+    ['export const pick = () => Math.random()', rule],
+    ['export const select = (values, index) => values[index]'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/features/probe/logic.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})

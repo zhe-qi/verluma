@@ -130,6 +130,7 @@ export const makePgliteBackend = Effect.fnUntraced(function* (pg: PGlite) {
           })
         }
       }),
+    // 忽略原因：回滚失败时保留原始提交错误。
     onCommitFailure: (conn) => Effect.ignore(conn.executeUnprepared('ROLLBACK', [], undefined)),
     releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
   })

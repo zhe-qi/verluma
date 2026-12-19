@@ -4,7 +4,8 @@ import { match } from 'ts-pattern'
 
 import { DbService, pgUniqueConstraint } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { appError, type TaggedAppErrorShape } from '#shared/errors'
+import { type TaggedAppErrorShape } from '#shared/errors'
+import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
@@ -455,7 +456,12 @@ export const completeImportJobRepo = Effect.fnUntraced(function* (input: {
       )
       .returning(),
   )
-  const job = yield* requireReturningRow(jobRows, '导入任务状态回写')
+  const job = yield* requireJobTransition(
+    jobRows,
+    '导入任务',
+    input.status,
+    findImportJobByIdRepo(input.jobId),
+  )
   const [queuedSourceKey] = yield* queueImportJobSources([job])
   return { job, errorResourceId, queuedSourceKey }
 })
@@ -559,7 +565,7 @@ export const failStuckRunningImportJobsRepo = Effect.fnUntraced(function* (
             completedAt: now,
             updatedAt: now,
           })
-          .where(inArray(importJobs.id, candidates))
+          .where(and(eq(importJobs.status, 'running'), inArray(importJobs.id, candidates)))
           .returning({
             sourceResourceId: importJobs.sourceResourceId,
           })
@@ -651,25 +657,14 @@ export const loadActiveImportRolesRepo = Effect.fnUntraced(function* (
 export const incrementImportSuccessRepo = Effect.fnUntraced(function* (jobId: string) {
   const db = yield* DbService
   const now = yield* currentInstant
-  const [updated] = yield* db.use((d) =>
+  const updated = yield* db.use((d) =>
     d
       .update(importJobs)
       .set({ successRows: sql`COALESCE(${importJobs.successRows}, 0) + 1`, updatedAt: now })
       .where(and(eq(importJobs.id, jobId), eq(importJobs.status, 'running')))
       .returning({ id: importJobs.id }),
   )
-  if (updated) {
-    return
-  }
-  const current = yield* findImportJobByIdRepo(jobId)
-  if (!current) {
-    return yield* appError('NOT_FOUND', { resource: '导入任务' })
-  }
-  return yield* appError('STATE_TRANSITION_CONFLICT', {
-    resource: '导入任务',
-    from: current.status,
-    to: 'running',
-  })
+  yield* requireJobTransition(updated, '导入任务', 'running', findImportJobByIdRepo(jobId))
 })
 
 /** 仅用户表的这两个唯一索引能定位到列，其他约束冲突按整行报告。 */

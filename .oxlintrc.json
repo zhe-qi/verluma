@@ -83,6 +83,10 @@
     "vitest/no-focused-tests": "error",
     "boundaries/element-types": "error",
     "verluma/module-manifest-file-glob": "error",
+    "verluma/require-ignore-reason": "error",
+    "verluma/no-fabricated-record": "error",
+    "verluma/no-transaction-io": "error",
+    "verluma/require-job-transition": "error",
     "verluma/require-drizzle-write-where": "error",
     "verluma/no-unbounded-concurrency": "error",
     "verluma/no-bare-date": "error",
@@ -131,6 +135,10 @@
       "rules": {
         "no-restricted-imports": "off"
       }
+    },
+    {
+      "files": ["apps/api/src/features/**/*.ts", "apps/api/src/shared/**/*.ts"],
+      "rules": { "typescript/switch-exhaustiveness-check": "error" }
     },
     {
       "files": ["apps/api/src/**/*.ts"],

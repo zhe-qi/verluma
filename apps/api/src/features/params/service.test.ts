@@ -1,4 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
 import { Cause, Effect, Exit } from 'effect'
 import { beforeAll, vi } from 'vitest'
 
@@ -9,6 +10,7 @@ import { auditLayerStub } from '#testing/stubs/index'
 import { params } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
+import { AI_CONVERSATION_RETENTION_DAYS_KEY } from './logic.ts'
 import {
   createParam,
   getPublicStartupParams,
@@ -125,11 +127,15 @@ describe('系统参数 PATCH 行锁回归', () => {
       .pipe(Effect.provide(harness.dbLayer)),
   )
 
-  it.effect('两类日志保留参数创建和更新均拒绝非法天数与类型', () =>
+  it.effect('日志与 AI 会话保留参数创建和更新均拒绝非法天数与类型', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
-          for (const key of ['sys.audit_log_retention_days', 'sys.login_log_retention_days']) {
+          for (const key of [
+            'sys.audit_log_retention_days',
+            'sys.login_log_retention_days',
+            AI_CONVERSATION_RETENTION_DAYS_KEY,
+          ]) {
             const input = {
               key,
               name: '保留天数',
@@ -144,6 +150,13 @@ describe('系统参数 PATCH 行锁回归', () => {
             const param = yield* createParam({ ...input, value: '365' })
             const error = yield* Effect.flip(updateParam({ id: param.id, valueType: 'string' }))
             assert.include(error, { code: 'INVALID_PARAM_VALUE', status: 422 })
+            const invalid = yield* Effect.flip(updateParam({ id: param.id, value: '1e3' }))
+            assert.include(invalid, { code: 'INVALID_PARAM_VALUE', status: 422 })
+            const db = yield* DbService
+            const [saved] = yield* db.use((d) =>
+              d.select().from(params).where(eq(params.id, param.id)),
+            )
+            assert.include(saved, { value: '365', valueType: 'number' })
           }
         }),
       )

@@ -168,6 +168,7 @@ export const createDepartment = Effect.fn('departments.create')(function* (
         afterSnapshot: dto,
       })
       // 部门树变更会影响 DEPT_AND_CHILDREN 用户的可见部门集合，事务提交后立即失效权限主体缓存
+      // 忽略原因：部门变更已提交，缓存失效失败不能触发重复写入。
       yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
       return dto
     }),

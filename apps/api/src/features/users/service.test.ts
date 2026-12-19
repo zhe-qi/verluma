@@ -38,6 +38,7 @@ import {
   revokeAllUserSessions,
   revokeUserSession,
   updateUser,
+  withSessionRevocationTransaction,
 } from './service.ts'
 
 const actor: AuthenticatedUser = {
@@ -364,7 +365,20 @@ describe('用户列表按角色筛选（PGlite）', () => {
               token: `tok-${sessD}`,
               expiresAt,
             })
-            yield* batchUpdateUserStatus({ ids: [batchUserId], status: 'disabled' })
+            // 外层接管吊销时，保存点的成功也不能让回滚的批次撤销会话。
+            const disable = batchUpdateUserStatus({ ids: [batchUserId], status: 'disabled' })
+            const cancelled = yield* Effect.flip(
+              withSessionRevocationTransaction(
+                disable.pipe(Effect.andThen(Effect.fail('cancelled' as const))),
+              ),
+            )
+            assert.strictEqual(cancelled, 'cancelled')
+            const [unchanged] = yield* db.use((d) =>
+              d.select({ status: users.status }).from(users).where(eq(users.id, batchUserId)),
+            )
+            assert.strictEqual(unchanged?.status, 'active')
+            assert.isTrue(yield* sessionStore.hasActiveSession(sessD, batchUserId))
+            yield* disable
             assert.isNull(yield* sessionStore.findSessionById(sessD))
 
             const sessE = randomUUID()

@@ -11,7 +11,11 @@ import { applyTtlJitter, cachedJson } from './cache.ts'
 // 只观察进程内合并，避免 Redis 写回后命中掩盖多次回源。
 const cacheMissRedis = Effect.gen(function* () {
   const redis = yield* RedisService.pipe(Effect.provide(redisLayerStub()))
-  return RedisService.of({ ...redis, getOrSetJson: (_key, _schema, _options, loader) => loader })
+  return RedisService.of({
+    ...redis,
+    getOrSetJson: (_key, _schema, _options, loader) =>
+      Effect.flatMap(CurrentTx, (tx) => (tx ? Effect.die('事务不得读写共享缓存') : loader)),
+  })
 })
 
 function read(redis: RedisService['Service'], key: string, loader: Effect.Effect<string>) {

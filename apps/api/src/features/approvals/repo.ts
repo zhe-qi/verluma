@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 import { type DbServiceShape } from '#infra/db.layer'
 import { appError } from '#shared/errors'
 import { requireReturningRow } from '#shared/sql-filters'
+import { tupleKey } from '#shared/tuple-key'
 import type {
   ApprovalExecutionStatus,
   ApprovalInstanceStatus,
@@ -57,7 +58,7 @@ export function approvalRepo(db: DbServiceShape) {
         )
         .pipe(Effect.flatMap(found)),
     lockBusinessType: (businessType: string, mode: 'share' | 'update') =>
-      lockApprovalKey(db, JSON.stringify(['approval-business-type', businessType]), mode),
+      lockApprovalKey(db, tupleKey('approval-business-type', businessType), mode),
     activeDefinitionId: (businessType: string) =>
       db
         .use((d) =>
@@ -91,7 +92,7 @@ export function approvalRepo(db: DbServiceShape) {
     hasPendingBusiness: (businessType: string, businessId: string, format?: 'uuid') =>
       lockApprovalKey(
         db,
-        JSON.stringify(['approval-business-instance', businessType, businessId]),
+        tupleKey('approval-business-instance', businessType, businessId),
         'update',
       ).pipe(
         Effect.andThen(

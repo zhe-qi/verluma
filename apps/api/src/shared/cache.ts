@@ -34,7 +34,7 @@ function withJitteredOptions(options: CacheJsonOptions): CacheJsonOptions {
  * - 注入 `RedisService` 时通过 `getOrSetJson` 读写（含空值防穿透、TTL 随机抖动与 Zod 校验），
  *   并在 Redis 异常时降级回源；
  * - 非事务上下文中开启进程内 Singleflight（同 key 并发未命中仅回源一次），
- *   事务内跳过合并以遵守 `CurrentTx` 单 Fiber 隔离约束。
+ *   事务内直接回源，避免读到旧值或把未提交结果写入共享缓存。
  */
 export const cachedJson = <T, E, R>(
   key: string,
@@ -43,6 +43,9 @@ export const cachedJson = <T, E, R>(
   loader: Effect.Effect<T | null, E, R>,
 ): Effect.Effect<T | null, E, R> =>
   Effect.gen(function* () {
+    if (yield* CurrentTx) {
+      return yield* loader
+    }
     const maybeRedis = yield* Effect.serviceOption(RedisService)
     if (Option.isNone(maybeRedis)) {
       return yield* loader
@@ -65,11 +68,6 @@ export const cachedJson = <T, E, R>(
           .getOrSetJson(key, schema, jitteredOptions, runLoaderOnce)
           .pipe(Effect.catch(() => runLoaderOnce))
       })
-
-    const activeTx = yield* CurrentTx
-    if (activeTx !== undefined) {
-      return yield* execute()
-    }
 
     const inFlightCacheLoads = loadsByRedis.getOrInsertComputed(redis, () => new Map())
     const existing = inFlightCacheLoads.get(key)
@@ -111,6 +109,7 @@ export const invalidateCacheKeys = Effect.fnUntraced(function* (...keys: readonl
   }
   const maybeRedis = yield* Effect.serviceOption(RedisService)
   if (Option.isSome(maybeRedis)) {
+    // 忽略原因：可选缓存失效失败不回滚已提交写入，旧值由有效期淘汰。
     yield* maybeRedis.value.del(...keys).pipe(Effect.ignore)
   }
 })
@@ -119,6 +118,7 @@ export const invalidateCacheKeys = Effect.fnUntraced(function* (...keys: readonl
 export const invalidateCachePrefix = Effect.fnUntraced(function* (prefix: string) {
   const maybeRedis = yield* Effect.serviceOption(RedisService)
   if (Option.isSome(maybeRedis)) {
+    // 忽略原因：可选缓存失效失败不回滚已提交写入，旧值由有效期淘汰。
     yield* maybeRedis.value.unlinkByPrefix(prefix).pipe(Effect.ignore)
   }
 })

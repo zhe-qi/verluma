@@ -16,6 +16,7 @@ import { buildUtf8BomCsv } from '#shared/csv'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, isAppErrorLike, AppError } from '#shared/errors'
+import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
@@ -574,10 +575,9 @@ export const createImportJob = Effect.fn('imports.create')(function* (input: Cre
 })
 
 const runImportJobWithCleanup = Effect.fnUntraced(function* (
-  importJobId: string,
-  restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+  claimed: Effect.Success<ReturnType<typeof claimImportJobAtomicRepo>>,
+  run: RunAttempt,
 ) {
-  const claimed = yield* claimImportJobAtomicRepo(importJobId)
   if (!claimed) {
     return {
       outcome: 'skipped' as const,
@@ -595,7 +595,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
   const maybeInbox = yield* Effect.serviceOption(InboxService)
 
   let pendingReportKey: string | undefined
-  const runResult = yield* Effect.exit(
+  const runResult = yield* run(
     Effect.gen(function* () {
       const principal = yield* loadPrincipalFromDb(claimed.ownerId)
       if (!principal) {
@@ -938,7 +938,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         failedRows: failedRows.length,
         errorResourceId: completed.errorResourceId,
       }
-    }).pipe(restore),
+    }),
   )
 
   if (Exit.isSuccess(runResult)) {
@@ -971,27 +971,33 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
         yield* deleteQueuedObjectImmediately(transitioned.queuedSourceKey)
       }
       if (Option.isSome(maybeInbox)) {
-        yield* maybeInbox.value
-          .deliver({
-            recipientId: claimed.ownerId,
-            category: 'import',
-            title: '异步导入失败',
-            content: `文件 ${claimed.originalFilename} 导入任务执行失败：${safeErrorMessage}`,
-            actionUrl: '/system/imports',
-            meta: {
-              jobId: claimed.id,
-              jobType: claimed.jobType,
-              status: 'failed',
-            },
-          })
-          .pipe(Effect.ignore)
+        yield* (
+          maybeInbox.value
+            .deliver({
+              recipientId: claimed.ownerId,
+              category: 'import',
+              title: '异步导入失败',
+              content: `文件 ${claimed.originalFilename} 导入任务执行失败：${safeErrorMessage}`,
+              actionUrl: '/system/imports',
+              meta: {
+                jobId: claimed.id,
+                jobType: claimed.jobType,
+                status: 'failed',
+              },
+            })
+            // 忽略原因：站内信投递失败不能覆盖导入错误。
+            .pipe(Effect.ignore)
+        )
       }
-      yield* sseHub
-        .publish(claimed.ownerId, {
-          event: 'import.failed',
-          data: { jobId: claimed.id, jobType: claimed.jobType },
-        })
-        .pipe(Effect.ignore)
+      yield* (
+        sseHub
+          .publish(claimed.ownerId, {
+            event: 'import.failed',
+            data: { jobId: claimed.id, jobType: claimed.jobType },
+          })
+          // 忽略原因：推送失败不能覆盖导入错误。
+          .pipe(Effect.ignore)
+      )
     }),
   )
 
@@ -1007,7 +1013,7 @@ const runImportJobWithCleanup = Effect.fnUntraced(function* (
  * 5. 回写任务统计与终态，并通过 SSE 推送完成/失败通知。
  */
 export const executeImportJob = Effect.fn('imports.executeJob')((importJobId: string) =>
-  Effect.uninterruptibleMask((restore) => runImportJobWithCleanup(importJobId, restore)),
+  withJobClaim(claimImportJobAtomicRepo(importJobId), runImportJobWithCleanup),
 )
 
 /**

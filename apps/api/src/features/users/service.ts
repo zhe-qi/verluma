@@ -266,7 +266,8 @@ const scheduleDisabledSessions = Effect.fnUntraced(function* (target: string | r
     yield* sessions.pipe(
       Effect.ensuring(
         sse
-          ? Effect.forEach(ids, (id) => sse.disconnectUser(id).pipe(Effect.ignore), {
+          ? // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
+            Effect.forEach(ids, (id) => sse.disconnectUser(id).pipe(Effect.ignore), {
               concurrency: 5,
               discard: true,
             })
@@ -467,6 +468,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
   // PG 提交后在主链路显式吊销 Redis 会话，Redis 故障时直接向调用方报错而不静默返回 200
   yield* sessionStore.revokeUserSessions(targetUserId)
   if (Option.isSome(maybeSseHub)) {
+    // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
     yield* maybeSseHub.value.disconnectUser(targetUserId).pipe(Effect.ignore)
   }
   return { id: targetUserId, reset: true as const }
@@ -531,6 +533,7 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
   // 软删除提交后显式吊销 Redis 会话并透传失败，避免账号已删除但旧会话仍存活
   yield* sessionStore.revokeUserSessions(removed.id)
   if (Option.isSome(maybeSseHub)) {
+    // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
     yield* maybeSseHub.value.disconnectUser(removed.id).pipe(Effect.ignore)
   }
   return removed
@@ -707,6 +710,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
     const sseHub = maybeSseHub.value
     yield* Effect.forEach(removed.ids, (userId) => sseHub.disconnectUser(userId), {
       concurrency: 5,
+      // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
     }).pipe(Effect.ignore)
   }
   return { deletedCount: removed.deletedCount }

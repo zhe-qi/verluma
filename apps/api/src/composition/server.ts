@@ -91,6 +91,7 @@ function buildServerLayer(
             }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         }),
+        // 忽略原因：释放阶段的关闭异常不能覆盖服务退出原因。
         (close) => Effect.tryPromise(close).pipe(Effect.ignore),
       )
 

@@ -1,3 +1,4 @@
+import { tupleKey } from '#shared/tuple-key'
 import { UuidSchema, type ApprovalGraph } from '@verluma/contract'
 
 type Step = ApprovalGraph['steps'][number]
@@ -40,7 +41,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
   const edges = new Map<string, string>()
   for (const { source, target, outcome } of graph.transitions) {
     const from = byId.get(source)
-    const port = JSON.stringify([source, outcome])
+    const port = tupleKey(source, outcome)
     if (
       !from ||
       !byId.has(target) ||
@@ -63,7 +64,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
     }
     visiting.add(id)
     for (const outcome of outputs[byId.get(id)!.config.kind]) {
-      const target = edges.get(JSON.stringify([id, outcome]))
+      const target = edges.get(tupleKey(id, outcome))
       if (!target) {
         return '节点存在未连线的输出端口'
       }
@@ -102,7 +103,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
     }
     for (const outcome of outputs[config.kind]) {
       if (outcome !== 'approve') {
-        todo.push(edges.get(JSON.stringify([id, outcome]))!)
+        todo.push(edges.get(tupleKey(id, outcome))!)
       }
     }
   }

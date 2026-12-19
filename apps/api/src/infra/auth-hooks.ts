@@ -157,6 +157,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         Effect.tapError((error) =>
           Effect.logWarning('认证凭据已变更，用户权限缓存失效失败', { userId, code: error.code }),
         ),
+        // 忽略原因：缓存失效已记录警告，凭据变更已生效。
         Effect.ignore,
       ),
     )
@@ -384,6 +385,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
             Effect.suspend(() => logDrain.emit(toLoginSecurityLogEvent(inserted, logDrain.source))),
           )
         }),
+        // 忽略原因：日志失败不应改变登录结果。
         Effect.ignore,
       )
   }
@@ -605,6 +607,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
                   ),
                 )
               }),
+              // 忽略原因：审计失败不应覆盖凭据操作的结果。
               Effect.ignore,
             ),
         )

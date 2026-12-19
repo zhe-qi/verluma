@@ -37,7 +37,8 @@ const LOGIC_FORBIDDEN_IMPORTS = [
       '纯函数核心（logic.ts）不得依赖 Effect：请返回普通值，由 service.ts 用 Effect.gen 抬升为 Effect。',
   },
   {
-    matches: (specifier) => specifier.startsWith('#infra/'),
+    matches: (specifier) =>
+      specifier.startsWith('#infra/') || /(?:^|\/)(?:repo|service)(?:\.ts)?$/.test(specifier),
     message: '纯函数核心（logic.ts）不得依赖基础设施适配器：IO 调用必须留在 service.ts。',
   },
   {
@@ -195,15 +196,43 @@ function createImportGuardRule(filePattern, forbiddenImports) {
       if (!filePattern.test(currentFilename(context))) {
         return {}
       }
+      function checkImport(node) {
+        const source = node.source.value
+        if (typeof source !== 'string') {
+          return
+        }
+        // 相对路径、包内别名和动态导入使用同一组边界。
+        const path = source.startsWith('.')
+          ? resolve(dirname(currentFilename(context)), source).replaceAll('\\', '/')
+          : source
+        const specifier = path
+          .replace(/^.*\/apps\/api\/src\/(infra|shared)\//, '#$1/')
+          .replace(/\.ts$/, '')
+        const violation = forbiddenImports.find((rule) => rule.matches(specifier))
+        if (violation) {
+          context.report({ node, message: violation.message })
+        }
+      }
       return {
-        ImportDeclaration(node) {
-          const specifier = node.source.value
-          if (typeof specifier !== 'string') {
+        ImportDeclaration: checkImport,
+        ImportExpression: checkImport,
+        CallExpression(node) {
+          if (forbiddenImports === SERVICE_FORBIDDEN_IMPORTS) {
             return
           }
-          const violation = forbiddenImports.find((rule) => rule.matches(specifier))
-          if (violation) {
-            context.report({ node, message: violation.message })
+          const member = calledMember(node)
+          const direct =
+            node.callee.name === 'fetch' ||
+            (member?.object.name === 'globalThis' && memberName(member) === 'fetch')
+          const random =
+            forbiddenImports === LOGIC_FORBIDDEN_IMPORTS &&
+            ((member?.object.name === 'Math' && memberName(member) === 'random') ||
+              (member?.object.name === 'crypto' && memberName(member) === 'randomUUID'))
+          if (direct || random) {
+            context.report({
+              node,
+              message: '请把网络操作移到外部适配器，随机值由调用方生成并传入。',
+            })
           }
         },
       }
@@ -257,12 +286,175 @@ function hasDrizzleWriteWhere(node) {
   )
 }
 
+function apiRule(description, visitors) {
+  return {
+    meta: { type: 'problem', docs: { description }, schema: [] },
+    create(context) {
+      const path = currentFilename(context).replaceAll('\\', '/')
+      if (
+        !/(?:^|\/)apps\/api\/src\/(?!testing\/).+\.ts$/.test(path) ||
+        /\.(test|spec)\.ts$/.test(path)
+      ) {
+        return {}
+      }
+      return visitors(context, path)
+    },
+  }
+}
+
+function guardsStatus(expr, table) {
+  if (expr?.type !== 'CallExpression') {
+    return false
+  }
+  const method = expr.callee.name ?? memberName(calledMember(expr))
+  if (method === 'and') {
+    return expr.arguments.some((arg) => guardsStatus(arg, table))
+  }
+  if (method === 'or') {
+    return expr.arguments.length > 0 && expr.arguments.every((arg) => guardsStatus(arg, table))
+  }
+  const [column, value] = expr.arguments
+  return (
+    ['eq', 'inArray'].includes(method) &&
+    column?.type === 'MemberExpression' &&
+    column.object.name === table &&
+    memberName(column) === 'status' &&
+    value &&
+    !(
+      value.type === 'MemberExpression' &&
+      value.object.name === table &&
+      memberName(value) === 'status'
+    )
+  )
+}
+
 /** @type {import('vite-plus/lint/plugins').Plugin} */
 const plugin = {
   meta: {
     name: 'verluma',
   },
   rules: {
+    'require-ignore-reason': apiRule('忽略 Effect 失败时就地说明原因', (context) => {
+      let reasons
+      return {
+        MemberExpression(node) {
+          if (
+            node.object.name !== 'Effect' ||
+            !['ignore', 'ignoreCause'].includes(memberName(node))
+          ) {
+            return
+          }
+          reasons ??= new Set(
+            context.sourceCode
+              .getAllComments()
+              .filter((c) => /忽略原因[：:]\s*\S/.test(c.value))
+              .map((c) => c.loc.end.line),
+          )
+          if (!reasons.has(node.loc.start.line - 1) && !reasons.has(node.loc.start.line)) {
+            context.report({
+              node,
+              message: '请在本行或前一行写明「忽略原因：…」，说明失败为何不影响结果。',
+            })
+          }
+        },
+      }
+    }),
+    'no-fabricated-record': apiRule('缺失记录不能生成虚假主键或时间', (context) => ({
+      LogicalExpression(node) {
+        const left = unwrapExpression(node.left)
+        const field = left.type === 'ChainExpression' ? left.expression : left
+        if (field?.type !== 'MemberExpression' || !['??', '||'].includes(node.operator)) {
+          return
+        }
+        const name = memberName(field)
+        const fallback = unwrapExpression(node.right)
+        const value = context.sourceCode.getText(fallback)
+        if (
+          (name === 'id' &&
+            (['', 0, -1].includes(fallback.value) ||
+              /^(?:-1|(?:crypto\.)?randomUUID\(\)|uuidv[47]\(\))$/.test(value))) ||
+          (['createdAt', 'updatedAt'].includes(name) &&
+            /^(?:now|currentInstant|new Date\(\)|Date\.now\(\)|0)$/.test(value))
+        ) {
+          context.report({ node, message: '记录缺失时显式处理空结果，禁止伪造 ID 或时间。' })
+        }
+      },
+    })),
+    'no-transaction-io': apiRule('事务内禁止直接外发', (context) => ({
+      CallExpression(node) {
+        const member = calledMember(node)
+        const receiver = member?.object.name
+        if (
+          node.callee.name !== 'fetch' &&
+          !(
+            ['redis', 'sse', 'sseHub', 'storage', 'mailer', 'hatchet'].includes(receiver) ||
+            (receiver === 'globalThis' && memberName(member) === 'fetch')
+          )
+        ) {
+          return
+        }
+        let deferred = false
+        for (let scope = node.parent; scope; scope = scope.parent) {
+          const parent = calledMember(scope)
+          const method = memberName(parent)
+          if (
+            parent?.object.name === 'Effect' &&
+            ['promise', 'tryPromise', 'suspend', 'sync', 'gen'].includes(method)
+          ) {
+            deferred = true
+          }
+          if (
+            method === 'onAfterCommit' &&
+            (deferred || (node.callee.name !== 'fetch' && receiver !== 'globalThis'))
+          ) {
+            return
+          }
+          if (method === 'withTransaction' || method === 'transaction' || method === 'withTenant') {
+            context.report({
+              node,
+              message:
+                '请将外部调用移出数据库事务，提交后操作使用 onAfterCommit 注册延迟执行的 Effect。',
+            })
+            return
+          }
+        }
+      },
+    })),
+    'require-job-transition': apiRule('任务更新须检查旧状态并消费返回行', (context) => ({
+      CallExpression(node) {
+        const table = node.arguments[0]?.name
+        if (memberName(calledMember(node)) !== 'update' || !table?.endsWith('Jobs')) {
+          return
+        }
+        let call = node
+        let condition
+        let returning = false
+        while (call.parent?.object === call && calledMember(call.parent.parent) === call.parent) {
+          const method = memberName(call.parent)
+          call = call.parent.parent
+          if (method === 'where') {
+            condition = call.arguments[0]
+          }
+          if (method === 'returning') {
+            returning = true
+          }
+        }
+        let result = call
+        while (['AwaitExpression', 'YieldExpression'].includes(result.parent.type)) {
+          result = result.parent
+        }
+        if (
+          !returning ||
+          !guardsStatus(condition, table) ||
+          result.parent.type === 'ExpressionStatement'
+        ) {
+          context.report({
+            node,
+            message: '任务更新须按原状态限定 WHERE，并用 returning() 返回或检查命中行。',
+          })
+        }
+      },
+    })),
     'module-manifest-file-glob': {
       meta: {
         type: 'problem',

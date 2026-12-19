@@ -396,6 +396,7 @@ const emitWorkerLoopError = (
       why,
     })
     yield* wideEventSink.emit(errorEvent.finalize(nowMs))
+    // 忽略原因：诊断上报失败不能掩盖任务错误。
   }).pipe(Effect.ignore)
 
 export interface HatchetServiceShape {
@@ -603,6 +604,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                       if (state.status !== 'failed') {
                         state.status = 'stopped'
                       }
+                      // 忽略原因：退出时停止失败不覆盖原始退出原因。
                       yield* Effect.tryPromise(() => acquiredWorker.stop()).pipe(Effect.ignore)
                     }),
                   ),
@@ -680,6 +682,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                     )
                     yield* Effect.try(() => {
                       onUnexpectedExit?.({ workerName, reason: 'error', error })
+                      // 忽略原因：故障回调异常不能替换 Worker 错误。
                     }).pipe(Effect.ignore)
                     return
                   }
@@ -701,6 +704,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                       reason: 'unexpected_exit',
                       error: unexpectedErr,
                     })
+                    // 忽略原因：通知异常不能覆盖意外退出原因。
                   }).pipe(Effect.ignore)
                 }),
                 { startImmediately: true },

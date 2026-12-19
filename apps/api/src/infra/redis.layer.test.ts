@@ -7,6 +7,7 @@ import { LockAcquisitionError, MemoryAdapter, type RedisAdapter } from 'redlock-
 import { vi } from 'vitest'
 import { z } from 'zod'
 
+import { CurrentTx } from '#infra/db.layer'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { redisLayerStub } from '#testing/stubs/index'
 
@@ -603,6 +604,38 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         assert.strictEqual(yield* redis.get('authz:v0:u0:user-1'), '{"secret":"never-expose"}')
         assert.strictEqual(yield* redis.get('cache:dict:status'), '["ok"]')
       }).pipe(Effect.provide(redisLayerStub())),
+  )
+
+  it.effect('真实 Redis 适配器禁止事务内发布，延迟执行到事务外则可发送', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(() => createFakeRespPubSubServer(true)),
+          (server) => Effect.promise(() => server.close()),
+        )
+        const redis = Context.get(
+          yield* Layer.build(RedisService.layerLive(`redis://127.0.0.1:${server.port}`)),
+          RedisService,
+        )
+        const publish = vi.spyOn(redis.rawClient!, 'publish').mockResolvedValue(1)
+        const notify = redis.publish('test', 'event')
+        const exit = yield* Effect.exit(
+          notify.pipe(
+            Effect.provideService(CurrentTx, {
+              ownerFiberId: yield* Effect.fiberId,
+              savepointCounter: { current: 0 },
+              afterCommitHooks: [],
+            }),
+          ),
+        )
+        assert.isTrue(
+          Exit.isFailure(exit) && Cause.pretty(exit.cause).includes('事务内禁止执行 Redis'),
+        )
+        assert.strictEqual(publish.mock.calls.length, 0)
+        yield* notify
+        assert.strictEqual(publish.mock.calls.length, 1)
+      }),
+    ),
   )
 
   it.effect('真实适配器在游标为 0 的末批按页返回全部键，且保留旧式 Redis 游标', () =>

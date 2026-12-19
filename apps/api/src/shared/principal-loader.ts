@@ -248,9 +248,12 @@ export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (
 
   const principal = yield* fetchPrincipalFromDb(db, userId)
   if (principal !== null && Option.isSome(cached)) {
-    yield* redis
-      .set(cached.value.key, JSON.stringify(principal), PRINCIPAL_CACHE_TTL_SECONDS)
-      .pipe(Effect.ignore)
+    yield* (
+      redis
+        .set(cached.value.key, JSON.stringify(principal), PRINCIPAL_CACHE_TTL_SECONDS)
+        // 忽略原因：已从数据库取得主体，缓存回填失败不影响本次结果。
+        .pipe(Effect.ignore)
+    )
   }
   return principal
 })

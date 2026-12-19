@@ -6,9 +6,10 @@ import { parseEnv as parseDotEnv } from 'node:util'
 
 import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { assert, it } from '@effect/vitest'
-import { Context, Effect, Exit, Fiber, Layer, Option } from 'effect'
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option } from 'effect'
 import { vi } from 'vitest'
 
+import { CurrentTx } from '#infra/db.layer'
 import type { AppError } from '#shared/errors'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { storageLayerStub } from '#testing/stubs/index'
@@ -29,6 +30,34 @@ const testS3 = Effect.fnUntraced(function* (endpoint: string) {
   })
   return Context.get(yield* Layer.build(StorageService.layerS3(env)), StorageService)
 })
+
+it.effect('事务内 S3 操作在发送 SDK 请求前失败', () =>
+  Effect.gen(function* () {
+    const storage = yield* testS3('http://127.0.0.1:1')
+    const send = vi.spyOn(S3Client.prototype, 'send').mockRejectedValue(new Error('不应发请求'))
+    yield* Effect.gen(function* () {
+      const key = 'exports/tx-test'
+      const tx = {
+        ownerFiberId: yield* Effect.fiberId,
+        savepointCounter: { current: 0 },
+        afterCommitHooks: [],
+      }
+      const operations: Effect.Effect<unknown, AppError>[] = [
+        storage.getObject(key),
+        storage.headObject(key),
+        storage.putObject({ objectKey: key, mimeType: 'text/plain', body: Buffer.from('x') }),
+        storage.deleteObject(key),
+      ]
+      for (const operation of operations) {
+        const exit = yield* Effect.exit(operation.pipe(Effect.provideService(CurrentTx, tx)))
+        assert.isTrue(
+          Exit.isFailure(exit) && Cause.pretty(exit.cause).includes('事务内禁止执行 S3'),
+        )
+      }
+      assert.strictEqual(send.mock.calls.length, 0)
+    }).pipe(Effect.ensuring(Effect.sync(() => send.mockRestore())))
+  }),
+)
 
 it.live.each([
   'HEAD',

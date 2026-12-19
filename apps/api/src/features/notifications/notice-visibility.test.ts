@@ -86,114 +86,112 @@ it.effect('同一账号的未读请求在途时，移出部门后的请求不能
 )
 
 it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账号访问受众内的已发布公告', () =>
-  harness
-    .runInRollbackTx(() =>
-      Effect.gen(function* () {
-        const db = yield* DbService
-        const now = yield* currentInstant
-        yield* db.use((d) =>
-          d.insert(users).values([
-            { id: member.id, username: 'member', name: member.name },
-            { id: id(2), username: 'disabled', name: '停用', status: 'disabled' },
-            { id: id(3), username: 'deleted', name: '已删除', deletedAt: instantToDate(now) },
-          ]),
-        )
-        const base = { status: 'published', publishedAt: now, content: '公告正文' } as const
-        // 部门和角色来自认证上下文，固定 ID 使双方都只有第二项角色相交。
-        const rows = [
-          { ...base, id: all, title: '全员' },
-          {
-            ...base,
-            id: byDepartment,
-            title: '本部门',
-            targetScope: 'departments',
-            targetDepartmentIds: [id(11), id(10)],
-          },
-          {
-            ...base,
-            id: byRole,
-            title: '第二角色',
-            targetScope: 'roles',
-            targetRoleIds: [id(22), id(21)],
-          },
-          {
-            ...base,
-            id: id(33),
-            title: '其他部门',
-            targetScope: 'departments',
-            targetDepartmentIds: [id(11)],
-            // 非当前范围的残留 ID 即使命中，也不能扩大受众。
-            targetRoleIds: [id(21)],
-          },
-          {
-            ...base,
-            id: id(34),
-            title: '其他角色',
-            targetScope: 'roles',
-            targetRoleIds: [id(22)],
-            targetDepartmentIds: [id(10)],
-          },
-          { ...base, id: id(35), title: '草稿', status: 'draft', publishedAt: null },
-          { ...base, id: id(36), title: '撤回', status: 'revoked', revokedAt: now },
-          { ...base, id: id(37), title: '软删除', deletedAt: now },
-        ] satisfies (typeof notices.$inferInsert)[]
-        yield* db.use((d) => d.insert(notices).values(rows))
-
-        const checkInbox = Effect.fnUntraced(function* (expected: string[]) {
-          const page = yield* listMyVisibleNotices({
-            page: 1,
-            pageSize: 20,
-            sortBy: 'publishedAt',
-            sortOrder: 'desc',
-          })
-          assert.sameMembers(
-            page.items.map((item) => item.id),
-            expected,
-          )
-          assert.equal(page.pagination.total, expected.length)
-          assert.equal((yield* getUnreadSummary()).noticeUnreadCount, expected.length)
-          for (const { id } of rows) {
-            if (expected.includes(id)) {
-              assert.deepEqual(yield* getMyVisibleNotice(id), { content: base.content })
-              continue
-            }
-            const missing = { code: 'NOT_FOUND', status: 404 } as const
-            assert.include(yield* Effect.flip(getMyVisibleNotice(id)), missing)
-            assert.include(yield* Effect.flip(markMyNoticeRead(id)), missing)
-          }
-        })
-        for (const [actor, expected] of [
-          [member, [all, byDepartment, byRole]],
-          [{ ...member, departmentId: null }, [all, byRole]],
-          [{ ...member, roles: [] }, [all, byDepartment]],
-          [{ ...member, departmentId: null, roles: [] }, [all]],
-          [{ ...member, id: id(2) }, []],
-          [{ ...member, id: id(3) }, []],
-          [{ ...member, id: id(4) }, []],
-        ] satisfies [AuthenticatedUser, string[]][]) {
-          yield* checkInbox(expected).pipe(Effect.provideService(CurrentActor, actor))
-        }
-        assert.isEmpty(yield* db.use((d) => d.select().from(noticeReads)))
-        const receipt = yield* markMyNoticeRead(byRole)
-        assert.equal(receipt.noticeId, byRole)
-        const summary = yield* getUnreadSummary()
-        assert.deepEqual(summary, {
-          personalUnreadCount: 0,
-          noticeUnreadCount: 2,
-          totalUnreadCount: 2,
-        })
-        using query = vi.spyOn(harness.pg, 'query')
-        const reordered = { ...member, roles: member.roles.toReversed() }
-        assert.deepEqual(
-          yield* getUnreadSummary().pipe(Effect.provideService(CurrentActor, reordered)),
-          summary,
-        )
-        assert.isEmpty(query.mock.calls)
-      }),
+  // 缓存命中必须在已提交数据上验证，事务中的未读统计只查当前连接。
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const now = yield* currentInstant
+    yield* db.use((d) =>
+      d.insert(users).values([
+        { id: member.id, username: 'member', name: member.name },
+        { id: id(2), username: 'disabled', name: '停用', status: 'disabled' },
+        { id: id(3), username: 'deleted', name: '已删除', deletedAt: instantToDate(now) },
+      ]),
     )
-    .pipe(
-      Effect.provideService(CurrentActor, member),
-      Effect.provide(harness.dbLayer),
-      Effect.provide(redisLayerStub()),
-    ),
+    const base = { status: 'published', publishedAt: now, content: '公告正文' } as const
+    // 部门和角色来自认证上下文，固定 ID 使双方都只有第二项角色相交。
+    const rows = [
+      { ...base, id: all, title: '全员' },
+      {
+        ...base,
+        id: byDepartment,
+        title: '本部门',
+        targetScope: 'departments',
+        targetDepartmentIds: [id(11), id(10)],
+      },
+      {
+        ...base,
+        id: byRole,
+        title: '第二角色',
+        targetScope: 'roles',
+        targetRoleIds: [id(22), id(21)],
+      },
+      {
+        ...base,
+        id: id(33),
+        title: '其他部门',
+        targetScope: 'departments',
+        targetDepartmentIds: [id(11)],
+        // 非当前范围的残留 ID 即使命中，也不能扩大受众。
+        targetRoleIds: [id(21)],
+      },
+      {
+        ...base,
+        id: id(34),
+        title: '其他角色',
+        targetScope: 'roles',
+        targetRoleIds: [id(22)],
+        targetDepartmentIds: [id(10)],
+      },
+      { ...base, id: id(35), title: '草稿', status: 'draft', publishedAt: null },
+      { ...base, id: id(36), title: '撤回', status: 'revoked', revokedAt: now },
+      { ...base, id: id(37), title: '软删除', deletedAt: now },
+    ] satisfies (typeof notices.$inferInsert)[]
+    yield* db.use((d) => d.insert(notices).values(rows))
+
+    const checkInbox = Effect.fnUntraced(function* (expected: string[]) {
+      const page = yield* listMyVisibleNotices({
+        page: 1,
+        pageSize: 20,
+        sortBy: 'publishedAt',
+        sortOrder: 'desc',
+      })
+      assert.sameMembers(
+        page.items.map((item) => item.id),
+        expected,
+      )
+      assert.equal(page.pagination.total, expected.length)
+      assert.equal((yield* getUnreadSummary()).noticeUnreadCount, expected.length)
+      for (const { id } of rows) {
+        if (expected.includes(id)) {
+          assert.deepEqual(yield* getMyVisibleNotice(id), { content: base.content })
+          continue
+        }
+        const missing = { code: 'NOT_FOUND', status: 404 } as const
+        assert.include(yield* Effect.flip(getMyVisibleNotice(id)), missing)
+        assert.include(yield* Effect.flip(markMyNoticeRead(id)), missing)
+      }
+    })
+    for (const [actor, expected] of [
+      [member, [all, byDepartment, byRole]],
+      [{ ...member, departmentId: null }, [all, byRole]],
+      [{ ...member, roles: [] }, [all, byDepartment]],
+      [{ ...member, departmentId: null, roles: [] }, [all]],
+      [{ ...member, id: id(2) }, []],
+      [{ ...member, id: id(3) }, []],
+      [{ ...member, id: id(4) }, []],
+    ] satisfies [AuthenticatedUser, string[]][]) {
+      yield* checkInbox(expected).pipe(Effect.provideService(CurrentActor, actor))
+    }
+    assert.isEmpty(yield* db.use((d) => d.select().from(noticeReads)))
+    const receipt = yield* markMyNoticeRead(byRole)
+    assert.equal(receipt.noticeId, byRole)
+    const summary = yield* getUnreadSummary()
+    assert.deepEqual(summary, {
+      personalUnreadCount: 0,
+      noticeUnreadCount: 2,
+      totalUnreadCount: 2,
+    })
+    using query = vi.spyOn(harness.pg, 'query')
+    const reordered = { ...member, roles: member.roles.toReversed() }
+    assert.deepEqual(
+      yield* getUnreadSummary().pipe(Effect.provideService(CurrentActor, reordered)),
+      summary,
+    )
+    assert.isEmpty(query.mock.calls)
+  }).pipe(
+    Effect.ensuring(Effect.promise(harness.truncateAllTables)),
+    Effect.provideService(CurrentActor, member),
+    Effect.provide(harness.dbLayer),
+    Effect.provide(redisLayerStub()),
+  ),
 )

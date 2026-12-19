@@ -4,6 +4,7 @@ import { match } from 'ts-pattern'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
@@ -515,7 +516,7 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
       )
       .returning({ id: exportJobs.id }),
   )
-  yield* requireReturningRow(jobRows, '导出任务状态回写')
+  yield* requireJobTransition(jobRows, '导出任务', 'succeeded', findExportJobByIdRepo(input.jobId))
   return resource.id
 })
 

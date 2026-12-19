@@ -114,6 +114,7 @@ export class InboxService extends Context.Service<InboxService, InboxServiceShap
                   createdAt: delivered.createdAt,
                 },
               })
+              // 忽略原因：站内信已落库，实时提醒失败后仍可查询。
               .pipe(Effect.ignore),
           )
         }

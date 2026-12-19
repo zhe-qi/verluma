@@ -20,7 +20,7 @@ export function checkDocumentLinks(file: string, contentRoot?: string) {
   const links = /\]\(([^)\s]+)\)|\b(?:href|src)\s*=\s*["']([^"'\s]+)["']/g
   for (const [, markdown, attribute] of source.matchAll(links)) {
     // README 在站外使用完整网址。模板仓可以直接对照同一版本的 MDX，不依赖已发布的站点。
-    const href = (markdown || attribute).replace(/^https:\/\/zheqi\.mom\//i, '/')
+    const href = (markdown || attribute || '').replace(/^https:\/\/zheqi\.mom\//i, '/')
     if (!href || /^[a-z]+:/i.test(href)) {
       continue
     }
@@ -50,7 +50,18 @@ export function checkDocumentLinks(file: string, contentRoot?: string) {
   }
 }
 
+export function checkRootGuide(source: string, scripts: Record<string, string>) {
+  const lines = source.replace(/\r?\n$/, '').split('\n').length
+  assert.ok(lines < 150, `AGENTS.md 共 ${lines} 行，须少于 150 行。请将任务细节移入对应指南。`)
+  // 只检查显式的根脚本，避免把 pnpm 内置命令和子包命令当作根脚本。
+  for (const [, name] of source.matchAll(/`pnpm run ([\w:.-]+)(?=[ `])/g)) {
+    assert.ok(Object.hasOwn(scripts, name!), 'AGENTS.md 引用了不存在的根脚本 ' + name)
+  }
+}
+
 function checkDocs() {
+  const { scripts } = JSON.parse(read('package.json'))
+  checkRootGuide(read('AGENTS.md'), scripts)
   const skills = globSync('.agents/skills/*/SKILL.md')
   const contentRoot = 'apps/docs/content'
   const pages = globSync(contentRoot + '/docs/**/*.mdx')
@@ -78,13 +89,16 @@ function checkDocs() {
   ]) {
     assert.ok(existsSync(skillPath(name)), '缺少技能 ' + name)
   }
+  // 外部适配器必须保留同名测试文件，具体调用和取消行为由 CI 中的 Vitest 验证。
+  for (const adapter of ['storage', 'redis', 'hatchet', 'ai']) {
+    const base = 'apps/api/src/infra/' + adapter + '.layer'
+    if (existsSync(base + '.ts')) {
+      assert.ok(existsSync(base + '.test.ts'), '缺少适配器回归测试 ' + base + '.test.ts')
+    }
+  }
   const ai = existsSync('apps/api/src/features/ai/module.ts')
   assert.equal(existsSync(skillPath('extend-ai-capability')), ai, 'AI 技能与安装模块不一致')
-  assert.equal(
-    Boolean(JSON.parse(read('package.json')).scripts['ai:eval']),
-    ai,
-    'AI 评估命令与安装模块不一致',
-  )
+  assert.equal(Boolean(scripts['ai:eval']), ai, 'AI 评估命令与安装模块不一致')
   for (const file of [...guides, ...pages]) {
     checkDocumentLinks(file, pages.length ? contentRoot : undefined)
   }
