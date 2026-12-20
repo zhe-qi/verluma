@@ -5,6 +5,7 @@ import { Clock, Context, Effect, Layer, Option } from 'effect'
 import { appError, type AppError } from '#shared/errors'
 
 import { authRequestContext, type AuthRequestState } from './auth-hooks.ts'
+import { postgresSessions } from './postgres-sessions.ts'
 import { RedisService, type RedisServiceShape } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
 
@@ -49,10 +50,22 @@ local revokedBefore = tonumber(redis.call('GET', KEYS[4]) or '0')
 if not revokedBefore or createdAt < revokedBefore or expiresAt <= now then
   return 0
 end
+local oldToken
 local bound = redis.call('EXISTS', KEYS[3]) == 1
 if ARGV[9] == 'create' then
-  if (redis.call('GET', KEYS[6]) or '0') ~= ARGV[10] then
+  if (redis.call('GET', KEYS[6]) or '0') ~= ARGV[10] or redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then
     return 0
+  end
+  if ARGV[11] ~= '' then
+    oldToken = redis.call('GET', KEYS[7])
+    if not oldToken then return 0 end
+    local raw = redis.call('GET', ARGV[12] .. oldToken)
+    local exp = tonumber(redis.call('ZSCORE', KEYS[5], oldToken))
+    if not raw or not exp or exp <= now then return 0 end
+    local ok, previous = pcall(cjson.decode, raw)
+    if not ok or type(previous) ~= 'table' or type(previous.session) ~= 'table' then return 0 end
+    local s = previous.session
+    if s.id ~= ARGV[11] or s.userId ~= userId or s.token ~= oldToken then return 0 end
   end
 else
   local raw = redis.call('GET', KEYS[1])
@@ -78,6 +91,10 @@ end
 redis.call('SET', KEYS[1], payload, 'EX', ttl)
 redis.call('SET', KEYS[2], token, 'EX', ttl)
 redis.call('ZADD', KEYS[5], expiresAt, token)
+if oldToken then
+  redis.call('DEL', KEYS[7], KEYS[8], ARGV[12] .. oldToken)
+  redis.call('ZREM', KEYS[5], oldToken)
+end
 redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
 local maxEntry = redis.call('ZREVRANGE', KEYS[5], 0, 0, 'WITHSCORES')
 redis.call('EXPIRE', KEYS[5], math.ceil((tonumber(maxEntry[2]) - now) / 1000))
@@ -164,7 +181,7 @@ export interface SessionOverlayEntry {
 
 type SessionIdentity = Pick<StoredSessionData, 'id' | 'userId' | 'token'>
 type CreationScope = AuthRequestState | ReadonlyMap<string, SessionOverlayEntry>
-type SessionCreation = SessionIdentity & { readonly epoch: number }
+type SessionCreation = SessionIdentity & { readonly epoch: number; readonly previousId?: string }
 
 interface ActiveSessionReference {
   readonly token: string
@@ -447,7 +464,7 @@ function makeMemoryKv(clock: Clock.Clock) {
 }
 
 /**
- * 构建权威 Redis 会话存储适配器：
+ * 构建共享会话存储适配器：
  * - 托管 Better Auth `secondaryStorage`（`session:{token}` / 原子 ZSET `active-sessions:{userId}` / `revoked-sessions-before:{userId}`）；
  * - 维护 `session:id:{sessionId} -> token` 反向索引、`session-epoch:{userId}` 单调代次及 `dbsc:session:{sessionId}` 原子设备绑定态；
  * - 透传请求 Effect `Context` 与注入 `Clock`，并支持 `enrollment.sessionOverlay` 在事务提交后两阶段（先 set 后 delete）不可中断刷盘。
@@ -457,6 +474,10 @@ export function makeSessionStore(
   clock: Clock.Clock,
 ): SessionStoreShape {
   const kv = redis ?? makeMemoryKv(clock)
+  const pg = redis?.postgres && postgresSessions(redis.postgres)
+  const readKey = (key: string) =>
+    pg && isSessionTokenKey(key) ? pg.get(key.slice(SESSION_KEY_PREFIX.length)) : kv.get(key)
+
   // 仅当 rawClient 具备真实 Redis ZSET/Hash 能力时启用 Lua 原生路径；兼容仅实现 eval 的配额单测桩
   const rawRedis =
     redis?.rawClient &&
@@ -464,7 +485,7 @@ export function makeSessionStore(
     typeof redis.rawClient.hmget === 'function'
       ? redis.rawClient
       : undefined
-  // 无原生 Redis 客户端（内存/Stub 测试模式）时的按用户 ZSET 镜像
+  // 仅供单测和轻量开发的活跃会话镜像
   const memoryActiveZsets = new Map<string, Map<string, number>>()
   const getNowMs = () => clock.currentTimeMillisUnsafe()
 
@@ -485,7 +506,13 @@ export function makeSessionStore(
   const creations = new WeakMap<CreationScope, SessionCreation>()
   const markSessionCreation: SessionStoreShape['markSessionCreation'] = (state, session, epoch) => {
     const { id, userId, token } = session
-    creations.set(state.enrollment?.sessionOverlay ?? state, { id, userId, token, epoch })
+    creations.set(state.enrollment?.sessionOverlay ?? state, {
+      id,
+      userId,
+      token,
+      epoch,
+      previousId: state.enrollment ? state.sessionId : undefined,
+    })
   }
 
   const addMemorySessionRef = (
@@ -548,6 +575,10 @@ export function makeSessionStore(
   })
 
   const deleteActiveSessionsIndex = Effect.fnUntraced(function* (userId: string) {
+    if (pg) {
+      yield* pg.refs(userId, true)
+      return
+    }
     if (redis?.rawClient) {
       yield* kv.del(activeSessionsKey(userId))
       return
@@ -556,6 +587,9 @@ export function makeSessionStore(
   })
 
   const readActiveSessionRefs = Effect.fnUntraced(function* (userId: string, nowMs: number) {
+    if (pg) {
+      return yield* pg.refs(userId)
+    }
     if (rawRedis) {
       const client = rawRedis
       const rawPairs = yield* Effect.tryPromise({
@@ -622,19 +656,35 @@ export function makeSessionStore(
     }
     const indexKey = sessionIdIndexKey(id)
     const dbscKey = dbscSessionKey(id)
+    if (pg) {
+      return yield* pg.write({
+        id,
+        userId,
+        token,
+        payload: rawValue,
+        ttl: effectiveTtl,
+        createdMs: createdAt.epochMilliseconds,
+        expiresMs: expiresAtMs,
+        epoch: create?.epoch,
+        previousId: create?.previousId,
+      })
+    }
+
     if (rawRedis) {
       const client = rawRedis
       const result = yield* Effect.tryPromise({
         try: () =>
           client.eval(
             SET_SESSION_PRESERVE_DBSC_LUA,
-            6,
+            8,
             mappedKey,
             indexKey,
             dbscKey,
             revokedBeforeKey(userId),
             activeSessionsKey(userId),
             sessionEpochKey(userId),
+            create?.previousId ? sessionIdIndexKey(create.previousId) : indexKey,
+            create?.previousId ? dbscSessionKey(create.previousId) : dbscKey,
             rawValue,
             String(effectiveTtl),
             token,
@@ -645,6 +695,8 @@ export function makeSessionStore(
             String(nowMs),
             create ? 'create' : 'update',
             create ? String(create.epoch) : '',
+            create?.previousId ?? '',
+            (client.options.keyPrefix ?? '') + SESSION_KEY_PREFIX,
           ),
         catch: (cause) =>
           appError('INTERNAL_SERVER_ERROR', undefined, {
@@ -663,6 +715,18 @@ export function makeSessionStore(
     const existingDbsc = yield* kv.get(dbscKey)
     let bound = existingDbsc !== null
     if (create) {
+      if (create.previousId) {
+        const previous = yield* kv.get(sessionIdIndexKey(create.previousId))
+        const old = previous && parseStoredSessionRecord(yield* kv.get(sessionTokenKey(previous)))
+        if (
+          !old ||
+          old.session.id !== create.previousId ||
+          old.session.userId !== userId ||
+          old.session.expiresAt.epochMilliseconds <= nowMs
+        ) {
+          return false
+        }
+      }
       if (((yield* kv.get(sessionEpochKey(userId))) ?? '0') !== String(create.epoch)) {
         return false
       }
@@ -717,6 +781,11 @@ export function makeSessionStore(
   })
 
   const applyDeleteDirect = Effect.fnUntraced(function* (mappedKey: string) {
+    if (pg && isSessionTokenKey(mappedKey)) {
+      yield* pg.remove(mappedKey.slice(SESSION_KEY_PREFIX.length))
+      return
+    }
+
     if (isSessionTokenKey(mappedKey)) {
       // 先原子删除主会话键，再清反向索引、DBSC 绑定与活跃集合，防止半删导致主会话存活而 DBSC 降级
       const prevRaw = yield* kv.getDel(mappedKey)
@@ -788,7 +857,7 @@ export function makeSessionStore(
         const entry = overlay.get(mapped.key)
         return entry?.kind === 'set' ? (entry.value ?? null) : null
       }
-      return runWithContext(kv.get(mapped.key))
+      return runWithContext(readKey(mapped.key))
     },
     getAndDelete: async (rawKey) => {
       const mapped = classifySecondaryStorageKey(rawKey)
@@ -796,6 +865,16 @@ export function makeSessionStore(
         return null
       }
       const overlay = authRequestContext.getStore()?.enrollment?.sessionOverlay
+      if (pg && !overlay) {
+        if (mapped.kind === 'session') {
+          return runWithContext(pg.remove(mapped.token))
+        }
+        if (mapped.kind === 'active_sessions') {
+          const refs = await runWithContext(pg.refs(mapped.userId, true))
+          return refs.length ? JSON.stringify(refs) : null
+        }
+      }
+
       if (mapped.kind === 'active_sessions') {
         const refs = await runWithContext(readActiveRefsWithOverlay(mapped.userId, overlay))
         if (overlay) {
@@ -811,7 +890,7 @@ export function makeSessionStore(
           const entry = overlay.get(mapped.key)
           value = entry?.kind === 'set' ? (entry.value ?? null) : null
         } else {
-          value = await runWithContext(kv.get(mapped.key))
+          value = await runWithContext(readKey(mapped.key))
         }
         overlay.set(mapped.key, { kind: 'delete' })
         return value
@@ -901,7 +980,7 @@ export function makeSessionStore(
     record.session.createdAt.epochMilliseconds >= revokedBeforeMs
 
   const readSessionRecordByToken = Effect.fnUntraced(function* (token: string) {
-    const raw = yield* kv.get(sessionTokenKey(token))
+    const raw = yield* readKey(sessionTokenKey(token))
     const record = parseStoredSessionRecord(raw)
     if (!record) {
       return null
@@ -914,6 +993,17 @@ export function makeSessionStore(
   })
 
   const findSessionById = Effect.fnUntraced(function* (sessionId: string) {
+    if (pg) {
+      const found = parseStoredSessionRecord(yield* pg.find(sessionId))
+      return found &&
+        isSessionLive(
+          found,
+          parseNonNegativeInt(yield* kv.get(revokedBeforeKey(found.session.userId))),
+          getNowMs(),
+        )
+        ? found
+        : null
+    }
     const token = yield* kv.get(sessionIdIndexKey(sessionId))
     if (!token) {
       return null
@@ -927,16 +1017,14 @@ export function makeSessionStore(
 
   const listUserSessions = Effect.fnUntraced(function* (userId: string) {
     const nowMs = getNowMs()
-    const [refs, revokedBeforeRaw] = yield* Effect.all([
-      readActiveSessionRefs(userId, nowMs),
-      kv.get(revokedBeforeKey(userId)),
-    ])
-    const revokedBeforeMs = parseNonNegativeInt(revokedBeforeRaw)
-    const activeTokens = [...new Set(refs.map((ref) => ref.token))]
-    if (activeTokens.length === 0) {
-      return [] as const
-    }
-    const raws = yield* kv.mget(...activeTokens.map(sessionTokenKey))
+    const revokedBeforeMs = parseNonNegativeInt(yield* kv.get(revokedBeforeKey(userId)))
+    const raws = pg
+      ? (yield* pg.list(userId)).map((row) => row.payload)
+      : yield* Effect.gen(function* () {
+          const refs = yield* readActiveSessionRefs(userId, nowMs)
+          const tokens = [...new Set(refs.map((ref) => ref.token))]
+          return tokens.length ? yield* kv.mget(...tokens.map(sessionTokenKey)) : []
+        })
     const records: StoredSessionRecord[] = []
     for (const raw of raws) {
       const record = parseStoredSessionRecord(raw ?? null)
@@ -961,6 +1049,9 @@ export function makeSessionStore(
   })
 
   const bumpUserEpoch = Effect.fnUntraced(function* (userId: string) {
+    if (pg) {
+      return yield* pg.bump(userId)
+    }
     return yield* kv.incr(sessionEpochKey(userId))
   })
 
@@ -968,6 +1059,9 @@ export function makeSessionStore(
     sessionId: string,
     expectedUserId?: string,
   ) {
+    if (pg) {
+      return parseStoredSessionRecord(yield* pg.removeById(sessionId, expectedUserId))
+    }
     const found = yield* findSessionById(sessionId)
     if (!found) {
       return null
@@ -988,6 +1082,13 @@ export function makeSessionStore(
   ) {
     const nowMs = getNowMs()
     const keepSessionId = options?.keepSessionId ?? null
+    if (pg) {
+      return yield* pg.revoke(
+        userId,
+        keepSessionId,
+        Math.max(DEFAULT_SESSION_EXPIRATION_SECONDS, MIN_REVOKED_BEFORE_TTL_SECONDS),
+      )
+    }
     // 先推进用户单调代次：任何与本次吊销并发的在途登录在 create.after 复核时均会被立即回滚
     yield* bumpUserEpoch(userId)
 
@@ -1018,17 +1119,13 @@ export function makeSessionStore(
       const ttl = Math.max(DEFAULT_SESSION_EXPIRATION_SECONDS, MIN_REVOKED_BEFORE_TTL_SECONDS)
       // 水位线推进到 now+1：同一毫秒内晚到的登录不再被视为存活，兼作跨副本时钟偏差的兜底
       yield* kv.set(revokedBeforeKey(userId), String(Math.max(nowMs + 1, prevRevokedBefore)), ttl)
-      if (keysToDelete.length > 0) {
-        yield* kv.del(...keysToDelete)
-      }
-      yield* deleteActiveSessionsIndex(userId)
-    } else {
-      if (keysToDelete.length > 0) {
-        yield* kv.del(...keysToDelete)
-      }
-      for (const token of revokedTokens) {
-        yield* removeActiveSessionRef(userId, token, nowMs)
-      }
+    }
+    if (keysToDelete.length > 0) {
+      yield* kv.del(...keysToDelete)
+    }
+    // 只移除本次快照中的成员，保留推进代次后新登录的会话索引。
+    for (const token of revokedTokens) {
+      yield* removeActiveSessionRef(userId, token, nowMs)
     }
 
     return revokedIds
@@ -1050,6 +1147,9 @@ export function makeSessionStore(
     publicKey: string,
     ttlSeconds: number,
   ) {
+    if (pg) {
+      return yield* pg.bind(sessionId, publicKey)
+    }
     const key = dbscSessionKey(sessionId)
     if (rawRedis) {
       const client = rawRedis
@@ -1082,7 +1182,7 @@ export function makeSessionStore(
     if (!token) {
       return false
     }
-    const raw = yield* kv.get(sessionTokenKey(token))
+    const raw = yield* readKey(sessionTokenKey(token))
     const record = parseStoredSessionRecord(raw)
     if (!record || record.session.id !== sessionId) {
       return false
@@ -1107,6 +1207,9 @@ export function makeSessionStore(
   })
 
   const getDeviceBinding = Effect.fnUntraced(function* (sessionId: string) {
+    if (pg) {
+      return yield* pg.binding(sessionId)
+    }
     const key = dbscSessionKey(sessionId)
     if (rawRedis) {
       const client = rawRedis
@@ -1141,6 +1244,9 @@ export function makeSessionStore(
   })
 
   const advanceDeviceRefreshSlot = Effect.fnUntraced(function* (sessionId: string, slot: number) {
+    if (pg) {
+      return yield* pg.advance(sessionId, slot)
+    }
     const key = dbscSessionKey(sessionId)
     if (rawRedis) {
       const client = rawRedis

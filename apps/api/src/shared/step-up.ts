@@ -42,7 +42,7 @@ export const guardStepUp = Effect.fn('auth.guardStepUp')(function* (
   const env = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
   if (!redis || !env) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-      why: '身份复验需要 Redis 和认证配置',
+      why: '身份复验需要共享状态服务和认证配置',
     })
   }
   const reusable = policy === 'required'
@@ -51,7 +51,7 @@ export const guardStepUp = Effect.fn('auth.guardStepUp')(function* (
   const ticket: Ticket = {
     operation,
     policy,
-    // 重置密码等输入含低熵秘密，Redis 只存带密钥的摘要。
+    // 重置密码等输入含低熵秘密，共享状态只存带密钥的摘要。
     target: createHmac('sha256', env.BETTER_AUTH_SECRET)
       .update(JSON.stringify(['step-up', path, reusable ? null : input]))
       .digest('base64url'),

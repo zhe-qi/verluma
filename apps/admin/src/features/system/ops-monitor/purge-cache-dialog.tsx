@@ -27,17 +27,18 @@ import {
 import { PURGE_PREFIX_DESCRIPTIONS, PURGE_PREFIX_LABELS } from './ops-meta'
 
 interface PurgeCacheDialogProps {
+  readonly cacheOnly?: boolean
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onPurged: () => void
 }
 
-function getPurgePrefixOptions(): readonly {
+function getPurgePrefixOptions(cacheOnly = false): readonly {
   value: OpsPurgeablePrefix
   label: string
   description: string
 }[] {
-  return OPS_PURGEABLE_PREFIXES.map((prefix) => ({
+  return OPS_PURGEABLE_PREFIXES.filter((p) => !cacheOnly || p === 'cache:').map((prefix) => ({
     value: prefix,
     label: m.ops_purge_option({ label: PURGE_PREFIX_LABELS[prefix](), prefix }),
     description: PURGE_PREFIX_DESCRIPTIONS[prefix](),
@@ -47,7 +48,12 @@ function getPurgePrefixOptions(): readonly {
 /**
  * 按受控前缀清理缓存弹窗：仅允许白名单前缀，可选精确单键与单次上限，并要求二次确认。
  */
-export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDialogProps) {
+export function PurgeCacheDialog({
+  cacheOnly,
+  open,
+  onOpenChange,
+  onPurged,
+}: PurgeCacheDialogProps) {
   const [prefix, setPrefix] = useState<OpsPurgeablePrefix>('cache:')
   const [exactKey, setExactKey] = useState('')
   const [maxKeys, setMaxKeys] = useState('500')
@@ -133,7 +139,7 @@ export function PurgeCacheDialog({ open, onOpenChange, onPurged }: PurgeCacheDia
             <Combobox
               value={prefix}
               onValueChange={(value) => setPrefix(value as OpsPurgeablePrefix)}
-              options={getPurgePrefixOptions()}
+              options={getPurgePrefixOptions(cacheOnly)}
               aria-label={m.ops_purge_prefix_aria()}
               className="w-full"
             />

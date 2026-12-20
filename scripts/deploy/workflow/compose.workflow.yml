@@ -1,0 +1,34 @@
+# 只在单机私有网络中使用。跨主机部署必须通过带 TLS 的外部引擎连接。
+services:
+  hatchet-lite:
+    image: ${HATCHET_IMAGE:-ghcr.io/hatchet-dev/hatchet/hatchet-lite:v0.123.4@sha256:de05db2be0287955b6c335fbdffe1af294caabc87d0a2ac343c0ef19bbce3f3a}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      DATABASE_URL: postgresql://hatchet:${HATCHET_DB_PASSWORD:?请提供独立的 Hatchet 数据库密码}@postgres:5432/hatchet?sslmode=disable
+      ADMIN_PASSWORD: ${HATCHET_ADMIN_PASSWORD:?请提供独立的 Hatchet 初始管理员密码}
+      SERVER_AUTH_COOKIE_DOMAIN: hatchet-lite
+      SERVER_AUTH_COOKIE_INSECURE: 'false'
+      SERVER_ALLOW_SIGNUP: 'false'
+      SERVER_AUTH_SET_EMAIL_VERIFIED: 'false'
+      SERVER_ANALYTICS_POSTHOG_ENABLED: 'false'
+      SERVER_ANALYTICS_AGGREGATE_ENABLED: 'false'
+      SERVER_URL: http://hatchet-lite:8888
+      SERVER_GRPC_BIND_ADDRESS: 0.0.0.0
+      SERVER_GRPC_INSECURE: 'true'
+      SERVER_GRPC_BROADCAST_ADDRESS: hatchet-lite:7077
+      SERVER_GRPC_PORT: '7077'
+      SERVER_INTERNAL_CLIENT_INTERNAL_GRPC_BROADCAST_ADDRESS: 127.0.0.1:7077
+    volumes:
+      - hatchetconfig:/config
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8888/api/ready']
+      interval: 3s
+      start_period: 5m
+      timeout: 3s
+      retries: 40
+volumes:
+  hatchetconfig:

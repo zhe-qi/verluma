@@ -11,8 +11,35 @@ icon: Ship
 | 使用方 | 什么时候配置 | 容易弄错的地方 |
 | --- | --- | --- |
 | 迁移任务 | 每次发布前单独执行 | 只给它 `DATABASE_MIGRATE_URL`，其他进程不需要表拥有者账号 |
-| API 和 Worker | 启动时 | 使用受限账号 `DATABASE_URL`。同一环境要连同一套数据库、Redis 和 Hatchet |
+| API 和 Worker | 启动时 | 使用受限账号 `DATABASE_URL`。同一环境要连同一套业务库、共享状态、对象存储和 Hatchet |
 | 管理台 | 构建静态文件时 | 按域名方案设置 `VITE_API_BASE_URL`。构建后再改容器环境变量不会更新浏览器里的地址 |
+
+## 部署组合与内网交付
+
+在项目根目录运行 `pnpm deployment init ../erp-config --interactive`。下表中的参数也适用于项目生成器。各组合都可用 `--split` 分离 API 与 Worker，或用 `--cluster` 连接自备 Hatchet。
+
+| 组合 | 初始化参数 | 另需准备 |
+| --- | --- | --- |
+| 默认 | `--state redis --storage external` | 私有 S3 桶与 CORS |
+| 文件留在本机 | `--state redis --storage versitygw` | 独立对象卷、IAM 卷与 HTTPS 存储域名 |
+| 省去 Redis | `--state postgres --storage external` | 私有 S3 桶与 CORS |
+| 本机保存业务数据、状态和文件 | `--state postgres --storage versitygw` | 支持 xattr 的本地磁盘与 HTTPS 存储域名 |
+
+1. 在联网构建机为目标架构构建两份应用镜像，按仓库 `scripts/deploy/README.md` 固定版本，准备基础镜像。完全离线时运行 `pnpm deployment pack ../bundle` 并附加所选组合参数。校验清单须通过可信渠道交付，避免归档和摘要被一起替换。
+2. 在目标机器按包内说明执行 `load`，使用相同参数和 `--offline` 初始化配置。填写 `deploy.env`、`runtime.env` 和证书目录。内网 DNS、时间同步、根证书和反代由现场提供。S3 的 HTTPS 地址须同时供浏览器、API、Worker 使用，保留 Host、路径、查询串及签名头。日志不要保留预签名查询串。前端同源托管，SSE 关闭代理缓冲。
+3. 用 `plan` 核对服务与卷。检查安装的 AI、身份源、Webhook 和 OTLP 只使用允许的端点。不能提供内网模型时生成不带 AI 的工程。Cap.js 计算文件由管理台本地提供。
+4. 仅对空环境执行 `install`。迁移由 Owner 独立完成，运行账号无建表权限。Hatchet Lite 采用独立库、账号和配置卷，管理端与 gRPC 仅对可信网络开放。用 `status`、`/readyz` 和一次真实导出检查状态。
+5. 升级前停写，等待上传链接过期和任务排空，完成 PITR 与外部快照。冷备时同步保护业务库、Hatchet 数据与配置、密钥、对象版本和 IAM。按手册在新目录和空卷演练 `restore`，再用 `upgrade`。回退时恢复匹配快照和镜像，已经恢复写入后先对账新增及删除记录。
+
+### PostgreSQL 共享状态与切换
+
+每个进程为状态短事务另设最多四条连接，订阅广播的 API 还使用一条独立监听连接。请直连 PostgreSQL 18 或使用会话池。监控连接数、WAL、死元组和锁等待。状态表每十秒分批清理，过期项即使尚未删除也不参与读取。运维页仅展示可重建缓存和过期统计。
+
+默认升级继续用原后端。状态服务故障时不自动切换。新装优先，存量切换或回滚须在维护窗口停掉全部角色，保留旧环境只读，核对登录锁定、限流、权限版本、AI 用量及未结算预留。不能准确迁移的计数须等整个有效窗口结束。新环境使用空的状态命名空间，撤销旧会话、设备和待验证凭证，确认重新登录、撤权及配额后再放流。禁止通过改一个进程的环境变量做在线切换。
+
+### 本地对象存储
+
+VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空间、inode、删除积压和备份时间，剩余量低于 20% 预警、10% 紧急处理。不要用生命周期规则删除业务引用的历史版本。旧 Silo 卷只能由旧服务读取，双向迁移经 S3 API 校验摘要、长度和版本映射，详见仓库 `scripts/deploy/storage/README.md`。恢复时保留 xattr、权限和属主。单机方案存在整机停机风险，持续可用要求需另行设计冗余。
 
 ## 生产环境配置
 
@@ -29,7 +56,7 @@ icon: Ship
 | `BETTER_AUTH_URL`                               | Better Auth 服务地址。启用 DBSC 时须与 `ADMIN_ORIGIN` 同源且 HTTPS          |
 | `DATABASE_MIGRATE_URL`                          | 表 Owner 账号，**仅注入迁移任务**                                           |
 | `DATABASE_URL`                                  | 受限账号（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL），供 API 与 Worker          |
-| `REDIS_URL`                                     | 鉴权缓存、版本号 `INCR`、SSE Pub/Sub 与分布式锁                             |
+| `STATE_PROVIDER` / `REDIS_URL` | 默认 `redis`，必须填写地址。显式选 `postgres` 时复用 `DATABASE_URL`，不连接 Redis |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
 | `CAPTCHA_PROVIDER`                              | 生产仅接受 `cap`，开发和测试可使用 `stub` |
 | `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
@@ -110,7 +137,7 @@ APP_ROLE=api node apps/api/dist/server.js
 docker build --target worker -t verluma-worker .
 ```
 
-Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `node apps/api/dist/worker.js`，**不暴露 HTTP 端口**，因此只给 API 镜像配置 HTTP 健康探针。Worker 必须与 API 使用同一套 `DATABASE_URL`、Redis 与 Hatchet 配置。
+Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `node apps/api/dist/worker.js`，**不暴露 HTTP 端口**，因此只给 API 镜像配置 HTTP 健康探针。Worker 必须与 API 使用同一套 `DATABASE_URL`、共享状态、对象存储与 Hatchet 配置。
 
 </Step>
 

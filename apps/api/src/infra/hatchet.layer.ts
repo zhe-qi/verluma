@@ -319,8 +319,7 @@ export interface HatchetWorkerLifecycleState {
   failureMessage?: string
 }
 
-function createHatchetLiveClient(token: string): HatchetLiveClientLike {
-  const client = Hatchet.init({ token })
+export function adaptHatchetClient(client: Hatchet): HatchetLiveClientLike {
   return {
     runNoWait: (name, input, options) => client.runNoWait(name, input, options),
     task: client.task.bind(client),
@@ -329,7 +328,21 @@ function createHatchetLiveClient(token: string): HatchetLiveClientLike {
       await client.events.push(eventKey, data, { scope })
     },
     worker: async (name, options) => {
-      const worker = await client.worker(name, options)
+      // SDK 1.51 即使 handleKill=false，仍在 InternalWorker 的同步构造中注册两个
+      // 信号监听并立即开始停机，导致摘流期间把正常退出误报成故障。只撤销本次构造
+      // 同步追加的监听，不能跨 await 捕获其他组件注册的处理器。
+      const signals = ['SIGTERM', 'SIGINT'] as const
+      const before = signals.map((signal) => process.rawListeners(signal))
+      const starting = client.worker(name, options)
+      for (const [index, signal] of signals.entries()) {
+        const added = process
+          .rawListeners(signal)
+          .filter((listener) => !before[index]!.includes(listener))
+        if (!options.handleKill && added.length === 1) {
+          process.off(signal, added[0]!)
+        }
+      }
+      const worker = await starting
       return {
         registerWorkflows: (workflows) => worker.registerWorkflows(workflows),
         start: () => worker.start(),
@@ -446,7 +459,7 @@ export interface HatchetStubController {
 /**
  * Hatchet v1 异步任务与工作流底座服务：
  * - 生产走 `layerLive` 对接真实 Hatchet v1 引擎（`handleKill: false`，停机由 Effect `bootstrap` 统一编排）；
- * - 测试与无引擎本地开发通过 `#testing/stubs/hatchet.stub` 提供内存 Stub 适配器。
+ * - 测试通过 `#testing/stubs/hatchet.stub` 提供内存 Stub 适配器。
  */
 export class HatchetService extends Context.Service<HatchetService, HatchetServiceShape>()(
   '@verluma/api/HatchetService',
@@ -465,7 +478,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
         }
         const client: HatchetLiveClientLike = params.createClient
           ? params.createClient(params.token)
-          : createHatchetLiveClient(params.token)
+          : adaptHatchetClient(Hatchet.init({ token: params.token }))
 
         return HatchetService.of({
           outboxDeliveryEnabled: true,

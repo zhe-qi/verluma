@@ -30,7 +30,7 @@ interface AiAssistantState {
   readonly historyId: string | null | undefined
   readonly activeConversationId: string | null
   readonly selectedModelId: string | null
-  readonly selectedReasoningEffort: AiReasoningEffort | undefined
+  readonly selectedReasoningEffort?: AiReasoningEffort
   readonly pendingLaunch: AiLaunch | null
   readonly pageSnapshots: Readonly<Partial<Record<string, PageSnapshot>>>
   readonly observedApprovals: Readonly<Record<string, readonly string[]>>

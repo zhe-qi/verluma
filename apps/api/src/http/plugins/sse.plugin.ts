@@ -53,7 +53,11 @@ function isClientDisconnected(
  * - 断连清理绑定 `reply.sse.onClose` + Effect `Scope`，并校验异步鉴权期断连、会话过期定时踢断与慢消费者背压熔断。
  */
 export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions): Promise<void> {
-  await app.register(fastifySSE, { heartbeatInterval: HEARTBEAT_INTERVAL_MS })
+  // 正常停机先广播重连指令。直接调用 app.close() 时也要结束活跃流并触发清理。
+  await app.register(fastifySSE, {
+    heartbeatInterval: HEARTBEAT_INTERVAL_MS,
+    closeOnShutdown: true,
+  })
   const baseContext = options.baseContext ?? (await options.effectRuntime.context())
   const maxWritableLengthBytes = Math.max(
     1,

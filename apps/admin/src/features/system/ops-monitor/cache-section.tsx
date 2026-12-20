@@ -131,7 +131,9 @@ export function CacheSection() {
   const nextCursor = keysQuery.data?.nextCursor ?? null
   const canNext = hasMore && nextCursor !== null && nextCursor !== '0'
 
-  const namespaceOptions = OPS_CACHE_NAMESPACES.map((prefix) => {
+  const namespaceOptions = OPS_CACHE_NAMESPACES.filter(
+    (prefix) => !overview || overview.namespaces.some((n) => n.prefix === prefix),
+  ).map((prefix) => {
     const info = overview?.namespaces.find((entry) => entry.prefix === prefix)
     return {
       value: prefix,
@@ -216,23 +218,40 @@ export function CacheSection() {
                   </span>
                 }
               />
-              <OverviewMetric
-                label={m.ops_cache_engine_version()}
-                value={overview.redisVersion ?? '—'}
-              />
-              <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
-              <OverviewMetric
-                label={m.ops_cache_memory_usage()}
-                value={overview.usedMemoryHuman ?? '—'}
-              />
-              <OverviewMetric
-                label={m.ops_cache_hit_rate()}
-                value={
-                  overview.hitRatePercent === null ? '—' : formatPercent(overview.hitRatePercent)
-                }
-              />
-              <OverviewMetric label={m.ops_cache_hits()} value={overview.keyspaceHits ?? '—'} />
-              <OverviewMetric label={m.ops_cache_misses()} value={overview.keyspaceMisses ?? '—'} />
+              {overview.mode === 'postgres' ? (
+                <>
+                  <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
+                  <OverviewMetric
+                    label={m.ops_cache_expired()}
+                    value={overview.expiredCount ?? 0}
+                  />
+                </>
+              ) : (
+                <>
+                  <OverviewMetric
+                    label={m.ops_cache_engine_version()}
+                    value={overview.redisVersion ?? '—'}
+                  />
+                  <OverviewMetric label={m.ops_cache_key_total()} value={overview.totalKeys} />
+                  <OverviewMetric
+                    label={m.ops_cache_memory_usage()}
+                    value={overview.usedMemoryHuman ?? '—'}
+                  />
+                  <OverviewMetric
+                    label={m.ops_cache_hit_rate()}
+                    value={
+                      overview.hitRatePercent === null
+                        ? '—'
+                        : formatPercent(overview.hitRatePercent)
+                    }
+                  />
+                  <OverviewMetric label={m.ops_cache_hits()} value={overview.keyspaceHits ?? '—'} />
+                  <OverviewMetric
+                    label={m.ops_cache_misses()}
+                    value={overview.keyspaceMisses ?? '—'}
+                  />
+                </>
+              )}
               <OverviewMetric
                 label={m.ops_cache_namespace_count()}
                 value={overview.namespaces.length}
@@ -385,6 +404,7 @@ export function CacheSection() {
       </CacheKeysPanel>
 
       <PurgeCacheDialog
+        cacheOnly={overview?.mode === 'postgres'}
         open={purgeOpen}
         onOpenChange={setPurgeOpen}
         onPurged={refreshCacheQueries}

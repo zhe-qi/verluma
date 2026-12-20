@@ -1,5 +1,5 @@
 import { buildApiUrl } from '@/lib/api-base'
-import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai'
+import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai/ui'
 import { z } from 'zod'
 
 import {

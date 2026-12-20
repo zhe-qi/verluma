@@ -68,7 +68,9 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(subscribe).not.toHaveBeenCalled()
   expect(ops.OpsMonitorRouteFallback()).toBeNull()
   expect(ops.shells).toEqual({})
-  expect(ops.useOpsStats('30d', true).data).toBeUndefined()
+  const stats = ops.useOpsStats('30d', true)
+  expect(stats.data).toBeUndefined()
+  await expect(stats.refetch()).resolves.toBeUndefined()
   await expect(ops.prefetchOpsStats(new QueryClient(), '30d')).resolves.toBeUndefined()
 })
 

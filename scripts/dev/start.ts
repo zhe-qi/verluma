@@ -14,6 +14,7 @@ import { Effect } from 'effect'
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 import { waitForDevApi } from './api-endpoint.ts'
 import { openConsole } from './dev-console.ts'
+import { acquireHatchetDirectory } from './hatchet-data.ts'
 import { discoverApps, type DevApp } from './workspace.ts'
 
 type Launch = (app: DevApp, env?: NodeJS.ProcessEnv) => ChildProcess
@@ -57,14 +58,19 @@ export async function resetLiteDataDir(source: NodeJS.ProcessEnv) {
     )
   }
   // 先检查所有子目录，再清理，保留标记与无关文件。
-  const targets = ['pglite', 'storage'].map((name) => join(root, name))
+  const targets = ['pglite', 'storage', 'hatchet'].map((name) => join(root, name))
   for (const target of targets) {
     const stat = lstatSync(target, { throwIfNoEntry: false })
     if (stat && !stat.isDirectory()) {
       throw new Error(`拒绝重置符号链接或非目录：${target}`)
     }
   }
-  await Promise.all(targets.map((path) => rm(path, { recursive: true, force: true })))
+  const release = acquireHatchetDirectory(join(root, 'hatchet'), true)
+  try {
+    await Promise.all(targets.map((path) => rm(path, { recursive: true, force: true })))
+  } finally {
+    release()
+  }
   return root
 }
 
@@ -113,8 +119,8 @@ const start = Effect.gen(function* () {
   }
 
   const vp = yield* trySync(() => fileURLToPath(import.meta.resolve('vite-plus/bin')))
-  const apps = yield* trySync(() => discoverApps(vp))
   const together = targetName === 'all'
+  const apps = yield* trySync(() => discoverApps(vp))
   const target = apps.find((app) => app.name === (together ? 'api' : targetName))
   if (!target) {
     return yield* Effect.fail(
@@ -126,15 +132,15 @@ const start = Effect.gen(function* () {
   const dashboard =
     together && interactive && process.env.TERM !== 'dumb' && process.env.VERLUMA_DEV_PLAIN !== '1'
   const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
-  // 用 Node 直接执行项目本地的 vp，避免在 Windows 上经过 .cmd 转发终端输入。
+  // 用 Node 执行本地入口，避免在 Windows 上经过 .cmd 转发终端输入。
   const taskArgs = args[0] === '--' ? args.slice(1) : args
+  // 应用之间由启动器并行调度，每个应用内部的前置任务按工作区依赖顺序执行。
   const run: Launch = (app, env = baseEnv) =>
     spawn(
       process.execPath,
       [
         vp,
         'run',
-        '--parallel',
         '--no-cache',
         '--fail-if-no-match',
         dashboard ? '--log=interleaved' : '--log=labeled',
@@ -143,6 +149,7 @@ const start = Effect.gen(function* () {
         ...taskArgs,
       ],
       {
+        cwd: workspace,
         detached: dashboard && process.platform !== 'win32',
         stdio: dashboard ? ['ignore', 'pipe', 'pipe'] : 'inherit',
         env,
@@ -165,7 +172,7 @@ const start = Effect.gen(function* () {
 })
 
 async function startSingle(child: ChildProcess) {
-  // 终端的中断也会送到 vp。等它清理任务后再退出启动脚本；收到 SIGTERM 时转发给子进程确保级联优雅停机。
+  // 终端的中断也会送到子进程。等它清理任务后再退出启动脚本；收到 SIGTERM 时转发给子进程确保级联优雅停机。
   const onInterrupt = () => {}
   const onTerminate = () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -196,7 +203,8 @@ async function startTogether(
 ) {
   const session = randomUUID().replaceAll('-', '')
   const stopped = new AbortController()
-  const timeout = AbortSignal.timeout(60_000)
+  // Embedded 冷启动包含两个并行下载和首次 PostgreSQL 初始化。
+  const timeout = AbortSignal.timeout(600_000)
   const children: ChildProcess[] = []
   const exits: Promise<number>[] = []
   const launch = (app: DevApp, env: NodeJS.ProcessEnv) => {
@@ -252,21 +260,22 @@ async function startTogether(
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
-    const apiExit = launch(api, { ...baseEnv, VERLUMA_DEV_SESSION: session })
+    const sessionEnv = { ...baseEnv, VERLUMA_DEV_SESSION: session }
+    void launch(api, sessionEnv)
+    for (const app of clients) {
+      void launch(app, sessionEnv)
+    }
     try {
-      const origin = await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
+      const { origin } = await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
       ui?.ready(origin)
     } catch (error) {
       if (stopped.signal.aborted) {
-        return quit.signal.aborted ? 0 : (await apiExit) || 1
+        return quit.signal.aborted ? 0 : (await Promise.race(exits)) || 1
       }
       if (timeout.aborted) {
         throw new Error('等待 API 的 /readyz 就绪超时', { cause: error })
       }
       throw error
-    }
-    for (const app of clients) {
-      void launch(app, baseEnv)
     }
     const result = await Promise.race(exits)
     return quit.signal.aborted ? 0 : result

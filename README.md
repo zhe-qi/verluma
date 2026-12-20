@@ -10,7 +10,7 @@ Verluma 是一套 TypeScript 全栈模板，包含 React 管理台和 Fastify �
 
 ## 快速开始
 
-准备 Node.js `>=26` 和 pnpm `12.29.0`。在仓库根目录选择一种启动方式。第一次看项目，先试轻量模式就够了。要跑后台任务或验证数据库并发，直接用 Docker。
+准备 Node.js `>=26` 和 pnpm `12.30.1`。在仓库根目录选择一种启动方式。第一次看项目，先试轻量模式就够了。要分开运行 API 和 Worker 或验证数据库并发，直接用 Docker。
 
 ### 免 Docker 快速体验
 
@@ -23,7 +23,7 @@ pnpm dev:lite
 
 轻量模式用 PGlite 保存数据，用内存做缓存，上传的文件留在本机。首次启动会自动迁移并向空库写入演示数据。重启会保留数据。**只有想清空轻量数据库和上传文件时**才运行 `pnpm dev:lite --reset`，默认目录为 `.cache/dev-lite/`。
 
-如果任务一直显示待处理，先确认启动方式。轻量模式只记录待投递任务，Hatchet 替身不会执行它们。切到下面的完整环境后，需要在新环境里重新发起任务。
+轻量模式使用 Hatchet Embedded 和同进程 Worker 执行任务。首次启动需要下载并校验引擎及其独立 PostgreSQL 运行文件，也可先运行 `pnpm hatchet:assets`。预置完成后用 `VERLUMA_HATCHET_OFFLINE=1 pnpm dev:lite` 禁止下载。仅在可信开发网络使用，详情见[工作流说明](scripts/deploy/workflow/README.md)。
 
 ### 完整本地环境（Docker）
 
@@ -35,15 +35,28 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-`setup` 会在缺少 `.env` 时创建它，启动 PostgreSQL 18、Valkey、S3 兼容存储和 Hatchet Lite，执行迁移并写入演示数据。默认配置下，API 进程也会启动 Worker。打开[管理台](http://localhost:5173)登录，接口文档的实际地址见启动日志中的「API 文档」。
+`setup` 会在缺少 `.env` 时创建它，启动 PostgreSQL 18、Valkey、VersityGW 和 Hatchet Lite，执行迁移并写入演示数据。默认配置下，API 进程也会启动 Worker。打开[管理台](http://localhost:5173)登录，接口文档的实际地址见启动日志中的「API 文档」。
 
 启动失败时先运行 `pnpm run doctor`，查看哪项配置或连接有问题。需要检查数据库时，再运行 `pnpm run doctor --db --json`。它使用 `DATABASE_URL` 的应用账号，在只读事务中运行 9 条 [Splinter](docs/third-party-notices.md#supabase-splinter) 规则，检查主键、索引、行级安全策略、函数搜索路径、升级兼容性和自动清理。
 
 日志写入标准错误，标准输出为 JSON。`ok` 表示体检是否成功，即使为 `true` 也要看 `findings` 中的建议。`findings: null` 表示诊断未完成。查询出错或超时（10 秒）时，命令会以非零状态退出。
 
+省略 `--workflows` 时开发入口使用 Embedded。使用新开发库并设置 `STATE_PROVIDER=postgres` 后，setup 跳过 Valkey。原有本地 Silo 配置仍然连接旧卷。不要把历史卷挂给 VersityGW。旧 Silo 占用 9000 时，为新网关设置 `VGW_DEV_PORT=19000` 和 `S3_ENDPOINT=http://localhost:19000`。
+
+### 生产与内网部署
+
+在项目外初始化独立配置目录。生产默认 PostgreSQL 18、Redis / Valkey、外部 S3 和 Hatchet Lite。下面的命令选择 PostgreSQL 共享状态与本机对象存储。
+
+```bash
+pnpm deployment init ../erp-config --state postgres --storage versitygw
+pnpm deployment plan ../erp-config
+```
+
+`--state redis|postgres` 和 `--storage external|versitygw` 可独立选择。加 `--split` 分开运行 API 和 Worker，`--cluster` 连接已有 Hatchet。内网交付用 `pack`、`load` 和 `init --offline`。按[部署手册](scripts/deploy/README.md)填写域名、证书、密钥与模型配置，准备镜像和快照后再执行安装。存量部署请先在副本演练，切换状态后端需重新登录并对账额度和限流窗口。
+
 ### 开发终端
 
-日常开发用 `pnpm dev`。在交互终端中，它先启动 API，等 API 就绪再启动工作区 `apps/*` 下带 `dev` 脚本的客户端。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
+日常开发用 `pnpm dev`。在交互终端中，它并行启动 API 和工作区 `apps/*` 下带 `dev` 脚本的客户端。管理台代理等待本次启动的 API 就绪后再转发请求。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
 
 - 用 ← → 切换应用，↑ ↓ 选日志，Enter 看详情，Esc 回到最新日志。按 `e` 筛选异常，`q` 停止本次启动的服务。终端保留最近 500 条日志，更早的宽事件用 `pnpm logs` 查。
 - 单独启动某个应用用 `pnpm dev:api`、`pnpm dev:admin` 或 `pnpm dev <应用目录名>`。设置 `VERLUMA_DEV_PLAIN=1` 可切换为普通文本输出。

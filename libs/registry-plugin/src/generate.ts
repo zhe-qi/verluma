@@ -10,10 +10,11 @@ import {
   genObjectFromRawEntries,
   type ESMImport,
 } from 'knitwork'
-import * as ts from 'typescript/unstable/ast'
+import * as ts from 'typescript/ast'
 import { format } from 'vite-plus/fmt'
 
 import formatConfig from '../../../.oxfmtrc.json' with { type: 'json' }
+import { unwrapExpression } from './ast.ts'
 import { deliveryGlobError, deliveryRoots, isDeliveryDirectory } from './module-deliverables.ts'
 import { resolveActiveModules } from './resolve-modules.ts'
 import { exportedConstants, withSourceReader, type ReadSources } from './source.ts'
@@ -692,19 +693,19 @@ function findCreateAiCapabilitiesReturn(
       stmt.name?.text === 'createAiCapabilities'
     if (isExportedFn && stmt.body) {
       const ret = stmt.body.statements.find(ts.isReturnStatement)
-      const expr = ret?.expression && ts.skipOuterExpressions(ret.expression)
+      const expr = ret?.expression && unwrapExpression(ret.expression)
       return expr && ts.isObjectLiteralExpression(expr) ? expr : undefined
     }
   }
   const exported = exportedConstants(file).find(
     (d) => ts.isIdentifier(d.name) && d.name.text === 'createAiCapabilities',
   )
-  const init = exported?.initializer && ts.skipOuterExpressions(exported.initializer)
+  const init = exported?.initializer && unwrapExpression(exported.initializer)
   if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
     const expr = ts.isBlock(init.body)
       ? init.body.statements.find(ts.isReturnStatement)?.expression
       : init.body
-    const obj = expr && ts.skipOuterExpressions(expr)
+    const obj = expr && unwrapExpression(expr)
     return obj && ts.isObjectLiteralExpression(obj) ? obj : undefined
   }
   return undefined
@@ -716,7 +717,7 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
     return []
   }
   const pagesExpr = literalProperties(file, obj).get('pages')
-  const pagesArray = pagesExpr && ts.skipOuterExpressions(pagesExpr)
+  const pagesArray = pagesExpr && unwrapExpression(pagesExpr)
   if (!pagesArray) {
     return []
   }
@@ -724,15 +725,15 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
     throw new RegistryValidationError([`${path}：pages 须为数组字面量。`])
   }
   return pagesArray.elements.map((element) => {
-    const item = ts.skipOuterExpressions(element)
+    const item = unwrapExpression(element)
     if (!ts.isObjectLiteralExpression(item)) {
       throw new RegistryValidationError([`${path}：pages 元素须为对象字面量。`])
     }
     const props = literalProperties(file, item)
     const pathnameExpr = props.get('pathname')
     const permissionExpr = props.get('permission')
-    const pathnameNode = pathnameExpr && ts.skipOuterExpressions(pathnameExpr)
-    const permissionNode = permissionExpr && ts.skipOuterExpressions(permissionExpr)
+    const pathnameNode = pathnameExpr && unwrapExpression(pathnameExpr)
+    const permissionNode = permissionExpr && unwrapExpression(permissionExpr)
     if (
       !pathnameNode ||
       !ts.isStringLiteral(pathnameNode) ||
@@ -744,19 +745,19 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
       ])
     }
     const selection = props.get('selectionPermission')
-    const selectionNode = selection && ts.skipOuterExpressions(selection)
+    const selectionNode = selection && unwrapExpression(selection)
     if (selectionNode && !ts.isStringLiteral(selectionNode)) {
       throw new RegistryValidationError([`${path}：pages.selectionPermission 须为字符串字面量。`])
     }
     const searchExpr = props.get('search')
-    const searchNode = searchExpr && ts.skipOuterExpressions(searchExpr)
+    const searchNode = searchExpr && unwrapExpression(searchExpr)
     const search: ('keyword' | 'status')[] = []
     if (searchNode) {
       if (!ts.isArrayLiteralExpression(searchNode)) {
         throw new RegistryValidationError([`${path}：pages.search 须为字符串字面量数组。`])
       }
       for (const el of searchNode.elements) {
-        const s = ts.skipOuterExpressions(el)
+        const s = unwrapExpression(el)
         if (!ts.isStringLiteral(s) || (s.text !== 'keyword' && s.text !== 'status')) {
           throw new RegistryValidationError([
             `${path}：pages.search 只支持 'keyword' 或 'status'。`,
@@ -824,7 +825,7 @@ function constantObject(file: ts.SourceFile, name: string) {
     (d) => ts.isIdentifier(d.name) && d.name.text === name,
   )
   const value = declarations[0]?.initializer
-  const object = value && ts.skipOuterExpressions(value)
+  const object = value && unwrapExpression(value)
   if (declarations.length !== 1 || !object || !ts.isObjectLiteralExpression(object)) {
     throw new RegistryValidationError([`${file.fileName}：须以对象字面量导出 ${name}。`])
   }
@@ -853,7 +854,7 @@ function stringList(
   path: string,
 ): readonly string[] | undefined {
   const value = props.get(key)
-  const list = value && ts.skipOuterExpressions(value)
+  const list = value && unwrapExpression(value)
   if (!list) {
     return undefined
   }
@@ -880,7 +881,7 @@ function parseManifest(file: ts.SourceFile, path: string, id: string) {
   const guardExempt = stringList(props, 'guardExempt', path) ?? []
   // 策略在核心查询装载前同步选择，生成独立入口可避免核心导入完整插件图。
   const contributionValue = props.get('contributes')
-  const contributions = contributionValue && ts.skipOuterExpressions(contributionValue)
+  const contributions = contributionValue && unwrapExpression(contributionValue)
   if (contributions && !ts.isObjectLiteralExpression(contributions)) {
     throw new RegistryValidationError([`${path}：contributes 须为对象字面量`])
   }
@@ -1138,7 +1139,7 @@ function generateComments(names: readonly string[], sources: ReadonlyMap<string,
       throw new RegistryValidationError([`${path}：须导出 *Comments 数组。`])
     }
     const symbols = declarations.map((d) => {
-      const array = d.initializer && ts.skipOuterExpressions(d.initializer)
+      const array = d.initializer && unwrapExpression(d.initializer)
       if (!ts.isIdentifier(d.name) || !array || !ts.isArrayLiteralExpression(array)) {
         throw new RegistryValidationError([`${path}：注释声明必须是数组。`])
       }

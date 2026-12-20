@@ -7,7 +7,7 @@ import { Option, Schema } from 'effect'
 
 import { errorMessage, runScript, trySync } from '../effect-script.ts'
 
-const version = '0.78.0'
+const version = '0.79.0'
 const rules = ['missingEffectContext', 'floatingEffectInVitest', 'missingStarInYieldEffectGen']
 const plugin = {
   name: '@effect/language-service',

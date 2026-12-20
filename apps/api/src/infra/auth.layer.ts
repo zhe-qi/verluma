@@ -635,6 +635,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                   }
                   if (state.enrollment) {
                     if (
+                      !state.sessionId ||
                       state.sessionUserId !== session.userId ||
                       state.sessionCreateEpoch === undefined ||
                       !state.enrollment.assertSessionCreatable

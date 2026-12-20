@@ -6,9 +6,9 @@ icon: Rocket
 
 ## 环境前置
 
-准备 Node.js 26 或更高版本和 pnpm 12.29.0。用 `node -v` 和 `pnpm -v` 检查版本。缺少 pnpm 时，可运行 `npm install --global pnpm@12.29.0`。
+准备 Node.js 26 或更高版本和 pnpm 12.30.1。用 `node -v` 和 `pnpm -v` 检查版本。缺少 pnpm 时，可运行 `npm install --global pnpm@12.30.1`。
 
-第一次试用建议走[轻量启动](#轻量启动)。要调试后台任务、用 `psql` 连库或验证并发写入，准备好 Docker 和 Docker Compose，按[五步启动](#五步启动)操作。两种方式各用自己的数据库，切换时看不到另一边刚创建的数据。
+第一次试用建议走[轻量启动](#轻量启动)。要分别运行 API 和 Worker、用 `psql` 连库或验证并发写入，准备好 Docker 和 Docker Compose，按[五步启动](#五步启动)操作。两种方式各用自己的数据库，切换时看不到另一边刚创建的数据。
 
 ## 轻量启动
 
@@ -25,7 +25,7 @@ pnpm dev:lite
 
 **试着登录一次。** 打开终端显示的管理台地址，默认是 [http://localhost:5173](http://localhost:5173)。在「快速填入测试账号」下选择 `admin`，再点「登录」。看到概览看板后，退出并换 `member` 登录，对比两个账号能打开的菜单。`admin` 有完整管理权限，`member` 仅有基础只读权限，数据范围限本人。这些账号只用于本地开发。
 
-头像上传和普通文件下载可以直接试。**如果导入、导出或审批一直在等待，先看启动方式。** 轻量模式会记下待投递任务，但没有真正的 Hatchet Worker 执行它们，也不会定时清理文件。请在完整环境中重新发起任务。
+可以直接试普通文件上传下载和后台任务。自定义头像在服务端可信转码上线前保持关闭。轻量模式通过 Hatchet Embedded 执行工作流，业务数据保存在 PGlite。首次启动下载并校验引擎及其独立 PostgreSQL 运行文件。可先用 `pnpm hatchet:assets` 预置，设置 `VERLUMA_HATCHET_OFFLINE=1` 禁止下载。仅在可信网络运行 Embedded。
 
 轻量模式下的数据会保留到下次启动。
 
@@ -42,7 +42,7 @@ pnpm dev:lite
 
 ## 五步启动
 
-这条路线会用 Docker 启动 PostgreSQL 18、Valkey 8.1、S3 兼容存储和 Hatchet Lite。对象存储在 Compose 里的服务名是 `minio`，使用 `pgsty/silo` 镜像。
+这条路线会用 Docker 启动 PostgreSQL 18、Valkey 8.1、S3 兼容存储和 Hatchet Lite。新环境使用 `versitygw` 和独立数据卷，原有本地 Silo 仍使用 `minio` 服务。
 
 如果你刚试过轻量模式，先退出开发服务，从第 3 步继续。
 
@@ -111,9 +111,9 @@ pnpm dev
 
 ### 精简 Docker / 外部基础设施
 
-**只需要数据库、缓存和对象存储。** 运行 `pnpm run setup` 时省略 `--workflows`，在 `.env` 使用 `HATCHET_PROVIDER=stub`。导入和导出的投递记录会留在这个数据库里。以后沿用同一数据库、切换到真实引擎并启动相应 Worker，已排队的任务也会开始执行。
+**使用内嵌引擎。** 运行 `pnpm run setup` 时省略 `--workflows`。开发入口将缺省值和原有 `stub` 设置解析为 Embedded，使用 `APP_ROLE=all`。新开发库可设 `STATE_PROVIDER=postgres` 并删除 `REDIS_URL`，setup 会跳过 Valkey。
 
-**已经有开发用的 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储。** 先参照 `.env.example` 配好连接，再执行 `pnpm run setup --no-docker`。它只跳过容器启动，仍会迁移数据库、写入演示数据并初始化对象存储。`--no-docker` 与 `--workflows` 不能同时使用。
+**已经有开发用的 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储。** 先参照 `.env.example` 配好连接，再执行 `pnpm run setup --no-docker`。它会迁移开发数据库、写入演示数据。请自行准备外部私有桶和 CORS。`--no-docker` 与 `--workflows` 不能同时使用。
 
 ## 日常命令速查
 

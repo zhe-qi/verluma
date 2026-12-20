@@ -19,6 +19,7 @@ import { proposalsComments } from './schema/proposals.comments.ts'
 import { resourcesComments } from './schema/resources.comments.ts'
 import { rlsOptInComments } from './schema/rls-opt-in.comments.ts'
 import { rolesComments } from './schema/roles.comments.ts'
+import { stateComments } from './schema/state.comments.ts'
 import { webhooksComments } from './schema/webhooks.comments.ts'
 
 export const commentDescriptors = [
@@ -41,5 +42,6 @@ export const commentDescriptors = [
   ...resourcesComments,
   ...rlsOptInComments,
   ...rolesComments,
+  ...stateComments,
   ...webhooksComments,
 ] as const

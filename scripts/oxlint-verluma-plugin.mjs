@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as ts from 'typescript/unstable/ast'
-import { API } from 'typescript/unstable/sync'
+import * as ts from 'typescript/ast'
+import { API } from 'typescript/sync'
 
+import { unwrapExpression as unwrapTsExpression } from '@verluma/registry-plugin/ast'
 import { createDeliveryFileLookup, deliveryGlobError } from '@verluma/registry-plugin/deliverables'
 
 const SYNC_IO_METHODS = new Set([
@@ -90,7 +91,7 @@ export function loadAuthenticatedContractNames(scopesPath) {
   // TypeScript 7 的原生编译器通过快照提供解析后的 AST 和语法诊断。
   const api = new API()
   try {
-    using snapshot = api.updateSnapshot({ openFiles: [scopesPath] })
+    using snapshot = api.createSnapshot({ openFiles: [scopesPath] })
     const program = snapshot.getDefaultProjectForFile(scopesPath)?.program
     const file = program?.getSourceFile(scopesPath)
     if (!file || file.text !== source || program.getSyntacticDiagnostics(scopesPath).length > 0) {
@@ -105,7 +106,7 @@ export function loadAuthenticatedContractNames(scopesPath) {
       .flatMap((statement) => statement.declarationList.declarations)
       .filter(({ name }) => ts.isIdentifier(name) && name.text === 'SCOPE_DEFINITIONS')
     const initializer = declarations[0]?.initializer
-    const entries = initializer && ts.skipOuterExpressions(initializer)
+    const entries = initializer && unwrapTsExpression(initializer)
     if (declarations.length !== 1 || !entries || !ts.isObjectLiteralExpression(entries)) {
       return fail()
     }

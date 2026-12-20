@@ -10,6 +10,7 @@ import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
 import { redisLayerStub } from '#testing/stubs/index'
 
 import { acquireAiStream, createInMemoryAiQuotaContext } from './ai-quota.ts'
+import { postgresStateLayer } from './postgres-state.ts'
 import { RedisService } from './redis.layer.ts'
 
 const quotaKeyOf = (actor: string, now: number) =>
@@ -25,54 +26,58 @@ it.effect('缺少真实 Redis 客户端时严格失败关闭，不再回退生�
   }).pipe(Effect.provide(redisLayerStub())),
 )
 
-it.effect('按用户原子分配两个流槽，限制每分钟速率，并释放活跃槽位', () =>
-  Effect.gen(function* () {
-    const actor = randomUUID()
-    const acquire = acquireAiStream(actor, 60_000, 1_000)
-    const first = yield* acquire
-    const second = yield* acquire
-    expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
-    yield* first.release()
-    yield* second.release()
+const streamBoundary = Effect.gen(function* () {
+  const actor = randomUUID()
+  const acquire = acquireAiStream(actor, 60_000, 1_000)
+  const first = yield* acquire
+  const second = yield* acquire
+  expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
+  yield* first.release()
+  yield* second.release()
 
-    const unlimited = acquireAiStream(actor, 60_000, 0)
-    yield* Effect.forEach(
-      Array.from({ length: 18 }),
-      () =>
-        Effect.gen(function* () {
-          const handle = yield* unlimited
-          yield* handle.reserveStep(0, 100, 200)
-          yield* handle.settleStep(0, 500)
-          yield* handle.release()
-        }),
-      { concurrency: 1, discard: true },
-    )
-    expect((yield* Effect.flip(unlimited)).code).toBe('RATE_LIMITED')
-    const other = yield* acquireAiStream(randomUUID(), 60_000, 100)
-    yield* other.release()
-  }).pipe(Effect.provide(layer)),
+  const unlimited = acquireAiStream(actor, 60_000, 0)
+  yield* Effect.forEach(
+    Array.from({ length: 18 }),
+    () =>
+      Effect.gen(function* () {
+        const handle = yield* unlimited
+        yield* handle.reserveStep(0, 100, 200)
+        yield* handle.settleStep(0, 500)
+        yield* handle.release()
+      }),
+    { concurrency: 1, discard: true },
+  )
+  expect((yield* Effect.flip(unlimited)).code).toBe('RATE_LIMITED')
+  const other = yield* acquireAiStream(randomUUID(), 60_000, 100)
+  yield* other.release()
+})
+
+it.effect('按用户原子分配两个流槽，限制每分钟速率，并释放活跃槽位', () =>
+  streamBoundary.pipe(Effect.provide(layer)),
 )
 
+const corruptQuota = Effect.gen(function* () {
+  const redis = yield* RedisService
+  for (const corrupted of ['NaN', 'bad', '-1', '1.5']) {
+    const actor = randomUUID()
+    const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
+    const stream = yield* acquireAiStream(actor, 60_000, 100)
+    yield* redis.set(quotaKey, corrupted, 60)
+    expect(yield* Effect.flip(acquireAiStream(actor, 60_000, 100))).toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      status: 500,
+    })
+    expect(yield* Effect.flip(stream.reserveStep(0, 10, 20))).toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      status: 500,
+    })
+    expect(yield* redis.get(quotaKey)).toBe(corrupted)
+    yield* stream.release()
+  }
+})
+
 it.effect('配额键被写坏时在准入与步预留阶段均失败关闭，绝不放行', () =>
-  Effect.gen(function* () {
-    const redis = yield* RedisService
-    for (const corrupted of ['NaN', 'bad', '-1', '1.5']) {
-      const actor = randomUUID()
-      const quotaKey = quotaKeyOf(actor, yield* Clock.currentTimeMillis)
-      const stream = yield* acquireAiStream(actor, 60_000, 100)
-      yield* redis.set(quotaKey, corrupted, 60)
-      expect(yield* Effect.flip(acquireAiStream(actor, 60_000, 100))).toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        status: 500,
-      })
-      expect(yield* Effect.flip(stream.reserveStep(0, 10, 20))).toMatchObject({
-        code: 'INTERNAL_SERVER_ERROR',
-        status: 500,
-      })
-      expect(yield* redis.get(quotaKey)).toBe(corrupted)
-      yield* stream.release()
-    }
-  }).pipe(Effect.provide(layer)),
+  corruptQuota.pipe(Effect.provide(layer)),
 )
 
 it.effect('结算值收敛为有限非负整数，相同步骤幂等结算绝不重复记账', () =>
@@ -221,4 +226,13 @@ it.effect('轻量开发环境的预测同样单独限流并共享预算', () =>
       Layer.merge(redisLayerStub(), Layer.succeedContext(createInMemoryAiQuotaContext())),
     ),
   ),
+)
+
+const pgUrl = process.env.VERLUMA_TEST_POSTGRES_URL
+it.live.skipIf(!pgUrl)('PostgreSQL 日配额预留、幂等结算、补偿和预测通道遵守相同边界', () =>
+  Effect.andThen(budgetBoundary, predictionBudget).pipe(Effect.provide(postgresStateLayer(pgUrl!))),
+)
+
+it.live.skipIf(!pgUrl)('PostgreSQL 流槽、每分钟滑动窗口与损坏用量均遵守相同边界', () =>
+  Effect.andThen(streamBoundary, corruptQuota).pipe(Effect.provide(postgresStateLayer(pgUrl!))),
 )

@@ -25,6 +25,7 @@ import { AuthzService, type AuthzServiceShape } from '#infra/authz.layer'
 import { CaptchaService, type CapChallenge } from '#infra/captcha.layer'
 import * as database from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
+import { postgresStateLayer } from '#infra/postgres-state'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
@@ -42,6 +43,7 @@ import { authPlugin } from './auth.plugin.ts'
 import { rpcPlugin } from './rpc.plugin.ts'
 
 const testRedisUrl = process.env.VERLUMA_AUTH_TEST_REDIS_URL
+const authStateUrl = process.env.VERLUMA_AUTH_TEST_POSTGRES_URL
 const origin = 'http://localhost:3000'
 const admin = { username: 'admin', password: 'VerlumaAdmin!2026' }
 const member = { username: 'member', password: 'VerlumaMember!2026' }
@@ -86,11 +88,21 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     await db.update(users).set({ email: null, emailVerified: false }).where(eq(users.id, adminId))
   })
   afterAll(() => harness.close())
-  async function build(captcha = false, useDbsc = false, policy = 'optional', roles = '') {
+  async function build(
+    captcha = false,
+    useDbsc = false,
+    policy = 'optional',
+    roles = '',
+    stateUrl?: string,
+  ) {
     const authOrigin = useDbsc ? 'https://admin.example.test' : origin
     const baseClock = Context.get(Context.empty(), Clock.Clock)
     let nowOffset = 0
-    const redisLayer = testRedisUrl ? RedisService.layerLive(testRedisUrl) : redisLayerStub()
+    const redisLayer = stateUrl
+      ? postgresStateLayer(stateUrl)
+      : testRedisUrl
+        ? RedisService.layerLive(testRedisUrl)
+        : redisLayerStub()
     const clockLayer = Layer.succeed(Clock.Clock, {
       currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + nowOffset,
       currentTimeMillis: baseClock.currentTimeMillis,
@@ -110,7 +122,8 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       BETTER_AUTH_URL: authOrigin,
       BETTER_AUTH_SECRET: testSecret,
       DATABASE_URL: 'postgres://localhost/test',
-      REDIS_URL: testRedisUrl ?? 'redis://localhost',
+      STATE_PROVIDER: stateUrl ? 'postgres' : 'redis',
+      REDIS_URL: stateUrl ? undefined : (testRedisUrl ?? 'redis://localhost'),
       S3_ENDPOINT: authOrigin,
       S3_BUCKET: 'test',
       S3_ACCESS_KEY_ID: 'test',
@@ -1198,11 +1211,21 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
-  it('TOTP 启用、备用码登录与关闭保留最终会话语义', async () => {
-    const { signIn, post, db, sessionStore, invalidate, failureCount, close } = await build()
+  it.each([
+    { backend: testRedisUrl ? 'Redis' : '单测', stateUrl: undefined },
+    ...(authStateUrl ? [{ backend: 'PostgreSQL', stateUrl: authStateUrl }] : []),
+  ])('TOTP 启用、备用码登录与关闭保留最终会话语义（$backend）', async ({ stateUrl }) => {
+    const { signIn, post, db, sessionStore, invalidate, failureCount, close, redis } = await build(
+      false,
+      false,
+      'optional',
+      '',
+      stateUrl,
+    )
     const successes = () =>
       db.select().from(loginLogs).where(eq(loginLogs.eventType, 'login_success'))
     try {
+      expect(Boolean(redis.postgres)).toBe(Boolean(stateUrl))
       const current = await signIn()
       invalidate.mockReturnValueOnce(Effect.fail(appError('INTERNAL_SERVER_ERROR')))
       const enabled = await post('two-factor/enable', { password: admin.password }, current)

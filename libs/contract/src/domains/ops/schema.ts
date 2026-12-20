@@ -35,10 +35,8 @@ export const OpsProbeStatusSchema = z
   .meta({ description: '单依赖健康探针状态' })
 export type OpsProbeStatus = z.infer<typeof OpsProbeStatusSchema>
 
-export const OPS_CACHE_MODES = ['redis', 'stub'] as const
-export const OpsCacheModeSchema = z
-  .enum(OPS_CACHE_MODES)
-  .meta({ description: 'Redis 缓存运行模式（redis / stub）' })
+export const OPS_CACHE_MODES = ['redis', 'postgres', 'stub'] as const
+export const OpsCacheModeSchema = z.enum(OPS_CACHE_MODES).meta({ description: '共享状态后端' })
 export type OpsCacheMode = z.infer<typeof OpsCacheModeSchema>
 
 export const OpsHealthProbeSchema = z.object({
@@ -96,10 +94,15 @@ export type OpsCacheNamespaceInfo = z.infer<typeof OpsCacheNamespaceInfoSchema>
 export const OpsCacheOverviewOutputSchema = z.object({
   mode: OpsCacheModeSchema,
   connected: z.boolean().meta({ description: '缓存连接是否可用' }),
+  expiredCount: z
+    .int()
+    .nonnegative()
+    .optional()
+    .meta({ description: '已过期等待清理的状态条目数' }),
   redisVersion: z.string().max(64).nullable().meta({ description: 'Redis 服务端版本号' }),
   usedMemoryBytes: z.int().min(0).nullable().meta({ description: '已用内存（字节）' }),
   usedMemoryHuman: z.string().max(32).nullable().meta({ description: '已用内存可读字符串' }),
-  totalKeys: z.int().min(0).meta({ description: '当前逻辑库总键数（O(1) DBSIZE）' }),
+  totalKeys: z.int().min(0).meta({ description: '缓存条目数，Redis 返回当前逻辑库总数' }),
   keyspaceHits: z.int().min(0).nullable().meta({ description: '累计缓存命中次数' }),
   keyspaceMisses: z.int().min(0).nullable().meta({ description: '累计缓存未命中次数' }),
   hitRatePercent: z.number().min(0).max(100).nullable().meta({ description: '缓存命中率（%）' }),

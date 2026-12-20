@@ -97,23 +97,45 @@ const main = Effect.gen(function* () {
                 .join(' ')})`,
             )
 
+            if (!String(info?.v).startsWith('PostgreSQL 18.')) {
+              ;(strictMode ? fail : warn)('数据库版本不符合 PostgreSQL 18 基线')
+            }
+            if (envVars.STATE_PROVIDER === 'postgres') {
+              const entries =
+                await sql`select name from unnest(array['state_entries','state_events','state_leases','state_sessions','state_usage']) as tables(name)
+                where not exists (select 1 from pg_class where oid=to_regclass('public.'||name)
+                 and has_table_privilege(oid,'SELECT') and has_table_privilege(oid,'INSERT') and has_table_privilege(oid,'UPDATE') and has_table_privilege(oid,'DELETE'))`
+              if (entries.length) {
+                fail(
+                  '状态表缺失或权限不足',
+                  entries.map((row: { name: string }) => row.name).join(', '),
+                )
+              } else {
+                pass('PostgreSQL 状态表和运行账号读写权限')
+              }
+            }
             const roleRows = await sql`
-            SELECT rolname, rolsuper, rolbypassrls
+            SELECT rolname, rolsuper, rolbypassrls, has_schema_privilege(current_user, 'public', 'CREATE') AS ddl
             FROM pg_roles
             WHERE rolname = current_user
           `
             const role = roleRows[0]
-            if (role && role.rolsuper === false && role.rolbypassrls === false) {
+            if (
+              role &&
+              role.rolsuper === false &&
+              role.rolbypassrls === false &&
+              role.ddl === false
+            ) {
               pass('非特权运行角色校验', `${role.rolname}（rolsuper=false, rolbypassrls=false）`)
             } else if (strictMode) {
               fail(
                 '运行账号权限过高',
-                `${role?.rolname ?? 'unknown'} 必须禁用 SUPERUSER 与 BYPASSRLS`,
+                `${role?.rolname ?? 'unknown'} 必须禁用 SUPERUSER、BYPASSRLS 与 public 建表权限`,
               )
             } else {
               warn(
                 '运行账号权限过高',
-                `${role?.rolname ?? 'unknown'} 建议禁用 SUPERUSER 与 BYPASSRLS`,
+                `${role?.rolname ?? 'unknown'} 建议禁用 SUPERUSER、BYPASSRLS 与 public 建表权限`,
               )
             }
 
@@ -150,7 +172,9 @@ const main = Effect.gen(function* () {
 
   // 4. Redis 连通性
   const url = envVars.REDIS_URL
-  if (url) {
+  if (envVars.STATE_PROVIDER === 'postgres') {
+    pass('已选择 PostgreSQL 共享状态', '跳过 Redis 连接')
+  } else if (url) {
     const loaded = yield* Effect.result(tryAsync(() => importFromApi('ioredis')))
     if (loaded._tag === 'Failure') {
       fail('无法加载 ioredis 驱动', errorMessage(loaded.failure))
@@ -184,6 +208,29 @@ const main = Effect.gen(function* () {
     }
   }
 
+  if (envVars.HATCHET_PROVIDER !== 'real') {
+    if (['darwin', 'linux'].includes(process.platform) && ['arm64', 'x64'].includes(process.arch)) {
+      pass('开发工作流', 'Embedded 首次运行需下载，可提前执行 pnpm hatchet:assets')
+    } else {
+      warn('请使用 Docker Lite 或外部工作流引擎')
+    }
+  }
+  const probe = Effect.fnUntraced(function* (label: string, target: URL) {
+    const response = yield* Effect.result(
+      tryAsync(() => fetch(target, { signal: AbortSignal.timeout(3000), redirect: 'error' })),
+    )
+    if (response._tag === 'Success' && response.success.ok) {
+      pass(label)
+    } else {
+      ;(strictMode ? fail : warn)(label, '端点未就绪或证书不受信任')
+    }
+  })
+  if (envVars.HATCHET_PROVIDER === 'real' && envVars.HATCHET_DASHBOARD_URL) {
+    yield* probe('Hatchet 就绪检查', new URL('/api/ready', envVars.HATCHET_DASHBOARD_URL))
+  }
+  if (envVars.S3_ACCESS_KEY_ID === 'verluma-dev') {
+    yield* probe('VersityGW 就绪检查', new URL('/healthz', envVars.S3_ENDPOINT))
+  }
   // 5. 安全扫描工具检查
   for (const tool of ['gitleaks', 'osv-scanner']) {
     const check = yield* Effect.sync(() => spawnSync(tool, ['--version'], { encoding: 'utf8' }))

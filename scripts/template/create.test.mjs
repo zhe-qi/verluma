@@ -7,6 +7,7 @@ import process from 'node:process'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { copyDeploymentFiles, seal, verify } from '../deploy/bundle.mjs'
 import { fixFiles } from '../dev/upgrade-patch.ts'
 import { describeTemplateFile, isProjectFile } from './delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
@@ -192,6 +193,8 @@ it('新增模块与随之更新的注册表只触发该模块；既有清单或�
     [manifest],
     [{ status: 'D', path: manifest }],
     [registry],
+    ['scripts/deploy/selection.mjs'],
+    ['scripts/deploy/compose/compose.yml'],
     ['apps/api/src/features/ops/router.ts', 'pnpm-lock.yaml'],
     ['unknown/path.txt'],
   ]) {
@@ -258,11 +261,106 @@ it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () =
   expect(await readFile(join(occupied, 'keep'), 'utf8')).toBe('用户文件')
 })
 
+it.each(['redis', 'postgres'])('生产预设 %s 与两种存储、联网条件独立选择', (state) => {
+  for (const storage of ['external', 'versitygw']) {
+    for (const offline of [true, false]) {
+      const plan = create(
+        '--out',
+        join(workspace, 'preview'),
+        '--dry-run',
+        '--state',
+        state,
+        '--storage',
+        storage,
+        ...(offline ? ['--offline'] : []),
+      )
+      expect(plan).toContain(`${state} + ${storage}（${offline ? '离线' : '联网'}）`)
+      expect(plan.includes('valkeydata')).toBe(state === 'redis')
+      expect(plan.includes('versitydata')).toBe(storage === 'versitygw')
+    }
+  }
+})
+
+it('拒绝未知预设，排除现场凭据和备份', () => {
+  for (const option of ['--state', '--storage']) {
+    expect(() =>
+      create('--out', join(workspace, 'bad-deployment'), '--dry-run', option, 'unknown'),
+    ).toThrow(/redis\|postgres/)
+  }
+  for (const file of [
+    'scripts/deploy/deploy.env',
+    'scripts/deploy/customer.pem',
+    'scripts/deploy/storage/keys.json',
+    'scripts/deploy/storage/customer.mjs',
+    'scripts/deploy/storage/secret.sh',
+    'scripts/deploy/images.tar',
+    'docs/deployment-plan.md',
+  ]) {
+    expect(isProjectFile(file)).toBe(false)
+  }
+})
+
 const presets = ['full', 'without-import-export']
+it('离线包保留独立部署目录并从包内读取预设', async () => {
+  const bundle = join(workspace, 'offline-bundle')
+  const site = join(workspace, 'offline-site')
+  copyDeploymentFiles(bundle, { state: 'postgres', storage: 'versitygw', offline: true })
+  for (const file of [
+    'compose.yml',
+    'init.sql',
+    'storage/init.mjs',
+    'workflow/compose.workflow.yml',
+  ]) {
+    expect(existsSync(join(bundle, 'deploy', file))).toBe(true)
+  }
+  expect(existsSync(join(bundle, 'deploy/compose.redis.yml'))).toBe(false)
+  execFileSync(process.execPath, [join(bundle, 'scripts/deploy/manage.mjs'), 'init', site])
+  const env = await readFile(join(site, 'deploy.env'), 'utf8')
+  expect(env).toContain("STATE_PROVIDER='postgres'")
+  expect(env).toContain("STORAGE_PROVIDER='versitygw'")
+  expect(env).toContain("OFFLINE='true'")
+})
+
+it('部署向导保留既有目录，归档内容变化时拒绝导入与恢复', async () => {
+  const dir = join(workspace, 'deployment-site')
+  const run = (...args) =>
+    execFileSync(process.execPath, [join(root, 'scripts/deploy/manage.mjs'), ...args], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    })
+  run('init', dir, '--state', 'postgres', '--storage', 'versitygw', '--split')
+  const original = await readFile(join(dir, 'deploy.env'), 'utf8')
+  expect(original).not.toContain('VALKEY_PASSWORD')
+  expect(original).toContain("API_ROLE='api'")
+  expect(() => run('init', dir)).toThrow(/EEXIST/)
+  expect(await readFile(join(dir, 'deploy.env'), 'utf8')).toBe(original)
+  seal(dir)
+  verify(dir)
+  await writeFile(join(dir, 'runtime.env'), 'CHANGED=1\n')
+  expect(() => run('load', dir)).toThrow(/SHA-256/)
+  const copy = join(workspace, 'rejected-restore')
+  expect(() => run('restore', copy, dir)).toThrow(/SHA-256/)
+  expect(existsSync(copy)).toBe(false)
+})
+
 it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (preset) => {
   const cwd = join(workspace, preset)
   await mkdir(cwd)
-  create('--out', cwd, '--preset', preset)
+  create(
+    '--out',
+    cwd,
+    '--preset',
+    preset,
+    ...(preset === 'full' ? [] : ['--state', 'postgres', '--storage', 'versitygw', '--offline']),
+  )
+  const deployment = JSON.parse(await readFile(join(cwd, 'scripts/deploy/preset.json'), 'utf8'))
+  expect(deployment).toEqual({
+    ...(preset === 'full'
+      ? { state: 'redis', storage: 'external', offline: false }
+      : { state: 'postgres', storage: 'versitygw', offline: true }),
+    split: false,
+    cluster: false,
+  })
   for (const privatePath of [
     '.env',
     '.git',
@@ -308,6 +406,10 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     '.gitleaksignore',
     'apps/admin/project.inlang/cache/plugins/xf4mth017lm1',
     'vite.config.ts',
+    'scripts/deploy/manage.mjs',
+    'scripts/deploy/compose/compose.yml',
+    'scripts/deploy/storage/compose.storage.yml',
+    'scripts/deploy/workflow/compose.workflow.yml',
   ]) {
     expect(existsSync(join(cwd, asset))).toBe(true)
   }

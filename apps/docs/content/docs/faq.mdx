@@ -70,11 +70,11 @@ icon: CircleQuestionMark
 
 导出任务要知道哪一步出错、还能否重试。审批流程可能要等人投票，Worker 重启后还得继续。Hatchet 提供控制台和持久化工作流，任务状态保存在 PostgreSQL。团队选它主要为了少维护一套任务追踪和恢复逻辑。
 
-只做前端开发时可以用 `HATCHET_PROVIDER=stub`。要看到实际导出文件或审批通过后的结果，请启动[真实 Worker](/docs/files-and-async#派发与运行)。
+开发默认用 Embedded 执行任务。拆分 API 和 Worker 时，使用 Lite 或连接已有引擎，见[派发与运行](/docs/files-and-async#派发与运行)。
 
 #### 使用 Better Auth 后，项目还要自己管什么？
 
-项目希望自己保存账号和凭据，又要支持密码、TOTP 和 Passkey。Better Auth 提供这些登录流程。项目还需处理会话失效、请求来源校验和设备绑定。账号与凭据在 PostgreSQL，活跃会话和失效标记由 Redis 维护。
+项目希望自己保存账号和凭据，又要支持密码、TOTP 和 Passkey。Better Auth 提供这些登录流程。项目还需处理会话失效、请求来源校验和设备绑定。账号与凭据在 PostgreSQL，活跃会话和失效标记由选定的共享状态后端维护。
 
 #### Cedar 管操作权限，也管列表里有哪些数据吗？
 
@@ -92,7 +92,7 @@ icon: CircleQuestionMark
 
 本地看页面可以直接用 `pnpm dev:lite`，启动后数据存在磁盘上的 PGlite，缓存和文件也都在本机。需要验证真实多连接锁或执行后台任务时，再启动完整环境。
 
-生产环境目前没有只依赖 PostgreSQL 的预设。PostgreSQL 保存账号、审计、幂等记录和业务数据。Hatchet Lite 还会在同一实例使用独立的数据库。除此之外，Redis 负责活跃会话、鉴权缓存、版本号、跨实例推送和分布式锁，S3 兼容服务保存文件。需要追踪和日志导出时还要配置 OTLP。
+生产可用 `STATE_PROVIDER=postgres` 省去 Redis。PostgreSQL 18 保存业务数据和共享状态，Hatchet Lite 使用独立账号和数据库。文件仍需外部 S3 或本地 VersityGW。参见[部署组合](/docs/deployment#部署组合与内网交付)。
 
 如果想替换其中一个服务，从 `infra/` 下的 `RedisService`、`StorageService` 或 `HatchetService` 开始，保留业务代码使用的接口和相应测试。
 
@@ -108,7 +108,7 @@ icon: CircleQuestionMark
 
 #### Cap.js 是干嘛的？能直接拿来做 C 端或短信防刷吗？
 
-它给登录请求增加一次浏览器计算。浏览器通过 WASM 完成工作量证明（PoW），换取一次性令牌。服务端用 Redis `GETDEL` 核销，已用过的令牌不能重复使用。
+它给登录请求增加一次浏览器计算。浏览器通过 WASM 完成工作量证明（PoW），换取一次性令牌。服务端用 Redis `GETDEL` 或 PostgreSQL `DELETE RETURNING` 原子核销，已用过的令牌不能重复使用。
 
 管理后台登录可以用这种轻量验证。公开注册、付费短信等场景还应根据业务风险加入行为验证、限额和风控措施，不能仅靠浏览器计算控制成本。
 
@@ -152,8 +152,8 @@ SaaS 需要额外设计租户归属。模板默认单租户，提供 `tenantColu
 
 | 约束                          | 要点                                                                                     |
 | :---------------------------- | :--------------------------------------------------------------------------------------- |
-| Node 26 / pnpm `12.29.0`      | 原生 `Temporal` 和类型擦除（`erasableSyntaxOnly: true`）。pnpm 由 `packageManager` 锁定 |
-| TypeScript `7.0.2`            | 原生 Go 编译器，用 `tsc --noEmit` 检查类型，已移除 `parseConfigFileTextToJson`                  |
+| Node 26 / pnpm `12.30.1`      | 原生 `Temporal` 和类型擦除（`erasableSyntaxOnly: true`）。pnpm 由 `packageManager` 锁定 |
+| TypeScript `7.1.2`            | 原生 Go 编译器，用 `tsc --noEmit` 检查类型，注册表和 lint 使用公开的 AST 与快照 API                  |
 | Effect `4.2.1`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
 | Zod `4.6.7`                   | 用于业务契约、配置与任务载荷校验                       |
 | `@orpc/*`           | `2.0.0-beta.55`，前后端必须经 `catalog:` 锁同一版本                                       |

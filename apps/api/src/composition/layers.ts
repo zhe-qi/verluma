@@ -22,6 +22,7 @@ import {
   type LogDrainAdapter,
 } from '../infra/log-drain.layer.ts'
 import { buildOtelLayer } from '../infra/otel.layer.ts'
+import { postgresStateLayer } from '../infra/postgres-state.ts'
 import { RedisService } from '../infra/redis.layer.ts'
 import { SessionStoreService } from '../infra/session-store.ts'
 import { StorageService } from '../infra/storage.layer.ts'
@@ -150,9 +151,12 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   const dbLayer = (options?.dbLayer ?? DbService.layerPostgres(env.DATABASE_URL)).pipe(
     Layer.provide(resolvedHealthLayer),
   )
-  const redisLayer = (options?.redisLayer ?? RedisService.layerLive(env.REDIS_URL)).pipe(
-    Layer.provide(resolvedHealthLayer),
-  )
+  const redisLayer = (
+    options?.redisLayer ??
+    (env.STATE_PROVIDER === 'postgres'
+      ? postgresStateLayer(env.DATABASE_URL)
+      : RedisService.layerLive(env.REDIS_URL))
+  ).pipe(Layer.provide(resolvedHealthLayer))
   const wideEventSinkLayer = WideEventSink.layer({
     mode: isProduction(env) ? 'production' : 'development',
     ndjsonPath: isProduction(env) ? null : join(findWorkspaceRoot() ?? '.', '.logs/dev.ndjson'),

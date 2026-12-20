@@ -102,8 +102,33 @@ const main = Effect.gen(function* () {
 
   const mergedEnv = { ...fileEnv, ...process.env }
 
+  const state = mergedEnv.STATE_PROVIDER ?? 'redis'
+  if (
+    !['redis', 'postgres'].includes(state) ||
+    (state === 'redis' && !mergedEnv.REDIS_URL?.trim())
+  ) {
+    return yield* Effect.fail(new Error('请核对 STATE_PROVIDER 和 REDIS_URL'))
+  }
+  const endpoint = URL.parse(mergedEnv.S3_ENDPOINT ?? '')
+  const local = endpoint && ['127.0.0.1', 'localhost'].includes(endpoint.hostname)
+  const gateway = local && mergedEnv.S3_ACCESS_KEY_ID === 'verluma-dev'
+  const legacy = local && !gateway && endpoint.port === '9000'
+  if (gateway && !skipDocker && endpoint.port !== (mergedEnv.VGW_DEV_PORT || '9000')) {
+    return yield* Effect.fail(
+      new Error('请将 S3_ENDPOINT 的端口与 VGW_DEV_PORT（默认 9000）保持一致'),
+    )
+  }
   if (!skipDocker) {
-    const services = ['postgres', 'redis', 'minio']
+    const services = ['postgres']
+    if (state === 'redis') {
+      services.push('redis')
+    }
+    if (gateway) {
+      services.push('versitygw')
+    }
+    if (legacy) {
+      services.push('minio')
+    }
     if (workflows) {
       services.push('hatchet-lite')
     }
@@ -120,6 +145,18 @@ const main = Effect.gen(function* () {
           'Docker Compose 启动失败，请确认 Docker Desktop / Daemon 已运行（或使用 --no-docker 跳过）',
         ),
       )
+    }
+    if (gateway) {
+      const user = yield* Effect.sync(() =>
+        spawnSync('docker', ['compose', 'run', '--rm', '--no-deps', 'storage-user'], {
+          env: mergedEnv,
+          cwd: rootDir,
+          stdio: 'inherit',
+        }),
+      )
+      if (user.status !== 0) {
+        return yield* Effect.fail(new Error('无法初始化网关应用账号'))
+      }
     }
     if (workflows && !mergedEnv.HATCHET_CLIENT_TOKEN) {
       const result = yield* Effect.sync(() =>
@@ -189,8 +226,27 @@ const main = Effect.gen(function* () {
     }),
   )
 
-  console.log('==> [4/4] 检查并创建 S3/MinIO 私有桶与直传 CORS...')
-  yield* tryAsync(() => ensureS3Bucket(mergedEnv))
+  console.log('==> [4/4] 检查 S3 私有桶与直传 CORS...')
+  if (gateway && !skipDocker) {
+    const result = yield* Effect.sync(() =>
+      spawnSync(process.execPath, ['scripts/deploy/storage/init.mjs'], {
+        cwd: rootDir,
+        stdio: 'inherit',
+        env: {
+          ...mergedEnv,
+          VGW_ROOT_ACCESS_KEY: 'verluma-root',
+          VGW_ROOT_SECRET_KEY: 'dev-only-root-storage-admin',
+        },
+      }),
+    )
+    if (result.status !== 0) {
+      return yield* Effect.fail(new Error('VersityGW 私有桶初始化失败'))
+    }
+  } else if (legacy) {
+    yield* tryAsync(() => ensureS3Bucket(mergedEnv))
+  } else {
+    console.log('使用预配置的存储，请核对私有桶和 CORS。')
+  }
 
   console.log(
     '\n✓ 初始化完成！可运行 `pnpm --filter @verluma/api dev` 与 `pnpm --filter @verluma/admin dev` 启动前后端。',

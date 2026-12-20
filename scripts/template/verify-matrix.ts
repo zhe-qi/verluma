@@ -65,6 +65,19 @@ const verify = Effect.fnUntraced(function* (
       assert.ok(!existsSync(join(cwd, path, id)), `仍保留 ${path}/${id}`)
     }
   }
+  for (const file of [
+    'scripts/deploy/preset.json',
+    'scripts/deploy/compose/compose.yml',
+    'scripts/deploy/compose/compose.redis.yml',
+    'scripts/deploy/storage/compose.storage.yml',
+    'scripts/deploy/workflow/compose.workflow.yml',
+    'scripts/deploy/manage.mjs',
+    'scripts/deploy/verify.mjs',
+    'apps/api/dev/deployment-check.mjs',
+    'apps/api/dev/state-transfer.mjs',
+  ]) {
+    assert.ok(existsSync(join(cwd, file)), `派生工程缺少部署文件 ${file}`)
+  }
   const migrations = join(cwd, 'libs/db/migrations')
   const entries = yield* tryAsync(() => readdir(migrations))
   assert.equal(entries.length, 1)
@@ -199,6 +212,9 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('check:static')
   yield* pnpm('agent:check')
   yield* pnpm('--filter', '@verluma/api', 'build')
+  for (const entry of ['server', 'worker', 'migrate', 'seed']) {
+    assert.ok(existsSync(join(cwd, 'apps/api/dist', entry + '.js')), `生产入口缺失 ${entry}`)
+  }
   yield* pnpm('--filter', '@verluma/admin', 'build')
   console.log(`通过：装配 ${label}，初始迁移 ${createdTables(sql).length} 张表`)
   yield* tryAsync(() => rm(cwd, { recursive: true, force: true }))

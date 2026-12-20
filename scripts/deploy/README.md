@@ -1,0 +1,83 @@
+# 单机生产部署与内网交付
+
+在 Linux 同架构主机准备 Docker Engine、支持 `env_file.format: raw` 的 Compose v2.30+ 和 Node.js 26。离线包也提供 Linux Node.js。工具只调用 Node 内置库与 Docker，不依赖现场 npm 安装。请用专用运维账号，限制 Docker 控制权。单机存在主机故障停机窗口。
+
+## 新装
+
+在联网构建机执行以下命令，或直接使用下节离线包。为具体版本使用独立镜像标签，构建与运行均从项目根目录执行。
+
+```bash
+docker build -t verluma-api:local .
+docker build -f apps/admin/Dockerfile -t verluma-admin:local .
+node scripts/deploy/manage.mjs init /srv/verluma/site --interactive
+node scripts/deploy/manage.mjs plan /srv/verluma/site
+```
+
+父目录须已存在，配置、备份和交付目录必须位于工程外，不能复用已有目录。`init` 在现场生成随机项目名、独立数据库密码、认证与存储密钥。向导可使用下列参数直接选定，`pnpm template create --out <新目录>` 也接受同一组预设并将非敏感选项保存到 `scripts/deploy/preset.json`。
+
+| 选择                  | init 或 pack 附加参数                  | 附加卷或外部依赖                    |
+| --------------------- | -------------------------------------- | ----------------------------------- |
+| Redis 和外部 S3       | 无                                     | valkeydata，外部桶                  |
+| Redis 和本地存储      | `--storage versitygw`                  | valkeydata、versitydata、versityiam |
+| PostgreSQL 和外部 S3  | `--state postgres`                     | 外部桶                              |
+| PostgreSQL 和本地存储 | `--state postgres --storage versitygw` | versitydata、versityiam             |
+
+默认启动单进程 `all`，`--split` 使用相同镜像和运行配置拆分 API、Worker。所有组合都保留 PostgreSQL 18 的 `pgdata` 和独立账号及数据库的 Hatchet Lite，另保存 `hatchetconfig`。`--cluster` 改接自管集群，需提供实际令牌及 TLS 参数，集群安装、升级、备份和恢复由使用方负责。不要手动给现有卷切换预设。
+
+1. 将 `deploy.env` 的 `ADMIN_ORIGIN`、`S3_ENDPOINT` 改为实际 HTTPS 来源，不带尾斜杠。外部 S3 还要填私有桶、区域、路径样式和应用密钥，预先验证版本、CORS、校验和与条件写。使用 VersityGW 时保持独立卷标识与随机账号，服务只映射 `127.0.0.1:19000`。禁止复用 Silo 数据卷。
+2. 在 `runtime.env` 填内网 OTLP 采集器、可信反代地址和已安装模块配置，值按原文传递，不加引号。若保留 AI，提供实际模型、容量和凭据。身份源、外部助手、日志转发和 Webhook 必须连接内网服务或关闭。不要将所有者或其他管理凭据写入此文件。内部 CA 证书放在 `certificates/ca.pem` 并在 `runtime.env` 启用 `NODE_EXTRA_CA_CERTS=/certificates/ca.pem`，客户端另行安装信任链。
+3. 反向代理将管理台来源的 `/api/`、`/webhooks/` 和 `/.well-known/` 路由到 `127.0.0.1:13000`，其他页面路由到 `127.0.0.1:18080`。SSE 关闭缓冲，透传身份验证头。对象域名需由浏览器、API、Worker 同时解析，代理保留 Host、原始路径、查询和签名头，禁止记录签名参数。拒绝在公网暴露数据库、Valkey、Hatchet 或网关管理端口。
+4. 执行 `node scripts/deploy/manage.mjs install /srv/verluma/site`。只在独立新卷创建业务库、迁移、初始化并启动。生产最小种子只使用 `SEED_SUPER_ADMIN_PASSWORD` 创建 `admin`，首次登录立即修改密码并移除该初始值。Lite 令牌由工具签发并保存，过期前用 `rotate-token` 轮换后执行 `start` 并核对两角色，随后撤销旧令牌。
+5. 用 `status` 查看服务、卷可用空间和 inode。用 `stop` 停机、`start` 启动，均传同一配置目录。用 `/readyz` 验证 API 就绪，`/healthz` 验证进程存活。独立 Worker 无 HTTP 健康端点，工具从本次启动日志核对注册成功。运行期另监控引擎心跳、真实任务的排队时间、失败率、最近一次 outbox 成功和业务终态。首次安装中断后核实失败步骤和卷状态，禁止通过删除卷重试。
+
+详细操作见[工作流引擎](workflow/README.md)、[对象存储与双向迁移](storage/README.md)和[状态切换与回退](storage/state-transfer.md)。状态工具在 API 镜像内，运维容器从 `/app` 执行 `node apps/api/dev/state-transfer.mjs`，只使用专用连接。
+
+## 离线包
+
+在同架构的联网构建机执行 `pack`，使用已构建的应用镜像，可附加 `--api-image` 和 `--admin-image`。输出包含所选镜像、镜像 ID 与架构、部署文件、项目许可证和第三方声明。用独立可信渠道传递并比对 `SHA256SUMS.json` 的摘要，校验和本身不能证明发布者身份。将目录完整复制到目标机，先核实清单与工具，再执行以下导入与初始化步骤。
+
+```bash
+# 联网构建机
+node scripts/deploy/manage.mjs pack /srv/verluma/release --state postgres --storage versitygw --split
+# 目标机
+cd /srv/verluma/release
+# 已独立核对清单和 bin/node 摘要，目标机无 Node.js 时
+export PATH="$PWD/bin:$PATH"
+node --version
+node scripts/deploy/manage.mjs load .
+node scripts/deploy/manage.mjs init /srv/verluma/site
+# 填写站点配置并核对域名与证书后执行
+node scripts/deploy/manage.mjs install /srv/verluma/site
+```
+
+离线包保留选定组合，运行时核对本地镜像，不访问镜像仓库。`bin/node` 及许可来自同架构 API 镜像，需兼容的 glibc、libstdc++ 和 libatomic，目标发行版不兼容时请预置匹配的 Node.js 26。Docker、Compose、系统信任链和时钟同步由现场基础环境提供。另行用防火墙限制出站流量，核对浏览器和服务日志，测试无公网 DNS、外部身份源及模型不可达时的处理。
+
+按所选服务在 `deploy/licenses/` 附带上游许可。当前对应 [PostgreSQL 18.7](https://github.com/postgres/postgres/blob/REL_18_7/COPYRIGHT)、[NGINX 1.27.5](https://github.com/nginx/nginx/blob/release-1.27.5/LICENSE)、[Hatchet v0.123.4](https://github.com/hatchet-dev/hatchet/blob/v0.123.4/LICENSE)、[Valkey 8.1.12](https://github.com/valkey-io/valkey/blob/8.1.12/COPYING) 和 [VersityGW v1.12.0](https://github.com/versity/versitygw/blob/v1.12.0/LICENSE)。更换镜像时同步核对版本、上游声明及镜像内其他组件的交付要求。
+
+## 备份、升级和回滚
+
+先停止入口写入，等在途请求、预签名上传、任务和清理完成。保留上一版镜像、部署目录及对应配置。外部 S3 或外部 Hatchet 需先独立备份，在 `backup`、`upgrade` 后附 `--external-snapshot <快照编号>`。所有备份均含敏感配置，须加密保存在独立故障域。
+
+```bash
+node scripts/deploy/manage.mjs backup /srv/verluma/site /backup/v1
+node scripts/deploy/manage.mjs start /srv/verluma/site
+# 使用新版本工具，确认已在副本演练和验证 PITR 之后再升级
+node scripts/deploy/manage.mjs upgrade /srv/verluma/site /backup/pre-v2 --pitr-ready
+# 回退时使用匹配旧版的工具和镜像，恢复到独立目录与全新卷
+node scripts/deploy/manage.mjs restore /srv/verluma/restored /backup/pre-v2
+```
+
+`backup` 停止全部服务，冷复制 PostgreSQL 完整数据目录、工作流配置及所选附加卷，保留属主与扩展属性，校验后保持停机。`upgrade` 先冷备，成功才用一次性所有者任务向前迁移，随后启动。`installation.json` 记录已安装的镜像名和 ID，直接 `start` 会拒绝更换镜像。联网升级需事先保留旧配置，再设置新镜像标签。离线升级用新发布包的 `load` 和 `upgrade`，回退时用旧发布包及旧配置。冷备无法代替 PITR，需另行配置并演练 WAL 归档和快照。禁止直接跨 PostgreSQL 大版本、平台架构或文件系统恢复。
+
+`install`、`upgrade` 和 `restore` 在写入目标卷前将安装记录原子更新为 `in-progress`。安装或升级中断时先用 `status`、`stop` 检查并保持停机。只有所有角色通过启动检查，或所有恢复卷都解包成功，才发布 `installed` 记录。旧版无状态字段的已安装记录仍可读取。中断后禁止手改标记、重复安装、直接启动或继续升级。新装中断可在独立新目录重新创建站点，保留失败现场。升级或恢复中断用上次完整备份和匹配版本恢复到另一组新卷。
+
+`restore` 不启动流量。先核对外部快照与对象版本映射，在隔离环境按安全策略清理旧会话和凭据、复核撤权与任务状态，再执行 `start`。恢复后有新写入时应先对账及反向同步，不可直接覆盖。切换状态存储需要停写、迁移有效锁定和配额或等待相应窗口结束、使用新命名空间并强制重新登录。当前自动安装工具只接受新装，不自动转换存量状态或对象。
+
+## 验证
+
+在源码目录使用 `node scripts/deploy/verify.mjs --plan --state postgres --storage versitygw --split` 检查配置。删除 `--plan` 后会使用 OpenSSL、临时 HTTPS 反代和独立 Docker 项目启动真实服务，默认应用镜像标签为 `:ci`。外部 S3 测试通过独立 Silo 实例对照。
+
+- `--browser` 需要完整业务模块、OpenSSL 和 Playwright Chromium。在隔离 HTTPS 反代下检查会话吊销、管理台状态、私有对象防覆盖、导入导出、审批和 SSE，拒绝浏览器第三方请求。
+- `--offline` 测试导出、导入和离线运行。测试将应用、数据库、存储和引擎限制在 Docker 内部网络，只有临时反代另接浏览器入口。现场网络有自己的内网地址，正式安装不会自动封禁出站。`--recovery` 验证同版升级、停机、冷回滚到新卷、原版本内容和服务状态，外部 S3 场景同时冷备并恢复测试用的独立 Silo。演练不会替代生产 PITR 测试。
+- `--recovery --faults` 在独立项目中用端口冲突中断安装和升级，用损坏的最后一份卷归档中断恢复，检查禁止误启动和重试，再用完整备份恢复。端口冲突演练不与 `--offline` 同用。
+- 现场仍需验证客户对象服务、目标 HTTPS 网络、账号权限、空缓存离线机、真实负载与灾难恢复。

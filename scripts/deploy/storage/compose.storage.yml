@@ -1,0 +1,112 @@
+# 与主配置一起加载，挂载路径相对于部署工具指定的项目目录。
+x-gateway: &gateway
+  image: ${VGW_IMAGE:-ghcr.io/versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158}
+  user: '10001:10001'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-volume: &volume
+  <<: *gateway
+  entrypoint: [sh, /volume.sh]
+  environment:
+    VGW_VOLUME_ID: ${VGW_VOLUME_ID:?}
+  volumes:
+    - versitydata:/store
+    - versityiam:/iam
+    - ./storage/volume.sh:/volume.sh:ro
+  network_mode: none
+
+x-maintenance: &maintenance
+  <<: *volume
+  image: ${API_IMAGE:?}
+  healthcheck:
+    disable: true
+  profiles: [maintenance]
+  user: '0:0'
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+
+services:
+  storage-provision:
+    <<: *maintenance
+    command: [provision]
+  storage-backup:
+    <<: *maintenance
+    command: [backup]
+    volumes:
+      - versitydata:/store:ro
+      - versityiam:/iam:ro
+      - ./storage/volume.sh:/volume.sh:ro
+  storage-restore:
+    <<: *maintenance
+    command: [restore]
+  storage-check:
+    <<: *volume
+    profiles: [maintenance]
+    command: [check]
+  storage-prepare:
+    <<: *volume
+    command: [prepare]
+  versitygw:
+    <<: *gateway
+    restart: unless-stopped
+    depends_on:
+      storage-prepare:
+        condition: service_completed_successfully
+    ports:
+      - '127.0.0.1:${VGW_HOST_PORT:-19000}:7070'
+    volumes:
+      - versitydata:/store
+      - versityiam:/iam
+    environment:
+      ROOT_ACCESS_KEY_ID: ${VGW_ROOT_ACCESS_KEY:?}
+      ROOT_SECRET_ACCESS_KEY: ${VGW_ROOT_SECRET_KEY:?}
+      VGW_REGION: ${S3_REGION:-us-east-1}
+      VGW_QUIET: 'true'
+      VGW_HEALTH: /healthz
+      VGW_ADMIN_PORT: 127.0.0.1:7080
+      VGW_IAM_DIR: /iam/accounts
+      VGW_IAM_CACHE_DISABLE: 'true'
+    command: [posix, --fsync, --versioning-dir, /store/versions, /store/objects]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:7070/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  storage-user:
+    <<: *gateway
+    profiles: [maintenance]
+    network_mode: service:versitygw
+    entrypoint: [sh, /user.sh]
+    volumes:
+      - ./storage/user.sh:/user.sh:ro
+    environment:
+      ADMIN_ACCESS_KEY_ID: ${VGW_ROOT_ACCESS_KEY:?}
+      ADMIN_SECRET_ACCESS_KEY: ${VGW_ROOT_SECRET_KEY:?}
+      ADMIN_ENDPOINT_URL: http://127.0.0.1:7080
+      ADMIN_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?}
+  storage-init:
+    image: ${API_IMAGE:?}
+    profiles: [maintenance]
+    read_only: true
+    cap_drop: [ALL]
+    healthcheck:
+      disable: true
+    volumes:
+      - ./storage:/app/scripts/deploy/storage:ro
+    entrypoint: [node, scripts/deploy/storage/init.mjs]
+    environment:
+      VGW_ROOT_ACCESS_KEY: ${VGW_ROOT_ACCESS_KEY:?}
+      VGW_ROOT_SECRET_KEY: ${VGW_ROOT_SECRET_KEY:?}
+      S3_ENDPOINT: http://versitygw:7070
+      S3_BUCKET: ${S3_BUCKET:?}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:?}
+
+volumes:
+  versitydata:
+  versityiam:

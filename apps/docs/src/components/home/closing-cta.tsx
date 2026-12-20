@@ -196,7 +196,7 @@ export function ClosingCta() {
                 AWS Cedar + PostgreSQL 18 与 React 19 高定管理台。
               </p>
               <p className="font-mono text-[11px] text-fd-muted-foreground/80">
-                Node.js &gt;= 26 · TypeScript 7 · pnpm 12.29.0
+                Node.js &gt;= 26 · TypeScript 7 · pnpm 12.30.1
               </p>
             </div>
 

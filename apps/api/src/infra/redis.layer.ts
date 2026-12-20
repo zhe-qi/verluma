@@ -14,6 +14,7 @@ import { type AppError, appError } from '#shared/errors'
 import { HealthRegistry } from '@verluma/runtime'
 
 import { assertOutsideTransaction } from './db.layer.ts'
+import type { PostgresState } from './postgres-state.ts'
 
 /** 缓存空值占位符：防止高频查询不存在的 ID 穿透击穿 PostgreSQL */
 export const NULL_CACHE_VALUE = '__VERLUMA_NULL__'
@@ -37,7 +38,8 @@ export interface LockOptions {
 }
 
 export interface RedisInfoOverview {
-  readonly mode: 'redis' | 'stub'
+  readonly mode: 'redis' | 'stub' | 'postgres'
+  readonly expiredCount?: number
   readonly connected: boolean
   readonly redisVersion: string | null
   readonly usedMemoryBytes: number | null
@@ -74,6 +76,8 @@ export interface RedisUnlinkByPrefixResult {
 }
 
 export interface RedisServiceShape {
+  /** 兼容现有 Layer 标识，专用原子操作由所选生产适配器提供。 */
+  readonly postgres?: PostgresState
   readonly get: (key: string) => Effect.Effect<string | null, AppError>
   readonly mget: (...keys: readonly string[]) => Effect.Effect<readonly (string | null)[], AppError>
   /** 原子读取并删除（用于一次性人机验证 challenge / 票据核销，防止并发重放） */
@@ -539,24 +543,28 @@ function makeLockHelper(adapter: RedisAdapter) {
     })
 }
 
-export function makeCommonRedisHelpers(base: {
-  readonly get: RedisServiceShape['get']
-  readonly mget?: RedisServiceShape['mget']
-  readonly getDel: RedisServiceShape['getDel']
-  readonly set: RedisServiceShape['set']
-  readonly del: RedisServiceShape['del']
-  readonly incr: RedisServiceShape['incr']
-  readonly incrWithExpire: RedisServiceShape['incrWithExpire']
-  readonly getPrincipalCache?: RedisServiceShape['getPrincipalCache']
-  readonly ping: RedisServiceShape['ping']
-  readonly infoOverview: RedisServiceShape['infoOverview']
-  readonly scanKeys: RedisServiceShape['scanKeys']
-  readonly unlinkByPrefix: RedisServiceShape['unlinkByPrefix']
-  readonly publish: RedisServiceShape['publish']
-  readonly subscribeScoped: RedisServiceShape['subscribeScoped']
-  readonly rawClient?: Redis
-  readonly lockAdapter: RedisAdapter
-}): RedisServiceShape {
+export function makeCommonRedisHelpers(
+  base: {
+    readonly get: RedisServiceShape['get']
+    readonly mget?: RedisServiceShape['mget']
+    readonly getDel: RedisServiceShape['getDel']
+    readonly set: RedisServiceShape['set']
+    readonly del: RedisServiceShape['del']
+    readonly incr: RedisServiceShape['incr']
+    readonly incrWithExpire: RedisServiceShape['incrWithExpire']
+    readonly getPrincipalCache?: RedisServiceShape['getPrincipalCache']
+    readonly ping: RedisServiceShape['ping']
+    readonly infoOverview: RedisServiceShape['infoOverview']
+    readonly scanKeys: RedisServiceShape['scanKeys']
+    readonly unlinkByPrefix: RedisServiceShape['unlinkByPrefix']
+    readonly publish: RedisServiceShape['publish']
+    readonly subscribeScoped: RedisServiceShape['subscribeScoped']
+    readonly rawClient?: Redis
+  } & (
+    | { readonly lockAdapter: RedisAdapter }
+    | { readonly withLock: RedisServiceShape['withLock'] }
+  ),
+): RedisServiceShape {
   const getOrSetJson: RedisServiceShape['getOrSetJson'] = <T, E, R>(
     key: string,
     schema: z.ZodType<T>,
@@ -631,7 +639,7 @@ export function makeCommonRedisHelpers(base: {
     subscribeScoped: base.subscribeScoped,
     ...(base.rawClient !== undefined ? { rawClient: base.rawClient } : {}),
     getOrSetJson,
-    withLock: makeLockHelper(base.lockAdapter),
+    withLock: 'withLock' in base ? base.withLock : makeLockHelper(base.lockAdapter),
   })
 }
 

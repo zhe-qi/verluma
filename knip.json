@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": ["scripts/**", ".agents/skills/**"],
-  "ignoreDependencies": ["type-fest"],
   "workspaces": {
     "apps/admin": {
       "vitest": {
@@ -9,7 +8,7 @@
       }
     },
     "apps/api": {
-      "entry": ["src/migrate.ts", "src/testing/module-availability.ts"]
+      "entry": ["src/testing/module-availability.ts"]
     }
   }
 }

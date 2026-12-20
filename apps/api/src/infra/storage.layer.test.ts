@@ -4,7 +4,12 @@ import { createServer, type ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { parseEnv as parseDotEnv } from 'node:util'
 
-import { type GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import {
+  DeleteObjectsCommand,
+  type GetObjectCommand,
+  type ListObjectVersionsCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import { assert, it } from '@effect/vitest'
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option } from 'effect'
 import { vi } from 'vitest'
@@ -396,4 +401,41 @@ it.effect('Stub 按指定版本读取覆盖前内容，回收后无法再访问�
     const denied = yield* Effect.flip(storage.getObject(first.objectKey, options))
     assert.strictEqual(denied.status, 409)
   }).pipe(Effect.provide(storageLayerStub())),
+)
+
+it.effect('创建删除标记失败只对明确回收的单个不可变版本直接删除', () =>
+  Effect.gen(function* () {
+    const storage = yield* testS3('http://127.0.0.1:1')
+    const key = 'uploads/disk-full'
+    const failure = { name: 'InternalError', $metadata: { httpStatusCode: 500 } }
+    const latest = { Key: key, VersionId: 'v2', IsLatest: true }
+    // 指定 Promise 重载，SDK 最后一条回调重载返回 void。
+    const sdk: {
+      send(command: ListObjectVersionsCommand | DeleteObjectsCommand): Promise<unknown>
+    } = S3Client.prototype
+    using send = vi.spyOn(sdk, 'send')
+    send.mockRejectedValueOnce(failure)
+    yield* Effect.flip(storage.deleteObject(key))
+    assert.strictEqual(send.mock.calls.length, 1)
+    send.mockRejectedValueOnce({ name: 'AccessDenied', $metadata: { httpStatusCode: 403 } })
+    yield* Effect.flip(storage.deleteObject(key, { purgeVersions: true }))
+    assert.strictEqual(send.mock.calls.length, 2)
+    send.mockRejectedValueOnce(failure).mockResolvedValueOnce({
+      Versions: [latest, { Key: key, VersionId: 'v1', IsLatest: false }],
+    })
+    yield* Effect.flip(storage.deleteObject(key, { purgeVersions: true }))
+    assert.strictEqual(send.mock.calls.length, 4)
+    send
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ Versions: [latest] })
+      .mockResolvedValueOnce({})
+    yield* storage.deleteObject(key, { purgeVersions: true })
+    assert.strictEqual(send.mock.calls.length, 7)
+    const command = send.mock.calls[6]?.[0]
+    assert.ok(command instanceof DeleteObjectsCommand)
+    assert.deepEqual(command.input, {
+      Bucket: 'test-bucket',
+      Delete: { Objects: [{ Key: key, VersionId: 'v2' }], Quiet: true },
+    })
+  }),
 )

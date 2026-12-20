@@ -106,8 +106,8 @@ const EnvObjectSchema = z.object({
   // 运行态仅使用无 DDL 权限、无 BYPASSRLS 的数据库账号。
   DATABASE_URL: z.string().trim().min(1),
 
-  // Redis
-  REDIS_URL: z.string().trim().min(1),
+  STATE_PROVIDER: z.enum(['redis', 'postgres']).default('redis'),
+  REDIS_URL: z.string().trim().default(''),
 
   // Better Auth
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET 长度不得少于 32 位'),
@@ -134,7 +134,7 @@ const EnvObjectSchema = z.object({
 
   // 外部适配层（均支持 stub 与生产实现切换）
   CAPTCHA_PROVIDER: z.enum(['stub', 'cap'], { error: '仅支持 stub 或 cap' }).default('stub'),
-  HATCHET_PROVIDER: z.enum(['stub', 'real']).default('stub'),
+  HATCHET_PROVIDER: z.enum(['stub', 'real', 'embedded']).default('stub'),
   HATCHET_CLIENT_TOKEN: z.string().default(''),
   HATCHET_DASHBOARD_URL: z.union([z.literal(''), z.url()]).default(''),
 
@@ -181,6 +181,9 @@ export function isTest(env: RuntimeModeEnv): boolean {
  * API 与 Worker 启动时的环境变量校验；根目录 `.env.example` 提供最小本地配置。
  */
 export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
+  if (env.STATE_PROVIDER === 'redis' && !env.REDIS_URL) {
+    ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Redis 状态后端需要 REDIS_URL' })
+  }
   const adminUrl = URL.parse(env.ADMIN_ORIGIN)
   if (
     env.AUTH_DBSC_ENABLED &&
@@ -211,7 +214,7 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
         message: '生产环境必须使用 CAPTCHA_PROVIDER=cap',
       })
     }
-    if (env.HATCHET_PROVIDER === 'stub') {
+    if (env.HATCHET_PROVIDER !== 'real') {
       ctx.addIssue({
         code: 'custom',
         path: ['HATCHET_PROVIDER'],

@@ -20,6 +20,7 @@ export const PROBE_STATUS_META: Record<OpsProbeStatus, StatusMeta> = {
 }
 
 export const CACHE_MODE_META: Record<OpsCacheMode, StatusMeta> = {
+  postgres: { label: () => 'PostgreSQL', tone: 'success' },
   redis: { label: m.ops_cache_mode_redis, tone: 'success' },
   stub: { label: m.ops_cache_mode_stub, tone: 'warning' },
 }

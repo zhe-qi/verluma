@@ -8,6 +8,7 @@ export default defineConfig({
       server: 'src/server.ts',
       worker: 'src/worker.ts',
       migrate: 'src/migrate.ts',
+      seed: '../../libs/db/src/seed.ts',
     },
     outDir: 'dist',
     format: ['esm'],

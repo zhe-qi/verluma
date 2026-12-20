@@ -149,8 +149,8 @@ type SseBroadcastPayload = z.infer<typeof SseBroadcastPayloadSchema>
 /**
  * 实时 SSE 通知中心：
  * - 单实例态纯内存分发，带连接数上限、单连接异常隔离、防事件名注入及按用户/会话强制断开；
- * - 注入 `RedisService` 后自动通过 Redis Pub/Sub 跨实例扇出，支撑 `APP_ROLE=api|worker` 分离与多副本水平扩展；
- * - Redis 不可用时平滑降级为本地分发，不阻断主业务流程。
+ * - 注入 `RedisService` 后通过 Redis Pub/Sub 或 PostgreSQL 事件表与通知跨实例分发，支撑 `APP_ROLE=api|worker` 分离与多副本水平扩展；
+ * - Redis 初始订阅失败时保留本地分发。PostgreSQL 初始订阅失败时拒绝启动。
  */
 export class SseHubService extends Context.Service<SseHubService, SseHubServiceShape>()(
   '@verluma/api/SseHubService',
@@ -344,9 +344,11 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
               Effect.catchCause((cause) =>
                 Cause.hasInterrupts(cause)
                   ? Effect.interrupt
-                  : Effect.logWarning(
-                      `SseHubService 订阅 Redis 广播频道失败，降级为本地分发：${Cause.pretty(cause)}`,
-                    ),
+                  : maybeRedis.value.postgres
+                    ? Effect.die(new Error('PostgreSQL 事件订阅失败，无法启动跨进程通知'))
+                    : Effect.logWarning(
+                        `SseHubService 订阅 Redis 广播频道失败，降级为本地分发：${Cause.pretty(cause)}`,
+                      ),
               ),
             )
         }
@@ -358,7 +360,7 @@ export class SseHubService extends Context.Service<SseHubService, SseHubServiceS
                 Effect.catchCause((cause) =>
                   Cause.hasInterrupts(cause)
                     ? Effect.interrupt
-                    : Effect.logWarning(`SSE Redis 广播发布失败：${Cause.pretty(cause)}`),
+                    : Effect.logWarning(`SSE 广播发布失败：${Cause.pretty(cause)}`),
                 ),
               )
             : Effect.void

@@ -167,6 +167,20 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
       headers: { accept: 'text/event-stream', cookie: 'better-auth.session_token=check' },
     })
 
+  it('直接关闭 Fastify 时结束活跃流并释放配额，无需等待客户端断开', async () => {
+    const server = await buildSseTestServer({ getSession: () => Effect.succeed(session) })
+    const signal = AbortSignal.timeout(3_000)
+    try {
+      const response = await openStream(server.port, signal)
+      expect(response.status).toBe(200)
+      expect(server.hub.getStats().totalConnections).toBe(1)
+    } finally {
+      await server.close()
+    }
+    expect(signal.aborted).toBe(false)
+    expect(server.hub.getStats().totalConnections).toBe(0)
+  })
+
   it('首次会话快照返回前已撤权且广播早于登记，登记后权威复核返回 401', async () => {
     const started = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()

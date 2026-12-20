@@ -9,6 +9,7 @@ import { isAppErrorLike } from '#shared/errors'
 import { redisLayerStub } from '#testing/stubs/index'
 
 import { CaptchaService, type CapChallenge, type CaptchaServiceShape } from './captcha.layer.ts'
+import { postgresStateLayer } from './postgres-state.ts'
 import { RedisService } from './redis.layer.ts'
 
 /** 低难度挑战参数：单块、短盐、1 位目标前缀，保证测试内可即时求解 */
@@ -351,3 +352,14 @@ describe('infra/captcha.layer（一次性票据原子核销与并发重放拦截
     ),
   )
 })
+
+const pgUrl = process.env.VERLUMA_TEST_POSTGRES_URL
+it.live.skipIf(!pgUrl)('PostgreSQL 跨请求并发核销挑战和验证票据', () =>
+  Effect.gen(function* () {
+    yield* runConcurrentReplayScenario(yield* CaptchaService)
+  }).pipe(
+    Effect.provide(
+      CaptchaService.layerCap(CAPTCHA_TEST_OPTIONS).pipe(Layer.provide(postgresStateLayer(pgUrl!))),
+    ),
+  ),
+)

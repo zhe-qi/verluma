@@ -31,10 +31,9 @@ import {
 import type { buildModuleLayers } from '../composition/modules.gen.ts'
 import type { ModuleHttpPlugin } from '../http/app.ts'
 
-export type AppRouterServices =
-  | CoreRouterServices
-  | ModuleRegistry
-  | Layer.Success<ReturnType<typeof buildModuleLayers>>
+type RouterServices<ModuleServices = never> = CoreRouterServices | ModuleRegistry | ModuleServices
+
+export type AppRouterServices = RouterServices<Layer.Success<ReturnType<typeof buildModuleLayers>>>
 
 export type CoreRouterServices =
   | DbService
@@ -179,13 +178,9 @@ export interface ModuleManifest<Services = never> {
   readonly guardExempt?: readonly string[]
   readonly contributes?: {
     readonly httpPlugins?: readonly ModuleHttpPlugin[]
-    readonly layers?: readonly ((
-      env: AppEnv,
-    ) => Layer.Layer<Services, Error, CoreRouterServices | ModuleRegistry>)[]
+    readonly layers?: readonly ((env: AppEnv) => Layer.Layer<Services, Error, RouterServices>)[]
     /** tasks.ts 始终按目录约定注册，此处可贡献额外任务。 */
-    readonly tasks?: () => readonly RegisteredEffectTask<
-      CoreRouterServices | ModuleRegistry | Services
-    >[]
+    readonly tasks?: () => readonly RegisteredEffectTask<RouterServices<Services>>[]
     /** 新用途使用「模块 id.用途名」。注册后资源列表按归属展示，签名器仍需检查本模块的业务权限。 */
     readonly resourceDownloaders?: readonly ResourceDownloader[]
     readonly scopeStrategy?: ScopeStrategy

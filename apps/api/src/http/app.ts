@@ -16,6 +16,7 @@ import {
 } from '@verluma/runtime'
 
 import { moduleRegistry } from '../composition/modules.gen.ts'
+import type { PostgresState } from '../infra/postgres-state.ts'
 import { registerErrorHandlers } from './errors.ts'
 import { authPlugin } from './plugins/auth.plugin.ts'
 import { docsPlugin } from './plugins/docs.plugin.ts'
@@ -24,6 +25,7 @@ import { openApiPlugin } from './plugins/openapi.plugin.ts'
 import { rpcPlugin } from './plugins/rpc.plugin.ts'
 import { ssePlugin } from './plugins/sse.plugin.ts'
 import { webhookPlugin, type WebhookProviderHandler } from './plugins/webhook.plugin.ts'
+import { stateRateStore } from './state-rate-limit.ts'
 import { normalizeOrigin } from './utils.ts'
 import { createWideEventHooks } from './wide-event.ts'
 
@@ -39,8 +41,9 @@ export interface CreateHttpAppOptions {
   readonly effectRuntime: EffectRuntimeLike
   readonly routers: Record<ContractScope, AnyRouter>
   readonly shutdown?: ShutdownControllerShape
-  /** 生产态传入 `ioredis` 客户端驱动分布式限流；测试态留空使用内存限流 */
+  /** 线上由所选状态后端驱动分布式限流，测试态可留空。 */
   readonly rateLimitRedis?: Redis
+  readonly rateLimitPostgres?: PostgresState['rateLimit']
   readonly maxBodySize?: number
   readonly onWebhook?: WebhookProviderHandler
 }
@@ -98,8 +101,9 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     ipv6Subnet: 128,
     max: 300,
     timeWindow: '1 minute',
-    // Redis 瞬断时 fail-open，避免限流存储故障把正常业务请求打成 500
+    // 限流存储瞬断时 fail-open，避免限流存储故障把正常业务请求打成 500
     skipOnError: true,
+    ...(options.rateLimitPostgres ? { store: stateRateStore(options.rateLimitPostgres) } : {}),
     ...(options.rateLimitRedis !== undefined ? { redis: options.rateLimitRedis } : {}),
   })
 

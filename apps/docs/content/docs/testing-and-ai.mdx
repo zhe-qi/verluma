@@ -65,7 +65,7 @@ pnpm mutation:all                                 # 全量变异
 
 打开 `reports/mutation.html`，先看标为 **Survived** 的改动。能改变行为的，补一条能识别它的断言。确实等价的，在对应测试或 `logic.ts` 局部说明，保留全局规则。
 
-维护变异测试时有两处容易遗漏。新增目标要同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。配置里的 `tsconfigFile` 刻意指向不存在的 `stryker.tsconfig.json`，用来绕过 TypeScript 7 移除的 `parseConfigFileTextToJson`，请保留这项配置。
+新增变异测试目标时，同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。
 
 ### 怎样验证事务和 SQL
 

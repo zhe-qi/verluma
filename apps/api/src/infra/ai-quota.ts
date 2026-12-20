@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
 import { Clock, Context, Effect } from 'effect'
+import type { TransactionSql } from 'postgres'
 
 import { appError, type AppError } from '#shared/errors'
 
+import { stateOperation, type PostgresState } from './postgres-state.ts'
 import { RedisService } from './redis.layer.ts'
 
 const READ_VALIDATED_USED_LUA = `
@@ -359,6 +361,9 @@ export const acquireAiStream = Effect.fnUntraced(function* (
     return yield* override.acquire(userId, timeoutMs, budget, estimatedTokens, lane)
   }
   const redis = yield* RedisService
+  if (redis.postgres) {
+    return yield* postgresQuota(redis.postgres, userId, timeoutMs, budget, estimatedTokens, lane)
+  }
   const client = redis.rawClient
   if (!client) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
@@ -482,5 +487,125 @@ export const acquireAiStream = Effect.fnUntraced(function* (
         catch: () =>
           appError('INTERNAL_SERVER_ERROR', undefined, { message: 'AI 配额服务暂不可用' }),
       }),
+  }
+})
+
+// 同一账号的两个通道共用日预算。仅在短事务中串行检查额度，不跨模型调用持锁。
+const postgresQuota = Effect.fnUntraced(function* (
+  state: PostgresState,
+  userId: string,
+  timeoutMs: number,
+  budget: number,
+  estimated: number,
+  lane?: 'prediction',
+): Effect.fn.Return<AiQuotaHandle, AppError> {
+  const requestId = randomUUID()
+  const ttl = timeoutMs + 5000
+  const cap = sanitizeTokenCount(budget)
+  const initial = cap > 0 ? sanitizeTokenCount(estimated) : 0
+  const stream = JSON.stringify([lane ?? 'chat', userId])
+  const precheck = requestId + ':precheck'
+  const lock = async (tx: TransactionSql) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${'quota:' + userId},0))`
+  }
+  const fits = async (tx: TransactionSql, subject: string, reserve: number) => {
+    const [row] =
+      await tx`select coalesce((select value from state_entries where key=${subject} and (expires_at is null or expires_at>clock_timestamp())),'0') as used,
+     coalesce(sum(units),0) as pending from state_usage where subject=${subject} and kind='reserved' and expires_at>clock_timestamp()`
+    const used = String(row!.used)
+    if (!/^\d+$/.test(used) || !Number.isSafeInteger(Number(used))) {
+      throw new Error('日用量异常')
+    }
+    return !cap || Number(used) + Number(row!.pending) + reserve <= cap
+  }
+  const reserve = async (tx: TransactionSql, key: string, subject: string, units: number) => {
+    if (units > 0) {
+      await tx`insert into state_usage (key,subject,kind,units,expires_at) values
+     (${key},${subject},'reserved',${units},clock_timestamp()+${ttl}*interval '1 millisecond')`
+    }
+  }
+  const { subject, retry } = yield* stateOperation(() =>
+    state.sql.begin(async (tx) => {
+      await lock(tx)
+      const [today] =
+        await tx`select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD') as day`
+      const subject = 'ai:quota:' + userId + ':' + String(today!.day)
+      if (!(await fits(tx, subject, initial))) {
+        return { subject, retry: 86400 }
+      }
+      const [limited] =
+        await tx`select greatest(1,ceil(extract(epoch from min(expires_at)-clock_timestamp()))) as retry from state_usage
+    where subject=${stream} and kind in ('active','rate') and expires_at>clock_timestamp()
+    group by kind having count(*)>=case kind when 'active' then 2 else 20 end order by kind limit 1`
+      if (limited) {
+        return { subject, retry: Number(limited.retry) }
+      }
+      await tx`insert into state_usage (key,subject,kind,units,expires_at) values
+    (${requestId},${stream},'active',1,clock_timestamp()+${ttl}*interval '1 millisecond'),
+    (${requestId + ':rate'},${stream},'rate',1,clock_timestamp()+interval '1 minute')`
+      await reserve(tx, precheck, subject, initial)
+      return { subject, retry: 0 }
+    }),
+  )
+  if (retry) {
+    return yield* appError('RATE_LIMITED', { retryAfterSeconds: retry })
+  }
+  return {
+    requestId,
+    reserveStep: (step, input, output) =>
+      Effect.gen(function* () {
+        const amount = cap ? sanitizeTokenCount(input) + sanitizeTokenCount(output) : 0
+        const key = requestId + ':' + step
+        const ok = yield* stateOperation(() =>
+          state.sql.begin(async (tx) => {
+            await lock(tx)
+            if (
+              (
+                await tx`select 1 from state_usage where key=${key} and expires_at>clock_timestamp()`
+              ).length
+            ) {
+              return true
+            }
+            await tx`delete from state_usage where key=${precheck} or (key=${key} and expires_at<=clock_timestamp())`
+            if (!(await fits(tx, subject, amount))) {
+              return false
+            }
+            await reserve(tx, key, subject, amount)
+            return true
+          }),
+        )
+        if (!ok) {
+          return yield* appError('RATE_LIMITED', { retryAfterSeconds: 86400 })
+        }
+        return amount
+      }),
+    settleStep: (step, actual) =>
+      stateOperation(() =>
+        state.sql.begin(async (tx) => {
+          await lock(tx)
+          const units = cap ? sanitizeTokenCount(actual) : 0
+          const changed = await tx`insert into state_usage as u(key,subject,kind,units,expires_at)
+      values (${requestId + ':' + step},${subject},'settled',${units},clock_timestamp()+interval '48 hours')
+      on conflict(key) do update set kind='settled',units=excluded.units,expires_at=excluded.expires_at
+      where u.kind='reserved' returning key`
+          if (!changed.length) {
+            return
+          }
+          await tx`delete from state_usage where key=${precheck}`
+          await fits(tx, subject, 0)
+          if (units) {
+            await tx`insert into state_entries as s(key,value,expires_at) values
+      (${subject},${String(units)},clock_timestamp()+interval '48 hours') on conflict(key)
+      do update set value=(s.value::bigint+excluded.value::bigint)::text`
+          }
+        }),
+      ),
+    release: () =>
+      stateOperation(() =>
+        state.sql.begin(async (tx) => {
+          await lock(tx)
+          await tx`delete from state_usage where key=${requestId} or (subject=${subject} and kind='reserved' and starts_with(key,${requestId + ':'}) )`
+        }),
+      ),
   }
 })

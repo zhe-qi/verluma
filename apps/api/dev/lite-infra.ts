@@ -13,7 +13,7 @@ import type { createHttpApp } from '#http/app'
 import { DbService } from '#infra/db.layer'
 import { otelLayerEmpty } from '#infra/otel.layer'
 import { resolveWorkspacePath } from '#shared/workspace-path'
-import { captchaLayerStub, hatchetLayerStub, redisLayerStub } from '#testing/stubs/index'
+import { captchaLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { seedDatabase } from '@verluma/db/seed'
 
 import type { CoreAppLayerOptions } from '../src/composition/layers.ts'
@@ -26,12 +26,6 @@ const DEFAULT_LITE_SECRET = 'dev-only-lite-secret-do-not-use-in-production-32'
 
 export const LITE_DEMO_ADMIN_USERNAME = 'admin'
 export const LITE_DEMO_ADMIN_PASSWORD = 'VerlumaAdmin!2026'
-
-export function isLiteModeEnabled(
-  source: Record<string, string | undefined> = process.env,
-): boolean {
-  return source.VERLUMA_DEV_LITE === '1' || source.VERLUMA_DEV_LITE === 'true'
-}
 
 export function resolveLiteDataDir(
   source: Record<string, string | undefined> = process.env,
@@ -63,7 +57,8 @@ export function applyLiteEnvDefaults(
   }
 
   setIfMissing('NODE_ENV', 'development')
-  setIfMissing('APP_ROLE', 'all')
+  source.APP_ROLE = 'all'
+  source.STATE_PROVIDER = 'redis'
   setIfMissing('APP_PUBLIC_URL', DEFAULT_LITE_PUBLIC_URL)
   setIfMissing('ADMIN_ORIGIN', DEFAULT_LITE_ADMIN_ORIGIN)
   setIfMissing('BETTER_AUTH_URL', source.APP_PUBLIC_URL ?? DEFAULT_LITE_PUBLIC_URL)
@@ -75,9 +70,10 @@ export function applyLiteEnvDefaults(
   setIfMissing('S3_ACCESS_KEY_ID', 'lite')
   setIfMissing('S3_SECRET_ACCESS_KEY', 'lite')
   setIfMissing('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:4318')
-  // dev:lite 始终接管 Captcha 与 Hatchet 为本地进程内实现，覆盖已有 .env 中的容器提供方配置。
+  // dev:lite 独占业务库和工作流引擎，不连接已有 .env 中的外部引擎。
   source.CAPTCHA_PROVIDER = 'stub'
-  source.HATCHET_PROVIDER = 'stub'
+  source.HATCHET_PROVIDER = 'embedded'
+  source.HATCHET_CLIENT_TOKEN = ''
   source.HATCHET_DASHBOARD_URL = ''
 }
 
@@ -136,7 +132,7 @@ export interface AcquireLiteInfraOptions {
 /**
  * 在 Effect `Scope` 内初始化无 Docker 轻量开发基础设施：
  * - 持久化 PGlite + 真实迁移链 + 非特权角色 `app_user` + 首次幂等演示种子；
- * - 内存对称 `RedisService` / `HatchetService` / `CaptchaService` + 空 OTel 导出器；
+ * - 内存 `RedisService` / `CaptchaService`（开发入口另行装配 Hatchet Embedded） + 空 OTel 导出器；
  * - 本地磁盘 `StorageService`（`jose` 预签名 + `/_dev/storage/*` Fastify 开发路由）；
  * - 若安装可选 `ai` 模块则注入进程内 AI 配额后端。
  */
@@ -230,7 +226,6 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
     dbLayer: DbService.layerPglite(pg, { defaultLocalRole: LITE_APP_ROLE }),
     redisLayer: redisLayerStub(),
     otelLayer: otelLayerEmpty,
-    hatchetLayer: hatchetLayerStub(),
     captchaLayer: captchaLayerStub(),
     storageLayer: localStorage.layer,
     ...(extraContext ? { extraContext } : {}),

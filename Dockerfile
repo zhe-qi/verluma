@@ -10,7 +10,7 @@
 FROM node:26-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN npm install --global pnpm@12.29.0
+RUN npm install --global pnpm@12.30.1
 WORKDIR /app
 
 FROM base AS builder
@@ -47,6 +47,7 @@ COPY --from=builder /app/docs/third-party-notices.md ./docs/third-party-notices.
 COPY --from=builder --chown=node:node /prod/api/package.json ./apps/api/package.json
 COPY --from=builder --chown=node:node /prod/api/node_modules ./apps/api/node_modules
 COPY --from=builder --chown=node:node /app/apps/api/dist ./apps/api/dist
+COPY --from=builder --chown=node:node /app/apps/api/dev/state-transfer.mjs ./apps/api/dev/state-transfer.mjs
 COPY --from=builder --chown=node:node /app/libs/db/migrations ./libs/db/migrations
 
 USER node

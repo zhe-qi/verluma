@@ -4,7 +4,7 @@ description: 配置私有文件上传、导入导出、Hatchet 任务与业务�
 icon: CloudUpload
 ---
 
-上传头像、批量导入用户和发布公告，完成的标志各不相同。如果你已提交请求，却没等到结果，可以从这里查。
+上传附件、批量导入用户和发布公告，完成的标志各不相同。如果你已提交请求，却没等到结果，可以从这里查。
 
 | 遇到的情况 | 先看哪里 |
 | --- | --- |
@@ -141,9 +141,9 @@ export function createTasks() {
 
 重复投递沿用相同的 `outboxEventId`，消费者按业务任务 ID 领取执行权。旧版本已经排队的任务仍可凭业务 ID 消费。
 
-<Tabs items={['本地 stub', '本地 real', '生产']}>
-<Tab value="本地 stub">
-使用默认的 `HATCHET_PROVIDER=stub` 时，导入和导出任务保存在数据库中，等待投递。要处理这批任务，请沿用同一数据库，切换到真实引擎并启动装配了相应工作流的 Worker。
+<Tabs items={['开发 Embedded', '本地 real', '生产']}>
+<Tab value="开发 Embedded">
+开发默认通过 Embedded 启动引擎和 Worker。若引擎未就绪，按启动提示检查本机缓存。需要拆分 API 和 Worker 时请用 Lite 或外接引擎。
 
 </Tab>
 <Tab value="本地 real">
@@ -201,7 +201,7 @@ pnpm --filter @verluma/api dev:worker
 
 管理台用 `GET /api/events/stream` 接收实时消息。排查没有推送时，先确认连接鉴权成功并收到 `connected` 帧。`apps/api/src/http/plugins/sse.plugin.ts` 用 `@fastify/sse` 的 `keepAlive()` 保持连接，负责心跳、断连清理、处理来不及接收消息的客户端，并在会话到期时断开连接。
 
-跨实例广播使用 Redis Pub/Sub。`SseHubService` 订阅固定频道 `verluma:sse:broadcast`，消息带 `originId`，同一实例会忽略自己发出的广播，避免重复推送。
+跨实例广播默认使用 Redis Pub/Sub。使用 PostgreSQL 状态后端时，通知只带事件编号，API 用独立连接订阅，重连时复核会话并补读最近五分钟内的有效事件。长时间离线后应重新查询业务数据。`SseHubService` 订阅固定频道 `verluma:sse:broadcast`，消息带 `originId`，同一实例会忽略自己发出的广播，避免重复推送。
 
 `SseHubService`（`apps/api/src/shared/sse-hub.ts`）提供四种发送方式。
 

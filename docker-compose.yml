@@ -39,7 +39,80 @@ services:
       timeout: 3s
       retries: 10
 
+  # 新安装使用独立卷，旧 Silo 数据不挂载到 POSIX 网关。
+  storage-provision:
+    image: &gateway ghcr.io/versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    network_mode: none
+    environment: &volume-id
+      VGW_VOLUME_ID: verluma-development
+    volumes: &storage-volumes
+      - versitydata:/store
+      - versityiam:/iam
+      - ./scripts/deploy/storage/volume.sh:/volume.sh:ro
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        if [ ! -e /store/.verluma-volume ]; then sh /volume.sh provision; fi
+
+  storage-prepare:
+    image: *gateway
+    network_mode: none
+    environment: *volume-id
+    volumes: *storage-volumes
+    user: '10001:10001'
+    entrypoint: [sh, /volume.sh, prepare]
+    depends_on:
+      storage-provision:
+        condition: service_completed_successfully
+
+  versitygw:
+    image: *gateway
+    restart: unless-stopped
+    depends_on:
+      storage-prepare:
+        condition: service_completed_successfully
+    ports:
+      - '127.0.0.1:${VGW_DEV_PORT:-9000}:7070'
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ROOT_ACCESS_KEY_ID: verluma-root
+      ROOT_SECRET_ACCESS_KEY: dev-only-root-storage-admin
+      VGW_QUIET: 'true'
+      VGW_HEALTH: /healthz
+      VGW_ADMIN_PORT: 127.0.0.1:7080
+      VGW_IAM_DIR: /iam/accounts
+      VGW_IAM_CACHE_DISABLE: 'true'
+      VGW_REGION: ${S3_REGION:-us-east-1}
+    command: [posix, --fsync, --versioning-dir, /store/versions, /store/objects]
+    volumes:
+      - versitydata:/store
+      - versityiam:/iam
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:7070/healthz]
+      interval: 3s
+      timeout: 3s
+      retries: 12
+
+  storage-user:
+    image: *gateway
+    profiles: [maintenance]
+    network_mode: service:versitygw
+    entrypoint: [sh, /user.sh]
+    volumes:
+      - ./scripts/deploy/storage/user.sh:/user.sh:ro
+    environment:
+      ADMIN_ACCESS_KEY_ID: verluma-root
+      ADMIN_SECRET_ACCESS_KEY: dev-only-root-storage-admin
+      ADMIN_ENDPOINT_URL: http://127.0.0.1:7080
+      ADMIN_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-verluma-dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-dev-only-application-storage}
+
   minio:
+    profiles: [legacy]
     # 上游 MinIO 已下架 Docker Hub 公开仓库，改用兼容 S3 协议与 MINIO_* 环境变量的活跃开源分支 pgsty/silo
     image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     container_name: verluma-minio
@@ -110,4 +183,6 @@ volumes:
   pgdata:
   valkeydata:
   miniodata:
+  versitydata:
+  versityiam:
   hatchetconfig:

@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 
+import { isDeploymentFile } from '../deploy/selection.mjs'
 import { projectedFiles } from '../dev/template-project.ts'
 import {
   anyOfModules,
@@ -50,7 +51,7 @@ export const adminLocaleFiles = new Set([
 ])
 
 export function isProjectFile(file: string) {
-  if (rootFiles.has(file) || adminLocaleFiles.has(file)) {
+  if (rootFiles.has(file) || adminLocaleFiles.has(file) || isDeploymentFile(file)) {
     return true
   }
   if (file === 'apps/admin/.env.example' || file === 'apps/admin/.gitignore') {
@@ -60,11 +61,13 @@ export function isProjectFile(file: string) {
     return false
   }
   if (
+    file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
     file.startsWith('apps/api/dev/experiments/') ||
     file.startsWith('scripts/temp/') ||
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
     file.startsWith('docs/audits/') ||
+    file === 'docs/deployment-plan.md' ||
     file.startsWith('apps/docs/')
   ) {
     return false

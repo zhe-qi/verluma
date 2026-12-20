@@ -10,11 +10,11 @@
 
 | 依赖 / 运行时                                          | 版本线             | 在本项目中的用法                                                                                                                   |
 | :----------------------------------------------------- | :----------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js / pnpm                                         | `>=26` / `12.29.0` | 直接使用内置 `Temporal`。Node.js 运行 TypeScript 时移除类型标注，脚本须满足 `erasableSyntaxOnly: true`                             |
-| `typescript`                                           | `7.0.2`            | 用 Go 编写的原生编译器执行 `tsc --noEmit`，不提供 `parseConfigFileTextToJson`                                                      |
-| `vite-plus`                                            | `1.11.0`           | 用 `vp run`、`vp lint`、`vp fmt` 和 `vp test`。内置 Oxlint `1.98`、Oxfmt `0.83`、tsrs `7.1.0-rc.5`、tsdown `0.23.10` 和 Vite `8.4` |
+| Node.js / pnpm                                         | `>=26` / `12.30.1` | 直接使用内置 `Temporal`。Node.js 运行 TypeScript 时移除类型标注，脚本须满足 `erasableSyntaxOnly: true`                             |
+| `typescript`                                           | `7.1.2`            | 用 Go 编写的原生编译器执行 `tsc --noEmit`，注册表和 lint 使用 `typescript/ast` 及 `typescript/async`、`typescript/sync`            |
+| `vite-plus`                                            | `1.11.1`           | 用 `vp run`、`vp lint`、`vp fmt` 和 `vp test`。内置 Oxlint `1.98`、Oxfmt `0.83`、tsrs `7.1.0-rc.5`、tsdown `0.23.10` 和 Vite `8.4` |
 | `vitest` / `@vitest/browser-playwright` / `@vitest/ui` | `5.1.2`            | 根单测和管理台 Browser Mode 分开运行                                                                                               |
-| `playwright` / `@playwright/test`                      | `1.66.0`           | 浏览器与测试包保持版本匹配，见[测试指南](testing.md#browser-mode-视觉回归)                                                         |
+| `playwright` / `@playwright/test`                      | `1.66.1`           | 浏览器与测试包保持版本匹配，见[测试指南](testing.md#browser-mode-视觉回归)                                                         |
 
 ### 契约、认证和后端服务
 
@@ -22,11 +22,11 @@
 | :--------------------------------------------------- | :------------------------------- | :------------------------------------------------------------------------------------------------------- |
 | `effect` / `@effect/vitest` / `@effect/sql-pg`       | `4.2.1`                          | 用 v4 的 `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect` 和 `Semaphore.make` |
 | `zod`                                                | `4.6.7`                          | 契约、配置与任务载荷的运行时校验                                                                         |
-| `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.30`                         | 使用 `relations-v2` 和 `defineRelations` 启用 `joins: true`。`@better-auth/passkey` 保持同版本           |
+| `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.31`                         | 使用 `relations-v2` 和 `defineRelations` 启用 `joins: true`。`@better-auth/passkey` 保持同版本           |
 | `postgres`                                           | `4.3.0`                          | 用于迁移、种子数据和只读数据库诊断。运行时 `DbService` 使用 `@effect/sql-pg`                             |
-| `@hatchet-dev/typescript-sdk`                        | `1.51.0`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
+| `@hatchet-dev/typescript-sdk`                        | `1.52.0`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
 | `@cap.js/server`                                     | `4.0.5`                          | CJS 默认导出 `Cap` 类                                                                                    |
-| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.10` / `3.0.107` / `4.0.206` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`       |
+| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.15` / `3.0.109` / `4.0.211` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`       |
 
 ### 管理台
 

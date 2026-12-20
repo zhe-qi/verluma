@@ -228,6 +228,7 @@ async function purgeObjectVersions(
   bucket: string,
   key: string,
   abortSignal: AbortSignal,
+  markerFailure?: unknown,
 ) {
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- 每批删除后重新取第一页，避免已删除的版本充当分页游标
@@ -238,6 +239,14 @@ async function purgeObjectVersions(
     const objects = entries.flatMap((entry) =>
       entry.Key === key && entry.VersionId ? [{ Key: key, VersionId: entry.VersionId }] : [],
     )
+    // VersityGW 在低余量磁盘上创建删除标记可能失败。仅单个明确的不可变版本
+    // 可直接按版本回收，多个版本时仍交队列重试，避免中途失败令旧内容再次可读。
+    if (markerFailure !== undefined) {
+      const latest = page.Versions?.find((entry) => entry.Key === key && entry.IsLatest)
+      if (page.IsTruncated || objects.length !== 1 || !normalizeVersionId(latest?.VersionId)) {
+        throw markerFailure
+      }
+    }
     if (objects.length === 0) {
       return
     }
@@ -602,13 +611,30 @@ export class StorageService extends Context.Service<StorageService, StorageServi
                 yield* assertSafeObjectKey(objectKey)
                 yield* Effect.tryPromise({
                   try: async (abortSignal) => {
-                    const deleted = await client.send(
-                      new DeleteObjectCommand({
-                        Bucket: env.S3_BUCKET,
-                        Key: objectKey,
-                      }),
-                      { abortSignal },
-                    )
+                    let deleted
+                    try {
+                      deleted = await client.send(
+                        new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
+                        { abortSignal },
+                      )
+                    } catch (cause) {
+                      const error = getS3Error(cause)
+                      const status = error?.$metadata?.httpStatusCode
+                      if (
+                        !options?.purgeVersions ||
+                        !(status === 507 || (status === 500 && error?.name === 'InternalError'))
+                      ) {
+                        throw cause
+                      }
+                      await purgeObjectVersions(
+                        client,
+                        env.S3_BUCKET,
+                        objectKey,
+                        abortSignal,
+                        cause,
+                      )
+                      return
+                    }
                     if (options?.purgeVersions && (deleted.DeleteMarker || deleted.VersionId)) {
                       await purgeObjectVersions(client, env.S3_BUCKET, objectKey, abortSignal)
                     }

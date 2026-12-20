@@ -3,4 +3,5 @@
 packages: []
 
 minimumReleaseAgeExclude:
-  - lucide-react@1.94.0
+  - fumadocs-core@17.0.3
+  - fumadocs-ui@17.0.3

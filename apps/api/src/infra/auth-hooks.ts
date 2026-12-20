@@ -260,6 +260,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
   const bumpFailure = (subject: string, ttlSeconds: number, maxFailures: number) => {
     const failKey = failKeyFor(subject)
     const lockKey = lockKeyFor(subject)
+    if (redisService?.postgres) {
+      return redisService.postgres.loginFailure(failKey, lockKey, ttlSeconds, maxFailures)
+    }
     const client = redisService?.rawClient
     if (client) {
       return Effect.tryPromise({

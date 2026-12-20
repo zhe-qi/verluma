@@ -112,6 +112,7 @@ export const getCacheOverview = Effect.fn('ops.cacheOverview')(function* () {
   return {
     mode: overview.mode,
     connected: overview.connected,
+    ...(overview.expiredCount === undefined ? {} : { expiredCount: overview.expiredCount }),
     redisVersion: overview.redisVersion,
     usedMemoryBytes: overview.usedMemoryBytes,
     usedMemoryHuman: overview.usedMemoryHuman,
@@ -120,7 +121,9 @@ export const getCacheOverview = Effect.fn('ops.cacheOverview')(function* () {
     keyspaceMisses: overview.keyspaceMisses,
     hitRatePercent: computeHitRatePercent(overview.keyspaceHits, overview.keyspaceMisses),
     authzVersion,
-    namespaces: OPS_CACHE_NAMESPACES.map((prefix) => {
+    namespaces: OPS_CACHE_NAMESPACES.filter(
+      (p) => overview.mode !== 'postgres' || p === 'authz:' || p === 'cache:',
+    ).map((prefix) => {
       const entry = OPS_CACHE_NAMESPACE_CATALOG[prefix]
       return {
         prefix,
@@ -194,6 +197,9 @@ export const purgeCacheByPrefix = Effect.fn('ops.purgeCacheByPrefix')(function* 
   const audit = yield* AuditService
   const nowMs = yield* Clock.currentTimeMillis
 
+  if (redis.postgres && input.prefix !== 'cache:') {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '只允许手工清理业务缓存' })
+  }
   const result = yield* match(resolvePurgeTarget(input))
     .with({ kind: 'invalid_target' }, ({ reason }) => appError('UNPROCESSABLE_ENTITY', { reason }))
     .with({ kind: 'exact_key' }, ({ key }) =>

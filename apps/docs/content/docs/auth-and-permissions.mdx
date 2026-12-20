@@ -14,12 +14,12 @@ icon: ShieldCheck
 
 认证配置在 `apps/api/src/infra/auth.layer.ts`。密码使用 `scrypt` 哈希，`username()` 提供用户名登录，`bearer()` 支持开放 REST 的令牌认证。插件的通用用法可参考 [Better Auth Bearer 文档](https://better-auth.com/docs/plugins/bearer)。
 
-**为什么用户能登录，在 PostgreSQL 里却查不到活跃会话？** 项目启用了 `secondaryStorage`，并设置 `session.storeSessionInDatabase: false`。判断一个会话是否仍有效，以 Redis 为准。
+**为什么用户能登录，在 Better Auth 的会话表里却查不到活跃会话？** 项目启用了 `secondaryStorage`，并设置 `session.storeSessionInDatabase: false`。会话有效性由共享状态后端判断。默认使用 Redis / Valkey。选择 PostgreSQL 时使用独立的会话记录、用户代次和撤销时间。
 
 | 要查的内容 | 存放位置 |
 | --- | --- |
 | 用户、凭证、验证记录 | PostgreSQL 18 |
-| 活跃会话、会话索引、单个用户的批量失效标记、DBSC 设备绑定状态 | Redis |
+| 活跃会话、会话索引、单个用户的批量失效标记、DBSC 设备绑定状态 | Redis / Valkey 或 PostgreSQL 共享状态 |
 | 登录、强制退出的历史记录 | PostgreSQL 的 `login_logs` 和 `audit_logs` |
 
 会话 ID 由服务端通过 `advanced.database.generateId` 生成 UUIDv7，其他表由数据库的 `DEFAULT uuidv7()` 生成。
@@ -64,7 +64,7 @@ Passkey 使用 WebAuthn，RP ID 取 `ADMIN_ORIGIN` 的主机名，生产环境�
 
 ### Cap.js 登录防护
 
-Cap.js 让浏览器完成工作量证明，再换取一次性令牌。服务端通过 Redis 原子核销令牌，防止重复使用。当前项目把它用于管理台用户名登录，生产环境配置 `CAPTCHA_PROVIDER=cap`。
+Cap.js 让浏览器完成工作量证明，再换取一次性令牌。服务端在所选状态后端原子核销令牌，防止重复使用。当前项目把它用于管理台用户名登录，生产环境配置 `CAPTCHA_PROVIDER=cap`。
 
 <Callout type="warn">
 

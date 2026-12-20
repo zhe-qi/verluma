@@ -8,7 +8,7 @@ trustPolicy: no-downgrade
 # module:ai
 # AI Gateway 的这三个间接依赖仍由 GitHub Actions 发布，缺少公开来源证明。仅豁免已核对 npm 签名和完整性的版本。
 trustPolicyExclude:
-  - '@vercel/oidc@6.0.3'
+  - '@vercel/oidc@6.0.4'
   - '@vercel/cli-config@0.6.1'
   - '@vercel/cli-exec@2.0.2'
 # endmodule
@@ -21,28 +21,27 @@ allowBuilds:
   protobufjs: false
 
 overrides:
-  # 让 Vite 插件和 Vitest 的同伴依赖与 Vite+ CLI 对齐，避免加载两个实例。
-  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.4000
-  'vitest@*': 5.1.2
+  # 让插件和 Vitest 使用 Vite+ CLI 的同一份 Vite。
+  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.4001
 
 # Single source of truth for active workspace dependency versions.
 # Full verified baseline is tracked in docs/versions.md; entries are added here as
 # each package/app consumes them so `pnpm knip` enforces zero unused catalog entries.
 catalog:
   # Core toolchain & sensors
-  typescript: 7.0.2
+  typescript: 7.1.2
   '@ast-grep/cli': 0.51.4
   '@types/node': 26.6.12
   oxlint-plugin-boundaries: 0.2.0
-  knip: 6.56.2
+  knip: 6.57.0
   knitwork: 1.3.0
-  vite-plus: 1.11.0
+  vite-plus: 1.11.1
   vitest: 5.1.2
   '@vitest/browser-playwright': 5.1.2
   '@vitest/ui': 5.1.2
   fast-check: 5.0.1
-  '@stryker-mutator/core': 10.1.1
-  '@stryker-mutator/vitest-runner': 10.1.1
+  '@stryker-mutator/core': 10.2.0
+  '@stryker-mutator/vitest-runner': 10.2.0
   type-fest: 6.0.3
   empathic: 2.1.0
 
@@ -60,14 +59,14 @@ catalog:
   '@orpc/zod': 2.0.0-beta.55
 
   # MCP 官方 Server SDK（@orpc/mcp 的 peer，提供 createMcpHandler 与 Streamable HTTP transport）
-  '@modelcontextprotocol/server': 2.5.0
+  '@modelcontextprotocol/server': 2.6.0
   '@modelcontextprotocol/ext-apps': 2.2.0
 
   # AI 流式生成
-  ai: 7.1.10
-  '@ai-sdk/openai-compatible': 3.0.107
+  ai: 7.1.15
+  '@ai-sdk/openai-compatible': 3.0.109
   # 阶段 3 新增管理端消息组件时启用。
-  '@ai-sdk/react': 4.0.206
+  '@ai-sdk/react': 4.0.211
   streamdown: 2.8.3
 
   # Effect v4 runtime & testing
@@ -93,44 +92,44 @@ catalog:
   '@fastify/cors': 11.4.3
   '@fastify/helmet': 13.2.1
   '@fastify/rate-limit': 11.3.0
-  better-auth: 1.7.30
-  '@better-auth/drizzle-adapter': 1.7.30
-  '@better-auth/passkey': 1.7.30
-  '@better-auth/utils': 0.5.2
-  '@simplewebauthn/server': 13.3.3
-  '@aws-sdk/client-s3': 3.1192.0
-  '@aws-sdk/s3-request-presigner': 3.1192.0
+  better-auth: 1.7.31
+  '@better-auth/drizzle-adapter': 1.7.31
+  '@better-auth/passkey': 1.7.31
+  '@better-auth/utils': 0.5.3
+  '@simplewebauthn/server': 14.2.1
+  '@aws-sdk/client-s3': 3.1194.0
+  '@aws-sdk/s3-request-presigner': 3.1194.0
 
   # Async jobs & workflows
-  '@hatchet-dev/typescript-sdk': 1.51.0
+  '@hatchet-dev/typescript-sdk': 1.52.0
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   '@shadcn/react': 0.3.1
   '@xyflow/react': ^13.1.0
-  '@atlaskit/pragmatic-drag-and-drop': 4.0.1
+  '@atlaskit/pragmatic-drag-and-drop': 4.0.2
   react: ^19.3.1
   react-dom: ^19.3.1
   '@types/react': ^19.3.4
   '@types/react-dom': ^19.3.0
   '@inlang/paraglide-js': 3.5.1
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
   '@vitejs/plugin-react': ^6.3.1
   '@tailwindcss/vite': ^4.3.5
   tailwindcss: ^4.3.5
   tw-animate-css: ^1.5.0
-  '@tanstack/react-hotkeys': ^1.0.0
-  '@tanstack/react-query': ^5.108.7
+  '@tanstack/react-hotkeys': ^1.0.1
+  '@tanstack/react-query': ^5.108.9
   '@tanstack/react-router': ^1.171.0
   '@tanstack/react-router-devtools': ^1.167.5
   '@tanstack/router-plugin': ^1.170.1
-  '@tanstack/react-table': ^9.3.1
-  '@tanstack/react-virtual': ^3.15.3
+  '@tanstack/react-table': ^9.3.3
+  '@tanstack/react-virtual': ^3.15.4
   '@tanstack/react-form': ^1.33.6
-  '@tiptap/core': 3.35.2
-  '@tiptap/markdown': 3.35.2
-  '@tiptap/pm': 3.35.2
-  '@tiptap/react': 3.35.2
-  '@tiptap/starter-kit': 3.35.2
+  '@tiptap/core': 3.35.3
+  '@tiptap/markdown': 3.35.3
+  '@tiptap/pm': 3.35.3
+  '@tiptap/react': 3.35.3
+  '@tiptap/starter-kit': 3.35.3
   sonner: ^2.0.8
   zustand: ^5.1.0
   cmdk: 1.1.1
@@ -143,20 +142,20 @@ catalog:
   tailwind-merge: ^3.7.3
   # shadcn Chart 依赖的图表渲染底层（3.11.x 的 reselect 依赖带 provenance）
   recharts: 3.11.3
-  '@base-ui/react': ^1.9.0
+  '@base-ui/react': ^1.10.0
   # Cap.js 官方预编译 SHA-256 PoW 求解器（wasm，仅导出 solve_pow，前端不附带可读 JS 解法）
   '@cap.js/wasm': 0.0.8
-  '@playwright/test': 1.66.0
-  playwright: 1.66.0
+  '@playwright/test': 1.66.1
+  playwright: 1.66.1
 
   # React Compiler（构建期 Babel 预设，非运行时依赖；React 19 用内置 react/compiler-runtime）
-  '@babel/core': 8.1.8
+  '@babel/core': 8.1.9
   '@rolldown/plugin-babel': 0.3.2
   babel-plugin-react-compiler: 1.0.0
 
   # Cap.js 人机校验（后端服务端 + 前端 widget）
   '@cap.js/server': 4.0.5
-  '@cap.js/widget': 0.1.66
+  '@cap.js/widget': 0.1.69
 
   # TypeScript 7 原生语言服务 MCP（由 scripts/mcp/ts-lsp-mcp.mjs 封装跨平台启动）
   '@0xdeafcafe/tslsp-mcp': 0.1.0
@@ -165,7 +164,7 @@ catalog:
   squawk-cli: 2.75.0
 
   # Fastify SSE
-  '@fastify/sse': 0.6.4
+  '@fastify/sse': 0.7.0
 
   # 可观测性（OpenTelemetry SDK 3.x 线 + Effect v4 适配）
   '@effect/opentelemetry': 4.2.1

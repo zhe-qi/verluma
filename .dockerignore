@@ -2,6 +2,11 @@
 .git
 **/.env
 **/.env.*
+**/deploy.env
+**/runtime.env
+**/images.tar
+**/certificates/*.key
+**/certificates/*.pem
 !**/.env.example
 .cache
 reports

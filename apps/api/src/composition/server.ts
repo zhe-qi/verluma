@@ -30,18 +30,21 @@ export type HttpStarter = (
 
 /**
  * 构建生产/开发服务器 Effect Layer（支持 `APP_ROLE=all|api|worker`）：
- * - `all`：同一进程内依次启动 Fastify HTTP + 内嵌 Hatchet Worker（本地单进程开箱即用）；
+ * - `all`：同一进程内启动 Fastify HTTP + 内嵌 Hatchet Worker（本地单进程开箱即用）；
  * - `api`：仅启动 Fastify HTTP 入口；
  * - `worker`：仅启动 Hatchet Worker（也可直接运行独立入口 `worker.ts`）；
  * 全部资源绑定 `Scope`，由 `bootstrap` 负责 `SIGTERM` 拓扑逆序优雅停机。
  */
 export interface ServerBootstrapOptions extends BootstrapOptions {
+  /** 开发监听器在 started 前只返回 503，允许 HTTP 与 Worker 并行准备。 */
+  readonly parallelDevStartup?: boolean
   /** 仅限本地开发入口按需覆盖底层基础设施 Layer（如无容器开发态的 Captcha/Hatchet Stub）。 */
   readonly layerOptions?: Omit<CoreAppLayerOptions, 'health'>
 }
 
 function buildServerLayer(
   startHttp: HttpStarter,
+  parallelDevStartup: boolean,
   layerOptions?: Omit<CoreAppLayerOptions, 'health'>,
 ): Layer.Layer<never, Error, RuntimeServices> {
   return Layer.effectDiscard(
@@ -71,7 +74,7 @@ function buildServerLayer(
       const redis = Context.get(services, RedisService)
       const webhook = Context.get(services, WebhookService)
       const auth = Context.get(services, AuthService)
-      yield* Effect.acquireRelease(
+      const http = Effect.acquireRelease(
         Effect.tryPromise({
           try: () =>
             startHttp({
@@ -81,6 +84,7 @@ function buildServerLayer(
               wideEventSink,
               auth,
               effectRuntime: runtime,
+              ...(redis.postgres ? { rateLimitPostgres: redis.postgres.rateLimit } : {}),
               ...(redis.rawClient !== undefined ? { rateLimitRedis: redis.rawClient } : {}),
               onWebhook: (params) => {
                 const effect = webhook.handleIncoming(params)
@@ -95,8 +99,16 @@ function buildServerLayer(
         (close) => Effect.tryPromise(close).pipe(Effect.ignore),
       )
 
-      if (env.APP_ROLE === 'all') {
-        yield* startAppWorker({ env, runtime, wideEventSink, health })
+      if (env.APP_ROLE === 'all' && parallelDevStartup && env.NODE_ENV === 'development') {
+        yield* Effect.all([http, startAppWorker({ env, runtime, wideEventSink, health })], {
+          concurrency: 2,
+          discard: true,
+        })
+      } else {
+        yield* http
+        if (env.APP_ROLE === 'all') {
+          yield* startAppWorker({ env, runtime, wideEventSink, health })
+        }
       }
 
       yield* Effect.sync(() => {
@@ -105,7 +117,7 @@ function buildServerLayer(
         if (!isProduction(env)) {
           process.stdout.write(`API 文档 ${new URL('/doc', env.APP_PUBLIC_URL).href}\n`)
         }
-        if (env.HATCHET_PROVIDER === 'real') {
+        if (env.HATCHET_PROVIDER !== 'stub') {
           process.stdout.write(`Hatchet ${env.HATCHET_DASHBOARD_URL || '已启用'}\n`)
         }
       })
@@ -114,6 +126,6 @@ function buildServerLayer(
 }
 
 export function runServer(startHttp: HttpStarter, options?: ServerBootstrapOptions): Promise<void> {
-  const { layerOptions, ...bootstrapOptions } = options ?? {}
-  return bootstrap(buildServerLayer(startHttp, layerOptions), bootstrapOptions)
+  const { layerOptions, parallelDevStartup = false, ...bootstrapOptions } = options ?? {}
+  return bootstrap(buildServerLayer(startHttp, parallelDevStartup, layerOptions), bootstrapOptions)
 }

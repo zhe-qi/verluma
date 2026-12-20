@@ -149,11 +149,16 @@ it('契约作用域缺失、语法损坏或无法识别认证类别时中止门�
     expect(() => loadAuthenticatedContractNames(file)).toThrow(/无法静态读取 SCOPE_DEFINITIONS/)
     await writeFile(
       file,
-      `export const SCOPE_DEFINITIONS = {
+      "export const SCOPE_DEFINITIONS = makeScopes({ admin: { auth: 'authenticated' } })!",
+    )
+    expect(() => loadAuthenticatedContractNames(file)).toThrow(/无法静态读取 SCOPE_DEFINITIONS/)
+    await writeFile(
+      file,
+      `export const SCOPE_DEFINITIONS = ({
         'admin': { label: "含括号 } 的文案", 'auth': 'authenticated' },
         mobile: { metadata: { nested: true }, auth: "authenticated" },
         public: { label: "auth: 'authenticated'", auth: 'public' },
-      } as const satisfies Record<string, object>`,
+      } as const satisfies Record<string, object>)!`,
     )
     expect(loadAuthenticatedContractNames(file)).toEqual(
       new Set(['adminContract', 'mobileContract']),

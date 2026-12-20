@@ -31,6 +31,19 @@ const productionOverrides = {
 }
 
 describe('infra/env（启动环境变量校验）', () => {
+  it('默认使用 Redis，显式选择 PostgreSQL 后允许省略地址，生产拒绝内嵌引擎', async () => {
+    const base = {
+      ...parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8')),
+      ...productionOverrides,
+      STATE_PROVIDER: undefined,
+    }
+    expect(parseEnv(base).STATE_PROVIDER).toBe('redis')
+    expect(() => parseEnv({ ...base, REDIS_URL: undefined })).toThrow(/REDIS_URL/)
+    expect(parseEnv({ ...base, REDIS_URL: undefined, STATE_PROVIDER: 'postgres' }).REDIS_URL).toBe(
+      '',
+    )
+    expect(() => parseEnv({ ...base, HATCHET_PROVIDER: 'embedded' })).toThrow(/HATCHET_PROVIDER/)
+  })
   it('运行模式必须显式配置，只有开发和测试可以使用 Stub', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     for (const mode of [undefined, '', 'staging']) {

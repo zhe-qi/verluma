@@ -6,6 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 const directory = join(import.meta.dirname, '../../.cache/dev-api')
 const recordPattern = /^\d+-(\d+)(?:-([\da-f]{32}))?\.url$/
 const DEV_API_CACHE_TTL_MS = 1000
+const clientSession = process.env.VERLUMA_DEV_SESSION
+let pending: ReturnType<typeof waitForDevApi> | undefined
 let verifiedRecord: string | undefined
 let cachedEndpoint: { origin: string; record?: string; expiresAt: number } | undefined
 /** 只公布已就绪的监听地址。原子替换让分开启动的 Vite 也能跟随后端重启。 */
@@ -31,9 +33,22 @@ export async function resolveDevApi(
     return { origin: cachedEndpoint.origin, record: cachedEndpoint.record }
   }
 
-  const endpoint = await findDevApi()
+  // 联合启动时，首批请求共享就绪探针，绝不回退到其他会话或默认端口。
+  let endpoint = await findDevApi(clientSession)
+  if (clientSession && (!endpoint || verifiedRecord !== endpoint.record)) {
+    pending ??= waitForDevApi(clientSession, AbortSignal.timeout(600_000))
+      .then(async (ready) => {
+        await verifyApi(ready.origin)
+        verifiedRecord = ready.record
+        return ready
+      })
+      .finally(() => {
+        pending = undefined
+      })
+    endpoint = await pending
+  }
   if (endpoint) {
-    cachedEndpoint = { ...endpoint, expiresAt: now + DEV_API_CACHE_TTL_MS }
+    cachedEndpoint = { ...endpoint, expiresAt: performance.now() + DEV_API_CACHE_TTL_MS }
     return endpoint
   }
 
@@ -84,7 +99,7 @@ async function findDevApi(session?: string) {
 }
 
 export async function waitForDevApi(session: string, signal: AbortSignal) {
-  // 只等待本次启动的 API，避免已有实例或端口冲突让管理台提前启动。
+  // 只等待本次启动的 API，避免端口冲突时误连已有实例。
   for (;;) {
     signal.throwIfAborted()
     // eslint-disable-next-line no-await-in-loop
@@ -103,7 +118,7 @@ export async function waitForDevApi(session: string, signal: AbortSignal) {
         .catch(() => false)
       if (ready) {
         signal.throwIfAborted()
-        return endpoint.origin
+        return endpoint
       }
     }
     // eslint-disable-next-line no-await-in-loop

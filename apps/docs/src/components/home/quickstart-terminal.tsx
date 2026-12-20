@@ -37,7 +37,7 @@ export function QuickstartTerminal() {
               </h2>
               <p className="mt-3 text-sm leading-relaxed text-fd-muted-foreground sm:text-base">
                 前置 Node.js <code className="font-mono text-xs text-fd-foreground">&gt;= 26.0.0</code>、
-                pnpm <code className="font-mono text-xs text-fd-foreground">12.29.0</code> 与
+                pnpm <code className="font-mono text-xs text-fd-foreground">12.30.1</code> 与
                 Docker。克隆仓库或通过模板生成后，按序执行即可启动 API、管理台与全部基础服务。
               </p>
             </div>

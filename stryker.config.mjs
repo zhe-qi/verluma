@@ -16,10 +16,6 @@ const config = {
     configFile: 'vitest.config.ts',
     related: false,
   },
-  // TypeScript 7 原生编译器不再导出 parseConfigFileTextToJson，而 Stryker 10 的
-  // TSConfigPreprocessor 会无条件调用它。指向一个不存在的 tsconfig 可跳过沙箱路径
-  // 重写；本项目 tsconfig 全部在仓库内，无需重写。待 Stryker 支持 TS 7 后删除。
-  tsconfigFile: 'stryker.tsconfig.json',
   coverageAnalysis: 'perTest',
   incremental: true,
   incrementalFile: 'reports/stryker-incremental.json',

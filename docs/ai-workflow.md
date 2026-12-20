@@ -159,7 +159,7 @@ pnpm logs --min-duration 500 --json
 
 ## 可选的 Effect 诊断
 
-把 [@effect/tsgo 0.78.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.78.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
+把 [@effect/tsgo 0.79.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.79.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
 
 脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，报告三个用正反样本验证过的规则，分别是 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 `0` 表示覆盖完整且没有命中，`1` 表示发现问题，`2` 表示工具或覆盖检查失败。遇到 `2` 先看 `coverage` 和 `error`，遇到 `1` 看 `findings`。交付前仍需类型检查和行为测试。
 

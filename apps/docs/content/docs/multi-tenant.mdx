@@ -113,7 +113,7 @@ yield* withCurrentTenant(writeSomething())
 
 | 设施       | 改造方式                                                                                 |
 | :--------- | :--------------------------------------------------------------------------------------- |
-| Redis 键   | `tenantScopedKey(tenantId, ...)`，生成 `t:<id>:...` 前缀                                  |
+| 共享状态键 | `tenantScopedKey(tenantId, ...)`，生成 `t:<id>:...` 前缀                                  |
 | 鉴权缓存   | `getAuthzVersion(scope)` / `bumpAuthzVersion(scope)` / `bumpUserAuthzVersion(userId, scope)` / `getPrincipalCache(userId, scope)` |
 | SSE        | `subscribe(..., { scope })` / `publishScope` / `disconnectScope` / `publishNotice(..., { scope })` |
 | 对象存储   | `tenantObjectKey(tenantId, ...)` 生成 `tenants/<id>/...`，并扩展 `SAFE_OBJECT_KEY_PATTERN` 允许 `tenants/` 前缀 |

@@ -76,11 +76,13 @@ DATABASE_MIGRATE_URL="${VERLUMA_TEST_POSTGRES_URL:?请先指定独立测试库}"
 
 测试变量可设置在进程环境或根目录的 `.env.test.local` 中。上面的命令读取终端变量。若使用单独的迁移账号，请把 `DATABASE_MIGRATE_URL` 设置为该账号连接同一测试库的地址。[变量前缀清单](../scripts/dev/test-env.ts)供 Vitest 加载环境、任务缓存和跳过提示共同使用。
 
+注意 Vitest 还会读取根目录已有的 `.env`。即使当前终端没有导出测试变量，`pnpm test`、`pnpm verify --changed` 和 `pnpm check:ci` 也可能运行真实服务测试。先核对所有测试地址的主机、端口、数据库和 Redis 逻辑库。若旧配置指向日常开发服务，在当前进程显式指定隔离地址。不要为通过测试给日常开发库迁移或清库。
+
 - **事务和缓存**用 `VERLUMA_TEST_POSTGRES_URL` 验证事务、行锁和并发。通用缓存与认证用例分别用 `VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AUTH_TEST_REDIS_URL` 连接 Valkey。
 
 <!-- module:ai -->
 
-- **AI 配额与流式请求**用 `VERLUMA_AI_TEST_REDIS_URL` 验证配额脚本。流式 HTTP 测试默认使用 PGlite，配置 `VERLUMA_AI_TEST_DATABASE_URL` 后会往指定的独立空库写入种子数据。这组 HTTP 测试和负载测试还需要部门和导出模块。
+- **AI 配额与流式请求**用 `VERLUMA_AI_TEST_REDIS_URL` 验证配额脚本。流式 HTTP 测试默认使用 PGlite，配置 `VERLUMA_AI_TEST_DATABASE_URL` 后会往指定的独立空库写入种子数据。其中的审批回滚故障注入要创建函数和触发器，请单独使用该测试库的所有者账号，保持应用账号无 DDL 权限。这组 HTTP 测试和负载测试还需要部门和导出模块。
 - **AI 负载对照**用 `VERLUMA_PILOT_LOAD=1` 启用。它使用本地模拟模型。请在同一台空闲机器上比较各场景的耗时和查询次数。
 
 <!-- endmodule -->
@@ -94,6 +96,24 @@ DATABASE_MIGRATE_URL="${VERLUMA_TEST_POSTGRES_URL:?请先指定独立测试库}"
 - **审批执行器**同时需要 `VERLUMA_TEST_APPROVAL_DATABASE_URL` 和 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN`。准备独立测试库，并确认本机能连接令牌指向的 Hatchet 实例。
 
 <!-- endmodule -->
+
+## 生产组合与恢复演练
+
+在可销毁的隔离环境运行下列命令。状态、对象和部署脚本会建立临时 Docker 项目，真实业务验收会执行迁移、创建用户、签发会话和写入文件。请预留磁盘和 inode，切勿指向开发库或线上端点。
+
+- 双后端行为测试需要 `VERLUMA_TEST_POSTGRES_URL`、`VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AI_TEST_REDIS_URL`。按上文迁移后，执行 `pnpm test apps/api/src/infra/state.integration.test.ts apps/api/src/infra/captcha.layer.test.ts apps/api/src/infra/ai-quota.test.ts`。两个实例分别建连接，检查撤销、轮换、设备绑定、一次核销、限流、广播和租约。另将 `VERLUMA_AUTH_TEST_POSTGRES_URL` 指向已迁移的隔离测试库，运行 `pnpm test apps/api/src/http/plugins/auth.plugin.test.ts`，用 Better Auth 验证 PostgreSQL 状态下的 TOTP 启用、备用码登录和会话轮换。
+- 执行 `pnpm state:check --seconds 60 --concurrency 16 --users 200` 注入数据库停机并核对恢复。用 `pnpm state:transfer:check` 验证冻结后的双向切换。运维工具的授权边界见[部署手册](../scripts/deploy/README.md)。
+- [对象存储验证](../scripts/deploy/storage/README.md)涵盖断线、进程中止、低容量、版本、备份恢复、摘要和引用迁移。执行 `pnpm storage:check --full --migration --browser` 和 `pnpm storage:check --disk-only`。
+- 按[开发引擎说明](../scripts/deploy/workflow/README.md)预取对应平台的 Embedded 资源。生产组合需先按部署手册构建镜像，传入 `--api-image`、`--admin-image`，或使用验收默认的 `:ci` 标签。完整模块项目运行下列四组命令。先加 `--plan` 可只校验配置。
+
+```bash
+node scripts/deploy/verify.mjs --state redis --storage external --browser --offline
+node scripts/deploy/verify.mjs --state redis --storage versitygw --split --browser --offline --recovery
+node scripts/deploy/verify.mjs --state postgres --storage external --split --browser --offline
+node scripts/deploy/verify.mjs --state postgres --storage versitygw --browser --offline --recovery
+```
+
+长稳试验请先在目标 Linux 确认空间预算，另开独立测试窗口。在上面任一条命令前添加 `VERLUMA_DEPLOYMENT_SOAK_MINUTES=1440` 或 `4320`，会在同一隔离部署中每分钟最多运行一轮浏览器业务，逐轮记录整条链路的 P50/P95/P99 和最大耗时，出现首个错误即失败退出。每轮使用两个浏览器上下文，会创建测试账号、附件、审批与任务。将状态测试的 `--seconds` 设为 86400 或 259200，存储测试可用 `--hours 24` 或 `--hours 72`，按需要配合 `--prefill 1000000`。单项并发和回环网络的结果无法代替整机业务混合负载。还需在实际网络按业务比例播放登录、审批、文件与定时任务，观察时延分位数、错误率、资源余量、积压、恢复耗时、越权和重复结算。单独记录预期故障和人工复核。
 
 ## Browser Mode 视觉回归
 
@@ -138,7 +158,7 @@ pnpm mutation:all
 
 `pnpm mutation` 默认只处理相对 HEAD 改过的目标文件。`--since` 指定比较基线，`--files` 限定文件，`mutation:all` 运行全部目标。打开 `reports/mutation.html`，优先检查标为 **Survived** 的变更。若变更确实不影响行为，在对应测试或 `logic.ts` 说明原因，保留全局规则。机器报告与增量记录分别是 `reports/mutation.json` 和 `reports/stryker-incremental.json`。
 
-维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts` 和 `libs/contract/src/core/**/*.ts`。`tsconfigFile` 指向不存在的 `stryker.tsconfig.json` 是有意为之，用来跳过 TypeScript 7 已移除的 `parseConfigFileTextToJson` 调用。
+维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts` 和 `libs/contract/src/core/**/*.ts`。Stryker 10.2 已支持 TypeScript 7，默认读取根目录的 `tsconfig.json`。
 
 ## 可选的本地初始化对照
 

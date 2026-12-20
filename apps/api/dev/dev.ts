@@ -1,8 +1,9 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, type RequestListener } from 'node:http'
-import { resolve } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 
 import { Deferred, Effect, Exit, Queue, Ref, Scope } from 'effect'
 
@@ -11,9 +12,9 @@ import type * as serverModule from '../src/composition/server.ts'
 import type * as envModule from '../src/infra/env.ts'
 import { resolveWorkspacePath } from '../src/shared/workspace-path.ts'
 import type * as captchaStubModule from '../src/testing/stubs/captcha.stub.ts'
-import type * as hatchetStubModule from '../src/testing/stubs/hatchet.stub.ts'
 import type * as devAppModule from './dev-app.ts'
 import { listenDevApi, localDevUrl } from './dev-listener.ts'
+import type * as embeddedModule from './hatchet-embedded.ts'
 import type * as liteInfraModule from './lite-infra.ts'
 
 const restart = 'restart'
@@ -88,6 +89,7 @@ const supervise = Effect.scoped(
 
 const serve = Effect.scoped(
   Effect.gen(function* () {
+    process.env.NODE_ENV ??= 'development'
     process.env.HATCHET_CLIENT_LOG_LEVEL ??= 'WARN'
     const session = process.env.VERLUMA_DEV_SESSION
 
@@ -111,7 +113,7 @@ const serve = Effect.scoped(
           appType: 'custom',
           plugins: [verlumaRegistryPlugin({ rootDir: resolve(import.meta.dirname, '../../..') })],
           // 数据库注释包与 PGlite WASM 均依赖原生文件路径加载，交给 Node 解析。
-          ssr: { external: ['@verluma/db-comments', '@electric-sql/pglite'] },
+          ssr: { external: ['@verluma/db-comments', '@electric-sql/pglite', '@verluma/runtime'] },
           server: { middlewareMode: true, ws: false },
         }),
       ),
@@ -161,9 +163,12 @@ const serve = Effect.scoped(
       process.send?.(restart, () => {})
       shutdown()
     }
-    vite.watcher.add(envFile)
+    // 运行时库由 Node 加载，改动后重启子进程以刷新模块缓存。
+    const runtimeDir = dirname(fileURLToPath(import.meta.resolve('@verluma/runtime')))
+    vite.watcher.add([envFile, runtimeDir])
     vite.watcher.on('all', (_, file) => {
-      if (resolve(file) === envFile) {
+      const path = resolve(file)
+      if (path === envFile || path === runtimeDir || path.startsWith(runtimeDir + sep)) {
         requestRestart()
       }
     })
@@ -174,7 +179,9 @@ const serve = Effect.scoped(
           Effect.promise(() => runner.import<typeof serverModule>('/src/composition/server.ts')),
           Effect.promise(() => runner.import<typeof envModule>('/src/infra/env.ts')),
           Effect.promise(() => runner.import<typeof devAppModule>('/dev/dev-app.ts')),
-          Effect.promise(() => runner.import<typeof liteInfraModule>('/dev/lite-infra.ts')),
+          process.env.VERLUMA_DEV_LITE === '1' || process.env.VERLUMA_DEV_LITE === 'true'
+            ? Effect.promise(() => runner.import<typeof liteInfraModule>('/dev/lite-infra.ts'))
+            : Effect.succeed(undefined),
         ],
         { concurrency: 4 },
       )
@@ -182,13 +189,17 @@ const serve = Effect.scoped(
       return
     }
 
-    const liteEnabled = liteInfra.isLiteModeEnabled()
-    if (liteEnabled) {
+    if (liteInfra) {
       yield* Effect.try({
         try: () => liteInfra.applyLiteEnvDefaults(),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       })
     }
+
+    const { selectDevHatchet, embeddedHatchetLayer } = yield* Effect.promise(() =>
+      runner.import<typeof embeddedModule>('/dev/hatchet-embedded.ts'),
+    )
+    selectDevHatchet(process.env)
 
     let latestApp = createDevApp
     const updateQueue = yield* Queue.unbounded<typeof createDevApp>()
@@ -233,42 +244,42 @@ const serve = Effect.scoped(
       }
     }
 
-    const liteBundle = liteEnabled
+    const liteBundle = liteInfra
       ? yield* liteInfra.acquireLiteInfra({
           getPublicUrl: () => process.env.APP_PUBLIC_URL ?? env.APP_PUBLIC_URL,
           signingSecret: env.BETTER_AUTH_SECRET,
         })
       : undefined
 
-    const devLayerOptions = liteBundle
-      ? liteBundle.layerOptions
-      : yield* Effect.all(
-          [
-            env.HATCHET_PROVIDER === 'stub'
-              ? Effect.promise(() =>
-                  runner.import<typeof hatchetStubModule>('/src/testing/stubs/hatchet.stub.ts'),
-                ).pipe(Effect.map((m) => m.hatchetLayerStub()))
-              : Effect.succeed(undefined),
-            env.CAPTCHA_PROVIDER === 'stub'
-              ? Effect.promise(() =>
-                  runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts'),
-                ).pipe(Effect.map((m) => m.captchaLayerStub()))
-              : Effect.succeed(undefined),
-          ],
-          { concurrency: 2 },
-        ).pipe(
-          Effect.map(([hatchetLayer, captchaLayer]) => ({
-            ...(hatchetLayer ? { hatchetLayer } : {}),
-            ...(captchaLayer ? { captchaLayer } : {}),
-          })),
-        )
+    const devLayerOptions = {
+      ...liteBundle?.layerOptions,
+      ...(env.HATCHET_PROVIDER === 'embedded'
+        ? {
+            hatchetLayer: embeddedHatchetLayer(
+              liteBundle
+                ? resolve(liteBundle.dataDir, 'hatchet')
+                : resolveWorkspacePath('.cache/dev-hatchet'),
+            ),
+          }
+        : {}),
+      ...(!liteBundle && env.CAPTCHA_PROVIDER === 'stub'
+        ? {
+            captchaLayer: (yield* Effect.promise(() =>
+              runner.import<typeof captchaStubModule>('/src/testing/stubs/captcha.stub.ts'),
+            )).captchaLayerStub(),
+          }
+        : {}),
+    }
 
-    if (liteBundle) {
+    if (liteBundle && liteInfra) {
       process.stdout.write(
-        `[dev:lite] 免 Docker 模式已就绪 | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ` | 已灌入演示种子（管理员 ${liteInfra.LITE_DEMO_ADMIN_USERNAME} / ${liteInfra.LITE_DEMO_ADMIN_PASSWORD}）` : ' | 已加载既有本地数据'}\n`,
+        `[dev:lite] 免 Docker 模式 | 业务库 PGlite | 内存共享状态（仅开发） | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ` | 已灌入演示种子（管理员 ${liteInfra.LITE_DEMO_ADMIN_USERNAME} / ${liteInfra.LITE_DEMO_ADMIN_PASSWORD}）` : ' | 已加载既有本地数据'}\n`,
       )
     }
 
+    if (yield* Ref.get(stoppingRef)) {
+      return
+    }
     yield* Effect.promise(() =>
       runServer(
         (options) =>
@@ -358,6 +369,7 @@ const serve = Effect.scoped(
           ),
         {
           drainDelayMs: 0,
+          parallelDevStartup: true,
           layerOptions: devLayerOptions,
           onStage: (stage) => {
             // 等运行时和内嵌 Worker 完成启动，再让请求进入 Fastify。

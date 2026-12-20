@@ -1,6 +1,6 @@
 # Verluma
 
-> TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app. Use pnpm 12.29.0.
+> TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app. Use pnpm 12.30.1.
 
 ## Start here
 

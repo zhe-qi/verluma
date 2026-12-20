@@ -76,7 +76,8 @@ const main = Effect.gen(function* () {
         cwd: fixture.path,
         encoding: 'utf8',
       })
-      assert.equal(result.status, expected ? 1 : 0, result.stderr || result.stdout)
+      // TypeScript 7.1 在 --noEmit 下报告类型错误时返回 2，下面再核对具体诊断。
+      assert.equal(result.status, expected ? 2 : 0, result.stderr || result.stdout)
       const report = await diagnostics('consumer.ts')
       if (expected) {
         assert.match(result.stdout, new RegExp('consumer\\.ts.*error TS' + expected + ':'))

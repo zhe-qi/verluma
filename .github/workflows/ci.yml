@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: npm install --global pnpm@12.29.0
+      - run: npm install --global pnpm@12.30.1
       - run: pnpm install --frozen-lockfile
       - name: 初始化并发测试数据库
         env:
@@ -56,12 +56,21 @@ jobs:
         run: pnpm --filter @verluma/db db:migrate
       - run: pnpm check:static
       - run: pnpm agent:check
+      - name: 核对四种生产预设与拆分角色的有效配置
+        run: |
+          for state in redis postgres; do
+            for storage in external versitygw; do
+              node scripts/deploy/verify.mjs --plan --state "$state" --storage "$storage"
+              node scripts/deploy/verify.mjs --plan --state "$state" --storage "$storage" --split --offline
+            done
+          done
       - name: 运行单测
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VITEST_MAX_WORKERS: '2'
           VERLUMA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
+          VERLUMA_AUTH_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
           VERLUMA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           VERLUMA_AUTH_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           VERLUMA_AI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
@@ -83,3 +92,16 @@ jobs:
           node scripts/docker/smoke-api.ts verluma-api:ci
           docker build -f apps/admin/Dockerfile -t verluma-admin:ci .
           docker run --rm --network none verluma-admin:ci sh -ec 'nginx -t && test -s /usr/share/nginx/html/images/login-glass.webp && test -s /usr/share/nginx/html/third-party-notices.txt'
+      - name: 从空卷安装并验证状态、对象存储、离线包和冷恢复
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: |
+          browser=()
+          if [ -d apps/api/src/features/ops ] && [ -d apps/api/src/features/exports ] && [ -d apps/api/src/features/imports ] && [ -d apps/api/src/features/departments ] && [ -d apps/api/src/features/approvals ]; then
+            pnpm --filter @verluma/admin exec playwright install --with-deps --no-shell chromium
+            browser=(--browser)
+          fi
+          node scripts/deploy/verify.mjs --state redis --storage external --offline --recovery "${browser[@]}"
+          node scripts/deploy/verify.mjs --state redis --storage versitygw --split --offline --recovery "${browser[@]}"
+          node scripts/deploy/verify.mjs --state postgres --storage external --split --offline --recovery "${browser[@]}"
+          node scripts/deploy/verify.mjs --state postgres --storage versitygw --offline --recovery "${browser[@]}"
+          node scripts/deploy/verify.mjs --state postgres --storage external --recovery --faults

@@ -4,7 +4,7 @@ import { Reasoning } from '@/components/ai-elements/reasoning'
 import { HiddenHistory, Tool } from '@/components/ai-elements/tool'
 import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
 import { m } from '@/paraglide/messages.js'
-import { getToolOrDynamicToolName, isToolUIPart } from 'ai'
+import { getToolOrDynamicToolName, isToolUIPart } from 'ai/ui'
 import type { z } from 'zod'
 
 import {

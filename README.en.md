@@ -10,7 +10,7 @@ Verluma is a full-stack TypeScript template with a React admin console and a Fas
 
 ## Quick start
 
-Use Node.js `>=26` and pnpm `12.29.0`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for background jobs and database concurrency tests.
+Use Node.js `>=26` and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for separate API and worker processes or database concurrency tests.
 
 ### Try it without Docker
 
@@ -23,7 +23,7 @@ You can skip creating an `.env` file. Open the [admin console](http://localhost:
 
 The lightweight setup stores data in PGlite, caches it in memory, and saves uploads to local disk. It runs migrations automatically and seeds an empty database with demo data. Your data survives restarts. **To erase the local database and uploads**, run `pnpm dev:lite --reset`. The default data directory is `.cache/dev-lite/`.
 
-If a job stays pending, check how you started the app. The lightweight setup records the job, but the Hatchet stub never executes it. Start the full stack below and submit the job again there.
+Hatchet Embedded runs jobs with an in-process worker. The first launch downloads and verifies the engine and its own PostgreSQL runtime. Run `pnpm hatchet:assets` ahead of time and use `VERLUMA_HATCHET_OFFLINE=1 pnpm dev:lite` to disable downloads. Use a trusted development network. See the [workflow guide](scripts/deploy/workflow/README.md).
 
 ### Full local stack (Docker)
 
@@ -35,15 +35,28 @@ pnpm run setup --workflows
 pnpm dev:all
 ```
 
-Setup creates `.env` if missing, starts PostgreSQL 18, S3-compatible storage, Hatchet Lite, and Valkey, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
+Setup creates `.env` if missing, starts PostgreSQL 18, VersityGW, Hatchet Lite, and Valkey, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
 
 If startup fails, run `pnpm run doctor` to pinpoint configuration or connection problems. For a database health check, run `pnpm run doctor --db --json`. It uses the application role from `DATABASE_URL` to run nine [Splinter](docs/third-party-notices.md#supabase-splinter) checks in a read-only transaction. These cover primary keys, indexes, row-level security policies, function search paths, upgrade compatibility, and autovacuum.
 
 Logs go to stderr. In the JSON on stdout, `ok` reports overall success. Review `findings` even when `ok` is `true`. A value of `null` for `findings` means diagnostics did not finish. A query failure or timeout (10 seconds) results in a nonzero exit code.
 
+Omit `--workflows` to use Embedded. For a new development database, set `STATE_PROVIDER=postgres` to skip Valkey. Existing local Silo installations retain their own volume. Never mount that volume in VersityGW. If Silo occupies port 9000, set `VGW_DEV_PORT=19000` and `S3_ENDPOINT=http://localhost:19000` for the new gateway.
+
+### Production and offline deployment
+
+Production defaults to PostgreSQL 18, Redis or Valkey, external S3, and Hatchet Lite. To use PostgreSQL for shared state and keep objects on local disk, initialize a configuration directory outside the repository.
+
+```bash
+pnpm deployment init ../erp-config --state postgres --storage versitygw
+pnpm deployment plan ../erp-config
+```
+
+Choose `--state redis|postgres` and `--storage external|versitygw` independently. Add `--split` for separate workers or `--cluster` for an existing Hatchet installation. Use `pack`, `load`, and `init --offline` for isolated networks. Follow the [deployment guide](scripts/deploy/README.md) to provision images, TLS, secrets, model settings and snapshots before installation. Rehearse upgrades on a copy. Switching state providers requires a fresh login and reconciliation of quotas and rate limits.
+
 ### Development console
 
-For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and waits for it to become ready before launching workspace clients under `apps/*` that have a `dev` script. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
+For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and workspace clients under `apps/*` with a `dev` script in parallel. The admin proxy waits for this session’s API to be ready before forwarding requests. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
 
 - Switch apps with ← and →. Select a log entry with ↑ and ↓, press Enter to inspect it, and press Esc to follow new entries. Press `e` to filter errors or `q` to stop the services started by this session. The console keeps the last 500 entries. Use `pnpm logs` to query older events.
 - To start a single app, use `pnpm dev:api`, `pnpm dev:admin`, or `pnpm dev <app-directory>`. Set `VERLUMA_DEV_PLAIN=1` for plain text output.

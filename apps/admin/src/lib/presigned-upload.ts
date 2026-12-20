@@ -1,3 +1,5 @@
+import { m } from '@/paraglide/messages.js'
+
 import { type PresignUploadOutput } from '@verluma/contract'
 
 export async function uploadPresignedFile(
@@ -11,6 +13,8 @@ export async function uploadPresignedFile(
     body: file,
   })
   if (!response.ok) {
-    throw new Error(failureMessage(response.status))
+    throw new Error(
+      response.status === 507 ? m.resources_storage_full() : failureMessage(response.status),
+    )
   }
 }

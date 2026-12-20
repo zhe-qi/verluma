@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
+import { choose, isDeploymentFile, layout } from '../deploy/selection.mjs'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
@@ -41,6 +42,10 @@ function sourceFiles() {
   // 只收录受支持的未跟踪源码与公开配置，避免收集开发机上的私有文件。
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
+      isDeploymentFile(file) ||
+      /^apps\/api\/dev\/(?:(?:state|state-transfer|deployment|storage)-check|state-transfer)\.mjs$/.test(
+        file,
+      ) ||
       file === '.github/workflows/ci.yml' ||
       file === '.vite-hooks/pre-commit' ||
       file === 'vite.config.ts' ||
@@ -108,6 +113,12 @@ const create = Effect.gen(function* () {
         preset: { type: 'string', default: 'full' },
         out: { type: 'string' },
         without: { type: 'string' },
+        interactive: { type: 'boolean' },
+        state: { type: 'string' },
+        storage: { type: 'string' },
+        offline: { type: 'boolean' },
+        split: { type: 'boolean' },
+        cluster: { type: 'boolean' },
         'dry-run': { type: 'boolean' },
       },
     }),
@@ -115,7 +126,7 @@ const create = Effect.gen(function* () {
   if (positionals.length !== 1 || positionals[0] !== 'create' || !values.out?.trim()) {
     return yield* Effect.fail(
       new Error(
-        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without 模块名,模块名] [--dry-run]',
+        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without 模块名,模块名] [--interactive] [--state redis|postgres] [--storage external|versitygw] [--offline] [--split] [--cluster] [--dry-run]',
       ),
     )
   }
@@ -133,6 +144,11 @@ const create = Effect.gen(function* () {
   }
   const excluded = yield* trySync(() => excludedModules(values.without, values.preset))
   const selected = selectedModules(excluded)
+  const selection = yield* tryAsync(() => choose(values))
+  const plan = layout(selection)
+  console.log(
+    `生产预设 ${selection.state} + ${selection.storage}（${selection.offline ? '离线' : '联网'}）\n服务 ${plan.services.join(', ')}\n备份 ${plan.backup.join(', ')}`,
+  )
   const files = yield* trySync(() => selectTemplateFiles(sourceFiles(), selected))
   console.log(
     `预设 ${values.preset}，排除模块：${[...excluded].join(', ') || '无'}\n目标 ${target}`,
@@ -169,6 +185,10 @@ const create = Effect.gen(function* () {
       copyFileSync(from, dest, constants.COPYFILE_EXCL)
     }
     // 模板仓库的生成器与矩阵校验只服务于发布；派生工程保留原有完整工程检查。
+    await writeFile(
+      join(stage, 'scripts/deploy/preset.json'),
+      JSON.stringify(selection, null, 2) + '\n',
+    )
     await Promise.all(
       projectedFiles.map(async (path) => {
         const file = join(stage, path)

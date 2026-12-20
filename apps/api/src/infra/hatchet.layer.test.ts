@@ -1,4 +1,7 @@
+import process from 'node:process'
+
 import { assert, describe, it } from '@effect/vitest'
+import { Hatchet } from '@hatchet-dev/typescript-sdk'
 import { type BaseWorkflowDeclaration, type JsonObject } from '@hatchet-dev/typescript-sdk/v1'
 import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from 'effect'
 
@@ -7,6 +10,7 @@ import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/r
 import {
   HATCHET_WORKER_HEALTH_PROBE_NAME,
   HatchetService,
+  adaptHatchetClient,
   type HatchetLiveClientLike,
   type HatchetLiveWorkerLike,
   type HatchetWorkerExitInfo,
@@ -301,4 +305,25 @@ describe('infra/hatchet.layer（Live Worker 健康探针、异常退出桥接与
       await emptyRuntime.dispose()
     }
   })
+})
+
+it('真实 SDK 注册 Worker 不增加停机监听，已有处理器保持原样', async () => {
+  const claims = Buffer.from(JSON.stringify({ sub: 'test' })).toString('base64url')
+  const client = adaptHatchetClient(
+    Hatchet.init({
+      token: `test.${claims}.test`,
+      host_port: '127.0.0.1:1',
+      api_url: 'http://127.0.0.1:1',
+      tls_config: { tls_strategy: 'none' },
+    }),
+  )
+  const term = process.rawListeners('SIGTERM')
+  const interrupt = process.rawListeners('SIGINT')
+  const worker = await client.worker('test', { slots: 1, handleKill: false })
+  try {
+    assert.deepEqual(process.rawListeners('SIGTERM'), term)
+    assert.deepEqual(process.rawListeners('SIGINT'), interrupt)
+  } finally {
+    await worker.stop()
+  }
 })

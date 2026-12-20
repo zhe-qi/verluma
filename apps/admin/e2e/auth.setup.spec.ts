@@ -8,13 +8,16 @@ setup('使用开发测试超管账号登录并保存 storageState', async ({ pag
   await installMockApi(page, 'admin')
 
   await page.goto('/sign-in')
-  await expect(page.getByText('登录控制台')).toBeVisible()
+  const signIn = page.getByRole('heading', { name: '登录控制台' })
+  await expect(signIn).toBeVisible()
   await expect(page.getByText('已启用 Cap.js 人机校验保护')).toBeVisible()
 
   await page.getByRole('button', { name: /^admin\b/ }).click()
   await page.getByRole('button', { name: '登录', exact: true }).click()
 
   await page.waitForURL('**/')
+  // 冷启动时路由先更新地址，看板模块就绪后才卸载登录页。
+  await expect(signIn).toBeHidden({ timeout: 15_000 })
   await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
   await expect(page.getByRole('button', { name: /@admin$/ })).toBeVisible()
 

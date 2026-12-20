@@ -6,7 +6,7 @@
 
 ## 本地开发
 
-使用 Node.js 26 和 pnpm 12.29.0，从仓库根目录进入文档站。
+使用 Node.js 26 和 pnpm 12.30.1，从仓库根目录进入文档站。
 
 ```bash
 cd apps/docs

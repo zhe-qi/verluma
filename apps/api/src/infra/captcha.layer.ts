@@ -181,7 +181,7 @@ function clampInt(value: number, min: number, max: number): number {
 
 /**
  * 统一人机验证服务（`@cap.js/server` 官方 SHA-256 PoW + 对称 `StubLayer`）：
- * - 挑战与验证 token 全部桥接至 `RedisService`（live）或内存（stub），绝不落盘；
+ * - 挑战与验证 token 使用所选共享状态后端或单测内存，禁止写入本地令牌文件；
  * - `createChallenge` -> `redeemChallenge` -> `verifyToken` 三步一次性消费，`keepToken: false` 阻断重放。
  */
 export class CaptchaService extends Context.Service<CaptchaService, CaptchaServiceShape>()(
@@ -205,9 +205,10 @@ export class CaptchaService extends Context.Service<CaptchaService, CaptchaServi
       Effect.gen(function* () {
         const redis = yield* RedisService
         const backing =
-          redis.rawClient === undefined
+          redis.postgres?.captcha ??
+          (redis.rawClient === undefined
             ? createMemoryCapBacking()
-            : createRedisCapBacking(redis.rawClient)
+            : createRedisCapBacking(redis.rawClient))
         const events = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGQUIT'] as const
         const originalListeners = events.map((event) => ({
           event,
