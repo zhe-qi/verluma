@@ -108,6 +108,28 @@ it('导出选单仅在同时安装审批与导出时交付，配置入口随之�
   }
 })
 
+it('打印可单独交付，只向私有模板目录放行原生版式，不复制本机资源', () => {
+  const files = [
+    'libs/typst/src/index.ts',
+    'libs/typst/LICENSES.md',
+    'libs/typst/scripts/prepare.ts',
+    'apps/api/src/features/printing/templates/dict-items.typ',
+    'apps/api/src/features/printing/examples/check.py',
+  ]
+  expect(selectTemplateFiles(files.filter(isProjectFile), new Set(['printing']))).toEqual(files)
+  expect(selectTemplateFiles(files, new Set(['imports', 'exports']))).toEqual([])
+  for (const path of [
+    'libs/typst/offline/linux-arm64/typst',
+    'libs/typst/bin/private.ts',
+    'libs/typst/private.json',
+    'apps/api/src/features/printing/private.typ',
+    'apps/api/src/features/printing/templates/backup/other.typ',
+    'apps/api/src/features/printing/templates/local.json',
+  ]) {
+    expect(isProjectFile(path)).toBe(false)
+  }
+})
+
 it('已跟踪与未跟踪的表格源码同属导出模块，裁剪与升级均剔除实验和编译产物', () => {
   const sources = [
     'libs/excelize/go/go.mod',
@@ -169,7 +191,7 @@ it('模板维护档案整体留在上游，交付和修复清单使用同一规�
   const guide = 'docs/ai-workflow.md'
   for (const modules of [
     [],
-    ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops'],
+    ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops', 'printing'],
   ]) {
     expect(
       selectTemplateFiles(
@@ -393,6 +415,9 @@ it('离线包保留独立部署目录并从包内读取预设', async () => {
   expect(await readFile(join(bundle, 'libs/excelize/LICENSES.md'), 'utf8')).toContain(
     'github.com/xuri/excelize/v2',
   )
+  expect(await readFile(join(bundle, 'libs/typst/LICENSES.md'), 'utf8')).toContain(
+    'SIL OPEN FONT LICENSE',
+  )
   const licenses = await readFile(join(bundle, 'libs/csv/LICENSES.md'), 'utf8')
   const lock = await readFile(join(root, 'libs/csv/rust/Cargo.lock'), 'utf8')
   const crates = Array.from(
@@ -463,8 +488,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
   expect(lock.modules).toEqual(
     preset === 'full'
-      ? ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops']
-      : ['ai', 'approvals', 'departments', 'external', 'ops'],
+      ? ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops', 'printing']
+      : ['ai', 'approvals', 'departments', 'external', 'ops', 'printing'],
   )
   expect(lock.baselineTree).toBe(
     execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {
@@ -539,6 +564,12 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     assert.equal(existsSync(join(cwd, path)), !slim, path)
   }
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
+  assert.ok(!existsSync(join(cwd, 'libs/typst/bin')))
+  execSync('pnpm build:printing', {
+    cwd,
+    env: { ...process.env, TYPST_BIN_PATH: undefined, TYPST_FONT_DIR: undefined },
+    stdio: 'inherit',
+  })
   execSync('pnpm gen:check', { cwd, stdio: 'inherit' })
   if (!slim) {
     // 不能借用宿主的可执行文件、线程入口或 WASM。
@@ -551,6 +582,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   }
   expect(execSync('pnpm rename my-app --dry-run', { cwd, encoding: 'utf8' })).toContain('将更新')
   expect(existsSync(join(cwd, 'scripts/dev/start.ts'))).toBe(true)
+  expect(existsSync(join(cwd, 'scripts/dev/pty.py'))).toBe(true)
   const devPlan = JSON.parse(
     execSync(
       'pnpm exec vp run --parallel --no-cache --fail-if-no-match --filter=@verluma/api --filter=@verluma/admin --dry-run --json dev',
@@ -641,7 +673,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
             image,
             'sh',
             '-ec',
-            'test "$(id -u)" != 0 && test -w /tmp && ' +
+            'test "$(id -u)" != 0 && test -w /tmp && node /app/apps/api/dist/printing-check.js && ' +
               (slim
                 ? 'test ! -e /app/bin/verluma-excelize && test ! -e /app/apps/api/dist/csv && test ! -e /app/libs/csv'
                 : 'test -x "$EXCELIZE_BIN_PATH" && test -r /app/libs/csv/LICENSES.md && test -s "$VERLUMA_CSV_ASSET_DIR/csv-worker.mjs" && test -s "$VERLUMA_CSV_ASSET_DIR/csv.wasm"'),

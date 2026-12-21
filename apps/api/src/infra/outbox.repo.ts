@@ -63,6 +63,6 @@ export function pruneDeliveredIntents(db: DbServiceShape) {
       SELECT id FROM outbox_events WHERE delivered_at < statement_timestamp() - interval '7 days'
       ORDER BY delivered_at LIMIT 500 FOR UPDATE SKIP LOCKED
     )
-    DELETE FROM outbox_events o USING expired WHERE o.id = expired.id
+    DELETE FROM outbox_events o USING expired WHERE o.id = expired.id RETURNING 1
   `)
 }

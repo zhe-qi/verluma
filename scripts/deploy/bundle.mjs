@@ -226,6 +226,9 @@ export function copyDeploymentFiles(dir, selection) {
   for (const path of [
     'LICENSE',
     'docs/third-party-notices.md',
+    // module:printing
+    'libs/typst/LICENSES.md',
+    // endmodule
     // module:exports
     'libs/excelize/LICENSES.md',
     'libs/csv/LICENSES.md',

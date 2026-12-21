@@ -110,6 +110,20 @@ export const moduleDeliverables = {
     ],
     guardExempt: [],
   },
+  printing: {
+    files: [
+      'apps/api/src/features/printing/**',
+      'apps/api/src/http/plugins/printing.plugin*.ts',
+      'libs/typst/**',
+      'scripts/dev/printing-bench.mjs',
+      'libs/contract/src/extensions/printing-audit.installed.ts',
+      'libs/contract/src/domains/printing/**',
+      'apps/admin/src/config/printing.installed.ts',
+      'apps/admin/src/features/printing/**',
+      'apps/admin/e2e/printing.spec.ts',
+    ],
+    guardExempt: [],
+  },
 }
 
 export const moduleDependencies = {
@@ -124,4 +138,5 @@ export const moduleDependencies = {
   mcp: [],
   notices: [],
   ops: [],
+  printing: [],
 }

@@ -11,7 +11,7 @@ import { type Context, Effect } from 'effect'
 
 import type { createHttpApp } from '#http/app'
 import { DbService } from '#infra/db.layer'
-import { otelLayerEmpty } from '#infra/otel.layer'
+import { buildLiteOtelLayer } from '#infra/otel.layer'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { captchaLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { seedDatabase } from '@verluma/db/seed'
@@ -23,9 +23,6 @@ const LITE_APP_ROLE = 'app_user'
 const DEFAULT_LITE_PUBLIC_URL = 'http://localhost:3000'
 const DEFAULT_LITE_ADMIN_ORIGIN = 'http://localhost:5173'
 const DEFAULT_LITE_SECRET = 'dev-only-lite-secret-do-not-use-in-production-32'
-
-export const LITE_DEMO_ADMIN_USERNAME = 'admin'
-export const LITE_DEMO_ADMIN_PASSWORD = 'VerlumaAdmin!2026'
 
 export function resolveLiteDataDir(
   source: Record<string, string | undefined> = process.env,
@@ -132,7 +129,7 @@ export interface AcquireLiteInfraOptions {
 /**
  * 在 Effect `Scope` 内初始化无 Docker 轻量开发基础设施：
  * - 持久化 PGlite + 真实迁移链 + 非特权角色 `app_user` + 首次幂等演示种子；
- * - 内存 `RedisService` / `CaptchaService`（开发入口另行装配 Hatchet Embedded） + 空 OTel 导出器；
+ * - 内存 `RedisService` / `CaptchaService`（开发入口另行装配 Hatchet Embedded） + 可选进程内 OTel 处理器；
  * - 本地磁盘 `StorageService`（`jose` 预签名 + `/_dev/storage/*` Fastify 开发路由）；
  * - 若安装可选 `ai` 模块则注入进程内 AI 配额后端。
  */
@@ -225,7 +222,7 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
   const layerOptions: Omit<CoreAppLayerOptions, 'health'> = {
     dbLayer: DbService.layerPglite(pg, { defaultLocalRole: LITE_APP_ROLE }),
     redisLayer: redisLayerStub(),
-    otelLayer: otelLayerEmpty,
+    otelLayer: buildLiteOtelLayer(),
     captchaLayer: captchaLayerStub(),
     storageLayer: localStorage.layer,
     ...(extraContext ? { extraContext } : {}),

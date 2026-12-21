@@ -10,6 +10,9 @@ import {
   type WideEventSinkShape,
 } from '@verluma/runtime'
 
+import { emitDevDetail } from './dev-detail.ts'
+import { endRequestSpan, startRequestSpan } from './request-span.ts'
+
 const SAFE_TRACE_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/
 
 interface RequestWideEvent {
@@ -86,9 +89,16 @@ function attachRequestEvent(
   traceId: string,
   ctx: Context.Context<never>,
   sink: WideEventSinkShape,
+  trusted: boolean,
 ): void {
   const clock = Context.get(ctx, Clock.Clock)
+  // Fastify 默认请求计数器在热重启后复用，无法在整个开发会话内定位单次请求。
+  const requestId = randomUUID()
+  const tracing = startRequestSpan(ctx, request, requestId, trusted)
   const collector = createWideEventCollector({
+    requestId,
+    parentSpan: tracing?.parentSpan,
+    route: request.routeOptions.url,
     kind: 'http',
     traceId,
     startedAtMs: clock.currentTimeMillisUnsafe(),
@@ -105,6 +115,10 @@ function attachRequestEvent(
         clock.currentTimeMillisUnsafe(),
         clock.monotonicTimeNanosUnsafe(),
       )
+      if (tracing) {
+        endRequestSpan(tracing.span, payload, clock)
+      }
+      emitDevDetail(request, reply, requestId, collector)
       if (sink.emitSync) {
         sink.emitSync(payload)
         return undefined
@@ -178,6 +192,7 @@ export function createWideEventHooks(
   sink: WideEventSinkShape,
   effectRuntime?: EffectRuntimeLike,
   preloadedContext?: Context.Context<never>,
+  trustTraceparent = false,
 ): WideEventHooks {
   let cachedContext: Context.Context<never> | undefined =
     preloadedContext ?? (effectRuntime ? undefined : Context.empty())
@@ -205,7 +220,7 @@ export function createWideEventHooks(
       if (cachedContext) {
         const ctx = cachedContext
         runSyncHook(() => {
-          attachRequestEvent(request, reply, traceId, ctx, sink)
+          attachRequestEvent(request, reply, traceId, ctx, sink, trustTraceparent)
           done()
         }, done)
         return
@@ -215,7 +230,7 @@ export function createWideEventHooks(
         resolveContextOnce.pipe(
           Effect.flatMap((ctx) =>
             Effect.sync(() => {
-              attachRequestEvent(request, reply, traceId, ctx, sink)
+              attachRequestEvent(request, reply, traceId, ctx, sink, trustTraceparent)
             }),
           ),
         ),

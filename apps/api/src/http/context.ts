@@ -129,8 +129,10 @@ export function createOrpcRequestContextFromBase(
 export function createPublicContextFromBase(
   baseContext: Context.Context<never>,
   traceId: string,
+  wideEvent?: WideEventCollector,
 ): OrpcHandlerContext<never> {
   return createOrpcEffectContextFromBase(baseContext, {
+    wideEvent,
     requestContext: {
       traceId,
       ipAddress: null,

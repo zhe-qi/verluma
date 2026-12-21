@@ -8,6 +8,7 @@ import { outboxEvents } from '@verluma/db/schema'
 import { CurrentWideEvent } from '@verluma/runtime'
 
 import { DbService, type DbServiceShape } from './db.layer.ts'
+import { linkDevTasks } from './dev-events.ts'
 import {
   defineEffectTask,
   HatchetService,
@@ -85,6 +86,7 @@ export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
       .returning({ id: outboxEvents.id, subjectId: outboxEvents.subjectId }),
   )
   if (inserted.length > 0 && hatchet.outboxDeliveryEnabled) {
+    linkDevTasks((yield* CurrentWideEvent)?.requestId, inserted)
     yield* db.onAfterCommit(
       Effect.gen(function* () {
         // 快速路径最多占用一轮并发；其余意图留给 Worker，避免提交钩子等待多轮网络请求。
@@ -113,6 +115,7 @@ export function createOutboxDispatchTask(tasks: readonly EffectTaskDescriptor[])
       Effect.gen(function* () {
         const db = yield* DbService
         const hatchet = yield* HatchetService
+        let claimed = 0
         let delivered = 0
         if (tasks.length > 0 && hatchet.outboxDeliveryEnabled) {
           const rows = yield* claimWorkflowIntents(db, [...byName.keys()])
@@ -121,13 +124,17 @@ export function createOutboxDispatchTask(tasks: readonly EffectTaskDescriptor[])
             (row) => deliver(db, hatchet, byName.get(row.task_name)!, row),
             { concurrency: 4 },
           )
+          claimed = rows.length
           delivered = results.filter(Boolean).length
         }
         const [backlog] = yield* readOutboxBacklog(db)
         const wide = yield* CurrentWideEvent
         wide?.addField('outboxPending', backlog!.pending)
         wide?.addField('outboxOldestAgeMs', backlog!.oldest_ms)
-        yield* pruneDeliveredIntents(db)
+        const pruned = yield* pruneDeliveredIntents(db)
+        if (!claimed && !pruned.length && backlog!.pending === 0) {
+          wide?.addField('jobIdle', true)
+        }
         return { delivered }
       }),
   })

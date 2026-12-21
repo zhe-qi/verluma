@@ -64,7 +64,7 @@ pnpm format:check
 在 `--without` 后用逗号分隔模块 ID。例如，`pnpm template create --out ../my-app --without exports,imports` 和精简预设等效。以下命令预览最小组合，确认输出后去掉 `--dry-run` 再执行。
 
 ```bash
-pnpm template create --out ../my-app --without ai,external,approvals,departments,exports,imports,ops --dry-run
+pnpm template create --out ../my-app --without ai,external,approvals,departments,exports,imports,ops,printing --dry-run
 ```
 
 | 排除项 | 生成结果 |
@@ -74,6 +74,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 | `approvals` | 移除流程设计器、审批中心和业务流程引擎。保留的助手写提案仍需用户确认 |
 | `departments` | 移除部门树和组织负责人指派。超管或显式全量角色保留全量范围，其他范围收窄为本人 |
 | `exports,imports` | 共用任务页面，必须一起排除。选择 `--preset without-import-export` 等效 |
+| `printing` | 移除字典 PDF 预览、打印接口、模板、Typst 和中文字体。保留打印时，安装依赖后运行 `pnpm build:printing`，无需安装导入导出 |
 | `ops` | 移除运维工作台与 Webhook 管理、重放入口。HTTP 健康探针和回调接收基础设施保留 |
 
 需要[业务审批](/docs/files-and-async#业务审批与通知)时，保留 `approvals` 并启动真实 Hatchet Worker。公告发布、全量用户导出要分别启用对应流程，后者还需保留导出模块。去掉部门后，仍能按人员或角色指派审批人。参见[适配器示例](https://github.com/zhe-qi/verluma/blob/main/apps/api/src/features/approvals/README.md)。

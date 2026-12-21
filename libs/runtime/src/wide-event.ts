@@ -1,7 +1,7 @@
 import process from 'node:process'
 import { stripVTControlCharacters, styleText } from 'node:util'
 
-import { Context, Effect, Layer, Predicate } from 'effect'
+import { Context, Effect, Layer, Predicate, Tracer } from 'effect'
 import pino from 'pino'
 
 const SENSITIVE_KEY_PATTERN =
@@ -160,6 +160,9 @@ export interface WideEventSeed extends Pick<
 > {
   readonly kind: WideEventKind
   readonly traceId: string
+  readonly requestId?: string
+  /** 仅在进程内传递，用于显式设置每次 Effect 执行的父 Span。 */
+  readonly parentSpan?: Tracer.ExternalSpan
   /** 起始墙钟毫秒时间戳（未提供单调时钟时回退为耗时基准） */
   readonly startedAtMs: number
   /** 起始单调时钟纳秒数（推荐由 `Clock.monotonicTimeNanosUnsafe()` 提供，免疫 NTP 校时回拨） */
@@ -176,6 +179,10 @@ export interface WideEventErrorInfo {
 export type WideEventWarning = 'suspected N+1' | 'slow transaction'
 
 export interface WideEventPayload extends WideEventPatch {
+  readonly requestId?: string
+  readonly otelTraceId?: string
+  readonly otelSpanId?: string
+  readonly sampled?: boolean
   readonly kind: WideEventKind
   readonly timestamp: string
   readonly traceId: string
@@ -191,6 +198,8 @@ export interface WideEventPayload extends WideEventPatch {
 }
 
 export interface WideEventCollector {
+  readonly requestId?: string
+  readonly parentSpan?: Tracer.ExternalSpan
   readonly set: (patch: WideEventPatch) => void
   readonly addField: (key: string, value: unknown) => void
   readonly addFields: (fields: Record<string, unknown>) => void
@@ -256,6 +265,8 @@ export function createWideEventCollector(seed: WideEventSeed): WideEventCollecto
   }
 
   return {
+    requestId: seed.requestId,
+    parentSpan: seed.parentSpan,
     set(patch) {
       assignDefined(observed, patch, PATCH_KEYS)
     },
@@ -314,6 +325,14 @@ export function createWideEventCollector(seed: WideEventSeed): WideEventCollecto
         // 未写入任何自定义字段时直接短路，避免空对象仍走归一化遍历
         fields: fields ? redactCredentials(fields) : {},
       }
+      if (seed.requestId !== undefined) {
+        payload.requestId = seed.requestId
+      }
+      if (seed.parentSpan) {
+        payload.otelTraceId = seed.parentSpan.traceId
+        payload.otelSpanId = seed.parentSpan.spanId
+        payload.sampled = seed.parentSpan.sampled
+      }
       assignDefined(payload, observed, PATCH_KEYS)
       if (errorInfo !== undefined) {
         assignDefined(payload, errorInfo, ERROR_INFO_KEYS)
@@ -329,12 +348,24 @@ export const CurrentWideEvent = Context.Reference<WideEventCollector | undefined
   { defaultValue: () => undefined },
 )
 
+/** 在框架与 Effect 的执行边界同步传递收集器和父 Span，避免在异步回调中查全局上下文。 */
+export function wideEventContext<R>(
+  base: Context.Context<R>,
+  collector: WideEventCollector | undefined,
+): Context.Context<R> {
+  const context = Context.add(base, CurrentWideEvent, collector)
+  return collector?.parentSpan
+    ? Context.add(context, Tracer.ParentSpan, collector.parentSpan)
+    : context
+}
+
 /** 在指定宽事件收集器作用域内执行 Effect */
 export function withWideEvent<A, E, R>(
   collector: WideEventCollector,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
-  return Effect.provideService(effect, CurrentWideEvent, collector)
+  const scoped = Effect.provideService(effect, CurrentWideEvent, collector)
+  return collector.parentSpan ? Effect.withParentSpan(scoped, collector.parentSpan) : scoped
 }
 
 export const annotateWideEvent = Effect.fnUntraced(function* (
@@ -368,6 +399,33 @@ export const recordWideEventError = Effect.fnUntraced(function* (info: WideEvent
 })
 
 type AnsiFormat = 'dim' | 'bold' | 'green' | 'yellow' | 'red' | 'cyan'
+// 与开发终端 Entry.prepare 的优先级一致，一条事件只归入一个级别。
+export function devSeverity(
+  event: Omit<WideEventPayload, 'fields'> & Partial<Pick<WideEventPayload, 'fields'>>,
+) {
+  const status = event.statusCode ?? 0
+  const attempt = event.fields?.['attempt']
+  if (
+    status >= 500 ||
+    event.errorTag ||
+    event.errorCode ||
+    event.fields?.['connectionTimedOut'] === true
+  ) {
+    return 'error'
+  }
+  if (
+    status >= 400 ||
+    event.warnings.length ||
+    event.fields?.['clientAborted'] === true ||
+    (event.kind === 'job' &&
+      ((typeof attempt === 'number' && attempt > 1) ||
+        /^attempt-(?:[2-9]|[1-9]\d+)$/.test(event.stepName ?? '')))
+  ) {
+    return 'warn'
+  }
+  return 'info'
+}
+
 type WideEventSeverity = 'ERROR' | 'WARN' | 'INFO'
 
 function resolveSeverity(event: WideEventPayload): WideEventSeverity {
@@ -476,11 +534,11 @@ export function formatDevWideEvent(
   options?: { readonly color?: boolean; readonly colorize?: boolean },
 ): string {
   const color = options?.colorize ?? options?.color ?? true
-  const severity = resolveSeverity(event)
+  const severity = devSeverity(event)
   const icon =
-    severity === 'ERROR'
+    severity === 'error'
       ? paint('✗', 'red', color)
-      : severity === 'WARN'
+      : severity === 'warn'
         ? paint('!', 'yellow', color)
         : paint('✓', 'green', color)
 
@@ -554,6 +612,10 @@ function safeJsonStringify(value: unknown): string {
 }
 
 const OTLP_ATTRIBUTE_MAP = [
+  ['requestId', 'verluma.request_id'],
+  ['otelTraceId', 'verluma.otel_trace_id'],
+  ['otelSpanId', 'verluma.otel_span_id'],
+  ['sampled', 'verluma.sampled'],
   ['method', 'http.method'],
   ['path', 'url.path'],
   ['route', 'http.route'],
@@ -688,6 +750,8 @@ export interface WideEventSinkOptions {
   /** 开发态批量聚合刷盘窗口（毫秒），默认 25ms */
   readonly ndjsonFlushDelayMs?: number
   readonly color?: boolean
+  /** 已通过开发通道发送时抑制重复终端输出，落盘照常。 */
+  readonly sendSummary?: (event: WideEventPayload) => boolean
   readonly writeLine?: (line: string) => void
 }
 
@@ -729,13 +793,23 @@ export class WideEventSink extends Context.Service<WideEventSink, WideEventSinkS
             process.stdout.write(`${line}\n`)
           })
 
+        const skipDevLine = (event: WideEventPayload) =>
+          (event.kind === 'http' &&
+            event.method === 'GET' &&
+            event.route === '/readyz' &&
+            event.statusCode === 200 &&
+            devSeverity(event) === 'info') ||
+          options?.sendSummary?.(event)
+
         if (mode === 'production' || ndjsonPath === null) {
           const formatLine =
             mode === 'production'
               ? formatProdWideEventJson
               : (event: WideEventPayload) => formatDevWideEvent(event, { color })
           const emitSync = (event: WideEventPayload) => {
-            writeLine(formatLine(event))
+            if (mode === 'production' || !skipDevLine(event)) {
+              writeLine(formatLine(event))
+            }
           }
           return WideEventSink.of({
             emitSync,
@@ -753,7 +827,16 @@ export class WideEventSink extends Context.Service<WideEventSink, WideEventSinkS
         )
 
         const emitSync = (event: WideEventPayload) => {
-          writeLine(formatDevWideEvent(event, { color }))
+          // 仅当有完整文件记录时才省略空跑摘要，重试和异常始终可见。
+          const quiet =
+            event.kind === 'job' &&
+            event.stepName === 'attempt-1' &&
+            event.statusCode === 200 &&
+            event.fields['jobIdle'] === true &&
+            resolveSeverity(event) === 'INFO'
+          if (!quiet && !skipDevLine(event)) {
+            writeLine(formatDevWideEvent(event, { color }))
+          }
           destination.write(`${safeJsonStringify(event)}\n`)
         }
 

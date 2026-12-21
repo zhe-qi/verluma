@@ -55,6 +55,8 @@ const outputPaths = [
   'apps/admin/src/config/departments.gen.ts',
   'apps/admin/src/config/exports.gen.ts',
   'apps/admin/src/config/ops.gen.ts',
+  'apps/admin/src/config/printing.gen.ts',
+  'libs/contract/src/extensions/printing-audit.gen.ts',
   'libs/contract/src/extensions/export-audit.gen.ts',
 ]
 const outputPathsWithAi = [...outputPaths.slice(0, 4), aiNavigationOutput, ...outputPaths.slice(4)]
@@ -360,7 +362,10 @@ describe('注册表同步', () => {
     await addSlice('audit-logs', ['admin'])
     await syncRegistries({ rootDir })
 
-    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({ ok: true, changedFiles: [] })
+    await expect(syncRegistries({ rootDir })).resolves.toMatchObject({
+      ok: true,
+      changedFiles: [],
+    })
     await expect(syncRegistries({ rootDir, check: true })).resolves.toEqual({
       ok: true,
       driftedFiles: [],
@@ -567,6 +572,20 @@ describe('注册表源文件校验', () => {
       ],
     })
     await expect(read(domainsOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('打印模块共享 JSON 输入并通过 HTTP 提供 PDF，不生成空的 RPC 路由', async () => {
+    await addSlice('printing', [], [])
+    await addFile(
+      featuresPath + '/printing/module.ts',
+      "export const moduleManifest = {id: 'printing'}",
+    )
+    await addFile(featuresPath + '/printing/templates/dict-items.typ')
+    await addFile(featuresPath + '/printing/examples/main.ts')
+    await syncRegistries({ rootDir })
+    expect(await read(domainsOutput)).toContain('./domains/printing/schema.ts')
+    expect(await read(routersOutput)).not.toContain('printing')
+    expect(await read('apps/admin/src/config/printing.gen.ts')).toContain('printing.installed')
   })
 
   it('分别报告缺少 schema.ts 和作用域文件', async () => {

@@ -44,7 +44,13 @@ const verify = Effect.fnUntraced(function* (
 ) {
   const label = selected.length ? selected.join(',') : 'core'
   const cwd = join(workspace, label)
-  const env = { ...process.env, EXCELIZE_BIN_PATH: undefined, VERLUMA_CSV_ASSET_DIR: undefined }
+  const env = {
+    ...process.env,
+    EXCELIZE_BIN_PATH: undefined,
+    VERLUMA_CSV_ASSET_DIR: undefined,
+    TYPST_BIN_PATH: undefined,
+    TYPST_FONT_DIR: undefined,
+  }
   const pnpm = (...args: string[]) =>
     trySync(() => execFileSync('pnpm', args, { cwd, env, stdio: 'inherit' }))
   console.log(`\n验证装配 core + ${selected.join(', ') || '无可选模块'}`)
@@ -126,6 +132,37 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('install', '--frozen-lockfile')
   for (const pkg of ['excelize', 'csv']) {
     assert.equal(existsSync(join(cwd, 'libs', pkg)), selected.includes('exports'), pkg)
+  }
+  const printing = selected.includes('printing')
+  assert.equal(existsSync(join(cwd, 'libs/typst')), printing)
+  assert.equal(existsSync(join(cwd, 'apps/admin/src/features/printing')), printing)
+  assert.equal(existsSync(join(cwd, 'apps/api/src/http/plugins/printing.plugin.ts')), printing)
+  const binding = yield* tryAsync(() =>
+    readFile(join(cwd, 'apps/admin/src/config/printing.gen.ts'), 'utf8'),
+  )
+  assert.ok(binding.includes(printing ? 'printing.installed' : 'printing.absent'))
+  for (const locale of ['en', 'zh-CN']) {
+    const messages = yield* tryAsync(() =>
+      readFile(join(cwd, 'apps/admin/messages', locale + '.json'), 'utf8'),
+    )
+    assert.equal(messages.includes('"printing_preview"'), printing)
+  }
+  if (printing) {
+    yield* pnpm('test:printing')
+  } else {
+    for (const file of [
+      'Dockerfile',
+      'apps/admin/Dockerfile',
+      'package.json',
+      'apps/api/package.json',
+      'pnpm-lock.yaml',
+      '.github/workflows/ci.yml',
+      'apps/api/vite.config.ts',
+      'scripts/deploy/bundle.mjs',
+    ]) {
+      const contents = yield* tryAsync(() => readFile(join(cwd, file), 'utf8'))
+      assert.doesNotMatch(contents, /typst|printing-check|:printing/i, file)
+    }
   }
   if (selected.includes('exports')) {
     yield* pnpm('test:transfers')
@@ -224,6 +261,8 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('check:static')
   yield* pnpm('agent:check')
   yield* pnpm('--filter', '@verluma/api', 'build')
+  assert.equal(existsSync(join(cwd, 'apps/api/dist/printing-check.js')), printing)
+  assert.equal(existsSync(join(cwd, 'apps/api/dist/printing')), printing)
   for (const entry of ['server', 'worker', 'migrate', 'seed']) {
     assert.ok(existsSync(join(cwd, 'apps/api/dist', entry + '.js')), `生产入口缺失 ${entry}`)
   }

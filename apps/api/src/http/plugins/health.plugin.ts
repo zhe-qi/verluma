@@ -2,7 +2,7 @@ import { Clock, Context, Effect } from 'effect'
 import { type FastifyInstance, type FastifyRequest } from 'fastify'
 
 import {
-  CurrentWideEvent,
+  wideEventContext,
   type HealthRegistryShape,
   type ReadinessReport,
   type WideEventCollector,
@@ -46,9 +46,7 @@ export async function healthPlugin(
   }
 
   function runForRequest(request: FastifyRequest) {
-    return Effect.runPromiseWith(
-      Context.add(baseContext, CurrentWideEvent, options.getWideEvent(request)),
-    )
+    return Effect.runPromiseWith(wideEventContext(baseContext, options.getWideEvent(request)))
   }
 
   app.get('/healthz', { config: { rateLimit: false } }, async (request, reply) => {

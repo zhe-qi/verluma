@@ -3,7 +3,7 @@ import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fa
 
 import { type AuthServiceShape } from '#infra/auth.layer'
 import { CaptchaService, type CaptchaServiceShape } from '#infra/captcha.layer'
-import { CurrentWideEvent, type EffectRuntimeLike, type WideEventCollector } from '@verluma/runtime'
+import { wideEventContext, type EffectRuntimeLike, type WideEventCollector } from '@verluma/runtime'
 
 import { toWebHeaders } from '../context.ts'
 import { getReplyTraceId } from '../utils.ts'
@@ -58,9 +58,7 @@ function resolveCaptchaFromBase(
     return null
   }
   const wideEvent = getWideEvent?.(request)
-  const effectContext = wideEvent
-    ? Context.add(baseContext, CurrentWideEvent, wideEvent)
-    : baseContext
+  const effectContext = wideEvent ? wideEventContext(baseContext, wideEvent) : baseContext
   return { service: captchaService, effectContext }
 }
 
@@ -185,7 +183,7 @@ export async function authPlugin(app: FastifyInstance, options: AuthPluginOption
 
       const wideEvent = options.getWideEvent?.(request)
       const effectContext = wideEvent
-        ? Context.add(baseContext ?? Context.empty(), CurrentWideEvent, wideEvent)
+        ? wideEventContext(baseContext ?? Context.empty(), wideEvent)
         : baseContext
       const response = await options.auth.handler(webRequest, effectContext)
 

@@ -1,4 +1,4 @@
-import { spawnSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -13,7 +13,8 @@ import { Effect } from 'effect'
 
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 import { waitForDevApi } from './api-endpoint.ts'
-import { openConsole } from './dev-console.ts'
+import { ensureConsole } from './dev-console-binary.ts'
+import { sessionCommand, startSession } from './dev-session.ts'
 import { acquireHatchetDirectory } from './hatchet-data.ts'
 import { discoverApps, type DevApp } from './workspace.ts'
 
@@ -93,9 +94,48 @@ function parseLiteArgs(rawArgs: string[]) {
 
 const start = Effect.gen(function* () {
   const [rawTarget = '', ...rawArgs] = process.argv.slice(2)
+  if (['--help', '-h', 'help'].includes(rawTarget) || rawArgs[0] === '--help') {
+    console.log(`用法：pnpm dev [all | lite | 应用目录名] [-- 应用参数]
+  不传目标时，交互终端启动全部应用，非交互环境仅启动 API。
+  install                  安装或检查本机开发终端
+  up [lite]                后台启动全部应用
+  attach / down            连接 / 关闭本工作区会话
+  status [--json]          查看服务状态
+  start|stop|restart 名称  管理指定服务（或 all）
+  inspect 请求ID           查看本次会话允许展示的请求和响应
+  trace 追踪ID             查看本次会话摘要与调用链
+  errors [--since 5m]      查询历史异常，更多选项见 pnpm logs --help
+  ? 帮助  ←→ 服务  r 重启  i 输入  d 留在后台  q 关闭全部
+  VERLUMA_DEV_PLAIN=1 使用普通日志`)
+    return
+  }
+  if (rawTarget === 'install') {
+    console.log('开发终端可用', yield* tryAsync(() => ensureConsole()))
+    return
+  }
+  if (rawTarget === 'errors') {
+    return yield* tryAsync(() =>
+      startSingle(
+        spawn(process.execPath, [join(import.meta.dirname, 'logs.ts'), '--issues', ...rawArgs], {
+          stdio: 'inherit',
+        }),
+      ),
+    )
+  }
+  if (
+    ['attach', 'down', 'status', 'start', 'stop', 'restart', 'inspect', 'trace'].includes(rawTarget)
+  ) {
+    return yield* tryAsync(() => sessionCommand(rawTarget, rawArgs))
+  }
+  const background = rawTarget === 'up'
+  if (background && (rawArgs.length > 1 || (rawArgs.length && rawArgs[0] !== 'lite'))) {
+    return yield* Effect.fail(new Error('用法：pnpm dev up [lite]'))
+  }
   const interactive =
     process.stdin.isTTY && process.stdout.isTTY && (!process.env.CI || process.env.CI === 'false')
-  const selected = rawTarget || (interactive ? 'all' : 'api')
+  const selected = background
+    ? (rawArgs.shift() ?? 'all')
+    : rawTarget || (interactive ? 'all' : 'api')
   let targetName = selected
   let args = rawArgs
   let liteMode = false
@@ -134,6 +174,16 @@ const start = Effect.gen(function* () {
   const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
   // 用 Node 执行本地入口，避免在 Windows 上经过 .cmd 转发终端输入。
   const taskArgs = args[0] === '--' ? args.slice(1) : args
+  if (dashboard || background) {
+    return yield* tryAsync(() =>
+      startSession(
+        [target, ...apps.filter((app) => app !== target)],
+        taskArgs,
+        baseEnv,
+        background,
+      ),
+    )
+  }
   // 应用之间由启动器并行调度，每个应用内部的前置任务按工作区依赖顺序执行。
   const run: Launch = (app, env = baseEnv) =>
     spawn(
@@ -143,15 +193,14 @@ const start = Effect.gen(function* () {
         'run',
         '--no-cache',
         '--fail-if-no-match',
-        dashboard ? '--log=interleaved' : '--log=labeled',
+        '--log=labeled',
         `--filter=${app.packageName}`,
         'dev',
         ...taskArgs,
       ],
       {
         cwd: workspace,
-        detached: dashboard && process.platform !== 'win32',
-        stdio: dashboard ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+        stdio: 'inherit',
         env,
       },
     )
@@ -163,7 +212,6 @@ const start = Effect.gen(function* () {
         baseEnv,
         target,
         apps.filter((app) => app !== target),
-        dashboard,
       ),
     )
   }
@@ -199,7 +247,6 @@ async function startTogether(
   baseEnv: NodeJS.ProcessEnv,
   api: DevApp,
   clients: DevApp[],
-  dashboard: boolean,
 ) {
   const session = randomUUID().replaceAll('-', '')
   const stopped = new AbortController()
@@ -210,7 +257,6 @@ async function startTogether(
   const launch = (app: DevApp, env: NodeJS.ProcessEnv) => {
     const child = run(app, env)
     children.push(child)
-    ui?.attach(app, child)
     const exited = exitCode(child)
     exits.push(exited)
     void exited.then(
@@ -227,35 +273,11 @@ async function startTogether(
     stopping = true
     stopped.abort()
     for (const child of children) {
-      // vp 退出后实际的 Vite 和 API 仍可能持有管道。只终止本次启动独占的进程组。
-      if (dashboard && child.pid && process.platform !== 'win32') {
-        try {
-          process.kill(-child.pid, signal)
-        } catch (error) {
-          if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) {
-            console.error('关闭开发进程组失败', error)
-          }
-        }
-      } else if (child.exitCode === null && child.signalCode === null) {
-        if (dashboard && child.pid && process.platform === 'win32') {
-          const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            windowsHide: true,
-          })
-          if (result.status === 0) {
-            continue
-          }
-        }
+      if (child.exitCode === null && child.signalCode === null) {
         child.kill(signal)
       }
     }
   }
-  const quit = new AbortController()
-  const ui = dashboard
-    ? openConsole([api, ...clients], () => {
-        quit.abort()
-        stop('SIGTERM')
-      })
-    : undefined
   process.on('SIGHUP', stop)
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
@@ -266,11 +288,10 @@ async function startTogether(
       void launch(app, sessionEnv)
     }
     try {
-      const { origin } = await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
-      ui?.ready(origin)
+      await waitForDevApi(session, AbortSignal.any([stopped.signal, timeout]))
     } catch (error) {
       if (stopped.signal.aborted) {
-        return quit.signal.aborted ? 0 : (await Promise.race(exits)) || 1
+        return (await Promise.race(exits)) || 1
       }
       if (timeout.aborted) {
         throw new Error('等待 API 的 /readyz 就绪超时', { cause: error })
@@ -278,17 +299,10 @@ async function startTogether(
       throw error
     }
     const result = await Promise.race(exits)
-    return quit.signal.aborted ? 0 : result
+    return result
   } finally {
     stop('SIGTERM')
-    ui?.close(!quit.signal.aborted)
-    if (ui && quit.signal.aborted) {
-      process.stdout.write('正在关闭开发服务…')
-    }
     await Promise.allSettled(exits)
-    if (ui && quit.signal.aborted) {
-      process.once('beforeExit', () => process.stdout.write(' 已退出。\n'))
-    }
     process.off('SIGHUP', stop)
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)

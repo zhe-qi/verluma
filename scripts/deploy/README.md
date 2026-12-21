@@ -32,6 +32,14 @@ node scripts/deploy/manage.mjs plan /srv/verluma/site
 
 详细操作见[工作流引擎](workflow/README.md)、[对象存储与双向迁移](storage/README.md)和[状态切换与回退](storage/state-transfer.md)。状态工具在 API 镜像内，运维容器从 `/app` 执行 `node apps/api/dev/state-transfer.mjs`，只使用专用连接。
 
+<!-- module:printing -->
+
+## 打印
+
+API 镜像已包含 Typst、中文字体、模板和许可。离线构建前，在联网机运行 `pnpm build:printing --target linux-arm64`，将 `libs/typst/bin/linux-arm64` 目录复制到构建上下文的 `libs/typst/offline/linux-arm64`。x64 架构将两处路径和目标参数中的 `linux-arm64` 换成 `linux-x64`。用 `--build-arg TYPST_OFFLINE=1` 禁止打印资源下载。对只读根文件系统提供私有可写的 `/tmp`。发布前用 `docker run --rm --read-only --network none --tmpfs /tmp:rw,noexec,nosuid,size=64m verluma-api:ci node /app/apps/api/dist/printing-check.js` 校验模板并生成中文 PDF。
+
+<!-- endmodule -->
+
 <!-- module:exports -->
 
 ## 文件任务

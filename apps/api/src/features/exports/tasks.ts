@@ -78,6 +78,7 @@ export function createTasks() {
       maxRuns: 1,
       limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
     },
+    isIdle: (result) => result.exportJobs === 0,
     run: () => cleanupExpiredJobs(),
   })
 

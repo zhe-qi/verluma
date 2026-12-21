@@ -68,6 +68,22 @@ export function isTransferSource(file: string) {
 }
 
 export function isProjectFile(file: string) {
+  if (file.startsWith('libs/typst/')) {
+    return /^libs\/typst\/(?:package\.json|LICENSES\.md|scripts\/prepare\.ts|src\/[\w-][\w.-]*\.ts)$/.test(
+      file,
+    )
+  }
+  if (file.startsWith('apps/api/src/features/printing/templates/')) {
+    return /^apps\/api\/src\/features\/printing\/templates\/(?:(?:catalog|check)\.ts|[a-z][a-z0-9-]*\.typ)$/.test(
+      file,
+    )
+  }
+  if (
+    file === 'scripts/dev/pty.py' ||
+    file === 'apps/api/src/features/printing/examples/check.py'
+  ) {
+    return true
+  }
   if (/^libs\/(csv|excelize)\//.test(file)) {
     return isTransferSource(file)
   }

@@ -9,13 +9,14 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-tr
 import { sql } from 'drizzle-orm'
 import { Cause, Effect, Exit, Layer, Logger, ManagedRuntime } from 'effect'
 import Fastify from 'fastify'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
 import { DbService } from './db.layer.ts'
+import * as devEvents from './dev-events.ts'
 import { parseEnv } from './env.ts'
-import { buildOtelLayer } from './otel.layer.ts'
+import { buildLiteOtelLayer, buildOtelLayer, otelLayerEmpty } from './otel.layer.ts'
 
 describe('otel.layer：@effect/opentelemetry NodeSdk 真实导出 Effect Span', () => {
   it('ManagedRuntime + NodeSdk.layer 将 Effect.withSpan 导出为真实 OTel Span', async () => {
@@ -48,6 +49,86 @@ describe('otel.layer：@effect/opentelemetry NodeSdk 真实导出 Effect Span', 
     }
   })
 })
+
+it('轻量模式只输出白名单 Span 名称，查询与异常泄露检查覆盖本地处理器', async () => {
+  expect(buildLiteOtelLayer()).toBe(otelLayerEmpty)
+  const enabled = vi.spyOn(devEvents, 'devTracing').mockReturnValue(true)
+  const send = vi.spyOn(devEvents, 'emitDevSpan').mockImplementation(() => {})
+  const runtime = ManagedRuntime.make(buildLiteOtelLayer())
+  const marker = randomUUID()
+  try {
+    const result = await runtime.runPromiseExit(
+      Effect.gen(function* () {
+        yield* Effect.void.pipe(
+          Effect.withSpan(marker, {
+            attributes: { 'db.query.text': `select * from "params" where key = '${marker}'` },
+          }),
+        )
+        yield* Effect.void.pipe(
+          Effect.withSpan(marker, {
+            attributes: { 'db.query.text': `update "private_${marker}" set field = $1` },
+          }),
+        )
+        yield* Effect.void.pipe(Effect.withSpan(marker))
+        return yield* Effect.die(new Error(marker))
+      }).pipe(Effect.withSpan('params.listPublic')),
+    )
+    expect(Exit.isFailure(result)).toBe(true)
+    const spans = send.mock.calls.map(([span]) => span)
+    expect(JSON.stringify(spans).includes(marker)).toBe(false)
+    expect(spans.map((span) => span.name)).toEqual([
+      'SQL SELECT params',
+      'SQL UPDATE',
+      '未命名调用',
+      'params.listPublic',
+    ])
+    expect(spans[3]?.status.code).toBe(SpanStatusCode.ERROR)
+    expect(spans[0]?.parentSpanContext?.spanId).toBe(spans[3]?.spanContext().spanId)
+    enabled.mockReturnValue(false)
+    await runtime.runPromise(Effect.void.pipe(Effect.withSpan('rpc.handler')))
+    expect(send).toHaveBeenCalledTimes(4)
+  } finally {
+    await runtime.dispose()
+    enabled.mockRestore()
+    send.mockRestore()
+  }
+})
+
+it.each([false, true])(
+  '开发环境仅显式启用时外发日志与追踪，控制台始终可用（外发 %s）',
+  async (enabled) => {
+    const collector = Fastify({ logger: false })
+    const paths = new Set<string>()
+    collector.post('/v1/:signal', async (req) => {
+      paths.add(req.url)
+      return {}
+    })
+    const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
+    const endpoint = await collector.listen({ host: '127.0.0.1', port: 0 })
+    const tracing = vi.spyOn(devEvents, 'devTracing').mockReturnValue(true)
+    const send = vi.spyOn(devEvents, 'emitDevSpan').mockImplementation(() => {})
+    try {
+      const env = parseEnv({
+        ...defaults,
+        NODE_ENV: 'development',
+        OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+        DEV_OTLP_ENABLED: enabled ? 'true' : undefined,
+      })
+      await Effect.runPromise(
+        Effect.logInfo('本地验证').pipe(
+          Effect.withSpan('rpc.handler'),
+          Effect.provide(buildOtelLayer(env)),
+        ),
+      )
+      expect(send).toHaveBeenCalled()
+      expect(paths).toEqual(new Set(enabled ? ['/v1/logs', '/v1/traces'] : []))
+    } finally {
+      tracing.mockRestore()
+      send.mockRestore()
+      await collector.close()
+    }
+  },
+)
 
 interface ExportedSpan {
   name: string
@@ -111,6 +192,9 @@ for (const backend of ['PGlite', 'PostgreSQL']) {
             failure.name = marker
             const span = trace.getTracer('test').startSpan('test.custom')
             span.setAttribute('exception.message', marker)
+            span.setAttribute('db.query.text', marker)
+            span.setAttribute('db.statement', marker)
+            span.setAttribute('db.query.parameter.1', marker)
             span.addEvent('checkpoint', { count: 1 })
             span.recordException(failure)
             span.setStatus({ code: SpanStatusCode.ERROR, message: marker })

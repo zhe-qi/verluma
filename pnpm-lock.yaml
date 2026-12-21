@@ -894,6 +894,9 @@ importers:
       '@verluma/runtime':
         specifier: workspace:*
         version: link:../../libs/runtime
+      '@verluma/typst':
+        specifier: workspace:*
+        version: link:../../libs/typst
       ai:
         specifier: 'catalog:'
         version: 7.1.15(zod@4.6.7)
@@ -1041,6 +1044,8 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
+
+  libs/typst: {}
 
 packages:
 

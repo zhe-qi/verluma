@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub } from '#testing/stubs/hatchet.stub'
 import { outboxEvents, webhookEventDedups, webhookEvents } from '@verluma/db/schema'
+import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
 
 import { DbService } from './db.layer.ts'
 import { defineTaskDescriptor, HatchetService } from './hatchet.layer.ts'
@@ -209,8 +210,21 @@ describe('事务性工作流投递', () => {
         signal: new AbortController().signal,
       }
       // 没有装配目标工作流，持久意图仍可供启用该模块的 Worker 领取。
-      assert.deepEqual(yield* createOutboxDispatchTask([]).execute({}, ctx), { delivered: 0 })
-      assert.deepEqual(yield* createOutboxDispatchTask([task]).execute({}, ctx), { delivered: 1 })
+      const tick = Effect.fnUntraced(function* (enabled: boolean, idle: boolean) {
+        const wide = createWideEventCollector({
+          kind: 'job',
+          traceId: ctx.traceId,
+          jobName: ctx.taskName,
+          startedAtMs: 0,
+        })
+        const dispatch = createOutboxDispatchTask(enabled ? [task] : [])
+        const result = yield* withWideEvent(wide, dispatch.execute({}, ctx))
+        assert.strictEqual(wide.finalize(10).fields['jobIdle'], idle ? true : undefined)
+        return result
+      })
+      assert.deepEqual(yield* tick(false, false), { delivered: 0 })
+      assert.deepEqual(yield* tick(true, false), { delivered: 1 })
+      assert.deepEqual(yield* tick(true, true), { delivered: 0 })
       assert.isEmpty(yield* finishWorkflowIntent(db, first!, null))
       assert.isEmpty(yield* finishWorkflowIntent(db, first!, '过期回写'))
       const [final] = yield* db.use((d) =>

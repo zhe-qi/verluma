@@ -4,9 +4,9 @@
  *
  * 用法：
  *   pnpm logs                              # 最近 20 条宽事件
- *   pnpm logs --trace <traceId>         # 按 traceId 前缀查完整请求
+ *   pnpm logs --trace <traceId>         # 按业务或 OTel 追踪标识查询
  *   pnpm logs --errors --limit 50       # 最近 50 条错误
- *   pnpm logs --warnings                # N+1 / 慢事务告警
+ *   pnpm logs --warnings                # 告警事件
  *   pnpm logs --status 5xx --summary    # 聚合 5xx 状态
  *   pnpm logs --follow                  # 持续跟踪新事件
  */
@@ -16,9 +16,13 @@ import { basename, dirname } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 
-import { Effect } from 'effect'
+import { Clock, Effect } from 'effect'
 
-import { formatDevWideEvent, type WideEventPayload } from '../../libs/runtime/src/wide-event.ts'
+import {
+  devSeverity,
+  formatDevWideEvent,
+  type WideEventPayload,
+} from '../../libs/runtime/src/wide-event.ts'
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 
 const { values } = parseArgs({
@@ -27,6 +31,9 @@ const { values } = parseArgs({
   options: {
     file: { type: 'string' },
     trace: { type: 'string' },
+    request: { type: 'string' },
+    run: { type: 'string' },
+    issues: { type: 'boolean', default: false },
     status: { type: 'string' },
     path: { type: 'string' },
     job: { type: 'string' },
@@ -52,18 +59,21 @@ if (values.help) {
 
 用法：pnpm logs [选项]
 
-  --file <path>           NDJSON 路径（默认仓库根 .logs/dev.ndjson，回退 apps/api/.logs/dev.ndjson）
-  --trace <id>            按 traceId 精确/前缀匹配
+  --file <path>           NDJSON 路径（默认仓库根 .logs/dev.ndjson）
+  --trace <id>            按业务 traceId 或 otelTraceId 前缀匹配
+  --request <id>          精确匹配 requestId
+  --run <id>              精确匹配任务 fields.runId
+  --issues                错误和告警（同终端 e）
   --status <spec>         状态码：404、4xx、5xx，可逗号分隔
   --path <text>           按 HTTP 路径包含匹配（忽略大小写）
   --job <text>            按任务名包含匹配（忽略大小写）
   --kind <http|job|system> 按事件类型过滤
-  --errors                仅看错误事件（errorTag 或 5xx）
-  --warnings              仅看 N+1 / 慢事务告警
+  --errors                仅看错误事件（错误标识、超时或 5xx）
+  --warnings              仅看告警事件（含 4xx、客户端中止、任务重试）
   --min-db <n>            dbQueries 至少为 n
   --min-tx <ms>           txDurationMs 至少为 ms
   --min-duration <ms>     durationMs 至少为 ms
-  --since <ISO>           只看该时间戳之后的事件（ISO 8601）
+  --since <时间>          ISO 8601 时间戳或相对时长（如 30s、5m、2h、1d）
   --limit <n|all>         最多输出最近 n 条（默认 20）
   --summary               输出聚合摘要（未显式传 --limit 时统计全量，不截断）
   --json                  输出原始 NDJSON（便于管道处理）
@@ -126,9 +136,17 @@ function parseSince(raw: string | undefined) {
     return null
   }
   try {
+    const relative = /^(\d+)([smhd])$/.exec(raw)
+    if (relative) {
+      const unit = relative[2]
+      const seconds = unit === 's' ? 1 : unit === 'm' ? 60 : unit === 'h' ? 3600 : 86400
+      return Temporal.Instant.fromEpochMilliseconds(
+        Effect.runSync(Clock.currentTimeMillis),
+      ).subtract({ seconds: Number(relative[1]) * seconds })
+    }
     return Temporal.Instant.from(raw)
   } catch {
-    console.error(`✗ --since 必须是合法的 ISO 8601 时间戳，收到：${raw}`)
+    console.error(`✗ --since 必须是 ISO 8601 时间戳或相对时长（如 5m），收到：${raw}`)
     process.exit(1)
   }
 }
@@ -174,7 +192,7 @@ function parseNdjson(content: string, { dropIncompleteTail = false } = {}) {
   // 仅在 --follow 增量读取时才丢弃这个可能是半行的尾行，避免丢失有效事件。
   const endsWithNewline = content.endsWith('\n')
   const completeLines = endsWithNewline || dropIncompleteTail ? lines.slice(0, -1) : lines
-  const events = []
+  const events: LoggedWideEvent[] = []
   let malformed = 0
 
   for (const line of completeLines) {
@@ -185,7 +203,13 @@ function parseNdjson(content: string, { dropIncompleteTail = false } = {}) {
     try {
       const parsed = JSON.parse(trimmed)
       if (isWideEvent(parsed)) {
-        events.push(parsed)
+        if (matchesEvent(parsed)) {
+          events.push(parsed)
+          // 保留最近的匹配项，避免查询少量记录时仍持有整份历史对象。
+          if (events.length >= limit * 2) {
+            events.splice(0, limit)
+          }
+        }
       } else {
         malformed += 1
       }
@@ -194,7 +218,7 @@ function parseNdjson(content: string, { dropIncompleteTail = false } = {}) {
     }
   }
 
-  return { events, malformed, completeLineCount: completeLines.length }
+  return { events: events.slice(-limit), malformed }
 }
 
 function matchesStatus(event: LoggedWideEvent, spec: string[] | null) {
@@ -213,7 +237,17 @@ function matchesStatus(event: LoggedWideEvent, spec: string[] | null) {
 }
 
 function matchesEvent(event: LoggedWideEvent) {
-  if (values.trace && !event.traceId.startsWith(values.trace)) {
+  if (
+    values.trace &&
+    !event.traceId.startsWith(values.trace) &&
+    !(typeof event.otelTraceId === 'string' && event.otelTraceId.startsWith(values.trace))
+  ) {
+    return false
+  }
+  if (values.request && event.requestId !== values.request) {
+    return false
+  }
+  if (values.run && (event.kind !== 'job' || event.fields?.['runId'] !== values.run)) {
     return false
   }
   if (!matchesStatus(event, statusSpec)) {
@@ -238,11 +272,14 @@ function matchesEvent(event: LoggedWideEvent) {
   ) {
     return false
   }
-  if (values.errors && event.errorTag === undefined && (event.statusCode ?? 0) < 500) {
-    return false
-  }
-  if (values.warnings && event.warnings.length === 0) {
-    return false
+  if (values.issues || values.errors || values.warnings) {
+    const level = devSeverity(event)
+    if (
+      level === 'info' ||
+      !(values.issues || (level === 'error' ? values.errors : values.warnings))
+    ) {
+      return false
+    }
   }
   if (minDb !== undefined && event.dbQueries < minDb) {
     return false
@@ -287,10 +324,11 @@ function summarize(events: LoggedWideEvent[]) {
   for (const event of events) {
     const statusKey = String(event.statusCode ?? '-')
     statusCounts.set(statusKey, (statusCounts.get(statusKey) ?? 0) + 1)
-    if (event.errorTag !== undefined || (event.statusCode ?? 0) >= 500) {
+    const level = devSeverity(event)
+    if (level === 'error') {
       errorCount += 1
     }
-    if (event.warnings.length > 0) {
+    if (level === 'warn') {
       warningCount += 1
     }
     totalDuration += event.durationMs
@@ -362,7 +400,7 @@ const main = Effect.gen(function* () {
   const initialBuffer = initialRead.success
   const initial = initialBuffer.toString('utf8')
   const parsedInitial = parseNdjson(initial, { dropIncompleteTail: values.follow })
-  const selected = parsedInitial.events.filter(matchesEvent).slice(-limit)
+  const selected = parsedInitial.events
 
   if (values.summary) {
     console.log(summarize(selected))

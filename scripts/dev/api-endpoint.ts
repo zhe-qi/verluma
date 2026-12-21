@@ -60,7 +60,7 @@ export async function resolveDevApi(
   return { origin: fallback }
 }
 
-async function findDevApi(session?: string) {
+export async function findDevApi(session?: string) {
   const records = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') {
       return []

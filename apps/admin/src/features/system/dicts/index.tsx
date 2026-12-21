@@ -23,6 +23,7 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { useAiListSearch, useDictRun } from '@/config/ai.gen'
 import { useExternalHandoff } from '@/config/external.gen'
+import { DictItemsPdfButton } from '@/config/printing.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -590,6 +591,15 @@ export function DictsPage() {
         isError={itemsQuery.isError}
         onRetry={() => void itemsQuery.refetch()}
       >
+        {activeDict && itemsQuery.data && (
+          <Can permission="dict:read">
+            <DictItemsPdfButton
+              key={activeDict.id}
+              dictTypeId={activeDict.id}
+              count={itemsQuery.data.pagination.total}
+            />
+          </Can>
+        )}
         <div className="border-border bg-card overflow-hidden rounded-xl border">
           <Can permission="dict:write">
             <form

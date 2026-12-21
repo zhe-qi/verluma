@@ -100,6 +100,7 @@ const EnvObjectSchema = z.object({
   APP_PORT: z.coerce.number().pipe(z.int().min(1).max(65_535)).default(3000),
   APP_HOST: z.string().trim().min(1).default('0.0.0.0'),
   APP_TRUST_PROXY: TrustProxySchema.default('loopback'),
+  APP_TRUST_TRACEPARENT: BooleanStringSchema.optional(),
   APP_PUBLIC_URL: ConcreteUrlSchema,
   ADMIN_ORIGIN: ConcreteUrlSchema,
 
@@ -140,6 +141,7 @@ const EnvObjectSchema = z.object({
   HATCHET_DASHBOARD_URL: z.union([z.literal(''), z.url()]).default(''),
 
   // 可观测性
+  DEV_OTLP_ENABLED: BooleanStringSchema.optional(),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.url(),
   OTEL_SERVICE_NAME: z.string().trim().min(1).default('verluma-api'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),

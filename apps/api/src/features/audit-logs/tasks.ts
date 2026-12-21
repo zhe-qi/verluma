@@ -29,6 +29,11 @@ export function createTasks() {
       maxRuns: 1,
       limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
     },
+    isIdle: (result) =>
+      result.auditDeletedCount === 0 &&
+      result.loginDeletedCount === 0 &&
+      result.auditArchivedCount === 0 &&
+      result.loginArchivedCount === 0,
     run: () => cleanupExpiredLogs(),
   })
 

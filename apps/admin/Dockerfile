@@ -17,6 +17,9 @@ COPY libs/contract/package.json libs/contract/
 COPY libs/excelize/package.json libs/excelize/
 COPY libs/csv/package.json libs/csv/
 # endmodule
+# module:printing
+COPY libs/typst/package.json libs/typst/
+# endmodule
 COPY libs/authz/package.json libs/authz/
 COPY libs/db/package.json libs/db/
 COPY libs/db-comments/package.json libs/db-comments/
@@ -41,6 +44,9 @@ COPY LICENSE /usr/share/nginx/html/LICENSE.txt
 # module:exports
 COPY --chmod=a=rX libs/excelize/LICENSES.md /usr/share/nginx/html/libs/excelize/LICENSES.md
 COPY --chmod=a=rX libs/csv/LICENSES.md /usr/share/nginx/html/libs/csv/LICENSES.md
+# endmodule
+# module:printing
+COPY --chmod=a=rX libs/typst/LICENSES.md /usr/share/nginx/html/libs/typst/LICENSES.md
 # endmodule
 COPY --chmod=a=rX docs/third-party-notices.md /usr/share/nginx/html/third-party-notices.txt
 COPY scripts/docker/nginx/admin.conf /etc/nginx/conf.d/default.conf

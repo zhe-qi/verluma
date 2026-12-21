@@ -5,9 +5,16 @@ import { context, trace } from '@opentelemetry/api'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
-import { BatchSpanProcessor, StackContextManager } from '@opentelemetry/sdk-trace'
+import {
+  BatchSpanProcessor,
+  NoopSpanProcessor,
+  StackContextManager,
+  type ReadableSpan,
+} from '@opentelemetry/sdk-trace'
 import { Effect, Layer } from 'effect'
 
+import { devTracing, emitDevSpan } from './dev-events.ts'
+import { projectDevSpan } from './dev-spans.ts'
 import { isTest, type AppEnv } from './env.ts'
 import { projectLog, projectSpan } from './otel-redaction.ts'
 
@@ -22,17 +29,25 @@ function resolveSignalUrl(endpoint: string, signalPath: string): string {
 /** 无外发的空 OpenTelemetry Layer，供测试与无容器本地轻量开发态复用。 */
 export const otelLayerEmpty: Layer.Layer<Resource> = NodeSdk.layerEmpty
 
-/**
- * 构建生产态 OpenTelemetry SDK Layer：
- * - 真正消费 `env.OTEL_EXPORTER_OTLP_ENDPOINT` 与 `env.OTEL_SERVICE_NAME`，把 Effect 追踪与日志经 OTLP/HTTP 导出；
- * - 测试环境返回 `layerEmpty`，保证单测态零外网请求且类型与生产态一致；
- * - 非测试态接入 `BatchSpanProcessor` + `BatchLogRecordProcessor`，随 Effect `Scope` 优雅停机自动 flush/shutdown。
- */
-export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
-  if (isTest(env)) {
-    return otelLayerEmpty
+class DevSpanProcessor extends NoopSpanProcessor {
+  override onEnd(span: ReadableSpan) {
+    if (devTracing()) {
+      emitDevSpan(projectDevSpan(span))
+    }
   }
+}
 
+/** 轻量开发模式只消费进程内的 Span，未开启控制台时不初始化 SDK。 */
+export function buildLiteOtelLayer(): Layer.Layer<Resource> {
+  return devTracing()
+    ? NodeSdk.layer(() => ({
+        resource: { serviceName: 'verluma-api' },
+        spanProcessor: new DevSpanProcessor(),
+      }))
+    : otelLayerEmpty
+}
+
+function otlpProcessors(env: AppEnv) {
   const traceExporter = new OTLPTraceExporter({
     url: resolveSignalUrl(env.OTEL_EXPORTER_OTLP_ENDPOINT, TRACES_PATH),
   })
@@ -40,27 +55,41 @@ export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
     url: resolveSignalUrl(env.OTEL_EXPORTER_OTLP_ENDPOINT, LOGS_PATH),
   })
 
+  const logs = new BatchLogRecordProcessor({
+    exporter: {
+      export: (logs, done) => logExporter.export(logs.map(projectLog), done),
+      forceFlush: () => logExporter.forceFlush(),
+      shutdown: () => logExporter.shutdown(),
+    },
+  })
+  const batch = new BatchSpanProcessor({
+    exporter: {
+      export: (spans, done) => traceExporter.export(spans.map(projectSpan), done),
+      forceFlush: () => traceExporter.forceFlush(),
+      shutdown: () => traceExporter.shutdown(),
+    },
+  })
+  return { logs, batch }
+}
+
+/** 开发环境默认只在进程内追踪，避免停机时等待未启动的 OTLP 接收器重试。 */
+export function buildOtelLayer(env: AppEnv): Layer.Layer<Resource> {
+  if (isTest(env)) {
+    return otelLayerEmpty
+  }
+
+  const development = env.NODE_ENV === 'development'
+  const otlp = development && !env.DEV_OTLP_ENABLED ? undefined : otlpProcessors(env)
   const resourceAndLogs = NodeSdk.layer(() => ({
     resource: {
       serviceName: env.OTEL_SERVICE_NAME,
       attributes: { 'deployment.environment': env.NODE_ENV },
     },
-    logRecordProcessor: new BatchLogRecordProcessor({
-      exporter: {
-        export: (logs, done) => logExporter.export(logs.map(projectLog), done),
-        forceFlush: () => logExporter.forceFlush(),
-        shutdown: () => logExporter.shutdown(),
-      },
-    }),
+    logRecordProcessor: otlp?.logs,
   }))
+  const local = development && devTracing() ? new DevSpanProcessor() : undefined
   const provider = NodeSdk.layerTracerProvider(
-    new BatchSpanProcessor({
-      exporter: {
-        export: (spans, done) => traceExporter.export(spans.map(projectSpan), done),
-        forceFlush: () => traceExporter.forceFlush(),
-        shutdown: () => traceExporter.shutdown(),
-      },
-    }),
+    otlp && local ? [otlp.batch, local] : (otlp?.batch ?? local ?? new NoopSpanProcessor()),
   )
   const register = Layer.effectDiscard(
     Effect.gen(function* () {

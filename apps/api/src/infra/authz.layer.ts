@@ -54,7 +54,7 @@ export class AuthzService extends Context.Service<AuthzService, AuthzServiceShap
         return yield* Effect.sync(() => evaluator.isAuthorized(input))
       })
 
-      const authorize = Effect.fnUntraced(function* (input: AuthzEvaluationInput) {
+      const authorize = Effect.fn('authz.authorize')(function* (input: AuthzEvaluationInput) {
         const decision = yield* evaluate(input)
         const policyLabel = decision.reason.length > 0 ? decision.reason.join(',') : 'default_deny'
         yield* recordWideEventCedarPolicy(policyLabel)

@@ -49,6 +49,11 @@ function sourceFiles() {
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       isDeploymentFile(file) ||
+      file.startsWith('libs/typst/') ||
+      file.startsWith('apps/api/src/features/printing/templates/') ||
+      file === 'apps/api/src/features/printing/examples/check.py' ||
+      file === 'apps/api/src/features/printing/examples/README.md' ||
+      file === 'apps/admin/e2e/printing.spec.ts' ||
       isTransferSource(file) ||
       /^apps\/api\/dev\/(?:(?:state|state-transfer|deployment|storage)-check|state-transfer)\.mjs$/.test(
         file,
@@ -58,6 +63,7 @@ function sourceFiles() {
       file === 'vite.config.ts' ||
       file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
+      file === 'scripts/dev/pty.py' ||
       file === 'scripts/splinter.sql' ||
       /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
         file,
@@ -212,7 +218,12 @@ const create = Effect.gen(function* () {
     // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
     const run = (...args: string[]) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
     // 删除可选直接依赖后仅离线收敛锁文件，正式安装仍要求冻结。
-    if (!selected.has('ai') || !selected.has('approvals') || !selected.has('exports')) {
+    if (
+      !selected.has('ai') ||
+      !selected.has('approvals') ||
+      !selected.has('exports') ||
+      !selected.has('printing')
+    ) {
       run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')
     }
     // pnpm 收敛前会先校验完整旧锁。等不再引用已裁剪的包，才移除对应 catalog 和精确例外。

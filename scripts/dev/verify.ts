@@ -73,6 +73,13 @@ export function plan(changes: Change[], index: DomainIndex) {
   if (paths.every(isDocumentation)) {
     return { steps, domains: [] as string[], fallbackPaths, extraTests, unavailableTests, notes }
   }
+  // module:printing
+  if (
+    has(/^(?:libs\/typst\/|apps\/api\/src\/(?:features\/printing\/|http\/plugins\/printing\.))/)
+  ) {
+    steps.push(['build:printing'])
+  }
+  // endmodule
   // module:exports
   // 再跑协议与 API 时必须命中本次变更的引擎。
   if (has(/^libs\/excelize\/(?:go\/|scripts\/build\.mjs$)/)) {

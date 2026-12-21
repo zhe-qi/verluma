@@ -8,10 +8,10 @@ import { MCP_CONTRACT_SCOPES, type ContractScope } from '@verluma/contract'
 import { type EffectRuntimeLike } from '@verluma/runtime'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
-import { createPublicContextFromBase, toWebHeaders } from '../context.ts'
+import { createPublicContextFromBase, toWebHeaders, type HttpContextDeps } from '../context.ts'
 import { createPublicMcpHandler } from '../mcp.ts'
 
-export interface McpPluginOptions {
+export interface McpPluginOptions extends Pick<HttpContextDeps, 'getWideEvent'> {
   readonly routers: Record<ContractScope, AnyRouter>
   readonly effectRuntime: EffectRuntimeLike
   readonly baseContext?: Context.Context<never>
@@ -36,10 +36,10 @@ export async function mcpPlugin(app: FastifyInstance, options: McpPluginOptions)
   const baseContext = options.baseContext ?? (await options.effectRuntime.context())
   const mcpRouter: AnyRouter = options.routers[mcpScope]
 
-  const traceIdStore = new AsyncLocalStorage<string>()
+  const requestContext = new AsyncLocalStorage<ReturnType<typeof createPublicContextFromBase>>()
   const handler = createPublicMcpHandler(
     mcpRouter,
-    () => createPublicContextFromBase(baseContext, traceIdStore.getStore() ?? 'mcp-call'),
+    () => requestContext.getStore() ?? createPublicContextFromBase(baseContext, 'mcp-call'),
     moduleRegistry.mcpEnhancers,
   )
 
@@ -62,7 +62,12 @@ export async function mcpPlugin(app: FastifyInstance, options: McpPluginOptions)
       ...(body !== undefined ? { body } : {}),
     })
 
-    const response = await traceIdStore.run(traceId, () => handler.fetch(webRequest))
+    const context = createPublicContextFromBase(
+      baseContext,
+      traceId,
+      options.getWideEvent?.(request),
+    )
+    const response = await requestContext.run(context, () => handler.fetch(webRequest))
 
     reply.code(response.status)
     response.headers.forEach((value, key) => {

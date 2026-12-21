@@ -2,6 +2,14 @@
 
 本项目的默认头像、登录背景和 README 横幅由维护者使用 AI 生成。以下声明适用于仓库内随附或改造的第三方源码与素材。通过 npm 安装的运行时依赖（如 React、TanStack、Tiptap）随包附带上游许可，不在此逐条列出。
 
+<!-- module:printing -->
+
+## PDF 打印
+
+API 使用 Typst CLI 0.15.1 和 Noto Sans CJK SC Regular 2.004。随包保留 [Apache-2.0、上游 NOTICE 与 SIL OFL 1.1](../libs/typst/LICENSES.md)。
+
+<!-- endmodule -->
+
 <!-- module:exports -->
 
 ## 导入导出程序

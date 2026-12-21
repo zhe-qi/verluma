@@ -11,11 +11,13 @@ import * as exportsModule from './exports.absent'
 import { exportListKeys } from './exports.gen'
 import * as external from './external.absent'
 import * as ops from './ops.absent'
+import { DictItemsPdfButton } from './printing.absent'
 import { ProposalReview } from './proposals.absent'
 
 it('卸载的管理台模块不提供页面、命令、操作和预取入口', async () => {
   expect(ai.installed).toBe(false)
   expect(ProposalReview()).toBeNull()
+  expect(DictItemsPdfButton({ dictTypeId: 'dict', count: 3 })).toBeNull()
   expectTypeOf<ai.AiReasoningEffort>().toBeNever()
   const apply = vi.fn<() => void>()
   ai.useAiListSearch('/system/users', apply, { keyword: '研发' })

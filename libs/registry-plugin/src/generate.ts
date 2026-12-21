@@ -37,6 +37,8 @@ const moduleBindings = [
   { module: 'departments', path: 'apps/admin/src/config/departments' },
   { module: 'exports', path: 'apps/admin/src/config/exports' },
   { module: 'ops', path: 'apps/admin/src/config/ops' },
+  { module: 'printing', path: 'apps/admin/src/config/printing' },
+  { module: 'printing', path: 'libs/contract/src/extensions/printing-audit' },
   { module: 'exports', path: 'libs/contract/src/extensions/export-audit' },
 ] as const
 
@@ -381,7 +383,10 @@ async function scanSlices(
       (relPath === 'external' || files.some((entry) => entry.name === 'ai.ts' && entry.isFile())) &&
       entries.some((entry) => entry.name === 'skills' && entry.isDirectory())
     const dirs = entries.filter(
-      (entry) => entry.isDirectory() && !(hasSkills && entry.name === 'skills'),
+      (entry) =>
+        entry.isDirectory() &&
+        !(hasSkills && entry.name === 'skills') &&
+        !(!isDomain && relPath === 'printing' && ['templates', 'examples'].includes(entry.name)),
     )
     validateFiles(path, files)
     if (dirs.length > 0) {
@@ -407,7 +412,12 @@ async function scanSlices(
       if (!fileNames.has('schema.ts')) {
         violations.push(`${path}：缺少必需的 schema.ts。`)
       }
-      if (scopeFiles.length > 0 && !scopeFiles.some((file) => fileNames.has(file))) {
+      // 打印只通过模块 HTTP 插件返回二进制，契约仅共享 JSON 输入。
+      if (
+        relPath !== 'printing' &&
+        scopeFiles.length > 0 &&
+        !scopeFiles.some((file) => fileNames.has(file))
+      ) {
         violations.push(`${path}：至少需要一个作用域文件（${scopeFiles.join('、')}）。`)
       }
     }
@@ -555,21 +565,23 @@ function generateRouters(scopes: readonly string[], domains: readonly Slice[]): 
   const allocate = createAliasAllocator(reserved)
   const aliases = new Map<string, string>()
 
-  const imports = domains.map((domain) =>
-    renderImport(
-      `#features/${domain.relPath}/router`,
-      scopes
-        .filter((scope) => hasScope(domain, scope))
-        .map((scope) => {
-          const alias = allocate(`${domain.key}_${scope}Router`)
-          aliases.set(`${domain.relPath}:${scope}`, alias)
-          return {
-            name: `${scope}Router`,
-            as: alias,
-          }
-        }),
-    ),
-  )
+  const imports = domains
+    .filter((domain) => scopes.some((scope) => hasScope(domain, scope)))
+    .map((domain) =>
+      renderImport(
+        `#features/${domain.relPath}/router`,
+        scopes
+          .filter((scope) => hasScope(domain, scope))
+          .map((scope) => {
+            const alias = allocate(`${domain.key}_${scope}Router`)
+            aliases.set(`${domain.relPath}:${scope}`, alias)
+            return {
+              name: `${scope}Router`,
+              as: alias,
+            }
+          }),
+      ),
+    )
   const implementations = scopes.map(
     (scope) => `  const ${scope}Impl = implement(${scope}Contract).$context<AppRouterContext>()`,
   )
@@ -1258,7 +1270,14 @@ async function scanDeclarations(rootDir: string, read: ReadSources) {
   const featureKeys = new Set(features.map((f) => f.key))
   const domainKeys = new Set(domains.map((d) => d.key))
   const domainsByPath = new Set(domains.map((d) => d.relPath))
-  for (const { relPath, key } of domains) {
+  for (const { relPath, key, files } of domains) {
+    if (
+      relPath === 'printing' &&
+      featuresByPath.get(relPath)?.files.has('module.ts') &&
+      !scopes.some((scope) => files.has(`${scope}.ts`))
+    ) {
+      continue
+    }
     if (featureKeys.has(key) && !featuresByPath.get(relPath)?.files.has('router.ts')) {
       violations.push(
         `${registrySourcePaths.features}/${relPath}/router.ts：缺少契约对应的路由文件。`,

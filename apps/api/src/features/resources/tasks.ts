@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { defineEffectTask, defineTaskDescriptor } from '#infra/hatchet.layer'
 import { StorageService } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
+import { CurrentWideEvent } from '@verluma/runtime'
 
 import {
   claimDueStorageDeletesRepo,
@@ -42,12 +43,13 @@ export const collectStaleMultipart = Effect.fnUntraced(function* (limit: number)
       ),
     { concurrency: 5, discard: true },
   )
+  return due.length
 })
 
 export const collectStaleStorageObjects = Effect.fn('resources.collectStaleStorageObjects')(
   function* (limit = 50) {
     const now = yield* currentInstant
-    yield* collectStaleMultipart(limit)
+    const multipart = yield* collectStaleMultipart(limit)
     const reaped = yield* reapOrphanPendingResourcesRepo(now.subtract({ hours: 24 }), limit)
     const claims = yield* claimDueStorageDeletesRepo(limit)
     const storage = yield* StorageService
@@ -62,6 +64,10 @@ export const collectStaleStorageObjects = Effect.fn('resources.collectStaleStora
         ),
       { concurrency: 5, discard: true },
     )
+    if (!multipart && !reaped.length && !claims.length) {
+      const wide = yield* CurrentWideEvent
+      wide?.addField('jobIdle', true)
+    }
     return { reaped: reaped.length, processed: claims.length }
   },
 )

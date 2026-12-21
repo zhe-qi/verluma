@@ -17,6 +17,7 @@ import {
 
 import { moduleRegistry } from '../composition/modules.gen.ts'
 import type { PostgresState } from '../infra/postgres-state.ts'
+import { registerDevDetail } from './dev-detail.ts'
 import { registerErrorHandlers } from './errors.ts'
 import { authPlugin } from './plugins/auth.plugin.ts'
 import { docsPlugin } from './plugins/docs.plugin.ts'
@@ -111,10 +112,18 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
   const baseContext = await options.effectRuntime.context()
 
   // 每请求注入权威 X-Trace-Id + 初始化收集器，请求结束统一吐出 1 条结构化宽事件
-  const wideEvents = createWideEventHooks(options.wideEventSink, options.effectRuntime, baseContext)
+  const wideEvents = createWideEventHooks(
+    options.wideEventSink,
+    options.effectRuntime,
+    baseContext,
+    options.env.APP_TRUST_TRACEPARENT,
+  )
   app.addHook('onRequest', wideEvents.onRequest)
   app.addHook('onResponse', wideEvents.onResponse)
   app.addHook('onTimeout', wideEvents.onTimeout)
+  if (options.env.NODE_ENV === 'development') {
+    registerDevDetail(app, wideEvents.get)
+  }
 
   // 兜底错误处理必须在注册子作用域之前设置，子作用域才可继承
   registerErrorHandlers(app, { getWideEvent: wideEvents.get })

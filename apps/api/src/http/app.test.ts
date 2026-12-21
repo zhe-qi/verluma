@@ -1,3 +1,6 @@
+import * as NodeSdk from '@effect/opentelemetry/NodeSdk'
+import { SpanKind, SpanStatusCode } from '@opentelemetry/api'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
 import { createORPCClient, ORPCError } from '@orpc/client'
 import { RPCLink } from '@orpc/client/fetch'
 import { call, implement, type RouterClient } from '@orpc/server'
@@ -15,6 +18,7 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
+import { projectDevSpan } from '#infra/dev-spans'
 import { parseEnv, type AppEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -144,6 +148,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     readonly includeA2aExport?: boolean
     readonly liveAuth?: boolean
     readonly clock?: Clock.Clock
+    readonly spans?: InMemorySpanExporter
     /** 覆盖模组级共享 env（仅用于验证启动期配置边界） */
     readonly env?: AppEnv
   }) {
@@ -157,6 +162,13 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       : undefined
     const baseRuntimeLayer = Layer.mergeAll(
       harness.dbLayer,
+      ...(options?.spans
+        ? [
+            NodeSdk.layer(() => ({
+              spanProcessor: new SimpleSpanProcessor({ exporter: options.spans! }),
+            })),
+          ]
+        : []),
       SseHubService.layer({ subscribeBroadcast: false }),
       ...(sessionStore ? [Layer.succeed(SessionStoreService, sessionStore)] : []),
     )
@@ -267,6 +279,156 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       },
     }
   }
+
+  it('相同业务编号和上游追踪的并发真实请求，服务端 Span、异步子树和 SQL 按请求独立关联', async () => {
+    const exporter = new InMemorySpanExporter()
+    const query = publicProcedure
+      .meta(contractRoute({ method: 'GET', path: '/probe/{result}', summary: '请求关联探针' }))
+      .input(z.object({ result: z.string() }))
+      .output(z.number())
+    const probe = implement(query)
+      .$context<AppRouterContext>()
+      .handler(
+        handlerGen(function* ({ input }) {
+          const db = yield* DbService
+          yield* Effect.all(
+            ['first', 'second'].map((branch) =>
+              Effect.sleep('1 millis').pipe(Effect.withSpan(`probe.${input.result}.${branch}`)),
+            ),
+            { concurrency: 2 },
+          )
+          const rows = yield* db.withTransaction(
+            db.executeRows<{ value: number }>(
+              input.result === 'ok' ? sql`SELECT 1 AS value` : sql`SELECT 1/0 AS value`,
+            ),
+          )
+          return rows[0]!.value
+        }),
+      )
+    const { app, close } = await buildTestApp({
+      spans: exporter,
+      env: { ...env, APP_TRUST_TRACEPARENT: true },
+      extraPublicRouter: { probe },
+    })
+    const traceId = 'same-business-id'
+    const upstream = 'bcdef123456789abcdef123456789abc'
+    const parent = '123456789abcdef0'
+    const headers = {
+      'x-trace-id': traceId,
+      'x-forwarded-for': '192.0.2.1',
+      traceparent: `00-${upstream}-${parent}-01`,
+    }
+    try {
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+      const responses = await Promise.all(
+        ['ok', 'fail'].map((result) =>
+          fetch(`${origin}/api/v1/public/probe/${result}`, { headers }),
+        ),
+      )
+      expect(responses.map((res) => res.status)).toEqual([200, 500])
+      expect(responses.map((res) => res.headers.get('x-trace-id'))).toEqual([traceId, traceId])
+      await Promise.all(responses.map((res) => res.text()))
+      const events = emittedEvents.filter((event) => event.traceId === traceId)
+      expect(events).toHaveLength(2)
+      expect(new Set(events.map((event) => event.requestId)).size).toBe(2)
+      const spans = exporter.getFinishedSpans()
+      expect(spans.filter((span) => span.kind === SpanKind.SERVER)).toHaveLength(2)
+      for (const event of events) {
+        const result = event.statusCode === 200 ? 'ok' : 'fail'
+        expect(event).toMatchObject({
+          requestId: expect.any(String),
+          sampled: true,
+          otelTraceId: upstream,
+          route: '/api/v1/public/probe/{result}',
+          dbQueries: 1,
+        })
+        const children = (id: string | undefined) =>
+          spans.filter(
+            (span) =>
+              span.parentSpanContext?.spanId === id && span.spanContext().traceId === upstream,
+          )
+        const root = children(parent).find((span) => span.spanContext().spanId === event.otelSpanId)
+        expect(root?.name).toBe('GET /api/v1/public/probe/{result}')
+        expect(root?.attributes['verluma.request_id']).toBe(event.requestId)
+        expect(root?.attributes['http.response.status_code']).toBe(event.statusCode)
+        expect(root?.status.code).toBe(
+          result === 'ok' ? SpanStatusCode.UNSET : SpanStatusCode.ERROR,
+        )
+        const handler = children(event.otelSpanId).find((span) => span.name === 'rpc.handler')
+        expect(handler).toBeDefined()
+        const nested = children(handler!.spanContext().spanId)
+        expect(nested.map((span) => span.name).sort()).toEqual([
+          `probe.${result}.first`,
+          `probe.${result}.second`,
+          'sql.transaction',
+        ])
+        const tx = nested.find((span) => span.name === 'sql.transaction')!
+        const statements = children(tx.spanContext().spanId)
+        const safe = statements.map(projectDevSpan)
+        expect(safe.map((span) => span.name)).toEqual([
+          'SQL BEGIN',
+          'SQL SET', // PGlite 测试夹具按事务切换至非特权角色。
+          'SQL SELECT',
+          result === 'ok' ? 'SQL COMMIT' : 'SQL ROLLBACK',
+        ])
+        expect(safe[2]?.status.code).toBe(
+          result === 'ok' ? SpanStatusCode.UNSET : SpanStatusCode.ERROR,
+        )
+        expect(JSON.stringify(safe)).not.toContain('SELECT 1')
+        const nanos = ([seconds, fraction]: [number, number]) =>
+          BigInt(seconds) * 1_000_000_000n + BigInt(fraction)
+        expect(nanos(root!.startTime)).toBeLessThanOrEqual(nanos(handler!.startTime))
+        expect(nanos(root!.endTime)).toBeGreaterThanOrEqual(nanos(handler!.endTime))
+      }
+    } finally {
+      await close()
+    }
+  })
+
+  it('普通客户端并发复用业务编号时分别创建根追踪，关联真实权限检查、服务和 SQL', async () => {
+    const spans = new InMemorySpanExporter()
+    const { app, close } = await buildTestApp({ spans, includeAuthz: true })
+    const traceId = 'duplicate-client-log-id'
+    try {
+      const responses = await Promise.all(
+        [1, 2].map((page) =>
+          app.inject({
+            method: 'POST',
+            url: '/api/rpc/admin/params/list',
+            headers: {
+              origin: 'http://localhost:5173',
+              cookie: 'better-auth.session_token=session-cookie-ok',
+              'x-trace-id': traceId,
+            },
+            payload: { json: { page, pageSize: 1 } },
+          }),
+        ),
+      )
+      expect(responses.map((res) => res.statusCode)).toEqual([200, 200])
+      const events = emittedEvents.filter((event) => event.traceId === traceId)
+      expect(events).toHaveLength(2)
+      expect(new Set(events.map((event) => event.otelTraceId)).size).toBe(2)
+      for (const event of events) {
+        expect(event.route).toBe('/api/rpc/admin/params/list')
+        const trace = spans
+          .getFinishedSpans()
+          .filter((span) => span.spanContext().traceId === event.otelTraceId)
+          .map(projectDevSpan)
+        const span = (name: string) => trace.find((item) => item.name === name)!
+        expect(span('POST /api/rpc/admin/params/list').spanContext().spanId).toBe(event.otelSpanId)
+        expect(span('access.guard').parentSpanContext?.spanId).toBe(event.otelSpanId)
+        expect(span('authz.authorize').parentSpanContext?.spanId).toBe(
+          span('access.guard').spanContext().spanId,
+        )
+        expect(span('params.list').parentSpanContext?.spanId).toBe(
+          span('rpc.handler').spanContext().spanId,
+        )
+        expect(trace.some((item) => item.name === 'SQL SELECT params')).toBe(true)
+      }
+    } finally {
+      await close()
+    }
+  })
 
   it('插件 health：/healthz 返回 200 且含 X-Trace-Id，markDraining 后 /readyz 立即返回 503', async () => {
     const { app, health, close } = await buildTestApp()
@@ -874,7 +1036,8 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
   )
 
   it('插件 rpc + mcp：RPC CSRF、RequestLimit 413、CORS exposedHeaders 与官方 MCP 工具', async () => {
-    const { app, close } = await buildTestApp({ maxBodySize: 128 })
+    const spans = new InMemorySpanExporter()
+    const { app, close } = await buildTestApp({ maxBodySize: 128, spans })
     try {
       // 1. Cookie RPC 跨站 Origin 必须 403 拦截
       const evilOriginRes = await app.inject({
@@ -949,6 +1112,16 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         }),
       })
       expect(mcpCallRes.statusCode).toBe(200)
+      const mcpEvent = emittedEvents.find(
+        (event) => event.traceId === mcpCallRes.headers['x-trace-id'],
+      )
+      const mcpSpans = spans
+        .getFinishedSpans()
+        .filter((span) => span.spanContext().traceId === mcpEvent?.otelTraceId)
+      const handler = mcpSpans.find((span) => span.name === 'rpc.handler')!
+      const query = mcpSpans.find((span) => span.name === 'params.listPublic')!
+      expect(handler.parentSpanContext?.spanId).toBe(mcpEvent?.otelSpanId)
+      expect(query.parentSpanContext?.spanId).toBe(handler.spanContext().spanId)
       expect(JSON.stringify(parseMcpJsonRpc(mcpCallRes.body))).toContain('Verluma 管理平台')
     } finally {
       await close()

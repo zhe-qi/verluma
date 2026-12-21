@@ -43,6 +43,7 @@ export {
   recordWideEventError,
   recordWideEventTx,
   redactCredentials,
+  wideEventContext,
   withWideEvent,
   type WideEventCollector,
   type WideEventErrorInfo,

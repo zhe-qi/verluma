@@ -26,6 +26,7 @@ export function createTasks() {
     ...cleanupOptions,
     name: 'system.verifications.cleanup-expired',
     description: '分批清理过期验证码',
+    isIdle: (result) => result.verifications === 0,
     run: Effect.fnUntraced(function* () {
       const now = yield* currentInstant
       const verificationCount = yield* drainCleanupBatches((limit) =>
@@ -39,6 +40,7 @@ export function createTasks() {
     ...cleanupOptions,
     name: 'system.idempotency.cleanup-expired',
     description: '分批清理过期幂等键',
+    isIdle: (result) => result.idempotencyKeys === 0,
     run: Effect.fnUntraced(function* () {
       const now = yield* currentInstant
       const deleted = yield* drainCleanupBatches((limit) =>
@@ -52,6 +54,7 @@ export function createTasks() {
     ...cleanupOptions,
     name: 'webhook.cleanup-expired',
     description: '分批清理过期的 Webhook 终态载荷，保留持久去重记录',
+    isIdle: (result) => result.webhookEvents === 0,
     run: Effect.fnUntraced(function* () {
       const now = yield* currentInstant
       const deleted = yield* drainCleanupBatches((limit) => cleanupExpiredWebhookEvents(now, limit))

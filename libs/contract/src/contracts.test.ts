@@ -484,6 +484,7 @@ describe('管理端契约审计', () => {
     const nonRoute = [
       { resourceType: 'audit_log', action: 'audit:cleanup' },
       { resourceType: 'dict_type', action: 'external:access' },
+      { resourceType: 'dict_type', action: 'printing:dict-items' },
       { resourceType: 'export_job', action: 'export:complete' },
       { resourceType: 'passkey', action: 'passkey:delete' },
       { resourceType: 'passkey', action: 'passkey:register' },

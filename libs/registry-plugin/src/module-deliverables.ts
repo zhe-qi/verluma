@@ -11,6 +11,8 @@ export const deliveryRoots = [
   'libs/db/src',
   'libs/csv',
   'libs/excelize',
+  'libs/typst',
+  'docs',
   'scripts',
 ] as const
 
@@ -18,6 +20,7 @@ const skippedDirectories = new Set([
   'node_modules',
   'dist',
   'bin',
+  'offline',
   'target',
   'experiment',
   'coverage',

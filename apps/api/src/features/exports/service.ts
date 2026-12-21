@@ -809,7 +809,9 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const now = yield* currentInstant
-  const before = now.subtract({ milliseconds: options?.pendingStaleMs ?? DEFAULT_PENDING_STALE_MS })
+  const before = now.subtract({
+    milliseconds: options?.pendingStaleMs ?? DEFAULT_PENDING_STALE_MS,
+  })
   const jobs = yield* recoveryCandidatesRepo(
     before,
     now,
@@ -891,7 +893,11 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
       }),
     )
   }
-  yield* cleanupExportSnapshotsRepo(now)
+  const cleaned = yield* cleanupExportSnapshotsRepo(now)
+  if (!jobs.length && !cleaned) {
+    const wide = yield* CurrentWideEvent
+    wide?.addField('jobIdle', true)
+  }
   return { failedStuckCount, redispatchedCount }
 })
 

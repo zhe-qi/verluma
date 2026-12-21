@@ -23,6 +23,7 @@ export function createTasks() {
         maxRuns: 1,
         limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
       },
+      isIdle: (result) => result.notifications === 0,
       run: Effect.fnUntraced(function* () {
         const now = yield* currentInstant
         const cutoff = now.subtract({ hours: NOTIFICATION_RETENTION_HOURS })

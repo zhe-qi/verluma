@@ -442,6 +442,10 @@ export const reconcileStaleImportJobs = Effect.fn('imports.reconcile')(function*
     yield* deleteQueuedObjectImmediately(ticket.objectKey)
   }
   const pruned = yield* pruneImportRecordsRepo(now.subtract({ hours: 24 }))
+  if (!stale.length && !tickets.length && pruned === 0) {
+    const wide = yield* CurrentWideEvent
+    wide?.addField('jobIdle', true)
+  }
   return { redispatchedCount, expiredCount, pruned }
 })
 
@@ -497,6 +501,7 @@ export function createTasks() {
       maxRuns: 1,
       limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
     },
+    isIdle: (result) => result.importJobs === 0,
     run: () => cleanupExpiredJobs(),
   })
 

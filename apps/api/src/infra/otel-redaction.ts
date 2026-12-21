@@ -23,11 +23,22 @@ function isErrorField(key: string) {
   return key === 'effect.cause' || key.startsWith('exception.') || key.startsWith('error.')
 }
 
-function withoutErrorFields(attributes: Attributes) {
-  if (!Object.keys(attributes).some(isErrorField)) {
+function isRestrictedAttribute(key: string) {
+  return (
+    isErrorField(key) ||
+    key === 'db.query.text' ||
+    key === 'db.statement' ||
+    key.startsWith('db.query.parameter.')
+  )
+}
+
+function withoutRestrictedFields(attributes: Attributes) {
+  if (!Object.keys(attributes).some(isRestrictedAttribute)) {
     return attributes
   }
-  return Object.fromEntries(Object.entries(attributes).filter(([key]) => !isErrorField(key)))
+  return Object.fromEntries(
+    Object.entries(attributes).filter(([key]) => !isRestrictedAttribute(key)),
+  )
 }
 
 // 不保留异常文本、绝对路径或任意函数名。仅从已知文件重建有限的源码位置。
@@ -71,7 +82,9 @@ function projectEvent(event: TimedEvent): TimedEvent {
   const highSeverity = level === 'WARN' || level === 'ERROR' || level === 'FATAL'
   const hasError = Object.keys(attrs).some(isErrorField)
   if (!highSeverity && !hasError) {
-    return event
+    return event.attributes
+      ? { ...event, attributes: withoutRestrictedFields(event.attributes) }
+      : event
   }
   return {
     ...event,
@@ -96,9 +109,9 @@ export function projectSpan(span: ReadableSpan): ReadableSpan {
     duration: span.duration,
     ended: span.ended,
     status: { code: span.status.code },
-    attributes: withoutErrorFields(span.attributes),
+    attributes: withoutRestrictedFields(span.attributes),
     links: span.links.map((link) =>
-      link.attributes ? { ...link, attributes: withoutErrorFields(link.attributes) } : link,
+      link.attributes ? { ...link, attributes: withoutRestrictedFields(link.attributes) } : link,
     ),
     events: span.events.map(projectEvent),
     resource: span.resource,
@@ -111,7 +124,7 @@ export function projectSpan(span: ReadableSpan): ReadableSpan {
 
 /** 警告及以上可能已内插 Cause.pretty，无法从最终正文可靠分离参数。 */
 export function projectLog(record: ReadableLogRecord): ReadableLogRecord {
-  const hasError = Object.keys(record.attributes).some(isErrorField)
+  const hasError = Object.keys(record.attributes).some(isRestrictedAttribute)
   if (!hasError && (record.severityNumber ?? 0) < SeverityNumber.WARN) {
     return record
   }

@@ -10,6 +10,7 @@ import { AuthService } from '../infra/auth.layer.ts'
 import { AuthzService } from '../infra/authz.layer.ts'
 import { CaptchaService } from '../infra/captcha.layer.ts'
 import { DbService } from '../infra/db.layer.ts'
+import { emitDevSummary } from '../infra/dev-events.ts'
 import { EnvService, isProduction, type AppEnv } from '../infra/env.ts'
 import { HatchetService } from '../infra/hatchet.layer.ts'
 import { IdempotencyService } from '../infra/idempotency.layer.ts'
@@ -159,6 +160,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   ).pipe(Layer.provide(resolvedHealthLayer))
   const wideEventSinkLayer = WideEventSink.layer({
     mode: isProduction(env) ? 'production' : 'development',
+    sendSummary: emitDevSummary,
     ndjsonPath: isProduction(env) ? null : join(findWorkspaceRoot() ?? '.', '.logs/dev.ndjson'),
   })
 

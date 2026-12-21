@@ -132,6 +132,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
         kind: 'job',
         jobName: 'demo.double',
         traceId: 'trace-job-ok',
+        fields: { runId: 'run-1', attempt: 1 },
         statusCode: 200,
       })
 
@@ -167,7 +168,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
           ctx: {
             runId: 'run-2',
             taskName: 'demo.fail-non-retryable',
-            attempt: 1,
+            attempt: 2,
             traceId: 'trace-job-404',
             signal: new AbortController().signal,
           },
@@ -178,6 +179,8 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
       expect(emittedEvents.at(-1)).toMatchObject({
         kind: 'job',
         jobName: 'demo.fail-non-retryable',
+        fields: { runId: 'run-2', attempt: 2 },
+        stepName: 'attempt-2',
         errorCode: 'NOT_FOUND',
       })
 

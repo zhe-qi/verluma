@@ -24,6 +24,7 @@ import {
   registerRawBodyParser,
   type AuthMode,
 } from '../context.ts'
+import { devInputInterceptors } from '../dev-detail.ts'
 import { getReplyTraceId, normalizeOrigin, sendHttpError } from '../utils.ts'
 
 export interface RpcPluginOptions {
@@ -126,7 +127,10 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
       // 保持 RPC 同步结果的标准信封状态，仅对契约声明的异步受理返回 202。
       outputStatus: (_output, procedure) =>
         getOpenAPIMeta(procedure)?.successStatus === 202 ? 202 : 200,
-      clientInterceptors: [createAccessMetaInterceptor()],
+      clientInterceptors: [
+        createAccessMetaInterceptor('rpc'),
+        ...devInputInterceptors(options.env),
+      ],
       plugins: [
         new RequestLimitHandlerPlugin({
           maxBodySize: options.maxBodySize,

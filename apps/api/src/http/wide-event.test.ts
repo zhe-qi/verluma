@@ -1,4 +1,7 @@
-import { Effect } from 'effect'
+import * as NodeSdk from '@effect/opentelemetry/NodeSdk'
+import { SpanStatusCode } from '@opentelemetry/api'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
+import { Effect, ManagedRuntime } from 'effect'
 import Fastify from 'fastify'
 import { expect, it, vi } from 'vitest'
 
@@ -9,6 +12,16 @@ import {
   deferWideEventOnDisconnect,
   emitWideEventOnce,
 } from './wide-event.ts'
+
+function inMemoryTracing() {
+  const exporter = new InMemorySpanExporter()
+  const runtime = ManagedRuntime.make(
+    NodeSdk.layer(() => ({
+      spanProcessor: new SimpleSpanProcessor({ exporter }),
+    })),
+  )
+  return { exporter, runtime }
+}
 
 it.each(['同步', '异步'])('%s日志只刷出一次，onResponse 跳过提前刷出的请求', async (mode) => {
   const app = Fastify()
@@ -70,9 +83,13 @@ it.each(['客户端取消', '服务端连接超时', '流式收尾'])(
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const controller = new AbortController()
-    const hooks = createWideEventHooks({
-      emit: (event) => Effect.sync(() => void events.push(event)),
-    })
+    const { exporter, runtime } = inMemoryTracing()
+    const hooks = createWideEventHooks(
+      {
+        emit: (event) => Effect.sync(() => void events.push(event)),
+      },
+      runtime,
+    )
     app.addHook('onRequest', hooks.onRequest)
     app.addHook('onResponse', hooks.onResponse)
     app.addHook('onTimeout', hooks.onTimeout)
@@ -119,7 +136,71 @@ it.each(['客户端取消', '服务端连接超时', '流式收尾'])(
       controller.abort()
       release.resolve()
       await app.close()
+      const spans = exporter.getFinishedSpans()
+      await runtime.dispose()
+      expect(spans).toHaveLength(1)
+      expect(spans[0]?.spanContext().spanId).toBe(events[0]?.otelSpanId)
+      expect(spans[0]?.status.code).toBe(SpanStatusCode.ERROR)
     }
     expect(events).toHaveLength(1)
+  },
+)
+
+it.each([
+  [false, true],
+  ['loopback', false],
+  ['loopback', true],
+] as const)(
+  '仅显式受信代理可指定父节点和采样决策（代理 %s，开关 %s）',
+  async (trustProxy, trustTraceparent) => {
+    const { exporter, runtime } = inMemoryTracing()
+    const events: WideEventPayload[] = []
+    const upstream = '0123456789abcdef0123456789abcdef'
+    const parent = '0123456789abcdef'
+    const unsampled = `00-${upstream}-${parent}-00`
+    const app = Fastify({ trustProxy })
+    const hooks = createWideEventHooks(
+      { emit: (event) => Effect.sync(() => void events.push(event)) },
+      runtime,
+      await runtime.context(),
+      trustTraceparent,
+    )
+    app.addHook('onRequest', hooks.onRequest)
+    app.addHook('onResponse', hooks.onResponse)
+    app.get('/item/:id', async () => ({ ok: true }))
+    try {
+      const cases = [
+        unsampled,
+        unsampled.replace(parent + '-00', '0'.repeat(16) + '-00'),
+        unsampled.replace(upstream, '0'.repeat(32)),
+        unsampled.toUpperCase(),
+        unsampled + '-extra',
+      ]
+      await Promise.all(
+        cases.map((traceparent, index) =>
+          app.inject({
+            url: `/item/opaque-value-${index}?token=opaque-value`,
+            headers: { traceparent, 'x-trace-id': upstream, 'x-forwarded-for': '192.0.2.1' },
+          }),
+        ),
+      )
+      await vi.waitFor(() => expect(events).toHaveLength(cases.length))
+      const trusted = Boolean(trustProxy && trustTraceparent)
+      for (const event of events) {
+        const expectParent = trusted && event.path === '/item/opaque-value-0'
+        expect(event.sampled).toBe(!expectParent)
+        expect(event.otelTraceId === upstream).toBe(expectParent)
+        expect(event.route).toBe('/item/:id')
+      }
+      const spans = exporter.getFinishedSpans()
+      expect(spans).toHaveLength(cases.length - Number(trusted))
+      expect(spans.every((span) => !span.parentSpanContext && span.name === 'GET /item/:id')).toBe(
+        true,
+      )
+      expect(JSON.stringify(spans.map((span) => span.attributes))).not.toContain('opaque-value')
+    } finally {
+      await app.close()
+      await runtime.dispose()
+    }
   },
 )

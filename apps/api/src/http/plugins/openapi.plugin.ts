@@ -23,6 +23,7 @@ import {
   registerRawBodyParser,
   type AuthMode,
 } from '../context.ts'
+import { devInputInterceptors } from '../dev-detail.ts'
 import { createOpenApiRouter } from '../openapi.ts'
 import { getReplyTraceId, sendHttpError } from '../utils.ts'
 
@@ -53,7 +54,10 @@ export async function openApiPlugin(
   const handler = new OpenAPIHandler<OrpcHandlerContext<never>>(openApiRouter, {
     errorStatuses: ORPC_ERROR_STATUS_MAP,
     errorResponseBodyEncoder: encodeOpenApiErrorBody,
-    clientInterceptors: [createAccessMetaInterceptor()],
+    clientInterceptors: [
+      createAccessMetaInterceptor('openapi'),
+      ...devInputInterceptors(options.env),
+    ],
     plugins: [
       // 自动把 GET QueryString 中的数字/布尔字符串按 Zod Schema 强转为目标类型，避免分页与布尔筛选报 400
       new SmartCoercionHandlerPlugin<OrpcHandlerContext<never>>({

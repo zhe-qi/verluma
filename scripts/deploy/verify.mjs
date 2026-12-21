@@ -473,6 +473,9 @@ try {
     assert.equal('VALKEY_IMAGE' in manifest, selected.state === 'redis')
     assert.ok(statSync(join(bundle, 'bin/node')).isFile())
     assert.ok(statSync(join(bundle, 'bin/node.LICENSE')).isFile())
+    // module:printing
+    assert.ok(statSync(join(bundle, 'libs/typst/LICENSES.md')).isFile())
+    // endmodule
     // module:exports
     assert.ok(statSync(join(bundle, 'libs/excelize/LICENSES.md')).isFile())
     assert.ok(statSync(join(bundle, 'libs/csv/LICENSES.md')).isFile())

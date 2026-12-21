@@ -43,6 +43,7 @@ const testRequirements = {
     'approvals',
     'departments',
     'exports',
+    'printing',
     'ops',
   ],
   'libs/db/src/transfer-jobs.test.ts': ['imports', 'exports'],

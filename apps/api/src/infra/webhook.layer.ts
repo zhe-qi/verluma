@@ -536,6 +536,8 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
           Effect.gen(function* () {
             if (!options?.onProcess) {
               if (reconcileOptions?.trigger === 'scheduled') {
+                const wide = yield* CurrentWideEvent
+                wide?.addField('jobIdle', true)
                 return { requeued: 0, eventIds: [] }
               }
               return yield* appError('UNPROCESSABLE_ENTITY', {
@@ -569,6 +571,10 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                   maxAttempts,
                 })
 
+                if (!candidates.length && reconcileOptions?.trigger === 'scheduled') {
+                  const wide = yield* CurrentWideEvent
+                  wide?.addField('jobIdle', true)
+                }
                 return yield* recordWorkflowIntents(
                   db,
                   hatchet,

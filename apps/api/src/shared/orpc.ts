@@ -6,6 +6,7 @@ import {
   type MiddlewareGenOptions,
   type WithEffectContext,
 } from '@orpc/effect'
+import { getOpenAPIMeta } from '@orpc/openapi'
 import {
   ValidationError,
   type Context as OrpcContext,
@@ -33,7 +34,7 @@ import {
   type ErrorIssue,
   type ErrorResponse,
 } from '@verluma/contract/errors'
-import { CurrentWideEvent, type WideEventCollector } from '@verluma/runtime'
+import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
 import { authorizeAction, type AuthenticatedUser } from './data-scope.ts'
 import {
@@ -382,7 +383,7 @@ export function createOrpcEffectContextFromBase<R>(
 ): OrpcHandlerContext<R> {
   let effectContext = Context.add(baseContext, CurrentRequestContext, options.requestContext)
   if (options.wideEvent) {
-    effectContext = Context.add(effectContext, CurrentWideEvent, options.wideEvent)
+    effectContext = wideEventContext(effectContext, options.wideEvent)
   }
 
   return {
@@ -390,11 +391,14 @@ export function createOrpcEffectContextFromBase<R>(
     wideEvent: options.wideEvent,
     ...(options.resolveIdentity !== undefined ? { resolveIdentity: options.resolveIdentity } : {}),
     'effect/context': effectContext,
-    'effect/wrap': (effect) =>
-      wrapEffectWithWideEvent(effect, {
-        traceId: options.requestContext.traceId,
-        wideEvent: options.wideEvent,
-      }),
+    'effect/wrap': (effect, { kind }) =>
+      wrapEffectWithWideEvent(
+        options.wideEvent?.parentSpan ? Effect.withSpan(effect, `rpc.${kind}`) : effect,
+        {
+          traceId: options.requestContext.traceId,
+          wideEvent: options.wideEvent,
+        },
+      ),
   }
 }
 
@@ -408,7 +412,9 @@ export function createOrpcEffectContextFromBase<R>(
 export function createAccessMetaInterceptor<
   Services = never,
   TContext extends OrpcHandlerContext<Services> = OrpcHandlerContext<Services>,
->(): ProcedureClientInterceptor<
+>(
+  transport?: 'rpc' | 'openapi',
+): ProcedureClientInterceptor<
   TContext,
   // oxlint-disable-next-line typescript/no-explicit-any
   any,
@@ -430,6 +436,16 @@ export function createAccessMetaInterceptor<
         ),
         errorCtx,
       )
+    }
+
+    // 只用已匹配的契约路径细化通配路由。原始 URL 中可能含有业务标识或敏感值。
+    if (transport === 'rpc') {
+      errorCtx.wideEvent?.set({ route: `/api/rpc/${options.path.join('/')}` })
+    } else if (transport === 'openapi') {
+      const meta = getOpenAPIMeta(options.procedure)
+      if (meta?.path) {
+        errorCtx.wideEvent?.set({ route: `/api/v1${meta.prefix ?? ''}${meta.path}` })
+      }
     }
 
     let nextContext = options.context
@@ -541,7 +557,12 @@ export function createAccessMetaInterceptor<
           return { requestContext, actor: user }
         })
 
-        const wrapped = wrapEffectWithWideEvent(guardEffect, errorCtx)
+        const wrapped = wrapEffectWithWideEvent(
+          errorCtx.wideEvent?.parentSpan
+            ? Effect.withSpan(guardEffect, 'access.guard')
+            : guardEffect,
+          errorCtx,
+        )
         const exit = await Effect.runPromiseExitWith(effectContext)(wrapped, {
           signal: options.signal,
         })

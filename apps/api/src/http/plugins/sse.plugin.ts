@@ -8,7 +8,7 @@ import { parseSessionExpiry } from '#infra/session-expiry'
 import { loadSseAccountState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import {
-  CurrentWideEvent,
+  wideEventContext,
   type EffectRuntimeLike,
   type ShutdownControllerShape,
   type WideEventCollector,
@@ -74,9 +74,7 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
     }
 
     const wideEvent = options.getWideEvent?.(request)
-    const requestEffectContext = wideEvent
-      ? Context.add(baseContext, CurrentWideEvent, wideEvent)
-      : baseContext
+    const requestEffectContext = wideEvent ? wideEventContext(baseContext, wideEvent) : baseContext
 
     const run = Effect.runPromiseWith(requestEffectContext)
     const headers = toWebHeaders(request)

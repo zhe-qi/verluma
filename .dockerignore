@@ -25,6 +25,14 @@ playwright-report
 e2e/.auth
 *.local
 
+# module:printing
+libs/typst/bin/
+libs/typst/offline/**
+!libs/typst/offline/linux-*/typst
+!libs/typst/offline/linux-*/fonts/NotoSansCJKsc-Regular.otf
+output/pdf/
+# endmodule
+
 # module:exports
 libs/excelize/bin/
 libs/csv/dist/
@@ -33,3 +41,5 @@ libs/csv/experiment/
 libs/csv/*.md
 !libs/csv/LICENSES.md
 # endmodule
+
+tools/dev-console/target/

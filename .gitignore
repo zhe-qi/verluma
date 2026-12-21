@@ -48,6 +48,12 @@ Thumbs.db
 !.vscode/extensions.json
 !.vscode/settings.json
 
+# module:printing
+libs/typst/offline/
+libs/typst/bin/
+output/pdf/
+# endmodule
+
 # module:exports
 libs/excelize/bin/
 libs/csv/dist/

@@ -1,0 +1,81 @@
+name: 开发终端
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['dev-console-v*']
+  pull_request:
+    paths:
+      - tools/dev-console/**
+      - scripts/dev/dev-console*.ts
+      - scripts/dev/pty.py
+      - scripts/dev/dev-services.ts
+      - scripts/dev/dev-session.ts
+      - scripts/dev/start.ts
+      - libs/runtime/src/dev-channel.ts
+      - .github/workflows/dev-console.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: 检查和构建本机开发终端
+        working-directory: tools/dev-console
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          cargo +1.92.0 fmt --check
+          cargo +1.92.0 clippy --locked --all-targets -- -D warnings
+          cargo +1.92.0 test --locked
+          cargo +1.92.0 build --release --locked
+      - if: runner.os != 'Windows'
+        run: python3 tools/dev-console/tests/pty.py
+      - run: node scripts/dev/dev-console-binary.ts pack
+      - run: node tools/dev-console/tests/install.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-console-${{ matrix.runner }}
+          path: dist/dev-console/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.repository == 'zhe-qi/verluma'
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: 汇集并发布六个平台的开发终端
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --pattern 'dev-console-*' --dir packages
+          mkdir assets
+          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do
+            dir=(packages/*/"${GITHUB_REF_NAME#dev-console-v}/$platform")
+            test "${#dir[@]}" -eq 1
+            exe=verluma-dev-console
+            if [[ "$platform" == win32-* ]]; then exe+=.exe; fi
+            for file in "$exe" "$exe.sha256" LICENSE THIRD-PARTY.txt; do
+              cp "${dir[0]}/$file" "assets/$platform-$file"
+            done
+          done
+          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --latest=false \
+            --title "$GITHUB_REF_NAME" --notes '开发终端预编译文件、SHA-256 校验值与许可声明。'

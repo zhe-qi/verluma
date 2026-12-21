@@ -67,7 +67,7 @@ import {
   type AiActionableToolError,
   type Permission,
 } from '@verluma/contract'
-import { CurrentWideEvent, type WideEventCollector } from '@verluma/runtime'
+import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
 import { provideAiBrowserPage, readAiBrowserPage } from '../ai-page-read.ts'
 import {
@@ -1061,9 +1061,8 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
     }
 
     const wide = options.getWideEvent?.(request)
-    const base = Context.add(
+    const base = wideEventContext(
       Context.makeUnsafe<AppRouterServices>(options.baseContext.mapUnsafe),
-      CurrentWideEvent,
       wide,
     )
     const disconnected = new AbortController()

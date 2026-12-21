@@ -7,6 +7,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
 import {
+  type WideEventPayload,
   WideEventSink,
   annotateWideEvent,
   createWideEventCollector,
@@ -112,6 +113,10 @@ describe('WideEventCollector & WideEventSink', () => {
       kind: 'http',
       timestamp: '2026-11-27T00:00:00Z',
       traceId: 'trace-bigint',
+      requestId: 'request',
+      otelTraceId: '1234567890abcdef1234567890abcdef',
+      otelSpanId: '1234567890abcdef',
+      sampled: false,
       method: 'POST',
       path: '/api/orders',
       statusCode: 201,
@@ -123,15 +128,25 @@ describe('WideEventCollector & WideEventSink', () => {
       fields: {
         kind: 'spoofed',
         'enduser.id': 'spoofed-user',
+        'verluma.otel_trace_id': 'spoofed-trace',
         amountFen: 9007199254740993n,
       },
     })
 
     const parsed = JSON.parse(line) as {
+      traceId: string
       severityText: string
       attributes: Record<string, unknown>
     }
     assert.strictEqual(parsed.severityText, 'INFO')
+    assert.strictEqual(parsed.traceId, 'trace-bigint')
+    assert.strictEqual(parsed.attributes['verluma.request_id'], 'request')
+    assert.strictEqual(
+      parsed.attributes['verluma.otel_trace_id'],
+      '1234567890abcdef1234567890abcdef',
+    )
+    assert.strictEqual(parsed.attributes['verluma.otel_span_id'], '1234567890abcdef')
+    assert.strictEqual(parsed.attributes['verluma.sampled'], false)
     assert.strictEqual(parsed.attributes.kind, 'http')
     assert.strictEqual(parsed.attributes['enduser.id'], 'u-trusted')
     assert.strictEqual(parsed.attributes.amountFen, '9007199254740993')
@@ -352,7 +367,11 @@ describe('WideEventCollector & WideEventSink', () => {
       })
 
       const flowA = Effect.gen(function* () {
-        yield* annotateWideEvent({ statusCode: 200, userId: 'u-a', cedarPolicy: 'allow-dict-read' })
+        yield* annotateWideEvent({
+          statusCode: 200,
+          userId: 'u-a',
+          cedarPolicy: 'allow-dict-read',
+        })
         for (let i = 0; i < 11; i += 1) {
           yield* recordWideEventDbQuery()
         }
@@ -407,6 +426,52 @@ describe('WideEventCollector & WideEventSink', () => {
       assert.strictEqual(parsedProd.traceId, 'trace-b')
       assert.strictEqual(parsedProd.attributes.token, '[REDACTED]')
       assert.strictEqual(parsedProd.attributes['error.type'], 'ForbiddenError')
+    }),
+  )
+
+  it.effect('仅开发终端省略首次成功且无告警的空跑任务，文件和生产输出保留全部事件', () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'verluma-idle-')))
+      const ndjsonPath = join(dir, 'dev.ndjson')
+      const idle = createWideEventCollector({
+        kind: 'job',
+        traceId: 'idle',
+        startedAtMs: 0,
+        jobName: 'cleanup',
+        stepName: 'attempt-1',
+      })
+      idle.set({ statusCode: 200 })
+      idle.addField('jobIdle', true)
+      const event = idle.finalize(10)
+      const events: WideEventPayload[] = [
+        event,
+        { ...event, fields: {} },
+        { ...event, stepName: 'attempt-2' },
+        { ...event, warnings: ['slow transaction'] },
+        { ...event, errorTag: 'TaskInterrupted' },
+        { ...event, statusCode: 500 },
+        { ...event, kind: 'http' },
+      ]
+      for (const mode of ['development', 'production'] as const) {
+        const lines: string[] = []
+        yield* Effect.gen(function* () {
+          const sink = yield* WideEventSink
+          for (const item of events) {
+            yield* sink.emit(item)
+          }
+        }).pipe(
+          Effect.provide(
+            WideEventSink.layer({ mode, ndjsonPath, writeLine: (line) => lines.push(line) }),
+          ),
+        )
+        assert.lengthOf(lines, mode === 'development' ? events.length - 1 : events.length)
+        if (mode === 'development') {
+          assert.match(stripVTControlCharacters(lines[1]!), /^! JOB cleanup\/attempt-2/)
+        }
+      }
+      const contents = yield* Effect.promise(() => readFile(ndjsonPath, 'utf8'))
+      assert.lengthOf(contents.trim().split('\n'), events.length)
+      yield* Effect.promise(() => rm(dir, { recursive: true, force: true }))
     }),
   )
 
@@ -498,6 +563,8 @@ describe('WideEventCollector & WideEventSink', () => {
           path: '/healthz',
         }).finalize(5_012)
 
+        const ready = { ...event, path: '/readyz', route: '/readyz', statusCode: 200 }
+
         const prodSink = yield* WideEventSink.pipe(
           Effect.provide(
             WideEventSink.layer({
@@ -509,7 +576,7 @@ describe('WideEventCollector & WideEventSink', () => {
           ),
         )
         assert.isDefined(prodSink.emitSync)
-        prodSink.emitSync(event)
+        prodSink.emitSync(ready)
         assert.strictEqual(prodLines.length, 1)
         assert.isTrue(prodLines[0]?.includes('"traceId":"trace-sync-1"'))
 
@@ -526,6 +593,7 @@ describe('WideEventCollector & WideEventSink', () => {
           ),
         )
         assert.isDefined(devNoFileSink.emitSync)
+        devNoFileSink.emitSync(ready)
         devNoFileSink.emitSync(event)
         assert.strictEqual(devSyncLines.length, 1)
         assert.isTrue(devSyncLines[0]?.includes('GET /healthz'))
@@ -533,7 +601,8 @@ describe('WideEventCollector & WideEventSink', () => {
         yield* Effect.gen(function* () {
           const devFileSink = yield* WideEventSink
           assert.isDefined(devFileSink.emitSync)
-          devFileSink.emitSync(event)
+          devFileSink.emitSync(ready)
+          devFileSink.emitSync({ ...ready, statusCode: 503 })
           devFileSink.emitSync(
             createWideEventCollector({
               kind: 'http',
@@ -562,13 +631,14 @@ describe('WideEventCollector & WideEventSink', () => {
         yield* Effect.promise(() => rm(tempDir, { recursive: true, force: true }))
 
         assert.strictEqual(devFileLines.length, 2)
+        assert.include(devFileLines[0], '503')
         const records = fileContent
           .trim()
           .split('\n')
           .map((line) => JSON.parse(line) as { traceId: string })
         assert.deepStrictEqual(
           records.map((r) => r.traceId),
-          ['trace-sync-1', 'trace-sync-2'],
+          ['trace-sync-1', 'trace-sync-1', 'trace-sync-2'],
         )
       }),
   )

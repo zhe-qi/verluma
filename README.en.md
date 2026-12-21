@@ -12,6 +12,12 @@ Verluma is a full-stack TypeScript template with a React admin console and a Fas
 
 Use Node.js `>=26` and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for separate API and worker processes or database concurrency tests.
 
+<!-- module:printing -->
+
+With printing installed, run `pnpm build:printing` after installing dependencies to prepare the pinned Typst CLI and Chinese font. In Data Dictionaries, select a dictionary and choose **Preview PDF** to download or print all its entries. Printing works independently of imports and exports. See the [printing examples](apps/api/src/features/printing/examples/README.md) (Chinese).
+
+<!-- endmodule -->
+
 <!-- module:exports -->
 
 If your project includes imports and exports, install Go 1.27.5 and Rust 1.92.0. Run `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`, then run `pnpm build:transfers` after installing dependencies and whenever the file engines change. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
@@ -63,7 +69,11 @@ Choose `--state redis|postgres` and `--storage external|versitygw` independently
 
 For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and workspace clients under `apps/*` with a `dev` script in parallel. The admin proxy waits for this session’s API to be ready before forwarding requests. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
 
-- Switch apps with ← and →. Select a log entry with ↑ and ↓, press Enter to inspect it, and press Esc to follow new entries. Press `e` to filter errors or `q` to stop the services started by this session. The console keeps the last 500 entries. Use `pnpm logs` to query older events.
+- `pnpm setup` tries to install a platform binary. Retry with `pnpm dev install`. Installation checks SHA-256 and protocol compatibility. For offline installs, set `VERLUMA_DEV_CONSOLE_OFFLINE=1` and place the executable and its matching `.sha256` in `dist/dev-console/0.1.0/<platform>-<arch>/`. Before the first release, run `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release` in the source repository. Normal startup stays offline and falls back to plain logs.
+- Press `h` for HTTP or `e` for errors and warnings. Press `/` and enter text or filters such as `service:api method:post status:5xx duration:>500` or `path:/exports db:>10`. Use ↑ ↓ and Enter to inspect a record, Tab to switch between overview, request, response and trace, `c` to copy a query, End to follow and `?` for help.
+- Select a service with ← → and press `r` to restart, `x` to stop or `s` to start. `R` restarts all. Press `i` to send keys to a client and Esc to return. Native terminal shortcuts require Python 3.9+ on macOS or Linux. Other environments forward standard input. A failed service leaves the session available.
+- Press `d` to detach and run `pnpm dev attach` to reconnect. Use `pnpm dev up` or `pnpm dev up lite` to start in the background. Each workspace has one session. Pressing `q` or Ctrl+C or running `pnpm dev down` stops the entire session for all connected terminals.
+- Use `pnpm dev status --json` to check services and `pnpm dev restart admin` to restart the admin client. Query permitted session details with `pnpm dev inspect <requestId>` and `pnpm dev trace <traceId>`. Bodies stay in memory for up to ten minutes and may be evicted earlier. The console shows up to 500 entries. Use `pnpm logs --trace <id>` with a business or OTel trace ID for historical summaries.
 - To start a single app, use `pnpm dev:api`, `pnpm dev:admin`, or `pnpm dev <app-directory>`. Set `VERLUMA_DEV_PLAIN=1` for plain text output.
 
 <!-- template:start -->
@@ -80,7 +90,7 @@ pnpm install --frozen-lockfile
 pnpm context
 ```
 
-The last command lists the features in your new project. The generator includes all modules by default. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
+The last command lists the features in your new project. The generator includes all modules by default. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops,printing`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
 
 The generator rebuilds the registries, routes, Cedar schema, and initial migration for your selection. The directory name `my-app` does not determine the package names. To rename packages and database roles, run `pnpm rename` before initializing the database. See the [template customization guide](https://zheqi.mom/docs/create-project), then follow the quick start above.
 

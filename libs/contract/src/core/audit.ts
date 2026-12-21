@@ -5,6 +5,7 @@ import type { IsStringLiteral, IsUnion, KebabCase } from 'type-fest'
 import type { AdminContract } from '../domains.gen.ts'
 import { exportAuditEvents } from '../extensions/export-audit.gen.ts'
 import { externalAuditEvents } from '../extensions/external-audit.gen.ts'
+import { printingAuditEvents } from '../extensions/printing-audit.gen.ts'
 
 const MAX_AUDIT_KEY_LENGTH = 100
 
@@ -133,6 +134,7 @@ export const NON_ROUTE_AUDIT_EVENTS = [
   { resourceType: 'audit_log', action: 'audit:cleanup' },
   ...exportAuditEvents,
   ...externalAuditEvents,
+  ...printingAuditEvents,
   { resourceType: 'passkey', action: 'passkey:register' },
   { resourceType: 'passkey', action: 'passkey:update' },
   { resourceType: 'passkey', action: 'passkey:delete' },

@@ -4,6 +4,8 @@ export const projectedFiles = [
   'AGENTS.md',
   'apps/api/package.json',
   'apps/api/vite.config.ts',
+  'apps/admin/messages/en.json',
+  'apps/admin/messages/zh-CN.json',
   'apps/admin/src/config/exports.installed.ts',
   'libs/csv/package.json',
   'Dockerfile',
@@ -18,6 +20,7 @@ export const projectedFiles = [
   'scripts/deploy/storage/init.mjs',
   'scripts/deploy/bundle.mjs',
   'scripts/deploy/verify.mjs',
+  'scripts/docker/smoke-api.ts',
   'scripts/dev/test-impact.ts',
   'scripts/dev/verify.ts',
   'docs/versions.md',
@@ -40,11 +43,24 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
   ]
   const api = [
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
+    ...(selected.has('printing') ? [] : ['@verluma/typst']),
     ...(selected.has('exports')
       ? []
       : ['@verluma/excelize', '@verluma/csv', 'fflate', 'string-width', 'saxes']),
   ]
   switch (path) {
+    case 'apps/admin/messages/en.json':
+    case 'apps/admin/messages/zh-CN.json': {
+      const messages = JSON.parse(content.toString('utf8'))
+      if (!selected.has('printing')) {
+        for (const key of Object.keys(messages)) {
+          if (key.startsWith('printing_')) {
+            delete messages[key]
+          }
+        }
+      }
+      return Buffer.from(JSON.stringify(messages, null, 2) + '\n')
+    }
     case 'Dockerfile':
     case 'apps/admin/Dockerfile':
     case '.env.example':
@@ -57,6 +73,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'scripts/deploy/storage/init.mjs':
     case 'scripts/deploy/bundle.mjs':
     case 'scripts/deploy/verify.mjs':
+    case 'scripts/docker/smoke-api.ts':
     case 'scripts/dev/test-impact.ts':
     case 'scripts/dev/verify.ts':
       return Buffer.from(
@@ -100,6 +117,14 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       if (path === 'apps/api/package.json' && !selected.has('ai')) {
         delete pkg.imports?.['#ai-capabilities']
       }
+      if (path === 'apps/api/package.json' && !selected.has('printing')) {
+        delete pkg.scripts['printing:examples']
+        pkg.scripts.dev = pkg.scripts.dev.replace(
+          'node ../../libs/typst/scripts/prepare.ts && ',
+          '',
+        )
+        pkg.scripts.build = pkg.scripts.build.replace(' && node dist/printing-check.js', '')
+      }
       for (const dep of path === 'apps/api/package.json' ? api : admin) {
         delete pkg.dependencies?.[dep]
         delete pkg.devDependencies?.[dep]
@@ -110,6 +135,10 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       const pkg = JSON.parse(content.toString('utf8'))
       if (!selected.has('ai')) {
         delete pkg.scripts['ai:eval']
+      }
+      if (!selected.has('printing')) {
+        delete pkg.scripts['build:printing']
+        delete pkg.scripts['test:printing']
       }
       if (!selected.has('exports')) {
         delete pkg.scripts['build:transfers']

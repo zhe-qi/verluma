@@ -9,6 +9,7 @@ import { Deferred, Effect, Exit, Queue, Ref, Scope } from 'effect'
 
 import { publishDevApi } from '../../../scripts/dev/api-endpoint.ts'
 import type * as serverModule from '../src/composition/server.ts'
+import type * as eventsModule from '../src/infra/dev-events.ts'
 import type * as envModule from '../src/infra/env.ts'
 import { resolveWorkspacePath } from '../src/shared/workspace-path.ts'
 import type * as captchaStubModule from '../src/testing/stubs/captcha.stub.ts'
@@ -155,6 +156,16 @@ const serve = Effect.scoped(
     }
 
     const { runner } = environment
+    if (session && process.env.VERLUMA_DEV_SOCKET && process.env.NODE_ENV === 'development') {
+      const events = yield* Effect.promise(() =>
+        runner.import<typeof eventsModule>('/src/infra/dev-events.ts'),
+      )
+      yield* Effect.acquireRelease(Effect.sync(events.connectDevEvents), (close) =>
+        Effect.sync(() => {
+          close?.()
+        }),
+      )
+    }
     const requestRestart = () => {
       if (Effect.runSync(Ref.get(stoppingRef))) {
         return
@@ -273,7 +284,7 @@ const serve = Effect.scoped(
 
     if (liteBundle && liteInfra) {
       process.stdout.write(
-        `[dev:lite] 免 Docker 模式 | 业务库 PGlite | 内存共享状态（仅开发） | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ` | 已灌入演示种子（管理员 ${liteInfra.LITE_DEMO_ADMIN_USERNAME} / ${liteInfra.LITE_DEMO_ADMIN_PASSWORD}）` : ' | 已加载既有本地数据'}\n`,
+        `[dev:lite] 免 Docker 模式 | 业务库 PGlite | 内存共享状态（仅开发） | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ' | 已灌入演示种子，请使用管理台预填的演示账号' : ' | 已加载既有本地数据'}\n`,
       )
     }
 

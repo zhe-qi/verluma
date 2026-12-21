@@ -72,6 +72,8 @@ export interface EffectTaskDefinition<
   readonly scheduleTimeout?: Duration
   readonly slotCost?: number
   readonly concurrency?: Concurrency
+  /** 仅用于定时任务，明确确认本轮没有工作时省略开发终端摘要。 */
+  readonly isIdle?: (output: TOutput) => boolean
   readonly run: (input: TInput, ctx: EffectTaskContext) => Effect.Effect<TOutput, E, R>
 }
 
@@ -135,7 +137,12 @@ export function defineEffectTask<
           const wide = yield* CurrentWideEvent
           wide?.addField('outboxEventId', parsed.data['outboxEventId'])
         }
-        return yield* spec.run(parsed.data, ctx)
+        const output = yield* spec.run(parsed.data, ctx)
+        if (spec.onCrons?.length && spec.isIdle?.(output)) {
+          const wide = yield* CurrentWideEvent
+          wide?.addField('jobIdle', true)
+        }
+        return output
       }),
   }
 }
@@ -195,6 +202,7 @@ export async function executeEffectTaskStep<R, TInput extends JsonObject = JsonO
     startedAtMonotonicNanos: clock.monotonicTimeNanosUnsafe(),
     jobName: params.task.name,
   })
+  wideEvent.addFields({ runId: params.ctx.runId, attempt: params.ctx.attempt })
   wideEvent.set({
     stepName: `attempt-${params.ctx.attempt}`,
   })

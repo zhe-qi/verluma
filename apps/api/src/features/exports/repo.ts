@@ -817,17 +817,23 @@ export const noteExportInspectionRepo = Effect.fnUntraced(function* (
 
 export const cleanupExportSnapshotsRepo = Effect.fnUntraced(function* (now: Temporal.Instant) {
   const db = yield* DbService
-  yield* db.executeRows(
-    sql`delete from ${exportRecords} where job_id in (select id from ${exportJobs} where protocol_version=1 and status in ('failed','succeeded') and snapshot_expires_at<=${now.toString()}::timestamptz)`,
-  )
-  yield* db.executeRows(sql`with abandoned as (
+  const deleted = yield* db.executeRows<{ removed: boolean }>(sql`
+    with removed as (
+      delete from ${exportRecords} where job_id in (
+        select id from ${exportJobs} where protocol_version=1 and status in ('failed','succeeded')
+          and snapshot_expires_at<=${now.toString()}::timestamptz
+      ) returning 1
+    ) select exists(select 1 from removed) as removed
+  `)
+  const reclaimed = yield* db.executeRows(sql`with abandoned as (
     select a.id,a.object_key from ${exportAttempts} a join ${exportJobs} j on j.id=a.job_id
     where a.outcome is distinct from 'succeeded' and a.outcome is distinct from 'reclaimed'
     and (j.attempt_id is distinct from a.id or j.status='failed')
     and j.deadline_at < ${now.toString()}::timestamptz - interval '1 hour' limit 100 for update of a skip locked
   ), queued as (
     insert into ${storageDeleteQueue}(object_key,reason) select object_key,'job_retention' from abandoned on conflict(object_key) do nothing
-  ) update ${exportAttempts} set outcome='reclaimed' where id in(select id from abandoned)`)
+  ) update ${exportAttempts} set outcome='reclaimed' where id in(select id from abandoned) returning 1`)
+  return deleted[0]!.removed || reclaimed.length > 0
 })
 
 export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds: string[]) {

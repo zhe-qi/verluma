@@ -23,7 +23,7 @@ import { RedisService } from '#infra/redis.layer'
 import { appError, type AppError } from '#shared/errors'
 import type { AppRouterServices } from '#shared/module-manifest'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
-import { CurrentWideEvent, type WideEventCollector } from '@verluma/runtime'
+import { CurrentWideEvent, wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
 import {
   externalQueries,
@@ -274,7 +274,7 @@ export const externalPlugin: FastifyPluginAsync<{
       ...(options.shutdownSignal ? [options.shutdownSignal] : []),
     ])
     const trace = String(reply.getHeader('x-trace-id') ?? request.id)
-    const context = Context.add(base, CurrentWideEvent, options.getWideEvent?.(request))
+    const context = wideEventContext(base, options.getWideEvent?.(request))
     const exit = await Effect.runPromiseExitWith(context)(
       handle(config, token, request.body, headers, trace),
       { signal },

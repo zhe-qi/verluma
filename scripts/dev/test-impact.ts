@@ -60,6 +60,13 @@ export function impactedTests(paths: string[]) {
     for (const test of consumers.get(path) ?? []) {
       extra.add(test)
     }
+    // module:printing
+    if (/^(?:libs\/typst\/|apps\/api\/src\/features\/printing\/)/.test(path)) {
+      extra.add('libs/typst/src/index.test.ts')
+      extra.add('apps/api/src/http/plugins/printing.plugin.test.ts')
+      extra.add(features + 'printing/examples/data.test.ts')
+    }
+    // endmodule
     // module:exports
     // Go、Rust 及协议文件不在 Vitest 模块依赖图，显式关联两种格式的闭环。
     if (

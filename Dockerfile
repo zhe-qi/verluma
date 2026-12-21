@@ -27,6 +27,17 @@ FROM node:26-slim AS excelize-check
 COPY --chown=node:node libs/excelize/ /check-excelize/
 
 # endmodule
+# module:printing
+FROM node:26-slim AS typst-builder
+WORKDIR /app
+COPY libs/typst/ ./libs/typst/
+ARG TYPST_OFFLINE=0
+RUN if [ "$TYPST_OFFLINE" != 1 ] && [ ! -d "libs/typst/offline/linux-$(node -p process.arch)" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils; \
+    fi && node libs/typst/scripts/prepare.ts \
+    && mv "libs/typst/bin/linux-$(node -p process.arch)" /printing
+# endmodule
+
 FROM node:26-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -39,6 +50,9 @@ COPY libs/contract/package.json libs/contract/
 # module:exports
 COPY libs/excelize/package.json libs/excelize/
 COPY libs/csv/package.json libs/csv/
+# endmodule
+# module:printing
+COPY libs/typst/package.json libs/typst/
 # endmodule
 COPY libs/authz/package.json libs/authz/
 COPY libs/db/package.json libs/db/
@@ -57,6 +71,10 @@ RUN --mount=type=bind,from=rust-tools,source=/usr/local/rustup,target=/usr/local
     --mount=type=bind,from=rust-tools,source=/usr/local/cargo/registry,target=/opt/rust/registry,rw \
     CARGO_HOME=/opt/rust CARGO_NET_OFFLINE=true RUSTUP_HOME=/usr/local/rustup \
     PATH="/opt/rust/bin:$PATH" pnpm --filter @verluma/csv build
+# endmodule
+# module:printing
+COPY --from=typst-builder /printing /printing
+ENV TYPST_BIN_PATH=/printing/typst TYPST_FONT_DIR=/printing/fonts
 # endmodule
 RUN pnpm --filter @verluma/api build \
   && pnpm --filter @verluma/api deploy --prod --legacy /prod/api
@@ -81,12 +99,21 @@ COPY --from=excelize-builder --chmod=0555 /out/verluma-excelize /app/bin/verluma
 COPY --from=builder --chmod=a=rX /app/libs/excelize/LICENSES.md ./libs/excelize/LICENSES.md
 COPY --from=builder --chmod=a=rX /app/libs/csv/LICENSES.md ./libs/csv/LICENSES.md
 # endmodule
+# module:printing
+ENV TYPST_BIN_PATH=/app/bin/typst TYPST_FONT_DIR=/app/share/printing/fonts
+COPY --from=typst-builder --chmod=0555 /printing/typst /app/bin/typst
+COPY --from=typst-builder --chmod=a=rX /printing/fonts/ /app/share/printing/fonts/
+COPY --from=builder --chmod=a=rX /app/libs/typst/LICENSES.md ./libs/typst/LICENSES.md
+# endmodule
 COPY --from=builder --chmod=a=rX /app/docs/third-party-notices.md ./docs/third-party-notices.md
 COPY --from=builder --chown=node:node /prod/api/package.json ./apps/api/package.json
 COPY --from=builder --chown=node:node \
 # module:exports
     --exclude=**/@verluma/csv --exclude=**/@verluma/excelize \
     --exclude=.pnpm/@verluma+csv@* --exclude=.pnpm/@verluma+excelize@* \
+# endmodule
+# module:printing
+    --exclude=**/@verluma/typst --exclude=.pnpm/@verluma+typst@* \
 # endmodule
     /prod/api/node_modules ./apps/api/node_modules
 COPY --from=builder --chown=node:node /app/apps/api/dist ./apps/api/dist
@@ -101,6 +128,11 @@ RUN --mount=type=bind,from=excelize-check,source=/check-excelize,target=/check-e
     && test ! -e apps/api/node_modules/@verluma/csv && test ! -e apps/api/node_modules/@verluma/excelize \
     && test -s "$VERLUMA_CSV_ASSET_DIR/csv-worker.mjs" && test -s "$VERLUMA_CSV_ASSET_DIR/csv.wasm" \
     && cd /tmp && node /check-excelize/scripts/check.mjs
+# endmodule
+
+# module:printing
+RUN --network=none test -r libs/typst/LICENSES.md && test ! -e apps/api/node_modules/@verluma/typst \
+    && cd /tmp && node /app/apps/api/dist/printing-check.js
 # endmodule
 
 FROM runtime AS worker

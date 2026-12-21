@@ -8,6 +8,9 @@ export default defineConfig({
       server: 'src/server.ts',
       worker: 'src/worker.ts',
       migrate: 'src/migrate.ts',
+      // module:printing
+      'printing-check': 'src/features/printing/templates/check.ts',
+      // endmodule
       seed: '../../libs/db/src/seed.ts',
     },
     outDir: 'dist',
@@ -38,6 +41,9 @@ export default defineConfig({
     },
     // 拷贝运行时非 JS 静态资产（Cedar WASM 二进制与静态 .cedar 策略文件），确保 dist/ 自包含可运行
     copy: [
+      // module:printing
+      { from: 'src/features/printing/templates/*.typ', to: 'dist/printing' },
+      // endmodule
       // module:exports
       { from: '../../libs/csv/dist/csv-worker.mjs', to: 'dist/csv' },
       { from: '../../libs/csv/dist/csv.wasm', to: 'dist/csv' },

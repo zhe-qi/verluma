@@ -177,6 +177,21 @@ const main = Effect.gen(function* () {
       network,
       '-e',
       'APP_ROLE=api',
+      // module:ai
+      // 生产模式拒绝默认 Stub。仅满足启动期模型校验，冒烟测试不连接外部模型。
+      '-e',
+      'AI_PROVIDER=openai-compatible',
+      '-e',
+      'AI_BASE_URL=http://127.0.0.1:9999/v1',
+      '-e',
+      'AI_MODEL=smoke',
+      '-e',
+      'AI_MODEL_CONTEXT_TOKENS=8192',
+      '-e',
+      'AI_MODEL_MAX_OUTPUT_TOKENS=512',
+      '-e',
+      `AI_API_KEY=${randomUUID()}`,
+      // endmodule
       '-e',
       'APP_PUBLIC_URL=http://localhost:3000',
       '-e',
@@ -221,6 +236,27 @@ const main = Effect.gen(function* () {
     }),
   )
   process.stdout.write('✓ 最终 API 镜像已启动，/readyz=200\n')
+  // module:printing
+  // 独立编译自检覆盖资源，这里确认生产服务已挂载路由且要求登录。
+  const status = yield* docker([
+    'exec',
+    api,
+    'node',
+    '--input-type=module',
+    '-e',
+    `const response = await fetch('http://127.0.0.1:3000/api/admin/printing/dict-items/pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+      body: '{}',
+      signal: AbortSignal.timeout(3000),
+    })
+    console.log(response.status)`,
+  ])
+  if (status !== '401') {
+    return yield* Effect.fail(new Error(`未登录访问打印路由应返回 401，实际为 ${status}`))
+  }
+  process.stdout.write('✓ 打印路由已挂载，拒绝未登录请求\n')
+  // endmodule
 
   // Docker CLI 可能等容器停完才返回，信号发送与摘流探测须并行。
   const termination = yield* Effect.forkScoped(docker(['kill', '--signal=TERM', api], 30_000))

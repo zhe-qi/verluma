@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '@/lib/api-base'
-import { RpcNetworkError } from '@/lib/error-handler'
+import { fetchRpc } from '@/lib/api-fetch'
 import { cachedProof, promptStepUp } from '@/lib/step-up'
 import { useAuthStore } from '@/stores/auth-store'
 import { createORPCClient, ORPCError } from '@orpc/client'
@@ -8,18 +8,6 @@ import { type ContractRouterClient } from '@orpc/contract'
 import { createTanstackQueryUtils } from '@orpc/tanstack-query'
 
 import { type adminContract, type publicContract } from '@verluma/contract'
-
-async function fetchRpc(url: string, init: RequestInit): Promise<Response> {
-  try {
-    return await fetch(url, { ...init, credentials: 'include' })
-  } catch (cause) {
-    // 仅在 fetch 边界识别连接失败，保留主动取消的原始错误。
-    if (cause instanceof TypeError && !init.signal?.aborted) {
-      throw new RpcNetworkError('RPC fetch failed', { cause })
-    }
-    throw cause
-  }
-}
 
 const rpcLink = new RPCLink<{ proof?: string }>({
   headers: ({ context }) => (context.proof ? { 'x-verluma-step-up': context.proof } : {}),
