@@ -4,3 +4,9 @@ dd2fc03ff5469bedceab199f65cf759036a778ed:apps/admin/project.inlang/cache/paragli
 a3ba3bdc3ac059a67b330343b6fe04f7339be424:apps/api/src/infra/session-store.test.ts:generic-api-key:298
 # 3ff5f4b 的英文 README 将 Valkey 和 S3-compatible storage 并列，服务名称被误判为密钥。
 3ff5f4b59129c904fc8a69735ebcbaed89718b94:README.en.md:generic-api-key:38
+# 124e67c 的存储权限测试用 private/forbidden 作为预期拒绝写入的对象路径。
+124e67c3a58931f69fab38c73604dfc9507e8635:apps/api/dev/storage-check.mjs:generic-api-key:208
+# fcfa9b0 的导入和 CSV 测试用合成标记验证错误与通知不会泄露输入内容。
+fcfa9b0a555f7f7851cf84ca9e011576b95e8828:apps/api/src/features/imports/service.test.ts:generic-api-key:669
+fcfa9b0a555f7f7851cf84ca9e011576b95e8828:apps/api/src/features/imports/service.test.ts:generic-api-key:710
+fcfa9b0a555f7f7851cf84ca9e011576b95e8828:libs/csv/src/streams.test.ts:generic-api-key:303
