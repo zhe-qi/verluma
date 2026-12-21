@@ -13,9 +13,14 @@ WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY libs/contract/package.json libs/contract/
+# module:exports
+COPY libs/excelize/package.json libs/excelize/
+COPY libs/csv/package.json libs/csv/
+# endmodule
 COPY libs/authz/package.json libs/authz/
 COPY libs/db/package.json libs/db/
 COPY libs/db-comments/package.json libs/db-comments/
+COPY libs/registry-plugin/package.json libs/registry-plugin/
 COPY libs/runtime/package.json libs/runtime/
 COPY apps/api/package.json apps/api/
 COPY apps/admin/package.json apps/admin/
@@ -33,7 +38,11 @@ RUN pnpm --filter @verluma/admin build
 
 FROM nginx:1.27-alpine AS runner
 COPY LICENSE /usr/share/nginx/html/LICENSE.txt
-COPY docs/third-party-notices.md /usr/share/nginx/html/third-party-notices.txt
+# module:exports
+COPY --chmod=a=rX libs/excelize/LICENSES.md /usr/share/nginx/html/libs/excelize/LICENSES.md
+COPY --chmod=a=rX libs/csv/LICENSES.md /usr/share/nginx/html/libs/csv/LICENSES.md
+# endmodule
+COPY --chmod=a=rX docs/third-party-notices.md /usr/share/nginx/html/third-party-notices.txt
 COPY scripts/docker/nginx/admin.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/apps/admin/dist /usr/share/nginx/html
 

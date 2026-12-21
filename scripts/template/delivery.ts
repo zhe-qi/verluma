@@ -50,7 +50,30 @@ export const adminLocaleFiles = new Set([
   'apps/admin/vitest.setup.ts',
 ])
 
+// 两包的已跟踪和未跟踪文件使用同一白名单。实验、编译产物与本地样本不交付。
+export function isTransferSource(file: string) {
+  if (/(?:^|\/)(?:target|dist|node_modules|experiment|bin|\.[^/]*)\//.test(file)) {
+    return false
+  }
+  return (
+    /^libs\/(?:csv|excelize)\/(?:package\.json|scripts\/build\.mjs|src\/(?:[\w-]+\/)*[\w-][\w.-]*\.ts)$/.test(
+      file,
+    ) ||
+    /^libs\/excelize\/(?:scripts\/check\.mjs|(?:LICENSES|README)\.md|go\/(?:go\.(?:mod|sum)|(?:[\w-]+\/)*[\w-]+\.go))$/.test(
+      file,
+    ) ||
+    file === 'libs/csv/LICENSES.md' ||
+    /^libs\/csv\/rust\/(?:Cargo\.(?:toml|lock)|src\/(?:[\w-]+\/)*[\w-]+\.rs)$/.test(file)
+  )
+}
+
 export function isProjectFile(file: string) {
+  if (/^libs\/(csv|excelize)\//.test(file)) {
+    return isTransferSource(file)
+  }
+  if (file === 'docs/excelize.md' || file === 'docs/csv.md') {
+    return false
+  }
   if (rootFiles.has(file) || adminLocaleFiles.has(file) || isDeploymentFile(file)) {
     return true
   }

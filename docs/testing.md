@@ -175,6 +175,29 @@ node scripts/dev/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/sr
 
 ## 本地导出 Smoke（已安装导出模块）
 
+先运行 `pnpm build:transfers` 和 `pnpm test:transfers`。API 与 Worker 同步配置 `VERLUMA_TRANSFER_BUDGET`，示例见 `.env.example`。安全预算分别限制输入、输出、解压、临时文件、列、单元格、单条记录及字段字节。可选 `quotas` 按 `imports`、`users`、`dicts`、`params`、`audit_logs`、`login_logs` 设置业务行数。文件任务的槽位成本为 `slotCost`，每个工作流的并发上限为 `maxRuns`。不同工作流的同名分组不共享一个总额度。
+
+真实联调用一次性 PostgreSQL 18、Hatchet Lite 和独立 S3 测试服务。仅连接独立库，在执行迁移后设置 `VERLUMA_TEST_TRANSFER_DATABASE_URL`、`VERLUMA_TEST_TRANSFER_HATCHET_TOKEN` 和 `VERLUMA_TEST_TRANSFER_S3`。对象存储的临时凭据见 [storage-stream.test.ts](../apps/api/src/infra/storage-stream.test.ts)。本机 Hatchet 的 gRPC 连接需绕开代理。脚本使用独立命名空间和存储桶，保留已提交的样本供复核。
+
+```bash
+pnpm test apps/api/src/infra/storage-stream.test.ts apps/api/src/features/exports/transfer.integration.test.ts --maxWorkers=1
+```
+
+默认检查 513 行，并在同一 Node 进程创建两个独立 SDK Worker 和连接池。另可设置 `VERLUMA_TEST_TRANSFER_ROWS=100000` 或 `1000000`。百万行字典样本的 CSV 大于 64 MiB，单独的成功样本使用 128 MiB 输出、768 MiB 展开和 1 GiB 临时文件预算。分别检查预算拒绝、摘要回读、重复调度、模拟已结束调度后的接管和上传后取消。跨主机断网、容器组扩缩容及生产连接池余量仍要在交付环境单独验证。
+
+混合调度测试用同一个导出测试文件，设置 `VERLUMA_TEST_TRANSFER_MIXED=1`，保留默认 513 行和文件权重 4。两个 SDK Worker 在同一个进程，各有 4 槽。并发创建 50 个 CSV、50 个 XLSX 和 20 个执行数据库探测的普通任务，分别记录等待及完成分位数。每 20 ms 获取一次进程 RSS 和两个 PostgreSQL 池的即时占用与等待数量。
+
+独立进程故障测试还需设置专用库 `VERLUMA_TEST_FAULT_DATABASE_URL`。断连场景要求 `HATCHET_CLIENT_HOST_PORT` 指向本机 Hatchet gRPC 端口，只中断测试进程的本地连接。该用例会强杀或暂停自己启动的进程，使用独立命名空间，检查接管、旧执行恢复、超时、取消、排空、重复发布及对象回收。
+
+导入多进程用例为 `apps/api/src/features/imports/worker-fault.integration.test.ts`。使用相同的隔离服务、专用故障测试库与独立命名空间，核对逐行提交之间强杀接管、中途撤权和检查点。测试只修改本轮创建的合成身份。
+
+用户导入实测另设专用库 `VERLUMA_TEST_IMPORT_DATABASE_URL`。默认 100 行和显式指定的 1,000 行用例会真实创建合成账号及密码凭据，检查报告内容、大小与摘要。10 万和百万行用例只预检并取消。不要指向开发或生产数据库。避免将大样本和 AI 提案事务测试放在同一库。
+
+```bash
+pnpm test apps/api/src/features/exports/worker-fault.integration.test.ts apps/api/src/features/imports/worker-fault.integration.test.ts --maxWorkers=1
+VERLUMA_TEST_IMPORT_ROWS=100 pnpm test apps/api/src/features/imports/transfer.integration.test.ts --maxWorkers=1
+```
+
 要验证从发起任务到下载文件的完整流程，先运行 `pnpm run setup --workflows` 并启动 API 和 Worker。在另一个终端中设置 `SMOKE_ADMIN_PASSWORD`，必要时用 `SMOKE_ADMIN_USERNAME` 更换默认的 `admin` 测试账号，然后运行以下命令。
 
 ```bash

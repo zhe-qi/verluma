@@ -3,6 +3,8 @@ import { m } from '@/paraglide/messages.js'
 
 import {
   type ExportFileFormat,
+  type ExportJob,
+  type ImportJob,
   type ExportJobStatus,
   type ExportJobType,
   type ImportJobStatus,
@@ -69,4 +71,51 @@ export const IMPORT_STATUS_TONES: Record<ImportJobStatus, StatusTone> = {
   succeeded: 'success',
   partial_failed: 'warning',
   failed: 'danger',
+}
+
+const IMPORT_STAGE_LABELS: Record<ImportJob['stage'], () => string> = {
+  preflight: m.transfer_preflight,
+  confirmation: m.transfer_confirmation,
+  commit: m.transfer_commit,
+  report: m.transfer_report,
+  done: m.transfer_done,
+  cancelled: m.transfer_cancelled,
+}
+
+const EXPORT_STAGE_LABELS: Record<ExportJob['stage'], () => string> = {
+  prepare: m.transfer_prepare,
+  approval: m.transfer_approval,
+  publish: m.transfer_publish,
+  done: m.transfer_done,
+  cancelled: m.transfer_cancelled,
+}
+
+export function importStatus(job: ImportJob) {
+  return job.stage === 'done'
+    ? IMPORT_STATUS_LABELS[job.status]()
+    : IMPORT_STAGE_LABELS[job.stage]()
+}
+
+export function exportStatus(job: ExportJob) {
+  return job.stage === 'done'
+    ? EXPORT_STATUS_LABELS[job.status]()
+    : EXPORT_STAGE_LABELS[job.stage]()
+}
+
+/** 待人工操作期间仍需接收其他会话提交、撤销与到期回收的状态。 */
+export function taskPollInterval(
+  jobs: readonly (ExportJob | ImportJob)[] | undefined,
+  activeMs = 5000,
+) {
+  let waiting = false
+  for (const job of jobs ?? []) {
+    if (job.status !== 'pending' && job.status !== 'running') {
+      continue
+    }
+    if (job.stage !== 'approval' && job.stage !== 'confirmation') {
+      return activeMs
+    }
+    waiting = true
+  }
+  return waiting ? 30_000 : false
 }

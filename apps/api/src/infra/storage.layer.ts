@@ -20,6 +20,7 @@ import { type ResourceDownloadDisposition } from '@verluma/contract/enums'
 
 import { assertOutsideTransaction } from './db.layer.ts'
 import { type AppEnv } from './env.ts'
+import { storageStreams, type StorageStreams } from './storage-stream.ts'
 
 type StorageKeyPrefix =
   | 'uploads'
@@ -96,7 +97,7 @@ interface GetObjectOptions {
   readonly expectedVersionId?: string
 }
 
-export interface StorageServiceShape {
+export interface StorageServiceShape extends StorageStreams {
   /** 生成短有效期 S3 直传预签名 URL，使用随机对象键并签名 `Content-Length`。`Content-Type` 由上传方提供。 */
   readonly presignUpload: (
     req: PresignUploadRequest,
@@ -352,6 +353,7 @@ export class StorageService extends Context.Service<StorageService, StorageServi
       ).pipe(
         Effect.map((client) =>
           StorageService.of({
+            ...storageStreams(client, env.S3_BUCKET),
             presignUpload: (req) =>
               Effect.gen(function* () {
                 const maxSizeBytes = req.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES

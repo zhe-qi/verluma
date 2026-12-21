@@ -40,6 +40,10 @@ const { values } = parseArgs({
   },
 })
 const selected = deployment(values)
+const browserCheck = join(import.meta.dirname, '../../apps/api/dev/deployment-check.mjs')
+if (values.browser && !existsSync(browserCheck)) {
+  throw new Error('浏览器验收需要审批、部门、导入导出及运维模块')
+}
 const timings = {}
 const clock = performance.now()
 const local = selected.storage === 'versitygw'
@@ -224,6 +228,26 @@ function probe(project, initial) {
   assert.equal(Boolean(service('valkey')), selected.state === 'redis')
   assert.equal(Boolean(service('versitygw')), local)
   assert.equal(Boolean(service('worker')), selected.split)
+  // module:exports
+  // 由 runtime.env 原文注入，两个角色都必须拿到相同的预算和镜像资源。
+  const checkAssets = `
+    import assert from 'node:assert/strict'
+    import { accessSync, constants } from 'node:fs'
+    import { join } from 'node:path'
+    const env=process.env
+    assert.equal(env.HATCHET_WORKER_SLOTS,'12')
+    assert.equal(JSON.parse(env.VERLUMA_TRANSFER_BUDGET).slotCost,4)
+    assert.notEqual(process.getuid(),0)
+    accessSync(env.EXCELIZE_BIN_PATH,constants.X_OK)
+    accessSync('/tmp',constants.W_OK)
+    for (const file of ['csv-worker.mjs','csv.wasm']) {
+      accessSync(join(env.VERLUMA_CSV_ASSET_DIR,file),constants.R_OK)
+    }
+  `
+  for (const container of selected.split ? [api, service('worker')] : [api]) {
+    docker(['exec', '-w', '/tmp', container, 'node', '--input-type=module', '-e', checkAssets])
+  }
+  // endmodule
   if (!local) {
     startExternal(project, initial)
   }
@@ -449,6 +473,10 @@ try {
     assert.equal('VALKEY_IMAGE' in manifest, selected.state === 'redis')
     assert.ok(statSync(join(bundle, 'bin/node')).isFile())
     assert.ok(statSync(join(bundle, 'bin/node.LICENSE')).isFile())
+    // module:exports
+    assert.ok(statSync(join(bundle, 'libs/excelize/LICENSES.md')).isFile())
+    assert.ok(statSync(join(bundle, 'libs/csv/LICENSES.md')).isFile())
+    // endmodule
     for (const name of ['nginx', 'postgres', 'hatchet', 'valkey', 'versitygw']) {
       const included =
         name === 'valkey' ? selected.state === 'redis' : name === 'versitygw' ? local : true
@@ -489,6 +517,30 @@ try {
       randomBytes(16).toString('hex') +
       '\n',
   )
+  // module:exports
+  // 仅供隔离测试。生产部署必须按实际容器和槽位组合测量。
+  const budget = {
+    maxInputBytes: 67108864,
+    maxOutputBytes: 67108864,
+    maxUnzipBytes: 268435456,
+    maxTempBytes: 536870912,
+    maxCells: 8000000,
+    maxColumns: 64,
+    maxSheets: 64,
+    maxRecordBytes: 1048576,
+    maxFieldBytes: 262144,
+    timeoutMs: 300000,
+    memoryBytes: 268435456,
+    cpu: 2,
+    maxProcesses: 4,
+    slotCost: 4,
+    maxRuns: 4,
+  }
+  appendFileSync(
+    join(site, 'runtime.env'),
+    'HATCHET_WORKER_SLOTS=12\nVERLUMA_TRANSFER_BUDGET=' + JSON.stringify(budget) + '\n',
+  )
+  // endmodule
   run('plan', site)
   if (!values.plan) {
     const { PROJECT } = read(site)
@@ -536,11 +588,7 @@ try {
       const started = performance.now()
       execFileSync(
         process.execPath,
-        [
-          join(import.meta.dirname, '../../apps/api/dev/deployment-check.mjs'),
-          join(values.recovery ? copy : site, 'deploy.env'),
-          '--isolated',
-        ],
+        [browserCheck, join(values.recovery ? copy : site, 'deploy.env'), '--isolated'],
         { stdio: 'inherit' },
       )
       timings.browser = Math.round(performance.now() - started)

@@ -5,6 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import {
+  cancelExportJob,
   createExportJob,
   createUsersListExportJob,
   getExportJobById,
@@ -35,6 +36,11 @@ export const adminRouter = admExports.router({
   createUsers: admExports.createUsers.handler(
     handlerGen(function* ({ input }) {
       return yield* createUsersListExportJob(input)
+    }),
+  ),
+  cancel: admExports.cancel.handler(
+    handlerGen(function* ({ input }) {
+      return yield* cancelExportJob(input.id)
     }),
   ),
   presignDownload: admExports.presignDownload.handler(

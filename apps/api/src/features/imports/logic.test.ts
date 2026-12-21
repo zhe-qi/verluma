@@ -2,22 +2,21 @@ import { describe, expect, it } from 'vitest'
 
 import {
   IMPORT_JOB_WRITE_PERMISSION,
-  buildImportErrorReportDataset,
+  projectFailureRow,
   evaluateImportErrorReportDownload,
   importJobSourcesFor,
   resolveImportFinalStatus,
   toImportJob,
   validateUserImportRow,
-  USER_IMPORT_HEADERS,
 } from './logic.ts'
 
 describe('imports 纯函数核心', () => {
   it('跃迁表仅允许 pending 进入 running，failed 等终态不可再回卷重跑', () => {
     expect(importJobSourcesFor('running')).toEqual(['pending'])
     expect(importJobSourcesFor('succeeded')).toEqual(['running'])
-    expect(importJobSourcesFor('partial_failed')).toEqual(['running'])
-    expect(importJobSourcesFor('failed')).toEqual(['running'])
-    expect(importJobSourcesFor('pending')).toEqual([])
+    expect(importJobSourcesFor('partial_failed')).toEqual(['pending', 'running'])
+    expect(importJobSourcesFor('failed')).toEqual(['pending', 'running'])
+    expect(importJobSourcesFor('pending')).toEqual(['running'])
   })
 
   it('users 导入写权限映射为 user:write', () => {
@@ -67,7 +66,7 @@ describe('imports 纯函数核心', () => {
     expect(result.data.roleCodes).toEqual(['member', 'admin'])
   })
 
-  it('非法邮箱返回失败且携带行号与原始行', () => {
+  it('非法邮箱仅返回行号与错误字段，失败结果不带原始行和密码', () => {
     const row = ['wangwu', '王五', 'not-an-email', 'InitPass!2026', 'RD', 'member', 'active']
     const result = validateUserImportRow(row, 5)
     expect(result.ok).toBe(false)
@@ -75,7 +74,8 @@ describe('imports 纯函数核心', () => {
       throw new Error('非法邮箱不应通过校验')
     }
     expect(result.rowNumber).toBe(5)
-    expect(result.rawRow).toBe(row)
+    expect(result).not.toHaveProperty('rawRow')
+    expect(JSON.stringify(result)).not.toContain(row[3])
     expect(result.field).toBe('email')
     expect(result.reason.length).toBeGreaterThan(0)
   })
@@ -93,19 +93,36 @@ describe('imports 纯函数核心', () => {
     expect(validateUserImportRow(row, 6).ok).toBe(false)
   })
 
-  it('错误报告清空初始密码列并追加行号与错误原因', () => {
-    const dataset = buildImportErrorReportDataset([
-      {
-        ok: false,
-        rowNumber: 9,
-        rawRow: ['u', '姓名', 'u@example.com', 'Secret!2026', 'RD', 'member', 'active'],
-        reason: '部门不存在',
-      },
+  it('失败报告清空密码，错位或超出 XLSX 单格预算时不投影整行', () => {
+    const row = ['u', '姓名', 'u@example.com', 'Secret!2026', 'RD', 'member', 'active']
+    expect(projectFailureRow(row)).toEqual([
+      'u',
+      '姓名',
+      'u@example.com',
+      '',
+      'RD',
+      'member',
+      'active',
     ])
-    expect(dataset.headers).toEqual([...USER_IMPORT_HEADERS, '行号', '错误原因'])
-    expect(dataset.rows[0]?.[3]).toBe('')
-    expect(dataset.rows[0]?.[dataset.rows[0].length - 2]).toBe('9')
-    expect(dataset.rows[0]?.at(-1)).toBe('部门不存在')
+    expect(projectFailureRow(row.slice(1))).toBeNull()
+    expect(projectFailureRow([...row, 'x'])).toBeNull()
+    expect(projectFailureRow(['😀'.repeat(16384), ...row.slice(1)])).toBeNull()
+    expect(projectFailureRow(['\n'.repeat(254), ...row.slice(1)])).toBeNull()
+    for (const invalid of ['\ufffe', '\uffff', '\ud800', '\udc00', '\0', '\u000b', '\u001f']) {
+      expect(projectFailureRow([invalid, ...row.slice(1)])).toBeNull()
+    }
+    const valid = '\t\r\n\ufffd😀'
+    expect(projectFailureRow([valid, ...row.slice(1)])?.[0]).toBe(valid)
+  })
+
+  it('报告跳过 Excelize 会丢弃的代理项转义字面量，保留相邻范围和真实表情', () => {
+    const row = ['u', '姓名', 'u@example.com', 'Secret!2026', 'RD', 'member', 'active']
+    for (const text of ['hello_xD800_world', '_xD83D__xDC00_', '_xdfff_', '_xDBfF_']) {
+      expect(projectFailureRow([text, ...row.slice(1)])).toBeNull()
+    }
+    for (const text of ['列_xD7FF_', '编号_xE000_', '_XD800_', '😀']) {
+      expect(projectFailureRow([text, ...row.slice(1)])?.[0]).toBe(text)
+    }
   })
 
   it('终态判定：空批与全成功为 succeeded，全失败为 failed，否则 partial_failed', () => {
@@ -124,7 +141,14 @@ describe('imports 纯函数核心', () => {
       jobType: 'users',
       status: 'succeeded',
       originalFilename: 'users.xlsx',
-      sourceObjectKey: 'imports/2026/01/01/obj',
+      stage: 'done',
+      reportStatus: 'none',
+      deadlineAt: null,
+      validationId: null,
+      validatedRows: 3,
+      attempts: 1,
+      errorCode: null,
+      checkpoint: 3,
       totalRows: 3,
       successRows: 3,
       failedRows: 0,

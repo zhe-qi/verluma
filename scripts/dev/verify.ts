@@ -73,6 +73,22 @@ export function plan(changes: Change[], index: DomainIndex) {
   if (paths.every(isDocumentation)) {
     return { steps, domains: [] as string[], fallbackPaths, extraTests, unavailableTests, notes }
   }
+  // module:exports
+  // 再跑协议与 API 时必须命中本次变更的引擎。
+  if (has(/^libs\/excelize\/(?:go\/|scripts\/build\.mjs$)/)) {
+    steps.push(['--filter', '@verluma/excelize', 'test'])
+  }
+  if (
+    has(
+      /^libs\/csv\/(?:rust\/|scripts\/build\.mjs$|src\/(?:worker|wasm|frame|types|protocol)\.ts$)/,
+    )
+  ) {
+    steps.push(
+      ['exec', 'cargo', 'test', '--locked', '--manifest-path', 'libs/csv/rust/Cargo.toml'],
+      ['--filter', '@verluma/csv', 'build'],
+    )
+  }
+  // endmodule
   const db = has(/^libs\/db\//)
   const contracts = has(/^libs\/contract\/|^libs\/authz\//)
   const admin = has(/^apps\/admin\//)

@@ -8,6 +8,7 @@ import {
 } from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useListTable } from '@/hooks/use-list-table'
 import { useListPagination } from '@/hooks/use-pagination'
 import { applyServerError } from '@/lib/error-handler'
@@ -17,7 +18,7 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
-import { Download, RefreshCw } from 'lucide-react'
+import { Download, Eye, RefreshCw } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
 import {
@@ -28,10 +29,18 @@ import {
   type ImportJobType,
 } from '@verluma/contract'
 
-import { IMPORT_JOB_TYPE_LABELS, IMPORT_STATUS_LABELS, IMPORT_STATUS_TONES } from './constants'
+import {
+  IMPORT_JOB_TYPE_LABELS,
+  IMPORT_STATUS_LABELS,
+  IMPORT_STATUS_TONES,
+  importStatus,
+  taskPollInterval,
+} from './constants'
+import { ImportReview } from './import-review'
 
 export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
   const listPagination = useListPagination()
+  const [detailId, setDetailId] = useState<string | null>(null)
   const [filterJobType, setFilterJobType] = useState<ImportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ImportJobStatus | undefined>(undefined)
   const listQuery = useQuery({
@@ -44,6 +53,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       },
     }),
     placeholderData: keepPreviousData,
+    refetchInterval: ({ state: { data } }) => taskPollInterval(data?.items),
   })
 
   const errorReportMutation = useMutation({
@@ -77,7 +87,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       meta: { className: 'w-28 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={IMPORT_STATUS_TONES[row.original.status]}>
-          {IMPORT_STATUS_LABELS[row.original.status]()}
+          {importStatus(row.original)}
         </StatusBadge>
       ),
     },
@@ -99,9 +109,7 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       cell: ({ row }) => (
         <span className="text-muted-foreground block max-w-56 text-xs wrap-break-word">
           {row.original.errorMessage ??
-            (row.original.errorResourceId && row.original.validatedRows !== undefined
-              ? m.transfer_retry_password_hint()
-              : '—')}
+            (row.original.errorResourceId ? m.transfer_retry_password_hint() : '—')}
         </span>
       ),
     },
@@ -130,19 +138,18 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       header: m.imports_col_actions(),
       cell: ({ row }) => (
         <RowActions>
-          {row.original.errorResourceId ? (
+          <RowAction
+            label={m.transfer_import_details()}
+            icon={Eye}
+            onClick={() => setDetailId(row.original.id)}
+          />
+          {row.original.errorResourceId && row.original.reportStatus === 'succeeded' && (
             <RowAction
-              label={
-                row.original.validatedRows === undefined
-                  ? m.imports_action_error_report()
-                  : m.transfer_download_failed_rows()
-              }
+              label={m.transfer_download_failed_rows()}
               icon={Download}
               disabled={errorReportMutation.isPending}
               onClick={() => errorReportMutation.mutate(row.original.id)}
             />
-          ) : (
-            <span className="text-muted-foreground text-xs">—</span>
           )}
         </RowActions>
       ),
@@ -204,6 +211,23 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
       >
         <DataTable table={table} />
       </ListPageShell>
+      {detailId && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setDetailId(null)
+            }
+          }}
+        >
+          <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{m.transfer_import_details()}</DialogTitle>
+            </DialogHeader>
+            <ImportReview key={detailId} id={detailId} close={() => setDetailId(null)} />
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   )
 }

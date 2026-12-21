@@ -80,20 +80,20 @@ icon: CloudUpload
 
 ### 用户导入
 
-1. 下载 CSV 或 XLSX 用户模板，保留列顺序。文件上限 20 MiB，最多 2,000 行数据。安装部门模块时须填有效的部门编码。
+1. 下载 CSV 或 XLSX 用户模板，保留列顺序。可用文件大小与业务配额取决于部署配置。安装部门模块时须填有效的部门编码。
 2. 通过 `imports.presignUpload` 申请专用链接并直传。上传凭证绑定发起人，15 分钟内可用于创建一次任务。上传链接自身的有效期看 `expiresAt`。
-3. 调用 `imports.validateSource` 查看通过与失败行。确认后把校验 ID 和通过行数作为 `validationId`、`confirmedRows` 提交。没有通过行、对象变化或预览失效时，重新核对源文件并校验。
+3. 调用 `imports.preflight` 获取任务 ID。HTTP 202 表示已受理。通过 `imports.getById` 查询进度，`imports.issues` 分页返回问题与物理行号。进入 `confirmation` 后，向 `imports.confirm` 提交任务 ID、`validationId` 及全部通过行数 `confirmedRows`。可在任务中心继续确认或取消。过期或规则失效后须重新预检。
 4. Worker 读取已绑定的对象并检查摘要。只处理确认通过的行，每行在独立事务里复查发起人状态、权限及分配范围。执行中撤权可中止后续写入，已经提交的行仍保留。
 
 **例如，导入 100 人，有 3 行失败。** 先在任务中心核对实际成功的 97 行，重新上传时只带修正过的 3 行。不要把原表再交一次。每行独立提交，后续出错不会撤销前面已写入的账号。
 
-全部成功时状态为 `succeeded`，部分成功为 `partial_failed`。没有成功行或执行异常时，任务可能进入 `failed`。报告会清空初始密码列。如果站内信提示错误报告生成失败，仍以任务详情里的成功数和错误信息为准。系统不会整批自动重跑。
+全部成功时状态为 `succeeded`，部分成功为 `partial_failed`。没有成功行或执行异常时，任务可能进入 `failed`。报告会清空初始密码列。如果站内信提示错误报告生成失败，仍以任务详情里的成功数和错误信息为准。报告有“失败行”和“错误说明”两张工作表。无法安全回填的行只显示位置与错误码。报告重试不会重复创建账号。
 
 ### 业务导出
 
-- 支持字典、系统参数、审计日志、登录日志和用户，格式为 CSV 或 XLSX。单次最多 5,000 行，超出时需缩小筛选范围。用户列表入口可选字段并指定顺序。
+- 支持字典、系统参数、审计日志、登录日志和用户，格式为 CSV 或 XLSX。各业务可以独立设置行数配额，始终受文件与执行预算约束，超限时整次失败。用户列表入口可选字段并指定顺序。
 - Worker 在生成前重查发起人状态、`export:create`、对应业务读权限和数据范围。下载签发时再检查任务归属、`export:read` 和业务读权限。用户及日志导出还要求当前范围覆盖文件生成时的完整查询范围。
-- 全量用户导出启用业务审批后，必须按[审批中心流程](#业务审批与通知)申请。助手发起的受控字典导出另按已确认的数据摘要复核。任务成功后才可下载。
+- 全量用户导出启用业务审批后，先创建任务，等后台冻结有序投影、列和摘要。在[审批中心](#业务审批与通知)选择本人的待审批任务。审批通过后，只发布同一快照，过期或权限收窄须重新申请。助手发起的受控字典导出另按已确认的数据摘要复核。任务成功后才可下载。
 
 两类任务均有定时清理。超过 90 天的终态任务分批清理，关联的导出文件与导入错误报告登记对象删除队列。导入源文件在任务结束或未使用的凭证过期时另行回收。
 
@@ -103,23 +103,23 @@ icon: CloudUpload
 
 ### 声明任务
 
-要添加一种后台任务，在对应业务目录的 `tasks.ts` 里用 `defineTaskDescriptor` 声明任务名和输入格式，再用 `defineEffectTask` 设置超时、重试和执行函数。下面以 CSV 导出为例。
+要添加一种后台任务，在对应业务目录的 `tasks.ts` 里用 `defineTaskDescriptor` 声明任务名和输入格式，再用 `defineEffectTask` 设置超时、重试和执行函数。下面以文件导出为例。
 
 ```ts
-export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
-  'system.export.generate-csv',
-  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
+export const EXPORT_FILE_TASK_DESC = defineTaskDescriptor(
+  'system.export.generate-file',
+  z.strictObject({ exportJobId: z.uuid(), protocolVersion: z.literal(1), outboxEventId: z.uuid().optional() }),
 )
 
 export function createTasks() {
   return [
     defineEffectTask({
-      ...EXPORT_GENERATE_CSV_TASK_DESC,
+      ...EXPORT_FILE_TASK_DESC,
       outbox: true,
-      description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
+      description: '生成表格，上传私有对象存储后推送完成通知',
       retries: 2,
-      executionTimeout: '120s',
-      run: (input, ctx) => executeExportCsvJob(input.exportJobId, ctx.attempt <= 2),
+      ...fileTaskOptions('exports'),
+      run: (input, ctx) => executeExportJob(input, ctx.runId, ctx.attempt <= 2),
     }),
   ] as const
 }
@@ -164,9 +164,9 @@ pnpm --filter @verluma/api dev:worker
 
 ### 状态追踪与幂等边界
 
-导出由 `pending` 进入 `running`，成功或最终失败后结束。普通导出遇到可重试错误且还有重试次数时可以回到 `pending`，Hatchet 最多重试两次。A2A 导出、用户导入的执行任务均关闭自动重试。消费者按业务任务 ID 原子领取，未领取到的重复请求跳过。
+导出由 `pending` 进入 `running`，成功或最终失败后结束。普通导出遇到可重试错误且还有重试次数时可以回到 `pending`，Hatchet 最多重试两次。A2A 导出不自动重试。预检、正式导入和报告分别投递，按任务、阶段和执行标识原子领取。重开私有快照时先核对摘要，再按已提交记录和连续检查点恢复。
 
-每 5 分钟运行 `system.export.reconcile` 和 `system.import.reconcile`，检查滞留的待处理任务和长时间未结束的执行。Webhook 使用[独立巡检](/docs/webhooks)。
+每分钟运行 `system.export.reconcile` 和 `system.import.reconcile`，检查滞留的待处理任务和长时间未结束的执行。Webhook 使用[独立巡检](/docs/webhooks)。
 
 执行完成后，发起人可在个人站内信查看结果。导出实时事件有 `export.completed` 和 `export.failed`。导入的 `succeeded` 与 `partial_failed` 都发送 `import.completed`，请同时读取事件中的状态和失败行数。导入失败发送 `import.failed`。
 
@@ -186,7 +186,7 @@ pnpm --filter @verluma/api dev:worker
 | 业务 | 申请入口与对象 | 执行时复核 |
 | --- | --- | --- |
 | 公告发布 `notice.publish` | 先保存草稿，在审批中心提交草稿 UUID | 申请人权限、草稿版本与受众 |
-| 全量用户导出 `export.users.full` | 需安装导出模块。全量范围且无筛选时，以申请人本人 UUID 发起，可按 `rowCount` 分流 | 用户读权限、导出创建权限、全量范围和用户数据指纹。通过后创建 CSV 任务 |
+| 全量用户导出 `export.users.full` | 需安装导出模块。全量范围且无筛选时，选择已冻结的任务 UUID，可按 `rowCount` 分流 | 用户读权限、导出创建权限、全量范围和快照摘要。通过后按申请时的 CSV 或 XLSX 格式发布 |
 
 发起需 `approval:start`。审批人须同时具备 `approval:read` 和 `approval:vote`，且投票时仍满足指派条件。首节点人数不足会拒绝发起，后续节点不足则自动驳回并记录原因。
 

@@ -251,6 +251,116 @@ function memberName(member) {
   return member?.computed ? member.property.value : member?.property.name
 }
 
+function bindingDefinition(context, identifier) {
+  if (identifier?.type !== 'Identifier') {
+    return undefined
+  }
+  let scope = context.sourceCode.getScope(identifier)
+  for (;;) {
+    const binding = scope.set.get(identifier.name)
+    if (binding) {
+      return binding.defs[0]
+    }
+    if (!scope.upper) {
+      return undefined
+    }
+    scope = scope.upper
+  }
+}
+
+const SPREADSHEET_OPERATIONS = new Map([
+  ['inspectWorkbook', 1],
+  ['readRows', 1],
+  ['writeRows', 0],
+  ['readCsv', 1],
+  ['writeCsv', 2],
+])
+
+function spreadsheetOperation(context, callee) {
+  const seen = new Set()
+  let target = unwrapExpression(callee)
+  while (target?.type === 'Identifier') {
+    const binding = bindingDefinition(context, target)?.node
+    if (binding?.type === 'ImportSpecifier') {
+      return binding.imported.name
+    }
+    if (binding?.type !== 'VariableDeclarator' || seen.has(binding)) {
+      return target.name
+    }
+    seen.add(binding)
+    if (binding.id.type === 'ObjectPattern') {
+      const property = binding.id.properties.find((p) => p.value?.name === target.name)
+      return property?.key?.name ?? property?.key?.value
+    }
+    target = unwrapExpression(binding.init)
+  }
+  return target?.type === 'MemberExpression' ? memberName(target) : undefined
+}
+
+// 检查直接字面量和局部变量的显式预算，非字面量 limits 的字段由包类型与运行时复核。
+function spreadsheetOptions(context, argument, csv) {
+  const seen = new Set()
+  function initializer(node) {
+    node = unwrapExpression(node)
+    while (node?.type === 'Identifier') {
+      const definition = bindingDefinition(context, node)?.node
+      if (definition?.type !== 'VariableDeclarator' || definition.id.type !== 'Identifier') {
+        break
+      }
+      if (seen.has(definition)) {
+        return undefined
+      }
+      seen.add(definition)
+      node = unwrapExpression(definition.init)
+    }
+    return node
+  }
+  function property(object, key) {
+    return unwrapExpression(
+      object?.properties?.findLast(
+        (p) =>
+          p.type === 'Property' && (p.computed ? p.key.value : (p.key.name ?? p.key.value)) === key,
+      )?.value,
+    )
+  }
+  function present(node) {
+    return node && node.name !== 'undefined' && node.operator !== 'void' && node.value !== null
+  }
+  const options = initializer(argument)
+  if (csv && options?.type === 'CallExpression' && options.callee.name === 'csvOptions') {
+    return options.arguments.length === 3 && options.arguments.every(present)
+  }
+  if (csv && !present(property(options, 'timeoutMs'))) {
+    return false
+  }
+  const limits = initializer(property(options, 'limits'))
+  if (!present(limits)) {
+    return false
+  }
+  if (limits.type !== 'ObjectExpression') {
+    return ['Identifier', 'MemberExpression', 'CallExpression'].includes(limits.type)
+  }
+  const required = csv
+    ? ['maxBytes', 'maxColumns', 'maxCells', 'maxRecordBytes', 'maxFieldBytes']
+    : [
+        'maxInputBytes',
+        'maxOutputBytes',
+        'maxUnzipBytes',
+        'maxTempBytes',
+        'maxColumns',
+        'maxCells',
+        'maxFrameBytes',
+        'maxSheets',
+        'timeoutMs',
+        'memoryBytes',
+        'cpu',
+        'maxProcesses',
+        'maxQueue',
+        'queueTimeoutMs',
+      ]
+  return required.every((key) => present(property(limits, key)))
+}
+
 const DRIZZLE_WRITE_CHAIN_METHODS = new Set([
   'set',
   'from',
@@ -524,22 +634,7 @@ const plugin = {
           'PgAsyncTransaction',
         ])
 
-        const definition = (identifier) => {
-          if (identifier?.type !== 'Identifier') {
-            return undefined
-          }
-          let scope = context.sourceCode.getScope(identifier)
-          for (;;) {
-            const binding = scope.set.get(identifier.name)
-            if (binding) {
-              return binding.defs[0]
-            }
-            if (!scope.upper) {
-              return undefined
-            }
-            scope = scope.upper
-          }
-        }
+        const definition = (identifier) => bindingDefinition(context, identifier)
 
         const importedFrom = (identifier, name, source) => {
           const binding = definition(identifier)
@@ -1813,47 +1908,95 @@ const plugin = {
       },
     },
 
-    'require-spreadsheet-limits': {
+    'spreadsheet-boundaries': {
       meta: {
         type: 'problem',
-        docs: {
-          description:
-            '生产代码调用 parseSpreadsheetBuffer 时必须显式传入领域 maxRows 上限，避免继承 50,000 行默认值导致内存放大。',
-        },
+        docs: { description: '表格引擎仅由对应的 API 适配器通过根入口调用。' },
         schema: [],
       },
       create(context) {
-        return {
-          CallExpression(node) {
-            if (
-              node.callee.type !== 'Identifier' ||
-              node.callee.name !== 'parseSpreadsheetBuffer'
-            ) {
-              return
-            }
-            if (node.arguments.length === 0) {
-              return
-            }
-            const firstArg = node.arguments[0]
-            if (firstArg.type !== 'ObjectExpression') {
-              return
-            }
-            const hasMaxRows = firstArg.properties.some(
-              (prop) =>
-                prop.type === 'SpreadElement' ||
-                (!prop.computed && prop.key.type === 'Identifier' && prop.key.name === 'maxRows'),
-            )
-            if (!hasMaxRows) {
+        const filename = currentFilename(context).replaceAll('\\', '/')
+        if (!/\/apps\/admin\//.test(filename) && /\.(test|spec)\.[cm]?[jt]sx?$/.test(filename)) {
+          return {}
+        }
+        const scope = context.settings.boundaries?.workspaceScope ?? '@verluma/'
+        const owner = filename.match(/\/libs\/(excelize|csv)\/(src|scripts|experiment)\//)
+        function check(node, source = node.source) {
+          const specifier =
+            source?.type === 'TemplateLiteral' && source.expressions.length === 0
+              ? source.quasis[0].value.cooked
+              : source?.value
+          if (typeof specifier !== 'string' || specifier.startsWith('node:')) {
+            return
+          }
+          const path = specifier.startsWith('.')
+            ? resolve(dirname(filename), specifier).replaceAll('\\', '/')
+            : specifier
+          const scoped = path.slice(path.lastIndexOf('/' + scope) + 1)
+          const name = scoped.startsWith(scope)
+            ? scoped.slice(scope.length).match(/^(excelize|csv)(?:[/?#]|$)/)?.[1]
+            : path.match(/(?:^|\/)libs\/(excelize|csv)(?:[/?#]|$)/)?.[1]
+          if (owner) {
+            // 构建和实验脚本可使用开发工具，仍不得越过工作区包边界。
+            const workspace = name || scoped.startsWith(scope) || /\/(?:apps|libs)\//.test(path)
+            if (name !== owner[1] && (owner[2] === 'src' || workspace)) {
               context.report({
                 node,
-                message:
-                  '调用 parseSpreadsheetBuffer 必须显式传入领域 maxRows 上限，禁止静默继承解析器 50,000 行默认值造成内存放大。',
+                message: '表格引擎仅允许依赖自身和 Node 内置模块，脚本可使用外部开发工具。',
               })
+            }
+            return
+          }
+          if (!name) {
+            return
+          }
+          const adapter = name === 'csv' ? 'csv.ts' : 'spreadsheet.ts'
+          if (specifier !== scope + name || !filename.endsWith('/apps/api/src/infra/' + adapter)) {
+            context.report({
+              node,
+              message: `仅允许 apps/api/src/infra/${adapter} 导入 ${scope}${name} 根入口。`,
+            })
+          }
+        }
+        return {
+          ImportDeclaration: check,
+          ImportExpression: check,
+          ExportNamedDeclaration: check,
+          ExportAllDeclaration: check,
+          TSImportType(node) {
+            check(node, node.argument?.literal ?? node.argument ?? node.source)
+          },
+          TSImportEqualsDeclaration(node) {
+            check(node, node.moduleReference.expression)
+          },
+          CallExpression(node) {
+            if (node.callee.name === 'require') {
+              check(node, node.arguments[0])
             }
           },
         }
       },
     },
+
+    'require-spreadsheet-limits': apiRule(
+      '调用表格引擎必须显式传入文件处理安全预算，业务行数按需设置。',
+      (context) => ({
+        CallExpression(node) {
+          const name = spreadsheetOperation(context, node.callee)
+          const index = SPREADSHEET_OPERATIONS.get(name)
+          if (
+            index === undefined ||
+            spreadsheetOptions(context, node.arguments[index], name.endsWith('Csv'))
+          ) {
+            return
+          }
+          context.report({
+            node,
+            message: `调用 ${name} 必须显式传入文件处理安全预算，业务行数不能替代安全预算。`,
+          })
+        },
+      }),
+    ),
 
     'no-raw-cors-origin': {
       meta: {

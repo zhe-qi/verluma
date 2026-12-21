@@ -33,3 +33,11 @@ export const exportListKeys = (): readonly (readonly unknown[])[] => []
 export function downloadExport(_id: string): Promise<void> {
   return Promise.reject(new Error('未安装导出模块'))
 }
+
+export function ExportApprovalPicker(_props: {
+  value: string
+  onChange: (id: string) => void
+  disabled: boolean
+}) {
+  return null
+}

@@ -46,7 +46,9 @@ const deliver = Effect.fn('outbox.deliver')(function* (
   } else {
     failure = `工作流载荷与注册契约不符：${task.name}`
   }
-  const updated = yield* Effect.uninterruptible(finishWorkflowIntent(db, row, failure))
+  const updated = yield* Effect.uninterruptible(
+    finishWorkflowIntent(db, row, failure, !parsed.success),
+  )
   if (failure !== null) {
     const wide = yield* CurrentWideEvent
     wide?.addField('outboxLastFailure', failure)

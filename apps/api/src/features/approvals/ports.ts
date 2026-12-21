@@ -7,18 +7,16 @@ import type { AppError } from '#shared/errors'
 import type { ApprovalEventKind } from '@verluma/contract'
 import { UuidSchema } from '@verluma/contract'
 
-const instanceInput = z.object({ instanceId: UuidSchema, outboxEventId: UuidSchema.optional() })
-export const runTask = defineTaskDescriptor(
-  'approvals.run',
-  instanceInput.extend({ nodeId: UuidSchema.optional() }),
-)
-export const signalTask = defineTaskDescriptor(
-  'approvals.signal',
-  instanceInput.extend({ nodeId: UuidSchema }),
-)
+const instanceInput = z.strictObject({
+  instanceId: UuidSchema,
+  outboxEventId: UuidSchema.optional(),
+})
+const nodeInput = instanceInput.extend({ nodeId: UuidSchema })
+export const runTask = defineTaskDescriptor('approvals.run', nodeInput)
+export const signalTask = defineTaskDescriptor('approvals.signal', nodeInput)
 export const executeTask = defineTaskDescriptor(
   'approvals.execute',
-  instanceInput.extend({ priorFailures: z.int().nonnegative().optional() }),
+  instanceInput.extend({ priorFailures: z.int().nonnegative() }),
 )
 export const APPROVAL_CHANGED = 'approvals.changed'
 

@@ -1,0 +1,17 @@
+{
+  "name": "@verluma/csv",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && cargo test --locked --manifest-path rust/Cargo.toml && vitest run src",
+    "bench": "node experiment/stream.mjs",
+    "bench:history": "node experiment/bench.mjs",
+    "load:history": "node experiment/load.mjs"
+  }
+}

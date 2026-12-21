@@ -9,9 +9,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
+import { readSpreadsheet } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { transferPolicy } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import {
@@ -38,19 +41,17 @@ import {
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { parseSpreadsheetBuffer } from '../../infra/spreadsheet.ts'
 import { moduleManifest } from './module.ts'
 import {
   claimExportJobAtomicRepo,
   completeExportJobWithResourceRepo,
-  getFullUserExportSnapshotRepo,
-  loadExportDatasetRepo,
   finishFailedExportAttemptRepo,
-  failStuckRunningExportJobsRepo,
+  recoveryCandidatesRepo,
 } from './repo.ts'
 import {
   createExportJob,
-  executeExportCsvJob,
+  executeExportJob,
+  reconcileStaleExportJobs,
   getA2aExportJob,
   listA2aExportJobs,
   presignExportDownload,
@@ -116,6 +117,7 @@ function squashFailure<A, E>(exit: Exit.Exit<A, E>): unknown {
 }
 
 const moduleJobInput = {
+  protocolVersion: 1,
   ownerId: SEED_IDS.userSuperAdmin,
   jobType: 'dicts' as const,
 }
@@ -142,6 +144,7 @@ describe('exports 服务失败路径回归', () => {
       auditLayerStub(audits),
       AuthzService.layer,
       storageLayerStub(),
+      CsvService.layer,
       inboxLayerStub(inbox),
       hatchetLayerStub(),
       sse.layer,
@@ -196,9 +199,16 @@ describe('exports 服务失败路径回归', () => {
               ownerId: adminActor.id,
               jobType: 'dicts',
               source: 'admin',
+              protocolVersion: 1,
               filters: { keyword: '字典' },
             },
-            { ownerId: adminActor.id, jobType: 'dicts', source: 'a2a', filters: null },
+            {
+              ownerId: adminActor.id,
+              jobType: 'dicts',
+              protocolVersion: 1,
+              source: 'a2a',
+              filters: null,
+            },
           ])
           .returning({ id: exportJobs.id }),
       )
@@ -226,7 +236,7 @@ describe('exports 服务失败路径回归', () => {
             format: 'csv',
             filters: {},
           })
-          yield* executeExportCsvJob(completed.id)
+          yield* executeExportJob({ exportJobId: completed.id, protocolVersion: 1 }, 'test-run')
           const pending = yield* createExportJob({ jobType: 'users', format: 'csv', filters: {} })
           yield* db.use((d) =>
             d.update(users).set({ isSuperAdmin: false }).where(eq(users.id, adminActor.id)),
@@ -241,7 +251,9 @@ describe('exports 服务失败路径回归', () => {
               .where(eq(roles.id, SEED_IDS.roleSuperAdmin)),
           )
 
-          const execute = yield* Effect.exit(executeExportCsvJob(pending.id))
+          const execute = yield* Effect.exit(
+            executeExportJob({ exportJobId: pending.id, protocolVersion: 1 }, 'test-run'),
+          )
           assert.deepInclude(squashFailure(execute), { code: 'FORBIDDEN', status: 403 })
           const [rejected] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, pending.id)),
@@ -254,46 +266,85 @@ describe('exports 服务失败路径回归', () => {
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  effectIt.effect('全量导出审批摘要与旧版算法一致，包含同时间排序、空集和上限加一', () =>
+  effectIt.effect('单条巡检名额会在未知执行后轮转，不能误杀或饿死后续过期任务', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          yield* db.executeRows(sql`update "user" set created_at = '2026-01-01T00:00:00Z'`)
-          const compare = Effect.gen(function* () {
-            const previous = yield* db.executeRows<{ digest: string; username: string }>(sql`
-          select username, encode(sha256(convert_to(jsonb_build_array(
-            id, name, email, username, status, extract(epoch from created_at), extract(epoch from updated_at)
-          )::text, 'UTF8')), 'hex') as digest
-          from "user" where deleted_at is null order by created_at desc, id asc limit 5001
-        `)
-            const businessVersion =
-              'users-csv-v1:' +
-              createHash('sha256')
-                .update(previous.map((r) => r.digest).join(''))
-                .digest('hex')
-            const snapshot = yield* getFullUserExportSnapshotRepo()
-            assert.deepStrictEqual(snapshot, { rowCount: previous.length, businessVersion })
-            const dataset = yield* loadExportDatasetRepo(
-              { kind: 'users', filter: {} },
-              { kind: 'ALL' },
-              true,
-            )
-            assert.strictEqual(dataset.kind, 'users')
-            if (dataset.kind === 'users') {
-              assert.strictEqual(dataset.businessVersion, businessVersion)
-              assert.deepStrictEqual(
-                dataset.rows.map((r) => r.username),
-                previous.map((r) => r.username),
-              )
-            }
-          })
-          yield* compare
-          yield* db.executeRows(sql`update "user" set deleted_at = now()`)
-          yield* compare
-          yield* db.executeRows(sql`insert into "user" (name, username)
-        select '用户', 'bulk_' || n from generate_series(1, 5002) n`)
-          assert.strictEqual((yield* getFullUserExportSnapshotRepo()).rowCount, 5001)
+          const first = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+          const claimed = yield* claimExportJobAtomicRepo(first.id, 'unreachable')
+          const second = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+          const past = (yield* currentInstant).subtract({ hours: 2 })
+          yield* db.executeRows(
+            sql`update export_jobs set deadline_at=${past.toString()}::timestamptz,updated_at=${past.toString()}::timestamptz where id in (${first.id}::uuid,${second.id}::uuid)`,
+          )
+          yield* db.executeRows(
+            sql`update export_attempts set updated_at=${past.toString()}::timestamptz where id=${claimed!.attemptId}::uuid`,
+          )
+          yield* db.executeRows(
+            sql`update export_jobs set updated_at=updated_at+interval '1 minute' where id=${second.id}::uuid`,
+          )
+          assert.strictEqual((yield* reconcileStaleExportJobs({ limit: 1 })).failedStuckCount, 0)
+          assert.strictEqual((yield* reconcileStaleExportJobs({ limit: 1 })).failedStuckCount, 1)
+          const [stillRunning] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, first.id)),
+          )
+          assert.strictEqual(stillRunning?.status, 'running')
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  it('已投递但无人领取的任务补投后排到末尾，批量为一也不阻塞下一项', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const now = yield* currentInstant
+        const ids = []
+        for (const minutes of [25, 20]) {
+          const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+          ids.push(job.id)
+          const past = now.subtract({ minutes })
+          yield* db.executeRows(
+            sql`update export_jobs set updated_at=${past.toString()}::timestamptz where id=${job.id}::uuid`,
+          )
+        }
+        for (const id of ids) {
+          yield* db.use((d) =>
+            d
+              .update(outboxEvents)
+              .set({ deliveredAt: now })
+              .where(eq(outboxEvents.taskName, 'system.export.generate-file')),
+          )
+          const result = yield* reconcileStaleExportJobs({ limit: 1, pendingStaleMs: 60000 })
+          assert.strictEqual(result.redispatchedCount, 1)
+          const [job] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, id)),
+          )
+          assert.isTrue(Temporal.Instant.compare(job!.updatedAt, now) >= 0)
+        }
+      }),
+    )
+  })
+
+  effectIt.effect('无版本任务不能领取，不能以当前协议继续旧任务', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const [old] = yield* db.use((d) =>
+            d
+              .insert(exportJobs)
+              .values({ ...moduleJobInput, protocolVersion: null })
+              .returning(),
+          )
+          assert.isNull(yield* claimExportJobAtomicRepo(old!.id, 'old'))
+          assert.strictEqual(
+            (yield* executeExportJob({ exportJobId: old!.id, protocolVersion: 1 }, 'test-run'))
+              .outcome,
+            'skipped',
+          )
+          assert.isEmpty(yield* db.use((d) => d.select().from(resources)))
         }),
       )
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
@@ -311,25 +362,23 @@ describe('exports 服务失败路径回归', () => {
               .set({ updatedAt: sql`${exportJobs.updatedAt} + interval '500 microseconds'` })
               .where(eq(exportJobs.id, job.id)),
           )
-          const first = yield* claimExportJobAtomicRepo(job.id)
+          const first = yield* claimExportJobAtomicRepo(job.id, randomUUID())
           assert.isNotNull(first)
           assert.strictEqual(first!.updatedAt.epochNanoseconds % 1_000_000n, 0n)
           const cutoff = first!.updatedAt.add({ milliseconds: 100 })
 
           yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1000)
           assert.isTrue(
-            yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, { status: 'pending' }),
+            yield* finishFailedExportAttemptRepo(job.id, first!.attemptId, { status: 'pending' }),
           )
-          const second = yield* claimExportJobAtomicRepo(job.id)
+          const second = yield* claimExportJobAtomicRepo(job.id, randomUUID())
           assert.isNotNull(second)
           assert.strictEqual(Temporal.Instant.compare(second!.updatedAt, first!.updatedAt), 1)
           assert.strictEqual(Temporal.Instant.compare(second!.updatedAt, cutoff), -1)
-          assert.strictEqual(
-            yield* failStuckRunningExportJobsRepo(second!.updatedAt, '超时', 10),
-            0,
-          )
+          assert.notStrictEqual(first!.attemptId, second!.attemptId)
+          assert.strictEqual(second!.attempts, 2)
           assert.isFalse(
-            yield* finishFailedExportAttemptRepo(job.id, first!.updatedAt, {
+            yield* finishFailedExportAttemptRepo(job.id, first!.attemptId, {
               status: 'failed',
               errorMessage: '旧 Worker 结束',
             }),
@@ -339,7 +388,7 @@ describe('exports 服务失败路径回归', () => {
             db.withTransaction(
               completeExportJobWithResourceRepo({
                 jobId: job.id,
-                claimedAt: first!.updatedAt,
+                attemptId: first!.attemptId,
                 filters: {},
                 ownerId: adminActor.id,
                 departmentId: null,
@@ -364,14 +413,25 @@ describe('exports 服务失败路径回归', () => {
             d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
           )
           assert.strictEqual(current?.status, 'running')
-          assert.strictEqual(yield* failStuckRunningExportJobsRepo(cutoff, '超时', 10), 1)
-          assert.strictEqual(yield* failStuckRunningExportJobsRepo(cutoff, '超时', 10), 0)
+          assert.strictEqual(current?.attemptId, second!.attemptId)
+          assert.isTrue(
+            yield* finishFailedExportAttemptRepo(job.id, second!.attemptId, {
+              status: 'failed',
+              errorMessage: '次数耗尽',
+            }),
+          )
+          assert.isFalse(
+            yield* finishFailedExportAttemptRepo(job.id, second!.attemptId, {
+              status: 'failed',
+              errorMessage: '重复完成',
+            }),
+          )
         }),
       )
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  effectIt.effect('第 5001 条匹配结果令任务显式失败，不产出截断文件', () =>
+  effectIt.effect('不设配额时完整导出 5001 条，设置配额时拒绝截断', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -383,14 +443,35 @@ describe('exports 服务失败路径回归', () => {
             format: 'csv',
             filters: { keyword: 'BOUND-' },
           })
-          const exit = yield* Effect.exit(executeExportCsvJob(job.id))
+          const unrestricted = yield* createExportJob({
+            jobType: 'dicts',
+            format: 'csv',
+            filters: { keyword: 'BOUND-' },
+          })
+          const file = yield* executeExportJob(
+            { exportJobId: unrestricted.id, protocolVersion: 1 },
+            'large',
+          )
+          assert.strictEqual(file.rowCount, 5001)
+          const policy = yield* transferPolicy('dicts')
+          yield* db.use((d) =>
+            d
+              .update(exportJobs)
+              .set({ policy: { ...policy, maxRows: 5000 } })
+              .where(eq(exportJobs.id, job.id)),
+          )
+          const exit = yield* Effect.exit(
+            executeExportJob({ exportJobId: job.id, protocolVersion: 1 }, 'test-run'),
+          )
           assert.deepInclude(squashFailure(exit), { code: 'UNPROCESSABLE_ENTITY' })
           const [row] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
           )
           assert.strictEqual(row?.status, 'failed')
           assert.isNull(row?.resourceId)
-          assert.include(row.errorMessage, '超过 5000 行')
+          assert.include(row.errorMessage, '超过冻结预算')
+          assert.strictEqual(row.errorCode, 'UNPROCESSABLE_ENTITY')
+          assert.strictEqual(row.attempts, 1)
         }),
       )
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
@@ -427,7 +508,12 @@ describe('exports 服务失败路径回归', () => {
                       ? storage
                       : {
                           ...storage,
-                          putObject: () => appError('INTERNAL_SERVER_ERROR'),
+                          stage: () =>
+                            appError('INTERNAL_SERVER_ERROR', undefined, {
+                              message: '内部存储地址',
+                              why: '内部存储凭据',
+                              cause: new Error('内部存储详情'),
+                            }),
                         },
                   ),
                 ),
@@ -436,6 +522,16 @@ describe('exports 服务失败路径回归', () => {
                 d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
               )
               assert.strictEqual(Exit.isSuccess(result), success)
+              if (Exit.isFailure(result)) {
+                const failure = squashFailure(result)
+                assert.deepInclude(failure, { code: 'INTERNAL_SERVER_ERROR' })
+                assert.notInclude(JSON.stringify([failure, row, inbox]), '内部存储')
+                if (attempt > task.retries) {
+                  assert.deepInclude(failure, { retryable: false })
+                } else {
+                  assert.notProperty(failure as object, 'retryable')
+                }
+              }
               if (success || attempt > task.retries) {
                 assert.strictEqual(row?.status, success ? 'succeeded' : 'failed')
                 assert.deepEqual(
@@ -458,23 +554,117 @@ describe('exports 服务失败路径回归', () => {
     })
   }
 
+  effectIt.effect('排队耗去大部分时间后按剩余预算中断存储，禁止重试和发布', () => {
+    const inbox: DeliveredUserNotification[] = []
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+      const deadline = (yield* currentInstant).add({ seconds: 3 })
+      yield* db.use((d) =>
+        d.update(exportJobs).set({ deadlineAt: deadline }).where(eq(exportJobs.id, job.id)),
+      )
+      const entered = yield* Deferred.make<void>()
+      let closed = false
+      const worker = yield* Effect.forkChild(
+        executeExportJob({ exportJobId: job.id, protocolVersion: 1 }, 'timeout', true).pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            stage: () =>
+              Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    closed = true
+                  }),
+                ),
+              ),
+          }),
+        ),
+      )
+      yield* Deferred.await(entered)
+      yield* TestClock.adjust(2100)
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(worker)))
+      assert.isTrue(closed)
+      const [row] = yield* db.use((d) =>
+        d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+      )
+      assert.deepInclude(row, {
+        status: 'failed',
+        errorCode: 'DEADLINE_EXCEEDED',
+        errorMessage: '文件处理阶段已超时',
+        attempts: 1,
+        resourceId: null,
+      })
+      assert.lengthOf(inbox, 1)
+    }).pipe(Effect.provide(buildTestLayer(inbox, makeSseHarness())))
+  })
+
+  effectIt.effect('旧执行迟到上传时只清理自己的对象，新执行发布的版本和通知保持唯一', () => {
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness()
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+      const input = { exportJobId: job.id, protocolVersion: 1 as const }
+      const started = yield* Deferred.make<string>()
+      const release = yield* Deferred.make<void>()
+      const old = yield* Effect.forkChild(
+        executeExportJob(input, 'old').pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            stage: (request) =>
+              Deferred.succeed(started, request.objectKey).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(() => storage.stage(request)),
+              ),
+          }),
+        ),
+      )
+      const oldKey = yield* Deferred.await(started)
+      const [claimed] = yield* db.use((d) =>
+        d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+      )
+      assert.isTrue(
+        yield* finishFailedExportAttemptRepo(job.id, claimed!.attemptId!, { status: 'pending' }),
+      )
+      const next = yield* executeExportJob(input, 'new')
+      assert.strictEqual(next.outcome, 'succeeded')
+      yield* Deferred.succeed(release, undefined)
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(old)))
+      const [resource] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, next.resourceId!)),
+      )
+      assert.notStrictEqual(resource!.objectKey, oldKey)
+      assert.isNotNull(yield* storage.headObject(resource!.objectKey))
+      assert.isNull(yield* storage.headObject(oldKey))
+      assert.deepEqual(
+        inbox.map((item) => item.title),
+        ['异步导出已完成'],
+      )
+      assert.deepEqual(
+        sse.events.map((item) => item.event),
+        ['export.completed'],
+      )
+    }).pipe(Effect.provide(buildTestLayer(inbox, sse)))
+  })
+
   effectIt.effect('上传已写入对象时中断导出，清理文件并即时结束任务，重复投递不再执行', () => {
     const inbox: DeliveredUserNotification[] = []
     const sse = makeSseHarness()
     return Effect.gen(function* () {
       const db = yield* DbService
       const storage = yield* StorageService
-      const [job] = yield* db.use((d) =>
-        d.insert(exportJobs).values(moduleJobInput).returning({ id: exportJobs.id }),
-      )
+      const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
       const uploaded = yield* Deferred.make<string>()
       const release = yield* Deferred.make<void>()
       const worker = yield* Effect.forkChild(
-        executeExportCsvJob(job!.id, true).pipe(
+        executeExportJob({ exportJobId: job!.id, protocolVersion: 1 }, 'test-run', true).pipe(
           Effect.provideService(StorageService, {
             ...storage,
-            putObject: (input) =>
-              storage.putObject(input).pipe(
+            stage: (input) =>
+              storage.stage(input).pipe(
                 Effect.tap(({ objectKey }) => Deferred.succeed(uploaded, objectKey)),
                 Effect.tap(() => Deferred.await(release)),
               ),
@@ -492,7 +682,10 @@ describe('exports 服务失败路径回归', () => {
       assert.strictEqual(row?.status, 'failed')
       assert.isNull(row?.resourceId)
       assert.instanceOf(row.completedAt, Temporal.Instant)
-      assert.strictEqual((yield* executeExportCsvJob(job!.id)).outcome, 'skipped')
+      assert.strictEqual(
+        (yield* executeExportJob({ exportJobId: job!.id, protocolVersion: 1 }, 'test-run')).outcome,
+        'skipped',
+      )
       assert.deepEqual(
         inbox.map((item) => item.title),
         ['异步导出失败'],
@@ -523,7 +716,10 @@ describe('exports 服务失败路径回归', () => {
               const error = appError('INTERNAL_SERVER_ERROR', undefined, {
                 why: '模拟导出登记回滚',
               })
-              const exit = yield* executeExportCsvJob(job.id).pipe(
+              const exit = yield* executeExportJob(
+                { exportJobId: job.id, protocolVersion: 1 },
+                'test-run',
+              ).pipe(
                 Effect.provideService(StorageService, { ...storage, deleteObject }),
                 Effect.provideService(InboxService, {
                   deliver: (input) =>
@@ -531,7 +727,13 @@ describe('exports 服务失败路径回归', () => {
                 }),
                 Effect.exit,
               )
-              assert.strictEqual(squashFailure(exit), error)
+              const failure = squashFailure(exit)
+              assert.deepInclude(failure, {
+                code: error.code,
+                status: error.status,
+                retryable: false,
+              })
+              assert.notInclude(JSON.stringify(failure), '模拟导出登记回滚')
               const [deleted] = deleteObject.mock.calls
               const objectKey = deleted?.[0] ?? ''
               assert.match(objectKey, /^exports\/scoped\//)
@@ -601,11 +803,56 @@ describe('exports 服务失败路径回归', () => {
     expect(sse.events.some((event) => event.event === 'export.failed')).toBe(true)
   })
 
+  it('登记事务提交成功但确认丢失时不删除已发布对象，重投不重复通知', async () => {
+    const { inbox } = await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+        const input = { exportJobId: job.id, protocolVersion: 1 as const }
+        let lost = false
+        const result = yield* Effect.exit(
+          executeExportJob(input, 'test-run', true).pipe(
+            Effect.provideService(DbService, {
+              ...db,
+              withTransaction: (effect, options) =>
+                db.withTransaction(effect, options).pipe(
+                  Effect.tap((value) => {
+                    if (!lost && typeof value === 'string') {
+                      lost = true
+                      return appError('INTERNAL_SERVER_ERROR', undefined, {
+                        why: '模拟提交确认丢失',
+                      })
+                    }
+                    return Effect.void
+                  }),
+                ),
+            }),
+          ),
+        )
+        assert.isTrue(lost)
+        assert.isTrue(Exit.isFailure(result))
+        const [row] = yield* db.use((d) =>
+          d.select().from(exportJobs).where(eq(exportJobs.id, job.id)),
+        )
+        assert.strictEqual(row?.status, 'succeeded')
+        const [resource] = yield* db.use((d) =>
+          d.select().from(resources).where(eq(resources.id, row!.resourceId!)),
+        )
+        assert.isNotNull(yield* storage.headObject(resource!.objectKey))
+        assert.strictEqual((yield* executeExportJob(input, 'redelivery')).outcome, 'skipped')
+      }),
+    )
+    expect(inbox.map((item) => item.title)).toEqual(['异步导出已完成'])
+  })
+
   it('终态提交后 SSE 中断时不再补发失败站内信与 export.failed', async () => {
     const { inbox, sse } = await runScenario({ failEvents: ['export.completed'] }, () =>
       Effect.gen(function* () {
         const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
-        const exit = yield* Effect.exit(executeExportCsvJob(job.id))
+        const exit = yield* Effect.exit(
+          executeExportJob({ exportJobId: job.id, protocolVersion: 1 }, 'test-run'),
+        )
         // 成功通知已落库发送，但推送 Defect 使 Worker 以失败退出
         expect(Exit.isFailure(exit)).toBe(true)
 
@@ -634,7 +881,10 @@ describe('exports 服务失败路径回归', () => {
             const storage = yield* StorageService
             const job = yield* createExportJob({ jobType: 'dicts', format: 'xlsx', filters: {} })
 
-            const result = yield* executeExportCsvJob(job.id)
+            const result = yield* executeExportJob(
+              { exportJobId: job.id, protocolVersion: 1 },
+              'test-run',
+            )
             expect(result.outcome).toBe('succeeded')
 
             const [row] = yield* db.use((d) =>
@@ -652,8 +902,25 @@ describe('exports 服务失败路径回归', () => {
 
             const uploaded = yield* storage.getObject(resource!.objectKey)
             expect(uploaded).not.toBeNull()
-            const parsed = yield* Effect.promise(() =>
-              parseSpreadsheetBuffer({ buffer: uploaded!, filename: 'export.xlsx' }),
+            const parsed: { headers: readonly string[]; rows: (readonly string[])[] } = {
+              headers: [],
+              rows: [],
+            }
+            yield* readSpreadsheet(
+              {
+                objectKey: resource!.objectKey,
+                etag: resource!.etag,
+                versionId: resource!.versionId,
+                checksumSha256: resource!.checksumSha256!,
+                sizeBytes: resource!.sizeBytes,
+                format: 'xlsx',
+                policy: yield* transferPolicy('dicts'),
+              },
+              (batch) =>
+                Effect.sync(() => {
+                  parsed.headers = batch.headers
+                  parsed.rows.push(...batch.rows.map((row) => row.fields))
+                }),
             )
             expect(parsed.headers).toEqual(['编码', '名称', '状态', '排序号', '创建时间'])
             expect(parsed.rows).toHaveLength(result.rowCount)
@@ -697,7 +964,10 @@ describe('exports 服务失败路径回归', () => {
             const storage = yield* StorageService
             const job = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
 
-            const result = yield* executeExportCsvJob(job.id)
+            const result = yield* executeExportJob(
+              { exportJobId: job.id, protocolVersion: 1 },
+              'test-run',
+            )
             expect(result.outcome).toBe('succeeded')
 
             const [resource] = yield* db.use((d) =>
@@ -869,6 +1139,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接导出巡检', () => {
                   ownerId,
                   jobType: 'users' as const,
                   status: 'running' as const,
+                  protocolVersion: 1,
+                  runId: id,
+                  deadlineAt: cutoff.subtract({ seconds: 2 - i }),
                   updatedAt: cutoff.subtract({ seconds: 2 - i }),
                 })),
               ),
@@ -880,7 +1153,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接导出巡检', () => {
             const start = yield* Deferred.make<void>()
             const sweep = yield* Effect.forkChild(
               Deferred.await(start).pipe(
-                Effect.andThen(failStuckRunningExportJobsRepo(cutoff, '超时', 1)),
+                Effect.andThen(
+                  recoveryCandidatesRepo(cutoff, cutoff, 1, ['system.export.generate-file']),
+                ),
               ),
             )
             yield* db.withTransaction(
@@ -889,12 +1164,15 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接导出巡检', () => {
                   d.select().from(exportJobs).where(eq(exportJobs.id, locked)).for('update'),
                 )
                 yield* Deferred.succeed(start, undefined)
-                assert.strictEqual(yield* Fiber.join(sweep), 1)
+                assert.deepEqual(
+                  (yield* Fiber.join(sweep)).map((job) => job.id),
+                  [next],
+                )
                 const jobs = yield* db.use((d) =>
                   d.select().from(exportJobs).where(eq(exportJobs.ownerId, ownerId)),
                 )
                 assert.strictEqual(jobs.find((job) => job.id === locked)?.status, 'running')
-                assert.strictEqual(jobs.find((job) => job.id === next)?.status, 'failed')
+                assert.strictEqual(jobs.find((job) => job.id === next)?.status, 'running')
               }),
             )
           }),

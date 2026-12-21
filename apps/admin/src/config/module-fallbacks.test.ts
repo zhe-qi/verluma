@@ -35,6 +35,9 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(exportsModule.exportShell('/system/exports?tab=imports', true, false)).toBeUndefined()
   expect(exportsModule.batchImportActions).toEqual([])
   expect(exportsModule.taskCenterPermissions).toEqual([])
+  expect(
+    exportsModule.ExportApprovalPicker({ value: '', onChange: apply, disabled: false }),
+  ).toBeNull()
   expect(exportsModule.UserExportButton({ onClick: apply })).toBeNull()
   expect(
     exportsModule.UserTransferDialogs({

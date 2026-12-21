@@ -3,14 +3,15 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { defineEffectTask, defineTaskDescriptor } from '#infra/hatchet.layer'
+import { fileTaskOptions } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 
 import { deleteExpiredExportJobsBatchRepo } from './repo.ts'
 import {
-  A2A_EXPORT_GENERATE_CSV_TASK_DESC,
-  EXPORT_GENERATE_CSV_TASK_DESC,
+  A2A_EXPORT_FILE_TASK_DESC,
+  EXPORT_FILE_TASK_DESC,
   EXPORT_RECONCILE_TASK_DESC,
-  executeExportCsvJob,
+  executeExportJob,
   reconcileStaleExportJobs,
 } from './service.ts'
 
@@ -37,16 +38,16 @@ const cleanupExpiredJobs = Effect.fn('exports.cleanupExpiredJobs')(function* () 
 })
 
 /**
- * 异步 CSV 导出 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
+ * 异步表格导出 Hatchet 任务定义：由 Worker 执行，自动接管 Zod 输入校验、WideEvent、重试分类与 AbortSignal。
  */
 export function createTasks() {
-  const generateCsvTask = defineEffectTask({
-    ...EXPORT_GENERATE_CSV_TASK_DESC,
+  const generateFileTask = defineEffectTask({
+    ...EXPORT_FILE_TASK_DESC,
     outbox: true,
-    description: '异步生成 UTF-8 BOM CSV 并上传私有 S3 后通过 SSE 推送完成通知',
+    description: '异步生成表格并上传私有 S3 后通过 SSE 推送完成通知',
     retries: EXPORT_RETRIES,
-    executionTimeout: '120s',
-    run: (input, ctx) => executeExportCsvJob(input.exportJobId, ctx.attempt <= EXPORT_RETRIES),
+    ...fileTaskOptions('exports'),
+    run: (input, ctx) => executeExportJob(input, ctx.runId, ctx.attempt <= EXPORT_RETRIES),
   })
 
   const reconcileTask = defineEffectTask({
@@ -54,17 +55,17 @@ export function createTasks() {
     description: '定时巡检超时 pending / 卡死 running 导出任务并兜底重派发或标记失败',
     retries: 1,
     executionTimeout: '60s',
-    onCrons: ['*/5 * * * *'],
+    onCrons: ['* * * * *'],
     run: () => reconcileStaleExportJobs(),
   })
 
-  const generateA2aCsvTask = defineEffectTask({
-    ...A2A_EXPORT_GENERATE_CSV_TASK_DESC,
+  const generateA2aFileTask = defineEffectTask({
+    ...A2A_EXPORT_FILE_TASK_DESC,
     outbox: true,
     description: '为 A2A 生成 CSV，任务失败后保留终态',
     retries: 0,
-    executionTimeout: '120s',
-    run: (input) => executeExportCsvJob(input.exportJobId),
+    ...fileTaskOptions('exports'),
+    run: (input, ctx) => executeExportJob(input, ctx.runId),
   })
   const cleanupExpiredJobsTask = defineEffectTask({
     ...cleanupTask,
@@ -80,5 +81,5 @@ export function createTasks() {
     run: () => cleanupExpiredJobs(),
   })
 
-  return [generateCsvTask, reconcileTask, generateA2aCsvTask, cleanupExpiredJobsTask] as const
+  return [generateFileTask, reconcileTask, generateA2aFileTask, cleanupExpiredJobsTask] as const
 }

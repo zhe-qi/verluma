@@ -226,6 +226,10 @@ export function copyDeploymentFiles(dir, selection) {
   for (const path of [
     'LICENSE',
     'docs/third-party-notices.md',
+    // module:exports
+    'libs/excelize/LICENSES.md',
+    'libs/csv/LICENSES.md',
+    // endmodule
     'scripts/deploy/manage.mjs',
     'scripts/deploy/selection.mjs',
     'scripts/deploy/bundle.mjs',

@@ -5,6 +5,10 @@ import { pathToFileURL } from 'node:url'
 
 const requireApi = createRequire(new URL('../../../apps/api/package.json', import.meta.url))
 const {
+  // module:exports
+  CreateMultipartUploadCommand,
+  AbortMultipartUploadCommand,
+  // endmodule
   CreateBucketCommand,
   HeadBucketCommand,
   PutBucketCorsCommand,
@@ -84,6 +88,14 @@ export async function initializeStorage(env) {
       Version: '2012-10-17',
       Statement: [
         { Effect: 'Allow', Principal, Action: ['s3:ListBucketVersions'], Resource: arn },
+        // module:exports
+        {
+          Effect: 'Allow',
+          Principal,
+          Action: ['s3:AbortMultipartUpload'],
+          Resource: ['imports', 'exports'].map((prefix) => arn + '/' + prefix + '/*'),
+        },
+        // endmodule
         {
           Effect: 'Allow',
           Principal,
@@ -100,6 +112,19 @@ export async function initializeStorage(env) {
     })
     await root.send(new PutBucketPolicyCommand({ Bucket, Policy }))
 
+    // module:exports
+    // 确认中断路径有权释放本次分段。失败时仅由初始化身份补偿该次上传。
+    const destination = { Bucket, Key: 'exports/' + randomUUID() }
+    const { UploadId } = await app.send(new CreateMultipartUploadCommand(destination))
+    assert.ok(UploadId, '缺少分段上传标识')
+    const abort = new AbortMultipartUploadCommand({ ...destination, UploadId })
+    try {
+      await app.send(abort)
+    } catch (error) {
+      await root.send(abort)
+      throw error
+    }
+    // endmodule
     // 用运行账号读写临时版本，同时验证扩展属性、版本列举及批量回收。
     const Key = 'objects/' + randomUUID()
     const Body = Buffer.from(randomUUID())

@@ -283,6 +283,7 @@ describe('资源服务访问与下载安全边界', () => {
               purpose,
               objectKey,
               originalName: '产物.csv',
+              versionId: 'artifact-version',
               mimeType: 'text/csv',
               sizeBytes: 12,
               status: 'uploaded',
@@ -293,6 +294,8 @@ describe('资源服务访问与下载安全边界', () => {
         if (purpose === 'export_artifact') {
           yield* db.use((d) =>
             d.insert(exportJobs).values({
+              protocolVersion: 1,
+              stage: 'done',
               ownerId: manager.id,
               jobType: 'dicts',
               resourceId,
@@ -302,6 +305,9 @@ describe('资源服务访问与下载安全边界', () => {
         } else {
           yield* db.use((d) =>
             d.insert(importJobs).values({
+              protocolVersion: 1,
+              stage: 'done',
+              reportStatus: 'succeeded',
               ownerId: manager.id,
               jobType: 'users',
               errorResourceId: resourceId,
@@ -333,6 +339,7 @@ describe('资源服务访问与下载安全边界', () => {
         assert.include(result.downloadUrl, 'X-Stub-Sign=download')
         assert.lengthOf(sign.mock.calls, 1)
         assert.strictEqual(sign.mock.calls[0]?.[0].objectKey, objectKey)
+        assert.strictEqual(sign.mock.calls[0]?.[0].versionId, 'artifact-version')
       }).pipe(
         Effect.provideService(CurrentActor, downloadAdmin),
         Effect.provideService(CurrentRequestContext, {
@@ -366,6 +373,8 @@ describe('资源服务访问与下载安全边界', () => {
       )
       yield* db.use((d) =>
         d.insert(exportJobs).values({
+          protocolVersion: 1,
+          stage: 'done',
           ownerId: owner.id,
           jobType: 'users',
           resourceId: file!.id,

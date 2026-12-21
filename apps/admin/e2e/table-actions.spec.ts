@@ -4,6 +4,8 @@ import { isPermission } from '@verluma/contract/permissions'
 
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
+const withDepartments = isPermission('department:read')
+
 test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状态和新建入口', async ({ page }) => {
   test.skip(
     !isPermission('import:create') || Boolean(process.env.E2E_BASE_URL),
@@ -62,27 +64,34 @@ test('用户表工具栏按容器收起批量导入，窄屏保留搜索、状�
   await page.setViewportSize({ width: 320, height: 720 })
   await expect(more).toBeVisible()
   await expect(status).toBeVisible()
-  const [searchBox, statusBox, filterBox, displayBox, moreBox, createBox] = await Promise.all(
-    [search, status, filter, display, more, create].map((control) => control.boundingBox()),
+  const [searchBox, statusBox, displayBox, moreBox, createBox] = await Promise.all(
+    [search, status, display, more, create].map((control) => control.boundingBox()),
   )
   expect(searchBox!.y).toBeCloseTo(statusBox!.y)
   expect(searchBox!.x + searchBox!.width).toBeLessThan(statusBox!.x)
-  expect(searchBox!.y + searchBox!.height).toBeLessThan(filterBox!.y)
-  expect(filterBox!.y).toBeCloseTo(displayBox!.y)
-  expect(filterBox!.y).toBeCloseTo(moreBox!.y)
+  expect(searchBox!.y + searchBox!.height).toBeLessThan(displayBox!.y)
+  if (withDepartments) {
+    const filterBox = await filter.boundingBox()
+    expect(filterBox!.y).toBeCloseTo(displayBox!.y)
+  }
+  expect(displayBox!.y).toBeCloseTo(moreBox!.y)
   expect(moreBox!.y).toBeCloseTo(createBox!.y)
   expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(320)
 
   await status.click()
   await page.getByRole('option', { name: '正常使用' }).click()
   await expect(status).toHaveText('正常使用')
-  await filter.click()
-  await page.getByRole('combobox', { name: '全部部门' }).click()
-  await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
-  await expect(filter).toHaveText('筛选1')
-  await page.getByRole('button', { name: '清空', exact: true }).click()
-  await expect(filter).toHaveText('筛选')
-  await page.getByRole('button', { name: '完成', exact: true }).click()
+  if (withDepartments) {
+    await filter.click()
+    await page.getByRole('combobox', { name: '全部部门' }).click()
+    await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
+    await expect(filter).toHaveText('筛选1')
+    await page.getByRole('button', { name: '清空', exact: true }).click()
+    await expect(filter).toHaveText('筛选')
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+  } else {
+    await expect(filter).toHaveCount(0)
+  }
   await expect(status).toHaveText('正常使用')
 
   await create.click()
@@ -119,6 +128,12 @@ test('用户状态筛选选中后重新展开仍可直接切换状态', async ({
 test('部门筛选保留输入和删除，选中后回显部门名称', async ({ page }) => {
   await installMockApi(page, 'admin')
   await page.goto('/system/users')
+  if (!withDepartments) {
+    await expect(page.getByRole('combobox', { name: '全部状态' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '筛选', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: '全部部门' })).toHaveCount(0)
+    return
+  }
   await page.getByRole('button', { name: '筛选', exact: true }).click()
 
   const department = page.getByRole('combobox', { name: '全部部门' })
@@ -272,12 +287,14 @@ for (const mode of ['card', 'page'] as const) {
     const batchBar = page.locator('[data-slot="list-selection-actions"]')
     const pagination = page.getByRole('navigation', { name: '分页' })
     await expect(filterBar).toBeHidden()
-    await page.getByRole('button', { name: '筛选', exact: true }).click()
-    await page.getByRole('combobox', { name: '全部部门' }).click()
-    await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
-    await page.getByRole('button', { name: '完成', exact: true }).click()
     const removeFilter = filterBar.getByRole('button', { name: /移除筛选：部门/ })
-    await expect(removeFilter).toBeInViewport()
+    if (withDepartments) {
+      await page.getByRole('button', { name: '筛选', exact: true }).click()
+      await page.getByRole('combobox', { name: '全部部门' }).click()
+      await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
+      await page.getByRole('button', { name: '完成', exact: true }).click()
+      await expect(removeFilter).toBeInViewport()
+    }
 
     const first = page.getByRole('checkbox', { name: '选择用户 测试用户 1', exact: true })
     const second = page.getByRole('checkbox', { name: '选择用户 测试用户 2', exact: true })
@@ -296,11 +313,15 @@ for (const mode of ['card', 'page'] as const) {
     await second.click()
     await expect(page.getByText('已选 2 个用户')).toBeInViewport()
     await expect(batchEnable).toBeInViewport()
-    await expect(removeFilter).toBeInViewport()
     await expect(pagination).toBeInViewport()
-    const filterBarBox = (await filterBar.boundingBox())!
     const initialBar = (await batchBar.boundingBox())!
-    expect(filterBarBox.y + filterBarBox.height).toBeLessThanOrEqual(initialBar.y)
+    if (withDepartments) {
+      await expect(removeFilter).toBeInViewport()
+      const filterBarBox = (await filterBar.boundingBox())!
+      expect(filterBarBox.y + filterBarBox.height).toBeLessThanOrEqual(initialBar.y)
+    } else {
+      await expect(filterBar).toBeHidden()
+    }
     expect(initialBar.y + initialBar.height).toBeLessThanOrEqual(
       (await pagination.boundingBox())!.y,
     )
@@ -311,7 +332,8 @@ for (const mode of ['card', 'page'] as const) {
     await expect(page.getByText('已选 3 个用户')).toBeInViewport()
     const lastRow = (await page.getByRole('row').filter({ has: last }).boundingBox())!
     const finalBar = (await batchBar.boundingBox())!
-    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual((await filterBar.boundingBox())!.y)
+    const footer = withDepartments ? filterBar : batchBar
+    expect(lastRow.y + lastRow.height).toBeLessThanOrEqual((await footer.boundingBox())!.y)
     expect(finalBar.y).toBeLessThanOrEqual(initialBar.y)
 
     await last.click()
@@ -319,8 +341,10 @@ for (const mode of ['card', 'page'] as const) {
     await expect(batchEnable).toBeHidden()
     await expect(first).not.toBeChecked()
     await expect(second).not.toBeChecked()
-    await expect(removeFilter).toBeInViewport()
-    await removeFilter.click()
+    if (withDepartments) {
+      await expect(removeFilter).toBeInViewport()
+      await removeFilter.click()
+    }
     await expect(filterBar).toBeHidden()
     await expect(batchBar).toBeHidden()
   })
@@ -341,7 +365,7 @@ test.describe('用户导入导出与任务中心', () => {
     )
   })
 
-  test('选择有效文件后自动校验，确认后才提交用户导入', async ({ page }) => {
+  test('上传后异步预检并分页查错，确认只提交任务 ID、预检版本和通过数量', async ({ page }) => {
     await mockPermissions(page, ['user:read', 'user:write', 'import:create', 'import:read'])
     const sourceObjectKey = 'imports/sources/test.csv'
     const validationId = '0195b4e2-0000-7000-8000-000000000301'
@@ -362,21 +386,67 @@ test.describe('用户导入导出与任务中心', () => {
       })
     })
     await page.route('**/mock-import-upload', (route) => route.fulfill({ status: 200 }))
-    await page.route(endpoint + 'validateSource', (route) =>
-      route.fulfill({
+    const id = '0195b4e2-0000-7000-8000-000000000300'
+    const job = {
+      id,
+      ownerId: ADMIN_PROFILE.user.id,
+      originalFilename: 'users.csv',
+      jobType: 'users',
+      stage: 'preflight',
+      status: 'running',
+      reportStatus: 'none',
+      totalRows: null,
+      validatedRows: null,
+      successRows: null,
+      failedRows: null,
+      validationId: null,
+    }
+    await page.route(endpoint + 'preflight', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({
+        jobType: 'users',
+        sourceObjectKey,
+        originalFilename: 'users.csv',
+      })
+      return route.fulfill({ status: 202, json: { json: job } })
+    })
+    let checks = 0
+    await page.route(endpoint + 'getById', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({ id })
+      return route.fulfill({
         json: {
-          json: {
-            validationId,
-            totalRows: 2,
-            validatedRows: 1,
-            issues: [{ rowNumber: 4, field: 'email', reason: '邮箱格式不正确' }],
-          },
+          json:
+            ++checks === 1
+              ? job
+              : {
+                  ...job,
+                  stage: 'confirmation',
+                  status: 'pending',
+                  validationId,
+                  totalRows: 12,
+                  validatedRows: 1,
+                  failedRows: 11,
+                },
         },
-      }),
-    )
-    await page.route(endpoint + 'create', (route) => {
+      })
+    })
+    await page.route(endpoint + 'issues', (route) => {
+      const { page } = route.request().postDataJSON().json
+      expect(route.request().postDataJSON().json).toEqual({ id, page, pageSize: 10 })
+      const items = Array.from({ length: page === 1 ? 10 : 1 }, (_, i) => ({
+        sheet: 'CSV',
+        ordinal: (page - 1) * 10 + i + 1,
+        rowNumber: (page - 1) * 10 + i + 4,
+        field: page === 1 ? 'email' : null,
+        reason: page === 1 ? '邮箱格式不正确' : '列数不符',
+        code: 'ROW_INVALID',
+      }))
+      return route.fulfill({
+        json: { json: { items, pagination: { page, pageSize: 10, total: 11, totalPages: 2 } } },
+      })
+    })
+    await page.route(endpoint + 'confirm', (route) => {
       submissions += 1
-      return route.fulfill({ json: { json: {} } })
+      return route.fulfill({ status: 202, json: { json: { ...job, stage: 'commit' } } })
     })
 
     await page.goto('/system/users')
@@ -411,16 +481,20 @@ test.describe('用户导入导出与任务中心', () => {
     await dropzone.dispatchEvent('dragover', { dataTransfer: files })
     await expect(dropzone.getByRole('button')).toHaveAttribute('data-dragging', '')
     await dropzone.dispatchEvent('drop', { dataTransfer: files })
-    await expect(dropzone.getByRole('button', { name: /users.csv/ })).toBeVisible()
-    await expect(dialog.getByRole('row', { name: '4 邮箱 邮箱格式不正确' })).toBeVisible()
+    await expect(dialog.getByText('users.csv')).toBeVisible()
+    await expect(dialog.getByText('预检中')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '确认导入' })).toHaveCount(0)
+    await expect(
+      dialog.getByRole('row', { name: 'CSV 4 邮箱 邮箱格式不正确', exact: true }),
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: '下一页' }).click()
+    await expect(dialog.getByRole('row', { name: 'CSV 14 — 列数不符' })).toBeVisible()
     expect(uploads).toBe(1)
     expect(submissions).toBe(0)
-    const request = page.waitForRequest('**/api/rpc/admin/imports/create')
+    const request = page.waitForRequest('**/api/rpc/admin/imports/confirm')
     await dialog.getByRole('button', { name: '仅导入通过的 1 行' }).click()
     expect((await request).postDataJSON().json).toEqual({
-      jobType: 'users',
-      sourceObjectKey,
-      originalFilename: 'users.csv',
+      id,
       validationId,
       confirmedRows: 1,
     })
@@ -471,10 +545,15 @@ test.describe('用户导入导出与任务中心', () => {
     await expect(display).toBeHidden()
     await page.getByRole('combobox', { name: '全部状态' }).click()
     await page.getByRole('option', { name: '正常使用' }).click()
-    await page.getByRole('button', { name: '筛选', exact: true }).click()
-    await page.getByRole('combobox', { name: '全部部门' }).click()
-    await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
-    await page.getByRole('button', { name: '完成', exact: true }).click()
+    const filter = page.getByRole('button', { name: '筛选', exact: true })
+    if (withDepartments) {
+      await filter.click()
+      await page.getByRole('combobox', { name: '全部部门' }).click()
+      await page.getByRole('option', { name: new RegExp(ADMIN_PROFILE.department.name) }).click()
+      await page.getByRole('button', { name: '完成', exact: true }).click()
+    } else {
+      await expect(filter).toHaveCount(0)
+    }
     await page.clock.install()
     await page.clock.pauseAt(new Date(Date.now() + 100))
     await page.getByRole('textbox', { name: /搜索姓名/ }).fill('新关键词')
@@ -488,11 +567,14 @@ test.describe('用户导入导出与任务中心', () => {
     const dialog = page.getByRole('dialog', { name: '导出用户' })
     await expect(dialog.getByText('新关键词')).toBeVisible()
     await expect(dialog.getByRole('status')).toContainText('预计导出 42 条')
-    expect((await countRequest).postDataJSON().json).toMatchObject({
+    const filters = {
       keyword: '新关键词',
       status: 'active',
-      departmentId: ADMIN_PROFILE.department.id,
-    })
+      ...(withDepartments && { departmentId: ADMIN_PROFILE.department.id }),
+    }
+    const counted = (await countRequest).postDataJSON().json
+    expect(counted).toMatchObject(filters)
+    expect(counted.departmentId).toBe(withDepartments ? ADMIN_PROFILE.department.id : undefined)
     const email = dialog.getByRole('checkbox', { name: '邮箱' })
     const createdAt = dialog.getByRole('checkbox', { name: '创建时间' })
     const xlsx = dialog.getByRole('radio', { name: 'XLSX' })
@@ -510,7 +592,7 @@ test.describe('用户导入导出与任务中心', () => {
     const request = page.waitForRequest('**/api/rpc/admin/exports/createUsers')
     await dialog.getByRole('button', { name: '确认导出' }).click()
     expect((await request).postDataJSON().json).toEqual({
-      filters: { keyword: '新关键词', status: 'active', departmentId: ADMIN_PROFILE.department.id },
+      filters,
       columns: ['name', 'username', 'status'],
       format: 'csv',
     })
@@ -521,7 +603,7 @@ test.describe('用户导入导出与任务中心', () => {
     await expect(xlsx).toBeChecked()
   })
 
-  test('预计条数超过单次上限时提醒缩小筛选范围', async ({ page }) => {
+  test('跨页全量导出由服务器核定配额，展示条数和审批说明', async ({ page }) => {
     await mockPermissions(page, [...ADMIN_PROFILE.permissions, 'export:create'])
     await page.route('**/api/rpc/admin/users/list', (route) => {
       if (route.request().postDataJSON().json.pageSize !== 1) {
@@ -539,11 +621,82 @@ test.describe('用户导入导出与任务中心', () => {
     await page.goto('/system/users')
     await page.getByRole('button', { name: '导出', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '导出用户' })
-    await expect(dialog.getByRole('status')).toContainText('超过单次导出上限 5,000 条')
+    await expect(dialog.getByRole('status')).toContainText('预计导出 5,001 条')
+    await expect(dialog.getByRole('status')).toContainText('实际导出条数以任务详情为准。')
+    await expect(dialog.getByRole('status')).toContainText('如需审批，请在快照就绪后发起申请。')
     await expect(dialog.getByText('权限内全部用户（跨页）')).toBeVisible()
     await expect(dialog.getByText('全部部门')).toHaveCount(0)
-    await expect(dialog.getByRole('button', { name: '确认导出' })).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '确认导出' })).toBeEnabled()
+    await page.route('**/api/rpc/admin/exports/createUsers', (route) =>
+      route.fulfill({
+        status: 202,
+        json: { json: { id: '0195b4e2-0000-7000-8000-000000000301', stage: 'prepare' } },
+      }),
+    )
+    const submitted = page.waitForRequest('**/api/rpc/admin/exports/createUsers')
+    await dialog.getByRole('button', { name: '确认导出' }).click()
+    expect((await submitted).postDataJSON().json.filters).toEqual({})
   })
+
+  for (const allowed of [true, false]) {
+    test(
+      allowed ? '上传窗口关闭后可从任务中心继续确认预检' : '失去写权限后任务中心仅可查看预检结果',
+      async ({ page }) => {
+        await mockPermissions(
+          page,
+          allowed ? ['import:read', 'import:create', 'user:write', 'user:read'] : ['import:read'],
+        )
+        const job = {
+          id: '0195b4e2-0000-7000-8000-000000000311',
+          ownerId: ADMIN_PROFILE.user.id,
+          jobType: 'users',
+          status: 'pending',
+          stage: 'confirmation',
+          reportStatus: 'none',
+          originalFilename: 'reopen.csv',
+          totalRows: 1,
+          validatedRows: 1,
+          validationId: '0195b4e2-0000-7000-8000-000000000312',
+          failedRows: 0,
+          successRows: null,
+          createdAt: ADMIN_PROFILE.user.createdAt,
+        }
+        const endpoint = '**/api/rpc/admin/imports/'
+        await page.route(endpoint + 'list', (route) =>
+          route.fulfill({
+            json: {
+              json: {
+                items: [job],
+                pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+              },
+            },
+          }),
+        )
+        await page.route(endpoint + 'getById', (route) => route.fulfill({ json: { json: job } }))
+        await page.route(endpoint + 'confirm', (route) =>
+          route.fulfill({ status: 202, json: { json: { ...job, stage: 'commit' } } }),
+        )
+        await page.goto('/system/exports?tab=imports')
+        await page.getByRole('button', { name: '导入任务详情' }).click()
+        const dialog = page.getByRole('dialog', { name: '导入任务详情' })
+        await expect(dialog.getByText('共 1 行，通过 1 行，错误 0 行。')).toBeVisible()
+        const confirm = dialog.getByRole('button', { name: '确认导入' })
+        if (!allowed) {
+          await expect(confirm).toHaveCount(0)
+          await expect(dialog.getByRole('button', { name: '取消任务' })).toHaveCount(0)
+          return
+        }
+        const request = page.waitForRequest(endpoint + 'confirm')
+        await confirm.click()
+        expect((await request).postDataJSON().json).toEqual({
+          id: job.id,
+          validationId: job.validationId,
+          confirmedRows: 1,
+        })
+        await expect(dialog).toHaveCount(0)
+      },
+    )
+  }
 
   test('仅有导入读权限时从导航进入导入任务并下载错误报告', async ({ page }) => {
     await mockPermissions(page, ['import:read'])
@@ -559,6 +712,8 @@ test.describe('用户导入导出与任务中心', () => {
       ownerId: account.id,
       jobType: 'users',
       status: 'partial_failed',
+      stage: 'done',
+      reportStatus: 'succeeded',
       originalFilename: 'users.csv',
       totalRows: 2,
       validatedRows: 1,
@@ -589,11 +744,58 @@ test.describe('用户导入导出与任务中心', () => {
       'true',
     )
     await expect(page.getByRole('tab', { name: '导出任务' })).toHaveCount(0)
-    await expect(page.getByText('重传前请重新填写初始密码。')).toBeVisible()
+    await expect(page.getByText('重传前请补全初始密码。')).toBeVisible()
     const request = page.waitForRequest('**/api/rpc/admin/imports/presignErrorReportDownload')
     await page.getByRole('button', { name: '下载失败行 XLSX' }).click()
     expect((await request).postDataJSON().json).toEqual({ id: job.id })
     expect(exportRequests).toEqual([])
+  })
+
+  test('任务中心可取消本人的待审批导出，取消后不能下载', async ({ page }) => {
+    await mockPermissions(page, ['user:read', 'export:read', 'export:create'])
+    let cancelled = false
+    const id = '0195b4e2-0000-7000-8000-000000000313'
+    const task = () => ({
+      id,
+      ownerId: ADMIN_PROFILE.user.id,
+      jobType: 'users',
+      stage: cancelled ? 'cancelled' : 'approval',
+      status: cancelled ? 'failed' : 'pending',
+      createdAt: ADMIN_PROFILE.user.createdAt,
+      format: 'xlsx',
+      rowCount: 5012,
+      resourceId: null,
+      filters: {},
+      columns: ['username', 'name'],
+    })
+    await page.route('**/api/rpc/admin/exports/list', (route) =>
+      route.fulfill({
+        json: {
+          json: { items: [task()], pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } },
+        },
+      }),
+    )
+    await page.route('**/api/rpc/admin/exports/getById', (route) =>
+      route.fulfill({ json: { json: task() } }),
+    )
+    await page.route('**/api/rpc/admin/exports/cancel', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({ id })
+      cancelled = true
+      return route.fulfill({ json: { json: task() } })
+    })
+    await page.goto('/system/exports')
+    await expect(page.getByRole('row', { name: /待审批/ })).toBeVisible()
+    await page.getByRole('button', { name: '导出任务详情' }).click()
+    const dialog = page.getByRole('dialog', { name: '导出任务详情' })
+    await expect(dialog.getByText(id)).toBeVisible()
+    await expect(dialog.getByText(/导出内容已固定/)).toBeVisible()
+    await dialog.getByRole('button', { name: '取消任务' }).click()
+    expect(cancelled).toBe(false)
+    await page.getByRole('alertdialog').getByRole('button', { name: '取消任务' }).click()
+    const row = page.getByRole('row', { name: /已取消/ })
+    await expect(row).toBeVisible()
+    await expect(row.getByRole('button', { name: '下载' })).toBeDisabled()
+    expect(cancelled).toBe(true)
   })
 
   test('登录日志仍可从任务中心集中发起导出', async ({ page }) => {

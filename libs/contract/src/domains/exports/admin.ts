@@ -18,7 +18,7 @@ export const contract = {
       contractRoute({
         method: 'GET',
         path: '/exports',
-        summary: '分页查询异步 CSV 导出任务列表',
+        summary: '分页查询异步表格 导出任务列表',
         tags: ['数据导出'],
       }),
     )
@@ -44,9 +44,9 @@ export const contract = {
         contractRoute({
           method: 'POST',
           path: '/exports',
-          summary: '发起异步 UTF-8 BOM CSV 导出任务（由 Hatchet 后台生成并写入私有 S3）',
+          summary: '发起异步表格 导出任务（由 Hatchet 后台生成并写入私有 S3）',
           tags: ['数据导出'],
-          successStatus: 201,
+          successStatus: 202,
         }),
       )
       .input(CreateExportJobInputSchema)
@@ -63,7 +63,7 @@ export const contract = {
           path: '/exports/users',
           summary: '按用户列表的筛选和字段发起跨页导出',
           tags: ['数据导出'],
-          successStatus: 201,
+          successStatus: 202,
         }),
       )
       .input(CreateUsersExportInputSchema)
@@ -71,6 +71,20 @@ export const contract = {
     { resource: 'export_job', action: 'export:create' },
   ),
 
+  cancel: audited(
+    adminProcedure('export:create')
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/exports/{id}/cancel',
+          summary: '取消未发布的导出任务',
+          tags: ['数据导出'],
+        }),
+      )
+      .input(ExportJobIdInputSchema)
+      .output(ExportJobSchema),
+    { resource: 'export_job', action: 'export:cancel' },
+  ),
   presignDownload: adminProcedure('export:read')
     .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
     .meta(

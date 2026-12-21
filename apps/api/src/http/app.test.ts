@@ -9,10 +9,11 @@ import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
-import { A2A_EXPORT_GENERATE_CSV_TASK, executeExportCsvJob } from '#features/exports/service'
+import { A2A_EXPORT_FILE_TASK, executeExportJob } from '#features/exports/service'
 import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { parseEnv, type AppEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
@@ -171,6 +172,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
             auditLayerStub(),
             stubHatchet.layer,
             storageLayerStub(),
+            CsvService.layer,
             IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
           ),
         )
@@ -1083,13 +1085,26 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         })
       }
       expect((await submit({ cookie: 'session=session-cookie-ok' })).statusCode).toBe(401)
+      const jobs = () => harness.pg.query('select id from export_jobs order by id')
+      const before = await jobs()
+      try {
+        vi.stubEnv('NODE_ENV', 'development')
+        vi.stubEnv('VERLUMA_TRANSFER_BUDGET', '')
+        const unavailable = await submit(admin, 'unavailable')
+        expect(unavailable.statusCode).toBe(503)
+        expect(unavailable.json()).toMatchObject({ error: { status: 'UNAVAILABLE' } })
+        expect((await jobs()).rows).toEqual(before.rows)
+        expect(stubHatchet.controller.enqueued).toHaveLength(0)
+      } finally {
+        vi.unstubAllEnvs()
+      }
       const created = await submit(admin)
       expect(created.statusCode).toBe(200)
       const task = created.json().task as { id: string; status: { state: string } }
       expect(task.status.state).toBe('TASK_STATE_SUBMITTED')
       expect((await submit(admin)).json().task.id).toBe(task.id)
       expect(stubHatchet.controller.enqueued).toMatchObject([
-        { taskName: A2A_EXPORT_GENERATE_CSV_TASK, input: { exportJobId: task.id } },
+        { taskName: A2A_EXPORT_FILE_TASK, input: { exportJobId: task.id } },
       ])
 
       const url = `/api/a2a/tasks/${task.id}`
@@ -1115,7 +1130,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
             })
             return yield* Effect.promise(() =>
               stubHatchet.controller.executeRegisteredTask(
-                A2A_EXPORT_GENERATE_CSV_TASK,
+                A2A_EXPORT_FILE_TASK,
                 stubHatchet.controller.enqueued[0]!.input,
               ),
             )
@@ -1175,7 +1190,9 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(singleQueries).toBeGreaterThan(0)
 
       const secondId = second.json().task.id
-      const result = await a2aRuntime!.runPromise(executeExportCsvJob(secondId))
+      const result = await a2aRuntime!.runPromise(
+        executeExportJob({ exportJobId: secondId, protocolVersion: 1 }, 'test-run'),
+      )
       expect(result.outcome).toBe('succeeded')
       const both = await app.inject({
         url: '/api/a2a/tasks?status=TASK_STATE_COMPLETED&includeArtifacts=true',

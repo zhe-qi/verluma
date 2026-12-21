@@ -7,8 +7,9 @@ import { beforeAll, vi } from 'vitest'
 
 import {
   createExportJob,
+  listExportJobs,
   createUsersListExportJob,
-  executeExportCsvJob,
+  executeExportJob,
 } from '#features/exports/service'
 import { createNotice, getNoticeById, publishNotice, updateNotice } from '#features/notices/service'
 import {
@@ -18,6 +19,7 @@ import {
 } from '#features/notifications/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -33,11 +35,11 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { CreateNoticeInputSchema, type ApprovalGraph } from '@verluma/contract'
 import {
-  approvalBusinessExecutions,
   approvalNotifications,
   auditLogs,
   departments,
   exportJobs,
+  exportRecords,
   outboxEvents,
   users,
   roles,
@@ -225,6 +227,7 @@ describe('审批示例与站内信集成', () => {
       sse,
       AuthzService.layer,
       storageLayerStub(),
+      CsvService.layer,
       hatchet,
       redis,
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
@@ -395,7 +398,7 @@ describe('审批示例与站内信集成', () => {
           )
           assert.isEmpty((yield* listPublished({ limit: 10 })).items)
           yield* approveStep(instance.id, 'first')
-          yield* executeResult(instance.id, true)
+          yield* executeResult(instance.id, true, 0)
           const result = yield* asUser(owner, getNoticeById(draft.id))
           assert.strictEqual(result.status, 'published')
           const next = yield* asUser(owner, createNotice({ ...input, publishNow: true }))
@@ -519,7 +522,7 @@ describe('审批示例与站内信集成', () => {
               .where(eq(departments.id, department)),
           )
           yield* approveStep(id, 'first')
-          yield* executeResult(id, true)
+          yield* executeResult(id, true, 0)
           const published = yield* asUser(owner, getNoticeById(draft.id))
           assert.strictEqual(published.status, 'published')
           const processed = yield* asUser(owner, detail({ id }))
@@ -560,39 +563,28 @@ describe('审批示例与站内信集成', () => {
       .pipe(Effect.provide(testLayer())),
   )
 
-  it.effect('全量用户导出按行数多级审批并生成实际产物，内容变更即使行数不变也须重提', () =>
+  it.effect('全量用户导出只发布审批时的快照，空白搜索不能绕过审批，重复执行不创建新任务', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
           const workflow = yield* createDefinition('export.users.full', true)
-          assert.strictEqual(
-            (yield* Effect.flip(
-              asUser(owner, createExportJob({ jobType: 'users', format: 'csv' })),
-            )).code,
-            'UNPROCESSABLE_ENTITY',
+          const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
+          const unprepared = yield* Effect.flip(
+            asUser(owner, start({ definitionId: workflow, businessId: full.id })),
           )
-          assert.strictEqual(
-            (yield* Effect.flip(
-              asUser(
-                owner,
-                createUsersListExportJob({ format: 'csv', columns: ['name'], filters: {} }),
-              ),
-            )).code,
-            'UNPROCESSABLE_ENTITY',
-          )
-          for (const keyword of ['', '   ']) {
-            const denied = yield* Effect.flip(
-              asUser(
-                owner,
-                createUsersListExportJob({
-                  format: 'csv',
-                  columns: ['name'],
-                  filters: { keyword },
-                }),
-              ),
+          assert.strictEqual(unprepared.code, 'STATE_TRANSITION_CONFLICT')
+          for (const filters of [{}, { keyword: '' }, { keyword: '   ' }]) {
+            const all = yield* asUser(
+              owner,
+              createUsersListExportJob({ format: 'csv', columns: ['name'], filters }),
             )
-            assert.strictEqual(denied.code, 'UNPROCESSABLE_ENTITY')
+            const prepared = yield* executeExportJob(
+              { exportJobId: all.id, protocolVersion: 1 },
+              'prepare',
+            )
+            assert.strictEqual(prepared.outcome, 'approval')
+            assert.isNull(prepared.resourceId)
           }
           const filtered = yield* asUser(
             owner,
@@ -603,35 +595,63 @@ describe('审批示例与站内信集成', () => {
             }),
           )
           assert.strictEqual(filtered.status, 'pending')
-          const stale = yield* asUser(owner, start({ definitionId: workflow, businessId: owner }))
+          const prepared = yield* executeExportJob(
+            { exportJobId: full.id, protocolVersion: 1 },
+            'prepare',
+          )
+          assert.strictEqual(prepared.outcome, 'approval')
+          const withdrawn = yield* asUser(
+            owner,
+            start({ definitionId: workflow, businessId: full.id }),
+          )
+          yield* asUser(owner, withdraw(withdrawn))
+          const approved = yield* asUser(
+            owner,
+            start({ definitionId: workflow, businessId: full.id, resubmissionOf: withdrawn.id }),
+          )
+          yield* executeResult(withdrawn.id, true, 0)
+          const [binding] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, full.id)),
+          )
+          assert.strictEqual(binding?.approvalId, approved.id)
+          assert.strictEqual(binding?.stage, 'approval')
+          const page = yield* asUser(
+            owner,
+            listExportJobs({
+              availableForApproval: true,
+              page: 1,
+              pageSize: 1,
+              sortBy: 'createdAt',
+              sortOrder: 'desc',
+            }),
+          )
+          assert.strictEqual(page.pagination.total, 3)
+          assert.notStrictEqual(page.items[0]?.id, full.id)
           yield* db.use((d) =>
             d.update(users).set({ name: '修改后的名字' }).where(eq(users.id, reviewer)),
           )
-          yield* approveStep(stale.id, 'first')
-          yield* approveStep(stale.id, 'second')
-          yield* executeResult(stale.id, true)
-          assert.strictEqual((yield* asUser(owner, detail(stale))).executionStatus, 'failed')
-          const noReceipt = yield* db.use((d) =>
-            d
-              .select()
-              .from(approvalBusinessExecutions)
-              .where(eq(approvalBusinessExecutions.instanceId, stale.id)),
-          )
-          assert.isEmpty(noReceipt)
-
-          const approved = yield* asUser(
-            owner,
-            start({ definitionId: workflow, businessId: owner }),
-          )
           yield* approveStep(approved.id, 'first')
           yield* approveStep(approved.id, 'second')
-          yield* executeResult(approved.id, true)
+          for (const resubmissionOf of [undefined, withdrawn.id]) {
+            const rebind = yield* Effect.flip(
+              asUser(
+                owner,
+                start({
+                  definitionId: workflow,
+                  businessId: full.id,
+                  ...(resubmissionOf ? { resubmissionOf } : {}),
+                }),
+              ),
+            )
+            assert.strictEqual(rebind.code, 'STATE_TRANSITION_CONFLICT')
+          }
+          yield* executeResult(approved.id, true, 0)
           const progress = yield* asUser(owner, detail(approved))
           assert.strictEqual(progress.executionStatus, 'succeeded')
           const adapters = yield* ApprovalBusinessAdapters
           yield* adapters['export.users.full']!.execute({
             instanceId: approved.id,
-            businessId: owner,
+            businessId: full.id,
             businessVersion: progress.businessVersion,
             applicantId: owner,
             result: 'approved',
@@ -639,9 +659,24 @@ describe('审批示例与站内信集成', () => {
           const jobRows = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.ownerId, owner)),
           )
-          assert.lengthOf(jobRows, 2)
-          const job = jobRows.find((row) => row.id !== filtered.id)!
-          const result = yield* executeExportCsvJob(job.id)
+          assert.lengthOf(jobRows, 5)
+          const job = jobRows.find((row) => row.id === full.id)!
+          assert.strictEqual(job.snapshotDigest, progress.businessVersion)
+          const records = yield* db.use((d) =>
+            d.select().from(exportRecords).where(eq(exportRecords.jobId, full.id)),
+          )
+          assert.include(
+            records.flatMap((r) => r.cells),
+            '审批复核人',
+          )
+          assert.notInclude(
+            records.flatMap((r) => r.cells),
+            '修改后的名字',
+          )
+          const result = yield* executeExportJob(
+            { exportJobId: job.id, protocolVersion: 1 },
+            'test-run',
+          )
           assert.strictEqual(result.rowCount, 2)
           assert.isString(result.resourceId)
         }),
@@ -760,15 +795,18 @@ describe('审批示例与站内信集成', () => {
             }),
           )
           const workflow = yield* createDefinition('export.users.full', true)
-          const error = yield* Effect.flip(executeExportCsvJob(oldJob.id))
-          assert.strictEqual(error.code, 'UNPROCESSABLE_ENTITY')
+          const result = yield* executeExportJob(
+            { exportJobId: oldJob.id, protocolVersion: 1 },
+            'test-run',
+          )
+          assert.strictEqual(result.outcome, 'approval')
           const [job] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, oldJob.id)),
           )
           assert.strictEqual(job?.resourceId, null)
           const instance = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: owner }),
+            start({ definitionId: workflow, businessId: oldJob.id }),
           )
           const first = (yield* asUser(reviewer, detail(instance))).currentNodeId!
           yield* asUser(reviewer, vote({ id: instance.id, nodeId: first, decision: 'approve' }))
@@ -783,8 +821,22 @@ describe('审批示例与站内信集成', () => {
           assert.strictEqual(ended.status, 'rejected')
           assert.isNull(ended.currentNodeId)
           assert.isTrue(ended.events.some((event) => event.kind === 'assignmentFailed'))
-          yield* executeResult(instance.id, true)
-          assert.lengthOf(yield* db.use((d) => d.select().from(exportJobs)), 1)
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: ['approval:read', 'approval:vote'] })
+              .where(eq(roles.id, reviewerRole)),
+          )
+          const rebind = yield* Effect.flip(
+            asUser(owner, start({ definitionId: workflow, businessId: oldJob.id })),
+          )
+          assert.strictEqual(rebind.code, 'STATE_TRANSITION_CONFLICT')
+          yield* executeResult(instance.id, true, 0)
+          const jobs = yield* db.use((d) => d.select().from(exportJobs))
+          assert.lengthOf(jobs, 1)
+          assert.strictEqual(jobs[0]?.status, 'failed')
+          assert.strictEqual(jobs[0]?.stage, 'done')
+          assert.isNull(jobs[0]?.resourceId)
         }),
       )
       .pipe(Effect.provide(testLayer())),
@@ -796,13 +848,19 @@ describe('审批示例与站内信集成', () => {
         Effect.gen(function* () {
           const db = yield* DbService
           const workflow = yield* createDefinition('export.users.full', true)
+          const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
+          assert.strictEqual(
+            (yield* executeExportJob({ exportJobId: full.id, protocolVersion: 1 }, 'prepare'))
+              .outcome,
+            'approval',
+          )
           const approved = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: owner }),
+            start({ definitionId: workflow, businessId: full.id }),
           )
           yield* approveStep(approved.id, 'first')
           yield* approveStep(approved.id, 'second')
-          yield* executeResult(approved.id, true)
+          yield* executeResult(approved.id, true, 0)
           const [job] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.ownerId, owner)),
           )
@@ -823,7 +881,9 @@ describe('审批示例与站内信集成', () => {
             d.update(users).set({ isSuperAdmin: false }).where(eq(users.id, owner)),
           )
 
-          const failure = yield* Effect.flip(executeExportCsvJob(job!.id))
+          const failure = yield* Effect.flip(
+            executeExportJob({ exportJobId: job!.id, protocolVersion: 1 }, 'test-run'),
+          )
           assert.strictEqual(failure.code, 'DATA_SCOPE_DENIED')
           const [failed] = yield* db.use((d) =>
             d.select().from(exportJobs).where(eq(exportJobs.id, job!.id)),
@@ -848,7 +908,7 @@ describe('审批示例与站内信集成', () => {
           const instance = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
           yield* approveStep(instance.id, 'first')
 
-          const [, , task] = createTasks()
+          const [wait, , task] = createTasks()
           const queued = db.use((d) =>
             d
               .select({ id: outboxEvents.id, input: outboxEvents.input })
@@ -883,6 +943,13 @@ describe('审批示例与站内信集成', () => {
           yield* asUser(owner, retry(instance))
           const current = (yield* queued).find((row) => row.id !== original!.id)
           assert.isOk(current)
+          const unbound = { instanceId: instance.id }
+          const invalid = yield* Effect.flip(
+            run({ id: original!.id, input: unbound }, task.retries + 1),
+          )
+          assert.deepInclude(invalid, { code: 'VALIDATION_ERROR' })
+          assert.isFalse(wait.inputSchema.safeParse(unbound).success)
+          assert.strictEqual((yield* asUser(owner, detail(instance))).executionStatus, 'pending')
           yield* lastAttempt
           const waiting = yield* asUser(owner, detail(instance))
           assert.strictEqual(waiting.executionStatus, 'pending')
@@ -921,7 +988,7 @@ describe('审批示例与站内信集成', () => {
           )
           yield* asUser(owner, updateNotice({ id: draft.id, content: '编辑后的公告正文' }))
           yield* approveStep(instance.id, 'first')
-          yield* executeResult(instance.id, true)
+          yield* executeResult(instance.id, true, 0)
           assert.strictEqual((yield* asUser(owner, detail(instance))).executionStatus, 'failed')
           assert.strictEqual((yield* asUser(owner, getNoticeById(draft.id))).status, 'draft')
         }),

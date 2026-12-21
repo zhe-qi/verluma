@@ -134,6 +134,7 @@ const EnvObjectSchema = z.object({
 
   // 外部适配层（均支持 stub 与生产实现切换）
   CAPTCHA_PROVIDER: z.enum(['stub', 'cap'], { error: '仅支持 stub 或 cap' }).default('stub'),
+  HATCHET_WORKER_SLOTS: z.coerce.number().int().positive().default(16),
   HATCHET_PROVIDER: z.enum(['stub', 'real', 'embedded']).default('stub'),
   HATCHET_CLIENT_TOKEN: z.string().default(''),
   HATCHET_DASHBOARD_URL: z.union([z.literal(''), z.url()]).default(''),

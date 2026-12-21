@@ -8,6 +8,8 @@ import { currentInstant } from '#shared/current-instant'
 
 import {
   claimDueStorageDeletesRepo,
+  claimStaleMultipartRepo,
+  removeMultipartRepo,
   deleteStorageQueueByKeyRepo,
   markStorageDeleteRetryRepo,
   reapOrphanPendingResourcesRepo,
@@ -25,9 +27,27 @@ export const deleteQueuedObjectImmediately = Effect.fnUntraced(function* (object
   )
 })
 
+export const collectStaleMultipart = Effect.fnUntraced(function* (limit: number) {
+  const storage = yield* StorageService
+  const due = yield* claimStaleMultipartRepo(limit)
+  yield* Effect.forEach(
+    due,
+    (item) =>
+      storage.abortMultipart(item.object_key, item.upload_id).pipe(
+        Effect.matchEffect({
+          onSuccess: () => removeMultipartRepo(item.id),
+          onFailure: (error) =>
+            Effect.logWarning('分段中止失败，等待下次巡检', { code: error.code }),
+        }),
+      ),
+    { concurrency: 5, discard: true },
+  )
+})
+
 export const collectStaleStorageObjects = Effect.fn('resources.collectStaleStorageObjects')(
   function* (limit = 50) {
     const now = yield* currentInstant
+    yield* collectStaleMultipart(limit)
     const reaped = yield* reapOrphanPendingResourcesRepo(now.subtract({ hours: 24 }), limit)
     const claims = yield* claimDueStorageDeletesRepo(limit)
     const storage = yield* StorageService

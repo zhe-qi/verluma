@@ -13,6 +13,18 @@
 - 每日执行 `node scripts/deploy/manage.mjs status <安装目录>`，核对网关健康及块空间和 inode 余量，低于 20% 预警，低于 10% 检查失败。动态分配 inode 的文件系统可能不提供总量，须另看宿主指标。同步记录 5xx 比例、写入延迟、`storage_delete_queue` 积压和最近一次可用备份时间。监控告警由现场系统接收。
 - 507 时暂停上传和大文件任务，检查两个卷。测试中 32 MiB tmpfs 上存在一个 20 MiB 对象时，网关可能无力创建删除标记。应用仅在明确要求清除全部版本且只存在一个不可变版本时尝试按版本删除。多版本或权限错误保留失败供队列重试。必要时先扩容，再经业务接口清理，禁止用通用生命周期策略删除仍受引用的历史版本。
 
+<!-- module:exports -->
+
+## 分段上传回收
+
+文件任务的运行账号只需在 `imports/` 和 `exports/` 下中止分段上传。初始化脚本用该账号实际创建并中止一次上传。外部存储也须核验 `s3:AbortMultipartUpload`，不要为运行账号开放全桶的 `s3:ListBucketMultipartUploads`。这个动作没有 [S3 前缀条件键](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html)，VersityGW v1.12.0 也拒绝带 `s3:prefix` 的分段列举策略。
+
+进程可能在创建上传后、记录上传标识前退出。支持生命周期的外部存储应在保留现有规则的前提下，按两个前缀分别配置 `AbortIncompleteMultipartUpload`。保留天数必须覆盖最长合法上传、恢复和安全余量，只回收未完成的分段。
+
+VersityGW v1.12.0 的桶生命周期接口返回 501，须另设定时维护任务。使用与运行服务隔离的账号列举本项目专用桶内未完成的上传，逐页核对对象键和上传标识。只处理上述两个前缀中超过保留期且确认没有在途任务引用的分段，逐个按原标识中止并记录回收结果。无法判断引用关系时告警并保留分段。监测最老未完成分段的年龄、占用量和中止失败数，禁止直接删除网关目录。
+
+<!-- endmodule -->
+
 ## 冷备份与恢复
 
 停止业务写入和任务投递，等待在途作业和已签发上传链接过期。优先使用整套部署工具的 `backup` 和 `restore`，将数据库、工作流、配置、密钥、对象、历史版本和 IAM 放在同一恢复点。备份含敏感数据，使用受限目录并加密保存到独立故障域。恢复后核对已登记的版本、大小、摘要和下载权限，再开放流量。
@@ -32,7 +44,7 @@ compose up -d --wait versitygw
 
 适用专用桶。源端需能以版本 API 列举和读取对象，目标必须是空的、已启用版本管理的私有桶。旧 MinIO/Silo 继续通过原端点读取，旧开发配置可显式执行 `docker compose up -d --wait minio`。新网关放在独立项目和不同端口。业务表中的对象键保持不变，数据库切换只更新版本和 ETag。导出文件通过资源 ID 引用，日志归档等独立对象也随整桶复制。
 
-1. 在受限环境分别提供 `SOURCE_S3_ENDPOINT`、`SOURCE_S3_BUCKET`、`SOURCE_S3_ACCESS_KEY_ID`、`SOURCE_S3_SECRET_ACCESS_KEY`，目标用 `TARGET_S3_` 同名后缀。可选 `REGION` 和 `FORCE_PATH_STYLE`。源身份只读历史版本，目标迁移身份另需查询桶版本配置、写入和创建删除标记。外部地址用 HTTPS。目标禁止其他写入。先备份业务库并确认 PITR。
+1. 在受限环境分别提供 `SOURCE_S3_ENDPOINT`、`SOURCE_S3_BUCKET`、`SOURCE_S3_ACCESS_KEY_ID`、`SOURCE_S3_SECRET_ACCESS_KEY`，目标用 `TARGET_S3_` 同名后缀。可选 `REGION` 和 `FORCE_PATH_STYLE`。源身份只读历史版本，目标迁移身份另需查询桶版本配置、写入和创建删除标记。外部地址用 HTTPS。目标禁止其他写入。先备份业务库并确认 PITR。确认摘要绑定源和私有快照版本，须先核对并结束全部在途导入任务（含等待确认、重试和生成报告），再切换对象存储。
 2. 在有依赖的源码目录运行下列命令。离线可在 API 镜像中将离线包中的 `deploy/storage` 只读挂至 `/app/scripts/deploy/storage`，挂载另一个私有目录放清单。命令从 `/app` 执行。切勿把迁移凭据注入运行服务。
 
 ```sh

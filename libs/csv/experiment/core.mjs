@@ -1,8 +1,17 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-import { parseSpreadsheetBuffer } from '../../../apps/api/src/infra/spreadsheet.ts'
-import { buildUtf8BomCsv } from '../../../apps/api/src/shared/csv.ts'
+// 历史实验只能显式指定旧提交的工作树，禁止解析到当前项目的业务实现。
+const archive = process.env.CSV_HISTORY_ROOT
+if (!archive) {
+  throw new Error('历史整表实验需指定 CSV_HISTORY_ROOT，详见包说明')
+}
+const historical = (file) => import(pathToFileURL(resolve(archive, 'apps/api/src', file)).href)
+const { parseSpreadsheetBuffer } = await historical('infra/spreadsheet.ts')
+const { buildUtf8BomCsv } = await historical('shared/csv.ts')
+
 export function fixture(size, profile) {
   const headers = ['编号', '状态', '名称', '分组', '说明', '日期', '备注', '文本']
   const rows = Array.from({ length: Number(size) }, (_, i) => [

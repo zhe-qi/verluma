@@ -148,3 +148,6 @@ export async function downloadExport(id: string) {
   const result = await orpcClient.exports.presignDownload({ id })
   window.open(result.downloadUrl, '_blank', 'noopener,noreferrer')
 }
+// module:approvals
+export { ExportApprovalPicker } from '@/features/system/exports/approval-picker'
+// endmodule

@@ -1,19 +1,37 @@
-import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 
-import { init } from 'excelize-wasm'
+import { Effect, Layer, ManagedRuntime } from 'effect'
+import * as fc from 'fast-check'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { buildStyledXlsx, parseSpreadsheetBuffer } from './spreadsheet.ts'
+import { createPgliteTestHarness } from '#testing/pglite-harness'
+import { storageLayerStub } from '#testing/stubs/storage.stub'
 
+import { CsvService } from './csv.ts'
+import { readSpreadsheet, spreadsheetTemplate } from './spreadsheet.ts'
+import { StorageService } from './storage.layer.ts'
+import { transferPolicy } from './transfer-policy.ts'
+import { preflightXlsx } from './xlsx-preflight.ts'
+
+const dbLayer = Layer.unwrap(
+  Effect.acquireRelease(
+    Effect.promise(() => createPgliteTestHarness()),
+    (h) => Effect.promise(() => h.close()),
+  ).pipe(Effect.map((h) => h.dbLayer)),
+)
+const runtime = ManagedRuntime.make(Layer.mergeAll(storageLayerStub(), CsvService.layer, dbLayer))
+beforeAll(async () => {
+  await runtime.context()
+})
+afterAll(() => runtime.dispose())
 const encoder = new TextEncoder()
-
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-
 const sheetPath = 'xl/worksheets/sheet1.xml'
-const testExcelize = init(fileURLToPath(import.meta.resolve('excelize-wasm/excelize.wasm.gz')))
-
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 function centralDirectory(zip: Buffer) {
   return zip.readUInt32LE(zip.length - 22 + 16)
 }
@@ -50,50 +68,154 @@ async function overlappingWorkbook() {
   return zip
 }
 
-async function buildWorkbook(sheetCount: number): Promise<Uint8Array> {
-  const excelize = await testExcelize
-  const file = excelize.NewFile()
-  for (let number = 1; number <= sheetCount; number += 1) {
-    const name = `Sheet${number}`
-    if (number > 1) {
-      const { error } = file.NewSheet(name)
-      if (error) {
-        throw new Error(`创建工作表失败：${error}`)
-      }
+function encodeFixture({
+  headers,
+  rows,
+  sheetName = '测试',
+  count = 1,
+  format = 'xlsx',
+}: {
+  headers: string[]
+  rows: string[][]
+  sheetName?: string
+  count?: number
+  format?: 'xlsx' | 'csv'
+}) {
+  return runtime.runPromise(
+    Effect.gen(function* () {
+      const policy = yield* transferPolicy('imports')
+      return yield* spreadsheetTemplate({
+        format,
+        policy: { ...policy, maxSheets: Math.max(count, policy.maxSheets) },
+        sheets: Array.from({ length: count }, (_, index) => ({
+          name: count === 1 ? sheetName : 'Sheet' + (index + 1),
+          headers,
+          rows,
+        })),
+      })
+    }),
+  )
+}
+async function checkCoordinates({
+  buffer,
+  maxRows,
+  maxColumns = 64,
+}: {
+  buffer: Uint8Array
+  maxRows: number
+  maxColumns?: number
+}) {
+  const dir = await mkdtemp(join(tmpdir(), 'bounds-'))
+  try {
+    const path = join(dir, 'sheet.xlsx')
+    await writeFile(path, buffer, { mode: 0o600 })
+    const file = await open(path, 'r')
+    try {
+      await preflightXlsx(file, buffer.byteLength, new AbortController().signal, {
+        maxRows,
+        maxColumns,
+        maxUnzipBytes: 20 * 1024 * 1024,
+        maxCells: 8000000,
+        maxSheets: 64,
+      })
+    } finally {
+      await file.close()
     }
-    file.SetSheetRow(name, 'A1', ['甲', '乙'])
-    file.SetSheetRow(name, 'A2', ['1', '2'])
-    file.SetSheetRow(name, 'A3', ['3', '4'])
+  } finally {
+    await rm(dir, { force: true, recursive: true })
   }
-  const written = file.WriteToBuffer()
-  if (written.error || !(written.buffer instanceof Uint8Array)) {
-    throw new Error(`构造工作簿失败：${written.error ?? '未知错误'}`)
-  }
-  return written.buffer
 }
 
-/** 构造仅含离散单元引用的稀疏工作簿（模拟恶意超大维度表） */
-async function buildSparseXlsx(cellRef: string): Promise<Uint8Array> {
-  const excelize = await testExcelize
-  const file = excelize.NewFile()
-  file.SetSheetRow('Sheet1', 'A1', ['列A', '列B'])
-  file.SetCellValue('Sheet1', cellRef, '稀疏值')
-  const written = file.WriteToBuffer()
-  if (written.error || !(written.buffer instanceof Uint8Array)) {
-    throw new Error(`构造测试工作簿失败：${written.error ?? '未知错误'}`)
-  }
-  return written.buffer
+function decodeFixture({
+  buffer,
+  filename,
+  mimeType,
+  includeRowNumbers,
+  maxBytes,
+  maxColumns,
+  maxCells,
+  maxRows,
+}: {
+  buffer: Uint8Array
+  filename: string
+  mimeType?: string
+  includeRowNumbers?: boolean
+  maxBytes?: number
+  maxColumns?: number
+  maxCells?: number
+  maxRows?: number
+}) {
+  return runtime.runPromise(
+    Effect.gen(function* () {
+      const policy = yield* transferPolicy('imports')
+      const storage = yield* StorageService
+      const source = yield* storage.putObject({
+        body: buffer,
+        mimeType: mimeType ?? 'application/octet-stream',
+      })
+      let headers: readonly string[] = []
+      const rows: (readonly string[])[] = []
+      const rowNumbers: number[] = []
+      yield* readSpreadsheet(
+        {
+          ...source,
+          versionId: source.versionId ?? null,
+          checksumSha256: createHash('sha256').update(buffer).digest('hex'),
+          format: filename.toLowerCase().endsWith('.csv') ? 'csv' : 'xlsx',
+          policy: {
+            ...policy,
+            maxRows,
+            maxInputBytes: maxBytes ?? policy.maxInputBytes,
+            maxColumns: maxColumns ?? policy.maxColumns,
+            maxCells: maxCells ?? policy.maxCells,
+            maxUnzipBytes: 20 * 1024 * 1024,
+          },
+        },
+        (batch) =>
+          Effect.sync(() => {
+            headers = batch.headers
+            for (const row of batch.rows) {
+              rows.push(row.fields)
+              rowNumbers.push(row.line)
+            }
+          }),
+      )
+      return { headers, rows, ...(includeRowNumbers ? { rowNumbers } : {}) }
+    }),
+  )
+}
+function buildWorkbook(count: number) {
+  return encodeFixture({
+    count,
+    headers: ['甲', '乙'],
+    rows: [
+      ['1', '2'],
+      ['3', '4'],
+    ],
+  })
+}
+async function buildSparseXlsx(cellRef: string) {
+  const parts = unzipSync(await buildWorkbook(1))
+  const number = cellRef.replace(/\D/g, '')
+  parts[sheetPath] = strToU8(
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row r="' +
+      number +
+      '"><c r="' +
+      cellRef +
+      '"><v>3</v></c></row></sheetData></worksheet>',
+  )
+  return zipSync(parts)
 }
 
-describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', () => {
-  it('buildStyledXlsx -> parseSpreadsheetBuffer 往返保留中文、长数字、特殊字符与空单元格', async () => {
-    const buffer = await buildStyledXlsx({
+describe('流式表格适配', () => {
+  it('XLSX 往返保留中文、长数字、特殊字符与空单元格', async () => {
+    const buffer = await encodeFixture({
       sheetName: '导入数据',
       headers: ['姓名', '身份证号', '手机号', '备注'],
       rows: [
         ['张三', '110101199001011234', '13800138000', '<>&"\''],
-        ['=SUM(A1)', '', '', null],
-        ['  +1', undefined, true, 42],
+        ['=SUM(A1)', '', '', ''],
+        ['  +1', '', 'TRUE', '42'],
       ],
     })
 
@@ -102,7 +224,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     expect(buffer[2]).toBe(0x03)
     expect(buffer[3]).toBe(0x04)
 
-    const parsed = await parseSpreadsheetBuffer({
+    const parsed = await decodeFixture({
       buffer,
       filename: 'data.xlsx',
       mimeType: XLSX_MIME,
@@ -113,26 +235,29 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     // 18 位身份证号与手机号必须保持原样文本，禁止变成科学计数法
     expect(parsed.rows[0]?.[1]).toBe('110101199001011234')
     expect(parsed.rows[0]?.[2]).toBe('13800138000')
-    // 公式注入被单引号中和，空值落为空字符串，布尔与数字转文本
-    expect(parsed.rows[1]).toEqual(["'=SUM(A1)", '', '', ''])
-    expect(parsed.rows[2]).toEqual(["'  +1", '', 'TRUE', '42'])
+    expect(strFromU8(unzipSync(buffer)[sheetPath]!)).not.toMatch(/<f[ >]/u)
+    expect(parsed.rows[1]).toEqual(['=SUM(A1)', '', '', ''])
+    expect(parsed.rows[2]).toEqual(['  +1', '', 'TRUE', '42'])
   })
 
   it('列宽自适应包含 CJK 字符且被限制在 12-48 之间', async () => {
-    const buffer = await buildStyledXlsx({
+    const buffer = await encodeFixture({
       headers: ['短', '数据', '很长'.repeat(15)],
       rows: [['a', '中𠮷'.repeat(4), '']],
     })
     const sheet = strFromU8(unzipSync(buffer)['xl/worksheets/sheet1.xml']!)
-    const widths = Array.from(sheet.matchAll(/<col\b[^>]*\bwidth="([^"]+)"/g), (match) =>
-      Number(match[1]),
-    )
+    const widths = Array.from(sheet.matchAll(/<col\b[^>]*>/gu), ([tag]) => ({
+      index: Number(/\bmin="(\d+)"/u.exec(tag)?.[1]),
+      width: Number(/\bwidth="([^"]+)"/u.exec(tag)?.[1]),
+    }))
+      .sort((a, b) => a.index - b.index)
+      .map((column) => column.width)
     expect(widths).toEqual([12, 18, 48])
   })
 
   it('CSV 解析支持 UTF-8 BOM、引号逗号、转义引号与 CRLF/LF 混合换行', async () => {
     const csv = '\uFEFF姓名,备注\r\n"张三,李四","他说""你好"""\r\n王五,"多行\n内容"\r\n\r\n'
-    const parsed = await parseSpreadsheetBuffer({
+    const parsed = await decodeFixture({
       buffer: encoder.encode(csv),
       filename: 'data.csv',
       mimeType: 'text/csv',
@@ -147,7 +272,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it('CSV 按记录起始行定位错误，带引号字段内的 CRLF 只计一次换行', async () => {
     const csv = '\uFEFFa,b\r\n1,"甲\r\n乙"\r\n2,"丙\n丁\r戊"\n3,末行\r\n\r\n'
-    const data = await parseSpreadsheetBuffer({
+    const data = await decodeFixture({
       buffer: encoder.encode(csv),
       filename: 'multi-line.csv',
       includeRowNumbers: true,
@@ -160,22 +285,25 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     expect(data.rowNumbers).toEqual([2, 4, 7])
   })
 
-  it('CSV 仅用扩展名也能识别，并跳过末尾空行', async () => {
-    const parsed = await parseSpreadsheetBuffer({
+  it('CSV 保留含分隔符的空字段记录', async () => {
+    const parsed = await decodeFixture({
       buffer: encoder.encode('a,b\n1,2\n,\n'),
       filename: 'plain.CSV',
     })
     expect(parsed.headers).toEqual(['a', 'b'])
-    expect(parsed.rows).toEqual([['1', '2']])
+    expect(parsed.rows).toEqual([
+      ['1', '2'],
+      ['', ''],
+    ])
   })
 
   it('显式 CSV 或 XLSX 扩展名必须与内容匹配，格式不由 MIME 或 ZIP 文件头覆盖', async () => {
     const xlsx = await buildWorkbook(1)
     await expect(
-      parseSpreadsheetBuffer({ buffer: xlsx, filename: 'mismatch.CSV', mimeType: XLSX_MIME }),
+      decodeFixture({ buffer: xlsx, filename: 'mismatch.CSV', mimeType: XLSX_MIME }),
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b\n1,2'),
         filename: 'mismatch.xlsx',
         mimeType: 'text/csv',
@@ -183,31 +311,21 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
   })
 
-  it('无法识别的格式抛出统一的 422 应用错误', async () => {
-    await expect(
-      parseSpreadsheetBuffer({
-        buffer: encoder.encode('hello'),
-        filename: 'data.txt',
-        mimeType: 'application/octet-stream',
-      }),
-    ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
-  })
-
   it('损坏的 .xlsx 缓冲区抛出 422 应用错误，且含非法字符的工作表名会被清洗后正常往返', async () => {
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02]),
         filename: 'broken.xlsx',
         mimeType: XLSX_MIME,
       }),
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
 
-    const emptyDataBuffer = await buildStyledXlsx({
+    const emptyDataBuffer = await encodeFixture({
       sheetName: '导出/2026:Q1*?[模板]',
       headers: ['列A', '列B'],
       rows: [],
     })
-    const parsed = await parseSpreadsheetBuffer({
+    const parsed = await decodeFixture({
       buffer: emptyDataBuffer,
       filename: 'empty-rows.xlsx',
     })
@@ -218,7 +336,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   it('超宽 CSV 在循环内立即以 422 拒绝，避免补齐空单元格时 OOM', async () => {
     const wideHeader = Array.from({ length: 300 }, (_, index) => `c${index}`).join(',')
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode(`${wideHeader}\n${'1,'.repeat(299)}1\n`),
         filename: 'wide.csv',
         mimeType: 'text/csv',
@@ -228,7 +346,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it('超出 maxRows / maxCells 上限的 CSV 以 422 拒绝', async () => {
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b\n1,2\n3,4\n5,6\n'),
         filename: 'rows.csv',
         maxRows: 2,
@@ -236,7 +354,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
 
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b,c\n1,2,3\n4,5,6\n'),
         filename: 'cells.csv',
         maxCells: 5,
@@ -246,10 +364,8 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it('CSV 文件大小按 UTF-8 字节计算，恰好达到字节、行列和单元格上限时保留全部数据', async () => {
     const buffer = encoder.encode('\uFEFF甲,乙\r\n一,二\r\n三,四\r\n')
-    const input = { buffer, filename: 'exact.csv', maxRows: 2, maxColumns: 2, maxCells: 4 }
-    await expect(
-      parseSpreadsheetBuffer({ ...input, maxBytes: buffer.byteLength }),
-    ).resolves.toEqual({
+    const input = { buffer, filename: 'exact.csv', maxRows: 2, maxColumns: 2, maxCells: 6 }
+    await expect(decodeFixture({ ...input, maxBytes: buffer.byteLength })).resolves.toEqual({
       headers: ['甲', '乙'],
       rows: [
         ['一', '二'],
@@ -257,13 +373,13 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       ],
     })
     await expect(
-      parseSpreadsheetBuffer({ ...input, maxBytes: buffer.byteLength - 1 }),
+      decodeFixture({ ...input, maxBytes: buffer.byteLength - 1 }),
     ).rejects.toMatchObject({ code: 'UNPROCESSABLE_ENTITY', status: 422 })
   })
 
   it('超出字节上限的缓冲区在入口即以 422 拒绝', async () => {
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b\n1,2\n'),
         filename: 'big.csv',
         maxBytes: 4,
@@ -274,7 +390,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   it('非 UTF-8（GBK 字节）CSV 以 422 拒绝，不静默解码为乱码', async () => {
     // GBK 编码的“你好”字节序列不是合法 UTF-8，严格解码必须失败
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: new Uint8Array([0xc4, 0xe3, 0xba, 0xc3, 0x2c, 0x62, 0x0a]),
         filename: 'gbk.csv',
         mimeType: 'text/csv',
@@ -284,7 +400,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it('未闭合引号与字段中途裸引号的 CSV 以 422 拒绝', async () => {
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b\n"未闭合,2\n'),
         filename: 'unclosed.csv',
       }),
@@ -295,7 +411,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     })
 
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: encoder.encode('a,b\nfoo"bar,baz\n'),
         filename: 'mid-quote.csv',
       }),
@@ -306,7 +422,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     // 合法 UTF-8 但含 NUL 控制字节：文本解码不会失败，必须靠控制字节校验拦截
     const binaryLike = new Uint8Array([0x61, 0x2c, 0x62, 0x0a, 0x31, 0x00, 0x32, 0x0a])
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: binaryLike,
         filename: 'nul.csv',
         mimeType: 'text/csv',
@@ -322,7 +438,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     const buffer = await overlappingWorkbook()
     expect(strFromU8(unzipSync(buffer)[sheetPath]!)).toContain('r="A8"')
     await expect(
-      parseSpreadsheetBuffer({ buffer, filename: 'overlap.xlsx', maxRows: 5 }),
+      decodeFixture({ buffer, filename: 'overlap.xlsx', maxRows: 5 }),
     ).rejects.toMatchObject({
       code: 'UNPROCESSABLE_ENTITY',
       status: 422,
@@ -339,9 +455,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   ] as const)('拒绝本地头与中央目录的%s冲突', async (_field, offset) => {
     const buffer = Buffer.from(zipSync(unzipSync(await buildWorkbook(1)), { level: 0 }))
     buffer[offset] = buffer[offset]! ^ 1
-    await expect(
-      parseSpreadsheetBuffer({ buffer, filename: 'mismatch.xlsx' }),
-    ).rejects.toMatchObject({
+    await expect(decodeFixture({ buffer, filename: 'mismatch.xlsx' })).rejects.toMatchObject({
       code: 'UNPROCESSABLE_ENTITY',
       status: 422,
       message: expect.stringContaining('ZIP'),
@@ -359,7 +473,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       buffer.writeUInt16LE(buffer.readUInt16LE(end + field) - 1, end + field)
     }
     buffer.writeUInt32LE(end - cd, end + 12)
-    await expect(parseSpreadsheetBuffer({ buffer, filename: 'gap.xlsx' })).rejects.toMatchObject({
+    await expect(decodeFixture({ buffer, filename: 'gap.xlsx' })).rejects.toMatchObject({
       status: 422,
       message: expect.stringContaining('ZIP 条目区间'),
     })
@@ -384,9 +498,9 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     zip.fill(0xff, end + 8, end + 20)
     const buffer = Buffer.concat([zip.subarray(0, end), record, zip.subarray(end)])
     const input = { buffer, filename: 'zip64.xlsx' }
-    await expect(parseSpreadsheetBuffer(input)).resolves.toMatchObject({ headers: ['甲', '乙'] })
+    await expect(decodeFixture(input)).resolves.toMatchObject({ headers: ['甲', '乙'] })
     buffer.writeBigUInt64LE(0n, end + 64)
-    await expect(parseSpreadsheetBuffer(input)).rejects.toMatchObject({
+    await expect(decodeFixture(input)).rejects.toMatchObject({
       status: 422,
       message: expect.stringContaining('ZIP'),
     })
@@ -407,7 +521,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     workbook.writeUInt32LE(0, descriptor + 8)
     await Promise.all(
       [duplicate, badSize, badCrc, trailing, workbook].map((buffer) =>
-        expect(parseSpreadsheetBuffer({ buffer, filename: 'bad.xlsx' })).rejects.toMatchObject({
+        expect(decodeFixture({ buffer, filename: 'bad.xlsx' })).rejects.toMatchObject({
           status: 422,
           message: expect.stringContaining('ZIP'),
         }),
@@ -434,20 +548,50 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     ],
   ])('在打开工作簿前拒绝%s', async (_case, part, xml) => {
     const buffer = zipSync({ [part]: strToU8(xml) })
-    await expect(parseSpreadsheetBuffer({ buffer, filename: 'unsafe.xlsx' })).rejects.toMatchObject(
-      {
-        status: 422,
-        message: expect.stringContaining('XML'),
-      },
-    )
+    await expect(decodeFixture({ buffer, filename: 'unsafe.xlsx' })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('XML'),
+    })
   })
 
-  it('xlsx 稀疏超大行在 GetRows 展开前即以 422 拒绝，避免按最大行分配巨量数组', async () => {
+  it('业务配额只计算首表数据，保留稀疏行号并允许其他说明表', async () => {
+    const parts = unzipSync(await buildWorkbook(2))
+    parts[sheetPath] = unzipSync(await buildSparseXlsx('A100'))[sheetPath]!
+    const parsed = await decodeFixture({
+      buffer: zipSync(parts),
+      filename: 'one.xlsx',
+      maxRows: 1,
+      includeRowNumbers: true,
+    })
+    expect(parsed.rowNumbers).toEqual([100])
+    expect(parsed.rows).toEqual([['3', '']])
+    await expect(
+      decodeFixture({ buffer: await buildWorkbook(2), filename: 'two.xlsx', maxRows: 1 }),
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('业务配额') })
+  })
+
+  it.each(['-1', '1', '99999999999', '', 'NaN'])(
+    '拒绝超出实际共享字符串表的引用 %s',
+    async (value) => {
+      const parts = unzipSync(await buildWorkbook(1))
+      parts['xl/sharedStrings.xml'] = strToU8('<sst count="20"><si><t>唯一字符串</t></si></sst>')
+      parts[sheetPath] = strToU8(
+        '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>' +
+          value +
+          '</v></c></row></sheetData></worksheet>',
+      )
+      await expect(
+        decodeFixture({ buffer: zipSync(parts), filename: 'sst.xlsx' }),
+      ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('XML') })
+    },
+  )
+
+  it('xlsx 稀疏超大行在读取前即以 422 拒绝，避免按最大行分配巨量数组', async () => {
     const buffer = await buildSparseXlsx('A100')
     await expect(
-      parseSpreadsheetBuffer({
+      checkCoordinates({
         buffer,
-        filename: 'sparse-rows.xlsx',
+
         maxRows: 50,
       }),
     ).rejects.toMatchObject({
@@ -460,7 +604,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   it('xlsx 超宽列与超单元格上限均在展开前以 422 拒绝', async () => {
     const wideBuffer = await buildSparseXlsx('ZZ100')
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: wideBuffer,
         filename: 'sparse-columns.xlsx',
         maxColumns: 10,
@@ -473,7 +617,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
     const tallBuffer = await buildSparseXlsx('A100')
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: tallBuffer,
         filename: 'sparse-cells.xlsx',
         maxCells: 50,
@@ -499,9 +643,9 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
         "<w:sheetData><w:row r = '8'><w:c r='A8'/></w:row></w:sheetData></w:worksheet>",
     )
     await expect(
-      parseSpreadsheetBuffer({
+      checkCoordinates({
         buffer: zipSync(source, { level: 0 }),
-        filename: 'relocated.xlsx',
+
         maxRows: 5,
       }),
     ).rejects.toMatchObject({
@@ -511,7 +655,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
     source['xl/worksheets/sheet1.part'] = strToU8('无法解析的工作表部件')
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: zipSync(source),
         filename: 'relocated-invalid.xlsx',
       }),
@@ -526,6 +670,9 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     ['单独的行号', '<sheetData><row r="8"/></sheetData>', '数据行数'],
     ['单元格行号', '<sheetData><row r="1"><c r="A8"/></row></sheetData>', '数据行数'],
     ['单元格列号', '<sheetData><row r="1"><c r="C1"/></row></sheetData>', '列数'],
+    ['限额内的重复列', '<sheetData><row><c r="A1"/><c r="A1"/></row></sheetData>', '列数'],
+    ['限额内的逆序列', '<sheetData><row><c r="B1"/><c r="A1"/></row></sheetData>', '列数'],
+    ['限额内的错位行', '<sheetData><row><c r="A2"/></row></sheetData>', '数据行数'],
     ['无坐标的物理行', '<sheetData>' + '<row/>'.repeat(8) + '</sheetData>', '数据行数'],
     [
       '重复坐标的物理列',
@@ -535,9 +682,9 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   ])('展开前校验 %s', async (_name, body, message) => {
     const xml = '<worksheet>' + body + '</worksheet>'
     await expect(
-      parseSpreadsheetBuffer({
+      checkCoordinates({
         buffer: zipSync({ 'xl/worksheets/sheet1.xml': strToU8(xml) }),
-        filename: 'bounded.xlsx',
+
         maxRows: 5,
         maxColumns: 2,
       }),
@@ -550,7 +697,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
   it('默认上限下拒绝超宽稀疏列（XFD 维度）', async () => {
     const buffer = await buildSparseXlsx('XFD5')
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer,
         filename: 'sparse-wide.xlsx',
       }),
@@ -567,7 +714,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       parts[`media/item-${index}.bin`] = new Uint8Array([0])
     }
     await expect(
-      parseSpreadsheetBuffer({ buffer: zipSync(parts), filename: 'entries.xlsx' }),
+      decodeFixture({ buffer: zipSync(parts), filename: 'entries.xlsx' }),
     ).rejects.toMatchObject({
       status: 422,
       message: expect.stringContaining('ZIP 条目数量'),
@@ -576,25 +723,23 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
 
   it('工作表数超限时以 422 拒绝', async () => {
     const buffer = await buildWorkbook(65)
-    await expect(parseSpreadsheetBuffer({ buffer, filename: 'sheets.xlsx' })).rejects.toMatchObject(
-      {
-        status: 422,
-        message: expect.stringContaining('工作表数量'),
-      },
-    )
+    await expect(decodeFixture({ buffer, filename: 'sheets.xlsx' })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('工作表数量'),
+    })
   })
 
   it('所有工作表共享累计单元格预算，允许恰好达到上限', async () => {
     const buffer = await buildWorkbook(2)
     const input = { buffer, filename: 'workbook.xlsx', maxColumns: 2 }
-    await expect(parseSpreadsheetBuffer({ ...input, maxCells: 10 })).resolves.toEqual({
+    await expect(decodeFixture({ ...input, maxCells: 12 })).resolves.toEqual({
       headers: ['甲', '乙'],
       rows: [
         ['1', '2'],
         ['3', '4'],
       ],
     })
-    await expect(parseSpreadsheetBuffer({ ...input, maxCells: 9 })).rejects.toMatchObject({
+    await expect(decodeFixture({ ...input, maxCells: 11 })).rejects.toMatchObject({
       status: 422,
       message: expect.stringContaining('工作簿累计单元格预算'),
     })
@@ -609,7 +754,7 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
     expect(bombBuffer.byteLength).toBeLessThan(20 * 1024 * 1024)
 
     await expect(
-      parseSpreadsheetBuffer({
+      decodeFixture({
         buffer: bombBuffer,
         filename: 'bomb.xlsx',
         mimeType: XLSX_MIME,
@@ -626,12 +771,66 @@ describe('infra/spreadsheet（excelize-wasm xlsx 与 RFC 4180 CSV 适配）', ()
       `第${index}行`,
       `描述-${index}-${'x'.repeat(40)}`,
     ])
-    const buffer = await buildStyledXlsx({ headers: ['序号', '描述'], rows })
+    const buffer = await encodeFixture({ headers: ['序号', '描述'], rows })
     expect(unzipSync(buffer)[sheetPath]!.byteLength).toBeGreaterThan(16 * 1024)
 
-    const parsed = await parseSpreadsheetBuffer({ buffer, filename: 'chunked.xlsx' })
+    const parsed = await decodeFixture({ buffer, filename: 'chunked.xlsx' })
     expect(parsed.headers).toEqual(['序号', '描述'])
     expect(parsed.rows).toHaveLength(200)
     expect(parsed.rows[199]).toEqual(['第199行', `描述-199-${'x'.repeat(40)}`])
   })
+})
+
+const FORMULA_PREFIXES = ['=', '+', '-', '@'] as const
+const LEADING_WHITESPACE = ['', ' ', '\t', '\n'] as const
+const SAFE_CELL = fc.stringMatching(/^[A-Za-z0-9 ]{0,20}$/)
+const FORMULA_CELL = fc
+  .tuple(
+    fc.constantFrom(...LEADING_WHITESPACE),
+    fc.constantFrom(...FORMULA_PREFIXES),
+    fc.stringMatching(/^[A-Za-z0-9 ()]{0,20}$/),
+  )
+  .map(([whitespace, prefix, rest]) => `${whitespace}${prefix}${rest}`)
+
+function csvFixture(headers: string[], rows: string[][]) {
+  return encodeFixture({ headers, rows, format: 'csv' })
+}
+describe('CSV 编码', () => {
+  it('中和表头与数据的公式，以 UTF-8 BOM 和 CRLF 输出', async () => {
+    const bytes = await csvFixture(
+      ['=标题', '空白前缀', '正数', '负数', '缺省值', '布尔值', '大整数'],
+      [['+SUM(1,2)', '\t @危险', '12', '-3', '', 'true', '4']],
+    )
+    expect(bytes.slice(0, 3)).toEqual(Uint8Array.of(0xef, 0xbb, 0xbf))
+    expect(new TextDecoder().decode(bytes)).toBe(
+      "'=标题,空白前缀,正数,负数,缺省值,布尔值,大整数\r\n\"'+SUM(1,2)\",'\t @危险,12,'-3,,true,4\r\n",
+    )
+  })
+
+  it('保留字段内的逗号、双引号和换行', async () => {
+    const bytes = await csvFixture(['说明'], [['第一行,"引号"\n第二行']])
+    expect(new TextDecoder().decode(bytes)).toBe('说明\r\n"第一行,""引号""\n第二行"\r\n')
+  })
+})
+
+it('随机 CSV 文本无损、带 BOM 和 CRLF，公式中和幂等', async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.array(fc.tuple(SAFE_CELL, SAFE_CELL), { maxLength: 5 }),
+      FORMULA_CELL,
+      async (rows, cell) => {
+        const bytes = await csvFixture(['a', 'b'], rows)
+        expect([...bytes.subarray(0, 3)]).toEqual([239, 187, 191])
+        const decode = (data: Uint8Array) => new TextDecoder().decode(data)
+        expect(decode(bytes).split('\r\n')).toEqual([
+          'a,b',
+          ...rows.map((row) => row.join(',')),
+          '',
+        ])
+        const protectedText = decode(await csvFixture(['h'], [[cell]]))
+        expect(protectedText).toContain("'" + cell)
+        expect(protectedText).toBe(decode(await csvFixture(['h'], [["'" + cell]])))
+      },
+    ),
+  )
 })

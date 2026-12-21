@@ -1,3 +1,4 @@
+import { getOpenAPIMeta } from '@orpc/openapi'
 import { type AnyRouter } from '@orpc/server'
 import { RPCHandler } from '@orpc/server/fastify'
 import {
@@ -122,6 +123,9 @@ export async function rpcPlugin(app: FastifyInstance, options: RpcPluginOptions)
     { ...options.routers },
     {
       errorStatuses: ORPC_ERROR_STATUS_MAP,
+      // 保持 RPC 同步结果的标准信封状态，仅对契约声明的异步受理返回 202。
+      outputStatus: (_output, procedure) =>
+        getOpenAPIMeta(procedure)?.successStatus === 202 ? 202 : 200,
       clientInterceptors: [createAccessMetaInterceptor()],
       plugins: [
         new RequestLimitHandlerPlugin({

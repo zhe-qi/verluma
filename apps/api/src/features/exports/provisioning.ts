@@ -6,7 +6,12 @@ import type { DbService } from '#infra/db.layer'
 import type { HatchetService } from '#infra/hatchet.layer'
 import type { ApprovalBusinessRegistration } from '#shared/approval-bindings'
 
-import { executeFullUserExportApproval, prepareFullUserExportApproval } from './service.ts'
+import { bindFullUserExportRepo } from './repo.ts'
+import {
+  finishUnapprovedExport,
+  executeFullUserExportApproval,
+  prepareFullUserExportApproval,
+} from './service.ts'
 
 export const fullUserExportApprovalRegistration: ApprovalBusinessRegistration = {
   businessType: 'export.users.full',
@@ -18,10 +23,13 @@ export const fullUserExportApprovalRegistration: ApprovalBusinessRegistration = 
       businessIdFormat: 'uuid',
       fields: ['rowCount'],
       prepare: (input) => prepareFullUserExportApproval(input).pipe(Effect.provideContext(context)),
+      bind: (input) => bindFullUserExportRepo(input).pipe(Effect.provideContext(context)),
       execute: (input) =>
         input.result === 'approved'
           ? executeFullUserExportApproval(input).pipe(Effect.provideContext(context))
-          : Effect.void,
+          : finishUnapprovedExport({ ...input, result: input.result }).pipe(
+              Effect.provideContext(context),
+            ),
     } satisfies Effect.Success<ApprovalBusinessRegistration['make']>
   }),
 }

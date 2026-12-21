@@ -1,17 +1,20 @@
 import { implement } from '@orpc/server'
 
+import { requireTransferAdmission } from '#infra/transfer-policy'
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
 import {
-  createImportJob,
+  confirmImport,
+  cancelImport,
+  listImportIssues,
   downloadImportTemplate,
   getImportJobById,
   listImportJobs,
   presignImportErrorReportDownload,
   presignImportUpload,
-  validateImportSource,
+  preflightImport,
 } from './service.ts'
 
 const admImports = implement(adminContract.imports)
@@ -31,22 +34,36 @@ export const adminRouter = admImports.router({
   ),
   downloadTemplate: admImports.downloadTemplate.handler(
     handlerGen(function* ({ input }) {
+      yield* requireTransferAdmission
       return yield* downloadImportTemplate(input)
     }),
   ),
   presignUpload: admImports.presignUpload.handler(
     handlerGen(function* ({ input }) {
+      yield* requireTransferAdmission
       return yield* presignImportUpload(input)
     }),
   ),
-  validateSource: admImports.validateSource.handler(
+  preflight: admImports.preflight.handler(
     handlerGen(function* ({ input }) {
-      return yield* validateImportSource(input)
+      yield* requireTransferAdmission
+      return yield* preflightImport(input)
     }),
   ),
-  create: admImports.create.handler(
+  confirm: admImports.confirm.handler(
     handlerGen(function* ({ input }) {
-      return yield* createImportJob(input)
+      yield* requireTransferAdmission
+      return yield* confirmImport(input)
+    }),
+  ),
+  cancel: admImports.cancel.handler(
+    handlerGen(function* ({ input }) {
+      return yield* cancelImport(input.id)
+    }),
+  ),
+  issues: admImports.issues.handler(
+    handlerGen(function* ({ input }) {
+      return yield* listImportIssues(input)
     }),
   ),
   presignErrorReportDownload: admImports.presignErrorReportDownload.handler(

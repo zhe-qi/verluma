@@ -16,6 +16,8 @@
     "dev:admin": "node scripts/dev/start.ts admin",
     "dev:all": "node scripts/dev/start.ts all",
     "dev:lite": "node scripts/dev/start.ts lite",
+    "build:transfers": "pnpm --filter @verluma/excelize build && pnpm --filter @verluma/csv build",
+    "test:transfers": "pnpm --filter @verluma/excelize test && cargo test --locked --manifest-path libs/csv/rust/Cargo.toml && pnpm --filter @verluma/csv build && pnpm test libs/excelize/src libs/csv/src",
     "gen": "verluma-registry-gen",
     "gen:check": "verluma-registry-gen --check",
     "typecheck": "tsc --noEmit && pnpm --filter @verluma/admin typecheck",

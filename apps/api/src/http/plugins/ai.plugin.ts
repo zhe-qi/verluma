@@ -50,7 +50,7 @@ import { EnvService } from '#infra/env'
 import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { authorizeAction } from '#shared/data-scope'
-import { appError } from '#shared/errors'
+import { appError, type CapacityUnavailable } from '#shared/errors'
 import type { AppRouterServices } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
@@ -1124,7 +1124,7 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
       { signal: disconnected.signal },
     )
     const reject = (
-      exit: Exit.Failure<unknown, ReturnType<typeof appError>>,
+      exit: Exit.Failure<unknown, ReturnType<typeof appError> | CapacityUnavailable>,
       signal?: AbortSignal,
     ) => {
       const error =
@@ -1135,6 +1135,9 @@ export async function aiPlugin(app: FastifyInstance, options: AiPluginOptions): 
         'prepare',
         options.shutdownSignal,
       )
+      if (error._tag === 'CapacityUnavailable') {
+        return sendHttpError(reply, { code: error.code, traceId })
+      }
       return sendHttpError(reply, {
         status: error.status,
         code: error.code,

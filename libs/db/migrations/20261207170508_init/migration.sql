@@ -389,6 +389,19 @@ CREATE TABLE "dict_types" (
 	"sort_order" integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "export_attempts" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"job_id" uuid NOT NULL,
+	"run_id" text NOT NULL,
+	"object_key" text NOT NULL,
+	"ended_at" timestamp with time zone,
+	"outcome" text
+);
+--> statement-breakpoint
 CREATE TABLE "export_jobs" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -399,14 +412,33 @@ CREATE TABLE "export_jobs" (
 	"department_id" uuid,
 	"job_type" text NOT NULL,
 	"source" "export_job_source" DEFAULT 'admin'::"export_job_source" NOT NULL,
+	"protocol_version" integer,
+	"stage" text DEFAULT 'prepare' NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"attempt_id" uuid,
+	"run_id" text,
+	"policy" jsonb,
+	"deadline_at" timestamp with time zone,
+	"snapshot_expires_at" timestamp with time zone,
+	"snapshot_digest" text,
+	"headers" jsonb,
+	"approval_id" uuid,
 	"status" "export_job_status" DEFAULT 'pending'::"export_job_status" NOT NULL,
 	"format" "export_file_format" DEFAULT 'csv'::"export_file_format" NOT NULL,
 	"filters" jsonb,
 	"resource_id" uuid,
 	"row_count" integer,
+	"error_code" text,
 	"error_message" text,
 	"completed_at" timestamp with time zone,
 	CONSTRAINT "export_jobs_row_count_non_negative" CHECK ("row_count" IS NULL OR "row_count" >= 0)
+);
+--> statement-breakpoint
+CREATE TABLE "export_records" (
+	"job_id" uuid,
+	"ordinal" integer,
+	"cells" jsonb NOT NULL,
+	CONSTRAINT "export_records_pkey" PRIMARY KEY("job_id","ordinal")
 );
 --> statement-breakpoint
 CREATE TABLE "idempotency_keys" (
@@ -422,6 +454,21 @@ CREATE TABLE "idempotency_keys" (
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "import_attempts" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"job_id" uuid NOT NULL,
+	"stage" text NOT NULL,
+	"run_id" text NOT NULL,
+	"queued_at" timestamp with time zone NOT NULL,
+	"object_key" text,
+	"error_code" text,
+	"ended_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE TABLE "import_jobs" (
@@ -440,6 +487,23 @@ CREATE TABLE "import_jobs" (
 	"source_etag" text,
 	"source_version_id" text,
 	"validation" jsonb,
+	"protocol_version" integer,
+	"policy" jsonb,
+	"stage" text DEFAULT 'preflight' NOT NULL,
+	"report_status" text DEFAULT 'none' NOT NULL,
+	"source_size" bigint,
+	"snapshot" jsonb,
+	"validation_id" uuid,
+	"confirmation_digest" text,
+	"confirmed_at" timestamp with time zone,
+	"validated_rows" integer,
+	"checkpoint" bigint DEFAULT 0 NOT NULL,
+	"deadline_at" timestamp with time zone,
+	"queued_at" timestamp with time zone,
+	"attempt_id" uuid,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"run_id" text,
+	"error_code" text,
 	"total_rows" integer,
 	"success_rows" integer,
 	"failed_rows" integer,
@@ -452,6 +516,27 @@ CREATE TABLE "import_jobs" (
         AND ("failed_rows" IS NULL OR "failed_rows" >= 0)),
 	CONSTRAINT "import_jobs_rows_within_total" CHECK ("total_rows" IS NULL
         OR COALESCE("success_rows", 0) + COALESCE("failed_rows", 0) <= "total_rows")
+);
+--> statement-breakpoint
+CREATE TABLE "import_records" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_by" uuid,
+	"updated_by" uuid,
+	"job_id" uuid NOT NULL,
+	"validation_id" uuid NOT NULL,
+	"sheet" text NOT NULL,
+	"ordinal" bigint NOT NULL,
+	"line" bigint NOT NULL,
+	"username_key" text,
+	"email_key" text,
+	"accepted" boolean NOT NULL,
+	"committed" boolean DEFAULT false NOT NULL,
+	"field" text,
+	"code" text,
+	"reason" text,
+	CONSTRAINT "import_records_location" CHECK ("sheet" <> '' and "ordinal" > 0 and "line" > 1)
 );
 --> statement-breakpoint
 CREATE TABLE "notice_reads" (
@@ -584,6 +669,14 @@ CREATE TABLE "storage_delete_queue" (
 	CONSTRAINT "storage_delete_queue_attempts_non_negative" CHECK ("attempts" >= 0)
 );
 --> statement-breakpoint
+CREATE TABLE "storage_multipart_uploads" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"object_key" text NOT NULL,
+	"upload_id" text NOT NULL,
+	"next_retry_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "rls_opt_in_records" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"tenant_id" uuid NOT NULL,
@@ -606,6 +699,43 @@ CREATE TABLE "roles" (
 	"permissions" text[] DEFAULT '{}'::text[] NOT NULL,
 	"is_system" boolean DEFAULT false NOT NULL,
 	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "state_entries" (
+	"key" text PRIMARY KEY,
+	"value" text NOT NULL,
+	"expires_at" timestamp with time zone
+);
+--> statement-breakpoint
+CREATE TABLE "state_events" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"channel" text NOT NULL,
+	"message" text NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "state_leases" (
+	"resource" text PRIMARY KEY,
+	"owner" uuid NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "state_sessions" (
+	"id" text PRIMARY KEY,
+	"user_id" text NOT NULL,
+	"token" text NOT NULL UNIQUE,
+	"payload" text NOT NULL,
+	"public_key" text,
+	"refresh_slot" bigint DEFAULT 0 NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "state_usage" (
+	"key" text PRIMARY KEY,
+	"subject" text NOT NULL,
+	"kind" text NOT NULL,
+	"units" bigint NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "webhook_event_dedups" (
@@ -692,6 +822,7 @@ CREATE UNIQUE INDEX "dict_items_type_value_active_uq" ON "dict_items" ("dict_typ
 CREATE INDEX "dict_items_type_sort_idx" ON "dict_items" ("dict_type_id","sort_order");--> statement-breakpoint
 CREATE UNIQUE INDEX "dict_types_code_active_uq" ON "dict_types" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "dict_types_status_sort_idx" ON "dict_types" ("status","sort_order");--> statement-breakpoint
+CREATE INDEX "export_attempts_job_idx" ON "export_attempts" ("job_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_owner_id_idx" ON "export_jobs" ("owner_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_department_id_idx" ON "export_jobs" ("department_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_resource_id_idx" ON "export_jobs" ("resource_id");--> statement-breakpoint
@@ -700,6 +831,7 @@ CREATE INDEX "export_jobs_completed_idx" ON "export_jobs" ("completed_at","id") 
 CREATE INDEX "export_jobs_active_updated_idx" ON "export_jobs" ("status","updated_at") WHERE "status" IN ('pending', 'running');--> statement-breakpoint
 CREATE UNIQUE INDEX "idempotency_keys_scope_key_uq" ON "idempotency_keys" ("scope","key");--> statement-breakpoint
 CREATE INDEX "idempotency_keys_expires_at_idx" ON "idempotency_keys" ("expires_at");--> statement-breakpoint
+CREATE INDEX "import_attempts_job_idx" ON "import_attempts" ("job_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_owner_id_idx" ON "import_jobs" ("owner_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_department_id_idx" ON "import_jobs" ("department_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_source_resource_id_idx" ON "import_jobs" ("source_resource_id");--> statement-breakpoint
@@ -708,6 +840,10 @@ CREATE INDEX "import_jobs_error_resource_id_idx" ON "import_jobs" ("error_resour
 CREATE INDEX "import_jobs_status_created_idx" ON "import_jobs" ("status","created_at");--> statement-breakpoint
 CREATE INDEX "import_jobs_completed_idx" ON "import_jobs" ("completed_at","id") WHERE "status" IN ('succeeded', 'partial_failed', 'failed');--> statement-breakpoint
 CREATE INDEX "import_jobs_active_updated_idx" ON "import_jobs" ("status","updated_at") WHERE "status" IN ('pending', 'running');--> statement-breakpoint
+CREATE UNIQUE INDEX "import_records_order_uq" ON "import_records" ("job_id","validation_id","ordinal");--> statement-breakpoint
+CREATE UNIQUE INDEX "import_records_username_uq" ON "import_records" ("validation_id","username_key") WHERE "username_key" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "import_records_email_uq" ON "import_records" ("validation_id","email_key") WHERE "email_key" is not null;--> statement-breakpoint
+CREATE INDEX "import_records_issues_idx" ON "import_records" ("job_id","validation_id","ordinal") WHERE "code" is not null;--> statement-breakpoint
 CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statement-breakpoint
 CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("deleted_at" is null);--> statement-breakpoint
@@ -731,9 +867,18 @@ CREATE INDEX "resources_status_created_idx" ON "resources" ("status","created_at
 CREATE INDEX "resources_purpose_created_idx" ON "resources" ("purpose","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "storage_delete_queue_object_key_uq" ON "storage_delete_queue" ("object_key");--> statement-breakpoint
 CREATE INDEX "storage_delete_queue_next_retry_idx" ON "storage_delete_queue" ("next_retry_at");--> statement-breakpoint
+CREATE UNIQUE INDEX "storage_multipart_identity_uq" ON "storage_multipart_uploads" ("object_key","upload_id");--> statement-breakpoint
+CREATE INDEX "storage_multipart_due_idx" ON "storage_multipart_uploads" ("next_retry_at");--> statement-breakpoint
 CREATE INDEX "rls_opt_in_records_tenant_id_idx" ON "rls_opt_in_records" ("tenant_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "roles_code_active_uq" ON "roles" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "roles_status_idx" ON "roles" ("status");--> statement-breakpoint
+CREATE INDEX "state_entries_expiry_idx" ON "state_entries" ("expires_at");--> statement-breakpoint
+CREATE INDEX "state_events_expiry_idx" ON "state_events" ("expires_at");--> statement-breakpoint
+CREATE INDEX "state_leases_expiry_idx" ON "state_leases" ("expires_at");--> statement-breakpoint
+CREATE INDEX "state_sessions_user_idx" ON "state_sessions" ("user_id","expires_at");--> statement-breakpoint
+CREATE INDEX "state_sessions_expiry_idx" ON "state_sessions" ("expires_at");--> statement-breakpoint
+CREATE INDEX "state_usage_subject_idx" ON "state_usage" ("subject","kind","expires_at");--> statement-breakpoint
+CREATE INDEX "state_usage_expiry_idx" ON "state_usage" ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "webhook_events_dedup_uq" ON "webhook_events" ("provider","merchant_account","event_id");--> statement-breakpoint
 CREATE INDEX "webhook_events_received_idx" ON "webhook_events" ("received_at","id");--> statement-breakpoint
 CREATE INDEX "webhook_events_reconcile_idx" ON "webhook_events" ("status","received_at");--> statement-breakpoint
@@ -774,11 +919,15 @@ ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_department_id_de
 ALTER TABLE "user_departments" ADD CONSTRAINT "user_departments_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_departments" ADD CONSTRAINT "user_departments_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "dict_items" ADD CONSTRAINT "dict_items_dict_type_id_dict_types_id_fkey" FOREIGN KEY ("dict_type_id") REFERENCES "dict_types"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "export_attempts" ADD CONSTRAINT "export_attempts_job_id_export_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "export_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_resource_id_resources_id_fkey" FOREIGN KEY ("resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "export_records" ADD CONSTRAINT "export_records_job_id_export_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "export_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "import_attempts" ADD CONSTRAINT "import_attempts_job_id_import_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "import_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "import_jobs" ADD CONSTRAINT "import_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "import_jobs" ADD CONSTRAINT "import_jobs_source_resource_id_resources_id_fkey" FOREIGN KEY ("source_resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "import_jobs" ADD CONSTRAINT "import_jobs_error_resource_id_resources_id_fkey" FOREIGN KEY ("error_resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "import_records" ADD CONSTRAINT "import_records_job_id_import_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "import_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_notice_id_notices_id_fkey" FOREIGN KEY ("notice_id") REFERENCES "notices"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "notice_reads" ADD CONSTRAINT "notice_reads_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "notices" ADD CONSTRAINT "notices_publisher_id_user_id_fkey" FOREIGN KEY ("publisher_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint

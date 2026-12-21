@@ -3,6 +3,25 @@ export const projectedFiles = [
   'package.json',
   'AGENTS.md',
   'apps/api/package.json',
+  'apps/api/vite.config.ts',
+  'apps/admin/src/config/exports.installed.ts',
+  'libs/csv/package.json',
+  'Dockerfile',
+  'apps/admin/Dockerfile',
+  '.env.example',
+  '.gitignore',
+  '.dockerignore',
+  '.github/workflows/ci.yml',
+  'scripts/deploy/README.md',
+  'scripts/deploy/storage/README.md',
+  'scripts/deploy/manage.mjs',
+  'scripts/deploy/storage/init.mjs',
+  'scripts/deploy/bundle.mjs',
+  'scripts/deploy/verify.mjs',
+  'scripts/dev/test-impact.ts',
+  'scripts/dev/verify.ts',
+  'docs/versions.md',
+  'docs/third-party-notices.md',
   'apps/admin/package.json',
   'README.md',
   'README.en.md',
@@ -19,8 +38,41 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/react', '@shadcn/react', 'streamdown']),
     ...(selected.has('approvals') ? [] : ['@xyflow/react']),
   ]
-  const api = selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']
+  const api = [
+    ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
+    ...(selected.has('exports')
+      ? []
+      : ['@verluma/excelize', '@verluma/csv', 'fflate', 'string-width', 'saxes']),
+  ]
   switch (path) {
+    case 'Dockerfile':
+    case 'apps/admin/Dockerfile':
+    case '.env.example':
+    case '.gitignore':
+    case '.dockerignore':
+    case '.github/workflows/ci.yml':
+    case 'apps/api/vite.config.ts':
+    case 'apps/admin/src/config/exports.installed.ts':
+    case 'scripts/deploy/manage.mjs':
+    case 'scripts/deploy/storage/init.mjs':
+    case 'scripts/deploy/bundle.mjs':
+    case 'scripts/deploy/verify.mjs':
+    case 'scripts/dev/test-impact.ts':
+    case 'scripts/dev/verify.ts':
+      return Buffer.from(
+        content
+          .toString('utf8')
+          .replaceAll('\r\n', '\n')
+          .replace(
+            /^[ \t]*(?:#|\/\/) module:([a-z-]+)\n([\s\S]*?)^[ \t]*(?:#|\/\/) endmodule\n?/gm,
+            (_match, id, body) => (selected.has(id) ? body : ''),
+          ),
+      )
+    case 'libs/csv/package.json': {
+      const pkg = JSON.parse(content.toString('utf8'))
+      delete pkg.scripts.bench
+      return Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
+    }
     case 'pnpm-workspace.yaml': {
       const removed = new Set([...admin, ...api])
       let inCatalog = false
@@ -50,6 +102,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       }
       for (const dep of path === 'apps/api/package.json' ? api : admin) {
         delete pkg.dependencies?.[dep]
+        delete pkg.devDependencies?.[dep]
       }
       return Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
     }
@@ -58,6 +111,15 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       if (!selected.has('ai')) {
         delete pkg.scripts['ai:eval']
       }
+      if (!selected.has('exports')) {
+        delete pkg.scripts['build:transfers']
+        delete pkg.scripts['test:transfers']
+      }
+      if (
+        !['approvals', 'departments', 'exports', 'imports', 'ops'].every((id) => selected.has(id))
+      ) {
+        delete pkg.scripts['deployment:check']
+      }
       delete pkg.scripts['trial:pg']
       delete pkg.scripts.template
       delete pkg.scripts['template:check']
@@ -65,6 +127,10 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       pkg.scripts['check:ci'] = pkg.scripts['check:ci'].replace(' && pnpm template:check', '')
       return Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
     }
+    case 'docs/versions.md':
+    case 'docs/third-party-notices.md':
+    case 'scripts/deploy/README.md':
+    case 'scripts/deploy/storage/README.md':
     case 'docs/ai-workflow.md':
     case 'docs/testing.md':
     case 'llms.txt':

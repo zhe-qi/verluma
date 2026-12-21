@@ -3,16 +3,18 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
-import { describe, expect, it as baseTest } from 'vitest'
+import { describe, expect, it as baseTest, vi } from 'vitest'
 
 import { createHttpApp } from '#http/app'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { EnvService, parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { buildRandomObjectKey } from '#infra/storage.layer'
+import { buildRandomObjectKey, StorageService } from '#infra/storage.layer'
+import { transferPolicy } from '#infra/transfer-policy'
 import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { hasDepartmentScope } from '#testing/module-availability'
@@ -23,11 +25,19 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { exportJobs, importJobs, resources, roles, userRoles, users } from '@verluma/db/schema'
+import {
+  exportJobs,
+  importJobs,
+  outboxEvents,
+  resources,
+  roles,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
-import { EXPORT_GENERATE_CSV_TASK, EXPORT_RECONCILE_TASK } from './exports/service.ts'
+import { EXPORT_FILE_TASK, EXPORT_RECONCILE_TASK } from './exports/service.ts'
 import { createTasks as createExportHatchetTasks } from './exports/tasks.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
@@ -89,6 +99,7 @@ describe('管理台跨模块接口集成', () => {
       authzLayer,
       auditLayer,
       storageLayer,
+      CsvService.layer,
       stubHatchet.layer,
       sseHubLayer,
     )
@@ -210,6 +221,7 @@ describe('管理台跨模块接口集成', () => {
     const readerId = randomUUID()
     const roleId = randomUUID()
     const reportId = randomUUID()
+    const reportKey = buildRandomObjectKey(1_700_000_000_000, 'imports/reports')
     const jobId = randomUUID()
     await db.transaction(async (tx) => {
       await tx
@@ -226,7 +238,7 @@ describe('管理台跨模块接口集成', () => {
       await tx.insert(resources).values({
         id: reportId,
         ownerId: readerId,
-        objectKey: buildRandomObjectKey(1_700_000_000_000, 'imports/reports'),
+        objectKey: reportKey,
         originalName: 'reader.xlsx',
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         sizeBytes: 10,
@@ -238,6 +250,9 @@ describe('管理台跨模块接口集成', () => {
         ownerId: readerId,
         jobType: 'users',
         status: 'partial_failed',
+        protocolVersion: 1,
+        stage: 'done',
+        reportStatus: 'succeeded',
         originalFilename: 'readers.xlsx',
         sourceObjectKey: 'imports/sources/reader.xlsx',
         sourceEtag: 'fixture-etag',
@@ -246,6 +261,15 @@ describe('管理台跨模块接口集成', () => {
     })
     const ctx = await buildFullSliceApp(harness, readerId)
     try {
+      const storage = await ctx.runtime.runPromise(StorageService)
+      const reportFile = await ctx.runtime.runPromise(
+        storage.putObject({
+          objectKey: reportKey,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          body: Buffer.alloc(10),
+        }),
+      )
+      await db.update(resources).set({ etag: reportFile.etag }).where(eq(resources.id, reportId))
       const cookie = 'better-auth.session_token=import-reader-cookie'
       const jobs = await ctx.rpcCall<{ items: { id: string }[] }>('admin/imports/list', {}, cookie)
       expect(jobs.statusCode).toBe(200)
@@ -257,8 +281,41 @@ describe('管理台跨模块接口集成', () => {
       )
       expect(report.statusCode).toBe(200)
       expect(report.data?.downloadUrl).toContain('X-Stub-Sign=download')
+      await ctx.runtime.runPromise(
+        storage.putObject({
+          objectKey: reportKey,
+          mimeType: 'application/octet-stream',
+          body: Buffer.alloc(10, 1),
+        }),
+      )
+      expect(
+        (await ctx.rpcCall('admin/imports/presignErrorReportDownload', { id: jobId }, cookie))
+          .statusCode,
+      ).toBe(409)
       expect((await ctx.rpcCall('admin/exports/list', {}, cookie)).statusCode).toBe(403)
     } finally {
+      await ctx.close()
+    }
+  })
+
+  it('未配置文件处理容量返回 503，拒绝后没有任务和投递意图', async ({ harness }) => {
+    const ctx = await buildFullSliceApp(harness)
+    const db = drizzle({ client: harness.pg })
+    try {
+      vi.stubEnv('NODE_ENV', 'development')
+      vi.stubEnv('VERLUMA_TRANSFER_BUDGET', '')
+      const response = await ctx.rpcCall<{ code: string }>('admin/exports/create', {
+        jobType: 'dicts',
+        format: 'csv',
+      })
+      expect(response.statusCode).toBe(503)
+      expect(response.data?.code).toBe('SERVICE_UNAVAILABLE')
+      expect(await db.select().from(exportJobs)).toHaveLength(0)
+      expect(
+        await db.select().from(outboxEvents).where(eq(outboxEvents.taskName, EXPORT_FILE_TASK)),
+      ).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
       await ctx.close()
     }
   })
@@ -677,11 +734,11 @@ describe('管理台跨模块接口集成', () => {
                 filters: { isPublic: true, keyword: 'site_name' },
               }),
             )
-            expect(createdJob.statusCode).toBe(200)
+            expect(createdJob.statusCode).toBe(202)
             expect(createdJob.data?.status).toBe('pending')
 
             const exportJobEnqueued = ctx.stubHatchet.controller.enqueued.find(
-              (job) => job.taskName === EXPORT_GENERATE_CSV_TASK,
+              (job) => job.taskName === EXPORT_FILE_TASK,
             )
             expect(exportJobEnqueued).toBeDefined()
 
@@ -721,8 +778,12 @@ describe('管理台跨模块接口集成', () => {
             expect(dl.data?.filename).toMatch(/^params-export-.*\.csv$/)
             expect(dl.data?.downloadUrl).toContain('X-Stub-Sign=download')
 
-            // 兜底巡检：超时 pending 任务重新派发，卡死 running 任务自动标记 failed
+            // 兜底巡检：超时 pending 任务重新派发，无法确认调度状态时保留 running 任务
             const staleTime = Temporal.Instant.from('2020-01-01T00:00:00Z')
+            const deadlineAt = Temporal.Instant.fromEpochMilliseconds(
+              yield* Clock.currentTimeMillis,
+            ).add({ hours: 1 })
+            const policy = yield* transferPolicy('params')
             const [stalePending, stuckRunning] = yield* Effect.promise(() =>
               pgDb
                 .insert(exportJobs)
@@ -730,6 +791,9 @@ describe('管理台跨模块接口集成', () => {
                   {
                     ownerId: ADMIN_USER_ID,
                     jobType: 'params',
+                    protocolVersion: 1,
+                    deadlineAt,
+                    policy,
                     status: 'pending',
                     createdBy: ADMIN_USER_ID,
                     updatedBy: ADMIN_USER_ID,
@@ -739,6 +803,9 @@ describe('管理台跨模块接口集成', () => {
                   {
                     ownerId: ADMIN_USER_ID,
                     jobType: 'params',
+                    protocolVersion: 1,
+                    deadlineAt,
+                    policy,
                     status: 'running',
                     createdBy: ADMIN_USER_ID,
                     updatedBy: ADMIN_USER_ID,
@@ -753,20 +820,19 @@ describe('管理台跨模块接口集成', () => {
             )
             expect(reconcileOut).toMatchObject({
               redispatchedCount: 1,
-              failedStuckCount: 1,
+              failedStuckCount: 0,
             })
             expect(
               ctx.stubHatchet.controller.enqueued.some(
                 (job) =>
-                  job.taskName === EXPORT_GENERATE_CSV_TASK &&
-                  job.input.exportJobId === stalePending!.id,
+                  job.taskName === EXPORT_FILE_TASK && job.input.exportJobId === stalePending!.id,
               ),
             ).toBe(true)
             const stuckAfter = yield* Effect.promise(() =>
               ctx.rpcCall<{ status: string }>('admin/exports/getById', { id: stuckRunning!.id }),
             )
             expect(stuckAfter.statusCode).toBe(200)
-            expect(stuckAfter.data?.status).toBe('failed')
+            expect(stuckAfter.data?.status).toBe('running')
 
             // 窗口分页越界页码仍返回准确 total
             const outOfRange = yield* Effect.promise(() =>

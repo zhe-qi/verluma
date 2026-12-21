@@ -96,6 +96,12 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
         classifyTaskFailure(appError('RATE_LIMITED', { retryAfterSeconds: 30 })),
       ).toBeInstanceOf(RetryAfterError)
 
+      expect(
+        classifyTaskFailure(
+          appError('RATE_LIMITED', { retryAfterSeconds: 30 }, { retryable: false }),
+        ),
+      ).toBeInstanceOf(NonRetryableError)
+
       const retryableErr = classifyTaskFailure(
         appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '订单' }),
       )
@@ -105,7 +111,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
       // 2. 成功任务吐出完整 job 宽事件
       const okTask = defineEffectTask<{ readonly value: number }, { readonly doubled: number }>({
         name: 'demo.double',
-        inputSchema: z.object({ value: z.number() }),
+        inputSchema: z.strictObject({ value: z.number() }),
         run: (input) => Effect.succeed({ doubled: input.value * 2 }),
       })
       const okResult = await executeEffectTaskStep({
@@ -128,6 +134,25 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
         traceId: 'trace-job-ok',
         statusCode: 200,
       })
+
+      // 未知字段名也可能包含源文件内容，禁止把 Zod 原始消息发给调度器或宽事件。
+      await expect(
+        executeEffectTaskStep({
+          task: okTask,
+          input: { value: 21, 'private-row-marker': 'source-marker' },
+          ctx: {
+            runId: 'bad-input',
+            taskName: okTask.name,
+            attempt: 1,
+            traceId: 'trace-bad-input',
+            signal: new AbortController().signal,
+          },
+          runtime: emptyRuntime,
+          wideEventSink,
+        }),
+      ).rejects.toBeInstanceOf(NonRetryableError)
+      expect(emittedEvents.at(-1)).toMatchObject({ errorCode: 'VALIDATION_ERROR' })
+      expect(JSON.stringify(emittedEvents.at(-1))).not.toMatch(/private-row-marker|source-marker/u)
 
       // 3. 确定性业务错误抛出 NonRetryableError 并写入宽事件错误字段
       const badTask = defineEffectTask({

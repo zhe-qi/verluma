@@ -66,5 +66,13 @@
 | `@cap.js/widget`                      | 仅浏览器 `<cap-widget>`（自托管配 `window.CAP_CUSTOM_WASM_URL` / `CAP_CUSTOM_HASHWX_URL`） |
 | `@fastify/sse`                        | 仅 `apps/api/src/http/` 适配层                                                             |
 | `@opentelemetry/exporter-*-otlp-http` | `0.303.x` 线，仅 `apps/api/src/infra/otel.layer.ts`，须与 OTel SDK `3.2.x` 对齐            |
-| `excelize-wasm` / `fflate`            | 仅 `apps/api/src/infra/spreadsheet.ts`                                                     |
 | `@shadcn/react`                       | 仅管理台 AI 抽屉 Message Scroller 组件                                                     |
+
+<!-- module:exports -->
+
+### 表格文件处理
+
+`@verluma/excelize` 使用 Go 1.27.5 和 Excelize v2.11.1，仅 API 的 `infra/spreadsheet.ts` 可导入。
+`@verluma/csv` 的 Rust WASM 与 Worker 由 `infra/csv.ts` 管理。两个包只允许从根入口调用，必须传入安全预算与中断信号。
+`fflate` 仅用于测试构造与检查小型 ZIP 样本。部署时须按实测配置 `VERLUMA_TRANSFER_BUDGET`。
+<!-- endmodule -->

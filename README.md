@@ -12,6 +12,11 @@ Verluma 是一套 TypeScript 全栈模板，包含 React 管理台和 Fastify �
 
 准备 Node.js `>=26` 和 pnpm `12.30.1`。在仓库根目录选择一种启动方式。第一次看项目，先试轻量模式就够了。要分开运行 API 和 Worker 或验证数据库并发，直接用 Docker。
 
+<!-- module:exports -->
+
+保留导入导出模块时，先安装 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。每次首次安装依赖或更新文件引擎后，运行 `pnpm build:transfers`，再启动 API。API 与 Worker 使用同一份 `VERLUMA_TRANSFER_BUDGET`，本地示例在 `.env.example`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
+<!-- endmodule -->
+
 ### 免 Docker 快速体验
 
 ```bash

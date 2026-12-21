@@ -15,6 +15,7 @@ import { moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
   'apps/admin/src/components/shells/route-fallback.browser.test.tsx': ['departments', 'exports'],
+  'apps/api/dev/deployment-check.mjs': ['approvals', 'departments', 'exports', 'imports', 'ops'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
   'apps/api/src/features/approvals/adapters.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/eval.test.ts': ['departments', 'exports'],

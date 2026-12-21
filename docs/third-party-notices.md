@@ -2,6 +2,44 @@
 
 本项目的默认头像、登录背景和 README 横幅由维护者使用 AI 生成。以下声明适用于仓库内随附或改造的第三方源码与素材。通过 npm 安装的运行时依赖（如 React、TanStack、Tiptap）随包附带上游许可，不在此逐条列出。
 
+<!-- module:exports -->
+
+## 导入导出程序
+
+Excelize 子进程使用 Go 1.27.5 和 Excelize v2.11.1。随包提供[运行时与直接、间接依赖的许可正文](../libs/excelize/LICENSES.md)。
+
+CSV 的 WASM 静态链接 memchr 2.8.4 和 simdutf8 0.1.5，随包提供[两项依赖的 MIT 许可正文](../libs/csv/LICENSES.md)。Rust 1.92.0 标准库的 [MIT 许可](https://github.com/rust-lang/rust/blob/1.92.0/LICENSE-MIT)如下。
+
+```text
+Copyright (c) The Rust Project Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+<!-- endmodule -->
+
 ## 管理台与图标
 
 [上游许可](https://github.com/satnaing/shadcn-admin/blob/33a9758e708a59afffff5818f8a622c9a03e331b/LICENSE)

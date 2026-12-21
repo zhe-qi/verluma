@@ -450,7 +450,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       await runtime.runPromise(hatchet.runNoWait(runTask, { instanceId: id, nodeId }))
       failBusiness = false
       await runtime.runPromise(as(owner, retry({ id })))
-      await runtime.runPromise(hatchet.runNoWait(executeTask, { instanceId: id }))
+      await runtime.runPromise(hatchet.runNoWait(executeTask, { instanceId: id, priorFailures: 1 }))
       await eventually(
         async () => (await state(id)).executionStatus === 'succeeded',
         '业务单独重试成功',

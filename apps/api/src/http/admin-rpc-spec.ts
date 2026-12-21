@@ -29,6 +29,7 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
   await walkProcedureContractsAsync(router, (procedure, path) => {
     const { inputSchemas, outputSchemas, errorMap } = procedure['~orpc']
     const meta = getOpenAPIMeta(procedure)
+    const successStatus = meta?.successStatus === 202 ? 202 : 200
     const access = getAccessMeta(procedure)
     const permission = access?.auth === 'authenticated' ? `权限：\`${access.permission}\`` : ''
     const stepUp =
@@ -43,6 +44,7 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
         operationId,
         tags: meta?.tags,
         summary: meta?.summary,
+        successStatus,
         deprecated: meta?.deprecated,
         description: [meta?.description, permission, stepUp].filter(Boolean).join('\n\n'),
         spec(operation) {
@@ -51,7 +53,7 @@ export async function generateAdminRpcSpec(router: AnyRouter) {
             wrapJsonContent(requestBody.content['application/json'])
           }
 
-          const success = operation.responses?.['200']
+          const success = operation.responses?.[successStatus]
           if (success && 'content' in success) {
             wrapJsonContent(success.content?.['application/json'])
           }

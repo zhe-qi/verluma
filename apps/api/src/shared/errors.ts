@@ -18,6 +18,7 @@ export interface AppErrorFields {
   readonly params?: Readonly<Record<string, ErrorParamValue>>
   readonly stepUp?: StepUpChallenge
   readonly issues?: readonly ErrorIssue[]
+  readonly retryable?: false
   readonly why?: string
   readonly fix?: string
   readonly cause?: unknown
@@ -29,10 +30,18 @@ export interface AppErrorFields {
  */
 export class AppError extends Data.TaggedError('AppError')<AppErrorFields> {}
 
+/** 共享设施拒绝准入，独立于业务错误目录。 */
+export class CapacityUnavailable extends Data.TaggedError('CapacityUnavailable')<{
+  message: string
+}> {
+  readonly code = 'SERVICE_UNAVAILABLE' as const
+}
+
 export interface AppErrorOptions {
   readonly message?: string
   readonly stepUp?: StepUpChallenge
   readonly issues?: readonly ErrorIssue[]
+  readonly retryable?: false
   readonly why?: string
   readonly fix?: string
   readonly cause?: unknown
@@ -87,6 +96,7 @@ export function appError<TCode extends ErrorCode>(
       params,
       stepUp: code === 'STEP_UP_REQUIRED' ? options?.stepUp : undefined,
       issues: options?.issues,
+      retryable: options?.retryable,
       why: options?.why,
       fix: options?.fix,
       cause: options?.cause,

@@ -81,6 +81,8 @@ export function createHatchetStub(outboxDeliveryEnabled = true) {
     HatchetService,
     HatchetService.of({
       outboxDeliveryEnabled,
+      cancelRun: () => Effect.succeed(true),
+      runState: () => Effect.succeed('unknown'),
       runNoWait: (task, input, options) =>
         Effect.gen(function* () {
           if (nextEnqueueFailure !== null) {

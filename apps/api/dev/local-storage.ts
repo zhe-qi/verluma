@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 
@@ -10,6 +10,8 @@ import { SignJWT, jwtVerify } from 'jose'
 import { z } from 'zod'
 
 import type { createHttpApp } from '#http/app'
+import { assertOutsideTransaction } from '#infra/db.layer'
+import { storageOperation, type StorageStreams } from '#infra/storage-stream'
 import {
   DEFAULT_DOWNLOAD_TTL_SECONDS,
   DEFAULT_MAX_UPLOAD_BYTES,
@@ -97,29 +99,10 @@ function computeDigests(bytes: Uint8Array) {
   } as const
 }
 
-async function readStreamExactSize(
-  stream: Readable,
-  expectedBytes: number,
-): Promise<
-  | { readonly kind: 'ok'; readonly bytes: Buffer }
-  | { readonly kind: 'too_large' }
-  | { readonly kind: 'size_mismatch' }
-> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of stream) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
-    total += buf.byteLength
-    if (total > expectedBytes) {
-      stream.destroy()
-      return { kind: 'too_large' }
-    }
-    chunks.push(buf)
+class InvalidUpload extends Error {
+  constructor(readonly kind: 'too_large' | 'size_mismatch' | 'checksum') {
+    super(kind)
   }
-  if (total !== expectedBytes) {
-    return { kind: 'size_mismatch' }
-  }
-  return { kind: 'ok', bytes: Buffer.concat(chunks, total) }
 }
 
 /**
@@ -173,7 +156,109 @@ export function createLocalDevStorage(options: LocalStorageOptions): LocalDevSto
     return meta
   }
 
+  const streamToDisk = async (
+    req: Parameters<StorageStreams['stage']>[0],
+    signal: AbortSignal,
+    expected?: { size: number; checksum: string | null },
+  ) => {
+    const { objectKey } = req
+    const blob = blobPathFor(objectKey)
+    const meta = metaPathFor(objectKey)
+    await Promise.all([
+      mkdir(dirname(blob), { recursive: true }),
+      mkdir(dirname(meta), { recursive: true }),
+    ])
+    const handle = await open(blob, 'wx', 0o600)
+    let complete = false
+    try {
+      const hash = createHash('sha256')
+      const etag = createHash('md5')
+      let total = 0
+      try {
+        await req.produce(async (chunk, producer) => {
+          const combined = AbortSignal.any([signal, producer])
+          combined.throwIfAborted()
+          total += chunk.byteLength
+          if (total > req.maxBytes) {
+            throw new InvalidUpload('too_large')
+          }
+          hash.update(chunk)
+          etag.update(chunk)
+          await handle.writeFile(chunk, { signal: combined })
+        }, signal)
+      } finally {
+        await handle.close()
+      }
+      signal.throwIfAborted()
+      if (expected && total !== expected.size) {
+        throw new InvalidUpload('size_mismatch')
+      }
+      const digest = hash.digest()
+      if (expected?.checksum && digest.toString('base64') !== expected.checksum) {
+        throw new InvalidUpload('checksum')
+      }
+      const data: StoredMeta = {
+        etag: etag.digest('hex'),
+        versionId: randomUUID(),
+        checksumSha256: digest.toString('hex'),
+        contentLength: total,
+        contentType: req.mimeType,
+      }
+      await writeFile(meta, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
+      complete = true
+      return {
+        objectKey,
+        sizeBytes: total,
+        etag: data.etag,
+        versionId: data.versionId,
+        checksumSha256: data.checksumSha256,
+      }
+    } finally {
+      if (!complete) {
+        await unlink(blob)
+      }
+    }
+  }
   const service: StorageServiceShape = {
+    abortMultipart: () => Effect.void,
+    stage: (req) =>
+      Effect.gen(function* () {
+        yield* assertOutsideTransaction('local.stage')
+        yield* assertSafeObjectKey(req.objectKey)
+        return yield* storageOperation((signal) => streamToDisk(req, signal))
+      }),
+    downloadTo: (req) =>
+      Effect.gen(function* () {
+        yield* assertOutsideTransaction('local.downloadTo')
+        yield* assertSafeObjectKey(req.objectKey)
+        return yield* storageOperation(async (signal) => {
+          const meta = await readMeta(req.objectKey)
+          if (
+            !meta ||
+            (!req.versionId && !req.etag) ||
+            req.sizeBytes > req.maxBytes ||
+            req.sizeBytes !== meta.contentLength ||
+            (req.etag && normalizeObjectEtag(req.etag) !== meta.etag) ||
+            (req.versionId && req.versionId !== meta.versionId)
+          ) {
+            throw objectVersionConflict()
+          }
+          let total = 0
+          const hash = createHash('sha256')
+          for await (const chunk of createReadStream(blobPathFor(req.objectKey), { signal })) {
+            if (!(chunk instanceof Uint8Array) || (total += chunk.byteLength) > req.sizeBytes) {
+              throw objectVersionConflict()
+            }
+            hash.update(chunk)
+            await req.write(chunk, signal)
+          }
+          const digest = hash.digest('hex')
+          if (total !== req.sizeBytes || digest !== meta.checksumSha256) {
+            throw objectVersionConflict()
+          }
+          return digest
+        })
+      }),
     presignUpload: (req) =>
       Effect.gen(function* () {
         const maxSizeBytes = req.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES
@@ -442,23 +527,11 @@ export function createLocalDevStorage(options: LocalStorageOptions): LocalDevSto
           }
 
           const stream = request.body as Readable
-          const readResult = await readStreamExactSize(stream, payload.sizeBytes)
-          if (readResult.kind === 'too_large') {
-            return reply.code(413).send({ message: '上传内容超出签名声明大小' })
-          }
-          if (readResult.kind === 'size_mismatch') {
-            return reply.code(400).send({ message: '上传字节数与签名声明不一致' })
-          }
-
-          if (payload.checksumSha256 !== null) {
-            const headerChecksum = request.headers['x-amz-checksum-sha256']
-            const actualChecksum = computeDigests(readResult.bytes).checksumSha256Base64
-            if (
-              headerChecksum !== payload.checksumSha256 ||
-              actualChecksum !== payload.checksumSha256
-            ) {
-              return reply.code(400).send({ message: '上传文件 SHA-256 校验和不匹配' })
-            }
+          if (
+            payload.checksumSha256 !== null &&
+            request.headers['x-amz-checksum-sha256'] !== payload.checksumSha256
+          ) {
+            return reply.code(400).send({ message: '上传文件 SHA-256 校验和不匹配' })
           }
 
           const contentType =
@@ -468,13 +541,40 @@ export function createLocalDevStorage(options: LocalStorageOptions): LocalDevSto
               : payload.contentType
 
           try {
-            const meta = await writeObjectToDisk(payload.key, readResult.bytes, contentType, true)
+            const meta = await streamToDisk(
+              {
+                objectKey: payload.key,
+                mimeType: contentType,
+                maxBytes: payload.sizeBytes,
+                produce: async (write, signal) => {
+                  for await (const chunk of stream) {
+                    await write(
+                      Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array),
+                      signal,
+                    )
+                  }
+                },
+              },
+              request.signal,
+              { size: payload.sizeBytes, checksum: payload.checksumSha256 },
+            )
             return reply
               .code(200)
               .header('ETag', `"${meta.etag}"`)
               .header('x-amz-version-id', meta.versionId)
               .send()
           } catch (cause) {
+            if (cause instanceof InvalidUpload) {
+              if (cause.kind === 'too_large') {
+                return reply.code(413).send({ message: '上传内容超出签名声明大小' })
+              }
+              return reply.code(400).send({
+                message:
+                  cause.kind === 'size_mismatch'
+                    ? '上传字节数与签名声明不一致'
+                    : '上传文件 SHA-256 校验和不匹配',
+              })
+            }
             if (isErrnoWithCode(cause, 'EEXIST')) {
               return reply.code(412).send({ message: '目标对象已存在，拒绝重复覆写' })
             }

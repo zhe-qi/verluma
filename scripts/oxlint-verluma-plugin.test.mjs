@@ -40,7 +40,7 @@ function expectedDiagnostics(examples) {
   return {
     status: 1,
     diagnostics: examples.flatMap(([, rule, severity = 'error'], index) =>
-      rule ? [[index + 1, rule, severity]] : [],
+      rule ? [rule].flat().map((code) => [index + 1, code, severity]) : [],
     ),
   }
 }
@@ -112,28 +112,133 @@ it('项目 lint 拦截缺少有效 where 写法的 Drizzle 更新和删除', asy
   expect(await lintDiagnostics('queries.ts', examples)).toEqual(expectedDiagnostics(examples))
 })
 
-it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策略、未传表格行数上限与原始 CORS origin', async () => {
+it('项目 lint 拦截宽泛 HTTP 错误状态码断言、缺失 S3 校验和策略与原始 CORS origin', async () => {
   const broadStatus = 'verluma(no-broad-error-status-assert)'
   const s3Checksum = 'verluma(require-s3-checksum-policy)'
-  const sheetLimits = 'verluma(require-spreadsheet-limits)'
   const rawCors = 'verluma(no-raw-cors-origin)'
   const examples = [
-    [
-      'export function probe(expect, res, S3Client, parseSpreadsheetBuffer, app, fastifyCors, options, normalizeOrigin) {',
-    ],
+    ['export function probe(expect, res, S3Client, app, fastifyCors, options, normalizeOrigin) {'],
     ['expect(res.statusCode).toBeGreaterThanOrEqual(400)', broadStatus],
     ['expect(res.status).toBeGreaterThan(399)', broadStatus],
     ['expect(res.statusCode >= 400).toBe(true)', broadStatus],
     ['expect(res.statusCode).toBe(401)'],
     ['new S3Client({ region: "auto" })', s3Checksum],
     ['new S3Client({ region: "auto", requestChecksumCalculation: "WHEN_REQUIRED" })'],
-    ['parseSpreadsheetBuffer({ buffer: new Uint8Array(), filename: "a.csv" })', sheetLimits],
-    ['parseSpreadsheetBuffer({ buffer: new Uint8Array(), filename: "a.csv", maxRows: 2000 })'],
     ['app.register(fastifyCors, { origin: [options.env.ADMIN_ORIGIN] })', rawCors],
     ['app.register(fastifyCors, { origin: [normalizeOrigin(options.env.ADMIN_ORIGIN)] })'],
     ['}'],
   ]
   expect(await lintDiagnostics('guardrails.ts', examples)).toEqual(expectedDiagnostics(examples))
+})
+
+it.each(['apps/api/src/feature/worker.ts', 'apps/admin/src/api/worker.ts'])(
+  '%s 禁止导入表格包和跨包相对路径、子路径与间接导出',
+  async (filename) => {
+    const boundary = 'verluma(spreadsheet-boundaries)'
+    const examples = [
+      ['export { readRows } from "@verluma/excelize"', boundary],
+      ['export * from "@verluma/csv"', boundary],
+      ['export type { ExcelizeLimits } from "@verluma/excelize/src/index.ts"', boundary],
+      ['export const worker = () => import(`@verluma/csv/src/index.ts`)', boundary],
+      ['export const csv = require("@verluma/csv")', boundary],
+      ['export import engine = require("@verluma/excelize")', boundary],
+      ['import "../../../../node_modules/@verluma/csv/src/index.ts"', boundary],
+      [
+        'export type Csv = import("@verluma/csv").CsvPool',
+        ['typescript(consistent-type-imports)', boundary],
+      ],
+      ['import "../../../../libs/excelize/src/index.ts"', boundary],
+      ['export const dynamic = () => import("../../../../libs/csv/src/index.ts")', boundary],
+    ]
+    expect(await lintDiagnostics(filename, examples)).toEqual(expectedDiagnostics(examples))
+  },
+)
+
+it('表格包内部仅允许依赖自身与 Node 内置模块', async () => {
+  const boundary = 'verluma(spreadsheet-boundaries)'
+  const examples = [
+    ['import "node:stream"'],
+    ['import "./protocol.ts"'],
+    ['import "@verluma/csv"', boundary],
+    ['import "../../contract/src/index.ts"', boundary],
+    ['import "effect"', boundary],
+  ]
+  expect(await lintDiagnostics('libs/excelize/src/engine.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it.each([
+  ['libs/excelize/scripts/check.mjs', 'csv'],
+  ['libs/csv/scripts/build.mjs', 'excelize'],
+  ['libs/csv/experiment/stream.mjs', 'excelize'],
+])('%s 允许构建工具和同包入口，拒绝跨包引用', async (filename, other) => {
+  const boundary = 'verluma(spreadsheet-boundaries)'
+  const examples = [
+    ['import "node:stream"'],
+    ['import "vite-plus/pack"'],
+    ['import "../src/index.ts"'],
+    ['import "../../contract/src/index.ts"', boundary],
+    [`import "@verluma/${other}"`, boundary],
+    [`import "../../${other}/src/index.ts"`, boundary],
+  ]
+  expect(await lintDiagnostics(filename, examples)).toEqual(expectedDiagnostics(examples))
+})
+
+it('XLSX 三入口和导入别名均检查显式预算，禁止只传业务行数', async () => {
+  const limitsRule = 'verluma(require-spreadsheet-limits)'
+  const boundary = 'verluma(spreadsheet-boundaries)'
+  const examples = [
+    ['import { readRows as scan, writeRows, inspectWorkbook } from "@verluma/excelize"'],
+    ['import "@verluma/csv"', boundary],
+    ['import "@verluma/excelize/internal"', boundary],
+    ['import "../../../../libs/excelize/src/index.ts"', boundary],
+    ['export function probe(source,limits,signal,config) {'],
+    ['scan(source)', limitsRule],
+    ['const read = scan'],
+    ['read(source)', limitsRule],
+    ['scan(source, { ...config })', limitsRule],
+    ['const incomplete = {limits: {maxRows: 500}}'],
+    ['inspectWorkbook(source, incomplete)', limitsRule],
+    ['writeRows({limits: undefined})', limitsRule],
+    ['writeRows({limits: {} as never})', limitsRule],
+    ['scan(source, {limits,signal})'],
+    ['const options = {limits,signal}'],
+    ['inspectWorkbook(source, options)'],
+    ['writeRows({...config,limits})'],
+    ['}'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/infra/spreadsheet.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it('CSV 读写必须携带安全预算，允许无业务行数限制', async () => {
+  const limitsRule = 'verluma(require-spreadsheet-limits)'
+  const boundary = 'verluma(spreadsheet-boundaries)'
+  const examples = [
+    ['import { createCsvPool } from "@verluma/csv"'],
+    ['import "@verluma/excelize"', boundary],
+    ['import "@verluma/csv/unsafe"', boundary],
+    ['export function probe(headers,source,signal,timeoutMs,limits,policy,csvOptions) {'],
+    ['const pool = createCsvPool()'],
+    ['pool.readCsv(source)', limitsRule],
+    ['const { readCsv: parse } = pool'],
+    ['parse(source, { timeoutMs })', limitsRule],
+    ['pool.readCsv(source,{limits})', limitsRule],
+    ['pool["writeCsv"](headers,source,{timeoutMs,limits:null})', limitsRule],
+    ['pool.writeCsv(headers,source,{timeoutMs,limits:{maxRows:100}})', limitsRule],
+    [
+      'pool.readCsv(source,{signal,timeoutMs,limits:{maxBytes:1024,maxCells:10,maxColumns:5,maxRecordBytes:128,maxFieldBytes:20}})',
+    ],
+    ['const options = csvOptions(policy,signal,policy.maxBytes)'],
+    ['pool.writeCsv(headers,source,options)'],
+    ['pool.readCsv(source,{limits,timeoutMs,signal})'],
+    ['}'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/infra/csv.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
 })
 
 it('契约作用域缺失、语法损坏或无法识别认证类别时中止门禁', async () => {

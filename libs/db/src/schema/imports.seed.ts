@@ -4,7 +4,7 @@ import type { SeedDb, DemoJobSeedInput } from '../seed-types.ts'
 import { importJobs } from './imports.ts'
 export const importsAuditExample = {
   resourceType: 'import_job',
-  action: 'import:create',
+  action: 'import:confirm',
   before: null,
   after: { jobType: 'users', rows: 45 },
 } as const
@@ -33,6 +33,11 @@ export async function seedDemoImports<TRelations extends AnyRelations>(
       departmentId: hasDepartments ? actor.departmentId : null,
       jobType: 'users' as const,
       status,
+      protocolVersion: 1,
+      stage: 'done',
+      checkpoint: totalRows,
+      validatedRows: successRows,
+      reportStatus: failedRows === 0 ? 'none' : 'failed',
       originalFilename: `成员批量导入_第${seq}批.xlsx`,
       sourceObjectKey: `imports/demo/users-batch-${String(seq).padStart(2, '0')}.xlsx`,
       // 演示导入任务仅展示历史结果，使用固定的演示对象版本。

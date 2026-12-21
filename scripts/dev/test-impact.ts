@@ -5,10 +5,6 @@ const consumers = new Map([
   ['apps/admin/src/stores/ai-assistant-store.ts', ['apps/admin/src/features/ai/assistant.test.ts']],
   ['apps/api/src/infra/auth.layer.ts', ['apps/api/src/http/plugins/auth.plugin.test.ts']],
   [
-    'apps/api/src/infra/spreadsheet.ts',
-    [features + 'imports/service.test.ts', features + 'exports/service.test.ts'],
-  ],
-  [
     'apps/api/src/shared/scope-strategy.ts',
     [features + 'departments/user-query-cost.test.ts', features + 'ai/service.test.ts'],
   ],
@@ -64,6 +60,30 @@ export function impactedTests(paths: string[]) {
     for (const test of consumers.get(path) ?? []) {
       extra.add(test)
     }
+    // module:exports
+    // Go、Rust 及协议文件不在 Vitest 模块依赖图，显式关联两种格式的闭环。
+    if (
+      /^libs\/(?:csv|excelize)\/|^apps\/api\/src\/infra\/(?:spreadsheet|csv(?:\.layer)?|transfer-policy|xlsx-preflight)\.ts$/.test(
+        path,
+      )
+    ) {
+      for (const file of [
+        'libs/excelize/src/protocol.test.ts',
+        'libs/csv/src/assets.test.ts',
+        'libs/csv/src/streams.test.ts',
+        'libs/csv/src/pool.test.ts',
+        'libs/csv/src/wasm.test.ts',
+        'apps/api/src/infra/spreadsheet.test.ts',
+        features + 'imports/service.test.ts',
+        features + 'exports/service.test.ts',
+        features + 'exports/transfer.integration.test.ts',
+        features + 'slices.test.ts',
+        features + 'system-closed-loop.test.ts',
+      ]) {
+        extra.add(file)
+      }
+    }
+    // endmodule
     // 模块 Schema 也要对照实际迁移、注释和种子，不能只跑对应业务切片。
     if (path.startsWith('libs/db/src/schema/')) {
       extra.add('libs/db/src/db.test.ts')

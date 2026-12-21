@@ -7,6 +7,8 @@ import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+
 const { chromium } = createRequire(new URL('../../admin/package.json', import.meta.url))(
   '@playwright/test',
 )
@@ -74,7 +76,13 @@ async function login() {
   }
   return page
 }
-async function rpc(page, method, input, status = 200) {
+const acceptedMethods = new Set([
+  'exports/create',
+  'exports/createUsers',
+  'imports/preflight',
+  'imports/confirm',
+])
+async function rpc(page, method, input, status = acceptedMethods.has(method) ? 202 : 200) {
   const result = await page.evaluate(
     async ({ method, input }) => {
       const response = await fetch('/api/rpc/admin/' + method, {
@@ -97,11 +105,12 @@ async function rpc(page, method, input, status = 200) {
 async function upload(page, method, input, body) {
   const signed = await rpc(page, method, {
     ...input,
-    mimeType: 'text/csv',
+    mimeType: input.mimeType ?? 'text/csv',
     sizeBytes: Buffer.byteLength(body),
   })
   const result = await page.evaluate(
-    async ({ signed, body }) => {
+    async ({ signed, encoded }) => {
+      const body = Uint8Array.fromBase64(encoded)
       const put = () =>
         fetch(signed.uploadUrl, { method: signed.method, headers: signed.headers, body })
       const response = await put()
@@ -111,7 +120,7 @@ async function upload(page, method, input, body) {
         again: (await put()).status,
       }
     },
-    { signed, body },
+    { signed, encoded: Buffer.from(body).toString('base64') },
   )
   assert.equal(result.status, 200)
   assert.ok(result.etag)
@@ -126,19 +135,37 @@ async function download(page, signed) {
   assert.equal(result.status, 200)
   return result.text
 }
-async function job(page, domain, input) {
-  const { id } = await rpc(page, domain + '/create', input)
+async function workbook(page, signed) {
+  const encoded = await page.evaluate(async (url) => {
+    const response = await fetch(url)
+    if (!response.ok) {
+      throw new Error('工作簿下载失败 ' + response.status)
+    }
+    return new Uint8Array(await response.arrayBuffer()).toBase64()
+  }, signed.downloadUrl)
+  const parts = unzipSync(Buffer.from(encoded, 'base64'))
+  assert.ok(parts['xl/workbook.xml'])
+  return parts
+}
+async function waitForStage(page, domain, id, stage) {
   const deadline = performance.now() + 120000
   async function wait() {
     const detail = await rpc(page, domain + '/getById', { id })
-    if (['pending', 'running'].includes(detail.status) && performance.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      return wait()
+    if (detail.stage === stage) {
+      return detail
     }
-    assert.equal(detail.status, 'succeeded', domain + ' ' + detail.status)
-    return detail
+    assert.ok(
+      ['pending', 'running'].includes(detail.status) && performance.now() < deadline,
+      domain + ' ' + detail.stage + ' ' + detail.status + ' ' + (detail.errorCode ?? ''),
+    )
+    await delay(500)
+    return wait()
   }
-  const detail = await wait()
+  return wait()
+}
+async function completedJob(page, domain, id, status = 'succeeded') {
+  const detail = await waitForStage(page, domain, id, 'done')
+  assert.equal(detail.status, status)
   await page.waitForFunction(
     ({ domain, id }) =>
       window.testEvents.some(
@@ -183,7 +210,15 @@ async function approveExport(page) {
     expectedRevision: draft.revision + 1,
     active: true,
   })
-  const { id } = await rpc(page, 'approvals/start', { definitionId: draft.id, businessId: user.id })
+  const exportJob = await rpc(page, 'exports/create', { jobType: 'users', format: 'xlsx' })
+  const frozen = await waitForStage(page, 'exports', exportJob.id, 'approval')
+  assert.equal(frozen.status, 'pending')
+  assert.equal(frozen.resourceId, null)
+  assert.ok(frozen.rowCount > 0)
+  const { id } = await rpc(page, 'approvals/start', {
+    definitionId: draft.id,
+    businessId: exportJob.id,
+  })
   const before = await rpc(page, 'approvals/detail', { id })
   assert.ok(before.canVote && before.currentNodeId)
   await rpc(page, 'approvals/vote', { id, nodeId: before.currentNodeId, decision: 'approve' })
@@ -205,6 +240,10 @@ async function approveExport(page) {
     return waitForExecution()
   }
   await waitForExecution()
+  const done = await completedJob(page, 'exports', exportJob.id)
+  assert.equal(done.rowCount, frozen.rowCount)
+  const files = await workbook(page, await rpc(page, 'exports/presignDownload', { id: done.id }))
+  assert.ok(files['xl/worksheets/sheet1.xml'])
 }
 async function scenario() {
   const a = await login()
@@ -256,7 +295,8 @@ async function scenario() {
     text,
   )
   report('预签名直传、拒绝覆盖、确认、私有下载通过')
-  const exported = await job(a, 'exports', { jobType: 'dicts', format: 'csv' })
+  const pending = await rpc(a, 'exports/create', { jobType: 'dicts', format: 'csv' })
+  const exported = await completedJob(a, 'exports', pending.id)
   const csv = await download(a, await rpc(a, 'exports/presignDownload', { id: exported.id }))
   assert.ok(csv.length)
   const depts = await rpc(a, 'departments/list', { status: 'active', limit: 1 })
@@ -268,41 +308,100 @@ async function scenario() {
       status: 'active',
       sortOrder: 0,
     }))
+  const newUser = () => [
+    'trial' + randomUUID().slice(0, 8),
+    '验收测试',
+    '',
+    randomUUID() + 'aA1!',
+    dept.code,
+    '',
+    'disabled',
+  ]
+  const preview = async (format, body, mimeType) => {
+    const filename = 'users.' + format
+    const signed = await upload(
+      a,
+      'imports/presignUpload',
+      { jobType: 'users', filename, mimeType },
+      body,
+    )
+    const accepted = await rpc(a, 'imports/preflight', {
+      jobType: 'users',
+      originalFilename: filename,
+      sourceObjectKey: signed.objectKey,
+    })
+    assert.equal(accepted.stage, 'preflight')
+    const valid = await waitForStage(a, 'imports', accepted.id, 'confirmation')
+    assert.equal(valid.validatedRows, 1)
+    assert.ok(valid.validationId)
+    return valid
+  }
+  async function confirm(valid, status) {
+    const { id } = await rpc(a, 'imports/confirm', {
+      id: valid.id,
+      validationId: valid.validationId,
+      confirmedRows: valid.validatedRows,
+    })
+    assert.equal(id, valid.id)
+    const result = await completedJob(a, 'imports', id, status)
+    assert.equal(result.successRows, 1)
+    assert.equal(result.checkpoint, valid.totalRows)
+    return result
+  }
+
   const template = await rpc(a, 'imports/downloadTemplate', { jobType: 'users', format: 'csv' })
   const header = Buffer.from(template.contentBase64, 'base64').toString().split(/\r?\n/)[0]
-  const user = 'trial' + randomUUID().slice(0, 8)
-  const body =
-    header +
-    '\r\n' +
-    [
-      user,
-      '验收测试',
-      user + '@example.test',
-      randomUUID() + 'aA1!',
-      dept.code,
-      '',
-      'disabled',
-    ].join(',') +
-    '\r\n'
-  const signed = await upload(
-    a,
-    'imports/presignUpload',
-    { jobType: 'users', filename: 'users.csv' },
-    body,
+  const rejected = newUser()
+  rejected[2] = 'invalid-email'
+  const csvPreview = await preview(
+    'csv',
+    [header, newUser().join(','), rejected.join(','), ''].join('\r\n'),
+    'text/csv',
   )
-  const input = {
-    jobType: 'users',
-    originalFilename: 'users.csv',
-    sourceObjectKey: signed.objectKey,
-  }
-  const valid = await rpc(a, 'imports/validateSource', input)
-  assert.equal(valid.validatedRows, 1, JSON.stringify(valid.issues.map((i) => i.field)))
-  const imported = await job(a, 'imports', {
-    ...input,
-    validationId: valid.validationId,
-    confirmedRows: 1,
-  })
-  assert.equal(imported.successRows, 1)
+  const issues = await rpc(a, 'imports/issues', { id: csvPreview.id, page: 1, pageSize: 10 })
+  assert.deepEqual(
+    issues.items.map((row) => [row.rowNumber, row.field]),
+    [[3, 'email']],
+  )
+  const imported = await confirm(csvPreview, 'partial_failed')
+  assert.equal(imported.reportStatus, 'succeeded')
+  const files = await workbook(
+    a,
+    await rpc(a, 'imports/presignErrorReportDownload', { id: imported.id }),
+  )
+  assert.ok(files['xl/worksheets/sheet2.xml'])
+  const reportText = Object.entries(files)
+    .filter(([name]) => name.endsWith('.xml'))
+    .map(([, bytes]) => strFromU8(bytes))
+    .join('')
+  assert.ok(reportText.includes(rejected[0]) && !reportText.includes(rejected[3]))
+
+  // 只修改本次下载的空白模板，在第一张表补一行合成数据。
+  const xlsx = await rpc(a, 'imports/downloadTemplate', { jobType: 'users', format: 'xlsx' })
+  const parts = unzipSync(Buffer.from(xlsx.contentBase64, 'base64'))
+  const sheet = 'xl/worksheets/sheet1.xml'
+  const row = newUser()
+    .map((value, index) => {
+      const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+      return (
+        '<c r="' +
+        String.fromCharCode(65 + index) +
+        '2" t="inlineStr"><is><t>' +
+        escaped +
+        '</t></is></c>'
+      )
+    })
+    .join('')
+  const xml = strFromU8(parts[sheet])
+  assert.ok(xml.includes('</sheetData>'))
+  parts[sheet] = strToU8(xml.replace('</sheetData>', '<row r="2">' + row + '</row></sheetData>'))
+  const ready = await preview('xlsx', zipSync(parts), xlsx.mimeType)
+  await confirm(ready, 'succeeded')
+  const cancel = await preview('csv', [header, newUser().join(',')].join('\r\n'), 'text/csv')
+  const cancelled = await rpc(a, 'imports/cancel', { id: cancel.id })
+  assert.equal(cancelled.stage, 'cancelled')
+  assert.equal(cancelled.successRows, 0)
+  report('CSV 和 XLSX 预检、确认、失败报告和取消通过')
   await approveExport(a)
   const logout = await a.evaluate(
     async () =>

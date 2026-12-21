@@ -38,6 +38,10 @@ export default defineConfig({
     },
     // 拷贝运行时非 JS 静态资产（Cedar WASM 二进制与静态 .cedar 策略文件），确保 dist/ 自包含可运行
     copy: [
+      // module:exports
+      { from: '../../libs/csv/dist/csv-worker.mjs', to: 'dist/csv' },
+      { from: '../../libs/csv/dist/csv.wasm', to: 'dist/csv' },
+      // endmodule
       {
         from: '../../libs/authz/node_modules/@cedar-policy/cedar-wasm/nodejs/cedar_wasm_bg.wasm',
         to: 'dist',

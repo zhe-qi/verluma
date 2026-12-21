@@ -24,3 +24,12 @@ test-results
 playwright-report
 e2e/.auth
 *.local
+
+# module:exports
+libs/excelize/bin/
+libs/csv/dist/
+libs/csv/**/target/
+libs/csv/experiment/
+libs/csv/*.md
+!libs/csv/LICENSES.md
+# endmodule

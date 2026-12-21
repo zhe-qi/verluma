@@ -12,6 +12,11 @@ Verluma is a full-stack TypeScript template with a React admin console and a Fas
 
 Use Node.js `>=26` and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for separate API and worker processes or database concurrency tests.
 
+<!-- module:exports -->
+
+If your project includes imports and exports, install Go 1.27.5 and Rust 1.92.0. Run `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`, then run `pnpm build:transfers` after installing dependencies and whenever the file engines change. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
+<!-- endmodule -->
+
 ### Try it without Docker
 
 ```bash

@@ -34,6 +34,11 @@ const output = (...parts) => process.stdout.write(parts.join(' ') + '\n')
 const runtimeExample = `# 不加引号，Compose 按原文传递。改为内网采集器地址。
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 APP_TRUST_PROXY=false
+# HATCHET_WORKER_SLOTS=16
+# module:exports
+# 未配置文件任务预算时禁用导入导出。只使用通过本机容量验收的参数。
+# VERLUMA_TRANSFER_BUDGET=
+# endmodule
 # NODE_EXTRA_CA_CERTS=/certificates/ca.pem
 # 安装 AI 模块时填入实际模型配置；裁剪后无需填写。
 # AI_PROVIDER=openai-compatible

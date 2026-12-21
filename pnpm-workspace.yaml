@@ -180,10 +180,7 @@ catalog:
   # 轻量工具替换项（content-disposition 3.x 自带 ESM 类型，无需 @types）
   safe-stable-stringify: 3.0.1
   content-disposition: 3.1.0
-  csv-parse: 7.0.3
-  csv-stringify: 6.9.0
-  # Excel OpenXML WASM 引擎与流式 ZIP 解压（0.x 强制单文件封装于 apps/api/src/infra/spreadsheet.ts）
-  excelize-wasm: 0.1.4
+  # 表格 ZIP 测试样本
   fflate: 0.8.4
   saxes: 6.0.0
   string-width: 9.0.0

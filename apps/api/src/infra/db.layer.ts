@@ -63,6 +63,8 @@ export class CrossFiberTransactionDefect extends Error {
 }
 
 export interface TransactionOptions {
+  /** 仅在最外层事务开始时选择一致性读视图，嵌套保存点继承当前事务的视图。 */
+  readonly isolationLevel?: 'repeatable read'
   /** 可选事务级会话变量（如 Opt-in RLS `{ 'app.tenant_id': tenantId }`），经参数化 `set_config(..., true)` 安全注入 */
   readonly localSettings?: Readonly<Record<string, string>>
   /** 可选事务级角色切换（如测试态非特权角色 `app_user`） */
@@ -70,6 +72,8 @@ export interface TransactionOptions {
 }
 
 export interface DbServiceShape {
+  /** PostgreSQL 连接池的即时占用与等待数。嵌入式数据库没有连接池。 */
+  readonly poolStats?: PgClient.PgClient['poolStats']
   /**
    * 仅供第三方基础设施适配器初始化使用（例如 Better Auth Drizzle Adapter），
    * 业务查询与写入严禁绕过 `use()` 直接触碰本字段。
@@ -371,6 +375,9 @@ function buildDbService(
       return yield* client
         .withTransaction(
           Effect.gen(function* () {
+            if (options?.isolationLevel === 'repeatable read') {
+              yield* control('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            }
             const role = options?.localRole ?? defaultOptions?.defaultLocalRole
             if (role !== undefined) {
               const name = yield* Effect.try({
@@ -531,11 +538,14 @@ export class DbService extends Context.Service<DbService, DbServiceShape>()(
         )
         const context = yield* Effect.context<never>()
         yield* registerDbHealthIfAvailable(client)
-        return buildDbService({
-          client,
-          rootDb,
-          createAdapterDb: (relations) => createPgAdapterDb(client, context, relations),
-        })
+        return {
+          ...buildDbService({
+            client,
+            rootDb,
+            createAdapterDb: (relations) => createPgAdapterDb(client, context, relations),
+          }),
+          poolStats: client.poolStats,
+        }
       }),
     ).pipe(Layer.provide(Reactivity.layer))
   }

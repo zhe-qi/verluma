@@ -32,6 +32,16 @@ node scripts/deploy/manage.mjs plan /srv/verluma/site
 
 详细操作见[工作流引擎](workflow/README.md)、[对象存储与双向迁移](storage/README.md)和[状态切换与回退](storage/state-transfer.md)。状态工具在 API 镜像内，运维容器从 `/app` 执行 `node apps/api/dev/state-transfer.mjs`，只使用专用连接。
 
+<!-- module:exports -->
+
+## 文件任务
+
+API 与 Worker 共用镜像。构建阶段从锁定源码生成 Go 1.27.5 的 Excelize 程序、Rust 1.92.0 的 CSV WASM 和配套 Worker。运行镜像内的文件分别位于 `/app/bin/verluma-excelize` 和 `/app/apps/api/dist/csv/`，均随镜像离线交付。使用只读根文件系统时另挂可写、私有且有容量限制的临时卷。非容器部署将 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR` 设置为对应的绝对路径。
+
+先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在 `runtime.env` 显式配置 `VERLUMA_TRANSFER_BUDGET`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。
+
+<!-- endmodule -->
+
 ## 离线包
 
 在同架构的联网构建机执行 `pack`，使用已构建的应用镜像，可附加 `--api-image` 和 `--admin-image`。输出包含所选镜像、镜像 ID 与架构、部署文件、项目许可证和第三方声明。用独立可信渠道传递并比对 `SHA256SUMS.json` 的摘要，校验和本身不能证明发布者身份。将目录完整复制到目标机，先核实清单与工具，再执行以下导入与初始化步骤。

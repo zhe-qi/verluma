@@ -17,6 +17,24 @@ export const ImportJobTypeSchema = z
   .meta({ description: '异步导入业务类型枚举' })
 export type ImportJobType = z.infer<typeof ImportJobTypeSchema>
 
+export const ImportStageSchema = z.enum([
+  'preflight',
+  'confirmation',
+  'commit',
+  'report',
+  'done',
+  'cancelled',
+])
+export type ImportStage = z.infer<typeof ImportStageSchema>
+export const ImportReportStatusSchema = z.enum([
+  'none',
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+])
+export type ImportReportStatus = z.infer<typeof ImportReportStatusSchema>
+
 export const ImportJobSchema = z.object({
   ...entityBaseFields,
   ownerId: UuidSchema.meta({ description: '任务发起人用户 ID' }),
@@ -24,9 +42,15 @@ export const ImportJobSchema = z.object({
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
   status: ImportJobStatusSchema.meta({ description: '任务执行状态' }),
   originalFilename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),
-  sourceObjectKey: NonEmptyStringSchema.max(512).meta({ description: '导入源文件 S3 对象键' }),
+  stage: ImportStageSchema.meta({ description: '当前导入阶段，待确认时只允许确认本次完整预检' }),
+  reportStatus: ImportReportStatusSchema.meta({ description: '独立失败报告生成状态' }),
+  deadlineAt: IsoDateTimeSchema.nullable().meta({ description: '当前阶段截止时间（UTC）' }),
+  validationId: UuidSchema.nullable().meta({ description: '已完整发布的预检版本' }),
+  checkpoint: z.int().nonnegative().meta({ description: '连续完成的记录序号' }),
+  attempts: z.int().nonnegative().meta({ description: '当前阶段已领取的执行次数' }),
+  errorCode: z.string().nullable().meta({ description: '脱敏的阶段错误码' }),
   totalRows: z.int().min(0).nullable().meta({ description: '导入总行数' }),
-  validatedRows: z.int().min(0).optional().meta({ description: '提交时预校验通过的行数' }),
+  validatedRows: z.int().min(0).nullable().meta({ description: '提交时预校验通过的行数' }),
   successRows: z.int().min(0).nullable().meta({ description: '成功导入行数' }),
   failedRows: z.int().min(0).nullable().meta({ description: '导入失败行数' }),
   errorResourceId: UuidSchema.nullable().meta({ description: '错误报告文件资源 ID' }),
@@ -70,9 +94,6 @@ export const DownloadImportTemplateOutputSchema = z.object({
 })
 export type DownloadImportTemplateOutput = z.infer<typeof DownloadImportTemplateOutputSchema>
 
-export const IMPORT_MAX_FILE_BYTES = 20 * 1024 * 1024
-export const IMPORT_MAX_ROWS = 2_000
-
 export const USER_IMPORT_HEADERS = [
   '用户名',
   '姓名',
@@ -94,8 +115,11 @@ export const USER_IMPORT_FIELDS = [
 ] as const
 
 export const UserImportIssueSchema = z.object({
+  ordinal: z.int().positive(),
+  sheet: NonEmptyStringSchema,
   rowNumber: z.int().min(2),
-  field: z.enum(USER_IMPORT_FIELDS),
+  field: z.enum(USER_IMPORT_FIELDS).nullable(),
+  code: NonEmptyStringSchema,
   reason: z.string(),
 })
 export type UserImportIssue = z.infer<typeof UserImportIssueSchema>
@@ -104,8 +128,8 @@ export const PresignImportUploadInputSchema = z.object({
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
   filename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),
   mimeType: MimeTypeSchema.meta({ description: '上传文件 MIME 类型' }),
-  sizeBytes: z.int().min(1).max(IMPORT_MAX_FILE_BYTES).meta({
-    description: '上传文件字节数（上限 20 MiB）',
+  sizeBytes: z.int().min(1).meta({
+    description: '上传文件字节数，按部署安全预算校验',
   }),
 })
 export type PresignImportUploadInput = z.infer<typeof PresignImportUploadInputSchema>
@@ -119,30 +143,26 @@ export const PresignImportUploadOutputSchema = z.object({
 })
 export type PresignImportUploadOutput = z.infer<typeof PresignImportUploadOutputSchema>
 
-export const ValidateImportSourceInputSchema = z.strictObject({
+export const PreflightImportInputSchema = z.strictObject({
   jobType: ImportJobTypeSchema.meta({ description: '导入业务类型' }),
-  sourceObjectKey: NonEmptyStringSchema.max(512).meta({ description: '导入源文件 S3 对象键' }),
+  sourceObjectKey: NonEmptyStringSchema.max(512).meta({ description: '已上传源文件的凭证对象键' }),
   originalFilename: NonEmptyStringSchema.max(255).meta({ description: '原始上传文件名' }),
 })
-export type ValidateImportSourceInput = z.infer<typeof ValidateImportSourceInputSchema>
+export type PreflightImportInput = z.infer<typeof PreflightImportInputSchema>
 
-export const ValidateImportSourceOutputSchema = z.object({
-  validationId: UuidSchema,
-  totalRows: z.int().min(0).max(IMPORT_MAX_ROWS),
-  validatedRows: z.int().min(0).max(IMPORT_MAX_ROWS),
-  issues: z.array(UserImportIssueSchema).max(IMPORT_MAX_ROWS),
+export const ConfirmImportInputSchema = ImportJobIdInputSchema.strict().extend({
+  validationId: UuidSchema.meta({ description: '与任务绑定的完整预检版本' }),
+  confirmedRows: z.int().positive().meta({ description: '确认当前预检通过的全部记录' }),
 })
-export type ValidateImportSourceOutput = z.infer<typeof ValidateImportSourceOutputSchema>
+export type ConfirmImportInput = z.infer<typeof ConfirmImportInputSchema>
 
-export const CreateImportJobInputSchema = ValidateImportSourceInputSchema.extend({
-  validationId: UuidSchema.meta({ description: '服务端签发的导入校验记录 ID' }),
-  confirmedRows: z
-    .int()
-    .min(1)
-    .max(IMPORT_MAX_ROWS)
-    .meta({ description: '用户确认导入的通过行数' }),
-})
-export type CreateImportJobInput = z.infer<typeof CreateImportJobInputSchema>
+export const ListImportIssuesInputSchema = ListImportJobsInputSchema.pick({
+  page: true,
+  pageSize: true,
+}).extend(ImportJobIdInputSchema.shape)
+export type ListImportIssuesInput = z.infer<typeof ListImportIssuesInputSchema>
+export const ListImportIssuesOutputSchema = createOffsetPageSchema(UserImportIssueSchema)
+export type ListImportIssuesOutput = z.infer<typeof ListImportIssuesOutputSchema>
 
 export const PresignImportErrorReportOutputSchema = z.object({
   jobId: UuidSchema.meta({ description: '导入任务 ID' }),

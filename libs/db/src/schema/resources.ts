@@ -68,3 +68,19 @@ export const storageDeleteQueue = pgTable(
     index('storage_delete_queue_next_retry_idx').on(table.nextRetryAt),
   ],
 )
+
+/** 首段写入前登记，进程退出后资源巡检仍能精确中止未完成的上传。 */
+export const storageMultipartUploads = pgTable(
+  'storage_multipart_uploads',
+  {
+    id: uuidV7PrimaryKey(),
+    objectKey: text('object_key').notNull(),
+    uploadId: text('upload_id').notNull(),
+    nextRetryAt: pgInstantNow('next_retry_at'),
+    createdAt: pgInstantNow('created_at'),
+  },
+  (table) => [
+    uniqueIndex('storage_multipart_identity_uq').on(table.objectKey, table.uploadId),
+    index('storage_multipart_due_idx').on(table.nextRetryAt),
+  ],
+)

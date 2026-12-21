@@ -1,4 +1,6 @@
-# CSV 负载实验
+# CSV 历史整表负载实验
+
+正式增量方案与数据见 [包交接](README.md#包交接)。以下实验使用提交 `124e67c3a58931f69fab38c73604dfc9507e8635` 的独立旧工作树和旧依赖。
 
 在 Apple M3、16 GiB、Node 26.15.1 上复用[上一轮](README.md)的 Rust release 产物和模拟数据。只测本机内存中的 CSV 操作。未连接数据库、对象存储或真实 HTTP 服务。
 
@@ -7,6 +9,7 @@
 在安装仓库依赖并准备 Rust 的 wasm32-unknown-unknown 目标后，从仓库根目录运行。
 
 ```sh
+export CSV_HISTORY_ROOT=/path/to/old-checkout
 cd libs/csv/experiment
 sh build.sh
 node load.mjs > target/replay-load.jsonl

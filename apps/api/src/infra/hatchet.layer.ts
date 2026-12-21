@@ -69,6 +69,8 @@ export interface EffectTaskDefinition<
   readonly retries?: number
   readonly executionTimeout?: Duration
   readonly onCrons?: readonly string[]
+  readonly scheduleTimeout?: Duration
+  readonly slotCost?: number
   readonly concurrency?: Concurrency
   readonly run: (input: TInput, ctx: EffectTaskContext) => Effect.Effect<TOutput, E, R>
 }
@@ -87,6 +89,8 @@ export interface RegisteredEffectTask<
   readonly retries: number
   readonly executionTimeout: Duration
   readonly onCrons?: readonly string[]
+  readonly scheduleTimeout?: Duration
+  readonly slotCost?: number
   readonly concurrency?: Concurrency
   readonly execute: (
     input: Record<string, unknown>,
@@ -114,6 +118,8 @@ export function defineEffectTask<
       description: spec.description,
       onCrons: spec.onCrons,
       concurrency: spec.concurrency,
+      slotCost: spec.slotCost,
+      scheduleTimeout: spec.scheduleTimeout,
     }),
     retries: spec.retries ?? 3,
     executionTimeout: spec.executionTimeout ?? '60s',
@@ -122,7 +128,7 @@ export function defineEffectTask<
         const parsed = spec.inputSchema.safeParse(rawInput)
         if (!parsed.success) {
           return yield* appError('VALIDATION_ERROR', undefined, {
-            why: `Hatchet 任务 ${spec.name} 输入载荷校验失败：${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
+            why: `Hatchet 任务 ${spec.name} 输入载荷校验失败`,
           })
         }
         if (spec.outbox && parsed.data['outboxEventId'] !== undefined) {
@@ -135,7 +141,7 @@ export function defineEffectTask<
 }
 
 /**
- * 将 Effect 失败原因分类为 Hatchet 重试语义（严格以 `ERROR_CATALOG[code].retryable` 为唯一真理源）：
+ * 将 Effect 失败原因分类为 Hatchet 重试语义（目录允许重试时，任务仍可因预算耗尽明确禁止重试）：
  * - 限流错误（`RATE_LIMITED`） -> `RetryAfterError`（退避 30s 后重试）
  * - 确定性业务错误（`retryable === false`） -> `NonRetryableError`（禁止无意义重试）
  * - 瞬时故障（`retryable === true`，如 5xx / `OPTIMISTIC_LOCK_CONFLICT` / `IDEMPOTENCY_IN_FLIGHT` / 网络抖动） -> 普通 `Error`（交由 Hatchet 重试）
@@ -146,11 +152,11 @@ export function classifyTaskFailure(failure: unknown): Error {
   }
 
   if (isAppErrorLike(failure)) {
-    if (failure.code === 'RATE_LIMITED') {
-      return new RetryAfterError(failure.message, { after: '30s' })
-    }
     if (!isRetryableTaskFailure(failure)) {
       return new NonRetryableError(`[${failure.code}] ${failure.message}`)
+    }
+    if (failure.code === 'RATE_LIMITED') {
+      return new RetryAfterError(failure.message, { after: '30s' })
     }
     return new Error(`[${failure.code}] ${failure.message}`, { cause: failure })
   }
@@ -164,7 +170,7 @@ export function classifyTaskFailure(failure: unknown): Error {
 
 export function isRetryableTaskFailure(failure: unknown): boolean {
   if (isAppErrorLike(failure)) {
-    return ERROR_CATALOG[failure.code].retryable
+    return failure.retryable !== false && ERROR_CATALOG[failure.code].retryable
   }
   return !(failure instanceof NonRetryableError)
 }
@@ -286,6 +292,8 @@ export interface HatchetLiveWorkerLike {
 }
 
 export interface HatchetLiveClientLike {
+  readonly cancel?: (id: string) => Promise<unknown>
+  readonly runStatus?: (id: string) => Promise<string>
   readonly runNoWait: (
     workflowName: string,
     input: JsonObject,
@@ -321,6 +329,8 @@ export interface HatchetWorkerLifecycleState {
 
 export function adaptHatchetClient(client: Hatchet): HatchetLiveClientLike {
   return {
+    cancel: (id) => client.runs.cancel({ ids: [id] }),
+    runStatus: (id) => client.runs.get_status(id),
     runNoWait: (name, input, options) => client.runNoWait(name, input, options),
     task: client.task.bind(client),
     durableTask: client.durableTask.bind(client),
@@ -414,6 +424,8 @@ const emitWorkerLoopError = (
 
 export interface HatchetServiceShape {
   /** 当前引擎能接收需可靠投递的任务。 */
+  readonly cancelRun: (id: string) => Effect.Effect<boolean>
+  readonly runState: (id: string) => Effect.Effect<'active' | 'finished' | 'unknown'>
   readonly outboxDeliveryEnabled: boolean
   /** 强类型异步派发任务（通过 `EffectTaskDescriptor` 在编译期锁定任务名与载荷结构） */
   readonly runNoWait: <TInput extends JsonObject>(
@@ -482,6 +494,25 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
 
         return HatchetService.of({
           outboxDeliveryEnabled: true,
+          cancelRun: (id) =>
+            Effect.promise(
+              async () =>
+                client.cancel?.(id).then(
+                  () => true,
+                  () => false,
+                ) ?? false,
+            ),
+          runState: (id) =>
+            Effect.promise(async () => {
+              const status = await client.runStatus?.(id).catch(() => 'UNKNOWN')
+              if (status === 'COMPLETED' || status === 'FAILED' || status === 'CANCELLED') {
+                return 'finished' as const
+              }
+              if (status === 'QUEUED' || status === 'RUNNING') {
+                return 'active' as const
+              }
+              return 'unknown' as const
+            }),
           runNoWait: (task, input, options) =>
             Effect.tryPromise({
               try: async () => {
@@ -513,6 +544,22 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
             onUnexpectedExit,
           }) =>
             Effect.gen(function* () {
+              if (
+                !Number.isSafeInteger(slots) ||
+                slots < 1 ||
+                tasks.some(
+                  (t) =>
+                    t.slotCost !== undefined &&
+                    (t.durable ||
+                      !Number.isSafeInteger(t.slotCost) ||
+                      t.slotCost < 1 ||
+                      t.slotCost > slots),
+                )
+              ) {
+                return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+                  why: 'Worker 槽位或文件任务权重无效',
+                })
+              }
               const state: HatchetWorkerLifecycleState = {
                 status: 'starting',
                 stopping: false,
@@ -529,6 +576,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                         ...(task.description !== undefined && { description: task.description }),
                         retries: task.retries,
                         executionTimeout: task.executionTimeout,
+                        ...(task.scheduleTimeout && { scheduleTimeout: task.scheduleTimeout }),
                         ...(task.onCrons !== undefined && { onCrons: [...task.onCrons] }),
                         ...(task.concurrency !== undefined && { concurrency: task.concurrency }),
                       }
@@ -560,7 +608,11 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
                         return output as JsonObject
                       }
                       if (!task.durable) {
-                        return client.task({ ...options, fn: execute })
+                        return client.task({
+                          ...options,
+                          ...(task.slotCost && { slotCost: task.slotCost }),
+                          fn: execute,
+                        })
                       }
                       if (!client.durableTask) {
                         throw new Error('当前 Hatchet 客户端不支持持久等待')

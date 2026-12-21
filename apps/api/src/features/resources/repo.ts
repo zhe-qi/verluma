@@ -9,7 +9,12 @@ import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#sh
 import { UPLOAD_MAX_MB_PARAM_KEY } from '#shared/upload-limit'
 import { escapeLike, type ListResourcesInput } from '@verluma/contract'
 import { type ResourcePurpose, type ResourceVisibility } from '@verluma/contract/enums'
-import { params as sysParams, resources, storageDeleteQueue } from '@verluma/db/schema'
+import {
+  params as sysParams,
+  resources,
+  storageDeleteQueue,
+  storageMultipartUploads,
+} from '@verluma/db/schema'
 
 import { resourceUploadSourcesFor } from './logic.ts'
 
@@ -300,4 +305,21 @@ export const reapOrphanPendingResourcesRepo = Effect.fnUntraced(function* (
     )
     select id from reaped
   `)
+})
+
+export const claimStaleMultipartRepo = Effect.fnUntraced(function* (limit: number) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  return yield* db.executeRows<{ id: string; object_key: string; upload_id: string }>(sql`
+    with due as (
+      select id from ${storageMultipartUploads} where next_retry_at<=${now.toString()}::timestamptz
+        order by next_retry_at,id limit ${limit} for update skip locked
+    )
+    update ${storageMultipartUploads} as u set next_retry_at=${now.add({ minutes: 5 }).toString()}::timestamptz
+    from due where u.id=due.id returning u.id,u.object_key,u.upload_id`)
+})
+
+export const removeMultipartRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  yield* db.use((d) => d.delete(storageMultipartUploads).where(eq(storageMultipartUploads.id, id)))
 })

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync, execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -8,8 +9,9 @@ import process from 'node:process'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
 import { copyDeploymentFiles, seal, verify } from '../deploy/bundle.mjs'
+import { projectTemplateFile } from '../dev/template-project.ts'
 import { fixFiles } from '../dev/upgrade-patch.ts'
-import { describeTemplateFile, isProjectFile } from './delivery.ts'
+import { describeTemplateFile, isProjectFile, isTransferSource } from './delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
@@ -84,6 +86,80 @@ it('独立任务、评测和业务技能随内置助手装配', () => {
   ]
   expect(selectTemplateFiles(assets, new Set())).toEqual([])
   expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['ai']))).toEqual(assets)
+})
+
+it('导出选单仅在同时安装审批与导出时交付，配置入口随之裁剪', async () => {
+  const picker = 'apps/admin/src/features/system/exports/approval-picker.tsx'
+  const entry = 'apps/admin/src/config/exports.installed.ts'
+  const content = await readFile(join(root, entry))
+  for (const modules of [
+    [],
+    ['approvals'],
+    ['exports', 'imports'],
+    ['approvals', 'exports', 'imports'],
+  ]) {
+    const selected = new Set(modules)
+    const files = selectTemplateFiles([picker, entry], selected)
+    const enabled = selected.has('approvals') && selected.has('exports')
+    expect(files.includes(picker)).toBe(enabled)
+    expect(files.includes(entry)).toBe(selected.has('exports'))
+    const projected = files.includes(entry) ? projectTemplateFile(entry, content, selected) : null
+    expect(projected?.includes('ExportApprovalPicker') ?? false).toBe(enabled)
+  }
+})
+
+it('已跟踪与未跟踪的表格源码同属导出模块，裁剪与升级均剔除实验和编译产物', () => {
+  const sources = [
+    'libs/excelize/go/go.mod',
+    'libs/excelize/go/go.sum',
+    'libs/excelize/go/internal/read.go',
+    'libs/excelize/go/internal/protocol_test.go',
+    'libs/excelize/scripts/build.mjs',
+    'libs/excelize/scripts/check.mjs',
+    'libs/excelize/LICENSES.md',
+    'libs/csv/LICENSES.md',
+    'libs/csv/rust/Cargo.lock',
+    'libs/csv/rust/Cargo.toml',
+    'libs/csv/rust/src/lib.rs',
+    'libs/csv/scripts/build.mjs',
+    'libs/csv/src/index.ts',
+  ]
+  const excluded = [
+    'libs/excelize/bin/linux-x64/verluma-excelize',
+    'libs/excelize/bin/fake.ts',
+    'libs/excelize/go/user.xlsx',
+    'libs/excelize/go/key.json',
+    'libs/excelize/go/node_modules/fixture.go',
+    'libs/excelize/src/.private.ts',
+    'libs/excelize/file.go',
+    'libs/csv/rust/token.json',
+    'libs/csv/rust/target/build/tmp.rs',
+    'libs/csv/rust/src/target/tmp.rs',
+    'libs/csv/src/experiment/local.ts',
+    'libs/csv/experiment/stream.mjs',
+    'libs/csv/README.md',
+    'libs/csv/load.md',
+    'libs/csv/dist/csv-worker.mjs',
+    'libs/csv/dist/csv.wasm',
+    'libs/another/src/file.go',
+    'libs/another/src/lib.rs',
+    'docs/excelize.md',
+    'docs/csv.md',
+  ]
+  for (const file of sources) {
+    expect(isTransferSource(file)).toBe(true)
+    expect(describeTemplateFile(file)).toEqual({ kind: 'source', modules: ['exports'] })
+  }
+  for (const file of excluded) {
+    expect(isTransferSource(file)).toBe(false)
+    expect(isProjectFile(file)).toBe(false)
+  }
+  const files = sources.map((path) => ({ path, before: null, after: describeTemplateFile(path) }))
+  for (const selected of [new Set(), new Set(['exports', 'imports'])]) {
+    const retained = selected.size ? sources : []
+    expect(selectTemplateFiles(sources, selected)).toEqual(retained)
+    expect([...fixFiles({ commits: [{ files }] }, selected).paths]).toEqual(retained)
+  }
 })
 
 it('模板维护档案整体留在上游，交付和修复清单使用同一规则', () => {
@@ -314,6 +390,19 @@ it('离线包保留独立部署目录并从包内读取预设', async () => {
     expect(existsSync(join(bundle, 'deploy', file))).toBe(true)
   }
   expect(existsSync(join(bundle, 'deploy/compose.redis.yml'))).toBe(false)
+  expect(await readFile(join(bundle, 'libs/excelize/LICENSES.md'), 'utf8')).toContain(
+    'github.com/xuri/excelize/v2',
+  )
+  const licenses = await readFile(join(bundle, 'libs/csv/LICENSES.md'), 'utf8')
+  const lock = await readFile(join(root, 'libs/csv/rust/Cargo.lock'), 'utf8')
+  const crates = Array.from(
+    lock.matchAll(/^name = "([^"]+)"\r?\nversion = "([^"]+)"\r?\nsource = "registry\+/gm),
+    ([, name, version]) => name + ' ' + version,
+  )
+  expect(crates).toEqual(['memchr 2.8.4', 'simdutf8 0.1.5'])
+  for (const crate of crates) {
+    expect(licenses).toContain(crate)
+  }
   execFileSync(process.execPath, [join(bundle, 'scripts/deploy/manage.mjs'), 'init', site])
   const env = await readFile(join(site, 'deploy.env'), 'utf8')
   expect(env).toContain("STATE_PROVIDER='postgres'")
@@ -414,7 +503,52 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     expect(existsSync(join(cwd, asset))).toBe(true)
   }
   // 使用派生工程自己的锁文件、依赖和工作目录。
+  const slim = preset === 'without-import-export'
+  for (const path of [
+    'libs/excelize/bin',
+    'libs/csv/dist',
+    'libs/csv/rust/target',
+    'libs/csv/experiment',
+    'libs/csv/README.md',
+    'libs/csv/load.md',
+    'docs/excelize.md',
+    'docs/csv.md',
+  ]) {
+    assert.ok(!existsSync(join(cwd, path)), path)
+  }
+  for (const path of [
+    'libs/excelize/go/go.mod',
+    'libs/excelize/go/go.sum',
+    'libs/excelize/go/cmd/verluma-excelize/main.go',
+    'libs/excelize/go/cmd/checked/main.go',
+    'libs/excelize/go/internal/sharedstrings_test.go',
+    'libs/excelize/go/internal/workbook_test.go',
+    'libs/excelize/scripts/build.mjs',
+    'libs/excelize/scripts/check.mjs',
+    'libs/excelize/LICENSES.md',
+    'libs/csv/LICENSES.md',
+    'libs/csv/rust/Cargo.toml',
+    'libs/csv/rust/Cargo.lock',
+    'libs/csv/rust/src/lib.rs',
+    'libs/csv/scripts/build.mjs',
+    'apps/api/src/infra/spreadsheet.ts',
+    'apps/api/src/infra/spreadsheet.test.ts',
+    'apps/api/src/features/exports/transfer.integration.test.ts',
+    'apps/api/dev/deployment-check.mjs',
+  ]) {
+    assert.equal(existsSync(join(cwd, path)), !slim, path)
+  }
   execSync('pnpm install --frozen-lockfile', { cwd, stdio: 'inherit' })
+  execSync('pnpm gen:check', { cwd, stdio: 'inherit' })
+  if (!slim) {
+    // 不能借用宿主的可执行文件、线程入口或 WASM。
+    const env = { ...process.env, EXCELIZE_BIN_PATH: undefined, VERLUMA_CSV_ASSET_DIR: undefined }
+    execSync('pnpm test:transfers', { cwd, env, stdio: 'inherit' })
+    execSync(
+      'pnpm test apps/api/src/infra/spreadsheet.test.ts apps/api/src/features/imports/service.test.ts apps/api/src/features/exports/service.test.ts',
+      { cwd, env, stdio: 'inherit' },
+    )
+  }
   expect(execSync('pnpm rename my-app --dry-run', { cwd, encoding: 'utf8' })).toContain('将更新')
   expect(existsSync(join(cwd, 'scripts/dev/start.ts'))).toBe(true)
   const devPlan = JSON.parse(
@@ -437,9 +571,101 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   for (const policy of ['baseline.cedar', 'templates.cedar']) {
     expect(existsSync(join(cwd, 'apps/api/dist/policies', policy))).toBe(true)
   }
-  expect(await readFile(join(cwd, 'pnpm-lock.yaml'), 'utf8')).toEqual(
-    await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'),
+  await Promise.all(
+    ['csv-worker.mjs', 'csv.wasm'].map(async (asset) => {
+      const dist = join(cwd, 'apps/api/dist/csv', asset)
+      expect(existsSync(dist)).toBe(!slim)
+      if (!slim) {
+        assert.ok(
+          (await readFile(dist)).equals(await readFile(join(cwd, 'libs/csv/dist', asset))),
+          asset,
+        )
+      }
+    }),
   )
+  const lockfile = await readFile(join(cwd, 'pnpm-lock.yaml'), 'utf8')
+  if (slim) {
+    await Promise.all(
+      [
+        'Dockerfile',
+        'apps/admin/Dockerfile',
+        'apps/api/vite.config.ts',
+        '.github/workflows/ci.yml',
+        'package.json',
+        'apps/api/package.json',
+        '.env.example',
+        'scripts/deploy/README.md',
+        'scripts/dev/test-impact.ts',
+        'scripts/dev/verify.ts',
+        'scripts/deploy/manage.mjs',
+        'scripts/deploy/verify.mjs',
+        'scripts/deploy/bundle.mjs',
+        'docs/versions.md',
+        '.gitignore',
+        '.dockerignore',
+        'docs/third-party-notices.md',
+      ].map(async (file) => {
+        assert.doesNotMatch(
+          await readFile(join(cwd, file), 'utf8'),
+          /(?:libs|@verluma)\/(?:csv|excelize)\b|rustup|golang:|setup-go|:transfers|VERLUMA_TRANSFER_BUDGET|VERLUMA_CSV_ASSET_DIR|EXCELIZE_BIN_PATH/,
+        )
+      }),
+    )
+    assert.doesNotMatch(lockfile, /(?:libs|@verluma)\/(?:csv|excelize)\b/)
+  } else {
+    assert.equal(lockfile, await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'))
+  }
+  if (process.env.VERLUMA_TEMPLATE_IMAGES === '1') {
+    for (const [role, dockerfile] of [
+      ['api', 'Dockerfile'],
+      ['admin', 'apps/admin/Dockerfile'],
+    ]) {
+      const image = 'verluma-template-' + preset + '-' + role + ':ci'
+      execFileSync('docker', ['build', '-t', image, '-f', dockerfile, '.'], {
+        cwd,
+        stdio: 'inherit',
+      })
+      if (role === 'api') {
+        execFileSync(
+          'docker',
+          [
+            'run',
+            '--rm',
+            '--network',
+            'none',
+            '--read-only',
+            '--tmpfs',
+            '/tmp:rw,noexec,nosuid,size=64m',
+            '-w',
+            '/tmp',
+            image,
+            'sh',
+            '-ec',
+            'test "$(id -u)" != 0 && test -w /tmp && ' +
+              (slim
+                ? 'test ! -e /app/bin/verluma-excelize && test ! -e /app/apps/api/dist/csv && test ! -e /app/libs/csv'
+                : 'test -x "$EXCELIZE_BIN_PATH" && test -r /app/libs/csv/LICENSES.md && test -s "$VERLUMA_CSV_ASSET_DIR/csv-worker.mjs" && test -s "$VERLUMA_CSV_ASSET_DIR/csv.wasm"'),
+          ],
+          { cwd, stdio: 'inherit' },
+        )
+      } else {
+        execFileSync('docker', [
+          'run',
+          '--rm',
+          '--network',
+          'none',
+          '--read-only',
+          '--user',
+          'nginx',
+          '--entrypoint',
+          'sh',
+          image,
+          '-ec',
+          (slim ? 'test ! -e ' : 'test -r ') + '/usr/share/nginx/html/libs/csv/LICENSES.md',
+        ])
+      }
+    }
+  }
   const probe = `
     import {adminContract, ACTIONS} from './libs/contract/src/index.ts'
     import {createAppHatchetTasks} from './apps/api/src/composition/tasks.ts'
@@ -454,7 +680,6 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     )
   const full = inspect(root)
   const retained = inspect(cwd)
-  const slim = preset === 'without-import-export'
   expect(retained.modules).toEqual(
     full.modules.filter((name) => !slim || !['imports', 'exports'].includes(name)),
   )
@@ -468,6 +693,14 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     expect(existsSync(join(cwd, 'apps/api/src/features', name))).toBe(!slim)
   }
   if (!slim) {
+    // 使用改名后的真实清单再次构建，防止把 Go 命令目录或 Cargo 产物当作品牌名改写。
+    execSync('pnpm rename acme-cloud', { cwd, stdio: 'inherit' })
+    execSync('pnpm build:transfers', { cwd, stdio: 'inherit' })
+    execFileSync(process.execPath, ['libs/excelize/scripts/check.mjs'], {
+      cwd,
+      stdio: 'inherit',
+      env: { ...process.env, NODE_ENV: 'test', EXCELIZE_BIN_PATH: undefined },
+    })
     return
   }
 

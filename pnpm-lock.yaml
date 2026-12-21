@@ -420,12 +420,6 @@ catalogs:
     content-disposition:
       specifier: 3.1.0
       version: 3.1.0
-    csv-parse:
-      specifier: 7.0.3
-      version: 7.0.3
-    csv-stringify:
-      specifier: 6.9.0
-      version: 6.9.0
     date-fns:
       specifier: ^4.4.0
       version: 4.4.0
@@ -441,9 +435,6 @@ catalogs:
     empathic:
       specifier: 2.1.0
       version: 2.1.0
-    excelize-wasm:
-      specifier: 0.1.4
-      version: 0.1.4
     fast-check:
       specifier: 5.0.1
       version: 5.0.1
@@ -891,9 +882,15 @@ importers:
       '@verluma/contract':
         specifier: workspace:*
         version: link:../../libs/contract
+      '@verluma/csv':
+        specifier: workspace:*
+        version: link:../../libs/csv
       '@verluma/db':
         specifier: workspace:*
         version: link:../../libs/db
+      '@verluma/excelize':
+        specifier: workspace:*
+        version: link:../../libs/excelize
       '@verluma/runtime':
         specifier: workspace:*
         version: link:../../libs/runtime
@@ -906,12 +903,6 @@ importers:
       content-disposition:
         specifier: 'catalog:'
         version: 3.1.0
-      csv-parse:
-        specifier: 'catalog:'
-        version: 7.0.3
-      csv-stringify:
-        specifier: 'catalog:'
-        version: 6.9.0
       drizzle-orm:
         specifier: 'catalog:'
         version: 1.0.0-rc.6(@effect/sql-pg@4.2.1(effect@4.2.1))(@electric-sql/pglite@0.6.3)(@opentelemetry/api@1.10.0)(effect@4.2.1)(postgres@4.3.0)(valibot@1.5.0(typescript@7.1.2))(zod@4.6.7)
@@ -921,15 +912,9 @@ importers:
       empathic:
         specifier: 'catalog:'
         version: 2.1.0
-      excelize-wasm:
-        specifier: 'catalog:'
-        version: 0.1.4
       fastify:
         specifier: 'catalog:'
         version: 5.12.10
-      fflate:
-        specifier: 'catalog:'
-        version: 0.8.4
       ioredis:
         specifier: 'catalog:'
         version: 6.2.0
@@ -967,6 +952,9 @@ importers:
       '@verluma/registry-plugin':
         specifier: workspace:*
         version: link:../../libs/registry-plugin
+      fflate:
+        specifier: 'catalog:'
+        version: 0.8.4
       vite:
         specifier: 'catalog:'
         version: '@voidzero-dev/vite-plus-core@8.4.4001(@types/node@26.6.12)(jiti@2.7.0)(typescript@7.1.2)(yaml@2.9.1)'
@@ -991,6 +979,8 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 4.6.7
+
+  libs/csv: {}
 
   libs/db:
     dependencies:
@@ -1026,6 +1016,8 @@ importers:
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.6.3
+
+  libs/excelize: {}
 
   libs/registry-plugin:
     dependencies:
@@ -4761,12 +4753,6 @@ packages:
   csstype@3.2.4:
     resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
 
-  csv-parse@7.0.3:
-    resolution: {integrity: sha512-YFd3QM/yo17vH91L1IOZuvl09zM0zEEtdfTcOCKWcMdM++MNaQSyp09slXyFCLaPXvHstQFx/xC8myiFHSMUvw==}
-
-  csv-stringify@6.9.0:
-    resolution: {integrity: sha512-6b3e29CILFfSQ2nDRuZMRROzQOpPuJ+s8zPB5H7eK5ncXBbFOyVuRLU5Sx/zAUmVri3Ly49GyC8NEme4SVSAbA==}
-
   d3-array@3.2.5:
     resolution: {integrity: sha512-Th8qGXoBalmWsstpkuhmBuTsBQIFqYOJtjlBvNVvBfJ8E3uYusBUwUR8HU20U0qKKQkgCvKyR1YjiozWadk5QA==}
     engines: {node: '>=12'}
@@ -5153,9 +5139,6 @@ packages:
   eventsource@3.0.7:
     resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
     engines: {node: '>=18.0.0'}
-
-  excelize-wasm@0.1.4:
-    resolution: {integrity: sha512-0tWXPiWkG/jFgFJ8k1rG7oXyYXeaqKEqOAFOg7EnN0QiYkkQ5jnOU8pJ3sZOXQBqxCgq6ad3G8kFMakTqfyvNg==}
 
   execa@5.1.1:
     resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
@@ -10443,10 +10426,6 @@ snapshots:
 
   csstype@3.2.4: {}
 
-  csv-parse@7.0.3: {}
-
-  csv-stringify@6.9.0: {}
-
   d3-array@3.2.5:
     dependencies:
       internmap: 2.0.3
@@ -10637,8 +10616,6 @@ snapshots:
   eventsource@3.0.7:
     dependencies:
       eventsource-parser: 3.1.1
-
-  excelize-wasm@0.1.4: {}
 
   execa@5.1.1:
     dependencies:

@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+
+import { inspectWorkbook, readRows, writeRows } from '../src/index.ts'
+
+// 使用运行镜像的非特权账号和实际可执行文件，校验三个操作及临时目录。
+const options = {
+  signal: new AbortController().signal,
+  limits: {
+    maxInputBytes: 65536,
+    maxOutputBytes: 65536,
+    maxTempBytes: 1048576,
+    maxUnzipBytes: 1048576,
+    maxRows: 1,
+    maxColumns: 1,
+    maxCells: 1,
+    maxFrameBytes: 65536,
+    maxSheets: 1,
+    timeoutMs: 10000,
+    memoryBytes: 67108864,
+    cpu: 1,
+    maxProcesses: 1,
+    maxQueue: 0,
+    queueTimeoutMs: 1000,
+  },
+}
+const pieces = []
+const name = '模板'
+const header = '编号'
+const result = await writeRows({
+  ...options,
+  sheets: [{ name, columns: [{ header, width: 12 }], rows: [] }],
+  output: {
+    async write(bytes) {
+      pieces.push(bytes)
+    },
+  },
+})
+assert.equal(
+  pieces.reduce((size, block) => size + block.byteLength, 0),
+  result.bytes,
+)
+async function* source() {
+  yield* pieces
+}
+const info = await inspectWorkbook(source(), options)
+assert.equal(info.sheets[0].name, name)
+let batches = 0
+for await (const batch of readRows(source(), options)) {
+  assert.deepEqual(batch.rows, [{ line: 1, fields: [header] }])
+  batches++
+}
+assert.equal(batches, 1)

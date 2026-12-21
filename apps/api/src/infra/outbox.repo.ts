@@ -37,10 +37,11 @@ export function finishWorkflowIntent(
   db: DbServiceShape,
   row: ClaimedWorkflowIntent,
   error: string | null,
+  rejected = false,
 ) {
   const update =
-    error === null
-      ? sql`delivered_at = statement_timestamp(), last_error = NULL`
+    error === null || rejected
+      ? sql`delivered_at = statement_timestamp(), last_error = ${error}`
       : sql`last_error = ${error}, next_attempt_at = statement_timestamp()
         + make_interval(secs => ${Math.min(3600, 2 ** Math.min(row.attempts, 12))}::int)`
   return db.executeRows<{ id: string }>(sql`UPDATE outbox_events SET ${update}

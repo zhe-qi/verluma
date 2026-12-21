@@ -60,7 +60,7 @@ export function subscribeJobEvents(
   }
 
   const invalidateImportQueries = (jobType?: string) => {
-    void queryClient.invalidateQueries({ queryKey: orpc.imports.list.key() })
+    void queryClient.invalidateQueries({ queryKey: orpc.imports.key() })
     if (jobType === 'users') {
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
     }

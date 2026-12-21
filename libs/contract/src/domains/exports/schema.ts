@@ -12,7 +12,8 @@ import { ExportFileFormatSchema, ExportJobStatusSchema } from '#enums'
 
 import { ListUsersInputSchema } from '../users/schema.ts'
 
-export const EXPORT_DATASET_LIMIT = 5_000
+export const ExportStageSchema = z.enum(['prepare', 'approval', 'publish', 'done', 'cancelled'])
+export type ExportStage = z.infer<typeof ExportStageSchema>
 
 export const USER_EXPORT_COLUMNS = ['name', 'email', 'username', 'status', 'createdAt'] as const
 const UserExportColumnsSchema = z
@@ -47,12 +48,16 @@ export const ExportJobSchema = z.object({
   ownerId: UuidSchema.meta({ description: '任务发起人用户 ID' }),
   departmentId: UuidSchema.nullable().meta({ description: '创建任务时的归属部门 ID 快照' }),
   jobType: exportJobFields.jobType,
+  stage: ExportStageSchema.meta({ description: '准备快照、待审批、发布或终态' }),
+  attempts: z.int().nonnegative().meta({ description: '已领取的执行次数' }),
+  deadlineAt: IsoDateTimeSchema.nullable().meta({ description: '当前阶段截止时间' }),
   status: ExportJobStatusSchema.meta({ description: '任务执行状态' }),
   format: ExportFileFormatSchema.meta({ description: '导出文件格式（csv / xlsx）' }),
   filters: nullableField(exportJobFields.filters),
   columns: UserExportColumnsSchema.optional().meta({ description: '用户列表提交的导出字段及顺序' }),
   resourceId: nullableField(exportJobFields.resourceId),
   rowCount: z.int().min(0).nullable().meta({ description: '导出总行数' }),
+  errorCode: z.string().nullable().meta({ description: '脱敏的导出阶段错误码' }),
   errorMessage: z.string().max(1000).nullable().meta({ description: '失败原因说明' }),
   completedAt: IsoDateTimeSchema.nullable().meta({ description: '完成时间（UTC）' }),
 })
@@ -64,6 +69,12 @@ export const ListExportJobsInputSchema = createOffsetQuerySchema(EXPORT_JOB_SORT
   sortBy: 'createdAt',
   sortOrder: 'desc',
 }).extend({
+  availableForApproval: z
+    .boolean()
+    .optional()
+    .meta({ description: '仅本人尚未送审且未过期的全量用户导出快照' }),
+  onlyMine: z.boolean().optional().meta({ description: '仅本人发起' }),
+  stage: ExportStageSchema.optional().meta({ description: '按任务阶段筛选' }),
   jobType: ExportJobTypeSchema.optional().meta({ description: '按导出业务类型筛选' }),
   status: ExportJobStatusSchema.optional().meta({ description: '按任务执行状态筛选' }),
 })

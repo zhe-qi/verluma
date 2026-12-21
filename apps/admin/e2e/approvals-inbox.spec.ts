@@ -1,5 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 
+import { isPermission } from '@verluma/contract/permissions'
+
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 const date = '2026-11-25T00:00:00Z'
@@ -46,6 +48,8 @@ async function installApprovalsUser(page: Page) {
       permissions: [
         ...ADMIN_PROFILE.permissions,
         'approval:design',
+        'export:read',
+        'export:create',
         'approval:read',
         'approval:start',
         'approval:vote',
@@ -216,6 +220,39 @@ test('审批通知独立未读计数，滚动后从通知打开共享详情', as
 test('发起、催办、投票、撤回重提和执行重试使用同一详情', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批实例接口模拟')
   await installApprovalsUser(page)
+  const withExports = isPermission('export:read')
+  const subjectId = uuid(91)
+  if (withExports) {
+    await page.route('**/api/rpc/admin/exports/list', (route) => {
+      expect(rpcInput(route)).toMatchObject({
+        stage: 'approval',
+        status: 'pending',
+        jobType: 'users',
+        onlyMine: true,
+        availableForApproval: true,
+      })
+      const job = {
+        id: subjectId,
+        ownerId: applicantId,
+        stage: 'approval',
+        status: 'pending',
+        createdAt: date,
+        format: 'xlsx',
+        jobType: 'users',
+        rowCount: 123,
+        columns: ['username', 'name'],
+      }
+      return ok(route, {
+        items: [
+          job,
+          { ...job, id: uuid(92), ownerId: uuid(93) },
+          { ...job, id: uuid(94), stage: 'publish' },
+        ],
+        pagination: { page: 1, pageSize: 5, total: 3, totalPages: 1 },
+      })
+    })
+  }
+  const businessType = withExports ? 'export.users.full' : 'notice.publish'
   const startedId = uuid(81)
   const restartedId = uuid(82)
   const operations: string[] = []
@@ -245,9 +282,9 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           items: [
             {
               id: definitionId,
-              key: 'users-export',
-              name: '全量用户导出',
-              businessType: 'export.users.full',
+              key: withExports ? 'users-export' : 'notice-publish',
+              name: withExports ? '全量用户导出' : '公告发布',
+              businessType,
               revision: 3,
               publishedVersion: 2,
               isActive: true,
@@ -264,13 +301,13 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           operations.push('resubmit')
           expect(input).toEqual({
             definitionId: replacementDefinitionId,
-            businessId: applicantId,
+            businessId: subjectId,
             resubmissionOf: startedId,
           })
           return ok(route, { id: restartedId })
         }
         operations.push('start')
-        expect(input).toEqual({ definitionId, businessId: applicantId })
+        expect(input).toEqual({ definitionId, businessId: subjectId })
         return ok(route, { id: startedId })
       }
       case 'detail': {
@@ -279,8 +316,8 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
         const active = !withdrawn && !isResubmission
         return ok(route, {
           ...summary(isResubmission ? 82 : 81),
-          businessId: applicantId,
-          businessType: 'export.users.full',
+          businessId: subjectId,
+          businessType,
           status: isResubmission ? 'approved' : withdrawn ? 'withdrawn' : 'pending',
           executionStatus: isResubmission ? (retried ? 'succeeded' : 'failed') : 'none',
           executionError: isResubmission && !retried ? '执行失败，等待重试' : null,
@@ -340,8 +377,17 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   const listBounds = await inbox.boundingBox()
   expect(searchBounds?.x).toBe(listBounds?.x)
   expect(searchBounds?.width).toBe(listBounds?.width)
-  await picker.getByRole('button', { name: /全量用户导出/ }).press('Enter')
-  await expect(page.getByRole('textbox', { name: '业务记录 ID' })).toHaveValue(applicantId)
+  await picker
+    .getByRole('button', { name: withExports ? /全量用户导出/ : /公告发布/ })
+    .press('Enter')
+  await expect(page.getByRole('button', { name: '提交审批' })).toBeDisabled()
+  if (withExports) {
+    await expect(page.getByRole('textbox', { name: '业务记录 ID' })).toHaveCount(0)
+    await expect(page.getByRole('radio')).toHaveCount(1)
+    await page.getByRole('radio', { name: new RegExp(subjectId) }).check()
+  } else {
+    await page.getByRole('textbox', { name: '业务记录 ID' }).fill(subjectId)
+  }
   await page.getByRole('button', { name: '提交审批' }).click()
 
   const detail = page.getByRole('dialog', { name: '审批详情' })

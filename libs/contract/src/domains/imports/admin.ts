@@ -3,7 +3,7 @@ import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
-  CreateImportJobInputSchema,
+  ConfirmImportInputSchema,
   DownloadImportTemplateInputSchema,
   DownloadImportTemplateOutputSchema,
   ImportJobIdInputSchema,
@@ -13,11 +13,16 @@ import {
   PresignImportErrorReportOutputSchema,
   PresignImportUploadInputSchema,
   PresignImportUploadOutputSchema,
-  ValidateImportSourceInputSchema,
-  ValidateImportSourceOutputSchema,
+  PreflightImportInputSchema,
+  ListImportIssuesInputSchema,
+  ListImportIssuesOutputSchema,
 } from './schema.ts'
 
-const importCreateErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
+const importCreateErrors = pickOrpcErrors([
+  'UNPROCESSABLE_ENTITY',
+  'CONFLICT',
+  'STATE_TRANSITION_CONFLICT',
+])
 
 export const contract = {
   list: adminProcedure('import:read')
@@ -70,32 +75,64 @@ export const contract = {
     .input(PresignImportUploadInputSchema)
     .output(PresignImportUploadOutputSchema),
 
-  validateSource: adminProcedure('import:create')
-    .errors(importCreateErrors)
+  issues: adminProcedure('import:read')
     .meta(
       contractRoute({
-        method: 'POST',
-        path: '/imports/validate-source',
-        summary: '校验上传文件并返回可导入行数及逐行问题',
+        method: 'GET',
+        path: '/imports/{id}/issues',
+        summary: '分页查询已发布的导入问题与物理位置',
         tags: ['数据导入'],
       }),
     )
-    .input(ValidateImportSourceInputSchema)
-    .output(ValidateImportSourceOutputSchema),
+    .input(ListImportIssuesInputSchema)
+    .output(ListImportIssuesOutputSchema),
 
-  create: audited(
+  preflight: audited(
     adminProcedure('import:create')
       .errors(importCreateErrors)
       .meta(
         contractRoute({
           method: 'POST',
-          path: '/imports',
-          summary: '发起异步批量导入任务（由 Hatchet 后台解析并逐行写入）',
+          path: '/imports/preflight',
+          summary: '认领上传凭证并提交异步预检，通过任务查询结果',
           tags: ['数据导入'],
-          successStatus: 201,
+          successStatus: 202,
         }),
       )
-      .input(CreateImportJobInputSchema)
+      .input(PreflightImportInputSchema)
+      .output(ImportJobSchema),
+    { resource: 'import_job' },
+  ),
+
+  confirm: audited(
+    adminProcedure('import:create')
+      .errors(importCreateErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/imports/{id}/confirm',
+          summary: '确认指定预检版本的全部通过记录并入队',
+          tags: ['数据导入'],
+          successStatus: 202,
+        }),
+      )
+      .input(ConfirmImportInputSchema)
+      .output(ImportJobSchema),
+    { resource: 'import_job' },
+  ),
+
+  cancel: audited(
+    adminProcedure('import:create')
+      .errors(importCreateErrors)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/imports/{id}/cancel',
+          summary: '取消尚未完成的导入，保留已提交行和问题',
+          tags: ['数据导入'],
+        }),
+      )
+      .input(ImportJobIdInputSchema)
       .output(ImportJobSchema),
     { resource: 'import_job' },
   ),

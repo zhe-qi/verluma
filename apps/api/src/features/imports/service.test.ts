@@ -1,17 +1,21 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, it as effectIt } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Cause, Deferred, Effect, Exit, Layer } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from 'effect'
 import { TestClock } from 'effect/testing'
+import { strFromU8, unzipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService, mapPgError } from '#infra/db.layer'
+import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
-import * as spreadsheet from '#infra/spreadsheet'
+import { writeSpreadsheet } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { transferPolicy, deploymentBudget } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import {
@@ -32,6 +36,8 @@ import {
 } from '#testing/stubs/index'
 import {
   importJobs,
+  importAttempts,
+  importRecords,
   outboxEvents,
   resources,
   roles,
@@ -46,25 +52,31 @@ import { USER_IMPORT_HEADERS } from './logic.ts'
 import { moduleManifest } from './module.ts'
 import {
   claimImportJobAtomicRepo,
+  commitImportRowRepo,
+  lockActiveImportRepo,
   createImportSourceTicketRepo,
   findExistingImportUsersRepo,
   importConflictField,
   insertImportedUserRepo,
 } from './repo.ts'
 import {
-  createImportJob,
-  executeImportJob,
+  confirmImport,
+  cancelImport,
+  listImportIssues,
+  getImportJobById,
   listImportJobs,
   presignImportUpload,
-  reconcileStaleImportJobs,
-  validateImportSource,
+  presignImportErrorReportDownload,
+  presignImportResourceDownload,
+  preflightImport,
 } from './service.ts'
-import { createTasks } from './tasks.ts'
+import {
+  createTasks,
+  executeImportJob,
+  reconcileImportAttempt,
+  reconcileStaleImportJobs,
+} from './tasks.ts'
 
-const EMPTY_CONFIRMATION = {
-  validationId: '00000000-0000-4000-8000-000000000000',
-  confirmedRows: 1,
-}
 const IMPORT_PASSWORD = 'ImportPass#123'
 
 interface SseHarness {
@@ -123,7 +135,13 @@ const otherActor: AuthenticatedUser = {
   ...adminActor,
   id: SEED_IDS.userMember,
   isSuperAdmin: false,
-  roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['user:write'] }],
+  roles: [
+    {
+      id: SEED_IDS.roleMember,
+      code: 'member',
+      permissions: ['user:write', 'import:read', 'import:create'],
+    },
+  ],
 }
 
 /** 断言 Exit 为失败并返回脱敏后的错误，避免在 Effect.gen 内写条件 expect */
@@ -141,6 +159,8 @@ function buildValidCsv(username: string): Uint8Array {
 }
 
 const moduleJobInput = {
+  protocolVersion: 1,
+  stage: 'done' as const,
   ownerId: SEED_IDS.userSuperAdmin,
   jobType: 'users' as const,
   sourceObjectKey: 'objects/source-fixture',
@@ -154,19 +174,24 @@ const effectItWithDepartments = hasDepartmentScope ? effectIt.effect : effectIt.
 
 describe('imports 服务失败路径与内容校验回归', () => {
   let harness: PgliteTestHarness
+  const csvRuntime = ManagedRuntime.make(CsvService.layer)
+  let csvLayer: Layer.Layer<CsvService>
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
+    csvLayer = Layer.succeed(CsvService, await csvRuntime.runPromise(CsvService))
     await seedDatabase(drizzle({ client: harness.pg }))
   })
 
   afterAll(async () => {
+    await csvRuntime.dispose()
     await harness.close()
   })
 
   function buildTestLayer(inbox: DeliveredUserNotification[], sse: SseHarness) {
     return Layer.mergeAll(
       harness.dbLayer,
+      csvLayer,
       auditLayerStub(),
       AuthzService.layer,
       storageLayerStub(),
@@ -189,43 +214,13 @@ describe('imports 服务失败路径与内容校验回归', () => {
     const sse = makeSseHarness(options)
     await Effect.runPromise(
       harness
-        .runInRollbackTx(() => build({ inbox, sse }))
+        .runInRollbackTx(({ flushAfterCommit }) =>
+          build({ inbox, sse }).pipe(Effect.tap(() => flushAfterCommit)),
+        )
         .pipe(Effect.provide(buildTestLayer(inbox, sse))) as Effect.Effect<void, E, never>,
     )
     return { inbox, sse }
   }
-
-  effectIt.effect('列表只返回通过行数，区分旧任务缺失校验和通过零行', () =>
-    harness
-      .runInRollbackTx(() =>
-        Effect.gen(function* () {
-          const db = yield* DbService
-          const rows = yield* db.use((d) =>
-            d
-              .insert(importJobs)
-              .values(
-                [null, [], [1, 5]].map((accepted, index) => ({
-                  ...moduleJobInput,
-                  sourceObjectKey: 'test/list-' + index,
-                  validation: accepted && { sha256: 'test', accepted, rejected: [] },
-                })),
-              )
-              .returning({ id: importJobs.id }),
-          )
-          const page = yield* listImportJobs({
-            page: 1,
-            pageSize: 20,
-            sortBy: 'createdAt',
-            sortOrder: 'desc',
-          })
-          assert.deepStrictEqual(
-            rows.map(({ id }) => page.items.find((item) => item.id === id)!.validatedRows),
-            [undefined, 0, 2],
-          )
-        }),
-      )
-      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
-  )
 
   function uploadForValidation(filename: string, body: Uint8Array, mimeType: string) {
     return Effect.gen(function* () {
@@ -247,19 +242,63 @@ describe('imports 服务失败路径与内容校验回归', () => {
     })
   }
 
+  function runStage(id: string, stage: 'preflight' | 'commit' | 'report') {
+    return executeImportJob(stage, { importJobId: id, protocolVersion: 1 }, randomUUID())
+  }
   function uploadAndCreateJob(filename: string, body: Uint8Array, mimeType: string) {
     return Effect.gen(function* () {
       const source = yield* uploadForValidation(filename, body, mimeType)
-      const preview = yield* validateImportSource(source)
-      const job = yield* createImportJob({
-        ...source,
-        validationId: preview.validationId,
-        confirmedRows: preview.validatedRows,
+      const accepted = yield* preflightImport(source)
+      yield* runStage(accepted.id, 'preflight')
+      const preview = yield* getImportJobById(accepted.id)
+      const job = yield* confirmImport({
+        id: preview.id,
+        validationId: preview.validationId!,
+        confirmedRows: preview.validatedRows!,
       })
       return { job, objectKey: source.sourceObjectKey }
     })
   }
 
+  it('历史任务与无版本消息均不可执行，新任务列表不泄露源对象键', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const [legacy] = yield* db.use((d) =>
+          d
+            .insert(importJobs)
+            .values({ ...moduleJobInput, protocolVersion: null, stage: 'commit' })
+            .returning(),
+        )
+        const task = createTasks()[1]
+        const context = {
+          runId: 'old',
+          taskName: task.name,
+          attempt: 1,
+          traceId: 'old',
+          signal: new AbortController().signal,
+        }
+        const message = { importJobId: legacy!.id }
+        expect(squashFailure(yield* Effect.exit(task.execute(message, context)))).toMatchObject({
+          code: 'VALIDATION_ERROR',
+        })
+        expect(yield* task.execute({ ...message, protocolVersion: 1 }, context)).toMatchObject({
+          outcome: 'skipped',
+        })
+        expect(
+          yield* db.use((d) => d.$count(importAttempts, eq(importAttempts.jobId, legacy!.id))),
+        ).toBe(0)
+        const page = yield* listImportJobs({
+          page: 1,
+          pageSize: 100,
+          sortBy: 'createdAt',
+          sortOrder: 'desc',
+        })
+        expect(page.items.some((item) => item.id === legacy!.id)).toBe(false)
+        expect(page.items.some((item) => 'sourceObjectKey' in item)).toBe(false)
+      }),
+    )
+  })
   effectIt.effect('无法登记投递意图时，任务和源文件凭证的认领同时回滚', () =>
     Effect.gen(function* () {
       const db = yield* DbService
@@ -302,8 +341,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
       })
       assert.match(signed.objectKey, /^imports\/sources\//)
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
-      const rejected = yield* createImportJob({
-        ...EMPTY_CONFIRMATION,
+      const rejected = yield* preflightImport({
         jobType: 'users',
         originalFilename: 'users.csv',
         sourceObjectKey: signed.objectKey,
@@ -340,8 +378,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
         }),
       )
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
-      const rejected = yield* createImportJob({
-        ...EMPTY_CONFIRMATION,
+      const rejected = yield* preflightImport({
         jobType: 'users',
         originalFilename: 'report.csv',
         sourceObjectKey: report.objectKey,
@@ -352,55 +389,6 @@ describe('imports 服务失败路径与内容校验回归', () => {
       assert.strictEqual(rejected.code, 'DATA_SCOPE_DENIED')
       assert.lengthOf(head.mock.calls, 0)
       assert.isNotNull(yield* storage.headObject(report.objectKey))
-    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
-  )
-
-  effectIt.effect('巡检保留已消费凭证，仅按绑定的资源回收超时任务源文件', () =>
-    Effect.gen(function* () {
-      const db = yield* DbService
-      const storage = yield* StorageService
-      const pending = yield* uploadAndCreateJob('pending.csv', buildValidCsv('pending'), 'text/csv')
-      const stuck = yield* uploadAndCreateJob('stuck.csv', buildValidCsv('stuck'), 'text/csv')
-      const orphan = yield* storage.putObject({
-        mimeType: 'text/csv',
-        body: buildValidCsv('orphan'),
-      })
-      yield* db.use((d) =>
-        d.insert(resources).values({
-          objectKey: orphan.objectKey,
-          originalName: 'orphan.csv',
-          mimeType: 'text/csv',
-          sizeBytes: 10,
-          ownerId: adminActor.id,
-          purpose: 'import_source',
-          status: 'uploaded',
-          createdAt: Temporal.Instant.fromEpochMilliseconds(0),
-        }),
-      )
-      yield* TestClock.adjust('1 second')
-      const claimed = yield* claimImportJobAtomicRepo(stuck.job.id)
-      assert.isString(claimed?.sourceResourceId)
-      // 显式更新时间，避免测试时钟与数据库的自动更新时间混用。
-      const updatedAt = claimed!.updatedAt.add({ milliseconds: 1 })
-      const [updated] = yield* db.use((d) =>
-        d
-          .update(importJobs)
-          .set({ sourceObjectKey: orphan.objectKey, updatedAt })
-          .where(eq(importJobs.id, stuck.job.id))
-          .returning({ updatedAt: importJobs.updatedAt }),
-      )
-      assert.deepEqual(updated?.updatedAt, updatedAt)
-      yield* TestClock.adjust('16 minutes')
-      const reconciled = yield* reconcileStaleImportJobs()
-      assert.strictEqual(reconciled.failedStuckCount, 1)
-      const [retired] = yield* db.use((d) =>
-        d.select().from(resources).where(eq(resources.id, claimed!.sourceResourceId!)),
-      )
-      assert.strictEqual(retired?.objectKey, stuck.objectKey)
-      assert.instanceOf(retired?.deletedAt, Temporal.Instant)
-      assert.isNotNull(yield* storage.headObject(pending.objectKey))
-      assert.isNotNull(yield* storage.headObject(orphan.objectKey))
-      assert.isNull(yield* storage.headObject(stuck.objectKey))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
@@ -415,8 +403,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
       })
       yield* TestClock.adjust('16 minutes')
       const head = vi.fn<typeof storage.headObject>(storage.headObject)
-      const rejected = yield* createImportJob({
-        ...EMPTY_CONFIRMATION,
+      const rejected = yield* preflightImport({
         jobType: 'users',
         originalFilename: 'users.csv',
         sourceObjectKey: signed.objectKey,
@@ -472,7 +459,6 @@ describe('imports 服务失败路径与内容校验回归', () => {
     Effect.gen(function* () {
       const storage = yield* StorageService
       const source = yield* uploadForValidation('users.csv', buildValidCsv('one_claim'), 'text/csv')
-      const preview = yield* validateImportSource(source)
       const ready = yield* Deferred.make<void>()
       const head = vi.fn<typeof storage.headObject>((key) =>
         Effect.gen(function* () {
@@ -484,11 +470,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
           return saved
         }),
       )
-      const create = createImportJob({
-        ...source,
-        validationId: preview.validationId,
-        confirmedRows: preview.validatedRows,
-      })
+      const create = preflightImport(source)
       const exits = yield* Effect.all([Effect.exit(create), Effect.exit(create)], {
         concurrency: 2,
       }).pipe(
@@ -516,123 +498,387 @@ describe('imports 服务失败路径与内容校验回归', () => {
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
-  it('伪造 .csv 后缀的二进制内容被拒绝，失败路径清理源对象并发送失败通知', async () => {
-    const binary = new Uint8Array([0x61, 0x2c, 0x62, 0x0a, 0x00, 0x01, 0x02, 0x03])
+  effectIt.effect('已认领源跨越原始凭证期限仍有效，过期确认不能与回收同时成功', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const source = yield* uploadForValidation(
+        'queued.csv',
+        buildValidCsv('queued_import'),
+        'text/csv',
+      )
+      const budget = deploymentBudget()
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          vi.stubEnv('VERLUMA_TRANSFER_BUDGET', JSON.stringify({ ...budget, timeoutMs: 3600000 })),
+        ),
+        () =>
+          Effect.gen(function* () {
+            const { id } = yield* preflightImport(source)
+            yield* TestClock.adjust('16 minutes')
+            yield* reconcileStaleImportJobs()
+            assert.isNotNull(yield* storage.headObject(source.sourceObjectKey))
+            yield* runStage(id, 'preflight')
+            const ready = yield* getImportJobById(id)
+            assert.equal(ready.stage, 'confirmation')
+            yield* TestClock.adjust('24 hours')
+            const refused = yield* Effect.flip(
+              confirmImport({ id, validationId: ready.validationId!, confirmedRows: 1 }),
+            )
+            assert.equal(refused.code, 'STATE_TRANSITION_CONFLICT')
+            yield* reconcileStaleImportJobs()
+            assert.equal((yield* getImportJobById(id)).errorCode, 'DEADLINE_EXCEEDED')
+            assert.equal(
+              yield* db.use((d) => d.$count(users, eq(users.username, 'queued_import'))),
+              0,
+            )
+            assert.isNull(yield* storage.headObject(source.sourceObjectKey))
+          }),
+        () => Effect.sync(() => vi.unstubAllEnvs()),
+      )
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  it('取消只生效一次，旧执行丢失提交权限，巡检和迟到投递均不能重新开启', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const { job } = yield* uploadAndCreateJob(
+          'cancel.csv',
+          buildValidCsv('cancelled_user'),
+          'text/csv',
+        )
+        const first = yield* claimImportJobAtomicRepo(job.id, 'commit', 'first-run', null)
+        expect(first).not.toBeNull()
+        expect(yield* claimImportJobAtomicRepo(job.id, 'commit', 'duplicate', null)).toBeNull()
+        expect(yield* cancelImport(job.id)).toMatchObject({
+          stage: 'cancelled',
+          errorCode: 'CANCELLED',
+        })
+        expect(yield* cancelImport(job.id)).toMatchObject({
+          stage: 'cancelled',
+          errorCode: 'CANCELLED',
+        })
+        expect((yield* Effect.flip(lockActiveImportRepo(first!))).code).toBe(
+          'STATE_TRANSITION_CONFLICT',
+        )
+        expect(yield* runStage(job.id, 'commit')).toMatchObject({ outcome: 'skipped' })
+        expect(yield* db.use((d) => d.$count(users, eq(users.username, 'cancelled_user')))).toBe(0)
+      }),
+    )
+  })
+
+  effectIt.effect('调度状态未知时保留源，确认执行结束后仅接管未提交行，拒绝旧执行', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const storage = yield* StorageService
+      const hatchet = yield* HatchetService
+      const body = Buffer.concat([
+        buildValidCsv('resume_first'),
+        Buffer.from(
+          '\nresume_next,续行,, ' +
+            IMPORT_PASSWORD +
+            ',' +
+            (hasDepartmentScope ? 'RD' : '') +
+            ',,active',
+        ),
+      ])
+      const { job, objectKey } = yield* uploadAndCreateJob('resume.csv', body, 'text/csv')
+      yield* TestClock.adjust('1 second')
+      const lost = yield* claimImportJobAtomicRepo(job.id, 'commit', 'lost', null)
+      const [record] = yield* db.use((d) =>
+        d
+          .select()
+          .from(importRecords)
+          .where(eq(importRecords.jobId, job.id))
+          .orderBy(importRecords.ordinal)
+          .limit(1),
+      )
+      const provisioning = yield* prepareUserProvisioning({
+        username: 'resume_first',
+        email: 'resume_first@verluma.dev',
+        password: IMPORT_PASSWORD,
+      })
+      yield* TestClock.adjust('1 second')
+      yield* db.withTransaction(
+        Effect.gen(function* () {
+          yield* lockActiveImportRepo(lost!)
+          yield* insertImportedUserRepo({
+            provisioning,
+            name: '续行测试',
+            status: 'active',
+            departmentId: null,
+            roleIds: [],
+          })
+          yield* commitImportRowRepo(lost!, record!, null)
+        }),
+      )
+      yield* TestClock.adjust('2 minutes')
+      yield* reconcileStaleImportJobs()
+      assert.isNotNull(yield* storage.headObject(objectKey))
+      assert.equal((yield* getImportJobById(job.id)).status, 'running')
+      yield* reconcileStaleImportJobs().pipe(
+        Effect.provideService(HatchetService, {
+          ...hatchet,
+          runState: () => Effect.succeed('finished'),
+        }),
+      )
+      assert.equal((yield* getImportJobById(job.id)).status, 'pending')
+      assert.equal(
+        (yield* Effect.flip(lockActiveImportRepo(lost!))).code,
+        'STATE_TRANSITION_CONFLICT',
+      )
+      yield* runStage(job.id, 'commit')
+      assert.include(yield* getImportJobById(job.id), {
+        status: 'succeeded',
+        attempts: 2,
+        checkpoint: 2,
+        successRows: 2,
+        failedRows: 0,
+      })
+      for (const username of ['resume_first', 'resume_next']) {
+        assert.equal(yield* db.use((d) => d.$count(users, eq(users.username, username))), 1)
+      }
+      assert.isNull(yield* storage.headObject(objectKey))
+    }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+  it('旧票据和跨权限调用均在读取对象前拒绝', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const source = yield* uploadForValidation('legacy.csv', buildValidCsv('legacy'), 'text/csv')
+        yield* db.use((d) =>
+          d
+            .update(resources)
+            .set({ extra: null })
+            .where(eq(resources.objectKey, source.sourceObjectKey)),
+        )
+        const headObject = vi.fn<typeof storage.headObject>(storage.headObject)
+        const refused = yield* preflightImport(source).pipe(
+          Effect.provideService(StorageService, { ...storage, headObject }),
+          Effect.flip,
+        )
+        expect(refused.code).toBe('DATA_SCOPE_DENIED')
+        expect(headObject).not.toHaveBeenCalled()
+      }),
+    )
+  })
+
+  it('二进制伪装 CSV 只在后台失败，错误和通知不含文件内容', async () => {
+    const secret = 'PRIVATE_MARKER_8472'
     const { inbox, sse } = await runScenario(undefined, () =>
       Effect.gen(function* () {
-        const source = yield* uploadForValidation('forged.csv', binary, 'text/csv')
-        const preview = yield* Effect.flip(validateImportSource(source))
-        expect(preview.code).toBe('UNPROCESSABLE_ENTITY')
-        const objectKey = source.sourceObjectKey
         const db = yield* DbService
-        const storage = yield* StorageService
-        const head = yield* storage.headObject(objectKey)
-        // 已排队的历史任务保留 Worker 内容校验与回收。
-        const [ticket] = yield* db.use((d) =>
-          d.select({ id: resources.id }).from(resources).where(eq(resources.objectKey, objectKey)),
-        )
-        const [job] = yield* db.use((d) =>
-          d
-            .insert(importJobs)
-            .values({
-              ...moduleJobInput,
-              originalFilename: 'forged.csv',
-              sourceObjectKey: objectKey,
-              sourceResourceId: ticket!.id,
-              sourceEtag: head!.etag ?? null,
-              sourceVersionId: head!.versionId ?? null,
-            })
-            .returning(),
-        )
-        expect(job).toBeDefined()
-        const exit = yield* Effect.exit(executeImportJob(job!.id))
-        expect(squashFailure(exit)).toMatchObject({ code: 'UNPROCESSABLE_ENTITY' })
-
-        expect(yield* storage.headObject(objectKey)).toBeNull()
-
-        const [row] = yield* db.use((d) =>
-          d
-            .select({ status: importJobs.status, completedAt: importJobs.completedAt })
-            .from(importJobs)
-            .where(eq(importJobs.id, job!.id)),
-        )
-        expect(row?.status).toBe('failed')
-        expect(row?.completedAt).toBeInstanceOf(Temporal.Instant)
-      }),
-    )
-
-    expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
-    expect(sse.events.some((event) => event.event === 'import.failed')).toBe(true)
-  })
-
-  it('新校验覆盖旧结果、文件变化或确认行数不符时拒绝入队', async () => {
-    await runScenario(undefined, () =>
-      Effect.gen(function* () {
         const source = yield* uploadForValidation(
-          'replace.csv',
-          buildValidCsv('first_user'),
+          'bad.csv',
+          Buffer.from(USER_IMPORT_HEADERS.join(',') + '\n' + secret + '\0'),
           'text/csv',
         )
-        const first = yield* validateImportSource(source)
-        const second = yield* validateImportSource(source)
-        const create = (validationId: string, confirmedRows = 1) =>
-          createImportJob({
-            ...source,
-            validationId,
-            confirmedRows,
-          })
-        expect((yield* Effect.flip(create(first.validationId))).status).toBe(422)
-        expect((yield* Effect.flip(create(second.validationId, 2))).status).toBe(422)
-        const storage = yield* StorageService
-        yield* storage.putObject({
-          objectKey: source.sourceObjectKey,
-          mimeType: 'text/csv',
-          body: buildValidCsv('other_user'),
+        const job = yield* preflightImport(source)
+        expect(job).toMatchObject({
+          status: 'pending',
+          stage: 'preflight',
+          attempts: 0,
+          validationId: null,
         })
-        expect((yield* Effect.flip(create(second.validationId))).status).toBe(422)
-        const db = yield* DbService
+        const error = yield* Effect.flip(runStage(job.id, 'preflight'))
+        expect(error.code).toBe('UNPROCESSABLE_ENTITY')
+        const state = yield* getImportJobById(job.id)
+        expect(state).toMatchObject({
+          status: 'failed',
+          stage: 'done',
+          validationId: null,
+          attempts: 1,
+          errorCode: 'UNPROCESSABLE_ENTITY',
+        })
+        expect(JSON.stringify([state, error])).not.toContain(secret)
         expect(
           yield* db.use((d) =>
-            d
-              .select()
-              .from(importJobs)
-              .where(eq(importJobs.sourceObjectKey, source.sourceObjectKey)),
+            d.$count(storageDeleteQueue, eq(storageDeleteQueue.objectKey, source.sourceObjectKey)),
           ),
-        ).toHaveLength(0)
+        ).toBe(1)
+        expect(yield* runStage(job.id, 'preflight')).toMatchObject({ outcome: 'skipped' })
+      }),
+    )
+    expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
+    expect(sse.events.some((item) => item.event === 'import.failed')).toBe(true)
+    expect(JSON.stringify([inbox, sse.events])).not.toContain(secret)
+  })
+
+  it('失败摘要、任务错误码、通知和抛给调度器的错误都不透传存储错误内容', async () => {
+    const secret = 'SYNTHETIC_PRIVATE_MARKER_388'
+    const { inbox, sse } = await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const source = yield* uploadForValidation(
+          'denied.csv',
+          buildValidCsv('redacted'),
+          'text/csv',
+        )
+        const job = yield* preflightImport(source)
+        const injected = appError(
+          'UNPROCESSABLE_ENTITY',
+          { reason: secret },
+          { why: secret, fix: secret, cause: new Error(secret) },
+        )
+        const error = yield* runStage(job.id, 'preflight').pipe(
+          Effect.provideService(StorageService, { ...storage, downloadTo: () => injected }),
+          Effect.flip,
+        )
+        const state = yield* getImportJobById(job.id)
+        const attempts = yield* db.use((d) =>
+          d.select().from(importAttempts).where(eq(importAttempts.jobId, job.id)),
+        )
+        expect(state).toMatchObject({
+          errorCode: 'UNPROCESSABLE_ENTITY',
+          checkpoint: 0,
+          validationId: null,
+        })
+        expect(error.code).toBe('UNPROCESSABLE_ENTITY')
+        expect(JSON.stringify([state, attempts, error])).not.toContain(secret)
+        expect(Cause.pretty(Cause.fail(error))).not.toContain(secret)
+      }),
+    )
+    expect(JSON.stringify([inbox, sse.events])).not.toContain(secret)
+  })
+
+  it('过期校验、错误行数、其他账号、未确认执行和重复确认不产生业务写入或重复投递', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const source = yield* uploadForValidation(
+          'confirm.csv',
+          buildValidCsv('validated_user'),
+          'text/csv',
+        )
+        const { id } = yield* preflightImport(source)
+        expect(yield* runStage(id, 'commit')).toMatchObject({ outcome: 'skipped' })
+        yield* runStage(id, 'preflight')
+        const preview = yield* getImportJobById(id)
+        const input = { id, validationId: preview.validationId!, confirmedRows: 1 }
+        expect(
+          (yield* Effect.flip(confirmImport({ ...input, validationId: randomUUID() }))).status,
+        ).toBe(422)
+        expect((yield* Effect.flip(confirmImport({ ...input, confirmedRows: 2 }))).status).toBe(422)
+        expect(
+          (yield* confirmImport(input).pipe(
+            Effect.provideService(CurrentActor, otherActor),
+            Effect.flip,
+          )).code,
+        ).toBe('DATA_SCOPE_DENIED')
+        yield* confirmImport(input)
+        expect((yield* Effect.flip(confirmImport(input))).status).toBe(422)
+        const events = yield* db.use((d) =>
+          d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, id)),
+        )
+        expect(events.map((e) => e.taskName).sort()).toEqual([
+          'system.import.commit',
+          'system.import.preflight',
+        ])
+        expect(
+          events.every(
+            (e) =>
+              JSON.stringify(Object.keys(e.input).sort()) ===
+              JSON.stringify(['importJobId', 'protocolVersion']),
+          ),
+        ).toBe(true)
+        expect(yield* db.use((d) => d.$count(users, eq(users.username, 'validated_user')))).toBe(0)
       }),
     )
   })
 
-  it('未启用版本控制时拒绝预检后覆盖的导入源文件', async () => {
+  it('无版本存储覆盖已验私有快照后拒绝首行写入', async () => {
     await runScenario(undefined, () =>
       Effect.gen(function* () {
+        const db = yield* DbService
         const storage = yield* StorageService
-        const { job, objectKey } = yield* uploadAndCreateJob(
-          'original.csv',
-          buildValidCsv('original'),
-          'text/csv',
+        const { job } = yield* uploadAndCreateJob('old.csv', buildValidCsv('original'), 'text/csv')
+        const [row] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
         )
+        expect(row!.snapshot!.objectKey).not.toBe(row!.sourceObjectKey)
         yield* storage.putObject({
-          objectKey,
+          objectKey: row!.snapshot!.objectKey,
           mimeType: 'text/csv',
           body: buildValidCsv('replaced'),
         })
-        const denied = yield* Effect.flip(executeImportJob(job.id))
-        expect(denied.status).toBe(409)
-        const db = yield* DbService
-        const [current] = yield* db.use((d) =>
-          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
-        )
-        expect(current?.status).toBe('failed')
-        expect(current?.completedAt).toBeInstanceOf(Temporal.Instant)
-        const inserted = yield* db.use((d) =>
-          d.select({ id: users.id }).from(users).where(eq(users.username, 'replaced')),
-        )
-        expect(inserted).toHaveLength(0)
+        expect((yield* Effect.flip(runStage(job.id, 'commit'))).status).toBe(409)
+        expect(yield* getImportJobById(job.id)).toMatchObject({
+          stage: 'done',
+          status: 'failed',
+          successRows: 0,
+        })
+        for (const username of ['original', 'replaced']) {
+          expect(yield* db.use((d) => d.$count(users, eq(users.username, username)))).toBe(0)
+        }
       }).pipe(Effect.provide(storageLayerStub(undefined, { versioned: false }))),
     )
   })
 
+  it('校验记录缺失或确认集合篡改时所有业务行均不写入', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const { job } = yield* uploadAndCreateJob(
+          'tampered.csv',
+          buildValidCsv('tampered'),
+          'text/csv',
+        )
+        yield* db.use((d) =>
+          d.update(importRecords).set({ line: 55 }).where(eq(importRecords.jobId, job.id)),
+        )
+        expect((yield* Effect.flip(runStage(job.id, 'commit'))).code).toBe('UNPROCESSABLE_ENTITY')
+        expect(yield* db.use((d) => d.$count(users, eq(users.username, 'tampered')))).toBe(0)
+      }),
+    )
+  })
+
+  it('跨数据库分页去重，保留 CSV 物理行与列数，不持久化初始密码或整行', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const first = Array.from(
+          { length: 256 },
+          (_, i) =>
+            'name_' +
+            i +
+            ',姓名,, ' +
+            IMPORT_PASSWORD +
+            ',' +
+            (hasDepartmentScope ? 'RD' : '') +
+            ',,active',
+        )
+        const csv = [
+          USER_IMPORT_HEADERS.join(','),
+          ...first,
+          first[0],
+          '"跨\n行",' + IMPORT_PASSWORD,
+          '',
+          first[2],
+        ].join('\n')
+        const { id } = yield* preflightImport(
+          yield* uploadForValidation('wide.csv', Buffer.from(csv), 'text/csv'),
+        )
+        yield* runStage(id, 'preflight')
+        const page = yield* listImportIssues({ id, page: 1, pageSize: 2 })
+        expect(page.items).toMatchObject([
+          { ordinal: 257, rowNumber: 258, code: 'DUPLICATE_USERNAME' },
+          { ordinal: 258, rowNumber: 259, code: 'COLUMN_COUNT', field: null },
+        ])
+        expect(page.pagination.total).toBe(3)
+        expect((yield* listImportIssues({ id, page: 2, pageSize: 2 })).items).toMatchObject([
+          { ordinal: 259, rowNumber: 262 },
+        ])
+        const records = yield* db.use((d) =>
+          d.select().from(importRecords).where(eq(importRecords.jobId, id)),
+        )
+        expect(JSON.stringify(records)).not.toContain(IMPORT_PASSWORD)
+        expect(yield* getImportJobById(id)).toMatchObject({ totalRows: 259, validatedRows: 256 })
+      }),
+    )
+  })
   it.each([false, true])('禁止强制改密发起人的行写入（读取后改密标记=%s）', async (afterRead) => {
     await runScenario(undefined, () =>
       Effect.gen(function* () {
@@ -646,20 +892,20 @@ describe('imports 服务失败路径与内容校验回归', () => {
         const requirePasswordChange = db.use((d) =>
           d.update(users).set({ mustChangePassword: true }).where(eq(users.id, adminActor.id)),
         )
-        const getObject = vi.fn<typeof storage.getObject>((key, options) =>
+        const downloadTo = vi.fn<typeof storage.downloadTo>((request) =>
           storage
-            .getObject(key, options)
+            .downloadTo(request)
             .pipe(Effect.tap(() => (afterRead ? requirePasswordChange : Effect.void))),
         )
         if (!afterRead) {
           yield* requirePasswordChange
         }
-        const rejected = yield* executeImportJob(job.id).pipe(
-          Effect.provideService(StorageService, { ...storage, getObject }),
+        const rejected = yield* runStage(job.id, 'commit').pipe(
+          Effect.provideService(StorageService, { ...storage, downloadTo }),
           Effect.flip,
         )
         expect(rejected.code).toBe('PASSWORD_CHANGE_REQUIRED')
-        expect(getObject).toHaveBeenCalledTimes(afterRead ? 1 : 0)
+        expect(downloadTo).toHaveBeenCalledTimes(afterRead ? 1 : 0)
         const [current] = yield* db.use((d) =>
           d.select().from(importJobs).where(eq(importJobs.id, job.id)),
         )
@@ -673,76 +919,73 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   })
 
-  it.skipIf(!hasDepartmentScope)('带 BOM 的 CSV 和 XLSX 均可导入，重复任务跳过', async () => {
-    const xlsxUsername = 'xlsx_service_ok'
-    const xlsxBuffer = await spreadsheet.buildStyledXlsx({
-      sheetName: 'users',
-      headers: [...USER_IMPORT_HEADERS],
-      rows: [
-        [
-          xlsxUsername,
-          '表格集成用户',
-          `${xlsxUsername}@verluma.dev`,
-          IMPORT_PASSWORD,
-          'RD',
-          '',
-          'active',
-        ],
-      ],
-    })
-
+  it('带 BOM 的 CSV 和真实 XLSX 均可导入，重复任务不写入且只发布一次', async () => {
     const { inbox, sse } = await runScenario(undefined, () =>
       Effect.gen(function* () {
-        const csvCase = yield* uploadAndCreateJob(
-          'users.csv',
-          buildValidCsv('csv_service_ok'),
-          'text/csv',
-        )
         const db = yield* DbService
-        const [intent] = yield* db.use((d) =>
-          d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, csvCase.job.id)),
-        )
-        expect(intent).toMatchObject({
-          taskName: 'system.import.process',
-          input: { importJobId: csvCase.job.id },
-          traceId: requestContext.traceId,
+        const storage = yield* StorageService
+        const policy = yield* transferPolicy('imports')
+        const generated = yield* writeSpreadsheet({
+          format: 'xlsx',
+          policy,
+          objectKey: 'imports/test/' + randomUUID(),
+          sheets: [
+            {
+              name: 'users',
+              headers: USER_IMPORT_HEADERS,
+              rows: [
+                [
+                  'xlsx_service_ok',
+                  '姓名',
+                  '',
+                  IMPORT_PASSWORD,
+                  hasDepartmentScope ? 'RD' : '',
+                  '',
+                  'active',
+                ],
+              ],
+            },
+          ],
         })
-        const task = createTasks()[0]
-        const context = {
-          runId: 'import-first',
-          taskName: task.name,
-          traceId: requestContext.traceId,
-          attempt: 1,
-          signal: new AbortController().signal,
+        const body = yield* storage.getObject(generated.objectKey)
+        const jobs = [
+          yield* uploadAndCreateJob('users.csv', buildValidCsv('csv_service_ok'), 'text/csv'),
+          yield* uploadAndCreateJob(
+            'users.xlsx',
+            body!,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          ),
+        ]
+        for (const { job } of jobs) {
+          const [intent] = yield* db.use((d) =>
+            d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, job.id)),
+          )
+          expect(intent).toMatchObject({
+            input: { importJobId: job.id, protocolVersion: 1 },
+            traceId: requestContext.traceId,
+          })
+          const task = createTasks()[1]
+          const ctx = {
+            runId: randomUUID(),
+            taskName: task.name,
+            attempt: 1,
+            traceId: 'job',
+            signal: new AbortController().signal,
+          }
+          const outcome = yield* task.execute({ ...intent!.input, outboxEventId: intent!.id }, ctx)
+          expect(outcome).toMatchObject({ outcome: 'succeeded', successRows: 1 })
+          expect(yield* runStage(job.id, 'commit')).toMatchObject({ outcome: 'skipped' })
+          expect(yield* getImportJobById(job.id)).toMatchObject({
+            status: 'succeeded',
+            checkpoint: 1,
+            attempts: 1,
+          })
         }
-        const input = { ...intent!.input, outboxEventId: intent!.id }
-        // 滚动升级时，Worker 也会收到旧生产者仅含业务 ID 的载荷。
-        const csvOutcome = yield* task.execute(intent!.input, context)
-        expect(yield* task.execute(input, { ...context, runId: 'import-duplicate' })).toMatchObject(
-          { outcome: 'skipped' },
-        )
-        const imported = yield* db.use((d) =>
-          d.select({ id: users.id }).from(users).where(eq(users.username, 'csv_service_ok')),
-        )
-        expect(imported).toHaveLength(1)
-        expect(csvOutcome['outcome']).toBe('succeeded')
-        expect(csvOutcome['successRows']).toBe(1)
-
-        const xlsxCase = yield* uploadAndCreateJob(
-          'users.xlsx',
-          new Uint8Array(xlsxBuffer),
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        )
-        const xlsxOutcome = yield* executeImportJob(xlsxCase.job.id)
-        expect(xlsxOutcome.outcome).toBe('succeeded')
-        expect(xlsxOutcome.successRows).toBe(1)
       }),
     )
-
-    expect(inbox.filter((item) => item.title === '异步导入已完成').length).toBe(2)
-    expect(sse.events.filter((event) => event.event === 'import.completed').length).toBe(2)
+    expect(inbox.filter((item) => item.title === '异步导入已完成')).toHaveLength(2)
+    expect(sse.events.filter((item) => item.event === 'import.completed')).toHaveLength(2)
   })
-
   it('仅按已知唯一索引定位导入字段，忽略文案、未知约束和外键', () => {
     for (const [code, constraint, field] of [
       ['23505', 'user_email_uq', 'email'],
@@ -757,7 +1000,6 @@ describe('imports 服务失败路径与内容校验回归', () => {
   })
 
   it('预检后邮箱和用户名被占用时，错误说明定位到原始行列且只提交成功行', async () => {
-    using report = vi.spyOn(spreadsheet, 'buildStyledXlsx')
     await runScenario(undefined, () =>
       Effect.gen(function* () {
         const db = yield* DbService
@@ -774,7 +1016,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
             .values({ username: 'race_name', name: '先写入', email: 'race_email@example.test' }),
         )
 
-        expect(yield* executeImportJob(job.id)).toMatchObject({
+        expect(yield* runStage(job.id, 'commit')).toMatchObject({ outcome: 'report' })
+        expect(yield* runStage(job.id, 'report')).toMatchObject({
           outcome: 'partial_failed',
           successRows: 1,
           failedRows: 2,
@@ -783,58 +1026,112 @@ describe('imports 服务失败路径与内容校验回归', () => {
           d.select().from(importJobs).where(eq(importJobs.id, job.id)),
         )
         expect(state).toMatchObject({ successRows: 1, failedRows: 2 })
-        expect(report).toHaveBeenCalledTimes(1)
-        const workbook = report.mock.calls[0]![0]
-        expect(workbook.rows.map((row) => row[3])).toEqual(['', ''])
-        expect(workbook.additionalSheets?.[0]?.rows.map((row) => row.slice(0, 2))).toEqual([
-          ['2', '邮箱'],
-          ['3', '用户名'],
+        const issues = yield* listImportIssues({ id: job.id, page: 1, pageSize: 10 })
+        expect(issues.items).toMatchObject([
+          { rowNumber: 2, field: 'email' },
+          { rowNumber: 3, field: 'username' },
         ])
+        expect(state?.reportStatus).toBe('succeeded')
       }),
     )
   })
 
-  effectIt.effect('报告上传失败时保留成功行和准确统计，站内信说明失败行文件不可用', () => {
-    const inbox: DeliveredUserNotification[] = []
-    return harness
-      .runInRollbackTx(() =>
-        Effect.gen(function* () {
-          const db = yield* DbService
-          const storage = yield* StorageService
-          const csv = Buffer.concat([
-            buildValidCsv('missing_report'),
-            Buffer.from('\ninvalid,,,,,,'),
-          ])
-          const { job, objectKey } = yield* uploadAndCreateJob('missing.csv', csv, 'text/csv')
-          const result = yield* executeImportJob(job.id).pipe(
-            Effect.provideService(StorageService, {
-              ...storage,
-              putObject: () => appError('INTERNAL_SERVER_ERROR'),
-            }),
-          )
-          assert.deepEqual(result, {
-            outcome: 'partial_failed',
-            totalRows: 2,
-            successRows: 1,
-            failedRows: 1,
-            errorResourceId: null,
-          })
-          assert.isNull(yield* storage.headObject(objectKey))
-          const [state] = yield* db.use((d) =>
-            d.select().from(importJobs).where(eq(importJobs.id, job.id)),
-          )
-          const reportError = '失败行文件生成失败，请联系管理员'
-          assert.strictEqual(state?.errorMessage, reportError)
-          assert.strictEqual(
-            yield* db.use((d) => d.$count(users, eq(users.username, 'missing_report'))),
-            1,
-          )
-          assert.lengthOf(inbox, 1)
-          assert.include(inbox[0]!.content, reportError)
-          assert.notInclude(inbox[0]!.content, '下载错误报告')
-        }),
-      )
-      .pipe(Effect.provide(buildTestLayer(inbox, makeSseHarness())))
+  it('全量拒绝的报告包含两张表，错位和超长记录仅在错误说明中定位，初始密码不可见', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const content = [
+          USER_IMPORT_HEADERS.join(','),
+          `bad_mail,姓名,invalid,${IMPORT_PASSWORD},,,active`,
+          `misaligned,"${IMPORT_PASSWORD}
+换行"`,
+          `oversized,${'宽'.repeat(32768)},,${IMPORT_PASSWORD},,,active`,
+          `not_xml,无效字符\ufffe,invalid,${IMPORT_PASSWORD},,,active`,
+          `not_xml2,无效字符\uffff,invalid,${IMPORT_PASSWORD},,,active`,
+          `surrogate_example,姓名_xDbff_示例,invalid,${IMPORT_PASSWORD},,,active`,
+        ].join('\n')
+        const source = yield* uploadForValidation('report.csv', Buffer.from(content), 'text/csv')
+        const { id } = yield* preflightImport(source)
+        expect(yield* runStage(id, 'preflight')).toMatchObject({ outcome: 'report' })
+        expect(yield* runStage(id, 'commit')).toMatchObject({ outcome: 'skipped' })
+        expect(yield* runStage(id, 'report')).toMatchObject({
+          outcome: 'failed',
+          failedRows: 6,
+          successRows: 0,
+        })
+        const job = yield* getImportJobById(id)
+        expect(job.reportStatus).toBe('succeeded')
+        const [resource] = yield* db.use((d) =>
+          d.select().from(resources).where(eq(resources.id, job.errorResourceId!)),
+        )
+        const bytes = yield* storage.getObject(resource!.objectKey)
+        const archive = unzipSync(bytes!)
+        const workbook = strFromU8(archive['xl/workbook.xml']!)
+        expect(workbook).toMatch(/name="失败行".*name="错误说明"/s)
+        const failed = strFromU8(archive['xl/worksheets/sheet1.xml']!)
+        const issues = strFromU8(archive['xl/worksheets/sheet2.xml']!)
+        expect(failed).toContain('bad_mail')
+        expect(failed).not.toContain('misaligned')
+        expect(failed).not.toContain('oversized')
+        expect(failed).not.toContain('not_xml')
+        expect(failed).not.toContain('surrogate_example')
+        expect(issues.match(/<row /g)).toHaveLength(7)
+        expect(issues).toMatch(/r="B7"[^>]*>.*?>8<\/t>/s)
+        expect(issues).toContain('COLUMN_COUNT')
+        expect(issues).toMatch(/r="B4"[^>]*>.*?>5<\/t>/s)
+        const xml = Object.entries(archive)
+          .filter(([key]) => key.endsWith('.xml'))
+          .map(([, data]) => strFromU8(data))
+          .join('')
+        expect(xml).not.toContain(IMPORT_PASSWORD)
+        expect(xml).not.toContain('宽'.repeat(100))
+      }),
+    )
+  })
+
+  it('瞬时报告故障独立重试，确定性失败保留统计和分页问题', async () => {
+    const { inbox } = await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const csv = Buffer.concat([buildValidCsv('missing_report'), Buffer.from('\ninvalid,,,,,,')])
+        const { job } = yield* uploadAndCreateJob('failed.csv', csv, 'text/csv')
+        yield* runStage(job.id, 'commit')
+        const stage = vi.fn<typeof storage.stage>(() => appError('INTERNAL_SERVER_ERROR'))
+        const attempt = runStage(job.id, 'report').pipe(
+          Effect.provideService(StorageService, { ...storage, stage }),
+          Effect.flip,
+        )
+        yield* attempt
+        expect(yield* getImportJobById(job.id)).toMatchObject({
+          stage: 'report',
+          status: 'pending',
+          successRows: 1,
+          failedRows: 1,
+        })
+        expect(yield* runStage(job.id, 'commit')).toMatchObject({ outcome: 'skipped' })
+        stage.mockImplementation(() =>
+          appError('INTERNAL_SERVER_ERROR', undefined, { retryable: false }),
+        )
+        yield* attempt
+        expect(yield* getImportJobById(job.id)).toMatchObject({
+          status: 'partial_failed',
+          stage: 'done',
+          reportStatus: 'failed',
+          errorResourceId: null,
+          successRows: 1,
+          failedRows: 1,
+          attempts: 2,
+        })
+        expect(
+          (yield* listImportIssues({ id: job.id, page: 1, pageSize: 1 })).pagination.total,
+        ).toBe(1)
+        expect(yield* db.use((d) => d.$count(users, eq(users.username, 'missing_report')))).toBe(1)
+      }),
+    )
+    expect(inbox).toHaveLength(1)
+    expect(inbox[0]!.content).toContain('报告生成失败')
   })
 
   const PERSISTED_BEFORE_FAILURE_CASE = '成功行在报告处理失败前已持久化，停用角色对应行不写入'
@@ -856,13 +1153,14 @@ describe('imports 服务失败路径与内容校验回归', () => {
             d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, SEED_IDS.roleMember)),
           )
           const storage = yield* StorageService
-          const uploaded = vi.fn<typeof storage.putObject>(() =>
+          const uploaded = vi.fn<typeof storage.stage>(() =>
             Effect.die(new Error('模拟错误报告处理失败')),
           )
-          const exit = yield* Effect.exit(executeImportJob(job.id)).pipe(
+          yield* runStage(job.id, 'commit')
+          const exit = yield* Effect.exit(runStage(job.id, 'report')).pipe(
             Effect.provideService(
               StorageService,
-              StorageService.of({ ...storage, putObject: uploaded }),
+              StorageService.of({ ...storage, stage: uploaded }),
             ),
           )
           assert.isTrue(Exit.isFailure(exit))
@@ -871,7 +1169,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
           const [state] = yield* db.use((d) =>
             d.select().from(importJobs).where(eq(importJobs.id, job.id)),
           )
-          assert.strictEqual(state?.status, 'failed')
+          assert.strictEqual(state?.reportStatus, 'failed')
           assert.strictEqual(state?.successRows, 1)
           const [created] = yield* db.use((d) =>
             d.select().from(users).where(eq(users.username, 'progress_ok')),
@@ -909,17 +1207,19 @@ describe('imports 服务失败路径与内容校验回归', () => {
                   : storage.deleteObject(key, options),
               )
               const error = appError('INTERNAL_SERVER_ERROR', undefined, {
+                retryable: false,
                 why: '模拟导入报告回写回滚',
               })
-              const exit = yield* executeImportJob(job.id).pipe(
+              yield* runStage(job.id, 'commit')
+              const exit = yield* runStage(job.id, 'report').pipe(
                 Effect.provideService(StorageService, { ...storage, deleteObject }),
                 Effect.provideService(InboxService, {
                   deliver: (input) =>
-                    input.meta?.['status'] === 'partial_failed' ? error : inbox.deliver(input),
+                    input.meta?.['errorResourceId'] ? error : inbox.deliver(input),
                 }),
                 Effect.exit,
               )
-              assert.strictEqual(squashFailure(exit), error)
+              assert.propertyVal(squashFailure(exit), 'code', 'INTERNAL_SERVER_ERROR')
               const reportDeletes = deleteObject.mock.calls.filter(([key]) =>
                 key.startsWith('imports/reports/'),
               )
@@ -929,7 +1229,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
               const [state] = yield* db.use((d) =>
                 d.select().from(importJobs).where(eq(importJobs.id, job.id)),
               )
-              assert.strictEqual(state?.status, 'failed')
+              assert.strictEqual(state?.reportStatus, 'failed')
               assert.strictEqual(state?.successRows, 1)
               assert.isNull(state?.errorResourceId)
               assert.isEmpty(
@@ -953,24 +1253,276 @@ describe('imports 服务失败路径与内容校验回归', () => {
     )
   }
 
+  for (const stage of ['preflight', 'report'] as const) {
+    effectIt.effect('接管清理后旧上传迟到，回收旧键且保留新执行产物 ' + stage, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const hatchet = yield* HatchetService
+        const body =
+          stage === 'preflight'
+            ? buildValidCsv('orphan_preflight')
+            : Buffer.from([USER_IMPORT_HEADERS.join(','), 'invalid,,,,,,'].join('\n'))
+        const { id } = yield* preflightImport(
+          yield* uploadForValidation('stale.csv', body, 'text/csv'),
+        )
+        if (stage === 'report') {
+          assert.equal((yield* runStage(id, 'preflight')).outcome, 'report')
+        }
+        const uploading = yield* Deferred.make<string>()
+        const resume = yield* Deferred.make<void>()
+        // 先让旧执行停在对象上传前。此时任务已领取且私有键已在数据库中登记。
+        const old = yield* Effect.forkChild(
+          runStage(id, stage).pipe(
+            Effect.provideService(StorageService, {
+              ...storage,
+              stage: (req) =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(uploading, req.objectKey)
+                  yield* Deferred.await(resume)
+                  return yield* storage.stage(req)
+                }),
+              deleteObject: (key, opts) =>
+                stage === 'report'
+                  ? appError('INTERNAL_SERVER_ERROR')
+                  : storage.deleteObject(key, opts),
+            }),
+          ),
+        )
+        const oldKey = yield* Deferred.await(uploading)
+        const [stalled] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, id)),
+        )
+        const inQueue = db.use((d) =>
+          d.$count(storageDeleteQueue, eq(storageDeleteQueue.objectKey, oldKey)),
+        )
+        yield* reconcileImportAttempt(stalled!, yield* currentInstant).pipe(
+          Effect.provideService(HatchetService, {
+            ...hatchet,
+            runState: () => Effect.succeed('finished'),
+          }),
+        )
+        assert.equal(yield* inQueue, 1)
+        yield* collectStaleStorageObjects()
+        assert.equal(yield* inQueue, 0)
+        yield* runStage(id, stage)
+        const [current] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, id)),
+        )
+        const publishedKey =
+          stage === 'preflight'
+            ? current!.snapshot!.objectKey
+            : (yield* db.use((d) =>
+                d.select().from(resources).where(eq(resources.id, current!.errorResourceId!)),
+              ))[0]!.objectKey
+        assert.notEqual(publishedKey, oldKey)
+        yield* Deferred.succeed(resume, undefined)
+        assert.equal((yield* Fiber.join(old)).outcome, 'skipped')
+        if (stage === 'report') {
+          assert.equal(yield* inQueue, 1)
+          assert.isNotNull(yield* storage.headObject(oldKey))
+          yield* collectStaleStorageObjects()
+        }
+        assert.equal(yield* inQueue, 0)
+        assert.isNull(yield* storage.headObject(oldKey))
+        assert.isNotNull(yield* storage.headObject(publishedKey))
+        assert.equal(
+          (yield* getImportJobById(id)).stage,
+          stage === 'preflight' ? 'confirmation' : 'done',
+        )
+      }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+    )
+  }
+
+  it('上传预签名核对 CSV 和 XLSX 同时落盘的输入份数，预检时重新检查收紧的预算', async () => {
+    const amount = 48 * 1024 * 1024
+    const config = { ...deploymentBudget(), maxInputBytes: amount, maxTempBytes: amount }
+    try {
+      vi.stubEnv('VERLUMA_TRANSFER_BUDGET', JSON.stringify(config))
+      await runScenario(undefined, () =>
+        Effect.gen(function* () {
+          const storage = yield* StorageService
+          const sign = vi.fn<typeof storage.presignUpload>(storage.presignUpload)
+          const head = vi.fn<typeof storage.headObject>(storage.headObject)
+          for (const [filename, cap] of [
+            ['users.csv', amount],
+            ['users.xlsx', amount / 2],
+          ] as const) {
+            const upload = (sizeBytes: number) =>
+              presignImportUpload({
+                jobType: 'users',
+                filename,
+                sizeBytes,
+                mimeType: 'application/octet-stream',
+              }).pipe(Effect.provideService(StorageService, { ...storage, presignUpload: sign }))
+            const { objectKey } = yield* upload(cap)
+            expect(sign).toHaveBeenLastCalledWith(
+              expect.objectContaining({ sizeBytes: cap, maxSizeBytes: cap }),
+            )
+            assert.equal((yield* Effect.flip(upload(cap + 1))).code, 'UNPROCESSABLE_ENTITY')
+            vi.stubEnv(
+              'VERLUMA_TRANSFER_BUDGET',
+              JSON.stringify({ ...config, maxInputBytes: cap - 1 }),
+            )
+            const rejected = yield* preflightImport({
+              jobType: 'users',
+              originalFilename: filename,
+              sourceObjectKey: objectKey,
+            }).pipe(
+              Effect.provideService(StorageService, { ...storage, headObject: head }),
+              Effect.flip,
+            )
+            assert.equal(rejected.code, 'UNPROCESSABLE_ENTITY')
+            vi.stubEnv('VERLUMA_TRANSFER_BUDGET', JSON.stringify(config))
+          }
+          expect(sign).toHaveBeenCalledTimes(2)
+          expect(head).not.toHaveBeenCalled()
+        }),
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each(['csv', 'xlsx'] as const)(
+    '%s 失败报告超出真实输出预算时不发布部分报告，仍可分页查询问题',
+    async (format) => {
+      await runScenario(undefined, () =>
+        Effect.gen(function* () {
+          const storage = yield* StorageService
+          const db = yield* DbService
+          const created = yield* writeSpreadsheet({
+            format,
+            policy: yield* transferPolicy('imports'),
+            objectKey: 'imports/test/' + randomUUID(),
+            sheets: [
+              {
+                name: 'users',
+                headers: USER_IMPORT_HEADERS,
+                rows: [['bad_mail', '示例', 'invalid', IMPORT_PASSWORD, '', '', 'active']],
+              },
+            ],
+          })
+          const body = yield* storage.getObject(created.objectKey)
+          const source = yield* uploadForValidation(
+            'budget.' + format,
+            body!,
+            'application/octet-stream',
+          )
+          const budget = { ...deploymentBudget(), maxOutputBytes: 128 }
+          yield* Effect.acquireUseRelease(
+            Effect.sync(() => vi.stubEnv('VERLUMA_TRANSFER_BUDGET', JSON.stringify(budget))),
+            () =>
+              Effect.gen(function* () {
+                const { id } = yield* preflightImport(source)
+                expect(yield* runStage(id, 'preflight')).toMatchObject({ outcome: 'report' })
+                const stage = vi.fn<typeof storage.stage>(storage.stage)
+                const error = yield* runStage(id, 'report').pipe(
+                  Effect.provideService(StorageService, { ...storage, stage }),
+                  Effect.flip,
+                )
+                assert.equal(error.code, 'INTERNAL_SERVER_ERROR')
+                expect(stage).toHaveBeenCalledExactlyOnceWith(
+                  expect.objectContaining({ maxBytes: 128 }),
+                )
+                const key = stage.mock.calls[0]![0].objectKey
+                expect(yield* storage.headObject(key)).toBeNull()
+                expect(
+                  yield* db.use((d) => d.$count(resources, eq(resources.objectKey, key))),
+                ).toBe(0)
+                expect(yield* getImportJobById(id)).toMatchObject({
+                  stage: 'done',
+                  failedRows: 1,
+                  successRows: 0,
+                  reportStatus: 'failed',
+                  errorResourceId: null,
+                })
+                expect(
+                  (yield* listImportIssues({ id, page: 1, pageSize: 10 })).items,
+                ).toMatchObject([{ field: 'email', rowNumber: 2 }])
+                expect(yield* runStage(id, 'report')).toMatchObject({ outcome: 'skipped' })
+              }),
+            () => Effect.sync(() => vi.unstubAllEnvs()),
+          )
+        }),
+      )
+    },
+  )
+
+  it('无版本报告的两个下载入口签发前均核验对象长度和 ETag', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const body = Buffer.from([USER_IMPORT_HEADERS.join(','), 'invalid,,,,,,'].join('\n'))
+        const { id } = yield* preflightImport(
+          yield* uploadForValidation('sign.csv', body, 'text/csv'),
+        )
+        yield* runStage(id, 'preflight')
+        yield* runStage(id, 'report')
+        const resourceId = (yield* getImportJobById(id)).errorResourceId!
+        const [file] = yield* db.use((d) =>
+          d.select().from(resources).where(eq(resources.id, resourceId)),
+        )
+        assert.isNull(file!.versionId)
+        const head = yield* storage.headObject(file!.objectKey)
+        const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
+        const byId = presignImportErrorReportDownload(id)
+        const byResource = presignImportResourceDownload(resourceId)
+        yield* byId
+        for (const changed of [
+          null,
+          { ...head!, etag: null },
+          { ...head!, etag: 'replaced' },
+          { ...head!, contentLength: file!.sizeBytes + 1 },
+        ]) {
+          for (const download of [byId, byResource]) {
+            const denied = yield* download.pipe(
+              Effect.provideService(StorageService, {
+                ...storage,
+                headObject: () => Effect.succeed(changed),
+                presignDownload: sign,
+              }),
+              Effect.flip,
+            )
+            assert.equal(denied.code, 'STATE_TRANSITION_CONFLICT')
+          }
+        }
+        for (const etag of [null, '""', '   ', 'W/"weak"']) {
+          yield* db.use((d) =>
+            d.update(resources).set({ etag }).where(eq(resources.id, resourceId)),
+          )
+          const denied = yield* byResource.pipe(
+            Effect.provideService(StorageService, { ...storage, presignDownload: sign }),
+            Effect.flip,
+          )
+          assert.equal(denied.code, 'STATE_TRANSITION_CONFLICT')
+        }
+        expect(sign).not.toHaveBeenCalled()
+      }).pipe(Effect.provide(storageLayerStub(undefined, { versioned: false }))),
+    )
+  })
+
   it.skipIf(!hasDepartmentScope)('提交后 SSE 中断不会再发导入失败通知', async () => {
-    const { inbox, sse } = await runScenario({ failEvents: ['import.completed'] }, () =>
+    // 实际提交后由 db.withTransaction 隔离 hook 缺陷，回滚测试工具不执行该层隔离。
+    const inbox: DeliveredUserNotification[] = []
+    const sse = makeSseHarness({ failEvents: ['import.completed'] })
+    await Effect.runPromise(
       Effect.gen(function* () {
         const { job } = yield* uploadAndCreateJob(
           'users.csv',
           buildValidCsv('terminal_service_ok'),
           'text/csv',
         )
-        const exit = yield* Effect.exit(executeImportJob(job.id))
-        // 成功通知已落库发送，但推送 Defect 使 Worker 以失败退出
-        expect(Exit.isFailure(exit)).toBe(true)
+        const exit = yield* Effect.exit(runStage(job.id, 'commit'))
+        expect(Exit.isSuccess(exit)).toBe(true)
 
         const db = yield* DbService
         const [row] = yield* db.use((d) =>
           d.select({ status: importJobs.status }).from(importJobs).where(eq(importJobs.id, job.id)),
         )
         expect(row?.status).toBe('succeeded')
-      }),
+      }).pipe(Effect.provide(buildTestLayer(inbox, sse))),
     )
 
     expect(inbox.some((item) => item.title === '异步导入失败')).toBe(false)
@@ -1016,7 +1568,30 @@ describe('imports 服务失败路径与内容校验回归', () => {
               ])
               .returning({ id: importJobs.id }),
           )
-          const [, , task] = createTasks()
+          const orphanKey = 'imports/reports/' + randomUUID()
+          const acceptedKey = 'imports/sources/' + randomUUID()
+          yield* db.use((d) =>
+            d.insert(importAttempts).values([
+              {
+                jobId: expired!.id,
+                stage: 'report',
+                runId: 'abandoned',
+                queuedAt: old,
+                endedAt: old,
+                objectKey: orphanKey,
+                errorCode: 'SCHEDULER_FINISHED',
+              },
+              {
+                jobId: expired!.id,
+                stage: 'preflight',
+                runId: 'successful',
+                queuedAt: old,
+                endedAt: old,
+                objectKey: acceptedKey,
+              },
+            ]),
+          )
+          const task = createTasks()[4]
           assert.strictEqual(task.name, 'system.imports.cleanup-expired-jobs')
           assert.deepEqual(task.onCrons, ['30 3 * * *'])
           const context = {
@@ -1040,6 +1615,18 @@ describe('imports 服务失败路径与内容校验回归', () => {
           )
           assert.strictEqual(queued?.resourceId, artifact!.id)
           assert.strictEqual(queued?.reason, 'job_retention')
+          assert.equal(
+            yield* db.use((d) =>
+              d.$count(storageDeleteQueue, eq(storageDeleteQueue.objectKey, orphanKey)),
+            ),
+            1,
+          )
+          assert.equal(
+            yield* db.use((d) =>
+              d.$count(storageDeleteQueue, eq(storageDeleteQueue.objectKey, acceptedKey)),
+            ),
+            0,
+          )
           assert.deepEqual(yield* task.execute({}, context), { importJobs: 0 })
         }),
       )
@@ -1090,6 +1677,114 @@ describe('imports 服务失败路径与内容校验回归', () => {
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
 describe.skipIf(!pgUrl)('PostgreSQL 多连接导入', () => {
+  effectIt.effect('两个数据库连接争抢、接管和取消同一预检，各阶段只有当前执行能提交', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const hatchet = yield* HatchetService
+      const ownerId = randomUUID()
+      const id = randomUUID()
+      const now = yield* currentInstant
+      const firstKey = 'imports/sources/' + randomUUID()
+      const secondKey = 'imports/sources/' + randomUUID()
+      const policy = yield* transferPolicy('imports')
+      const actor = { ...adminActor, id: ownerId }
+      yield* Effect.acquireUseRelease(
+        db.withTransaction(
+          Effect.gen(function* () {
+            yield* db.use((d) =>
+              d.insert(users).values({ id: ownerId, username: ownerId, name: '并发导入用例' }),
+            )
+            yield* db.use((d) =>
+              d.insert(importJobs).values({
+                ...moduleJobInput,
+                id,
+                ownerId,
+                stage: 'preflight',
+                policy,
+                queuedAt: now,
+                deadlineAt: now.add({ minutes: 5 }),
+              }),
+            )
+          }),
+        ),
+        () =>
+          Effect.gen(function* () {
+            const raced = yield* whileWriterHoldsLock(
+              claimImportJobAtomicRepo(id, 'preflight', 'run-a', firstKey),
+              claimImportJobAtomicRepo(id, 'preflight', 'run-b', secondKey),
+            )
+            assert.isNull(raced)
+            const [first] = yield* db.use((d) =>
+              d.select().from(importJobs).where(eq(importJobs.id, id)),
+            )
+            assert.equal(first!.runId, 'run-a')
+            assert.equal(first!.attempts, 1)
+            assert.strictEqual(yield* reconcileImportAttempt(first!, now), 0)
+            const recover = reconcileImportAttempt(first!, now).pipe(
+              Effect.provideService(HatchetService, {
+                ...hatchet,
+                runState: () => Effect.succeed('finished'),
+              }),
+            )
+            assert.strictEqual(yield* whileWriterHoldsLock(recover, recover), 0)
+            const intents = yield* db.use((d) =>
+              d.select().from(outboxEvents).where(eq(outboxEvents.subjectId, id)),
+            )
+            assert.lengthOf(intents, 1)
+            const current = yield* claimImportJobAtomicRepo(id, 'preflight', 'run-c', secondKey)
+            assert.isNotNull(current)
+            assert.notEqual(first!.attemptId, current!.attemptId)
+            assert.equal(current!.attempts, 2)
+            assert.equal(
+              (yield* Effect.flip(lockActiveImportRepo(first!))).code,
+              'STATE_TRANSITION_CONFLICT',
+            )
+            const obsolete = yield* whileWriterHoldsLock(
+              cancelImport(id),
+              Effect.flip(lockActiveImportRepo(current!)),
+            )
+            assert.equal(obsolete.code, 'STATE_TRANSITION_CONFLICT')
+            assert.isNull(yield* claimImportJobAtomicRepo(id, 'preflight', 'run-d', 'ignored'))
+            assert.equal((yield* getImportJobById(id)).stage, 'cancelled')
+            const queued = yield* db.use((d) =>
+              d
+                .select()
+                .from(storageDeleteQueue)
+                .where(inArray(storageDeleteQueue.objectKey, [firstKey, secondKey])),
+            )
+            assert.sameMembers(
+              queued.map((row) => row.objectKey),
+              [firstKey, secondKey],
+            )
+          }).pipe(Effect.provideService(CurrentActor, actor)),
+        () =>
+          db
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* db.use((d) => d.delete(outboxEvents).where(eq(outboxEvents.subjectId, id)))
+                yield* db.use((d) =>
+                  d
+                    .delete(storageDeleteQueue)
+                    .where(inArray(storageDeleteQueue.objectKey, [firstKey, secondKey])),
+                )
+                yield* db.use((d) => d.delete(users).where(eq(users.id, ownerId)))
+              }),
+            )
+            .pipe(Effect.orDie),
+      )
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          DbService.layerPostgres(pgUrl!, { max: 2 }),
+          auditLayerStub(),
+          hatchetLayerStub(),
+          storageLayerStub(),
+          makeSseHarness().layer,
+          Layer.succeed(CurrentRequestContext, requestContext),
+        ),
+      ),
+    ),
+  )
   effectIt.effect('预检后另一连接抢占邮箱，实际写入等待提交后定位邮箱冲突', () =>
     Effect.gen(function* () {
       const db = yield* DbService

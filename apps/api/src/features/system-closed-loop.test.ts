@@ -1,17 +1,19 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { verifyPassword } from 'better-auth/crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { Clock, Effect, Layer } from 'effect'
+import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { buildStyledXlsx, parseSpreadsheetBuffer } from '#infra/spreadsheet'
+import { readSpreadsheet, writeSpreadsheet } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { transferPolicy } from '#infra/transfer-policy'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import {
   CurrentActor,
@@ -46,21 +48,19 @@ import { moduleRegistry } from '../composition/modules.gen.ts'
 import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
 import { changePassword, updateProfile } from './auth/service.ts'
 import { listDepartments, updateDepartment } from './departments/service.ts'
-import {
-  createExportJob,
-  createUsersListExportJob,
-  executeExportCsvJob,
-} from './exports/service.ts'
+import { createExportJob, createUsersListExportJob, executeExportJob } from './exports/service.ts'
 import { USER_IMPORT_HEADERS } from './imports/logic.ts'
 import { createImportSourceTicketRepo } from './imports/repo.ts'
 import {
-  createImportJob,
+  confirmImport,
   downloadImportTemplate,
-  executeImportJob,
+  getImportJobById,
+  listImportIssues,
   listImportJobs,
-  validateImportSource,
+  preflightImport,
   presignImportErrorReportDownload,
 } from './imports/service.ts'
+import { executeImportJob } from './imports/tasks.ts'
 import { listResources, presignResourceDownload, removeResource } from './resources/service.ts'
 import {
   assignRoleMembers,
@@ -108,11 +108,14 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     { email: string | null; username: string | null }
   >()
   const storageLayer = storageLayerStub()
+  const csvRuntime = ManagedRuntime.make(CsvService.layer)
+  let csvLayer: Layer.Layer<CsvService>
   let redisLayer: Layer.Layer<RedisService>
   let sessionStoreLayer: Layer.Layer<SessionStoreService>
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
+    csvLayer = Layer.succeed(CsvService, await csvRuntime.runPromise(CsvService))
     const redis = await Effect.runPromise(Effect.provide(RedisService, redisLayerStub()))
     redisLayer = Layer.succeed(RedisService, redis)
     const sessionStore = await Effect.runPromise(
@@ -203,12 +206,14 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   })
 
   afterAll(async () => {
+    await csvRuntime.dispose()
     await harness.close()
   })
 
   function buildTestLayer(actor: AuthenticatedUser = adminActor, sessionId = randomUUID()) {
     return Layer.mergeAll(
       harness.dbLayer,
+      csvLayer,
       auditLayerStub(),
       AuthzService.layer,
       redisLayer,
@@ -258,7 +263,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           mimeType: file?.mimeType ?? 'text/csv',
         })
         // 与 presignImportUpload 保持同一契约：源文件必须先在 resources 登记 pending 上传凭证，
-        // 否则 createImportJob 会因凭证缺失/归属不符拒绝认领
+        // 否则 preflightImport 会因凭证缺失/归属不符拒绝认领
         yield* createImportSourceTicketRepo({
           objectKey: putRes.objectKey,
           originalName: file?.name ?? 'users-import.csv',
@@ -273,10 +278,40 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
   }
 
+  async function preflight(
+    source: { jobType: 'users'; sourceObjectKey: string; originalFilename: string },
+    actor = adminActor,
+  ) {
+    const accepted = await runWithLayer(preflightImport(source), actor)
+    expect(accepted).toMatchObject({ stage: 'preflight', status: 'pending' })
+    await runWithLayer(
+      executeImportJob('preflight', { importJobId: accepted.id, protocolVersion: 1 }, randomUUID()),
+      actor,
+    )
+    const result = await runWithLayer(getImportJobById(accepted.id), actor)
+    expect(result).toMatchObject({ stage: 'confirmation', status: 'pending' })
+    const issues = await runWithLayer(
+      listImportIssues({ id: accepted.id, page: 1, pageSize: 100 }),
+      actor,
+    )
+    return { ...result, issues: issues.items }
+  }
+
+  async function completeImport(id: string, actor = adminActor) {
+    const input = { importJobId: id, protocolVersion: 1 as const }
+    const commit = await runWithLayer(executeImportJob('commit', input, randomUUID()), actor)
+    if (commit.outcome === 'report') {
+      await runWithLayer(executeImportJob('report', input, randomUUID()), actor)
+    }
+    const done = await runWithLayer(getImportJobById(id), actor)
+    expect(done.stage).toBe('done')
+    return { ...done, outcome: done.status }
+  }
+
   async function runUserImport(actor: AuthenticatedUser, rows: readonly string[]) {
     const sourceObjectKey = await uploadImportSource(buildImportCsv(rows), actor)
     const { job, preview } = await confirmValidatedImport(sourceObjectKey, actor)
-    const finished = await runWithLayer(executeImportJob(job.id), actor)
+    const finished = await completeImport(job.id, actor)
     return { jobId: job.id, finished, preview }
   }
 
@@ -286,12 +321,12 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     originalFilename = 'users-import.csv',
   ) {
     const source = { jobType: 'users' as const, sourceObjectKey, originalFilename }
-    const preview = await runWithLayer(validateImportSource(source), actor)
+    const preview = await preflight(source, actor)
     const job = await runWithLayer(
-      createImportJob({
-        ...source,
-        validationId: preview.validationId,
-        confirmedRows: preview.validatedRows,
+      confirmImport({
+        id: preview.id,
+        validationId: preview.validationId!,
+        confirmedRows: preview.validatedRows!,
       }),
       actor,
     )
@@ -320,15 +355,37 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     return row.objectKey
   }
 
-  async function parseXlsxReport(
-    buffer: Uint8Array,
-  ): Promise<{ headers: string[]; rows: string[][] }> {
-    const parsed = await parseSpreadsheetBuffer({
-      buffer,
-      filename: 'report.xlsx',
-      mimeType: XLSX_MIME_TYPE,
-    })
-    return { headers: [...parsed.headers], rows: parsed.rows.map((row) => [...row]) }
+  async function parseReport(buffer: Uint8Array, format: 'csv' | 'xlsx' = 'xlsx') {
+    return runWithLayer(
+      Effect.gen(function* () {
+        const stored = yield* (yield* StorageService).putObject({
+          prefix: 'imports/sources',
+          mimeType: format === 'csv' ? 'text/csv' : XLSX_MIME_TYPE,
+          body: buffer,
+        })
+        const headers: string[] = []
+        const rows: string[][] = []
+        yield* readSpreadsheet(
+          {
+            ...stored,
+            versionId: stored.versionId ?? null,
+            checksumSha256: createHash('sha256').update(buffer).digest('hex'),
+            format,
+            policy: yield* transferPolicy('imports'),
+          },
+          (batch) =>
+            Effect.sync(() => {
+              if (!headers.length) {
+                headers.push(...batch.headers)
+              }
+              for (const row of batch.rows) {
+                rows.push([...row.fields])
+              }
+            }),
+        )
+        return { headers, rows }
+      }),
+    )
   }
 
   it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料与软删释放', async () => {
@@ -753,7 +810,9 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         filters: {},
       }),
     )
-    const completedExport = await runWithLayer(executeExportCsvJob(exportJob.id))
+    const completedExport = await runWithLayer(
+      executeExportJob({ exportJobId: exportJob.id, protocolVersion: 1 }, randomUUID()),
+    )
     expect(completedExport.outcome).toBe('succeeded')
     expect(completedExport.resourceId).toBeTruthy()
 
@@ -768,16 +827,14 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const templateBuf = Buffer.from(templateRes.contentBase64, 'base64')
     expect(templateBuf.subarray(0, 2).toString('utf8')).toBe('PK')
 
-    expect(await parseXlsxReport(templateBuf)).toEqual({ headers: USER_IMPORT_HEADERS, rows: [] })
+    expect(await parseReport(templateBuf)).toEqual({ headers: USER_IMPORT_HEADERS, rows: [] })
     const csvTemplate = await runWithLayer(
       downloadImportTemplate({ jobType: 'users', format: 'csv' }),
     )
-    expect(
-      await parseSpreadsheetBuffer({
-        buffer: Buffer.from(csvTemplate.contentBase64, 'base64'),
-        filename: csvTemplate.filename,
-      }),
-    ).toEqual({ headers: USER_IMPORT_HEADERS, rows: [] })
+    expect(await parseReport(Buffer.from(csvTemplate.contentBase64, 'base64'), 'csv')).toEqual({
+      headers: USER_IMPORT_HEADERS,
+      rows: [],
+    })
 
     const csvContent = [
       USER_IMPORT_HEADERS.join(','),
@@ -793,7 +850,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       originalFilename: 'users-import.csv',
       sourceObjectKey,
     }
-    const preview = await runWithLayer(validateImportSource(source))
+    const preview = await preflight(source)
     expect(preview).toMatchObject({
       totalRows: 2,
       validatedRows: 1,
@@ -804,17 +861,17 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     ).toHaveLength(0)
     expect(
       await pgDb.select().from(importJobs).where(eq(importJobs.sourceObjectKey, sourceObjectKey)),
-    ).toHaveLength(0)
+    ).toMatchObject([{ id: preview.id, stage: 'confirmation', status: 'pending' }])
     const importJob = await runWithLayer(
-      createImportJob({
-        ...source,
-        validationId: preview.validationId,
+      confirmImport({
+        id: preview.id,
+        validationId: preview.validationId!,
         confirmedRows: 1,
       }),
     )
     expect(importJob.validatedRows).toBe(1)
 
-    const finishedImport = await runWithLayer(executeImportJob(importJob.id))
+    const finishedImport = await completeImport(importJob.id)
     expect(finishedImport.outcome).toBe('partial_failed')
     expect(finishedImport.successRows).toBe(1)
     expect(finishedImport.failedRows).toBe(1)
@@ -846,7 +903,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(sourceHeadAfterImport).toBeNull()
 
     const errorReportObjectKey = await findResourceObjectKey(finishedImport.errorResourceId!)
-    const errorReport = await parseXlsxReport(await readStorageObject(errorReportObjectKey))
+    const errorReport = await parseReport(await readStorageObject(errorReportObjectKey))
     expect(errorReport.headers).toEqual(USER_IMPORT_HEADERS)
     expect(errorReport.rows).toEqual([
       ['retry_import_user', '+修正用户', 'invalid-email', '', 'RD', '', 'active'],
@@ -857,11 +914,17 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const fixed = [...errorReport.rows[0]!]
     fixed[2] = 'retry_import_user@example.com'
     fixed[3] = IMPORT_PASSWORD
-    const retryBytes = await buildStyledXlsx({
-      headers: errorReport.headers,
-      rows: [fixed],
-      preserveText: true,
-    })
+    const corrected = await runWithLayer(
+      Effect.gen(function* () {
+        return yield* writeSpreadsheet({
+          format: 'xlsx',
+          policy: yield* transferPolicy('imports'),
+          objectKey: 'imports/test/' + randomUUID(),
+          sheets: [{ name: 'users', headers: errorReport.headers, rows: [fixed] }],
+        })
+      }),
+    )
+    const retryBytes = await readStorageObject(corrected.objectKey)
     const retryName = 'retry-users.xlsx'
     const retryKey = await uploadImportSource('', adminActor, {
       name: retryName,
@@ -870,7 +933,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     })
     const retry = await confirmValidatedImport(retryKey, adminActor, retryName)
     expect(retry.preview).toMatchObject({ validatedRows: 1, issues: [] })
-    expect(await runWithLayer(executeImportJob(retry.job.id))).toMatchObject({
+    expect(await completeImport(retry.job.id)).toMatchObject({
       outcome: 'succeeded',
       successRows: 1,
     })
@@ -883,7 +946,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(deletedUsers.length).toBeGreaterThanOrEqual(1)
 
     const exportObjectKey = await findResourceObjectKey(completedExport.resourceId!)
-    const exportedUsers = await parseXlsxReport(await readStorageObject(exportObjectKey))
+    const exportedUsers = await parseReport(await readStorageObject(exportObjectKey))
     const exportedCells = exportedUsers.rows.flat()
 
     for (const deleted of deletedUsers) {
@@ -1026,7 +1089,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(imported).toHaveLength(0)
 
     const reportObjectKey = await findResourceObjectKey(finished.errorResourceId!)
-    const report = await parseXlsxReport(await readStorageObject(reportObjectKey))
+    const report = await parseReport(await readStorageObject(reportObjectKey))
     const failedRow = report.rows.find((row) => row[0] === username)
     expect(failedRow).toBeTruthy()
     expect(failedRow?.[3]).toBe('')
@@ -1076,13 +1139,12 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           rdImportManagerActor,
         )
         expect(job).toMatchObject({ filters, columns, format })
-        const jobResult = await runWithLayer(executeExportCsvJob(job.id))
+        const jobResult = await runWithLayer(
+          executeExportJob({ exportJobId: job.id, protocolVersion: 1 }, randomUUID()),
+        )
         expect(jobResult).toMatchObject({ outcome: 'succeeded', rowCount: matching.length })
         const objectKey = await findResourceObjectKey(jobResult.resourceId!)
-        const sheet = await parseSpreadsheetBuffer({
-          buffer: await readStorageObject(objectKey),
-          filename: `users.${format}`,
-        })
+        const sheet = await parseReport(await readStorageObject(objectKey), format)
         expect(sheet.headers).toEqual(['状态', '用户名'])
         expect(
           sheet.rows.map((row) => row[1] ?? '').sort((left, right) => left.localeCompare(right)),
@@ -1100,7 +1162,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       }),
       rdImportManagerActor,
     )
-    expect(await runWithLayer(executeExportCsvJob(denied.id))).toMatchObject({ rowCount: 0 })
+    expect(
+      await runWithLayer(
+        executeExportJob({ exportJobId: denied.id, protocolVersion: 1 }, randomUUID()),
+      ),
+    ).toMatchObject({ rowCount: 0 })
     for (const invalid of [
       { ...filters, status: 'bad' },
       { ...filters, departmentId: 'bad' },

@@ -44,8 +44,9 @@ const verify = Effect.fnUntraced(function* (
 ) {
   const label = selected.length ? selected.join(',') : 'core'
   const cwd = join(workspace, label)
+  const env = { ...process.env, EXCELIZE_BIN_PATH: undefined, VERLUMA_CSV_ASSET_DIR: undefined }
   const pnpm = (...args: string[]) =>
-    trySync(() => execFileSync('pnpm', args, { cwd, stdio: 'inherit' }))
+    trySync(() => execFileSync('pnpm', args, { cwd, env, stdio: 'inherit' }))
   console.log(`\n验证装配 core + ${selected.join(', ') || '无可选模块'}`)
   yield* trySync(() =>
     execFileSync(
@@ -73,11 +74,16 @@ const verify = Effect.fnUntraced(function* (
     'scripts/deploy/workflow/compose.workflow.yml',
     'scripts/deploy/manage.mjs',
     'scripts/deploy/verify.mjs',
-    'apps/api/dev/deployment-check.mjs',
     'apps/api/dev/state-transfer.mjs',
   ]) {
     assert.ok(existsSync(join(cwd, file)), `派生工程缺少部署文件 ${file}`)
   }
+  const browser = 'apps/api/dev/deployment-check.mjs'
+  assert.equal(
+    existsSync(join(cwd, browser)),
+    requiredModules(browser).every((id: string) => selected.includes(id)),
+    browser,
+  )
   const migrations = join(cwd, 'libs/db/migrations')
   const entries = yield* tryAsync(() => readdir(migrations))
   assert.equal(entries.length, 1)
@@ -118,6 +124,12 @@ const verify = Effect.fnUntraced(function* (
     }
   }
   yield* pnpm('install', '--frozen-lockfile')
+  for (const pkg of ['excelize', 'csv']) {
+    assert.equal(existsSync(join(cwd, 'libs', pkg)), selected.includes('exports'), pkg)
+  }
+  if (selected.includes('exports')) {
+    yield* pnpm('test:transfers')
+  }
   // Ops 等模块没有专属数据表，迁移通过仍不足以证明目标工程实际注册了它。
   const registry: {
     installed: string[]
@@ -214,6 +226,13 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('--filter', '@verluma/api', 'build')
   for (const entry of ['server', 'worker', 'migrate', 'seed']) {
     assert.ok(existsSync(join(cwd, 'apps/api/dist', entry + '.js')), `生产入口缺失 ${entry}`)
+  }
+  for (const asset of ['csv-worker.mjs', 'csv.wasm']) {
+    assert.equal(
+      existsSync(join(cwd, 'apps/api/dist/csv', asset)),
+      selected.includes('exports'),
+      asset,
+    )
   }
   yield* pnpm('--filter', '@verluma/admin', 'build')
   console.log(`通过：装配 ${label}，初始迁移 ${createdTables(sql).length} 张表`)

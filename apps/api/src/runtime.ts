@@ -77,6 +77,7 @@ export function startAppWorker(params: {
 
     yield* hatchet.startWorker({
       workerName: params.workerName ?? `${params.env.OTEL_SERVICE_NAME}-worker`,
+      slots: params.env.HATCHET_WORKER_SLOTS,
       tasks: createAppHatchetTasks(Context.get(services, WebhookService).processingEnabled),
       runtime: params.runtime,
       wideEventSink: params.wideEventSink,

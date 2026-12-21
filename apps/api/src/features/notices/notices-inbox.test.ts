@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
-import { createExportJob, executeExportCsvJob } from '#features/exports/service'
+import { createExportJob, executeExportJob } from '#features/exports/service'
 import {
   getMyVisibleNotice,
   getUnreadSummary,
@@ -19,6 +19,7 @@ import {
 import { resetUserPassword } from '#features/users/service'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { SessionStoreService } from '#infra/session-store'
@@ -132,6 +133,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       auditLayerStub(auditSink),
       hatchetLayerStub(),
       storageLayerStub(),
+      CsvService.layer,
     )
   }
 
@@ -869,7 +871,10 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               const job = yield* withAdmin(
                 createExportJob({ jobType: 'dicts', format: 'csv', filters: {} }),
               )
-              const exportOutcome = yield* executeExportCsvJob(job.id)
+              const exportOutcome = yield* executeExportJob(
+                { exportJobId: job.id, protocolVersion: 1 },
+                'test-run',
+              )
               assert.strictEqual(exportOutcome.outcome, 'succeeded')
 
               yield* flushAfterCommit

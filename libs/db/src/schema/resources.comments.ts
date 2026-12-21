@@ -3,9 +3,19 @@ import { ResourcePurposeSchema } from '@verluma/contract/enums'
 import { describeTable, extractSchemaComment, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
-import { resources, storageDeleteQueue } from './resources.ts'
+import { resources, storageDeleteQueue, storageMultipartUploads } from './resources.ts'
 
 export const resourcesComments = [
+  describeTable(storageMultipartUploads, {
+    table: '独立分段上传回收凭据，首段上传前登记，禁止作为文件签发',
+    columns: {
+      id: baseColumnComments.id,
+      objectKey: '受控暂存对象键',
+      uploadId: '对象存储返回的分段上传标识',
+      nextRetryAt: '允许尝试中止上传的时间（UTC）',
+      createdAt: baseColumnComments.createdAt,
+    },
+  }),
   describeTable(resources, {
     table: '对象存储文件资源表（S3 直传与私有下载双预签名底座）',
     columns: {

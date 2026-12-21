@@ -9,12 +9,17 @@ export const deliveryRoots = [
   'apps/admin/e2e',
   'libs/contract/src',
   'libs/db/src',
+  'libs/csv',
+  'libs/excelize',
   'scripts',
 ] as const
 
 const skippedDirectories = new Set([
   'node_modules',
   'dist',
+  'bin',
+  'target',
+  'experiment',
   'coverage',
   '.logs',
   'test-results',

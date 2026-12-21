@@ -9,6 +9,8 @@
       "elements": [
         { "type": "contract", "pattern": "libs/contract/**" },
         { "type": "runtime", "pattern": "libs/runtime/**" },
+        { "type": "excelize", "pattern": "libs/excelize/**" },
+        { "type": "csv", "pattern": "libs/csv/**" },
         { "type": "authz", "pattern": "libs/authz/**" },
         { "type": "db", "pattern": "libs/db/**" },
         { "type": "db-comments", "pattern": "libs/db-comments/**" },
@@ -19,13 +21,24 @@
       "rules": [
         { "from": "contract", "allow": ["contract"] },
         { "from": "runtime", "allow": ["runtime"] },
+        { "from": "excelize", "allow": ["excelize"] },
+        { "from": "csv", "allow": ["csv"] },
         { "from": "authz", "allow": ["authz", "contract"] },
         { "from": "db", "allow": ["db", "contract", "db-comments"] },
         { "from": "db-comments", "allow": ["db-comments"] },
         { "from": "registry-plugin", "allow": ["registry-plugin"] },
         {
           "from": "api",
-          "allow": ["api", "contract", "runtime", "authz", "db", "registry-plugin"]
+          "allow": [
+            "api",
+            "contract",
+            "runtime",
+            "authz",
+            "db",
+            "registry-plugin",
+            "excelize",
+            "csv"
+          ]
         },
         { "from": "admin", "allow": ["admin", "contract"] }
       ],
@@ -111,6 +124,7 @@
     "verluma/no-broad-error-status-assert": "error",
     "verluma/require-s3-checksum-policy": "error",
     "verluma/require-spreadsheet-limits": "error",
+    "verluma/spreadsheet-boundaries": "error",
     "verluma/no-raw-cors-origin": "error",
     "no-restricted-imports": [
       "error",

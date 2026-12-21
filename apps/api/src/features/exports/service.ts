@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-
 import { Cause, Clock, Effect, Exit, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
@@ -11,13 +9,20 @@ import { HatchetService, defineTaskDescriptor, isRetryableTaskFailure } from '#i
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { recordWorkflowIntents } from '#infra/outbox'
-import { buildStyledXlsx } from '#infra/spreadsheet'
-import { StorageService, createStorageObjectKey } from '#infra/storage.layer'
+import { verifyStoredArtifact } from '#infra/spreadsheet'
+import { StorageService } from '#infra/storage.layer'
+import {
+  requireTransferAdmission,
+  transferPolicy,
+  verifyTransferPolicy,
+  runTransferStage,
+  transferTimedOut,
+} from '#infra/transfer-policy'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import type { ProposalExports } from '#shared/controlled-export'
-import { buildUtf8BomCsv } from '#shared/csv'
+import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
-import { appError, isAppErrorLike } from '#shared/errors'
+import { AppError, appError, isAppErrorLike } from '#shared/errors'
 import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { digest } from '#shared/proposal-digest'
@@ -26,7 +31,6 @@ import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
-  EXPORT_DATASET_LIMIT,
   buildOffsetPage,
   buildCursorPage,
   normalizeSearchKeyword,
@@ -38,6 +42,8 @@ import {
   type ExportDownloadOutput,
   type ListExportJobsInput,
 } from '@verluma/contract'
+import { ERROR_CATALOG } from '@verluma/contract/errors'
+import { CurrentWideEvent } from '@verluma/runtime'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
@@ -48,39 +54,47 @@ import {
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
-  formatExportDataset,
   parseExportFilters,
   readUsersListExport,
   recordUsersListExport,
   toExportJob,
 } from './logic.ts'
+import { prepareSnapshot, publishSnapshot, snapshotConflict } from './queries.ts'
 import {
   claimExportJobAtomicRepo,
   completeExportJobWithResourceRepo,
   createExportJobRepo,
   finishFailedExportAttemptRepo,
-  failStuckRunningExportJobsRepo,
+  approveExportRepo,
+  lockExportRepo,
+  stopExportRepo,
+  recoveryCandidatesRepo,
+  noteExportInspectionRepo,
+  touchPendingExportRepo,
+  cleanupExportSnapshotsRepo,
   findExportJobByIdRepo,
   findExportJobByResourceIdRepo,
   findExportResourcesRepo,
-  findStalePendingExportJobsRepo,
   listExportJobsRepo,
   listA2aExportJobsRepo,
-  getFullUserExportSnapshotRepo,
-  loadExportDatasetRepo,
+  proposalRowsRepo,
 } from './repo.ts'
 
-export const EXPORT_GENERATE_CSV_TASK = 'system.export.generate-csv'
-export const A2A_EXPORT_GENERATE_CSV_TASK = 'system.export.generate-a2a-csv'
+export const EXPORT_FILE_TASK = 'system.export.generate-file'
+export const A2A_EXPORT_FILE_TASK = 'system.export.generate-a2a-file'
 export const EXPORT_RECONCILE_TASK = 'system.export.reconcile'
 
-export const EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
-  EXPORT_GENERATE_CSV_TASK,
-  z.object({ exportJobId: z.string().min(1), outboxEventId: z.uuid().optional() }),
+export const EXPORT_FILE_TASK_DESC = defineTaskDescriptor(
+  EXPORT_FILE_TASK,
+  z.strictObject({
+    exportJobId: z.uuid(),
+    protocolVersion: z.literal(1),
+    outboxEventId: z.uuid().optional(),
+  }),
 )
-export const A2A_EXPORT_GENERATE_CSV_TASK_DESC = defineTaskDescriptor(
-  A2A_EXPORT_GENERATE_CSV_TASK,
-  EXPORT_GENERATE_CSV_TASK_DESC.inputSchema,
+export const A2A_EXPORT_FILE_TASK_DESC = defineTaskDescriptor(
+  A2A_EXPORT_FILE_TASK,
+  EXPORT_FILE_TASK_DESC.inputSchema,
 )
 export const EXPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
   EXPORT_RECONCILE_TASK,
@@ -89,7 +103,7 @@ export const EXPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
 )
 
 const DEFAULT_PENDING_STALE_MS = 60_000
-const DEFAULT_RUNNING_STUCK_MS = 10 * 60_000
+
 const DEFAULT_RECONCILE_BATCH_LIMIT = 50
 
 const CSV_MIME_TYPE = 'text/csv'
@@ -144,8 +158,9 @@ const persistExportJob = Effect.fnUntraced(function* (input: {
   format: ExportFileFormat
   filters: Record<string, unknown> | null
   a2a: boolean
-  approvalInstanceId?: string
 }) {
+  // 普通界面、AI 写入、提案和 A2A 统一在创建记录前准入。
+  yield* requireTransferAdmission
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
@@ -155,21 +170,20 @@ const persistExportJob = Effect.fnUntraced(function* (input: {
     jobType: input.jobType,
     format: input.format,
     source: input.a2a ? 'a2a' : 'admin',
-    filters: input.filters,
+    filters: recordExportScope(input.filters, resolveDataScope(input.actor)),
+    policy: yield* transferPolicy(input.jobType),
   })
   const dto = toExportJob(created)
   yield* audit.record('export_job', {
     action: 'export:create',
     resourceId: dto.id,
-    afterSnapshot: input.approvalInstanceId
-      ? { ...dto, approvalInstanceId: input.approvalInstanceId }
-      : dto,
+    afterSnapshot: dto,
   })
   yield* recordWorkflowIntents(
     db,
     hatchet,
-    input.a2a ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
-    [{ subjectId: dto.id, dedupeKey: dto.id, input: { exportJobId: dto.id } }],
+    input.a2a ? A2A_EXPORT_FILE_TASK_DESC : EXPORT_FILE_TASK_DESC,
+    [{ subjectId: dto.id, dedupeKey: dto.id, input: { exportJobId: dto.id, protocolVersion: 1 } }],
   )
   return dto
 })
@@ -188,32 +202,62 @@ const lockFullUserExportActor = Effect.fnUntraced(function* (actorId: string) {
   return actor
 })
 
-const fullUserExportSnapshot = Effect.fnUntraced(function* (businessId: string, actorId: string) {
-  if (businessId !== actorId) {
-    return yield* appError('UNPROCESSABLE_ENTITY', {
-      reason: '全量用户导出审批需要使用本人用户 ID',
-    })
+const approvalSnapshot = Effect.fnUntraced(function* (id: string, actorId: string) {
+  const job = yield* lockExportRepo(id)
+  if (
+    job.ownerId !== actorId ||
+    job.jobType !== 'users' ||
+    job.status !== 'pending' ||
+    job.stage !== 'approval' ||
+    !job.snapshotDigest?.startsWith('v1:') ||
+    !job.snapshotExpiresAt ||
+    Temporal.Instant.compare(job.snapshotExpiresAt, yield* currentInstant) <= 0
+  ) {
+    return yield* snapshotConflict()
   }
-  const actor = yield* lockFullUserExportActor(actorId)
-  const snapshot = yield* getFullUserExportSnapshotRepo()
-  if (snapshot.rowCount > EXPORT_DATASET_LIMIT) {
-    return yield* appError('UNPROCESSABLE_ENTITY', {
-      reason: `全量用户导出超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围`,
-    })
-  }
-  return { actor, ...snapshot }
+  yield* lockFullUserExportActor(actorId)
+  const policy = yield* verifyTransferPolicy('users', job.policy)
+  return { job, policy, businessVersion: job.snapshotDigest }
 })
 
 export const prepareFullUserExportApproval = Effect.fn('exports.prepareApproval')(
   function* (input: { businessId: string; actorId: string }) {
-    const snapshot = yield* fullUserExportSnapshot(input.businessId, input.actorId)
+    const { job, businessVersion } = yield* approvalSnapshot(input.businessId, input.actorId)
     return {
-      businessVersion: snapshot.businessVersion,
-      summary: `全量用户导出（${snapshot.rowCount} 行）`,
-      fields: { rowCount: snapshot.rowCount },
+      businessVersion,
+      summary: `全量用户导出（${job.rowCount} 行，${job.format}，${job.headers?.join('、')}）`,
+      fields: { rowCount: job.rowCount! },
     }
   },
 )
+
+export const finishUnapprovedExport = Effect.fn('exports.finishUnapproved')(function* (input: {
+  businessId: string
+  instanceId: string
+  applicantId: string
+  businessVersion: string
+  result: 'rejected' | 'withdrawn' | 'expired'
+}) {
+  // 撤回后仍可在快照有效期内重提。迟到的上一轮结果不能结束新一轮申请。
+  if (input.result === 'withdrawn') {
+    return
+  }
+  const job = yield* lockExportRepo(input.businessId)
+  if (
+    job.status !== 'pending' ||
+    job.stage !== 'approval' ||
+    job.approvalId !== input.instanceId ||
+    job.ownerId !== input.applicantId ||
+    job.snapshotDigest !== input.businessVersion
+  ) {
+    return
+  }
+  yield* stopExportRepo(
+    job,
+    input.result === 'expired' ? '导出审批已过期' : '导出审批未通过',
+    input.result === 'expired' ? 'APPROVAL_EXPIRED' : 'APPROVAL_REJECTED',
+  )
+})
 
 export const executeFullUserExportApproval = Effect.fn('exports.executeApproval')(
   function* (input: {
@@ -222,20 +266,60 @@ export const executeFullUserExportApproval = Effect.fn('exports.executeApproval'
     instanceId: string
     applicantId: string
   }) {
-    const snapshot = yield* fullUserExportSnapshot(input.businessId, input.applicantId)
-    if (snapshot.businessVersion !== input.businessVersion) {
-      return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导出数据已变更，请重新发起审批' })
+    const db = yield* DbService
+    const { job, policy, businessVersion } = yield* approvalSnapshot(
+      input.businessId,
+      input.applicantId,
+    )
+    if (input.businessVersion !== businessVersion || job.approvalId !== input.instanceId) {
+      return yield* snapshotConflict()
     }
-    yield* persistExportJob({
-      actor: snapshot.actor,
-      jobType: 'users',
-      format: 'csv',
-      filters: { [FULL_USER_EXPORT_VERSION_FIELD]: input.businessVersion },
-      a2a: false,
-      approvalInstanceId: input.instanceId,
+    yield* approveExportRepo(
+      job.id,
+      input.instanceId,
+      (yield* currentInstant).add({ milliseconds: policy.timeoutMs }),
+    )
+    yield* recordWorkflowIntents(db, yield* HatchetService, EXPORT_FILE_TASK_DESC, [
+      { subjectId: job.id, dedupeKey: job.id, input: { exportJobId: job.id, protocolVersion: 1 } },
+    ])
+    yield* (yield* AuditService).record('export_job', {
+      action: 'export:create',
+      resourceId: job.id,
+      afterSnapshot: { approvalInstanceId: input.instanceId, businessVersion },
     })
   },
 )
+
+export const cancelExportJob = Effect.fn('exports.cancel')(function* (id: string) {
+  const actor = yield* authorizeAction('export:create')
+  const db = yield* DbService
+  const hatchet = yield* HatchetService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const job = yield* lockExportRepo(id)
+      yield* assertExportOwnerAccess(actor, job.ownerId)
+      if (job.stage === 'cancelled') {
+        return toExportJob(job)
+      }
+      const cancelled = yield* stopExportRepo(job, '任务已取消', 'CANCELLED')
+      yield* (yield* AuditService).record('export_job', {
+        action: 'export:cancel',
+        resourceId: id,
+        afterSnapshot: toExportJob(cancelled),
+      })
+      if (job.status === 'running' && job.runId) {
+        yield* db.onAfterCommit(
+          hatchet
+            .cancelRun(job.runId)
+            .pipe(
+              Effect.flatMap((ok) => (ok ? Effect.void : Effect.logWarning('导出取消通知未确认'))),
+            ),
+        )
+      }
+      return toExportJob(cancelled)
+    }),
+  )
+})
 
 export const createExportJob = Effect.fn('exports.create')(function* (
   input: CreateExportJobInput,
@@ -257,21 +341,16 @@ export const createExportJob = Effect.fn('exports.create')(function* (
       : parsed.filter
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
-      if (
+      const needsApproval =
         parsed.kind === 'users' &&
         fullUserExportSelection(userListInput?.filters ?? parsed.filter) &&
         resolveDataScope(actor).kind === 'ALL' &&
         (yield* requiresApproval('export.users.full'))
-      ) {
-        return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: '请到审批中心提交全量用户导出审批，业务对象填写本人用户 ID',
-        })
-      }
       return yield* persistExportJob({
         actor,
         jobType: input.jobType,
         format: input.format,
-        filters,
+        filters: needsApproval ? { ...filters, [FULL_USER_EXPORT_VERSION_FIELD]: true } : filters,
         a2a,
       })
     })
@@ -369,19 +448,44 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
   return { items, nextCursor: page.nextCursor, total }
 })
 
-/**
- * Hatchet Worker 执行异步 CSV 导出一条龙：
- * 1. 条件原子抢占 `pending -> running`；
- * 2. 复核触发者当前账号状态、目标业务读权限与行级 DataScope（严禁导出超范围数据），并按 `filters` 白名单过滤；
- * 3. 通过 `StorageService.putObject` 写入私有桶 `exports/` 前缀 → 原子登记 `resources` 并置 `succeeded`（DB 失败时补偿删对象）；
- * 4. 通过 `SseHubService` 向任务发起人推送 `export.completed` 实时通知。
- */
-export const executeExportCsvJob = Effect.fn('exports.executeCsvJob')(
-  (exportJobId: string, hasRetryRemaining = false) =>
-    withJobClaim(claimExportJobAtomicRepo(exportJobId), (claimed, run) =>
-      runExportJobWithCleanup(claimed, run, hasRetryRemaining),
+export const executeExportJob = Effect.fn('exports.executeJob')(
+  (
+    input: z.infer<typeof EXPORT_FILE_TASK_DESC.inputSchema>,
+    runId: string,
+    hasRetryRemaining = false,
+  ) =>
+    withJobClaim(
+      EXPORT_FILE_TASK_DESC.inputSchema.safeParse(input).success
+        ? claimExportJobAtomicRepo(input.exportJobId, runId)
+        : Effect.fail(appError('VALIDATION_ERROR')),
+      (claimed, run) => runExportJobWithCleanup(claimed, run, hasRetryRemaining),
     ),
 )
+
+function exportFailureMessage(error: unknown) {
+  if (transferTimedOut(error)) {
+    return '文件处理阶段已超时'
+  }
+  if (isAppErrorLike(error)) {
+    if (error.code === 'UNPROCESSABLE_ENTITY') {
+      const reason = error.params?.['reason']
+      if (
+        reason === '表头超过冻结预算' ||
+        reason === '导出数据超过冻结预算，请缩小范围' ||
+        reason === '字典导出范围已变化，请重新确认'
+      ) {
+        return reason
+      }
+    }
+    if (error.code === 'STATE_TRANSITION_CONFLICT') {
+      return '任务状态、快照或安全预算已变化，请重新提交'
+    }
+    if (error.status === 401 || error.status === 403) {
+      return '用户状态、权限或数据范围已变化，无法继续导出'
+    }
+  }
+  return '导出任务执行失败，请稍后重试或联系管理员'
+}
 
 const runExportJobWithCleanup = Effect.fnUntraced(function* (
   claimed: Effect.Success<ReturnType<typeof claimExportJobAtomicRepo>>,
@@ -393,168 +497,139 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
   }
 
   const db = yield* DbService
-  const storage = yield* StorageService
   const sseHub = yield* SseHubService
   const authz = yield* AuthzService
   const maybeInbox = yield* Effect.serviceOption(InboxService)
   const maybeAudit = yield* Effect.serviceOption(AuditService)
 
-  const runResult = yield* run(
+  const wide = yield* CurrentWideEvent
+  wide?.addField('exportStage', claimed.stage)
+  wide?.addField('exportAttempt', claimed.attempts)
+  wide?.addField(
+    'exportAgeMs',
+    Math.max(0, (yield* Clock.currentTimeMillis) - claimed.createdAt.epochMilliseconds),
+  )
+  const deadline =
+    claimed.snapshotExpiresAt &&
+    claimed.deadlineAt &&
+    Temporal.Instant.compare(claimed.snapshotExpiresAt, claimed.deadlineAt) < 0
+      ? claimed.snapshotExpiresAt
+      : claimed.deadlineAt
+  const runResult = yield* runTransferStage(
+    run,
+    deadline,
     Effect.gen(function* () {
-      const approvalVersion = claimed.filters?.[FULL_USER_EXPORT_VERSION_FIELD]
-      const authorizeAndLoadDataset = Effect.gen(function* () {
-        const principal =
-          approvalVersion === undefined
-            ? yield* loadPrincipalFromDb(claimed.ownerId, true)
-            : yield* lockFullUserExportActor(claimed.ownerId)
-        if (!principal) {
-          return yield* appError('UNAUTHORIZED', undefined, {
-            why: '导出任务发起人不存在，终止导出',
-          })
-        }
-        if (principal.isDisabled) {
-          return yield* appError('ACCOUNT_DISABLED', undefined, {
-            why: '导出任务发起人已被停用，终止导出',
-          })
-        }
-
-        const cedarPrincipal = toAuthzPrincipalSlice(principal)
+      const policy = yield* verifyTransferPolicy(claimed.jobType, claimed.policy)
+      const authorize = Effect.fnUntraced(function* () {
+        const principal = yield* lockApprovalBusinessActor(claimed.ownerId, 'export:create')
         yield* authz.authorize({
-          principal: cedarPrincipal,
-          action: 'export:create',
+          principal: toAuthzPrincipalSlice(principal),
+          action: EXPORT_JOB_READ_PERMISSION[claimed.jobType],
           resource: GLOBAL_RESOURCE,
         })
-        const requiredReadPerm = EXPORT_JOB_READ_PERMISSION[claimed.jobType]
-        yield* authz.authorize({
-          principal: cedarPrincipal,
-          action: requiredReadPerm,
-          resource: GLOBAL_RESOURCE,
-        })
-
-        const scopePlan = resolveDataScope(principal)
-        const userList = readUsersListExport(claimed.filters, claimed.format)
+        const scope = resolveDataScope(principal)
+        if (!canDownloadExport(claimed, scope)) {
+          return yield* appError('DATA_SCOPE_DENIED', { resource: '导出快照' })
+        }
+        const selection = readUsersListExport(claimed.filters, claimed.format)
         if (
-          userList &&
-          (!userList.success ||
+          selection &&
+          (!selection.success ||
             claimed.jobType !== 'users' ||
-            (userList.data.filters.departmentId && !scopeStrategy))
+            (selection.data.filters.departmentId && !scopeStrategy))
         ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', {
-            reason: '用户导出任务的筛选或字段无效',
-          })
+          return yield* snapshotConflict()
         }
-        const parsedFilter = userList
-          ? { kind: 'users' as const, filter: userList.data.filters }
+        const parsed = selection
+          ? { kind: 'users' as const, filter: selection.data.filters }
           : parseExportFilters(claimed.jobType, claimed.filters)
-        const isFullUserExport =
-          parsedFilter.kind === 'users' &&
-          fullUserExportSelection(parsedFilter.filter) &&
-          scopePlan.kind === 'ALL'
-        if (approvalVersion !== undefined && (!isFullUserExport || principal.mustChangePassword)) {
-          return yield* appError('DATA_SCOPE_DENIED', { resource: '全量用户导出' })
+        const full =
+          parsed.kind === 'users' && fullUserExportSelection(parsed.filter) && scope.kind === 'ALL'
+        const needsApproval =
+          claimed.filters?.[FULL_USER_EXPORT_VERSION_FIELD] === true ||
+          (full && (yield* requiresApproval('export.users.full')))
+        if ((claimed.approvalId || needsApproval) && !full) {
+          return yield* snapshotConflict()
         }
-        if (
-          isFullUserExport &&
-          approvalVersion === undefined &&
-          (yield* requiresApproval('export.users.full'))
-        ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', { reason: '全量用户导出缺少审批' })
-        }
-        const dataset = yield* loadExportDatasetRepo(
-          parsedFilter,
-          scopePlan,
-          approvalVersion !== undefined,
-        )
-        if (
-          approvalVersion !== undefined &&
-          (dataset.kind !== 'users' || dataset.businessVersion !== approvalVersion)
-        ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', {
-            reason: '导出数据已变更，请重新发起审批',
-          })
-        }
-        const approved = claimed.filters?.[PROPOSAL_VERSION_FIELD]
-        if (
-          approved !== undefined &&
-          (dataset.kind !== 'dicts' || digest(dataset.rows) !== approved)
-        ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', {
-            reason: '字典导出范围已变化，请重新确认',
-          })
-        }
-        if (dataset.rows.length > EXPORT_DATASET_LIMIT) {
-          return yield* appError('UNPROCESSABLE_ENTITY', {
-            reason: `导出结果超过 ${EXPORT_DATASET_LIMIT} 行，请缩小筛选范围后重新发起`,
-          })
-        }
-        return { dataset, userList, scopePlan }
+        return { scope, parsed, columns: selection?.data.columns, needsApproval }
       })
-      const { dataset, userList, scopePlan } =
-        approvalVersion === undefined
-          ? yield* authorizeAndLoadDataset
-          : yield* db.withTransaction(authorizeAndLoadDataset)
-      const { headers, rows } = formatExportDataset(dataset, userList?.data.columns)
-      const { buffer, mimeType, extension } = yield* match(claimed.format)
-        .with('csv', () =>
-          Effect.succeed({
-            buffer: buildUtf8BomCsv(headers, rows),
-            mimeType: CSV_MIME_TYPE,
-            extension: 'csv' as const,
-          }),
-        )
-        .with('xlsx', () =>
-          Effect.tryPromise({
-            try: () =>
-              buildStyledXlsx({
-                sheetName: claimed.jobType,
-                headers,
-                rows,
-              }),
-            catch: (cause) =>
-              appError('INTERNAL_SERVER_ERROR', undefined, {
-                cause,
-                why: '生成 XLSX 导出文件失败',
-              }),
-          }).pipe(
-            Effect.map((xlsxBuffer) => ({
-              buffer: xlsxBuffer,
-              mimeType: XLSX_MIME_TYPE,
-              extension: 'xlsx' as const,
-            })),
-          ),
-        )
-        .exhaustive()
-      const checksumSha256 = createHash('sha256').update(buffer).digest('hex')
+      const snapshot = yield* db.withTransaction(
+        Effect.gen(function* () {
+          const { scope, parsed, columns, needsApproval } = yield* authorize()
+          if (claimed.stage === 'publish') {
+            if (needsApproval && !claimed.approvalId) {
+              return yield* snapshotConflict()
+            }
+            return claimed
+          }
+          const approved = claimed.filters?.[PROPOSAL_VERSION_FIELD]
+          if (
+            approved !== undefined &&
+            (parsed.kind !== 'dicts' || digest(yield* proposalRowsRepo(parsed.filter)) !== approved)
+          ) {
+            return yield* appError('UNPROCESSABLE_ENTITY', {
+              reason: '字典导出范围已变化，请重新确认',
+            })
+          }
+          return yield* prepareSnapshot(claimed, policy, parsed, scope, columns, needsApproval)
+        }),
+        { isolationLevel: 'repeatable read' },
+      )
+      const rowCount = snapshot.rowCount!
+      wide?.addField('exportRows', rowCount)
+      if (snapshot.stage === 'approval') {
+        return { outcome: 'approval' as const, rowCount, resourceId: null }
+      }
+      const extension = claimed.format
+      const mimeType = extension === 'csv' ? CSV_MIME_TYPE : XLSX_MIME_TYPE
       const filename = `${claimed.jobType}-export-${claimed.id.slice(0, 8)}.${extension}`
 
-      const objectKey = yield* createStorageObjectKey('exports/scoped')
+      const objectKey = claimed.objectKey
       const resourceId = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const uploadExit = yield* Effect.exit(
-            restore(storage.putObject({ objectKey, mimeType, body: buffer })),
+            restore(publishSnapshot(snapshot, policy, objectKey)),
           )
           if (Exit.isFailure(uploadExit)) {
             yield* compensateUnregisteredObject(objectKey)
             return yield* Effect.failCause(uploadExit.cause)
           }
+          const { checksumSha256, sizeBytes } = uploadExit.value
+          wide?.addField('exportBytes', sizeBytes)
           // 保证事务结果确定后再开放中断，避免在提交后误删已经登记的对象。
           const completeExit = yield* Effect.exit(
             db.withTransaction(
               Effect.gen(function* () {
+                const current = yield* lockExportRepo(claimed.id)
+                if (
+                  current.attemptId !== claimed.attemptId ||
+                  current.status !== 'running' ||
+                  current.snapshotDigest !== snapshot.snapshotDigest
+                ) {
+                  return yield* snapshotConflict()
+                }
+                const { scope, needsApproval } = yield* authorize()
+                if (
+                  !canDownloadExport(snapshot, scope) ||
+                  (needsApproval && !snapshot.approvalId)
+                ) {
+                  return yield* snapshotConflict()
+                }
+                yield* verifyTransferPolicy(current.jobType, current.policy)
                 const resourceId = yield* completeExportJobWithResourceRepo({
                   jobId: claimed.id,
                   ownerId: claimed.ownerId,
                   departmentId: claimed.departmentId,
                   objectKey,
-                  claimedAt: claimed.updatedAt,
-                  filters: recordExportScope(claimed.filters, scopePlan),
+                  attemptId: claimed.attemptId,
+                  filters: snapshot.filters!,
                   filename,
                   mimeType,
-                  sizeBytes: buffer.byteLength,
+                  sizeBytes,
                   checksumSha256,
                   etag: uploadExit.value.etag,
                   versionId: uploadExit.value.versionId ?? null,
-                  rowCount: rows.length,
+                  rowCount,
                 })
                 if (Option.isSome(maybeAudit)) {
                   // Worker 无 HTTP 请求上下文时 AuditService 仍可落库，快照显式记录导出者与文件指纹
@@ -568,7 +643,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
                       format: claimed.format,
                       resourceId,
                       checksumSha256,
-                      rowCount: rows.length,
+                      rowCount,
                     },
                   })
                 }
@@ -577,7 +652,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
                     recipientId: claimed.ownerId,
                     category: 'export',
                     title: '异步导出已完成',
-                    content: `导出文件 ${filename} 已生成（共 ${rows.length} 条记录），可前往导出中心下载。`,
+                    content: `导出文件 ${filename} 已生成（共 ${rowCount} 条记录），可前往导出中心下载。`,
                     actionUrl: '/system/exports',
                     meta: {
                       jobId: claimed.id,
@@ -585,7 +660,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
                       status: 'succeeded',
                       resourceId,
                       filename,
-                      rowCount: rows.length,
+                      rowCount,
                     },
                   })
                 }
@@ -594,7 +669,27 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
             ),
           )
           if (Exit.isFailure(completeExit)) {
-            yield* compensateUnregisteredObject(objectKey)
+            // COMMIT 可能已生效但确认丢失。重新加锁，无法排除已发布时留给巡检。
+            const unregistered = yield* db
+              .withTransaction(
+                Effect.gen(function* () {
+                  const current = yield* lockExportRepo(claimed.id)
+                  return (
+                    current.attemptId !== claimed.attemptId ||
+                    (current.status !== 'succeeded' && !current.resourceId)
+                  )
+                }),
+              )
+              .pipe(
+                Effect.catchCause(() =>
+                  Effect.logWarning('导出登记结果暂时无法核实，保留暂存文件', {
+                    jobId: claimed.id,
+                  }).pipe(Effect.as(false)),
+                ),
+              )
+            if (unregistered) {
+              yield* compensateUnregisteredObject(objectKey)
+            }
             return yield* Effect.failCause(completeExit.cause)
           }
           return completeExit.value
@@ -609,13 +704,13 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
           jobType: claimed.jobType,
           resourceId,
           filename,
-          rowCount: rows.length,
+          rowCount,
         },
       })
 
       return {
         outcome: 'succeeded' as const,
-        rowCount: rows.length,
+        rowCount,
         resourceId,
       }
     }),
@@ -625,22 +720,45 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     return runResult.value
   }
 
-  // 脱敏失败摘要：仅预期 AppError 落库业务提示语，内部堆栈/连接信息绝不透传给前端
+  // 存储、数据库和引擎错误可能携带路径、行内容或凭据。只持久化安全文案，
+  // 同一条分类结果同时约束业务状态和调度器，避免终态任务被再次投递。
   const failure = Cause.squash(runResult.cause)
+  const interrupted = Cause.hasInterrupts(runResult.cause)
+  const code = isAppErrorLike(failure) ? failure.code : 'INTERNAL_SERVER_ERROR'
+  const errorCode = transferTimedOut(failure)
+    ? 'DEADLINE_EXCEEDED'
+    : interrupted
+      ? 'INTERRUPTED'
+      : code
+  wide?.addField('exportErrorCode', errorCode)
+  const safeErrorMessage = exportFailureMessage(failure)
+  const sanitized = (retry: boolean) =>
+    new AppError({
+      code,
+      status: ERROR_CATALOG[code].status,
+      message: safeErrorMessage,
+      ...(retry ? {} : { retryable: false as const }),
+    })
   if (
     hasRetryRemaining &&
+    claimed.attempts < 6 &&
+    claimed.deadlineAt &&
+    claimed.deadlineAt.epochMilliseconds > (yield* Clock.currentTimeMillis) &&
+    isAppErrorLike(failure) &&
     isRetryableTaskFailure(failure) &&
-    !Cause.hasInterruptsOnly(runResult.cause)
+    !interrupted
   ) {
-    yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, { status: 'pending' })
-    return yield* Effect.failCause(runResult.cause)
+    const pending = yield* finishFailedExportAttemptRepo(claimed.id, claimed.attemptId, {
+      status: 'pending',
+      errorCode,
+    })
+    return yield* sanitized(pending)
   }
-  const safeErrorMessage = isAppErrorLike(failure)
-    ? failure.message
-    : '导出任务执行失败，请稍后重试或联系管理员'
+  const terminal = interrupted ? Effect.failCause(runResult.cause) : Effect.fail(sanitized(false))
   // 领取和失败回写共用中断掩码，只有实际结束本次尝试的 Worker 才发送失败通知。
-  const transitioned = yield* finishFailedExportAttemptRepo(claimed.id, claimed.updatedAt, {
+  const transitioned = yield* finishFailedExportAttemptRepo(claimed.id, claimed.attemptId, {
     status: 'failed',
+    errorCode,
     errorMessage: safeErrorMessage,
   }).pipe(
     Effect.catch((error) =>
@@ -650,7 +768,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     ),
   )
   if (!transitioned) {
-    return yield* Effect.failCause(runResult.cause)
+    return yield* terminal
   }
   if (Option.isSome(maybeInbox)) {
     yield* (
@@ -681,57 +799,100 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
       .pipe(Effect.ignore)
   )
 
-  return yield* Effect.failCause(runResult.cause)
+  return yield* terminal
 })
 
-/**
- * 异步导出任务定时巡检兜底（对齐 `webhook.reconcile` 范式）：
- * - 重新派发超过阈值仍处于 `pending` 的任务（已投递但长期未被执行）；
- * - 将长时间卡死在 `running` 的任务原子置为 `failed`，避免永久卡死。
- */
 export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(function* (options?: {
-  readonly pendingStaleMs?: number
-  readonly runningStuckMs?: number
-  readonly limit?: number
+  pendingStaleMs?: number
+  limit?: number
 }) {
-  const hatchet = yield* HatchetService
-  const nowMs = yield* Clock.currentTimeMillis
-  const limit = options?.limit ?? DEFAULT_RECONCILE_BATCH_LIMIT
-  const pendingStaleBefore = Temporal.Instant.fromEpochMilliseconds(
-    nowMs - (options?.pendingStaleMs ?? DEFAULT_PENDING_STALE_MS),
-  )
-  const runningStuckBefore = Temporal.Instant.fromEpochMilliseconds(
-    nowMs - (options?.runningStuckMs ?? DEFAULT_RUNNING_STUCK_MS),
-  )
-
-  const stalePending = yield* findStalePendingExportJobsRepo(pendingStaleBefore, limit, [
-    EXPORT_GENERATE_CSV_TASK,
-    A2A_EXPORT_GENERATE_CSV_TASK,
-  ])
   const db = yield* DbService
-  let redispatchedCount = 0
-  for (const source of ['admin', 'a2a'] as const) {
-    const redispatched = yield* recordWorkflowIntents(
-      db,
-      hatchet,
-      source === 'a2a' ? A2A_EXPORT_GENERATE_CSV_TASK_DESC : EXPORT_GENERATE_CSV_TASK_DESC,
-      stalePending
-        .filter((job) => job.source === source)
-        .map((job) => ({ subjectId: job.id, dedupeKey: job.id, input: { exportJobId: job.id } })),
-    )
-    redispatchedCount += redispatched.length
-  }
-
-  const failedStuck = yield* failStuckRunningExportJobsRepo(
-    runningStuckBefore,
-    '导出任务执行超时，系统已自动标记为失败，请重新发起',
-    limit,
+  const hatchet = yield* HatchetService
+  const now = yield* currentInstant
+  const before = now.subtract({ milliseconds: options?.pendingStaleMs ?? DEFAULT_PENDING_STALE_MS })
+  const jobs = yield* recoveryCandidatesRepo(
+    before,
+    now,
+    options?.limit ?? DEFAULT_RECONCILE_BATCH_LIMIT,
+    [EXPORT_FILE_TASK, A2A_EXPORT_FILE_TASK],
   )
-
-  return {
-    redispatchedCount,
-    failedStuckCount: failedStuck,
+  let failedStuckCount = 0,
+    redispatchedCount = 0
+  for (const candidate of jobs) {
+    if (candidate.status === 'running') {
+      const state = candidate.runId ? yield* hatchet.runState(candidate.runId) : 'unknown'
+      if (state === 'unknown') {
+        yield* Effect.logWarning('无法核对导出调度状态，暂停接管', { jobId: candidate.id })
+      }
+      if (state !== 'finished') {
+        if (
+          state === 'active' &&
+          candidate.deadlineAt &&
+          candidate.runId &&
+          Temporal.Instant.compare(candidate.deadlineAt, now) <= 0
+        ) {
+          yield* hatchet.cancelRun(candidate.runId)
+        }
+        yield* noteExportInspectionRepo(candidate, now)
+        continue
+      }
+    }
+    yield* db.withTransaction(
+      Effect.gen(function* () {
+        const job = yield* lockExportRepo(candidate.id)
+        if (
+          Temporal.Instant.compare(job.updatedAt, candidate.updatedAt) !== 0 ||
+          job.attemptId !== candidate.attemptId ||
+          job.status !== candidate.status ||
+          job.stage !== candidate.stage
+        ) {
+          return
+        }
+        if (
+          !job.deadlineAt ||
+          Temporal.Instant.compare(now, job.deadlineAt) >= 0 ||
+          job.attempts >= 6 ||
+          (yield* Effect.result(verifyTransferPolicy(job.jobType, job.policy)))._tag === 'Failure'
+        ) {
+          yield* stopExportRepo(
+            job,
+            '执行已超时或需要重新验证',
+            !job.deadlineAt || Temporal.Instant.compare(now, job.deadlineAt) >= 0
+              ? 'DEADLINE_EXCEEDED'
+              : job.attempts >= 6
+                ? 'ATTEMPTS_EXHAUSTED'
+                : 'POLICY_CHANGED',
+          )
+          failedStuckCount++
+          return
+        }
+        if (job.status === 'running' && job.attemptId) {
+          yield* finishFailedExportAttemptRepo(job.id, job.attemptId, {
+            status: 'pending',
+            errorCode: 'RUN_ENDED',
+          })
+        }
+        const enqueued = yield* recordWorkflowIntents(
+          db,
+          hatchet,
+          job.source === 'a2a' ? A2A_EXPORT_FILE_TASK_DESC : EXPORT_FILE_TASK_DESC,
+          [
+            {
+              subjectId: job.id,
+              dedupeKey: job.id,
+              input: { exportJobId: job.id, protocolVersion: 1 },
+            },
+          ],
+        )
+        if (enqueued.length && job.status === 'pending') {
+          yield* touchPendingExportRepo(job, now)
+        }
+        redispatchedCount += enqueued.length
+      }),
+    )
   }
+  yield* cleanupExportSnapshotsRepo(now)
+  return { failedStuckCount, redispatchedCount }
 })
 
 type DownloadJob = Pick<
@@ -805,6 +966,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
   return yield* Effect.forEach(
     files,
     Effect.fnUntraced(function* ({ job, resource }) {
+      yield* verifyStoredArtifact(resource)
       const signed = yield* storage.presignDownload({
         objectKey: resource.objectKey,
         filename: resource.originalName,

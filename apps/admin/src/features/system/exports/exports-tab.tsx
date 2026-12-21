@@ -10,6 +10,7 @@ import {
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { CodeBlockCopyButton } from '@/components/ui/code-block'
 import { Combobox } from '@/components/ui/combobox'
 import {
   Dialog,
@@ -28,6 +29,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
+import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Eye, FileSpreadsheet, RefreshCw } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -44,7 +46,10 @@ import {
   type ExportJobType,
 } from '@verluma/contract'
 
+import { CancelTask } from './cancel-task'
 import {
+  taskPollInterval,
+  exportStatus,
   EXPORT_FORMAT_BADGES,
   EXPORT_FORMAT_LABELS,
   EXPORT_STATUS_LABELS,
@@ -58,6 +63,7 @@ import { USER_EXPORT_COLUMN_LABELS, UsersExportFilters } from './user-transfer-d
  */
 export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
   const queryClient = useQueryClient()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const listPagination = useListPagination()
   const [filterJobType, setFilterJobType] = useState<ExportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ExportJobStatus | undefined>(undefined)
@@ -76,11 +82,14 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
       },
     }),
     placeholderData: keepPreviousData,
+    refetchInterval: ({ state: { data } }) => taskPollInterval(data?.items),
   })
 
   const detailQuery = useQuery({
     ...orpc.exports.getById.queryOptions({ input: { id: detailId ?? '' } }),
     enabled: detailId !== null,
+    staleTime: 0,
+    refetchInterval: ({ state: { data } }) => taskPollInterval(data && [data]),
   })
 
   const createMutation = useMutation({
@@ -120,7 +129,7 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
       meta: { className: 'w-24 text-center' },
       cell: ({ row }) => (
         <StatusBadge tone={EXPORT_STATUS_TONES[row.original.status]}>
-          {EXPORT_STATUS_LABELS[row.original.status]()}
+          {exportStatus(row.original)}
         </StatusBadge>
       ),
     },
@@ -251,7 +260,17 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
         <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{m.transfer_export_details()}</DialogTitle>
-            <DialogDescription>{detailId}</DialogDescription>
+            <div className="flex items-center gap-1 pe-6">
+              <DialogDescription className="min-w-0 font-mono text-xs wrap-anywhere tabular-nums">
+                {detailId}
+              </DialogDescription>
+              {detailId && (
+                <CodeBlockCopyButton
+                  value={detailId}
+                  aria-label={m.list_copy_field({ field: m.transfer_export_id() })}
+                />
+              )}
+            </div>
           </DialogHeader>
           {detailQuery.data ? (
             <ExportDetails job={detailQuery.data} />
@@ -262,6 +281,16 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
           ) : (
             <p role="status">{m.route_loading()}</p>
           )}
+          {detailId &&
+            detailQuery.data &&
+            detailQuery.data.ownerId === userId &&
+            (detailQuery.data.status === 'pending' || detailQuery.data.status === 'running') && (
+              <Can permission="export:create">
+                <DialogFooter>
+                  <CancelTask id={detailId} kind="exports" close={() => setDetailId(null)} />
+                </DialogFooter>
+              </Can>
+            )}
           {detailQuery.data?.status === 'succeeded' && detailQuery.data.resourceId && (
             <DialogFooter>
               <Button
@@ -342,13 +371,17 @@ function ExportDetails({ job }: { job: ExportJob }) {
     format: job.format,
   })
   const fileState =
-    job.status === 'succeeded'
-      ? job.resourceId
-        ? m.transfer_file_ready()
-        : m.transfer_file_unavailable()
-      : job.status === 'failed'
-        ? m.transfer_file_failed()
-        : m.transfer_file_pending()
+    job.stage === 'cancelled'
+      ? m.transfer_cancelled()
+      : job.stage === 'approval'
+        ? m.transfer_approval()
+        : job.status === 'succeeded'
+          ? job.resourceId
+            ? m.transfer_file_ready()
+            : m.transfer_file_unavailable()
+          : job.status === 'failed'
+            ? m.transfer_file_failed()
+            : m.transfer_file_pending()
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -358,15 +391,23 @@ function ExportDetails({ job }: { job: ExportJob }) {
         <dd>{EXPORT_FORMAT_BADGES[job.format]()}</dd>
         <dt className="text-muted-foreground">{m.exports_col_status()}</dt>
         <dd>
-          <StatusBadge tone={EXPORT_STATUS_TONES[job.status]}>
-            {EXPORT_STATUS_LABELS[job.status]()}
-          </StatusBadge>
+          <StatusBadge tone={EXPORT_STATUS_TONES[job.status]}>{exportStatus(job)}</StatusBadge>
         </dd>
         <dt className="text-muted-foreground">{m.transfer_export_actual_count()}</dt>
         <dd className="tabular-nums">{job.rowCount ?? '—'}</dd>
         <dt className="text-muted-foreground">{m.transfer_file_status()}</dt>
         <dd>{fileState}</dd>
       </dl>
+      {job.stage === 'approval' && (
+        <div className="bg-muted space-y-1 rounded-md p-3 text-sm">
+          <p>{m.transfer_approval_hint()}</p>
+          {job.deadlineAt && (
+            <p className="tabular-nums">
+              {m.transfer_approval_by({ time: formatDateTime(job.deadlineAt) })}
+            </p>
+          )}
+        </div>
+      )}
       {job.errorMessage && <p className="text-destructive text-sm">{job.errorMessage}</p>}
       <div className="space-y-2 border-t pt-3">
         <h3 className="text-sm font-medium">{m.transfer_export_conditions()}</h3>

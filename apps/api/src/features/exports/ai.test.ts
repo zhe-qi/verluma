@@ -11,6 +11,7 @@ import { describe, expect, vi, afterEach, beforeEach } from 'vitest'
 import { listProposals, propose, reviewProposal } from '#features/proposals/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
 import { createOutboxDispatchTask } from '#infra/outbox'
@@ -43,8 +44,8 @@ import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { createAiCapabilities } from './ai.ts'
 import {
   proposalExports,
-  executeExportCsvJob,
-  EXPORT_GENERATE_CSV_TASK_DESC,
+  executeExportJob,
+  EXPORT_FILE_TASK_DESC,
   presignExportDownload,
 } from './service.ts'
 
@@ -72,6 +73,7 @@ const layer = Layer.mergeAll(
   Layer.succeed(ProposalExports, proposalExports),
   createHatchetStub(false).layer,
   storageLayerStub(),
+  CsvService.layer,
   redisLayerStub(),
   SseHubService.layer(),
 )
@@ -356,6 +358,25 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
         ).toHaveLength(approved ? 1 : 0)
       }).pipe(Effect.provide(layer)),
   )
+  it.live('确认导出提案时缺少预算，拒绝受理并保留可重试的原提案', () =>
+    Effect.gen(function* () {
+      const { db, create, read, decide, code, owner } = yield* fixture()
+      const card = yield* read(
+        (yield* create({ kind: 'export', keyword: code, status: 'active' })).id,
+      )
+      const confirm = { action: 'confirm' } as const
+      vi.stubEnv('NODE_ENV', 'development')
+      vi.stubEnv('VERLUMA_TRANSFER_BUDGET', '')
+      const error = yield* Effect.flip(decide(card, confirm))
+      expect(error).toMatchObject({ _tag: 'CapacityUnavailable', code: 'SERVICE_UNAVAILABLE' })
+      expect(yield* db.use((d) => d.$count(exportJobs, eq(exportJobs.ownerId, owner)))).toBe(0)
+      expect(yield* db.use((d) => d.$count(auditLogs, eq(auditLogs.actorId, owner)))).toBe(0)
+      expect(yield* read(card.id)).toEqual(card)
+      vi.stubEnv('NODE_ENV', 'test')
+      const accepted = yield* decide(card, confirm)
+      expect(accepted.jobStatus).toBe('pending')
+    }).pipe(Effect.provide(layer)),
+  )
   it.live('导出受理后数据发生变化时，不生成未经确认的文件', () =>
     Effect.gen(function* () {
       const { db, create, read, decide, parent, code } = yield* fixture()
@@ -369,7 +390,11 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
       yield* db.use((d) =>
         d.update(dictTypes).set({ name: '内容已变化' }).where(eq(dictTypes.id, parent.id)),
       )
-      expect((yield* Effect.flip(executeExportCsvJob(result.id))).code).toBe('UNPROCESSABLE_ENTITY')
+      expect(
+        (yield* Effect.flip(
+          executeExportJob({ exportJobId: result.id, protocolVersion: 1 }, 'test-run'),
+        )).code,
+      ).toBe('UNPROCESSABLE_ENTITY')
       expect((yield* read(card.id)).jobStatus).toBe('failed')
       const logs = yield* db.use((d) =>
         d.select().from(auditLogs).where(eq(auditLogs.resourceId, result.id)),
@@ -403,7 +428,7 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
       )
       expect(intent).toMatchObject({ attempts: 0, deliveredAt: null })
 
-      const tick = createOutboxDispatchTask([EXPORT_GENERATE_CSV_TASK_DESC])
+      const tick = createOutboxDispatchTask([EXPORT_FILE_TASK_DESC])
       const dispatch = tick.execute(
         {},
         {
@@ -435,9 +460,15 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
       const sent = engine.controller.enqueued.filter((q) => q.input['exportJobId'] === id)
       expect(sent).toHaveLength(2)
       expect(sent[0]!.input).toEqual(sent[1]!.input)
-      const runs = yield* Effect.all([executeExportCsvJob(id), executeExportCsvJob(id)], {
-        concurrency: 2,
-      })
+      const runs = yield* Effect.all(
+        [
+          executeExportJob({ exportJobId: id, protocolVersion: 1 }, 'test-run'),
+          executeExportJob({ exportJobId: id, protocolVersion: 1 }, 'test-run'),
+        ],
+        {
+          concurrency: 2,
+        },
+      )
       expect(runs.map((r) => r.outcome).sort()).toEqual(['skipped', 'succeeded'])
       expect((yield* read(card.id)).jobStatus).toBe('succeeded')
       const logs = yield* db.use((d) =>

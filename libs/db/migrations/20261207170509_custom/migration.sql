@@ -179,3 +179,243 @@ COMMENT ON TABLE "public"."approval_business_executions" IS '审批业务执行�
 COMMENT ON COLUMN "public"."approval_business_executions"."instance_id" IS '已执行业务写入的审批实例 ID';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."approval_business_executions"."created_at" IS '业务执行时间';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."export_attempts" IS '导出领取和暂存对象记录';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."export_jobs" IS '异步数据导出任务表';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."export_records" IS '仅保留授权投影的导出快照';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."import_attempts" IS '导入阶段执行历史与待回收对象';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."import_jobs" IS '异步数据导入任务表';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."import_records" IS '导入记录的预检与逐行提交结果';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."created_by" IS '创建人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."ended_at" IS '尝试结束时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."job_id" IS '导出任务编号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."object_key" IS '本次尝试专属的暂存对象键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."outcome" IS '执行结果或失败原因码';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."run_id" IS '调度执行编号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_attempts"."updated_by" IS '最后更新人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."approval_id" IS '当前绑定的审批实例编号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."attempt_id" IS '当前领取标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."attempts" IS '已领取的执行次数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."completed_at" IS '完成时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."created_by" IS '创建人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."deadline_at" IS '当前阶段截止时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."department_id" IS '创建任务时的归属部门 ID 快照';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."error_message" IS '失败原因说明';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."filters" IS '导出筛选条件快照';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."format" IS '导出文件格式（csv / xlsx）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."headers" IS '冻结的授权列标题';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."job_type" IS '导出业务类型';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."owner_id" IS '任务发起人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."policy" IS '冻结的格式与安全预算';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."protocol_version" IS '任务协议版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."resource_id" IS '生成的私有 S3 文件资源 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."row_count" IS '导出总行数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."run_id" IS 'Hatchet 执行编号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."snapshot_digest" IS '按列顺序和行序计算的文件内容摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."snapshot_expires_at" IS '快照最晚使用时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."source" IS '导出任务调用来源（admin / a2a）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."stage" IS '准备快照、待审批、发布或终态';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."status" IS '任务执行状态';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."updated_by" IS '最后更新人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_records"."cells" IS '按授权列顺序保存的脱敏值';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_records"."job_id" IS '导出任务编号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_records"."ordinal" IS '快照行序号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."created_by" IS '创建人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."ended_at" IS '执行结束时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."error_code" IS '脱敏错误码';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."job_id" IS '导入任务标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."object_key" IS '本次执行独占的私有对象键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."queued_at" IS '本阶段首次入队时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."run_id" IS '调度执行标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."stage" IS '执行阶段';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_attempts"."updated_by" IS '最后更新人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."attempt_id" IS '当前领取记录标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."attempts" IS '当前阶段已领取的执行次数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."checkpoint" IS '连续完成的记录序号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."completed_at" IS '完成时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."confirmation_digest" IS '绑定源版本、规则、快照与预检通过集合的摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."confirmed_at" IS '发起人确认通过集合的时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."created_by" IS '创建人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."deadline_at" IS '当前阶段截止时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."department_id" IS '创建任务时的归属部门 ID 快照';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."error_code" IS '脱敏的阶段错误码';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."error_message" IS '失败原因说明';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."error_resource_id" IS '错误报告文件资源 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."failed_rows" IS '导入失败行数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."job_type" IS '导入业务类型';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."original_filename" IS '原始上传文件名';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."owner_id" IS '任务发起人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."policy" IS '提交时冻结的安全和业务预算';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."protocol_version" IS '导入任务协议版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."queued_at" IS '本阶段首次提交到发件箱时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."report_status" IS '独立失败报告生成状态';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."run_id" IS '当前调度执行标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."snapshot" IS '私有快照的对象标识、长度、版本与完整文件摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."source_etag" IS '创建任务预检时绑定的源文件 ETag（Worker 读取时强校验防替换）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."source_object_key" IS '上传凭证绑定的源对象键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."source_resource_id" IS '关联的导入源文件资源 ID（源文件清理删除后置空）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."source_size" IS '上传凭证绑定的字节数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."source_version_id" IS '创建任务预检时绑定的 S3 对象 VersionId（可选不可变版本标识）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."stage" IS '当前导入阶段，待确认时只允许确认本次完整预检';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."status" IS '任务执行状态';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."success_rows" IS '成功导入行数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."total_rows" IS '导入总行数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."updated_by" IS '最后更新人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."validated_rows" IS '提交时预校验通过的行数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."validation" IS '停用列，保留历史记录';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."validation_id" IS '已完整发布的预检版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."accepted" IS '是否属于本次预检通过集合';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."code" IS '问题码';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."committed" IS '是否已提交本条处理结果';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."created_by" IS '创建人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."email_key" IS '邮箱去重摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."field" IS '问题所在字段';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."job_id" IS '导入任务标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."line" IS '文件中的物理起始行号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."ordinal" IS '从一开始的数据记录序号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."reason" IS '脱敏问题说明';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."sheet" IS '工作表标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."updated_by" IS '最后更新人用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."username_key" IS '用户名去重摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."import_records"."validation_id" IS '绑定源版本的预检执行标识';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."storage_multipart_uploads" IS '独立分段上传回收凭据，首段上传前登记，禁止作为文件签发';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."storage_multipart_uploads"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."storage_multipart_uploads"."object_key" IS '受控暂存对象键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."storage_multipart_uploads"."upload_id" IS '对象存储返回的分段上传标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."storage_multipart_uploads"."next_retry_at" IS '允许尝试中止上传的时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."storage_multipart_uploads"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."export_jobs"."error_code" IS '脱敏的导出阶段错误码';

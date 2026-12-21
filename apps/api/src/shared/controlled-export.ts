@@ -3,13 +3,13 @@ import { Context, type Effect } from 'effect'
 import type { AuditService } from '#infra/audit.layer'
 import type { DbService } from '#infra/db.layer'
 import type { HatchetService } from '#infra/hatchet.layer'
-import type { AppError } from '#shared/errors'
+import type { AppError, CapacityUnavailable } from '#shared/errors'
 import type { CurrentActor } from '#shared/request-context'
 import type { RecordStatus, ExportJobStatus } from '@verluma/contract'
 
-type ExportEffect<A> = Effect.Effect<
+type ExportEffect<A, E = never> = Effect.Effect<
   A,
-  AppError,
+  AppError | E,
   DbService | AuditService | HatchetService | CurrentActor
 >
 export class ProposalExports extends Context.Service<
@@ -19,7 +19,7 @@ export class ProposalExports extends Context.Service<
       status: RecordStatus
       keyword: string
       digest: string
-    }) => ExportEffect<string>
+    }) => ExportEffect<string, CapacityUnavailable>
     status: (id: string) => ExportEffect<ExportJobStatus | null>
   }
 >()('@verluma/api/ProposalExports') {}

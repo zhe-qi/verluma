@@ -233,6 +233,42 @@ it('表格适配器和助手状态变化时，本地与 PR 都覆盖直接调用
   }
 })
 
+it('Go、Rust 和协议变更在本地和 PR 均复跑适配器与业务闭环', () => {
+  const tests = [
+    'apps/api/src/infra/spreadsheet.test.ts',
+    'apps/api/src/features/imports/service.test.ts',
+    'apps/api/src/features/exports/service.test.ts',
+    'apps/api/src/features/system-closed-loop.test.ts',
+  ]
+  const go = [
+    'libs/excelize/go/go.mod',
+    'libs/excelize/go/go.sum',
+    'libs/excelize/go/internal/read.go',
+    'libs/excelize/scripts/build.mjs',
+  ]
+  const csv = [
+    'libs/csv/rust/Cargo.lock',
+    'libs/csv/rust/src/lib.rs',
+    'libs/csv/scripts/build.mjs',
+    ...['worker', 'wasm', 'frame', 'types', 'protocol'].map(
+      (name) => 'libs/csv/src/' + name + '.ts',
+    ),
+  ]
+  for (const path of go) {
+    expect(plan(path).steps[0]).toEqual(['--filter', '@verluma/excelize', 'test'])
+  }
+  for (const path of csv) {
+    expect(plan(path).steps.slice(0, 2)).toEqual([
+      ['exec', 'cargo', 'test', '--locked', '--manifest-path', 'libs/csv/rust/Cargo.toml'],
+      ['--filter', '@verluma/csv', 'build'],
+    ])
+  }
+  for (const path of [...go, ...csv, 'libs/excelize/src/protocol.ts']) {
+    expect(plan(path).steps.flat()).toEqual(expect.arrayContaining(tests))
+    expect(selectScopeTests(tests, planTemplateMatrix([path]).testScopes)).toEqual(tests)
+  }
+})
+
 it('可选模块表定义变更时，本地与 PR 都对照真实迁移和注释', () => {
   const db = 'libs/db/src/db.test.ts'
   const transfer = 'libs/db/src/transfer-jobs.test.ts'

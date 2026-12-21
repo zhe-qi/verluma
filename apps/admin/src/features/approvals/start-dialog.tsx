@@ -10,11 +10,11 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ExportApprovalPicker } from '@/config/exports.gen'
 import { InboxList } from '@/features/system/notifications/inbox-list'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { toast } from 'sonner'
@@ -33,11 +33,10 @@ export function StartApprovalDialog({
 }) {
   const queryClient = useQueryClient()
   const id = useId()
-  const userId = useAuthStore((state) => state.auth.user?.id)
   const [keyword, setKeyword] = useState('')
   const [definition, setDefinition] = useState<DefinitionSummary | null>(null)
   const [businessId, setBusinessId] = useState('')
-  const isSelfExport = definition?.businessType === 'export.users.full'
+  const isExport = definition?.businessType === 'export.users.full'
   const list = useInfiniteQuery({
     ...orpc.approvals.listPublished.infiniteOptions({
       input: (cursor: string | null) => ({
@@ -62,7 +61,7 @@ export function StartApprovalDialog({
   })
   const input = StartApprovalSchema.safeParse({
     definitionId: definition?.id,
-    businessId: isSelfExport ? userId : businessId,
+    businessId,
   })
 
   return (
@@ -93,22 +92,29 @@ export function StartApprovalDialog({
             <p className="text-muted-foreground text-sm">
               {approvalBusinessLabel(definition.businessType)}
             </p>
-            <div className="space-y-2">
-              <Label htmlFor={id}>{m.approvals_business_id()}</Label>
-              <Input
-                id={id}
-                value={isSelfExport ? (userId ?? '') : businessId}
-                onChange={(event) => setBusinessId(event.target.value)}
-                readOnly={isSelfExport}
-                placeholder={
-                  definition.businessType === 'notice.publish'
-                    ? m.approvals_notice_draft_id()
-                    : undefined
-                }
-                maxLength={200}
-                required
+            {isExport ? (
+              <ExportApprovalPicker
+                value={businessId}
+                onChange={setBusinessId}
+                disabled={start.isPending}
               />
-            </div>
+            ) : (
+              <div className="space-y-2">
+                <Label htmlFor={id}>{m.approvals_business_id()}</Label>
+                <Input
+                  id={id}
+                  value={businessId}
+                  onChange={(event) => setBusinessId(event.target.value)}
+                  placeholder={
+                    definition.businessType === 'notice.publish'
+                      ? m.approvals_notice_draft_id()
+                      : undefined
+                  }
+                  maxLength={200}
+                  required
+                />
+              </div>
+            )}
             <DialogFooter>
               <Button
                 type="button"

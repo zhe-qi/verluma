@@ -21,11 +21,17 @@ import { choose, isDeploymentFile, layout } from '../deploy/selection.mjs'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
-import { adminComponentManifest, adminLocaleFiles, isProjectFile } from './delivery.ts'
+import {
+  adminComponentManifest,
+  adminLocaleFiles,
+  isProjectFile,
+  isTransferSource,
+} from './delivery.ts'
 import {
   excludedModules,
   guardExemptTables,
   renderInitialGuards,
+  requiredModules,
   selectedModules,
   selectTemplateFiles,
 } from './modules.mjs'
@@ -43,6 +49,7 @@ function sourceFiles() {
   const editedSources = gitFiles(['--others', '--exclude-standard']).filter(
     (file) =>
       isDeploymentFile(file) ||
+      isTransferSource(file) ||
       /^apps\/api\/dev\/(?:(?:state|state-transfer|deployment|storage)-check|state-transfer)\.mjs$/.test(
         file,
       ) ||
@@ -190,10 +197,12 @@ const create = Effect.gen(function* () {
       JSON.stringify(selection, null, 2) + '\n',
     )
     await Promise.all(
-      projectedFiles.map(async (path) => {
-        const file = join(stage, path)
-        await writeFile(file, projectTemplateFile(path, await readFile(file), selected))
-      }),
+      projectedFiles
+        .filter((path) => requiredModules(path).every((id: string) => selected.has(id)))
+        .map(async (path) => {
+          const file = join(stage, path)
+          await writeFile(file, projectTemplateFile(path, await readFile(file), selected))
+        }),
     )
     // 仅写入仓库自带的符号服务入口，避免携带本机 MCP 配置中的其他服务与凭证。
     await writeFile(
@@ -203,7 +212,7 @@ const create = Effect.gen(function* () {
     // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
     const run = (...args: string[]) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
     // 删除可选直接依赖后仅离线收敛锁文件，正式安装仍要求冻结。
-    if (!selected.has('ai') || !selected.has('approvals')) {
+    if (!selected.has('ai') || !selected.has('approvals') || !selected.has('exports')) {
       run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')
     }
     // pnpm 收敛前会先校验完整旧锁。等不再引用已裁剪的包，才移除对应 catalog 和精确例外。

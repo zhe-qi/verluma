@@ -36,7 +36,7 @@ export const moduleDeliverables = {
       'apps/admin/src/components/base-node.tsx',
       'apps/admin/src/components/base-handle.tsx',
       'apps/admin/src/features/_approval-flow/**',
-      'apps/admin/src/features/approvals/**',
+      'apps/admin/src/features/{approvals/**,system/exports/approval-picker.tsx}',
       'apps/admin/src/routes/_authenticated/approval-flow.tsx',
       'apps/admin/src/routes/_authenticated/approval-flow_.*.tsx',
       'apps/admin/src/routes/_authenticated/approvals.tsx',
@@ -58,6 +58,12 @@ export const moduleDeliverables = {
   exports: {
     files: [
       'apps/api/src/features/exports/**',
+      'libs/excelize/**',
+      'libs/csv/**',
+      'apps/api/src/infra/csv*.ts',
+      'apps/api/src/infra/spreadsheet*.ts',
+      'apps/api/src/infra/xlsx-preflight*.ts',
+      'apps/api/src/infra/transfer-policy*.ts',
       'libs/contract/src/domains/exports/**',
       'libs/db/src/schema/exports*.ts',
       'apps/api/src/http/plugins/a2a.*',

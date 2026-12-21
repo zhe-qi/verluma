@@ -1,9 +1,27 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+
+import {
+  and,
+  gt,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  sql,
+  or,
+  type SQLWrapper,
+  type SQL,
+} from 'drizzle-orm'
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
-import { DbService, type DrizzleDb } from '#infra/db.layer'
+import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { appError } from '#shared/errors'
 import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
@@ -16,18 +34,20 @@ import {
 } from '#shared/sql-filters'
 import { usersListWhere } from '#shared/users-list-filters'
 import {
-  EXPORT_DATASET_LIMIT,
+  USER_EXPORT_COLUMNS,
+  type UserExportColumn,
   type ExportFileFormat,
   type ExportJobStatus,
   type ExportJobType,
   type ListExportJobsInput,
 } from '@verluma/contract'
 import { type ExportJobSource } from '@verluma/contract/enums'
-import { dateToInstant } from '@verluma/db/columns'
 import {
   auditLogs,
   dictTypes,
   exportJobs,
+  exportRecords,
+  exportAttempts,
   loginLogs,
   params,
   resources,
@@ -54,8 +74,21 @@ export const listExportJobsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   // 导出任务严格按发起人隔离（仅发起人本人或超级管理员可见），杜绝同部门低权账号查看或下载超管导出产物
+  const approvalFilter = input.availableForApproval
+    ? and(
+        eq(exportJobs.ownerId, access.actorId),
+        eq(exportJobs.jobType, 'users'),
+        eq(exportJobs.status, 'pending'),
+        eq(exportJobs.stage, 'approval'),
+        isNull(exportJobs.approvalId),
+        gt(exportJobs.snapshotExpiresAt, yield* currentInstant),
+      )
+    : undefined
   const whereClause = and(
-    access.isSuperAdmin ? undefined : eq(exportJobs.ownerId, access.actorId),
+    approvalFilter,
+    eq(exportJobs.protocolVersion, 1),
+    input.stage ? eq(exportJobs.stage, input.stage) : undefined,
+    access.isSuperAdmin && !input.onlyMine ? undefined : eq(exportJobs.ownerId, access.actorId),
     input.jobType ? eq(exportJobs.jobType, input.jobType) : undefined,
     input.status ? eq(exportJobs.status, input.status) : undefined,
   )
@@ -92,6 +125,7 @@ export const listA2aExportJobsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const whereClause = and(
+    eq(exportJobs.protocolVersion, 1),
     eq(exportJobs.ownerId, ownerId),
     eq(exportJobs.jobType, 'dicts'),
     eq(exportJobs.format, 'csv'),
@@ -130,7 +164,11 @@ export const listA2aExportJobsRepo = Effect.fnUntraced(function* (
 export const findExportJobByIdRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
   const rows = yield* db.use((d) =>
-    d.select().from(exportJobs).where(eq(exportJobs.id, id)).limit(1),
+    d
+      .select()
+      .from(exportJobs)
+      .where(and(eq(exportJobs.id, id), eq(exportJobs.protocolVersion, 1)))
+      .limit(1),
   )
   return rows[0] ?? null
 })
@@ -138,7 +176,11 @@ export const findExportJobByIdRepo = Effect.fnUntraced(function* (id: string) {
 export const findExportJobByResourceIdRepo = Effect.fnUntraced(function* (resourceId: string) {
   const db = yield* DbService
   const rows = yield* db.use((d) =>
-    d.select().from(exportJobs).where(eq(exportJobs.resourceId, resourceId)).limit(2),
+    d
+      .select()
+      .from(exportJobs)
+      .where(and(eq(exportJobs.resourceId, resourceId), eq(exportJobs.protocolVersion, 1)))
+      .limit(2),
   )
   return rows.length === 1 ? (rows[0] ?? null) : null
 })
@@ -150,6 +192,7 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
   readonly format: ExportFileFormat
   readonly filters: Record<string, unknown> | null
   readonly source: ExportJobSource
+  readonly policy: Record<string, unknown> & { timeoutMs: number }
 }) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -161,6 +204,9 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
         departmentId: input.departmentId,
         jobType: input.jobType,
         status: 'pending',
+        protocolVersion: 1,
+        policy: input.policy,
+        deadlineAt: now.add({ milliseconds: input.policy.timeoutMs }),
         format: input.format,
         filters: input.filters,
         source: input.source,
@@ -175,287 +221,411 @@ export const createExportJobRepo = Effect.fnUntraced(function* (input: {
 })
 
 /** 条件原子抢占导出任务（`pending -> running`），防止并发重复生成 */
-export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (jobId: string) {
+export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (jobId: string, runId: string) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const attemptId = randomUUID()
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* db.use((d) =>
+        d
+          .update(exportJobs)
+          .set({
+            status: 'running',
+            attemptId,
+            runId,
+            attempts: sql`${exportJobs.attempts}+1`,
+            updatedAt: nextExportUpdatedAt(now),
+          })
+          .where(
+            and(
+              eq(exportJobs.id, jobId),
+              eq(exportJobs.protocolVersion, 1),
+              gt(exportJobs.deadlineAt, now),
+              inArray(exportJobs.stage, ['prepare', 'publish']),
+              lt(exportJobs.attempts, 6),
+              inArray(exportJobs.status, [...exportJobSourcesFor('running')]),
+            ),
+          )
+          .returning(),
+      )
+      const job = rows[0]
+      if (!job) {
+        const [found] = yield* db.use((d) =>
+          d
+            .select({ version: exportJobs.protocolVersion })
+            .from(exportJobs)
+            .where(eq(exportJobs.id, jobId))
+            .limit(1),
+        )
+        if (found && found.version !== 1) {
+          yield* Effect.logWarning('导出任务协议版本无效，已拒绝执行', {
+            jobId,
+            code: 'PROTOCOL_MISMATCH',
+          })
+        }
+        return null
+      }
+      const objectKey = 'exports/scoped/' + job.id + '/' + attemptId
+      yield* db.use((d) =>
+        d.insert(exportAttempts).values({ id: attemptId, jobId, runId, objectKey, createdAt: now }),
+      )
+      return { ...job, attemptId, objectKey }
+    }),
+  )
+})
+
+export type ExportRow = typeof exportJobs.$inferSelect
+
+export const lockExportRepo = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [job] = yield* db.use((d) =>
+    d
+      .select()
+      .from(exportJobs)
+      .where(and(eq(exportJobs.id, id), eq(exportJobs.protocolVersion, 1)))
+      .for('update'),
+  )
+  if (!job) {
+    return yield* appError('NOT_FOUND', { resource: '导出任务' })
+  }
+  return job
+})
+
+// 同一事务的只进游标固定有序投影，逐批核对预算再入库。
+const instantText = (column: SQLWrapper) =>
+  sql`(rtrim(rtrim(to_char(${column} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),'0'),'.') || 'Z')`
+export function exportProjectionSql(
+  parsed: ParsedExportFilter,
+  scope: DataScopePlan,
+  columns: readonly UserExportColumn[],
+) {
+  const select = (
+    table: typeof users | typeof dictTypes | typeof params | typeof auditLogs | typeof loginLogs,
+    where: SQL | undefined,
+    sort: SQL,
+    fields: readonly SQLWrapper[],
+  ) => sql`
+    jsonb_build_array(${sql.join(
+      fields.map((c) => sql`coalesce(${c}::text,'')`),
+      sql`,`,
+    )}) as cells
+    from ${table} where ${where ?? sql`true`} order by ${sort}`
+  return match(parsed)
+    .with({ kind: 'dicts' }, ({ filter: f }) =>
+      select(
+        dictTypes,
+        and(
+          isNull(dictTypes.deletedAt),
+          f.status ? eq(dictTypes.status, f.status) : undefined,
+          keywordFilter(f.keyword, [dictTypes.code, dictTypes.name]),
+        ),
+        sql`${dictTypes.sortOrder},${dictTypes.id}`,
+        [
+          dictTypes.code,
+          dictTypes.name,
+          dictTypes.status,
+          dictTypes.sortOrder,
+          instantText(dictTypes.createdAt),
+        ],
+      ),
+    )
+    .with({ kind: 'params' }, ({ filter: f }) =>
+      select(
+        params,
+        and(
+          f.valueType ? eq(params.valueType, f.valueType) : undefined,
+          f.isPublic === undefined ? undefined : eq(params.isPublic, f.isPublic),
+          keywordFilter(f.keyword, [params.key, params.name]),
+        ),
+        sql`${params.key},${params.id}`,
+        [
+          params.key,
+          params.name,
+          sql`case when ${params.isPublic} then ${params.value} else '[PRIVATE]' end`,
+          params.valueType,
+          sql`case when ${params.isPublic} then '是' else '否' end`,
+        ],
+      ),
+    )
+    .with({ kind: 'users' }, ({ filter }) =>
+      select(
+        users,
+        usersListWhere(filter, scope),
+        sql`${users.createdAt} desc,${users.id}`,
+        columns.map((k) => (k === 'createdAt' ? instantText(users.createdAt) : users[k])),
+      ),
+    )
+    .with({ kind: 'audit_logs' }, ({ filter: f }) =>
+      select(
+        auditLogs,
+        and(
+          toScopeSql(scope, {
+            departmentIdCol: auditLogs.departmentId,
+            ownerIdCol: auditLogs.actorId,
+          }),
+          f.action ? eq(auditLogs.action, f.action) : undefined,
+          f.resourceType ? eq(auditLogs.resourceType, f.resourceType) : undefined,
+          f.traceId ? eq(auditLogs.traceId, f.traceId) : undefined,
+          keywordFilter(f.keyword, [
+            auditLogs.actorName,
+            auditLogs.action,
+            auditLogs.resourceType,
+            auditLogs.resourceId,
+          ]),
+        ),
+        sql`${auditLogs.createdAt} desc,${auditLogs.id}`,
+        [
+          auditLogs.actorName,
+          auditLogs.action,
+          auditLogs.resourceType,
+          auditLogs.resourceId,
+          auditLogs.traceId,
+          instantText(auditLogs.createdAt),
+        ],
+      ),
+    )
+    .with({ kind: 'login_logs' }, ({ filter: f }) =>
+      select(
+        loginLogs,
+        and(
+          toScopeSql(scope, {
+            departmentIdCol: loginLogs.departmentId,
+            ownerIdCol: loginLogs.userId,
+          }),
+          f.eventType ? eq(loginLogs.eventType, f.eventType) : undefined,
+          f.status ? eq(loginLogs.status, f.status) : undefined,
+          keywordFilter(f.keyword, [
+            loginLogs.username,
+            loginLogs.userName,
+            loginLogs.ipAddress,
+            loginLogs.failureReason,
+          ]),
+        ),
+        sql`${loginLogs.createdAt} desc,${loginLogs.id}`,
+        [
+          loginLogs.username,
+          loginLogs.userName,
+          loginLogs.eventType,
+          loginLogs.status,
+          loginLogs.failureReason,
+          loginLogs.ipAddress,
+          loginLogs.traceId,
+          instantText(loginLogs.createdAt),
+        ],
+      ),
+    )
+    .exhaustive()
+}
+
+// 游标不跨事务，任一批失败随 SAVEPOINT 或事务回滚关闭。
+export const openExportProjectionRepo = Effect.fnUntraced(function* (
+  parsed: ParsedExportFilter,
+  scope: DataScopePlan,
+  maxRows: number,
+  columns: readonly UserExportColumn[] = USER_EXPORT_COLUMNS,
+) {
+  const db = yield* DbService
+  yield* db.executeRows(
+    sql`declare export_projection no scroll cursor for select ${exportProjectionSql(parsed, scope, columns)} limit ${maxRows + 1}`,
+  )
+})
+export const fetchExportProjectionRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  return yield* db.executeRows<{ cells: string[] }>(sql`fetch forward 512 from export_projection`)
+})
+export const closeExportProjectionRepo = Effect.fnUntraced(function* () {
+  const db = yield* DbService
+  yield* db.executeRows(sql`close export_projection`)
+})
+export const appendExportProjectionRepo = Effect.fnUntraced(function* (
+  jobId: string,
+  offset: number,
+  rows: readonly { cells: string[] }[],
+) {
+  const db = yield* DbService
+  yield* db.executeRows(sql`insert into ${exportRecords}(job_id,ordinal,cells)
+    select ${jobId}::uuid,${offset}::integer + page.n,page.cells
+    from jsonb_array_elements(${JSON.stringify(rows.map((row) => row.cells))}::jsonb) with ordinality as page(cells,n)`)
+})
+
+export const exportPageRepo = Effect.fnUntraced(function* (jobId: string, after: number) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ ordinal: exportRecords.ordinal, cells: exportRecords.cells })
+      .from(exportRecords)
+      .where(and(eq(exportRecords.jobId, jobId), gt(exportRecords.ordinal, after)))
+      .orderBy(exportRecords.ordinal)
+      .limit(256),
+  )
+})
+
+export const saveSnapshotRepo = Effect.fnUntraced(function* (
+  job: ExportRow,
+  attemptId: string,
+  snapshot: {
+    filters: Record<string, unknown>
+    headers: string[]
+    snapshotDigest: string
+    rowCount: number
+    snapshotExpiresAt: Temporal.Instant
+  },
+  approval: boolean,
+) {
   const db = yield* DbService
   const now = yield* currentInstant
   const rows = yield* db.use((d) =>
     d
       .update(exportJobs)
-      .set({ status: 'running', updatedAt: nextExportUpdatedAt(now) })
+      .set({
+        ...snapshot,
+        stage: approval ? 'approval' : 'publish',
+        ...(approval
+          ? {
+              status: 'pending' as const,
+              deadlineAt: snapshot.snapshotExpiresAt,
+              runId: null,
+              attemptId: null,
+            }
+          : {}),
+        updatedAt: nextExportUpdatedAt(now),
+      })
       .where(
         and(
-          eq(exportJobs.id, jobId),
-          inArray(exportJobs.status, [...exportJobSourcesFor('running')]),
+          eq(exportJobs.id, job.id),
+          eq(exportJobs.status, 'running'),
+          eq(exportJobs.attemptId, attemptId),
+          gt(exportJobs.deadlineAt, now),
         ),
       )
       .returning(),
   )
-  return rows[0] ?? null
-})
-
-const loadDictsExportDataset = Effect.fnUntraced(function* (
-  filter: Extract<ParsedExportFilter, { readonly kind: 'dicts' }>['filter'],
-) {
-  const db = yield* DbService
-  const whereClause = and(
-    isNull(dictTypes.deletedAt),
-    filter.status ? eq(dictTypes.status, filter.status) : undefined,
-    keywordFilter(filter.keyword, [dictTypes.code, dictTypes.name]),
-  )
-  const rows = yield* db.use((d) =>
-    d
-      .select()
-      .from(dictTypes)
-      .where(whereClause)
-      .orderBy(asc(dictTypes.sortOrder), asc(dictTypes.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
-  )
-  return {
-    kind: 'dicts' as const,
-    rows: rows.map((r) => ({
-      id: r.id,
-      code: r.code,
-      name: r.name,
-      status: r.status,
-      sortOrder: r.sortOrder,
-      createdAt: r.createdAt,
-    })),
+  if (approval) {
+    yield* endExportAttemptRepo(attemptId, 'approval')
   }
+  return yield* requireJobTransition(rows, '导出任务', 'publish', findExportJobByIdRepo(job.id))
 })
 
-const loadParamsExportDataset = Effect.fnUntraced(function* (
-  filter: Extract<ParsedExportFilter, { readonly kind: 'params' }>['filter'],
-) {
+const endExportAttemptRepo = Effect.fnUntraced(function* (id: string, outcome: string) {
   const db = yield* DbService
-  const whereClause = and(
-    filter.valueType ? eq(params.valueType, filter.valueType) : undefined,
-    filter.isPublic === undefined ? undefined : eq(params.isPublic, filter.isPublic),
-    keywordFilter(filter.keyword, [params.key, params.name]),
+  const now = yield* currentInstant
+  yield* db.use((d) =>
+    d
+      .update(exportAttempts)
+      .set({ outcome, endedAt: now })
+      .where(and(eq(exportAttempts.id, id), isNull(exportAttempts.endedAt))),
   )
+})
+
+export const bindFullUserExportRepo = Effect.fnUntraced(function* (input: {
+  resubmissionOf: string | null
+  instanceId: string
+  applicantId: string
+  businessId: string
+  businessVersion: string
+}) {
+  const db = yield* DbService
+  const now = yield* currentInstant
   const rows = yield* db.use((d) =>
     d
-      .select()
-      .from(params)
-      .where(whereClause)
-      .orderBy(asc(params.key), asc(params.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
+      .update(exportJobs)
+      .set({ approvalId: input.instanceId, updatedAt: nextExportUpdatedAt(now) })
+      .where(
+        and(
+          eq(exportJobs.id, input.businessId),
+          eq(exportJobs.ownerId, input.applicantId),
+          eq(exportJobs.jobType, 'users'),
+          eq(exportJobs.protocolVersion, 1),
+          eq(exportJobs.stage, 'approval'),
+          eq(exportJobs.status, 'pending'),
+          eq(exportJobs.snapshotDigest, input.businessVersion),
+          input.resubmissionOf
+            ? eq(exportJobs.approvalId, input.resubmissionOf)
+            : isNull(exportJobs.approvalId),
+          gt(exportJobs.snapshotExpiresAt, now),
+        ),
+      )
+      .returning(),
   )
-  return {
-    kind: 'params' as const,
-    rows: rows.map((r) => ({
-      key: r.key,
-      name: r.name,
-      value: r.value,
-      valueType: r.valueType,
-      isPublic: r.isPublic,
-    })),
+  yield* requireJobTransition(rows, '导出任务', 'approval', findExportJobByIdRepo(input.businessId))
+})
+
+export const approveExportRepo = Effect.fnUntraced(function* (
+  id: string,
+  approvalId: string,
+  deadlineAt: Temporal.Instant,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const rows = yield* db.use((d) =>
+    d
+      .update(exportJobs)
+      .set({ deadlineAt, stage: 'publish', updatedAt: nextExportUpdatedAt(now) })
+      .where(
+        and(
+          eq(exportJobs.id, id),
+          eq(exportJobs.approvalId, approvalId),
+          eq(exportJobs.stage, 'approval'),
+          eq(exportJobs.status, 'pending'),
+          gt(exportJobs.snapshotExpiresAt, now),
+        ),
+      )
+      .returning(),
+  )
+  return yield* requireJobTransition(rows, '导出任务', 'publish', findExportJobByIdRepo(id))
+})
+
+export const stopExportRepo = Effect.fnUntraced(function* (
+  job: ExportRow,
+  reason: string,
+  reasonCode:
+    | 'CANCELLED'
+    | 'APPROVAL_EXPIRED'
+    | 'APPROVAL_REJECTED'
+    | 'DEADLINE_EXCEEDED'
+    | 'ATTEMPTS_EXHAUSTED'
+    | 'POLICY_CHANGED',
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const rows = yield* db.use((d) =>
+    d
+      .update(exportJobs)
+      .set({
+        status: 'failed',
+        stage: reasonCode === 'CANCELLED' ? 'cancelled' : 'done',
+        completedAt: now,
+        errorCode: reasonCode,
+        errorMessage: reason,
+        updatedAt: nextExportUpdatedAt(now),
+      })
+      .where(
+        and(
+          eq(exportJobs.id, job.id),
+          eq(exportJobs.protocolVersion, 1),
+          inArray(exportJobs.status, ['pending', 'running']),
+          job.attemptId ? eq(exportJobs.attemptId, job.attemptId) : isNull(exportJobs.attemptId),
+        ),
+      )
+      .returning(),
+  )
+  const stopped = yield* requireJobTransition(
+    rows,
+    '导出任务',
+    'failed',
+    findExportJobByIdRepo(job.id),
+  )
+  if (job.attemptId) {
+    yield* endExportAttemptRepo(job.attemptId, reasonCode)
   }
-})
-
-const loadAuditLogsExportDataset = Effect.fnUntraced(function* (
-  filter: Extract<ParsedExportFilter, { readonly kind: 'audit_logs' }>['filter'],
-  scope: DataScopePlan,
-) {
-  const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: auditLogs.departmentId,
-    ownerIdCol: auditLogs.actorId,
-  })
-  const whereClause = and(
-    scopeFilter,
-    filter.action ? eq(auditLogs.action, filter.action) : undefined,
-    filter.resourceType ? eq(auditLogs.resourceType, filter.resourceType) : undefined,
-    filter.traceId ? eq(auditLogs.traceId, filter.traceId) : undefined,
-    keywordFilter(filter.keyword, [
-      auditLogs.actorName,
-      auditLogs.action,
-      auditLogs.resourceType,
-      auditLogs.resourceId,
-    ]),
-  )
-  // 仅投影导出所需标量列，避免把体积巨大的 before/afterSnapshot JSONB 读入内存后丢弃
-  const rows = yield* db.use((d) =>
-    d
-      .select({
-        actorName: auditLogs.actorName,
-        action: auditLogs.action,
-        resourceType: auditLogs.resourceType,
-        resourceId: auditLogs.resourceId,
-        traceId: auditLogs.traceId,
-        createdAt: auditLogs.createdAt,
-      })
-      .from(auditLogs)
-      .where(whereClause)
-      .orderBy(desc(auditLogs.createdAt), asc(auditLogs.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
-  )
-  return { kind: 'audit_logs' as const, rows }
-})
-
-const loadLoginLogsExportDataset = Effect.fnUntraced(function* (
-  filter: Extract<ParsedExportFilter, { readonly kind: 'login_logs' }>['filter'],
-  scope: DataScopePlan,
-) {
-  const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: loginLogs.departmentId,
-    ownerIdCol: loginLogs.userId,
-  })
-  const whereClause = and(
-    scopeFilter,
-    filter.eventType ? eq(loginLogs.eventType, filter.eventType) : undefined,
-    filter.status ? eq(loginLogs.status, filter.status) : undefined,
-    keywordFilter(filter.keyword, [
-      loginLogs.username,
-      loginLogs.userName,
-      loginLogs.ipAddress,
-      loginLogs.failureReason,
-    ]),
-  )
-  const rows = yield* db.use((d) =>
-    d
-      .select({
-        username: loginLogs.username,
-        userName: loginLogs.userName,
-        eventType: loginLogs.eventType,
-        status: loginLogs.status,
-        failureReason: loginLogs.failureReason,
-        ipAddress: loginLogs.ipAddress,
-        traceId: loginLogs.traceId,
-        createdAt: loginLogs.createdAt,
-      })
-      .from(loginLogs)
-      .where(whereClause)
-      .orderBy(desc(loginLogs.createdAt), asc(loginLogs.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
-  )
-  return { kind: 'login_logs' as const, rows }
-})
-
-function fullUserVersionProjection() {
-  return sql<string>`encode(sha256(convert_to(jsonb_build_array(
-    ${users.id}, ${users.name}, ${users.email}, ${users.username}, ${users.status},
-    extract(epoch from ${users.createdAt}), extract(epoch from ${users.updatedAt})
-  )::text, 'UTF8')), 'hex')`
-}
-
-// 先按 CSV 的稳定顺序截到上限加一，再拼接逐行十六进制摘要。空集对应空串。
-function userExportSnapshot(d: DrizzleDb, where: SQL | undefined) {
-  const selected = d.$with('selected').as(
-    d
-      .select({
-        id: users.id,
-        name: users.name,
-        email: users.email,
-        username: users.username,
-        status: users.status,
-        createdAt: users.createdAt,
-        digest: fullUserVersionProjection().as('digest'),
-      })
-      .from(users)
-      .where(where)
-      .orderBy(desc(users.createdAt), asc(users.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
-  )
-  const summary = d
-    .select({
-      rowCount: count().as('row_count'),
-      businessVersion: sql<string>`'users-csv-v1:' || encode(sha256(convert_to(coalesce(
-      string_agg(${selected.digest}, '' order by ${selected.createdAt} desc, ${selected.id} asc), ''
-    ), 'UTF8')), 'hex')`.as('business_version'),
-    })
-    .from(selected)
-  return { selected, summary }
-}
-
-export const getFullUserExportSnapshotRepo = Effect.fnUntraced(function* () {
-  const db = yield* DbService
-  const [snapshot] = yield* db.use((d) => {
-    const { selected, summary } = userExportSnapshot(d, usersListWhere({}, { kind: 'ALL' }))
-    return d.with(selected).select().from(summary.as('summary'))
-  })
-  return snapshot!
-})
-
-const loadUsersExportDataset = Effect.fnUntraced(function* (
-  filter: Extract<ParsedExportFilter, { readonly kind: 'users' }>['filter'],
-  scope: DataScopePlan,
-  withVersions: boolean,
-) {
-  const db = yield* DbService
-  const where = usersListWhere(filter, scope)
-  if (withVersions) {
-    // 摘要和 CSV 来自同一条语句的同一批数据。空集也保留摘要，仅首行携带它。
-    const entries = yield* db.use((d) => {
-      const { selected, summary } = userExportSnapshot(d, where)
-      const metadata = summary.as('metadata')
-      return d
-        .with(selected)
-        .select({
-          row: {
-            name: selected.name,
-            email: selected.email,
-            username: selected.username,
-            status: selected.status,
-            createdAt: selected.createdAt,
-          },
-          businessVersion: sql<
-            string | null
-          >`case when row_number() over (order by ${selected.createdAt} desc, ${selected.id} asc) = 1 then ${metadata.businessVersion} end`,
-        })
-        .from(metadata)
-        .leftJoin(selected, sql`true`)
-        .orderBy(desc(selected.createdAt), asc(selected.id))
-    })
-    return {
-      kind: 'users' as const,
-      rows: entries.flatMap(({ row }) =>
-        row ? [{ ...row, createdAt: dateToInstant(row.createdAt) }] : [],
-      ),
-      businessVersion: entries[0]!.businessVersion,
-    }
-  }
-  const rows = yield* db.use((d) =>
-    d
-      .select({
-        name: users.name,
-        email: users.email,
-        username: users.username,
-        status: users.status,
-        createdAt: users.createdAt,
-      })
-      .from(users)
-      .where(where)
-      .orderBy(desc(users.createdAt), asc(users.id))
-      .limit(EXPORT_DATASET_LIMIT + 1),
-  )
-  return {
-    kind: 'users' as const,
-    rows: rows.map((row) => ({ ...row, createdAt: dateToInstant(row.createdAt) })),
-    businessVersion: null,
-  }
-})
-
-export const loadExportDatasetRepo = Effect.fnUntraced(function* (
-  parsedFilter: ParsedExportFilter,
-  scope: DataScopePlan,
-  withUserVersions = false,
-) {
-  return yield* match(parsedFilter)
-    .with({ kind: 'dicts' }, ({ filter }) => loadDictsExportDataset(filter))
-    .with({ kind: 'params' }, ({ filter }) => loadParamsExportDataset(filter))
-    .with({ kind: 'audit_logs' }, ({ filter }) => loadAuditLogsExportDataset(filter, scope))
-    .with({ kind: 'login_logs' }, ({ filter }) => loadLoginLogsExportDataset(filter, scope))
-    .with({ kind: 'users' }, ({ filter }) =>
-      loadUsersExportDataset(filter, scope, withUserVersions),
-    )
-    .exhaustive()
+  return stopped
 })
 
 /** 由外层 `service.ts` 统一持有事务边界，确保资源登记与任务状态回写原子生效 */
 export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (input: {
   readonly jobId: string
-  readonly claimedAt: Temporal.Instant
+  readonly attemptId: string
   readonly filters: Record<string, unknown>
   readonly ownerId: string
   readonly departmentId: string | null
@@ -494,29 +664,35 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
       .returning({ id: resources.id }),
   )
   const resource = yield* requireReturningRow(resourceRows, '导出文件资源')
+  const publishedAt = yield* currentInstant
 
   const jobRows = yield* db.use((d) =>
     d
       .update(exportJobs)
       .set({
         status: 'succeeded',
+        stage: 'done',
         resourceId: resource.id,
         filters: input.filters,
         rowCount: input.rowCount,
+        errorCode: null,
         errorMessage: null,
-        completedAt: now,
-        updatedAt: nextExportUpdatedAt(now),
+        completedAt: publishedAt,
+        updatedAt: nextExportUpdatedAt(publishedAt),
       })
       .where(
         and(
           eq(exportJobs.id, input.jobId),
-          eq(exportJobs.updatedAt, input.claimedAt),
+          eq(exportJobs.attemptId, input.attemptId),
+          gt(exportJobs.deadlineAt, publishedAt),
+          gt(exportJobs.snapshotExpiresAt, publishedAt),
           inArray(exportJobs.status, [...exportJobSourcesFor('succeeded')]),
         ),
       )
       .returning({ id: exportJobs.id }),
   )
   yield* requireJobTransition(jobRows, '导出任务', 'succeeded', findExportJobByIdRepo(input.jobId))
+  yield* endExportAttemptRepo(input.attemptId, 'succeeded')
   return resource.id
 })
 
@@ -527,8 +703,10 @@ export const completeExportJobWithResourceRepo = Effect.fnUntraced(function* (in
  */
 export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
   jobId: string,
-  claimedAt: Temporal.Instant,
-  result: { status: 'pending' } | { status: 'failed'; errorMessage: string },
+  attemptId: string,
+  result: ({ status: 'pending' } | { status: 'failed'; errorMessage: string }) & {
+    errorCode?: string
+  },
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -537,6 +715,8 @@ export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
       .update(exportJobs)
       .set({
         status: result.status,
+        ...(result.status === 'failed' ? { stage: 'done' as const } : {}),
+        errorCode: result.errorCode ?? null,
         errorMessage: result.status === 'failed' ? result.errorMessage.slice(0, 1_000) : null,
         completedAt: result.status === 'failed' ? now : null,
         updatedAt: nextExportUpdatedAt(now),
@@ -544,61 +724,110 @@ export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
       .where(
         and(
           eq(exportJobs.id, jobId),
-          eq(exportJobs.updatedAt, claimedAt),
+          eq(exportJobs.attemptId, attemptId),
           inArray(exportJobs.status, [...exportJobSourcesFor(result.status)]),
         ),
       )
       .returning({ id: exportJobs.id }),
   )
+  if (rows.length) {
+    yield* endExportAttemptRepo(attemptId, result.errorCode ?? result.status)
+  }
   return rows.length > 0
 })
 
-/** 查找超时未被 Worker 认领的僵尸 `pending` 导出任务（用于定时兜底重派发） */
-export const findStalePendingExportJobsRepo = Effect.fnUntraced(function* (
-  staleBefore: Temporal.Instant,
+export const recoveryCandidatesRepo = Effect.fnUntraced(function* (
+  before: Temporal.Instant,
+  now: Temporal.Instant,
   limit: number,
   taskNames: readonly string[],
 ) {
   const db = yield* DbService
   return yield* db.use((d) =>
     d
-      .select({ id: exportJobs.id, source: exportJobs.source })
+      .select()
       .from(exportJobs)
       .where(
         and(
-          eq(exportJobs.status, 'pending'),
-          lt(exportJobs.updatedAt, staleBefore),
-          noPendingWorkflowIntent(exportJobs.id, taskNames),
+          eq(exportJobs.protocolVersion, 1),
+          inArray(exportJobs.status, ['pending', 'running']),
+          or(
+            lt(exportJobs.deadlineAt, now),
+            and(
+              inArray(exportJobs.stage, ['prepare', 'publish']),
+              lt(exportJobs.updatedAt, before),
+              noPendingWorkflowIntent(exportJobs.id, taskNames),
+            ),
+          ),
         ),
       )
-      .orderBy(asc(exportJobs.updatedAt))
-      .limit(limit),
+      .orderBy(
+        sql`greatest(${exportJobs.updatedAt},(select ${exportAttempts.updatedAt} from ${exportAttempts} where ${exportAttempts.id}=${exportJobs.attemptId}))`,
+        exportJobs.deadlineAt,
+        exportJobs.id,
+      )
+      .limit(limit)
+      .for('update', { skipLocked: true }),
   )
 })
 
-/** 将长时间卡死在 `running` 的导出任务原子标记为 `failed`，允许后续重试或人工排查 */
-export const failStuckRunningExportJobsRepo = Effect.fnUntraced(function* (
-  stuckBefore: Temporal.Instant,
-  errorMessage: string,
-  limit: number,
+export const touchPendingExportRepo = Effect.fnUntraced(function* (
+  job: ExportRow,
+  now: Temporal.Instant,
 ) {
   const db = yield* DbService
-  const now = yield* currentInstant
-  const [result] = yield* db.executeRows<{ total: number }>(sql`
-    with candidates as (
-      select id, updated_at from ${exportJobs}
-      where status = 'running' and updated_at < ${stuckBefore.toString()}::timestamptz
-      order by updated_at, id limit ${limit} for update skip locked
-    ), failed as (
-      update ${exportJobs} set status = 'failed', error_message = ${errorMessage.slice(0, 1_000)},
-        completed_at = ${now.toString()}::timestamptz, updated_at = ${nextExportUpdatedAt(now)}
-      from candidates c where ${exportJobs.id} = c.id and ${exportJobs.updatedAt} = c.updated_at
-        and ${exportJobs.status} = 'running' and ${exportJobs.updatedAt} < ${stuckBefore.toString()}::timestamptz
-      returning 1
-    )
-    select count(*)::int as total from failed
-  `)
-  return result!.total
+  const rows = yield* db.use((d) =>
+    d
+      .update(exportJobs)
+      .set({ updatedAt: nextExportUpdatedAt(now) })
+      .where(
+        and(
+          eq(exportJobs.id, job.id),
+          eq(exportJobs.status, 'pending'),
+          eq(exportJobs.protocolVersion, 1),
+        ),
+      )
+      .returning({ id: exportJobs.id }),
+  )
+  yield* requireJobTransition(rows, '导出任务', 'pending', findExportJobByIdRepo(job.id))
+})
+
+export const noteExportInspectionRepo = Effect.fnUntraced(function* (
+  job: ExportRow,
+  now: Temporal.Instant,
+) {
+  const db = yield* DbService
+  const id = job.attemptId
+  if (!id) {
+    return
+  }
+  yield* db.use((d) =>
+    d
+      .update(exportAttempts)
+      .set({ updatedAt: now })
+      .where(
+        and(
+          eq(exportAttempts.id, id),
+          eq(exportAttempts.jobId, job.id),
+          isNull(exportAttempts.endedAt),
+        ),
+      ),
+  )
+})
+
+export const cleanupExportSnapshotsRepo = Effect.fnUntraced(function* (now: Temporal.Instant) {
+  const db = yield* DbService
+  yield* db.executeRows(
+    sql`delete from ${exportRecords} where job_id in (select id from ${exportJobs} where protocol_version=1 and status in ('failed','succeeded') and snapshot_expires_at<=${now.toString()}::timestamptz)`,
+  )
+  yield* db.executeRows(sql`with abandoned as (
+    select a.id,a.object_key from ${exportAttempts} a join ${exportJobs} j on j.id=a.job_id
+    where a.outcome is distinct from 'succeeded' and a.outcome is distinct from 'reclaimed'
+    and (j.attempt_id is distinct from a.id or j.status='failed')
+    and j.deadline_at < ${now.toString()}::timestamptz - interval '1 hour' limit 100 for update of a skip locked
+  ), queued as (
+    insert into ${storageDeleteQueue}(object_key,reason) select object_key,'job_retention' from abandoned on conflict(object_key) do nothing
+  ) update ${exportAttempts} set outcome='reclaimed' where id in(select id from abandoned)`)
 })
 
 export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds: string[]) {
@@ -610,6 +839,8 @@ export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds:
         objectKey: resources.objectKey,
         purpose: resources.purpose,
         versionId: resources.versionId,
+        etag: resources.etag,
+        sizeBytes: resources.sizeBytes,
         originalName: resources.originalName,
       })
       .from(resources)
@@ -627,7 +858,7 @@ export const deleteExpiredExportJobsBatchRepo = Effect.fnUntraced(function* (
   const deleted = yield* db.executeRows<{ id: string }>(sql`
     with candidates as (
       select id from ${exportJobs}
-      where completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'failed')
+      where protocol_version=1 and completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'failed')
       order by completed_at, id
       limit ${limit}
       for update skip locked
@@ -675,8 +906,42 @@ export const getExportTaskBucketsRepo: AsyncTasksMetric = Effect.fnUntraced(func
         failureCount: sql<number>`(count(*) filter (where ${exportJobs.status} = 'failed'))::int`,
       })
       .from(exportJobs)
-      .where(and(gte(exportJobs.createdAt, previousStart), lt(exportJobs.createdAt, end)))
+      .where(
+        and(
+          eq(exportJobs.protocolVersion, 1),
+          gte(exportJobs.createdAt, previousStart),
+          lt(exportJobs.createdAt, end),
+        ),
+      )
       .groupBy(bucketIndex),
   )
   return rows.map((row) => ({ source: 'export' as const, ...row }))
+})
+
+// AI 提案最多确认 100 条。额外一行只用于判定提案已变化，不作为普通文件配额。
+export const proposalRowsRepo = Effect.fnUntraced(function* (
+  filter: Extract<ParsedExportFilter, { kind: 'dicts' }>['filter'],
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({
+        id: dictTypes.id,
+        code: dictTypes.code,
+        name: dictTypes.name,
+        status: dictTypes.status,
+        sortOrder: dictTypes.sortOrder,
+        createdAt: dictTypes.createdAt,
+      })
+      .from(dictTypes)
+      .where(
+        and(
+          isNull(dictTypes.deletedAt),
+          filter.status ? eq(dictTypes.status, filter.status) : undefined,
+          keywordFilter(filter.keyword, [dictTypes.code, dictTypes.name]),
+        ),
+      )
+      .orderBy(asc(dictTypes.sortOrder), asc(dictTypes.id))
+      .limit(101),
+  )
 })

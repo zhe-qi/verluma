@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { Clock, Effect, Layer } from 'effect'
 
+import { storageOperation } from '#infra/storage-stream'
 import {
   DEFAULT_DOWNLOAD_TTL_SECONDS,
   DEFAULT_MAX_UPLOAD_BYTES,
@@ -31,6 +32,65 @@ export function storageLayerStub(
   return Layer.succeed(
     StorageService,
     StorageService.of({
+      abortMultipart: () => Effect.void,
+      downloadTo: (req) =>
+        Effect.gen(function* () {
+          yield* assertSafeObjectKey(req.objectKey)
+          const stored = req.versionId
+            ? versions.get(req.objectKey)?.get(req.versionId)
+            : objects.get(req.objectKey)
+          const body = stored?.body
+          if (
+            !body ||
+            (!req.etag && !req.versionId) ||
+            body.byteLength !== req.sizeBytes ||
+            req.sizeBytes > req.maxBytes ||
+            (req.etag && normalizeObjectEtag(req.etag) !== stored.etag)
+          ) {
+            return yield* objectVersionConflict()
+          }
+          yield* storageOperation((signal) => req.write(body, signal))
+          return createHash('sha256').update(body).digest('hex')
+        }),
+      stage: (req) =>
+        Effect.gen(function* () {
+          yield* assertSafeObjectKey(req.objectKey)
+          const chunks: Buffer[] = []
+          let size = 0
+          yield* storageOperation((signal) =>
+            req.produce(async (chunk) => {
+              if ((size += chunk.byteLength) > req.maxBytes) {
+                throw appError('UNPROCESSABLE_ENTITY', { reason: '文件超过存储预算' })
+              }
+              chunks.push(Buffer.from(chunk))
+            }, signal),
+          )
+          if (objects.has(req.objectKey)) {
+            return yield* objectVersionConflict()
+          }
+          const body = Buffer.concat(chunks)
+          const checksumSha256 = createHash('sha256').update(body).digest('hex')
+          const versionId = options?.versioned === false ? null : randomUUID()
+          const stored = {
+            contentLength: size,
+            contentType: req.mimeType,
+            checksumSha256,
+            etag: checksumSha256,
+            versionId,
+            body,
+          }
+          objects.set(req.objectKey, stored)
+          if (versionId) {
+            versions.set(req.objectKey, new Map([[versionId, stored]]))
+          }
+          return {
+            objectKey: req.objectKey,
+            sizeBytes: size,
+            checksumSha256,
+            etag: checksumSha256,
+            versionId,
+          }
+        }),
       presignUpload: (req) =>
         Effect.gen(function* () {
           const maxSizeBytes = req.maxSizeBytes ?? DEFAULT_MAX_UPLOAD_BYTES

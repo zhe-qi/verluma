@@ -21,24 +21,20 @@ import { m } from '@/paraglide/messages.js'
 import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
 import { Download } from 'lucide-react'
 import { Fragment, useId, useState } from 'react'
-import { toast } from 'sonner'
 
 import {
-  EXPORT_DATASET_LIMIT,
-  IMPORT_MAX_FILE_BYTES,
-  IMPORT_MAX_ROWS,
   USER_EXPORT_COLUMNS,
   type CreateUsersExportInput,
   type ExportFileFormat,
   type UserExportColumn,
-  type UserImportIssue,
 } from '@verluma/contract'
 
 import { EXPORT_FORMAT_BADGES } from './constants'
 import { FileDropzone } from './file-dropzone'
+import { ImportReview } from './import-review'
+import { useTaskSubmitted } from './use-task-submitted'
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -50,16 +46,6 @@ export const USER_EXPORT_COLUMN_LABELS: Record<UserExportColumn, () => string> =
   createdAt: m.users_col_created,
 }
 
-const IMPORT_FIELD_LABELS: Record<UserImportIssue['field'], () => string> = {
-  name: m.transfer_field_name,
-  email: m.transfer_field_email,
-  username: m.transfer_field_username,
-  status: m.users_col_status,
-  password: m.transfer_field_password,
-  departmentCode: m.transfer_field_department_code,
-  roleCodes: m.transfer_field_role_codes,
-}
-
 export function UserExportButton({ onClick }: { onClick: () => void }) {
   return (
     <Can permission="export:create">
@@ -69,25 +55,6 @@ export function UserExportButton({ onClick }: { onClick: () => void }) {
       </Button>
     </Can>
   )
-}
-
-function useTaskSubmitted(tab: 'exports' | 'imports') {
-  const client = useQueryClient()
-  const navigate = useNavigate()
-  const user = useAuthStore((state) => state.auth.user)
-  const canRead = evaluateUserPermission(user, tab === 'imports' ? 'import:read' : 'export:read')
-  return () => {
-    const jobs = tab === 'imports' ? orpc.imports : orpc.exports
-    void client.invalidateQueries({ queryKey: jobs.list.key() })
-    toast.success(tab === 'imports' ? m.imports_toast_submitted() : m.exports_toast_submitted(), {
-      action: canRead
-        ? {
-            label: m.transfer_view_tasks(),
-            onClick: () => void navigate({ to: '/system/exports', search: { tab } }),
-          }
-        : undefined,
-    })
-  }
 }
 
 function downloadTemplate(template: { filename: string; mimeType: string; contentBase64: string }) {
@@ -111,14 +78,16 @@ function downloadTemplate(template: { filename: string; mimeType: string; conten
 function UserImportDialog({ close }: { close: () => void }) {
   const [files, setFiles] = useState<File[]>([])
   const file = files.length === 1 ? files[0] : undefined
-  const submitted = useTaskSubmitted('imports')
+  const client = useQueryClient()
+  const user = useAuthStore((state) => state.auth.user)
+  const canRead = evaluateUserPermission(user, 'import:read')
   const template = useMutation({
     mutationFn: (format: ExportFileFormat) =>
       orpcClient.imports.downloadTemplate({ jobType: 'users', format }),
     onSuccess: downloadTemplate,
     onError: (error) => applyServerError(error),
   })
-  const validation = useMutation({
+  const preflight = useMutation({
     mutationFn: async (file: File) => {
       const mimeType = file.name.toLowerCase().endsWith('.xlsx') ? XLSX_MIME_TYPE : 'text/csv'
       const signed = await orpcClient.imports.presignUpload({
@@ -133,26 +102,14 @@ function UserImportDialog({ close }: { close: () => void }) {
         sourceObjectKey: signed.objectKey,
         originalFilename: file.name,
       }
-      return { source, preview: await orpcClient.imports.validateSource(source) }
+      return orpcClient.imports.preflight(source)
     },
-    onError: (error) => applyServerError(error),
-  })
-  const confirm = useMutation({
-    mutationFn: ({ source, preview }: NonNullable<typeof validation.data>) =>
-      orpcClient.imports.create({
-        ...source,
-        validationId: preview.validationId,
-        confirmedRows: preview.validatedRows,
-      }),
     onSuccess: () => {
-      submitted()
-      close()
+      void client.invalidateQueries({ queryKey: orpc.imports.list.key() })
     },
     onError: (error) => applyServerError(error),
   })
-  const result = validation.data
-  const preview = result?.preview
-  const busy = validation.isPending || confirm.isPending
+  const busy = preflight.isPending
   const fileError = files.length > 1 ? m.transfer_import_one_file() : getUserImportFileError(file)
 
   return (
@@ -170,137 +127,80 @@ function UserImportDialog({ close }: { close: () => void }) {
           <DialogDescription>{m.transfer_import_description()}</DialogDescription>
         </DialogHeader>
 
-        <section className="space-y-2">
-          <h3 className="text-sm font-medium">{m.transfer_import_template()}</h3>
-          <p className="text-muted-foreground text-sm">{m.transfer_import_required()}</p>
-          <p className="text-muted-foreground text-sm">
-            {departmentsInstalled
-              ? m.transfer_import_department()
-              : m.transfer_import_department_disabled()}{' '}
-            {m.transfer_import_roles()}
-          </p>
-          <p className="text-muted-foreground text-sm">
-            {m.transfer_import_limits({ rows: IMPORT_MAX_ROWS })}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button disabled={template.isPending} onClick={() => template.mutate('xlsx')}>
-              <Download />
-              {m.imports_download_xlsx()}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={template.isPending}
-              onClick={() => template.mutate('csv')}
-            >
-              {m.imports_download_csv()}
-            </Button>
-          </div>
-        </section>
-
-        <section className="space-y-2 border-t pt-4">
-          <h3 className="text-sm font-medium">{m.imports_field_file()}</h3>
-          <FileDropzone
-            accept=".xlsx,.csv"
-            file={file}
-            disabled={busy}
-            pending={validation.isPending}
-            errorId={fileError ? 'users-import-file-error' : undefined}
-            onFilesChange={(nextFiles) => {
-              if (busy) {
-                return
-              }
-              setFiles(nextFiles)
-              validation.reset()
-              const nextFile = nextFiles[0]
-              if (nextFiles.length === 1 && !getUserImportFileError(nextFile)) {
-                validation.mutate(nextFile)
-              }
-            }}
-          />
-          {fileError ? (
-            <p id="users-import-file-error" role="alert" className="text-destructive text-sm">
-              {fileError}
-            </p>
-          ) : null}
-          {validation.isError ? (
-            <p role="alert" className="text-destructive text-sm">
-              {m.transfer_import_validation_failed()}
-            </p>
-          ) : null}
-        </section>
-
-        {preview && (
-          <section className="space-y-2 border-t pt-4">
-            <h3 className="text-sm font-medium">{m.transfer_import_review()}</h3>
-            <p role="status" className="text-sm tabular-nums">
-              {m.transfer_import_preview({
-                total: preview.totalRows,
-                passed: preview.validatedRows,
-                failed: preview.issues.length,
-              })}
-            </p>
-            {preview.validatedRows === 0 && (
-              <p className="text-destructive text-sm">{m.transfer_import_no_rows()}</p>
-            )}
-            {preview.issues.length > 0 && (
-              <>
-                {preview.validatedRows > 0 && (
-                  <p className="text-muted-foreground text-sm">
-                    {m.transfer_import_partial_hint()}
-                  </p>
-                )}
-                <div
-                  className="max-h-48 overflow-auto rounded-md border"
-                  tabIndex={0}
-                  aria-label={m.transfer_import_issues()}
+        {preflight.data ? (
+          <ImportReview id={preflight.data.id} close={close} />
+        ) : (
+          <>
+            <section className="space-y-2">
+              <h3 className="text-sm font-medium">{m.transfer_import_template()}</h3>
+              <p className="text-muted-foreground text-sm">{m.transfer_import_required()}</p>
+              <p className="text-muted-foreground text-sm">
+                {departmentsInstalled
+                  ? m.transfer_import_department()
+                  : m.transfer_import_department_disabled()}{' '}
+                {m.transfer_import_roles()}
+              </p>
+              <p className="text-muted-foreground text-sm">{m.transfer_import_limits()}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={template.isPending} onClick={() => template.mutate('xlsx')}>
+                  <Download />
+                  {m.imports_download_xlsx()}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={template.isPending}
+                  onClick={() => template.mutate('csv')}
                 >
-                  <table className="w-full text-start text-sm">
-                    <thead className="bg-muted sticky top-0">
-                      <tr>
-                        <th scope="col" className="px-3 py-2 text-start">
-                          {m.transfer_import_row()}
-                        </th>
-                        <th scope="col" className="px-3 py-2 text-start">
-                          {m.transfer_import_field()}
-                        </th>
-                        <th scope="col" className="px-3 py-2 text-start">
-                          {m.imports_col_error()}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.issues.map(({ rowNumber, field, reason }) => (
-                        <tr key={rowNumber} className="border-t">
-                          <td className="px-3 py-2 tabular-nums">{rowNumber}</td>
-                          <td className="px-3 py-2">{IMPORT_FIELD_LABELS[field]()}</td>
-                          <td className="px-3 py-2">{reason}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </section>
-        )}
+                  {m.imports_download_csv()}
+                </Button>
+              </div>
+            </section>
 
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={close}>
-            {m.common_cancel()}
-          </Button>
-          <Button
-            disabled={!preview?.validatedRows || busy}
-            onClick={() => {
-              if (result) {
-                confirm.mutate(result)
-              }
-            }}
-          >
-            {preview && preview.issues.length > 0 && preview.validatedRows > 0
-              ? m.transfer_import_only_passed({ count: preview.validatedRows })
-              : m.imports_confirm()}
-          </Button>
-        </DialogFooter>
+            <section className="space-y-2 border-t pt-4">
+              <h3 className="text-sm font-medium">{m.imports_field_file()}</h3>
+              <FileDropzone
+                accept=".xlsx,.csv"
+                file={file}
+                disabled={busy || !canRead}
+                pending={busy}
+                errorId={fileError ? 'users-import-file-error' : undefined}
+                onFilesChange={(nextFiles) => {
+                  if (busy || !canRead) {
+                    return
+                  }
+                  setFiles(nextFiles)
+                  preflight.reset()
+                  const nextFile = nextFiles[0]
+                  if (nextFiles.length === 1 && !getUserImportFileError(nextFile)) {
+                    preflight.mutate(nextFile)
+                  }
+                }}
+              />
+              {fileError ? (
+                <p id="users-import-file-error" role="alert" className="text-destructive text-sm">
+                  {fileError}
+                </p>
+              ) : null}
+              {!canRead && (
+                <p role="alert" className="text-destructive text-sm">
+                  {m.transfer_need_read()}
+                </p>
+              )}
+              {preflight.isError ? (
+                <p role="alert" className="text-destructive text-sm">
+                  {m.transfer_import_validation_failed()}
+                </p>
+              ) : null}
+            </section>
+
+            <DialogFooter>
+              <Button variant="outline" disabled={busy} onClick={close}>
+                {m.common_cancel()}
+              </Button>
+              <Button disabled>{m.imports_confirm()}</Button>
+            </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -312,9 +212,6 @@ function getUserImportFileError(file: File | undefined) {
   }
   if (file.size === 0) {
     return m.common_file_empty()
-  }
-  if (file.size > IMPORT_MAX_FILE_BYTES) {
-    return m.imports_file_too_large()
   }
   return /\.(csv|xlsx)$/i.test(file.name) ? null : m.transfer_import_format_error()
 }
@@ -394,7 +291,6 @@ function UserExportDialog({
     select: ({ pagination }) => pagination.total,
     staleTime: 0,
   })
-  const exceedsLimit = matchCount.data !== undefined && matchCount.data > EXPORT_DATASET_LIMIT
   const submitted = useTaskSubmitted('exports')
   const mutation = useMutation({
     mutationFn: (input: CreateUsersExportInput) => orpcClient.exports.createUsers(input),
@@ -440,15 +336,9 @@ function UserExportDialog({
             <DialogDescription className="text-xs">
               {anyFilter ? m.transfer_export_filtered() : m.transfer_export_scope_all()}
             </DialogDescription>
-            {exceedsLimit ? (
-              <p className="text-destructive pt-1 text-xs">
-                {m.transfer_export_count_limit({
-                  limit: EXPORT_DATASET_LIMIT.toLocaleString(getLocale()),
-                })}
-              </p>
-            ) : matchCount.data !== undefined ? (
-              <p className="sr-only">{m.transfer_export_count_hint()}</p>
-            ) : null}
+            <p className="text-muted-foreground pt-1 text-xs">
+              {m.transfer_export_count_hint()} {!anyFilter && m.transfer_export_approval_hint()}
+            </p>
           </div>
           {anyFilter && (
             <UsersExportFilters filters={filters} departmentLabel={departmentLabel} onlyApplied />
@@ -536,9 +426,7 @@ function UserExportDialog({
               {m.common_cancel()}
             </Button>
             <Button
-              disabled={
-                !columns.length || matchCount.isLoading || exceedsLimit || mutation.isPending
-              }
+              disabled={!columns.length || matchCount.isLoading || mutation.isPending}
               onClick={() => mutation.mutate({ filters, columns, format })}
             >
               {m.transfer_export_submit()}

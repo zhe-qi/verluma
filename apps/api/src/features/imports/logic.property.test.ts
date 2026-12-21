@@ -3,12 +3,11 @@ import { describe, expect, it } from 'vitest'
 
 import {
   USER_IMPORT_HEADERS,
-  buildImportErrorReportDataset,
+  projectFailureRow,
   evaluateImportFileType,
   resolveImportFinalStatus,
   validateUserImportHeaders,
   validateUserImportRow,
-  type ImportFailedRow,
 } from './logic.ts'
 
 const VALID_ROW = ['zhangsan', '张三', '', 'InitPass!2026', 'RD', 'member', 'active'] as const
@@ -17,14 +16,6 @@ const PASSWORD_COLUMN_INDEX = 3
 const HEADER_PADDING = fc.constantFrom('', ' ', '  ', '\t')
 
 const rawRowArb = fc.array(fc.string(), { minLength: 7, maxLength: 10 })
-
-const failedRowArb: fc.Arbitrary<ImportFailedRow> = fc.record({
-  ok: fc.constant(false as const),
-  field: fc.constant('username' as const),
-  rowNumber: fc.integer({ min: 2, max: 10_000 }),
-  rawRow: rawRowArb,
-  reason: fc.string(),
-})
 
 describe('imports logic（property-based）', () => {
   it('validateUserImportHeaders 对逐列 trim 后的标准表头恒通过', async () => {
@@ -70,7 +61,7 @@ describe('imports logic（property-based）', () => {
     const result = validateUserImportRow(row, 2)
     const expected =
       count === 101
-        ? { ok: false, field: 'roleCodes', rowNumber: 2, rawRow: row }
+        ? { ok: false, field: 'roleCodes', rowNumber: 2 }
         : { ok: true, data: { roleCodes: codes } }
     expect(result).toMatchObject(expected)
   })
@@ -103,7 +94,6 @@ describe('imports logic（property-based）', () => {
             ok: false,
             field,
             rowNumber,
-            rawRow: row,
             reason: expect.stringMatching(/.+/),
           })
         },
@@ -111,17 +101,17 @@ describe('imports logic（property-based）', () => {
     )
   })
 
-  it('buildImportErrorReportDataset 恒清空初始密码列且行宽与表头一致', async () => {
+  it('projectFailureRow 恒清空初始密码列且行宽与表头一致', async () => {
     await fc.assert(
-      fc.property(fc.array(failedRowArb, { maxLength: 20 }), (failedRows) => {
-        const dataset = buildImportErrorReportDataset(failedRows)
-        expect(dataset.headers).toEqual([...USER_IMPORT_HEADERS, '行号', '错误原因'])
-        dataset.rows.forEach((row, index) => {
-          expect(row.length).toBe(dataset.headers.length)
-          expect(row[PASSWORD_COLUMN_INDEX]).toBe('')
-          expect(row[row.length - 2]).toBe(String(failedRows[index]?.rowNumber))
-          expect(row.at(-1)).toBe(failedRows[index]?.reason)
-        })
+      fc.property(fc.array(rawRowArb, { maxLength: 20 }), (failedRows) => {
+        for (const failed of failedRows) {
+          const cells = projectFailureRow(failed)
+          const expected =
+            failed.length === USER_IMPORT_HEADERS.length
+              ? failed.map((v, i) => (i === PASSWORD_COLUMN_INDEX ? '' : v))
+              : null
+          expect(cells).toEqual(expected)
+        }
       }),
     )
   })

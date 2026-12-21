@@ -1,10 +1,26 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
 import { DbService, pgUniqueConstraint } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { type TaggedAppErrorShape } from '#shared/errors'
+import { appError, type TaggedAppErrorShape } from '#shared/errors'
 import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
@@ -12,8 +28,9 @@ import { outcome } from '#shared/outcome'
 import { setUserDepartment, loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
-  type ImportJobStatus,
-  type ImportJobType,
+  type ImportStage,
+  type UserImportIssue,
+  type ListImportIssuesInput,
   type ListImportJobsInput,
   type RecordStatus,
 } from '@verluma/contract'
@@ -21,6 +38,8 @@ import { instantToDate } from '@verluma/db/columns'
 import {
   accounts,
   importJobs,
+  importRecords,
+  importAttempts,
   resources,
   roles,
   storageDeleteQueue,
@@ -30,8 +49,18 @@ import {
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { type prepareUserProvisioning } from '../users/provisioning.ts'
-import { IMPORT_SOURCE_TICKET_TTL_MINUTES, importJobSourcesFor } from './logic.ts'
+import {
+  IMPORT_SOURCE_TICKET_TTL_MINUTES,
+  IMPORT_PROTOCOL_VERSION,
+  IMPORT_ATTEMPT_LIMIT,
+  importJobSourcesFor,
+} from './logic.ts'
 
+export type ImportJobRow = typeof importJobs.$inferSelect
+export type ImportRecord = typeof importRecords.$inferSelect
+export type ImportStageTask = Extract<ImportStage, 'preflight' | 'commit' | 'report'>
+const currentProtocol = eq(importJobs.protocolVersion, IMPORT_PROTOCOL_VERSION)
+const ticketProtocol = sql`${resources.extra} = ${JSON.stringify({ protocolVersion: IMPORT_PROTOCOL_VERSION })}::jsonb`
 const IMPORT_JOB_SORT_COLUMNS = {
   status: importJobs.status,
   updatedAt: importJobs.updatedAt,
@@ -45,6 +74,7 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
   const db = yield* DbService
   // 导入任务严格按发起人隔离（仅发起人本人或超级管理员可见），杜绝同部门低权账号查看他人导入产物
   const whereClause = and(
+    currentProtocol,
     access.isSuperAdmin ? undefined : eq(importJobs.ownerId, access.actorId),
     input.jobType ? eq(importJobs.jobType, input.jobType) : undefined,
     input.status ? eq(importJobs.status, input.status) : undefined,
@@ -55,24 +85,7 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
   const entries = yield* db.use((d) =>
     d
       .select({
-        row: {
-          id: importJobs.id,
-          createdAt: importJobs.createdAt,
-          updatedAt: importJobs.updatedAt,
-          ownerId: importJobs.ownerId,
-          departmentId: importJobs.departmentId,
-          jobType: importJobs.jobType,
-          status: importJobs.status,
-          originalFilename: importJobs.originalFilename,
-          sourceObjectKey: importJobs.sourceObjectKey,
-          totalRows: importJobs.totalRows,
-          successRows: importJobs.successRows,
-          failedRows: importJobs.failedRows,
-          errorResourceId: importJobs.errorResourceId,
-          errorMessage: importJobs.errorMessage,
-          completedAt: importJobs.completedAt,
-        },
-        validatedRows: sql<number | null>`jsonb_array_length(${importJobs.validation}->'accepted')`,
+        row: importJobs,
         totalCount: windowTotalCountSql(),
       })
       .from(importJobs)
@@ -82,28 +95,32 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
       .offset((input.page - 1) * input.pageSize),
   )
 
-  return yield* resolveWindowPage(
-    entries.map(({ row, validatedRows, totalCount }) => ({
-      row: { ...row, validatedRows: validatedRows ?? undefined },
-      totalCount,
-    })),
-    input.page,
-    () => db.use((d) => d.$count(importJobs, whereClause)),
+  return yield* resolveWindowPage(entries, input.page, () =>
+    db.use((d) => d.$count(importJobs, whereClause)),
   )
 })
 
-export const findImportJobByIdRepo = Effect.fnUntraced(function* (id: string) {
+export const findImportJobByIdRepo = Effect.fnUntraced(function* (id: string, lock = false) {
   const db = yield* DbService
-  const rows = yield* db.use((d) =>
-    d.select().from(importJobs).where(eq(importJobs.id, id)).limit(1),
-  )
+  const rows = yield* db.use((d) => {
+    const query = d
+      .select()
+      .from(importJobs)
+      .where(and(currentProtocol, eq(importJobs.id, id)))
+      .limit(1)
+    return lock ? query.for('update') : query
+  })
   return rows[0] ?? null
 })
 
 export const findImportJobByReportIdRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
   const [job] = yield* db.use((d) =>
-    d.select().from(importJobs).where(eq(importJobs.errorResourceId, id)).limit(1),
+    d
+      .select()
+      .from(importJobs)
+      .where(and(currentProtocol, eq(importJobs.errorResourceId, id)))
+      .limit(1),
   )
   return job ?? null
 })
@@ -118,7 +135,7 @@ export const reapExpiredImportSourcesRepo = Effect.fnUntraced(function* (
   return yield* db.executeRows<{ objectKey: string }>(sql`
     with candidates as (
       select id from ${resources}
-      where purpose = 'import_source' and status = 'pending' and deleted_at is null
+      where extra = ${JSON.stringify({ protocolVersion: IMPORT_PROTOCOL_VERSION })}::jsonb and purpose = 'import_source' and status = 'pending' and deleted_at is null
         and created_at < ${before.toString()}::timestamptz
       order by created_at, id
       limit ${limit}
@@ -205,6 +222,7 @@ export const createImportSourceTicketRepo = Effect.fnUntraced(function* (input: 
       visibility: 'private',
       status: 'pending',
       purpose: 'import_source',
+      extra: { protocolVersion: IMPORT_PROTOCOL_VERSION },
       createdBy: input.ownerId,
       updatedBy: input.ownerId,
       createdAt: now,
@@ -232,11 +250,11 @@ export const inspectImportSourceTicketRepo = Effect.fnUntraced(function* (
         originalName: resources.originalName,
         mimeType: resources.mimeType,
         sizeBytes: resources.sizeBytes,
-        extra: resources.extra,
       })
       .from(resources)
       .where(
         and(
+          ticketProtocol,
           eq(resources.objectKey, input.objectKey),
           eq(resources.ownerId, input.ownerId),
           eq(resources.purpose, 'import_source'),
@@ -257,35 +275,11 @@ export const inspectImportSourceTicketRepo = Effect.fnUntraced(function* (
   return { status: 'available' as const, ticket }
 })
 
-export const saveImportSourceValidationRepo = Effect.fnUntraced(function* (
-  input: ImportSourceTicketClaim,
-  validation: Record<string, unknown>,
-) {
-  const db = yield* DbService
-  const [saved] = yield* db.use((d) =>
-    d
-      .update(resources)
-      .set({ extra: validation })
-      .where(
-        and(
-          eq(resources.objectKey, input.objectKey),
-          eq(resources.ownerId, input.ownerId),
-          eq(resources.purpose, 'import_source'),
-          eq(resources.status, 'pending'),
-          isNull(resources.deletedAt),
-          gte(resources.createdAt, input.notBefore),
-        ),
-      )
-      .returning({ id: resources.id }),
-  )
-  return saved !== undefined
-})
-
 export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
   input: ImportSourceTicketClaim & {
     readonly etag: string | null
     readonly versionId: string | null
-    readonly validationId: string
+    readonly resourceId: string
   },
 ) {
   const db = yield* DbService
@@ -295,7 +289,6 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
       .update(resources)
       .set({
         status: 'uploaded',
-        extra: null,
         etag: input.etag,
         versionId: input.versionId,
         updatedBy: input.ownerId,
@@ -303,13 +296,14 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
       })
       .where(
         and(
+          ticketProtocol,
           eq(resources.objectKey, input.objectKey),
           eq(resources.ownerId, input.ownerId),
           eq(resources.purpose, 'import_source'),
           eq(resources.status, 'pending'),
           isNull(resources.deletedAt),
           gte(resources.createdAt, input.notBefore),
-          sql`${resources.extra}->>'id' = ${input.validationId}`,
+          eq(resources.id, input.resourceId),
         ),
       )
       .returning({ id: resources.id }),
@@ -319,189 +313,7 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
   }
   const result = yield* inspectImportSourceTicketRepo(input)
   // 即使查询时已出现新凭证，也只有条件更新成功才算本次认领成功。
-  return result.status === 'available' ? outcome('validation_changed') : result
-})
-
-export const createImportJobRepo = Effect.fnUntraced(function* (input: {
-  readonly ownerId: string
-  readonly departmentId: string | null
-  readonly jobType: ImportJobType
-  readonly originalFilename: string
-  readonly sourceObjectKey: string
-  readonly sourceResourceId: string
-  readonly sourceEtag: string | null
-  readonly sourceVersionId: string | null
-  readonly validation: NonNullable<typeof importJobs.$inferInsert.validation>
-}) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-  const rows = yield* db.use((d) =>
-    d
-      .insert(importJobs)
-      .values({
-        ownerId: input.ownerId,
-        departmentId: input.departmentId,
-        jobType: input.jobType,
-        status: 'pending',
-        originalFilename: input.originalFilename,
-        sourceObjectKey: input.sourceObjectKey,
-        sourceResourceId: input.sourceResourceId,
-        sourceEtag: input.sourceEtag,
-        sourceVersionId: input.sourceVersionId,
-        validation: input.validation,
-        totalRows: input.validation.accepted.length + input.validation.rejected.length,
-        createdBy: input.ownerId,
-        updatedBy: input.ownerId,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning(),
-  )
-  return yield* requireReturningRow(rows, '导入任务')
-})
-
-/**
- * 条件原子抢占导入任务（仅 `pending -> running`）。
- * 已进入 `running` / `failed` 的任务不可再次抢占，杜绝重复派发从首行整批重跑已提交数据。
- */
-export const claimImportJobAtomicRepo = Effect.fnUntraced(function* (jobId: string) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-  const rows = yield* db.use((d) =>
-    d
-      .update(importJobs)
-      .set({ status: 'running', updatedAt: now })
-      .where(
-        and(
-          eq(importJobs.id, jobId),
-          inArray(importJobs.status, [...importJobSourcesFor('running')]),
-        ),
-      )
-      .returning(),
-  )
-  return rows[0] ?? null
-})
-
-/** 由外层 `service.ts` 统一持有事务边界，确保错误报告资源登记与任务状态回写原子生效 */
-export const completeImportJobRepo = Effect.fnUntraced(function* (input: {
-  readonly jobId: string
-  readonly ownerId: string
-  readonly departmentId: string | null
-  readonly status: Extract<ImportJobStatus, 'succeeded' | 'partial_failed' | 'failed'>
-  readonly totalRows: number
-  readonly successRows: number
-  readonly failedRows: number
-  readonly errorMessage?: string
-  readonly errorReport?: {
-    readonly objectKey: string
-    readonly filename: string
-    readonly mimeType: string
-    readonly sizeBytes: number
-    readonly checksumSha256: string
-    readonly etag: string | null
-    readonly versionId: string | null
-  }
-}) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-
-  let errorResourceId: string | null = null
-  if (input.errorReport) {
-    const errorReport = input.errorReport
-    const resourceRows = yield* db.use((d) =>
-      d
-        .insert(resources)
-        .values({
-          objectKey: errorReport.objectKey,
-          originalName: errorReport.filename,
-          mimeType: errorReport.mimeType,
-          sizeBytes: errorReport.sizeBytes,
-          visibility: 'private',
-          status: 'uploaded',
-          purpose: 'import_error_report',
-          etag: errorReport.etag,
-          versionId: errorReport.versionId,
-          checksumSha256: errorReport.checksumSha256,
-          ownerId: input.ownerId,
-          departmentId: input.departmentId,
-          createdBy: input.ownerId,
-          updatedBy: input.ownerId,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning({ id: resources.id }),
-    )
-    const resource = yield* requireReturningRow(resourceRows, '导入错误报告资源')
-    errorResourceId = resource.id
-  }
-
-  const jobRows = yield* db.use((d) =>
-    d
-      .update(importJobs)
-      .set({
-        status: input.status,
-        totalRows: input.totalRows,
-        successRows: input.successRows,
-        failedRows: input.failedRows,
-        errorResourceId,
-        errorMessage: input.errorMessage ?? null,
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(importJobs.id, input.jobId),
-          inArray(importJobs.status, [...importJobSourcesFor(input.status)]),
-        ),
-      )
-      .returning(),
-  )
-  const job = yield* requireJobTransition(
-    jobRows,
-    '导入任务',
-    input.status,
-    findImportJobByIdRepo(input.jobId),
-  )
-  const [queuedSourceKey] = yield* queueImportJobSources([job])
-  return { job, errorResourceId, queuedSourceKey }
-})
-
-/**
- * 条件原子回写导入任务失败态（仅 `running -> failed`）。
- * 已进入终态（0 行命中）返回 `null`，
- * 调用方据此避免重复补发失败站内信与 SSE，防止与事务内已发出的成功通知自相矛盾。
- */
-export const failImportJobRepo = Effect.fnUntraced(function* (jobId: string, errorMessage: string) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      const rows = yield* db.use((d) =>
-        d
-          .update(importJobs)
-          .set({
-            status: 'failed',
-            errorMessage: errorMessage.slice(0, 1_000),
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(importJobs.id, jobId),
-              inArray(importJobs.status, [...importJobSourcesFor('failed')]),
-            ),
-          )
-          .returning({
-            sourceResourceId: importJobs.sourceResourceId,
-          }),
-      )
-      if (rows.length === 0) {
-        return null
-      }
-      const [queuedSourceKey] = yield* queueImportJobSources(rows)
-      return { queuedSourceKey }
-    }),
-  )
+  return result.status === 'available' ? outcome('already_consumed') : result
 })
 
 export const findImportResourceRepo = Effect.fnUntraced(function* (resourceId: string) {
@@ -514,78 +326,6 @@ export const findImportResourceRepo = Effect.fnUntraced(function* (resourceId: s
       .limit(1),
   )
   return rows[0] ?? null
-})
-
-/** 查找超时未被 Worker 认领的僵尸 `pending` 导入任务（用于定时兜底重派发） */
-export const findStalePendingImportJobsRepo = Effect.fnUntraced(function* (
-  staleBefore: Temporal.Instant,
-  limit: number,
-  taskNames: readonly string[],
-) {
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .select({ id: importJobs.id })
-      .from(importJobs)
-      .where(
-        and(
-          eq(importJobs.status, 'pending'),
-          lt(importJobs.updatedAt, staleBefore),
-          noPendingWorkflowIntent(importJobs.id, taskNames),
-        ),
-      )
-      .orderBy(asc(importJobs.updatedAt))
-      .limit(limit),
-  )
-})
-
-/** 将长时间卡死在 `running` 的导入任务原子标记为 `failed`，允许后续重试或人工排查 */
-export const failStuckRunningImportJobsRepo = Effect.fnUntraced(function* (
-  stuckBefore: Temporal.Instant,
-  errorMessage: string,
-  limit: number,
-) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      const rows = yield* db.use((d) => {
-        const candidates = d
-          .select({ id: importJobs.id })
-          .from(importJobs)
-          .where(and(eq(importJobs.status, 'running'), lt(importJobs.updatedAt, stuckBefore)))
-          .orderBy(asc(importJobs.updatedAt), asc(importJobs.id))
-          .limit(limit)
-          .for('update', { skipLocked: true })
-        return d
-          .update(importJobs)
-          .set({
-            status: 'failed',
-            errorMessage: errorMessage.slice(0, 1_000),
-            completedAt: now,
-            updatedAt: now,
-          })
-          .where(and(eq(importJobs.status, 'running'), inArray(importJobs.id, candidates)))
-          .returning({
-            sourceResourceId: importJobs.sourceResourceId,
-          })
-      })
-      const queuedSourceKeys = yield* queueImportJobSources(rows)
-      return { count: rows.length, queuedSourceKeys }
-    }),
-  )
-})
-
-export const lockImportOwnerStateRepo = Effect.fnUntraced(function* (ownerId: string) {
-  const db = yield* DbService
-  const [owner] = yield* db.use((d) =>
-    d
-      .select({ status: users.status, mustChangePassword: users.mustChangePassword })
-      .from(users)
-      .where(and(eq(users.id, ownerId), isNull(users.deletedAt)))
-      .for('share'),
-  )
-  return owner ?? null
 })
 
 export const lockActiveImportDepartmentRepo = (code: string) =>
@@ -653,20 +393,6 @@ export const loadActiveImportRolesRepo = Effect.fnUntraced(function* (
   }))
 })
 
-/** 与该行用户写入同一事务，巡检已收回任务时整行回滚。 */
-export const incrementImportSuccessRepo = Effect.fnUntraced(function* (jobId: string) {
-  const db = yield* DbService
-  const now = yield* currentInstant
-  const updated = yield* db.use((d) =>
-    d
-      .update(importJobs)
-      .set({ successRows: sql`COALESCE(${importJobs.successRows}, 0) + 1`, updatedAt: now })
-      .where(and(eq(importJobs.id, jobId), eq(importJobs.status, 'running')))
-      .returning({ id: importJobs.id }),
-  )
-  yield* requireJobTransition(updated, '导入任务', 'running', findImportJobByIdRepo(jobId))
-})
-
 /** 仅用户表的这两个唯一索引能定位到列，其他约束冲突按整行报告。 */
 export function importConflictField(error: TaggedAppErrorShape) {
   return match(pgUniqueConstraint(error, 'user_email_uq', 'user_username_uq'))
@@ -678,7 +404,7 @@ export function importConflictField(error: TaggedAppErrorShape) {
 
 /**
  * 在单行事务内插入导入用户、凭据账号与角色绑定。
- * 由外层 `service.ts` 为每一行单独开事务，使重复邮箱/用户名仅让该行失败而非整批回滚。
+ * 由外层 `provisioning.ts` 为每一行单独开事务，使重复邮箱/用户名仅让该行失败而非整批回滚。
  */
 export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
   readonly provisioning: Effect.Success<ReturnType<typeof prepareUserProvisioning>>
@@ -728,6 +454,41 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
   return user.id
 })
 
+// 只信任该任务已结束且未发布的执行记录。成功快照、当前执行和已登记资源不可回收。
+const unreferencedAttempt = sql`
+  j.protocol_version=${IMPORT_PROTOCOL_VERSION}
+  and a.stage in ('preflight','report') and a.object_key is not null
+  and a.ended_at is not null and a.error_code is not null
+  and j.attempt_id is distinct from a.id and j.validation_id is distinct from a.id
+  and j.snapshot->>'objectKey' is distinct from a.object_key
+  and j.source_object_key is distinct from a.object_key
+  and not exists (select 1 from ${resources} r where r.object_key=a.object_key)
+  and not exists (
+    select 1 from ${importAttempts} other
+    where other.job_id=j.id and other.id<>a.id and other.object_key=a.object_key
+      and (other.ended_at is null or other.error_code is null)
+  )
+`
+
+/** 旧上传完成时，接管方先前排入的删除可能已经结束。刷新领取时间使先前的清理租约失效。 */
+export const queueObsoleteImportAttemptRepo = Effect.fnUntraced(function* (
+  jobId: string,
+  attemptId: string,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const [queued] = yield* db.executeRows<{ objectKey: string }>(sql`
+    insert into ${storageDeleteQueue} as q (object_key,reason,next_retry_at)
+    select a.object_key,'import_attempt',${now.toString()}::timestamptz
+    from ${importAttempts} a join ${importJobs} j on j.id=a.job_id
+    where j.id=${jobId} and a.id=${attemptId} and ${unreferencedAttempt}
+    on conflict (object_key) do update set next_retry_at=excluded.next_retry_at
+      where q.reason='import_attempt' and q.resource_id is null
+    returning object_key as "objectKey"
+  `)
+  return queued?.objectKey ?? null
+})
+
 /** 按完成时间分批删除终态任务，同步封存该任务的产物并加入对象回收队列。 */
 export const deleteExpiredImportJobsBatchRepo = Effect.fnUntraced(function* (
   cutoff: Temporal.Instant,
@@ -738,7 +499,7 @@ export const deleteExpiredImportJobsBatchRepo = Effect.fnUntraced(function* (
   const deleted = yield* db.executeRows<{ id: string }>(sql`
     with candidates as (
       select id from ${importJobs}
-      where completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'partial_failed', 'failed')
+      where protocol_version = ${IMPORT_PROTOCOL_VERSION} and stage in ('done','cancelled') and completed_at < ${cutoff.toString()}::timestamptz and status in ('succeeded', 'partial_failed', 'failed')
       order by completed_at, id
       limit ${limit}
       for update skip locked
@@ -755,6 +516,11 @@ export const deleteExpiredImportJobsBatchRepo = Effect.fnUntraced(function* (
     ), queued as (
       insert into ${storageDeleteQueue} (object_key, resource_id, reason)
       select object_key, id, 'job_retention' from retired
+      union all
+      -- 上传结束后旧进程退出、未及补偿时，在执行记录级联清除前最后核对私有键。
+      select a.object_key, null::uuid, 'import_attempt'
+      from ${importAttempts} a join ${importJobs} j on j.id=a.job_id join candidates c on c.id=j.id
+      where ${unreferencedAttempt}
       on conflict (object_key) do nothing
     )
     select id from removed
@@ -786,8 +552,472 @@ export const getImportTaskBucketsRepo: AsyncTasksMetric = Effect.fnUntraced(func
         failureCount: sql<number>`(count(*) filter (where ${importJobs.status} in ('failed', 'partial_failed')))::int`,
       })
       .from(importJobs)
-      .where(and(gte(importJobs.createdAt, previousStart), lt(importJobs.createdAt, end)))
+      .where(
+        and(
+          currentProtocol,
+          gte(importJobs.createdAt, previousStart),
+          lt(importJobs.createdAt, end),
+        ),
+      )
       .groupBy(bucketIndex),
   )
   return rows.map((row) => ({ source: 'import' as const, ...row }))
+})
+
+export const createImportJobRepo = Effect.fnUntraced(function* (
+  input: typeof importJobs.$inferInsert,
+) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) => d.insert(importJobs).values(input).returning())
+  return yield* requireReturningRow(rows, '导入任务')
+})
+
+function currentAttempt(job: ImportJobRow) {
+  return and(
+    currentProtocol,
+    eq(importJobs.id, job.id),
+    eq(importJobs.stage, job.stage),
+    eq(importJobs.status, job.status),
+    eq(importJobs.attempts, job.attempts),
+    job.attemptId ? eq(importJobs.attemptId, job.attemptId) : isNull(importJobs.attemptId),
+  )
+}
+
+/** 过期、失去领取权或已取消的执行不能写入进度、结果和业务行。 */
+export const lockActiveImportRepo = Effect.fnUntraced(function* (job: ImportJobRow) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const rows = yield* db.use((d) =>
+    d
+      .select()
+      .from(importJobs)
+      .where(
+        and(currentAttempt(job), eq(importJobs.status, 'running'), gt(importJobs.deadlineAt, now)),
+      )
+      .for('update'),
+  )
+  return yield* requireJobTransition(rows, '导入任务', 'running', findImportJobByIdRepo(job.id))
+})
+
+export const updateImportJobRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  change: Partial<typeof importJobs.$inferInsert>,
+  allowExpired = false,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const status = change.status ?? job.status
+  const rows = yield* db.use((d) =>
+    d
+      .update(importJobs)
+      .set({ ...change, updatedAt: now })
+      .where(
+        and(
+          currentAttempt(job),
+          eq(importJobs.status, job.status),
+          status === job.status
+            ? undefined
+            : inArray(importJobs.status, [...importJobSourcesFor(status)]),
+          allowExpired ? undefined : gt(importJobs.deadlineAt, now),
+        ),
+      )
+      .returning(),
+  )
+  return yield* requireJobTransition(rows, '导入任务', status, findImportJobByIdRepo(job.id))
+})
+
+export const claimImportJobAtomicRepo = Effect.fnUntraced(function* (
+  jobId: string,
+  stage: ImportStageTask,
+  runId: string,
+  objectKey: string | null,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const attemptId = randomUUID()
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const [job] = yield* db.use((d) =>
+        d
+          .update(importJobs)
+          .set({
+            status: 'running',
+            attemptId,
+            runId,
+            updatedAt: now,
+            attempts: sql`${importJobs.attempts}+1`,
+            errorCode: null,
+            errorMessage: null,
+            ...(stage === 'report' ? { reportStatus: 'running' as const } : {}),
+            ...(stage === 'preflight' ? { totalRows: 0 } : {}),
+          })
+          .where(
+            and(
+              currentProtocol,
+              eq(importJobs.id, jobId),
+              eq(importJobs.stage, stage),
+              inArray(importJobs.status, [...importJobSourcesFor('running')]),
+              lt(importJobs.attempts, IMPORT_ATTEMPT_LIMIT),
+              sql`${importJobs.errorCode} is distinct from 'POLICY_CHANGED'`,
+              isNotNull(importJobs.queuedAt),
+              gt(importJobs.deadlineAt, now),
+            ),
+          )
+          .returning(),
+      )
+      if (!job) {
+        const [found] = yield* db.use((d) =>
+          d
+            .select({ version: importJobs.protocolVersion })
+            .from(importJobs)
+            .where(eq(importJobs.id, jobId))
+            .limit(1),
+        )
+        if (found && found.version !== IMPORT_PROTOCOL_VERSION) {
+          yield* Effect.logWarning('导入任务协议版本无效，已拒绝执行', {
+            jobId,
+            code: 'PROTOCOL_MISMATCH',
+          })
+        }
+        return null
+      }
+      yield* db.use((d) =>
+        d.insert(importAttempts).values({
+          id: attemptId,
+          jobId,
+          stage,
+          runId,
+          objectKey,
+          queuedAt: job.queuedAt!,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      )
+      return { ...job, attemptId, runId, objectKey, stage }
+    }),
+  )
+})
+
+export const endImportAttemptRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  errorCode: string | null = null,
+  delayUntil?: Temporal.Instant,
+) {
+  if (!job.attemptId) {
+    return
+  }
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const [attempt] = yield* db.use((d) =>
+    d
+      .update(importAttempts)
+      .set({ endedAt: now, updatedAt: now, errorCode })
+      .where(
+        and(
+          eq(importAttempts.jobId, job.id),
+          eq(importAttempts.id, job.attemptId!),
+          isNull(importAttempts.endedAt),
+        ),
+      )
+      .returning(),
+  )
+  if (!attempt) {
+    return yield* appError('CONFLICT', { resource: '导入执行记录' })
+  }
+  if (errorCode && attempt.objectKey) {
+    yield* db.use((d) =>
+      d
+        .insert(storageDeleteQueue)
+        .values({
+          objectKey: attempt.objectKey!,
+          reason: 'import_attempt',
+          nextRetryAt: delayUntil ?? now,
+        })
+        .onConflictDoNothing({ target: storageDeleteQueue.objectKey }),
+    )
+  }
+})
+
+/** 仅从任务内的资源引用和已发布的预检执行记录取键，不依赖可变的用户输入。 */
+export const retireImportSourcesRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  delayUntil?: Temporal.Instant,
+) {
+  const keys = yield* queueImportJobSources([job])
+  if (!job.validationId) {
+    return keys
+  }
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const [attempt] = yield* db.use((d) =>
+    d
+      .select({ objectKey: importAttempts.objectKey })
+      .from(importAttempts)
+      .where(
+        and(
+          eq(importAttempts.id, job.validationId!),
+          eq(importAttempts.jobId, job.id),
+          eq(importAttempts.stage, 'preflight'),
+          isNull(importAttempts.errorCode),
+        ),
+      ),
+  )
+  if (attempt?.objectKey) {
+    keys.push(attempt.objectKey)
+    yield* db.use((d) =>
+      d
+        .insert(storageDeleteQueue)
+        .values({
+          objectKey: attempt.objectKey!,
+          reason: 'import_snapshot',
+          nextRetryAt: delayUntil ?? now,
+        })
+        .onConflictDoNothing({ target: storageDeleteQueue.objectKey }),
+    )
+  }
+  return keys
+})
+
+export const registerReportRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  report: NonNullable<ImportJobRow['snapshot']>,
+) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .insert(resources)
+      .values({
+        ...report,
+        originalName: '导入失败报告-' + job.id + '.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        purpose: 'import_error_report',
+        visibility: 'private',
+        status: 'uploaded',
+        ownerId: job.ownerId,
+        departmentId: job.departmentId,
+        createdBy: job.ownerId,
+        updatedBy: job.ownerId,
+      })
+      .returning({ id: resources.id }),
+  )
+  return (yield* requireReturningRow(rows, '导入错误报告资源')).id
+})
+
+export const findReconcileCandidatesRepo = Effect.fnUntraced(function* (
+  now: Temporal.Instant,
+  limit: number,
+  names: readonly string[],
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select()
+      .from(importJobs)
+      .where(
+        and(
+          currentProtocol,
+          inArray(importJobs.status, ['pending', 'running']),
+          isNotNull(importJobs.deadlineAt),
+          or(
+            lte(importJobs.deadlineAt, now),
+            and(
+              eq(importJobs.status, 'running'),
+              lt(importJobs.updatedAt, now.subtract({ minutes: 1 })),
+            ),
+            and(
+              eq(importJobs.status, 'pending'),
+              inArray(importJobs.stage, ['preflight', 'commit', 'report']),
+              sql`${importJobs.errorCode} is distinct from 'POLICY_CHANGED'`,
+              lt(importJobs.updatedAt, now.subtract({ minutes: 1 })),
+              noPendingWorkflowIntent(importJobs.id, names),
+            ),
+          ),
+        ),
+      )
+      // 运行状态未知时轮换巡检顺序，不让一批失联任务永久占满名额。
+      .orderBy(
+        sql`greatest(${importJobs.updatedAt},(select ${importAttempts.updatedAt} from ${importAttempts} where ${importAttempts.id}=${importJobs.attemptId}))`,
+        asc(importJobs.id),
+      )
+      .limit(limit)
+      .for('update', { skipLocked: true }),
+  )
+})
+
+export const noteImportInspectionRepo = Effect.fnUntraced(function* (
+  candidate: ImportJobRow,
+  now: Temporal.Instant,
+) {
+  if (!candidate.attemptId) {
+    return
+  }
+  const db = yield* DbService
+  yield* db.use((d) =>
+    d
+      .update(importAttempts)
+      .set({ updatedAt: now })
+      .where(
+        and(
+          eq(importAttempts.id, candidate.attemptId!),
+          eq(importAttempts.jobId, candidate.id),
+          isNull(importAttempts.endedAt),
+        ),
+      ),
+  )
+})
+
+export const loadPreflightDuplicatesRepo = Effect.fnUntraced(function* (
+  validationId: string,
+  usernames: string[],
+  emails: string[],
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({ username: importRecords.usernameKey, email: importRecords.emailKey })
+      .from(importRecords)
+      .where(
+        and(
+          eq(importRecords.validationId, validationId),
+          or(
+            inArray(importRecords.usernameKey, usernames),
+            inArray(importRecords.emailKey, emails),
+          ),
+        ),
+      ),
+  )
+})
+
+export const appendImportRecordsRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  rows: (typeof importRecords.$inferInsert)[],
+) {
+  if (!rows.length) {
+    return
+  }
+  const db = yield* DbService
+  yield* db.withTransaction(
+    Effect.gen(function* () {
+      const current = yield* lockActiveImportRepo(job)
+      if ((current.totalRows ?? 0) + 1 !== rows[0]!.ordinal) {
+        return yield* appError('CONFLICT', { resource: '导入记录顺序' })
+      }
+      yield* db.use((d) => d.insert(importRecords).values(rows))
+      yield* updateImportJobRepo(job, { totalRows: rows.at(-1)!.ordinal })
+    }),
+  )
+})
+
+export const pageImportRecordsRepo = Effect.fnUntraced(function* (
+  jobId: string,
+  validationId: string,
+  after: number,
+  limit: number,
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select()
+      .from(importRecords)
+      .where(
+        and(
+          eq(importRecords.jobId, jobId),
+          eq(importRecords.validationId, validationId),
+          gt(importRecords.ordinal, after),
+        ),
+      )
+      .orderBy(asc(importRecords.ordinal))
+      .limit(limit),
+  )
+})
+
+export const pageImportIssuesRepo = Effect.fnUntraced(function* (
+  validationId: string,
+  input: ListImportIssuesInput,
+) {
+  const db = yield* DbService
+  const where = and(
+    eq(importRecords.jobId, input.id),
+    eq(importRecords.validationId, validationId),
+    isNotNull(importRecords.code),
+  )
+  const rows = yield* db.use((d) =>
+    d
+      .select({ row: importRecords, totalCount: windowTotalCountSql() })
+      .from(importRecords)
+      .where(where)
+      .orderBy(asc(importRecords.ordinal))
+      .limit(input.pageSize)
+      .offset((input.page - 1) * input.pageSize),
+  )
+  return yield* resolveWindowPage(rows, input.page, () =>
+    db.use((d) => d.$count(importRecords, where)),
+  )
+})
+
+/** 与用户、账号、角色同事务完成。记录和连续检查点必须同时命中，任一冲突都回滚。 */
+export const commitImportRowRepo = Effect.fnUntraced(function* (
+  job: ImportJobRow,
+  record: ImportRecord,
+  issue: Pick<UserImportIssue, 'field' | 'code' | 'reason'> | null,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const updated = yield* db.use((d) =>
+    d
+      .update(importRecords)
+      .set({ ...issue, committed: true, updatedAt: now })
+      .where(
+        and(
+          eq(importRecords.id, record.id),
+          eq(importRecords.jobId, job.id),
+          eq(importRecords.validationId, job.validationId!),
+          eq(importRecords.sheet, record.sheet),
+          eq(importRecords.ordinal, record.ordinal),
+          eq(importRecords.accepted, true),
+          eq(importRecords.committed, false),
+        ),
+      )
+      .returning({ id: importRecords.id }),
+  )
+  if (!updated.length) {
+    return yield* appError('CONFLICT', { resource: '导入记录' })
+  }
+  const rows = yield* db.use((d) =>
+    d
+      .update(importJobs)
+      .set({
+        checkpoint: record.ordinal,
+        updatedAt: now,
+        ...(issue
+          ? { failedRows: sql`${importJobs.failedRows}+1` }
+          : { successRows: sql`${importJobs.successRows}+1` }),
+      })
+      .where(
+        and(
+          currentAttempt(job),
+          eq(importJobs.status, 'running'),
+          gt(importJobs.deadlineAt, now),
+          eq(importJobs.checkpoint, record.ordinal - 1),
+        ),
+      )
+      .returning({ id: importJobs.id }),
+  )
+  yield* requireJobTransition(rows, '导入任务', 'running', findImportJobByIdRepo(job.id))
+})
+
+/** 未发布的工作集与已完成的成功行仅短期保留，问题保留至任务清理。 */
+export const pruneImportRecordsRepo = Effect.fnUntraced(function* (cutoff: Temporal.Instant) {
+  const db = yield* DbService
+  const deleted = yield* db.executeRows<{ id: string }>(sql`
+    delete from ${importRecords} r using (
+      select x.id from ${importRecords} x join ${importJobs} j on j.id=x.job_id
+      where j.protocol_version=${IMPORT_PROTOCOL_VERSION}
+        and x.created_at < ${cutoff.toString()}::timestamptz
+        and ((x.validation_id is distinct from j.attempt_id and x.validation_id is distinct from j.validation_id)
+          or (j.stage in ('done','cancelled') and j.completed_at < ${cutoff.toString()}::timestamptz and x.code is null))
+      limit 5000 for update of x skip locked
+    ) expired where r.id=expired.id returning r.id
+  `)
+  return deleted.length
 })

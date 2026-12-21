@@ -215,6 +215,29 @@ it('带连字符的项目名保持注册表和 Redis 命令的 TypeScript 标识
   }
 })
 
+it('导入导出包随项目改名，Go 命令路径与 Cargo 产物仍匹配源码', () => {
+  const read = renameProject([
+    'Dockerfile',
+    'libs/excelize/package.json',
+    'libs/excelize/scripts/build.mjs',
+    'libs/excelize/src/process.ts',
+    'libs/excelize/go/cmd/verluma-excelize/main.go',
+    'libs/csv/package.json',
+    'libs/csv/scripts/build.mjs',
+    'libs/csv/rust/Cargo.toml',
+  ])
+  for (const pkg of ['excelize', 'csv']) {
+    expect(JSON.parse(read('libs/' + pkg + '/package.json')).name).toBe('@acme-cloud/' + pkg)
+  }
+  expect(read('Dockerfile')).toContain('--filter @acme-cloud/csv build')
+  expect(read('Dockerfile')).toContain('./cmd/verluma-excelize')
+  expect(read('libs/excelize/scripts/build.mjs')).toContain('./cmd/verluma-excelize')
+  expect(read('libs/excelize/src/process.ts')).toContain("'verluma-excelize.exe'")
+  expect(read('libs/excelize/go/cmd/verluma-excelize/main.go')).toContain('verluma.local/excelize')
+  expect(read('libs/csv/rust/Cargo.toml')).toContain('name = "verluma-csv"')
+  expect(read('libs/csv/scripts/build.mjs')).toContain('release/verluma_csv.wasm')
+})
+
 it('带连字符的项目名使 Compose、连接 URL 和数据库初始化授权保持一致', async () => {
   const sql = 'scripts/docker/postgres/init-roles.sql'
   const read = renameProject(['.env.example', 'docker-compose.yml', sql])

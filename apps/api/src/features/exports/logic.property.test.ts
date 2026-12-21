@@ -1,25 +1,26 @@
+import { getTableColumns, getTableName, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import * as fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
+  USER_EXPORT_COLUMNS,
   EXPORT_FILE_FORMATS,
   EXPORT_JOB_STATUSES,
   EXPORT_JOB_TYPES,
   PARAM_VALUE_TYPES,
   type ExportJobType,
 } from '@verluma/contract'
+import { auditLogs, dictTypes, users, params, loginLogs } from '@verluma/db/schema'
 
 import {
-  buildUtf8BomCsv,
   evaluateExportJobDownload,
-  formatExportDataset,
+  exportHeaders,
   parseExportFilters,
   toExportJob,
-  type ExportDataset,
 } from './logic.ts'
-
-const decodeCsv = (bytes: Uint8Array): string =>
-  new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+import { exportProjectionSql } from './repo.ts'
 
 const JOB_TYPES = EXPORT_JOB_TYPES
 const JOB_STATUSES = EXPORT_JOB_STATUSES
@@ -33,29 +34,22 @@ const ALLOWED_FILTER_KEYS: Record<ExportJobType, readonly string[]> = {
   users: ['departmentId', 'status', 'keyword'],
 }
 
-const FORMULA_PREFIXES = ['=', '+', '-', '@'] as const
-const LEADING_WHITESPACE = ['', ' ', '\t', '\n'] as const
-const SAFE_CELL = fc.stringMatching(/^[A-Za-z0-9 ]{0,20}$/)
-const FORMULA_CELL = fc
-  .tuple(
-    fc.constantFrom(...LEADING_WHITESPACE),
-    fc.constantFrom(...FORMULA_PREFIXES),
-    fc.stringMatching(/^[A-Za-z0-9 ()]{0,20}$/),
-  )
-  .map(([whitespace, prefix, rest]) => `${whitespace}${prefix}${rest}`)
-
 const instantArb = fc
   .integer({ min: -8_640_000_000_000_000, max: 8_640_000_000_000_000 })
   .map((epochMilliseconds) => Temporal.Instant.fromEpochMilliseconds(epochMilliseconds))
 
 const rawFiltersArb = fc.option(fc.dictionary(fc.string(), fc.anything()), { nil: null })
 
+// PostgreSQL 支持的常用日历区间。DTO 时间属性仍使用 Temporal 全范围。
+const databaseInstant = fc
+  .integer({ min: 0, max: 4_102_444_800_000 })
+  .map((ms) => Temporal.Instant.fromEpochMilliseconds(ms))
 const dictsRowArb = fc.record({
   code: fc.string(),
   name: fc.string(),
   status: fc.string(),
   sortOrder: fc.integer(),
-  createdAt: instantArb,
+  createdAt: databaseInstant,
 })
 
 const paramsRowArb = fc.record({
@@ -72,7 +66,7 @@ const auditLogsRowArb = fc.record({
   resourceType: fc.string(),
   resourceId: fc.option(fc.string(), { nil: null }),
   traceId: fc.string(),
-  createdAt: instantArb,
+  createdAt: databaseInstant,
 })
 
 const usersRowArb = fc.record({
@@ -80,7 +74,7 @@ const usersRowArb = fc.record({
   email: fc.string(),
   username: fc.option(fc.string(), { nil: null }),
   status: fc.string(),
-  createdAt: instantArb,
+  createdAt: databaseInstant,
 })
 
 const loginLogsRowArb = fc.record({
@@ -91,10 +85,10 @@ const loginLogsRowArb = fc.record({
   failureReason: fc.option(fc.string(), { nil: null }),
   ipAddress: fc.option(fc.string(), { nil: null }),
   traceId: fc.string(),
-  createdAt: instantArb,
+  createdAt: databaseInstant,
 })
 
-const datasetArb: fc.Arbitrary<ExportDataset> = fc.oneof(
+const datasetArb = fc.oneof(
   fc.record({
     kind: fc.constant('dicts' as const),
     rows: fc.array(dictsRowArb, { maxLength: 5 }),
@@ -118,6 +112,9 @@ const datasetArb: fc.Arbitrary<ExportDataset> = fc.oneof(
 )
 
 const exportJobRowArb = fc.record({
+  stage: fc.constant('done' as const),
+  attempts: fc.nat(),
+  deadlineAt: fc.constant(null),
   id: fc.uuid(),
   ownerId: fc.uuid(),
   departmentId: fc.option(fc.uuid(), { nil: null }),
@@ -127,6 +124,7 @@ const exportJobRowArb = fc.record({
   filters: rawFiltersArb,
   resourceId: fc.option(fc.uuid(), { nil: null }),
   rowCount: fc.option(fc.nat(), { nil: null }),
+  errorCode: fc.constant(null),
   errorMessage: fc.option(fc.string(), { nil: null }),
   completedAt: fc.option(instantArb, { nil: null }),
   createdAt: instantArb,
@@ -134,47 +132,6 @@ const exportJobRowArb = fc.record({
 })
 
 describe('exports logic（property-based）', () => {
-  it('buildUtf8BomCsv 恒带 UTF-8 BOM 且以 CRLF 结尾', async () => {
-    await fc.assert(
-      fc.property(fc.array(fc.array(SAFE_CELL), { maxLength: 5 }), (rows) => {
-        const csv = buildUtf8BomCsv(['a', 'b'], rows)
-        expect([...csv.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
-        expect(decodeCsv(csv).endsWith('\r\n')).toBe(true)
-      }),
-    )
-  })
-
-  it('safe 单元格按 RFC 4180 逐行逐列无损往返', async () => {
-    await fc.assert(
-      fc.property(fc.array(fc.array(SAFE_CELL, { maxLength: 3 }), { maxLength: 5 }), (rows) => {
-        const lines = decodeCsv(buildUtf8BomCsv(['h'], rows))
-          .replace(/^\uFEFF/, '')
-          .split('\r\n')
-        expect(lines.pop()).toBe('')
-        expect(lines).toEqual(['h', ...rows.map((row) => row.join(','))])
-      }),
-    )
-  })
-
-  it('任何公式注入载荷都会被前置单引号中和', async () => {
-    await fc.assert(
-      fc.property(FORMULA_CELL, (cell) => {
-        const csv = decodeCsv(buildUtf8BomCsv(['h'], [[cell]]))
-        expect(csv).toContain(`'${cell}`)
-      }),
-    )
-  })
-
-  it('中和保持幂等：已加前导单引号的载荷与原载荷序列化结果一致', async () => {
-    await fc.assert(
-      fc.property(FORMULA_CELL, (cell) => {
-        expect(decodeCsv(buildUtf8BomCsv(['h'], [[cell]]))).toBe(
-          decodeCsv(buildUtf8BomCsv(['h'], [[`'${cell}`]])),
-        )
-      }),
-    )
-  })
-
   it('仅 succeeded 且已登记产物资源时 ready，其余一律 not_ready 并回带原状态', async () => {
     await fc.assert(
       fc.property(
@@ -241,11 +198,127 @@ describe('exports logic（property-based）', () => {
       }),
     )
   })
+})
+describe('导出 SQL 投影与表头', () => {
+  let harness: PgliteTestHarness
+  beforeAll(async () => {
+    harness = await createPgliteTestHarness()
+  })
+  afterAll(() => harness.close())
+  const tables = { users, dicts: dictTypes, params, audit_logs: auditLogs, login_logs: loginLogs }
 
-  it('formatExportDataset 产出的每行单元格数与表头列数严格一致', async () => {
+  // 仅在测试中用同名 CTE 输入任意行，执行与实际游标完全相同的列、脱敏、空值和排序表达式。
+  async function projected({
+    kind,
+    rows,
+  }: {
+    kind: ExportJobType
+    rows: readonly Record<string, unknown>[]
+  }) {
+    const table = tables[kind]
+    const fields = Object.entries(getTableColumns(table)).map(([key, column]) => {
+      const value = sql`(source.row ->> ${key}::text)`
+      const expression =
+        key === 'createdAt'
+          ? sql`${value}::timestamptz`
+          : key === 'isPublic'
+            ? sql`${value}::boolean`
+            : value
+      return sql`${expression} as ${sql.identifier(column.name)}`
+    })
+    const query = new PgDialect().sqlToQuery(sql`
+      with ${sql.identifier(getTableName(table))} as (
+        select ${sql.join(fields, sql`,`)} from jsonb_array_elements(${JSON.stringify(rows)}::jsonb) source(row)
+      )
+      select ${exportProjectionSql(parseExportFilters(kind, {}), { kind: 'ALL' }, USER_EXPORT_COLUMNS)}`)
+    const actual = await harness.pg.query<{ cells: string[] }>(query.sql, query.params)
+    return { headers: exportHeaders(kind), rows: actual.rows.map((r) => r.cells) }
+  }
+
+  const at = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000)
+
+  it('dicts 生成中文表头并序列化排序号与创建时间', async () => {
+    expect(
+      await projected({
+        kind: 'dicts',
+        rows: [{ code: 'sys.sex', name: '性别', status: 'active', sortOrder: 3, createdAt: at }],
+      }),
+    ).toEqual({
+      headers: ['编码', '名称', '状态', '排序号', '创建时间'],
+      rows: [['sys.sex', '性别', 'active', '3', at.toString()]],
+    })
+  })
+
+  it('params 对私有参数值脱敏为 [PRIVATE]，公开参数原样输出', async () => {
+    const formatted = await projected({
+      kind: 'params',
+      rows: [
+        {
+          key: 'site.name',
+          name: '站点名',
+          value: 'Verluma',
+          valueType: 'string',
+          isPublic: true,
+        },
+        {
+          key: 'secret.key',
+          name: '密钥',
+          value: 'top-secret',
+          valueType: 'string',
+          isPublic: false,
+        },
+      ],
+    })
+
+    expect(formatted.headers).toEqual(['参数键', '参数名', '值', '值类型', '公开'])
+    expect(formatted.rows[1]).toEqual(['site.name', '站点名', 'Verluma', 'string', '是'])
+    expect(formatted.rows[0]).toEqual(['secret.key', '密钥', '[PRIVATE]', 'string', '否'])
+  })
+
+  it('audit_logs 缺失资源ID回填空串并序列化操作时间', async () => {
+    expect(
+      await projected({
+        kind: 'audit_logs',
+        rows: [
+          {
+            actorName: '管理员',
+            action: 'user:create',
+            resourceType: 'user',
+            resourceId: null,
+            traceId: 'trace-1',
+            createdAt: at,
+          },
+        ],
+      }),
+    ).toEqual({
+      headers: ['操作人', '动作', '资源类型', '资源ID', '追踪ID', '操作时间'],
+      rows: [['管理员', 'user:create', 'user', '', 'trace-1', at.toString()]],
+    })
+  })
+
+  it('users 缺失用户名回填空串并序列化创建时间', async () => {
+    expect(
+      await projected({
+        kind: 'users',
+        rows: [
+          {
+            name: '研发成员',
+            email: 'member@verluma.dev',
+            username: null,
+            status: 'active',
+            createdAt: at,
+          },
+        ],
+      }),
+    ).toEqual({
+      headers: ['姓名', '邮箱', '用户名', '状态', '创建时间'],
+      rows: [['研发成员', 'member@verluma.dev', '', 'active', at.toString()]],
+    })
+  })
+  it('冻结投影 产出的每行单元格数与表头列数严格一致', async () => {
     await fc.assert(
-      fc.property(datasetArb, (dataset) => {
-        const { headers, rows } = formatExportDataset(dataset)
+      fc.asyncProperty(datasetArb, async (dataset) => {
+        const { headers, rows } = await projected(dataset)
         expect(headers.length).toBeGreaterThan(0)
         for (const row of rows) {
           expect(row.length).toBe(headers.length)
@@ -256,8 +329,9 @@ describe('exports logic（property-based）', () => {
 
   it('login_logs 缺失可选字段恒回填空串，时间统一转 ISO 8601', async () => {
     await fc.assert(
-      fc.property(fc.array(loginLogsRowArb, { maxLength: 5 }), (rows) => {
-        const formatted = formatExportDataset({ kind: 'login_logs', rows })
+      fc.asyncProperty(fc.array(loginLogsRowArb, { maxLength: 5 }), async (rows) => {
+        rows.sort((a, b) => Temporal.Instant.compare(b.createdAt, a.createdAt))
+        const formatted = await projected({ kind: 'login_logs', rows })
         expect(formatted.headers).toEqual([
           '登录账号',
           '用户姓名',
@@ -286,11 +360,30 @@ describe('exports logic（property-based）', () => {
 
   it('params 中 isPublic === false 的值恒被脱敏为 [PRIVATE]，公开值原样输出', async () => {
     await fc.assert(
-      fc.property(fc.array(paramsRowArb, { maxLength: 8 }), (rows) => {
-        const formatted = formatExportDataset({ kind: 'params', rows })
+      fc.asyncProperty(fc.array(paramsRowArb, { maxLength: 8 }), async (rows) => {
+        const formatted = await projected({ kind: 'params', rows })
         expect(formatted.headers).toEqual(['参数键', '参数名', '值', '值类型', '公开'])
-        rows.forEach((source, index) => {
-          const row = formatted.rows[index] ?? []
+        const expected = rows
+          .map((r) =>
+            JSON.stringify([
+              r.key,
+              r.name,
+              r.isPublic ? r.value : '[PRIVATE]',
+              r.valueType,
+              r.isPublic ? '是' : '否',
+            ]),
+          )
+          .sort()
+        expect(formatted.rows.map((row) => JSON.stringify(row)).sort()).toEqual(expected)
+        rows.forEach((source) => {
+          const row =
+            formatted.rows.find(
+              (r) =>
+                r[0] === source.key &&
+                r[1] === source.name &&
+                r[4] === (source.isPublic ? '是' : '否') &&
+                r[2] === (source.isPublic ? source.value : '[PRIVATE]'),
+            ) ?? []
           const expectedCell = source.isPublic ? source.value : '[PRIVATE]'
           expect(row[2]).toBe(expectedCell)
           // 私有值原文绝不能被回填到单元格（除非原文本身即为脱敏占位符）

@@ -3836,6 +3836,32 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it('AI 写卡片确认导出时预算缺失，返回 503，恢复预算后同一卡片只创建一个任务', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const api = await build()
+    const db = await dbRuntime.runPromise(DbService)
+    const count = () => db.adapterDb.$count(exportJobs, eq(exportJobs.ownerId, userMember))
+    try {
+      const card = approvalCard(
+        (await api.chat(toolMessage('createExportJob', { jobType: 'dicts' }))).body,
+      )
+      const before = await count()
+      vi.stubEnv('NODE_ENV', 'development')
+      vi.stubEnv('VERLUMA_TRANSFER_BUDGET', '')
+      const refused = await api.chat(approve(card))
+      expect(refused.statusCode).toBe(503)
+      expect(refused.json()).toMatchObject({ code: 'SERVICE_UNAVAILABLE' })
+      expect(await count()).toBe(before)
+      vi.unstubAllEnvs()
+      expect((await api.chat(approve(card))).statusCode).toBe(200)
+      expect((await api.chat(approve(card))).statusCode).toBe(200)
+      expect(await count()).toBe(before + 1)
+    } finally {
+      vi.unstubAllEnvs()
+      await api.close()
+    }
+  })
+
   it('四种业务适配器保留合同字段、业务校验和事务写入', async () => {
     await setScope('ALL', true, true, writePermissions)
     const api = await build()

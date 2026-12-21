@@ -24,6 +24,14 @@ export interface ApprovalBusinessRegistration {
         },
         AppError
       >
+      /** 在审批实例入库后、推进节点前绑定本轮业务快照。 */
+      readonly bind?: (input: {
+        resubmissionOf: string | null
+        instanceId: string
+        businessId: string
+        businessVersion: string
+        applicantId: string
+      }) => Effect.Effect<void, AppError>
       readonly execute: (input: {
         instanceId: string
         businessId: string

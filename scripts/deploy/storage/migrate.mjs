@@ -304,6 +304,10 @@ async function rebind(url, path, src, known, rollback) {
       const [{ exists }] = await tx`select to_regclass('import_jobs') is not null as exists`
       if (exists) {
         await tx`lock table import_jobs in share row exclusive mode`
+        // 确认摘要包含源和私有快照的版本。换桶会改变版本，不能改写进行中的任务。
+        const active =
+          await tx`select id from import_jobs where status in ('pending','running') limit 1`
+        assert.equal(active.length, 0, '仍有在途导入任务，须核对并结束后再切换对象存储')
       }
       const current = await refs(tx, exists)
       const rows = rollback ? JSON.parse(await readFile(path, 'utf8')) : current

@@ -24,26 +24,20 @@ export const IMPORT_JOB_WRITE_PERMISSION = {
 } as const satisfies Record<ImportJobType, Permission>
 
 /** 纯函数核心：导入任务行 → 契约 DTO（时间统一转 ISO 8601 / null） */
-const mapImportJob = createRowMapper(ImportJobSchema, ['completedAt', 'createdAt', 'updatedAt'])
-export function toImportJob(
-  row: Parameters<typeof mapImportJob>[0] & {
-    readonly validation?: { readonly accepted: readonly number[] } | null
-  },
-) {
-  return mapImportJob({
-    ...row,
-    ...(row.validation ? { validatedRows: row.validation.accepted.length } : {}),
-  })
-}
+export const toImportJob = createRowMapper(ImportJobSchema, [
+  'completedAt',
+  'deadlineAt',
+  'createdAt',
+  'updatedAt',
+])
 
-/**
- * 导入任务状态机：`pending -> running -> succeeded | partial_failed | failed`。
- * 逐行事务提交后任务不可再次从 `failed` 回卷到 `running`，避免 Hatchet 重试或重复派发
- * 从第 1 行开始整批重跑，导致已提交行重复写入；失败后必须由用户重新发起新任务。
- */
+export const IMPORT_PROTOCOL_VERSION = 1
+export const IMPORT_ATTEMPT_LIMIT = 3
+
+/** 只有活动状态可以转移。重新入队仍需原阶段和本次独立领取标识。 */
 const IMPORT_JOB_TRANSITIONS = {
-  pending: ['running'],
-  running: ['succeeded', 'partial_failed', 'failed'],
+  pending: ['running', 'partial_failed', 'failed'],
+  running: ['pending', 'succeeded', 'partial_failed', 'failed'],
   failed: [],
   succeeded: [],
   partial_failed: [],
@@ -97,10 +91,9 @@ export interface ParsedUserImportRow {
   readonly status: RecordStatus
 }
 
-/** 校验失败的单行记录（携带原始行以生成错误报告） */
-export interface ImportFailedRow extends UserImportIssue {
+/** 失败记录只能携带位置、列与固定原因。报告另行重读私有快照。 */
+interface ImportFailedRow extends Pick<UserImportIssue, 'field' | 'rowNumber' | 'reason'> {
   readonly ok: false
-  readonly rawRow: readonly string[]
 }
 
 export type UserImportRowValidationResult =
@@ -138,10 +131,15 @@ export function validateUserImportRow(
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
     const field = USER_IMPORT_FIELDS.find((field) => field === issue?.path[0]) ?? 'username'
-    return { ok: false, rowNumber, rawRow, field, reason: issue?.message ?? '数据格式校验失败' }
+    return {
+      ok: false,
+      rowNumber,
+      field,
+      reason: USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(field)] + '格式或长度不符合要求',
+    }
   }
   if (requireDepartment && !parsed.data.departmentCode) {
-    return { ok: false, rowNumber, rawRow, field: 'departmentCode', reason: '部门编码不能为空' }
+    return { ok: false, rowNumber, field: 'departmentCode', reason: '部门编码不能为空' }
   }
   const roleCodes = [
     ...new Set(
@@ -155,7 +153,6 @@ export function validateUserImportRow(
     return {
       ok: false,
       rowNumber,
-      rawRow,
       field: 'roleCodes',
       reason: '每个用户最多分配 100 个角色',
     }
@@ -174,26 +171,37 @@ export function validateUserImportRow(
   }
 }
 
-export interface ImportErrorReportDataset {
-  readonly headers: readonly string[]
-  readonly rows: ReadonlyArray<readonly string[]>
+// 与 Go 写端一致，Excelize v2.11.1 会吞掉这类字面量。前缀中的 x 必须是小写。
+const SURROGATE_LITERAL = /_x[Dd][89A-Fa-f][0-9A-Fa-f]{2}_/u
+
+// XML 1.0 仅允许制表、回车和换行这三种 C0 控制字符。使用 UTF-16 代码单元匹配 XLSX 容量。
+export function invalidReportCell(cell: string) {
+  if (cell.length > 32767 || !cell.isWellFormed() || SURROGATE_LITERAL.test(cell)) {
+    return true
+  }
+  let lines = 0
+  for (let index = 0; index < cell.length; index++) {
+    const code = cell.charCodeAt(index)
+    if (code === 10) {
+      if (++lines > 253) {
+        return true
+      }
+    } else if ((code < 32 && code !== 9 && code !== 13) || code >= 0xfffe) {
+      return true
+    }
+  }
+  return false
 }
 
 /**
- * 纯函数核心：把失败行拼装为错误报告数据集。
- * 初始密码列统一清空，避免敏感凭据随错误报告二次外泄。
+ * 列错位或整行无法无损表示时仅记录位置和问题，不将任何字段投影到失败行。
+ * XLSX 单元格限制使用 UTF-16 代码单元，换行限制独立计算。
  */
-export function buildImportErrorReportDataset(
-  failedRows: readonly Omit<ImportFailedRow, 'field'>[],
-): ImportErrorReportDataset {
-  const headers = [...USER_IMPORT_HEADERS, '行号', '错误原因']
-  const rows = failedRows.map((failed) => {
-    const cells = USER_IMPORT_HEADERS.map((_, index) =>
-      index === PASSWORD_COLUMN_INDEX ? '' : (failed.rawRow[index] ?? ''),
-    )
-    return [...cells, String(failed.rowNumber), failed.reason]
-  })
-  return { headers, rows }
+export function projectFailureRow(fields: readonly string[]) {
+  if (fields.length !== USER_IMPORT_HEADERS.length || fields.some(invalidReportCell)) {
+    return null
+  }
+  return fields.map((cell, index) => (index === PASSWORD_COLUMN_INDEX ? '' : cell))
 }
 
 /**
@@ -264,8 +272,10 @@ export function evaluateImportFileType(filename: string, mimeType: string): Impo
   }
   const isGenericMime = lowerMime === 'application/octet-stream'
   const mimeMatches = isCsv
-    ? lowerMime.includes('csv') || lowerMime === 'text/plain' || isGenericMime
-    : lowerMime.includes('spreadsheetml') ||
+    ? ['text/csv', 'application/csv'].includes(lowerMime) ||
+      lowerMime === 'text/plain' ||
+      isGenericMime
+    : lowerMime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
       lowerMime === 'application/vnd.ms-excel' ||
       isGenericMime
   if (!mimeMatches) {

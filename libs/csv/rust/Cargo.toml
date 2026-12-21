@@ -1,0 +1,19 @@
+[package]
+name = "verluma-csv"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+memchr = "2.8.4"
+simdutf8 = "0.1.5"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

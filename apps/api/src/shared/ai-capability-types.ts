@@ -5,7 +5,7 @@ import type { DbService } from '#infra/db.layer'
 import type { AiCreateFieldProjection } from '#shared/ai-field-projection'
 import { redactAiFieldsWithStats, redactAiRecord } from '#shared/ai-snapshot-projection'
 import type { ProposalFormatSpec } from '#shared/ai-write-proposal'
-import { appError, type AppError } from '#shared/errors'
+import { appError, type AppError, type CapacityUnavailable } from '#shared/errors'
 import type { CoreRouterServices, ModuleRegistry } from '#shared/module-manifest'
 import type { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import type { DataScopePlan } from '#shared/scope-plan'
@@ -116,7 +116,7 @@ export interface AiWriteToolCapability {
   ) => Effect.Effect<AiWriteProposal, AppError, AiToolServices>
   readonly execute: (
     args: AiJson,
-  ) => Effect.Effect<{ readonly id: string }, AppError, AiToolServices>
+  ) => Effect.Effect<{ readonly id: string }, AppError | CapacityUnavailable, AiToolServices>
   readonly filterVisibleAuditTargetIds?: (
     resourceIds: readonly string[],
     scope: DataScopePlan,
@@ -278,7 +278,7 @@ export function defineWriteTool<S extends z.ZodType>(config: {
   execute: (
     input: z.output<S>,
     rawArgs: AiJson,
-  ) => Effect.Effect<{ readonly id: string }, AppError, AiToolServices>
+  ) => Effect.Effect<{ readonly id: string }, AppError | CapacityUnavailable, AiToolServices>
   filterVisibleAuditTargetIds?: AiWriteToolCapability['filterVisibleAuditTargetIds']
 }): AiWriteToolCapability {
   const { lockApprovalUsers } = config

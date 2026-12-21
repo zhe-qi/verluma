@@ -28,6 +28,7 @@ import { getAccessMeta } from '@verluma/contract'
 import {
   ALL_ERROR_STATUS_MAP,
   ERROR_CATALOG,
+  INFRA_ERROR_CATALOG,
   type ErrorData,
   type ErrorIssue,
   type ErrorResponse,
@@ -35,7 +36,13 @@ import {
 import { CurrentWideEvent, type WideEventCollector } from '@verluma/runtime'
 
 import { authorizeAction, type AuthenticatedUser } from './data-scope.ts'
-import { appError, compactDefined, isAppErrorLike, type AppError } from './errors.ts'
+import {
+  CapacityUnavailable,
+  appError,
+  compactDefined,
+  isAppErrorLike,
+  type AppError,
+} from './errors.ts'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from './request-context.ts'
 import { guardStepUp } from './step-up.ts'
 import { requiresTwoFactor } from './two-factor-policy.ts'
@@ -93,7 +100,7 @@ export type AppHandlerGenYield<
   TErrorConstructorMap extends ORPCErrorConstructorMap<any>,
 > = Effect.Effect<
   unknown,
-  AppError | ReturnType<TErrorConstructorMap[keyof TErrorConstructorMap]>,
+  AppError | CapacityUnavailable | ReturnType<TErrorConstructorMap[keyof TErrorConstructorMap]>,
   InferEffectServices<TCurrentContext>
 >
 
@@ -242,6 +249,12 @@ function toVerlumaOrpcError(error: unknown, traceId?: string): ORPCError<string,
     })
   }
 
+  if (error instanceof CapacityUnavailable) {
+    return new ORPCError('SERVICE_UNAVAILABLE', {
+      message: INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE.message,
+      data: compactDefined({ traceId }),
+    })
+  }
   if (isAppErrorLike(error)) {
     return new ORPCError(error.code, {
       message: error.message,

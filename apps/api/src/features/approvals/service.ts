@@ -447,6 +447,15 @@ export const start = Effect.fn('approvals.start')(function* (
     createdBy: actor.id,
     updatedBy: actor.id,
   })
+  if (adapter.bind) {
+    yield* adapter.bind({
+      resubmissionOf: input.resubmissionOf ?? null,
+      instanceId: instance.id,
+      businessId,
+      businessVersion: snapshot.businessVersion,
+      applicantId: actor.id,
+    })
+  }
   yield* event(instance, 'started', null, actor.id, [actor.id])
   yield* advance(instance, version)
   yield* (yield* AuditService).record('approval_instance', {
@@ -614,14 +623,14 @@ export const retry = Effect.fn('approvals.retry')(function* (input: { id: string
 
 export const inspectWaitingNode = Effect.fn('approvals.advance')(function* (
   instanceId: string,
-  nodeId?: string,
+  nodeId: string,
 ) {
   const repo = yield* repository
   const instance = yield* repo.instance(instanceId)
   if (
     instance.status !== 'pending' ||
     !instance.currentNodeId ||
-    (nodeId && instance.currentNodeId !== nodeId)
+    instance.currentNodeId !== nodeId
   ) {
     return null
   }
@@ -658,18 +667,15 @@ export const inspectWaitingNode = Effect.fn('approvals.advance')(function* (
 export const executeResult = Effect.fn('approvals.execute')(function* (
   instanceId: string,
   lastAttempt: boolean,
-  priorFailures?: number,
+  priorFailures: number,
 ) {
   const repo = yield* repository
   const instance = yield* repo.instance(instanceId)
   if (instance.status === 'pending' || instance.executionStatus !== 'pending') {
     return
   }
-  // 人工重试会再次进入 pending。持锁核对失败事件数，隔离旧轮次补投，兼容升级前无轮次的任务。
-  if (
-    priorFailures !== undefined &&
-    priorFailures !== (yield* repo.executionFailureCount(instanceId))
-  ) {
+  // 人工重试会再次进入 pending。持锁核对失败事件数，隔离旧轮次补投。
+  if (priorFailures !== (yield* repo.executionFailureCount(instanceId))) {
     return
   }
   const result = instance.status
