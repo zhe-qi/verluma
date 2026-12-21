@@ -97,6 +97,8 @@ describe('primitives', () => {
         [1999, '19.99'],
         [-123456, '-1234.56'],
         [100000099, '1000000.99'],
+        [Number.MAX_SAFE_INTEGER, '90071992547409.91'],
+        [Number.MIN_SAFE_INTEGER, '-90071992547409.91'],
       ]
 
       for (const [cents, decimal] of cases) {
@@ -110,6 +112,8 @@ describe('primitives', () => {
       expect(Object.is(decimalToCents('-0.00'), 0)).toBe(true)
 
       expect(() => centsToDecimal(1.5)).toThrow(RangeError)
+      expect(() => decimalToCents('90071992547409.92')).toThrow(RangeError)
+      expect(() => decimalToCents('-90071992547409.92')).toThrow(RangeError)
       expect(() => decimalToCents('12.345')).toThrow(RangeError)
     })
   })

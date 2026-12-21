@@ -1,3 +1,4 @@
+import * as BigDecimal from 'effect/BigDecimal'
 import { z } from 'zod'
 
 /**
@@ -111,11 +112,8 @@ export function centsToDecimal(cents: number): DecimalAmount {
   if (!Number.isSafeInteger(cents)) {
     throw new RangeError('金额（分）必须为安全整数')
   }
-  const negative = cents < 0
-  const abs = Math.abs(cents)
-  const whole = Math.trunc(abs / 100)
-  const fraction = String(abs % 100).padStart(2, '0')
-  return `${negative ? '-' : ''}${whole}.${fraction}`
+  const [whole, fraction = ''] = BigDecimal.format(BigDecimal.make(BigInt(cents), 2)).split('.')
+  return `${whole}.${fraction.padEnd(2, '0')}`
 }
 
 /**
@@ -125,18 +123,12 @@ export function decimalToCents(decimal: string): Cents {
   if (!DECIMAL_AMOUNT_PATTERN.test(decimal)) {
     throw new RangeError(`非法的十进制金额字符串："${decimal}"`)
   }
-  const negative = decimal.startsWith('-')
-  const unsigned = negative ? decimal.slice(1) : decimal
-  const [wholePart = '0', fracPart = ''] = unsigned.split('.')
-  const normalizedFrac = fracPart.padEnd(2, '0')
-  const absCents = Number(wholePart) * 100 + Number(normalizedFrac)
-  if (!Number.isSafeInteger(absCents)) {
+  // 格式已限制为最多两位小数，调整到分只会补零。
+  const cents = BigDecimal.scale(BigDecimal.fromStringUnsafe(decimal), 2).value
+  if (cents < Number.MIN_SAFE_INTEGER || cents > Number.MAX_SAFE_INTEGER) {
     throw new RangeError(`金额超出安全整数（分）范围："${decimal}"`)
   }
-  if (absCents === 0) {
-    return 0
-  }
-  return negative ? -absCents : absCents
+  return Number(cents)
 }
 
 /**

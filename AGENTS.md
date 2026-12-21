@@ -9,6 +9,7 @@
 - 涉及疑似手机号、身份证或真实姓名的字段，先与用户确认加密或脱敏需求。
 - 标识符、路径、环境变量和提交前缀用英文。注释、文档、错误提示、Scalar 说明、PG 注释和默认文案用简体中文。
 - 编写 Effect 前完整阅读 `apps/api/node_modules/effect/AGENTS.md`。事务、补偿和并发见[后端写入与中断](docs/ai-workflow.md#后端写入与中断)。
+- 高精度计算统一直接使用 `effect/BigDecimal`，不做二次封装。优先从十进制字符串或 `bigint` 构造，避免用 `number` 做中间运算。除法和舍入须明确业务精度与舍入规则。
 - 符号引用和重命名用本地 TypeScript MCP，批量语法迁移用 `pnpm run codemod`。
 
 ## 模块边界

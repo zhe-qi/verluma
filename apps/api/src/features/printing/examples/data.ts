@@ -1,3 +1,7 @@
+import * as BigDecimal from 'effect/BigDecimal'
+
+import { centsToDecimal } from '@verluma/contract/primitives'
+
 import { quotationCodes } from './codes.ts'
 import { learningReport } from './report.ts'
 
@@ -26,7 +30,8 @@ export function uppercaseCny(cents: number) {
     throw new RangeError('人民币样例金额超出范围')
   }
   const digits = '零壹贰叁肆伍陆柒捌玖'
-  const integer = String(Math.floor(cents / 100))
+  const decimal = centsToDecimal(cents)
+  const integer = decimal.slice(0, -3)
   let amount = ''
   let zero = false
   for (const [i, digit] of integer.split('').entries()) {
@@ -41,8 +46,8 @@ export function uppercaseCny(cents: number) {
       amount += '万'
     }
   }
-  const jiao = Math.floor(cents / 10) % 10
-  const fen = cents % 10
+  const jiao = Number(decimal.at(-2))
+  const fen = Number(decimal.at(-1))
   return (
     '人民币' +
     (amount || '零') +
@@ -81,17 +86,17 @@ function quotation(
     minimumFractionDigits: precision,
     maximumFractionDigits: precision,
   })
-  const money = (minor: number) => format.format(minor / 10 ** precision)
-  // 三组独立报价，不做汇率换算。
-  const rows = products.map(([name, english, model, qty, price]) => ({
-    name,
-    english,
-    model,
-    qty,
-    price: money(price),
-    amount: money(qty * price),
-  }))
-  const total = products.reduce((sum, [, , , qty, price]) => sum + qty * price, 0) - discount
+  const money = (value: BigDecimal.BigDecimal) =>
+    format.format(BigDecimal.format(value) as Intl.StringNumericLiteral)
+  // 三组独立报价，不做汇率换算。按币种的小数位直接构造单价。
+  const reduction = BigDecimal.make(BigInt(discount), precision)
+  let total = BigDecimal.negate(reduction)
+  const rows = products.map(([name, english, model, qty, price]) => {
+    const unitPrice = BigDecimal.make(BigInt(price), precision)
+    const amount = BigDecimal.multiply(unitPrice, BigDecimal.fromBigInt(BigInt(qty)))
+    total = BigDecimal.sum(total, amount)
+    return { name, english, model, qty, price: money(unitPrice), amount: money(amount) }
+  })
   return {
     templateName: 'quotation',
     data: {
@@ -104,8 +109,8 @@ function quotation(
       issued: '2026-12-21',
       valid: '2027-01-05',
       total: money(total),
-      upper: currency === 'CNY' ? uppercaseCny(total) : null,
-      discount: discount ? money(discount) : null,
+      upper: currency === 'CNY' ? uppercaseCny(Number(BigDecimal.scale(total, 2).value)) : null,
+      discount: discount ? money(reduction) : null,
       taxIncluded,
       presets,
     },
@@ -114,9 +119,19 @@ function quotation(
 }
 
 function issue(count: number, priced = false) {
+  let total = BigDecimal.fromBigInt(0n)
   const rows = Array.from({ length: count }, (_, i) => {
     const [name, , model, ordered, price] = products[i % products.length]!
     const qty = i % 6 === 1 ? ordered - 2 : ordered
+    const amount = priced
+      ? BigDecimal.multiply(
+          BigDecimal.fromBigInt(BigInt(price)),
+          BigDecimal.fromBigInt(BigInt(qty)),
+        )
+      : undefined
+    if (amount) {
+      total = BigDecimal.sum(total, amount)
+    }
     return {
       id: `M${String(i + 1).padStart(4, '0')}`,
       name,
@@ -126,14 +141,14 @@ function issue(count: number, priced = false) {
       ordered,
       qty,
       unit: i % 4 === 2 ? '套' : '件',
-      ...(priced && { price, amount: price * qty }),
+      ...(amount && { price, amount: BigDecimal.toNumberUnsafe(amount) }),
     }
   })
   const byUnit = new Map<string, number>()
   for (const row of rows) {
     byUnit.set(row.unit, (byUnit.get(row.unit) ?? 0) + row.qty)
   }
-  const amounts = rows.reduce((sum, row) => sum + (row.amount ?? 0), 0)
+  const amounts = BigDecimal.toNumberUnsafe(total)
   return {
     templateName: 'issue',
     data: {
@@ -151,28 +166,36 @@ function issue(count: number, priced = false) {
 }
 
 function statement(scenario: 'mixed' | 'zero' | 'negative' | 'early', count = 68) {
+  let total = BigDecimal.fromBigInt(0n)
   const rows = Array.from({ length: count }, (_, i) => {
     const [name, , model, qty, price] = products[Math.floor(i / 2) % products.length]!
-    let delta = price * qty
+    let delta = BigDecimal.multiply(
+      BigDecimal.fromBigInt(BigInt(price)),
+      BigDecimal.fromBigInt(BigInt(qty)),
+    )
     if (scenario === 'early') {
       // 首笔后每两笔抵消，续页可以与期末同额。最后一笔为零金额调整。
-      delta = i === 0 ? 4100 : i === count - 1 ? 0 : i % 2 ? 500 : -500
-    } else if (scenario === 'zero') {
-      delta = i % 2 ? -delta : delta
-    } else if (scenario === 'negative' || i % 4 === 1) {
-      delta = -delta
+      delta = BigDecimal.fromBigInt(i === 0 ? 4100n : i === count - 1 ? 0n : i % 2 ? 500n : -500n)
+    } else if (scenario === 'zero' ? i % 2 === 1 : scenario === 'negative' || i % 4 === 1) {
+      delta = BigDecimal.negate(delta)
     }
+    total = BigDecimal.sum(total, delta)
     return {
       date: `2026-11-${String(1 + Math.floor((30 * i) / count)).padStart(2, '0')}`,
       code: `XS${String(i + 1).padStart(5, '0')}`,
       name,
       model,
-      delta,
-      kind: delta < 0 ? (i % 3 ? '收款' : '退货') : delta === 0 ? '调整' : '销售',
+      delta: BigDecimal.toNumberUnsafe(delta),
+      kind: BigDecimal.isNegative(delta)
+        ? i % 3
+          ? '收款'
+          : '退货'
+        : BigDecimal.isZero(delta)
+          ? '调整'
+          : '销售',
     }
   })
-  const opening = scenario === 'mixed' ? 28050 : 0
-  const total = rows.reduce((sum, row) => sum + row.delta, 0)
+  const opening = BigDecimal.fromBigInt(scenario === 'mixed' ? 28050n : 0n)
   return {
     templateName: 'statement',
     data: {
@@ -180,9 +203,9 @@ function statement(scenario: 'mixed' | 'zero' | 'negative' | 'early', count = 68
       number: 'DZ-261130-01',
       period: '2026-11',
       rows,
-      opening,
-      total,
-      closing: opening + total,
+      opening: BigDecimal.toNumberUnsafe(opening),
+      total: BigDecimal.toNumberUnsafe(total),
+      closing: BigDecimal.toNumberUnsafe(BigDecimal.sum(opening, total)),
     },
   }
 }

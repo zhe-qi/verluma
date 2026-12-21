@@ -32,6 +32,11 @@ test('仓库联输入中不含单价、金额或大写，计价联按实发数�
   expect(sample('issue-priced').data).toMatchObject({ total: 4_558_392 })
 })
 
+test('报价按币种保留零位或三位小数', () => {
+  expect(sample('quotation-yen').data).toMatchObject({ total: '1,000,340' })
+  expect(sample('quotation-bhd').data).toMatchObject({ total: '1,000.340' })
+})
+
 test('改单号、折扣时码图、金额和大写均重新计算', () => {
   const base = sample('quotation')
   const changed = sample('quotation-changed')
