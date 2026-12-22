@@ -32,6 +32,7 @@ const { values, positionals } = parseArgs({
     group: { type: 'string' },
     label: { type: 'string' },
     permission: { type: 'string' },
+    ai: { type: 'string' },
     'group-label': { type: 'string' },
     wire: { type: 'boolean', default: false },
     'dry-run': { type: 'boolean', default: false },
@@ -54,12 +55,14 @@ if (values.help || positionals.length === 0) {
   --permission <key>    权限点（默认 <name>:transition）
   --group-label <text>  权限分组中文名（默认无分组 -> 系统，有分组 -> <label>管理）
   --wire                自动写入 permissions.ts / contract 聚合 / API 路由
+  --ai <resource>       仅为已有 CRUD 生成待审查的 ai.ts.example，不注册、不覆盖
   --dry-run             只打印将创建或修改的文件
   --force               覆盖已存在的生成文件
 
 示例：
   pnpm slice order-note --group sales --label "订单备注" --wire
-  pnpm slice feature-flag --label "功能开关" --dry-run`)
+  pnpm slice feature-flag --label "功能开关" --dry-run
+  pnpm slice orders --label "订单" --ai order`)
   process.exit(0)
 }
 
@@ -126,6 +129,32 @@ const serviceFileName = join(featureDir, 'service.ts')
 const routerFileName = join(featureDir, 'router.ts')
 const testFileName = join(featureDir, 'logic.property.test.ts')
 const readmeFileName = join(featureDir, 'README.md')
+const aiExample = join(featureDir, 'ai.ts.example')
+const aiInstalled = existsSync('apps/api/src/features/ai/module.ts')
+if (values.ai !== undefined) {
+  if (!aiInstalled) {
+    console.error('✗ 未安装内置助手，无法生成 AI 声明。')
+    process.exit(1)
+  }
+  if (
+    !NAME_PATTERN.test(values.ai) ||
+    values.wire ||
+    values.force ||
+    values.permission ||
+    values['group-label']
+  ) {
+    console.error('✗ --ai 需要小写 kebab-case 资源名，只能搭配 --label、--group、--dry-run。')
+    process.exit(1)
+  }
+  if (![contractAdminFileName, serviceFileName, join(featureDir, 'repo.ts')].every(existsSync)) {
+    console.error('✗ --ai 仅适用于已有 CRUD，请先完成 admin.ts、service.ts 和 repo.ts。')
+    process.exit(1)
+  }
+  if (existsSync(join(featureDir, 'ai.ts')) || existsSync(aiExample)) {
+    console.error('✗ 已有 ai.ts 或 ai.ts.example，未写入任何内容。')
+    process.exit(1)
+  }
+}
 
 const generatedFiles = new Map<string, string>()
 
@@ -462,8 +491,62 @@ pnpm check:static
 2. 新增 \`repo.ts\`，通过 \`DbService\` 执行 Drizzle 查询。状态变更时把记录 ID 和旧状态写进同一条 \`UPDATE ... WHERE ... RETURNING ...\`。若记录已被别人更新，服务应返回 \`409\`。
 3. 建表后，在契约 \`admin.ts\` 里用 \`#core/audit\` 的 \`audited(...)\` 声明需要审计的写操作。不规则复数或跨表操作需指定 \`resource\`，已发布接口改名时用 \`action\` 保留原动作名。服务用 \`yield* AuditService\` 取得 \`audit\`，在同一事务中写业务数据并调用 \`audit.record(...)\`，无需手动登记数据库审计动作。
 4. 补充服务测试。两个人同时启用同一条草稿时，检查只有一个人成功。让审计写入失败，检查业务数据也已回滚。最后运行 \`pnpm check\`。
+${
+  aiInstalled
+    ? `
+## 按需接入内置助手
+
+\`ai.ts.example\` 不参与注册。纯规则接口没有可查询的数据，保持关闭。实现 CRUD 后按实际契约核对路径、读写权限、输入与输出白名单，删除不需要的能力。单条查询、分页和保存回读均须遵守数据范围。仅允许预填，用户从原表单提交后再核验。
+
+确认适用后改名为 \`ai.ts\`，按 \`extend-ai-capability\` 指引接入列表和编辑框，运行 \`pnpm gen\` 和 \`pnpm gen:check\`，测试缺权、范围外、字段投影、取消、保存和回执重放。
+`
+    : ''
+}
 `,
 )
+
+if (values.ai !== undefined) {
+  generatedFiles.clear()
+}
+if (aiInstalled && !existsSync(join(featureDir, 'ai.ts')) && !existsSync(aiExample)) {
+  const resource = values.ai ?? name
+  const entity = pascalCase(resource)
+  generatedFiles.set(
+    aiExample,
+    `import { defineCrudAi } from '#shared/ai-crud'
+import { adminContract } from '@verluma/contract'
+
+import { find${entity}Repo } from './repo.ts'
+import { get${entity}ByCode, list${Pascal} } from './service.ts'
+
+export const createAiCapabilities = defineCrudAi({
+  pathname: '/${group ?? 'system'}/${name}',
+  title: ${quote(label)},
+  permission: '${resource}:read',
+  fields: ['id', 'code', 'name', 'status', 'revision'],
+  search: ['keyword', 'status'],
+  one: {
+    name: 'find${entity}ByCode',
+    contract: adminContract.${camel}.getByCode,
+    input: ['code'],
+    execute: ({ code }) => get${entity}ByCode(code),
+  },
+  list: {
+    name: 'query${Pascal}',
+    contract: adminContract.${camel}.list,
+    execute: list${Pascal},
+  },
+  form: {
+    permission: '${resource}:write',
+    contract: adminContract.${camel}.create,
+    input: ['code', 'name'],
+    identity: ['code'],
+    read: find${entity}Repo,
+  },
+})
+`,
+  )
+}
 
 await runScript(
   Effect.gen(function* () {
@@ -563,7 +646,7 @@ await runScript(
     yield* trySync(() => {
       for (const [file, content] of generatedFiles) {
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(file, content, 'utf8')
+        writeFileSync(file, content, { flag: file === aiExample ? 'wx' : 'w' })
       }
       for (const entry of wiredFiles) {
         writeFileSync(entry.absolute, entry.updated, 'utf8')
@@ -581,7 +664,16 @@ await runScript(
       }
     }
 
-    const formatTargets = [...generatedFiles.keys(), ...wiredFiles.map((entry) => entry.file)]
+    if (values.ai !== undefined) {
+      console.log(
+        '示例未注册。请核对契约、权限、字段白名单、范围和保存回读后再改名为 ai.ts，运行 pnpm gen。',
+      )
+      return 0
+    }
+    const formatTargets = [
+      ...generatedFiles.keys(),
+      ...wiredFiles.map((entry) => entry.file),
+    ].filter((file) => file !== aiExample)
 
     if (values.wire) {
       const registryResult = yield* Effect.sync(() =>

@@ -76,9 +76,27 @@ it('仅 External 保留管理端发布、技能和交接，内置助手不携带
   expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['external']))).toEqual(assets)
 })
 
+it('设备台账隔离样本与引用它的验收记录不随产品交付', () => {
+  for (const path of [
+    'scripts/fixtures/ai-harness/devices.json',
+    'scripts/fixtures/ai-harness/devices.patch',
+    'scripts/fixtures/ai-harness/devices-crud.patch',
+    'scripts/fixtures/ai-harness/devices-manual.patch',
+    'docs/ai-harness-results.md',
+  ]) {
+    expect(isProjectFile(path)).toBe(false)
+  }
+})
+
 it('独立任务、评测和业务技能随内置助手装配', () => {
   const assets = [
     'apps/api/src/features/ai-runs/service.ts',
+    'apps/api/src/shared/ai-crud.ts',
+    'apps/api/src/shared/ai-relation.ts',
+    'apps/api/src/features/ai/crud.test.ts',
+    'apps/admin/src/features/ai/crud-page.browser.test.tsx',
+    'apps/api/src/features/ai-disable/service.ts',
+    'apps/admin/src/features/ai/use-form-run.ts',
     'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
     'apps/api/src/features/users/ai.test.ts',
     'apps/api/src/testing/ai-pilot/run.ts',
@@ -796,6 +814,24 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     cwd,
     stdio: 'inherit',
   })
+})
+
+it('只安装外部入口时排除未开放的查询及内置助手的选中名单交接', async () => {
+  const embedded = ['dicts', 'notices'].map((domain) => `apps/api/src/features/${domain}/agent.ts`)
+  const shared = 'apps/api/src/features/dict-health/agent.ts'
+  const service = 'apps/api/src/features/proposals/service.ts'
+  const files = [...embedded, shared, service]
+  const content = await readFile(join(root, service))
+  for (const ids of [['ai'], ['external'], ['ai', 'external']]) {
+    const selected = new Set(ids)
+    const paths = selectTemplateFiles(files, selected)
+    expect(paths).toEqual(selected.has('ai') ? files : [shared, service])
+    const source = projectTemplateFile(service, content, selected).toString()
+    expect(source).toContain('const trustedProposalSession')
+    expect(source.includes('submitSelectionReview')).toBe(selected.has('ai'))
+    expect(source.includes('lockSelectionActor')).toBe(selected.has('ai'))
+    expect(source.includes('readSelectionProposal')).toBe(selected.has('ai'))
+  }
 })
 
 it('共享查询、提案账本及管理台入口只随至少一个消费者交付', () => {

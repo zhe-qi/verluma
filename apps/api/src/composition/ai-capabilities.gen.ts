@@ -4,8 +4,10 @@ import { createAiCapabilities as create_auditLogs_aiCapabilities } from '#featur
 import { createAiCapabilities as create_dashboard_aiCapabilities } from '#features/dashboard/ai'
 import { createAiCapabilities as create_departments_aiCapabilities } from '#features/departments/ai'
 import { agentQuery as agentQuery0 } from '#features/dict-health/agent'
+import { agentQuery as agentQuery1 } from '#features/dicts/agent'
 import { createAiCapabilities as create_dicts_aiCapabilities } from '#features/dicts/ai'
 import { createAiCapabilities as create_exports_aiCapabilities } from '#features/exports/ai'
+import { agentQuery as agentQuery2 } from '#features/notices/agent'
 import { createAiCapabilities as create_notices_aiCapabilities } from '#features/notices/ai'
 import { createAiCapabilities as create_ops_aiCapabilities } from '#features/ops/ai'
 import { createAiCapabilities as create_params_aiCapabilities } from '#features/params/ai'
@@ -25,9 +27,27 @@ export function createFeatureAiCapabilities() {
     create_params_aiCapabilities(),
     create_roles_aiCapabilities(),
     create_users_aiCapabilities(),
-    { skills: [], readTools: [defineReadTool(agentQuery0)] },
+    {
+      skills: [],
+      readTools: [
+        defineReadTool(agentQuery0),
+        defineReadTool(agentQuery1),
+        defineReadTool(agentQuery2),
+      ],
+    },
     {
       skills: [
+        {
+          name: 'department-members',
+          description: '查看部门直属成员，或列出有停用成员的部门。',
+          requiredTools: [
+            'queryDepartments',
+            'queryDepartmentMembers',
+            'queryDepartmentsWithDisabledMembers',
+          ],
+          body: '# 核对部门和直属成员\n\n先用 queryDepartments 核对部门名称与编码，同名时请用户明确部门。已知部门 ID 时直接用 queryDepartmentMembers，可按账号状态筛选。只统计直属关系，不含下级部门或无归属账号。\n\n询问哪些部门有停用成员时，用 queryDepartmentsWithDisabledMembers，按分页总数报告部门数。同一部门有多名匹配成员仍只计一次。不要逐部门查询后在本地拼接分页结果。\n\n两种查询都受成员范围限制。没有匹配结果只能说明当前可见范围内未找到。需要汇总子树、追踪多级关系或按未声明条件反查时，应说明暂不支持。',
+          version: 'eaf51d64bdff2244f018b720eac75306268cbbb2f301b19b89bf31f4728bebe2',
+        },
         {
           name: 'dict-maintenance',
           description:
@@ -44,6 +64,13 @@ export function createFeatureAiCapabilities() {
           version: '8f375e8afbd419fde4fb7639a3dfde9be71785b8abae4ce10eee2168a9888998',
         },
         {
+          name: 'role-members',
+          description: '按一个角色核对可见成员，区分当前生效的成员和管理台保留的绑定。',
+          requiredTools: ['queryRoles', 'queryRoleMembers'],
+          body: '# 按角色核对成员\n\n只查询单个角色下的用户。没有角色 ID 时，用 queryRoles 核实角色名称或编码，多个候选请用户确认。用 queryRoleMembers 传入已核实的 roleId 和明确的 mode。需要当前有效成员时用 runtime，仅包含启用角色下的启用账号。核对管理台成员绑定时用 management，保留停用角色和停用账号的绑定。两种模式均排除已删除记录。用户意图不清时先问清口径。\n\n说明查询口径及当前可见范围。按返回的分页信息报告总数，单页最多 50 条。空结果仅表示该口径下未查到可见成员。不要推断其他范围的绑定或权限，不跨页拼接反向筛选、多角色交集或多跳关系。需要这些查询时明确说明暂不支持。查询不变更绑定。',
+          version: '9d5e670f607973dd3d645c1df06c56c368b3dc8af7a83fca7ee196771dc901a2',
+        },
+        {
           name: 'user-management',
           description: '查找成员、按部门和启停状态筛选，或核对所选账号范围时使用。',
           requiredTools: ['queryUsers', 'getUserDetail'],
@@ -54,3 +81,4 @@ export function createFeatureAiCapabilities() {
     },
   ] as const
 }
+export const crudAiFactories = [] as const

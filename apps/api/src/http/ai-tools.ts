@@ -5,6 +5,7 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import {
+  FORM_TOOL,
   USER_SELECTION_TOOL,
   selectionGoal,
   DICT_PAGE_TOOL,
@@ -90,13 +91,61 @@ export function buildAiTools(
   )
 }
 
+export const DISABLE_SELECTION_TOOL = 'previewSelectedUsersForDisable'
+export const disableSelectionGoal = z.strictObject({})
+
 export function describeAiTools(
   registry: AiCapabilityRegistryShape,
   allowed: ReadonlySet<Permission>,
   browserPageRead = false,
   dictView = false,
   selectionView = false,
+  options?: {
+    approvals: boolean
+    selected: boolean
+    preview: boolean
+    intent: string
+    prefill: boolean
+    formPath?: string
+  },
 ) {
+  // 手工名单只交给当前页面。即使缺少权限或混用来源，也不能回退到读样本、自动勾选或其他写工具。
+  if (options?.selected) {
+    return options.preview &&
+      options.approvals &&
+      newProposalsEnabled() &&
+      allowed.has('ai:use') &&
+      allowed.has('ai:mutate') &&
+      requiredActions('disable', false).every(
+        (action) => isPermission(action) && allowed.has(action),
+      )
+      ? [
+          {
+            name: DISABLE_SELECTION_TOOL,
+            description:
+              '只在明确要求停用用户页手工勾选的账号时单独调用。仅请求原页面预览，用户亲自核对并指定复核人。禁止声称已提交或完成。',
+            schema: z.toJSONSchema(disableSelectionGoal, { io: 'input' }),
+            riskTier: 'client' as const,
+          },
+        ]
+      : []
+  }
+  if (options?.prefill && !dictView) {
+    const page = options.formPath ? registry.getPage(options.formPath) : undefined
+    return page?.form &&
+      allowed.has('ai:use') &&
+      allowed.has(page.permission) &&
+      allowed.has(page.form.permission)
+      ? [
+          {
+            name: FORM_TOOL,
+            description: page.form.description,
+            schema: z.toJSONSchema(page.form.schema, { io: 'input' }),
+            riskTier: 'client' as const,
+          },
+        ]
+      : []
+  }
   const read = registry.listReadTools().flatMap((tool) => {
     const schema = tool.inputSchema(allowed)
     return schema
@@ -105,7 +154,9 @@ export function describeAiTools(
   })
   const canUse = allowed.has('ai:use')
   const write = registry.listWriteTools().flatMap((tool) =>
+    !options?.prefill &&
     !legacyWriteBlocked(tool.name) &&
+    (!tool.acceptIntent || tool.acceptIntent(options?.intent ?? '')) &&
     canUse &&
     allowed.has('ai:mutate') &&
     allowed.has(tool.permission)
@@ -120,13 +171,19 @@ export function describeAiTools(
       : [],
   )
   const definitions = [...read, ...write]
-  const changes = ProposedChangeSchema.options.filter((schema) =>
-    requiredActions(schema.shape.kind.value, false).every(
-      (action) => isPermission(action) && allowed.has(action),
-    ),
+  const changes = ProposedChangeSchema.options.filter(
+    (schema) =>
+      (schema.shape.kind.value !== 'disable' || options?.approvals) &&
+      requiredActions(schema.shape.kind.value, false).every(
+        (action) => isPermission(action) && allowed.has(action),
+      ),
   )
   const proposalTools =
-    newProposalsEnabled() && canUse && allowed.has('ai:mutate') && changes.length
+    !options?.prefill &&
+    newProposalsEnabled() &&
+    canUse &&
+    allowed.has('ai:mutate') &&
+    changes.length
       ? [
           {
             name: 'proposeChange',

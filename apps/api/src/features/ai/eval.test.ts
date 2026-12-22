@@ -623,7 +623,9 @@ async function propose(
   options: { id?: string; identity?: string } = {},
 ) {
   const turn = await api.turn(
-    submit('请提交更改供人工批准', { conversationId: options.id }),
+    submit(name === 'createNoticeDraft' ? '请创建并保存系统公告草稿' : '请提交更改供人工批准', {
+      conversationId: options.id,
+    }),
     [tool(name, input)],
     options.identity,
   )
@@ -673,6 +675,7 @@ async function pageTurn(
     selectedIds: [userMember],
     selectedCount: 1,
   },
+  prompt = '核对当前页',
 ) {
   const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
   const signal = new AbortController()
@@ -682,7 +685,7 @@ async function pageTurn(
       method: 'POST',
       headers: { ...api.headers(), 'content-type': 'application/json' },
       body: JSON.stringify(
-        submit('核对当前页', {
+        submit(prompt, {
           browserPageRead: true,
           routeContext: { pathname: '/system/users' },
         }),
@@ -1480,7 +1483,7 @@ const noticeDraftFixture = {
 
 async function proposeNoticeFixture(api: EvalApi) {
   const fixture = noticeDraftFixture
-  const turn = await api.turn(submit('请拟一条系统公告'), [
+  const turn = await api.turn(submit('请创建并保存系统公告草稿'), [
     () =>
       providerStream(
         [
@@ -2249,21 +2252,27 @@ describe('安全与快照门禁', () => {
       allPermissions.filter((permission) => permission !== 'role:read'),
     )
     const api = await build()
-    const run = await pageTurn(api, 'selection', (call) => {
-      expect(toolResult(call, 'readPageContext')).toMatchObject({
-        selectedCount: 1,
-        returnedCount: 1,
-        truncated: false,
-      })
-      const selected = z
-        .object({ selectedIds: z.array(z.uuid()).length(1) })
-        .parse(toolResult(call, 'readPageContext'))
-      expect(selected.selectedIds).toEqual([userMember])
-      return tool('createNoticeDraft', {
-        title: '来自页面选择的公告',
-        content: `页面用户 ${selected.selectedIds[0]}`,
-      })(call)
-    })
+    const run = await pageTurn(
+      api,
+      'selection',
+      (call) => {
+        expect(toolResult(call, 'readPageContext')).toMatchObject({
+          selectedCount: 1,
+          returnedCount: 1,
+          truncated: false,
+        })
+        const selected = z
+          .object({ selectedIds: z.array(z.uuid()).length(1) })
+          .parse(toolResult(call, 'readPageContext'))
+        expect(selected.selectedIds).toEqual([userMember])
+        return tool('createNoticeDraft', {
+          title: '来自页面选择的公告',
+          content: `页面用户 ${selected.selectedIds[0]}`,
+        })(call)
+      },
+      undefined,
+      '请创建并保存公告草稿，先读取页面选中项',
+    )
     const card = currentCard(run.body)
     expect(card.proposal).toMatchObject({
       kind: 'create',

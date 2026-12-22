@@ -15,6 +15,8 @@ import {
   type ContinueAiRunInput,
 } from '@verluma/contract'
 
+import { createPageRegistry } from './page-registry'
+
 type View = z.output<typeof AiRunViewSchema>
 
 export interface DictChatRun {
@@ -112,20 +114,14 @@ export function releaseDictRun(run: AiRun, actorId: string, type: 'cancelled' | 
     })
 }
 
-// 只保留 Activity 中当前可操作页面的引用，不缓存聊天消息或表单内容。
-let mounted: MountedPage | undefined
+const pages = createPageRegistry<MountedPage>()
 
 export function registerDictRunPage(page: MountedPage) {
-  mounted = page
-  return () => {
-    if (mounted === page) {
-      mounted = undefined
-    }
-  }
+  return pages.register('/system/dicts', page)
 }
 
 export function captureDictRun(threadKey: number) {
-  const page = mounted
+  const page = pages.current('/system/dicts')
   if (!page) {
     return
   }
@@ -135,7 +131,7 @@ export function captureDictRun(threadKey: number) {
     const store = useAiAssistantStore.getState()
     return (
       !revoked &&
-      mounted === page &&
+      pages.current('/system/dicts') === page &&
       !document.hidden &&
       normalizeTabKey(window.location.pathname) === '/system/dicts' &&
       sameActor(page.actorId) &&

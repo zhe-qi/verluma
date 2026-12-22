@@ -104,6 +104,8 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.notifications.getNotice',
   'admin.notifications.markNoticeRead',
   // 仅本人和已指派审批人可查，决定另验版本、来源及业务权限。见 ai.plugin.test.ts。
+  // 仅返回当前登录人的收件箱入口布尔值，发起和复核仍在领域层独立核权。
+  'admin.proposals.capabilities',
   'admin.proposals.list',
   'admin.proposals.get',
   'admin.proposals.decide',

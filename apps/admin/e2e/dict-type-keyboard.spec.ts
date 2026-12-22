@@ -115,7 +115,11 @@ test.describe('字典类型键盘操作', () => {
     const commandInput = palette.getByPlaceholder('搜索页面或输入指令...')
     await expect(commandInput).toBeFocused()
     await expect(commandInput).toHaveValue('e')
+    // 鼠标停在列表内，键入后列表收缩，离开事件不能清除键盘选中项。
+    const list = palette.getByRole('listbox')
+    await list.hover()
     await commandInput.fill('编辑字典类型')
+    await page.mouse.move(0, 0)
     await expect(palette.getByRole('option', { name: '编辑字典类型' })).toHaveAttribute(
       'aria-selected',
       'true',

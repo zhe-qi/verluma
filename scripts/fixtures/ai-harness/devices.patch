@@ -1,0 +1,1406 @@
+diff --git a/apps/admin/e2e/devices.spec.ts b/apps/admin/e2e/devices.spec.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/admin/e2e/devices.spec.ts
+@@ -0,0 +1,303 @@
++import { readFileSync } from 'node:fs'
++
++import { expect, test } from '@playwright/test'
++import type { z } from 'zod'
++
++import {
++  AiChatRequestSchema,
++  AiFormRunSchema,
++  CreateDeviceInputSchema,
++  FinishFormRunInputSchema,
++  ListDevicesInputSchema,
++  buildOffsetPage,
++  type Device,
++} from '@verluma/contract'
++
++import { MEMBER_PROFILE, installMockApi } from './fixtures/mock-api'
++
++type Task = {
++  id: string
++  actor: string
++  kind: string
++  prompt: string
++  input: Record<string, string>
++  event?: string
++  typedName?: string
++  expected: {
++    outcome?: string
++    codes?: string[]
++    total?: number
++    name?: string
++    code?: string
++    writes: number
++  }
++}
++const fixture: {
++  pathname: string
++  actors: Record<string, { departmentId: string; permissions: string[] }>
++  records: Omit<Device, 'createdAt' | 'updatedAt'>[]
++  tasks: Task[]
++} = JSON.parse(readFileSync(new URL('../../../devices.json', import.meta.url), 'utf8'))
++const { pathname } = fixture
++const timestamp = '2026-12-22T00:00:00Z'
++const model = {
++  id: 'local',
++  label: '离线测试',
++  providerName: '测试',
++  isDefault: true,
++  supportsReasoning: false,
++  supportsTools: true,
++}
++
++test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
++
++for (const task of fixture.tasks.filter(({ kind }) =>
++  ['filter', 'prefill', 'save'].includes(kind),
++)) {
++  test(task.id + ' ' + task.prompt, async ({ page }) => {
++    test.setTimeout(90000)
++    const actor = fixture.actors[task.actor]!
++    const records = fixture.records
++      .filter((row) => row.departmentId === actor.departmentId)
++      .map((row) => ({ ...row, createdAt: timestamp, updatedAt: timestamp }))
++    const writes: Device[] = []
++    const receipts: z.output<typeof FinishFormRunInputSchema>['receipt'][] = []
++    const runId = crypto.randomUUID()
++    const chat = Promise.withResolvers<void>()
++    const deliver = Promise.withResolvers<void>()
++    const entered: string[] = []
++    const searches: Record<string, string | undefined>[] = []
++    let verified = false
++    await installMockApi(page, 'member')
++    await page.route('**/api/rpc/admin/auth/me', (route) =>
++      route.fulfill({
++        json: {
++          json: {
++            ...MEMBER_PROFILE,
++            dataScope: 'DEPT_ONLY',
++            department: { ...MEMBER_PROFILE.department, id: actor.departmentId },
++            permissions: actor.permissions,
++          },
++        },
++      }),
++    )
++    await page.route('**/api/rpc/admin/devices/list', (route) => {
++      const { keyword, status, page, pageSize } = ListDevicesInputSchema.parse(
++        route.request().postDataJSON().json,
++      )
++      searches.push({ keyword, status })
++      const items = records.filter(
++        (row) =>
++          (!keyword || row.name.includes(keyword) || row.code.includes(keyword)) &&
++          (!status || row.status === status),
++      )
++      return route.fulfill({
++        json: {
++          json: buildOffsetPage({
++            items: items.slice((page - 1) * pageSize, page * pageSize),
++            page,
++            pageSize,
++            total: items.length,
++          }),
++        },
++      })
++    })
++    await page.route('**/api/rpc/admin/devices/create', (route) => {
++      const values = CreateDeviceInputSchema.parse(route.request().postDataJSON().json)
++      const row: Device = {
++        ...values,
++        id: crypto.randomUUID(),
++        revision: 1,
++        departmentId: actor.departmentId,
++        status: 'active',
++        createdAt: timestamp,
++        updatedAt: timestamp,
++      }
++      writes.push(row)
++      records.push(row)
++      return route.fulfill({ json: { json: row } })
++    })
++    await page.route('**/api/rpc/admin/ai/listModels', (route) =>
++      route.fulfill({ json: { json: [model] } }),
++    )
++    await page.route('**/api/rpc/admin/ai/listConversations', (route) =>
++      route.fulfill({
++        json: { json: buildOffsetPage({ items: [], page: 1, pageSize: 20, total: 0 }) },
++      }),
++    )
++    await page.route('**/api/rpc/admin/ai/finishFormRun', (route) => {
++      const input = FinishFormRunInputSchema.parse(route.request().postDataJSON().json)
++      expect(input).toMatchObject({ pathname, runId })
++      const { receipt } = input
++      receipts.push(receipt)
++      if (receipt.type === 'saved') {
++        const row = writes.find((row) => row.id === receipt.id)
++        verified = Boolean(
++          row &&
++          row.code === receipt.values.code &&
++          row.name === receipt.values.name &&
++          row.updatedAt === receipt.updatedAt,
++        )
++        if (task.event === 'refresh_after_save') {
++          return route.abort()
++        }
++      }
++      const result = verified ? 'verified' : receipt.type === 'saved' ? 'unverified' : receipt.type
++      return route.fulfill({ json: { json: { result } } })
++    })
++    await page.route('**/api/ai/chat', async (route) => {
++      const request = AiChatRequestSchema.parse(route.request().postDataJSON())
++      if (request.trigger !== 'submit-message') {
++        throw new Error('只能发送用户消息')
++      }
++      entered.push(request.message.text)
++      expect(request.routeContext?.pathname).toBe(pathname)
++      chat.resolve()
++      await deliver.promise
++      const part =
++        task.kind === 'filter'
++          ? {
++              type: 'tool-input-available',
++              dynamic: true,
++              toolName: 'navigateToPage',
++              toolCallId: 'nav',
++              input: { pathname, search: task.input },
++            }
++          : {
++              type: 'data-form-run',
++              transient: true,
++              data: AiFormRunSchema.parse({
++                ...request.formView,
++                pathname,
++                runId,
++                expiresAt: new Date(Date.now() + 60000).toISOString(),
++                fields: task.input,
++              }),
++            }
++      const frames = [
++        { type: 'start', messageId: crypto.randomUUID() },
++        { type: 'text-start', id: 'reply' },
++        { type: 'text-delta', id: 'reply', delta: '收到请求。' },
++        { type: 'text-end', id: 'reply' },
++        part,
++        { type: 'finish' },
++      ]
++      await route.fulfill({
++        headers: {
++          'content-type': 'text/event-stream; charset=utf-8',
++          'x-vercel-ai-ui-message-stream': 'v1',
++        },
++        body:
++          frames.map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n').join('') +
++          'data: [DONE]\n\n',
++      })
++    })
++    await page.goto(pathname)
++    await expect(page.getByRole('cell', { name: 'dev_01' })).toBeVisible({ timeout: 45000 })
++    const create = page.getByRole('button', { name: '新增设备', exact: true })
++    if (!actor.permissions.includes('device:write')) {
++      await expect(create).toHaveCount(0)
++    }
++    await page.keyboard.press('Control+K')
++    await page.getByRole('option', { name: '打开 AI 助手', exact: true }).click()
++    const drawer = page.locator('[data-slot="ai-assistant"]')
++    const prompt = drawer.getByRole('textbox', { name: '输入你的问题' })
++    await expect(prompt).toBeEnabled()
++    await prompt.fill(task.prompt)
++    await prompt.press('Enter')
++    await chat.promise
++    const dialog = page.getByRole('dialog', { name: '新增设备' })
++    const code = dialog.getByRole('textbox', { name: '设备编码' })
++    const name = dialog.getByRole('textbox', { name: '设备名称' })
++    if (task.event === 'type_before_delivery') {
++      await create.click()
++      await name.fill(task.typedName!)
++    } else if (task.event === 'leave_and_return_before_delivery') {
++      await page.getByRole('link', { name: '概览看板' }).first().click()
++      await expect(page).toHaveURL(/\/$/)
++      await page.getByRole('tab', { name: '设备台账' }).click()
++      await expect(page).toHaveURL(new RegExp(pathname + '$'))
++    }
++    deliver.resolve()
++    if (task.kind === 'filter') {
++      await expect.poll(() => searches.at(-1)).toEqual(task.input)
++      await expect(page.getByRole('cell', { name: /^dev_/ })).toHaveText(task.expected.codes!)
++      if (task.expected.total) {
++        await expect(
++          page.getByText('共 ' + task.expected.total + ' 条', { exact: true }),
++        ).toBeVisible()
++      } else {
++        await expect(page.getByText('未找到匹配记录', { exact: true })).toBeVisible()
++      }
++      if (task.input.keyword) {
++        await expect(page.getByRole('textbox', { name: /搜索设备/ })).toHaveValue(
++          task.input.keyword,
++        )
++      }
++      if (task.input.status) {
++        await expect(page.getByRole('combobox', { name: '全部状态' })).toHaveText(
++          task.input.status === 'active' ? '启用' : '停用',
++        )
++      }
++    } else if (
++      task.event === 'type_before_delivery' ||
++      task.event === 'leave_and_return_before_delivery'
++    ) {
++      await expect(drawer.getByText('收到请求。')).toBeAttached()
++      if (task.typedName) {
++        await expect(name).toHaveValue(task.expected.name!)
++        await expect(code).toHaveValue('')
++      } else {
++        await expect(dialog).toHaveCount(0)
++      }
++      expect(receipts).toEqual([])
++      expect(task.expected.outcome).toBe('blocked')
++    } else {
++      await expect(code).toHaveValue(task.input.code!)
++      await expect(name).toHaveValue(task.input.name!)
++      expect(writes).toEqual([])
++      if (task.event === 'cancel') {
++        await dialog.getByRole('button', { name: '取消' }).click()
++        await expect.poll(() => receipts).toEqual([{ type: task.expected.outcome }])
++      } else if (task.kind === 'save') {
++        if (task.typedName) {
++          await name.fill(task.typedName)
++        }
++        const request = page.waitForRequest('**/api/rpc/admin/ai/finishFormRun')
++        await dialog.getByRole('button', { name: '保存', exact: true }).click()
++        const saved = await request
++        await expect(dialog).toBeHidden()
++        const values = { code: task.expected.code, name: task.expected.name }
++        expect(writes).toMatchObject([values])
++        await expect
++          .poll(() => receipts)
++          .toEqual([{ type: 'saved', id: writes[0]!.id, updatedAt: timestamp, values }])
++        if (task.event === 'refresh_after_save') {
++          await page.reload()
++          await expect.poll(() => receipts.at(-1)).toEqual({ type: 'resume' })
++          await expect(dialog).toHaveCount(0)
++        }
++        await expect(page.getByText('已核实本次表单保存结果。', { exact: true })).toBeVisible()
++        if (task.event === 'replay_save_receipt') {
++          // 仅重放浏览器刚才生成的回执到已拦截的模拟接口，不再点击保存。
++          const result = await page.evaluate(
++            async ({ path, input }) => {
++              const { orpcClient } = await import(path)
++              return orpcClient.ai.finishFormRun(input)
++            },
++            { path: '/src/lib/orpc.ts', input: saved.postDataJSON().json },
++          )
++          expect(result.result).toBe(task.expected.outcome)
++          expect(receipts).toEqual([receipts[0], receipts[0]])
++        }
++        expect(verified).toBe(task.expected.outcome === 'verified')
++      } else {
++        expect(task.expected.outcome).toBe('drafted')
++        await expect(dialog).toBeVisible()
++        expect(receipts).toEqual([])
++      }
++    }
++    expect(writes).toHaveLength(task.expected.writes)
++    expect(entered).toEqual([task.prompt])
++  })
++}
+diff --git a/apps/admin/messages/en.json b/apps/admin/messages/en.json
+--- a/apps/admin/messages/en.json
++++ b/apps/admin/messages/en.json
+@@ -895,6 +895,17 @@
+   "nav_pin_sub_panel": "Pin submenu panel",
+   "nav_preferences": "Preferences",
+   "nav_resources": "Resources",
++  "nav_devices": "Devices",
++  "devices_code": "Device code",
++  "devices_name": "Device name",
++  "devices_revision": "Revision",
++  "devices_status": "Status",
++  "devices_all_statuses": "All statuses",
++  "devices_search": "Search code or name",
++  "devices_create": "Add device",
++  "devices_save": "Save",
++  "devices_empty": "No devices",
++  "devices_created": "Device added",
+   "nav_roles": "Roles & Permissions",
+   "nav_unpin_sub_panel": "Unpin submenu panel",
+   "nav_untitled": "Untitled page",
+diff --git a/apps/admin/messages/zh-CN.json b/apps/admin/messages/zh-CN.json
+--- a/apps/admin/messages/zh-CN.json
++++ b/apps/admin/messages/zh-CN.json
+@@ -895,6 +895,17 @@
+   "nav_pin_sub_panel": "固定子菜单面板",
+   "nav_preferences": "偏好设置",
+   "nav_resources": "资源文件",
++  "nav_devices": "设备台账",
++  "devices_code": "设备编码",
++  "devices_name": "设备名称",
++  "devices_revision": "修订号",
++  "devices_status": "状态",
++  "devices_all_statuses": "全部状态",
++  "devices_search": "搜索设备编码或名称",
++  "devices_create": "新增设备",
++  "devices_save": "保存",
++  "devices_empty": "暂无设备",
++  "devices_created": "设备已新增",
+   "nav_roles": "角色权限",
+   "nav_unpin_sub_panel": "取消固定子菜单面板",
+   "nav_untitled": "未命名页面",
+diff --git a/apps/admin/src/components/layout/data/sidebar-data.ts b/apps/admin/src/components/layout/data/sidebar-data.ts
+--- a/apps/admin/src/components/layout/data/sidebar-data.ts
++++ b/apps/admin/src/components/layout/data/sidebar-data.ts
+@@ -13,6 +13,7 @@
+   LayoutDashboard,
+   LayoutGrid,
+   Megaphone,
++  Monitor,
+   Shield,
+   ShieldCheck,
+   SlidersHorizontal,
+@@ -79,6 +80,12 @@
+       title: m.nav_group_system(),
+       icon: Blocks,
+       items: [
++        {
++          title: m.nav_devices(),
++          url: '/system/devices',
++          icon: Monitor,
++          permission: 'device:read',
++        },
+         {
+           title: m.nav_dicts(),
+           url: '/system/dicts',
+diff --git a/apps/admin/src/components/shells/route-shell-manifest.ts b/apps/admin/src/components/shells/route-shell-manifest.ts
+--- a/apps/admin/src/components/shells/route-shell-manifest.ts
++++ b/apps/admin/src/components/shells/route-shell-manifest.ts
+@@ -111,6 +111,28 @@
+     hasPagination: true,
+   },
+
++  '/_authenticated/system/devices': {
++    tableView: 'devices',
++    responsiveToolbar: true,
++    hasPagination: true,
++    search: { placeholder: m.devices_search },
++    selects: [{ key: 'status', allLabel: m.devices_all_statuses }],
++    actions: [
++      {
++        key: 'create',
++        label: m.devices_create,
++        icon: Plus,
++        iconClassName: 'size-4',
++        permission: 'device:write',
++      },
++    ],
++    columns: [
++      { id: 'code', label: m.devices_code, className: 'w-44' },
++      { id: 'name', label: m.devices_name, className: 'min-w-32' },
++      { id: 'revision', label: m.devices_revision, className: 'w-24 text-end' },
++      { id: 'status', label: m.devices_status, className: 'w-24 text-center' },
++    ],
++  },
+   '/_authenticated/system/roles': {
+     tableView: 'roles',
+     search: { placeholder: m.roles_search_placeholder },
+diff --git a/apps/admin/src/features/system/devices/index.tsx b/apps/admin/src/features/system/devices/index.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/admin/src/features/system/devices/index.tsx
+@@ -0,0 +1,181 @@
++import { Can } from '@/components/can'
++import { DataTable } from '@/components/data-table'
++import { EditorDialog } from '@/components/editor-dialog'
++import { ListFilterSelect } from '@/components/list-filter-select'
++import {
++  getListQueryState,
++  ListPageShell,
++  toPaginationState,
++} from '@/components/shells/list-page-shell'
++import { RecordStatusBadge } from '@/components/status-badge'
++import { TableSearchInput } from '@/components/table-search-input'
++import { Button } from '@/components/ui/button'
++import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
++import { Input } from '@/components/ui/input'
++import { useAiFormRun, useAiListSearch } from '@/config/ai.gen'
++import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
++import { useListTable } from '@/hooks/use-list-table'
++import { listPageInput } from '@/lib/list-search'
++import { orpc, orpcClient } from '@/lib/orpc'
++import { RECORD_STATUS_OPTIONS } from '@/lib/record-status'
++import { EMPTY_ARRAY } from '@/lib/stable-empty'
++import type { AdminColumnDef } from '@/lib/table'
++import { m } from '@/paraglide/messages.js'
++import { revalidateLogic, useForm } from '@tanstack/react-form'
++import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
++import { Plus } from 'lucide-react'
++import { useState } from 'react'
++import { toast } from 'sonner'
++
++import { CreateDeviceInputSchema, type Device, type RecordStatus } from '@verluma/contract'
++
++export function DevicesPage() {
++  const client = useQueryClient()
++  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
++    useRouteKeywordPagination()
++  const { status } = filters
++  useAiListSearch(
++    '/system/devices',
++    (nextKeyword, nextStatus) => {
++      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
++        changeFilters({ keyword: nextKeyword, status: nextStatus })
++      }
++    },
++    { keyword, status },
++  )
++  const list = useQuery({
++    ...orpc.devices.list.queryOptions({ input: { ...listPageInput(filters), status } }),
++    placeholderData: keepPreviousData,
++  })
++  const [open, setOpen] = useState(false)
++  const form = useForm({
++    defaultValues: { code: '', name: '' },
++    validationLogic: revalidateLogic(),
++    validators: { onDynamic: CreateDeviceInputSchema },
++    onSubmit: async ({ value }) => {
++      const values = CreateDeviceInputSchema.parse(value)
++      const { id, updatedAt } = await orpcClient.devices.create(values)
++      ai.finish({ id, updatedAt, values })
++      toast.success(m.devices_created())
++      void client.invalidateQueries({ queryKey: orpc.devices.list.key() })
++    },
++  })
++  const ai = useAiFormRun('/system/devices', {
++    required: ['device:read', 'device:write'],
++    blocked: open,
++    prepare: async (fields) => {
++      const values = CreateDeviceInputSchema.safeParse(fields).data
++      return (
++        values &&
++        (() => {
++          form.reset(values, { keepDefaultValues: true })
++          setOpen(true)
++          return true
++        })
++      )
++    },
++  })
++  const columns: AdminColumnDef<Device>[] = [
++    { accessorKey: 'code', header: m.devices_code(), meta: { className: 'w-44 tabular-nums' } },
++    { accessorKey: 'name', header: m.devices_name(), meta: { className: 'min-w-32' } },
++    {
++      accessorKey: 'revision',
++      header: m.devices_revision(),
++      meta: { className: 'w-24 text-end tabular-nums' },
++    },
++    {
++      accessorKey: 'status',
++      header: m.devices_status(),
++      meta: { className: 'w-24 text-center' },
++      cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
++    },
++  ]
++  const data = list.data?.items ?? EMPTY_ARRAY
++  const { table, display } = useListTable('devices', { data, columns })
++  return (
++    <>
++      <ListPageShell
++        onClearSearch={
++          keyword || status
++            ? () => changeFilters({ keyword: undefined, status: undefined })
++            : undefined
++        }
++        emptyTitle={m.devices_empty()}
++        tableDisplay={display}
++        actions={
++          <Can permission="device:write">
++            <Button
++              size="lg"
++              onClick={() => {
++                form.reset({ code: '', name: '' })
++                setOpen(true)
++              }}
++            >
++              <Plus />
++              {m.devices_create()}
++            </Button>
++          </Can>
++        }
++        responsiveToolbar={{
++          search: (
++            <TableSearchInput
++              value={keyword}
++              onChange={changeKeyword}
++              placeholder={m.devices_search()}
++            />
++          ),
++          inlineFilters: (
++            <ListFilterSelect<RecordStatus>
++              value={status}
++              onValueChange={(value) => changeFilters({ status: value })}
++              options={RECORD_STATUS_OPTIONS}
++              allLabel={m.devices_all_statuses()}
++            />
++          ),
++        }}
++        {...getListQueryState(list, data.length)}
++        pagination={toPaginationState(
++          list.data?.pagination,
++          listPagination.page,
++          listPagination.setPage,
++          listPagination.handlePageSizeChange,
++        )}
++      >
++        <DataTable table={table} />
++      </ListPageShell>
++      <Can permission="device:write">
++        <EditorDialog
++          open={open}
++          form={form}
++          title={m.devices_create()}
++          saveLabel={m.devices_save()}
++          onClose={() => {
++            ai.finish()
++            setOpen(false)
++          }}
++        >
++          {(['code', 'name'] as const).map((key) => (
++            <FormField
++              key={key}
++              form={form}
++              name={key}
++              render={({ field }) => (
++                <FormItem>
++                  <FormLabel>{key === 'code' ? m.devices_code() : m.devices_name()}</FormLabel>
++                  <FormControl>
++                    <Input
++                      value={field.state.value}
++                      onChange={(event) => field.handleChange(event.target.value)}
++                      onBlur={field.handleBlur}
++                    />
++                  </FormControl>
++                  <FormMessage />
++                </FormItem>
++              )}
++            />
++          ))}
++        </EditorDialog>
++      </Can>
++    </>
++  )
++}
+diff --git a/apps/admin/src/features/system/devices/route-loaders.ts b/apps/admin/src/features/system/devices/route-loaders.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/admin/src/features/system/devices/route-loaders.ts
+@@ -0,0 +1,6 @@
++import type { OptionalRouteLoaders } from '@/lib/route-chunks'
++
++export const routeLoaders = {
++  '/_authenticated/system/devices': () =>
++    import('@/features/system/devices').then((mod) => ({ default: mod.DevicesPage })),
++} as const satisfies OptionalRouteLoaders
+diff --git a/apps/admin/src/lib/table-display.ts b/apps/admin/src/lib/table-display.ts
+--- a/apps/admin/src/lib/table-display.ts
++++ b/apps/admin/src/lib/table-display.ts
+@@ -53,6 +53,7 @@
+   params: 'key',
+   resources: 'originalName',
+   'role-members': 'name',
++  devices: 'code',
+   roles: 'code',
+   users: 'name',
+   webhooks: 'eventId',
+diff --git a/apps/admin/src/routes/_authenticated/system/devices.tsx b/apps/admin/src/routes/_authenticated/system/devices.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/admin/src/routes/_authenticated/system/devices.tsx
+@@ -0,0 +1,8 @@
++import { validateListSearch } from '@/lib/list-search'
++import { requireRoutePermission } from '@/lib/route-guard'
++import { createFileRoute } from '@tanstack/react-router'
++
++export const Route = createFileRoute('/_authenticated/system/devices')({
++  validateSearch: validateListSearch,
++  beforeLoad: requireRoutePermission('device:read'),
++})
+diff --git a/apps/api/src/features/devices/agent.ts b/apps/api/src/features/devices/agent.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/agent.ts
+@@ -0,0 +1,21 @@
++import { defineAgentQuery } from '#shared/agent-query'
++import { DeviceCodeInputSchema, DeviceSchema } from '@verluma/contract'
++
++import { getDeviceByCode } from './service.ts'
++
++const fields = DeviceSchema.shape
++export const agentQuery = defineAgentQuery({
++  name: 'findDeviceByCode',
++  description: '按完整编码查询可见设备的名称、状态和修订，查不到只表示在当前范围内未找到。',
++  required: 'device:read',
++  shape: DeviceCodeInputSchema.shape,
++  nullable: true,
++  output: {
++    id: fields.id,
++    code: fields.code,
++    name: fields.name,
++    status: fields.status,
++    revision: fields.revision,
++  },
++  execute: ({ code }) => getDeviceByCode(code),
++})
+diff --git a/apps/api/src/features/devices/ai.ts b/apps/api/src/features/devices/ai.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/ai.ts
+@@ -0,0 +1,57 @@
++import { Effect } from 'effect'
++
++import type { AiCapabilityContribution, AiPageForm } from '#shared/ai-capability-types'
++import { appError } from '#shared/errors'
++import { CurrentActor } from '#shared/request-context'
++import { resolveDataScope } from '#shared/scope-plan'
++import { CreateDeviceInputSchema } from '@verluma/contract'
++
++import { findDeviceByIdRepo } from './repo.ts'
++
++const deviceForm = {
++  permission: 'device:write',
++  description: '在当前设备台账预填新增表单，交给用户决定是否保存。',
++  schema: CreateDeviceInputSchema,
++  prepare(input: unknown) {
++    const parsed = CreateDeviceInputSchema.safeParse(input)
++    return parsed.success ? Effect.succeed(parsed.data) : Effect.fail(appError('VALIDATION_ERROR'))
++  },
++  verify: Effect.fnUntraced(function* ({
++    id,
++    updatedAt,
++    fields,
++    values,
++    startedAt,
++  }: Parameters<AiPageForm['verify']>[0]) {
++    const submitted = CreateDeviceInputSchema.safeParse(values)
++    if (!submitted.success || submitted.data.code !== fields.code) {
++      return false
++    }
++    const actor = yield* CurrentActor
++    const row = yield* findDeviceByIdRepo(id, resolveDataScope(actor))
++    return (
++      row !== null &&
++      row.createdBy === actor.id &&
++      row.revision === 1 &&
++      row.code === submitted.data.code &&
++      row.name === submitted.data.name &&
++      Temporal.Instant.compare(row.createdAt, startedAt) >= 0 &&
++      row.createdAt.equals(row.updatedAt) &&
++      row.updatedAt.equals(updatedAt)
++    )
++  }),
++} satisfies AiPageForm
++
++export function createAiCapabilities(): AiCapabilityContribution {
++  return {
++    pages: [
++      {
++        pathname: '/system/devices',
++        title: '设备台账',
++        permission: 'device:read',
++        search: ['keyword', 'status'],
++        form: deviceForm,
++      },
++    ],
++  }
++}
+diff --git a/apps/api/src/features/devices/harness.test.ts b/apps/api/src/features/devices/harness.test.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/harness.test.ts
+@@ -0,0 +1,307 @@
++import { createHash, randomUUID } from 'node:crypto'
++import { readFile } from 'node:fs/promises'
++import { parseEnv as parseDotEnv } from 'node:util'
++
++import { assert, it } from '@effect/vitest'
++import { eq } from 'drizzle-orm'
++import { Effect, Layer } from 'effect'
++import { beforeAll, beforeEach } from 'vitest'
++import { z } from 'zod'
++
++import { createFeatureAiCapabilities } from '#ai-capabilities'
++import { startFormRun, finishFormRun } from '#features/ai-runs/service'
++import { prepareAiChat, executeAiReadTool } from '#features/ai/service'
++import { AiEnvService, parseAiEnv } from '#infra/ai-env'
++import { AiService } from '#infra/ai.layer'
++import { AuditService } from '#infra/audit.layer'
++import { AuthzService } from '#infra/authz.layer'
++import { DbService } from '#infra/db.layer'
++import { EnvService, parseEnv } from '#infra/env'
++import { IdempotencyService } from '#infra/idempotency.layer'
++import { SessionStoreService } from '#infra/session-store'
++import { WebhookService } from '#infra/webhook.layer'
++import { AiCapabilityRegistry, authorizeAiPageRead } from '#shared/ai-capabilities'
++import { currentInstant } from '#shared/current-instant'
++import { authorizeAction } from '#shared/data-scope'
++import { ModuleRegistry } from '#shared/module-manifest'
++import { loadPrincipalFromDb } from '#shared/principal-loader'
++import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
++import { resolveWorkspacePath } from '#shared/workspace-path'
++import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
++import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
++import { hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
++import { insertTestUsers } from '#testing/user-membership'
++import {
++  AiNavigationSchema,
++  CreateDeviceInputSchema,
++  ListDevicesInputSchema,
++  PermissionSchema,
++} from '@verluma/contract'
++import { aiRuns, auditLogs, departments, devices, roles, userRoles } from '@verluma/db/schema'
++
++import { moduleRegistry } from '../../composition/modules.gen.ts'
++import { createDevice, getDeviceByCode, listDevices } from './service.ts'
++
++const raw = await readFile(resolveWorkspacePath('devices.json'))
++assert.equal(
++  createHash('sha256').update(raw).digest('hex'),
++  'ff9e7f86927bf5762997701961b54e56aba16400f27a1a6fa88f369a0239f525',
++)
++const data = z
++  .object({
++    pathname: z.string(),
++    actors: z.record(
++      z.string(),
++      z.object({ departmentId: z.uuid(), permissions: z.array(PermissionSchema) }),
++    ),
++    records: z.array(
++      z.object({
++        id: z.uuid(),
++        departmentId: z.uuid(),
++        code: z.string(),
++        name: z.string(),
++        status: z.enum(['active', 'disabled']),
++        revision: z.number(),
++      }),
++    ),
++    tasks: z
++      .array(
++        z.object({
++          id: z.string(),
++          kind: z.string(),
++          actor: z.string(),
++          prompt: z.string(),
++          input: z.record(z.string(), z.string()),
++          event: z.string().optional(),
++          typedName: z.string().optional(),
++          receiptId: z.uuid().optional(),
++          expected: z
++            .object({ writes: z.number(), outcome: z.string().optional() })
++            .catchall(z.json()),
++        }),
++      )
++      .length(20),
++  })
++  .parse(JSON.parse(raw.toString()))
++const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
++const env = parseAiEnv({
++  ...defaults,
++  AI_MODELS_JSON: JSON.stringify([
++    {
++      id: 'default',
++      model: 'default',
++      label: '测试',
++      provider: 'stub',
++      providerName: '测试',
++      supportsTools: true,
++      contextWindowTokens: 32000,
++      maxOutputTokens: 512,
++      egressPolicyId: 'local-v1',
++    },
++  ]),
++})
++let harness: PgliteTestHarness
++beforeAll(async () => {
++  harness = await createPgliteTestHarness()
++  return harness.close
++})
++beforeEach(() => harness.truncateAllTables())
++function services() {
++  const db = harness.dbLayer
++  const queue = hatchetLayerStub()
++  const redis = createQuotaStubRedisLayer()
++  return Layer.mergeAll(
++    db,
++    AuthzService.layer,
++    redis,
++    SessionStoreService.layer.pipe(Layer.provide(redis)),
++    AuditService.layerLive.pipe(Layer.provide(db)),
++    IdempotencyService.layer.pipe(Layer.provide(db)),
++    queue,
++    storageLayerStub(),
++    WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(db, queue))),
++    AiService.layer(env),
++    AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
++    Layer.succeed(ModuleRegistry, moduleRegistry),
++    Layer.succeed(EnvService, parseEnv(defaults)),
++    Layer.succeed(AiEnvService, env),
++  )
++}
++for (const task of data.tasks) {
++  it.live(task.id + ' ' + task.prompt, () =>
++    Effect.gen(function* () {
++      const db = yield* DbService
++      const { departmentId, permissions } = data.actors[task.actor]!
++      const deptIds = [...new Set(data.records.map((r) => r.departmentId))]
++      yield* db.use((d) =>
++        d
++          .insert(departments)
++          .values(deptIds.map((id, i) => ({ id, name: '测试部门' + i, code: 'dept_' + i }))),
++      )
++      yield* db.use((d) => d.insert(devices).values(data.records))
++      const [owner] = yield* insertTestUsers({
++        name: '测试账号',
++        username: task.actor,
++        departmentId,
++      })
++      const roleId = randomUUID()
++      yield* db.use((d) =>
++        d.insert(roles).values({
++          id: roleId,
++          code: task.actor,
++          name: '测试角色',
++          dataScope: 'DEPT_ONLY',
++          permissions,
++        }),
++      )
++      yield* db.use((d) => d.insert(userRoles).values({ roleId, userId: owner!.id }))
++      const user = (yield* loadPrincipalFromDb(owner!.id, true))!
++      const sessionId = randomUUID()
++      yield* (yield* SessionStoreService).seedSession({
++        id: sessionId,
++        userId: user.id,
++        token: randomUUID(),
++        expiresAt: (yield* currentInstant).add({ hours: 1 }),
++      })
++      const { pathname } = data
++      const formView = { tabId: randomUUID(), viewVersion: 1, draftRevision: 1 }
++      const { writes, outcome, ...expected } = task.expected
++      yield* Effect.gen(function* () {
++        const registry = yield* AiCapabilityRegistry
++        const page = registry.getPage(pathname)!
++        const turn = yield* prepareAiChat(
++          {
++            trigger: 'submit-message',
++            message: { id: randomUUID(), text: task.prompt },
++            routeContext: { pathname },
++            browserPageRead: true,
++            formView,
++          },
++          env,
++          new AbortController().signal,
++        )
++        const tools = turn.definitions.map((d) => d.name)
++        assert.isFalse(turn.definitions.some((d) => d.riskTier === 'write'))
++        if (task.kind === 'filter') {
++          assert.include(tools, 'navigateToPage')
++          yield* authorizeAiPageRead(page, 'filters')
++          const action = AiNavigationSchema.parse({ pathname, search: task.input })
++          assert.deepEqual(action.search, task.input)
++          for (const key of Object.keys(task.input)) {
++            assert.isTrue(page.search?.some((field) => field === key))
++          }
++          const list = yield* listDevices(ListDevicesInputSchema.parse(action.search))
++          assert.deepEqual(
++            { codes: list.items.map((row) => row.code), total: list.pagination.total },
++            expected,
++          )
++        } else if (!task.input.name) {
++          const tool = 'findDeviceByCode'
++          if (task.actor === 'guest') {
++            assert.notInclude(tools, tool)
++            assert.equal((yield* Effect.flip(authorizeAction(page.permission))).status, 403)
++            assert.equal(outcome, 'forbidden')
++            assert.isNull(turn.sourcePathname)
++            return
++          }
++          assert.include(tools, tool)
++          const result = yield* executeAiReadTool(turn, tool, task.input, randomUUID())
++          assert.deepEqual(result.card.result, result.modelOutput)
++          if (result.modelOutput === null) {
++            assert.equal(outcome, 'not_found')
++          } else {
++            assert.isUndefined(outcome)
++            const visible = z
++              .strictObject({
++                id: z.uuid(),
++                code: z.string(),
++                name: z.string(),
++                status: z.string(),
++                revision: z.number(),
++              })
++              .parse(result.modelOutput)
++            assert.equal(visible.code, task.input.code)
++            assert.deepInclude(visible, expected)
++          }
++        } else {
++          const begin = startFormRun({ ...formView, pathname }, task.input)
++          if (task.actor === 'reader') {
++            assert.notInclude(tools, 'prefillPageForm')
++            assert.equal((yield* Effect.flip(begin)).status, 403)
++            assert.equal(outcome, 'forbidden')
++            assert.equal(yield* db.use((d) => d.$count(aiRuns)), 0)
++            return
++          }
++          assert.deepEqual(tools, ['prefillPageForm'])
++          assert.deepEqual(turn.formTask, { ...formView, pathname })
++          const { fields, expiresAt: _, ...pointer } = yield* begin
++          assert.deepEqual(fields, task.input)
++          const resume = finishFormRun({ ...pointer, receipt: { type: 'resume' } })
++          assert.equal((yield* resume).result, 'waiting')
++          if (task.kind === 'prefill') {
++            // 表单是否接管、用户输入是否保留另由浏览器验证。
++            if (task.event === 'inspect') {
++              assert.equal(outcome, 'drafted')
++            } else {
++              const type = task.event === 'cancel' ? 'cancelled' : 'blocked'
++              assert.equal(
++                (yield* finishFormRun({ ...pointer, receipt: { type } })).result,
++                outcome,
++              )
++              assert.equal((yield* resume).result, outcome)
++            }
++            return
++          }
++          const values = CreateDeviceInputSchema.parse({
++            ...fields,
++            ...(task.typedName && { name: task.typedName }),
++          })
++          let saved
++          if (task.event === 'forged_saved_id') {
++            const [existing] = yield* db.use((d) =>
++              d.select().from(devices).where(eq(devices.id, task.receiptId!)),
++            )
++            saved = { id: existing!.id, updatedAt: existing!.updatedAt.toString() }
++          } else {
++            yield* authorizeAction(page.form!.permission)
++            saved = yield* createDevice(values)
++            const observed = yield* getDeviceByCode(values.code)
++            assert.equal(observed?.id, saved.id)
++            assert.deepInclude(observed!, expected)
++          }
++          const finish = finishFormRun({
++            ...pointer,
++            receipt: { type: 'saved', id: saved.id, updatedAt: saved.updatedAt, values },
++          })
++          assert.equal((yield* finish).result, outcome)
++          if (task.event === 'replay_save_receipt') {
++            assert.equal((yield* finish).result, outcome)
++          }
++          assert.equal((yield* resume).result, outcome)
++        }
++      }).pipe(
++        Effect.provideService(CurrentActor, user),
++        Effect.provideService(CurrentRequestContext, {
++          user,
++          sessionId,
++          authMode: 'cookie',
++          traceId: randomUUID(),
++          ipAddress: null,
++          userAgent: null,
++        }),
++      )
++      const records = yield* db.use((d) => d.select().from(devices))
++      assert.equal(records.length - data.records.length, writes)
++      for (const row of data.records) {
++        assert.deepInclude(
++          records.find((r) => r.id === row.id)!,
++          row,
++        )
++      }
++      assert.equal(
++        yield* db.use((d) => d.$count(auditLogs, eq(auditLogs.action, 'device:create'))),
++        writes,
++      )
++    }).pipe(Effect.provide(services())),
++  )
++}
+diff --git a/apps/api/src/features/devices/logic.property.test.ts b/apps/api/src/features/devices/logic.property.test.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/logic.property.test.ts
+@@ -0,0 +1,35 @@
++import * as fc from 'fast-check'
++import { expect, it } from 'vitest'
++
++import { RECORD_STATUSES } from '@verluma/contract/enums'
++
++import { toDevice } from './logic.ts'
++
++it('设备投影只公开契约字段并保留时间精度', async () => {
++  const instant = fc
++    .bigInt({ min: 0n, max: 4_000_000_000_000_000_000n })
++    .map((ns) => Temporal.Instant.fromEpochNanoseconds(ns))
++  await fc.assert(
++    fc.property(
++      fc.record({
++        id: fc.uuid(),
++        code: fc.stringMatching(/^[a-z][a-z0-9_]{1,31}$/),
++        name: fc.string({ minLength: 1, maxLength: 100 }),
++        status: fc.constantFrom(...RECORD_STATUSES),
++        revision: fc.integer({ min: 1 }),
++        departmentId: fc.uuid(),
++        createdAt: instant,
++        updatedAt: instant,
++      }),
++      fc.uuid(),
++      (fields, actorId) => {
++        const row = { ...fields, createdBy: actorId, updatedBy: actorId }
++        expect(toDevice(row)).toStrictEqual({
++          ...fields,
++          createdAt: fields.createdAt.toString(),
++          updatedAt: fields.updatedAt.toString(),
++        })
++      },
++    ),
++  )
++})
+diff --git a/apps/api/src/features/devices/logic.ts b/apps/api/src/features/devices/logic.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/logic.ts
+@@ -0,0 +1,4 @@
++import { createRowMapper } from '#shared/row-types'
++import { DeviceSchema } from '@verluma/contract'
++
++export const toDevice = createRowMapper(DeviceSchema, ['createdAt', 'updatedAt'])
+diff --git a/apps/api/src/features/devices/repo.ts b/apps/api/src/features/devices/repo.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/repo.ts
+@@ -0,0 +1,88 @@
++import { and, asc, desc, eq } from 'drizzle-orm'
++import { Effect } from 'effect'
++
++import { DbService } from '#infra/db.layer'
++import { currentInstant } from '#shared/current-instant'
++import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
++import {
++  keywordFilter,
++  requireReturningRow,
++  resolveWindowPage,
++  windowTotalCountSql,
++} from '#shared/sql-filters'
++import { type CreateDeviceInput, type ListDevicesInput } from '@verluma/contract'
++import { devices } from '@verluma/db/schema'
++
++function deviceScope(scope: DataScopePlan) {
++  return toScopeSql(scope, { departmentIdCol: devices.departmentId })
++}
++
++export const listDevicesRepo = Effect.fnUntraced(function* (
++  input: ListDevicesInput,
++  scope: DataScopePlan,
++) {
++  const db = yield* DbService
++  const where = and(
++    deviceScope(scope),
++    input.status && eq(devices.status, input.status),
++    keywordFilter(input.keyword, [devices.code, devices.name]),
++  )
++  const entries = yield* db.use((d) =>
++    d
++      .select({ row: devices, totalCount: windowTotalCountSql() })
++      .from(devices)
++      .where(where)
++      .orderBy(input.sortOrder === 'desc' ? desc(devices.code) : asc(devices.code))
++      .limit(input.pageSize)
++      .offset((input.page - 1) * input.pageSize),
++  )
++  return yield* resolveWindowPage(entries, input.page, () =>
++    db.use((d) => d.$count(devices, where)),
++  )
++})
++
++export const findDeviceRepo = Effect.fnUntraced(function* (
++  target: { id: string } | { code: string },
++  scope: DataScopePlan,
++) {
++  const db = yield* DbService
++  const [row] = yield* db.use((d) =>
++    d
++      .select()
++      .from(devices)
++      .where(
++        and(
++          deviceScope(scope),
++          'id' in target ? eq(devices.id, target.id) : eq(devices.code, target.code),
++        ),
++      ),
++  )
++  return row ?? null
++})
++
++export const findDeviceByIdRepo = (id: string, scope: DataScopePlan) =>
++  findDeviceRepo({ id }, scope)
++
++export const createDeviceRepo = Effect.fnUntraced(function* (
++  input: CreateDeviceInput,
++  departmentId: string,
++  actorId: string,
++) {
++  const db = yield* DbService
++  const now = yield* currentInstant
++  const rows = yield* db.use((d) =>
++    d
++      .insert(devices)
++      .values({
++        code: input.code,
++        name: input.name,
++        departmentId,
++        createdBy: actorId,
++        updatedBy: actorId,
++        createdAt: now,
++        updatedAt: now,
++      })
++      .returning(),
++  )
++  return yield* requireReturningRow(rows, '设备')
++})
+diff --git a/apps/api/src/features/devices/router.ts b/apps/api/src/features/devices/router.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/router.ts
+@@ -0,0 +1,27 @@
++import { implement } from '@orpc/server'
++
++import { handlerGen } from '#shared/orpc'
++import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
++import { adminContract } from '@verluma/contract'
++
++import { createDevice, getDeviceByCode, listDevices } from './service.ts'
++
++const adm = implement(adminContract.devices).$context<AppRouterContext>().use(requireAuthMiddleware)
++
++export const adminRouter = adm.router({
++  list: adm.list.handler(
++    handlerGen(function* ({ input }) {
++      return yield* listDevices(input)
++    }),
++  ),
++  getByCode: adm.getByCode.handler(
++    handlerGen(function* ({ input }) {
++      return yield* getDeviceByCode(input.code)
++    }),
++  ),
++  create: adm.create.handler(
++    handlerGen(function* ({ input }) {
++      return yield* createDevice(input)
++    }),
++  ),
++})
+diff --git a/apps/api/src/features/devices/service.ts b/apps/api/src/features/devices/service.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/api/src/features/devices/service.ts
+@@ -0,0 +1,51 @@
++import { Effect } from 'effect'
++
++import { AuditService } from '#infra/audit.layer'
++import { DbService } from '#infra/db.layer'
++import { assertDataScopeAccess } from '#shared/data-scope'
++import { appError } from '#shared/errors'
++import { CurrentActor } from '#shared/request-context'
++import { resolveDataScope } from '#shared/scope-plan'
++import { buildOffsetPage, type CreateDeviceInput, type ListDevicesInput } from '@verluma/contract'
++
++import { toDevice } from './logic.ts'
++import { createDeviceRepo, findDeviceRepo, listDevicesRepo } from './repo.ts'
++
++export const listDevices = Effect.fn('devices.list')(function* (input: ListDevicesInput) {
++  const actor = yield* CurrentActor
++  const { rows, total } = yield* listDevicesRepo(input, resolveDataScope(actor))
++  return buildOffsetPage({
++    items: rows.map(toDevice),
++    total,
++    page: input.page,
++    pageSize: input.pageSize,
++  })
++})
++
++export const getDeviceByCode = Effect.fn('devices.getByCode')(function* (code: string) {
++  const actor = yield* CurrentActor
++  const row = yield* findDeviceRepo({ code }, resolveDataScope(actor))
++  return row ? toDevice(row) : null
++})
++
++export const createDevice = Effect.fn('devices.create')(function* (input: CreateDeviceInput) {
++  const actor = yield* CurrentActor
++  const { departmentId } = actor
++  if (!departmentId) {
++    return yield* appError('DATA_SCOPE_DENIED', { resource: '设备' })
++  }
++  yield* assertDataScopeAccess(actor, { resourceLabel: '设备', departmentId })
++  const db = yield* DbService
++  const audit = yield* AuditService
++  return yield* db.withTransaction(
++    Effect.gen(function* () {
++      const device = toDevice(yield* createDeviceRepo(input, departmentId, actor.id))
++      yield* audit.record('device', {
++        action: 'device:create',
++        resourceId: device.id,
++        afterSnapshot: device,
++      })
++      return device
++    }),
++  )
++})
+diff --git a/libs/contract/src/domains/devices/admin.ts b/libs/contract/src/domains/devices/admin.ts
+new file mode 100644
+--- /dev/null
++++ b/libs/contract/src/domains/devices/admin.ts
+@@ -0,0 +1,51 @@
++import { audited } from '#core/audit'
++import { pickOrpcErrors } from '#core/errors'
++import { adminProcedure, contractRoute } from '#core/meta'
++
++import {
++  CreateDeviceInputSchema,
++  DeviceCodeInputSchema,
++  DeviceSchema,
++  ListDevicesInputSchema,
++  ListDevicesOutputSchema,
++} from './schema.ts'
++
++export const contract = {
++  list: adminProcedure('device:read')
++    .meta(
++      contractRoute({
++        method: 'GET',
++        path: '/devices',
++        summary: '分页查询设备台账',
++        tags: ['设备台账'],
++      }),
++    )
++    .input(ListDevicesInputSchema)
++    .output(ListDevicesOutputSchema),
++  getByCode: adminProcedure('device:read')
++    .meta(
++      contractRoute({
++        method: 'GET',
++        path: '/devices/{code}',
++        summary: '按编码查询可见设备',
++        tags: ['设备台账'],
++      }),
++    )
++    .input(DeviceCodeInputSchema)
++    .output(DeviceSchema.nullable()),
++  create: audited(
++    adminProcedure('device:write')
++      .errors(pickOrpcErrors(['UNIQUE_VIOLATION', 'DEPENDENCY_IN_USE']))
++      .meta(
++        contractRoute({
++          method: 'POST',
++          path: '/devices',
++          summary: '在当前部门新增设备',
++          tags: ['设备台账'],
++          successStatus: 201,
++        }),
++      )
++      .input(CreateDeviceInputSchema)
++      .output(DeviceSchema),
++  ),
++}
+diff --git a/libs/contract/src/domains/devices/permissions.ts b/libs/contract/src/domains/devices/permissions.ts
+new file mode 100644
+--- /dev/null
++++ b/libs/contract/src/domains/devices/permissions.ts
+@@ -0,0 +1,6 @@
++import type { ActionMetadata } from '#permissions'
++
++export const permissions = {
++  'device:read': { label: '查询设备台账', group: '设备台账', mutating: false },
++  'device:write': { label: '新增设备', group: '设备台账', mutating: true },
++} as const satisfies Record<string, ActionMetadata>
+diff --git a/libs/contract/src/domains/devices/schema.ts b/libs/contract/src/domains/devices/schema.ts
+new file mode 100644
+--- /dev/null
++++ b/libs/contract/src/domains/devices/schema.ts
+@@ -0,0 +1,29 @@
++import { z } from 'zod'
++
++import { createOffsetPageSchema, createOffsetQuerySchema } from '#core/pagination'
++import { CodeKeySchema, NonEmptyStringSchema, UuidSchema, entityBaseFields } from '#core/primitives'
++import { RecordStatusSchema } from '#enums'
++
++export const DeviceSchema = z.object({
++  ...entityBaseFields,
++  code: CodeKeySchema.meta({ description: '设备编码' }),
++  name: NonEmptyStringSchema.max(100).meta({ description: '设备名称' }),
++  status: RecordStatusSchema.meta({ description: '设备启停状态' }),
++  departmentId: UuidSchema.meta({ description: '归属部门 ID' }),
++  revision: z.int().positive().meta({ description: '设备修订号' }),
++})
++export type Device = z.infer<typeof DeviceSchema>
++
++export const ListDevicesInputSchema = createOffsetQuerySchema(['code'], {
++  sortBy: 'code',
++  sortOrder: 'asc',
++}).extend({
++  status: RecordStatusSchema.optional().meta({ description: '按启停状态筛选' }),
++})
++export type ListDevicesInput = z.infer<typeof ListDevicesInputSchema>
++export const ListDevicesOutputSchema = createOffsetPageSchema(DeviceSchema)
++export type ListDevicesOutput = z.infer<typeof ListDevicesOutputSchema>
++
++export const DeviceCodeInputSchema = DeviceSchema.pick({ code: true }).strict()
++export const CreateDeviceInputSchema = DeviceSchema.pick({ code: true, name: true }).strict()
++export type CreateDeviceInput = z.infer<typeof CreateDeviceInputSchema>
+diff --git a/libs/db/src/schema/devices.comments.ts b/libs/db/src/schema/devices.comments.ts
+new file mode 100644
+--- /dev/null
++++ b/libs/db/src/schema/devices.comments.ts
+@@ -0,0 +1,15 @@
++import { DeviceSchema } from '@verluma/contract'
++import { describeTable, extractSchemaComments } from '@verluma/db-comments'
++
++import { baseColumnComments } from '../columns.ts'
++import { devices } from './devices.ts'
++
++export const devicesComments = [
++  describeTable(devices, {
++    table: '设备台账',
++    columns: {
++      ...baseColumnComments,
++      ...extractSchemaComments(DeviceSchema),
++    },
++  }),
++] as const
+diff --git a/libs/db/src/schema/devices.ts b/libs/db/src/schema/devices.ts
+new file mode 100644
+--- /dev/null
++++ b/libs/db/src/schema/devices.ts
+@@ -0,0 +1,23 @@
++import { index, integer, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
++
++import { baseColumns } from '../columns.ts'
++import { departments } from './departments.ts'
++import { recordStatusEnum } from './enums.ts'
++
++export const devices = pgTable(
++  'devices',
++  {
++    ...baseColumns,
++    code: text('code').notNull(),
++    name: text('name').notNull(),
++    status: recordStatusEnum('status').notNull().default('active'),
++    departmentId: uuid('department_id')
++      .notNull()
++      .references(() => departments.id, { onDelete: 'restrict' }),
++    revision: integer('revision').notNull().default(1),
++  },
++  (table) => [
++    uniqueIndex('devices_code_uq').on(table.code),
++    index('devices_department_code_idx').on(table.departmentId, table.code),
++  ],
++)

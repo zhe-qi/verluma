@@ -35,6 +35,18 @@ const card = {
 
 test.describe('管理台受控操作', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '仅使用模拟接口')
+  for (const mode of ['off', 'enabled', 'drain']) {
+    test('受控操作入口遵循构建常驻开关和复核能力 ' + mode, async ({ page }) => {
+      await installMockApi(page)
+      await page.route('**/api/rpc/admin/proposals/capabilities', (route) =>
+        route.fulfill({ json: { json: { inbox: mode !== 'off' } } }),
+      )
+      await page.goto('/system/dicts')
+      await expect(page.locator('[data-slot="admin-header"]')).toBeVisible()
+      const visible = process.env.VITE_AGENT_WRITES === 'true' || mode !== 'off'
+      await expect(page.getByRole('button', { name: '受控操作' })).toHaveCount(visible ? 1 : 0)
+    })
+  }
   test('外部交接只能打开，决定应答丢失后查询已提交状态，刷新不重发', async ({ page }) => {
     await installMockApi(page)
     let writes = 0
@@ -128,8 +140,10 @@ test.describe('管理台受控操作', () => {
   })
 
   test('审批人从待办打开完整名单，拒绝后不能再批准', async ({ page }) => {
-    test.skip(process.env.VITE_AGENT_WRITES !== 'true', '需要显式启用收件箱入口')
     await installMockApi(page)
+    await page.route('**/api/rpc/admin/proposals/capabilities', (route) =>
+      route.fulfill({ json: { json: { inbox: true } } }),
+    )
     const actor = reviewer
     const diff = {
       kind: 'disable',

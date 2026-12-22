@@ -2,6 +2,8 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import {
+  AiFormFieldsSchema,
+  FormRunResultSchema,
   AiRunSchema,
   CreateDictTypeInputSchema,
   UuidSchema,
@@ -10,6 +12,16 @@ import {
 } from '@verluma/contract'
 
 const { code, name } = CreateDictTypeInputSchema.shape
+
+export const FORM_TOOL = 'prefillPageForm'
+export const formStateSchema = FormRunResultSchema.extend({
+  type: z.literal('pageForm'),
+  pathname: z.string(),
+  draftRevision: z.int().nonnegative(),
+  session: z.string(),
+  fields: AiFormFieldsSchema,
+})
+export type FormState = z.infer<typeof formStateSchema>
 
 export const USER_SELECTION_TOOL = 'selectDisabledUsers'
 export const selectionGoal = z.strictObject({ departmentName: z.string().trim().min(1).max(100) })

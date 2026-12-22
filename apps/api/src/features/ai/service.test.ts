@@ -234,11 +234,11 @@ const requestActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: Authentic
     )
   })
 
-const submit = (env: AiEnv, conversationId?: string) =>
+const submit = (env: AiEnv, conversationId?: string, text = '核对数据') =>
   prepareAiChat(
     {
       trigger: 'submit-message',
-      message: { id: randomUUID(), text: '核对数据' },
+      message: { id: randomUUID(), text },
       conversationId,
       routeContext: { pathname: '/system/users' },
       browserPageRead: true,
@@ -630,6 +630,7 @@ describe('AI 会话基础切片', () => {
             conversationId: id,
             messageId: old.id,
             toolCallId: 'old',
+            argsJson: { toolVersion: 3, input: {} },
             scopeSnapshot: { kind: 'ALL' },
             snapshotJson: snapshot(),
           })
@@ -1391,6 +1392,7 @@ describe('AI 会话基础切片', () => {
             const row = yield* execution({
               conversationId: id,
               toolCallId: String(i),
+              argsJson: { toolVersion: 3, input: {} },
               messageId: source.id,
               scopeSnapshot: { kind: 'ALL' },
               snapshotJson: snapshot(),
@@ -1549,7 +1551,7 @@ describe('AI 会话基础切片', () => {
           yield* requestActor(
             Effect.gen(function* () {
               const db = yield* DbService
-              const turn = yield* submit(env)
+              const turn = yield* submit(env, undefined, '请创建并保存系统公告草稿')
               const id = turn.conversation.id
               const card = yield* proposeAiWriteTool(
                 turn,
@@ -1843,7 +1845,10 @@ describe('AI 会话基础切片', () => {
             return (yield* loadPrincipalFromDb(userMember))!
           })
           const actor = yield* principal(permissions)
-          const turn = yield* requestActor(submit(env), actor)
+          const turn = yield* requestActor(
+            submit(env, undefined, '请创建并保存系统公告草稿'),
+            actor,
+          )
           const origin = {
             pathname: '/system/audit-logs',
             field: 'filters',
@@ -2032,7 +2037,10 @@ describe('AI 会话基础切片', () => {
           yield* syncClockToDatabase
           const db = yield* DbService
           const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
-          const turn = yield* requestActor(submit(env), admin)
+          const turn = yield* requestActor(
+            submit(env, undefined, '请创建并保存系统公告草稿'),
+            admin,
+          )
           const cards = [
             yield* requestActor(
               proposeAiWriteTool(
@@ -2134,6 +2142,13 @@ describe('AI 会话基础切片', () => {
             resultSummary: { name: '研发成员', status: 'active' },
             snapshotJson: snapshot({ requiredReadPermissions: ['user:read'] }),
           })
+          const oldFilter = yield* execution({
+            conversationId: id,
+            toolCallId: 'legacy-role-filter',
+            argsJson: { toolVersion: 2, input: {} },
+            scopeSnapshot: { kind: 'ALL' },
+            snapshotJson: snapshot(),
+          })
           const legacy = yield* execution({
             conversationId: id,
             toolCallId: 'read-legacy',
@@ -2159,6 +2174,12 @@ describe('AI 会话基础切片', () => {
           expect(JSON.stringify(denied)).not.toContain('audit-args-sentinel')
           const reader = withPermissions(['ai:audit:read', 'user:read'])
           const visible = yield* asActor(listing, reader)
+          expect(
+            visible.items.find((item) => 'id' in item && item.id === oldFilter.id),
+          ).toMatchObject({
+            argsJson: null,
+            resultSummary: null,
+          })
           expect(visible.items).toMatchObject(
             expect.arrayContaining([
               expect.objectContaining({
@@ -2215,9 +2236,9 @@ describe('AI 会话基础切片', () => {
           expect(
             yield* asActor(resolveSemanticRoleForAi({ roleCode: 'super_admin' }), scoped),
           ).toEqual({ kind: 'not_found' })
-          expect(
-            yield* asActor(resolveSemanticRoleForAi({ roleName: '普通' }), scoped),
-          ).toMatchObject({ kind: 'resolved', role: { id: roleMember } })
+          expect(yield* asActor(resolveSemanticRoleForAi({ roleName: '普通' }), scoped)).toEqual({
+            kind: 'not_found',
+          })
           const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
           const ambiguity = yield* asActor(resolveSemanticDepartmentForAi('研发中心'), admin).pipe(
             Effect.provideService(AiEnvService, { ...env, aiRedactFields: ['name'] }),

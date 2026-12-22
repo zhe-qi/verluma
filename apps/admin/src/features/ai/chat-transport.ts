@@ -57,6 +57,8 @@ export function createAiChatTransport(onSessionHeader: (id: string) => void) {
           reasoningEffort: body?.reasoningEffort,
           routeContext: AdminAiRouteContextSchema.safeParse(body?.routeContext).data,
           selectionView: body?.selectionView,
+          disableView: body?.disableView,
+          formView: body?.formView,
           dictView: body?.dictView,
           browserPageRead: body?.browserPageRead,
           message:

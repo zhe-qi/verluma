@@ -33,6 +33,23 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 6. 样式用主题语义变量。静态文案用 Paraglide `m.*`，同步 `messages/zh-CN.json` 和 `messages/en.json` 的键与插值参数。
 7. 页面明确需要供 AI 助手导航或读取筛选、选中项时，按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 接入。
 
+<!-- module:ai -->
+
+## 标准列表与新增表单的助手接入
+
+仅在模块已声明对应能力时启用。列表从 `useRouteKeywordPagination()` 取得 `filters` 和 `changeFilters`，向 `ListPageShell` 传 `aiSearch={{ pathname, filters, changeFilters }}`。它只同步注册表允许的 keyword、status。额外观察字段和跨页选择继续显式适配。
+
+新增表单从 `@/components/editor-dialog` 导入 `useAiEditor`。在页面调用 `const ai = useAiEditor(pathname, CreateOrderInputSchema, setOpen)`，向原 `EditorDialog` 传 `ai={ai}`，保留人工打开和关闭逻辑。只在原有提交回调中传回实际请求值和成功响应。
+
+```ts
+const values = CreateOrderInputSchema.parse(value)
+ai.saved(values, await orpcClient.orders.create(values))
+```
+
+提交失败要抛给原表单处理。预填和恢复不得调用保存。模型输入、响应里的业务字段都不能代替人工提交值。特殊编辑与查重流程沿用专用 Hook。
+
+<!-- endmodule -->
+
 ## 验收
 
 ```bash

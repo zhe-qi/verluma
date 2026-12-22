@@ -2,11 +2,13 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { DirectoryPicker } from '@/features/approvals/directory-picker'
 import { m } from '@/paraglide/messages.js'
 import { AlertCircle, AlertTriangle, ArrowUpRight, Check, GitBranch, Trash2 } from 'lucide-react'
 import { useId, useState, type KeyboardEvent } from 'react'
 
+import { ApprovalSelect } from './approval-select'
 import {
   approvalAssignmentIssue,
   approvalReviewers,
@@ -35,9 +37,6 @@ import {
   stepTitle,
 } from './workflow-labels'
 import { WorkflowReviewerPicker } from './workflow-reviewer-picker'
-
-const selectStyle =
-  'h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50'
 
 function commitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
   if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -203,25 +202,15 @@ function StepProperties({
           {live && (
             <div className="space-y-2">
               <Label htmlFor={`${id}-field`}>{m.approvals_workflow_field()}</Label>
-              <select
+              <ApprovalSelect
                 id={`${id}-field`}
-                className={selectStyle}
                 value={
-                  live.fields.includes(config.field ?? 'amount') ? (config.field ?? 'amount') : ''
+                  live.fields.includes(config.field ?? 'amount') ? (config.field ?? 'amount') : null
                 }
-                onChange={({ currentTarget }) =>
-                  editConfig({ ...config, field: currentTarget.value })
-                }
-              >
-                <option value="" disabled>
-                  {m.approvals_workflow_field_invalid()}
-                </option>
-                {live.fields.map((field) => (
-                  <option key={field} value={field}>
-                    {field}
-                  </option>
-                ))}
-              </select>
+                placeholder={m.approvals_workflow_field_invalid()}
+                items={live.fields.map((field) => ({ value: field, label: field }))}
+                onChange={(field) => editConfig({ ...config, field })}
+              />
             </div>
           )}
           <StepNumber
@@ -257,24 +246,26 @@ function StepProperties({
           )}
           <fieldset className="space-y-2">
             <legend className="mb-2 text-sm font-medium">{m.approval_flow_assignment()}</legend>
-            <div className="grid grid-cols-2 gap-2">
+            <RadioGroup
+              aria-label={m.approval_flow_assignment()}
+              className="grid-cols-2"
+              name={`${id}-assignment`}
+              value={mode}
+              onValueChange={changeMode}
+            >
               {assignmentModes.map((kind) => (
                 <label
                   key={kind}
                   className="flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs has-[:disabled]:opacity-60"
                 >
-                  <input
-                    type="radio"
-                    name={`${id}-assignment`}
-                    checked={mode === kind}
+                  <RadioGroupItem
+                    value={kind}
                     disabled={kind === 'organizationLeader' && !live?.organizationLeader}
-                    className="accent-primary"
-                    onChange={() => changeMode(kind)}
                   />
                   {assignmentLabels[kind]()}
                 </label>
               ))}
-            </div>
+            </RadioGroup>
             {mode === 'organizationLeader' ? (
               <p className="text-muted-foreground text-xs">
                 {live?.organizationLeader
@@ -347,23 +338,17 @@ function StepProperties({
       {config.kind === 'end' && (
         <div className="space-y-2">
           <Label htmlFor={`${id}-result`}>{m.approval_flow_result()}</Label>
-          <select
+          <ApprovalSelect
             id={`${id}-result`}
             value={config.result}
-            className={selectStyle}
-            onChange={({ currentTarget }) => {
-              const result = results.find((item) => item === currentTarget.value)
+            items={results.map((result) => ({ value: result, label: resultLabels[result]() }))}
+            onChange={(value) => {
+              const result = results.find((item) => item === value)
               if (result) {
                 editConfig({ ...config, result })
               }
             }}
-          >
-            {results.map((result) => (
-              <option key={result} value={result}>
-                {resultLabels[result]()}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       )}
     </div>
@@ -394,21 +379,16 @@ export function WorkflowInspector({
     <div className="space-y-5 p-4">
       <div className="space-y-2">
         <Label htmlFor={id}>{m.approval_flow_selected_step()}</Label>
-        <select
+        <ApprovalSelect
           id={id}
-          className={selectStyle}
-          value={step?.id ?? ''}
-          onChange={(event) => onFocus(event.currentTarget.value)}
-        >
-          <option value="" disabled>
-            {m.approval_flow_select_step()}
-          </option>
-          {workflow.steps.map((item) => (
-            <option key={item.id} value={item.id}>
-              {stepTitle(item, Boolean(live))}
-            </option>
-          ))}
-        </select>
+          value={step?.id ?? null}
+          placeholder={m.approval_flow_select_step()}
+          items={workflow.steps.map((item) => ({
+            value: item.id,
+            label: stepTitle(item, Boolean(live)),
+          }))}
+          onChange={onFocus}
+        />
       </div>
       {step ? (
         <>
@@ -439,30 +419,27 @@ export function WorkflowInspector({
                     <Label htmlFor={`${id}-${outcome}`}>
                       {branchLabel(step, outcome, Boolean(live))}
                     </Label>
-                    <select
+                    <ApprovalSelect
                       id={`${id}-${outcome}`}
-                      className={selectStyle}
                       value={current?.target ?? ''}
-                      onChange={(event) =>
-                        onConnect({ source: step.id, outcome, target: event.currentTarget.value })
-                      }
-                    >
-                      <option value="">{m.approval_flow_unconnected()}</option>
-                      {workflow.steps
-                        .filter(
-                          (target) =>
-                            !connectionIssue(unconnected, {
-                              source: step.id,
-                              outcome,
-                              target: target.id,
-                            }),
-                        )
-                        .map((target) => (
-                          <option value={target.id} key={target.id}>
-                            {stepTitle(target, Boolean(live))}
-                          </option>
-                        ))}
-                    </select>
+                      onChange={(target) => onConnect({ source: step.id, outcome, target })}
+                      items={[
+                        { value: '', label: m.approval_flow_unconnected() },
+                        ...workflow.steps
+                          .filter(
+                            (target) =>
+                              !connectionIssue(unconnected, {
+                                source: step.id,
+                                outcome,
+                                target: target.id,
+                              }),
+                          )
+                          .map((target) => ({
+                            value: target.id,
+                            label: stepTitle(target, Boolean(live)),
+                          })),
+                      ]}
+                    />
                   </div>
                 )
               })}

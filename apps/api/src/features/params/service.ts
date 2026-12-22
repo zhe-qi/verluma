@@ -216,6 +216,16 @@ export const updateParam = Effect.fn('params.update')(function* (input: UpdatePa
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '系统参数' })
       }
+      if (
+        input.expectedUpdatedAt &&
+        Temporal.Instant.compare(before.updatedAt, input.expectedUpdatedAt) !== 0
+      ) {
+        return yield* appError(
+          'CONFLICT',
+          { resource: '系统参数' },
+          { message: '参数已发生变化，请重新加载后再修改' },
+        )
+      }
       const nextValue = input.value ?? before.value
       const nextValueType = input.valueType ?? before.valueType
       if (!isValidParamValue(before.key, nextValue, nextValueType)) {

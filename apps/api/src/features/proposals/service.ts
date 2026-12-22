@@ -6,7 +6,7 @@ import { lockDisableTargets, previewDisable } from '#features/users/queries'
 import { batchUpdateUserStatus, withSessionRevocationTransaction } from '#features/users/service'
 import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { DbService } from '#infra/db.layer'
+import * as Database from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { ProposalExports } from '#shared/controlled-export'
@@ -34,7 +34,7 @@ import {
 } from '@verluma/contract'
 
 import { requiredActions } from './logic.ts'
-import { DelegationCheck, newProposalsEnabled } from './ports.ts'
+import { DelegationCheck, newProposalsEnabled, reviewEnabled } from './ports.ts'
 import {
   lockParticipantRolesRepo,
   advanceRepo,
@@ -98,7 +98,7 @@ function participantError(error: AppError) {
 const conflict = () =>
   appError('CONFLICT', { resource: '受控操作' }, { message: '提案已变化或失效，请先核对最新回执' })
 const unavailable = () => appError('UNPROCESSABLE_ENTITY', { reason: '当前未开放此操作' })
-const trustedActor = Effect.fnUntraced(function* () {
+const trustedProposalSession = Effect.fnUntraced(function* () {
   const actor = yield* CurrentActor
   const request = yield* CurrentRequestContext
   if (
@@ -109,7 +109,32 @@ const trustedActor = Effect.fnUntraced(function* () {
   ) {
     return yield* appError('UNAUTHORIZED')
   }
-  return actor.id
+  return { actor, sessionId: request.sessionId, traceId: request.traceId }
+})
+const trustedActor = () => trustedProposalSession().pipe(Effect.map(({ actor }) => actor.id))
+
+export const proposalCapabilities = Effect.fn('proposals.capabilities')(function* () {
+  const { actor } = yield* trustedProposalSession()
+  const registry = yield* ModuleRegistry
+  if (
+    !reviewEnabled() ||
+    !registry.activeModuleIds.includes('ai') ||
+    !registry.approvalRequirement
+  ) {
+    return { inbox: false }
+  }
+  const reviewer = requiredActions('disable', true)
+  const initiator = [...requiredActions('disable', false), 'ai:use', 'ai:mutate']
+  const allowed = new Set<string>(
+    yield* (yield* AuthzService).evaluateAllowedActions(
+      toAuthzPrincipalSlice(actor),
+      GLOBAL_RESOURCE,
+      [...new Set([...reviewer, ...initiator])].filter(isPermission),
+    ),
+  )
+  return {
+    inbox: [reviewer, initiator].some((actions) => actions.every((action) => allowed.has(action))),
+  }
 })
 
 const checkActor = Effect.fnUntraced(function* (
@@ -201,7 +226,7 @@ export const propose = Effect.fn('proposals.create')(function* (
     origin.source === 'embedded' ? 'proposeChange' : change.kind,
     origin.key,
   ])
-  const db = yield* DbService
+  const db = yield* Database.DbService
   return yield* db.withTransaction(
     Effect.gen(function* () {
       if (change.kind === 'disable') {
@@ -341,7 +366,7 @@ const resolveDecision = Effect.fnUntraced(function* (
   ) {
     return yield* advance(row, { state: 'rejected', decidedBy: viewer, decidedAt: now })
   }
-  if (!newProposalsEnabled()) {
+  if (decision.action === 'approve' ? !reviewEnabled() : !newProposalsEnabled()) {
     return yield* unavailable()
   }
   const submit = decision.action === 'submit' && independent && owner && row.state === 'pending'
@@ -490,3 +515,89 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
     }),
   )
 })
+// module:ai
+
+export { trustedProposalSession }
+
+// 页面交接、核对与提交先锁定同一视图，再按用户、角色的既有顺序锁定参与人。
+export const lockSelectionActor = Effect.fnUntraced(function* (ids: string[] = []) {
+  if (!(yield* Database.CurrentTx)) {
+    return yield* conflict()
+  }
+  const viewer = yield* CurrentActor
+  if (ids.length) {
+    yield* lockDisableParticipants([viewer.id, ...ids])
+  }
+  const actor = yield* checkActor(viewer.id, 'disable', 'embedded')
+  if (actor.departmentId !== viewer.departmentId) {
+    return yield* conflict()
+  }
+  return actor
+})
+
+export const readSelectionProposal = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  retryKey: string,
+  request?: { reviewerId: string; ids: string[]; digest: string },
+) {
+  const row = yield* byRetryKeyRepo(retryKey)
+  if (!row) {
+    return null
+  }
+  if (
+    row.actorId !== actor.id ||
+    row.departmentId !== actor.departmentId ||
+    row.change.kind !== 'disable' ||
+    row.digest !== binding(row) ||
+    (request &&
+      (row.reviewerId !== request.reviewerId ||
+        digest(row.change.ids) !== digest(request.ids) ||
+        digest([retryKey, row.diff]) !== request.digest))
+  ) {
+    return yield* conflict()
+  }
+  return row.id
+})
+
+export const submitSelectionReview = Effect.fn('proposals.submitSelectionReview')(function* (
+  actor: AuthenticatedUser,
+  input: { retryKey: string; runId: string; ids: string[]; reviewerId: string; digest: string },
+) {
+  if (!(yield* Database.CurrentTx) || !newProposalsEnabled()) {
+    return yield* unavailable()
+  }
+  if (actor.id === input.reviewerId) {
+    return yield* missing()
+  }
+  const reviewer = yield* checkActor(input.reviewerId, 'disable', 'embedded', true).pipe(
+    Effect.mapError(participantError),
+  )
+  const change = { kind: 'disable' as const, ids: input.ids }
+  const diff = yield* snapshot(change, [actor, reviewer])
+  if (!diff || digest([input.retryKey, diff]) !== input.digest) {
+    return yield* conflict()
+  }
+  const now = yield* currentInstant
+  const data = {
+    actorId: actor.id,
+    departmentId: actor.departmentId,
+    source: 'embedded' as const,
+    client: 'admin',
+    callId: input.runId,
+    delegation: null,
+    retryKey: input.retryKey,
+    change,
+    diff,
+    revision,
+    expiresAt: now.add({ minutes: 60 }),
+    state: 'review' as const,
+    reviewerId: reviewer.id,
+    submittedAt: now,
+  }
+  const row = yield* insertProposalRepo({ ...data, digest: binding(data) })
+  if (!row) {
+    return yield* conflict()
+  }
+  return row.id
+})
+// endmodule

@@ -21,7 +21,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch, useDictRun } from '@/config/ai.gen'
+import { useDictRun } from '@/config/ai.gen'
 import { useExternalHandoff } from '@/config/external.gen'
 import { DictItemsPdfButton } from '@/config/printing.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
@@ -86,8 +86,8 @@ const defaultDictFormValues: z.input<typeof dictFormSchema> = {
 
 export function DictsPage() {
   const queryClient = useQueryClient()
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  useAiListSearch('/system/dicts', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
   const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingDict, setEditingDict] = useState<DictType | null>(null)
@@ -401,6 +401,7 @@ export function DictsPage() {
   return (
     <>
       <ListPageShell
+        aiSearch={{ pathname: '/system/dicts', filters, changeFilters }}
         onClearSearch={keyword ? () => filterDicts('') : undefined}
         emptyTitle={m.dicts_empty_heading()}
         emptyAction={

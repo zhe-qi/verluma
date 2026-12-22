@@ -218,11 +218,11 @@ test('新建流程按业务目录提供选项，编辑页签适配桌面和窄�
   await page.getByRole('button', { name: '新建流程' }).click()
   const create = page.getByRole('dialog', { name: '新建流程' })
   const businessTypes = create.getByRole('combobox', { name: '业务类型' })
-  await expect(businessTypes.locator('option')).toHaveText([
-    '选择业务类型',
-    '公告发布',
-    '全量用户导出',
-  ])
+  await expect(businessTypes).toContainText('选择业务类型')
+  await businessTypes.click()
+  await expect(page.getByRole('option')).toHaveText(['公告发布', '全量用户导出'])
+  await page.getByRole('option', { name: '公告发布' }).click()
+  await expect(businessTypes).toContainText('公告发布')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('columnheader', { name: '操作' })).toBeVisible()
   await page
@@ -255,7 +255,8 @@ test('新建流程按业务目录提供选项，编辑页签适配桌面和窄�
 test('选择审批角色和时限后切换节点，草稿自动保存有效值', async ({ page }) => {
   const { mock, header } = await installDesigner(page)
   await page.goto(editPath)
-  await page.getByLabel('选中节点').selectOption('review')
+  await page.getByRole('combobox', { name: '选中节点' }).click()
+  await page.getByRole('option', { name: '签审', exact: true }).click()
   await expect(page.getByRole('radio', { name: '申请人所在组织负责人' })).toBeChecked()
   expect(mock.directoryRequests).toEqual([])
   await page.getByRole('radio', { name: '按角色' }).check()
@@ -269,8 +270,10 @@ test('选择审批角色和时限后切换节点，草稿自动保存有效值',
   await expect(page.getByText('数值无效，已保留上次的值。')).toBeVisible()
   await timeout.fill('90')
   await page.getByLabel('选中节点').focus()
-  await page.getByLabel('选中节点').selectOption('start')
-  await page.getByLabel('选中节点').selectOption('review')
+  await page.getByRole('combobox', { name: '选中节点' }).click()
+  await page.getByRole('option', { name: '开始', exact: true }).click()
+  await page.getByRole('combobox', { name: '选中节点' }).click()
+  await page.getByRole('option', { name: '签审', exact: true }).click()
   await expect(timeout).toHaveValue('90')
   await expect
     .poll(() => mock.definition.graph.steps.find(({ id }) => id === 'review')?.config)
@@ -324,7 +327,8 @@ test('发布、启停后修改草稿，模拟仍使用选中的历史版本', as
   await page.getByRole('alertdialog').getByRole('button', { name: '停用流程' }).click()
   await expect(page.getByText(/版本 1 · 未启用/)).toBeVisible()
   // 让草稿和发布版本的图实际不同，才能检出误用当前草稿的模拟请求。
-  await page.getByLabel('选中节点').selectOption('review')
+  await page.getByRole('combobox', { name: '选中节点' }).click()
+  await page.getByRole('option', { name: '签审', exact: true }).click()
   const timeout = page.getByLabel('审批时限（分钟）')
   await timeout.fill('120')
   await timeout.press('Tab')
@@ -338,7 +342,8 @@ test('发布、启停后修改草稿，模拟仍使用选中的历史版本', as
   await expect(dialog.getByText(/模拟版本 · 当前草稿/)).toBeVisible()
   await dialog.getByRole('button', { name: '发布版本' }).click()
   await dialog.getByRole('button', { name: /^版本 1/ }).click()
-  await dialog.getByLabel('签审的审批结果').selectOption('approve')
+  await dialog.getByRole('combobox', { name: '签审的审批结果' }).click()
+  await page.getByRole('option', { name: '通过', exact: true }).click()
   await dialog.getByRole('button', { name: '开始模拟' }).click()
   await expect(dialog.getByText('模拟结果：审批通过')).toBeVisible()
   await expect(dialog.getByRole('listitem')).toHaveText(['开始', '签审', '同意'])

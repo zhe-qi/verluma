@@ -21,6 +21,7 @@ import {
   SIDEBAR_MIN_WIDTH,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { Switch } from '@/components/ui/switch'
 import { installed as aiInstalled } from '@/config/ai.gen'
 import { taskCenterPermissions } from '@/config/exports.gen'
 import { useLayout } from '@/context/layout-provider'
@@ -36,7 +37,6 @@ import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { Switch } from '@base-ui/react/switch'
 import { useCustomHotkeys, type AppHotkeyId } from '@tanstack/react-hotkeys'
 import {
   Copy,
@@ -862,14 +862,11 @@ export function SettingsModal() {
                     title: m.settings_tab_cache(),
                     description: m.settings_tab_cache_description(),
                     control: (
-                      <Switch.Root
+                      <Switch
                         aria-label={m.settings_tab_cache()}
                         checked={tabCacheEnabled}
                         onCheckedChange={setTabCacheEnabled}
-                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                      >
-                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
-                      </Switch.Root>
+                      />
                     ),
                   },
                   {
@@ -992,14 +989,11 @@ export function SettingsModal() {
                     title: m.settings_table_pin_actions(),
                     description: m.settings_table_pin_actions_description(),
                     control: (
-                      <Switch.Root
+                      <Switch
                         aria-label={m.settings_table_pin_actions()}
                         checked={pinTableActions}
                         onCheckedChange={setPinTableActions}
-                        className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                      >
-                        <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
-                      </Switch.Root>
+                      />
                     ),
                   },
                   {
@@ -1065,14 +1059,11 @@ export function SettingsModal() {
                           title: m.settings_table_ai(),
                           description: m.settings_table_ai_description(),
                           control: (
-                            <Switch.Root
+                            <Switch
                               aria-label={m.settings_table_ai()}
                               checked={showTableAi}
                               onCheckedChange={setShowTableAi}
-                              className="bg-input focus-visible:ring-ring focus-visible:ring-offset-background data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-                            >
-                              <Switch.Thumb className="bg-background size-4 rounded-full shadow-sm transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
-                            </Switch.Root>
+                            />
                           ),
                         },
                       ]

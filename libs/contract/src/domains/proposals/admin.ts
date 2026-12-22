@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
@@ -14,6 +16,17 @@ const procedure = adminProcedure('self').errors(
   pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']),
 )
 export const contract = {
+  capabilities: adminProcedure('self')
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/proposals/capabilities',
+        summary: '查询本人受控操作收件箱入口',
+        tags: ['受控操作'],
+      }),
+    )
+    .input(z.strictObject({}))
+    .output(z.strictObject({ inbox: z.boolean() })),
   list: procedure
     .meta(
       contractRoute({

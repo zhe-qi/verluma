@@ -129,19 +129,23 @@ export function createAiCapabilities(): AiCapabilityContribution {
         shape: {
           ...aiPaginationShape,
           keyword: aiKeywordSchema,
-          departmentId: aiOptionalRecordIdSchema.describe('部门 ID'),
-          departmentName: semanticName,
-          excludeDepartmentName: semanticName,
+          ...(hasDepartmentScope && {
+            departmentId: aiOptionalRecordIdSchema.describe('部门 ID'),
+            departmentName: semanticName,
+            excludeDepartmentName: semanticName,
+            excludeDepartmentId: z
+              .union([aiRecordIdSchema, z.literal('current')])
+              .optional()
+              .describe('排除的部门 ID，current 表示当前登录人的部门'),
+          }),
           roleCode: z.string().trim().min(1).max(64).optional(),
           roleName: semanticName,
-          excludeDepartmentId: z
-            .union([aiRecordIdSchema, z.literal('current')])
-            .optional()
-            .describe('排除的部门 ID，current 表示当前登录人的部门'),
           status: aiRecordStatusSchema,
         },
         required: 'user:read',
-        modelFields: [
+        filterPermissions: { roleCode: 'role:read', roleName: 'role:read' },
+        cardOnlyFields: ['email'],
+        offsetFields: [
           'id',
           'name',
           'username',
@@ -159,9 +163,6 @@ export function createAiCapabilities(): AiCapabilityContribution {
               if (isPermission(permission)) {
                 permissions.push(permission)
               }
-            }
-            if ('roleCode' in input || 'roleName' in input) {
-              permissions.push('role:read')
             }
           }
           return permissions
@@ -202,14 +203,14 @@ export function createAiCapabilities(): AiCapabilityContribution {
                 )
                 .exhaustive()
             })
-            if (departmentName && !departmentId) {
+            if (typeof departmentName === 'string' && !departmentId) {
               const resolved = yield* resolveDepartment(departmentName, 'departmentId')
               if (typeof resolved !== 'string') {
                 return resolved
               }
               departmentId = resolved
             }
-            if (excludeDepartmentName && !excluded) {
+            if (typeof excludeDepartmentName === 'string' && !excluded) {
               const resolved = yield* resolveDepartment(
                 excludeDepartmentName,
                 'excludeDepartmentId',

@@ -109,7 +109,7 @@ export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): 
             !(
               event === 'change' &&
               isSlicePath &&
-              /(?:(?:module|permissions|comments|ai)\.ts|SKILL\.md)$/.test(file)
+              /(?:(?:module|permissions|comments|ai|agent)\.ts|SKILL\.md)$/.test(file)
             ))
         ) {
           return

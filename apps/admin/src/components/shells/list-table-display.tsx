@@ -1,10 +1,10 @@
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Switch } from '@/components/ui/switch'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
 import { TABLE_DENSITIES } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
-import { Switch } from '@base-ui/react/switch'
 import { Tabs } from '@base-ui/react/tabs'
 import { Bookmark, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
@@ -130,15 +130,12 @@ function DisplayOptions({ display }: { readonly display: ListTableDisplay }) {
               {m.list_display_pin_actions_description()}
             </span>
           </span>
-          <Switch.Root
+          <Switch
             aria-labelledby={pinLabel}
             aria-describedby={pinDescription}
             checked={display.pinActions}
             onCheckedChange={display.setPinActions}
-            className="bg-input focus-visible:ring-ring focus-visible:ring-offset-popover data-checked:bg-primary inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-          >
-            <Switch.Thumb className="bg-background data-checked:bg-primary-foreground size-4 rounded-full shadow-xs transition-transform data-checked:translate-x-4 rtl:data-checked:-translate-x-4" />
-          </Switch.Root>
+          />
         </label>
 
         {display.columns.length > 0 ? (

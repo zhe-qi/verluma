@@ -1,11 +1,10 @@
 import { assert, it } from '@effect/vitest'
 
+import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
 
-import { createAiCapabilities } from './ai.ts'
-
 it('仅向有读取权限的主体提供精确查询，参数与外发字段均为白名单', () => {
-  const registry = createAiCapabilityRegistry([createAiCapabilities()])
+  const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
   const tool = registry.getReadTool('findDictTypeByCode')!
   assert.isNull(tool.inputSchema(new Set(['ai:use', 'dict:write'])))
   assert.isNotNull(tool.inputSchema(new Set(['dict:read'])))

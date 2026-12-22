@@ -102,6 +102,8 @@ export function isProjectFile(file: string) {
   if (
     file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
+    file.startsWith('scripts/fixtures/ai-harness/') ||
+    file.startsWith('docs/ai-harness-') ||
     file.startsWith('apps/api/dev/experiments/') ||
     file.startsWith('scripts/temp/') ||
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。

@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ApprovalSelect } from '@/features/_approval-flow/approval-select'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError, getRequestErrorStatus } from '@/lib/error-handler'
@@ -137,23 +138,20 @@ function CreateDefinitionDialog({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`${id}-type`}>{m.approvals_business_type()}</Label>
-              <select
+              <ApprovalSelect
                 id={`${id}-type`}
-                value={businessType}
+                value={businessType || null}
                 disabled={catalog.isPending}
                 required
-                className="border-input bg-background h-8 w-full rounded-lg border px-2"
-                onChange={(event) => setBusinessType(event.target.value)}
-              >
-                <option value="" disabled>
-                  {m.approvals_workflow_choose_business()}
-                </option>
-                {catalog.data?.adapters.map((adapter) => (
-                  <option key={adapter.businessType} value={adapter.businessType}>
-                    {approvalBusinessLabel(adapter.businessType)}
-                  </option>
-                ))}
-              </select>
+                placeholder={m.approvals_workflow_choose_business()}
+                items={
+                  catalog.data?.adapters.map(({ businessType }) => ({
+                    value: businessType,
+                    label: approvalBusinessLabel(businessType),
+                  })) ?? []
+                }
+                onChange={setBusinessType}
+              />
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={create.isPending} onClick={onClose}>

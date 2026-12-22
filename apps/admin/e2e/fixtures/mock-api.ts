@@ -336,6 +336,11 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
         }),
       })
 
+    if (path === 'proposals/capabilities') {
+      await ok({ inbox: false })
+      return
+    }
+
     if (path === 'auth/me') {
       await ok(currentRole === 'member' ? MEMBER_PROFILE : ADMIN_PROFILE)
       return

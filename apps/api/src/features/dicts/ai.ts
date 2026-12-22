@@ -11,18 +11,17 @@ import {
   defineWriteTool,
   type AiCapabilityContribution,
 } from '#shared/ai-capability-types'
+import { defineCrudList } from '#shared/ai-crud'
 import { createPreview, updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError } from '#shared/errors'
 import {
   CreateDictItemInputSchema,
-  ListDictItemsInputSchema,
+  adminContract,
   ListDictTypesInputSchema,
   UpdateDictItemInputSchema,
-  UuidSchema,
 } from '@verluma/contract'
 
 import { canCreateDictItemForAiProposal, getDictItemForAiProposal } from './ai.service.ts'
-import { exactDictQuery } from './queries.ts'
 import {
   createDictItem,
   getDictTypeById,
@@ -78,20 +77,14 @@ export function createAiCapabilities(): AiCapabilityContribution {
       },
     ],
     readTools: [
-      defineReadTool({
+      defineCrudList({
         name: 'queryDictItems',
-        description: '分页查询指定字典类型下的字典项',
-        shape: {
-          ...aiPaginationShape,
-          dictTypeId: UuidSchema.describe('字典类型 ID'),
-          keyword: aiKeywordSchema,
-          status: aiRecordStatusSchema,
-        },
-        required: 'dict:read',
-        modelFields: ['id', 'dictTypeId', 'label', 'value', 'sortOrder', 'status'],
-        execute: (input) => listDictItems(ListDictItemsInputSchema.parse(input)),
+        contract: adminContract.dicts.listItems,
+        permission: 'dict:read',
+        input: ['dictTypeId', 'keyword', 'status'],
+        fields: ['id', 'dictTypeId', 'label', 'value', 'sortOrder', 'status'],
+        execute: listDictItems,
       }),
-      defineReadTool(exactDictQuery),
       defineReadTool({
         name: 'queryDictTypes',
         description: '分页搜索字典类型，传 ID 时查询详情。核对编码是否存在用 findDictTypeByCode',
@@ -102,7 +95,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           status: aiRecordStatusSchema,
         },
         required: 'dict:read',
-        modelFields: dictTypeModelFields,
+        offsetFields: dictTypeModelFields,
         execute: ({ id, ...input }) =>
           id ? getDictTypeById(id) : listDictTypes(ListDictTypesInputSchema.parse(input)),
       }),

@@ -4,6 +4,7 @@ export const projectedFiles = [
   'AGENTS.md',
   'apps/api/package.json',
   'apps/api/vite.config.ts',
+  'apps/api/src/features/proposals/service.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/src/config/exports.installed.ts',
@@ -68,6 +69,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case '.dockerignore':
     case '.github/workflows/ci.yml':
     case 'apps/api/vite.config.ts':
+    case 'apps/api/src/features/proposals/service.ts':
     case 'apps/admin/src/config/exports.installed.ts':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':

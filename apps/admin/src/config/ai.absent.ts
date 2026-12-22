@@ -2,6 +2,9 @@ import type { AuthzSubject } from '@/components/can'
 import type { DictRunPage } from '@/features/system/dicts/dict-run-page'
 import type { SelectionPage } from '@/features/system/users/selection-page'
 
+import type { AiCreateForm, AiFormPage, SavedForm } from './ai-form'
+import type { AiListSearchProps } from './ai-search'
+
 export const installed: boolean = false
 
 export const AiAssistantDrawer = () => null
@@ -28,7 +31,19 @@ export function useAiListSearch(
 export function useAiPageSelection(_path: string, _ids: readonly string[], _page?: SelectionPage) {
   return false
 }
+export function useDisableSelection(_ids: readonly string[], _blocked: boolean) {
+  return { control: null, submitting: false }
+}
+export function useAiFormRun(_path: string, _page: AiFormPage) {
+  return { finish: (_saved?: SavedForm) => {} }
+}
 export function useDictRun(_page: DictRunPage) {
   return { control: null, finishDraft: (_id?: string) => {} }
 }
 export const ProposalHint = (_props: { id: string }) => null
+
+export const AiListSearch = (_props: AiListSearchProps) => null
+
+export function getAiCreateForm(_pathname: string): AiCreateForm | undefined {
+  return undefined
+}

@@ -46,7 +46,7 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
 7. **router.ts / tasks.ts**：`router.ts` 统一按作用域导出 `adminRouter` / `clientRouter` / `publicRouter`，用 `implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，`public` 路由不挂认证中间件；若有异步任务则在 `tasks.ts` 统一导出 `createTasks()`。
 8. **聚合接线**：运行 `pnpm gen` 刷新 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。开发态 `pnpm dev:api` 下的 Vite 插件也会自动刷新，`pnpm gen:check` 校验漂移与违规文件。
 9. **前后端**：管理台页面用 `admin-crud-page` Skill；`<Can permission="...">` 只能消费强类型 `Permission`。
-10. 业务需要暴露给管理台 AI 助手时，按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 新增切片的 `ai.ts`，复用现有业务 Service。
+10. 默认保留人工入口。需要助手时按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 显式开放。已安装 AI 时，脚手架另生成未注册的 `ai.ts.example`。已有 CRUD 可运行 `pnpm run slice orders --label 订单 --ai order`。审查契约、数据范围和白名单后，标准单条查询、偏移分页、列表搜索及新增预填用 `ai.ts` 的 `defineCrudAi`。只读共享查询仍用 `agent.ts`，同名工具只能注册一次。查询与核验复用本领域的 Service 和范围条件。运行生成器并验收关闭 AI 后的人工操作。
 
 ## 验收
 

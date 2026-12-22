@@ -36,6 +36,8 @@ import {
   users,
 } from '@verluma/db/schema'
 
+import { visibleUsers } from './scope-strategy.ts'
+
 const LEADER_JOIN = and(eq(departments.leaderUserId, users.id), isNull(users.deletedAt))
 const childDepartment = alias(departments, 'child_department')
 
@@ -296,13 +298,6 @@ export const softDeleteDepartmentRepo = Effect.fnUntraced(function* (id: string,
   const reason = yield* requireReturningRow(reasons, '组织部门')
   return outcome(reason.status)
 })
-
-function visibleUsers(scope: DataScopePlan) {
-  return and(
-    isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartments.departmentId }),
-  )
-}
 
 export const semanticDepartmentsRepo = Effect.fnUntraced(function* (
   keyword: string,

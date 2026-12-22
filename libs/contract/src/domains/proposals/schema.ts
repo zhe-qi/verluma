@@ -20,6 +20,18 @@ export const ProposedChangeSchema = z.discriminatedUnion('kind', [
   }),
 ])
 export type ProposedChange = z.infer<typeof ProposedChangeSchema>
+export const DisableDiffSchema = z.strictObject({
+  kind: z.literal('disable'),
+  targets: z.array(
+    z.strictObject({
+      id: UuidSchema,
+      username: z.string(),
+      departmentId: UuidSchema.nullable(),
+      updatedAt: IsoDateTimeSchema,
+      authorityVersion: z.string(),
+    }),
+  ),
+})
 export const ProposalDiffSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('item'),
@@ -33,18 +45,7 @@ export const ProposalDiffSchema = z.discriminatedUnion('kind', [
     label: z.string(),
     value: z.string(),
   }),
-  z.strictObject({
-    kind: z.literal('disable'),
-    targets: z.array(
-      z.strictObject({
-        id: UuidSchema,
-        username: z.string(),
-        departmentId: UuidSchema.nullable(),
-        updatedAt: IsoDateTimeSchema,
-        authorityVersion: z.string(),
-      }),
-    ),
-  }),
+  DisableDiffSchema,
   z.strictObject({
     kind: z.literal('export'),
     status: RecordStatusSchema,

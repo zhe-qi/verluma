@@ -59,6 +59,8 @@ import { DrawerSurface } from './drawer-surface'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
 import { captureAiPageContext, readAiPageContext } from './page-context'
 import { useComposerPrediction } from './use-composer-prediction'
+import { captureDisableSelection } from './use-disable-selection'
+import { captureFormRun } from './use-form-run'
 import { captureUserSelection } from './user-selection'
 
 const diagnosisPermissions = ['ai:use', 'user:read', 'role:read'] as const
@@ -105,6 +107,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const submitting = useRef(false)
+  const formRun = useRef<ReturnType<typeof captureFormRun>>(undefined)
+  const disableSelection = useRef<ReturnType<typeof captureDisableSelection>>(undefined)
   const selection = useRef<ReturnType<typeof captureUserSelection>>(undefined)
   const dictRun = useRef<ReturnType<typeof captureDictRun>>(undefined)
   const lastRequest = useRef<
@@ -134,6 +138,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const latest = useConversationList(open && historyId === undefined)
   useEffect(() => {
     if (!open) {
+      formRun.current?.revoke()
+      disableSelection.current?.revoke()
       selection.current?.revoke()
       dictRun.current?.revoke()
     }
@@ -210,6 +216,14 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         }
       } else if (part.type === 'data-proposal' && 'transient' in part && part.transient === true) {
         window.dispatchEvent(new CustomEvent('verluma:proposal', { detail: part.data }))
+      } else if (part.type === 'data-form-run') {
+        if (lastRequest.current && 'transient' in part && part.transient === true) {
+          formRun.current?.receive(part.data)
+        }
+      } else if (part.type === 'data-disable-selection') {
+        if (lastRequest.current && 'transient' in part && part.transient === true) {
+          disableSelection.current?.receive(part.data)
+        }
       } else if (part.type === 'data-user-selection') {
         if (lastRequest.current && 'transient' in part && part.transient === true) {
           selection.current?.receive(part.data)
@@ -449,8 +463,12 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   )
 
   function startRound() {
+    formRun.current?.revoke()
+    disableSelection.current?.revoke()
     selection.current?.revoke()
     dictRun.current?.revoke()
+    formRun.current = undefined
+    disableSelection.current = undefined
     selection.current = undefined
     dictRun.current = undefined
     prediction.dismiss()
@@ -572,7 +590,11 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     const route = AdminAiPathnameSchema.safeParse(pathname)
     lastRequest.current = { id, text: value, ...captureAiPageContext(pathname) }
     startRound()
+    if (model.supportsTools) {
+      formRun.current = captureFormRun(threadKey, pathname)
+    }
     if (pathname === '/system/users' && model.supportsTools) {
+      disableSelection.current = captureDisableSelection(threadKey)
       selection.current = captureUserSelection(threadKey)
     }
     if (pathname === '/system/dicts' && model.supportsTools) {
@@ -589,6 +611,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
             reasoningEffort: model.supportsReasoningEffort ? selectedEffort : undefined,
             routeContext: route.success ? { pathname: route.data } : undefined,
             selectionView: selection.current?.view,
+            disableView: disableSelection.current?.view,
+            formView: formRun.current?.view,
             dictView: dictRun.current?.view,
             browserPageRead: model.supportsTools ? true : undefined,
           },
@@ -619,6 +643,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       }
       return
     }
+    formRun.current?.revoke()
+    disableSelection.current?.revoke()
     selection.current?.revoke()
     dictRun.current?.revoke()
     setDraft(action.text)
@@ -845,6 +871,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           prediction={prediction.text}
           onDismissPrediction={prediction.dismiss}
           onDraftChange={(value) => {
+            formRun.current?.revoke()
+            disableSelection.current?.revoke()
             selection.current?.revoke()
             dictRun.current?.revoke()
             setDraft(value)
@@ -897,6 +925,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           busy={busy}
           onSend={() => send(draft)}
           onStop={() => {
+            formRun.current?.revoke()
+            disableSelection.current?.revoke()
             selection.current?.revoke()
             dictRun.current?.revoke()
             void chat.stop()

@@ -1,5 +1,6 @@
 import { Can } from '@/components/can'
 import { Button } from '@/components/ui/button'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
@@ -73,36 +74,39 @@ function PendingExports({ value, onChange, disabled }: PickerProps) {
       {available.length === 0 && (
         <p className="text-muted-foreground text-sm">{m.transfer_no_export()}</p>
       )}
-      {available.map((job) => (
-        <label
-          key={job.id}
-          className="hover:bg-muted/60 has-checked:border-primary flex cursor-pointer items-start gap-2 rounded-md border p-2"
+      {available.length > 0 && (
+        <RadioGroup
+          aria-label={m.transfer_pick_export()}
+          required
+          disabled={disabled}
+          name="exportJob"
+          value={value}
+          onValueChange={onChange}
         >
-          <input
-            required
-            type="radio"
-            name="exportJob"
-            className="accent-primary mt-1"
-            value={job.id}
-            checked={job.id === value}
-            onChange={() => onChange(job.id)}
-          />
-          <span className="min-w-0 space-y-1 text-sm tabular-nums">
-            <span className="block">
-              {formatDateTime(job.createdAt)} · {EXPORT_FORMAT_BADGES[job.format]()} ·{' '}
-              {m.export_row_count({ count: job.rowCount ?? 0 })}
-            </span>
-            {job.columns && (
-              <span className="block text-xs">
-                {job.columns.map((column) => USER_EXPORT_COLUMN_LABELS[column]()).join(' / ')}
+          {available.map((job) => (
+            <label
+              key={job.id}
+              className="hover:bg-muted/60 has-checked:border-primary flex cursor-pointer items-start gap-2 rounded-md border p-2"
+            >
+              <RadioGroupItem className="mt-1" value={job.id} />
+              <span className="min-w-0 space-y-1 text-sm tabular-nums">
+                <span className="block">
+                  {formatDateTime(job.createdAt)} · {EXPORT_FORMAT_BADGES[job.format]()} ·{' '}
+                  {m.export_row_count({ count: job.rowCount ?? 0 })}
+                </span>
+                {job.columns && (
+                  <span className="block text-xs">
+                    {job.columns.map((column) => USER_EXPORT_COLUMN_LABELS[column]()).join(' / ')}
+                  </span>
+                )}
+                <span className="text-muted-foreground block font-mono text-xs wrap-anywhere">
+                  {job.id}
+                </span>
               </span>
-            )}
-            <span className="text-muted-foreground block font-mono text-xs wrap-anywhere">
-              {job.id}
-            </span>
-          </span>
-        </label>
-      ))}
+            </label>
+          ))}
+        </RadioGroup>
+      )}
       {pagination.totalPages > 1 && (
         <div className="flex items-center justify-end gap-2 text-xs tabular-nums">
           <Button

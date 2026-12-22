@@ -7,12 +7,12 @@ import { appError } from '#shared/errors'
 import type { ContinueAiRunInput } from '@verluma/contract'
 import { aiRuns } from '@verluma/db/schema'
 
-import type { RunState, SelectionState } from './logic.ts'
+import type { FormState, RunState, SelectionState } from './logic.ts'
 
 export type RunRow = typeof aiRuns.$inferSelect
 
 export const insertRunRepo = Effect.fnUntraced(function* (
-  input: typeof aiRuns.$inferInsert & { state: RunState | SelectionState },
+  input: typeof aiRuns.$inferInsert & { state: RunState | SelectionState | FormState },
 ) {
   const db = yield* DbService
   const [row] = yield* db.use((d) => d.insert(aiRuns).values(input).returning())
@@ -51,7 +51,7 @@ export const lockRunRepo = Effect.fnUntraced(function* (
 
 export const advanceRunRepo = Effect.fnUntraced(function* (
   row: RunRow,
-  state: RunState | SelectionState,
+  state: RunState | SelectionState | FormState,
   callId: string,
   lastReceiptHash: string,
 ) {

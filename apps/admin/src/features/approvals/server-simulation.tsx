@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ApprovalSelect } from '@/features/_approval-flow/approval-select'
 import { orderSteps } from '@/features/_approval-flow/workflow'
 import { stepTitle } from '@/features/_approval-flow/workflow-labels'
 import { InboxList } from '@/features/system/notifications/inbox-list'
@@ -79,15 +80,16 @@ function SimulationForm({ graph, businessType }: { graph: ApprovalGraph; busines
           <Label htmlFor={`${inputId}-step-${index}`}>
             {m.approvals_workflow_simulation_decision({ step: stepTitle(step, true) })}
           </Label>
-          <select
+          <ApprovalSelect
             id={`${inputId}-step-${index}`}
             name={`decision-${step.id}`}
-            className="border-input bg-background h-8 w-full rounded-lg border px-2"
-          >
-            <option value="">{m.approvals_workflow_simulation_wait()}</option>
-            <option value="approve">{m.approval_flow_approve()}</option>
-            <option value="reject">{m.approval_flow_reject()}</option>
-          </select>
+            defaultValue=""
+            items={[
+              { value: '', label: m.approvals_workflow_simulation_wait() },
+              { value: 'approve', label: m.approval_flow_approve() },
+              { value: 'reject', label: m.approval_flow_reject() },
+            ]}
+          />
         </div>
       ))}
       <Button type="submit" disabled={simulate.isPending}>

@@ -497,7 +497,16 @@ describe('注册表同步', () => {
 
   it('从各切片 ai.ts 的 pages 派生前端 navigation.gen.ts', async () => {
     await Promise.all([
-      addFile(featuresPath + '/ai/service.ts'),
+      addSlice('ai', ['admin'], ['service.ts', 'router.ts']),
+      addSlice('users', ['admin']),
+      addFile(
+        domainsPath + '/users/permissions.ts',
+        "export const permissions = { 'user:read': {mutating:false}, 'user:write': {mutating:true} }",
+      ),
+      addFile(
+        domainsPath + '/ai/permissions.ts',
+        "export const permissions = { 'ai:use': {mutating:false} }",
+      ),
       addFile(
         featuresPath + '/users/ai.ts',
         [
@@ -542,6 +551,144 @@ describe('注册表同步', () => {
 
     await expect(syncRegistries({ rootDir })).resolves.toMatchObject({ ok: true })
     await expect(read(routersOutput)).resolves.not.toContain('_template')
+  })
+})
+
+describe('助手能力注册门禁', () => {
+  const agentPath = featuresPath + '/dicts/agent.ts'
+  const pagePath = featuresPath + '/dicts/ai.ts'
+  const query = (overrides = '') =>
+    `import { defineAgentQuery } from '#shared/agent-query'
+     export const agentQuery = defineAgentQuery({
+       name: lookup.name, description: lookup.description, shape: lookup.shape,
+       execute: lookup.execute, required: 'dict:read', output: { code: schema.code },
+       nullable: true, ${overrides}
+     })`
+  const page = (form: string, extra = '') =>
+    `const edit = { permission: 'dict:write', schema: input, description: '预填', prepare(input) {return input}, verify: check }
+     export function createAiCapabilities() {
+       return { pages: [{pathname: '/system/dicts', title: '字典', permission: 'dict:read', form: ${form}, ${extra}}] }
+     }`
+
+  beforeEach(async () => {
+    await Promise.all([
+      addSlice('dicts', ['admin']),
+      addFile(
+        domainsPath + '/dicts/permissions.ts',
+        `export const permissions = {
+          'dict:read': {mutating: false}, 'dict:write': {mutating: true},
+          'item:read': {mutating: false}, 'item:write': {mutating: true}
+        }`,
+      ),
+      addFile(featuresPath + '/external/service.ts'),
+    ])
+  })
+
+  const crud = `import { defineCrudAi } from '#shared/ai-crud'
+    import { adminContract } from '@verluma/contract'
+    export const createAiCapabilities = defineCrudAi({
+      pathname: '/system/dicts', title: '字典', permission: 'dict:read',
+      search: ['keyword'], fields: ['code','name'],
+      one: { name: 'find', contract: adminContract.dicts.get, input: ['id'], execute: find },
+      list: { name: 'query', contract: adminContract.dicts.list, execute: list },
+      form: { permission: 'dict:write', contract: adminContract.dicts.create,
+        input: ['code','name'], identity: ['code'], read: findById },
+    })`
+
+  it('只装配已启用的 CRUD，前端仅接收表单白名单，外部入口不发布', async () => {
+    await addFile(featuresPath + '/ai/service.ts')
+    await addFile(pagePath + '.example', crud)
+    await syncRegistries({ rootDir })
+    await expect(read(aiNavigationOutput)).resolves.not.toContain('/system/dicts')
+    await addFile(pagePath, crud)
+    await syncRegistries({ rootDir })
+    const nav = await read(aiNavigationOutput)
+    expect(nav).toContain("'/system/dicts': { permission: 'dict:write', input: ['code', 'name'] }")
+    expect(nav).not.toContain('findById')
+    await expect(read(aiCapabilitiesOutput)).resolves.toContain(
+      'crudAiFactories = [create_dicts_aiCapabilities]',
+    )
+    await expect(read('apps/api/src/composition/external.gen.ts')).resolves.not.toContain(
+      'dicts/ai',
+    )
+  })
+
+  it.each([
+    ["fields: ['code','name']", 'fields: []', 'fields'],
+    ["input: ['id']", "input: ['__proto__']", 'input'],
+    ["'dict:write'", "'item:write'", '写权限'],
+    ["'dict:read'", "'dict:write'", '读权限'],
+    ["identity: ['code']", "identity: ['private']", 'identity'],
+    ["['keyword']", "['private']", 'search'],
+    ['dicts.get', 'users.get', '本切片'],
+    ['read: findById', 'read: findById, stepUp: "always"', 'stepUp'],
+    ['execute: list', 'execute: list, external: true', 'external'],
+    ['#shared/ai-crud', './custom.ts', 'defineCrudAi'],
+  ])('拒绝违规 CRUD 声明 %s → %s', async (from, to, reason) => {
+    await addFile(featuresPath + '/ai/service.ts')
+    await addFile(pagePath, crud.replace(from, to))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
+  })
+
+  it('仅显式开放的字典查询进入外部注册表，裁掉 AI 后仍检查声明', async () => {
+    const external = 'apps/api/src/composition/external.gen.ts'
+    await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(agentPath, query('external: true'))
+    await syncRegistries({ rootDir })
+    await expect(read(external)).resolves.toContain('#features/dicts/agent')
+    await expect(read(templateOutputPaths.modules)).resolves.toContain(agentPath)
+    await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+    await addFile(featuresPath + '/ai/service.ts')
+    await addFile(agentPath, query())
+    await addFile(pagePath, page('edit'))
+    await syncRegistries({ rootDir })
+    await expect(read(external)).resolves.not.toContain('#features/dicts/agent')
+    await expect(read(templateOutputPaths.modules)).resolves.not.toContain(agentPath)
+    await expect(read(aiCapabilitiesOutput)).resolves.toContain('#features/dicts/agent')
+    await rm(join(rootDir, featuresPath, 'dicts'), { recursive: true })
+    await syncRegistries({ rootDir })
+    await expect(read(aiCapabilitiesOutput)).resolves.not.toContain('#features/dicts/agent')
+    await expect(read(aiNavigationOutput)).resolves.not.toContain('/system/dicts')
+  })
+
+  it.each([
+    [query().replace('output: { code: schema.code },', ''), 'output'],
+    [query().replace('{ code: schema.code }', '{}'), 'output'],
+    [query().replace('{ code: schema.code }', 'allFields'), 'output'],
+    [query().replace('code: schema.code', '...allFields'), '属性'],
+    [query().replace('code: schema.code', '__proto__: schema.code'), 'output'],
+    [query().replace('code: schema.code', 'items: rows'), 'items'],
+    [query().replace("'dict:read'", "'dict:write'"), '读权限'],
+    [query().replace("'dict:read'", "'unknown:read'"), '读权限'],
+    [query().replace("'dict:read'", 'lookup.required'), '读权限'],
+    [query('external: true').replace("'dict:read'", "'item:read'"), 'dict:read'],
+    [query('external: flag'), 'external'],
+    [query().replace('nullable: true', 'nullable: maybe'), 'nullable'],
+    [query('stepUp: "required"'), 'stepUp'],
+    [query('writeTools: []'), 'writeTools'],
+    [query('external: true, external: false'), '属性'],
+    [query().replace('= defineAgentQuery(', '= defineWriteTool('), 'defineAgentQuery'],
+    [query().replace('#shared/agent-query', './unverified.ts'), 'defineAgentQuery'],
+    [query().replace('import {', 'import type {'), 'defineAgentQuery'],
+  ])('拒绝非法共享查询 %s', async (source, reason) => {
+    await addFile(agentPath, source)
+    await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
+  })
+
+  it.each([
+    [page('edit').replace("'dict:read'", "'dict:write'"), '读权限'],
+    [page('edit', "selectionPermission: 'missing:read'"), 'selectionPermission'],
+    [page('edit', "stepUp: 'always'"), 'stepUp'],
+    [page('edit').replace("'dict:write'", "'item:write'"), '写权限'],
+    [page('edit').replace("'dict:write'", "'dict:read'"), '写权限'],
+    [page('edit').replace('schema: input,', ''), 'schema'],
+    [page('edit').replace('verify: check', 'stepUp: "always", verify: check'), 'stepUp'],
+    [page('edit').replace('verify: check', 'execute: write, verify: check'), 'execute'],
+    [page('other'), 'form'],
+  ])('拒绝越界页面和表单声明 %s', async (source, reason) => {
+    await addFile(featuresPath + '/ai/service.ts')
+    await addFile(pagePath, source)
+    await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
   })
 })
 

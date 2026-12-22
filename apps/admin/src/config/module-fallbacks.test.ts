@@ -21,8 +21,25 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expectTypeOf<ai.AiReasoningEffort>().toBeNever()
   const apply = vi.fn<() => void>()
   ai.useAiListSearch('/system/users', apply, { keyword: '研发' })
+  expect(
+    ai.AiListSearch({
+      pathname: '/system/users',
+      filters: { keyword: '研发', status: 'active' },
+      changeFilters: apply,
+    }),
+  ).toBeNull()
+  expect(ai.getAiCreateForm('/system/users')).toBeUndefined()
   ai.useAiPageSelection('/system/users', ['user'])
+  expect(ai.useDisableSelection(['user'], false)).toEqual({ control: null, submitting: false })
   external.useExternalHandoff({ blocked: false, onOpen: apply, onDraft: () => false })
+  ai.useAiFormRun('/system/params', {
+    required: ['param:read', 'param:write'],
+    blocked: false,
+    prepare: async () => () => {
+      apply()
+      return true
+    },
+  }).finish()
   const dictRun = ai.useDictRun({ blocked: false, onOpen: apply, onDraft: () => false })
   expect(dictRun.control).toBeNull()
   dictRun.finishDraft('dict')

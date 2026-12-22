@@ -1,7 +1,13 @@
 import { implement } from '@orpc/server'
 
+import {
+  syncDisableSelection,
+  previewDisableSelection,
+  submitDisableSelection,
+  disableSelectionResult,
+} from '#features/ai-disable/service'
 import { verifyUserSelection } from '#features/ai-runs/ai.service'
-import { continueRun, startRun, explainProposal } from '#features/ai-runs/service'
+import { finishFormRun, continueRun, startRun, explainProposal } from '#features/ai-runs/service'
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
@@ -22,6 +28,31 @@ import {
 const ai = implement(adminContract.ai).$context<AppRouterContext>().use(requireAuthMiddleware)
 
 export const adminRouter = ai.router({
+  finishFormRun: ai.finishFormRun.handler(
+    handlerGen(function* ({ input }) {
+      return yield* finishFormRun(input)
+    }),
+  ),
+  disableSelectionResult: ai.disableSelectionResult.handler(
+    handlerGen(function* ({ input }) {
+      return yield* disableSelectionResult(input)
+    }),
+  ),
+  submitDisableSelection: ai.submitDisableSelection.handler(
+    handlerGen(function* ({ input }) {
+      return yield* submitDisableSelection(input)
+    }),
+  ),
+  previewDisableSelection: ai.previewDisableSelection.handler(
+    handlerGen(function* ({ input }) {
+      return yield* previewDisableSelection(input)
+    }),
+  ),
+  syncDisableSelection: ai.syncDisableSelection.handler(
+    handlerGen(function* ({ input }) {
+      return yield* syncDisableSelection(input)
+    }),
+  ),
   explainProposal: ai.explainProposal.handler(
     handlerGen(function* ({ input }) {
       return yield* explainProposal(input.id)

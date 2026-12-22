@@ -9,7 +9,7 @@ import {
 } from '@verluma/registry-plugin'
 
 import { impactedTests } from '../dev/test-impact.ts'
-import { moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
+import { externalQueryFiles, moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
 
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
@@ -154,9 +154,11 @@ export function testModulesForPath(file) {
 
 // 两个独立入口共享同一份账本。导出消费者仍需校验已受理任务的数据集摘要。
 export function anyOfModules(file) {
+  if (matchesGlob(file, 'apps/api/src/features/**/agent.ts')) {
+    return externalQueryFiles.includes(file) ? ['ai', 'external'] : ['ai']
+  }
   if (
     [
-      'apps/api/src/features/**/agent.ts',
       'apps/api/src/features/proposals/**',
       'apps/api/src/features/users/queries.ts',
       'apps/api/src/shared/agent-query.ts',

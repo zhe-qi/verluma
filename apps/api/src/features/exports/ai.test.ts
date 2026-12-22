@@ -16,6 +16,7 @@ import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
 import { createOutboxDispatchTask } from '#infra/outbox'
 import { SessionStoreService } from '#infra/session-store'
+import { StorageService } from '#infra/storage.layer'
 import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
 import { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
@@ -26,7 +27,12 @@ import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { moduleAvailable } from '#testing/module-availability'
 import { createHatchetStub, storageLayerStub, redisLayerStub } from '#testing/stubs/index'
-import type { ProposalCard, ProposalDecision, ProposedChange } from '@verluma/contract'
+import {
+  ListExportJobsInputSchema,
+  type ProposalCard,
+  type ProposalDecision,
+  type ProposedChange,
+} from '@verluma/contract'
 import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
 import {
   auditLogs,
@@ -38,6 +44,7 @@ import {
   dictItems,
   outboxEvents,
   exportJobs,
+  resources,
 } from '@verluma/db/schema'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
@@ -47,6 +54,8 @@ import {
   executeExportJob,
   EXPORT_FILE_TASK_DESC,
   presignExportDownload,
+  getExportJobById,
+  listExportJobs,
 } from './service.ts'
 
 it('未知工具和无效导出类型均无法解析读权，合法类型保留业务读权', () => {
@@ -400,6 +409,100 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
         d.select().from(auditLogs).where(eq(auditLogs.resourceId, result.id)),
       )
       expect(logs.map((row) => row.action)).toEqual(['export:create'])
+    }).pipe(Effect.provide(layer)),
+  )
+  it.live('字典导出按确认范围生成一份 CSV，重试期间仅报告待处理，非所有者不能查询或下载', () =>
+    Effect.gen(function* () {
+      const { db, create, read, decide, owner, as, other, ids, code, parent } = yield* fixture()
+      const outsider = ids[0]!
+      const roleId = randomUUID()
+      const permissions = ALL_PERMISSIONS.filter((p) =>
+        ['ai:use', 'ai:mutate', 'dict:read', 'export:read', 'export:create'].includes(p),
+      )
+      yield* db.use((d) =>
+        d.insert(roles).values({ id: roleId, code: roleId, name: '字典导出', permissions }),
+      )
+      yield* db.use((d) =>
+        d.insert(userRoles).values([owner, outsider].map((userId) => ({ roleId, userId }))),
+      )
+      yield* db.use((d) => d.update(users).set({ isSuperAdmin: false }).where(eq(users.id, owner)))
+      yield* db.use((d) =>
+        d.insert(dictTypes).values([
+          { code: code + '_disabled', name: '已停用', status: 'disabled' },
+          { code: 'other_' + randomUUID().slice(0, 8), name: '其他类型' },
+        ]),
+      )
+      const filters = { keyword: code, status: 'active' } as const
+      const card = yield* read((yield* create({ kind: 'export', ...filters })).id)
+      expect(card.diff).toMatchObject({ kind: 'export', ...filters, rows: [{ id: parent.id }] })
+      const jobs = () => db.use((d) => d.$count(exportJobs, eq(exportJobs.ownerId, owner)))
+      expect(yield* jobs()).toBe(0)
+      const [left, right] = yield* Effect.all(
+        [decide(card, { action: 'confirm' }), decide(card, { action: 'confirm' })],
+        { concurrency: 2 },
+      )
+      expect(left).toEqual(right)
+      expect(left.jobStatus).toBe('pending')
+      if (left.result?.kind !== 'export') {
+        throw new Error('导出未受理')
+      }
+      const id = left.result.id
+      const input = { exportJobId: id, protocolVersion: 1 } as const
+      const storage = yield* StorageService
+      const failure = yield* Effect.flip(
+        executeExportJob(input, 'retry', true).pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            stage: () => appError('INTERNAL_SERVER_ERROR'),
+          }),
+        ),
+      )
+      expect(failure.code).toBe('INTERNAL_SERVER_ERROR')
+      expect((yield* read(card.id)).jobStatus).toBe('pending')
+      expect(yield* as(owner, getExportJobById(id))).toMatchObject({
+        attempts: 1,
+        status: 'pending',
+        resourceId: null,
+        filters,
+      })
+      expect((yield* Effect.flip(as(owner, presignExportDownload(id)))).code).toBe(
+        'STATE_TRANSITION_CONFLICT',
+      )
+      expect(yield* decide(card, { action: 'confirm' })).toEqual(left)
+      const run = yield* executeExportJob(input, 'retry')
+      expect(run).toMatchObject({ outcome: 'succeeded', rowCount: 1 })
+      expect((yield* read(card.id)).jobStatus).toBe('succeeded')
+      expect(yield* jobs()).toBe(1)
+      for (const viewer of [owner, other]) {
+        expect(yield* as(viewer, getExportJobById(id))).toMatchObject({
+          attempts: 2,
+          status: 'succeeded',
+          resourceId: run.resourceId,
+          filters,
+        })
+        expect(yield* as(viewer, presignExportDownload(id))).toMatchObject({
+          jobId: id,
+          resourceId: run.resourceId,
+        })
+      }
+      expect(
+        (yield* as(outsider, listExportJobs(ListExportJobsInputSchema.parse({ jobType: 'dicts' }))))
+          .pagination.total,
+      ).toBe(0)
+      expect((yield* Effect.flip(as(outsider, getExportJobById(id)))).code).toBe(
+        'DATA_SCOPE_DENIED',
+      )
+      expect((yield* Effect.flip(as(outsider, presignExportDownload(id)))).code).toBe(
+        'DATA_SCOPE_DENIED',
+      )
+      const [file] = yield* db.use((d) =>
+        d.select().from(resources).where(eq(resources.id, run.resourceId!)),
+      )
+      const body = yield* storage.getObject(file!.objectKey)
+      expect(new TextDecoder().decode(body!).trimEnd().split('\r\n')).toEqual([
+        '编码,名称,状态,排序号,创建时间',
+        [code, parent.name, 'active', parent.sortOrder, parent.createdAt.toString()].join(','),
+      ])
     }).pipe(Effect.provide(layer)),
   )
   const engine = createHatchetStub()

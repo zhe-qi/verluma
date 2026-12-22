@@ -32,6 +32,7 @@ import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
@@ -327,6 +328,14 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
         continue
       }
     }
+    if (
+      !write &&
+      registry.getReadTool(execution.toolName)?.canReplayFilters?.(execution.argsJson, allowed) ===
+        false
+    ) {
+      replayStats.permDenied++
+      continue
+    }
     const gate = canAccessExecutionSnapshot({
       actorId: mode.kind === 'audit' ? execution.actorId : actor.id,
       actorDepartmentId: mode.kind === 'audit' ? execution.departmentId : actor.departmentId,
@@ -363,9 +372,13 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       continue
     }
     const projection = writeTool?.createFieldProjection
-    const restored = write
-      ? undefined
-      : registry.getReadTool(execution.toolName)?.reprojectStoredResult?.(gate.cardResult, fields)
+    // 歧义候选只留错误码凭证，不套用成功查询的行字段。
+    const restored =
+      write || execution.executionStatus !== 'succeeded'
+        ? undefined
+        : registry
+            .getReadTool(execution.toolName)
+            ?.reprojectStoredResult?.(gate.cardResult, fields, gate.modelOutput)
     const projectedCard = projection ? projectCreateExecution(projection, execution, fields) : null
     if (projection && !projectedCard) {
       continue
@@ -700,6 +713,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
         (row) =>
           visibleIds.has(row.id) &&
           hasAuditReadPayloadScope(row, allowed, currentScope) &&
+          registry.getReadTool(row.toolName)?.canReplayFilters?.(row.argsJson, allowed) !== false &&
           (row.toolName !== AI_SKILL_READ_TOOL ||
             registry.isCurrentSkill(row.resultSummary, allowed)),
       )
@@ -778,11 +792,16 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       // 欠权时读工具的完整业务投影与写工具的结果回执都不得出现在审计响应中。
       const readVisible = readVisibleIds.has(execution.id)
       const publicWrite = publicWrites.get(execution.id)
-      const restored = readVisible
-        ? registry
-            .getReadTool(execution.toolName)
-            ?.reprojectStoredResult?.(execution.snapshotJson?.cardResult ?? null, fields)
-        : undefined
+      const restored =
+        readVisible && execution.executionStatus === 'succeeded'
+          ? registry
+              .getReadTool(execution.toolName)
+              ?.reprojectStoredResult?.(
+                execution.snapshotJson?.cardResult ?? null,
+                fields,
+                execution.snapshotJson?.modelOutput,
+              )
+          : undefined
       const summary = restored
         ? summarizeAiToolProjection(restored.modelOutput)
         : execution.resultSummary
@@ -1117,6 +1136,31 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     sourcePathname === '/system/users' && input.selectionView
       ? { ...input.selectionView, intent: input.message.text }
       : undefined
+  const intent = input.message.text
+  const selectionIntent =
+    /勾选|选中|所选|选择|全选|已选|打勾|勾上|勾了|勾的|所勾|selected|checked|select all/i.test(
+      intent,
+    ) && /停用|禁用|disable|deactivate/i.test(intent)
+  const mixed = selectionIntent && /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(intent)
+  if (mixed) {
+    return yield* invalidChat(
+      '请明确使用页面勾选的账号，还是单独提供完整账号 ID 列表，二者不能混用',
+    )
+  }
+  const selected =
+    selectionIntent && !/^(?:请)?(?:筛选并)?(?:全选|选中).*停用(?:的)?账号[。！! ]*$/.test(intent)
+  const disableTask = selected && sourcePathname === '/system/users' ? input.disableView : undefined
+  // 只要求页面填写时，即使视图不可用，也不可退回聊天写入。
+  const prefill =
+    !intent.startsWith('/tool ') &&
+    /预填|填好|先填|帮我填|填入|填到|填表|填给我看|^(?:请)?填(?:写)?\s|不要保存|别保存|prefill|fill in|without saving/i.test(
+      intent,
+    )
+  const formTask =
+    prefill && input.formView && sourcePathname
+      ? { ...input.formView, pathname: sourcePathname }
+      : undefined
+  const modules = yield* ModuleRegistry
   const definitions = model.supportsTools
     ? describeAiTools(
         registry,
@@ -1124,6 +1168,14 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
         input.browserPageRead,
         Boolean(dictTask),
         Boolean(selectionTask),
+        {
+          approvals: Boolean(modules.approvalRequirement),
+          selected,
+          preview: Boolean(disableTask),
+          intent,
+          prefill,
+          formPath: formTask?.pathname,
+        },
       )
     : []
   const limits = {
@@ -1182,6 +1234,9 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
       : undefined,
     dictTask,
     selectionTask,
+    disableTask,
+    formTask,
+    intent,
     definitions,
     limits: { ...limits, hiddenSources },
     windowStats: window.windowStats,
@@ -1412,7 +1467,7 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
       }
       const { snapshotJson, redactHits } = captureSnapshot(turn, permissions, {
         cardArgs: tool.projectCardArgs?.(plan.args) ?? null,
-        cardResult: read.value,
+        cardResult: tool.projectCardResult ? tool.projectCardResult(read.value) : read.value,
         modelArgs: plan.args,
         // 在快照层统一裁剪四种投影，保留模型结果中的脱敏命中计数。
         modelOutput: tool.projectForModel(read.value, new Set()).value,
@@ -1424,7 +1479,10 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
         ...(tool.currentTurnOnly
           ? { argsJson: {} }
           : {
-              argsJson: { toolVersion: 2, input: snapshotJson.modelArgs },
+              argsJson: {
+                toolVersion: tool.canReplayFilters ? 3 : 2,
+                input: snapshotJson.modelArgs,
+              },
               resultSummary: summarizeAiToolProjection(snapshotJson.modelOutput),
               snapshotJson,
             }),
@@ -1511,6 +1569,7 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
   if (
     legacyWriteBlocked(name) ||
     !tool ||
+    (tool.acceptIntent && !tool.acceptIntent(turn.intent)) ||
     !request ||
     !turn.definitions.some((definition) => definition.name === name)
   ) {
@@ -1916,6 +1975,9 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     proposalRequest: undefined,
     dictTask: undefined,
     selectionTask: undefined,
+    disableTask: undefined,
+    formTask: undefined,
+    intent: '',
     started,
     quota,
     limits,

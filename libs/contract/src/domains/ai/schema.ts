@@ -19,6 +19,7 @@ import {
 import { PermissionSchema } from '#permissions'
 
 import { CreateDictTypeInputSchema } from '../dicts/schema.ts'
+import { DisableDiffSchema } from '../proposals/schema.ts'
 
 const { code, name } = CreateDictTypeInputSchema.shape
 const runView = {
@@ -26,6 +27,22 @@ const runView = {
   viewVersion: z.int().min(1).max(2_147_483_647),
 }
 export const AiRunViewSchema = z.strictObject(runView)
+export const DisableViewSchema = AiRunViewSchema.extend({ selectionVersion: z.int().positive() })
+export const DisableSelectionHandoffSchema = DisableViewSchema.extend({ runId: UuidSchema })
+export const SyncDisableSelectionInputSchema = DisableViewSchema.extend({
+  ids: z.array(UuidSchema).max(100),
+})
+export const PreviewDisableSelectionInputSchema = DisableSelectionHandoffSchema.extend({
+  ids: z.array(UuidSchema).min(2).max(100),
+})
+export const DisableSelectionPreviewSchema = DisableDiffSchema.pick({ targets: true }).extend({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  expiresAt: IsoDateTimeSchema,
+})
+export const SubmitDisableSelectionInputSchema = PreviewDisableSelectionInputSchema.extend({
+  digest: DisableSelectionPreviewSchema.shape.digest,
+  reviewerId: UuidSchema,
+})
 const runCursor = {
   ...runView,
   runId: UuidSchema,
@@ -113,6 +130,30 @@ export const AiNavigationSchema = z.strictObject({
   search: ListNavigationSearchSchema.optional(),
 })
 
+export const AiFormViewSchema = AiRunViewSchema.extend({ draftRevision: z.int().nonnegative() })
+const formPointer = AiFormViewSchema.extend({ pathname: AiPathnameSchema, runId: UuidSchema })
+export const AiFormFieldsSchema = z.record(
+  z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,63}$/),
+  z.string().max(50_000),
+)
+export const AiFormRunSchema = formPointer.extend({
+  expiresAt: IsoDateTimeSchema,
+  fields: AiFormFieldsSchema,
+})
+export const FinishFormRunInputSchema = formPointer.extend({
+  receipt: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.enum(['cancelled', 'blocked', 'resume']) }),
+    z.strictObject({
+      type: z.literal('saved'),
+      id: UuidSchema,
+      updatedAt: IsoDateTimeSchema,
+      values: AiFormFieldsSchema,
+    }),
+  ]),
+})
+export const FormRunResultSchema = z.strictObject({
+  result: z.enum(['waiting', 'verified', 'unverified', 'blocked', 'cancelled']),
+})
 export const AiRouteContextSchema = z.strictObject({
   pathname: AiPathnameSchema,
 })
@@ -135,6 +176,8 @@ export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
       text: z.string().trim().min(1).max(8000),
     }),
     routeContext: AiRouteContextSchema.optional(),
+    formView: AiFormViewSchema.optional(),
+    disableView: DisableViewSchema.optional(),
     selectionView: AiRunViewSchema.optional(),
     dictView: AiRunViewSchema.optional(),
     browserPageRead: z.literal(true).optional(),

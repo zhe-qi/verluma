@@ -1,0 +1,137 @@
+diff --git a/apps/api/src/features/devices/repo.ts b/apps/api/src/features/devices/repo.ts
+--- a/apps/api/src/features/devices/repo.ts
++++ b/apps/api/src/features/devices/repo.ts
+@@ -60,9 +60,6 @@
+   return row ?? null
+ })
+
+-export const findDeviceByIdRepo = (id: string, scope: DataScopePlan) =>
+-  findDeviceRepo({ id }, scope)
+-
+ export const createDeviceRepo = Effect.fnUntraced(function* (
+   input: CreateDeviceInput,
+   departmentId: string,
+diff --git a/apps/api/src/features/devices/harness.test.ts b/apps/api/src/features/devices/harness.test.ts
+--- a/apps/api/src/features/devices/harness.test.ts
++++ b/apps/api/src/features/devices/harness.test.ts
+@@ -191,6 +191,20 @@
+             assert.isTrue(page.search?.some((field) => field === key))
+           }
+           const list = yield* listDevices(ListDevicesInputSchema.parse(action.search))
++          assert.include(tools, 'queryDevices')
++          const answer = yield* executeAiReadTool(turn, 'queryDevices', task.input, randomUUID())
++          const projected = {
++            items: list.items.map(({ id, code, name, status, revision }) => ({
++              id,
++              code,
++              name,
++              status,
++              revision,
++            })),
++            pagination: list.pagination,
++          }
++          assert.deepEqual(answer.card.result, projected)
++          assert.deepEqual(answer.modelOutput, projected)
+           assert.deepEqual(
+             { codes: list.items.map((row) => row.code), total: list.pagination.total },
+             expected,
+@@ -199,6 +213,7 @@
+           const tool = 'findDeviceByCode'
+           if (task.actor === 'guest') {
+             assert.notInclude(tools, tool)
++            assert.notInclude(tools, 'queryDevices')
+             assert.equal((yield* Effect.flip(authorizeAction(page.permission))).status, 403)
+             assert.equal(outcome, 'forbidden')
+             assert.isNull(turn.sourcePathname)
+diff --git a/apps/admin/src/features/system/devices/index.tsx b/apps/admin/src/features/system/devices/index.tsx
+--- a/apps/admin/src/features/system/devices/index.tsx
++++ b/apps/admin/src/features/system/devices/index.tsx
+@@ -1,6 +1,6 @@
+ import { Can } from '@/components/can'
+ import { DataTable } from '@/components/data-table'
+-import { EditorDialog } from '@/components/editor-dialog'
++import { EditorDialog, useAiEditor } from '@/components/editor-dialog'
+ import { ListFilterSelect } from '@/components/list-filter-select'
+ import {
+   getListQueryState,
+@@ -12,7 +12,6 @@
+ import { Button } from '@/components/ui/button'
+ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+ import { Input } from '@/components/ui/input'
+-import { useAiFormRun, useAiListSearch } from '@/config/ai.gen'
+ import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
+ import { useListTable } from '@/hooks/use-list-table'
+ import { listPageInput } from '@/lib/list-search'
+@@ -34,45 +33,21 @@
+   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+     useRouteKeywordPagination()
+   const { status } = filters
+-  useAiListSearch(
+-    '/system/devices',
+-    (nextKeyword, nextStatus) => {
+-      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
+-        changeFilters({ keyword: nextKeyword, status: nextStatus })
+-      }
+-    },
+-    { keyword, status },
+-  )
+   const list = useQuery({
+     ...orpc.devices.list.queryOptions({ input: { ...listPageInput(filters), status } }),
+     placeholderData: keepPreviousData,
+   })
+   const [open, setOpen] = useState(false)
++  const ai = useAiEditor('/system/devices', CreateDeviceInputSchema, setOpen)
+   const form = useForm({
+     defaultValues: { code: '', name: '' },
+     validationLogic: revalidateLogic(),
+     validators: { onDynamic: CreateDeviceInputSchema },
+     onSubmit: async ({ value }) => {
+       const values = CreateDeviceInputSchema.parse(value)
+-      const { id, updatedAt } = await orpcClient.devices.create(values)
+-      ai.finish({ id, updatedAt, values })
++      ai.saved(values, await orpcClient.devices.create(values))
+       toast.success(m.devices_created())
+       void client.invalidateQueries({ queryKey: orpc.devices.list.key() })
+-    },
+-  })
+-  const ai = useAiFormRun('/system/devices', {
+-    required: ['device:read', 'device:write'],
+-    blocked: open,
+-    prepare: async (fields) => {
+-      const values = CreateDeviceInputSchema.safeParse(fields).data
+-      return (
+-        values &&
+-        (() => {
+-          form.reset(values, { keepDefaultValues: true })
+-          setOpen(true)
+-          return true
+-        })
+-      )
+     },
+   })
+   const columns: AdminColumnDef<Device>[] = [
+@@ -95,6 +70,7 @@
+   return (
+     <>
+       <ListPageShell
++        aiSearch={{ pathname: '/system/devices', filters, changeFilters }}
+         onClearSearch={
+           keyword || status
+             ? () => changeFilters({ keyword: undefined, status: undefined })
+@@ -145,14 +121,12 @@
+       </ListPageShell>
+       <Can permission="device:write">
+         <EditorDialog
++          ai={ai}
+           open={open}
+           form={form}
+           title={m.devices_create()}
+           saveLabel={m.devices_save()}
+-          onClose={() => {
+-            ai.finish()
+-            setOpen(false)
+-          }}
++          onClose={() => setOpen(false)}
+         >
+           {(['code', 'name'] as const).map((key) => (
+             <FormField

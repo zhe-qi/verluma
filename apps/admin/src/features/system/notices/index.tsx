@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
-import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
+import { useAiFormRun, useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
 import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -37,7 +37,13 @@ import { Eye, Pencil, Pin, Plus, Send, Trash2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
-import { type NoticeSummary, type NoticeStatus, type NoticeType } from '@verluma/contract'
+import {
+  CreateNoticeBaseSchema,
+  type Notice,
+  type NoticeSummary,
+  type NoticeStatus,
+  type NoticeType,
+} from '@verluma/contract'
 
 import { NoticeDetailDrawer } from './notice-detail-drawer'
 import { NoticeFormDialog } from './notice-form-dialog'
@@ -50,6 +56,7 @@ import {
 } from './notice-meta'
 
 const ALL_FILTER_VALUE = '__all__'
+const draftFields = CreateNoticeBaseSchema.pick({ title: true, content: true }).strict()
 
 type PendingActionKind = 'publish' | 'revoke' | 'delete'
 
@@ -119,6 +126,23 @@ export function NoticesPage() {
 
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const detailDrawer = useLinkedDetailDrawer(items)
+  const [prefill, setPrefill] = useState<Pick<Notice, 'title' | 'content'>>()
+  const aiForm = useAiFormRun('/system/notices', {
+    required: ['notice:read', 'notice:write'],
+    blocked: formOpen || detailDrawer.drawerProps.open || pendingAction !== null,
+    prepare: async (fields) => {
+      const draft = draftFields.safeParse(fields)
+      if (!draft.success) {
+        return
+      }
+      await import('@/components/rich-text/rich-text-editor')
+      return () => {
+        setPrefill(draft.data)
+        openCreateDialog()
+        return true
+      }
+    },
+  })
   // 从详情直接进入编辑时复用同一次查询。编辑期间禁止后台刷新覆盖尚未提交的正文。
   const noticeId = formOpen ? editingId : detailDrawer.id
   const detail = useQuery({
@@ -466,7 +490,14 @@ export function NoticesPage() {
 
       <NoticeFormDialog
         open={formOpen}
-        onOpenChange={setFormOpen}
+        prefill={prefill}
+        onOpenChange={(open, saved) => {
+          setFormOpen(open)
+          if (!open && prefill) {
+            setPrefill(undefined)
+            aiForm.finish(saved)
+          }
+        }}
         notice={editingId ? notice : null}
         loading={Boolean(editingId && !notice && !detail.isError)}
         failed={Boolean(editingId && (detail.isError || (notice && notice.status !== 'draft')))}

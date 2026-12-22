@@ -383,6 +383,7 @@ describe('contract routers & purity invariants', () => {
 describe('管理端契约审计', () => {
   it('管理端审计路由和非路由事件保留历史键与资源归属', () => {
     const expected = [
+      { route: 'ai.submitDisableSelection', resourceType: 'proposal', action: 'proposal:submit' },
       {
         route: 'approvals.deleteDraft',
         resourceType: 'approval_definition',

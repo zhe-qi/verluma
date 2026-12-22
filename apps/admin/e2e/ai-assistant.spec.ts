@@ -108,6 +108,8 @@ function decidedCard(card: ApprovalCard, trigger: DecisionBody['trigger']): Appr
 type AiMock = {
   calls: ChatCall[]
   selectionIds?: string[]
+  formFields?: Record<string, string>
+  persistedForm?: Record<string, string>
   dictRun?: AiRun
   pageReadTargets: Partial<Record<string, z.output<typeof AiPageReadTargetSchema>>>
   pageReadResponses: z.output<typeof AiPageReadResponseSchema>[]
@@ -388,6 +390,30 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
     { type: 'text-end', id: 'text' },
     ...extras,
     ...diagnosis,
+    ...(body.formView && mock.formFields
+      ? [
+          {
+            type: 'data-form-run',
+            transient: true,
+            data: {
+              ...body.formView,
+              pathname: body.routeContext?.pathname,
+              runId: crypto.randomUUID(),
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              fields: mock.formFields,
+            },
+          },
+        ]
+      : []),
+    ...(body.disableView && text === '请停用我勾选的账号'
+      ? [
+          {
+            type: 'data-disable-selection',
+            transient: true,
+            data: { ...body.disableView, runId: crypto.randomUUID() },
+          },
+        ]
+      : []),
     ...(mock.selectionIds && body.selectionView && text === '筛选并选中研发中心全部停用账号'
       ? [
           {
@@ -1888,9 +1914,8 @@ test('跨标签只读取点名页面的字段，关闭标签后返回不可用',
   await expect(page).toHaveURL(paramsPage)
 })
 
-test('用户管理跨页选中 80 项时仅回传 20 个 ID 和实际总量', async ({ page }) => {
-  await installAiApi(page, ['ai:use', 'user:write'])
-  const members = Array.from({ length: 80 }, (_, index) => ({
+async function selectMatchingUsers(page: Page, total = 80) {
+  const members = Array.from({ length: total }, (_, index) => ({
     ...MEMBER_PROFILE.user,
     id: crypto.randomUUID(),
     name: '成员' + index,
@@ -1906,15 +1931,23 @@ test('用户管理跨页选中 80 项时仅回传 20 个 ID 和实际总量', as
       json: {
         json: {
           items: members.slice((page - 1) * pageSize, page * pageSize),
-          pagination: { page, pageSize, total: 80, totalPages: Math.ceil(80 / pageSize) },
+          pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
         },
       },
     })
   })
   await page.goto('/system/users')
   await page.getByRole('checkbox', { name: '全选当前页可操作用户' }).check()
-  await page.getByRole('button', { name: '选择全部匹配用户' }).click()
-  await expect(page.getByText('已选 80 个用户', { exact: true })).toBeVisible()
+  if (total <= 100) {
+    await page.getByRole('button', { name: '选择全部匹配用户' }).click()
+    await expect(page.getByText('已选 ' + total + ' 个用户', { exact: true })).toBeVisible()
+  }
+  return members
+}
+
+test('用户管理跨页选中 80 项时仅回传 20 个 ID 和实际总量', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:write'])
+  const members = await selectMatchingUsers(page)
   await openAssistant(page)
   await askForPage(
     page,
@@ -1928,6 +1961,187 @@ test('用户管理跨页选中 80 项时仅回传 20 个 ID 和实际总量', as
       selectedCount: 80,
     },
   )
+})
+
+test('匹配超百人时提示缩小范围，不能全选', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:write'])
+  await selectMatchingUsers(page, 101)
+  await expect(page.getByText('一次最多选择 100 人，请缩小筛选范围')).toBeVisible()
+  await expect(page.getByRole('button', { name: '选择全部匹配用户' })).toHaveCount(0)
+})
+
+test('勾选为空或单个时引导人工，改回原集合也不接受迟到的预览', async ({ page }) => {
+  test.setTimeout(60000)
+  await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write', 'approval:read', 'approval:start'])
+  const syncs: { selectionVersion: number; ids: string[] }[] = []
+  const wait = Promise.withResolvers<void>()
+  mock.release = wait.resolve
+  let previews = 0
+  await page.route('**/api/rpc/admin/ai/syncDisableSelection', (route) => {
+    const input = route.request().postDataJSON().json
+    syncs.push(input)
+    return route.fulfill({
+      headers: cors,
+      json: { json: { selectionVersion: input.selectionVersion } },
+    })
+  })
+  await page.route('**/api/rpc/admin/ai/previewDisableSelection', async (route) => {
+    previews++
+    const input = route.request().postDataJSON().json
+    await wait.promise
+    await route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          digest: 'a'.repeat(64),
+          expiresAt: '2099-12-18T01:00:00Z',
+          targets: input.ids.map((id: string) => ({
+            id,
+            username: '示例',
+            updatedAt: timestamp,
+            departmentId: null,
+            authorityVersion: 'v1',
+          })),
+        },
+      },
+    })
+  })
+  await selectMatchingUsers(page)
+  await page.getByRole('button', { name: '清除选择' }).click()
+  const request = async () => {
+    await openAssistant(page)
+    await send(page, '请停用我勾选的账号')
+  }
+  await request()
+  await expect(page.getByText('请先勾选要停用的账号。')).toBeVisible()
+  await page.getByRole('checkbox', { name: '选择用户 成员0', exact: true }).check()
+  await request()
+  await expect(page.getByText(/只选择了一个账号/)).toBeVisible()
+  expect(previews).toBe(0)
+  const second = page.getByRole('checkbox', { name: '选择用户 成员1', exact: true })
+  await second.check()
+  await request()
+  await expect.poll(() => previews).toBe(1)
+  await second.uncheck()
+  await second.check()
+  await expect.poll(() => syncs.length).toBeGreaterThan(3)
+  const reply = page.waitForResponse('**/api/rpc/admin/ai/previewDisableSelection')
+  wait.resolve()
+  await reply
+  await expect(page.getByText('已选 2 个用户', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: /预览停用/ })).toBeHidden()
+  expect(syncs[3]!.selectionVersion).toBeGreaterThan(syncs[2]!.selectionVersion)
+})
+
+test('预览完整勾选，断网改选后先同步，重新预览提交失联只查回执', async ({ page }) => {
+  test.setTimeout(60000)
+  await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write', 'approval:read', 'approval:start'])
+  const syncs: { selectionVersion: number; ids: string[] }[] = []
+  const previews: { selectionVersion: number; ids: string[]; runId: string }[] = []
+  const submissions: unknown[] = []
+  const receipts: unknown[] = []
+  const digest = 'a'.repeat(64)
+  const reviewerId = crypto.randomUUID()
+  const expiresAt = '2099-12-18T01:00:00Z'
+  const targets = (list: string[]) =>
+    list.map((id, i) => ({
+      id,
+      username: '账号' + i,
+      updatedAt: timestamp,
+      departmentId: null,
+      authorityVersion: 'v1',
+    }))
+  await page.route('**/api/rpc/admin/ai/syncDisableSelection', (route) => {
+    const input = route.request().postDataJSON().json
+    syncs.push(input)
+    return route.fulfill({
+      headers: cors,
+      json: { json: { selectionVersion: input.selectionVersion } },
+    })
+  })
+  await page.route('**/api/rpc/admin/ai/previewDisableSelection', (route) => {
+    const input = route.request().postDataJSON().json
+    previews.push(input)
+    return route.fulfill({
+      headers: cors,
+      json: { json: { digest, expiresAt, targets: targets(input.ids) } },
+    })
+  })
+  await page.route('**/api/rpc/admin/ai/submitDisableSelection', (route) => {
+    submissions.push(route.request().postDataJSON().json)
+    return route.abort('connectionreset')
+  })
+  await page.route('**/api/rpc/admin/ai/disableSelectionResult', (route) => {
+    receipts.push(route.request().postDataJSON().json)
+    return route.fulfill({ headers: cors, json: { json: { id: ids.fresh } } })
+  })
+  await page.route('**/api/rpc/admin/proposals/get', (route) =>
+    route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          id: ids.fresh,
+          actorId: ADMIN_PROFILE.user.id,
+          source: 'embedded',
+          reviewerId,
+          expiresAt,
+          state: 'review',
+          diff: { kind: 'disable', targets: targets(previews[1]!.ids) },
+        },
+      },
+    }),
+  )
+  const members = await selectMatchingUsers(page)
+  const select = (i: number) =>
+    page.getByRole('checkbox', { name: '选择用户 成员' + i, exact: true })
+  await select(0).uncheck()
+  await select(1).uncheck()
+  await select(2).uncheck()
+  expect(syncs).toHaveLength(0)
+  const promptText = '请停用我勾选的账号'
+  await openAssistant(page)
+  await send(page, promptText)
+  const dialog = page.getByRole('dialog', { name: '预览停用 77 个账号' })
+  await expect(dialog.getByRole('listitem')).toHaveCount(77)
+  expect(previews[0]?.ids).toEqual(members.slice(3).map(({ id }) => id))
+  expect(JSON.stringify(mock.calls)).not.toContain(members[3]!.id)
+  expect(mock.pageReadResponses).toHaveLength(0)
+  const field = dialog.getByLabel('审批人用户 ID')
+  const submit = dialog.getByRole('button', { name: '确认名单并提交复核' })
+  await field.fill(ADMIN_PROFILE.user.id)
+  await expect(submit).toBeDisabled()
+  await field.fill(members[3]!.id)
+  await expect(submit).toBeDisabled()
+  await field.fill(reviewerId)
+  await expect(submit).toBeEnabled()
+  await page.context().setOffline(true)
+  await expect(dialog).toBeHidden()
+  await select(0).check()
+  await select(3).uncheck()
+  await expect(page.getByText('已选 77 个用户', { exact: true })).toBeVisible()
+  await expect(page.getByText(/已离线，改选/)).toBeVisible()
+  expect(syncs).toHaveLength(1)
+  await page.context().setOffline(false)
+  await expect.poll(() => syncs.length).toBe(2)
+  expect(syncs[1]!.selectionVersion).toBeGreaterThan(syncs[0]!.selectionVersion)
+  expect(syncs[1]!.ids).toContain(members[0]!.id)
+  expect(syncs[1]!.ids).not.toContain(members[3]!.id)
+  expect(previews).toHaveLength(1)
+  expect(submissions).toHaveLength(0)
+  await openAssistant(page)
+  await send(page, promptText)
+  await expect(dialog).toBeVisible()
+  expect(previews[1]?.ids).toEqual(syncs[1]!.ids)
+  expect(previews[1]?.runId).not.toBe(previews[0]?.runId)
+  await field.fill(reviewerId)
+  await submit.click()
+  await expect(page.getByRole('dialog', { name: '受控操作' })).toContainText('等待独立审批')
+  expect(submissions).toEqual([{ ...previews[1], digest, reviewerId }])
+  expect(receipts).toEqual([{ ...mock.calls[1]!.body.disableView, runId: previews[1]!.runId }])
+  await page.reload()
+  await expect(page.getByRole('checkbox', { name: '全选当前页可操作用户' })).not.toBeChecked()
+  expect(submissions).toHaveLength(1)
+  expect(receipts).toHaveLength(1)
 })
 
 test('助手筛选后跨页勾选全部稳定 ID，换页可取消，改筛选后清空', async ({ page }) => {
@@ -2015,6 +2229,134 @@ test('用户页切走再返回，迟到的全选不更改筛选和选择', async
   await expect(drawer(page).getByText(/已回答 筛选并选中/)).toBeVisible()
   await expect(page).toHaveURL(/\/system\/users$/)
   expect(mock.entered.some((path) => path.startsWith('verifyUserSelection:'))).toBe(false)
+})
+
+async function installParamChat(page: Page, hold?: Promise<void>, readonly = false) {
+  const site = {
+    id: ids.history,
+    key: 'sys.site_name',
+    value: '保密原值',
+    name: '平台名称',
+    valueType: 'string',
+    isPublic: false,
+    isReadonly: readonly,
+    updatedAt: timestamp,
+  }
+  const updatedAt = '2026-11-25T00:00:01Z'
+  const writes: unknown[] = []
+  const receipts: unknown[] = []
+  mock.formFields = { id: site.id, key: site.key, updatedAt: timestamp, value: '待确认标题' }
+  await installAiApi(page, ['ai:use'])
+  await page.route('**/api/rpc/admin/params/getByKey', async (route) => {
+    expect(route.request().postDataJSON().json).toEqual({ key: site.key })
+    await hold
+    await route.fulfill({ headers: cors, json: { json: site } })
+  })
+  await page.route('**/api/rpc/admin/params/update', (route) => {
+    const input = route.request().postDataJSON().json
+    writes.push(input)
+    return route.fulfill({
+      headers: cors,
+      json: { json: { ...site, value: input.value, ...mock.persistedForm, updatedAt } },
+    })
+  })
+  await page.route('**/api/rpc/admin/ai/finishFormRun', (route) => {
+    const input = route.request().postDataJSON().json
+    expect(input).toMatchObject({ ...mock.calls.at(-1)!.body.formView, pathname: '/system/params' })
+    expect(JSON.stringify(input)).not.toContain(site.value)
+    receipts.push(input.receipt)
+    const result =
+      input.receipt.type === 'saved'
+        ? verifySavedFields(input.receipt.values)
+        : input.receipt.type === 'resume'
+          ? 'waiting'
+          : input.receipt.type
+    return route.fulfill({ headers: cors, json: { json: { result } } })
+  })
+  await page.goto('/system/params')
+  await expect(page.getByRole('button', { name: '新建参数' })).toBeVisible()
+  await openAssistant(page)
+  await send(page, '先把平台名称填成待确认标题给我看')
+  return {
+    editor: page.getByRole('dialog', { name: '编辑系统参数' }),
+    site,
+    updatedAt,
+    writes,
+    receipts,
+  }
+}
+
+function verifySavedFields(values: Record<string, string>) {
+  return Object.entries(mock.persistedForm ?? {}).every(([key, value]) => values[key] === value)
+    ? 'verified'
+    : 'unverified'
+}
+
+test('参数预填由用户改值后保存一次，以原修订提交，回执只带保存结果', async ({ page }) => {
+  const { editor, site, updatedAt, writes, receipts } = await installParamChat(page)
+  const value = editor.getByPlaceholder('例如 false')
+  await expect(value).toHaveValue('待确认标题')
+  await value.fill('人工确定标题')
+  expect(writes).toEqual([])
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('已核实本次表单保存结果。')).toBeVisible()
+  expect(writes).toMatchObject([
+    { id: site.id, expectedUpdatedAt: timestamp, value: '人工确定标题' },
+  ])
+  expect(receipts).toEqual([
+    { type: 'saved', id: site.id, updatedAt, values: { value: '人工确定标题' } },
+  ])
+  expect(JSON.stringify(mock.calls)).not.toContain(site.value)
+})
+
+test('参数保存回包与提交值不一致时按人工原值核验，保留空格', async ({ page }) => {
+  mock.persistedForm = { value: '不同的回包值' }
+  const { editor, site, updatedAt, writes, receipts } = await installParamChat(page)
+  const value = '  人工确定标题  '
+  await editor.getByPlaceholder('例如 false').fill(value)
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('暂未核实本次保存结果，请在列表中核对。')).toBeVisible()
+  expect(writes).toMatchObject([{ id: site.id, value }])
+  expect(receipts).toEqual([{ type: 'saved', id: site.id, updatedAt, values: { value } }])
+})
+
+test('参数预填异步加载期间用户打开新建表单，保留人工输入', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.release = gate.resolve
+  const loading = page.waitForRequest('**/api/rpc/admin/params/getByKey')
+  const { editor, writes, receipts } = await installParamChat(page, gate.promise)
+  await loading
+  await page.getByRole('button', { name: '新建参数' }).click()
+  const input = page.getByPlaceholder('例如 sys.maintenance_mode')
+  await input.fill('sys.manual')
+  gate.resolve()
+  await expect.poll(() => receipts).toEqual([{ type: 'blocked' }])
+  await expect(input).toHaveValue('sys.manual')
+  await expect(editor).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
+test('参数预填拒绝只读记录', async ({ page }) => {
+  const { editor, writes, receipts } = await installParamChat(page, undefined, true)
+  await expect.poll(() => receipts).toEqual([{ type: 'blocked' }])
+  await expect(editor).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
+test('参数预填取消不保存，刷新只查后续任务的状态', async ({ page }) => {
+  const { editor, writes, receipts } = await installParamChat(page)
+  await editor.getByRole('button', { name: '取消' }).click()
+  await expect.poll(() => receipts).toEqual([{ type: 'cancelled' }])
+  await openAssistant(page)
+  await send(page, '再次预填平台名称')
+  await expect(editor).toBeVisible()
+  expect(mock.calls[1]!.body.formView!.draftRevision).toBeGreaterThan(
+    mock.calls[0]!.body.formView!.draftRevision,
+  )
+  await page.reload()
+  await expect.poll(() => receipts).toEqual([{ type: 'cancelled' }, { type: 'resume' }])
+  await expect(editor).toHaveCount(0)
+  expect(writes).toEqual([])
 })
 
 async function installDictChat(page: Page) {
@@ -2124,4 +2466,128 @@ test('聊天等待期间切走再切回字典页，原请求无权操作新视�
   gate.resolve()
   await expect.poll(() => receipts).toEqual(['blocked'])
   await expect(page.getByRole('dialog', { name: '新建数据字典' })).toHaveCount(0)
+})
+
+async function installNoticeChat(page: Page, holdSave?: Promise<void>) {
+  mock.formFields = { title: '维护安排', content: '## 维护时间\n\n本周六' }
+  const receipts: unknown[] = []
+  const saves: unknown[] = []
+  const id = crypto.randomUUID()
+  await installAiApi(page, ['ai:use', 'notice:read', 'notice:write'])
+  await page.route('**/api/rpc/admin/notices/list', (route) =>
+    route.fulfill({
+      headers: cors,
+      json: { json: { items: [], pagination: { page: 1, pageSize: 10, total: 0, totalPages: 0 } } },
+    }),
+  )
+  await page.route('**/api/rpc/admin/notices/create', async (route) => {
+    const input = route.request().postDataJSON().json
+    saves.push(input)
+    await holdSave
+    await route.fulfill({
+      headers: cors,
+      json: {
+        json: { ...input, ...mock.persistedForm, id, status: 'draft', updatedAt: timestamp },
+      },
+    })
+  })
+  await page.route('**/api/rpc/admin/ai/finishFormRun', (route) => {
+    const { pathname, receipt } = route.request().postDataJSON().json
+    expect(pathname).toBe('/system/notices')
+    receipts.push(receipt)
+    const result =
+      receipt.type === 'saved'
+        ? verifySavedFields(receipt.values)
+        : receipt.type === 'resume'
+          ? 'waiting'
+          : receipt.type
+    return route.fulfill({ headers: cors, json: { json: { result } } })
+  })
+  await page.goto('/system/notices')
+  const create = page.getByRole('button', { name: '新建公告', exact: true })
+  await expect(create).toBeVisible({ timeout: 30_000 })
+  await openAssistant(page)
+  await send(page, mock.hold ? '保持流式输出' : '公告先填好给我看')
+  const dialog = page.getByRole('dialog', { name: '新建公告' })
+  return { receipts, saves, id, create, dialog }
+}
+
+test('公告预填仅允许人工保存草稿，回执核对修改后的标题和 Markdown 正文', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.release = gate.resolve
+  const { receipts, saves, id, dialog } = await installNoticeChat(page, gate.promise)
+  const title = dialog.getByRole('textbox', { name: '公告标题' })
+  await expect(title).toHaveValue('维护安排')
+  await expect(dialog.getByRole('heading', { name: '维护时间' })).toBeVisible()
+  await expect(dialog.getByRole('checkbox', { name: '创建后立即发布' })).toHaveCount(0)
+  await title.fill('维护延期')
+  await dialog.getByRole('textbox', { name: '公告正文' }).fill('下周一')
+  expect(saves).toHaveLength(0)
+  const save = dialog.getByRole('button', { name: '保存草稿' })
+  await save.click()
+  await expect(save).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
+  expect(receipts).toEqual([])
+  gate.resolve()
+  await expect(dialog).toBeHidden()
+  const values = { title: '维护延期', content: '## 下周一' }
+  expect(saves).toMatchObject([{ ...values, publishNow: false }])
+  await expect.poll(() => receipts).toEqual([{ type: 'saved', id, updatedAt: timestamp, values }])
+  expect(mock.calls).toHaveLength(1)
+})
+
+test('公告保存回包与提交值不一致时按契约核验人工标题和 Markdown 正文', async ({ page }) => {
+  mock.persistedForm = { title: '另一标题', content: '另一正文' }
+  const { receipts, saves, id, dialog } = await installNoticeChat(page)
+  await dialog.getByRole('textbox', { name: '公告标题' }).fill('  维护延期  ')
+  await dialog.getByRole('textbox', { name: '公告正文' }).fill('下周一')
+  await dialog.getByRole('button', { name: '保存草稿' }).click()
+  await expect(page.getByText('暂未核实本次保存结果，请在列表中核对。')).toBeVisible()
+  expect(saves).toMatchObject([{ content: '## 下周一', publishNow: false }])
+  expect(receipts).toEqual([
+    {
+      type: 'saved',
+      id,
+      updatedAt: timestamp,
+      values: { title: '维护延期', content: '## 下周一' },
+    },
+  ])
+})
+
+test('公告预填取消不写入，手工新建恢复空表单和发布选项', async ({ page }) => {
+  const { receipts, saves, create, dialog } = await installNoticeChat(page)
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect.poll(() => receipts).toEqual([{ type: 'cancelled' }])
+  await create.click()
+  await expect(dialog.getByRole('textbox', { name: '公告标题' })).toHaveValue('')
+  await expect(dialog.getByRole('textbox', { name: '公告正文' })).toHaveText('')
+  await expect(dialog.getByRole('checkbox', { name: '创建后立即发布' })).toBeVisible()
+  expect(saves).toEqual([])
+})
+
+test('公告预填刷新只查任务状态，不恢复草稿或执行保存', async ({ page }) => {
+  const { receipts, saves, dialog } = await installNoticeChat(page)
+  await expect(dialog.getByRole('textbox', { name: '公告标题' })).toHaveValue('维护安排')
+  await page.reload()
+  await expect.poll(() => receipts).toEqual([{ type: 'resume' }])
+  await expect(dialog).toHaveCount(0)
+  expect(saves).toEqual([])
+  expect(mock.calls).toHaveLength(1)
+})
+
+test('公告预填晚于手工输入时不覆盖用户草稿', async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  mock.hold = gate.promise
+  mock.release = gate.resolve
+  const { saves, create, dialog } = await installNoticeChat(page)
+  await expect.poll(() => mock.calls.length).toBe(1)
+  await create.click()
+  const title = dialog.getByRole('textbox', { name: '公告标题' })
+  await title.fill('手工起草')
+  gate.resolve()
+  await expect(drawer(page).getByText(/已回答 保持流式输出/)).toBeAttached()
+  await expect(title).toHaveValue('手工起草')
+  await expect(dialog.getByRole('textbox', { name: '公告正文' })).toHaveText('')
+  expect(saves).toEqual([])
 })

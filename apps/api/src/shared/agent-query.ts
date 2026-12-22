@@ -25,16 +25,22 @@ export function defineAgentQuery<
     name: string
     description: string
     shape: S
+    nullable?: true
     output: O
     execute: (input: z.output<z.ZodObject<S>>) => Effect.Effect<unknown, AppError, R>
   } & ({ required: Permission; external?: false } | { required: 'dict:read'; external: true }),
 ) {
-  const output = z.object(config.output)
+  const modelFields = Object.keys(config.output)
+  if (!modelFields.length || modelFields.includes('items')) {
+    throw new Error('共享查询必须显式声明单个对象的出站字段，分页请使用独立适配器')
+  }
+  const fields = z.object(config.output)
+  const output = config.nullable ? fields.nullable() : fields
   const execute = (input: z.output<z.ZodObject<S>>) =>
     Effect.map(config.execute(input), (value) => output.parse(value))
   return {
     ...config,
-    modelFields: Object.keys(config.output),
+    modelFields,
     execute,
     publishIfAllowed(publish: Publish, granted: ReadonlySet<string>) {
       if (config.external === true && granted.has(config.required)) {

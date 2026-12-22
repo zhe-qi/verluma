@@ -25,6 +25,9 @@ import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { CurrentRequestContext } from '#shared/request-context'
 import {
+  AiFormFieldsSchema,
+  type FinishFormRunInputSchema,
+  type AiFormViewSchema,
   DictTypeSchema,
   type AiRun,
   type ContinueAiRunInput,
@@ -32,6 +35,7 @@ import {
 } from '@verluma/contract'
 
 import {
+  formStateSchema,
   acceptReceipt,
   afterLookup,
   DICT_PAGE_TOOL,
@@ -476,3 +480,100 @@ export const continueRun = Effect.fn('ai.continueRun')(function* (input: Continu
     }),
   )
 })
+
+// 仅页面获取预填内容，模型没有保存入口。回执必须回到登记过的页面及当前登录会话。
+const formContext = Effect.fnUntraced(function* (pathname: string) {
+  const page = (yield* AiCapabilityRegistry).getPage(pathname)
+  const request = yield* CurrentRequestContext
+  if (!page?.form || request?.authMode !== 'cookie' || !request.sessionId) {
+    return yield* conflict()
+  }
+  const actor = yield* authorizeAction(page.permission)
+  yield* authorizeAction(page.form.permission)
+  return {
+    actor,
+    form: page.form,
+    traceId: request.traceId,
+    session: digestAiModelProjection(request.sessionId),
+  }
+})
+export const startFormRun = Effect.fn('ai.startFormRun')(
+  function* (view: z.infer<typeof AiFormViewSchema> & { pathname: string }, raw: unknown) {
+    const { actor, session, traceId, form } = yield* formContext(view.pathname)
+    const parsed = form.schema.safeParse(raw)
+    if (!parsed.success) {
+      return yield* appError('VALIDATION_ERROR')
+    }
+    const fields = AiFormFieldsSchema.safeParse(yield* form.prepare(parsed.data)).data
+    if (!fields) {
+      return yield* conflict()
+    }
+    const now = yield* currentInstant
+    const row = yield* insertRunRepo({
+      actorId: actor.id,
+      departmentId: actor.departmentId,
+      traceId,
+      tabId: view.tabId,
+      viewVersion: view.viewVersion,
+      callId: randomUUID(),
+      createdAt: now,
+      expiresAt: now.add({ minutes: 15 }),
+      state: {
+        type: 'pageForm',
+        session,
+        pathname: view.pathname,
+        draftRevision: view.draftRevision,
+        fields,
+        result: 'waiting',
+      },
+    })
+    return { ...view, runId: row.id, expiresAt: row.expiresAt.toString(), fields }
+  },
+  (program) => withCurrentAiAuthority(program),
+)
+
+export const finishFormRun = Effect.fn('ai.finishFormRun')(
+  function* (input: z.infer<typeof FinishFormRunInputSchema>) {
+    const db = yield* DbService
+    return yield* db.withTransaction(
+      Effect.gen(function* () {
+        const { actor, session, form } = yield* formContext(input.pathname)
+        const row = yield* lockRunRepo(input, actor.id, actor.departmentId)
+        const state = formStateSchema.safeParse(row.state).data
+        if (
+          !state ||
+          state.session !== session ||
+          state.pathname !== input.pathname ||
+          state.draftRevision !== input.draftRevision ||
+          Temporal.Instant.compare(row.expiresAt, yield* currentInstant) <= 0
+        ) {
+          return yield* conflict()
+        }
+        const { receipt } = input
+        if (receipt.type === 'resume') {
+          return { result: state.result }
+        }
+        const hash = digestAiModelProjection(receipt)
+        if (state.result !== 'waiting') {
+          if (row.lastReceiptHash !== hash) {
+            return yield* conflict()
+          }
+          return { result: state.result }
+        }
+        const result =
+          receipt.type === 'saved'
+            ? (yield* form.verify({
+                ...receipt,
+                fields: state.fields,
+                startedAt: row.createdAt.toString(),
+              }))
+              ? 'verified'
+              : 'unverified'
+            : receipt.type
+        yield* advanceRunRepo(row, { ...state, fields: {}, result }, randomUUID(), hash)
+        return { result } as const
+      }),
+    )
+  },
+  (program) => withCurrentAiAuthority(program),
+)

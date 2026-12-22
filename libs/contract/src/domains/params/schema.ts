@@ -8,6 +8,7 @@ import {
 } from '#core/pagination'
 import {
   CodeKeySchema,
+  IsoDateTimeSchema,
   NonEmptyStringSchema,
   UuidSchema,
   entityBaseFields,
@@ -43,6 +44,11 @@ export const PublicParamSchema = ParamSchema.pick({
 export type PublicParam = z.infer<typeof PublicParamSchema>
 
 export const SITE_NAME_PARAM_KEY = 'sys.site_name'
+/** 仅允许助手预填或提议修改已评估过的参数，登录策略与留存配置不开放。 */
+export const AI_MUTABLE_PARAM_KEYS: ReadonlySet<string> = new Set([
+  SITE_NAME_PARAM_KEY,
+  'sys.upload_max_mb',
+])
 export const SiteNameSchema = NonEmptyStringSchema.meta({ description: '平台名称' })
 
 export const PublicStartupParamsSchema = z.object({
@@ -102,6 +108,9 @@ export const PARAM_PATCH_FIELDS = ['name', 'value', 'valueType', 'description', 
 export const UpdateParamInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '参数 ID' }),
+    expectedUpdatedAt: IsoDateTimeSchema.optional().meta({
+      description: '编辑时读取的更新时间，提供时拒绝覆盖新修订',
+    }),
     name: patchField(paramFields.name),
     value: patchField(paramFields.value),
     valueType: patchField(paramFields.valueType),

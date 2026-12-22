@@ -21,6 +21,7 @@ import { moduleManifest as mcpModule } from '../http/plugins/mcp.module.ts'
 const installedModuleIds = [
   'a2a',
   'ai',
+  'ai-disable',
   'ai-runs',
   'approvals',
   'audit-logs',

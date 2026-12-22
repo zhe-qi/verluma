@@ -25,6 +25,36 @@ import { diagnoseMenuAccess } from './ai.service.ts'
 const { userMember, userSuperAdmin, roleMember } = SEED_IDS
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
 
+it('角色筛选要求双读权，单权仍可按状态查用户，旧版脱敏快照从严拒绝', () => {
+  const tool = registry.getReadTool('queryUsers')!
+  const single = new Set(['user:read'] as const)
+  const both = new Set(['user:read', 'role:read'] as const)
+  assert.notMatch(JSON.stringify(tool.inputSchema(single)), /roleName|roleCode/)
+  assert.match(JSON.stringify(tool.inputSchema(both)), /roleName/)
+  assert.deepEqual(tool.parse({ status: 'active' }).requiredReadPermissions, ['user:read'])
+  for (const input of [
+    { roleCode: 'member' },
+    { roleName: '普通' },
+    { roleName: '普通', roleCode: 'member' },
+  ]) {
+    assert.deepEqual(tool.parse(input).requiredReadPermissions, ['user:read', 'role:read'])
+  }
+  assert.isFalse(tool.canReplayFilters?.({ toolVersion: 2, input: {} }, single))
+  assert.isTrue(tool.canReplayFilters({ toolVersion: 2, input: {} }, both))
+  assert.isTrue(tool.canReplayFilters({ toolVersion: 3, input: {} }, single))
+  if (!hasDepartmentScope) {
+    assert.notMatch(JSON.stringify(tool.inputSchema(both)), /departmentId|departmentName/i)
+    assert.throws(() => tool.parse({ departmentName: '研发' }))
+    assert.isUndefined(registry.getReadTool('queryDepartmentMembers'))
+    assert.isUndefined(registry.getReadTool('queryDepartmentsWithDisabledMembers'))
+    const skills = registry.getReadTool('readBusinessSkill')
+    assert.notInclude(
+      JSON.stringify(skills?.inputSchema(new Set(['ai:use', 'user:read', 'role:read'])) ?? null),
+      'department-members',
+    )
+  }
+})
+
 describe('目标成员菜单访问诊断', () => {
   let harness: PgliteTestHarness
   let env: AppEnv

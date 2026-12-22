@@ -1,3 +1,4 @@
+import type { AiListSearchProps } from '@/config/ai-search'
 import { normalizeTabKey } from '@/lib/route-tabs'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useLocation } from '@tanstack/react-router'
@@ -5,10 +6,11 @@ import { useEffect, useEffectEvent, useLayoutEffect } from 'react'
 
 import { AiNavigationSchema } from '@verluma/contract'
 
-import type { AiNavigationPath } from './navigation'
+import { AdminAiPathnameSchema, type AiNavigationPath } from './navigation'
+import { AI_KEYWORD_SEARCH_PATHNAMES, AI_STATUS_SEARCH_PATHNAMES } from './navigation.gen'
 
 export function useAiListSearch(
-  pathname: AiNavigationPath,
+  pathname: AiNavigationPath | undefined,
   apply: (keyword: string | undefined, status: 'active' | 'disabled' | undefined) => void,
   filters: Readonly<Record<string, string | undefined>>,
 ) {
@@ -38,4 +40,30 @@ export function useAiListSearch(
       activeFilters: Object.fromEntries(entries),
     })
   }, [pathname, currentPath, filters])
+}
+
+/** 路由可能携带详情、排序和其他筛选。仅绑定当前页面已授权的搜索字段。 */
+export function AiListSearch({ pathname, filters, changeFilters }: AiListSearchProps) {
+  const path = AdminAiPathnameSchema.safeParse(pathname).data
+  const keyword = path && AI_KEYWORD_SEARCH_PATHNAMES.has(path)
+  const status = path && AI_STATUS_SEARCH_PATHNAMES.has(path)
+  useAiListSearch(
+    path,
+    (nextKeyword, nextStatus) => {
+      if (
+        (keyword && filters.keyword !== nextKeyword) ||
+        (status && filters.status !== nextStatus)
+      ) {
+        changeFilters({
+          ...(keyword && { keyword: nextKeyword }),
+          ...(status && { status: nextStatus }),
+        })
+      }
+    },
+    {
+      keyword: keyword ? filters.keyword : undefined,
+      status: status ? filters.status : undefined,
+    },
+  )
+  return null
 }

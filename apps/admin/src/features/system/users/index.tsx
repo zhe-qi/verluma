@@ -42,7 +42,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
+import { useAiListSearch, useAiPageSelection, useDisableSelection } from '@/config/ai.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
@@ -449,15 +449,16 @@ function UsersList({ userId }: { readonly userId: string }) {
 
   const total = listQuery.data?.pagination.total ?? 0
   const batchBusy = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
+  const selectionBlocked =
+    batchBusy ||
+    dialogOpen ||
+    Boolean(batchConfirm || assigningUser || deletingUser || resettingUser)
   const verifying = useAiPageSelection(
     '/system/users',
     canWrite ? selectedIds : EMPTY_ARRAY,
     departmentsInstalled && canWrite
       ? {
-          blocked:
-            batchBusy ||
-            dialogOpen ||
-            Boolean(batchConfirm || assigningUser || deletingUser || resettingUser),
+          blocked: selectionBlocked,
           keyword,
           status,
           departmentId,
@@ -477,7 +478,11 @@ function UsersList({ userId }: { readonly userId: string }) {
         }
       : undefined,
   )
-  const batchPending = batchBusy || verifying
+  const disableSelection = useDisableSelection(
+    canWrite ? selectedIds : EMPTY_ARRAY,
+    selectionBlocked || verifying,
+  )
+  const batchPending = batchBusy || verifying || disableSelection.submitting
   function toggleUsers(ids: string[], checked: boolean) {
     const next = updateSelectedIds(selectedIds, ids, checked)
     if (next.length > BATCH_LIMIT) {
@@ -831,6 +836,7 @@ function UsersList({ userId }: { readonly userId: string }) {
 
   return (
     <>
+      {disableSelection.control}
       <UserTransferDialogs
         importing={importing}
         exportSelection={exportSelection}

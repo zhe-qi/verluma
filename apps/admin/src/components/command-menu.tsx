@@ -55,6 +55,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
   )
   const moreCommands = commands.filter((command) => !featuredCommands.includes(command))
   const [selectedValue, setSelectedValue] = useState('')
+  const pointerSelection = useRef(false)
 
   const launchAfterClose = useRef<(() => void) | null>(null)
   function runAiCommand(launch?: AiLaunch) {
@@ -91,6 +92,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
       onOpenChange={setOpen}
       onOpenChangeComplete={(nextOpen) => {
         if (!nextOpen) {
+          pointerSelection.current = false
           setSearch('')
           setSelectedValue('')
           launchAfterClose.current?.()
@@ -104,6 +106,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
         ref={focusCommandRoot}
         tabIndex={-1}
         onKeyDownCapture={(event) => {
+          pointerSelection.current = false
           // 从面板开始输入时，将本次字符交给搜索框；方向键继续由命令列表处理。
           if (
             event.target === event.currentTarget &&
@@ -143,6 +146,7 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
           placeholder={m.command_input_placeholder()}
           value={search}
           onValueChange={(value) => {
+            pointerSelection.current = false
             setSearch(value)
             if (canUseAi) {
               setSelectedValue(value.trim() ? ASK_AI : EMPTY_SELECTION)
@@ -150,7 +154,16 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
           }}
         />
         <CommandList
-          onMouseLeave={() => setSelectedValue(canUseAi && question ? ASK_AI : EMPTY_SELECTION)}
+          onPointerMove={() => {
+            pointerSelection.current = true
+          }}
+          onMouseLeave={() => {
+            // 搜索结果收缩时，即使鼠标静止也会触发离开事件。保留键盘高亮。
+            if (pointerSelection.current) {
+              pointerSelection.current = false
+              setSelectedValue(canUseAi && question ? ASK_AI : EMPTY_SELECTION)
+            }
+          }}
         >
           <CommandEmpty>{m.command_empty()}</CommandEmpty>
           {/* cmdk 在搜索时会对同一容器内的分组重新排序。 */}

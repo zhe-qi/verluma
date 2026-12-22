@@ -9,11 +9,15 @@ import {
   defineWriteTool,
   type AiCapabilityContribution,
   type AiJson,
+  type AiPageForm,
 } from '#shared/ai-capability-types'
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError, type AppError } from '#shared/errors'
+import { CurrentActor } from '#shared/request-context'
 import {
+  AI_MUTABLE_PARAM_KEYS,
   ListParamsInputSchema,
+  ParamSchema,
   ParamKeyInputSchema,
   UpdateParamInputSchema,
   UuidSchema,
@@ -22,15 +26,14 @@ import {
 
 import {
   AI_CONVERSATION_RETENTION_DAYS_KEY,
+  isValidParamValue,
   parseAiConversationRetentionDays,
   sanitizeParamSnapshot,
 } from './logic.ts'
+import { findParamRepo } from './repo.ts'
 import { getParam, getParamByKey, listParams, updateParam } from './service.ts'
 
 const ACTION_LABEL = '更新白名单内系统参数的值或说明'
-
-// 仅纳入已评估的业务参数，登录策略和留存参数不进入白名单。
-const AI_MUTABLE_PARAM_KEYS: ReadonlySet<string> = new Set(['sys.site_name', 'sys.upload_max_mb'])
 
 const aiParamPatchFields = {
   value: UpdateParamInputSchema.shape.value,
@@ -57,6 +60,58 @@ const proposalSpec = {
 function isMutableAiParam(param: { key: string; isReadonly: boolean }) {
   return AI_MUTABLE_PARAM_KEYS.has(param.key) && !param.isReadonly
 }
+
+const submittedValue = z.strictObject({ value: ParamSchema.shape.value })
+const paramDraft = submittedValue.extend({ key: z.enum([...AI_MUTABLE_PARAM_KEYS]) })
+
+export const paramForm = {
+  permission: 'param:write',
+  description: '将明确指定的新值预填到可修改参数的编辑表单，等待用户手动保存。',
+  schema: paramDraft,
+  prepare: Effect.fnUntraced(function* (input: unknown) {
+    const parsed = paramDraft.safeParse(input)
+    if (!parsed.success) {
+      return yield* appError('VALIDATION_ERROR')
+    }
+    const { key, value } = parsed.data
+    const param = yield* getParam({ key }, false, true)
+    if (!isMutableAiParam(param)) {
+      return yield* appError('IMMUTABLE_RESOURCE', {
+        resource: '系统参数',
+        operation: '通过 AI 预填',
+      })
+    }
+    if (!isValidParamValue(key, value, param.valueType)) {
+      return yield* appError('INVALID_PARAM_VALUE', { key, valueType: param.valueType })
+    }
+    // 目标值来自本轮请求，绝不把数据库中的原值或整行传到页面任务。
+    return { id: param.id, key, updatedAt: param.updatedAt, value }
+  }),
+  verify: Effect.fnUntraced(function* ({
+    fields,
+    id,
+    updatedAt,
+    values,
+    startedAt,
+  }: Parameters<AiPageForm['verify']>[0]) {
+    const submitted = submittedValue.safeParse(values)
+    if (!submitted.success || fields.id !== id || !fields.updatedAt) {
+      return false
+    }
+    const actor = yield* CurrentActor
+    const row = yield* findParamRepo({ id })
+    return (
+      row !== null &&
+      row.key === fields.key &&
+      isMutableAiParam(row) &&
+      row.updatedBy === actor.id &&
+      row.updatedAt.toString() === updatedAt &&
+      Temporal.Instant.compare(row.updatedAt, fields.updatedAt) > 0 &&
+      Temporal.Instant.compare(row.updatedAt, startedAt) >= 0 &&
+      row.value === submitted.data.value
+    )
+  }),
+} satisfies AiPageForm
 
 // 旧快照可能已被字段策略裁掉公开标记，只有明确公开才允许保留原值。
 function sanitizeStoredParam(value: AiJson): AiJson {
@@ -94,6 +149,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
         pathname: '/system/params',
         title: '系统参数',
         permission: 'param:read',
+        form: paramForm,
         search: ['keyword'],
       },
     ],

@@ -7,6 +7,7 @@ import { CurrentTx, DbService } from '#infra/db.layer'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
+import { UpdateParamInputSchema } from '@verluma/contract'
 import { params } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
@@ -252,6 +253,40 @@ describe('系统参数 PATCH 行锁回归', () => {
           const error = yield* Effect.flip(removeParam(preset!.id))
           assert.include(error, { code: 'IMMUTABLE_RESOURCE', status: 409 })
           assert.deepStrictEqual(yield* removeParam(custom!.id), { id: custom!.id, deleted: true })
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(auditLayerStub()),
+      ),
+  )
+
+  it.effect('更新可附带修订时间，旧修订重试不得覆盖刚刚保存的值', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const [original] = yield* db.use((d) =>
+            d
+              .insert(params)
+              .values({ key: 'patch.revision', name: '版本', value: '旧值' })
+              .returning(),
+          )
+          const target = { id: original!.id, expectedUpdatedAt: original!.updatedAt.toString() }
+          assert.isFalse(UpdateParamInputSchema.safeParse(target).success)
+          const saved = yield* updateParam(
+            UpdateParamInputSchema.parse({ ...target, value: '用户确认' }),
+          )
+          const stale = yield* Effect.flip(
+            updateParam(UpdateParamInputSchema.parse({ ...target, value: '迟到' })),
+          )
+          assert.include(stale, { code: 'CONFLICT', status: 409 })
+          assert.notEqual(saved.updatedAt, target.expectedUpdatedAt)
+          const [current] = yield* db.use((d) =>
+            d.select().from(params).where(eq(params.id, target.id)),
+          )
+          assert.equal(current?.value, '用户确认')
         }),
       )
       .pipe(

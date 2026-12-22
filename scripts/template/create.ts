@@ -31,7 +31,6 @@ import {
   excludedModules,
   guardExemptTables,
   renderInitialGuards,
-  requiredModules,
   selectedModules,
   selectTemplateFiles,
 } from './modules.mjs'
@@ -204,7 +203,7 @@ const create = Effect.gen(function* () {
     )
     await Promise.all(
       projectedFiles
-        .filter((path) => requiredModules(path).every((id: string) => selected.has(id)))
+        .filter((path) => files.includes(path))
         .map(async (path) => {
           const file = join(stage, path)
           await writeFile(file, projectTemplateFile(path, await readFile(file), selected))

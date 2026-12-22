@@ -15,6 +15,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { SavedForm } from '@/config/ai-form'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
@@ -27,7 +28,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
@@ -42,10 +43,11 @@ const RichTextEditor = lazy(async () => ({
 
 // Zod v4 不允许在含 refinement 的 Schema 上 `.pick()`，表单指纹从无 refine 的基础 Schema 派生；
 // 通过 `.unwrap()` 去掉契约的默认值包装，使表单输入为必填，避免 resolver 输入/输出类型错位。
-const noticeFormSchema = CreateNoticeBaseSchema.pick({
+const draftFields = CreateNoticeBaseSchema.pick({
   title: true,
   content: true,
 })
+const noticeFormSchema = draftFields
   .extend({
     noticeType: CreateNoticeBaseSchema.shape.noticeType.unwrap(),
     targetScope: CreateNoticeBaseSchema.shape.targetScope.unwrap(),
@@ -78,7 +80,8 @@ const EMPTY_NOTICE_FORM: NoticeFormValues = {
 
 interface NoticeFormDialogProps {
   readonly open: boolean
-  readonly onOpenChange: (open: boolean) => void
+  readonly onOpenChange: (open: boolean, saved?: SavedForm) => void
+  readonly prefill?: Pick<Notice, 'title' | 'content'>
   readonly loading: boolean
   readonly failed: boolean
   readonly onRetry: () => void
@@ -92,6 +95,7 @@ interface NoticeFormDialogProps {
 export function NoticeFormDialog({
   open,
   onOpenChange,
+  prefill,
   notice,
   loading,
   failed,
@@ -106,8 +110,14 @@ export function NoticeFormDialog({
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [roleSearch, setRoleSearch] = useState('')
 
+  const savingDraft = useRef(false)
   const form = useForm({
-    onSubmit: ({ value }) => saveMutation.mutate(value),
+    onSubmit: ({ value }) => {
+      if (!savingDraft.current) {
+        savingDraft.current = Boolean(prefill)
+        saveMutation.mutate(value)
+      }
+    },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: noticeFormSchema },
     defaultValues: EMPTY_NOTICE_FORM,
@@ -138,10 +148,12 @@ export function NoticeFormDialog({
         },
         { keepDefaultValues: true },
       )
+    } else if (prefill) {
+      form.reset({ ...EMPTY_NOTICE_FORM, ...prefill }, { keepDefaultValues: true })
     } else {
       form.reset(EMPTY_NOTICE_FORM)
     }
-  }, [open, notice, form])
+  }, [open, notice, form, prefill])
 
   const departmentQuery = useDepartmentOptions(
     debouncedDepartmentSearch || undefined,
@@ -186,10 +198,10 @@ export function NoticeFormDialog({
         targetDepartmentIds,
         targetRoleIds,
         isPinned: values.isPinned,
-        publishNow: values.publishNow,
+        publishNow: prefill ? false : values.publishNow,
       })
     },
-    onSuccess: (result) => {
+    onSuccess: (result, submitted) => {
       toast.success(
         notice
           ? m.notices_toast_draft_updated()
@@ -198,9 +210,17 @@ export function NoticeFormDialog({
             : m.notices_toast_draft_created(),
       )
       invalidateNoticeQueries(queryClient)
-      onOpenChange(false)
+      onOpenChange(
+        false,
+        prefill && result.status === 'draft'
+          ? { id: result.id, updatedAt: result.updatedAt, values: draftFields.parse(submitted) }
+          : undefined,
+      )
     },
     onError: (err) => applyServerError(err, form),
+    onSettled: () => {
+      savingDraft.current = false
+    },
   })
 
   function toggleDepartment(departmentId: string, checked: boolean) {
@@ -222,12 +242,14 @@ export function NoticeFormDialog({
       <DialogTitle>
         {isEditing ? m.notices_form_title_edit() : m.notices_form_title_create()}
       </DialogTitle>
-      <DialogDescription>{m.notices_form_description()}</DialogDescription>
+      <DialogDescription>
+        {prefill ? m.notices_form_ai_draft_only() : m.notices_form_description()}
+      </DialogDescription>
     </DialogHeader>
   )
   if (failed || loading) {
     return (
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
         <DialogContent className="sm:max-w-xl">
           {header}
           {failed ? (
@@ -249,7 +271,14 @@ export function NoticeFormDialog({
   const roleItems = roleQuery.data?.items ?? EMPTY_ARRAY
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!savingDraft.current) {
+          onOpenChange(next)
+        }
+      }}
+    >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         {header}
         <form
@@ -456,7 +485,7 @@ export function NoticeFormDialog({
             />
           )}
 
-          {!isEditing && (
+          {!isEditing && !prefill && (
             <FormField
               form={form}
               name="publishNow"
@@ -476,11 +505,16 @@ export function NoticeFormDialog({
           )}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={Boolean(prefill) && saveMutation.isPending}
+              onClick={() => onOpenChange(false)}
+            >
               {m.notices_form_cancel()}
             </Button>
             <Button type="submit" disabled={saveMutation.isPending}>
-              {isEditing ? m.notices_form_save_draft() : m.notices_form_create()}
+              {isEditing || prefill ? m.notices_form_save_draft() : m.notices_form_create()}
             </Button>
           </DialogFooter>
         </form>

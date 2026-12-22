@@ -6,6 +6,7 @@ export const moduleDeliverables = {
       '.agents/skills/extend-ai-capability/SKILL.md',
       'apps/api/src/features/ai/**',
       'apps/api/src/features/ai-runs/**',
+      'apps/api/src/features/ai-disable/**',
       'apps/api/src/testing/ai-pilot/**',
       'libs/contract/src/domains/ai/**',
       'libs/db/src/schema/ai*.ts',
@@ -140,3 +141,5 @@ export const moduleDependencies = {
   ops: [],
   printing: [],
 }
+
+export const externalQueryFiles = ['apps/api/src/features/dict-health/agent.ts']

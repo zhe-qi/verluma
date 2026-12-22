@@ -106,6 +106,7 @@ const featureFiles = [
   'external.ts',
   'agent.ts',
   'ai.ts',
+  'ai.ts.example',
   'ai.repo.ts',
   'ai.logic.ts',
   'ai.service.ts',
@@ -635,24 +636,152 @@ function generateTasks(features: readonly Slice[]): string {
   )
 }
 
-function agentQueries(features: readonly Slice[]) {
+type PermissionKinds = ReadonlyMap<string, boolean | undefined>
+
+function checkFields(
+  path: string,
+  properties: ReadonlyMap<string, ts.Expression>,
+  required: string[],
+  optional: string[] = [],
+) {
+  for (const key of properties.keys()) {
+    if (!required.includes(key) && !optional.includes(key)) {
+      throw new RegistryValidationError([`${path}：未开放字段 ${key}。`])
+    }
+  }
+  for (const key of required) {
+    if (!properties.has(key)) {
+      throw new RegistryValidationError([`${path}：必须显式声明 ${key}。`])
+    }
+  }
+}
+
+function literalBoolean(value: ts.Expression | undefined) {
+  const kind = value && unwrapExpression(value).kind
+  return kind === ts.SyntaxKind.TrueKeyword
+    ? true
+    : kind === ts.SyntaxKind.FalseKeyword
+      ? false
+      : undefined
+}
+
+function importsValue(file: ts.SourceFile, source: string, name: string) {
+  return file.statements.some((statement) => {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== source ||
+      statement.importClause?.phaseModifier !== undefined
+    ) {
+      return false
+    }
+    const bindings = statement.importClause?.namedBindings
+    return (
+      bindings &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.some(
+        (item) =>
+          !item.isTypeOnly &&
+          item.name.text === name &&
+          (item.propertyName ?? item.name).text === name,
+      )
+    )
+  })
+}
+
+function parseAgentQuery(file: ts.SourceFile, permissions: PermissionKinds) {
+  const path = file.fileName
+  const sharedConstructor = importsValue(file, '#shared/agent-query', 'defineAgentQuery')
+  const declarations = exportedConstants(file).filter(
+    (d) => ts.isIdentifier(d.name) && d.name.text === 'agentQuery',
+  )
+  const value = declarations[0]?.initializer
+  const call = value && unwrapExpression(value)
+  const arg =
+    call &&
+    ts.isCallExpression(call) &&
+    call.arguments.length === 1 &&
+    unwrapExpression(call.arguments[0]!)
+  if (
+    !sharedConstructor ||
+    declarations.length !== 1 ||
+    !call ||
+    !ts.isCallExpression(call) ||
+    !ts.isIdentifier(call.expression) ||
+    call.expression.text !== 'defineAgentQuery' ||
+    !arg ||
+    !ts.isObjectLiteralExpression(arg)
+  ) {
+    throw new RegistryValidationError([`${path}：须导出 agentQuery = defineAgentQuery({ ... })。`])
+  }
+  const props = literalProperties(file, arg, ['execute'])
+  checkFields(
+    path,
+    props,
+    ['name', 'description', 'shape', 'output', 'required', 'execute'],
+    ['external', 'nullable'],
+  )
+  const required = unwrapExpression(props.get('required')!)
+  if (!ts.isStringLiteral(required) || permissions.get(required.text) !== false) {
+    throw new RegistryValidationError([`${path}：required 须为已安装模块的固定读权限。`])
+  }
+  const output = unwrapExpression(props.get('output')!)
+  if (!ts.isObjectLiteralExpression(output) || output.properties.length === 0) {
+    throw new RegistryValidationError([
+      `${path}：output 须为非空对象字面量，逐项列出允许出站的字段。`,
+    ])
+  }
+  const fields = literalProperties(file, output)
+  if (fields.has('__proto__') || fields.has('')) {
+    throw new RegistryValidationError([`${path}：output 包含无效字段名。`])
+  }
+  if (fields.has('items')) {
+    throw new RegistryValidationError([`${path}：分页 items 需要显式行投影，请在 ai.ts 单独适配。`])
+  }
+  if (props.has('nullable') && literalBoolean(props.get('nullable')) !== true) {
+    throw new RegistryValidationError([`${path}：nullable 只允许显式声明为 true。`])
+  }
+  const external = literalBoolean(props.get('external'))
+  if (props.has('external') && external === undefined) {
+    throw new RegistryValidationError([`${path}：external 须为布尔字面量。`])
+  }
+  if (external && required.text !== 'dict:read') {
+    throw new RegistryValidationError([`${path}：外部查询仅开放 dict:read。`])
+  }
+  return external === true
+}
+
+function agentQueries(
+  features: readonly Slice[],
+  declarations: ReadonlyMap<string, ts.SourceFile>,
+  permissions: PermissionKinds,
+) {
   return features
     .filter((f) => f.files.has('agent.ts'))
     .map(({ relPath }, i) => ({
+      file: `${registrySourcePaths.features}/${relPath}/agent.ts`,
       path: `#features/${relPath}/agent`,
       alias: `agentQuery${i}`,
+      external: parseAgentQuery(
+        declarations.get(`${registrySourcePaths.features}/${relPath}/agent.ts`)!,
+        permissions,
+      ),
     }))
 }
 
-function generateAiCapabilities(features: readonly Slice[]): string {
+function generateAiCapabilities(
+  features: readonly Slice[],
+  queries: ReturnType<typeof agentQueries>,
+  crudPaths: ReadonlySet<string>,
+): string {
   const capabilities = features.filter((feature) => feature.files.has('ai.ts'))
   const allocate = createAliasAllocator(new Set(['createFeatureAiCapabilities']))
   const entries = capabilities.map(({ key, relPath }) => ({
     relPath,
     alias: allocate(`create_${key}_aiCapabilities`),
   }))
+  const crud = entries.filter(({ relPath }) => crudPaths.has(relPath)).map(({ alias }) => alias)
   const calls = entries.map(({ alias }) => `${alias}()`)
-  const queries = agentQueries(features)
   if (queries.length) {
     calls.push(
       `{ skills: [], readTools: [${queries.map(({ alias }) => `defineReadTool(${alias})`).join(', ')}] }`,
@@ -684,11 +813,17 @@ function generateAiCapabilities(features: readonly Slice[]): string {
         renderImport(`#features/${relPath}/ai`, [{ name: 'createAiCapabilities', as: alias }]),
       ),
     ],
-    ['export function createFeatureAiCapabilities() {', returnLine, '}'],
+    [
+      'export function createFeatureAiCapabilities() {',
+      returnLine,
+      '}',
+      `export const crudAiFactories = [${crud.join(', ')}] as const`,
+    ],
   )
 }
 
 interface ParsedAiPage {
+  readonly crudForm?: { permission: string; input: readonly string[] }
   readonly pathname: string
   readonly permission: string
   readonly selectionPermission?: string
@@ -723,7 +858,164 @@ function findCreateAiCapabilitiesReturn(
   return undefined
 }
 
-function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
+function validatePageForm(
+  file: ts.SourceFile,
+  value: ts.Expression,
+  pagePermission: string,
+  permissions: PermissionKinds,
+) {
+  const form = unwrapExpression(value)
+  const local = ts.isIdentifier(form)
+    ? file.statements
+        .filter(ts.isVariableStatement)
+        .filter((s) => (s.declarationList.flags & ts.NodeFlags.Const) !== 0)
+        .flatMap((s) => s.declarationList.declarations)
+        .find((d) => ts.isIdentifier(d.name) && d.name.text === form.text)?.initializer
+    : form
+  const object = local && unwrapExpression(local)
+  if (!object || !ts.isObjectLiteralExpression(object)) {
+    throw new RegistryValidationError([`${file.fileName}：pages.form 须为对象字面量或同文件常量。`])
+  }
+  const props = literalProperties(file, object, ['prepare', 'verify'])
+  checkFields(file.fileName, props, ['permission', 'description', 'schema', 'prepare', 'verify'])
+  const write = unwrapExpression(props.get('permission')!)
+  if (
+    !ts.isStringLiteral(write) ||
+    permissions.get(write.text) !== true ||
+    write.text.split(':')[0] !== pagePermission.split(':')[0]
+  ) {
+    throw new RegistryValidationError([
+      `${file.fileName}：pages.form.permission 须为同一资源已声明的写权限。`,
+    ])
+  }
+}
+
+function parseCrudPage(
+  file: ts.SourceFile,
+  domain: string,
+  permissions: PermissionKinds,
+): ParsedAiPage | undefined {
+  const value = exportedConstants(file).find(
+    (d) => ts.isIdentifier(d.name) && d.name.text === 'createAiCapabilities',
+  )?.initializer
+  const call = value && unwrapExpression(value)
+  if (!call || !ts.isCallExpression(call)) {
+    return undefined
+  }
+  const path = file.fileName
+  const fail = (reason: string): never => {
+    throw new RegistryValidationError([`${path}：${reason}。`])
+  }
+  const object = (node: ts.Expression | undefined) => {
+    if (!node || !ts.isObjectLiteralExpression(node)) {
+      return fail('CRUD 能力须使用对象字面量')
+    }
+    return literalProperties(file, node, ['execute', 'check'])
+  }
+  if (
+    !importsValue(file, '#shared/ai-crud', 'defineCrudAi') ||
+    !ts.isIdentifier(call.expression) ||
+    call.expression.text !== 'defineCrudAi' ||
+    call.arguments.length !== 1
+  ) {
+    return fail('须导出 createAiCapabilities = defineCrudAi({ ... })')
+  }
+  const props = object(call.arguments[0])
+  checkFields(
+    path,
+    props,
+    ['pathname', 'title', 'permission'],
+    ['fields', 'search', 'one', 'list', 'form'],
+  )
+  const pathname = props.get('pathname')!
+  const permission = props.get('permission')!
+  if (
+    !ts.isStringLiteral(pathname) ||
+    !pathname.text.startsWith('/') ||
+    !ts.isStringLiteral(permission) ||
+    permissions.get(permission.text) !== false
+  ) {
+    return fail('须显式声明路径与已安装模块的读权限')
+  }
+  const fields = (map: ReadonlyMap<string, ts.Expression>, key: string) => {
+    const list = stringList(map, key, path)
+    if (
+      !list?.length ||
+      new Set(list).size !== list.length ||
+      list.some(
+        (field) =>
+          !identifierPattern.test(field) ||
+          ['__proto__', 'constructor', 'prototype'].includes(field),
+      )
+    ) {
+      return fail(`${key} 须为非空且无重复的字段白名单`)
+    }
+    return list
+  }
+  const search = (stringList(props, 'search', path) ?? []).map((name) =>
+    name === 'keyword' || name === 'status' ? name : fail('search 只支持 keyword 和 status'),
+  )
+  if (props.has('one') || props.has('list')) {
+    fields(props, 'fields')
+  }
+  let crudForm: ParsedAiPage['crudForm']
+  for (const kind of ['one', 'list', 'form']) {
+    if (!props.has(kind)) {
+      continue
+    }
+    const item = object(props.get(kind))
+    const contract = item.get('contract')
+    if (
+      !contract ||
+      !ts.isPropertyAccessExpression(contract) ||
+      !ts.isPropertyAccessExpression(contract.expression) ||
+      contract.expression.name.text !== domain ||
+      !ts.isIdentifier(contract.expression.expression) ||
+      contract.expression.expression.text !== 'adminContract' ||
+      !importsValue(file, '@verluma/contract', 'adminContract')
+    ) {
+      return fail(`${kind} 须引用本切片 adminContract.${domain} 的契约`)
+    }
+    if (kind !== 'form') {
+      checkFields(
+        path,
+        item,
+        ['contract', 'name', 'execute'],
+        kind === 'one' ? ['description', 'input'] : ['description'],
+      )
+      if (kind === 'one') {
+        fields(item, 'input')
+      }
+      continue
+    }
+    checkFields(
+      path,
+      item,
+      ['contract', 'permission', 'read', 'input', 'identity'],
+      ['check', 'description'],
+    )
+    const write = item.get('permission')!
+    if (
+      !ts.isStringLiteral(write) ||
+      permissions.get(write.text) !== true ||
+      write.text.split(':')[0] !== permission.text.split(':')[0]
+    ) {
+      return fail('form.permission 须为同一资源的写权限')
+    }
+    const input = fields(item, 'input')
+    if (stringList(item, 'identity', path)?.some((key) => !input.includes(key))) {
+      return fail('identity 必须在 input 白名单中')
+    }
+    crudForm = { permission: write.text, input }
+  }
+  return { pathname: pathname.text, permission: permission.text, search, crudForm }
+}
+
+function parseAiPages(
+  file: ts.SourceFile,
+  path: string,
+  permissions: PermissionKinds,
+): ParsedAiPage[] {
   const obj = findCreateAiCapabilitiesReturn(file)
   if (!obj) {
     return []
@@ -742,6 +1034,12 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
       throw new RegistryValidationError([`${path}：pages 元素须为对象字面量。`])
     }
     const props = literalProperties(file, item)
+    checkFields(
+      path,
+      props,
+      ['pathname', 'title', 'permission'],
+      ['search', 'observedFilters', 'selectionPermission', 'filterVisibleSelectionIds', 'form'],
+    )
     const pathnameExpr = props.get('pathname')
     const permissionExpr = props.get('permission')
     const pathnameNode = pathnameExpr && unwrapExpression(pathnameExpr)
@@ -756,10 +1054,22 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
         `${path}：pages 条目的 pathname 和 permission 须为字符串字面量。`,
       ])
     }
+    if (permissions.get(permissionNode.text) !== false) {
+      throw new RegistryValidationError([`${path}：pages.permission 须为已安装模块声明的读权限。`])
+    }
+    const form = props.get('form')
+    if (form) {
+      validatePageForm(file, form, permissionNode.text, permissions)
+    }
     const selection = props.get('selectionPermission')
     const selectionNode = selection && unwrapExpression(selection)
-    if (selectionNode && !ts.isStringLiteral(selectionNode)) {
-      throw new RegistryValidationError([`${path}：pages.selectionPermission 须为字符串字面量。`])
+    if (
+      selectionNode &&
+      (!ts.isStringLiteral(selectionNode) || permissions.get(selectionNode.text) === undefined)
+    ) {
+      throw new RegistryValidationError([
+        `${path}：pages.selectionPermission 须为已安装模块的权限字面量。`,
+      ])
     }
     const searchExpr = props.get('search')
     const searchNode = searchExpr && unwrapExpression(searchExpr)
@@ -790,8 +1100,10 @@ function parseAiPages(file: ts.SourceFile, path: string): ParsedAiPage[] {
 function generateAiNavigation(
   features: readonly Slice[],
   declarations: ReadonlyMap<string, ts.SourceFile>,
-): string {
+  permissions: PermissionKinds,
+) {
   const byPath = new Map<string, ParsedAiPage>()
+  const crudPaths = new Set<string>()
   for (const feature of features) {
     if (!feature.files.has('ai.ts')) {
       continue
@@ -801,7 +1113,11 @@ function generateAiNavigation(
     if (!file) {
       continue
     }
-    for (const page of parseAiPages(file, filePath)) {
+    const crud = parseCrudPage(file, feature.key, permissions)
+    if (crud) {
+      crudPaths.add(feature.relPath)
+    }
+    for (const page of crud ? [crud] : parseAiPages(file, filePath, permissions)) {
       if (byPath.has(page.pathname)) {
         throw new RegistryValidationError([`${filePath}：AI 页面路径重复注册：${page.pathname}`])
       }
@@ -823,13 +1139,18 @@ function generateAiNavigation(
   const statusPaths = pages
     .filter((p) => p.search.includes('status'))
     .map((p) => JSON.stringify(p.pathname))
-  return renderFile([
+  const forms = pages.flatMap<[string, string]>((page) =>
+    page.crudForm ? [[page.pathname, JSON.stringify(page.crudForm)]] : [],
+  )
+  const content = renderFile([
+    `export const AI_CRUD_FORMS = ${genObjectFromRawEntries(forms)} as const`,
     `export const AI_PAGE_PATHNAMES = ${genArrayFromRaw(pathnames)} as const`,
     `export const AI_PAGE_PERMISSIONS = ${genObjectFromRawEntries(permissionEntries)} as const`,
     `export const AI_PAGE_SELECTION_PERMISSIONS: Readonly<Partial<Record<(typeof AI_PAGE_PATHNAMES)[number], string>>> = ${genObjectFromRawEntries(selectionEntries)}`,
     `export const AI_KEYWORD_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(keywordPaths)})`,
     `export const AI_STATUS_SEARCH_PATHNAMES: ReadonlySet<(typeof AI_PAGE_PATHNAMES)[number]> = new Set(${genArrayFromRaw(statusPaths)})`,
   ])
+  return { content, crudPaths }
 }
 
 function constantObject(file: ts.SourceFile, name: string) {
@@ -844,11 +1165,19 @@ function constantObject(file: ts.SourceFile, name: string) {
   return object
 }
 
-function literalProperties(file: ts.SourceFile, object: ts.ObjectLiteralExpression) {
+function literalProperties(
+  file: ts.SourceFile,
+  object: ts.ObjectLiteralExpression,
+  methods: readonly string[] = [],
+) {
   const result = new Map<string, ts.Expression>()
   for (const p of object.properties) {
     if (
-      !(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) ||
+      !(
+        ts.isPropertyAssignment(p) ||
+        ts.isShorthandPropertyAssignment(p) ||
+        (ts.isMethodDeclaration(p) && ts.isIdentifier(p.name) && methods.includes(p.name.text))
+      ) ||
       !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ||
       result.has(p.name.text)
     ) {
@@ -1064,7 +1393,10 @@ function validateModuleDeliverables(
   }
 }
 
-function renderModuleDeliverables(manifests: readonly ReturnType<typeof parseManifest>[]) {
+function renderModuleDeliverables(
+  manifests: readonly ReturnType<typeof parseManifest>[],
+  externalQueries: ReturnType<typeof agentQueries>,
+) {
   const entries = manifests
     .filter((manifest) => manifest.files !== undefined)
     .sort((a, b) => compareAscii(a.id, b.id))
@@ -1090,6 +1422,8 @@ function renderModuleDeliverables(manifests: readonly ReturnType<typeof parseMan
       .sort((a, b) => compareAscii(a.id, b.id))
       .map(({ id, deps }) => `  '${id}': ${stringArray(deps.map((dep) => `'${dep}'`))},`),
     '}',
+    '',
+    `export const externalQueryFiles = ${JSON.stringify(externalQueries.map(({ file }) => file))}`,
   ])
 }
 
@@ -1109,17 +1443,23 @@ function generatePermissions(
   sources: ReadonlyMap<string, ts.SourceFile>,
 ) {
   const entries = domains.filter((d) => d.files.has('permissions.ts'))
-  const names = new Set<string>()
+  const names = new Map<string, boolean | undefined>()
   for (const d of entries) {
     const file = sources.get(`${registrySourcePaths.domains}/${d.relPath}/permissions.ts`)!
-    for (const name of literalProperties(file, constantObject(file, 'permissions')).keys()) {
+    for (const [name, metadata] of literalProperties(file, constantObject(file, 'permissions'))) {
       if (names.has(name)) {
         throw new RegistryValidationError([`${file.fileName}：权限点重复注册：${name}`])
       }
-      names.add(name)
+      const action = unwrapExpression(metadata)
+      names.set(
+        name,
+        ts.isObjectLiteralExpression(action)
+          ? literalBoolean(literalProperties(file, action).get('mutating'))
+          : undefined,
+      )
     }
   }
-  return renderFile(
+  const content = renderFile(
     entries.length
       ? ['/* oxlint-disable no-restricted-imports -- 生成器按已安装域静态聚合权限。 */']
       : [],
@@ -1136,6 +1476,7 @@ function generatePermissions(
         ]
       : ['export const domainPermissions = {} as const'],
   )
+  return { content, names }
 }
 
 function generateComments(names: readonly string[], sources: ReadonlyMap<string, ts.SourceFile>) {
@@ -1313,9 +1654,11 @@ async function scanDeclarations(rootDir: string, read: ReadSources) {
   const permissionFiles = domains
     .filter((d) => d.files.has('permissions.ts'))
     .map((d) => `${registrySourcePaths.domains}/${d.relPath}/permissions.ts`)
-  const aiFiles = installedFeatures
-    .filter((f) => f.files.has('ai.ts'))
-    .map((f) => `${registrySourcePaths.features}/${f.relPath}/ai.ts`)
+  const aiFiles = installedFeatures.flatMap((f) =>
+    ['ai.ts', 'agent.ts']
+      .filter((name) => f.files.has(name))
+      .map((name) => `${registrySourcePaths.features}/${f.relPath}/${name}`),
+  )
   const filesToParse = [...permissionFiles, ...moduleFiles.map((m) => m.path), ...aiFiles]
   const declarations = filesToParse.length
     ? await read(filesToParse, violations)
@@ -1444,16 +1787,13 @@ async function runSyncRegistries(options: {
     } else if (!guardTemplate.includes(guardExemptMarker)) {
       violations.push(`${templateSourcePaths.guards}：缺少 ${guardExemptMarker} 占位符。`)
     } else {
-      templateOutputs.push(
-        { path: templateOutputPaths.modules, content: renderModuleDeliverables(manifests) },
-        {
-          path: templateOutputPaths.guards,
-          content: renderInitialGuards(
-            guardTemplate,
-            manifests.flatMap((manifest) => manifest.guardExempt),
-          ),
-        },
-      )
+      templateOutputs.push({
+        path: templateOutputPaths.guards,
+        content: renderInitialGuards(
+          guardTemplate,
+          manifests.flatMap((manifest) => manifest.guardExempt),
+        ),
+      })
     }
   }
   if (violations.length > 0) {
@@ -1471,7 +1811,17 @@ async function runSyncRegistries(options: {
   const activeDomains = domains.filter((d) => activePaths.has(d.relPath))
   const aiEnabled = activeFeatures.some((f) => f.relPath === 'ai')
   const external = activeFeatures.find((f) => f.relPath === 'external')
-  const queries = agentQueries(activeFeatures)
+  const permissions = generatePermissions(activeDomains, declarations)
+  const queries = agentQueries(activeFeatures, declarations, permissions.names)
+  const navigation =
+    aiEnabled && generateAiNavigation(activeFeatures, declarations, permissions.names)
+  const externalQueries = queries.filter((query) => query.external)
+  if (templateOutputs.length) {
+    templateOutputs.unshift({
+      path: templateOutputPaths.modules,
+      content: renderModuleDeliverables(manifests, externalQueries),
+    })
+  }
   const contributions = activeFeatures.filter((f) => f.files.has('external.ts'))
   const registries: RegistryFile[] = [
     { path: registryOutputPaths[0], content: generateDomains(scopes, activeDomains, domains) },
@@ -1483,7 +1833,7 @@ async function runSyncRegistries(options: {
             path: externalOutput,
             content: renderFile(
               [
-                ...queries.map(({ path, alias }) =>
+                ...externalQueries.map(({ path, alias }) =>
                   renderImport(path, [{ name: 'agentQuery', as: alias }]),
                 ),
                 ...contributions.map(({ relPath }, i) =>
@@ -1493,7 +1843,7 @@ async function runSyncRegistries(options: {
                 ),
               ],
               [
-                `export const externalQueries = [${queries.map(({ alias }) => alias).join(', ')}] as const`,
+                `export const externalQueries = [${externalQueries.map(({ alias }) => alias).join(', ')}] as const`,
                 `export const externalRegistrars = [${contributions.map((_, i) => `register${i}`).join(', ')}] as const`,
                 `export const externalSkills = ${JSON.stringify(external.skills ?? [])} as const`,
               ],
@@ -1501,10 +1851,16 @@ async function runSyncRegistries(options: {
           },
         ]
       : []),
-    ...(aiEnabled
+    ...(navigation
       ? [
-          { path: registryOutputPaths[3], content: generateAiCapabilities(activeFeatures) },
-          { path: aiNavigationOutput, content: generateAiNavigation(activeFeatures, declarations) },
+          {
+            path: registryOutputPaths[3],
+            content: generateAiCapabilities(activeFeatures, queries, navigation.crudPaths),
+          },
+          {
+            path: aiNavigationOutput,
+            content: navigation.content,
+          },
         ]
       : []),
     {
@@ -1516,7 +1872,7 @@ async function runSyncRegistries(options: {
       ),
     },
     { path: registryOutputPaths[5], content: generateComments(comments, sources) },
-    { path: registryOutputPaths[6], content: generatePermissions(activeDomains, declarations) },
+    { path: registryOutputPaths[6], content: permissions.content },
     { path: registryOutputPaths[7], content: modules.content },
     { path: registryOutputPaths[8], content: modules.scope },
     { path: registryOutputPaths[9], content: modules.mode },

@@ -98,7 +98,9 @@ function Changes({ card }: { card: ProposalCard }) {
       return (
         <>
           <h3 className="font-medium">批量停用 {diff.targets.length} 个账号</h3>
-          <p>以下账号由启用转为停用，提交后吊销登录会话。账号、部门或授权发生变化时需重新核对。</p>
+          <p>
+            以下账号由启用转为停用，审批通过并执行后吊销登录会话。账号、部门或授权发生变化时需重新核对。
+          </p>
           <ul className="divide-y">
             {diff.targets.map((t) => (
               <li className="py-2" key={t.id}>
@@ -321,6 +323,14 @@ export function ProposalReview() {
   const userId = useAuthStore((s) => s.auth.user?.id)
   const hash = useLocation({ select: (l) => l.hash })
   const [active, setActive] = useState<string | null>(null)
+  const pinned = import.meta.env.VITE_AGENT_WRITES === 'true'
+  const capabilities = useQuery({
+    queryKey: ['proposal-capabilities', userId],
+    queryFn: ({ signal }) => orpcClient.proposals.capabilities({}, { signal }),
+    enabled: Boolean(userId) && !pinned,
+    gcTime: 0,
+    retry: false,
+  })
   useEffect(() => {
     function open(value: unknown) {
       const ref = ProposalLookupSchema.safeParse(value)
@@ -344,9 +354,7 @@ export function ProposalReview() {
   }
   return (
     <>
-      {(import.meta.env.VITE_AGENT_WRITES === 'true' ||
-        active !== null ||
-        hash.startsWith('proposal=')) && (
+      {(pinned || capabilities.data?.inbox || active !== null || hash.startsWith('proposal=')) && (
         <Button
           aria-label="受控操作"
           title="受控操作"

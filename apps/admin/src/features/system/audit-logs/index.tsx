@@ -10,7 +10,6 @@ import {
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
-import { useAiListSearch } from '@/config/ai.gen'
 import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -150,8 +149,8 @@ function AuditDiffCell({ row }: AdminCellContext<AuditLogSummary, unknown>) {
 }
 
 function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  useAiListSearch('/system/audit-logs', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
   const listQuery = useQuery({
     ...orpc.auditLogs.list.queryOptions({
       input: {
@@ -213,6 +212,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   return (
     <>
       <ListPageShell
+        aiSearch={{ pathname: '/system/audit-logs', filters, changeFilters }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         tableDisplay={display}
         filters={

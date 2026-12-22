@@ -18,6 +18,7 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     '.agents/skills/extend-ai-capability/SKILL.md',
     'apps/api/src/features/ai/**',
     'apps/api/src/features/ai-runs/**',
+    'apps/api/src/features/ai-disable/**',
     'apps/api/src/testing/ai-pilot/**',
     'libs/contract/src/domains/ai/**',
     'libs/db/src/schema/ai*.ts',

@@ -1,11 +1,19 @@
 import { z } from 'zod'
 
+import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
-import { DeleteResultSchema } from '#core/primitives'
+import { DeleteResultSchema, UuidSchema } from '#core/primitives'
 
 import { ProposalLookupSchema } from '../proposals/schema.ts'
 import {
+  DisableSelectionPreviewSchema,
+  DisableSelectionHandoffSchema,
+  SubmitDisableSelectionInputSchema,
+  PreviewDisableSelectionInputSchema,
+  SyncDisableSelectionInputSchema,
+  FormRunResultSchema,
+  FinishFormRunInputSchema,
   AiConversationDetailSchema,
   AiConversationIdInputSchema,
   AiConversationSchema,
@@ -30,6 +38,69 @@ import {
 } from './schema.ts'
 
 export const contract = {
+  finishFormRun: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/forms/{runId}/receipt',
+        summary: '核对人工保存、取消或查询表单交接结果',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(FinishFormRunInputSchema)
+    .output(FormRunResultSchema),
+  disableSelectionResult: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/disable-selection/result',
+        summary: '核对提交结果，未提交时关闭原任务',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(DisableSelectionHandoffSchema)
+    .output(z.strictObject({ id: UuidSchema.nullable() })),
+  submitDisableSelection: audited(
+    adminProcedure('ai:use')
+      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ai/disable-selection/submit',
+          summary: '确认完整名单并提交独立复核',
+          tags: ['AI 助手'],
+        }),
+      )
+      .input(SubmitDisableSelectionInputSchema)
+      .output(ProposalLookupSchema),
+    { resource: 'proposal', action: 'proposal:submit' },
+  ),
+  previewDisableSelection: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/disable-selection/preview',
+        summary: '预览本人当前选择的完整停用名单',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(PreviewDisableSelectionInputSchema)
+    .output(DisableSelectionPreviewSchema),
+  syncDisableSelection: adminProcedure('ai:use')
+    .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/disable-selection/sync',
+        summary: '同步用户页面选择版本并作废旧预览',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(SyncDisableSelectionInputSchema)
+    .output(z.strictObject({ selectionVersion: z.int().positive() })),
   explainProposal: adminProcedure('ai:use')
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(

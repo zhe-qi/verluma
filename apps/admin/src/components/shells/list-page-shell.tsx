@@ -20,6 +20,8 @@ import {
   PaginationPrevious,
 } from '@/components/ui/pagination'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import type { AiListSearchProps } from '@/config/ai-search'
+import { AiListSearch } from '@/config/ai.gen'
 import { useLayout } from '@/context/layout-provider'
 import { useListScroll } from '@/hooks/use-list-scroll'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
@@ -323,6 +325,7 @@ export function ListPaginationBar({
 }
 
 interface ListPageShellProps {
+  readonly aiSearch?: AiListSearchProps
   readonly actions?: ReactNode
   readonly tableDisplay?: ListTableDisplay
   readonly savedViews?: ReactNode
@@ -352,6 +355,7 @@ interface ListPageShellProps {
  * 筛选条件增长时通过「筛选」弹层与 chips 收口，避免挤压表格横向空间。
  */
 export function ListPageShell({
+  aiSearch,
   actions,
   tableDisplay,
   savedViews,
@@ -517,6 +521,7 @@ export function ListPageShell({
 
   return (
     <>
+      {aiSearch && <AiListSearch {...aiSearch} />}
       <Main
         fluid
         fixed={isCardScroll}

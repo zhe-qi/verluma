@@ -7,12 +7,43 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import type { AiCreateForm, SavedForm } from '@/config/ai-form'
+import { getAiCreateForm, useAiFormRun } from '@/config/ai.gen'
 import { applyServerError } from '@/lib/error-handler'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useFormatForDisplay } from '@tanstack/react-hotkeys'
 import { Loader2 } from 'lucide-react'
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import type { z } from 'zod'
+
+type Fields = Record<string, string>
+
+/** 保存时传入实际请求值。响应只提供 ID 与修订，不能代替用户提交的内容。 */
+export function useAiEditor<T extends Fields>(
+  pathname: string,
+  schema: z.ZodType<T>,
+  setOpen: (open: boolean) => void,
+) {
+  const report = useRef<((saved: SavedForm) => void) | null>(null)
+  return {
+    pathname,
+    schema,
+    setOpen,
+    saved(values: T, { id, updatedAt }: Pick<SavedForm, 'id' | 'updatedAt'>) {
+      report.current?.({ id, updatedAt, values })
+    },
+    // 保活标签隐藏时 React 会清理页面副作用，回执只绑定这次人工提交。
+    async submit(send: () => Promise<void>, finish: (saved: SavedForm) => void) {
+      report.current = finish
+      try {
+        await send()
+      } finally {
+        report.current = null
+      }
+    },
+  }
+}
 
 interface EditorDialogProps {
   readonly open: boolean
@@ -41,7 +72,71 @@ function focusError(element: HTMLFormElement) {
     ?.focus({ preventScroll: true })
 }
 
-export function EditorDialog({
+type AiEditorProps<T extends Fields> = EditorDialogProps & {
+  readonly ai: ReturnType<typeof useAiEditor<T>>
+  readonly form: {
+    reset(values: T, options: { keepDefaultValues: boolean }): void
+  }
+}
+
+export function EditorDialog<T extends Fields>(props: EditorDialogProps | AiEditorProps<T>) {
+  if ('ai' in props) {
+    const config = getAiCreateForm(props.ai.pathname)
+    if (config) {
+      return <AiEditor {...props} config={config} />
+    }
+  }
+  return <DialogBody {...props} />
+}
+
+function AiEditor<T extends Fields>({
+  ai,
+  config,
+  ...props
+}: AiEditorProps<T> & { config: AiCreateForm }) {
+  const { form, open, onClose } = props
+  const { finish } = useAiFormRun(ai.pathname, {
+    required: config.required,
+    blocked: open,
+    getDraft: () => form.state.values,
+    prepare: async (fields) => {
+      if (Object.keys(fields).some((key) => !config.input.includes(key))) {
+        return
+      }
+      const values = ai.schema.safeParse(fields).data
+      if (!values || Object.keys(values).some((key) => !config.input.includes(key))) {
+        return
+      }
+      return () => {
+        form.reset(values, { keepDefaultValues: true })
+        ai.setOpen(true)
+        return true
+      }
+    },
+  })
+  return (
+    <DialogBody
+      {...props}
+      handleSubmit={() =>
+        ai.submit(
+          () => form.handleSubmit(),
+          ({ id, updatedAt, values }) => {
+            const entries = Object.entries(values).filter(
+              ([key, value]) => config.input.includes(key) && typeof value === 'string',
+            )
+            finish({ id, updatedAt, values: Object.fromEntries(entries) })
+          },
+        )
+      }
+      onClose={() => {
+        finish()
+        onClose()
+      }}
+    />
+  )
+}
+
+function DialogBody({
   open,
   title,
   saveLabel,
@@ -50,7 +145,8 @@ export function EditorDialog({
   onClose,
   onCreateAnother,
   form,
-}: EditorDialogProps) {
+  handleSubmit = () => form.handleSubmit(),
+}: EditorDialogProps & { handleSubmit?: () => Promise<void> }) {
   const formatForDisplay = useFormatForDisplay()
   const element = useRef<HTMLFormElement>(null)
   const initial = useRef<string | undefined>(undefined)
@@ -96,7 +192,7 @@ export function EditorDialog({
     submitting.current = true
     setSaving(action)
     try {
-      await form.handleSubmit()
+      await handleSubmit()
       if (form.state.isSubmitSuccessful) {
         if (action === 'another' && onCreateAnother) {
           onCreateAnother()

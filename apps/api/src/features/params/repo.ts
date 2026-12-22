@@ -197,7 +197,8 @@ export const updateParamRepo = Effect.fnUntraced(function* (
   const patch = {
     ...pickProvidedPatch(input, PARAM_PATCH_FIELDS),
     updatedBy: actorId,
-    updatedAt: now,
+    // 同一毫秒内的连续保存也必须产生不同修订，否则旧版本仍可覆盖新值。
+    updatedAt: sql`greatest(${params.updatedAt} + interval '1 microsecond', ${now.toString()}::timestamptz)`,
   }
 
   const rows = yield* db.use((d) =>

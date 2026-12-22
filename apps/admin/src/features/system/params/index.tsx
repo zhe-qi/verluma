@@ -18,7 +18,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch } from '@/config/ai.gen'
+import { useAiFormRun } from '@/config/ai.gen'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
@@ -37,7 +37,13 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { CreateParamInputSchema, ParamValueTypeSchema, type Param } from '@verluma/contract'
+import {
+  AI_MUTABLE_PARAM_KEYS,
+  CreateParamInputSchema,
+  ParamSchema,
+  ParamValueTypeSchema,
+  type Param,
+} from '@verluma/contract'
 
 const paramFormSchema = CreateParamInputSchema.pick({
   name: true,
@@ -50,15 +56,19 @@ const paramFormSchema = CreateParamInputSchema.pick({
   isReadonly: z.boolean(),
 })
 
+const paramDraft = ParamSchema.pick({ id: true, key: true, value: true, updatedAt: true }).strict()
+
 type ParamFormValues = z.infer<typeof paramFormSchema>
 
 export function ParamsPage() {
   const queryClient = useQueryClient()
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  useAiListSearch('/system/params', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
   const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingParam, setEditingParam] = useState<Param | null>(null)
+  const [editingParam, setEditingParam] = useState<(Param & { expectedUpdatedAt?: string }) | null>(
+    null,
+  )
   const [deletingParam, setDeletingParam] = useState<Param | null>(null)
 
   const listQuery = useQuery({
@@ -103,7 +113,7 @@ export function ParamsPage() {
     setDialogOpen(true)
   }
 
-  function openEditDialog(param: Param) {
+  function openEditDialog(param: Param & { expectedUpdatedAt?: string }) {
     setEditingParam(param)
     // 保留 useForm 的新建默认值，避免下一次渲染把编辑回填覆盖为空白。
     form.reset(
@@ -126,6 +136,7 @@ export function ParamsPage() {
       if (editingParam) {
         return orpcClient.params.update({
           id: editingParam.id,
+          expectedUpdatedAt: editingParam.expectedUpdatedAt,
           name: values.name,
           value: values.value,
           valueType: values.valueType,
@@ -143,12 +154,42 @@ export function ParamsPage() {
         isReadonly: values.isReadonly,
       })
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, submitted) => {
       toast.success(editingParam ? m.params_updated() : m.params_created())
       if (editingParam) {
+        aiForm.finish({
+          id: saved.id,
+          updatedAt: saved.updatedAt,
+          values: { value: submitted.value },
+        })
         flashRow(editingParam.id)
       }
       invalidateSystemParams(queryClient, saved.key)
+    },
+  })
+
+  const aiForm = useAiFormRun('/system/params', {
+    required: ['param:read', 'param:write'],
+    blocked: dialogOpen || Boolean(deletingParam) || saveMutation.isPending,
+    getDraft: () => form.state.values,
+    prepare: async (fields, signal) => {
+      const draft = paramDraft.safeParse(fields).data
+      if (!draft || !AI_MUTABLE_PARAM_KEYS.has(draft.key)) {
+        return
+      }
+      const param = await orpcClient.params.getByKey({ key: draft.key }, { signal })
+      if (
+        param.id !== draft.id ||
+        param.key !== draft.key ||
+        param.updatedAt !== draft.updatedAt ||
+        param.isReadonly
+      ) {
+        return
+      }
+      return () => {
+        openEditDialog({ ...param, value: draft.value, expectedUpdatedAt: draft.updatedAt })
+        return form.state.values.key === draft.key && form.state.values.value === draft.value
+      }
     },
   })
 
@@ -254,6 +295,7 @@ export function ParamsPage() {
   return (
     <>
       <ListPageShell
+        aiSearch={{ pathname: '/system/params', filters, changeFilters }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         emptyTitle={m.params_empty_heading()}
         emptyAction={
@@ -300,7 +342,10 @@ export function ParamsPage() {
         title={editingParam ? m.params_edit_title() : m.params_create_title()}
         saveLabel={m.params_save()}
         className="sm:max-w-md"
-        onClose={() => setDialogOpen(false)}
+        onClose={() => {
+          aiForm.finish()
+          setDialogOpen(false)
+        }}
         onCreateAnother={editingParam ? undefined : openCreateDialog}
       >
         <FormField

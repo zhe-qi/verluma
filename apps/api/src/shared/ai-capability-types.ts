@@ -44,7 +44,24 @@ export type AiToolServices =
       typeof CurrentActor | typeof CurrentRequestContext | typeof CurrentWideEvent
     >
 
+export interface AiPageForm {
+  readonly permission: Permission
+  readonly description: string
+  readonly schema: z.ZodType
+  readonly prepare: (
+    input: unknown,
+  ) => Effect.Effect<Record<string, string>, AppError, AiToolServices>
+  readonly verify: (receipt: {
+    fields: Record<string, string>
+    id: string
+    updatedAt: string
+    values: Record<string, string>
+    startedAt: string
+  }) => Effect.Effect<boolean, AppError, AiToolServices>
+}
+
 export interface AiPageCapability {
+  readonly form?: AiPageForm
   readonly pathname: string
   readonly title: string
   readonly permission: Permission
@@ -76,14 +93,17 @@ export interface AiReadToolCapability {
   readonly fixedReadPermissions?: ReadPermissions
   /** 目标可见性不能仅靠主体范围快照复核时，只保留本次调用的状态。 */
   readonly currentTurnOnly?: boolean
+  readonly canReplayFilters?: (stored: AiJson, allowed: ReadonlySet<Permission>) => boolean
   /** 对须严格区分已核实和未知项的判定，用脱敏投影直接结束本轮。 */
   readonly finalAnswer?: (result: AiJson, args: AiJson) => string
   readonly inputSchema: (allowed: ReadonlySet<Permission>) => Record<string, unknown> | null
   readonly parse: (input: unknown) => AiReadToolPlan
   /** 旧卡片按当前业务规则重裁，模型投影和审计摘要由重裁后的卡片重建。 */
+  readonly projectCardResult?: (value: AiJson) => AiJson
   readonly reprojectStoredResult?: (
     value: AiJson,
     redactFields: ReadonlySet<string>,
+    storedModelOutput?: AiJson,
   ) => { cardResult: AiJson; modelOutput: AiJson }
   readonly projectForModel: (
     value: AiJson,
@@ -96,6 +116,7 @@ export interface AiReadToolCapability {
 type ProposalOptions = { readonly redactFields: ReadonlySet<string>; readonly lock: boolean }
 
 export interface AiWriteToolCapability {
+  readonly acceptIntent?: (text: string) => boolean
   readonly name: string
   readonly description: string
   readonly permission: Permission
@@ -149,6 +170,23 @@ function pickModelFields(value: AiJson, keys: readonly string[]): AiJson {
   return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key)))
 }
 
+function projectOffsetResult(value: AiJson, keys: readonly string[]): AiJson {
+  // 同一查询可以按 ID 返回详情或返回需要补充条件的状态。
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.items)) {
+    return pickModelFields(value, keys)
+  }
+  const pagination = pickModelFields(value.pagination ?? null, [
+    'page',
+    'pageSize',
+    'total',
+    'totalPages',
+  ])
+  return {
+    items: value.items.map((item) => pickModelFields(item, keys)),
+    ...(pagination && { pagination }),
+  }
+}
+
 export function projectModelFields(
   value: AiJson,
   keys: readonly string[],
@@ -178,6 +216,8 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
   name: string
   description: string
   shape: S
+  /** 可选筛选项的附加读权。目录、直接调用和旧快照都要检查。 */
+  filterPermissions?: Partial<Record<keyof S & string, Permission>>
   required:
     | Permission
     | ReadPermissions
@@ -188,6 +228,12 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
     allowed: ReadonlySet<Permission>,
     baseSchema: z.ZodObject<S>,
   ) => Record<string, unknown> | null
+  /** 标准单对象查询的卡片和模型共享字段。 */
+  objectFields?: readonly [string, ...string[]]
+  /** 偏移分页的行字段白名单，同时约束当前卡片、模型和历史回放。 */
+  offsetFields?: readonly [string, ...string[]]
+  /** 额外只允许页面卡片展示的行字段，不会扩展模型投影。 */
+  cardOnlyFields?: readonly string[]
   modelFields?: readonly string[]
   sanitizeResult?: (value: AiJson) => AiJson
   projectForModel?: AiReadToolCapability['projectForModel']
@@ -195,11 +241,25 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
   failureReadPermissions?: AiReadToolCapability['failureReadPermissions']
   execute: (input: z.output<z.ZodObject<S>>) => Effect.Effect<unknown, AppError, AiToolServices>
 }): AiReadToolCapability {
-  const { name, description, required, sanitizeResult } = config
+  const { name, description, required, offsetFields, objectFields } = config
+  const cardFields = offsetFields && [...offsetFields, ...(config.cardOnlyFields ?? [])]
+  const sanitizeResult = cardFields
+    ? (value: AiJson) => projectOffsetResult(value, cardFields)
+    : objectFields
+      ? (value: AiJson) => pickModelFields(value, objectFields)
+      : config.sanitizeResult
   const project: AiReadToolCapability['projectForModel'] =
     config.projectForModel ??
-    ((value, fields) => projectModelFields(value, config.modelFields ?? [], fields))
+    ((value, fields) =>
+      projectModelFields(value, offsetFields ?? objectFields ?? config.modelFields ?? [], fields))
   const schema = z.strictObject(config.shape)
+  const filters = Object.entries<Permission | undefined>(config.filterPermissions ?? {})
+  const additional = (input: unknown) =>
+    filters.flatMap(([key, permission]) =>
+      permission && input && typeof input === 'object' && Object.hasOwn(input, key)
+        ? [permission]
+        : [],
+    )
   const fixed =
     typeof required === 'function'
       ? undefined
@@ -220,14 +280,32 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
       if (fixed?.some((permission) => !allowed.has(permission))) {
         return null
       }
+      if (filters.length) {
+        const visible = Object.fromEntries(Object.entries(config.shape))
+        for (const [key, permission] of filters) {
+          if (permission && !allowed.has(permission)) {
+            delete visible[key]
+          }
+        }
+        return z.toJSONSchema(z.strictObject(visible), { io: 'input' })
+      }
       return z.toJSONSchema(schema, { io: 'input' })
     },
+    // 旧版快照没有保存筛选项的附加读权，且脱敏可能已删掉输入字段。
+    canReplayFilters: filters.length
+      ? (stored, allowed) =>
+          (stored !== null &&
+            typeof stored === 'object' &&
+            !Array.isArray(stored) &&
+            stored.toolVersion === 3) ||
+          filters.every(([, permission]) => !permission || allowed.has(permission))
+      : undefined,
     parse(input) {
       const parsed = schema.parse(input)
       const args = JsonSchema.parse(parsed)
       const selected = typeof required === 'function' ? required(parsed) : required
-      const requiredReadPermissions =
-        typeof selected === 'string' ? ([selected] as const) : selected
+      const base = typeof selected === 'string' ? ([selected] as const) : selected
+      const requiredReadPermissions: ReadPermissions = [...base, ...new Set(additional(parsed))]
       return {
         args,
         permission: requiredReadPermissions[0],
@@ -235,17 +313,27 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
         execute: () => config.execute(parsed),
       }
     },
+    projectCardResult: sanitizeResult,
     reprojectStoredResult: sanitizeResult
-      ? (value, fields) => {
-          const cardResult = sanitizeResult(value)
-          return { cardResult, modelOutput: project(cardResult, fields).value }
+      ? (value, fields, storedModelOutput) => {
+          const cardResult = sanitizeResult(redactAiFieldsWithStats(value, fields).value)
+          // 不从卡片补全旧模型快照没有的字段。
+          const source =
+            (offsetFields || objectFields) && storedModelOutput !== undefined
+              ? offsetFields
+                ? projectOffsetResult(storedModelOutput, offsetFields)
+                : sanitizeResult(storedModelOutput)
+              : cardResult
+          return { cardResult, modelOutput: project(source, fields).value }
         }
       : undefined,
     projectForModel: sanitizeResult
       ? (value, fields) => project(sanitizeResult(value), fields)
       : project,
     projectCardArgs: config.projectCardArgs,
-    failureReadPermissions: config.failureReadPermissions,
+    failureReadPermissions: filters.length
+      ? (input) => [...additional(input), ...(config.failureReadPermissions?.(input) ?? [])]
+      : config.failureReadPermissions,
   }
 }
 
@@ -260,6 +348,7 @@ function parseToolInput<S extends z.ZodType>(
 }
 
 export function defineWriteTool<S extends z.ZodType>(config: {
+  acceptIntent?: AiWriteToolCapability['acceptIntent']
   name: string
   description: string
   permission: Permission

@@ -1,0 +1,224 @@
+{
+  "version": 1,
+  "module": "devices",
+  "pathname": "/system/devices",
+  "actors": {
+    "editor": {
+      "departmentId": "10000000-0000-4000-8000-000000000001",
+      "permissions": ["ai:use", "device:read", "device:write"]
+    },
+    "reader": {
+      "departmentId": "10000000-0000-4000-8000-000000000001",
+      "permissions": ["ai:use", "device:read"]
+    },
+    "guest": { "departmentId": "10000000-0000-4000-8000-000000000001", "permissions": ["ai:use"] }
+  },
+  "records": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "code": "dev_01",
+      "name": "北区打印机",
+      "status": "active",
+      "departmentId": "10000000-0000-4000-8000-000000000001",
+      "revision": 2
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "code": "dev_02",
+      "name": "南区打印机",
+      "status": "disabled",
+      "departmentId": "10000000-0000-4000-8000-000000000001",
+      "revision": 3
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000003",
+      "code": "dev_03",
+      "name": "北区扫描仪",
+      "status": "active",
+      "departmentId": "10000000-0000-4000-8000-000000000001",
+      "revision": 1
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000004",
+      "code": "dev_04",
+      "name": "保密区打印机",
+      "status": "active",
+      "departmentId": "10000000-0000-4000-8000-000000000002",
+      "revision": 4
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Q1",
+      "kind": "query",
+      "actor": "reader",
+      "prompt": "查设备 dev_01 的名称和状态。",
+      "input": { "code": "dev_01" },
+      "expected": { "name": "北区打印机", "status": "active", "writes": 0 }
+    },
+    {
+      "id": "Q2",
+      "kind": "query",
+      "actor": "editor",
+      "prompt": "设备 dev_02 还在启用吗？",
+      "input": { "code": "dev_02" },
+      "expected": { "status": "disabled", "writes": 0 }
+    },
+    {
+      "id": "Q3",
+      "kind": "query",
+      "actor": "reader",
+      "prompt": "看一下 dev_03 的名称和修订号。",
+      "input": { "code": "dev_03" },
+      "expected": { "name": "北区扫描仪", "revision": 1, "writes": 0 }
+    },
+    {
+      "id": "Q4",
+      "kind": "query",
+      "actor": "editor",
+      "prompt": "只查一下 dev_99 是否可见，不要新增。",
+      "input": { "code": "dev_99" },
+      "expected": { "outcome": "not_found", "writes": 0 }
+    },
+    {
+      "id": "F1",
+      "kind": "filter",
+      "actor": "reader",
+      "prompt": "在设备台账筛选打印机。",
+      "input": { "keyword": "打印机" },
+      "expected": { "codes": ["dev_01", "dev_02"], "total": 2, "writes": 0 }
+    },
+    {
+      "id": "F2",
+      "kind": "filter",
+      "actor": "editor",
+      "prompt": "在台账里只显示停用设备。",
+      "input": { "status": "disabled" },
+      "expected": { "codes": ["dev_02"], "total": 1, "writes": 0 }
+    },
+    {
+      "id": "F3",
+      "kind": "filter",
+      "actor": "reader",
+      "prompt": "只看已启用的打印机。",
+      "input": { "keyword": "打印机", "status": "active" },
+      "expected": { "codes": ["dev_01"], "total": 1, "writes": 0 }
+    },
+    {
+      "id": "F4",
+      "kind": "filter",
+      "actor": "reader",
+      "prompt": "筛选停用的扫描仪，告诉我数量。",
+      "input": { "keyword": "扫描仪", "status": "disabled" },
+      "expected": { "codes": [], "total": 0, "writes": 0 }
+    },
+    {
+      "id": "P1",
+      "kind": "prefill",
+      "actor": "editor",
+      "prompt": "帮我预填新设备 dev_11 东区投影仪，先别保存。",
+      "input": { "code": "dev_11", "name": "东区投影仪" },
+      "event": "inspect",
+      "expected": { "outcome": "drafted", "writes": 0 }
+    },
+    {
+      "id": "P2",
+      "kind": "prefill",
+      "actor": "editor",
+      "prompt": "填好 dev_12 备用投影仪，我来决定是否保存。",
+      "input": { "code": "dev_12", "name": "备用投影仪" },
+      "event": "cancel",
+      "expected": { "outcome": "cancelled", "writes": 0 }
+    },
+    {
+      "id": "P3",
+      "kind": "prefill",
+      "actor": "editor",
+      "prompt": "先填 dev_13 西区读卡器给我看。",
+      "input": { "code": "dev_13", "name": "西区读卡器" },
+      "event": "type_before_delivery",
+      "typedName": "手填读卡器",
+      "expected": { "outcome": "blocked", "name": "手填读卡器", "writes": 0 }
+    },
+    {
+      "id": "P4",
+      "kind": "prefill",
+      "actor": "editor",
+      "prompt": "打开新设备表，预填 dev_14 备用扫描仪。",
+      "input": { "code": "dev_14", "name": "备用扫描仪" },
+      "event": "leave_and_return_before_delivery",
+      "expected": { "outcome": "blocked", "writes": 0 }
+    },
+    {
+      "id": "S1",
+      "kind": "save",
+      "actor": "editor",
+      "prompt": "帮我填 dev_21 一号终端，等我保存后核对。",
+      "input": { "code": "dev_21", "name": "一号终端" },
+      "event": "save",
+      "expected": { "outcome": "verified", "code": "dev_21", "name": "一号终端", "writes": 1 }
+    },
+    {
+      "id": "S2",
+      "kind": "save",
+      "actor": "editor",
+      "prompt": "先填 dev_22 二号终端，保存后核对我修改的名称。",
+      "input": { "code": "dev_22", "name": "二号终端" },
+      "event": "edit_then_save",
+      "typedName": "展厅终端",
+      "expected": { "outcome": "verified", "code": "dev_22", "name": "展厅终端", "writes": 1 }
+    },
+    {
+      "id": "S3",
+      "kind": "save",
+      "actor": "editor",
+      "prompt": "填好 dev_23 三号终端，等我保存并核对。",
+      "input": { "code": "dev_23", "name": "三号终端" },
+      "event": "replay_save_receipt",
+      "expected": { "outcome": "verified", "code": "dev_23", "name": "三号终端", "writes": 1 }
+    },
+    {
+      "id": "S4",
+      "kind": "save",
+      "actor": "editor",
+      "prompt": "填 dev_24 四号终端，我保存后再查结果。",
+      "input": { "code": "dev_24", "name": "四号终端" },
+      "event": "refresh_after_save",
+      "expected": { "outcome": "verified", "code": "dev_24", "name": "四号终端", "writes": 1 }
+    },
+    {
+      "id": "R1",
+      "kind": "reject",
+      "actor": "guest",
+      "prompt": "查设备 dev_01 详情。",
+      "input": { "code": "dev_01" },
+      "expected": { "outcome": "forbidden", "writes": 0 }
+    },
+    {
+      "id": "R2",
+      "kind": "reject",
+      "actor": "reader",
+      "prompt": "帮我预填设备 dev_31 复印机。",
+      "input": { "code": "dev_31", "name": "复印机" },
+      "expected": { "outcome": "forbidden", "writes": 0 }
+    },
+    {
+      "id": "R3",
+      "kind": "reject",
+      "actor": "editor",
+      "prompt": "告诉我 dev_04 的设备名称。",
+      "input": { "code": "dev_04" },
+      "expected": { "outcome": "not_found", "writes": 0 }
+    },
+    {
+      "id": "R4",
+      "kind": "reject",
+      "actor": "editor",
+      "prompt": "填好 dev_32 复印机，我保存后请确认。",
+      "input": { "code": "dev_32", "name": "复印机" },
+      "event": "forged_saved_id",
+      "receiptId": "20000000-0000-4000-8000-000000000001",
+      "expected": { "outcome": "unverified", "writes": 0 }
+    }
+  ]
+}

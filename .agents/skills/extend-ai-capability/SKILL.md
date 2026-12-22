@@ -11,9 +11,17 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 - 页面导航和上下文读取按页面实际需要接入。仅新增普通 CRUD 页面或接口时，使用 `admin-crud-page` 或 `new-vertical-slice`。
 - 定时清理等后台任务沿用 `tasks.ts` 的 `createTasks()` 与 Hatchet 验证流程。参考 [AI 保留期清理任务](../../../apps/api/src/features/ai/tasks.ts)。
 
+## 标准 CRUD 的内置助手
+
+- 已实现业务列表、精确查询和新增接口时，运行 `pnpm run slice orders --label 订单 --ai order`。这只生成切片内的 `ai.ts.example`。新建纯规则切片也会得到示例，保持未启用，直到业务契约、范围和页面完成。按实际资源名、服务签名和页面路径修改示例，删掉不需要的分支。审查后再改名为 `ai.ts`。
+- [标准构造器](../../../apps/api/src/shared/ai-crud.ts)要求直接导出 `createAiCapabilities = defineCrudAi({...})`。使用本切片的 `adminContract.<key>.<procedure>`。工具名要稳定。读操作只接受固定读权限的管理端 GET。用 `one.input` 指定单条查询参数，`search` 指定可导航和查询的 keyword、status。列表自动限制 page、pageSize，每页至多 50 条。用 `fields` 同时约束单条结果和分页行的标量输出。手写切片可单独用 `defineCrudList`，参考[字典项查询](../../../apps/api/src/features/dicts/ai.ts)。所有查询都要复用真实范围条件。
+- `form` 仅适用于无需再次验证身份的标准新增 POST。声明同资源写权限、必填字符串 `input`、不允许改动的定位字段 `identity` 和按 `({ id }, scope)` 读库的 `read`。按当前范围核实 ID、创建人、更新人、创建和更新时间、软删状态、初始修订（如有）及实际提交字段。可用 `check(row, receipt)` 追加条件。非标准编辑、富文本、查重、审批及高风险操作继续走专用入口。不会派生写工具或外部 MCP。
+- 关联查询使用 [defineAiRelation](../../../apps/api/src/shared/ai-relation.ts)。`from` 与 `to` 各声明一端读权限，只实现允许的 `forward`、`reverse`。按两端安装情况装配，范围过滤和反向去重须在数据库分页计数前完成。单向查询参考[角色成员](../../../apps/api/src/features/roles/ai.ts)。安装部门模块后，可在 `apps/api/src/features/departments/ai.ts` 查看双向查询。
+- 管理台按 [CRUD 页面指南](../admin-crud-page/SKILL.md) 绑定列表和编辑框。运行 `pnpm run gen`、`pnpm run gen:check`、`pnpm test apps/api/src/features/ai/crud.test.ts`。生成阶段核对静态声明和已安装权限，装配时校验实际契约、方法、身份复验和字段。通用用例从已装配的声明和契约检查权限、参数、投影与表单。另验真实查询范围、人工保存、撤权、回执重放以及卸载 AI 后的人工路径。回调是否遵守范围和只读要求仍须审查。
+
 ## 一份只读声明接入两个入口
 
-已具备领域查询和读权限时，在切片新增一个 `agent.ts`，导出 `agentQuery = defineAgentQuery({...})`。示例见[字典可用性](../../../apps/api/src/features/dict-health/agent.ts)和[共享查询构造器](../../../apps/api/src/shared/agent-query.ts)。每个文件贡献一个固定权限查询。只填稳定工具名、用途、契约输入 `shape`、读权限 `required`、出站白名单 `output` 和 `execute`。返回值是成功证据，行范围、软删、启停与汇总口径由领域查询负责。无需新增页面、菜单、路由或表。
+已具备领域查询和读权限时，在切片新增一个 `agent.ts`，导出 `agentQuery = defineAgentQuery({...})`。示例见[字典可用性](../../../apps/api/src/features/dict-health/agent.ts)和[共享查询构造器](../../../apps/api/src/shared/agent-query.ts)。每个文件贡献一个固定权限的单对象查询。`output` 必须是非空对象字面量，按允许出站的字段逐项引用契约，如[公告状态](../../../apps/api/src/features/notices/agent.ts)。未命中返回 null 时声明 `nullable: true`，参考[字典精确查询](../../../apps/api/src/features/dicts/agent.ts)。不要声明 `items`、`stepUp` 或写权限。只填稳定工具名、用途、契约输入 `shape`、读权限 `required`、出站白名单 `output` 和 `execute`。返回值是成功证据，行范围、软删、启停与汇总口径由领域查询负责。无需新增页面、菜单、路由或表。
 
 - 默认只供 Embedded 使用，沿用模型字段脱敏、权限和历史投影。仅在已审查的外部范围内显式设置 `external: true`。当前试点只接受 `dict:read`，其他权限须先独立设计委托、出站及审计范围。不要借用字典权限代理其他领域。
 - 外部工具每次按委托和当前账号权限取交集，输入禁止未知字段，结果先按 `output` 投影。外部宿主可以看到该投影的所有字段，勿依赖模型脱敏保护外部数据。普通共享查询不得产生写入、返回原始记录、生成交接令牌或接收调用者提供的主体。
@@ -29,7 +37,7 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 ## 查询工具
 
 - 用 `defineReadTool` 声明 Zod 输入、业务读权限与工具执行，复用业务 Service 的权限和数据范围。输入选项对应不同权限时，参考现有工具同步裁剪模型可见选项并在执行时校验。
-- 模型所见字段用构造器的投影能力控制，卡片参数另按展示需要投影。查询按现有分页和筛选执行，只向模型提供完成任务所需的数据。可恢复的参数错误或歧义沿用已有结构化错误。疑似敏感字段按根 `AGENTS.md` 的人工闸门处理。
+- 模型所见字段用构造器的投影能力控制，卡片参数另按展示需要投影。偏移分页查询在 `ai.ts` 使用 `offsetFields` 指定逐行字段，卡片和模型共用基础白名单，额外只给卡片的既有字段用 `cardOnlyFields`。回放不得从卡片扩充模型历史。分页保留 page、pageSize、total、totalPages。游标和自定义聚合须显式适配。可恢复的参数错误或歧义沿用已有结构化错误。疑似敏感字段按根 `AGENTS.md` 的人工闸门处理。
 - 依赖其他成员当前授权的诊断可以声明 `currentTurnOnly: true`。参考[菜单权限核对](../../../apps/api/src/features/users/ai.service.ts)，先查目标可见性，再按目标的有效主体求值。该轮不留存诊断正文和回答，历史回放需要重新查询。
 
 ## 随领域提供业务技能
@@ -51,7 +59,9 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 - 列表页面在 `pages` 中用字面量声明路径、权限和允许导航设置的 `search` 字段，后者只支持 `keyword` 和 `status`。额外只读筛选项放入 `observedFilters`。在页面容器从 `@/config/ai.gen` 引入 `useAiListSearch`，传路径、应用筛选的回调、当前实际筛选。只传允许读取的字符串值或 `undefined`，不要传整个表单或地址栏。参考[角色页](../../../apps/admin/src/features/system/roles/index.tsx)。
 - 用发问时的请求分别验证筛选变化、切到别处再返回、关闭并重开同路径。旧请求均应读不到状态。再用新请求点名仍打开的标签，应能读取当前获准的字段。
 - 确有多选的页面声明 `selectionPermission`，按行限制访问的页面同时提供 `filterVisibleSelectionIds` 批量复核样本。参考[用户能力](../../../apps/api/src/features/users/ai.ts)和[用户页](../../../apps/admin/src/features/system/users/index.tsx)。将当前完整选择传给 `useAiPageSelection`，不要自行截断。总量来自浏览器，最多 20 个 ID 供当前轮观察，批量业务必须独立核定范围。未声明选择权限时不接受选中项。
-- 表单试点参考[字典页](../../../apps/admin/src/features/system/dicts/index.tsx)与[页面任务](../../../apps/admin/src/features/ai/use-dict-run.tsx)。页面只提供占用状态、打开详情和校验后预填的回调，用现有保存接口成功返回的 ID 报告结果。切页、关页、接管或撤权时撤销动作。服务端按编码和 ID 核实保存。当前任务只处理字典类型，其他表单需独立声明允许字段和结果核验逻辑。
+- 标准表单参考[公告声明](../../../apps/api/src/features/notices/ai.ts)、[参数声明](../../../apps/api/src/features/params/ai.ts)和[参数编辑](../../../apps/admin/src/features/system/params/index.tsx)。在 `pages` 的当前页声明 `form`（字面量或同文件常量）。填入同资源写权限 `permission`、用途 `description`、严格输入 `schema`、`prepare` 和 `verify`。前者在权限核验后返回最小字符串字段映射，后者按本次操作者与数据范围回读，检查业务 ID、时间、状态、修订和用户最终提交值。只读或范围外目标拒绝。不能将需身份复验的操作派生为写工具，保存继续走原手工接口。
+- 页面从 `@/config/ai.gen` 引用 `useAiFormRun(pathname, { required, blocked, getDraft, prepare })`。required 列出业务读写权限。表单占用、脏状态或保存中设置 blocked。能原地编辑时 getDraft 返回每次编辑后更新的不可变快照。异步 prepare(fields, signal) 只加载和校验，返回预填函数，真正修改表单只在该函数中执行并返回是否成功。保存成功先调用 `finish({ id, updatedAt, values })` 再关闭，取消调用 `finish()`。回执的 values 取用户提交时按契约规范化的字段，ID 和修订取保存响应，不可把响应值当作用户输入。TanStack Form 使用动态默认值时，预填可用 `form.reset(values, { keepDefaultValues: true })`，验证重新渲染后字段仍在。切换视图或晚到时拒绝重放，刷新只读回执。没有 AI 时保留同一人工保存入口。核对 [模块回退](../../../apps/admin/src/config/module-fallbacks.test.ts)和[浏览器交接](../../../apps/admin/e2e/ai-assistant.spec.ts)。
+- 专用查重流程参考[字典页](../../../apps/admin/src/features/system/dicts/index.tsx)与[页面任务](../../../apps/admin/src/features/ai/use-dict-run.tsx)。页面只提供占用状态、打开详情和校验后预填的回调，用现有保存接口成功返回的 ID 报告结果。切页、关页、接管或撤权时撤销动作。服务端按编码和 ID 核实保存。当前任务只处理字典类型，其他表单需独立声明允许字段和结果核验逻辑。
 
 ## 验收
 

@@ -4,7 +4,7 @@ import { Effect } from 'effect'
 import { DbService } from '#infra/db.layer'
 import type { ScopeStrategy } from '#shared/module-manifest'
 import { DATA_SCOPE_RANK } from '#shared/scope-plan'
-import { toScopeSql } from '#shared/scope-sql'
+import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { type DataScopeType } from '@verluma/contract/enums'
 import {
   departments,
@@ -14,6 +14,13 @@ import {
   userRoles,
   users,
 } from '@verluma/db/schema'
+
+export function visibleUsers(scope: DataScopePlan) {
+  return and(
+    isNull(users.deletedAt),
+    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartments.departmentId }),
+  )
+}
 
 function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeType {
   let highest: DataScopeType = 'SELF_ONLY'

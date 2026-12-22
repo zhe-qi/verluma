@@ -1,0 +1,69 @@
+diff --git a/apps/api/src/features/devices/repo.ts b/apps/api/src/features/devices/repo.ts
+--- a/apps/api/src/features/devices/repo.ts
++++ b/apps/api/src/features/devices/repo.ts
+@@ -42,7 +42,7 @@
+ })
+
+ export const findDeviceRepo = Effect.fnUntraced(function* (
+-  target: { id: string } | { code: string },
++  target: { code: string },
+   scope: DataScopePlan,
+ ) {
+   const db = yield* DbService
+@@ -50,12 +50,7 @@
+     d
+       .select()
+       .from(devices)
+-      .where(
+-        and(
+-          deviceScope(scope),
+-          'id' in target ? eq(devices.id, target.id) : eq(devices.code, target.code),
+-        ),
+-      ),
++      .where(and(deviceScope(scope), eq(devices.code, target.code))),
+   )
+   return row ?? null
+ })
+diff --git a/apps/admin/src/features/system/devices/index.tsx b/apps/admin/src/features/system/devices/index.tsx
+--- a/apps/admin/src/features/system/devices/index.tsx
++++ b/apps/admin/src/features/system/devices/index.tsx
+@@ -1,6 +1,6 @@
+ import { Can } from '@/components/can'
+ import { DataTable } from '@/components/data-table'
+-import { EditorDialog, useAiEditor } from '@/components/editor-dialog'
++import { EditorDialog } from '@/components/editor-dialog'
+ import { ListFilterSelect } from '@/components/list-filter-select'
+ import {
+   getListQueryState,
+@@ -38,14 +38,13 @@
+     placeholderData: keepPreviousData,
+   })
+   const [open, setOpen] = useState(false)
+-  const ai = useAiEditor('/system/devices', CreateDeviceInputSchema, setOpen)
+   const form = useForm({
+     defaultValues: { code: '', name: '' },
+     validationLogic: revalidateLogic(),
+     validators: { onDynamic: CreateDeviceInputSchema },
+     onSubmit: async ({ value }) => {
+       const values = CreateDeviceInputSchema.parse(value)
+-      ai.saved(values, await orpcClient.devices.create(values))
++      await orpcClient.devices.create(values)
+       toast.success(m.devices_created())
+       void client.invalidateQueries({ queryKey: orpc.devices.list.key() })
+     },
+@@ -70,7 +69,6 @@
+   return (
+     <>
+       <ListPageShell
+-        aiSearch={{ pathname: '/system/devices', filters, changeFilters }}
+         onClearSearch={
+           keyword || status
+             ? () => changeFilters({ keyword: undefined, status: undefined })
+@@ -121,7 +119,6 @@
+       </ListPageShell>
+       <Can permission="device:write">
+         <EditorDialog
+-          ai={ai}
+           open={open}
+           form={form}
+           title={m.devices_create()}

@@ -11,9 +11,10 @@ import { Cause, Context, Effect, Exit, Option } from 'effect'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 
+import { startDisableSelection } from '#features/ai-disable/service'
 import { startUserSelection } from '#features/ai-runs/ai.service'
-import { USER_SELECTION_TOOL, DICT_PAGE_TOOL } from '#features/ai-runs/logic'
-import { startChatRun } from '#features/ai-runs/service'
+import { FORM_TOOL, USER_SELECTION_TOOL, DICT_PAGE_TOOL } from '#features/ai-runs/logic'
+import { startFormRun, startChatRun } from '#features/ai-runs/service'
 import {
   AI_SNAPSHOT_PROJECTION_VERSION,
   classifyAiBoundaryError,
@@ -71,6 +72,8 @@ import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
 import { provideAiBrowserPage, readAiBrowserPage } from '../ai-page-read.ts'
 import {
+  DISABLE_SELECTION_TOOL,
+  disableSelectionGoal,
   buildAiTools,
   classifyAiToolError,
   failedToolPermission,
@@ -373,6 +376,13 @@ function streamTurn(
       }
     }
     const parts = new Map<string, { type: 'text' | 'reasoning'; text: string }>()
+    function handoff(text: string) {
+      const id = 'page-handoff'
+      parts.set(id, { type: 'text', text })
+      writer.write({ type: 'text-start', id })
+      writer.write({ type: 'text-delta', id, delta: text })
+      writer.write({ type: 'text-end', id })
+    }
     let finishReason: ReturnType<typeof storedFinishReason> | 'aborted' = 'error'
     let inputTokens = 0
     let outputTokens = 0
@@ -564,7 +574,9 @@ function streamTurn(
           guardStop = toolCalls.some(
             ({ toolName, toolCallId, invalid }) =>
               (!invalid &&
-                (toolName === 'proposeChange' ||
+                (toolName === FORM_TOOL ||
+                  toolName === DISABLE_SELECTION_TOOL ||
+                  toolName === 'proposeChange' ||
                   toolName === 'navigateToPage' ||
                   toolName === USER_SELECTION_TOOL ||
                   toolName === DICT_PAGE_TOOL)) ||
@@ -681,7 +693,11 @@ function streamTurn(
             return
           }
           const request = toolCalls.find(
-            ({ toolName }) => toolName === USER_SELECTION_TOOL || toolName === DICT_PAGE_TOOL,
+            ({ toolName }) =>
+              toolName === FORM_TOOL ||
+              toolName === DISABLE_SELECTION_TOOL ||
+              toolName === USER_SELECTION_TOOL ||
+              toolName === DICT_PAGE_TOOL,
           )
           if (request && !request.invalid) {
             // 同一轮不能同时移交多个页面动作，混合调用和非本页请求均不下发。
@@ -689,7 +705,7 @@ function streamTurn(
               request.providerExecuted ||
               toolCalls.length !== 1 ||
               reason !== 'tool-calls' ||
-              !(request.toolName === USER_SELECTION_TOOL ? turn.selectionTask : turn.dictTask) ||
+              !turn.definitions.some((def) => def.name === request.toolName) ||
               proposals.size ||
               signal.aborted ||
               Exit.isFailure(settledExit)
@@ -703,6 +719,31 @@ function streamTurn(
               tokens: inputTokens + outputTokens,
               estimated: usageEstimated,
             }
+            if (request.toolName === FORM_TOOL) {
+              if (!turn.formTask) {
+                reportGenerationFailure()
+                return
+              }
+              const page = await run(startFormRun(turn.formTask, request.input), { signal })
+              signal.throwIfAborted()
+              writer.write({ type: 'data-form-run', data: page, transient: true })
+              handoff('已请求原页面预填，尚未保存。请在表单核对后决定是否保存。')
+              return
+            }
+            if (request.toolName === DISABLE_SELECTION_TOOL) {
+              if (!turn.disableTask || !disableSelectionGoal.safeParse(request.input).success) {
+                reportGenerationFailure()
+                return
+              }
+              const page = await run(
+                withCurrentAiAuthority(startDisableSelection(turn.disableTask)),
+                { signal },
+              )
+              signal.throwIfAborted()
+              writer.write({ type: 'data-disable-selection', data: page, transient: true })
+              handoff('请回到原用户页核对完整名单并指定复核人。尚未提交或停用账号。')
+              return
+            }
             const page = selecting
               ? await run(startUserSelection(turn, request.input, usage), { signal })
               : await run(startChatRun(turn, request.input, usage), { signal })
@@ -712,14 +753,11 @@ function streamTurn(
               data: page,
               transient: true,
             })
-            const id = 'page-handoff'
-            const text = selecting
-              ? '已发送筛选条件，请在用户页查看选择核对结果。'
-              : '已将核对结果发往当前字典页，请在页面查看进度。'
-            parts.set(id, { type: 'text', text })
-            writer.write({ type: 'text-start', id })
-            writer.write({ type: 'text-delta', id, delta: text })
-            writer.write({ type: 'text-end', id })
+            handoff(
+              selecting
+                ? '已发送筛选条件，请在用户页查看选择核对结果。'
+                : '已将核对结果发往当前字典页，请在页面查看进度。',
+            )
           }
         },
       })
@@ -730,7 +768,19 @@ function streamTurn(
         sendReasoning: turn.model.supportsReasoning,
         sendFinish: false,
       })
+      const pageOnly = turn.definitions.some(
+        ({ name }) => name === FORM_TOOL || name === DISABLE_SELECTION_TOOL,
+      )
       for await (const chunk of chunks) {
+        // 交接动作不允许把未经页面核实的模型文案当作结果，亦不透传未授权的导航指令。
+        if (
+          pageOnly &&
+          (chunk.type.startsWith('text-') ||
+            chunk.type.startsWith('reasoning-') ||
+            chunk.type.startsWith('tool-'))
+        ) {
+          continue
+        }
         switch (chunk.type) {
           case 'text-delta':
           case 'reasoning-delta': {
@@ -810,6 +860,9 @@ function streamTurn(
           default:
             writer.write(chunk)
         }
+      }
+      if (pageOnly && !signal.aborted && !report.failed && !parts.has('page-handoff')) {
+        handoff('尚未交给页面处理，请明确需要预填的内容或要核对的选择。')
       }
       // 工具卡先到达，再发出经业务规则核定的结论。只在成功完成时发送，避免错误时续写。
       const answers = [...calls.values()].flatMap(({ finalAnswer }) =>

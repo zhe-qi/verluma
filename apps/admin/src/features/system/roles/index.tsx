@@ -28,7 +28,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiListSearch } from '@/config/ai.gen'
 import { approvalPermissionMessages } from '@/config/approvals.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
@@ -139,8 +138,8 @@ export function RolesPage() {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
-  const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  useAiListSearch('/system/roles', (keyword) => changeKeyword(keyword ?? ''), { keyword })
+  const { listPagination, keyword, changeKeyword, filters, changeFilters } =
+    useRouteKeywordPagination()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingRole, setEditingRole] = useState<Role | null>(null)
   const isEditingSystemRole = Boolean(editingRole?.isSystem)
@@ -403,6 +402,7 @@ export function RolesPage() {
   return (
     <>
       <ListPageShell
+        aiSearch={{ pathname: '/system/roles', filters, changeFilters }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         emptyTitle={m.roles_empty_heading()}
         emptyAction={

@@ -55,9 +55,11 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { authLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
 import {
+  AiFormRunSchema,
   AiRunSchema,
   isPermission,
   AiUserSelectionSchema,
+  DisableSelectionHandoffSchema,
   type AiRun,
   type ContinueAiRunInput,
   AiToolExecutionOutputSchema,
@@ -752,6 +754,93 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       await api.close()
     }
   })
+
+  it.skipIf(!moduleAvailable('approvals'))(
+    '页面名单只允许空参数交接，交接后停止生成，原文名单和页面选择不能混用',
+    async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope(
+        'ALL',
+        true,
+        true,
+        ['user:write', 'ai:mutate', 'approval:read', 'approval:start'].filter(isPermission),
+      )
+      const name = 'previewSelectedUsersForDisable'
+      let args: object = {}
+      const api = await build({}, { doStream: async () => toolStep(randomUUID(), name, args) })
+      const disableView = { ...view(), selectionVersion: 3 }
+      const ask = (text = '把跨页勾选的账号交给另一人复核，批准后停用') =>
+        api.chat({
+          ...aiRequest(text),
+          routeContext: { pathname: '/system/users' },
+          disableView,
+          browserPageRead: true,
+        })
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const ids = Array.from({ length: 77 }, () => randomUUID())
+      try {
+        await insertTestUsersAsync(
+          db,
+          ids.map((id) => ({ id, username: 'pilot-' + id, name: '测试账号' })),
+        )
+        const response = await ask()
+        const event = frames(response.body).find((f) => f.type === 'data-disable-selection')
+        expect(event).toMatchObject({ transient: true, data: disableView })
+        const ref = DisableSelectionHandoffSchema.parse(event?.data)
+        expect(api.visits).toHaveLength(1)
+        expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual([name])
+        expect(JSON.stringify(api.visits)).not.toContain(ref.runId)
+        expect((await api.rpc('syncDisableSelection', { ...disableView, ids })).statusCode).toBe(
+          200,
+        )
+        const preview = await api.rpc('previewDisableSelection', { ...ref, ids })
+        expect(preview.json().json?.targets).toHaveLength(77)
+        expect(
+          (await api.rpc('previewDisableSelection', { ...ref, ids: ids.slice(0, 20) })).statusCode,
+        ).toBe(409)
+        expect(
+          (
+            await api.rpc('previewDisableSelection', {
+              ...ref,
+              ids: Array.from({ length: 101 }, () => randomUUID()),
+            })
+          ).statusCode,
+        ).toBe(400)
+        expect(JSON.stringify(api.visits)).not.toContain(ids[0])
+        for (const source of [
+          '所选',
+          '页面全选的',
+          '打勾的',
+          '勾上的',
+          '勾了的',
+          '勾的',
+          '所勾',
+          '已选的',
+        ]) {
+          expect(
+            (await ask('停用' + source + '账号，另加 ' + ids.slice(0, 2).join('、'))).statusCode,
+          ).toBe(400)
+        }
+        expect(
+          (await ask('全选页面上的用户，再加 ' + ids.slice(0, 2).join('、') + '，停用账号'))
+            .statusCode,
+        ).toBe(400)
+        expect(api.visits).toHaveLength(1)
+        args = { ids }
+        expect((await ask()).body).not.toContain('data-disable-selection')
+        for (const mode of ['drain', 'off']) {
+          vi.stubEnv('AGENT_WRITES', mode)
+          args = {}
+          expect((await ask()).body).not.toContain('data-disable-selection')
+          expect(api.visits.at(-1)?.payload.tools ?? []).toHaveLength(0)
+        }
+      } finally {
+        await db.delete(users).where(inArray(users.id, ids))
+        await api.close()
+        vi.unstubAllEnvs()
+      }
+    },
+  )
 
   it.skipIf(!moduleAvailable('approvals'))(
     'P4 聊天只接受明确的完整名单，指定的另一账号登录后才能批准',
@@ -2349,10 +2438,31 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it('真实客户端取消后落库 aborted，同时限制两个活跃连接', async () => {
     await setScope('ALL')
-    const api = await build()
+    const controllers = [new AbortController(), new AbortController()]
+    const signals: AbortSignal[] = []
+    const api = await build(
+      {},
+      {
+        // 两条流保持打开，避免慢机器上模拟模型先于客户端取消而自然结束。
+        doStream: (_id, call) => {
+          if (signals.length === controllers.length) {
+            return textStep('继续', stepUsage(10, 2))
+          }
+          signals.push(call.abortSignal!)
+          return Promise.resolve({
+            stream: new ReadableStream<ProviderChunk>({
+              start(controller) {
+                controller.enqueue({ type: 'stream-start', warnings: [] })
+                controller.enqueue({ type: 'text-start', id: 'answer' })
+                controller.enqueue({ type: 'text-delta', id: 'answer', delta: '等待取消' })
+              },
+            }),
+          })
+        },
+      },
+    )
     try {
       const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
-      const controllers = [new AbortController(), new AbortController()]
       const responses = await Promise.all(
         controllers.map((controller) =>
           fetch(address + '/api/ai/chat', {
@@ -2364,6 +2474,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         ),
       )
       expect(responses.map((response) => response.status)).toEqual([200, 200])
+      await vi.waitFor(() => expect(signals).toHaveLength(controllers.length))
       const ids = responses.map((response) => response.headers.get('X-Ai-Conversation-Id')!)
       const excess = await api.chat(aiRequest('第三条流'))
       expect(excess.statusCode).toBe(429)
@@ -2371,6 +2482,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       for (const controller of controllers) {
         controller.abort()
       }
+      await vi.waitFor(() => expect(signals.every((signal) => signal.aborted)).toBe(true))
       const db = await dbRuntime.runPromise(DbService)
       await vi.waitFor(async () => {
         const rows = await db.adapterDb
@@ -2394,6 +2506,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       }
       expect((await api.chat(aiRequest('释放连接后继续'))).statusCode).toBe(200)
     } finally {
+      for (const controller of controllers) {
+        controller.abort()
+      }
       await api.close()
     }
   })
@@ -2885,6 +3000,112 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     'export:create',
   ]
 
+  it('填表后由本人保存的指令只能交给页面，不能列出聊天写工具', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const api = await build(
+      {},
+      {
+        doStream: async () =>
+          toolStep(randomUUID(), 'prefillPageForm', { title: '例会', content: '周一' }),
+      },
+    )
+    try {
+      const response = await api.chat({
+        ...aiRequest('填 例会公告，内容是周一，我保存后请核对'),
+        routeContext: { pathname: '/system/notices' },
+        formView: { ...view(), draftRevision: 1 },
+      })
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual(['prefillPageForm'])
+      expect(response.body).toContain('data-form-run')
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('公告预填只交接原视图，修改后人工保存一次，刷新查回执且撤权禁止重放', async () => {
+    await setScope('ALL', true, true, ['notice:read', 'notice:write'])
+    const fields = { title: '测试公告' + randomUUID(), content: '本周例会' }
+    const api = await build(
+      {},
+      { doStream: async () => toolStep(randomUUID(), 'prefillPageForm', fields) },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    try {
+      const formView = { ...view(), draftRevision: 1 }
+      const response = await api.chat({
+        ...aiRequest('把公告先填好给我看'),
+        routeContext: { pathname: '/system/notices' },
+        formView,
+      })
+      const event = frames(response.body).find((f) => f.type === 'data-form-run')
+      expect(event).toMatchObject({ transient: true, data: { ...formView, fields } })
+      expect(api.visits).toHaveLength(1)
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual(['prefillPageForm'])
+      expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
+      const { fields: _, expiresAt: __, ...pointer } = AiFormRunSchema.parse(event?.data)
+      const resume = { ...pointer, receipt: { type: 'resume' } }
+      const finish = (data: unknown) => api.rpc('finishFormRun', data)
+      expect((await finish(resume)).json().json).toEqual({ result: 'waiting' })
+      expect((await finish({ ...resume, draftRevision: 2 })).statusCode).toBe(409)
+      expect(
+        (
+          await api.rpc('finishFormRun', resume, {
+            ...api.headers,
+            cookie: 'better-auth.session_token=ai-second-session',
+          })
+        ).statusCode,
+      ).toBe(409)
+      const values = { ...fields, content: '改为下周例会' }
+      const saved = await api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/notices/create',
+        headers: api.headers,
+        payload: { json: { ...values, publishNow: false } },
+      })
+      expect(saved.json().json).toMatchObject({ ...values, status: 'draft' })
+      const { id, updatedAt } = saved.json().json
+      const receipt = { ...pointer, receipt: { type: 'saved', id, updatedAt, values } }
+      for (const data of [receipt, receipt, resume]) {
+        expect((await finish(data)).json().json).toEqual({ result: 'verified' })
+      }
+      expect((await finish({ ...pointer, receipt: { type: 'cancelled' } })).statusCode).toBe(409)
+      expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(1)
+      await setScope('ALL', true, true, ['notice:read'])
+      expect((await finish(resume)).statusCode).toBe(403)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('仅拟公告、否定或预填时模型强发创建请求也不能生成写卡', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const api = await build(
+      {},
+      {
+        doStream: async () =>
+          toolStep(randomUUID(), 'createNoticeDraft', { title: '不得创建', content: '检查' }),
+      },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const before = await db.$count(aiToolExecutions, eq(aiToolExecutions.approvalStatus, 'pending'))
+    try {
+      for (const text of ['请拟一条系统公告', '请不要创建公告草稿', '请创建公告草稿，先填给我看']) {
+        await api.chat({
+          ...aiRequest(text),
+          routeContext: { pathname: '/system/notices' },
+          formView: { ...view(), draftRevision: 0 },
+        })
+        expect(api.visits.at(-1)?.payload.tools?.map((t) => t.name) ?? []).not.toContain(
+          'createNoticeDraft',
+        )
+      }
+      expect(
+        await db.$count(aiToolExecutions, eq(aiToolExecutions.approvalStatus, 'pending')),
+      ).toBe(before)
+    } finally {
+      await api.close()
+    }
+  })
   const toolMessage = (name: string, args: Record<string, unknown>) =>
     aiRequest(`/tool ${name} ${JSON.stringify(args)}`)
   const noticeProposal = (title: string) =>
@@ -3035,6 +3256,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         .update(departments)
         .set({ name: '同名部门' })
         .where(inArray(departments.id, ids))
+      expect(await result({ departmentName: '同名部门' })).toMatchObject({
+        pagination: { total: 1 },
+      })
+      const single = api.visits[0]?.payload.tools?.find((t) => t.name === 'queryUsers')
+      expect(JSON.stringify(single)).not.toMatch(/roleName|roleCode/)
+      await setScope('DEPT_ONLY', true, true, ['role:read'])
       expect(await result({ departmentName: '同名部门', roleCode: 'member' })).toMatchObject({
         items: [{ id: userMember }],
         pagination: { total: 1 },
