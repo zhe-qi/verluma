@@ -1,12 +1,94 @@
 # Verluma
 
-[English](./README.en.md) · [官方文档](https://zheqi.mom) · [在线演示](https://demo.zheqi.mom)
+[架构设计](https://zheqi.mom/docs/architecture) · [AI 开发指南](docs/ai-workflow.md) · [在线演示](https://demo.zheqi.mom) · [快速开始](#快速开始) · [English](./README.en.md)
 
-Verluma 是一套 TypeScript 全栈模板，包含 React 管理台和 Fastify 后端。它自带用户、角色、会话、字典、公告和审计功能。要扩展现有功能，你和开发助手都可以用 `pnpm context` 查找对应的页面、接口和测试。
+Verluma 是以 **AI Harness** 为原生基座的企业级 TypeScript 全栈模板。它为 AI 辅助开发提供源码上下文、架构约束和跨模块回归验证，降低代码腐化风险。
+
+<!-- module:ai -->
+
+业务应用可将现有功能接入 AI 助手，复用身份认证、数据权限和审计机制，支持自然语言查询与经用户确认的业务操作。
+
+<!-- endmodule -->
+
+## 应用架构
+
+Verluma 提供 React 管理台和 Fastify 后端，可用于企业业务系统、C 端应用后端和开放 API。
+
+React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar · Hatchet
 
 <p align="center">
   <img src="./docs/assets/verluma-banner.jpg" alt="Verluma 项目横幅" />
 </p>
+
+| 契约 | 接入方式 |
+| --- | --- |
+| `admin` 管理端 | 自带 React 管理台，通过 oRPC 调用管理接口。 |
+| `client` 用户端 | 自有网站或移动 App 可接入 oRPC 或使用 Bearer 认证的 REST API。 |
+| `public` 公开接口 | 通过 oRPC 和 REST 提供公开数据，只读 GET 接口还可注册为 MCP 工具。 |
+
+### 管理台与可选模块
+
+| 场景 | 内置能力 |
+| --- | --- |
+| 账号与授权 | Better Auth 管理登录、会话和通行密钥，用户与角色关联授权。Cedar 判断能执行哪些操作，数据范围限制能查看和修改哪些记录。 |
+| 日常运营 | 概览看板、系统参数、数据字典、公告、个人收件箱和审计日志。 |
+| 文件与通知 | 浏览器直传私有 S3，短期签名下载，SSE 推送通知。 |
+
+<!-- template:start -->
+
+可选模块包括部门管理、审批、导入导出、Typst PDF 打印、运维、AI 助手和外部助手接入。默认单租户，需要租户隔离时请先阅读[多租户指南](https://zheqi.mom/docs/multi-tenant)。
+
+<!-- template:end -->
+
+<!-- module:ai -->
+
+## 业务应用中的 AI 助手
+
+业务模块通过工具和业务 Skills 向助手开放能力。Skill 描述业务处理步骤，服务端根据当前用户的权限和数据范围决定哪些工具可用、哪些记录可见。
+
+以用户管理为例，助手可以按需读取页面筛选条件和选中项。使用普通写工具停用账号时，[用户模块](apps/api/src/features/users/ai.ts)先生成变更预览。用户确认后，服务端复核权限和账号状态，按执行 ID 幂等写入，并关联业务审计记录。
+
+[业务 Skills、工具注册与审计说明](https://zheqi.mom/docs/ai-assistant)
+
+<!-- endmodule -->
+
+## AI 辅助开发与变更验证
+
+给用户列表增加“双因素认证是否启用”筛选时，最容易漏掉的是分页总数。如果列表限定在当前部门，总数却统计了所有部门，用户即使看不到其他部门的记录，也能推断出范围之外的账号数量。
+
+在现有[用户查询实现](apps/api/src/features/users/repo.ts)中，`usersListWhere(input, scope)` 将筛选条件与数据范围合并。列表查询和单独执行的计数查询复用同一个 `whereClause`。这个设计让两条查询路径遵守同一条业务规则。
+
+安装依赖后，可以用以下命令检查编码助手拿到的上下文，以及仓库为这次变更安排的验证范围。
+
+```bash
+pnpm context users --json
+pnpm verify apps/api/src/features/users/repo.ts --explain --json
+```
+
+| 开发环节 | 仓库提供的工程支持 |
+| --- | --- |
+| 定位实现 | [context](scripts/dev/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
+| 约束依赖 | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。 |
+| 确定回归范围 | [verify](scripts/dev/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。 |
+| 验收行为 | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。 |
+
+`--explain` 只生成计划。实际修改后，运行 `pnpm verify --changed --json` 查看执行结果、失败步骤、跳过项和复跑命令。新增的业务条件仍需相应的测试断言。
+
+## 防止代码腐化的工程约束
+
+Verluma 按业务领域组织代码，在领域内部区分纯业务逻辑、服务编排与数据访问。不同类型的约束由不同工具检查。
+
+- **依赖方向**　除服务层的 SQL 限制外，`no-io-in-logic` 限制纯逻辑层引入 Effect、数据库 Schema 和 Node 内置模块。管理台的[导入规则](.oxlintrc.json)限制前端直接依赖后端运行时与数据库包。
+- **契约一致性**　Zod 定义接口输入与输出，oRPC 调用类型和 OpenAPI 文档共用这份定义。接口变更后，TypeScript 编译器可定位类型不兼容的调用方。
+- **模块装配**　核心通过生成的注册表接入可选模块。`pnpm gen:check` 检查注册表是否同步，模板测试生成临时工程，覆盖模块裁剪后的组合。
+
+<!-- template:start -->
+
+[编码助手评测工具](scripts/dev/agent-eval.ts)还支持比较模型或 Skills 变更前后的首次无干预通过率、尝试次数和遗漏项。评测基于提交的执行记录，工具本身不调用模型。
+
+派生项目通过 `verluma.lock` 记录模板基线和模块选择。业务代码独立演进后，仍可[逐项比较和采纳上游修复](#选择性采纳上游修复)。
+
+<!-- template:end -->
 
 ## 快速开始
 
@@ -48,11 +130,16 @@ pnpm dev:all
 
 `setup` 会在缺少 `.env` 时创建它，启动 PostgreSQL 18、Valkey、VersityGW 和 Hatchet Lite，执行迁移并写入演示数据。默认配置下，API 进程也会启动 Worker。打开[管理台](http://localhost:5173)登录，接口文档的实际地址见启动日志中的「API 文档」。
 
+<details>
+<summary>启动排障、数据库体检与存储配置</summary>
+
 启动失败时先运行 `pnpm run doctor`，查看哪项配置或连接有问题。需要检查数据库时，再运行 `pnpm run doctor --db --json`。它使用 `DATABASE_URL` 的应用账号，在只读事务中运行 9 条 [Splinter](docs/third-party-notices.md#supabase-splinter) 规则，检查主键、索引、行级安全策略、函数搜索路径、升级兼容性和自动清理。
 
 日志写入标准错误，标准输出为 JSON。`ok` 表示体检是否成功，即使为 `true` 也要看 `findings` 中的建议。`findings: null` 表示诊断未完成。查询出错或超时（10 秒）时，命令会以非零状态退出。
 
 省略 `--workflows` 时开发入口使用 Embedded。使用新开发库并设置 `STATE_PROVIDER=postgres` 后，setup 跳过 Valkey。原有本地 Silo 配置仍然连接旧卷。不要把历史卷挂给 VersityGW。旧 Silo 占用 9000 时，为新网关设置 `VGW_DEV_PORT=19000` 和 `S3_ENDPOINT=http://localhost:19000`。
+
+</details>
 
 ### 生产与内网部署
 
@@ -65,6 +152,9 @@ pnpm deployment plan ../erp-config
 
 `--state redis|postgres` 和 `--storage external|versitygw` 可独立选择。加 `--split` 分开运行 API 和 Worker，`--cluster` 连接已有 Hatchet。内网交付用 `pack`、`load` 和 `init --offline`。按[部署手册](scripts/deploy/README.md)填写域名、证书、密钥与模型配置，准备镜像和快照后再执行安装。存量部署请先在副本演练，切换状态后端需重新登录并对账额度和限流窗口。
 
+<details>
+<summary>开发终端快捷键、后台会话与请求追踪</summary>
+
 ### 开发终端
 
 日常开发用 `pnpm dev`。在交互终端中，它并行启动 API 和工作区 `apps/*` 下带 `dev` 脚本的客户端。管理台代理等待本次启动的 API 就绪后再转发请求。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
@@ -75,6 +165,8 @@ pnpm deployment plan ../erp-config
 - `d` 转入后台，`pnpm dev attach` 重新连接。也可用 `pnpm dev up` 或 `pnpm dev up lite` 直接启动后台会话。每个工作区一个会话，`q`、Ctrl+C 或 `pnpm dev down` 关闭整个会话，包括其他已连接终端。
 - 用 `pnpm dev status --json` 查看服务，`pnpm dev restart admin` 单独重启管理台。`pnpm dev inspect <requestId>` 和 `pnpm dev trace <traceId>` 查询会话内允许展示的详情。正文只留在内存，最多保留 10 分钟，缓存满时提前淘汰。终端列表显示最近 500 条，历史摘要可用 `pnpm logs --trace <业务或 OTel ID>` 查询。
 - 单独启动某个应用用 `pnpm dev:api`、`pnpm dev:admin` 或 `pnpm dev <应用目录名>`。设置 `VERLUMA_DEV_PLAIN=1` 可切换为普通文本输出。
+
+</details>
 
 <!-- template:start -->
 
@@ -96,25 +188,6 @@ pnpm context
 
 <!-- template:end -->
 
-## 核心能力
-
-- **前后端契约**由 Zod 定义。oRPC 调用类型和 OpenAPI 文档共用这份定义，公开的只读接口还可以作为 MCP 工具。
-- **权限**分两步检查。Cedar 判断用户能否执行某项操作，数据范围再决定列表里有哪些记录、单条记录能否读写。
-- **AI 助手**按需读取当前页面的筛选条件和选中项，只查询用户有权查看的数据。用户确认[写操作提案](https://zheqi.mom/docs/ai-assistant)后，服务端会在执行前重新检查权限和目标状态，并记录操作以供审计。
-- **后端**用 Effect v4 编排业务流程，按功能组织代码。Hatchet 执行异步任务，浏览器通过预签名链接直传 S3，SSE 推送通知。数据库迁移和日常读写使用不同账号。
-
-## AI 辅助开发
-
-比如要给用户列表加一个筛选条件，可以先找到页面、接口、权限和已有测试。改完后预览要跑的检查，确认范围再执行。
-
-```bash
-pnpm context users --json
-pnpm verify --changed --plan
-pnpm verify --changed
-```
-
-还没初始化 Git 的新工程可以直接传入文件路径。如何读验证报告、查漏选用例或评估开发助手，见[开发流程](docs/ai-workflow.md)。
-
 ## 维护派生工程
 
 把生成的 `verluma.lock` 和源码一起提交。以后可以按需采纳某一项上游修复，也可以先只看一个文件改了什么。
@@ -132,6 +205,9 @@ pnpm verluma patch rename-upstream-links --json
 2. 遇到冲突时，对照基线、本地和上游三份内容，保留本地业务改动。完成输出列出的重建或增量步骤。中断后可在同一工作树重跑 `patch`。
 3. 运行 `pnpm verluma patch <修复 ID> --verify`。检查通过后，再用 `pnpm verluma patch <修复 ID> --accept` 复验并写入 `verluma.lock`。重跑 `updates` 查看剩余修复。
 
+<details>
+<summary>旧工程接入与脚本退出码</summary>
+
 旧工程如果没有这些子命令，可在工程根目录用 [v0.1.0 发布版](https://github.com/zhe-qi/verluma/releases/tag/v0.1.0)的工具。以下命令把上游克隆到临时目录，依赖仍装在你的项目里，供后续验证使用。
 
 ```bash
@@ -142,6 +218,8 @@ node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```
 
 脚本接入时读取 JSON 的 `protocolVersion`、`status`、`reason` 以及适用时的 `id` 和 `next`。退出码 `0` 表示命令完成，`2` 表示有冲突或前置条件未满足，`1` 表示命令或发布清单出错。
+
+</details>
 
 ### 比对单个文件的上游修复
 
@@ -166,11 +244,6 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 - [生产部署](https://zheqi.mom/docs/deployment) · [数据库与迁移](https://zheqi.mom/docs/database) · [文件、异步任务与通知](https://zheqi.mom/docs/files-and-async)
 - 提交 PR 前运行 `pnpm check:ci`。
 
-<!-- module:approvals -->
-
-[接入业务审批](apps/api/src/features/approvals/README.md)时，先启动真实 Hatchet Worker。进入「审批管理 → 流程定义」，打开要使用的流程，先点「发布草稿」，再点「启用流程」。
-
-<!-- endmodule -->
 <!-- module:external -->
 
 [外部助手](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp)默认关闭。启用前需配置 Keycloak 委托和本地业务权限。
