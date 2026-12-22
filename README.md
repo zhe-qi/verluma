@@ -20,19 +20,19 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
   <img src="./docs/assets/verluma-banner.jpg" alt="Verluma 项目横幅" />
 </p>
 
-| 契约 | 接入方式 |
-| --- | --- |
-| `admin` 管理端 | 自带 React 管理台，通过 oRPC 调用管理接口。 |
-| `client` 用户端 | 自有网站或移动 App 可接入 oRPC 或使用 Bearer 认证的 REST API。 |
+| 契约              | 接入方式                                                           |
+| ----------------- | ------------------------------------------------------------------ |
+| `admin` 管理端    | 自带 React 管理台，通过 oRPC 调用管理接口。                        |
+| `client` 用户端   | 自有网站或移动 App 可接入 oRPC 或使用 Bearer 认证的 REST API。     |
 | `public` 公开接口 | 通过 oRPC 和 REST 提供公开数据，只读 GET 接口还可注册为 MCP 工具。 |
 
 ### 管理台与可选模块
 
-| 场景 | 内置能力 |
-| --- | --- |
+| 场景       | 内置能力                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- |
 | 账号与授权 | Better Auth 管理登录、会话和通行密钥，用户与角色关联授权。Cedar 判断能执行哪些操作，数据范围限制能查看和修改哪些记录。 |
-| 日常运营 | 概览看板、系统参数、数据字典、公告、个人收件箱和审计日志。 |
-| 文件与通知 | 浏览器直传私有 S3，短期签名下载，SSE 推送通知。 |
+| 日常运营   | 概览看板、系统参数、数据字典、公告、个人收件箱和审计日志。                                                             |
+| 文件与通知 | 浏览器直传私有 S3，短期签名下载，SSE 推送通知。                                                                        |
 
 <!-- template:start -->
 
@@ -65,12 +65,12 @@ pnpm context users --json
 pnpm verify apps/api/src/features/users/repo.ts --explain --json
 ```
 
-| 开发环节 | 仓库提供的工程支持 |
-| --- | --- |
-| 定位实现 | [context](scripts/dev/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
-| 约束依赖 | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。 |
-| 确定回归范围 | [verify](scripts/dev/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。 |
-| 验收行为 | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。 |
+| 开发环节     | 仓库提供的工程支持                                                                                                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 定位实现     | [context](scripts/dev/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
+| 约束依赖     | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。                                                                                |
+| 确定回归范围 | [verify](scripts/dev/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                           |
+| 验收行为     | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。                                                                                                    |
 
 `--explain` 只生成计划。实际修改后，运行 `pnpm verify --changed --json` 查看执行结果、失败步骤、跳过项和复跑命令。新增的业务条件仍需相应的测试断言。
 

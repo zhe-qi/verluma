@@ -20,19 +20,19 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
   <img src="./docs/assets/verluma-banner.jpg" alt="Verluma project banner" />
 </p>
 
-| Contract | Access |
-| --- | --- |
-| `admin` | The included React console calls authenticated oRPC procedures. |
-| `client` | Connect a customer-facing web or mobile app via oRPC or Bearer-authenticated REST. |
+| Contract | Access                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| `admin`  | The included React console calls authenticated oRPC procedures.                                    |
+| `client` | Connect a customer-facing web or mobile app via oRPC or Bearer-authenticated REST.                 |
 | `public` | Expose public data via oRPC and REST. Read-only public GET procedures can also serve as MCP tools. |
 
 ### Admin console and optional modules
 
-| Area | Built-in features |
-| --- | --- |
-| Identity and access | Better Auth handles sign-in, sessions and passkeys. Assign roles to users. Cedar authorizes actions. Data scopes limit which records you can read or change. |
-| Administration | Dashboard, system settings, data dictionaries, announcements, a personal inbox and audit logs. |
-| Files and notifications | Direct browser uploads to private S3 storage, short-lived download links and server-sent events. |
+| Area                    | Built-in features                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Identity and access     | Better Auth handles sign-in, sessions and passkeys. Assign roles to users. Cedar authorizes actions. Data scopes limit which records you can read or change. |
+| Administration          | Dashboard, system settings, data dictionaries, announcements, a personal inbox and audit logs.                                                               |
+| Files and notifications | Direct browser uploads to private S3 storage, short-lived download links and server-sent events.                                                             |
 
 <!-- template:start -->
 
@@ -65,12 +65,12 @@ pnpm context users --json
 pnpm verify apps/api/src/features/users/repo.ts --explain --json
 ```
 
-| Stage | Repository support |
-| --- | --- |
+| Stage                     | Repository support                                                                                                                                                                                                                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Locate the implementation | [context](scripts/dev/context.ts) links the [page](apps/admin/src/features/system/users), [contract](libs/contract/src/domains/users), permissions, tests and [agent skills](.agents/skills). The local TypeScript MCP server supports reference searches and rename previews. |
-| Enforce dependencies | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`. |
-| Select regression tests | [verify](scripts/dev/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs. |
-| Evaluate behavior | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts. |
+| Enforce dependencies      | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`.                                                                                                          |
+| Select regression tests   | [verify](scripts/dev/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                                 |
+| Evaluate behavior         | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts.                                                                                                                               |
 
 `--explain` only plans checks. After editing, run `pnpm verify --changed --json` to inspect results, failures, skipped tests and rerun commands. New behavior still needs explicit assertions.
 
