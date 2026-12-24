@@ -61,6 +61,10 @@ export function createAiChatTransport(onSessionHeader: (id: string) => void) {
           formView: body?.formView,
           dictView: body?.dictView,
           browserPageRead: body?.browserPageRead,
+          pageProtocol: body?.pageProtocol,
+          pageView: body?.pageView,
+          clarification: body?.clarification,
+          answerOnly: body?.answerOnly,
           message:
             latest?.role === 'user'
               ? {

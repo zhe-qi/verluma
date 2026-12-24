@@ -103,6 +103,8 @@ async function mount(approval = false) {
   let stream: ReadableStreamDefaultController<string>
   let signal: AbortSignal | null | undefined
   let hold: Promise<Response> | null = null
+  let historyHold: Promise<void> | undefined
+  let historyReads = 0
   let history: unknown[] = []
   const frame = (data: unknown) => stream.enqueue('data: ' + JSON.stringify(data) + '\n\n')
   const pending = {
@@ -155,6 +157,8 @@ async function mount(approval = false) {
       )
     }
     if (url.endsWith('/ai/listMessages')) {
+      historyReads += 1
+      await historyHold
       return ok({ items: history, nextCursor: null, hasMore: false })
     }
     if (url.endsWith('/ai/listModels')) {
@@ -204,6 +208,10 @@ async function mount(approval = false) {
     restoreCalls,
     saveCalls,
     lookups,
+    historyReads: () => historyReads,
+    holdHistory: (value: Promise<void>) => {
+      historyHold = value
+    },
     aborted: () => signal?.aborted,
     router,
     goToDashboard: async () => {
@@ -215,13 +223,14 @@ async function mount(approval = false) {
       hold = value
     },
     event: (name: string, data: unknown) => frame({ type: 'data-' + name, transient: true, data }),
-    finish: (cards: unknown[] = []) => {
+    finish: (cards: unknown[] = [], text = '处理完成', preview = false) => {
       history = [
         {
           id: requestId,
+          ...(preview && { cachePreview: true }),
           role: 'assistant',
           sequence: 1,
-          content: { visibility: 'visible', parts: [{ type: 'text', text: '处理完成' }] },
+          content: { visibility: 'visible', parts: [{ type: 'text', text }] },
           toolCards: cards,
         },
       ]
@@ -275,6 +284,90 @@ test('对话页组合输入不发送，快捷入口聚焦，Activity 交接只�
   await expect.element(page.getByText('处理完成')).toBeVisible()
   expect(app.chatCalls).toHaveLength(1)
   expect(useAiAssistantStore.getState().activeConversationId).toBe(conversationId)
+})
+
+test('切回对话页并行核验详情和消息，详情返回前隐藏未标记的聊天', async () => {
+  const app = await mount()
+  await prompt().fill('测试切换')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.finish()
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  app.move(false)
+  const reads = app.historyReads()
+  const gate = Promise.withResolvers<Response>()
+  app.holdDetail(gate.promise)
+  app.move(true)
+  await expect.poll(app.historyReads).toBeGreaterThan(reads)
+  await expect.poll(() => app.client.isFetching({ queryKey: orpc.ai.listMessages.key() })).toBe(0)
+  expect(app.host.textContent).not.toContain('处理完成')
+  gate.resolve(
+    ok({
+      title: '会话',
+      modelId: 'stub',
+      status: 'active',
+      pendingApprovals: [],
+      approvalOutcomes: [],
+    }),
+  )
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  expect(app.historyReads()).toBe(reads + 1)
+})
+
+test('切回时立即展示普通聊天，复核前禁止发送，详情拒绝后清除预览', async () => {
+  const app = await mount()
+  await prompt().fill('普通对话')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.finish([], '普通回复', true)
+  await expect.element(page.getByText('普通回复')).toBeVisible()
+  app.move(false)
+  const detail = Promise.withResolvers<Response>()
+  const history = Promise.withResolvers<void>()
+  app.holdDetail(detail.promise)
+  app.holdHistory(history.promise)
+  app.move(true)
+  expect(app.host.textContent).toContain('普通回复')
+  expect(app.host.textContent).not.toContain(m.common_loading())
+  await expect.element(prompt()).toBeDisabled()
+  detail.resolve(
+    Response.json(
+      { json: { code: 'NOT_FOUND', status: 404, message: '会话不存在' } },
+      { status: 404 },
+    ),
+  )
+  await expect.element(button(m.ai_load_failed())).toBeVisible()
+  expect(app.host.textContent).not.toContain('普通回复')
+  history.resolve()
+})
+
+test('切回长对话后恢复阅读位置', async () => {
+  const app = await mount()
+  // 测试直接挂载页面，补上路由容器提供的高度约束。
+  const style = document.createElement('style')
+  style.textContent =
+    '[data-ai-mode="home"] [data-slot="ai-conversation-scroll"] { max-height: 320px }'
+  app.host.append(style)
+  await prompt().fill('长回复')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.finish([], '长回复内容。'.repeat(500), true)
+  const viewport = () =>
+    app.host.querySelector<HTMLElement>(
+      '[data-ai-mode="home"] [data-slot="ai-conversation-scroll"]',
+    )!
+  await expect.poll(() => viewport().scrollHeight - viewport().clientHeight).toBeGreaterThan(500)
+  viewport().dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+  viewport().scrollTop = 320
+  await new Promise(requestAnimationFrame)
+  expect(viewport().scrollTop).toBe(320)
+  app.move(false)
+  app.move(true)
+  await expect.element(prompt()).toBeEnabled()
+  await expect.poll(() => viewport().scrollTop).toBeCloseTo(320, 0)
+  await new Promise(requestAnimationFrame)
+  await new Promise(requestAnimationFrame)
+  expect(viewport().scrollTop).toBeCloseTo(320, 0)
 })
 
 test('生成中收起再展开先核权，详情拒绝时不可闪回旧内容', async () => {

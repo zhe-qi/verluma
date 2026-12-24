@@ -1,7 +1,7 @@
 import { canUseOptionalAction } from '@/components/can'
 import { resolveTabMeta } from '@/lib/route-tabs'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { useAuthStore } from '@/stores/auth-store'
+import { authAccessKey, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import type { z } from 'zod'
 
@@ -14,7 +14,40 @@ import { AI_PAGE_SELECTION_PERMISSIONS } from './navigation.gen'
 let activation = Symbol()
 
 export function captureAiPageContext(pathname: string) {
-  return { pathname, activation, pageSnapshots: useAiAssistantStore.getState().pageSnapshots }
+  return {
+    pathname,
+    activation,
+    threadKey: useAiAssistantStore.getState().threadKey,
+    access: authAccessKey(useAuthStore.getState().auth.user),
+    tabs: useTabsStore.getState().tabs,
+    pageSnapshots: useAiAssistantStore.getState().pageSnapshots,
+  }
+}
+
+type PageContext = ReturnType<typeof captureAiPageContext>
+
+// 自动操作还要保护页码、排序、抽屉、待提交的搜索输入，以及关闭后重开的同路径标签。
+export function isAiPageCurrent(source: PageContext, destination = source.pathname) {
+  const { tabs, activeKey } = useTabsStore.getState()
+  const { pageSnapshots, threadKey } = useAiAssistantStore.getState()
+  return (
+    activeKey === source.pathname &&
+    source.threadKey === threadKey &&
+    source.activation === activation &&
+    source.access === authAccessKey(useAuthStore.getState().auth.user) &&
+    !document.hidden &&
+    [source.pathname, destination].every((path) => {
+      const before = source.pageSnapshots[path]
+      const now = pageSnapshots[path]
+      return (
+        source.tabs.find((tab) => tab.key === path) === tabs.find((tab) => tab.key === path) &&
+        !before?.blocked &&
+        !now?.blocked &&
+        before?.activeFilters === now?.activeFilters &&
+        before?.selectedIds === now?.selectedIds
+      )
+    })
+  )
 }
 
 export function observeAiPageTabs() {
@@ -38,10 +71,28 @@ export function observeAiPageTabs() {
       useAiAssistantStore.getState().forgetPageSnapshots(discarded)
     }
   })
+  const stopForm = useAiAssistantStore.subscribe((current, previous) => {
+    const { activeKey } = useTabsStore.getState()
+    if (current.pageSnapshots[activeKey]?.blocked && !previous.pageSnapshots[activeKey]?.blocked) {
+      revoke()
+    }
+  })
   const pageDocument = typeof document === 'undefined' ? undefined : document
+  const onEdit = (event: Event) => {
+    // 防抖与输入法合成期间 URL 还没变化，不能让旧指令在这段时间覆盖输入。
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-active-route] [data-slot="table-search"]')
+    ) {
+      revoke()
+    }
+  }
+  pageDocument?.addEventListener('input', onEdit, true)
   pageDocument?.addEventListener('visibilitychange', revoke)
   return () => {
     unsubscribe()
+    stopForm()
+    pageDocument?.removeEventListener('input', onEdit, true)
     pageDocument?.removeEventListener('visibilitychange', revoke)
     revoke()
   }
@@ -63,6 +114,7 @@ export function readAiPageContext(
     !tab ||
     tab.pendingActivation ||
     !page ||
+    source.access !== authAccessKey(user) ||
     user?.mustChangePassword ||
     activeKey !== source.pathname ||
     source.activation !== activation ||

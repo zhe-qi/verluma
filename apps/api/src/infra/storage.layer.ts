@@ -20,7 +20,14 @@ import { type ResourceDownloadDisposition } from '@verluma/contract/enums'
 
 import { assertOutsideTransaction } from './db.layer.ts'
 import { type AppEnv } from './env.ts'
+import {
+  assertSafeObjectKey,
+  normalizeObjectEtag,
+  objectVersionConflict,
+} from './storage-object.ts'
 import { storageStreams, type StorageStreams } from './storage-stream.ts'
+
+export { assertSafeObjectKey, normalizeObjectEtag, objectVersionConflict }
 
 type StorageKeyPrefix =
   | 'uploads'
@@ -126,9 +133,6 @@ export const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
 const MIN_PRESIGN_TTL_SECONDS = 1
 const MAX_PRESIGN_TTL_SECONDS = 3_600
 export const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-// 仅归档键允许扩展名，每个分隔符两侧都必须有合法字符。
-const SAFE_OBJECT_KEY_PATTERN =
-  /^(?:(?:uploads|avatars|exports|imports|objects)\/[\w-]+(?:\/[\w-]+)*|archives\/[\w-]+(?:[/.][\w-]+)*)$/
 
 export function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = 'uploads'): string {
   const datePart = Temporal.Instant.fromEpochMilliseconds(nowMs)
@@ -142,13 +146,6 @@ export function buildRandomObjectKey(nowMs: number, prefix: StorageKeyPrefix = '
 export const createStorageObjectKey = Effect.fnUntraced(function* (prefix: StorageKeyPrefix) {
   return buildRandomObjectKey(yield* Clock.currentTimeMillis, prefix)
 })
-
-export function assertSafeObjectKey(objectKey: string): Effect.Effect<void, AppError> {
-  if (!SAFE_OBJECT_KEY_PATTERN.test(objectKey)) {
-    return appError('UNPROCESSABLE_ENTITY', { reason: '非法的对象存储键路径' })
-  }
-  return Effect.void
-}
 
 export function resolveValidatedTtl(
   requested: number | undefined,
@@ -175,10 +172,6 @@ function buildContentDisposition(
     return disposition
   }
   return createContentDisposition(filename, { type: disposition })
-}
-
-export function normalizeObjectEtag(etag: string): string {
-  return etag.replace(/^"|"$/g, '')
 }
 
 export function encodeChecksumSha256(checksumSha256: string | undefined) {
@@ -209,14 +202,6 @@ function isS3NotFoundError(cause: unknown): boolean {
     err?.name === 'NoSuchVersion' ||
     err?.$metadata?.httpStatusCode === 404
   )
-}
-
-export function objectVersionConflict() {
-  return appError('STATE_TRANSITION_CONFLICT', {
-    resource: '存储对象',
-    from: '已变更',
-    to: '预期版本',
-  })
 }
 
 function normalizeVersionId(versionId: string | undefined): string | null {

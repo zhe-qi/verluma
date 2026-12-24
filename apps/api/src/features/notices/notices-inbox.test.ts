@@ -223,11 +223,26 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               assert.isNull(draft.publishedAt)
               assert.strictEqual(draft.readCount, 0)
 
+              const opened = yield* getNoticeById(draft.id)
               const edited = yield* updateNotice({
                 id: draft.id,
+                expectedVersion: opened.version,
                 title: '系统升级维护通知（已修订）',
               })
               assert.strictEqual(edited.title, '系统升级维护通知（已修订）')
+
+              const stale = yield* Effect.exit(
+                updateNotice({
+                  id: draft.id,
+                  expectedVersion: opened.version,
+                  title: draft.title,
+                  isPinned: false,
+                }),
+              )
+              expectAppErrorCode(stale, 'OPTIMISTIC_LOCK_CONFLICT')
+              const persisted = yield* getNoticeById(draft.id)
+              assert.strictEqual(persisted.title, edited.title)
+              assert.isTrue(persisted.isPinned)
 
               // 草稿不可直接撤回 -> 409
               const revokeDraftExit = yield* Effect.exit(revokeNotice(draft.id))

@@ -17,7 +17,11 @@ import { appError, isAppErrorLike, type AppError } from '#shared/errors'
 import { storageMultipartUploads } from '@verluma/db/schema'
 
 import { DbService, assertOutsideTransaction } from './db.layer.ts'
-import { assertSafeObjectKey, normalizeObjectEtag, objectVersionConflict } from './storage.layer.ts'
+import {
+  assertSafeObjectKey,
+  normalizeObjectEtag,
+  objectVersionConflict,
+} from './storage-object.ts'
 
 type Sink = (chunk: Uint8Array, signal: AbortSignal) => Promise<void>
 interface ObjectIdentity {

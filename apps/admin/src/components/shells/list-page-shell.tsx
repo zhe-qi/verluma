@@ -110,12 +110,15 @@ export function TableLoadingIndicator() {
 
 /** 后台刷新时继续展示已有行，空态由页面实际显示的行数决定。 */
 export function getListQueryState(
-  query: Pick<UseQueryResult, 'isLoading' | 'isFetching' | 'isError' | 'refetch'>,
+  query: Pick<
+    UseQueryResult,
+    'isLoading' | 'isFetching' | 'isPlaceholderData' | 'isError' | 'refetch'
+  >,
   itemCount: number,
 ) {
   return {
     isLoading: query.isLoading,
-    isRefreshing: query.isFetching && !query.isLoading,
+    isRefreshing: (query.isFetching || query.isPlaceholderData) && !query.isLoading,
     isError: query.isError,
     onRetry: () => void query.refetch(),
     isEmpty: !query.isLoading && itemCount === 0,
@@ -382,6 +385,18 @@ export function ListPageShell({
   const { tableScrollMode, pinTableActions, showTableAi } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
   const listRows = useListScroll(isCardScroll, pagination?.page, pagination?.pageSize)
+  // 只用已完成的当前查询纠正空页，避免翻页占位数据或刷新失败把用户带回旧页。
+  const lastPage =
+    pagination?.total === undefined
+      ? undefined
+      : Math.max(1, Math.ceil(pagination.total / pagination.pageSize))
+  const outOfRange = pagination && lastPage !== undefined && pagination.page > lastPage
+  useEffect(() => {
+    if (outOfRange && isEmpty && !isLoading && !isRefreshing && !isError) {
+      pagination.onPageChange(lastPage)
+    }
+  }, [outOfRange, isEmpty, isLoading, isRefreshing, isError, pagination, lastPage])
+
   const [filterPanelOpen, setFilterPanelOpen] = useState(false)
   const user = useAuthStore((state) => state.auth.user)
   const tableAssistantId = useId()
@@ -467,7 +482,12 @@ export function ListPageShell({
   const showSelectionActions = Boolean(selectionActions) && !isLoading && !isEmpty && !isError
   const showLoadingFooter = Boolean(isLoading && isCardScroll && pagination)
   const showFooter = Boolean(
-    pagination && pagination.total !== undefined && pagination.total > 0 && !isLoading && !isError,
+    pagination &&
+    pagination.total !== undefined &&
+    pagination.total > 0 &&
+    !outOfRange &&
+    !isLoading &&
+    !isError,
   )
   const hasChips = Boolean(filterChips && filterChips.length > 0)
   const hasContextFooter = hasChips || showSelectionActions

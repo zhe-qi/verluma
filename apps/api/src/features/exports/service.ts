@@ -55,6 +55,7 @@ import {
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
+  exportAttemptLimit,
   parseExportFilters,
   readUsersListExport,
   recordUsersListExport,
@@ -753,7 +754,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     })
   if (
     hasRetryRemaining &&
-    claimed.attempts < 6 &&
+    claimed.attempts < exportAttemptLimit(claimed) &&
     claimed.deadlineAt &&
     claimed.deadlineAt.epochMilliseconds > (yield* Clock.currentTimeMillis) &&
     isAppErrorLike(failure) &&
@@ -862,10 +863,11 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
         ) {
           return
         }
+        const exhausted = job.attempts >= exportAttemptLimit(job)
         if (
           !job.deadlineAt ||
           Temporal.Instant.compare(now, job.deadlineAt) >= 0 ||
-          job.attempts >= 6 ||
+          exhausted ||
           (yield* Effect.result(verifyTransferPolicy(job.jobType, job.policy)))._tag === 'Failure'
         ) {
           yield* stopExportRepo(
@@ -873,7 +875,7 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
             '执行已超时或需要重新验证',
             !job.deadlineAt || Temporal.Instant.compare(now, job.deadlineAt) >= 0
               ? 'DEADLINE_EXCEEDED'
-              : job.attempts >= 6
+              : exhausted
                 ? 'ATTEMPTS_EXHAUSTED'
                 : 'POLICY_CHANGED',
           )

@@ -7,6 +7,7 @@ import type { WorkbenchProjection } from '@verluma/contract'
 interface PageSnapshot {
   readonly activeFilters?: Readonly<Record<string, string>>
   readonly activationId?: string
+  readonly blocked?: boolean
   readonly listState?: 'loading' | 'ready' | 'error'
   readonly selectedIds?: string[]
   readonly selectedCount?: number

@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => ({
     exclude: [...configDefaults.exclude, 'apps/admin/src/**/*.browser.test.{ts,tsx}'],
     include: [
       'scripts/ai-eval.test.mjs',
+      'scripts/ai-eval-dialogues.test.mjs',
       'scripts/oxlint-verluma-plugin.test.mjs',
       'libs/*/src/**/*.test.ts',
       'apps/api/dev/**/*.test.ts',

@@ -44,10 +44,13 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { moduleManifest } from './module.ts'
 import {
+  approveExportRepo,
+  bindFullUserExportRepo,
   claimExportJobAtomicRepo,
   completeExportJobWithResourceRepo,
   finishFailedExportAttemptRepo,
   recoveryCandidatesRepo,
+  saveSnapshotRepo,
 } from './repo.ts'
 import {
   createExportJob,
@@ -186,6 +189,97 @@ describe('exports 服务失败路径回归', () => {
       assert.deepEqual(yield* jobs, before)
       assert.isEmpty(yield* db.use((d) => d.select({ id: outboxEvents.id }).from(outboxEvents)))
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('结束尝试写入失败时回滚任务状态，同一 Worker 可再次回写', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const id = randomUUID()
+      const deadlineAt = (yield* currentInstant).add({ minutes: 1 })
+      yield* Effect.acquireUseRelease(
+        db.use((d) => d.insert(exportJobs).values({ ...moduleJobInput, id, deadlineAt })),
+        () =>
+          Effect.gen(function* () {
+            const claimed = yield* claimExportJobAtomicRepo(id, randomUUID())
+            assert.isNotNull(claimed)
+            const finish = finishFailedExportAttemptRepo(id, claimed!.attemptId, {
+              status: 'failed',
+              errorMessage: '模拟导出失败',
+            })
+            const error = yield* Effect.acquireUseRelease(
+              Effect.promise(() =>
+                harness.pg.exec(
+                  'ALTER TABLE export_attempts ADD CONSTRAINT fail_attempt_end CHECK (ended_at IS NULL) NOT VALID',
+                ),
+              ),
+              () => Effect.flip(finish),
+              () =>
+                Effect.promise(() =>
+                  harness.pg.exec('ALTER TABLE export_attempts DROP CONSTRAINT fail_attempt_end'),
+                ),
+            )
+            assert.strictEqual(error.code, 'INTERNAL_SERVER_ERROR')
+            const [job] = yield* db.use((d) =>
+              d.select().from(exportJobs).where(eq(exportJobs.id, id)),
+            )
+            assert.strictEqual(job!.status, 'running')
+            assert.isTrue(yield* finish)
+          }),
+        () => db.use((d) => d.delete(exportJobs).where(eq(exportJobs.id, id))).pipe(Effect.orDie),
+      )
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  effectIt.effect('第六次领取才生成快照，审批通过后仍可领取一次发布任务', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = randomUUID()
+          const instanceId = randomUUID()
+          const deadlineAt = (yield* currentInstant).add({ minutes: 1 })
+          yield* db.use((d) =>
+            d.insert(exportJobs).values({
+              ...moduleJobInput,
+              jobType: 'users',
+              id,
+              attempts: 5,
+              deadlineAt,
+            }),
+          )
+          const claimed = yield* claimExportJobAtomicRepo(id, randomUUID())
+          assert.strictEqual(claimed?.attempts, 6)
+          const snapshotDigest = 'a'.repeat(64)
+          yield* saveSnapshotRepo(
+            claimed!,
+            claimed!.attemptId,
+            {
+              snapshotDigest,
+              headers: [],
+              filters: {},
+              rowCount: 0,
+              snapshotExpiresAt: deadlineAt,
+            },
+            true,
+          )
+          yield* bindFullUserExportRepo({
+            businessId: id,
+            instanceId,
+            applicantId: adminActor.id,
+            businessVersion: snapshotDigest,
+            resubmissionOf: null,
+          })
+          yield* approveExportRepo(id, instanceId, deadlineAt)
+          const publish = yield* claimExportJobAtomicRepo(id, randomUUID())
+          assert.strictEqual(publish?.stage, 'publish')
+          assert.strictEqual(publish?.attempts, 7)
+          assert.isTrue(
+            yield* finishFailedExportAttemptRepo(id, publish!.attemptId, { status: 'pending' }),
+          )
+          assert.isNull(yield* claimExportJobAtomicRepo(id, randomUUID()))
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
   )
 
   effectIt.effect('A2A 列表及详情以来源列为准', () =>

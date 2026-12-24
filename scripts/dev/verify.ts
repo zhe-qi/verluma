@@ -64,6 +64,49 @@ function testInputs(changes: Change[]) {
     : changes
 }
 
+function supplementalUiTests(has: (pattern: RegExp) => boolean) {
+  // 这些页面和交互跨越业务切片。浏览器用例单独补选，不参与根单测范围判定。
+  const uiChecks = [
+    [
+      /^apps\/admin\/src\/features\/system\/users\/assign-roles-dialog\.tsx$/,
+      'e2e/table-actions.spec.ts',
+    ],
+    [/^apps\/admin\/src\/features\/_example\/watermark\.tsx$/, 'e2e/watermark.spec.ts'],
+    [
+      /^apps\/admin\/src\/components\/layout\/mobile-header-actions\.tsx$/,
+      'e2e/mobile-header.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/features\/settings\//,
+      'src/features/settings/settings-modal.browser.test.tsx',
+      'e2e/settings.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:lib\/step-up\.ts|features\/auth\/step-up-dialog\.tsx|features\/settings\/two-factor-dialogs\.tsx|stores\/auth-store\.ts)$/,
+      'src/features/auth/step-up-dialog.browser.test.tsx',
+    ],
+    [
+      /^apps\/admin\/src\/features\/auth\/(?:sign-in\/|auth-layout\.)/,
+      'e2e/sign-in-motion.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:components\/editor-dialog|features\/system\/(?:users|departments)\/index)\.tsx$/,
+      'e2e/editor-dialog.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:components\/shells\/detail-navigation\.tsx|hooks\/use-linked-detail-drawer\.ts|features\/system\/(?:audit-logs|notices|webhooks)\/index\.tsx)$/,
+      'e2e/detail-navigation.spec.ts',
+    ],
+    [
+      /^apps\/admin\/src\/(?:hooks\/use-(?:list-scroll|row-highlight)\.ts|features\/system\/(?:audit-logs|params|users)\/index\.tsx)$/,
+      'e2e/list-navigation.spec.ts',
+    ],
+  ] as const
+  return uiChecks.flatMap(([pattern, ...files]) =>
+    has(pattern) ? files.map((file) => 'apps/admin/' + file) : [],
+  )
+}
+
 export function plan(changes: Change[], index: DomainIndex, { local = true, quick = false } = {}) {
   const inputs = local ? testInputs(changes) : changes
   const paths = inputs.map((c) => c.path)
@@ -186,44 +229,11 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
       }
     }
   }
-  // 这些页面和交互跨越业务切片。浏览器用例单独补选，不参与根单测范围判定。
-  const uiChecks = [
-    [
-      /^apps\/admin\/src\/features\/settings\//,
-      'src/features/settings/settings-modal.browser.test.tsx',
-      'e2e/settings.spec.ts',
-    ],
-    [
-      /^apps\/admin\/src\/(?:lib\/step-up\.ts|features\/auth\/step-up-dialog\.tsx|features\/settings\/two-factor-dialogs\.tsx|stores\/auth-store\.ts)$/,
-      'src/features/auth/step-up-dialog.browser.test.tsx',
-    ],
-    [
-      /^apps\/admin\/src\/features\/auth\/(?:sign-in\/|auth-layout\.)/,
-      'e2e/sign-in-motion.spec.ts',
-    ],
-    [
-      /^apps\/admin\/src\/(?:components\/editor-dialog|features\/system\/(?:users|departments)\/index)\.tsx$/,
-      'e2e/editor-dialog.spec.ts',
-    ],
-    [
-      /^apps\/admin\/src\/(?:components\/shells\/detail-navigation\.tsx|hooks\/use-linked-detail-drawer\.ts|features\/system\/(?:audit-logs|notices|webhooks)\/index\.tsx)$/,
-      'e2e/detail-navigation.spec.ts',
-    ],
-    [
-      /^apps\/admin\/src\/(?:hooks\/use-(?:list-scroll|row-highlight)\.ts|features\/system\/(?:audit-logs|params|users)\/index\.tsx)$/,
-      'e2e/list-navigation.spec.ts',
-    ],
-  ] as const
-  for (const [pattern, ...files] of uiChecks) {
-    if (has(pattern)) {
-      for (const file of files) {
-        const test = 'apps/admin/' + file
-        if (existsSync(test)) {
-          addTest(test)
-        } else {
-          unavailableTests.push(test)
-        }
-      }
+  for (const test of supplementalUiTests(has)) {
+    if (existsSync(test)) {
+      addTest(test)
+    } else {
+      unavailableTests.push(test)
     }
   }
   const aiContribution = /^apps\/api\/src\/features\/.+\/ai(?:\.(?:repo|service|logic))?\.ts$/
@@ -402,7 +412,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     if (has(/^scripts\/(?:codegen\/rename|dev\/verluma)\.ts$/)) {
       tests.push('scripts/template/verluma.test.mjs')
     }
-    if (has(/^scripts\/dev\/test-impact\.ts$/)) {
+    if (has(/^scripts\/dev\/(?:(?:test-impact|verify)\.ts|ci\.mjs)$/)) {
       tests.push('scripts/template/test-scopes.test.mjs')
     }
     if (has(/^scripts\/dev\/effect-diagnostics[^/]*\.ts$/)) {

@@ -1,7 +1,11 @@
 import '@/styles/index.css'
 
 import { DataTable } from '@/components/data-table'
-import { ListPageShell, toPaginationState } from '@/components/shells/list-page-shell'
+import {
+  getListQueryState,
+  ListPageShell,
+  toPaginationState,
+} from '@/components/shells/list-page-shell'
 import { RouteFallback } from '@/components/shells/route-fallback'
 import { LayoutProvider } from '@/context/layout-provider'
 import { getRouteProgressPending } from '@/lib/route-progress'
@@ -89,4 +93,55 @@ test('ListPageShell 首屏加载保留真实表头与微光条、展示底部分
   expect(container.querySelector('.table-loading-shimmer')).toBeNull()
   expect(container.textContent).toContain(m.list_pagination_total({ total: 1 }))
   await expect.poll(() => getRouteProgressPending()).toBe(false)
+})
+
+function LastPageHarness({ total }: { total: number }) {
+  const [current, setCurrent] = useState(2)
+  const [phase, setPhase] = useState('删除前')
+  const count = phase === '删除前' ? 21 : total
+  const rows = Math.max(0, count - (current - 1) * 20)
+  return (
+    <>
+      <output>
+        {phase} 第{current}页
+      </output>
+      {['刷新', '占位', '失败', '完成'].map((label) => (
+        <button key={label} type="button" onClick={() => setPhase(label)}>
+          {label}
+        </button>
+      ))}
+      <ListPageShell
+        {...getListQueryState(
+          {
+            isLoading: false,
+            isFetching: phase === '刷新',
+            isPlaceholderData: phase === '占位',
+            isError: phase === '失败',
+            refetch: async () => {
+              throw new Error('不应重试')
+            },
+          },
+          rows,
+        )}
+        pagination={toPaginationState({ pageSize: 20, total: count }, current, setCurrent)}
+      >
+        当前记录 {rows}
+      </ListPageShell>
+    </>
+  )
+}
+
+test.each([360, 1024])('宽度 %i 删除末页记录仅在真实结果返回后纠正页码', async (width) => {
+  await page.viewport(width, 720)
+  onTestFinished(() => page.viewport(1024, 720))
+  render(<LastPageHarness total={20} />)
+  async function checkPhase(phase: string, expectedPage: number) {
+    await page.getByRole('button', { name: phase, exact: true }).click()
+    await expect.element(page.getByText(phase + ' 第' + expectedPage + '页')).toBeVisible()
+  }
+  await checkPhase('刷新', 2)
+  await checkPhase('占位', 2)
+  await checkPhase('失败', 2)
+  await checkPhase('完成', 1)
+  await expect.element(page.getByText('当前记录 20')).toBeVisible()
 })

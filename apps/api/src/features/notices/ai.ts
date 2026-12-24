@@ -73,13 +73,22 @@ function acceptDraftIntent(text: string) {
     return true
   }
   const request = intent
+    .replaceAll(/[\r\n]+/g, '，')
     .replaceAll(/\s/g, '')
     .replaceAll(/(?:不要|不用|不必|无需|不|别|勿)(?:立即|直接|现在)?发布/g, '')
+  // 字段后仍可能有改口。先排除明确限制，再隔离标题、正文中的状态描述。
   if (
-    /[?？吗么不别勿]|无需|无须|取消|禁止|暂缓|暂时|预览|先看|给我看|预填|只填|先填|仅填|演示|示例|模拟/.test(
+    /[?？吗么别勿]|不要|不用|不必|不能|不许|不需要|先不|不(?:创建|保存|提交|新建|落库)|无需|无须|取消|禁止|暂缓|预览|先看|给我看|预填|只填|先填|仅填|演示|示例|举例|模拟|聊天|对话里|只回答/.test(
       request,
     )
   ) {
+    return false
+  }
+  const instruction = request.replaceAll(
+    /(?:标题|正文|内容)(?:是|为|[：:])[^，,。；;！!]*|《[^》]*》|“[^”]*”|「[^」]*」/g,
+    '',
+  )
+  if (/不|暂时/.test(instruction)) {
     return false
   }
   const command = request.replace(

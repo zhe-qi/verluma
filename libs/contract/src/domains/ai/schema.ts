@@ -170,6 +170,11 @@ export const PredictAiMessageInputSchema = z.strictObject({
 })
 export type PredictAiMessageInput = z.infer<typeof PredictAiMessageInputSchema>
 
+export const AiClarificationPointerSchema = z.strictObject({
+  runId: UuidSchema,
+  version: z.int().positive(),
+})
+
 export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
   z.object({
     trigger: z.literal('submit-message'),
@@ -185,6 +190,10 @@ export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
     selectionView: AiRunViewSchema.optional(),
     dictView: AiRunViewSchema.optional(),
     browserPageRead: z.literal(true).optional(),
+    pageProtocol: z.literal(2).optional(),
+    answerOnly: z.literal(true).optional(),
+    pageView: AiRunViewSchema.optional(),
+    clarification: AiClarificationPointerSchema.optional(),
   }),
   z.object({
     trigger: z.literal('approve-tool'),
@@ -450,6 +459,8 @@ const AiMessageMetadataSchema = AiMessagePositionSchema.extend({
   createdAt: IsoDateTimeSchema,
 })
 export const AiMessageSchema = AiMessageMetadataSchema.extend({
+  // 仅允许同一身份在后台复核期间预览正文，缺省时必须等复核完成。
+  cachePreview: z.literal(true).optional(),
   content: z.discriminatedUnion('visibility', [
     AiHiddenHistorySchema,
     z.object({
@@ -553,7 +564,12 @@ export const AiPageReadRequestSchema = AiPageReadTargetSchema.extend({
     .extend({
       search: AiNavigationSchema.shape.search,
       inherit: z.boolean(),
-      waitFor: z.enum(['filters', 'list']),
+      confirmScope: z.literal(true).optional(),
+      clear: z
+        .array(z.enum(['keyword', 'status']))
+        .max(2)
+        .optional(),
+      waitFor: z.enum(['activated', 'filters', 'list']),
     })
     .optional(),
 })
@@ -585,7 +601,7 @@ export const AiPageReadResponseSchema = z.strictObject({
   requestId: UuidSchema,
   navigation: navigationIdentity
     .extend({
-      ready: z.enum(['filters', 'list', 'unavailable']),
+      ready: z.enum(['activated', 'filters', 'list', 'unavailable']),
     })
     .optional(),
   result: AiPageReadResultSchema,

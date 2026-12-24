@@ -32,6 +32,7 @@ export function useAiListSearch(
   _apply: (keyword: string | undefined, status: 'active' | 'disabled' | undefined) => void,
   _filters: Readonly<Record<string, string | undefined>>,
   _query?: AiListSearchProps['query'],
+  _blocked?: boolean,
 ) {}
 export function useAiPageSelection(_path: string, _ids: readonly string[], _page?: SelectionPage) {
   return false

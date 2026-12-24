@@ -9,6 +9,7 @@ import {
   authorizeAiPageRead,
   type AiPageCapability,
 } from '#shared/ai-capabilities'
+import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
@@ -16,7 +17,9 @@ import { tupleKey } from '#shared/tuple-key'
 import {
   AI_NAVIGATION_TIMEOUT_MS,
   AI_PAGE_SELECTION_LIMIT,
-  AiNavigationSchema,
+  OffsetPaginationMetaSchema,
+  RecordStatusSchema,
+  UuidSchema,
   AiPageReadResponseSchema,
   type AiPageReadRequestSchema,
   type AiPageReadTargetSchema,
@@ -57,73 +60,9 @@ function parsePageResponse(raw: string) {
 
 type Navigation = NonNullable<z.output<typeof AiPageReadRequestSchema>['navigation']>
 
-export function planPageNavigation(
-  input: unknown,
-  turn: { intent: string; navigationTaskId?: string; conversation: { id: string } },
-  callId: string,
-) {
-  const target = AiNavigationSchema.safeParse(input).data
-  if (!target || !turn.navigationTaskId || !callId || callId.length > 256) {
-    return undefined
-  }
-  const users = target.pathname === '/system/users'
-  const all =
-    users && /所有可见|全部可见|所有用户|全部用户|全范围|all (?:visible )?users/i.test(turn.intent)
-  const inherit =
-    users && /(?:当前|这个|原有|现有)(?:的)?(?:列表|视图)|current (?:list|view)/i.test(turn.intent)
-  if (inherit && (all || target.search?.view)) {
-    return undefined
-  }
-  const navigation: Navigation = {
-    conversationId: turn.conversation.id,
-    taskId: turn.navigationTaskId,
-    callId,
-    activationId: crypto.randomUUID(),
-    search: all ? { ...target.search, view: 'all' } : target.search,
-    inherit,
-    waitFor:
-      /多少|几[条个人]|总数|数量|名单|列出|列表内容|第一[行条个]|加载|how many|count|rows/i.test(
-        turn.intent,
-      )
-        ? 'list'
-        : 'filters',
-  }
-  return { pathname: target.pathname, navigation }
-}
-
-// 简单筛选复述以已核实的控件为准，避免模型重放导航。部门标识和搜索原文不写入消息。
-export function verifiedUserFilters(intent: string, result: AiPageReadResult) {
-  if (
-    result.status !== 'available' ||
-    result.pathname !== '/system/users' ||
-    !result.activeFilters ||
-    !/(?:哪些|什么|当前|实际|生效|有哪些).{0,10}(?:筛选|过滤)(?:条件|项)?[呢吗？?。!！\s]*$/u.test(
-      intent,
-    )
-  ) {
-    return undefined
-  }
-  const { status, keyword, departmentId } = result.activeFilters
-  if (status && status !== 'disabled' && status !== 'active') {
-    return undefined
-  }
-  if (!keyword && !departmentId && status) {
-    return status === 'disabled'
-      ? '用户管理已按状态筛选，仅显示停用用户。'
-      : '用户管理已按状态筛选，仅显示启用用户。'
-  }
-  const conditions = [
-    status && (status === 'disabled' ? '状态为停用' : '状态为启用'),
-    departmentId && '已限定部门',
-    keyword && '已应用搜索关键词',
-  ].filter(Boolean)
-  return conditions.length
-    ? '用户管理已应用以下筛选，' + conditions.join('、') + '。'
-    : '用户管理当前没有生效的筛选条件。'
-}
-
 function matchesNavigation(
   expected: Navigation,
+  page: AiPageCapability,
   { navigation, result }: z.output<typeof AiPageReadResponseSchema>,
 ) {
   if (
@@ -137,11 +76,24 @@ function matchesNavigation(
   if (result.status === 'unavailable') {
     return navigation.ready === 'unavailable'
   }
+  if (expected.confirmScope) {
+    return false
+  }
+  if (expected.waitFor === 'activated') {
+    return navigation.ready === 'activated' && !result.activeFilters && !result.selectedIds
+  }
   const { activeFilters } = result
   const { keyword, status, view } = expected.search ?? {}
   return Boolean(
-    navigation.ready === expected.waitFor &&
+    (navigation.ready === expected.waitFor ||
+      (expected.waitFor === 'list' && navigation.ready === 'filters')) &&
     activeFilters &&
+    !expected.clear?.some((key) => activeFilters[key] !== undefined) &&
+    (!page.search?.includes('status') ||
+      activeFilters.status === undefined ||
+      RecordStatusSchema.safeParse(activeFilters.status).success) &&
+    (activeFilters.departmentId === undefined ||
+      UuidSchema.safeParse(activeFilters.departmentId).success) &&
     (keyword === undefined || activeFilters.keyword === keyword) &&
     (status === undefined || activeFilters.status === status) &&
     (view !== 'all' ||
@@ -167,7 +119,9 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
       !request.user ||
       !page ||
       (navigation &&
+        navigation.waitFor !== 'activated' &&
         (!page.search?.length ||
+          navigation.clear?.some((key) => !page.search?.includes(key)) ||
           (navigation.search?.status !== undefined && !page.search.includes('status')) ||
           (navigation.search?.keyword !== undefined && !page.search.includes('keyword')))) ||
       (target.field === 'selection' && !page.selectionPermission)
@@ -177,7 +131,7 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
     yield* authorizeAiPageRead(page, target.field)
     const redis = yield* RedisService
     const requestId = crypto.randomUUID()
-    const response = Promise.withResolvers<AiPageReadResult>()
+    const response = Promise.withResolvers<z.output<typeof AiPageReadResponseSchema>>()
     let notified = false
     yield* redis.subscribeScoped(
       responseChannel(request.user.id, request.sessionId, requestId),
@@ -188,11 +142,11 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
           !input ||
           input.requestId !== requestId ||
           (input.result.status === 'available' && input.result.pathname !== page.pathname) ||
-          (navigation ? !matchesNavigation(navigation, input) : input.navigation)
+          (navigation ? !matchesNavigation(navigation, page, input) : input.navigation)
         ) {
           return
         }
-        response.resolve(input.result)
+        response.resolve(input)
       },
       () => {
         if (!notified) {
@@ -201,13 +155,21 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
         }
       },
     )
-    const result = yield* Effect.promise(() => response.promise)
+    const { result, navigation: receipt } = yield* Effect.promise(() => response.promise)
     if (result.status === 'unavailable') {
       return navigation && result.reason ? result : unavailable
     }
+    if (navigation?.waitFor === 'activated') {
+      return { status: 'available' as const, pathname: page.pathname, title: page.title }
+    }
     const { activeFilters, selectedIds } = result
     if (target.field === 'filters' && activeFilters !== undefined) {
-      return projectFilters(page, activeFilters)
+      const projected = projectFilters(page, activeFilters)
+      return navigation?.waitFor === 'list' &&
+        receipt?.ready === 'filters' &&
+        projected.status === 'available'
+        ? { ...projected, listFailed: true as const }
+        : projected
     }
     if (target.field === 'selection' && selectedIds !== undefined) {
       const returnedCount = selectedIds.length
@@ -253,11 +215,14 @@ export const provideAiBrowserPage = Effect.fn('ai.provideBrowserPage')(function*
     const { selectedIds } = result
     const permissions = yield* authorizeAiPageRead(page, selectedIds ? 'selection' : 'filters')
     // 发布前移除未声明的页面数据，订阅端再按本次请求核验路径和字段。
-    result = selectedIds
-      ? { ...result, title: page.title }
-      : result.activeFilters
-        ? projectFilters(page, result.activeFilters)
-        : unavailable
+    result =
+      input.navigation?.ready === 'activated' && !selectedIds && !result.activeFilters
+        ? { status: 'available', pathname: page.pathname, title: page.title }
+        : selectedIds
+          ? { ...result, title: page.title }
+          : result.activeFilters
+            ? projectFilters(page, result.activeFilters)
+            : unavailable
     if (selectedIds?.length && page.filterVisibleSelectionIds) {
       // 回执请求重新加载了主体。范围收窄时整组选中项失效，避免保留过期总量。
       const scope = resolveDataScope(yield* CurrentActor, permissions)
@@ -272,4 +237,31 @@ export const provideAiBrowserPage = Effect.fn('ai.provideBrowserPage')(function*
     responseChannel(request.user.id, request.sessionId, input.requestId),
     JSON.stringify({ ...input, result }),
   )
+})
+
+// 使用已授权的列表查询计划，只提取总数。浏览器回传的条件与查询行均不进入模型或历史快照。
+export const countFilteredUsers = Effect.fn('ai.countFilteredUsers')(function* (
+  filters: Record<string, string>,
+  redactions: ReadonlySet<string>,
+) {
+  const tool = (yield* AiCapabilityRegistry).getReadTool('queryUsers')
+  if (
+    !tool ||
+    redactions.has('pagination') ||
+    redactions.has('total') ||
+    Object.keys(filters).some((key) => !['keyword', 'status', 'departmentId'].includes(key))
+  ) {
+    return
+  }
+  const plan = yield* Effect.try({
+    try: () => tool.parse({ ...filters, page: 1, pageSize: 1 }),
+    catch: () => appError('VALIDATION_ERROR'),
+  })
+  for (const action of new Set([plan.permission, ...plan.requiredReadPermissions])) {
+    yield* authorizeAction(action)
+  }
+  const result = yield* plan.execute()
+  return result && typeof result === 'object' && 'pagination' in result
+    ? OffsetPaginationMetaSchema.safeParse(result.pagination).data?.total
+    : undefined
 })

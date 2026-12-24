@@ -451,6 +451,7 @@ describe('AI 会话基础切片', () => {
           const turn = yield* prepareAiChat(
             {
               trigger: 'submit-message',
+              pageProtocol: 2,
               message: { id: randomUUID(), text: '打开部件页，读取部件并更新名称' },
               routeContext: { pathname },
               browserPageRead: true,
@@ -469,12 +470,12 @@ describe('AI 会话基础切片', () => {
           expect(turn.runtimeContextBlock).toContain('"title":"部件"')
           expect(turn.definitions.map(({ name }) => name)).toEqual([
             'listWorkbenchComponents',
-            'navigateToPage',
+            'openPage',
             'queryCustomWidget',
             'readPageContext',
             'updateCustomWidget',
           ])
-          for (const name of ['navigateToPage', 'readPageContext']) {
+          for (const name of ['openPage', 'readPageContext']) {
             expect(
               turn.definitions.find((definition) => definition.name === name)?.schema,
             ).toMatchObject({ properties: { pathname: { enum: [pathname] } } })

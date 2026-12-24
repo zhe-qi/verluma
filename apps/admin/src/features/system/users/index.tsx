@@ -1,8 +1,6 @@
 import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
-import { EditorDialog } from '@/components/editor-dialog'
 import { ListFilterSelect } from '@/components/list-filter-select'
-import { PasswordInput } from '@/components/password-input'
 import { RowActionList } from '@/components/row-actions'
 import {
   getListQueryState,
@@ -24,24 +22,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CodeBlockCopyButton } from '@/components/ui/code-block'
-import { Combobox } from '@/components/ui/combobox'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { useAiListSearch, useAiPageSelection, useDisableSelection } from '@/config/ai.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
@@ -52,7 +32,6 @@ import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
-import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
 import { formatDateTime } from '@/lib/format-date'
 import { usersPageInput } from '@/lib/list-search'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -60,7 +39,6 @@ import {
   displayUserDepartment,
   displayUserName,
   displayDepartmentName,
-  displayRoleName,
   displayDictLabel,
 } from '@/lib/preset-labels'
 import {
@@ -74,7 +52,6 @@ import { type AdminColumnDef } from '@/lib/table'
 import { type DisplayPreferences } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Crown,
@@ -90,19 +67,11 @@ import {
 } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { z } from 'zod'
 
-import {
-  CreateUserInputSchema,
-  EmailSchema,
-  RecordStatusSchema,
-  type AdminUser,
-  type RecordStatus,
-} from '@verluma/contract'
+import { type AdminUser, type RecordStatus } from '@verluma/contract'
 
-import { RoleScopeSummary } from '../roles/role-scope'
 import { AccessDiagnosisDrawer } from './access-diagnosis-drawer'
-import { PasswordActions } from './password-field'
+import { AssignRolesDialog } from './assign-roles-dialog'
 import { ResetPasswordDialog } from './reset-password-dialog'
 import {
   readSavedUsersViews,
@@ -112,50 +81,12 @@ import {
 } from './saved-views'
 import { SavedViewsControl } from './saved-views-control'
 import type { UsersExportSelection } from './transfer-types'
+import { UserFormDialog } from './user-form-dialog'
 import { UserSessionsDrawer } from './user-sessions-drawer'
 
-const NONE_DEPT_VALUE = '__none__'
-
-const ROLES_PAGE_SIZE = 10
 const diagnosisPermissions = ['user:read', 'user:write', 'role:read'] as const
 // 批量启停、删除的契约都限制为 100 人，不拆分写请求。
 const BATCH_LIMIT = 100
-
-const userFormSchema = CreateUserInputSchema.pick({ name: true })
-  .extend({
-    mode: z.enum(['create', 'edit']),
-    email: z.union([z.literal(''), EmailSchema]),
-    username: LocalizedUsernameSchema,
-    password: z.string(),
-    mustChangePassword: z.boolean(),
-    departmentId: z.string(),
-    status: RecordStatusSchema,
-  })
-  .superRefine((data, ctx) => {
-    if (data.mode !== 'create' && data.password.length === 0) {
-      return
-    }
-    const parsed = LocalizedPasswordSchema.safeParse(data.password)
-    if (parsed.success) {
-      return
-    }
-    for (const issue of parsed.error.issues) {
-      ctx.addIssue({ code: 'custom', path: ['password'], message: issue.message })
-    }
-  })
-
-function createUserFormDefaults(): z.input<typeof userFormSchema> {
-  return {
-    mode: 'create',
-    name: '',
-    email: '',
-    username: '',
-    password: '',
-    mustChangePassword: true,
-    departmentId: NONE_DEPT_VALUE,
-    status: 'active',
-  }
-}
 
 type BatchConfirmKind = 'disable' | 'remove'
 
@@ -202,15 +133,8 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [departmentFilterFallback, setDepartmentFilterFallback] = useState(
     departmentId === defaultView?.departmentId ? (defaultView?.departmentLabel ?? '') : '',
   )
-  const [departmentSearch, setDepartmentSearch] = useState('')
-  const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
-  const [departmentFallback, setDepartmentFallback] = useState('')
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingUser, setEditingUser] = useState<AdminUser | null>(null)
+  const [editor, setEditor] = useState<{ user: AdminUser | null } | null>(null)
   const [assigningUser, setAssigningUser] = useState<AdminUser | null>(null)
-  const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([])
-  const [roleKeyword, setRoleKeyword] = useState('')
-  const [rolePage, setRolePage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchConfirm, setBatchConfirm] = useState<BatchConfirmKind | null>(null)
   const [resettingUser, setResettingUser] = useState<AdminUser | null>(null)
@@ -233,39 +157,12 @@ function UsersList({ userId }: { readonly userId: string }) {
     ...orpc.users.list.queryOptions({ input: usersPageInput(filters, departmentsInstalled) }),
     placeholderData: keepPreviousData,
   })
-  useAiListSearch(
-    '/system/users',
-    (nextKeyword, nextStatus) => {
-      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
-        changeFilters({ keyword: nextKeyword, status: nextStatus })
-      }
-    },
-    { keyword, status, departmentId },
-    listQuery,
-  )
   const filterDepartmentsQuery = useDepartmentOptions(
     debouncedDepartmentFilterSearch || undefined,
     canReadDepartments && (departmentFilterLoaded || Boolean(departmentId)),
     50,
   )
-  const formDepartmentsQuery = useDepartmentOptions(
-    debouncedDepartmentSearch || undefined,
-    dialogOpen && canReadDepartments,
-    50,
-  )
   const statusDictQuery = useQuery(dictQueryOptions(RECORD_STATUS_DICT_CODE))
-  const rolesQuery = useQuery({
-    ...orpc.roles.list.queryOptions({
-      input: {
-        page: rolePage,
-        pageSize: ROLES_PAGE_SIZE,
-        status: 'active',
-        keyword: roleKeyword.trim() || undefined,
-      },
-    }),
-    enabled: Boolean(assigningUser),
-  })
-
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   // 状态和可选值来自账号契约，字典仅覆盖匹配状态的展示标签。
   const statusItems = statusDictQuery.isError ? undefined : statusDictQuery.data?.items
@@ -299,113 +196,9 @@ function UsersList({ userId }: { readonly userId: string }) {
     return () => selectionRequest.current?.abort()
   }, [keyword, status, departmentId, canWrite])
 
-  const form = useForm({
-    onSubmit: async ({ value }) => {
-      // TanStack Form 提交的是校验前的原值，写入时取契约规范化后的邮箱。
-      await saveMutation.mutateAsync(userFormSchema.parse(value))
-    },
-    validationLogic: revalidateLogic(),
-    validators: { onDynamic: userFormSchema },
-    defaultValues: createUserFormDefaults(),
-  })
-
   function openCreateDialog() {
-    setEditingUser(null)
-    setDepartmentSearch('')
-    setDepartmentFallback('')
-    form.reset(createUserFormDefaults())
-    setDialogOpen(true)
+    setEditor({ user: null })
   }
-
-  function openEditDialog(user: AdminUser) {
-    setEditingUser(user)
-    setDepartmentSearch('')
-    setDepartmentFallback(displayUserDepartment(user) ?? '')
-    form.reset(
-      {
-        mode: 'edit',
-        name: user.name,
-        email: user.email ?? '',
-        username: user.username,
-        password: '',
-        mustChangePassword: user.mustChangePassword,
-        departmentId: user.departmentId ?? NONE_DEPT_VALUE,
-        status: user.status,
-      },
-      { keepDefaultValues: true },
-    )
-    setDialogOpen(true)
-  }
-
-  function openAssignRolesDialog(user: AdminUser) {
-    setAssigningUser(user)
-    setSelectedRoleIds([...user.roleIds])
-    setRoleKeyword('')
-    setRolePage(1)
-  }
-
-  const saveMutation = useMutation({
-    mutationFn: (values: z.output<typeof userFormSchema>) => {
-      const departmentId =
-        values.departmentId && values.departmentId !== NONE_DEPT_VALUE ? values.departmentId : null
-      if (editingUser) {
-        return orpcClient.users.update({
-          id: editingUser.id,
-          name: values.name,
-          email: values.email || null,
-          username: values.username,
-          // 编辑资料时只在明确变更归属或状态后提交，避免误触调岗检查或覆盖并发调整。
-          ...(canReadDepartments && departmentId !== editingUser.departmentId
-            ? { departmentId }
-            : {}),
-          ...(values.status !== editingUser.status ? { status: values.status } : {}),
-        })
-      }
-      return orpcClient.users.create({
-        name: values.name,
-        email: values.email || null,
-        username: values.username,
-        password: values.password,
-        mustChangePassword: values.mustChangePassword,
-        departmentId,
-        status: values.status,
-        roleIds: [],
-      })
-    },
-    onSuccess: (_data, values) => {
-      toast.success(editingUser ? m.users_updated() : m.users_created())
-      if (editingUser) {
-        flashRow(editingUser.id)
-      }
-      void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
-      if (editingUser && values.status === 'disabled') {
-        void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
-      }
-    },
-  })
-
-  const originalRoleIds = assigningUser?.roleIds ?? EMPTY_ARRAY
-  const addRoleIds = selectedRoleIds.filter((id) => !originalRoleIds.includes(id))
-  const removeRoleIds = originalRoleIds.filter((id) => !selectedRoleIds.includes(id))
-  const assignRolesMutation = useMutation({
-    mutationFn: () => {
-      if (!assigningUser) {
-        throw new Error(m.users_target_missing())
-      }
-      return orpcClient.users.assignRoles({
-        id: assigningUser.id,
-        addRoleIds,
-        removeRoleIds,
-      })
-    },
-    onSuccess: () => {
-      toast.success(m.users_roles_updated())
-      setAssigningUser(null)
-      void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
-      void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
-    },
-    onError: (err) => applyServerError(err),
-  })
 
   const batchStatusMutation = useMutation({
     mutationFn: (input: { ids: string[]; status: RecordStatus }) =>
@@ -450,27 +243,25 @@ function UsersList({ userId }: { readonly userId: string }) {
     onError: (err) => applyServerError(err),
   })
 
-  function toggleRoleSelection(roleId: string, checked: boolean) {
-    setSelectedRoleIds((prev) => updateSelectedIds(prev, [roleId], checked))
-  }
-
-  function changeRoleKeyword(value: string) {
-    setRoleKeyword(value)
-    setRolePage(1)
-  }
-
-  function toggleVisibleRoles(checked: boolean) {
-    const visibleIds = roleOptions.map((role) => role.id)
-    setSelectedRoleIds((prev) => updateSelectedIds(prev, visibleIds, checked))
-  }
-
   const total = listQuery.data?.pagination.total ?? 0
   const batchBusy = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
   const selectionBlocked =
     batchBusy ||
     diagnosisDrawer.open ||
-    dialogOpen ||
+    editor !== null ||
     Boolean(batchConfirm || assigningUser || deletingUser || resettingUser)
+  useAiListSearch(
+    '/system/users',
+    (nextKeyword, nextStatus) => {
+      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
+        changeFilters({ keyword: nextKeyword, status: nextStatus })
+      }
+    },
+    { keyword, status, departmentId },
+    listQuery,
+    selectionBlocked || sessionsDrawer.open || importing || Boolean(exportSelection),
+  )
+
   const verifying = useAiPageSelection(
     '/system/users',
     canWrite ? selectedIds : EMPTY_ARRAY,
@@ -705,7 +496,7 @@ function UsersList({ userId }: { readonly userId: string }) {
                           {
                             label: m.users_edit(),
                             icon: Pencil,
-                            onClick: () => openEditDialog(user),
+                            onClick: () => setEditor({ user }),
                           },
                         ]
                       : []),
@@ -713,7 +504,7 @@ function UsersList({ userId }: { readonly userId: string }) {
                       label: m.users_assign_roles(),
                       icon: ShieldCheck,
                       disabledReason: rolesDisabledReason,
-                      onClick: () => openAssignRolesDialog(user),
+                      onClick: () => setAssigningUser(user),
                     },
                     ...(canDiagnose
                       ? [
@@ -849,20 +640,6 @@ function UsersList({ userId }: { readonly userId: string }) {
       visibleColumns: table.getVisibleLeafColumns().map(({ id }) => id),
     })
   }
-
-  const formDepartmentOptions = (formDepartmentsQuery.data?.items ?? EMPTY_ARRAY).map((dept) => ({
-    value: dept.id,
-    label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
-  }))
-  const roleOptions = rolesQuery.data?.items ?? EMPTY_ARRAY
-  const rolePageMeta = rolesQuery.data?.pagination
-  const roleTotalPages = rolePageMeta?.totalPages ?? 0
-  const visibleRoleIds = roleOptions.map((role) => role.id)
-  const visibleSelectedCount = visibleRoleIds.filter((id) => selectedRoleIds.includes(id)).length
-  const allVisibleSelected =
-    visibleRoleIds.length > 0 && visibleSelectedCount === visibleRoleIds.length
-  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected
-  const hiddenSelectedCount = selectedRoleIds.length - visibleSelectedCount
 
   return (
     <>
@@ -1098,334 +875,24 @@ function UsersList({ userId }: { readonly userId: string }) {
         </UserStatusLabels>
       </ListPageShell>
 
-      <EditorDialog
-        open={dialogOpen}
-        form={form}
-        title={editingUser ? m.users_edit_title() : m.users_create_title()}
-        saveLabel={m.users_save()}
-        className="sm:max-w-md"
-        onClose={() => setDialogOpen(false)}
-        onCreateAnother={editingUser ? undefined : openCreateDialog}
-      >
-        <FormField
-          form={form}
-          name="name"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{m.users_field_name()}</FormLabel>
-              <FormControl>
-                <Input
-                  placeholder={m.users_name_placeholder()}
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  onBlur={field.handleBlur}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
+      {editor && (
+        <UserFormDialog
+          editingUser={editor.user}
+          userId={userId}
+          canReadDepartments={canReadDepartments}
+          statusOptions={statusOptions}
+          flashRow={flashRow}
+          onClose={() => setEditor(null)}
         />
-        <FormField
-          form={form}
-          name="username"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{m.users_field_username()}</FormLabel>
-              <FormControl>
-                <Input
-                  placeholder={m.users_username_placeholder()}
-                  autoComplete="off"
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  onBlur={field.handleBlur}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-        <FormField
-          form={form}
-          name="email"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{m.users_field_email()}</FormLabel>
-              <FormControl>
-                <Input
-                  placeholder="user@verluma.dev"
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  onBlur={field.handleBlur}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-        {!editingUser ? (
-          <>
-            <FormField
-              form={form}
-              name="password"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.users_field_initial_password()}</FormLabel>
-                  <FormControl>
-                    <PasswordInput
-                      placeholder={m.users_password_placeholder()}
-                      autoComplete="new-password"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <PasswordActions
-                    value={field.state.value}
-                    onGenerate={field.handleChange}
-                    disabled={saveMutation.isPending}
-                  />
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="mustChangePassword"
-              render={({ field }) => (
-                <FormItem>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <Checkbox
-                      checked={field.state.value}
-                      onCheckedChange={(value) => field.handleChange(Boolean(value))}
-                    />
-                    {m.users_force_change_password()}
-                  </label>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </>
-        ) : null}
-        {canReadDepartments && (
-          <FormField
-            form={form}
-            name="departmentId"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{m.users_department_label()}</FormLabel>
-                <FormControl>
-                  <Combobox
-                    value={field.state.value ?? NONE_DEPT_VALUE}
-                    onValueChange={(next) => {
-                      field.handleChange(next)
-                      setDepartmentSearch('')
-                      setDepartmentFallback(
-                        next === NONE_DEPT_VALUE
-                          ? ''
-                          : (formDepartmentOptions.find((option) => option.value === next)?.label ??
-                              ''),
-                      )
-                    }}
-                    options={[
-                      { value: NONE_DEPT_VALUE, label: m.users_no_department() },
-                      ...formDepartmentOptions,
-                    ]}
-                    searchable
-                    onSearchChange={setDepartmentSearch}
-                    loading={formDepartmentsQuery.isFetching}
-                    fallbackLabel={
-                      field.state.value !== NONE_DEPT_VALUE
-                        ? departmentFallback || undefined
-                        : undefined
-                    }
-                    placeholder={m.users_search_own_department()}
-                    emptyMessage={m.users_no_matching_department()}
-                    className="w-full"
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-        )}
-        <FormField
-          form={form}
-          name="status"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{m.users_field_status()}</FormLabel>
-              <FormControl>
-                <Combobox
-                  value={field.state.value}
-                  onValueChange={field.handleChange}
-                  options={statusOptions}
-                  disabled={editingUser?.id === currentUser?.id}
-                  className="w-full"
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-      </EditorDialog>
+      )}
 
-      <Dialog
-        open={Boolean(assigningUser)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setAssigningUser(null)
-          }
-        }}
-      >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>
-              {m.users_assign_title({ name: assigningUser ? displayUserName(assigningUser) : '' })}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <TableSearchInput
-                value={roleKeyword}
-                onChange={changeRoleKeyword}
-                placeholder={m.users_assign_search()}
-                className="sm:w-64"
-              />
-              <p className="text-muted-foreground text-xs">
-                {m.users_assign_selected({ count: selectedRoleIds.length })}
-                {hiddenSelectedCount > 0
-                  ? m.users_assign_hidden({ count: hiddenSelectedCount })
-                  : ''}
-              </p>
-            </div>
-            <div className="border-border max-h-[22rem] overflow-y-auto rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-10 text-center">
-                      <Checkbox
-                        checked={allVisibleSelected}
-                        indeterminate={someVisibleSelected}
-                        onCheckedChange={(val) => toggleVisibleRoles(Boolean(val))}
-                        aria-label={m.users_assign_select_all()}
-                      />
-                    </TableHead>
-                    <TableHead className="min-w-40">{m.users_col_roles()}</TableHead>
-                    <TableHead className="text-center">{m.users_assign_col_scope()}</TableHead>
-                    <TableHead className="text-end">{m.users_assign_col_permissions()}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rolesQuery.isLoading ? (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        {m.users_roles_loading()}
-                      </TableCell>
-                    </TableRow>
-                  ) : rolesQuery.isError ? (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        {m.users_roles_load_failed()}
-                        <Button
-                          type="button"
-                          variant="link"
-                          size="sm"
-                          className="h-auto p-0 align-baseline"
-                          onClick={() => void rolesQuery.refetch()}
-                        >
-                          {m.users_retry()}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ) : roleOptions.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={4} className="text-muted-foreground h-24 text-center">
-                        {m.users_roles_empty()}
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    roleOptions.map((role) => {
-                      const checked = selectedRoleIds.includes(role.id)
-                      return (
-                        <TableRow
-                          key={role.id}
-                          data-state={checked ? 'selected' : undefined}
-                          className="cursor-pointer"
-                          onClick={() => toggleRoleSelection(role.id, !checked)}
-                        >
-                          <TableCell>
-                            <Checkbox
-                              checked={checked}
-                              onCheckedChange={(val) => toggleRoleSelection(role.id, Boolean(val))}
-                              onClick={(event) => event.stopPropagation()}
-                              aria-label={m.users_assign_select_role({
-                                name: displayRoleName(role),
-                              })}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-col">
-                              <span className="font-medium">{displayRoleName(role)}</span>
-                              <span className="text-muted-foreground font-mono text-xs">
-                                {role.code}
-                              </span>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <RoleScopeSummary role={role} />
-                          </TableCell>
-                          <TableCell className="text-end tabular-nums">
-                            {m.users_permission_count({ count: role.permissions.length })}
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-            <div className="text-muted-foreground flex items-center justify-between text-xs">
-              <span>{m.users_roles_total({ count: rolePageMeta?.total ?? 0 })}</span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={rolePage <= 1 || rolesQuery.isLoading}
-                  onClick={() => setRolePage((current) => Math.max(1, current - 1))}
-                >
-                  {m.users_prev_page()}
-                </Button>
-                <span className="tabular-nums">
-                  {rolePage} / {Math.max(roleTotalPages, 1)}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={rolePage >= roleTotalPages || rolesQuery.isLoading}
-                  onClick={() => setRolePage((current) => current + 1)}
-                >
-                  {m.users_next_page()}
-                </Button>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setAssigningUser(null)}>
-              {m.users_cancel()}
-            </Button>
-            <Button
-              disabled={
-                assignRolesMutation.isPending || (!addRoleIds.length && !removeRoleIds.length)
-              }
-              onClick={() => assignRolesMutation.mutate()}
-            >
-              {m.users_save_roles()}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {assigningUser && (
+        <AssignRolesDialog
+          key={assigningUser.id}
+          user={assigningUser}
+          onClose={() => setAssigningUser(null)}
+        />
+      )}
 
       <ResetPasswordDialog
         user={resettingUser}

@@ -175,6 +175,7 @@ export function DepartmentsPage() {
       keyword: searchKeyword,
     },
     listQuery,
+    dialogOpen || Boolean(deletingDept),
   )
 
   function toggleBranch(row: AdminRow<DepartmentNode>) {

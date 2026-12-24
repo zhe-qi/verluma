@@ -20,6 +20,14 @@ import {
   type Permission,
 } from '@verluma/contract'
 
+// 普通任务可在同一次领取内准备并发布，审批任务必须额外领取一次。累计次数保留用于追踪。
+export const EXPORT_ATTEMPT_LIMIT = 6
+export const APPROVED_EXPORT_ATTEMPT_LIMIT = EXPORT_ATTEMPT_LIMIT + 1
+
+export function exportAttemptLimit(job: { approvalId: string | null }) {
+  return job.approvalId === null ? EXPORT_ATTEMPT_LIMIT : APPROVED_EXPORT_ATTEMPT_LIMIT
+}
+
 /** 各导出任务类型对应的目标业务读权限（创建与 Worker 执行双端强制校验） */
 export const EXPORT_JOB_READ_PERMISSION = {
   users: 'user:read',

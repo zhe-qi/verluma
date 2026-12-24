@@ -64,6 +64,10 @@ export const NoticeIdInputSchema = z.object({
 })
 
 export const NoticeVersionSchema = z.string().regex(/^[a-f0-9]{64}$/)
+export const NoticeDetailSchema = NoticeSchema.extend({
+  version: NoticeVersionSchema.meta({ description: '编辑时用于并发校验的公告版本' }),
+})
+export type NoticeDetail = z.infer<typeof NoticeDetailSchema>
 
 /**
  * 未附加跨字段 refine 的创建公告基础 Schema：
@@ -109,7 +113,7 @@ export const UpdateNoticeInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '公告 ID' }),
     expectedVersion: NoticeVersionSchema.optional().meta({
-      description: '预填或提案核对时的草稿版本',
+      description: '打开草稿时取得的版本，已变更时拒绝覆盖',
     }),
     title: patchField(noticeFields.title),
     content: patchField(noticeFields.content),

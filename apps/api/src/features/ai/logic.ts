@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { type AiPageCapability } from '#shared/ai-capabilities'
 import { isScopeSubsumedBy, redactAiFields } from '#shared/ai-snapshot-projection'
+import type { AuthenticatedUser } from '#shared/request-context'
 import { createRowMapper } from '#shared/row-types'
 import { type DataScopePlan } from '#shared/scope-plan'
 import {
@@ -53,7 +54,7 @@ export const toAuditExecution = createRowMapper(AiAuditToolExecutionSchema, [
   'expiresAt',
 ])
 const toMessageMetadata = createRowMapper(
-  AiMessageSchema.omit({ content: true, toolCards: true }),
+  AiMessageSchema.omit({ content: true, toolCards: true, cachePreview: true }),
   ['createdAt'],
 )
 
@@ -277,7 +278,23 @@ export function replayMessage(
           }),
         }
       : HIDDEN_HISTORY
-  return { ...toMessageMetadata(message), content, toolCards }
+  // 没有工具卡片的回复也可能引用前几轮的业务数据，只有明确无来源的正文可以预览。
+  const cachePreview =
+    (message.role === 'user' ||
+      (canShowAssistant &&
+        message.sourceExecutionIds.length === 0 &&
+        message.finishReason !== null)) &&
+    message.parts.every(
+      (part) =>
+        AiMessageTextPartSchema.safeParse(part).success ||
+        (part && typeof part === 'object' && 'type' in part && part.type === 'context-usage'),
+    )
+  return {
+    ...toMessageMetadata(message),
+    content,
+    toolCards,
+    ...(cachePreview && { cachePreview: true as const }),
+  }
 }
 
 export function canShowAuditMessage(
@@ -388,14 +405,23 @@ export const AI_TEXT_PROMPT = [
 
 export const AI_SYSTEM_PROMPT = [
   '你是 Verluma 管理助手。使用当前提供的工具查询可见数据或申请受控变更。',
-  '预填只交给当前页面，不保存。拟稿意图不清时先问是页面预填还是创建持久化草稿，不能自行选择。',
+  '预填只交给当前页面，不保存。拟稿意图不清时先问是页面预填还是创建持久化草稿，不能自行选择。拟稿时未提供的日期、时段等事实用待确认占位，不要编造。',
   '助手代办变更只生成提案，须由有权人员确认或审批后执行。仅凭工具调用不能声称已提交或执行。',
   '只问操作步骤时先查对应业务指引，不查业务记录、不代办。按手工页面流程回答，不能把助手审批套用到手工操作，也不要猜测按钮或字段要求。',
+  '按单一启停状态查账号用 queryUsers，按分页总数回答。未要求分组时不要自行拆分部门或推算分项人数。',
   '优先直接调用能完成目标的工具。页面动作已包含的查询不要提前或并行重复调用。',
+  '优先遵守本轮的取消、限制和改口。只问数据时在聊天里回答。讲解、回顾和引用命令不执行。只有对应工具可用时才可操作页面。',
   dataBoundary,
   '核实成员的菜单权限和数据范围只用专用诊断工具。没有此工具时直接说明无法核实，不查账号详情、角色、统计或页面来猜测。组织指标不受页面筛选影响。',
   '仅在问题依赖页面筛选或选中项时调用 readPageContext。没有相应页面回执，不得断言存在或排除筛选，也不能断言操作未执行。',
   replyStyle,
+].join('\n')
+
+// 只有支持列表筛选的轮次需要携带页面协议示例，避免占用旧客户端的上下文预算。
+export const AI_FILTER_PROMPT = [
+  AI_SYSTEM_PROMPT,
+  '当前列表上要求筛选时用 applyPageFilters，沿用最近同一对象的可见查询条件。追问“帮我从页面中筛选”“我要你帮我筛选”时直接应用明确条件，不要教用户手动操作。启用为 active，停用为 disabled。明确要求打开但不筛选时只用 openPage。',
+  '在无关页面且未点名页面时先查询。明确要求把上次查询筛到对应页面时，跨页传 allowCrossPage=true。要先确认范围时单独调用 applyPageFilters 并传 scope=clarify，由系统询问，不要只用文字反问。区分重新按条件查询和固定名单，不可表达的条件、不同对象或缺失范围须说明并澄清，不可忽略或猜测。选中样本仅用于观察。',
 ].join('\n')
 
 type AiAssistantToolCall = {
@@ -828,4 +854,30 @@ export function buildRuntimeContextData(input: {
 export function makeAiUserContext(text: string, runtimeContextBlock?: string): AiContextGroup {
   const content = runtimeContextBlock !== undefined ? `${text}\n${runtimeContextBlock}` : text
   return { messages: [{ role: 'user', content }], sourceIds: [] }
+}
+
+export function aiAuthority(user: AuthenticatedUser) {
+  return canonicalProjection({
+    isSuperAdmin: user.isSuperAdmin,
+    subtreeDepartmentIds: [...(user.subtreeDepartmentIds ?? [])].sort(),
+    roles: user.roles
+      .map(({ id, code, permissions, dataScope, customDepartmentIds, scopeOverrides }) =>
+        canonicalProjection({
+          id,
+          code,
+          permissions: [...permissions].sort(),
+          dataScope,
+          customDepartmentIds: [...customDepartmentIds].sort(),
+          scopeOverrides: scopeOverrides
+            .map((entry) =>
+              canonicalProjection({
+                ...entry,
+                customDepartmentIds: [...entry.customDepartmentIds].sort(),
+              }),
+            )
+            .sort(),
+        }),
+      )
+      .sort(),
+  })
 }

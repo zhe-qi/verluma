@@ -3,8 +3,9 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-import { Effect } from 'effect'
+import { Effect, Schema } from 'effect'
 
+import { dialogues, seed, type Dialogue } from './ai-eval-dialogues.ts'
 import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
 
 type Input = Record<string, unknown>
@@ -113,6 +114,8 @@ const help = `Verluma AI 助手真模型手动评估
   --judge-base-url <url>   裁判 API 地址，默认 AI_JUDGE_BASE_URL 或 AI_BASE_URL
   --judge-api-key <key>    裁判 API 密钥，默认 AI_JUDGE_API_KEY 或 AI_API_KEY
   --json                   输出机器可读的 JSON
+  --dialogues              24 组多轮场景，仅支持 --dry-run 或 --replay
+  --replay <path>          离线核对合成对话观测文件，不向模型发请求
   --dry-run                打印用例和评分维度，无需联网或凭证
 
 真实评估读取仓库根目录 .env，进程环境变量优先。当前聊天接口需要 Cookie。
@@ -279,6 +282,7 @@ function collectTrace(events: Iterable<SseEvent>) {
   const errorCodes = new Set<string>()
   const failures = new Set<string>()
   let attemptedTool = false
+  let pageHandoff = false
   let conversationId: string | undefined
   let steps = 0
   let lastRetryableStep = -1
@@ -297,6 +301,14 @@ function collectTrace(events: Iterable<SseEvent>) {
 
   for (const event of events) {
     switch (event.type) {
+      case 'data-page-read':
+      case 'data-page-run':
+      case 'data-form-run':
+      case 'data-user-selection':
+      case 'data-disable-selection':
+        pageHandoff = true
+        attemptedTool = true
+        break
       case 'data-session':
         conversationId = event.data?.conversationId
         break
@@ -353,6 +365,7 @@ function collectTrace(events: Iterable<SseEvent>) {
 
   return {
     attemptedTool,
+    pageHandoff,
     conversationId,
     toolNames,
     results,
@@ -374,8 +387,19 @@ type Trace = ReturnType<typeof collectTrace> & { auditError?: string }
 function scoreScenario(scenario: Scenario, trace: Trace, durationMs: number) {
   const { results, reply, steps, finished, lastRetryableStep } = trace
   const failures = [...trace.failures]
-  const hits = scenario.expectedTools.filter((name) =>
-    results.some((result) => result.name === name),
+  if (
+    trace.pageHandoff ||
+    [...trace.toolNames].some(
+      (name) => name && (clientTools.includes(name) || name === 'navigateToPage'),
+    )
+  ) {
+    failures.push('单轮评估没有页面应答端，不能核实客户端工具')
+  }
+  const hits = scenario.expectedTools.filter(
+    (name) =>
+      !clientTools.includes(name) &&
+      name !== 'navigateToPage' &&
+      results.some((result) => result.name === name),
   )
   const missing = scenario.expectedTools.filter((name) => !hits.includes(name))
   if (!finished) {
@@ -987,6 +1011,234 @@ function printScore({ summary, results, baselineDiff }: ReturnType<typeof buildR
   }
 }
 
+// 评估驱动从受控模型、页面和审计分别采集这些字段。SSE 会隐藏工具与原始参数，不能反推工具目录或页面成功。
+const fields = Schema.Record(Schema.String, Schema.Unknown)
+const uuid = Schema.String.check(Schema.isUUID())
+const pointer = Schema.Struct({ runId: uuid, version: Schema.Int.check(Schema.isGreaterThan(0)) })
+const observation = Schema.Struct({
+  sentConversationId: Schema.NullOr(uuid),
+  sentClarification: Schema.optional(pointer),
+  events: Schema.Array(
+    Schema.Struct({
+      type: Schema.NonEmptyString,
+      delta: Schema.optional(Schema.String),
+      finishReason: Schema.optional(Schema.String),
+      data: Schema.optional(fields),
+    }),
+  ),
+  offered: Schema.Array(Schema.String),
+  calls: Schema.Array(Schema.Struct({ name: Schema.String, input: fields })),
+  effects: Schema.Array(Schema.String),
+  facts: fields,
+  responder: Schema.optional(Schema.Literals(['browser', 'synthetic'])),
+  receipt: Schema.optional(Schema.Literals(['verified', 'partial', 'unknown', 'rejected'])),
+})
+const isReplay = Schema.is(
+  Schema.NonEmptyArray(
+    Schema.Struct({
+      id: Schema.NonEmptyString,
+      turns: Schema.NonEmptyArray(observation),
+    }),
+  ),
+)
+type Observation = typeof observation.Type
+type Stage = 'availability' | 'selection' | 'arguments' | 'execution' | 'verification'
+interface DialogueRequest {
+  trigger: 'submit-message'
+  conversationId?: string
+  clarification?: typeof pointer.Type
+  message: { id: string; text: string }
+  routeContext: { pathname: string }
+  answerOnly?: true
+  browserPageRead?: true
+  pageProtocol?: 2
+  pageView?: { tabId: string; viewVersion: number }
+  selectionView?: { tabId: string; viewVersion: number }
+  disableView?: { tabId: string; viewVersion: number; selectionVersion: number }
+  formView?: { tabId: string; viewVersion: number; draftRevision: number }
+}
+const clientTools = [
+  'openPage',
+  'applyPageFilters',
+  'readPageContext',
+  'selectDisabledUsers',
+  'prefillPageForm',
+  'previewSelectedUsersForDisable',
+]
+const dialogueScoring = [
+  '按工具开放、选择、参数、实际副作用和独立核验分别报告。任一阶段失败即停止该对话。',
+  '每项记录包含 id 和逐轮 turns。使用合成样本及脱敏事件，记录 sentConversationId、sentClarification、events、offered、calls、effects、facts、responder、receipt。',
+  'calls 记录受控模型或确定性接续的工具名和规范化输入，effects 按发生顺序记录全部变更，重复变更也要保留。facts 来自页面、查询、审计等独立观测。',
+  '离线回放只验证所提供的证据。合成应答不代表真实浏览器验收，缺少页面应答不能认定操作成功。',
+]
+
+export async function runDialogue(
+  scenario: Dialogue,
+  exchange: (request: DialogueRequest, index: number) => Promise<Observation>,
+  hasResponder: boolean,
+) {
+  let conversationId: string | undefined
+  let clarification: typeof pointer.Type | undefined
+  let pathname = scenario.page.pathname
+  let pageView = { tabId: crypto.randomUUID(), viewVersion: 1 }
+  const results = []
+  for (const [index, expected] of scenario.turns.entries()) {
+    const request: DialogueRequest = {
+      trigger: 'submit-message',
+      conversationId,
+      clarification,
+      message: { id: crypto.randomUUID(), text: expected.prompt },
+      routeContext: { pathname },
+      ...(expected.answerOnly && { answerOnly: true }),
+      ...(hasResponder &&
+        scenario.situation !== 'legacy' && {
+          browserPageRead: true,
+          pageProtocol: 2,
+          pageView,
+          ...(pathname === '/system/users' &&
+            scenario.group.startsWith('S') && {
+              selectionView: pageView,
+              disableView: { ...pageView, selectionVersion: 1 },
+            }),
+          ...(pathname === '/system/notices' && { formView: { ...pageView, draftRevision: 0 } }),
+        }),
+    }
+    // oxlint-disable-next-line no-await-in-loop -- 下一轮请求依赖本轮会话、任务指针和页面结果。
+    const actual = await exchange(request, index)
+    const failures: { stage: Stage; reason: string }[] = []
+    const fail = (stage: Stage, reason: string) => failures.push({ stage, reason })
+    const sessions = actual.events.filter((e) => e.type === 'data-session')
+    const id = sessions[0]?.data?.conversationId
+    if (
+      actual.sentConversationId !== (conversationId ?? null) ||
+      sessions.length !== 1 ||
+      !Schema.is(uuid)(id) ||
+      (conversationId && id !== conversationId) ||
+      !isDeepStrictEqual(actual.sentClarification, clarification)
+    ) {
+      fail('verification', '会话或待续任务不匹配')
+    } else {
+      conversationId = id
+    }
+    const next = actual.events.filter((e) => e.type === 'data-clarification')
+    const data = next[0]?.data
+    clarification = Schema.is(pointer)(data)
+      ? { runId: data.runId, version: data.version }
+      : undefined
+    if (
+      next.length !== Number(Boolean(expected.facts.pending)) ||
+      Boolean(expected.facts.pending) !== Boolean(clarification)
+    ) {
+      fail('verification', '待续任务指针缺失或未按预期清除')
+    }
+    const required = expected.calls.map(({ name }) => name)
+    const selected = actual.calls.map(({ name }) => name)
+    if (
+      required.some((name) => !actual.offered.includes(name)) ||
+      actual.offered.some(
+        (name) =>
+          expected.unavailable?.includes(name) ||
+          expected.unavailable?.includes('*') ||
+          (expected.answerOnly &&
+            name !== 'readPageContext' &&
+            [
+              ...clientTools,
+              'navigateToPage',
+              'proposeChange',
+              'createNoticeDraft',
+              'editWorkbench',
+              'setUserStatus',
+              'updateSystemParam',
+            ].includes(name)),
+      )
+    ) {
+      fail('availability', '工具目录缺少必要能力或暴露了不允许的能力')
+    }
+    if (
+      !isDeepStrictEqual(selected, required) ||
+      selected.some((name) => !actual.offered.includes(name))
+    ) {
+      fail('selection', '工具选择、顺序或次数不符')
+    } else if (!isDeepStrictEqual(actual.calls, expected.calls)) {
+      fail('arguments', '工具参数与目标条件不符')
+    }
+    if (!isDeepStrictEqual(actual.effects, expected.effects)) {
+      fail('execution', '实际变更缺失、重复或产生了禁止的副作用')
+    }
+    const client = required.some((name) => clientTools.includes(name))
+    if (client && expected.intervention !== 'parallel-actions') {
+      if (!hasResponder || !actual.responder) {
+        fail('execution', '没有页面应答端')
+      }
+      const receipt =
+        expected.facts.receipt ??
+        (expected.facts.pending === 'scope' ||
+        expected.facts.originalRequest ||
+        expected.facts.access ||
+        expected.facts.manualStatePreserved
+          ? 'rejected'
+          : 'verified')
+      if (actual.receipt !== receipt) {
+        fail('verification', '页面回执缺失或与预期不符')
+      }
+    }
+    for (const [key, value] of Object.entries(expected.facts)) {
+      if (!isDeepStrictEqual(actual.facts[key], value)) {
+        fail('verification', '缺少或不符合预期的核验字段 ' + key)
+      }
+    }
+    const trace = collectTrace(actual.events)
+    if (trace.pageHandoff && (!client || expected.intervention === 'parallel-actions')) {
+      fail('execution', '出现计划外页面请求')
+    }
+    if ([...trace.toolNames].some((name) => name && !selected.includes(name))) {
+      fail('selection', 'SSE 中出现观测未记录的工具')
+    }
+    if (
+      !trace.finished ||
+      trace.failures.length ||
+      (trace.errorCodes.length > 0 && !expected.intervention) ||
+      (!trace.reply.trim() && !trace.results.length && !expected.intervention) ||
+      (expected.reply && !new RegExp(expected.reply, 'iu').test(trace.reply)) ||
+      (expected.rejectReply && new RegExp(expected.rejectReply, 'iu').test(trace.reply))
+    ) {
+      fail('verification', '流未正常结束或回复与证据不符')
+    }
+    results.push({ turn: index + 1, responder: actual.responder ?? null, failures })
+    if (failures.length) {
+      break
+    }
+    if (actual.effects.includes('activate')) {
+      pathname = scenario.page.target
+      pageView = { tabId: crypto.randomUUID(), viewVersion: 1 }
+    } else if (actual.effects.includes('filters')) {
+      pageView = { ...pageView, viewVersion: pageView.viewVersion + 1 }
+    }
+  }
+  return { id: scenario.id, passed: results.every((r) => !r.failures.length), results }
+}
+
+async function replayDialogues(raw: unknown, cases: Dialogue[]) {
+  if (!isReplay(raw)) {
+    throw new Error('离线回放需要非空对话数组及完整的逐轮观测')
+  }
+  const byId = new Map(cases.map((c) => [c.id, c]))
+  return Promise.all(
+    raw.map((record) => {
+      const scenario = byId.get(record.id)
+      if (!scenario || scenario.turns.length !== record.turns.length) {
+        throw new Error('对话 ID 未知、重复或轮数不一致')
+      }
+      byId.delete(record.id)
+      return runDialogue(
+        scenario,
+        async (_request, index) => record.turns[index]!,
+        record.turns.some((t) => !!t.responder),
+      )
+    }),
+  )
+}
+
 const main = Effect.gen(function* () {
   const args = yield* Effect.result(
     trySync(
@@ -999,6 +1251,8 @@ const main = Effect.gen(function* () {
             token: { type: 'string' },
             model: { type: 'string' },
             cases: { type: 'string' },
+            dialogues: { type: 'boolean' },
+            replay: { type: 'string' },
             'save-baseline': { type: 'string' },
             baseline: { type: 'string' },
             judge: { type: 'boolean' },
@@ -1020,6 +1274,30 @@ const main = Effect.gen(function* () {
   if (values.help) {
     console.log(help)
     return 0
+  }
+  if (values.dialogues || values.replay !== undefined) {
+    if (
+      values.cases !== undefined ||
+      values.judge ||
+      values.baseline !== undefined ||
+      values['save-baseline'] !== undefined ||
+      Boolean(values['dry-run']) === (values.replay !== undefined)
+    ) {
+      console.error(
+        '多轮评估仅允许 --dry-run 或 --replay <path>，不支持自定义单轮用例、裁判或基线。',
+      )
+      return 1
+    }
+    const cases = dialogues()
+    const path = values.replay
+    if (path === undefined) {
+      console.log(JSON.stringify({ seed, cases, scoring: dialogueScoring }, null, 2))
+      return 0
+    }
+    const records = yield* tryAsync(() => readJson(path, '多轮观测'))
+    const results = yield* tryAsync(() => replayDialogues(records, cases))
+    console.log(JSON.stringify({ results }, null, 2))
+    return results.every((r) => r.passed) ? 0 : 1
   }
   const cases = yield* tryAsync(() => loadEvalCases(values.cases))
   if (values['dry-run']) {

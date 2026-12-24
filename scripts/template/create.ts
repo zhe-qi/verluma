@@ -80,7 +80,10 @@ function sourceFiles() {
       /^apps\/admin\/e2e\/(?:user-email|detail-navigation|editor-dialog|list-navigation)\.spec\.ts$/.test(
         file,
       ) ||
-      /^scripts\/(?:ai-eval|check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
+      /^scripts\/(?:ai-eval(?:-dialogues)?|check-secrets|doctor|effect-script|setup)\.ts$/.test(
+        file,
+      ) ||
+      /^scripts\/ai-eval-(?:dialogues\.test|probe)\.mjs$/.test(file) ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
       /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:dev|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(

@@ -403,7 +403,13 @@ export function RolesPage() {
   return (
     <>
       <ListPageShell
-        aiSearch={{ pathname: '/system/roles', filters, changeFilters, query: listQuery }}
+        aiSearch={{
+          pathname: '/system/roles',
+          filters,
+          changeFilters,
+          query: listQuery,
+          blocked: dialogOpen || Boolean(deletingRole) || memberDrawer.open,
+        }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         emptyTitle={m.roles_empty_heading()}
         emptyAction={

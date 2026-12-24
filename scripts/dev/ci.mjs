@@ -42,6 +42,13 @@ export function ciChecks(changes, matrix) {
     full || !!matrix?.scenarios.some(({ selected }) => selected.includes('exports'))
   return {
     full,
+    // 派生工程没有装配矩阵，部署预设仍按实际变更验证。
+    deploy:
+      full ||
+      !changes ||
+      has(
+        /^(?:scripts\/(?:deploy\/|dev\/ci\.mjs$)|\.github\/workflows\/ci\.yml$|(?:apps\/admin\/)?Dockerfile$|\.env\.example$)/,
+      ),
     units,
     tools:
       !changes ||

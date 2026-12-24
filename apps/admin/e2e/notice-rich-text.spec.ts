@@ -33,20 +33,24 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
     }),
   )
 
+  const version = 'a'.repeat(64)
+  const save = Promise.withResolvers<void>()
   let created: Notice | undefined
   await page.route('**/api/rpc/admin/notices/create', async (route) => {
     const { json: input } = route.request().postDataJSON() as {
       json: Pick<Notice, 'title' | 'content'>
     }
+    await save.promise
     created = { ...legacyNotice, ...input, id: '0195b4e2-0000-7000-8000-000000000402' }
     await route.fulfill({ json: { json: created } })
   })
 
   await page.route('**/api/rpc/admin/notices/update', async (route) => {
     const { json: input } = route.request().postDataJSON() as {
-      json: Pick<Notice, 'id' | 'title' | 'content'>
+      json: Pick<Notice, 'id' | 'title' | 'content'> & { expectedVersion: string }
     }
     expect(input.id).toBe(created?.id)
+    expect(input.expectedVersion).toBe(version)
     created = { ...(created ?? legacyNotice), ...input }
     await route.fulfill({ json: { json: created } })
   })
@@ -55,7 +59,9 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
   await page.route('**/api/rpc/admin/notices/getById', (route) => {
     const { id } = route.request().postDataJSON().json
     detailIds.push(id)
-    return route.fulfill({ json: { json: id === legacyNotice.id ? legacyNotice : created } })
+    return route.fulfill({
+      json: { json: { ...(id === legacyNotice.id ? legacyNotice : created), version } },
+    })
   })
   const reads: string[] = []
   let bodyRequests = 0
@@ -157,6 +163,16 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
   )
 
   await page.getByRole('button', { name: '创建公告' }).click()
+  const form = page.getByRole('dialog').locator('form')
+  try {
+    await expect(form.locator('button[type=submit]')).toBeDisabled()
+    await expect(form.locator('button[type=button]').filter({ hasText: '取消' })).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(form).toBeVisible()
+    await expect(form).toHaveAttribute('inert', '')
+  } finally {
+    save.resolve()
+  }
   const createdRow = page.getByRole('row', { name: /富文本公告/ })
   await expect(createdRow).toBeVisible()
   const savedContent = created?.content

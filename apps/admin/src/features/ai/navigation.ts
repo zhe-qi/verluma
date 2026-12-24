@@ -1,7 +1,8 @@
 import { evaluateUserPermission, type AuthzSubject } from '@/components/can'
 import { isInstalledPage } from '@/lib/route-chunks'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { type NavigateFn } from '@tanstack/react-router'
+import { useTabsStore } from '@/stores/tabs-store'
+import { defaultParseSearch, type NavigateFn } from '@tanstack/react-router'
 import { z } from 'zod'
 
 import { AiNavigationSchema, isPermission } from '@verluma/contract'
@@ -41,23 +42,30 @@ export function resolveAiNavigation(user: AuthzSubject | null, input: unknown): 
     return null
   }
   const { pathname, search } = parsed.data
-  return {
-    pathname,
-    search: search && {
-      keyword: AI_KEYWORD_SEARCH_PATHNAMES.has(pathname) ? search.keyword : undefined,
-      status: AI_STATUS_SEARCH_PATHNAMES.has(pathname) ? search.status : undefined,
-      ...(search.view && { view: search.view }),
-    },
+  if (
+    search?.keyword === '' ||
+    (search?.keyword !== undefined && !AI_KEYWORD_SEARCH_PATHNAMES.has(pathname)) ||
+    (search?.status !== undefined && !AI_STATUS_SEARCH_PATHNAMES.has(pathname))
+  ) {
+    return null
   }
+  return parsed.data
+}
+
+// 路由地址只从本机目标标签取，不能把来源页面的查询条件带到另一业务域。
+export function readTabSearch(href?: string) {
+  const url = new URL(href ?? '/', 'https://localhost')
+  return defaultParseSearch(url.search)
 }
 
 export function navigateToAiPage(navigate: NavigateFn, target: Target) {
   if (!isInstalledPage(target.pathname)) {
     return
   }
+  const tab = useTabsStore.getState().tabs.find((item) => item.key === target.pathname)
   return navigate({
     to: target.pathname,
     state: { aiHomeVisitId: useAiAssistantStore.getState().homeVisitId },
-    search: () => target.search ?? {},
+    search: () => target.search ?? readTabSearch(tab?.href),
   })
 }

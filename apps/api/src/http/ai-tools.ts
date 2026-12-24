@@ -12,7 +12,13 @@ import {
   dictPageDescription,
   goalSchema,
 } from '#features/ai-runs/logic'
-import { editLayout, listComponents, readLayout, layoutTools } from '#features/ai/ai.logic'
+import {
+  classifyPageIntent,
+  editLayout,
+  listComponents,
+  readLayout,
+  layoutTools,
+} from '#features/ai/ai.logic'
 import { estimateAiTokens, type AiJson } from '#features/ai/logic'
 import { requiredActions } from '#features/proposals/logic'
 import { newProposalsEnabled } from '#features/proposals/ports'
@@ -22,7 +28,6 @@ import {
   ProposedChangeSchema,
   isPermission,
   AI_PAGE_READ_TOOL,
-  AiNavigationSchema,
   AiPageReadTargetSchema,
   AiActionableToolErrorSchema,
   AiToolExecutionOutputSchema,
@@ -32,6 +37,7 @@ import {
 } from '@verluma/contract'
 
 import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
+import { OPEN_PAGE, pageActions } from './ai-page-action.ts'
 
 type AiToolDefinition = ReturnType<typeof describeAiTools>[number]
 
@@ -48,7 +54,7 @@ export function buildAiTools(
     input: unknown,
     toolCallId: string,
     signal: AbortSignal | undefined,
-  ) => Promise<AiToolExecutionOutput>,
+  ) => Promise<AiToolExecutionOutput | null>,
   readPage: (
     input: unknown,
     toolCallId: string,
@@ -92,17 +98,24 @@ export function buildAiTools(
                   execute(name, input, toolCallId, abortSignal),
                 toModelOutput: ({ output, toolCallId }) => ({
                   type: 'json',
-                  value: match(AiToolExecutionOutputSchema.parse(output))
-                    .with({ kind: 'card' }, ({ card }) =>
-                      riskTier === 'read' && card.visibility === 'current'
-                        ? (modelOutput?.(toolCallId) ??
-                          registry.getReadTool(name)?.projectForModel(card.result, redactFields)
-                            .value ??
-                          null)
-                        : null,
-                    )
-                    .with({ kind: 'recoverable_error' }, ({ error }) => ({ ok: false, ...error }))
-                    .exhaustive(),
+                  value:
+                    output === null
+                      ? null
+                      : match(AiToolExecutionOutputSchema.parse(output))
+                          .with({ kind: 'card' }, ({ card }) =>
+                            riskTier === 'read' && card.visibility === 'current'
+                              ? (modelOutput?.(toolCallId) ??
+                                registry
+                                  .getReadTool(name)
+                                  ?.projectForModel(card.result, redactFields).value ??
+                                null)
+                              : null,
+                          )
+                          .with({ kind: 'recoverable_error' }, ({ error }) => ({
+                            ok: false,
+                            ...error,
+                          }))
+                          .exhaustive(),
                 }),
               }),
     ]),
@@ -112,27 +125,33 @@ export function buildAiTools(
 export const DISABLE_SELECTION_TOOL = 'previewSelectedUsersForDisable'
 export const disableSelectionGoal = z.strictObject({})
 
-// 导航会改变用户当前操作的页面。仅询问数据、页面状态或使用方法时不给模型切页能力。
-function navigationMode(intent: string, browserPageRead: boolean) {
-  if (
-    /(?:不要|不用|别|无需)(?:帮我)?(?:打开|切换|切到|跳转|进入|前往)|如何|怎么|怎样|how (?:do|to)|do not open/i.test(
-      intent,
-    ) ||
-    !/(?:(?<!已|正在|上次)(?:打开|带我去|切到|切换到|跳到|跳转|进入|前往|转到|导航到)|(?:在|把).{1,20}(?:页面?|列表)[里中上，, ]*(?:请|帮我)?(?:筛选|过滤|设置)(?!条件|器|项)|\b(?:open|navigate|go to|switch to)\b|^\/tool navigateToPage )/i.test(
-      intent,
-    )
-  ) {
-    return null
-  }
-  return browserPageRead &&
-    /(?:告诉|回答|哪些|多少|什么|几[条个人]|核对|读取|查看|确认|列出|统计|然后|接着|继续|并查|并看|加载完成|当前(?:的)?(?:列表|视图)|[?？]|\b(?:tell|show|read|then|check|how many|current list)\b|^\/tool )/i.test(
-      intent,
-    )
-    ? ('browser-read' as const)
-    : ('client' as const)
+// 紧急关闭指定自动操作时仍保留授权查询、人工入口和已产生的业务回执。
+export function aiActionDisabled(name: string) {
+  const disabled = process.env['AI_DISABLED_ACTIONS']?.split(',').map((item) => item.trim())
+  return Boolean(disabled?.includes('*') || disabled?.includes(name))
 }
 
-export function describeAiTools(
+// 只有本轮明确要求批量停用才允许为完整 ID 名单发起预览，状态询问不能创建提案。
+export function requestsDisable(text: string) {
+  const command = text.trim().replace(/^(?:请|麻烦)?(?:帮我|替我|给我)?/, '')
+  return (
+    !/[?？吗么]|如何|是否|能否|可否|查询|看看|多少|哪些|几个|不|别|勿|取消|禁止|预览|解释|假如|如果|why|how|do not|don't/i.test(
+      command,
+    ) &&
+    /^(?:批量|全部|统一)?(?:停用|禁用)(?!的)|^(?:把|将).+(?:批量|全部|统一)?(?:停用|禁用)[。！!]*$|^(?:please )?(?:disable|deactivate)\b/i.test(
+      command,
+    )
+  )
+}
+
+export function describeAiTools(...args: Parameters<typeof availableAiTools>) {
+  return availableAiTools(...args).filter(
+    (tool) =>
+      tool.riskTier === 'read' || tool.riskTier === 'browser-read' || !aiActionDisabled(tool.name),
+  )
+}
+
+function availableAiTools(
   registry: AiCapabilityRegistryShape,
   allowed: ReadonlySet<Permission>,
   browserPageRead = false,
@@ -145,10 +164,16 @@ export function describeAiTools(
     intent: string
     prefill: boolean
     formPath?: string
+    pageProtocol?: 2
+    sourcePathname?: string | null
+    answerOnly?: boolean
   },
 ) {
+  const policy = classifyPageIntent(options?.intent ?? '')
+  const onlyRead = options?.answerOnly || policy.answerOnly
+  const command = options?.intent.trim().replace(/^(?:请|麻烦)?(?:帮我|替我|给我)?/, '') ?? ''
   // 手工名单只交给当前页面。即使缺少权限或混用来源，也不能回退到读样本、自动勾选或其他写工具。
-  if (options?.selected) {
+  if (!onlyRead && options?.selected) {
     return options.preview &&
       options.approvals &&
       newProposalsEnabled() &&
@@ -168,7 +193,7 @@ export function describeAiTools(
         ]
       : []
   }
-  if (options?.prefill && !dictView) {
+  if (!onlyRead && options?.prefill && !dictView) {
     const page = options.formPath ? registry.getPage(options.formPath) : undefined
     return page?.form &&
       allowed.has('ai:use') &&
@@ -184,15 +209,48 @@ export function describeAiTools(
         ]
       : []
   }
+  const canUse = allowed.has('ai:use')
+  // 前往工作台查看已有数据只需激活页面。不要并行查询组件目录或编辑偏好。
+  if (
+    canUse &&
+    browserPageRead &&
+    options?.pageProtocol === 2 &&
+    !onlyRead &&
+    !policy.stayHere &&
+    !aiActionDisabled(OPEN_PAGE) &&
+    !/不|别|勿|禁止|取消|算了|能否|是否|可否|吗|么/.test(command) &&
+    /^(?:打开|进入|前往|去|切到|切换到|跳转到)(?:我的)?(?:工作台|概览看板|看板|首页)(?:[，,]?(?:查看|看看|看一下)[^，,。？！!?]*)?[。！!]*$/.test(
+      command,
+    )
+  ) {
+    const dashboard = registry.getPage('/dashboard')
+    if (dashboard && allowed.has(dashboard.permission)) {
+      // 这是同一注册页面明确的打开指令，无需模型再猜一次“工作台”对应哪个标题。
+      return pageActions([dashboard], true).map((tool) => ({
+        ...tool,
+        openTarget: dashboard.pathname,
+      }))
+    }
+  }
+  // 单一状态的账号列表保留精确查询条件。组织分组统计不能用于后续列表筛选。
+  const userList =
+    /^(?:查(?:看|询)?|列出|列一下|找出)(?:(?:所有|全部)(?:可见)?的?)?(?:启用|停用|禁用)的?(?:账号|用户|账户)[。！!]*$/.test(
+      command,
+    )
   const read = registry.listReadTools().flatMap((tool) => {
+    if (userList && tool.name === 'queryOrgMetrics') {
+      return []
+    }
     const schema = tool.inputSchema(allowed)
     return schema
       ? [{ name: tool.name, description: tool.description, schema, riskTier: 'read' as const }]
       : []
   })
-  const canUse = allowed.has('ai:use')
+  const selecting = policy.selection === 'select'
+  const allowChanges =
+    !onlyRead && !selecting && !options?.prefill && !policy.openOnly && !policy.stayHere
   const write = registry.listWriteTools().flatMap((tool) =>
-    !options?.prefill &&
+    allowChanges &&
     !legacyWriteBlocked(tool.name) &&
     (!tool.acceptIntent || tool.acceptIntent(options?.intent ?? '')) &&
     canUse &&
@@ -208,7 +266,7 @@ export function describeAiTools(
         ]
       : [],
   )
-  const layout = options?.prefill ? [] : layoutTools(options?.intent ?? '', allowed)
+  const layout = layoutTools(allowChanges ? (options?.intent ?? '') : '', allowed)
   // 偏好变更只开放工作台目录，不能同时发起业务写入、审批或导航。
   if (layout.some((tool) => tool.riskTier === 'preference')) {
     return layout
@@ -216,17 +274,14 @@ export function describeAiTools(
   const definitions = [...read, ...write, ...layout]
   const changes = ProposedChangeSchema.options.filter(
     (schema) =>
-      (schema.shape.kind.value !== 'disable' || options?.approvals) &&
+      (schema.shape.kind.value !== 'disable' ||
+        (options?.approvals && requestsDisable(options.intent))) &&
       requiredActions(schema.shape.kind.value, false).every(
         (action) => isPermission(action) && allowed.has(action),
       ),
   )
   const proposalTools =
-    !options?.prefill &&
-    newProposalsEnabled() &&
-    canUse &&
-    allowed.has('ai:mutate') &&
-    changes.length
+    allowChanges && newProposalsEnabled() && canUse && allowed.has('ai:mutate') && changes.length
       ? [
           {
             name: 'proposeChange',
@@ -237,15 +292,21 @@ export function describeAiTools(
           },
         ]
       : []
-  const pagePathnames = registry
-    .listPages()
-    .filter((page) => allowed.has(page.permission))
-    .map((page) => page.pathname)
-  const navigation = navigationMode(options?.intent ?? '', browserPageRead)
+  const pages = registry.listPages().filter((page) => allowed.has(page.permission))
+  const pagePathnames = pages.map((page) => page.pathname)
+  const actions =
+    browserPageRead && options?.pageProtocol === 2 && !onlyRead && !selecting && !options.prefill
+      ? pageActions(
+          pages.filter((page) => !policy.stayHere || page.pathname === options.sourcePathname),
+          policy.openOnly,
+        ).filter(({ name }) => name !== OPEN_PAGE || !policy.stayHere)
+      : []
   const clientTools =
     canUse && pagePathnames.length > 0
       ? [
-          ...(selectionView &&
+          ...(!onlyRead &&
+          selecting &&
+          selectionView &&
           hasDepartmentScope &&
           pagePathnames.includes('/system/users') &&
           allowed.has('user:write')
@@ -259,7 +320,10 @@ export function describeAiTools(
                 },
               ]
             : []),
-          ...(dictView &&
+          ...(!onlyRead &&
+          !selecting &&
+          !policy.openOnly &&
+          dictView &&
           pagePathnames.includes('/system/dicts') &&
           allowed.has('dict:read') &&
           read.some(({ name }) => name === 'findDictTypeByCode')
@@ -272,25 +336,7 @@ export function describeAiTools(
                 },
               ]
             : []),
-          ...(navigation
-            ? [
-                {
-                  name: 'navigateToPage',
-                  description:
-                    navigation === 'browser-read'
-                      ? '需要在真实页面继续操作时才单独调用，普通查询直接用业务工具。用户管理的全部可见范围传 search.view=all，当前列表保留实际条件。范围有歧义先澄清。按返回的 activeFilters 回答，列表数据仍须用授权工具查询。'
-                      : '仅在用户明确要求导航时单独调用，可附带列表筛选条件。仅用户管理的全部可见范围传 search.view=all。',
-                  schema: z.toJSONSchema(
-                    z.strictObject({
-                      pathname: z.enum(pagePathnames),
-                      search: AiNavigationSchema.shape.search,
-                    }),
-                    { io: 'input' },
-                  ),
-                  riskTier: navigation,
-                },
-              ]
-            : []),
+          ...actions,
           ...(browserPageRead
             ? [
                 {

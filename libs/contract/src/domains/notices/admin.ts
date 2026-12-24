@@ -7,6 +7,7 @@ import {
   CreateNoticeInputSchema,
   ListNoticesInputSchema,
   ListNoticesOutputSchema,
+  NoticeDetailSchema,
   NoticeIdInputSchema,
   NoticeSchema,
   UpdateNoticeInputSchema,
@@ -44,7 +45,7 @@ export const contract = {
       }),
     )
     .input(NoticeIdInputSchema)
-    .output(NoticeSchema),
+    .output(NoticeDetailSchema),
 
   create: audited(
     adminProcedure('notice:write')

@@ -63,6 +63,8 @@ export function WebhooksPage() {
     placeholderData: keepPreviousData,
   })
 
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const detailDrawer = useLinkedDetailDrawer(items)
   useAiListSearch(
     '/system/webhooks',
     (keyword) => changeKeyword(keyword ?? ''),
@@ -72,9 +74,9 @@ export function WebhooksPage() {
       status,
     },
     listQuery,
+    detailDrawer.drawerProps.open || Boolean(pendingReplay) || reconcileOpen,
   )
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const detailDrawer = useLinkedDetailDrawer(items)
+
   const replayMutation = useMutation({
     mutationFn: (id: string) => orpcClient.ops.replayWebhookEvent({ id }),
     onSuccess: () => {

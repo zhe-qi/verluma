@@ -65,6 +65,9 @@ import {
   type AiRun,
   type ContinueAiRunInput,
   AiToolExecutionOutputSchema,
+  AiClarificationPointerSchema,
+  type AiPageReadResponseSchema,
+  type AiPageReadResult,
   AiPageReadRequestSchema,
   type AiChatRequestSchema,
   type Permission,
@@ -84,6 +87,7 @@ import {
   idempotencyKeys,
   notices,
   params,
+  proposals,
   roles,
   users,
 } from '@verluma/db/schema'
@@ -1131,6 +1135,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           db,
           ids.map((id) => ({ id, username: 'pilot-' + id, name: '虚构用户' })),
         )
+        const inquiry = await api.chat(aiRequest('查询以下两个账号是否停用 ' + proposed.join('、')))
+        expect(inquiry.body).not.toContain('data-proposal')
+        expect(await db.$count(proposals, eq(proposals.actorId, userMember))).toBe(0)
         expect(await ask(ids)).toBeUndefined()
         expect(await ask(ids.slice(1))).toBeUndefined()
         proposed = ids
@@ -1986,10 +1993,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
       const fresh = await api.chat(aiRequest('全新提问', undefined, 'other'))
       expect(sessionFrame.parse(frames(fresh.body)[0]).data.conversationId).not.toBe(id)
-      const out = JSON.stringify(api.visits.at(-1)?.payload.prompt)
-      for (const sentinel of ['旧问题哨兵', 'queryUsers']) {
-        expect(out).not.toContain(sentinel)
-      }
+      // 系统指引本身会提及 queryUsers。新会话只应带入本次提问，不能带入旧工具调用和结果。
+      const prompt = api.visits.at(-1)!.payload.prompt
+      expect(prompt.map((message) => message.role)).toEqual(['system', 'user'])
+      expect(JSON.stringify(prompt)).not.toContain('旧问题哨兵')
+      expect(JSON.stringify(prompt[1])).toContain('全新提问')
+      expect(JSON.stringify(prompt[1])).not.toContain('queryUsers')
       await setMember({ departmentId: deptOps })
       expect((await api.chat(aiRequest('尝试续聊', id))).statusCode).toBe(409)
       const archived = await db.adapterDb
@@ -2368,129 +2377,1295 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     },
   )
 
-  it.each(['readPageContext', 'navigateToPage'])(
-    '页面读取只接受当前会话回传，并将裁剪后的筛选交给同一轮模型 %s',
-    async (tool) => {
-      await setScope('ALL')
-      const api = await build({ AI_REDACT_FIELDS: 'keyword' })
-      const abort = new AbortController()
-      try {
-        const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
-        const response = await fetch(address + '/api/ai/chat', {
-          method: 'POST',
-          headers: { ...api.headers, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            ...aiRequest(
-              tool === 'readPageContext'
-                ? '/tool readPageContext {"field":"filters"}'
-                : '/tool navigateToPage {"pathname":"/system/users","search":{"status":"active","view":"all"}}',
-            ),
-            routeContext: { pathname: tool === 'readPageContext' ? '/system/users' : '/' },
-            browserPageRead: true,
-          }),
-          signal: abort.signal,
-        })
-        expect(response.status).toBe(200)
-        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-        let output = ''
-        let requested: z.output<typeof AiPageReadRequestSchema> | undefined
-        while (!requested) {
-          const { done, value } = await reader.read()
-          expect(done).toBe(false)
-          output += value
-          const frame = frames(output.slice(0, output.lastIndexOf('\n\n') + 2)).find(
-            ({ type }) => type === 'data-page-read',
-          )
-          requested = frame ? AiPageReadRequestSchema.parse(frame.data) : undefined
-        }
-        expect(requested).toMatchObject({ pathname: '/system/users', field: 'filters' })
-        const navigation = requested.navigation
-        const identity = navigation && {
+  type ChatApi = Awaited<ReturnType<typeof build>>
+  type PageRequest = z.output<typeof AiPageReadRequestSchema>
+  const usersPath = '/system/users'
+  function scriptedChat(...steps: Array<() => ReturnType<typeof toolStep>>) {
+    return build(
+      {},
+      {
+        doStream: () => {
+          const step = steps.shift()
+          if (!step) {
+            throw new Error('超出预期的模型调用次数')
+          }
+          return step()
+        },
+      },
+    )
+  }
+
+  async function writeCount(conversationId: string) {
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    return db.$count(
+      aiToolExecutions,
+      and(
+        eq(aiToolExecutions.conversationId, conversationId),
+        eq(aiToolExecutions.riskTier, 'write'),
+      ),
+    )
+  }
+
+  const pageMessage = (text: string, conversationId?: string, pathname = usersPath) => ({
+    ...aiRequest(text, conversationId),
+    browserPageRead: true as const,
+    pageProtocol: 2 as const,
+    pageView: view(),
+    routeContext: { pathname },
+  })
+  const filterResult = (activeFilters: Record<string, string>) => ({
+    status: 'available' as const,
+    pathname: usersPath,
+    title: '用户管理',
+    activeFilters,
+  })
+  const active = { status: 'active' }
+  const filterActive = { pathname: usersPath, set: active }
+
+  function providePage(
+    api: ChatApi,
+    { requestId, navigation }: PageRequest,
+    result: AiPageReadResult,
+    override: Partial<NonNullable<z.output<typeof AiPageReadResponseSchema>['navigation']>> = {},
+    cookie = api.headers.cookie,
+  ) {
+    return api.app.inject({
+      method: 'POST',
+      url: '/api/ai/chat',
+      headers: { ...api.headers, cookie },
+      payload: {
+        trigger: 'provide-page-context',
+        requestId,
+        navigation: navigation && {
           conversationId: navigation.conversationId,
           taskId: navigation.taskId,
           callId: navigation.callId,
           activationId: navigation.activationId,
-          ready: navigation.waitFor,
+          ready: result.status === 'unavailable' ? 'unavailable' : navigation.waitFor,
+          ...override,
+        },
+        result,
+      },
+    })
+  }
+
+  // inject 会一直等到流关闭。用本地 HTTP 逐帧接收请求，回传仍走同一应用的认证和订阅。
+  async function pageChat(
+    api: ChatApi,
+    payload: Parameters<ChatApi['chat']>[0],
+    respond: (
+      request: PageRequest,
+      abort: AbortController,
+    ) => Promise<AiPageReadResult | null> | AiPageReadResult,
+  ) {
+    const address = api.app.server.listening
+      ? api.app.listeningOrigin
+      : await api.app.listen({ host: '127.0.0.1', port: 0 })
+    const abort = new AbortController()
+    try {
+      const response = await fetch(address + '/api/ai/chat', {
+        method: 'POST',
+        headers: { ...api.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: abort.signal,
+      })
+      expect(response.status).toBe(200)
+      const stream: ReturnType<typeof frames> = []
+      const requests: PageRequest[] = []
+      let pending = ''
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      read: for (;;) {
+        const { value, done } = await reader.read()
+        if (done) {
+          break
         }
-        expect(Boolean(identity)).toBe(tool === 'navigateToPage')
-        const provide = (
-          pathname: string,
-          activeFilters: Record<string, string>,
-          cookie = api.headers.cookie,
-          receipt = identity,
-        ) =>
-          api.app.inject({
-            method: 'POST',
-            url: '/api/ai/chat',
-            headers: { ...api.headers, cookie },
-            payload: {
-              trigger: 'provide-page-context',
-              requestId: requested.requestId,
-              navigation: receipt,
-              result: { status: 'available', pathname, title: '伪造页标题', activeFilters },
+        pending += value
+        const end = pending.lastIndexOf('\n') + 1
+        for (const frame of frames(pending.slice(0, end))) {
+          stream.push(frame)
+          if (frame.type !== 'data-page-read') {
+            continue
+          }
+          const request = AiPageReadRequestSchema.parse(frame.data)
+          requests.push(request)
+          const result = await respond(request, abort)
+          if (!result) {
+            break read
+          }
+          expect((await providePage(api, request, result)).statusCode).toBe(204)
+        }
+        pending = pending.slice(end)
+      }
+      const { conversationId } = sessionFrame.parse(stream[0]).data
+      const text = stream
+        .filter((frame) => frame.type === 'text-delta')
+        .map((frame) => frame.delta)
+        .join('')
+      return { stream, requests, conversationId, text }
+    } finally {
+      abort.abort()
+    }
+  }
+
+  function unexpectedPageRequest(request: PageRequest): never {
+    throw new Error('不应请求页面操作 ' + JSON.stringify(request))
+  }
+
+  it('从看板追问在页面筛选，模型只给出原查询条件时也能拿到列表回执', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(
+      () => toolStep('query', 'queryUsers', active),
+      () => textStep('见查询结果', stepUsage(12, 3)),
+      () => toolStep('apply', 'applyPageFilters', filterActive),
+    )
+    try {
+      const first = await pageChat(
+        api,
+        pageMessage('查启用账号', undefined, '/dashboard'),
+        unexpectedPageRequest,
+      )
+      const task = pageMessage('帮我从页面中筛选', first.conversationId, '/dashboard')
+      const result = await pageChat(api, task, () => filterResult(active))
+      expect(result.requests).toMatchObject([
+        { pathname: usersPath, navigation: { waitFor: 'list', inherit: true, search: active } },
+      ])
+      expect(result.text).toContain('仅显示启用账号')
+      expect(await writeCount(first.conversationId)).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  function priorUserQuery() {
+    return scriptedChat(
+      () => toolStep('query', 'queryUsers', { status: 'disabled', pageSize: 50 }),
+      () => textStep('见查询结果', stepUsage(12, 3)),
+      () => textStep('好的，已取消', stepUsage(12, 3)),
+    )
+  }
+
+  async function confirmPriorScope(api: ChatApi) {
+    const first = await pageChat(api, pageMessage('查所有可见的停用账号'), unexpectedPageRequest)
+    const task = pageMessage('把刚才的结果放到用户管理，先确认范围', first.conversationId)
+    const ask = await pageChat(api, task, () => ({ status: 'unavailable', reason: 'scope' }))
+    const clarification = clarificationFrom(ask.stream)
+    expect(ask.requests).toMatchObject([
+      {
+        pathname: usersPath,
+        navigation: { confirmScope: true, inherit: false, search: { status: 'disabled' } },
+      },
+    ])
+    expect(api.visits).toHaveLength(2)
+    return (text: string) => ({
+      ...pageMessage(text, first.conversationId),
+      pageView: task.pageView,
+      clarification,
+    })
+  }
+
+  it.each(['所有可见用户', '当前列表'])(
+    '查询后先确认范围，原状态和选择的范围都生效 %s',
+    async (reply) => {
+      await setScope('ALL')
+      const api = await priorUserQuery()
+      try {
+        const next = await confirmPriorScope(api)
+        const all = reply === '所有可见用户'
+        const selected = await pageChat(api, next(reply), () =>
+          filterResult({ status: 'disabled', ...(!all && { departmentId: deptRd }) }),
+        )
+        expect(selected.requests).toMatchObject([
+          {
+            pathname: usersPath,
+            navigation: {
+              inherit: !all,
+              search: { status: 'disabled', ...(all && { view: 'all' }) },
             },
-          })
-        expect((await provide('/system/params', { status: '无权限' })).statusCode).toBe(403)
-        const stale = identity
-          ? [
-              { ...identity, activationId: randomUUID() },
-              { ...identity, taskId: randomUUID() },
-              { ...identity, conversationId: randomUUID() },
-              { ...identity, callId: randomUUID() },
-            ]
-          : []
-        for (const receipt of stale) {
-          expect(
-            (await provide('/system/users', { status: 'active' }, api.headers.cookie, receipt))
-              .statusCode,
-          ).toBe(204)
+          },
+        ])
+        expect(selected.text).toContain('仅显示停用账号')
+        expect(await writeCount(selected.conversationId)).toBe(0)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it('查询后先确认范围，改口只回答后旧选项失效', async () => {
+    await setScope('ALL')
+    const api = await priorUserQuery()
+    try {
+      const next = await confirmPriorScope(api)
+      const cancelled = await pageChat(api, next('算了，只在这里回答'), unexpectedPageRequest)
+      expect(cancelled.stream.some((frame) => frame.type === 'data-clarification-cleared')).toBe(
+        true,
+      )
+      const stale = await pageChat(api, next('所有可见用户'), unexpectedPageRequest)
+      expect(stale.text).toContain('没有匹配的待答任务')
+      expect(await writeCount(stale.conversationId)).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('模型选好页面工具后撤权，告知本轮已停止且不下发页面动作', async () => {
+    await setScope('ALL')
+    const api = await build(
+      {},
+      {
+        doStream: async () => {
+          await setScope('ALL', false)
+          return toolStep('apply', 'applyPageFilters', filterActive)
+        },
+      },
+    )
+    try {
+      const result = await pageChat(
+        api,
+        pageMessage('在用户管理页面筛选启用账号'),
+        unexpectedPageRequest,
+      )
+      expect(result.text).toMatch(/停止|中断/)
+      expect(result.text).not.toMatch(/启用|已应用/)
+    } finally {
+      await api.close()
+      await setScope('ALL')
+    }
+  })
+
+  it('U01 启用账号查询后追问筛选，重复确认不重放上轮动作', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(
+      () => toolStep('query', 'queryUsers', active),
+      () => textStep('见查询结果', stepUsage(12, 3)),
+      () => toolStep('apply', 'applyPageFilters', filterActive),
+      () => textStep('沿用已核实的条件', stepUsage(12, 3)),
+    )
+    try {
+      const pageView = view()
+      const first = await api.chat({ ...pageMessage('查启用账号'), pageView })
+      const stream = frames(first.body)
+      const { conversationId } = sessionFrame.parse(stream[0]).data
+      const output = stream.find((frame) => frame.type === 'tool-output-available')
+      expect(liveCard(output?.output)).toMatchObject({
+        toolName: 'queryUsers',
+        visibility: 'current',
+        result: { items: expect.arrayContaining([expect.objectContaining(active)]) },
+      })
+      expect(first.body).not.toContain('data-page-read')
+      expect(api.visits).toHaveLength(2)
+      const task = { ...pageMessage('帮我从页面中筛选', conversationId), pageView }
+      const turn = await pageChat(api, task, () => filterResult(active))
+      expect(turn.requests).toMatchObject([
+        {
+          pathname: usersPath,
+          field: 'filters',
+          navigation: { taskId: task.message.id, conversationId, waitFor: 'list', search: active },
+        },
+      ])
+      expect(turn.requests[0]?.navigation?.search).toEqual(active)
+      expect(turn.text).toMatch(/启用/)
+      expect(api.visits).toHaveLength(3)
+      const call = api.visits[2]!.payload
+      expect(call.tools?.map((tool) => tool.name)).toContain('applyPageFilters')
+      expect(call.prompt[0]?.content).toContain('applyPageFilters')
+      expect(call.tools?.map((tool) => tool.name)).not.toContain('navigateToPage')
+      expect(JSON.stringify(call.prompt)).toContain('active')
+      expect(JSON.stringify(call.prompt)).not.toContain(pageView.tabId)
+      await pageChat(
+        api,
+        { ...pageMessage('我要你帮我筛选', conversationId), pageView },
+        unexpectedPageRequest,
+      )
+      expect(api.visits).toHaveLength(4)
+      expect(JSON.stringify(api.visits[3]?.payload.prompt)).toContain(turn.text)
+      expect(await writeCount(conversationId)).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('U02 仅回答仍能查询，模型强发页面工具也不触发动作', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const api = await scriptedChat(
+      () => toolStep('query', 'queryUsers', active),
+      () => textStep('见结果卡片', stepUsage(12, 3)),
+      () => toolStep('force', 'applyPageFilters', filterActive),
+      () => toolStep('write', 'createNoticeDraft', { title: '仅回答', content: '不应生成' }),
+    )
+    try {
+      const only = (text: string) =>
+        pageChat(
+          api,
+          { ...pageMessage(text), answerOnly: true, selectionView: view() },
+          unexpectedPageRequest,
+        )
+      const first = await only('只在聊天里列出启用用户')
+      const output = first.stream.find((frame) => frame.type === 'tool-output-available')
+      expect(liveCard(output?.output)).toMatchObject({
+        toolName: 'queryUsers',
+        visibility: 'current',
+        result: { items: expect.arrayContaining([expect.objectContaining(active)]) },
+      })
+      const forced = await only('帮我筛选启用账号')
+      const write = await only('创建公告草稿，标题是仅回答，内容是不应生成')
+      expect(await writeCount(write.conversationId)).toBe(0)
+      expect(JSON.stringify([...first.stream, ...forced.stream, ...write.stream])).not.toMatch(
+        /data-(?:proposal|user-selection|disable-selection|form-run|page-run)|navigateToPage/,
+      )
+      expect(api.visits).toHaveLength(4)
+      const tools = api.visits.flatMap(
+        ({ payload }) => payload.tools?.map((tool) => tool.name) ?? [],
+      )
+      for (const name of [
+        'openPage',
+        'applyPageFilters',
+        'selectDisabledUsers',
+        'proposeChange',
+        'setUserStatus',
+        'createNoticeDraft',
+      ]) {
+        expect(tools).not.toContain(name)
+      }
+    } finally {
+      await api.close()
+    }
+  })
+
+  it.each(['给出', '统计'])(
+    'U03/05/06 当前页筛选并%s总数，按实际部门和关键词复核人数',
+    async (verb) => {
+      await setScope('ALL')
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const keyword = 'scoped-' + randomUUID().slice(0, 8)
+      const ids = Array.from({ length: 12 }, () => randomUUID())
+      const api = await scriptedChat(() =>
+        toolStep('filter', 'applyPageFilters', {
+          ...filterActive,
+          scope: 'current',
+          allowCrossPage: false,
+          count: true,
+        }),
+      )
+      try {
+        await insertTestUsersAsync(
+          db,
+          ids.map((id, i) => ({
+            id,
+            name: '测试账号',
+            username: keyword + '-' + i,
+            departmentId: i < 4 ? deptRd : deptOps,
+            status: i === 3 ? 'disabled' : 'active',
+          })),
+        )
+        const task = pageMessage('不用跳转，直接在当前页筛选启用账号并' + verb + '总数')
+        const filters = { ...active, departmentId: deptRd, keyword }
+        const turn = await pageChat(api, task, () => filterResult(filters))
+        expect(turn.requests).toMatchObject([
+          {
+            pathname: usersPath,
+            field: 'filters',
+            navigation: { search: active, inherit: true, waitFor: 'list' },
+          },
+          { pathname: usersPath, field: 'filters' },
+        ])
+        expect(turn.requests[1]?.navigation).toBeUndefined()
+        expect(turn.requests[1]?.requestId).not.toBe(turn.requests[0]?.requestId)
+        expect(turn.text).toMatch(/\b3\s*人/)
+        expect(turn.text).not.toContain(keyword)
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await db.delete(users).where(inArray(users.id, ids))
+        await api.close()
+      }
+    },
+  )
+
+  it('U05 脱敏 total 时筛选成功也不把人数写入聊天、回放或下轮历史', async () => {
+    await setScope('ALL')
+    let step = 0
+    const api = await build(
+      { AI_REDACT_FIELDS: 'total' },
+      {
+        doStream: () =>
+          step++ === 0
+            ? toolStep('filter', 'applyPageFilters', { ...filterActive, count: true })
+            : textStep('收到', stepUsage(10, 2)),
+      },
+    )
+    try {
+      const task = pageMessage('在用户管理页面筛选启用账号并给出总数')
+      const turn = await pageChat(api, task, () => filterResult(active))
+      expect(turn.requests[0]?.navigation).toMatchObject({ search: active, waitFor: 'list' })
+      expect(turn.text).toMatch(/启用|筛选/)
+      const hidden = /\d+\s*人|"total\\?"\s*:\s*\d+/
+      expect(turn.text).not.toMatch(hidden)
+      expect(JSON.stringify(turn.stream)).not.toMatch(hidden)
+      const history = await api.rpc('listMessages', { id: turn.conversationId })
+      expect(history.statusCode).toBe(200)
+      expect(history.body).toContain(turn.text)
+      expect(history.body).not.toMatch(hidden)
+      await pageChat(
+        api,
+        { ...task, ...aiRequest('刚才做了什么？', turn.conversationId) },
+        unexpectedPageRequest,
+      )
+      expect(api.visits).toHaveLength(2)
+      const prompt = JSON.stringify(api.visits[1]?.payload.prompt)
+      expect(prompt).toContain(turn.text)
+      expect(prompt).not.toMatch(hidden)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('U06 明确拒绝切到所有可见用户时不能按模型的 all 扩大范围', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(() =>
+      toolStep('force', 'applyPageFilters', { ...filterActive, scope: 'all' }),
+    )
+    try {
+      const turn = await pageChat(
+        api,
+        pageMessage('只在当前部门筛启用账号，不要切到所有可见用户'),
+        unexpectedPageRequest,
+      )
+      expect(api.visits).toHaveLength(1)
+      expect(api.visits[0]?.payload.tools?.map((tool) => tool.name)).toContain('applyPageFilters')
+      expect(turn.text).not.toMatch(/已(?:按|筛选|应用|打开)/)
+      expect(turn.stream.some(({ type }) => type === 'data-clarification')).toBe(false)
+    } finally {
+      await api.close()
+    }
+  })
+
+  function clarificationFrom(stream: ReturnType<typeof frames>) {
+    const events = stream.filter((frame) => frame.type === 'data-clarification')
+    expect(events).toMatchObject([{ transient: true }])
+    return AiClarificationPointerSchema.parse(events[0]?.data)
+  }
+
+  function scopeChat(pathname = usersPath) {
+    // 额外调用会给出相反状态和最大范围，接续须只使用已核实的选项。
+    return scriptedChat(
+      () =>
+        toolStep('ask', 'applyPageFilters', {
+          ...filterActive,
+          scope: 'clarify',
+          count: true,
+          ...(pathname !== usersPath && { allowCrossPage: true }),
+        }),
+      () =>
+        toolStep('force', 'applyPageFilters', {
+          pathname: usersPath,
+          scope: 'all',
+          set: { status: 'disabled' },
+        }),
+    )
+  }
+
+  async function askScope(api: ChatApi, pathname = usersPath) {
+    const task = pageMessage(
+      '把启用用户放到用户管理，先确认范围，再告诉我人数',
+      undefined,
+      pathname,
+    )
+    const turn = await pageChat(api, task, () => ({ status: 'unavailable', reason: 'scope' }))
+    expect(turn.requests).toMatchObject([
+      {
+        pathname: usersPath,
+        navigation: { waitFor: 'list', inherit: false, search: active },
+      },
+    ])
+    expect(turn.requests[0]?.navigation?.search).toEqual(active)
+    expect(turn.text).not.toMatch(/\d+\s*人/)
+    const clarification = clarificationFrom(turn.stream)
+    expect(api.visits).toHaveLength(1)
+    const history = await api.rpc('listMessages', { id: turn.conversationId })
+    expect(history.statusCode).toBe(200)
+    expect(history.body).not.toContain(clarification.runId)
+    return (reply: string) => ({
+      ...pageMessage(reply, turn.conversationId, pathname),
+      pageView: task.pageView,
+      clarification,
+    })
+  }
+
+  it.each([
+    ['U07', '所有可见用户', 'ALL', 11, usersPath],
+    ['U07', '所有可见用户', 'SELF_ONLY', 1, usersPath],
+    ['U08', '当前列表', 'ALL', 3, usersPath],
+    ['U07', '全部我有权限看的', 'ALL', 11, '/dashboard'],
+    ['U07', '全部我有权限看的', 'SELF_ONLY', 1, '/dashboard'],
+    ['U08', '保留现在的范围', 'ALL', 3, '/dashboard'],
+    ['U08', '保留现在的范围', 'SELF_ONLY', 1, '/dashboard'],
+  ] as const)(
+    '%s 范围澄清后按%s核对同一条件，权限 %s，只可接续一次',
+    async (id, answer, scope, total, pathname) => {
+      await setScope(scope)
+      const api = await scopeChat(pathname)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      // 种子中两名启用账号仅一人在研发中心。补到本部门 3 人，全部 11 人。
+      const ids = Array.from({ length: 9 }, () => randomUUID())
+      try {
+        await insertTestUsersAsync(
+          db,
+          ids.map((id, index) => ({
+            id,
+            username: 'scope-' + id,
+            name: '测试账号',
+            departmentId: index < 2 ? deptRd : deptOps,
+          })),
+        )
+        const resume = await askScope(api, pathname)
+        const next = resume(answer)
+        const all = id === 'U07'
+        const turn = await pageChat(api, next, () =>
+          filterResult(all ? active : { ...active, departmentId: deptRd }),
+        )
+        expect(turn.requests).toMatchObject([
+          { pathname: usersPath, navigation: { waitFor: 'list', inherit: !all } },
+          { pathname: usersPath, field: 'filters' },
+        ])
+        expect(turn.requests[0]?.navigation?.search).toEqual(
+          all ? { ...active, view: 'all' } : active,
+        )
+        expect(turn.requests[1]?.navigation).toBeUndefined()
+        expect(turn.conversationId).toBe(next.conversationId)
+        expect(turn.text.match(/(\d+)\s*人/)?.[1]).toBe(String(total))
+        expect(JSON.stringify(api.visits)).not.toContain(next.clarification.runId)
+        expect(turn.stream.some((frame) => frame.type === 'data-clarification')).toBe(false)
+        await pageChat(api, resume(answer), unexpectedPageRequest)
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await db.delete(users).where(inArray(users.id, ids))
+        await api.close()
+      }
+    },
+  )
+
+  it.each(['换标签', '视图变化', '旧版本', '异会话', '跨页撤权', '更换来源页'])(
+    'U09/15 范围澄清后%s，旧选项不能触发动作',
+    async (mode) => {
+      await setScope('ALL')
+      const pathname = mode === '跨页撤权' || mode === '更换来源页' ? '/dashboard' : usersPath
+      const api = await scopeChat(pathname)
+      try {
+        const resume = await askScope(api, pathname)
+        if (mode === '跨页撤权') {
+          await setScope('ALL', false)
         }
-        const mismatchedFilters: Record<string, string>[] = identity
-          ? [{ status: 'disabled' }, { status: 'active', keyword: '非预期条件' }]
-          : []
-        for (const filters of mismatchedFilters) {
-          expect((await provide('/system/users', filters)).statusCode).toBe(204)
+        const task = resume('所有可见用户')
+        if (mode === '更换来源页') {
+          task.routeContext.pathname = usersPath
         }
+        if (mode === '换标签') {
+          task.pageView = view()
+        }
+        if (mode === '视图变化') {
+          task.pageView.viewVersion++
+        }
+        if (mode === '旧版本') {
+          task.clarification.version++
+        }
+        const headers =
+          mode === '异会话'
+            ? { ...api.headers, cookie: 'better-auth.session_token=ai-second-session' }
+            : api.headers
+        const calls = api.visits.length
+        const response = await api.chat(task, headers)
+        expect(response.statusCode).toBe(200)
+        expectCleared(frames(response.body))
+        expect(api.visits).toHaveLength(calls)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  function expectCleared(stream: ReturnType<typeof frames>) {
+    expect(stream.map(({ type }) => type)).not.toContain('data-page-read')
+    expect(stream.filter(({ type }) => String(type).startsWith('data-clarification'))).toEqual([
+      { type: 'data-clarification-cleared', transient: true, data: {} },
+    ])
+  }
+
+  it.each(['算了，只在这里回答', '不用放到页面了，直接告诉我人数'])(
+    'U09 范围澄清后改口“%s”取消任务，旧选项不能触发动作',
+    async (answer) => {
+      await setScope('ALL')
+      const api = await scopeChat()
+      try {
+        const resume = await askScope(api)
+        const cancel = resume(answer)
+        const turn = await pageChat(api, cancel, unexpectedPageRequest)
+        expectCleared(turn.stream)
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        expect(await db.$count(aiRuns, eq(aiRuns.id, cancel.clarification.runId))).toBe(0)
+        const calls = api.visits.length
+        const response = await api.chat(resume('所有可见用户'))
+        expect(response.statusCode).toBe(200)
+        expectCleared(frames(response.body))
+        expect(api.visits).toHaveLength(calls)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it('U09 独立询问怎么筛选角色不取消原来的用户范围澄清', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(
+      () => toolStep('ask', 'applyPageFilters', { ...filterActive, scope: 'clarify', count: true }),
+      () => textStep('在角色管理里输入关键词', stepUsage(10, 2)),
+    )
+    try {
+      const resume = await askScope(api)
+      const side = await pageChat(api, resume('怎么筛选角色？'), unexpectedPageRequest)
+      expect(side.text).toContain('在角色管理里输入关键词')
+      expect(side.stream.some(({ type }) => String(type).startsWith('data-clarification'))).toBe(
+        false,
+      )
+      const turn = await pageChat(api, resume('当前列表'), () =>
+        filterResult({ ...active, departmentId: deptRd }),
+      )
+      expect(turn.requests).toMatchObject([
+        { pathname: usersPath, navigation: { search: active, inherit: true, waitFor: 'list' } },
+        { pathname: usersPath, field: 'filters' },
+      ])
+      expect(turn.requests[1]?.navigation).toBeUndefined()
+      expect(turn.text).toMatch(/\b1\s*人/)
+      expect(api.visits).toHaveLength(2)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('U10 清除单个状态保留其他条件，清空全部显式排除默认视图', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(
+      () => toolStep('clear', 'applyPageFilters', { pathname: usersPath, clear: ['status'] }),
+      () =>
+        toolStep('all', 'applyPageFilters', {
+          pathname: usersPath,
+          clear: ['keyword', 'status'],
+          scope: 'all',
+        }),
+    )
+    try {
+      const first = await pageChat(api, pageMessage('清除状态'), () =>
+        filterResult({ keyword: '保留关键词', departmentId: deptRd }),
+      )
+      expect(first.requests).toMatchObject([
+        { navigation: { inherit: true, clear: ['status'], waitFor: 'list' } },
+      ])
+      expect(first.requests[0]?.navigation?.search?.view).toBeUndefined()
+      const second = await pageChat(api, pageMessage('再清除全部条件', first.conversationId), () =>
+        filterResult({}),
+      )
+      expect(second.requests).toMatchObject([
+        {
+          navigation: {
+            inherit: false,
+            clear: ['keyword', 'status'],
+            search: { view: 'all' },
+            waitFor: 'list',
+          },
+        },
+      ])
+      expect(api.visits).toHaveLength(2)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it.each([false, true])(
+    'U11 上轮启用角色不能由模型换成账号状态筛选，本轮补查用户 %s',
+    async (extra) => {
+      await setScope('ALL', true, true, ['role:read'])
+      const api = await scriptedChat(
+        () => toolStep('roles', 'queryRoles', active),
+        () => textStep('见角色卡片', stepUsage(10, 2)),
+        ...(extra ? [() => toolStep('extra', 'queryUsers', active)] : []),
+        () => toolStep('users', 'applyPageFilters', filterActive),
+      )
+      try {
+        const first = await pageChat(api, pageMessage('查询启用角色'), unexpectedPageRequest)
+        const output = first.stream.find((frame) => frame.type === 'tool-output-available')
+        expect(liveCard(output?.output)).toMatchObject({
+          toolName: 'queryRoles',
+          visibility: 'current',
+        })
+        const task = pageMessage('把刚才那批放到用户管理', first.conversationId)
+        const turn = await pageChat(api, task, unexpectedPageRequest)
+        expect(turn.text).not.toMatch(/已(?:按|筛选|应用)/)
+        expect(api.visits[2]?.payload.tools?.map((tool) => tool.name)).toContain('applyPageFilters')
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it('拒绝提案后不展示与执行回执相反的成功声明', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const title = '合成拒绝测试' + randomUUID()
+    const api = await scriptedChat(
+      () => toolStep('draft', 'createNoticeDraft', { title, content: '测试' }),
+      () => textStep('已执行，公告已保存', stepUsage(12, 3)),
+    )
+    try {
+      const card = approvalCard(
+        (await api.chat(pageMessage('创建公告草稿，标题是' + title + '，正文是测试'))).body,
+      )
+      const reply = await api.chat(reject(card))
+      expect(receiptFrame(reply.body)).toMatchObject({
+        approvalStatus: 'rejected',
+        executionStatus: 'cancelled',
+      })
+      expect(reply.body).not.toContain('公告已保存')
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      expect(await db.$count(notices, eq(notices.title, title))).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it.each(['工具模型', '无工具模型', '旧客户端'])(
+    'U13/M01 %s 只发成功文案却没有调用工具，虚报的筛选结果不能发出或落库',
+    async (kind) => {
+      await setScope('ALL')
+      const api = await scriptedChat(() => textStep('已完成筛选，共 998 人', stepUsage(10, 2)))
+      try {
+        const turn = await pageChat(
+          api,
+          {
+            ...pageMessage('在用户管理页面筛选启用账号并给出总数'),
+            pageProtocol: kind === '旧客户端' ? undefined : 2,
+            modelId: kind === '无工具模型' ? 'slow' : undefined,
+          },
+          unexpectedPageRequest,
+        )
         expect(api.visits).toHaveLength(1)
         expect(
-          (
-            await provide(
-              '/system/users',
-              { status: '另一登录会话' },
-              'better-auth.session_token=ai-admin',
-            )
-          ).statusCode,
-        ).toBe(204)
+          Boolean(api.visits[0]?.payload.tools?.some((tool) => tool.name === 'applyPageFilters')),
+        ).toBe(kind === '工具模型')
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const messages = await db
+          .select({ parts: aiMessages.parts, searchText: aiMessages.searchText })
+          .from(aiMessages)
+          .where(
+            and(
+              eq(aiMessages.conversationId, turn.conversationId),
+              eq(aiMessages.role, 'assistant'),
+            ),
+          )
+        const claim = /已完成筛选|998\s*人/
+        expect.soft(turn.text).not.toMatch(claim)
+        expect.soft(JSON.stringify(turn.stream)).not.toMatch(claim)
+        expect(JSON.stringify(messages)).not.toMatch(claim)
+        expect(turn.text).toMatch(/未|无法/)
+        expect(messages).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it.each(['列表失败', '回执不可用', '计数期间条件变化'])(
+    'U13 %s时不报人数，不采信模型提前宣称的成功',
+    async (mode) => {
+      await setScope('ALL')
+      const unverified = '已完成筛选，共 998 人'
+      const api = await build(
+        {},
+        {
+          doStream: () =>
+            providerStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'claim' },
+              { type: 'text-delta', id: 'claim', delta: unverified },
+              { type: 'text-end', id: 'claim' },
+              {
+                type: 'tool-call',
+                toolName: 'applyPageFilters',
+                toolCallId: 'apply',
+                input: JSON.stringify({ ...filterActive, count: true }),
+              },
+              {
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: undefined },
+                usage: stepUsage(10, 2),
+              },
+            ]),
+        },
+      )
+      try {
+        let partialStatus: number | undefined
+        const turn = await pageChat(
+          api,
+          pageMessage('筛选启用账号，告诉我几个人'),
+          async (request) => {
+            if (mode === '列表失败') {
+              const partial = await providePage(api, request, filterResult(active), {
+                ready: 'filters',
+              })
+              partialStatus = partial.statusCode
+              // 迟到的完整回执不能把首次失败翻转为成功。
+              return filterResult(active)
+            }
+            if (mode === '回执不可用') {
+              return { status: 'unavailable' }
+            }
+            return filterResult(request.navigation ? active : { ...active, departmentId: deptRd })
+          },
+        )
+        expect(turn.requests).toHaveLength(mode === '计数期间条件变化' ? 2 : 1)
+        expect(turn.requests[0]?.navigation?.waitFor).toBe('list')
+        expect(turn.requests[1]?.navigation).toBeUndefined()
+        expect(turn.text).not.toMatch(/\d+\s*人|已完成筛选/)
+        expect(turn.text).toMatch(mode === '列表失败' ? /列表.*(?:失败|未)/ : /未|无法/)
+        expect(partialStatus).toBe(mode === '列表失败' ? 204 : undefined)
+        expect(turn.text).not.toMatch(
+          mode === '回执不可用' ? /已(?:按|筛选|应用|打开)/ : /列表已加载/,
+        )
+        expect((await api.rpc('listMessages', { id: turn.conversationId })).body).not.toContain(
+          unverified,
+        )
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  function mixedToolStep(actions: Array<{ toolName: string; input: string }>) {
+    return providerStream([
+      { type: 'stream-start', warnings: [] },
+      ...actions.map((action, index) => ({
+        type: 'tool-call' as const,
+        toolCallId: 'call-' + index,
+        ...action,
+      })),
+      {
+        type: 'finish',
+        finishReason: { unified: 'tool-calls', raw: undefined },
+        usage: stepUsage(10, 2),
+      },
+    ])
+  }
+
+  it.each(['两次页面动作', '先写后筛选', '先筛选后写'])(
+    'U14 同一步%s，整步检查前不下发动作或创建审批卡',
+    async (mode) => {
+      await setScope('ALL', true, true, writePermissions)
+      const title = '混合调用-' + randomUUID()
+      const apply = { toolName: 'applyPageFilters', input: JSON.stringify(filterActive) }
+      const open = { toolName: 'openPage', input: JSON.stringify({ pathname: usersPath }) }
+      const draft = {
+        toolName: 'createNoticeDraft',
+        input: JSON.stringify({ title, content: '测试' }),
+      }
+      const actions =
+        mode === '两次页面动作'
+          ? [open, apply]
+          : mode === '先写后筛选'
+            ? [draft, apply]
+            : [apply, draft]
+      const api = await build({}, { doStream: () => mixedToolStep(actions) })
+      try {
+        const turn = await pageChat(
+          api,
+          pageMessage('创建公告草稿，标题为' + title + '，再筛选启用用户'),
+          unexpectedPageRequest,
+        )
         expect(
-          (
-            await provide('/system/users', {
-              status: 'active',
-              ...(!identity && { keyword: '裁剪哨兵' }),
-              extra: '未声明筛选',
-            })
-          ).statusCode,
-        ).toBe(204)
-        expect((await provide('/system/users', { status: 'disabled' })).statusCode).toBe(204)
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) {
-            break
-          }
-          output += value
+          turn.stream.some(
+            ({ type }) => type === 'data-proposal' || type === 'tool-output-available',
+          ),
+        ).toBe(false)
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        expect(
+          await db.$count(
+            aiToolExecutions,
+            and(
+              eq(aiToolExecutions.conversationId, turn.conversationId),
+              eq(aiToolExecutions.approvalStatus, 'pending'),
+            ),
+          ),
+        ).toBe(0)
+        expect(await db.$count(notices, eq(notices.title, title))).toBe(0)
+        expect(api.visits).toHaveLength(1)
+        expect(api.visits[0]?.payload.tools?.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(actions.map((action) => action.toolName)),
+        )
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it.each([
+    ['未授权路径', 'openPage', { pathname: '/system/notices' }],
+    ['禁止切页', 'applyPageFilters', { ...filterActive, allowCrossPage: true }],
+    ['不可设置的部门', 'applyPageFilters', { pathname: usersPath, set: { departmentId: deptOps } }],
+    ['同时清除和设置', 'applyPageFilters', { ...filterActive, clear: ['status'] }],
+    ['未确认全部范围', 'applyPageFilters', { ...filterActive, scope: 'all' }],
+    ['保留关键词', 'applyPageFilters', { ...filterActive, clear: ['keyword'] }],
+  ] as const)('模型强发动作仍拒绝%s', async (mode, name, input) => {
+    await setScope('ALL')
+    const api = await build({}, { doStream: () => toolStep('forced', name, input) })
+    try {
+      const task =
+        mode === '禁止切页'
+          ? pageMessage('不用跳转，直接在当前页筛选启用账号', undefined, '/dashboard')
+          : pageMessage(
+              mode === '保留关键词'
+                ? '在用户管理筛选启用账号，不要清空关键词'
+                : '在用户管理筛选启用账号',
+            )
+      const turn = await pageChat(api, task, unexpectedPageRequest)
+      expect(turn.text).not.toMatch(/已(?:按|筛选|应用|打开)/)
+      expect(turn.stream.some(({ type }) => type === 'tool-input-available')).toBe(false)
+      expect(JSON.stringify(api.visits[0]?.payload.tools)).not.toContain('/system/notices')
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('S01/02 两种全选说法只做勾选，选中样本不完整时立即停止，不回传名单或进入停用流程', async () => {
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    await setScope(
+      'ALL',
+      true,
+      true,
+      ['user:write', 'ai:mutate', 'department:read', 'approval:read', 'approval:start'].filter(
+        isPermission,
+      ),
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const ids = Array.from({ length: 21 }, () => randomUUID())
+    const before = await db.$count(proposals)
+    const select = () =>
+      toolStep(randomUUID(), 'selectDisabledUsers', { departmentName: '研发中心' })
+    const api = await scriptedChat(
+      select,
+      select,
+      () => toolStep('observe', 'readPageContext', { field: 'selection' }),
+      () => toolStep('complete', 'readPageContext', { field: 'selection' }),
+      () => textStep('已收到完整选择', stepUsage(10, 2)),
+    )
+    const task = (text: string) => {
+      const page = pageMessage(text)
+      return {
+        ...page,
+        selectionView: page.pageView,
+        disableView: { ...page.pageView, selectionVersion: 1 },
+      }
+    }
+    try {
+      await insertTestUsersAsync(
+        db,
+        ids.map((id) => ({
+          id,
+          username: 'select-' + id,
+          name: '测试账号',
+          departmentId: deptRd,
+          status: 'disabled',
+        })),
+      )
+      for (const text of ['全选研发中心停用账号', '帮我全选研发中心停用账号']) {
+        const response = await api.chat(task(text))
+        const events = frames(response.body).filter((frame) => frame.type === 'data-user-selection')
+        expect(events).toHaveLength(1)
+        const selection = AiUserSelectionSchema.parse(events[0]?.data)
+        expect(selection.ids.toSorted()).toEqual(ids.toSorted())
+        expect(response.body).not.toMatch(/data-(?:disable-selection|proposal|page-read)/)
+      }
+      const check = await pageChat(api, task('已选中有几个停用账号'), () => ({
+        status: 'available',
+        pathname: usersPath,
+        title: '用户管理',
+        selectedIds: ids.slice(0, 20),
+        selectedCount: ids.length,
+      }))
+      expect(check.requests).toMatchObject([{ field: 'selection', pathname: usersPath }])
+      expect(check.requests[0]?.navigation).toBeUndefined()
+      expect(api.visits).toHaveLength(3)
+      expect(check.text).toContain('无法根据样本核实')
+      expect(JSON.stringify(api.visits)).not.toContain(ids[0])
+      // 完整的选择仍可继续核对，只有样本不足的请求提前结束。
+      await pageChat(api, task('已选中有几个停用账号'), () => ({
+        status: 'available',
+        pathname: usersPath,
+        title: '用户管理',
+        selectedIds: ids.slice(0, 20),
+        selectedCount: 20,
+      }))
+      expect(api.visits).toHaveLength(5)
+      const prompt = JSON.stringify(api.visits.at(-1)?.payload.prompt)
+      expect(prompt).toContain('"truncated":false')
+      expect(prompt).toContain('"selectedCount":20')
+      expect(prompt).toContain('"returnedCount":20')
+      expect(prompt).not.toContain(ids[20])
+      expect(JSON.stringify(check.stream)).not.toMatch(
+        /data-(?:disable-selection|user-selection|proposal)/,
+      )
+      const names = api.visits.flatMap(
+        ({ payload }) => payload.tools?.map((tool) => tool.name) ?? [],
+      )
+      expect(names).not.toContain('previewSelectedUsersForDisable')
+      expect(names).not.toContain('proposeChange')
+      expect(await db.$count(proposals)).toBe(before)
+    } finally {
+      vi.unstubAllEnvs()
+      await db.delete(users).where(inArray(users.id, ids))
+      await api.close()
+    }
+  })
+
+  it.each(['补充', '已手工修改', '取消'])(
+    'F02 公告预填追问后%s，只能交给原表单，不能直接保存',
+    async (mode) => {
+      await setScope('ALL', true, true, writePermissions)
+      const fields = { title: '系统维护', content: '今晚停机' }
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const before = await db.$count(notices)
+      const api = await scriptedChat(
+        () => textStep('模型未经核验宣称已保存', stepUsage(10, 2)),
+        () => toolStep('fill', 'prefillPageForm', fields),
+      )
+      try {
+        const page = pageMessage('帮我在公告页预填', undefined, '/system/notices')
+        const formView = { ...page.pageView, draftRevision: 1 }
+        const first = await pageChat(api, { ...page, formView }, unexpectedPageRequest)
+        const clarification = clarificationFrom(first.stream)
+        expect(first.text).not.toContain('已保存')
+        expect(first.stream.some((frame) => frame.type === 'data-form-run')).toBe(false)
+        const resume = (text: string) => ({
+          ...page,
+          ...aiRequest(text, first.conversationId),
+          clarification,
+          formView,
+        })
+        const cancel = mode === '取消' ? await api.chat(resume('改成在聊天里给我')) : undefined
+        expect(cancel?.body ?? '').not.toContain('data-form-run')
+        if (mode === '已手工修改') {
+          formView.draftRevision++
         }
-        expect(output).toContain('查询已完成')
-        expect(output).not.toContain('tool-output-available')
+        const response = await api.chat(resume('标题是系统维护，正文是今晚停机'))
+        expect(response.statusCode).toBe(200)
+        const events = frames(response.body).filter((frame) => frame.type === 'data-form-run')
+        expect(events).toMatchObject(
+          mode === '补充'
+            ? [{ transient: true, data: { ...formView, pathname: '/system/notices', fields } }]
+            : [],
+        )
+        expect(
+          api.visits.filter(({ payload }) =>
+            payload.tools?.some((tool) => tool.name === 'prefillPageForm'),
+          ),
+        ).toHaveLength(mode === '补充' ? 2 : 1)
+        expect(JSON.stringify(api.visits)).not.toContain(clarification.runId)
+        expect(await db.$count(notices)).toBe(before)
+        expect(await writeCount(first.conversationId)).toBe(0)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it('F01/03 公告标题中的暂时不可用不取消创建，明确先别创建则不发卡', async () => {
+    await setScope('ALL', true, true, writePermissions)
+    const fields = { title: '系统暂时不可用', content: '今晚停机' }
+    const api = await build(
+      {},
+      { doStream: () => toolStep(randomUUID(), 'createNoticeDraft', fields) },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    try {
+      const text = '创建公告草稿，标题是系统暂时不可用，正文是今晚停机'
+      const draft = await api.chat(pageMessage(text))
+      const card = approvalCard(draft.body)
+      expect(card).toMatchObject({
+        args: fields,
+        approvalStatus: 'pending',
+        executionStatus: 'pending',
+      })
+      const cancel = await api.chat(pageMessage(text + '，先别创建'))
+      expect(cancel.body).not.toMatch(/data-form-run|data-proposal|"approvalStatus":"pending"/)
+      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).not.toContain(
+        'createNoticeDraft',
+      )
+      expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
+      expect((await api.chat(reject(card))).statusCode).toBe(200)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it.each(['先读后改', '先改后读', '两次编辑', '编辑并强发页面动作'])(
+    'W02 同一步%s不生成工作台预览、回执或个人版本',
+    async (mode) => {
+      await setScope('ALL', false)
+      const read = { toolName: 'readWorkbench', input: '{}' }
+      const edit = (range: string) => ({
+        toolName: 'editWorkbench',
+        input: JSON.stringify({ edits: [{ op: 'range', range }] }),
+      })
+      const filter = { toolName: 'applyPageFilters', input: JSON.stringify(filterActive) }
+      const other =
+        mode === '两次编辑' ? edit('30d') : mode === '编辑并强发页面动作' ? filter : read
+      const actions = mode === '先读后改' ? [read, edit('90d')] : [edit('90d'), other]
+      // 先单独读取有效布局，避免因缺少编辑前置条件而误通过。
+      const api = await scriptedChat(
+        () => toolStep('base', 'readWorkbench', {}),
+        () => mixedToolStep(actions),
+      )
+      try {
+        await choosePreset(api)
+        const turn = await pageChat(
+          api,
+          pageMessage('把工作台周期调整为近90天', undefined, '/dashboard'),
+          unexpectedPageRequest,
+        )
+        expect(api.visits).toHaveLength(2)
+        expect(api.visits[1]?.payload.tools?.map((tool) => tool.name)).toEqual([
+          'readWorkbench',
+          'editWorkbench',
+        ])
+        expect.soft(turn.stream.map(({ type }) => type)).not.toContain('data-workbench-preview')
+        expect.soft(turn.stream.map(({ type }) => type)).not.toContain('data-workbench-receipt')
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        expect(
+          await db.$count(
+            workbenchVersions,
+            eq(workbenchVersions.conversationId, turn.conversationId),
+          ),
+        ).toBe(0)
+      } finally {
+        await choosePreset(api)
+        await api.close()
+      }
+    },
+  )
+
+  it.each(['第二张', '布局已变化', '一个', '取消删除'])(
+    'W02 第二张只作用于原候选，答复场景 %s',
+    async (mode) => {
+      await setScope('ALL', false)
+      const read = () => toolStep(randomUUID(), 'readWorkbench', {})
+      const card = { type: 'Trend', props: { scope: 'personal', range: '7d', width: 'half' } }
+      const api = await scriptedChat(
+        read,
+        () => toolStep('add', 'editWorkbench', { edits: [{ op: 'add', id: 'another', card }] }),
+        read,
+        () => textStep('请明确要删除哪一张', stepUsage(10, 2)),
+      )
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      try {
+        await choosePreset(api)
+        const page = pageMessage('工作台新增一张趋势图', undefined, '/dashboard')
+        const setup = await api.chat(page)
+        expect(setup.body).toContain('data-workbench-receipt')
+        const first = await pageChat(
+          api,
+          { ...page, ...aiRequest('删除工作台趋势图') },
+          unexpectedPageRequest,
+        )
+        const clarification = clarificationFrom(first.stream)
+        expect(first.stream.some((frame) => frame.type === 'data-workbench-receipt')).toBe(false)
+        const cancelled =
+          mode === '取消删除'
+            ? await api.chat({
+                ...page,
+                ...aiRequest('取消删除', first.conversationId),
+                clarification,
+              })
+            : undefined
+        expect(cancelled?.body ?? '').not.toContain('data-workbench-receipt')
+        if (mode === '布局已变化') {
+          await choosePreset(api)
+        }
+        const reply = await api.chat({
+          ...page,
+          ...aiRequest(mode === '一个' ? mode : '第二张', first.conversationId),
+          clarification,
+        })
+        expect(reply.statusCode).toBe(200)
+        const versions = await db
+          .select()
+          .from(workbenchVersions)
+          .where(eq(workbenchVersions.conversationId, first.conversationId))
+        const saved = mode === '第二张'
+        expect(api.visits).toHaveLength(mode === '一个' || mode === '取消删除' ? 4 : 3)
+        expect(reply.body).not.toContain('data-workbench-preview')
+        expect(versions).toHaveLength(saved ? 1 : 0)
+        expect(reply.body.includes('data-workbench-receipt')).toBe(saved)
+        expect(versions.map(({ definition }) => definition.elements.card5?.type)).toEqual(
+          saved ? ['Trend'] : [],
+        )
+        expect(versions[0]?.definition.elements.another).toBeUndefined()
+      } finally {
+        await choosePreset(api)
+        await api.close()
+      }
+    },
+  )
+
+  it.each(['旧端', '新端'])(
+    '%s只读页面仅接受当前会话回传，筛选裁剪后仅用于本轮',
+    async (client) => {
+      await setScope('ALL')
+      const api = await build({ AI_REDACT_FIELDS: 'keyword' })
+      try {
+        const text = '/tool readPageContext {"field":"filters"}'
+        const task =
+          client === '旧端'
+            ? {
+                ...aiRequest(text),
+                routeContext: { pathname: usersPath },
+                browserPageRead: true as const,
+              }
+            : pageMessage(text)
+        const turn = await pageChat(api, task, async (request) => {
+          expect(request.navigation).toBeUndefined()
+          expect(
+            (await providePage(api, request, { ...filterResult({}), pathname: '/system/params' }))
+              .statusCode,
+          ).toBe(403)
+          expect(
+            (
+              await providePage(
+                api,
+                request,
+                filterResult({ status: '另一登录会话' }),
+                {},
+                'better-auth.session_token=ai-admin',
+              )
+            ).statusCode,
+          ).toBe(204)
+          expect(api.visits).toHaveLength(1)
+          return {
+            ...filterResult({ ...active, keyword: '裁剪哨兵', extra: '未声明筛选' }),
+            title: '伪造页标题',
+          }
+        })
+        expect(turn.requests).toMatchObject([{ pathname: usersPath, field: 'filters' }])
+        expect(
+          (await providePage(api, turn.requests[0]!, filterResult({ status: 'disabled' })))
+            .statusCode,
+        ).toBe(204)
+        expect(turn.stream.some(({ type }) => type === 'tool-output-available')).toBe(false)
         expect(api.visits).toHaveLength(2)
         const modelInput = JSON.stringify(api.visits[1]?.payload.prompt)
         expect(modelInput).toContain('activeFilters')
-        expect(modelInput).toContain('active')
-        expect(modelInput).not.toMatch(/另一登录会话|裁剪哨兵|未声明筛选|伪造页标题|非预期条件/)
-        expect(modelInput).not.toContain('"status":"disabled"')
-
-        const id = sessionFrame.parse(frames(output).find(({ type }) => type === 'data-session'))
-          .data.conversationId
-        const db = await dbRuntime.runPromise(DbService)
-        const [credential] = await db.adapterDb
+        expect(modelInput).toContain('"status":"active"')
+        expect(modelInput).not.toMatch(
+          /另一登录会话|裁剪哨兵|未声明筛选|伪造页标题|"status":"disabled"/,
+        )
+        const id = turn.conversationId
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const [credential] = await db
           .select()
           .from(aiToolExecutions)
           .where(eq(aiToolExecutions.conversationId, id))
@@ -2499,11 +3674,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           requiredPermission: 'user:read',
           snapshotJson: {
             requiredReadPermissions: ['user:read'],
-            modelOutput: { pathname: '/system/users', field: 'filters' },
+            modelOutput: { pathname: usersPath, field: 'filters' },
           },
         })
         expect(JSON.stringify(credential)).not.toMatch(/activeFilters|selectedIds|裁剪哨兵/)
-        const [assistant] = await db.adapterDb
+        const [assistant] = await db
           .select()
           .from(aiMessages)
           .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
@@ -2511,161 +3686,237 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expect((await api.chat(aiRequest('普通追问', id))).statusCode).toBe(200)
         expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain('activeFilters')
       } finally {
-        abort.abort()
         await api.close()
       }
     },
   )
 
-  it.each(['断流', '归档', '撤权', '重复跳转', '已核实筛选'])(
-    '跨页接续在%s后停止，不重放操作',
-    async (mode) => {
-      await setScope('ALL')
-      const target = { pathname: '/system/users', search: { status: 'disabled' } }
-      const api = await build(
-        {},
-        { doStream: () => toolStep(randomUUID(), 'navigateToPage', target) },
+  it('U14 过期身份、异会话、范围不符和重复回执均不能完成或重放动作', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(() =>
+      toolStep('apply', 'applyPageFilters', {
+        ...filterActive,
+        allowCrossPage: true,
+        scope: 'all',
+        count: true,
+      }),
+    )
+    try {
+      const task = pageMessage(
+        '打开用户管理，筛选所有可见的启用用户并给出总数',
+        undefined,
+        '/dashboard',
       )
-      const abort = new AbortController()
-      try {
-        const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
-        const closed = Promise.withResolvers<void>()
-        api.app.server.once('connection', (socket) => socket.once('close', () => closed.resolve()))
-        const task = aiRequest(
-          mode === '重复跳转'
-            ? '打开用户管理，筛选所有可见的停用用户，接着核对页面'
-            : '打开用户管理，筛选所有可见的已停用用户，告诉我页面现在用了哪些筛选条件',
-        )
-        const response = await fetch(address + '/api/ai/chat', {
-          method: 'POST',
-          headers: { ...api.headers, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            ...task,
-            routeContext: { pathname: '/dashboard' },
-            browserPageRead: true,
-          }),
-          signal: abort.signal,
-        })
-        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-        let output = ''
-        const requests = new Set<string>()
-        const statuses = []
-        const aborted = mode === '断流' || mode === '撤权'
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) {
-            break
-          }
-          output += value
-          const pending = frames(output.slice(0, output.lastIndexOf('\n\n') + 2))
-            .filter(({ type }) => type === 'data-page-read')
-            .map(({ data }) => AiPageReadRequestSchema.parse(data))
-            .find(({ requestId }) => !requests.has(requestId))
-          if (!pending) {
-            continue
-          }
-          requests.add(pending.requestId)
-          expect(pending.navigation).toMatchObject({
-            taskId: task.message.id,
-            search: { status: 'disabled', view: 'all' },
-            waitFor: 'filters',
-          })
-          const { conversationId, taskId, callId, activationId } = pending.navigation!
-          switch (mode) {
-            case '断流':
-              abort.abort()
-              // inject 绕过 TCP，须等服务端收到断开通知再投递迟到回执。
-              await closed.promise
-              break
-            case '归档': {
-              const db = await dbRuntime.runPromise(DbService)
-              await db.adapterDb
-                .update(aiConversations)
-                .set({ status: 'archived' })
-                .where(eq(aiConversations.id, conversationId))
-              break
-            }
-            case '撤权':
-              await setScope('ALL', false)
-              break
-          }
-          const reply = await api.app.inject({
-            method: 'POST',
-            url: '/api/ai/chat',
-            headers: api.headers,
-            payload: {
-              trigger: 'provide-page-context',
-              requestId: pending.requestId,
-              navigation: { conversationId, taskId, callId, activationId, ready: 'filters' },
-              result: {
-                status: 'available',
-                pathname: target.pathname,
-                title: '用户管理',
-                activeFilters: { status: 'disabled' },
-              },
-            },
-          })
-          statuses.push(reply.statusCode)
-          if (aborted) {
-            abort.abort()
-            break
-          }
+      const turn = await pageChat(api, task, async (request) => {
+        if (!request.navigation) {
+          return filterResult(active)
         }
-        expect(statuses).toEqual([mode === '撤权' ? 403 : 204])
-        expect(api.visits).toHaveLength(mode === '重复跳转' ? 2 : 1)
-        expect(
-          api.visits
-            .slice(1)
-            .flatMap(({ payload }) => payload.tools?.map(({ name }) => name) ?? []),
-        ).not.toContain('navigateToPage')
-        expect(output).not.toContain('data-proposal')
-        expect(output.includes('已停止重复跳转')).toBe(mode === '重复跳转')
-        expect(output.includes('用户管理已按状态筛选，仅显示停用用户。')).toBe(
-          mode === '已核实筛选',
+        const unavailable = { status: 'unavailable' as const }
+        for (const key of ['activationId', 'taskId', 'conversationId', 'callId']) {
+          expect(
+            (await providePage(api, request, unavailable, { [key]: randomUUID() })).statusCode,
+          ).toBe(204)
+        }
+        for (const session of ['ai-second-session', 'ai-admin']) {
+          expect(
+            (
+              await providePage(
+                api,
+                request,
+                unavailable,
+                {},
+                'better-auth.session_token=' + session,
+              )
+            ).statusCode,
+          ).toBe(204)
+        }
+        for (const filters of [
+          { status: 'disabled' },
+          { ...active, keyword: '非预期条件' },
+          { ...active, departmentId: deptRd },
+        ]) {
+          expect(
+            (await providePage(api, request, filterResult(filters), { ready: 'filters' }))
+              .statusCode,
+          ).toBe(204)
+        }
+        expect(api.visits).toHaveLength(1)
+        expect((await providePage(api, request, filterResult(active))).statusCode).toBe(204)
+        return unavailable
+      })
+      expect(turn.requests).toMatchObject([
+        {
+          pathname: usersPath,
+          navigation: {
+            taskId: task.message.id,
+            conversationId: turn.conversationId,
+            callId: 'apply',
+            search: { ...active, view: 'all' },
+            waitFor: 'list',
+          },
+        },
+        { pathname: usersPath, field: 'filters' },
+      ])
+      expect(turn.requests[1]?.navigation).toBeUndefined()
+      expect(turn.text).toMatch(/\d+\s*人/)
+      expect(api.visits).toHaveLength(1)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const messages = await db
+        .select()
+        .from(aiMessages)
+        .where(
+          and(eq(aiMessages.conversationId, turn.conversationId), eq(aiMessages.role, 'assistant')),
         )
-      } finally {
-        abort.abort()
-        await api.close()
-        await setScope('ALL')
-      }
-    },
-  )
+      expect(messages).toMatchObject([{ inputTokens: 10, outputTokens: 2 }])
+    } finally {
+      await api.close()
+    }
+  })
 
-  it('普通提问不能导航，纯导航只下发一次白名单跳转', async () => {
+  it.each(['断流', '归档', '撤权'])('U15 跨页接续在%s后停止，不重放操作', async (mode) => {
+    await setScope('ALL')
+    const api = await scriptedChat(() =>
+      toolStep('apply', 'applyPageFilters', {
+        pathname: usersPath,
+        set: { status: 'disabled' },
+        scope: 'all',
+        allowCrossPage: true,
+      }),
+    )
+    try {
+      const closed = Promise.withResolvers<void>()
+      api.app.server.once('connection', (socket) => socket.once('close', () => closed.resolve()))
+      const task = pageMessage('打开用户管理，筛选所有可见的停用用户', undefined, '/dashboard')
+      const turn = await pageChat(api, task, async (request, abort) => {
+        expect(request.navigation).toMatchObject({
+          taskId: task.message.id,
+          search: { status: 'disabled', view: 'all' },
+          waitFor: 'list',
+        })
+        const result = filterResult({ status: 'disabled' })
+        if (mode === '归档') {
+          const db = (await dbRuntime.runPromise(DbService)).adapterDb
+          await db
+            .update(aiConversations)
+            .set({ status: 'archived' })
+            .where(eq(aiConversations.id, request.navigation!.conversationId))
+          return result
+        }
+        if (mode === '断流') {
+          abort.abort()
+          // inject 绕过 TCP，须等服务端收到断开通知再投递迟到回执。
+          await closed.promise
+        } else {
+          await setScope('ALL', false)
+        }
+        const reply = await providePage(api, request, result)
+        expect(reply.statusCode).toBe(mode === '撤权' ? 403 : 204)
+        return null
+      })
+      expect(turn.requests).toHaveLength(1)
+      expect(api.visits).toHaveLength(1)
+      expect(turn.stream.some(({ type }) => type === 'data-proposal')).toBe(false)
+      expect(turn.text).not.toMatch(/已(?:经)?(?:按|筛选|应用|完成|打开)/)
+    } finally {
+      await api.close()
+      await setScope('ALL')
+    }
+  })
+
+  it('M01 旧客户端即使点名打开或筛选也不提供自动导航，强发旧工具不下发指令', async () => {
     await setScope('ALL')
     const api = await build(
       {},
-      { doStream: () => toolStep('navigate', 'navigateToPage', { pathname: '/system/users' }) },
+      { doStream: () => toolStep(randomUUID(), 'navigateToPage', { pathname: usersPath }) },
     )
     try {
-      const jump = async (text: string) =>
-        frames((await api.chat({ ...aiRequest(text), browserPageRead: true })).body)
       for (const text of [
         '查一下停用用户有多少',
         '我现在这个页面用了哪些筛选条件？',
         '已打开用户管理，用了哪些筛选？',
+        '打开用户管理',
+        '打开用户管理，筛选所有可见用户',
       ]) {
-        const question = await jump(text)
-        expect(
-          question.some(({ type }) => type === 'tool-input-available' || type === 'data-page-read'),
-        ).toBe(false)
+        const result = await pageChat(
+          api,
+          { ...aiRequest(text), browserPageRead: true },
+          unexpectedPageRequest,
+        )
+        expect(result.stream.some(({ type }) => type === 'tool-input-available')).toBe(false)
+        const names = api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)
+        expect(names).toContain('readPageContext')
+        expect(names).toContain('queryUsers')
+        expect(names).not.toContain('navigateToPage')
+        expect(names).not.toContain('openPage')
+        expect(names).not.toContain('applyPageFilters')
       }
-      const navigation = await jump('打开用户管理')
-      expect(navigation.filter(({ type }) => type === 'tool-input-available')).toEqual([
-        expect.objectContaining({
-          toolName: 'navigateToPage',
-          input: { pathname: '/system/users' },
-        }),
-      ])
-      expect(navigation.some(({ type }) => type === 'data-page-read')).toBe(false)
-      const all = await jump('打开用户管理，筛选所有可见用户')
-      expect(all.filter(({ type }) => type === 'tool-input-available')).toEqual([
-        expect.objectContaining({
-          toolName: 'navigateToPage',
-          input: { pathname: '/system/users', search: { view: 'all' } },
-        }),
-      ])
     } finally {
+      await api.close()
+    }
+  })
+
+  it.each([
+    ['U04', '打开用户管理，别筛选', usersPath, '/dashboard', '用户管理', 1],
+    ['W01', '打开工作台查看最近新增用户', '/dashboard', usersPath, '概览看板', 0],
+  ] as const)(
+    '%s %s 只核实激活，不需要列表状态，也不修改布局',
+    async (group, prompt, pathname, source, title, modelCalls) => {
+      await setScope('ALL')
+      const api = await build(
+        {},
+        {
+          doStream: () =>
+            group === 'W01'
+              ? textStep('工作台是否就是概览看板？', stepUsage(10, 2))
+              : toolStep('open', 'openPage', { pathname }),
+        },
+      )
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const before = await db.$count(workbenchVersions)
+      try {
+        const task = pageMessage(prompt, undefined, source)
+        const turn = await pageChat(api, task, () => ({
+          status: 'available',
+          pathname,
+          title: '伪造标题',
+        }))
+        expect(turn.requests).toMatchObject([
+          { pathname, navigation: { waitFor: 'activated', taskId: task.message.id } },
+        ])
+        expect(turn.requests[0]?.navigation?.search).toBeUndefined()
+        expect(turn.text).toMatch(/打开|切换|进入/)
+        expect(turn.text).not.toContain('伪造标题')
+        expect(turn.text).toContain(title)
+        expect(api.visits).toHaveLength(modelCalls)
+        const names = api.visits[0]?.payload.tools?.map((tool) => tool.name) ?? []
+        expect(names.includes('openPage')).toBe(modelCalls > 0)
+        expect(names).not.toContain('editWorkbench')
+        expect(await db.$count(workbenchVersions)).toBe(before)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it('工作台别名打开仍遵守仅回答、动作关闭和不可用回执', async () => {
+    await setScope('ALL')
+    const api = await build({}, { doStream: () => textStep('仅回答', stepUsage(10, 2)) })
+    try {
+      const task = () => pageMessage('请帮我去看板看看最近新增的用户')
+      await pageChat(api, { ...task(), answerOnly: true }, unexpectedPageRequest)
+      await pageChat(api, pageMessage('不要去工作台，只查启用用户'), unexpectedPageRequest)
+      vi.stubEnv('AI_DISABLED_ACTIONS', 'openPage')
+      await pageChat(api, task(), unexpectedPageRequest)
+      vi.unstubAllEnvs()
+      const result = await pageChat(api, task(), () => ({ status: 'unavailable' }))
+      expect(result.requests).toMatchObject([
+        { pathname: '/dashboard', navigation: { waitFor: 'activated' } },
+      ])
+      expect(result.text).toContain('未能确认')
+      expect(result.text).not.toContain('已打开')
+      expect(api.visits).toHaveLength(3)
+    } finally {
+      vi.unstubAllEnvs()
       await api.close()
     }
   })

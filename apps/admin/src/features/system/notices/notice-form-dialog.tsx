@@ -32,7 +32,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
-import { CreateNoticeBaseSchema, type Notice } from '@verluma/contract'
+import { CreateNoticeBaseSchema, type Notice, type NoticeDetail } from '@verluma/contract'
 
 import { DepartmentScopePicker } from '../roles/department-scope-picker'
 import { getNoticeTargetScopeOptions, getNoticeTypeOptions } from './notice-meta'
@@ -94,7 +94,7 @@ interface NoticeFormDialogProps {
   readonly loading: boolean
   readonly failed: boolean
   readonly onRetry: () => void
-  readonly notice: Notice | null
+  readonly notice: NoticeDetail | null
 }
 
 /**
@@ -107,7 +107,7 @@ export function NoticeFormDialog({
   allowPublishNow,
   prefill,
   handoff,
-  notice: editing,
+  notice: detail,
   loading,
   failed,
   onRetry,
@@ -116,6 +116,13 @@ export function NoticeFormDialog({
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const canReadRoles = evaluateUserPermission(currentUser, 'role:read')
+  // 同一次编辑固定初始正文、受众和版本。查询刷新时不能重置用户输入或将旧草稿套用到新版本。
+  const [editing, setEditing] = useState<NoticeDetail | null>(null)
+  if (!open && editing) {
+    setEditing(null)
+  } else if (open && !failed && !loading && detail && detail.id !== editing?.id) {
+    setEditing(detail)
+  }
   const notice = handoff?.notice ?? editing
   const isEditing = notice !== null || loading || failed
   const [departmentSearch, setDepartmentSearch] = useState('')
@@ -126,7 +133,7 @@ export function NoticeFormDialog({
   const form = useForm({
     onSubmit: ({ value }) => {
       if (!savingDraft.current) {
-        savingDraft.current = Boolean(prefill || handoff)
+        savingDraft.current = true
         saveMutation.mutate(value)
       }
     },
@@ -198,9 +205,10 @@ export function NoticeFormDialog({
       const targetDepartmentIds =
         values.targetScope === 'departments' ? values.targetDepartmentIds : []
       const targetRoleIds = values.targetScope === 'roles' ? values.targetRoleIds : []
-      if (notice) {
+      if (editing) {
         return orpcClient.notices.update({
-          id: notice.id,
+          id: editing.id,
+          expectedVersion: editing.version,
           title: values.title,
           content: values.content,
           noticeType: values.noticeType,
@@ -271,7 +279,7 @@ export function NoticeFormDialog({
       </DialogDescription>
     </DialogHeader>
   )
-  if (failed || loading) {
+  if (!editing && (failed || loading)) {
     return (
       <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
         <DialogContent className="sm:max-w-xl">
@@ -306,6 +314,7 @@ export function NoticeFormDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         {header}
         <form
+          inert={saveMutation.isPending}
           onSubmit={(e) => {
             e.preventDefault()
             void form.handleSubmit()
@@ -545,7 +554,7 @@ export function NoticeFormDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={Boolean(prefill || handoff) && saveMutation.isPending}
+              disabled={saveMutation.isPending}
               onClick={() => onOpenChange(false)}
             >
               {m.notices_form_cancel()}

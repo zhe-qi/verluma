@@ -55,7 +55,12 @@ import {
   users,
 } from '@verluma/db/schema'
 
-import { exportJobSourcesFor, type ParsedExportFilter } from './logic.ts'
+import {
+  APPROVED_EXPORT_ATTEMPT_LIMIT,
+  EXPORT_ATTEMPT_LIMIT,
+  exportJobSourcesFor,
+  type ParsedExportFilter,
+} from './logic.ts'
 
 const EXPORT_JOB_SORT_COLUMNS = {
   status: exportJobs.status,
@@ -232,7 +237,10 @@ export const claimExportJobAtomicRepo = Effect.fnUntraced(function* (jobId: stri
               eq(exportJobs.protocolVersion, 1),
               gt(exportJobs.deadlineAt, now),
               inArray(exportJobs.stage, ['prepare', 'publish']),
-              lt(exportJobs.attempts, 6),
+              lt(
+                exportJobs.attempts,
+                sql`case when ${exportJobs.approvalId} is null then ${EXPORT_ATTEMPT_LIMIT}::int else ${APPROVED_EXPORT_ATTEMPT_LIMIT}::int end`,
+              ),
               inArray(exportJobs.status, [...exportJobSourcesFor('running')]),
             ),
           )
@@ -701,30 +709,34 @@ export const finishFailedExportAttemptRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
-  const rows = yield* db.use((d) =>
-    d
-      .update(exportJobs)
-      .set({
-        status: result.status,
-        ...(result.status === 'failed' ? { stage: 'done' as const } : {}),
-        errorCode: result.errorCode ?? null,
-        errorMessage: result.status === 'failed' ? result.errorMessage.slice(0, 1_000) : null,
-        completedAt: result.status === 'failed' ? now : null,
-        updatedAt: nextExportUpdatedAt(now),
-      })
-      .where(
-        and(
-          eq(exportJobs.id, jobId),
-          eq(exportJobs.attemptId, attemptId),
-          inArray(exportJobs.status, [...exportJobSourcesFor(result.status)]),
-        ),
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* db.use((d) =>
+        d
+          .update(exportJobs)
+          .set({
+            status: result.status,
+            ...(result.status === 'failed' ? { stage: 'done' as const } : {}),
+            errorCode: result.errorCode ?? null,
+            errorMessage: result.status === 'failed' ? result.errorMessage.slice(0, 1_000) : null,
+            completedAt: result.status === 'failed' ? now : null,
+            updatedAt: nextExportUpdatedAt(now),
+          })
+          .where(
+            and(
+              eq(exportJobs.id, jobId),
+              eq(exportJobs.attemptId, attemptId),
+              inArray(exportJobs.status, [...exportJobSourcesFor(result.status)]),
+            ),
+          )
+          .returning({ id: exportJobs.id }),
       )
-      .returning({ id: exportJobs.id }),
+      if (rows.length) {
+        yield* endExportAttemptRepo(attemptId, result.errorCode ?? result.status)
+      }
+      return rows.length > 0
+    }),
   )
-  if (rows.length) {
-    yield* endExportAttemptRepo(attemptId, result.errorCode ?? result.status)
-  }
-  return rows.length > 0
 })
 
 export const recoveryCandidatesRepo = Effect.fnUntraced(function* (

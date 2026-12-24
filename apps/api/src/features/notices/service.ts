@@ -129,7 +129,7 @@ export const getNoticeById = Effect.fn('notices.getById')(function* (id: string)
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '系统公告' })
   }
-  return toNotice(row)
+  return { ...toNotice(row), version: noticeVersion(row) }
 })
 
 const withNoticeWriter = Effect.fnUntraced(function* <A, E, R>(

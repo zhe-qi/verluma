@@ -403,7 +403,7 @@ export function DictsPage() {
   return (
     <>
       <ListPageShell
-        aiSearch={{ pathname: '/system/dicts', filters, changeFilters, query: listQuery }}
+        aiSearch={{ pathname: '/system/dicts', filters, changeFilters, query: listQuery, blocked }}
         onClearSearch={keyword ? () => filterDicts('') : undefined}
         emptyTitle={m.dicts_empty_heading()}
         emptyAction={

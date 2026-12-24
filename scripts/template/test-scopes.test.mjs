@@ -182,3 +182,23 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
   expect(await uiChecks(undefined)).toHaveLength(2)
   expect(ciChecks(changes(locale), undefined).units).toBe(true)
 })
+
+it('派生工程按部署变更检查预设，缺失差异时保留完整检查', async () => {
+  const { ciChecks } = await import('../dev/ci.mjs')
+  const derived = (path) => ciChecks([{ path, status: 'M' }], undefined)
+  expect(derived('scripts/deploy/verify.mjs')).toMatchObject({ full: false, deploy: true })
+  expect(derived('scripts/deploy/compose/compose.yml').deploy).toBe(true)
+  expect(derived('apps/admin/messages/zh-CN.json').deploy).toBe(false)
+  expect(ciChecks(undefined, undefined).deploy).toBe(true)
+  expect(ciChecks(undefined, planTemplateMatrix()).deploy).toBe(true)
+})
+
+it.each([
+  ['features/system/users/assign-roles-dialog.tsx', 'table-actions'],
+  ['features/_example/watermark.tsx', 'watermark'],
+  ['components/layout/mobile-header-actions.tsx', 'mobile-header'],
+])('单独修改 %s 仍选中对应的端到端用例', async (source, spec) => {
+  const { uiChecks } = await import('../dev/ci.mjs')
+  const steps = await uiChecks([{ path: 'apps/admin/src/' + source, status: 'M' }])
+  expect(steps).toContainEqual(expect.arrayContaining(['test:e2e', 'e2e/' + spec + '.spec.ts']))
+})

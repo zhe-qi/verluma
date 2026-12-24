@@ -125,6 +125,14 @@ export function NoticesPage() {
     placeholderData: keepPreviousData,
   })
 
+  const approvalRequired = listQuery.data?.approvalRequired
+  const canPublish =
+    Boolean(listQuery.data) && (!approvalRequired || canUseOptionalAction(user, 'approval:start'))
+  const items = listQuery.data?.items ?? EMPTY_ARRAY
+  const detailDrawer = useLinkedDetailDrawer(items)
+  const [prefill, setPrefill] = useState<Pick<Notice, 'title' | 'content'>>()
+  const [handoff, setHandoff] = useState<NoticeDraftEdit>()
+  const blocked = formOpen || detailDrawer.drawerProps.open || pendingAction !== null
   useAiListSearch(
     '/system/notices',
     (keyword) => changeKeyword(keyword ?? ''),
@@ -134,15 +142,9 @@ export function NoticesPage() {
       status,
     },
     listQuery,
+    blocked,
   )
-  const approvalRequired = listQuery.data?.approvalRequired
-  const canPublish =
-    Boolean(listQuery.data) && (!approvalRequired || canUseOptionalAction(user, 'approval:start'))
-  const items = listQuery.data?.items ?? EMPTY_ARRAY
-  const detailDrawer = useLinkedDetailDrawer(items)
-  const [prefill, setPrefill] = useState<Pick<Notice, 'title' | 'content'>>()
-  const [handoff, setHandoff] = useState<NoticeDraftEdit>()
-  const blocked = formOpen || detailDrawer.drawerProps.open || pendingAction !== null
+
   useExternalNoticeHandoff(blocked, (edit) => {
     setHandoff(edit)
     setEditingId(undefined)

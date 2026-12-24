@@ -12,6 +12,7 @@ import {
   ContinueAiRunInputSchema,
   type AiRun,
   type AiActionableToolError,
+  type AiPageReadRequestSchema,
   type AiPageReadTargetSchema,
   type AiMessageSchema,
   type AiToolCard,
@@ -116,6 +117,7 @@ type AiMock = {
   pageReadResponses: z.output<typeof AiPageReadResponseSchema>[]
   decisions: DecisionBody[]
   userQueries: number
+  activeUsers?: { id: string; name: string; status: string }[]
   card?: ApprovalCard
   approvalOlder?: boolean
   redactHistory?: boolean
@@ -273,52 +275,48 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
     hint: '请使用部门编码。',
     retryable: true,
   } satisfies AiActionableToolError
+  const activeList =
+    text === '查启用账号' || text === '只在聊天里列出启用用户' ? mock.activeUsers : undefined
+  const query = activeList ? { status: 'active' } : { keyword: '成员' }
   const extras =
-    text === '打开概览看板' ||
-    text === '打开筛选后的用户列表' ||
-    text === '打开用户管理页，筛选已停用的用户'
+    text === '旧版跳转请求'
       ? [
           {
             type: 'tool-input-available',
             dynamic: true,
             toolName: 'navigateToPage',
             toolCallId: 'nav',
-            input:
-              text === '打开概览看板'
-                ? { pathname: '/dashboard' }
-                : {
-                    pathname: '/system/users',
-                    search:
-                      text === '打开筛选后的用户列表'
-                        ? { keyword: '成员', status: 'active' }
-                        : { status: 'disabled' },
-                  },
+            input: { pathname: '/system/users', search: { status: 'disabled' } },
           },
         ]
-      : text === '查看卡片'
+      : text === '查看卡片' || activeList
         ? [
-            { type: 'reasoning-start', id: 'reasoning' },
-            { type: 'reasoning-delta', id: 'reasoning', delta: '先查询当前权限内的用户。' },
-            { type: 'reasoning-end', id: 'reasoning' },
-            {
-              type: 'tool-input-available',
-              dynamic: true,
-              toolName: 'queryUsers',
-              toolCallId: 'ambiguous-department',
-              input: { departmentName: '研发' },
-            },
-            {
-              type: 'tool-output-available',
-              dynamic: true,
-              toolCallId: 'ambiguous-department',
-              output: { kind: 'recoverable_error', error: ambiguousDepartment },
-            },
+            ...(activeList
+              ? []
+              : [
+                  { type: 'reasoning-start', id: 'reasoning' },
+                  { type: 'reasoning-delta', id: 'reasoning', delta: '先查询当前权限内的用户。' },
+                  { type: 'reasoning-end', id: 'reasoning' },
+                  {
+                    type: 'tool-input-available',
+                    dynamic: true,
+                    toolName: 'queryUsers',
+                    toolCallId: 'ambiguous-department',
+                    input: { departmentName: '研发' },
+                  },
+                  {
+                    type: 'tool-output-available',
+                    dynamic: true,
+                    toolCallId: 'ambiguous-department',
+                    output: { kind: 'recoverable_error', error: ambiguousDepartment },
+                  },
+                ]),
             {
               type: 'tool-input-available',
               dynamic: true,
               toolName: 'queryUsers',
               toolCallId: 'read',
-              input: { keyword: '成员' },
+              input: query,
             },
             {
               type: 'tool-output-available',
@@ -334,8 +332,10 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
                   approvalStatus: 'not_required',
                   executionStatus: 'succeeded',
                   expiresAt: null,
-                  args: { toolVersion: 2, input: { keyword: '成员' } },
-                  result: { items: [{ id: 'safe-row', name: '浏览器成员', status: 'active' }] },
+                  args: { toolVersion: 2, input: query },
+                  result: {
+                    items: activeList ?? [{ id: 'safe-row', name: '浏览器成员', status: 'active' }],
+                  },
                 },
               },
             },
@@ -883,6 +883,18 @@ test('AI Agent 与概览看板之间手动切换时收起助手并保留草稿',
   await expect(prompt(page)).toHaveValue('保留草稿')
 })
 
+test('新端忽略旧版 navigateToPage 工具指令，页面保持原样', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read'])
+  await page.goto('/dashboard')
+  await openAssistant(page)
+  await send(page, '旧版跳转请求')
+  await expect(drawer(page).getByText(/已回答 旧版跳转请求/)).toBeVisible()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  expect(mock.calls[0]?.raw.pageProtocol).toBe(2)
+  expect(mock.userQueries).toBe(0)
+  expect(mock.pageReadResponses).toHaveLength(0)
+})
+
 test('手动离开 AI Agent 不展开助手，AI 跳转看板仅当次接续对话', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read'])
   await page.goto('/ai-agent')
@@ -892,7 +904,16 @@ test('手动离开 AI Agent 不展开助手，AI 跳转看板仅当次接续对�
   await expect(page).toHaveURL(/\/system\/users$/)
   await expect(drawer(page)).toBeHidden()
   await page.goBack()
-  await send(page, '打开概览看板')
+  const close = await installNavigationStream(page, {
+    pathname: '/dashboard',
+    inherit: true,
+    waitFor: 'activated',
+  })
+  try {
+    await checkNavigation(page, '打开概览看板', 'activated')
+  } finally {
+    close()
+  }
   await expect(page).toHaveURL(/\/dashboard$/)
   await expect(page.locator('[data-ai-mode="docked"]')).toBeVisible()
   await page.goBack()
@@ -1455,7 +1476,16 @@ test('窄屏 Sheet 行为、输入法和客户端跳转保留筛选条件', asyn
   await drawer(page).getByRole('button', { name: '思考过程' }).click()
   await expect(drawer(page).getByText('先查询当前权限内的用户。')).toBeVisible()
   history.resolve()
-  await send(page, '打开筛选后的用户列表')
+  const close = await installNavigationStream(page, {
+    ...activeUsers,
+    search: { status: 'active', keyword: '成员' },
+  })
+  try {
+    await checkNavigation(page, '打开筛选后的用户列表', 'list')
+  } finally {
+    close()
+  }
+  await closeAssistant(page)
   await expect(page).toHaveURL(/\/system\/users\?.*keyword=/)
   await expect(page).toHaveURL(/status=active/)
   await expect(drawer(page)).toBeHidden()
@@ -1463,8 +1493,14 @@ test('窄屏 Sheet 行为、输入法和客户端跳转保留筛选条件', asyn
 })
 
 // Playwright 的 fulfill 会一次性发送全部响应。单独用 HTTP 流等待真实页面回执，再按实际筛选回答。
-async function installNavigationStream(page: Page, inherit: boolean, waitFor: 'filters' | 'list') {
-  const receipt = Promise.withResolvers<z.output<typeof AiPageReadResponseSchema>['result']>()
+type NavigationStep = Omit<
+  NonNullable<z.output<typeof AiPageReadRequestSchema>['navigation']>,
+  'conversationId' | 'activationId' | 'taskId' | 'callId'
+> & { pathname?: string; hold?: Promise<void>; duplicate?: boolean }
+
+async function installNavigationStream(page: Page, ...steps: (NavigationStep | null)[]) {
+  type Result = z.output<typeof AiPageReadResponseSchema>['result']
+  const receipts = new Map<string, (result: Result) => void>()
   const respond = async (request: IncomingMessage, response: ServerResponse) => {
     if (request.method === 'OPTIONS') {
       response.writeHead(204, cors).end()
@@ -1478,36 +1514,61 @@ async function installNavigationStream(page: Page, inherit: boolean, waitFor: 'f
     const reply = AiPageReadResponseSchema.safeParse(input)
     if (reply.success) {
       mock.pageReadResponses.push(reply.data)
-      receipt.resolve(reply.data.result)
+      receipts.get(reply.data.requestId)?.(reply.data.result)
       response.writeHead(204, cors).end()
       return
     }
     const payload = chatResponse(input)
-    const body = mock.calls[0]!.body
-    response.writeHead(200, streamHeaders).write(
-      payload.initial +
-        frame({
-          type: 'data-page-read',
-          transient: true,
-          data: {
-            field: 'filters',
-            pathname: '/system/users',
-            requestId: crypto.randomUUID(),
-            navigation: {
-              taskId: body.message.id,
-              conversationId: ids.first,
-              callId: 'nav',
-              activationId: crypto.randomUUID(),
-              inherit,
-              waitFor,
-              search: { status: 'disabled', ...(!inherit && { view: 'all' }) },
-            },
-          },
-        }),
-    )
+    const body = mock.calls.at(-1)!.body
+    const step = steps.shift()
+    response.writeHead(200, streamHeaders).write(payload.initial)
+    if (!step) {
+      payload.complete?.()
+      response.end(payload.final)
+      return
+    }
+    const { pathname = '/system/users', hold, duplicate, ...action } = step
+    await hold
+    const requestId = crypto.randomUUID()
+    const receipt = Promise.withResolvers<Result>()
+    receipts.set(requestId, receipt.resolve)
+    const instruction = frame({
+      type: 'data-page-read',
+      transient: true,
+      data: {
+        field: 'filters',
+        pathname,
+        requestId,
+        navigation: {
+          taskId: body.message.id,
+          conversationId: ids.first,
+          callId: 'nav',
+          activationId: crypto.randomUUID(),
+          ...action,
+        },
+      },
+    })
+    response.write(duplicate ? instruction + instruction : instruction)
+    if (body.answerOnly) {
+      payload.complete?.()
+      response.end(payload.final)
+      return
+    }
     const result = await receipt.promise
+    receipts.delete(requestId)
+    if (result.status === 'unavailable' && result.reason === 'scope') {
+      response.write(
+        frame({
+          type: 'data-clarification',
+          transient: true,
+          data: { runId: ids.fresh, version: 1 },
+        }),
+      )
+    }
     const answer =
-      result.status === 'available' ? JSON.stringify(result.activeFilters) : '接续已停止'
+      result.status === 'available'
+        ? JSON.stringify(result.activeFilters ?? result.title)
+        : '接续已停止'
     const message = mock.messages.get(ids.first)![0]!
     message.content = { visibility: 'visible', parts: [{ type: 'text', text: answer }] }
     response.end(
@@ -1532,11 +1593,17 @@ async function installNavigationStream(page: Page, inherit: boolean, waitFor: 'f
   if (!address || typeof address === 'string') {
     throw new Error('无法监听导航测试端口')
   }
+  let closed = false
   await page.route('**/api/ai/chat', (route) =>
-    route.continue({ url: `http://localhost:${address.port}/api/ai/chat` }),
+    closed
+      ? route.fallback()
+      : route.continue({ url: `http://localhost:${address.port}/api/ai/chat` }),
   )
   return () => {
-    receipt.resolve({ status: 'unavailable' })
+    closed = true
+    for (const resolve of receipts.values()) {
+      resolve({ status: 'unavailable' })
+    }
     server.closeAllConnections()
     server.close()
   }
@@ -1548,7 +1615,11 @@ for (const width of [1440, 390]) {
     test(`同一条消息跨页接续，${width} 宽度核对${scope}的停用用户`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 })
       await installAiApi(page, ['ai:use', 'user:write'])
-      const close = await installNavigationStream(page, inherit, inherit ? 'list' : 'filters')
+      const close = await installNavigationStream(page, {
+        inherit,
+        waitFor: inherit ? 'list' : 'filters',
+        search: { status: 'disabled', ...(!inherit && { view: 'all' }) },
+      })
       const gate = Promise.withResolvers<void>()
       const queries: Record<string, unknown>[] = []
       const departmentId = MEMBER_PROFILE.department.id
@@ -1631,12 +1702,575 @@ for (const width of [1440, 390]) {
   }
 }
 
+const activeUsers = { inherit: true, waitFor: 'list', search: { status: 'active' } } as const
+const departmentId = MEMBER_PROFILE.department.id
+
+async function installUserLists(
+  page: Page,
+  options: { defaults?: boolean; fail?: boolean; wrongPage?: boolean; extraDisabled?: number } = {},
+) {
+  await installAiApi(page, ['ai:use', 'user:write'])
+  if (options.defaults) {
+    await page.addInitScript(
+      ({ key, departmentId }) => {
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            defaultName: '研发中心',
+            views: [
+              {
+                name: '研发中心',
+                departmentId,
+                status: 'disabled',
+                display: { hiddenColumns: [] },
+              },
+            ],
+          }),
+        )
+      },
+      { key: `admin.saved-views.v1:${ADMIN_PROFILE.user.id}:users`, departmentId },
+    )
+  }
+  const users = Array.from({ length: 12 + (options.extraDisabled ?? 0) }, (_, i) => ({
+    ...MEMBER_PROFILE.user,
+    id: crypto.randomUUID(),
+    name: '样本' + i,
+    username: 'sample' + i,
+    departmentId: i < 3 || i >= 11 ? departmentId : ADMIN_PROFILE.department.id,
+    status: i >= 11 ? 'disabled' : 'active',
+    isSuperAdmin: false,
+    roleIds: [],
+    roleCodes: MEMBER_PROFILE.roles,
+    updatedAt: timestamp,
+  }))
+  mock.activeUsers = users
+    .filter((user) => user.status === 'active')
+    .map(({ id, name, status }) => ({ id, name, status }))
+  const queries: Record<string, unknown>[] = []
+  const writes: string[] = []
+  page.on('request', (request) => {
+    if (/\/api\/rpc\/admin\/(users|proposals)\/(?!(list|capabilities)$)/.test(request.url())) {
+      writes.push(request.url())
+    }
+  })
+  await page.route('**/api/rpc/admin/users/list', async (route) => {
+    const input = route.request().postDataJSON().json
+    queries.push(input)
+    const { status, keyword, departmentId, page, pageSize } = input
+    if (options.fail && status === 'active') {
+      return route.fulfill({
+        headers: cors,
+        status: 400,
+        json: { json: { defined: true, code: 'BAD_REQUEST', status: 400, message: '加载失败' } },
+      })
+    }
+    const matches = users.filter(
+      (user) =>
+        (!departmentId || user.departmentId === departmentId) &&
+        (!keyword || user.name.includes(keyword)) &&
+        (!status || user.status === status),
+    )
+    await route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          items: matches.slice((page - 1) * pageSize, page * pageSize),
+          pagination: {
+            page: options.wrongPage && status === 'active' ? 2 : page,
+            pageSize,
+            total: matches.length,
+            totalPages: Math.ceil(matches.length / pageSize),
+          },
+        },
+      },
+    })
+  })
+  return { queries, writes, rows: page.getByRole('checkbox', { name: /^选择用户 样本/ }) }
+}
+
+async function checkNavigation(page: Page, text: string, ready: string) {
+  const index = mock.pageReadResponses.length
+  await send(page, text)
+  await expect.poll(() => mock.pageReadResponses[index]?.navigation?.ready).toBe(ready)
+  await expect(drawer(page).getByRole('button', { name: '停止生成' })).toBeHidden()
+  return mock.pageReadResponses[index]!.result
+}
+
+test('U01 对话后跨页筛选，再次筛选不重复跳转或写入', async ({ page }) => {
+  const { queries, writes, rows } = await installUserLists(page)
+  const close = await installNavigationStream(page, null, activeUsers, activeUsers)
+  try {
+    await page.goto('/dashboard')
+    await openAssistant(page)
+    await send(page, '查启用账号')
+    await expect(drawer(page).getByRole('cell', { name: '样本0', exact: true })).toBeVisible()
+    await expect(page).toHaveURL(/\/dashboard$/)
+    expect(queries).toHaveLength(0)
+    await checkNavigation(page, '帮我从页面中筛选', 'list')
+    await expect(page).toHaveURL(/\/system\/users\?.*status=active/)
+    await expect(rows).toHaveCount(11)
+    expect(queries).toEqual([{ page: 1, pageSize: 20, status: 'active' }])
+    const length = await page.evaluate(() => history.length)
+    await checkNavigation(page, '我要你帮我筛选', 'list')
+    expect(await page.evaluate(() => history.length)).toBe(length)
+    expect(queries).toHaveLength(1)
+    expect(writes).toEqual([])
+    expect(mock.decisions).toEqual([])
+  } finally {
+    close()
+  }
+})
+
+test('U02 仅回答时不接受页面动作，保留手工选择和查询', async ({ page }) => {
+  const { queries, writes, rows } = await installUserLists(page)
+  const close = await installNavigationStream(page, activeUsers)
+  try {
+    await page.goto('/system/users?status=disabled')
+    await rows.first().check()
+    await openAssistant(page)
+    const toggle = drawer(page).getByRole('button', { name: '仅回答', exact: true })
+    await toggle.click()
+    await send(page, '只在聊天里列出启用用户')
+    await expect(drawer(page).getByRole('cell', { name: '样本0', exact: true })).toBeVisible()
+    expect(mock.calls[0]?.raw).toMatchObject({ answerOnly: true, pageProtocol: 2 })
+    expect(mock.calls[0]?.raw).not.toHaveProperty('selectionView')
+    expect(mock.pageReadResponses).toHaveLength(0)
+    await expect(page).toHaveURL(/status=disabled/)
+    await expect(rows.first()).toBeChecked()
+    expect(queries).toEqual([{ page: 1, pageSize: 20, status: 'disabled' }])
+    expect(writes).toEqual([])
+  } finally {
+    close()
+  }
+})
+
+test('U14 重复页面指令只执行一次、回执一次', async ({ page }) => {
+  const { queries, rows } = await installUserLists(page)
+  const close = await installNavigationStream(page, { ...activeUsers, duplicate: true })
+  try {
+    await page.goto('/dashboard')
+    await openAssistant(page)
+    const length = await page.evaluate(() => history.length)
+    await checkNavigation(page, '在用户管理中筛选启用用户', 'list')
+    await expect(rows).toHaveCount(11)
+    expect(queries).toHaveLength(1)
+    expect(mock.pageReadResponses).toHaveLength(1)
+    expect(await page.evaluate(() => history.length)).toBe(length + 1)
+  } finally {
+    close()
+  }
+})
+
+test('U03 原地筛选保留当前部门、排序和每页条数，回第一页', async ({ page }) => {
+  test.skip(!isPermission('department:read'))
+  // 部门内共 51 人，第二页是真实可恢复的页面；空的越界页会自动回退。
+  const { queries, rows } = await installUserLists(page, { extraDisabled: 47 })
+  const close = await installNavigationStream(page, activeUsers)
+  try {
+    await page.goto(
+      `/system/users?departmentId=${departmentId}&page=2&pageSize=50&sortBy=name&sortOrder=asc`,
+    )
+    await expect(rows).toHaveCount(1)
+    await openAssistant(page)
+    await checkNavigation(page, '不用跳转，直接在当前页筛选启用账号', 'list')
+    expect(queries.at(-1)).toEqual({
+      page: 1,
+      pageSize: 50,
+      departmentId,
+      sortBy: 'name',
+      sortOrder: 'asc',
+      status: 'active',
+    })
+    await expect(rows).toHaveCount(3)
+    await drawer(page).getByRole('button', { name: '撤销本次筛选' }).click()
+    // 回到缓存的第二页时不一定重新请求，检查实际路由和表格。
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get('page') === '2' &&
+        url.searchParams.get('pageSize') === '50' &&
+        url.searchParams.get('departmentId') === departmentId &&
+        !url.searchParams.has('status') &&
+        url.searchParams.get('sortBy') === 'name' &&
+        url.searchParams.get('sortOrder') === 'asc',
+    )
+    await expect(rows).toHaveCount(1)
+    await expect(drawer(page).getByRole('button', { name: '撤销本次筛选' })).toBeHidden()
+  } finally {
+    close()
+  }
+})
+
+test('U04 只打开用户管理保留原视图，看板无需列表回执', async ({ page }) => {
+  const { rows } = await installUserLists(page)
+  const activate = { inherit: true, waitFor: 'activated' } as const
+  const close = await installNavigationStream(
+    page,
+    { ...activate, pathname: '/dashboard' },
+    activate,
+  )
+  try {
+    await page.goto('/system/users?status=disabled')
+    await expect(rows).toHaveCount(1)
+    await openAssistant(page)
+    expect(await checkNavigation(page, '打开概览', 'activated')).toMatchObject({
+      pathname: '/dashboard',
+    })
+    await expect(page).toHaveURL(/\/dashboard$/)
+    expect(await checkNavigation(page, '打开用户管理，别筛选', 'activated')).toEqual({
+      status: 'available',
+      pathname: '/system/users',
+      title: '用户管理',
+    })
+    await expect(page).toHaveURL(/status=disabled/)
+    await expect(rows).toHaveCount(1)
+  } finally {
+    close()
+  }
+})
+
+test('U06 默认部门冲突不跳转，明确保留部门后跨页为 3 人，所有可见 11 人', async ({ page }) => {
+  test.skip(!isPermission('department:read'))
+  const { queries, rows } = await installUserLists(page, { defaults: true })
+  const close = await installNavigationStream(
+    page,
+    { ...activeUsers, inherit: false },
+    activeUsers,
+    {
+      inherit: false,
+      waitFor: 'list',
+      search: { view: 'all', status: 'active' },
+    },
+  )
+  try {
+    await page.goto('/dashboard')
+    await openAssistant(page)
+    expect(await checkNavigation(page, '把刚才结果放到用户管理', 'unavailable')).toEqual({
+      status: 'unavailable',
+      reason: 'scope',
+    })
+    await expect(page).toHaveURL(/\/dashboard$/)
+    expect(queries).toHaveLength(0)
+    expect(await checkNavigation(page, '保留现在的范围', 'list')).toMatchObject({
+      activeFilters: { departmentId, status: 'active' },
+    })
+    expect(mock.calls[1]?.body.clarification).toEqual({ runId: ids.fresh, version: 1 })
+    expect(mock.calls[1]?.body.pageView).toEqual(mock.calls[0]?.body.pageView)
+    await expect(rows).toHaveCount(3)
+    expect(queries).toEqual([{ page: 1, pageSize: 20, departmentId, status: 'active' }])
+    await checkNavigation(page, '在用户管理筛选所有可见的启用用户', 'list')
+    expect(mock.calls[2]?.body.clarification).toBeUndefined()
+    await expect(rows).toHaveCount(11)
+    expect(queries.at(-1)).toEqual({ page: 1, pageSize: 20, status: 'active' })
+  } finally {
+    close()
+  }
+})
+
+test('U07 即使目标是空视图，明确要求先确认范围时也不跳页', async ({ page }) => {
+  const { queries, rows } = await installUserLists(page)
+  const close = await installNavigationStream(
+    page,
+    { ...activeUsers, inherit: false, confirmScope: true },
+    activeUsers,
+  )
+  try {
+    await page.goto('/dashboard')
+    await openAssistant(page)
+    expect(
+      await checkNavigation(page, '把启用用户放到用户管理，先确认范围', 'unavailable'),
+    ).toEqual({ status: 'unavailable', reason: 'scope' })
+    expect(queries).toHaveLength(0)
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await checkNavigation(page, '当前列表', 'list')
+    expect(mock.calls[1]?.body.clarification).toEqual({ runId: ids.fresh, version: 1 })
+    await expect(rows).toHaveCount(11)
+  } finally {
+    close()
+  }
+})
+
+for (const all of [false, true]) {
+  const choice = all ? '所有可见用户' : '当前列表'
+  test(`${all ? 'U07' : 'U08'} 同页澄清后沿用任务指针和视图，按「${choice}」等待列表`, async ({
+    page,
+  }) => {
+    test.skip(!isPermission('department:read'))
+    const { queries, rows } = await installUserLists(page, { defaults: true })
+    const close = await installNavigationStream(
+      page,
+      null,
+      { ...activeUsers, inherit: false },
+      all
+        ? { inherit: false, waitFor: 'list', search: { view: 'all', status: 'active' } }
+        : activeUsers,
+    )
+    try {
+      await page.goto('/system/users')
+      await expect(rows).toHaveCount(1)
+      await openAssistant(page)
+      await send(page, '查启用账号')
+      await expect(drawer(page).getByRole('cell', { name: '样本0', exact: true })).toBeVisible()
+      expect(await checkNavigation(page, '把刚才结果放到页面', 'unavailable')).toEqual({
+        status: 'unavailable',
+        reason: 'scope',
+      })
+      expect(queries).toHaveLength(1)
+      await expect(rows).toHaveCount(1)
+      const filters = { ...(!all && { departmentId }), status: 'active' }
+      expect(await checkNavigation(page, choice, 'list')).toMatchObject({ activeFilters: filters })
+      expect(mock.calls[2]?.body.clarification).toEqual({ runId: ids.fresh, version: 1 })
+      expect(mock.calls[1]?.body.pageView?.tabId).toBeTruthy()
+      expect(mock.calls[2]?.body.pageView).toEqual(mock.calls[1]?.body.pageView)
+      expect(queries.at(-1)).toEqual({ page: 1, pageSize: 20, ...filters })
+      await expect(rows).toHaveCount(all ? 11 : 3)
+    } finally {
+      close()
+    }
+  })
+}
+
+test('U10 仅清状态保留部门，清空全部刷新也不套回默认视图', async ({ page }) => {
+  test.skip(!isPermission('department:read'))
+  const { queries, rows } = await installUserLists(page, { defaults: true })
+  const close = await installNavigationStream(
+    page,
+    { inherit: true, waitFor: 'list', clear: ['status'] },
+    {
+      inherit: false,
+      waitFor: 'list',
+      search: { view: 'all' },
+    },
+  )
+  try {
+    await page.goto('/system/users')
+    await expect(rows).toHaveCount(1)
+    await openAssistant(page)
+    expect(await checkNavigation(page, '清除状态', 'list')).toMatchObject({
+      activeFilters: { departmentId },
+    })
+    await expect(rows).toHaveCount(4)
+    expect(await checkNavigation(page, '清除全部条件', 'list')).toMatchObject({ activeFilters: {} })
+    await expect(page).toHaveURL(/view=all/)
+    await page.reload()
+    await expect(rows).toHaveCount(12)
+    expect(queries.at(-1)).toEqual({ page: 1, pageSize: 20 })
+  } finally {
+    close()
+  }
+})
+
+for (const wrongPage of [false, true]) {
+  test(`U13 已应用条件但列表${wrongPage ? '返回错误页码' : '请求失败'}，只确认筛选`, async ({
+    page,
+  }) => {
+    const { rows } = await installUserLists(page, { fail: !wrongPage, wrongPage })
+    const gate = Promise.withResolvers<void>()
+    await page.route('**/api/rpc/admin/users/list', async (route) => {
+      if (route.request().postDataJSON().json.status === 'active') {
+        await gate.promise
+      }
+      await route.fallback()
+    })
+    const close = await installNavigationStream(page, activeUsers)
+    try {
+      await page.goto('/system/users?status=disabled')
+      await expect(rows).toHaveCount(1)
+      await openAssistant(page)
+      await send(page, '筛选启用用户')
+      await expect(page).toHaveURL(/status=active/)
+      await expect(page.getByRole('checkbox', { name: '选择用户 样本11' })).toBeVisible()
+      expect(mock.pageReadResponses).toHaveLength(0)
+      gate.resolve()
+      await expect
+        .poll(() => mock.pageReadResponses[0])
+        .toMatchObject({
+          navigation: { ready: 'filters' },
+          result: { status: 'available', activeFilters: { status: 'active' } },
+        })
+    } finally {
+      gate.resolve()
+      close()
+    }
+  })
+}
+
+test('U12 发送后手工打开表单并编辑，迟到的页面操作失效', async ({ page }) => {
+  const { queries } = await installUserLists(page)
+  const gate = Promise.withResolvers<void>()
+  const close = await installNavigationStream(page, { ...activeUsers, hold: gate.promise })
+  try {
+    await page.goto('/system/users')
+    await openAssistant(page)
+    await send(page, '帮我筛选启用用户')
+    await expect.poll(() => mock.calls.length).toBe(1)
+    await page.getByRole('button', { name: '新建用户', exact: true }).click()
+    const input = page
+      .getByRole('dialog', { name: '新建用户' })
+      .getByRole('textbox', { name: '姓名', exact: true })
+    await input.fill('测试草稿')
+    gate.resolve()
+    await expect.poll(() => mock.pageReadResponses[0]?.navigation?.ready).toBe('unavailable')
+    await expect(input).toHaveValue('测试草稿')
+    expect(queries.some((query) => query.status)).toBe(false)
+  } finally {
+    gate.resolve()
+    close()
+  }
+})
+
+test('U12 发送后接管搜索或选中用户，迟到的筛选不能覆盖', async ({ page }) => {
+  const { rows, queries } = await installUserLists(page)
+  const gate = Promise.withResolvers<void>()
+  const close = await installNavigationStream(
+    page,
+    { ...activeUsers, hold: gate.promise },
+    activeUsers,
+  )
+  try {
+    await page.goto('/system/users')
+    await expect(rows).toHaveCount(12)
+    await openAssistant(page)
+    await send(page, '帮我筛选启用用户')
+    await expect.poll(() => mock.calls.length).toBe(1)
+    await page.getByRole('textbox', { name: /搜索姓名/ }).fill('样本1')
+    gate.resolve()
+    await expect.poll(() => mock.pageReadResponses[0]?.navigation?.ready).toBe('unavailable')
+    await expect(rows).toHaveCount(3)
+    await rows.first().check()
+    await checkNavigation(page, '将状态换成启用', 'unavailable')
+    await expect(rows.first()).toBeChecked()
+    expect(queries.some((query) => query.status)).toBe(false)
+  } finally {
+    gate.resolve()
+    close()
+  }
+})
+
+const listPages = [
+  {
+    path: 'roles',
+    rpc: 'roles/list',
+    row: { dataScope: 'ALL', permissions: [], customDepartmentIds: [], scopeOverrides: [] },
+  },
+  { path: 'dicts', rpc: 'dicts/list', row: { sortOrder: 1, isPublic: false } },
+  { path: 'params', rpc: 'params/list', row: { key: 'test', value: 'value', valueType: 'string' } },
+  {
+    path: 'departments',
+    rpc: 'departments/list',
+    row: { parentId: null, ancestors: '/', sortOrder: 0 },
+  },
+  {
+    path: 'audit-logs',
+    rpc: 'auditLogs/list',
+    row: { actorName: '样本', action: 'dict.create', resourceType: 'dict_type' },
+  },
+  {
+    path: 'audit-logs',
+    rpc: 'auditLogs/listLoginLogs',
+    search: 'tab=login&loginStatus=failed',
+    filters: { status: 'failed' },
+    row: { username: '样本', status: 'failed', eventType: 'login_failed' },
+  },
+  {
+    path: 'notices',
+    rpc: 'notices/list',
+    search: 'noticeType=maintenance&noticeStatus=draft',
+    filters: { noticeType: 'maintenance', status: 'draft' },
+    row: { title: '样本', targetScope: 'all', status: 'draft', noticeType: 'maintenance' },
+  },
+  {
+    path: 'webhooks',
+    rpc: 'ops/listWebhookEvents',
+    search: 'provider=demo&webhookStatus=failed',
+    filters: { provider: 'demo', status: 'failed' },
+    row: { provider: 'demo', status: 'failed', eventId: '样本', receivedAt: timestamp },
+  },
+]
+for (const { path, rpc, search, filters, row } of listPages) {
+  test(`列表接入 ${rpc} 仅改关键词，保留原条件并等待真实行`, async ({ page }) => {
+    test.skip(path === 'departments' && !isPermission('department:read'))
+    test.skip(path === 'notices' && !isPermission('notice:read'))
+    test.skip(path === 'webhooks' && !isPermission('ops:read'))
+    const pathname = '/system/' + path
+    await installAiApi(page, ['ai:use', ...['notice:read'].filter(isPermission)])
+    const queries: Record<string, unknown>[] = []
+    await page.route('**/api/rpc/admin/' + rpc, async (route) => {
+      const input = route.request().postDataJSON().json
+      queries.push(input)
+      const items =
+        input.keyword === '样本'
+          ? [
+              {
+                id: ids.first,
+                name: '样本',
+                status: 'active',
+                code: 'sample',
+                createdAt: timestamp,
+                updatedAt: timestamp,
+                ...row,
+              },
+            ]
+          : []
+      await route.fulfill({
+        headers: cors,
+        json: {
+          json: {
+            items,
+            pagination: {
+              page: input.page,
+              pageSize: input.pageSize,
+              total: items.length,
+              totalPages: 1,
+            },
+          },
+        },
+      })
+    })
+    const close = await installNavigationStream(page, {
+      pathname,
+      inherit: true,
+      waitFor: 'list',
+      search: { keyword: '样本' },
+    })
+    try {
+      await page.goto(pathname + (search ? '?' + search : ''))
+      await openAssistant(page)
+      const result = await checkNavigation(page, '按样本筛选', 'list')
+      const expected = { keyword: '样本', ...filters }
+      expect(queries.at(-1)).toMatchObject(expected)
+      await expect(page).toHaveURL(
+        (url) => url.pathname === pathname && url.searchParams.get('keyword') === '样本',
+      )
+      expect(result).toEqual(
+        expect.objectContaining({
+          pathname,
+          activeFilters: rpc === 'auditLogs/listLoginLogs' ? { keyword: '样本' } : expected,
+        }),
+      )
+      await expect(
+        page.locator('[data-active-route]').getByText('样本', { exact: true }),
+      ).toHaveCount(1)
+    } finally {
+      close()
+    }
+  })
+}
+
 test('助手按需读取跳转后的当前页筛选，追问时获取最新值', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await installAiApi(page, ['ai:use', 'user:write'])
   await page.goto('/dashboard')
   await openAssistant(page)
-  await send(page, '打开用户管理页，筛选已停用的用户')
+  const close = await installNavigationStream(page, {
+    inherit: true,
+    waitFor: 'list',
+    search: { status: 'disabled' },
+  })
+  try {
+    await checkNavigation(page, '打开用户管理页，筛选已停用的用户', 'list')
+  } finally {
+    close()
+  }
   await expect(page).toHaveURL(/\/system\/users\?status=disabled$/)
   await expect(page.getByRole('combobox', { name: '全部状态' })).toHaveText('停用')
 

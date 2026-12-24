@@ -591,6 +591,14 @@ describe('AI 数据投影与上下文', () => {
     ]) {
       expect(messageExecutionIds({ ...baseMessage, parts: [part] })).toEqual([])
     }
+    const plain = { ...baseMessage, parts: [{ type: 'text', text: '普通回复' }] }
+    expect(replayMessage(plain, new Map()).cachePreview).toBe(true)
+    expect(replayMessage({ ...plain, role: 'user' }, new Map()).cachePreview).toBe(true)
+    for (const sourceExecutionIds of [null, [executionId]]) {
+      expect(
+        replayMessage({ ...plain, sourceExecutionIds }, new Map()).cachePreview,
+      ).toBeUndefined()
+    }
     const incompleteToolPart = {
       ...baseMessage,
       parts: [{ type: 'tool-queryUsers', executionId }],

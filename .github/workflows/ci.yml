@@ -116,7 +116,7 @@ jobs:
       - run: node scripts/dev/agent-check.ts --guides-only
         if: steps.plan.outputs.tools == 'false'
       - name: 核对四种生产预设与拆分角色的有效配置
-        if: steps.plan.outputs.full != 'false'
+        if: steps.plan.outputs.deploy != 'false'
         run: |
           for state in redis postgres; do
             for storage in external versitygw; do
