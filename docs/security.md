@@ -156,5 +156,5 @@ Webhook 收单和手工重放、导入、导出、审批都会在业务事务内
 
 - 主工作区的 `pnpm-workspace.yaml` 启用 `catalog:`、`trustPolicy: no-downgrade`、`blockExoticSubdeps: true` 和 `allowBuilds` 白名单。`minimumReleaseAge: 0` 表示未设置发布时间冷却期。用 `pnpm context --toolchain --json` 核对锁文件及精确版本的信任例外。
 - `package.json` 通过 `packageManager` 与 `devEngines.packageManager` 锁定 pnpm 版本（禁 `npx only-allow`）。
-- 提交钩子依次执行 `pnpm gen:check --staged`、`pnpm exec vp staged`、`pnpm typecheck` 和 `pnpm check:secrets`。
-- 本地交付前运行 `pnpm check:ci`。主 CI 扫描 PR 和主分支推送的新增提交，扫描规则变化、无法确定范围、每周、发布或手动触发时扫描完整历史。另执行静态检查、开发工具检查、[单测](testing.md#分层与命令)、DDL 和 Cedar 校验。发布标签或手动触发时额外验证镜像入口和静态资源。
+- 提交钩子依次执行 `pnpm gen:check --staged`、`pnpm exec vp staged` 和 `pnpm check:secrets`。类型检查由本地按需验证和主 CI 的静态检查承担。
+- 本地需要完整交付验收时运行 `pnpm check:ci`。主 CI 扫描 PR 和主分支推送的新增提交，扫描规则变化、无法确定范围、每周、发布或手动触发时扫描完整历史。另执行静态检查、开发工具检查、[单测](testing.md#分层与命令)、DDL 和 Cedar 校验。发布标签或手动触发时额外验证镜像入口和静态资源。

@@ -3,6 +3,4 @@ set -e
 
 pnpm gen:check --staged
 pnpm exec vp staged
-pnpm exec vp run check:types
-pnpm exec vp run check:admin:types
 pnpm check:secrets

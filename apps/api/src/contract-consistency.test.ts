@@ -490,6 +490,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
             providerName: expect.any(String),
             contextWindowTokens: aiEnv.aiModels.find(({ id }) => id === aiEnv.AI_DEFAULT_MODEL)!
               .contextWindowTokens,
+            supportsPredictions: true,
             supportsReasoning: expect.any(Boolean),
             supportsTools: expect.any(Boolean),
           },

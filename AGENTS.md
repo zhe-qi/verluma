@@ -33,7 +33,8 @@
 ## 验证
 
 - 可复现缺陷用同一行为断言验证修复前后。连续修复仍失败时保留证据，定位调用链首次偏离点。
-- 迭代时先看编辑器诊断，运行 `pnpm test <相关测试文件>` 或 `pnpm lint <改动文件>`。任务收尾时统一验证一次，不重复执行已覆盖的全仓命令。
-- 用 `pnpm run verify --changed --plan` 预览，再运行 `pnpm run verify --changed`。有无关改动时改为显式传入本任务全部文件（含生成物）。涉及删除时使用 `--changed`。用 `--explain --json` 查选测原因。
+- 按实际差异选最小有效验证。仅调整局部间距、颜色、字号、静态文案或注释时，复核差异和编辑器诊断即可。涉及遮挡、响应式、可访问性或交互时验证对应场景。
+- 普通改动优先定向测试或文件级 lint。普通管理台源码需要综合检查时用 `pnpm run verify --changed --quick`。浏览器和 E2E 按需选具体用例。已验证且代码未变，收尾、提交时不重复跑。
+- 跨模块、认证、权限、数据写入、关键交互、删除或影响不明时，用 `pnpm run verify --changed --plan` 预览，再运行 `pnpm run verify --changed`。有无关改动时显式传入本任务全部文件（含生成物），涉及删除时使用 `--changed`。用 `--explain --json` 查选测原因。
 - 指引变更由 verify 检查引用，开发工具变更运行 `pnpm run agent:check`。脚本类型可合并传入 `--scripts`。
-- 真实服务、模块组合与定向测试见[测试指南](docs/testing.md)。完整检查用 `pnpm run check:ci`。
+- 真实服务、模块组合与定向测试见[测试指南](docs/testing.md)。仅在明确要求、复现 CI 或完整交付验收时运行 `pnpm run check:ci`。

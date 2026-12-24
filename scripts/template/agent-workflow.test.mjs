@@ -38,6 +38,23 @@ const plan = (...files) =>
     domainIndex,
   )
 
+it('快速验证保留管理台类型和 lint，混合改动与 CI 保留界面测试', () => {
+  const page = 'apps/admin/src/features/system/users/index.tsx'
+  const button = 'apps/admin/src/components/ui/button.tsx'
+  const quick = run('verify', '--quick', '--explain', page, button)
+  expect(quick.steps.flat()).toEqual(expect.arrayContaining(['check:admin:types', 'lint']))
+  expect(quick.steps.flat()).not.toContain('test:browser')
+  expect(quick.steps.flat()).not.toContain('test:e2e')
+  expect(quick.explanations[0].e2e).toEqual([])
+  expect(quick.explanations[0].rerun).toContain('--quick')
+  expect(run('verify', '--quick', '--plan', page, 'AGENTS.md').steps.flat()).toContain('test:e2e')
+  const ci = planVerification([{ path: button, status: 'M' }], domainIndex, {
+    local: false,
+    quick: true,
+  })
+  expect(ci.steps.flat()).toContain('test:browser')
+})
+
 it('根指引校验显式根脚本并允许子包命令', () => {
   const guide = '`pnpm run gen:check` 和 `pnpm --filter app build`\r\n'
   expect(() => checkRootGuide(guide.repeat(150), { 'gen:check': 'gen' })).not.toThrow()

@@ -64,7 +64,7 @@ function testInputs(changes: Change[]) {
     : changes
 }
 
-export function plan(changes: Change[], index: DomainIndex, { local = true } = {}) {
+export function plan(changes: Change[], index: DomainIndex, { local = true, quick = false } = {}) {
   const inputs = local ? testInputs(changes) : changes
   const paths = inputs.map((c) => c.path)
   const touches = (pattern: RegExp) => changes.some(({ path }) => pattern.test(path))
@@ -360,10 +360,11 @@ export function plan(changes: Change[], index: DomainIndex, { local = true } = {
   } else if (units.size) {
     steps.push(['test', ...[...units].sort()])
   }
-  if (
-    paths.includes(browserConfig) ||
-    has(/^apps\/admin\/src\/(?:components|lib|hooks|config)\//)
-  ) {
+  const allBrowser =
+    paths.includes(browserConfig) || has(/^apps\/admin\/src\/(?:components|lib|hooks|config)\//)
+  if (local && quick && (browser.size || e2e.size || allBrowser)) {
+    notes.push('快速验证未运行浏览器和端到端测试，去掉 --quick 可按原计划运行')
+  } else if (allBrowser) {
     steps.push(['--filter', '@verluma/admin', 'test:browser'])
   } else if (browser.size) {
     steps.push([
@@ -373,7 +374,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true } = {
       ...[...browser].map((p) => p.slice('apps/admin/'.length)),
     ])
   }
-  if (e2e.size) {
+  if (e2e.size && !(local && quick)) {
     steps.push([
       '--filter',
       '@verluma/admin',
@@ -430,6 +431,7 @@ async function explain(
   scripts: boolean,
   combined: ReturnType<typeof plan>,
   retry: string[],
+  quick: boolean,
 ) {
   const delivery = existsSync('scripts/template/delivery.ts')
     ? await import(new URL('../template/delivery.ts', import.meta.url).href)
@@ -438,7 +440,7 @@ async function explain(
   return changes.map((change) => {
     const { path } = change
     const { domains, steps, extraTests, unavailableTests, fallbackPaths } = inputs.has(change)
-      ? plan([change], index)
+      ? plan([change], index, { quick })
       : combined
     const test = steps.find(([cmd]) => cmd === 'test' || cmd === 'test:scope')
     const scope = !test
@@ -479,7 +481,13 @@ async function explain(
           ? null
           : !inputs.has(change)
             ? retry.filter((arg) => arg !== '--explain' && arg !== '--plan')
-            : ['pnpm', 'verify', ...(scripts ? ['--scripts'] : []), path],
+            : [
+                'pnpm',
+                'verify',
+                ...(quick ? ['--quick'] : []),
+                ...(scripts ? ['--scripts'] : []),
+                path,
+              ],
     }
   })
 }
@@ -491,6 +499,7 @@ const cli = {
       allowPositionals: true,
       options: {
         changed: { type: 'boolean' },
+        quick: { type: 'boolean' },
         base: { type: 'string' },
         plan: { type: 'boolean' },
         explain: { type: 'boolean' },
@@ -505,7 +514,7 @@ const cli = {
       (!values.changed && values.base)
     ) {
       throw new Error(
-        '用法：pnpm verify --changed [--base <ref>] 或 pnpm verify <文件...> [--plan | --explain | --compare-tests] [--scripts] [--json]',
+        '用法：pnpm verify --changed [--base <ref>] 或 pnpm verify <文件...> [--plan | --explain | --compare-tests] [--quick] [--scripts] [--json]',
       )
     }
     phase = values.changed ? 'git' : 'paths'
@@ -529,7 +538,20 @@ const cli = {
     const index = changes.every(({ path }) => isDocumentation(path))
       ? []
       : await readDomainIndex(process.cwd())
-    const result = plan(changes, index)
+    // 只允许普通管理台源码走快速路径，混合改动和直接修改测试仍按原计划验证。
+    const quick =
+      !!values.quick &&
+      !values.base &&
+      changes.every(
+        ({ path, status }) =>
+          status !== 'D' &&
+          path.startsWith('apps/admin/src/') &&
+          !/\.(?:test|spec|gen)\./.test(path),
+      )
+    const result = plan(changes, index, { quick })
+    if (values.quick && !quick) {
+      result.notes.push('快速模式仅适用于本地管理台源码，本次按常规计划验证')
+    }
     if (values.scripts) {
       result.steps.unshift(['exec', 'tsc', '--noEmit', '-p', '<scripts-project>'])
     }
@@ -540,7 +562,7 @@ const cli = {
     const executions: Awaited<ReturnType<typeof runCheck>>[] = []
     const retry = ['pnpm', 'verify', ...process.argv.slice(2)]
     const explanations = values.explain
-      ? await explain(changes, index, !!values.scripts, result, retry)
+      ? await explain(changes, index, !!values.scripts, result, retry, quick)
       : undefined
     const report = {
       changes,
