@@ -231,7 +231,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         ),
       )
       const serial = await runtime.runPromise(
-        as(owner, start({ definitionId: serialDef.id, businessId: suffix })),
+        as(owner, start({ businessType: serialDef.businessType, businessId: suffix })),
       )
       const first = (await state(serial.id)).currentNodeId!
       await runtime.runPromise(
@@ -307,7 +307,10 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       )
       const rollbackTrace = randomUUID()
       const rollbackBusiness = 'rollback-' + suffix
-      const rolledBack = start({ definitionId: draft.id, businessId: rollbackBusiness }).pipe(
+      const rolledBack = start({
+        businessType: draft.businessType,
+        businessId: rollbackBusiness,
+      }).pipe(
         Effect.provideService(CurrentRequestContext, {
           traceId: rollbackTrace,
           authMode: 'public',
@@ -348,7 +351,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       ).toHaveLength(0)
       await openWorker()
       const { id } = await runtime.runPromise(
-        as(owner, start({ definitionId: draft.id, businessId: suffix })),
+        as(owner, start({ businessType: draft.businessType, businessId: suffix })),
       )
       const nodeId = (await state(id)).currentNodeId!
       await eventually(async () => waits.has(nodeId), '真实 Worker 跨入持久等待')
@@ -359,7 +362,9 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         true,
       )
       await expect(
-        runtime.runPromise(as(owner, start({ definitionId: draft.id, businessId: suffix }))),
+        runtime.runPromise(
+          as(owner, start({ businessType: draft.businessType, businessId: suffix })),
+        ),
       ).rejects.toMatchObject({ code: 'CONFLICT' })
       const changed = await runtime.runPromise(
         as(
@@ -458,13 +463,16 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       expect(executionCalls.get(id)).toBe(1)
 
       const again = await runtime.runPromise(
-        as(owner, start({ definitionId: draft.id, businessId: suffix })),
+        as(owner, start({ businessType: draft.businessType, businessId: suffix })),
       )
       await runtime.runPromise(as(owner, withdraw(again)))
       // 在设置 waitFor 之前先完成驳回并由真实 signal 任务推送，验证带 scope 的 lookback。
       holdNextWait = Promise.withResolvers<void>()
       const early = await runtime.runPromise(
-        as(owner, start({ definitionId: draft.id, businessId: suffix, resubmissionOf: again.id })),
+        as(
+          owner,
+          start({ businessType: draft.businessType, businessId: suffix, resubmissionOf: again.id }),
+        ),
       )
       const earlyNode = (await state(early.id)).currentNodeId!
       await eventually(
@@ -486,7 +494,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       )
       await stopWorker()
       const renewed = await runtime.runPromise(
-        as(owner, start({ definitionId: draft.id, businessId: suffix })),
+        as(owner, start({ businessType: draft.businessType, businessId: suffix })),
       )
       const row = await state(renewed.id)
       expect(row.version).toBe(2)

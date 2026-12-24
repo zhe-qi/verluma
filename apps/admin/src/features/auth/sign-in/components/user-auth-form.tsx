@@ -2,6 +2,7 @@ import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { isOAuthLogin } from '@/config/oauth.gen'
 import {
   DEV_QUICK_ACCOUNTS,
   authClient,
@@ -86,6 +87,10 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   }
 
   async function completeSignIn() {
+    // OAuth 的后续地址由服务端验证签名后交给 Better Auth 跳转，不能再同时导航到管理台首页。
+    if (isOAuthLogin()) {
+      return
+    }
     const me = await orpcClient.auth.me()
     auth.setProfile(me)
     toast.success(m.login_welcome({ name: me.user.name }))

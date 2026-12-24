@@ -1,6 +1,6 @@
 import { describeTable } from '@verluma/db-comments'
 
-import { stateEntries, stateEvents, stateLeases, stateSessions, stateUsage } from './state.ts'
+import { stateEntries, stateEvents, stateLeases, stateUsage } from './state.ts'
 
 export const stateComments = [
   describeTable(stateEntries, {
@@ -9,18 +9,6 @@ export const stateComments = [
       key: '带用途和作用域的唯一键',
       value: '序列化状态或十进制计数',
       expiresAt: '读取截止时间，空值表示持久版本',
-    },
-  }),
-  describeTable(stateSessions, {
-    table: '跨进程登录会话及设备绑定',
-    columns: {
-      id: '会话编号',
-      userId: '认证用户编号',
-      token: '登录令牌',
-      payload: '认证会话与用户快照',
-      publicKey: '绑定设备公钥',
-      refreshSlot: '最近使用的设备刷新时间片',
-      expiresAt: '会话与绑定的共同截止时间',
     },
   }),
   describeTable(stateEvents, {

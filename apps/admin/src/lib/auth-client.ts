@@ -1,3 +1,4 @@
+import { oauthPlugins } from '@/config/oauth.gen'
 import { API_BASE_URL, buildApiUrl } from '@/lib/api-base'
 import { m } from '@/paraglide/messages.js'
 import { passkeyClient } from '@better-auth/passkey/client'
@@ -14,7 +15,7 @@ export const authClient = createAuthClient({
   fetchOptions: {
     credentials: 'include',
   },
-  plugins: [usernameClient(), twoFactorClient(), passkeyClient()],
+  plugins: [usernameClient(), twoFactorClient(), passkeyClient(), ...oauthPlugins],
 })
 
 export function supportsPasskeys(): boolean {

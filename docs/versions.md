@@ -28,6 +28,12 @@
 | `@cap.js/server`                                     | `4.0.5`                          | CJS 默认导出 `Cap` 类                                                                                    |
 | `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.15` / `3.0.109` / `4.0.211` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`       |
 
+<!-- module:external -->
+
+外部助手使用 `@better-auth/mcp` 和 `@better-auth/oauth-provider`，两者与 Better Auth 保持同版本。升级时复测授权码与原同意记录的关联、缩权和撤销后重授，核对 SDK 模型与迁移。
+
+<!-- endmodule -->
+
 ### 管理台
 
 | 依赖 / 运行时            | 版本线             | 在本项目中的用法                                                                                                |

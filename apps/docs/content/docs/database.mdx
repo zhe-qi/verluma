@@ -28,7 +28,7 @@ icon: Database
 pnpm --filter @verluma/db db:push
 ```
 
-`db:push` 会直接调整表结构。即使这份库里读写正常，也不能证明同事从上一版升级时会成功。请另备一份未执行过 `db:push` 的上一版数据库副本。
+`db:push` 会直接调整表结构。开发模式启动时不检查迁移记录。要验证从上一版升级的过程，请另备一份未执行过 `db:push` 的上一版数据库副本。
 
 </Step>
 <Step>
@@ -48,12 +48,15 @@ pnpm --filter @verluma/db db:generate
 </Step>
 <Step>
 
-### 跑 Squawk 门禁
+### 检查遗漏的迁移和 DDL 风险
 
 ```bash
+pnpm --filter @verluma/db db:check-migrations
 pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```
+
+`db:check-migrations` 使用 Drizzle Kit 预演生成迁移，对照 Schema 和已有快照，不写文件。CI 仅在没有差异时继续。该检查不连接生产库，实际发布仍要[独立执行迁移](/docs/deployment#发布前执行迁移一次性任务)。
 
 `.squawk.toml` 指定 PostgreSQL 18，并按事务内迁移检查 DDL。先判断能否拆开高风险操作。确需豁免时，先用独立注释写明原因，下一行只写指令和规则名，再写对应的 SQL。以下示例把资源用途从枚举转为文本。
 

@@ -287,19 +287,22 @@ export function DepartmentsPage() {
   }
 
   const saveMutation = useMutation({
-    mutationFn: (values: DeptFormValues) => {
+    mutationFn: async (values: DeptFormValues) => {
       const leaderUserId =
         values.leaderUserId && values.leaderUserId !== NONE_LEADER_VALUE
           ? values.leaderUserId
           : null
       if (editingDept) {
-        return orpcClient.departments.update({
-          id: editingDept.id,
-          name: values.name,
-          sortOrder: values.sortOrder,
-          status: values.status,
-          leaderUserId,
-        })
+        const patch = {
+          ...(values.name !== editingDept.name && { name: values.name }),
+          ...(values.sortOrder !== editingDept.sortOrder && { sortOrder: values.sortOrder }),
+          ...(values.status !== editingDept.status && { status: values.status }),
+          ...(leaderUserId !== editingDept.leaderUserId && { leaderUserId }),
+        }
+        if (Object.keys(patch).length === 0) {
+          return null
+        }
+        return orpcClient.departments.update({ id: editingDept.id, ...patch })
       }
       return orpcClient.departments.create({
         parentId: values.parentId === ROOT_PARENT_VALUE ? null : values.parentId,
@@ -310,7 +313,10 @@ export function DepartmentsPage() {
         leaderUserId,
       })
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      if (saved === null) {
+        return
+      }
       toast.success(editingDept ? m.departments_updated() : m.departments_created())
       if (editingDept) {
         flashRow(editingDept.id)

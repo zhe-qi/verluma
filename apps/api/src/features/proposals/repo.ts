@@ -32,7 +32,7 @@ export const insertProposalRepo = Effect.fnUntraced(function* (
   )
   return row
 })
-export const pageRepo = Effect.fnUntraced(function* (actor: string, before?: string) {
+export const pageRepo = Effect.fnUntraced(function* (actor: string, before?: string, limit = 20) {
   const db = yield* DbService
   return yield* db.use((d) =>
     d
@@ -40,6 +40,7 @@ export const pageRepo = Effect.fnUntraced(function* (actor: string, before?: str
         id: proposals.id,
         createdAt: proposals.createdAt,
         reviewerId: proposals.reviewerId,
+        revision: proposals.revision,
         state: proposals.state,
         expiresAt: proposals.expiresAt,
       })
@@ -51,7 +52,7 @@ export const pageRepo = Effect.fnUntraced(function* (actor: string, before?: str
         ),
       )
       .orderBy(desc(proposals.id))
-      .limit(20),
+      .limit(limit),
   )
 })
 export const advanceRepo = Effect.fnUntraced(function* (

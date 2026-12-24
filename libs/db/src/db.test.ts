@@ -14,6 +14,7 @@ import { runCommentsCommand } from '@verluma/db-comments'
 
 import { dateToInstant, instantToDate } from './columns.ts'
 import { commentDescriptors } from './comments.ts'
+import { assertMigrationHistory, readRequiredMigrations } from './migration-history.ts'
 import * as schema from './schema/index.ts'
 import { assertDemoSeedCliAllowed, seedDatabase, SEED_IDS } from './seed.ts'
 
@@ -106,16 +107,37 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     it('Drizzle 逐项应用当前工程的迁移，重跑时不重复登记', async ({ pg }) => {
       const applied = async () =>
         (
-          await pg.query<{ id: number; name: string }>(
-            'SELECT id, name FROM drizzle.__drizzle_migrations ORDER BY id',
+          await pg.query<{ id: number; name: string; hash: string }>(
+            'SELECT id, name, hash FROM drizzle.__drizzle_migrations ORDER BY id',
           )
         ).rows
       const files = globSync('*/migration.sql', { cwd: realMigrationsDir }).map(dirname).sort()
       expect(files.length).toBeGreaterThan(0)
       const before = await applied()
       expect(before.map(({ name }) => name)).toEqual(files)
+      const required = readRequiredMigrations(realMigrationsDir)
+      assertMigrationHistory(required, before, 'ready')
+      // 新旧版本共用数据库时，额外的迁移不应阻止旧实例重启。
+      assertMigrationHistory(required, [...before, { name: 'later', hash: 'later' }], 'ready')
       await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
       expect(await applied()).toEqual(before)
+    })
+
+    it('缺少本版迁移时只允许迁移器继续，已登记的同名文件变化则两端均拒绝', async ({ pg }) => {
+      const required = readRequiredMigrations(realMigrationsDir)
+      const { rows } = await pg.query<{ name: string; hash: string }>(
+        'SELECT name, hash FROM drizzle.__drizzle_migrations ORDER BY id',
+      )
+      const pending = rows.slice(1)
+      assertMigrationHistory(required, pending, 'before-migrate')
+      expect(() => assertMigrationHistory(required, pending, 'ready')).toThrow(required[0]!.name)
+      const changed = [{ name: required[0]!.name, hash: 'changed' }]
+      for (const phase of ['before-migrate', 'ready'] as const) {
+        expect(() => assertMigrationHistory(required, changed, phase)).toThrow('校验和不一致')
+      }
+      expect(() => assertMigrationHistory(required, [...rows, ...rows], 'ready')).toThrow(
+        '名称重复',
+      )
     })
 
     it('实际建表与装配清单一致，用户名必填，AI 快照列可空且无默认值', async ({ pg }) => {
@@ -380,7 +402,21 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         ),
       ).rejects.toThrow(/passkey_counter_non_negative/)
 
-      // 3. storage_delete_queue：唯一对象键 + set_updated_at 触发器
+      // 3. 设备绑定状态始终与公钥一致，不能单独清空标志或写入公钥。
+      for (const [bound, key] of [
+        [true, null],
+        [false, 'test-key'],
+      ] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- 单连接顺序验证两种约束冲突
+        await expect(
+          pg.query(
+            `INSERT INTO "session" ("user_id", "token", "expires_at", "device_bound", "public_key") VALUES ($1, 'invalid-binding', now(), $2, $3)`,
+            [SEED_IDS.userSuperAdmin, bound, key],
+          ),
+        ).rejects.toThrow(/session_dbsc_binding_consistent/)
+      }
+
+      // 4. storage_delete_queue：唯一对象键 + set_updated_at 触发器
       const fixed = Temporal.Instant.from('2026-11-25T06:30:00.123Z')
       const [queued] = await db
         .insert(schema.storageDeleteQueue)
@@ -500,6 +536,71 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         .where(eq(schema.users.id, SEED_IDS.userMember))
       expect(members).toHaveLength(1)
       expect(await db.select().from(schema.accounts)).toHaveLength(2)
+    })
+
+    it('显式轮换超管密码与会话撤销同事务，仅清理该账号的设备和两步验证记录', async ({ pg }) => {
+      const db = drizzle({ client: pg })
+      const userId = SEED_IDS.userSuperAdmin
+      const expiresAt = instantToDate(Temporal.Instant.from('2099-01-01T00:00:00Z'))
+      await seedDatabase(db)
+      await db
+        .update(schema.users)
+        .set({ twoFactorEnabled: true })
+        .where(eq(schema.users.id, userId))
+      await db.insert(schema.twoFactors).values({ userId, secret: 'fixture', backupCodes: '[]' })
+      await db.insert(schema.sessions).values([
+        { userId, token: 'bound', deviceBound: true, publicKey: 'fixture', expiresAt },
+        { userId, token: 'other', expiresAt },
+        { userId: SEED_IDS.userMember, token: 'member', expiresAt },
+      ])
+      await db.insert(schema.verifications).values([
+        { identifier: '2fa-login', value: userId, expiresAt },
+        { identifier: '2fa-attempts-2fa-login', value: '1', expiresAt },
+        { identifier: '2fa-otp-2fa-login', value: 'test', expiresAt },
+        { identifier: 'trust-device-device', value: userId, expiresAt },
+        { identifier: 'unrelated', value: userId, expiresAt },
+        { identifier: '2fa-other', value: SEED_IDS.userMember, expiresAt },
+      ])
+      const owners = () => db.select({ userId: schema.sessions.userId }).from(schema.sessions)
+      const [before] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.userId, userId))
+      const rotate = {
+        superAdminPassword: 'Rotated!SuperAdmin-2026',
+        rotateSuperAdminPassword: true,
+      }
+      // 共享库仍有启用默认密码的 member，后续校验应使先前的显式轮换整体回滚。
+      await expect(seedDatabase(db, { ...rotate, includeDemoAccounts: false })).rejects.toThrow(
+        /member/,
+      )
+      const [rolledBack] = await db
+        .select()
+        .from(schema.accounts)
+        .where(eq(schema.accounts.userId, userId))
+      expect(rolledBack?.password === before?.password).toBe(true)
+      expect(await owners()).toHaveLength(3)
+      expect(await db.select().from(schema.twoFactors)).toHaveLength(1)
+      expect(await db.select().from(schema.verifications)).toHaveLength(6)
+
+      await seedDatabase(db, rotate)
+      expect(await owners()).toEqual([{ userId: SEED_IDS.userMember }])
+      const [admin] = await db.select().from(schema.users).where(eq(schema.users.id, userId))
+      expect(admin).toMatchObject({
+        mustChangePassword: true,
+        sessionEpoch: 1,
+        twoFactorEnabled: false,
+      })
+      expect(await db.select().from(schema.twoFactors)).toHaveLength(0)
+      expect(
+        (
+          await db
+            .select({ identifier: schema.verifications.identifier })
+            .from(schema.verifications)
+        )
+          .map((row) => row.identifier)
+          .sort(),
+      ).toEqual(['2fa-other', 'unrelated'])
     })
 
     it('Opt-in RLS 表在非特权角色 app_user 下严格 Fail-Closed 且按 app.tenant_id 隔离', async ({

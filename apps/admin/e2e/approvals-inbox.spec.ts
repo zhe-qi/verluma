@@ -1,14 +1,11 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 
-import { isPermission } from '@verluma/contract/permissions'
-
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
 const date = '2026-11-25T00:00:00Z'
 const uuid = (number: number) => `0195b4e2-0000-7000-8000-${String(number).padStart(12, '0')}`
 const definitionId = uuid(1000)
 const nodeId = uuid(1001)
-const replacementDefinitionId = uuid(1002)
 const businessId = uuid(2000)
 const applicantId = ADMIN_PROFILE.user.id
 
@@ -47,6 +44,8 @@ async function installApprovalsUser(page: Page) {
       ...ADMIN_PROFILE,
       permissions: [
         ...ADMIN_PROFILE.permissions,
+        'notice:read',
+        'notice:write',
         'approval:design',
         'export:read',
         'export:create',
@@ -176,7 +175,7 @@ test('审批通知独立未读计数，滚动后从通知打开共享详情', as
       canVote: true,
       canRemind: false,
       canWithdraw: false,
-      resubmitDefinitionId: null,
+      canResubmit: false,
       canRetry: false,
     })
   })
@@ -217,42 +216,54 @@ test('审批通知独立未读计数，滚动后从通知打开共享详情', as
   await expect(page.getByRole('button', { name: /^审批消息 2 / })).toContainText('需要关注的审批')
 })
 
+async function installApprovalDraft(page: Page, subjectId: string) {
+  await page.route('**/api/rpc/admin/notices/list', (route) =>
+    ok(route, {
+      approvalRequired: true,
+      items: [
+        {
+          id: subjectId,
+          title: '送审草稿',
+          noticeType: 'announcement',
+          targetScope: 'all',
+          targetDepartmentIds: [],
+          targetRoleIds: [],
+          isPinned: false,
+          status: 'draft',
+          publishedAt: null,
+          revokedAt: null,
+          publisherId: null,
+          publisherName: null,
+          readCount: 0,
+          createdAt: date,
+          updatedAt: date,
+        },
+      ],
+      pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
+    }),
+  )
+}
+
+test('公告启用审批时，只有公告写权限不能发起审批或直接发布', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用公告接口模拟')
+  await installMockApi(page)
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    ok(route, { ...ADMIN_PROFILE, permissions: ['notice:read', 'notice:write'] }),
+  )
+  await installApprovalDraft(page, uuid(91))
+  await page.goto('/system/notices')
+  const draft = page.getByRole('row', { name: /送审草稿/ })
+  await expect(draft.getByRole('button', { name: '编辑' })).toBeVisible()
+  await expect(draft.getByRole('button', { name: '删除' })).toBeVisible()
+  await expect(draft.getByRole('button', { name: /提交审批|发布|更多操作/ })).toHaveCount(0)
+})
+
 test('发起、催办、投票、撤回重提和执行重试使用同一详情', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批实例接口模拟')
   await installApprovalsUser(page)
-  const withExports = isPermission('export:read')
   const subjectId = uuid(91)
-  if (withExports) {
-    await page.route('**/api/rpc/admin/exports/list', (route) => {
-      expect(rpcInput(route)).toMatchObject({
-        stage: 'approval',
-        status: 'pending',
-        jobType: 'users',
-        onlyMine: true,
-        availableForApproval: true,
-      })
-      const job = {
-        id: subjectId,
-        ownerId: applicantId,
-        stage: 'approval',
-        status: 'pending',
-        createdAt: date,
-        format: 'xlsx',
-        jobType: 'users',
-        rowCount: 123,
-        columns: ['username', 'name'],
-      }
-      return ok(route, {
-        items: [
-          job,
-          { ...job, id: uuid(92), ownerId: uuid(93) },
-          { ...job, id: uuid(94), stage: 'publish' },
-        ],
-        pagination: { page: 1, pageSize: 5, total: 3, totalPages: 1 },
-      })
-    })
-  }
-  const businessType = withExports ? 'export.users.full' : 'notice.publish'
+  const businessType = 'notice.publish'
+  await installApprovalDraft(page, subjectId)
   const startedId = uuid(81)
   const restartedId = uuid(82)
   const operations: string[] = []
@@ -277,37 +288,19 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           },
         })
       }
-      case 'listPublished':
-        return ok(route, {
-          items: [
-            {
-              id: definitionId,
-              key: withExports ? 'users-export' : 'notice-publish',
-              name: withExports ? '全量用户导出' : '公告发布',
-              businessType,
-              revision: 3,
-              publishedVersion: 2,
-              isActive: true,
-              createdAt: date,
-              updatedAt: date,
-            },
-          ],
-          hasMore: false,
-          nextCursor: null,
-        })
       case 'start': {
         const input = rpcInput<{ resubmissionOf?: string }>(route)
         if (input.resubmissionOf) {
           operations.push('resubmit')
           expect(input).toEqual({
-            definitionId: replacementDefinitionId,
+            businessType,
             businessId: subjectId,
             resubmissionOf: startedId,
           })
           return ok(route, { id: restartedId })
         }
         operations.push('start')
-        expect(input).toEqual({ definitionId, businessId: subjectId })
+        expect(input).toEqual({ businessType, businessId: subjectId })
         return ok(route, { id: startedId })
       }
       case 'detail': {
@@ -330,7 +323,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           canRemind: active,
           canVote: active && !hasVote,
           canWithdraw: active,
-          resubmitDefinitionId: withdrawn && !isResubmission ? replacementDefinitionId : null,
+          canResubmit: withdrawn && !isResubmission,
           canRetry: isResubmission && !retried,
         })
       }
@@ -363,36 +356,16 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
     }
   })
 
+  await page.goto('/system/notices')
+  await page
+    .getByRole('row', { name: /送审草稿/ })
+    .getByRole('button', { name: '更多操作' })
+    .click()
+  await page.getByRole('menuitem', { name: '提交审批' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '提交审批' }).click()
+  await expect.poll(() => operations).toEqual(['start'])
   await page.goto('/approvals')
-  await page.getByRole('button', { name: '发起审批' }).click()
-  const picker = page.getByRole('dialog', { name: '选择已启用流程' })
-  const search = picker.getByRole('textbox', { name: '搜索流程名称或编码' })
-  const inbox = picker.locator('[data-slot="inbox-scroll"]')
-  await expect(inbox).toBeVisible()
-  // 弹窗入场时会缩放，等动画结束后再跨帧比较两个元素的边界。
-  await picker.evaluate(async (dialog) => {
-    await Promise.all(dialog.getAnimations().map((animation) => animation.finished))
-  })
-  const searchBounds = await search.boundingBox()
-  const listBounds = await inbox.boundingBox()
-  expect(searchBounds?.x).toBe(listBounds?.x)
-  expect(searchBounds?.width).toBe(listBounds?.width)
-  await picker
-    .getByRole('button', { name: withExports ? /全量用户导出/ : /公告发布/ })
-    .press('Enter')
-  await expect(page.getByRole('button', { name: '提交审批' })).toBeDisabled()
-  if (withExports) {
-    await expect(page.getByRole('textbox', { name: '业务记录 ID' })).toHaveCount(0)
-    await expect(page.getByRole('radio')).toHaveCount(1)
-    await page.getByRole('radio', { name: new RegExp(subjectId) }).check()
-  } else {
-    await page.getByRole('textbox', { name: '业务记录 ID' }).fill(subjectId)
-  }
-  await page.getByRole('button', { name: '提交审批' }).click()
-
   const detail = page.getByRole('dialog', { name: '审批详情' })
-  await expect(detail).toBeVisible()
-  await detail.getByRole('button', { name: '关闭' }).click()
   await page
     .getByRole('row', { name: /审批记录 81/ })
     .getByRole('button', { name: '查看详情' })

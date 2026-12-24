@@ -1,9 +1,9 @@
-import { Context, Effect, Option } from 'effect'
+import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CurrentTx, DbService } from '#infra/db.layer'
+import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { LogDrainService } from '#infra/log-drain.layer'
 import { toLoginSecurityLogEvent } from '#infra/security-log-event'
@@ -14,7 +14,7 @@ import {
   assertDataScopeAccess,
   type AuthenticatedUser,
 } from '#shared/data-scope'
-import { appError, type AppError } from '#shared/errors'
+import { appError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
@@ -22,6 +22,7 @@ import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import {
   buildOffsetPage,
+  MAX_ROLES_PER_USER,
   type AssignUserRolesInput,
   type BatchRemoveUsersInput,
   type BatchUserStatusInput,
@@ -47,7 +48,6 @@ import {
   clearDepartmentsLeadersRepo,
   createUserRepo,
   deleteUserRolesRepo,
-  deleteUserTwoFactorVerificationsRepo,
   deleteUsersRolesRepo,
   insertSessionRevokedLoginLogRepo,
   lockReferencedDepartments,
@@ -57,7 +57,7 @@ import {
   findUserScopeTargetByIdRepo,
   listUsersRepo,
   lockTargetUsersRepo,
-  replaceUserRolesRepo,
+  changeUserRolesRepo,
   softDeleteUserRepo,
   softDeleteUsersRepo,
   updateUserMustChangePasswordRepo,
@@ -212,81 +212,36 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
       const createdId = yield* createUserRepo(input, provisioning)
       const detail = yield* requireUserDetailById(createdId)
       const dto = toAdminUser(detail)
-      yield* audit.record('user', { action: 'user:create', resourceId: dto.id, afterSnapshot: dto })
+      yield* audit.record('user', {
+        action: 'user:create',
+        resourceId: dto.id,
+        afterSnapshot: dto,
+      })
       return dto
     }),
   )
 })
 
-type SessionRevocation = Effect.Effect<void, AppError>
-const CurrentSessionRevocations = Context.Reference<SessionRevocation[] | undefined>(
-  '@verluma/api/CurrentSessionRevocations',
-  { defaultValue: () => undefined },
-)
-
-/** 只有最外层事务负责执行吊销。提交后直接等待结果，避免普通通知钩子的超时及错误隔离。 */
-export const withSessionRevocationTransaction = Effect.fnUntraced(function* <A, E, R>(
-  program: Effect.Effect<A, E, R>,
-) {
-  const db = yield* DbService
-  if (yield* CurrentTx) {
-    return yield* db.withTransaction(program)
-  }
-  const pending: SessionRevocation[] = []
-  return yield* Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function* () {
-      const result = yield* db.withTransaction(
-        restore(program).pipe(Effect.provideService(CurrentSessionRevocations, pending)),
-      )
-      for (const revoke of pending) {
-        yield* revoke
-      }
-      return result
-    }),
-  )
-})
-
-const scheduleDisabledSessions = Effect.fnUntraced(function* (target: string | readonly string[]) {
+/** 在账号写事务内清除会话和待验证挑战。缓存与推送各自注册，任一通知失败都不影响另一项。 */
+const revokeAccountSessions = Effect.fnUntraced(function* (target: string | readonly string[]) {
   const db = yield* DbService
   const authz = yield* AuthzService
   const sessionStore = yield* SessionStoreService
   const sse = Option.getOrUndefined(yield* Effect.serviceOption(SseHubService))
+  if (typeof target === 'string') {
+    yield* sessionStore.revokeUserSessions(target)
+  } else {
+    yield* sessionStore.revokeUsersSessions(target)
+  }
   const ids = typeof target === 'string' ? [target] : target
-  const revoke = Effect.gen(function* () {
-    // 缓存失效失败也必须尝试权威吊销，断开长连接不依赖 Redis 成功。
-    const invalidations = yield* Effect.forEach(
-      ids,
-      (id) => authz.invalidateUserCache(id).pipe(Effect.result),
-      { concurrency: 5 },
-    )
-    const sessions =
-      typeof target === 'string'
-        ? sessionStore.revokeUserSessions(target).pipe(Effect.asVoid)
-        : sessionStore.revokeUsersSessions(target)
-    yield* sessions.pipe(
-      Effect.ensuring(
-        sse
-          ? // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
-            Effect.forEach(ids, (id) => sse.disconnectUser(id).pipe(Effect.ignore), {
-              concurrency: 5,
-              discard: true,
-            })
-          : Effect.void,
-      ),
-    )
-    for (const invalidation of invalidations) {
-      yield* Effect.fromResult(invalidation)
-    }
-  })
-  const pending = yield* CurrentSessionRevocations
-  // 借用保存点的回滚语义，提交钩子只入队。未接管吊销的外层事务仍须等到提交。
   yield* db.onAfterCommit(
-    pending
-      ? Effect.sync(() => {
-          pending.push(revoke)
-        })
-      : revoke,
+    Effect.validate(ids, (id) => authz.invalidateUserCache(id), { concurrency: 5, discard: true }),
   )
+  if (sse) {
+    yield* db.onAfterCommit(
+      Effect.forEach(ids, (id) => sse.disconnectUser(id), { concurrency: 5, discard: true }),
+    )
+  }
 })
 
 export const updateUser = Effect.fn('users.update')(function* (input: UpdateUserInput) {
@@ -305,7 +260,7 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
 
-  const after = yield* withSessionRevocationTransaction(
+  const after = yield* db.withTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
         [requestActor.id, input.id],
@@ -346,9 +301,10 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
 
-      // 停用账号时同事务清理挂起两步验证令牌，并在提交后立即吊销 Redis 会话与 SSE 连接
       if (input.status === 'disabled') {
-        yield* deleteUserTwoFactorVerificationsRepo([input.id])
+        yield* revokeAccountSessions(afterDetail.user.id)
+      } else if (shouldInvalidateAuthzCacheOnUserUpdate(input)) {
+        yield* db.onAfterCommit(authz.invalidateUserCache(afterDetail.user.id))
       }
 
       yield* audit.record('user', {
@@ -357,12 +313,6 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         beforeSnapshot: toAdminUser(beforeDetail),
         afterSnapshot: toAdminUser(afterDetail),
       })
-
-      if (input.status === 'disabled') {
-        yield* scheduleDisabledSessions(afterDetail.user.id)
-      } else if (shouldInvalidateAuthzCacheOnUserUpdate(input)) {
-        yield* db.onAfterCommit(authz.invalidateUserCache(afterDetail.user.id))
-      }
 
       return afterDetail
     }),
@@ -379,7 +329,7 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  // 读取目标、防提权校验与角色替换收口到同一事务，消除角色权限变更并发 TOCTOU 窗口
+  // 读取目标、防提权校验与角色增删收口到同一事务，消除角色权限变更并发 TOCTOU 窗口
   const dto = yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id, input.id])
@@ -391,15 +341,25 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
         )
         .exhaustive()
       const before = yield* loadManageableUser(actor, input.id)
-      yield* assertGrantableRoleIds(actor, input.roleIds, before.user.departmentId)
-      yield* replaceUserRolesRepo(input.id, input.roleIds)
+      yield* assertGrantableRoleIds(actor, input.addRoleIds, before.user.departmentId)
+      // 以锁定后的管理态绑定计算变化，保留停用角色及其他管理员新增的角色。
+      const current = new Set(before.authorityRoles.map((role) => role.roleId))
+      const added = [...new Set(input.addRoleIds)].filter((id) => !current.has(id))
+      const removed = [...new Set(input.removeRoleIds)].filter((id) => current.has(id))
+      const next = current.difference(new Set(removed)).union(new Set(added))
+      if (added.length > 0 && next.size > MAX_ROLES_PER_USER) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: `每个用户最多分配 ${MAX_ROLES_PER_USER} 个角色`,
+        })
+      }
+      yield* changeUserRolesRepo(input.id, added, removed)
       const after = yield* requireUserDetailById(input.id)
       const nextDto = toAdminUser(after)
       yield* audit.record('user', {
         action: 'user:assign-roles',
         resourceId: nextDto.id,
-        beforeSnapshot: { roleIds: before.authorityRoles.map((r) => r.roleId) },
-        afterSnapshot: { roleIds: nextDto.roleIds },
+        beforeSnapshot: { roleIds: [...current] },
+        afterSnapshot: { roleIds: [...next] },
       })
       yield* db.onAfterCommit(authz.invalidateUserCache(nextDto.id))
       return nextDto
@@ -415,10 +375,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
 ) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
-  const authz = yield* AuthzService
   const audit = yield* AuditService
-  const sessionStore = yield* SessionStoreService
-  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
   const maybeInbox = yield* Effect.serviceOption(InboxService)
 
   yield* match(evaluateUserSelfMutation(requestActor, input.id, { kind: 'reset_password' }))
@@ -438,7 +395,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
       if (!updated) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
-      yield* deleteUserTwoFactorVerificationsRepo([detail.user.id])
+      yield* revokeAccountSessions(detail.user.id)
       if (Option.isSome(maybeInbox)) {
         yield* maybeInbox.value.deliver({
           recipientId: detail.user.id,
@@ -460,17 +417,10 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
         resourceId: detail.user.id,
         afterSnapshot: { mustChangePassword: input.mustChangePassword },
       })
-      yield* db.onAfterCommit(authz.invalidateUserCache(detail.user.id))
       return detail.user.id
     }),
   )
 
-  // PG 提交后在主链路显式吊销 Redis 会话，Redis 故障时直接向调用方报错而不静默返回 200
-  yield* sessionStore.revokeUserSessions(targetUserId)
-  if (Option.isSome(maybeSseHub)) {
-    // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
-    yield* maybeSseHub.value.disconnectUser(targetUserId).pipe(Effect.ignore)
-  }
   return { id: targetUserId, reset: true as const }
 })
 
@@ -478,17 +428,14 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
 export const removeUser = Effect.fn('users.remove')(function* (id: string) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
-  const authz = yield* AuthzService
   const audit = yield* AuditService
-  const sessionStore = yield* SessionStoreService
-  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   yield* match(evaluateUserSelfMutation(requestActor, id, { kind: 'remove' }))
     .with({ kind: 'allow' }, () => Effect.void)
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
 
-  const removed = yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id, id])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
@@ -517,7 +464,7 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
       yield* clearDepartmentsLeadersRepo([detail.user.id])
-      yield* deleteUserTwoFactorVerificationsRepo([detail.user.id])
+      yield* revokeAccountSessions(detail.user.id)
       // 同步解除角色引用，避免软删除用户继续阻塞角色删除
       yield* deleteUserRolesRepo(detail.user.id)
       yield* audit.record('user', {
@@ -525,21 +472,12 @@ export const removeUser = Effect.fn('users.remove')(function* (id: string) {
         resourceId: detail.user.id,
         beforeSnapshot: toAdminUser(detail),
       })
-      yield* db.onAfterCommit(authz.invalidateUserCache(detail.user.id))
       return { id: detail.user.id, deleted: true as const }
     }),
   )
-
-  // 软删除提交后显式吊销 Redis 会话并透传失败，避免账号已删除但旧会话仍存活
-  yield* sessionStore.revokeUserSessions(removed.id)
-  if (Option.isSome(maybeSseHub)) {
-    // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
-    yield* maybeSseHub.value.disconnectUser(removed.id).pipe(Effect.ignore)
-  }
-  return removed
 })
 
-/** 批量启用 / 禁用用户，禁用提交后撤销全部会话并断开 SSE 连接。 */
+/** 批量启用 / 禁用用户，禁用时同事务撤销全部会话，提交后断开 SSE 连接。 */
 export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   input: BatchUserStatusInput,
 ) {
@@ -560,7 +498,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
     )
   }
 
-  return yield* withSessionRevocationTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       const activeSuperAdminIds = yield* lockTargetUsersRepo(
         [requestActor.id, ...uniqueIds],
@@ -603,14 +541,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
       if (input.status === 'disabled') {
-        yield* deleteUserTwoFactorVerificationsRepo(updatedIds)
-      }
-      yield* audit.record('user', {
-        action: 'user:batch-status',
-        afterSnapshot: { ids: updatedIds, status: input.status },
-      })
-      if (input.status === 'disabled') {
-        yield* scheduleDisabledSessions(updatedIds)
+        yield* revokeAccountSessions(updatedIds)
       } else {
         yield* db.onAfterCommit(
           Effect.forEach(updatedIds, (id) => authz.invalidateUserCache(id), {
@@ -619,6 +550,10 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
           }),
         )
       }
+      yield* audit.record('user', {
+        action: 'user:batch-status',
+        afterSnapshot: { ids: updatedIds, status: input.status },
+      })
       return { updatedCount: updatedIds.length }
     }),
   )
@@ -630,10 +565,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
 ) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
-  const authz = yield* AuthzService
   const audit = yield* AuditService
-  const sessionStore = yield* SessionStoreService
-  const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
   const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
@@ -647,7 +579,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
     )
   }
 
-  const removed = yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id, ...uniqueIds])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
@@ -686,37 +618,20 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
       if (deletedIds.length !== uniqueIds.length) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
-      // 每个 inArray 仅 1 条 SQL：清负责人引用、清理挂起 2FA 令牌、解除角色绑定；提交后吊销 Redis 会话
       yield* clearDepartmentsLeadersRepo(deletedIds)
-      yield* deleteUserTwoFactorVerificationsRepo(deletedIds)
+      yield* revokeAccountSessions(deletedIds)
       yield* deleteUsersRolesRepo(deletedIds)
 
       yield* audit.record('user', {
         action: 'user:batch-delete',
         afterSnapshot: { ids: deletedIds },
       })
-      yield* db.onAfterCommit(
-        Effect.forEach(deletedIds, (userId) => authz.invalidateUserCache(userId), {
-          concurrency: 5,
-        }).pipe(Effect.asVoid),
-      )
-      return { deletedCount: deletedIds.length, ids: deletedIds }
+      return { deletedCount: deletedIds.length }
     }),
   )
-
-  // 批量软删除提交后显式吊销 Redis 会话并透传失败，SSE 断连保持 best-effort
-  yield* sessionStore.revokeUsersSessions(removed.ids)
-  if (Option.isSome(maybeSseHub)) {
-    const sseHub = maybeSseHub.value
-    yield* Effect.forEach(removed.ids, (userId) => sseHub.disconnectUser(userId), {
-      concurrency: 5,
-      // 忽略原因：断开推送连接失败不能覆盖会话吊销结果。
-    }).pipe(Effect.ignore)
-  }
-  return { deletedCount: removed.deletedCount }
 })
 
-/** 查询指定用户的活跃在线设备列表（按数据范围校验用户可见性后从 Redis 读取） */
+/** 按数据范围校验用户可见性后查询活跃设备。 */
 export const listUserSessions = Effect.fn('users.listSessions')(function* (userId: string) {
   const actor = yield* CurrentActor
   const reqCtx = yield* CurrentRequestContext
@@ -736,7 +651,7 @@ export const listUserSessions = Effect.fn('users.listSessions')(function* (userI
   }
 })
 
-/** 管理员强制踢出指定用户的单条在线会话（PG 校验释放行锁 → 事务外权威吊销 Redis → 记录审计与安全日志） */
+/** 管理员强制踢出指定用户的单条在线会话，同事务记录审计与安全日志。 */
 export const revokeUserSession = Effect.fn('users.revokeSession')(function* (
   input: UserSessionIdInput,
 ) {
@@ -757,24 +672,15 @@ export const revokeUserSession = Effect.fn('users.revokeSession')(function* (
     )
   }
 
-  // 第一阶段：短 PG 事务加行锁完成二次鉴权、数据范围与防越级校验（零 Redis IO），提交释放锁
-  const detail = yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id, input.id])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
-      return yield* loadManageableUser(actor, input.id)
-    }),
-  )
-
-  // 第二阶段：事务外直接吊销 Redis 会话，Redis 故障显式报错且不写假审计/登录日志
-  const target = yield* sessionStore.revokeSessionById(input.sessionId, detail.user.id)
-  if (!target) {
-    return yield* appError('NOT_FOUND', { resource: '在线会话' })
-  }
-
-  // 第三阶段：将真实吊销结果写入审计与登录日志，提交后外发日志、失效缓存并断开 SSE
-  yield* db.withTransaction(
-    Effect.gen(function* () {
+      const detail = yield* loadManageableUser(actor, input.id)
+      const target = yield* sessionStore.revokeSessionById(input.sessionId, detail.user.id)
+      if (!target) {
+        return yield* appError('NOT_FOUND', { resource: '在线会话' })
+      }
       yield* audit.record('user', {
         action: 'user:revoke-session',
         resourceId: detail.user.id,
@@ -805,13 +711,12 @@ export const revokeUserSession = Effect.fn('users.revokeSession')(function* (
       if (Option.isSome(maybeSseHub)) {
         yield* db.onAfterCommit(maybeSseHub.value.disconnectSession(target.session.id))
       }
+      return { id: target.session.id, revoked: true as const }
     }),
   )
-
-  return { id: target.session.id, revoked: true as const }
 })
 
-/** 管理员强制下线指定用户的全部在线会话（PG 校验释放行锁 → 事务外权威吊销 Redis → 按实际结果落安全日志） */
+/** 管理员强制下线指定用户的全部在线会话，按实际结果记录安全日志。 */
 export const revokeAllUserSessions = Effect.fn('users.revokeAllSessions')(function* (
   userId: string,
 ) {
@@ -832,18 +737,12 @@ export const revokeAllUserSessions = Effect.fn('users.revokeAllSessions')(functi
     )
   }
 
-  const detail = yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id, userId])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
-      return yield* loadManageableUser(actor, userId)
-    }),
-  )
-
-  const revokedIds = yield* sessionStore.revokeUserSessions(detail.user.id)
-
-  yield* db.withTransaction(
-    Effect.gen(function* () {
+      const detail = yield* loadManageableUser(actor, userId)
+      const revokedIds = yield* sessionStore.revokeUserSessions(detail.user.id)
       yield* audit.record('user', {
         action: 'user:revoke-all-sessions',
         resourceId: detail.user.id,
@@ -871,8 +770,7 @@ export const revokeAllUserSessions = Effect.fn('users.revokeAllSessions')(functi
       if (Option.isSome(maybeSseHub)) {
         yield* db.onAfterCommit(maybeSseHub.value.disconnectUser(detail.user.id))
       }
+      return { userId: detail.user.id, revokedCount: revokedIds.length }
     }),
   )
-
-  return { userId: detail.user.id, revokedCount: revokedIds.length }
 })

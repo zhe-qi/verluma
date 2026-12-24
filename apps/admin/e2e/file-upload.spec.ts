@@ -5,7 +5,7 @@ import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 const pages = [{ path: '/system/resources', slice: 'resources' }]
 
 for (const { path, slice } of pages) {
-  test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟会话核对上传请求')
     await installMockApi(page)
     await page.route('**/api/rpc/admin/auth/me', (route) =>
@@ -18,6 +18,31 @@ for (const { path, slice } of pages) {
         },
       }),
     )
+  })
+
+  test(`${slice} 仅允许在资源列表删除普通文件`, async ({ page }) => {
+    const file = { mimeType: 'text/csv', sizeBytes: 24, status: 'uploaded', visibility: 'private' }
+    const items = [
+      { ...file, id: '1', originalName: '普通.csv', managedByModule: false },
+      { ...file, id: '2', originalName: '导出.csv', managedByModule: true },
+    ]
+    await page.route(`**/api/rpc/admin/${slice}/list`, (route) =>
+      route.fulfill({
+        json: { json: { items, pagination: { page: 1, pageSize: 10, total: 2, totalPages: 1 } } },
+      }),
+    )
+    await page.goto(path)
+    const report = page.getByRole('row').filter({ hasText: '导出.csv' })
+    const remove = report.getByRole('button', { name: '删除' })
+    await expect(remove).toBeDisabled()
+    await remove.hover({ force: true })
+    await expect(page.getByText('此文件由所属业务管理，无法在这里删除')).toBeVisible()
+    const ordinary = page.getByRole('row').filter({ hasText: '普通.csv' })
+    await ordinary.getByRole('button', { name: '删除' }).click()
+    await expect(page.getByRole('alertdialog')).toContainText('普通.csv')
+  })
+
+  test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {
     const presignRequests: string[] = []
     page.on('request', (request) => {
       if (request.url().endsWith('/presignUpload')) {

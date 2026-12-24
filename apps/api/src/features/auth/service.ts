@@ -33,7 +33,6 @@ import {
 
 import { toAuthMe, toAuthUser, toOnlineSession } from './logic.ts'
 import {
-  deletePendingTwoFactorChallengesRepo,
   findAuthProfileRepo,
   lockProfileSnapshotRepo,
   advancePasskeyRepo,
@@ -173,7 +172,19 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
       if (!updated) {
         return yield* appError('UNAUTHORIZED')
       }
-      yield* deletePendingTwoFactorChallengesRepo(actor.id)
+      if (input.revokeOtherSessions) {
+        const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
+        if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
+          yield* db.onAfterCommit(
+            Effect.forEach(revokedIds, (id) => maybeSseHub.value.disconnectSession(id), {
+              discard: true,
+            }),
+          )
+        }
+      } else {
+        // 保留已登录设备时仍须使旧凭据的登录请求和待验证挑战失效。
+        yield* sessionStore.bumpUserEpoch(actor.id)
+      }
       yield* audit.record('user', { action: 'auth:change-password', resourceId: actor.id })
       if (Option.isSome(maybeAuthz)) {
         yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
@@ -181,23 +192,10 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
     }),
   )
 
-  // PG 提交后在主链路显式执行其他设备会话吊销，Redis 故障时直接向调用方报错而不静默返回 200
-  if (input.revokeOtherSessions) {
-    const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
-    if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
-      yield* Effect.forEach(
-        revokedIds,
-        // 忽略原因：会话已撤销，断开推送连接失败不改变撤销结果。
-        (sessionId) => maybeSseHub.value.disconnectSession(sessionId).pipe(Effect.ignore),
-        { discard: true },
-      )
-    }
-  }
-
   return { changed: true as const }
 })
 
-/** 获取当前登录用户的活跃设备会话列表（从 Redis 读取） */
+/** 获取当前登录用户的活跃设备会话列表 */
 export const listOwnSessions = Effect.fn('auth.listSessions')(function* () {
   const actor = yield* CurrentActor
   const reqCtx = yield* CurrentRequestContext
@@ -208,7 +206,7 @@ export const listOwnSessions = Effect.fn('auth.listSessions')(function* () {
   }
 })
 
-/** 下线当前登录用户的指定其他设备会话（先权威吊销 Redis 会话，再落审计与断连 SSE） */
+/** 下线当前登录用户的指定其他设备会话，同事务记录审计。 */
 export const revokeOwnSession = Effect.fn('auth.revokeSession')(function* (id: string) {
   const actor = yield* CurrentActor
   const reqCtx = yield* CurrentRequestContext
@@ -226,14 +224,12 @@ export const revokeOwnSession = Effect.fn('auth.revokeSession')(function* (id: s
     )
   }
 
-  // 在 PG 事务外执行 Redis 权威吊销，Redis 故障显式报错且不写假审计
-  const target = yield* sessionStore.revokeSessionById(id, actor.id)
-  if (!target) {
-    return yield* appError('NOT_FOUND', { resource: '在线会话' })
-  }
-
-  yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
+      const target = yield* sessionStore.revokeSessionById(id, actor.id)
+      if (!target) {
+        return yield* appError('NOT_FOUND', { resource: '在线会话' })
+      }
       yield* audit.record('user', {
         action: 'auth:revoke-session',
         resourceId: actor.id,
@@ -249,13 +245,12 @@ export const revokeOwnSession = Effect.fn('auth.revokeSession')(function* (id: s
       if (Option.isSome(maybeSseHub)) {
         yield* db.onAfterCommit(maybeSseHub.value.disconnectSession(target.session.id))
       }
+      return { id: target.session.id, revoked: true as const }
     }),
   )
-
-  return { id: target.session.id, revoked: true as const }
 })
 
-/** 下线当前登录用户的全部其他设备会话（先权威吊销 Redis，再以实际数量落审计与断连 SSE） */
+/** 下线当前登录用户的全部其他设备会话，同事务按实际数量记录审计。 */
 export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(function* () {
   const actor = yield* CurrentActor
   const reqCtx = yield* CurrentRequestContext
@@ -266,10 +261,9 @@ export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(func
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
   const keepSessionId = reqCtx?.sessionId ?? null
 
-  const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
-
-  yield* db.withTransaction(
+  return yield* db.withTransaction(
     Effect.gen(function* () {
+      const revokedIds = yield* sessionStore.revokeUserSessions(actor.id, { keepSessionId })
       yield* audit.record('user', {
         action: 'auth:revoke-other-sessions',
         resourceId: actor.id,
@@ -279,22 +273,15 @@ export const revokeOwnOtherSessions = Effect.fn('auth.revokeOtherSessions')(func
         yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
       }
       if (Option.isSome(maybeSseHub) && revokedIds.length > 0) {
-        const sseHub = maybeSseHub.value
         yield* db.onAfterCommit(
-          Effect.forEach(
-            revokedIds,
-            // 忽略原因：会话已撤销，断开推送连接失败不改变撤销结果。
-            (sessionId) => sseHub.disconnectSession(sessionId).pipe(Effect.ignore),
-            {
-              discard: true,
-            },
-          ),
+          Effect.forEach(revokedIds, (id) => maybeSseHub.value.disconnectSession(id), {
+            discard: true,
+          }),
         )
       }
+      return { revokedCount: revokedIds.length }
     }),
   )
-
-  return { revokedCount: revokedIds.length }
 })
 
 const verifyFactor = Effect.fnUntraced(function* (userId: string, code: string) {

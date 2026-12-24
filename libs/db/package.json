@@ -10,11 +10,13 @@
     "./columns": "./src/columns.ts",
     "./comments": "./src/comments.ts",
     "./migrate": "./src/migrate.ts",
+    "./migration-history": "./src/migration-history.ts",
     "./seed": "./src/seed.ts"
   },
   "scripts": {
     "db:push": "node --env-file-if-exists=../../.env ./node_modules/drizzle-kit/bin.js push",
     "db:generate": "drizzle-kit generate",
+    "db:check-migrations": "node ./src/check-migrations.ts",
     "db:migrate": "node --env-file-if-exists=../../.env ./src/migrate.ts",
     "db:seed": "node --env-file-if-exists=../../.env ./src/seed.ts",
     "db:comments:diff": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts diff --module ./src/comments.ts",

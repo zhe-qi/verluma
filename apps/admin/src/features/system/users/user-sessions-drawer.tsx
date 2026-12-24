@@ -27,7 +27,7 @@ interface UserSessionsDrawerProps {
 }
 
 /**
- * 用户在线会话抽屉：展示指定用户当前活跃的 Redis 会话设备，
+ * 用户在线会话抽屉：展示指定用户当前活跃的登录设备，
  * 支持单会话强制踢出与全部下线。
  */
 export function UserSessionsDrawer({

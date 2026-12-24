@@ -50,6 +50,8 @@ jobs:
           package-manager-cache: false
       - run: npm install --global pnpm@12.30.1
       - run: pnpm install --frozen-lockfile
+      - name: 检查数据库结构变更是否已生成迁移
+        run: pnpm --filter @verluma/db db:check-migrations
       # module:printing
       - name: 准备固定版本的打印资源
         run: pnpm build:printing

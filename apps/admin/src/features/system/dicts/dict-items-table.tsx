@@ -26,7 +26,7 @@ import { useMutation, useMutationState, useQueryClient } from '@tanstack/react-q
 import { GripVertical, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 
-import { type DictItem } from '@verluma/contract'
+import { isPresetDict, type DictItem } from '@verluma/contract'
 
 type MoveInput = Parameters<typeof orpcClient.dicts.moveItem>[0]
 type ItemMove = Omit<MoveInput, 'dictTypeId'>
@@ -167,6 +167,7 @@ function DictItemRow({ item, sortable, editDisabled, onEdit, onDelete, onMove }:
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
               label={m.dicts_delete_item()}
+              disabled={isPresetDict(item.dictCode, item.value)}
               icon={Trash2}
               tone="destructive"
               onClick={() => onDelete(item)}

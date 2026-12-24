@@ -61,6 +61,7 @@ export const listResourcesRepo = Effect.fnUntraced(function* (
       .select({
         row: {
           id: resources.id,
+          purpose: resources.purpose,
           createdAt: resources.createdAt,
           updatedAt: resources.updatedAt,
           objectKey: resources.objectKey,

@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { AuthorizedClients } from '@/config/oauth.gen'
 import { useLayout } from '@/context/layout-provider'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
@@ -19,7 +20,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { toast } from 'sonner'
 
 export function ActiveSessionsSettings() {
@@ -146,6 +147,9 @@ export function ActiveSessionsSettings() {
         ) : null}
       </div>
 
+      <Suspense fallback={null}>
+        <AuthorizedClients />
+      </Suspense>
       <AlertDialog
         open={confirmRevokeOther}
         onOpenChange={(open) => {

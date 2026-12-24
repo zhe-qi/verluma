@@ -20,7 +20,8 @@ import {
 } from './schema.ts'
 
 const dictWriteErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION'])
-const dictRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE'])
+const dictUpdateErrors = { ...dictWriteErrors, ...pickOrpcErrors(['IMMUTABLE_RESOURCE']) }
+const dictRemoveErrors = pickOrpcErrors(['DEPENDENCY_IN_USE', 'IMMUTABLE_RESOURCE'])
 
 export const contract = {
   list: adminProcedure('dict:read')
@@ -66,7 +67,7 @@ export const contract = {
 
   update: audited(
     adminProcedure('dict:write')
-      .errors(dictWriteErrors)
+      .errors(dictUpdateErrors)
       .meta(
         contractRoute({
           method: 'PATCH',
@@ -127,7 +128,7 @@ export const contract = {
 
   updateItem: audited(
     adminProcedure('dict:write')
-      .errors(dictWriteErrors)
+      .errors(dictUpdateErrors)
       .meta(
         contractRoute({
           method: 'PATCH',

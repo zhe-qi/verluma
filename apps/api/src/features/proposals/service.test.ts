@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, it } from '@effect/vitest'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import { afterEach, vi } from 'vitest'
 
@@ -18,7 +18,7 @@ import { SseHubService } from '#shared/sse-hub'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { hatchetLayerStub } from '#testing/stubs/index'
-import { users } from '@verluma/db/schema'
+import { auditLogs, users } from '@verluma/db/schema'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { propose, reviewProposal } from './service.ts'
@@ -26,7 +26,7 @@ import { propose, reviewProposal } from './service.ts'
 afterEach(() => vi.unstubAllEnvs())
 
 it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
-  '批量停用仅在批准提交后清缓存、吊销和断连，Redis 失败透传，查看回执不再吊销',
+  '批量停用与提案、审计和会话一起回滚，提交后缓存故障不影响断连和幂等回执',
   () =>
     Effect.gen(function* () {
       vi.stubEnv('AGENT_WRITES', 'enabled')
@@ -55,14 +55,14 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
         for (const id of [owner, reviewer]) {
           yield* store.seedSession({ id, userId: id, token: randomUUID(), expiresAt })
         }
-        const as = <A, E, R>(id: string, work: Effect.Effect<A, E, R>) =>
+        const as = <A, E, R>(id: string, work: Effect.Effect<A, E, R>, sessionId = id) =>
           Effect.gen(function* () {
             const user = (yield* loadPrincipalFromDb(id, true))!
             return yield* work.pipe(
               Effect.provideService(CurrentActor, user),
               Effect.provideService(CurrentRequestContext, {
                 user,
-                sessionId: id,
+                sessionId,
                 authMode: 'cookie',
                 traceId: randomUUID(),
                 ipAddress: null,
@@ -98,22 +98,40 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
           const invalidated: string[] = []
           const disconnected: string[] = []
           const revoked: string[][] = []
-          const failure = appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })
-          const approve = as(
-            reviewer,
-            reviewProposal(id, {
-              id,
-              digest: review.digest,
-              version: review.version,
-              decision: { action: 'approve' },
-            }),
-          ).pipe(
+          const failure = appError('INTERNAL_SERVER_ERROR', undefined, { why: '模拟吊销后失败' })
+          const readTargets = db.use((d) =>
+            d
+              .select({ status: users.status, epoch: users.sessionEpoch })
+              .from(users)
+              .where(inArray(users.id, ids)),
+          )
+          const readAudits = db.use((d) =>
+            d
+              .select({ id: auditLogs.id })
+              .from(auditLogs)
+              .where(eq(auditLogs.action, 'user:batch-status')),
+          )
+          const beforeCount = (yield* readAudits).length
+          let shouldFail = fail
+          const decision = reviewProposal(id, {
+            id,
+            digest: review.digest,
+            version: review.version,
+            decision: { action: 'approve' },
+          })
+          const approve = as(reviewer, decision).pipe(
             Effect.provideService(AuthzService, {
               ...authz,
               invalidateUserCache: (userId) =>
                 Effect.gen(function* () {
                   assert.isUndefined(yield* CurrentTx)
-                  return invalidated.push(userId)
+                  invalidated.push(userId)
+                  if (fail && userId === ids[0]) {
+                    return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+                      why: '模拟缓存故障',
+                    })
+                  }
+                  return 1
                 }),
             }),
             Effect.provideService(SseHubService, {
@@ -128,33 +146,73 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
               ...store,
               revokeUsersSessions: (targets) =>
                 Effect.gen(function* () {
-                  assert.isUndefined(yield* CurrentTx)
+                  assert.isDefined(yield* CurrentTx)
                   revoked.push([...targets].sort())
-                  if (fail) {
+                  yield* store.revokeUsersSessions(targets)
+                  if (shouldFail) {
                     return yield* failure
                   }
-                  yield* store.revokeUsersSessions(targets)
                 }),
             }),
           )
           if (fail) {
+            // 首次鉴权通过后，员工在另一个请求中退出，审批加锁时必须再次拒绝。
+            const staleId = randomUUID()
+            yield* store.seedSession({
+              id: staleId,
+              userId: reviewer,
+              token: randomUUID(),
+              expiresAt,
+            })
+            const stale = yield* Effect.flip(
+              as(reviewer, decision, staleId).pipe(
+                Effect.provideService(SessionStoreService, {
+                  ...store,
+                  hasActiveSession: (sessionId, userId, options) =>
+                    Effect.gen(function* () {
+                      const active = yield* store.hasActiveSession(sessionId, userId, options)
+                      if (!options?.lock) {
+                        assert.isUndefined(yield* CurrentTx)
+                        assert.isTrue(active)
+                        yield* store.revokeSessionById(sessionId, userId)
+                      } else {
+                        assert.isDefined(yield* CurrentTx)
+                      }
+                      return active
+                    }),
+                }),
+              ),
+            )
+            assert.strictEqual('code' in stale && stale.code, 'UNAUTHORIZED')
+            assert.equal((yield* as(owner, reviewProposal(id))).state, 'review')
             assert.strictEqual(yield* Effect.flip(approve), failure)
-          } else {
-            assert.equal((yield* approve).state, 'approved')
+            assert.equal((yield* as(owner, reviewProposal(id))).state, 'review')
+            assert.deepEqual(
+              yield* readTargets,
+              ids.map(() => ({ status: 'active', epoch: 0 })),
+            )
+            assert.lengthOf(yield* readAudits, beforeCount)
+            assert.deepEqual(revoked, [ids])
+            assert.isEmpty(invalidated)
+            assert.isEmpty(disconnected)
+            for (const userId of ids) {
+              assert.isTrue(yield* store.hasActiveSession(userId, userId))
+            }
+            shouldFail = false
+            revoked.length = 0
           }
           assert.equal((yield* approve).state, 'approved')
-          const rows = yield* db.use((d) =>
-            d.select({ status: users.status }).from(users).where(inArray(users.id, ids)),
-          )
+          assert.equal((yield* approve).state, 'approved')
           assert.deepEqual(
-            rows.map((r) => r.status),
-            ['disabled', 'disabled'],
+            yield* readTargets,
+            ids.map(() => ({ status: 'disabled', epoch: 1 })),
           )
+          assert.lengthOf(yield* readAudits, beforeCount + 1)
           assert.deepEqual(revoked, [ids])
           assert.deepEqual(invalidated.sort(), ids)
           assert.deepEqual(disconnected.sort(), ids)
           for (const userId of ids) {
-            assert.equal(yield* store.hasActiveSession(userId, userId), fail)
+            assert.isFalse(yield* store.hasActiveSession(userId, userId))
           }
         }
       }).pipe(
@@ -163,7 +221,7 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
             harness.dbLayer,
             AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
             AuthzService.layer,
-            SessionStoreService.layer,
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
             SseHubService.layer(),
             hatchetLayerStub(),
             Layer.succeed(ModuleRegistry, moduleRegistry),
@@ -182,7 +240,7 @@ it.effect('受控操作默认关闭，停收或配置损坏时也不能创建新
     const layer = Layer.mergeAll(
       harness.dbLayer,
       AuthzService.layer,
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       Layer.succeed(ModuleRegistry, moduleRegistry),
       Layer.succeed(CurrentActor, {
         id: randomUUID(),

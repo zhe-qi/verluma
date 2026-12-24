@@ -152,7 +152,7 @@ describe('用户查询成本（PGlite）', () => {
             harness.dbLayer,
             AuthzService.layer,
             auditLayerStub(audit),
-            SessionStoreService.layer,
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
           ),
         ),
       )

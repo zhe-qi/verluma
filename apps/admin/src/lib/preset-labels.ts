@@ -75,7 +75,7 @@ const dictLabels = new Map<string, ReadonlyMap<string, Label>>([
     'record_status',
     new Map([
       ['active', m.status_active],
-      ['disabled', m.preset_dict_disabled],
+      ['disabled', m.status_disabled],
     ]),
   ],
   [

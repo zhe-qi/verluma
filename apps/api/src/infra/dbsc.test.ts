@@ -7,10 +7,8 @@ import { CompactSign, exportJWK, generateKeyPair, type CompactJWSHeaderParameter
 import { afterAll, beforeAll } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { redisLayerStub } from '#testing/stubs/index'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { DbService } from './db.layer.ts'
 import { DBSC_REFRESH_PATH, DBSC_REGISTER_PATH, createDbsc } from './dbsc.ts'
 import { SessionStoreService } from './session-store.ts'
 
@@ -42,7 +40,6 @@ describe('DBSC 设备证明', () => {
       harness
         .runInRollbackTx(() =>
           Effect.gen(function* () {
-            const db = yield* DbService
             const sessionStore = yield* SessionStoreService
             const nowMs = yield* Clock.currentTimeMillis
             const id = randomUUID()
@@ -52,13 +49,7 @@ describe('DBSC 设备证明', () => {
               token: `dbsc-test-${alg}`,
               expiresAt: Temporal.Instant.fromEpochMilliseconds(nowMs + 3_600_000),
             })
-            const dbsc = createDbsc(
-              db,
-              sessionStore,
-              origin,
-              'dbsc-test-only-secret',
-              () => 120_000,
-            )
+            const dbsc = createDbsc(sessionStore, origin, 'dbsc-test-only-secret', () => 120_000)
             const keyPair = yield* Effect.tryPromise(() => generateKeyPair(alg))
             const jwk = yield* Effect.tryPromise(() => exportJWK(keyPair.publicKey))
             const otherPair = yield* Effect.tryPromise(() => generateKeyPair(alg))
@@ -143,14 +134,7 @@ describe('DBSC 设备证明', () => {
             assert.strictEqual((yield* readBinding).slot, 12)
           }),
         )
-        .pipe(
-          Effect.provide(
-            Layer.merge(
-              harness.dbLayer,
-              SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
-            ),
-          ),
-        ),
+        .pipe(Effect.provide(SessionStoreService.layer.pipe(Layer.provideMerge(harness.dbLayer)))),
     )
   }
 })

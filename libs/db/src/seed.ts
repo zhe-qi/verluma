@@ -4,7 +4,17 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
-import { and, eq, inArray, isNull, like, type AnyRelations, type EmptyRelations } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  inArray,
+  isNull,
+  like,
+  or,
+  sql,
+  type AnyRelations,
+  type EmptyRelations,
+} from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 
@@ -103,13 +113,13 @@ export interface SeedDatabaseOptions {
   /**
    * 是否显式轮换既有超管密码（用于共享库/生产库显式凭据轮换）。
    * 需同时提供 `superAdminPassword`；开启后覆写超管 `credential` 账号密码哈希，
-   * 并把 `user.must_change_password` 置为 `true`。未开启时保持 `onConflictDoNothing` 不覆写既有凭据。
+   * 同事务撤销超管会话、清理两步验证并要求下次登录改密。未开启时不覆写既有凭据。
    */
   readonly rotateSuperAdminPassword?: boolean
 }
 
 /**
- * 幂等中文初始化种子（全程采用 `onConflictDoNothing`，重复执行零副作用）。
+ * 中文初始化种子。除显式轮换密码外，重复执行不重置已有账号。
  * 基础系统数据：部门树、角色体系、基础字典与系统参数；
  * 演示账号与 90 天展示数据受 `includeDemoAccounts` / `includeDemoData` 控制。
  */
@@ -277,44 +287,59 @@ async function seedAccounts<TRelations extends AnyRelations>(
 
   if (superAdminPasswordHash !== undefined) {
     if (rotateSuperAdminPassword) {
-      // 显式轮换：覆写既有 credential 哈希并强制下次登录改密；缺失凭据时补插一条
-      const rotated = await tx
-        .update(schema.accounts)
-        .set({ password: superAdminPasswordHash })
-        .where(
-          and(
-            eq(schema.accounts.userId, SEED_IDS.userSuperAdmin),
-            eq(schema.accounts.providerId, 'credential'),
-          ),
-        )
-        .returning({ id: schema.accounts.id })
-      if (rotated.length === 0) {
-        await tx
-          .insert(schema.accounts)
-          .values({
-            accountId: SEED_IDS.userSuperAdmin,
-            providerId: 'credential',
-            userId: SEED_IDS.userSuperAdmin,
-            password: superAdminPasswordHash,
-          })
-          .onConflictDoNothing()
-      }
-      await tx
+      // 与登录签发保持用户行在前的加锁顺序，阻止旧密码或通行密钥验证请求迟到签发。
+      const userId = SEED_IDS.userSuperAdmin
+      const [owner] = await tx
         .update(schema.users)
-        .set({ mustChangePassword: true })
-        .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
-      // 密码轮换后同步撤销超管 2FA 凭据与待完成 2FA 挑战（活跃会话由 Redis TTL / 吊销逻辑维护）
-      await tx
-        .delete(schema.twoFactors)
-        .where(eq(schema.twoFactors.userId, SEED_IDS.userSuperAdmin))
-      await tx
+        .set({
+          sessionEpoch: sql`${schema.users.sessionEpoch} + 1`,
+          mustChangePassword: true,
+          twoFactorEnabled: false,
+        })
+        .where(eq(schema.users.id, userId))
+        .returning({ id: schema.users.id })
+      if (!owner) {
+        throw new Error('未找到待轮换密码的超管账号')
+      }
+      const [rotated] = await tx
+        .insert(schema.accounts)
+        .values({
+          accountId: userId,
+          providerId: 'credential',
+          userId,
+          password: superAdminPasswordHash,
+        })
+        .onConflictDoUpdate({
+          target: [schema.accounts.providerId, schema.accounts.accountId],
+          set: { password: superAdminPasswordHash, updatedAt: sql`now()` },
+          setWhere: eq(schema.accounts.userId, userId),
+        })
+        .returning({ id: schema.accounts.id })
+      if (!rotated) {
+        throw new Error('超管登录凭据归属不一致，已停止密码轮换')
+      }
+      await tx.delete(schema.sessions).where(eq(schema.sessions.userId, userId))
+      await tx.delete(schema.twoFactors).where(eq(schema.twoFactors.userId, userId))
+      const challenges = await tx
         .delete(schema.verifications)
         .where(
           and(
-            like(schema.verifications.identifier, '2fa-%'),
-            eq(schema.verifications.value, SEED_IDS.userSuperAdmin),
+            eq(schema.verifications.value, userId),
+            or(
+              like(schema.verifications.identifier, '2fa-%'),
+              like(schema.verifications.identifier, 'trust-device-%'),
+            ),
           ),
         )
+        .returning({ identifier: schema.verifications.identifier })
+      const companions = challenges
+        .filter(({ identifier }) => identifier.startsWith('2fa-'))
+        .flatMap(({ identifier }) => [`2fa-attempts-${identifier}`, `2fa-otp-${identifier}`])
+      if (companions.length) {
+        await tx
+          .delete(schema.verifications)
+          .where(inArray(schema.verifications.identifier, companions))
+      }
     } else {
       await tx
         .insert(schema.accounts)
@@ -407,7 +432,7 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         id: SEED_IDS.dictUserStatus,
         code: 'record_status',
         name: '通用启停状态',
-        description: '系统内通用的启用/禁用状态字典',
+        description: '系统内通用的启用/停用状态字典',
         isPublic: true,
         status: 'active',
         sortOrder: 1,
@@ -438,7 +463,7 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
       {
         dictTypeId: SEED_IDS.dictUserStatus,
         value: 'disabled',
-        label: '禁用',
+        label: '停用',
         sortOrder: 2,
         isDefault: false,
         status: 'active',

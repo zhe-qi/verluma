@@ -38,6 +38,7 @@ icon: Bot
 
 - 在字典页输入「核对订单状态（order_status），不存在就预填」。`inspectDictionary` 会按完整编码查询。
 - 安装部门模块后，在用户管理页要求「筛选并全选研发部停用的账号」。`selectDisabledUsers` 要求用户读写权限和唯一可见的部门，最多勾选 100 人。浏览器回执绑定标签页和视图版本，服务端再次核对可见账号集合。勾选不改变账号状态。
+- 查询部门或角色成员时，可以参考 `departments/skills/department-members/` 和 `roles/skills/role-members/` 下的业务技能。核对同名对象时，先确认目标，再读取成员列表。
 - `readBusinessSkill` 按需读取业务切片中 `skills/<名称>/SKILL.md` 的指引。技能要求的只读工具必须已注册、权限固定且当前用户可用。技能不能授予权限，结论仍需查询实时数据。
 
 ### 普通写卡片与受控操作
@@ -48,13 +49,14 @@ icon: Bot
 
 | 受控操作 | 条件和结果 |
 | --- | --- |
+| 修改公告草稿 | 仅改已有草稿的标题或正文，发起人须在 15 分钟内比对原稿并确认。保存后仍为草稿，已送审的旧版本不能发布新稿 |
 | 新增字典项 | 已有字典类型下新增普通项，发起人 15 分钟内确认 |
 | 导出字典 CSV | 需导出模块。按明确状态和关键词筛选，预览 1 至 100 行，发起人 15 分钟内确认。生成时再次核对数据摘要 |
 | 批量停用账号 | 需审批模块。明确提供 2 至 100 个不同账号 ID，发起人提交后由另一名合资格的指定人员复核，提案有效期 60 分钟 |
 
-以批量停用为例，发起人提交名单后仍需等另一人复核。即使管理台提示「已提交」，也要看提案的执行结果，才能确认账号状态是否已改变。
+批量停用时，在「受控操作」中填写另一人的「审批人用户 ID」，点击「提交独立审批」。发起人不能指定自己。复核人应逐一检查从启用转为停用的账号。账号、部门或授权有变化时需重新核对。执行成功后会吊销相关登录会话。即使管理台提示「已提交」，也要看提案的执行结果，才能确认账号状态是否已改变。
 
-管理台构建时可设置 `VITE_AGENT_WRITES=true`，让「受控操作」入口常驻。按钮可见性不改变服务端开关和权限。受控提案记录与[流程设计器的业务审批](/docs/files-and-async#业务审批与通知)分开，启用其中一项不会自动启用另一项。
+默认情况下，管理台通过 `proposals.capabilities` 判断当前账号是否需要显示「受控操作」入口。管理台构建时可设置 `VITE_AGENT_WRITES=true`，让「受控操作」入口常驻。按钮可见性不改变服务端开关和权限。受控提案记录与[流程设计器的业务审批](/docs/files-and-async#业务审批与通知)分开，启用其中一项不会自动启用另一项。
 
 ### 历史与审计
 
@@ -82,7 +84,22 @@ export function createAiCapabilities(): AiCapabilityContribution {
 }
 ```
 
-运行 `pnpm gen` 更新后端 `apps/api/src/composition/ai-capabilities.gen.ts` 与管理台 `apps/admin/src/features/ai/navigation.gen.ts`，再用 `pnpm gen:check` 检查漂移。需要同时向内置助手和外部助手开放的查询，可参考 `features/dict-health/agent.ts` 的 `defineAgentQuery`，显式声明 `external: true`。
+运行 `pnpm gen` 更新后端 `apps/api/src/composition/ai-capabilities.gen.ts` 与管理台 `apps/admin/src/features/ai/navigation.gen.ts`，再用 `pnpm gen:check` 检查漂移。需要同时向内置助手和外部助手开放的查询，可参考 `features/dict-health/agent.ts` 的 `defineAgentQuery`，显式声明 `external: true`。同一个 `agent.ts` 可以导出多个命名查询。参考 `features/notices/agent.ts` 的 `defineAgentList`，先在服务层按可见范围计算总数，再投影每行允许返回的字段。只在内置助手使用的字段放在 `embeddedOnly`。业务技能须在元数据中明确设置 `verluma-external: true` 并声明 `verluma-requires`，所有依赖工具可用时才能对外读取。
+
+### 为已有 CRUD 增加查询和表单预填
+
+例如项目已安装 `ai`，且订单切片已经有 `admin.ts`、`service.ts` 和 `repo.ts`，可以先预览要生成的示例。
+
+```bash
+pnpm slice orders --label 订单 --ai order --dry-run
+pnpm slice orders --label 订单 --ai order
+```
+
+命令只生成待审查的 `ai.ts.example`，不会覆盖现有实现或注册工具。检查后再把需要的声明放进 `ai.ts`。
+
+- **查询**。用 `defineCrudAi` 绑定本切片固定读权限的管理端 GET 契约。用 `one.input` 限定单条查询参数，`search` 选择允许的 `keyword`、`status`，`fields` 限制详情和列表返回的字段。每页最多 50 条。查询仍需按当前账号限制范围。
+- **预填**。参考 `params/ai.ts` 与管理台参数编辑页。服务端 `prepare` 只返回允许填入的字段，页面通过 `useAiFormRun` 接收。已有未保存内容或正在提交时阻止覆盖。用户可以修改草稿，保存沿用原接口，服务端 `verify` 按最终提交值和保存后的修订回读核验。
+- **验收**。运行 `pnpm gen`、`pnpm gen:check` 和 `pnpm test apps/api/src/features/ai/crud.test.ts`。再验证范围外记录不可见、取消预填不会写入、撤权后不能保存，以及移除助手后人工入口仍可用。
 
 ### 查询工具与写工具的区别
 
@@ -146,11 +163,50 @@ defineWriteTool({
 
 ## 外部助手与管理端 MCP
 
-`external` 可独立安装，默认关闭。启用条件见[生产部署](/docs/deployment#按模块配置)。外部助手通过 `POST /api/admin/mcp` 提交 Keycloak Bearer 令牌。服务端按委托范围与本地业务权限的交集开放字典查询、健康检查和业务技能。公开契约的 `/api/mcp` 是另一入口。
+`external` 可独立安装，默认关闭。启用条件见[生产部署](/docs/deployment#按模块配置)。客户端通过员工浏览器登录并确认授权，用授权码和 PKCE 换取短期访问令牌。用 `Authorization: Bearer` 向 `POST /api/admin/mcp` 发送此令牌，资源地址必须包含完整路径。公开契约仍使用 `/api/mcp`。
 
-- `dict:read` 是基础委托范围。`skills:read` 允许读取满足依赖的业务技能。
+- **按 ID 查公告**时只申请 `notice:read`。持有公告管理读权限的员工可核对指定公告的标识、状态和更新时间，不返回正文、受众和发布人。
+- **按状态查公告列表**需 `notice:read notice:list`。调用 `queryNotices` 时可传 `status`、`page`、`pageSize`，每页最多 50 条。`pagination.total` 是筛选后的公告数。只有单条权限时不会出现列表。
+- **查角色成员**需 `role:read user:read` 和本地两端读权限。给 `queryRoleMembers` 提供角色 ID 和模式，`runtime` 仅查启用角色的启用成员，`management` 包括停用绑定。两者均按当前可见范围返回成员 ID、状态和分页总数。
+- **只查字典**时申请 `dict:read`，可查询类型和可用项数量。`skills:read` 另行允许阅读当前工具对应的业务指南。
+- 若要保留公告并增加字典查询，申请 `notice:read dict:read`。同意页列出新增、保留和移除的范围。只申请字典并同意会移除原有公告授权。取消不改变原授权。
 - 具备本地字典写权限及 `dict:draft` 委托时可生成草稿链接。页面、详情和草稿交接链接有效期 5 分钟，打开时复核账号、部门和委托状态。预填后由原用户自行保存。
 - `dict:propose` 配合本地字典写权限和 `AGENT_WRITES=enabled` 可提出新增字典项。只返回状态和管理台确认入口，外部宿主不能代替用户决定。
+
+### 修改已有公告草稿
+
+先确认目标 ID 和员工的公告读写权限。可提交标题、正文或两者，不能修改受众、置顶或发布状态。选用下面一种方式。
+
+- **预填后人工编辑**。申请 `notice:read notice:draft`，调用 `prepareNoticeDraft`。本人在 5 分钟内打开管理台链接，核对并自行保存。链接不包含草稿内容，打开时重查委托，保存时比对原稿版本。
+- **提案确认**。申请 `notice:read notice:propose`，服务端开启 `AGENT_WRITES=enabled`。调用 `proposeNoticeUpdate` 时带上本次请求的 UUID `key`，收到提案编号、状态和确认链接。本人在管理台「受控操作」核对差异后确认或拒绝。保存后另行走原发布流程，已送审的稿件修改后要重新送审。
+
+回执丢失时，原客户端用相同内容和原键重试，或本人按提案编号查看结果。同一委托追加无关范围不改变原回执。若原始登录会话、同意记录或目标版本已变，先核对原操作，不要自动换键重提。停收提案可切换到 `AGENT_WRITES=drain`，预填链接须单独撤下对应范围。
+
+### 目录与撤销
+
+用 `tools/list` 获取工具，响应有 `nextCursor` 时将该值作为下一次的 `cursor`，直至不再返回游标。目录变化后从第一页重新获取。单次工具文本最多 16 KiB，响应整包最多 32 KiB，超限时减少每页条数或收窄筛选。客户端不翻页时缩小允许范围。授权 `skills:read` 后按需调用 `readBusinessSkill`，例如读取 `notice-status` 还需要两项公告查询权限。
+
+在「设置 → 账号安全 → 在线设备」撤销某客户端的授权，或退出原登录设备。服务端逐次复核原始同意记录、客户端、会话和当前本地权限。只撤销某个客户端不会让管理台退出。令牌自然到期后，客户端须重新发起授权码流程。对于已发起的提案，管理台确认时仍须复核委托。
+
+### Codex CLI 只查公告
+
+以下配置在 Codex CLI 0.179.0 上通过了本机联调。将服务地址替换为实际 API 的公开地址，并在[预登记清单](/docs/deployment#预登记外部助手)中配置相同的客户端 ID 和回调地址。首次只查询公告时，服务端和客户端都只允许 `notice:read`。把下面两段放进该员工自己的 Codex 配置文件。
+
+```toml
+[mcp_servers.verluma]
+url = "https://api.example.com/api/admin/mcp"
+scopes = ["notice:read"]
+
+[mcp_servers.verluma.oauth]
+client_id = "notice-cli"
+callback_url = "http://127.0.0.1:41827/callback"
+```
+
+运行 `codex mcp login verluma --scopes notice:read`，核对登录账号、客户端和范围后确认。若使用 `--no-browser`，按 CLI 提示完成回调，回调网址只能交回本次登录的终端。首次连接先确认工具目录中只有 `getNoticeStatus`，再用可管理的公告 ID 查询。该版本未指定范围时会尝试申请发现文档中的全部范围，显式重复配置 `oauth_resource` 还会产生两个资源参数，均不适合作为此示例的默认配置。
+
+看到 `Token expired` 或工具目录因授权到期而消失时，再运行一次上面的登录命令。服务端不签发刷新令牌。原浏览器会话和设备验证仍有效、授权范围不变时，浏览器可以直接跳回客户端。退出原设备后须重新登录。
+
+不要在多人共用的执行器上共享同一份登录。更换工作目录不能证明凭据已经隔离。
 
 ## 评估与追踪
 

@@ -284,6 +284,21 @@ CREATE TABLE "passkey" (
 	CONSTRAINT "passkey_counter_non_negative" CHECK ("counter" >= 0 AND "counter" <= 4294967295)
 );
 --> statement-breakpoint
+CREATE TABLE "session" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"expires_at" timestamp with time zone NOT NULL,
+	"token" text NOT NULL,
+	"ip_address" text,
+	"user_agent" text,
+	"user_id" uuid NOT NULL,
+	"device_bound" boolean DEFAULT false NOT NULL,
+	"public_key" text,
+	"refresh_slot" bigint DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "session_dbsc_binding_consistent" CHECK ("device_bound" = ("public_key" IS NOT NULL))
+);
+--> statement-breakpoint
 CREATE TABLE "two_factor" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"secret" text NOT NULL,
@@ -313,6 +328,7 @@ CREATE TABLE "user" (
 	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL,
 	"is_super_admin" boolean DEFAULT false NOT NULL,
 	"two_factor_enabled" boolean DEFAULT false NOT NULL,
+	"session_epoch" integer DEFAULT 0 NOT NULL,
 	"must_change_password" boolean DEFAULT false NOT NULL,
 	"deleted_at" timestamp with time zone,
 	"deleted_by" uuid,
@@ -441,6 +457,132 @@ CREATE TABLE "export_records" (
 	CONSTRAINT "export_records_pkey" PRIMARY KEY("job_id","ordinal")
 );
 --> statement-breakpoint
+CREATE TABLE "jwks" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"public_key" text NOT NULL,
+	"private_key" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone,
+	"alg" text,
+	"crv" text
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_access_token" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"token" text NOT NULL,
+	"client_id" text NOT NULL,
+	"session_id" uuid,
+	"user_id" uuid,
+	"reference_id" text,
+	"authorization_code_id" text,
+	"resources" text[],
+	"requested_user_info_claims" text[],
+	"refresh_id" uuid,
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked" timestamp with time zone,
+	"confirmation" jsonb,
+	"scopes" text[] NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_client_resource" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"client_id" text NOT NULL,
+	"resource_id" text NOT NULL,
+	"metadata" jsonb,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_client" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"client_id" text NOT NULL,
+	"client_secret" text,
+	"client_discovery_id" text,
+	"disabled" boolean DEFAULT false NOT NULL,
+	"skip_consent" boolean,
+	"enable_end_session" boolean,
+	"subject_type" text,
+	"scopes" text[],
+	"client_credentials_scopes" text[] DEFAULT '{}'::text[] NOT NULL,
+	"user_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"name" text,
+	"uri" text,
+	"icon" text,
+	"contacts" text[],
+	"tos" text,
+	"policy" text,
+	"software_id" text,
+	"software_version" text,
+	"software_statement" text,
+	"redirect_uris" text[] NOT NULL,
+	"post_logout_redirect_uris" text[],
+	"backchannel_logout_uri" text,
+	"backchannel_logout_session_required" boolean,
+	"token_endpoint_auth_method" text,
+	"application_type" text,
+	"jwks" text,
+	"jwks_uri" text,
+	"grant_types" text[],
+	"response_types" text[],
+	"require_pkce" boolean,
+	"dpop_bound_access_tokens" boolean DEFAULT false NOT NULL,
+	"reference_id" text,
+	"metadata" jsonb
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_consent" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"client_id" text NOT NULL,
+	"user_id" uuid,
+	"reference_id" text,
+	"resources" text[],
+	"requested_user_info_claims" text[],
+	"scopes" text[] NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_refresh_token" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"token" text NOT NULL,
+	"client_id" text NOT NULL,
+	"session_id" uuid,
+	"user_id" uuid NOT NULL,
+	"reference_id" text,
+	"authorization_code_id" text,
+	"resources" text[],
+	"requested_user_info_claims" text[],
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked" timestamp with time zone,
+	"rotated_at" timestamp with time zone,
+	"rotation_replay_response" text,
+	"rotation_replay_expires_at" timestamp with time zone,
+	"auth_time" timestamp with time zone,
+	"confirmation" jsonb,
+	"scopes" text[] NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "oauth_resource" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"identifier" text NOT NULL,
+	"name" text NOT NULL,
+	"access_token_ttl" integer,
+	"refresh_token_ttl" integer,
+	"signing_algorithm" text,
+	"signing_key_id" uuid,
+	"allowed_scopes" text[],
+	"custom_claims" jsonb,
+	"dpop_bound_access_tokens_required" boolean DEFAULT false NOT NULL,
+	"disabled" boolean DEFAULT false NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"policy_version" integer DEFAULT 1 NOT NULL,
+	"metadata" jsonb
+);
+--> statement-breakpoint
 CREATE TABLE "idempotency_keys" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"scope" text NOT NULL,
@@ -537,6 +679,16 @@ CREATE TABLE "import_records" (
 	"code" text,
 	"reason" text,
 	CONSTRAINT "import_records_location" CHECK ("sheet" <> '' and "ordinal" > 0 and "line" > 1)
+);
+--> statement-breakpoint
+CREATE TABLE "state_sessions" (
+	"id" text PRIMARY KEY,
+	"user_id" text NOT NULL,
+	"token" text NOT NULL UNIQUE,
+	"payload" text NOT NULL,
+	"public_key" text,
+	"refresh_slot" bigint DEFAULT 0 NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "notice_reads" (
@@ -720,16 +872,6 @@ CREATE TABLE "state_leases" (
 	"expires_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "state_sessions" (
-	"id" text PRIMARY KEY,
-	"user_id" text NOT NULL,
-	"token" text NOT NULL UNIQUE,
-	"payload" text NOT NULL,
-	"public_key" text,
-	"refresh_slot" bigint DEFAULT 0 NOT NULL,
-	"expires_at" timestamp with time zone NOT NULL
-);
---> statement-breakpoint
 CREATE TABLE "state_usage" (
 	"key" text PRIMARY KEY,
 	"subject" text NOT NULL,
@@ -801,6 +943,9 @@ CREATE INDEX "account_user_id_idx" ON "account" ("user_id");--> statement-breakp
 CREATE UNIQUE INDEX "account_provider_account_uq" ON "account" ("provider_id","account_id");--> statement-breakpoint
 CREATE INDEX "passkey_user_id_idx" ON "passkey" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "passkey_credential_id_uq" ON "passkey" ("credential_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "session_token_uq" ON "session" ("token");--> statement-breakpoint
+CREATE INDEX "session_user_expiry_idx" ON "session" ("user_id","expires_at");--> statement-breakpoint
+CREATE INDEX "session_expires_at_idx" ON "session" ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "two_factor_user_id_uq" ON "two_factor" ("user_id");--> statement-breakpoint
 CREATE INDEX "user_roles_role_id_idx" ON "user_roles" ("role_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_email_uq" ON "user" ("email");--> statement-breakpoint
@@ -829,6 +974,25 @@ CREATE INDEX "export_jobs_resource_id_idx" ON "export_jobs" ("resource_id");--> 
 CREATE INDEX "export_jobs_status_created_idx" ON "export_jobs" ("status","created_at");--> statement-breakpoint
 CREATE INDEX "export_jobs_completed_idx" ON "export_jobs" ("completed_at","id") WHERE "status" IN ('succeeded', 'failed');--> statement-breakpoint
 CREATE INDEX "export_jobs_active_updated_idx" ON "export_jobs" ("status","updated_at") WHERE "status" IN ('pending', 'running');--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_access_token_token_uq" ON "oauth_access_token" ("token");--> statement-breakpoint
+CREATE INDEX "oauth_access_token_client_user_idx" ON "oauth_access_token" ("client_id","user_id");--> statement-breakpoint
+CREATE INDEX "oauth_access_token_session_idx" ON "oauth_access_token" ("session_id");--> statement-breakpoint
+CREATE INDEX "oauth_access_token_user_idx" ON "oauth_access_token" ("user_id");--> statement-breakpoint
+CREATE INDEX "oauth_access_token_code_idx" ON "oauth_access_token" ("authorization_code_id");--> statement-breakpoint
+CREATE INDEX "oauth_access_token_refresh_idx" ON "oauth_access_token" ("refresh_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_client_resource_pair_uq" ON "oauth_client_resource" ("client_id","resource_id");--> statement-breakpoint
+CREATE INDEX "oauth_client_resource_resource_idx" ON "oauth_client_resource" ("resource_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_client_client_id_uq" ON "oauth_client" ("client_id");--> statement-breakpoint
+CREATE INDEX "oauth_client_user_id_idx" ON "oauth_client" ("user_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_consent_client_user_uq" ON "oauth_consent" ("client_id","user_id");--> statement-breakpoint
+CREATE INDEX "oauth_consent_user_id_idx" ON "oauth_consent" ("user_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_refresh_token_token_uq" ON "oauth_refresh_token" ("token");--> statement-breakpoint
+CREATE INDEX "oauth_refresh_token_client_user_idx" ON "oauth_refresh_token" ("client_id","user_id");--> statement-breakpoint
+CREATE INDEX "oauth_refresh_token_session_idx" ON "oauth_refresh_token" ("session_id");--> statement-breakpoint
+CREATE INDEX "oauth_refresh_token_user_idx" ON "oauth_refresh_token" ("user_id");--> statement-breakpoint
+CREATE INDEX "oauth_refresh_token_code_idx" ON "oauth_refresh_token" ("authorization_code_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "oauth_resource_identifier_uq" ON "oauth_resource" ("identifier");--> statement-breakpoint
+CREATE INDEX "oauth_resource_signing_key_idx" ON "oauth_resource" ("signing_key_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "idempotency_keys_scope_key_uq" ON "idempotency_keys" ("scope","key");--> statement-breakpoint
 CREATE INDEX "idempotency_keys_expires_at_idx" ON "idempotency_keys" ("expires_at");--> statement-breakpoint
 CREATE INDEX "import_attempts_job_idx" ON "import_attempts" ("job_id");--> statement-breakpoint
@@ -844,6 +1008,8 @@ CREATE UNIQUE INDEX "import_records_order_uq" ON "import_records" ("job_id","val
 CREATE UNIQUE INDEX "import_records_username_uq" ON "import_records" ("validation_id","username_key") WHERE "username_key" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "import_records_email_uq" ON "import_records" ("validation_id","email_key") WHERE "email_key" is not null;--> statement-breakpoint
 CREATE INDEX "import_records_issues_idx" ON "import_records" ("job_id","validation_id","ordinal") WHERE "code" is not null;--> statement-breakpoint
+CREATE INDEX "state_sessions_user_idx" ON "state_sessions" ("user_id","expires_at");--> statement-breakpoint
+CREATE INDEX "state_sessions_expiry_idx" ON "state_sessions" ("expires_at");--> statement-breakpoint
 CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statement-breakpoint
 CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("deleted_at" is null);--> statement-breakpoint
@@ -875,8 +1041,6 @@ CREATE INDEX "roles_status_idx" ON "roles" ("status");--> statement-breakpoint
 CREATE INDEX "state_entries_expiry_idx" ON "state_entries" ("expires_at");--> statement-breakpoint
 CREATE INDEX "state_events_expiry_idx" ON "state_events" ("expires_at");--> statement-breakpoint
 CREATE INDEX "state_leases_expiry_idx" ON "state_leases" ("expires_at");--> statement-breakpoint
-CREATE INDEX "state_sessions_user_idx" ON "state_sessions" ("user_id","expires_at");--> statement-breakpoint
-CREATE INDEX "state_sessions_expiry_idx" ON "state_sessions" ("expires_at");--> statement-breakpoint
 CREATE INDEX "state_usage_subject_idx" ON "state_usage" ("subject","kind","expires_at");--> statement-breakpoint
 CREATE INDEX "state_usage_expiry_idx" ON "state_usage" ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "webhook_events_dedup_uq" ON "webhook_events" ("provider","merchant_account","event_id");--> statement-breakpoint
@@ -910,6 +1074,7 @@ ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_actor_id_user_id_fkey" FOREI
 ALTER TABLE "login_logs" ADD CONSTRAINT "login_logs_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "account" ADD CONSTRAINT "account_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "passkey" ADD CONSTRAINT "passkey_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -923,6 +1088,19 @@ ALTER TABLE "export_attempts" ADD CONSTRAINT "export_attempts_job_id_export_jobs
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_resource_id_resources_id_fkey" FOREIGN KEY ("resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "export_records" ADD CONSTRAINT "export_records_job_id_export_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "export_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_access_token" ADD CONSTRAINT "oauth_access_token_client_id_oauth_client_client_id_fkey" FOREIGN KEY ("client_id") REFERENCES "oauth_client"("client_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_access_token" ADD CONSTRAINT "oauth_access_token_session_id_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "session"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_access_token" ADD CONSTRAINT "oauth_access_token_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_access_token" ADD CONSTRAINT "oauth_access_token_refresh_id_oauth_refresh_token_id_fkey" FOREIGN KEY ("refresh_id") REFERENCES "oauth_refresh_token"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_client_resource" ADD CONSTRAINT "oauth_client_resource_client_id_oauth_client_client_id_fkey" FOREIGN KEY ("client_id") REFERENCES "oauth_client"("client_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_client_resource" ADD CONSTRAINT "oauth_client_resource_dn2L1gs9Dolm_fkey" FOREIGN KEY ("resource_id") REFERENCES "oauth_resource"("identifier") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_client" ADD CONSTRAINT "oauth_client_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_consent" ADD CONSTRAINT "oauth_consent_client_id_oauth_client_client_id_fkey" FOREIGN KEY ("client_id") REFERENCES "oauth_client"("client_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_consent" ADD CONSTRAINT "oauth_consent_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_refresh_token" ADD CONSTRAINT "oauth_refresh_token_client_id_oauth_client_client_id_fkey" FOREIGN KEY ("client_id") REFERENCES "oauth_client"("client_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_refresh_token" ADD CONSTRAINT "oauth_refresh_token_session_id_session_id_fkey" FOREIGN KEY ("session_id") REFERENCES "session"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_refresh_token" ADD CONSTRAINT "oauth_refresh_token_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "oauth_resource" ADD CONSTRAINT "oauth_resource_signing_key_id_jwks_id_fkey" FOREIGN KEY ("signing_key_id") REFERENCES "jwks"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "import_attempts" ADD CONSTRAINT "import_attempts_job_id_import_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "import_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "import_jobs" ADD CONSTRAINT "import_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "import_jobs" ADD CONSTRAINT "import_jobs_source_resource_id_resources_id_fkey" FOREIGN KEY ("source_resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint

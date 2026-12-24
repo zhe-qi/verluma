@@ -372,38 +372,6 @@ diff --git a/apps/admin/src/components/layout/data/sidebar-data.ts b/apps/admin/
          {
            title: m.nav_dicts(),
            url: '/system/dicts',
-diff --git a/apps/admin/src/components/shells/route-shell-manifest.ts b/apps/admin/src/components/shells/route-shell-manifest.ts
---- a/apps/admin/src/components/shells/route-shell-manifest.ts
-+++ b/apps/admin/src/components/shells/route-shell-manifest.ts
-@@ -111,6 +111,28 @@
-     hasPagination: true,
-   },
-
-+  '/_authenticated/system/devices': {
-+    tableView: 'devices',
-+    responsiveToolbar: true,
-+    hasPagination: true,
-+    search: { placeholder: m.devices_search },
-+    selects: [{ key: 'status', allLabel: m.devices_all_statuses }],
-+    actions: [
-+      {
-+        key: 'create',
-+        label: m.devices_create,
-+        icon: Plus,
-+        iconClassName: 'size-4',
-+        permission: 'device:write',
-+      },
-+    ],
-+    columns: [
-+      { id: 'code', label: m.devices_code, className: 'w-44' },
-+      { id: 'name', label: m.devices_name, className: 'min-w-32' },
-+      { id: 'revision', label: m.devices_revision, className: 'w-24 text-end' },
-+      { id: 'status', label: m.devices_status, className: 'w-24 text-center' },
-+    ],
-+  },
-   '/_authenticated/system/roles': {
-     tableView: 'roles',
-     search: { placeholder: m.roles_search_placeholder },
 diff --git a/apps/admin/src/features/system/devices/index.tsx b/apps/admin/src/features/system/devices/index.tsx
 new file mode 100644
 --- /dev/null
@@ -834,7 +802,7 @@ new file mode 100644
 +    db,
 +    AuthzService.layer,
 +    redis,
-+    SessionStoreService.layer.pipe(Layer.provide(redis)),
++    SessionStoreService.layer.pipe(Layer.provide(db)),
 +    AuditService.layerLive.pipe(Layer.provide(db)),
 +    IdempotencyService.layer.pipe(Layer.provide(db)),
 +    queue,

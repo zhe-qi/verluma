@@ -2,8 +2,9 @@ import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { createDictItem } from '#features/dicts/service'
+import { noticeProposal } from '#features/notices/proposal'
 import { lockDisableTargets, previewDisable } from '#features/users/queries'
-import { batchUpdateUserStatus, withSessionRevocationTransaction } from '#features/users/service'
+import { batchUpdateUserStatus } from '#features/users/service'
 import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import * as Database from '#infra/db.layer'
@@ -115,12 +116,15 @@ const trustedActor = () => trustedProposalSession().pipe(Effect.map(({ actor }) 
 
 export const proposalCapabilities = Effect.fn('proposals.capabilities')(function* () {
   const { actor } = yield* trustedProposalSession()
+  if (!reviewEnabled()) {
+    return { inbox: false }
+  }
+  // 提案回执独立于聊天和交接链接。仅安装外部助手时也能从本人收件箱查回。
+  if ((yield* pageRepo(actor.id, undefined, 1)).length) {
+    return { inbox: true }
+  }
   const registry = yield* ModuleRegistry
-  if (
-    !reviewEnabled() ||
-    !registry.activeModuleIds.includes('ai') ||
-    !registry.approvalRequirement
-  ) {
+  if (!registry.activeModuleIds.includes('ai') || !registry.approvalRequirement) {
     return { inbox: false }
   }
   const reviewer = requiredActions('disable', true)
@@ -148,17 +152,21 @@ const checkActor = Effect.fnUntraced(function* (
     !registry.activeModuleIds.includes(source === 'external' ? 'external' : 'ai') ||
     (kind === 'disable' && !registry.approvalRequirement) ||
     (kind === 'export' && Option.isNone(yield* Effect.serviceOption(ProposalExports))) ||
-    (source === 'external' && kind !== 'item')
+    (source === 'external' && kind !== 'item' && kind !== 'notice')
   ) {
     return yield* unavailable()
   }
-  const actions = requiredActions(kind, reviewer)
+  const actions: string[] = requiredActions(kind, reviewer)
   if (source === 'embedded' && !reviewer) {
     actions.push('ai:use', 'ai:mutate')
   }
-  const actor = yield* lockApprovalBusinessActor(id, kind === 'disable' ? 'user:read' : 'dict:read')
+  const [read, ...remaining] = actions
+  if (!read || !isPermission(read)) {
+    return yield* unavailable()
+  }
+  const actor = yield* lockApprovalBusinessActor(id, read)
   const authz = yield* AuthzService
-  for (const action of actions) {
+  for (const action of remaining) {
     if (!isPermission(action)) {
       return yield* unavailable()
     }
@@ -173,6 +181,7 @@ const checkActor = Effect.fnUntraced(function* (
 
 const snapshot = Effect.fnUntraced(function* (change: ProposedChange, actors: AuthenticatedUser[]) {
   return yield* match(change)
+    .with({ kind: 'notice' }, noticeProposal.preview)
     .with({ kind: 'item' }, (item) =>
       itemParentRepo(item.code, item.value).pipe(
         Effect.map((parent) =>
@@ -198,6 +207,20 @@ const snapshot = Effect.fnUntraced(function* (change: ProposedChange, actors: Au
 type Origin =
   | { source: 'embedded'; callId: string; key: string }
   | { source: 'external'; client: string; callId: string; key: string; delegation: unknown }
+
+const checkDelegation = Effect.fnUntraced(function* (
+  value: unknown,
+  actorId: string,
+  client: string,
+  kind: ProposedChange['kind'],
+) {
+  const check = yield* Effect.serviceOption(DelegationCheck)
+  if (Option.isNone(check)) {
+    return yield* unavailable()
+  }
+  return yield* check.value(value, actorId, client, kind).pipe(Effect.mapError(participantError))
+})
+
 export const propose = Effect.fn('proposals.create')(function* (
   input: ProposedChange,
   origin: Origin,
@@ -218,7 +241,6 @@ export const propose = Effect.fn('proposals.create')(function* (
     }
   }
   const client = origin.source === 'external' ? origin.client : 'admin'
-  const delegation = origin.source === 'external' ? origin.delegation : null
   const retryKey = JSON.stringify([
     actorId,
     origin.source,
@@ -233,17 +255,32 @@ export const propose = Effect.fn('proposals.create')(function* (
         yield* lockDisableParticipants([actorId, ...change.ids])
       }
       const actor = yield* checkActor(actorId, change.kind, origin.source)
+      // 只冻结此操作所需范围。同一原会话追加无关范围后仍可按原键查回执。
+      const delegation =
+        origin.source === 'external'
+          ? yield* checkDelegation(origin.delegation, actorId, client, change.kind)
+          : null
       const existing = yield* byRetryKeyRepo(retryKey)
       if (existing) {
         if (
           existing.revision !== revision ||
           existing.departmentId !== actor.departmentId ||
           digest(existing.change) !== digest(change) ||
-          digest(existing.delegation) !== digest(delegation)
+          existing.digest !== binding(existing)
         ) {
           return yield* conflict()
         }
-        return { id: existing.id, state: existing.state }
+        const original =
+          origin.source === 'external'
+            ? yield* checkDelegation(existing.delegation, actorId, client, change.kind)
+            : existing.delegation
+        if (digest(original) !== digest(delegation)) {
+          return yield* conflict()
+        }
+        const expired =
+          pending(existing) &&
+          Temporal.Instant.compare(existing.expiresAt, yield* currentInstant) <= 0
+        return { id: existing.id, state: expired ? ('expired' as const) : existing.state }
       }
       const diff = yield* snapshot(change, [actor])
       if (!diff) {
@@ -278,7 +315,10 @@ export const listProposals = Effect.fn('proposals.list')(function* (before?: str
     id: row.id,
     createdAt: row.createdAt.toString(),
     assigned: row.reviewerId === actor,
-    closed: !pending(row) || Temporal.Instant.compare(row.expiresAt, now) <= 0,
+    closed:
+      row.revision !== revision ||
+      !pending(row) ||
+      Temporal.Instant.compare(row.expiresAt, now) <= 0,
   }))
 })
 function pending(row: Pick<ProposalRow, 'state'>) {
@@ -287,6 +327,7 @@ function pending(row: Pick<ProposalRow, 'state'>) {
 
 const runChange = Effect.fnUntraced(function* (diff: ProposalDiff) {
   return yield* match(diff)
+    .with({ kind: 'notice' }, noticeProposal.execute)
     .with(
       { kind: 'item' },
       Effect.fnUntraced(function* ({ parent, label, value }) {
@@ -413,21 +454,14 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
   id: string,
   input?: ProposalDecision,
 ) {
-  const viewer = yield* trustedActor()
+  const { actor: viewerActor, sessionId } = yield* trustedProposalSession()
+  const viewer = viewerActor.id
   const initial = yield* readProposalRepo(id)
   if (!initial || (initial.actorId !== viewer && initial.reviewerId !== viewer)) {
     return yield* missing()
   }
-  if (initial.source === 'external') {
-    const check = yield* Effect.serviceOption(DelegationCheck)
-    if (Option.isNone(check)) {
-      return yield* unavailable()
-    }
-    yield* check
-      .value(initial.delegation, initial.actorId, initial.client)
-      .pipe(Effect.mapError(participantError))
-  }
-  return yield* withSessionRevocationTransaction(
+  const db = yield* Database.DbService
+  return yield* db.withTransaction(
     Effect.gen(function* () {
       const row = yield* readProposalRepo(id, true)
       if (
@@ -472,6 +506,17 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
           : undefined
       if (row.change.kind === 'disable') {
         yield* previewDisable(row.change.ids, reviewer ? [actor, reviewer] : [actor])
+      }
+      // 首次鉴权和提案加锁之间可能发生退出。作出决定前按账号、会话的顺序锁内复核。
+      if (
+        input &&
+        !(yield* (yield* SessionStoreService).hasActiveSession(sessionId, viewer, { lock: true }))
+      ) {
+        return yield* appError('UNAUTHORIZED')
+      }
+      // 保持原委托的共享锁直到决定提交，避免复核后又被撤销。
+      if (row.source === 'external') {
+        yield* checkDelegation(row.delegation, row.actorId, row.client, row.change.kind)
       }
       let current = row
       const expired =

@@ -123,7 +123,7 @@ const finish = Effect.fnUntraced(function* (
         (saved.failedRows ?? 0) +
         ' 行。' +
         (errorMessage ?? (report ? '请下载错误报告。' : '')),
-      actionUrl: '/system/exports',
+      actionUrl: `/system/exports?tab=imports&id=${job.id}`,
       meta,
     })
   }

@@ -171,7 +171,7 @@ async function readRedis(redis, now) {
 
 async function emptyPostgres(tx) {
   const [{ occupied }] = await tx`select exists(select 1 from state_entries)
-    or exists(select 1 from state_events) or exists(select 1 from state_sessions)
+    or exists(select 1 from state_events)
     or exists(select 1 from state_usage) or exists(select 1 from state_leases) as occupied`
   requireCondition(!occupied, '目标 PostgreSQL 状态表非空，禁止覆盖或复用旧状态')
 }
@@ -212,10 +212,10 @@ async function transfer(tx, redis, from, apply) {
   requireCondition(version >= 180000 && version < 190000 && !replica, '需要 PostgreSQL 18 主库')
   requireCondition((await redis.role())[0] === 'master', '需要独立 Redis 或 Valkey 主库')
   if (from === 'redis') {
-    await tx`lock table state_entries,state_sessions,state_events,state_leases,state_usage,verification in share row exclusive mode nowait`
+    await tx`lock table state_entries,state_events,state_leases,state_usage,verification in share row exclusive mode nowait`
     await emptyPostgres(tx)
   } else {
-    await tx`lock table state_entries,state_sessions,state_events,state_leases,state_usage,verification in share mode nowait`
+    await tx`lock table state_entries,state_events,state_leases,state_usage,verification in share mode nowait`
     requireCondition((await redis.dbsize()) === 0, '目标 Redis 逻辑库非空，禁止覆盖或复用旧状态')
   }
   // Better Auth 将部分挑战保存在业务库，切换共享状态后也不能让它们继续生效。

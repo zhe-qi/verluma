@@ -15,7 +15,7 @@
 - **界面与美学骨架**：
   - 按场景在[管理台组件清单](component-manifest.json)查找导出名、`@/` 导入路径和实际调用。示例路径相对 `apps/admin`，用 `anchor` 定位调用。带筛选、响应式工具栏和详情抽屉的列表参考[用户管理页](src/features/system/users/index.tsx)与[用户会话抽屉](src/features/system/users/user-sessions-drawer.tsx)。
   - 优先复用 3 套透明骨架：`ListPageShell`、`DetailDrawerShell`、`DashboardShell`。列表查询状态用 `getListQueryState(query, itemCount)`；关键词筛选与分页联动时用 `useKeywordPagination()`，跨页勾选用 `updateSelectedIds`。
-  - 新增页面按 [管理台 CRUD Skill](../../.agents/skills/admin-crud-page/SKILL.md) 接入路由与加载骨架。列表用 `useListTable` 提供显示设置，真实列表和路由骨架使用同一个表格视图键。
+  - 新增页面按 [管理台 CRUD Skill](../../.agents/skills/admin-crud-page/SKILL.md) 接入路由与加载骨架。列表用 `useListTable` 提供显示设置，路由加载时统一显示通用占位，业务控件和列只在真实列表定义。
   - 严禁硬编码 `#hex` 颜色，统一使用 [theme.css](src/styles/theme.css) 的 OKLCH 语义令牌。
   - 数字、金额、ID 与时间统一使用 `tabular-nums` 与 [formatDateTime](src/lib/format-date.ts)。
   - 管理台通过 Paraglide JS v3 输出静态界面文案。在 `messages/zh-CN.json` 维护简体中文原文，在 `messages/en.json` 同步英文与同名参数。接口返回的预置名称和契约默认错误按稳定键与原文匹配翻译，编辑表单、用户自定义内容和原始诊断保留原值。

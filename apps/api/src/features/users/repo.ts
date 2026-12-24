@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, getColumns, inArray, isNull, like, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getColumns, inArray, isNull, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -22,15 +22,7 @@ import {
   type UpdateUserInput,
 } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
-import {
-  accounts,
-  loginLogs,
-  roles,
-  userRoles,
-  users,
-  verifications,
-  toDomainUser,
-} from '@verluma/db/schema'
+import { accounts, loginLogs, roles, userRoles, users, toDomainUser } from '@verluma/db/schema'
 
 import type { prepareUserProvisioning } from './provisioning.ts'
 
@@ -210,7 +202,7 @@ export const findUserScopeTargetByIdRepo = Effect.fnUntraced(function* (id: stri
 
 /**
  * 批量装载目标用户及其角色绑定（单次角色查询同时服务管理态校验与 DTO 展示）：
- * - `authorityRoles` 包含全部未软删角色（启用 + 暂禁），用于防越级、部门调动守卫与角色替换前审计快照；
+ * - `authorityRoles` 包含全部未软删角色（启用 + 暂禁），用于防越级、部门调动守卫与角色变更前审计快照；
  * - `roleBindings` 仅保留启用角色，用于 `AdminUser` 响应 DTO 展示。
  */
 export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
@@ -382,35 +374,6 @@ export const insertSessionRevokedLoginLogRepo = Effect.fnUntraced(function* (ent
   return inserted ?? null
 })
 
-/**
- * 清理指定用户的待完成两步验证（`2fa-*`）一次性令牌及其尝试计数 / OTP 关联记录：
- * 管理员重置密码、停用或软删除账号时必须同事务清理，避免仍可凭挂起的 2FA Cookie 换取新会话。
- */
-export const deleteUserTwoFactorVerificationsRepo = Effect.fnUntraced(function* (
-  userIds: readonly string[],
-) {
-  const uniqueIds = [...new Set(userIds)]
-  if (uniqueIds.length === 0) {
-    return
-  }
-  const db = yield* DbService
-  const deleted = yield* db.use((d) =>
-    d
-      .delete(verifications)
-      .where(and(like(verifications.identifier, '2fa-%'), inArray(verifications.value, uniqueIds)))
-      .returning({ identifier: verifications.identifier }),
-  )
-  if (deleted.length > 0) {
-    const companionIdentifiers = deleted.flatMap(({ identifier }) => [
-      `2fa-attempts-${identifier}`,
-      `2fa-otp-${identifier}`,
-    ])
-    yield* db.use((d) =>
-      d.delete(verifications).where(inArray(verifications.identifier, companionIdentifiers)),
-    )
-  }
-})
-
 export const findRolesByIdsRepo = Effect.fnUntraced(function* (roleIds: readonly string[]) {
   if (roleIds.length === 0) {
     return []
@@ -439,18 +402,25 @@ export const findRolesByIdsRepo = Effect.fnUntraced(function* (roleIds: readonly
 })
 
 /** 由外层 `service.ts` 统一持有事务边界，repo 内不重开嵌套 `SAVEPOINT` */
-export const replaceUserRolesRepo = Effect.fnUntraced(function* (
+export const changeUserRolesRepo = Effect.fnUntraced(function* (
   userId: string,
-  roleIds: readonly string[],
+  addRoleIds: string[],
+  removeRoleIds: string[],
 ) {
   const db = yield* DbService
-  const now = yield* currentInstant
-  yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, userId)))
-  if (roleIds.length > 0) {
+  if (removeRoleIds.length > 0) {
+    yield* db.use((d) =>
+      d
+        .delete(userRoles)
+        .where(and(eq(userRoles.userId, userId), inArray(userRoles.roleId, removeRoleIds))),
+    )
+  }
+  if (addRoleIds.length > 0) {
+    const now = yield* currentInstant
     yield* db.use((d) =>
       d
         .insert(userRoles)
-        .values(roleIds.map((roleId) => ({ userId, roleId, createdAt: now })))
+        .values(addRoleIds.map((roleId) => ({ userId, roleId, createdAt: now })))
         .onConflictDoNothing(),
     )
   }

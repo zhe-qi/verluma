@@ -7,11 +7,16 @@ import { beforeAll, vi } from 'vitest'
 
 import {
   createExportJob,
-  listExportJobs,
   createUsersListExportJob,
   executeExportJob,
 } from '#features/exports/service'
-import { createNotice, getNoticeById, publishNotice, updateNotice } from '#features/notices/service'
+import {
+  createNotice,
+  listNotices,
+  getNoticeById,
+  publishNotice,
+  updateNotice,
+} from '#features/notices/service'
 import {
   getUnreadSummary,
   markAllMyNotificationsRead,
@@ -51,7 +56,7 @@ import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { moduleManifest } from './module.ts'
 import { counts, listNotifications, readNotification } from './notifications.ts'
 import { ApprovalBusinessAdapters, ApprovalNotifications } from './ports.ts'
-import { catalog, detail, getDefinition, list, listPublished } from './queries.ts'
+import { catalog, detail, getDefinition, list } from './queries.ts'
 import {
   deleteDraft,
   executeResult,
@@ -231,7 +236,7 @@ describe('审批示例与站内信集成', () => {
       hatchet,
       redis,
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
-      SessionStoreService.layerLive.pipe(Layer.provide(redis)),
+      SessionStoreService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       WebhookService.layer({ adapters: [] }).pipe(Layer.provide([harness.dbLayer, hatchet])),
       Layer.succeed(ModuleRegistry, moduleRegistry),
       Layer.succeed(EnvService, env),
@@ -316,9 +321,15 @@ describe('审批示例与站内信集成', () => {
           const input = CreateNoticeInputSchema.parse({ title: '公告复核', content: '草稿正文' })
           const draft = yield* asUser(owner, createNotice(input))
 
-          assert.isEmpty((yield* listPublished({ limit: 10 })).items)
+          const notices = listNotices({
+            page: 1,
+            pageSize: 10,
+            sortBy: 'createdAt',
+            sortOrder: 'desc',
+          })
+          assert.isFalse((yield* asUser(owner, notices)).approvalRequired)
           const inactiveStart = yield* Effect.flip(
-            asUser(owner, start({ definitionId: first, businessId: draft.id })),
+            asUser(owner, start({ businessType: 'notice.publish', businessId: draft.id })),
           )
           assert.strictEqual(inactiveStart.code, 'CONFLICT')
           const published = yield* asUser(owner, createNotice({ ...input, publishNow: true }))
@@ -329,18 +340,15 @@ describe('审批示例与站内信集成', () => {
             setActive({ id: first, expectedRevision: 2, active: true }),
           )
           assert.isTrue(firstActive.isActive)
-          assert.deepEqual(
-            (yield* listPublished({ limit: 10 })).items.map(({ id }) => id),
-            [first],
-          )
+          assert.isTrue((yield* asUser(owner, notices)).approvalRequired)
           using query = vi.spyOn(harness.pg, 'query')
           const instance = yield* asUser(
             owner,
-            start({ definitionId: first, businessId: draft.id }),
+            start({ businessType: 'notice.publish', businessId: draft.id }),
           )
           const calls = query.mock.calls
           const typeLock = calls.findIndex(([sql]) => sql.includes('pg_advisory_xact_lock_shared'))
-          const binding = calls.findIndex(([sql]) =>
+          const binding = calls.findLastIndex(([sql]) =>
             sql.includes('from "approval_active_definitions"'),
           )
           const definition = calls.findIndex(([sql]) =>
@@ -362,7 +370,7 @@ describe('审批示例与站内信集成', () => {
           const other = yield* asUser(owner, createNotice(input))
           const withdrawn = yield* asUser(
             owner,
-            start({ definitionId: first, businessId: other.id }),
+            start({ businessType: 'notice.publish', businessId: other.id }),
           )
           yield* asUser(owner, withdraw(withdrawn))
 
@@ -371,21 +379,17 @@ describe('审批示例与站内信集成', () => {
             setActive({ id: second, expectedRevision: 2, active: true }),
           )
           assert.isFalse((yield* getDefinition({ id: first })).isActive)
-          assert.deepEqual(
-            (yield* listPublished({ limit: 10 })).items.map(({ id }) => id),
-            [second],
-          )
           const duplicate = yield* Effect.flip(
-            asUser(owner, start({ definitionId: second, businessId: draft.id })),
+            asUser(owner, start({ businessType: 'notice.publish', businessId: draft.id })),
           )
           assert.strictEqual(duplicate.code, 'CONFLICT')
 
           const previous = yield* asUser(owner, detail(withdrawn))
-          assert.strictEqual(previous.resubmitDefinitionId, second)
+          assert.isTrue(previous.canResubmit)
           const resumed = yield* asUser(
             owner,
             start({
-              definitionId: second,
+              businessType: 'notice.publish',
               businessId: other.id,
               resubmissionOf: previous.id,
             }),
@@ -396,7 +400,7 @@ describe('审批示例与站内信集成', () => {
             owner,
             setActive({ id: second, expectedRevision: secondActive.revision, active: false }),
           )
-          assert.isEmpty((yield* listPublished({ limit: 10 })).items)
+          assert.isFalse((yield* asUser(owner, notices)).approvalRequired)
           yield* approveStep(instance.id, 'first')
           yield* executeResult(instance.id, true, 0)
           const result = yield* asUser(owner, getNoticeById(draft.id))
@@ -416,7 +420,7 @@ describe('审批示例与站内信集成', () => {
           const hub = yield* SseHubService
           const pushed: SseEventMessage[] = []
           const unsubscribe = hub.subscribe(reviewer, (message) => pushed.push(message))
-          const workflow = yield* createDefinition('notice.publish')
+          yield* createDefinition('notice.publish')
           assert.deepInclude(yield* catalog(), { organizationLeader: true })
           const input = CreateNoticeInputSchema.parse({ title: '公告复核', content: '草稿正文' })
           const noDirectCreate = yield* Effect.flip(
@@ -433,7 +437,7 @@ describe('审批示例与站内信集成', () => {
               .where(eq(roles.id, reviewerRole)),
           )
           const unavailable = yield* Effect.flip(
-            asUser(owner, start({ definitionId: workflow, businessId: draft.id })),
+            asUser(owner, start({ businessType: 'notice.publish', businessId: draft.id })),
           )
           assert.strictEqual(unavailable.code, 'UNPROCESSABLE_ENTITY')
           assert.isEmpty((yield* asUser(reviewer, listNotifications({ limit: 5 }))).items)
@@ -445,11 +449,11 @@ describe('审批示例与站内信集成', () => {
           )
           const { id } = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: draft.id.toUpperCase() }),
+            start({ businessType: 'notice.publish', businessId: draft.id.toUpperCase() }),
           )
           assert.strictEqual((yield* asUser(owner, detail({ id }))).businessId, draft.id)
           const duplicate = yield* Effect.flip(
-            asUser(owner, start({ definitionId: workflow, businessId: draft.id })),
+            asUser(owner, start({ businessType: 'notice.publish', businessId: draft.id })),
           )
           assert.strictEqual(duplicate.code, 'CONFLICT')
           const page = yield* asUser(reviewer, listNotifications({ limit: 5 }))
@@ -568,10 +572,10 @@ describe('审批示例与站内信集成', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const workflow = yield* createDefinition('export.users.full', true)
+          yield* createDefinition('export.users.full', true)
           const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
           const unprepared = yield* Effect.flip(
-            asUser(owner, start({ definitionId: workflow, businessId: full.id })),
+            asUser(owner, start({ businessType: 'export.users.full', businessId: full.id })),
           )
           assert.strictEqual(unprepared.code, 'STATE_TRANSITION_CONFLICT')
           for (const filters of [{}, { keyword: '' }, { keyword: '   ' }]) {
@@ -602,12 +606,16 @@ describe('审批示例与站内信集成', () => {
           assert.strictEqual(prepared.outcome, 'approval')
           const withdrawn = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: full.id }),
+            start({ businessType: 'export.users.full', businessId: full.id }),
           )
           yield* asUser(owner, withdraw(withdrawn))
           const approved = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: full.id, resubmissionOf: withdrawn.id }),
+            start({
+              businessType: 'export.users.full',
+              businessId: full.id,
+              resubmissionOf: withdrawn.id,
+            }),
           )
           yield* executeResult(withdrawn.id, true, 0)
           const [binding] = yield* db.use((d) =>
@@ -615,18 +623,6 @@ describe('审批示例与站内信集成', () => {
           )
           assert.strictEqual(binding?.approvalId, approved.id)
           assert.strictEqual(binding?.stage, 'approval')
-          const page = yield* asUser(
-            owner,
-            listExportJobs({
-              availableForApproval: true,
-              page: 1,
-              pageSize: 1,
-              sortBy: 'createdAt',
-              sortOrder: 'desc',
-            }),
-          )
-          assert.strictEqual(page.pagination.total, 3)
-          assert.notStrictEqual(page.items[0]?.id, full.id)
           yield* db.use((d) =>
             d.update(users).set({ name: '修改后的名字' }).where(eq(users.id, reviewer)),
           )
@@ -637,7 +633,7 @@ describe('审批示例与站内信集成', () => {
               asUser(
                 owner,
                 start({
-                  definitionId: workflow,
+                  businessType: 'export.users.full',
                   businessId: full.id,
                   ...(resubmissionOf ? { resubmissionOf } : {}),
                 }),
@@ -689,12 +685,15 @@ describe('审批示例与站内信集成', () => {
       .runInRollbackTx(({ flushAfterCommit }) =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const definitionId = yield* createDefinition('notice.publish')
+          yield* createDefinition('notice.publish')
           const draft = yield* asUser(
             owner,
             createNotice(CreateNoticeInputSchema.parse({ title: '批量通知', content: '测试' })),
           )
-          const instance = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
+          const instance = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
           const detailRow = yield* asUser(owner, detail(instance))
           const assigned = detailRow.events.find((event) => event.kind === 'assigned')!
           const people = Array.from({ length: 1001 }, () => randomUUID())
@@ -748,12 +747,15 @@ describe('审批示例与站内信集成', () => {
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
-          const definitionId = yield* createDefinition('notice.publish')
+          yield* createDefinition('notice.publish')
           const draft = yield* asUser(
             owner,
             createNotice(CreateNoticeInputSchema.parse({ title: '催办分页', content: '正文' })),
           )
-          const { id } = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
+          const { id } = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
           const { currentNodeId } = yield* asUser(owner, detail({ id }))
           yield* asUser(owner, remind({ id, nodeId: currentNodeId! }))
           const input = { limit: 1, unreadOnly: true }
@@ -794,7 +796,7 @@ describe('审批示例与站内信集成', () => {
               filters: { keyword: '' },
             }),
           )
-          const workflow = yield* createDefinition('export.users.full', true)
+          yield* createDefinition('export.users.full', true)
           const result = yield* executeExportJob(
             { exportJobId: oldJob.id, protocolVersion: 1 },
             'test-run',
@@ -806,7 +808,7 @@ describe('审批示例与站内信集成', () => {
           assert.strictEqual(job?.resourceId, null)
           const instance = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: oldJob.id }),
+            start({ businessType: 'export.users.full', businessId: oldJob.id }),
           )
           const first = (yield* asUser(reviewer, detail(instance))).currentNodeId!
           yield* asUser(reviewer, vote({ id: instance.id, nodeId: first, decision: 'approve' }))
@@ -828,7 +830,7 @@ describe('审批示例与站内信集成', () => {
               .where(eq(roles.id, reviewerRole)),
           )
           const rebind = yield* Effect.flip(
-            asUser(owner, start({ definitionId: workflow, businessId: oldJob.id })),
+            asUser(owner, start({ businessType: 'export.users.full', businessId: oldJob.id })),
           )
           assert.strictEqual(rebind.code, 'STATE_TRANSITION_CONFLICT')
           yield* executeResult(instance.id, true, 0)
@@ -847,7 +849,7 @@ describe('审批示例与站内信集成', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const workflow = yield* createDefinition('export.users.full', true)
+          yield* createDefinition('export.users.full', true)
           const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
           assert.strictEqual(
             (yield* executeExportJob({ exportJobId: full.id, protocolVersion: 1 }, 'prepare'))
@@ -856,7 +858,7 @@ describe('审批示例与站内信集成', () => {
           )
           const approved = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: full.id }),
+            start({ businessType: 'export.users.full', businessId: full.id }),
           )
           yield* approveStep(approved.id, 'first')
           yield* approveStep(approved.id, 'second')
@@ -900,12 +902,15 @@ describe('审批示例与站内信集成', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const db = yield* DbService
-          const definitionId = yield* createDefinition('notice.publish')
+          yield* createDefinition('notice.publish')
           const draft = yield* asUser(
             owner,
             createNotice(CreateNoticeInputSchema.parse({ title: '队列恢复', content: '正文' })),
           )
-          const instance = yield* asUser(owner, start({ definitionId, businessId: draft.id }))
+          const instance = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
           yield* approveStep(instance.id, 'first')
 
           const [wait, , task] = createTasks()
@@ -971,11 +976,11 @@ describe('审批示例与站内信集成', () => {
       .pipe(Effect.provide(testLayer())),
   )
 
-  it.effect('公告草稿在复核期间编辑后保留草稿，不写业务执行凭证', () =>
+  it.effect('公告复核期间改稿后旧审批不能发布，重新送审才发布新稿', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
-          const workflow = yield* createDefinition('notice.publish')
+          yield* createDefinition('notice.publish')
           const draft = yield* asUser(
             owner,
             createNotice(
@@ -984,13 +989,24 @@ describe('审批示例与站内信集成', () => {
           )
           const instance = yield* asUser(
             owner,
-            start({ definitionId: workflow, businessId: draft.id }),
+            start({ businessType: 'notice.publish', businessId: draft.id }),
           )
           yield* asUser(owner, updateNotice({ id: draft.id, content: '编辑后的公告正文' }))
           yield* approveStep(instance.id, 'first')
           yield* executeResult(instance.id, true, 0)
           assert.strictEqual((yield* asUser(owner, detail(instance))).executionStatus, 'failed')
           assert.strictEqual((yield* asUser(owner, getNoticeById(draft.id))).status, 'draft')
+          const fresh = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
+          assert.notStrictEqual(fresh.id, instance.id)
+          yield* approveStep(fresh.id, 'first')
+          yield* executeResult(fresh.id, true, 0)
+          assert.strictEqual((yield* asUser(owner, detail(fresh))).executionStatus, 'succeeded')
+          const published = yield* asUser(owner, getNoticeById(draft.id))
+          assert.strictEqual(published.status, 'published')
+          assert.strictEqual(published.content, '编辑后的公告正文')
         }),
       )
       .pipe(Effect.provide(testLayer())),

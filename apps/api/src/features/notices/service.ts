@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-
 import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
@@ -25,6 +23,7 @@ import {
 } from '@verluma/contract'
 
 import { normalizeNoticeTargetIds, toNotice, toNoticeSummary } from './logic.ts'
+import { noticeVersion } from './queries.ts'
 import {
   createNoticeRepo,
   findActiveDepartmentsByIdsRepo,
@@ -114,12 +113,15 @@ const schedulePublishBroadcast = Effect.fnUntraced(function* (db: DbServiceShape
 
 export const listNotices = Effect.fn('notices.list')(function* (input: ListNoticesInput) {
   const { rows, total } = yield* listNoticesRepo(input)
-  return buildOffsetPage({
-    items: rows.map(toNoticeSummary),
-    total,
-    page: input.page,
-    pageSize: input.pageSize,
-  })
+  return {
+    approvalRequired: yield* requiresApproval('notice.publish'),
+    ...buildOffsetPage({
+      items: rows.map(toNoticeSummary),
+      total,
+      page: input.page,
+      pageSize: input.pageSize,
+    }),
+  }
 })
 
 export const getNoticeById = Effect.fn('notices.getById')(function* (id: string) {
@@ -157,7 +159,7 @@ export const createNotice = Effect.fn('notices.create')(function* (input: Create
     Effect.gen(function* () {
       if (input.publishNow && (yield* requiresApproval('notice.publish'))) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: '请保存草稿，再到审批中心提交公告发布审批',
+          reason: '请保存草稿，再在公告管理中提交审批',
         })
       }
       const targets = yield* resolveTargets(
@@ -209,6 +211,9 @@ export const updateNotice = Effect.fn('notices.update')(function* (input: Update
         )
         .exhaustive()
 
+      if (input.expectedVersion !== undefined && noticeVersion(before) !== input.expectedVersion) {
+        return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '公告草稿' })
+      }
       let targets: NormalizedNoticeTargets | undefined
       if (
         input.targetScope !== undefined ||
@@ -245,23 +250,6 @@ export const publishNotice = Effect.fn('notices.publish')(function* (id: string)
   const requestActor = yield* CurrentActor
   return yield* publishNoticeForActor(id, requestActor.id)
 })
-
-function noticeVersion(notice: NonNullable<Effect.Success<ReturnType<typeof findNoticeByIdRepo>>>) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        notice.updatedAt.toString(),
-        notice.title,
-        notice.content,
-        notice.noticeType,
-        notice.targetScope,
-        notice.targetDepartmentIds,
-        notice.targetRoleIds,
-        notice.isPinned,
-      ]),
-    )
-    .digest('hex')
-}
 
 export const prepareNoticeApproval = Effect.fn('notices.prepareApproval')(function* ({
   businessId,
@@ -309,7 +297,7 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       if (!approval && (yield* requiresApproval('notice.publish'))) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
-          reason: '请到审批中心提交该公告的发布审批',
+          reason: '请刷新公告列表后提交审批',
         })
       }
       const draft = yield* findNoticeByIdRepo(id, true)

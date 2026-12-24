@@ -90,7 +90,7 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
     const testLayer = Layer.mergeAll(
       harness.dbLayer,
       AuthzService.layer,
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       auditLayerStub(),
       hatchetLayerStub(),
     )
@@ -128,7 +128,9 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
             yield* Effect.flip(
               resetUserPassword({ id, newPassword: 'Test-password-123', mustChangePassword: true }),
             ),
-            yield* Effect.flip(assignUserRoles({ id, roleIds: [] })),
+            yield* Effect.flip(
+              assignUserRoles({ id, addRoleIds: [], removeRoleIds: [SEED_IDS.roleSuperAdmin] }),
+            ),
           ]
           return denied.map((error) => error.code)
         }).pipe(Effect.provide(inboxLayerStub(notifications)), Effect.orDie),

@@ -14,6 +14,7 @@ BEGIN
   RETURN NEW;
 END;
 $$;--> statement-breakpoint
+-- session 和 OAuth 表已在 init 中创建，统一在此安装更新时间触发器。
 DO $$
 DECLARE
   t text;

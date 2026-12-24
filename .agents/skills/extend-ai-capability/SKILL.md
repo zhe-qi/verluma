@@ -1,6 +1,6 @@
 ---
 name: extend-ai-capability
-description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具、运行时业务技能、待审批写工具、页面导航与上下文读取时使用。
+description: 在 Verluma 为内置或外部助手新增共享查询、运行时业务技能，或修改内置助手的待审批写工具、页面导航与上下文读取时使用。
 ---
 
 # 扩展 Verluma AI 助手能力
@@ -16,15 +16,21 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 - 已实现业务列表、精确查询和新增接口时，运行 `pnpm run slice orders --label 订单 --ai order`。这只生成切片内的 `ai.ts.example`。新建纯规则切片也会得到示例，保持未启用，直到业务契约、范围和页面完成。按实际资源名、服务签名和页面路径修改示例，删掉不需要的分支。审查后再改名为 `ai.ts`。
 - [标准构造器](../../../apps/api/src/shared/ai-crud.ts)要求直接导出 `createAiCapabilities = defineCrudAi({...})`。使用本切片的 `adminContract.<key>.<procedure>`。工具名要稳定。读操作只接受固定读权限的管理端 GET。用 `one.input` 指定单条查询参数，`search` 指定可导航和查询的 keyword、status。列表自动限制 page、pageSize，每页至多 50 条。用 `fields` 同时约束单条结果和分页行的标量输出。手写切片可单独用 `defineCrudList`，参考[字典项查询](../../../apps/api/src/features/dicts/ai.ts)。所有查询都要复用真实范围条件。
 - `form` 仅适用于无需再次验证身份的标准新增 POST。声明同资源写权限、必填字符串 `input`、不允许改动的定位字段 `identity` 和按 `({ id }, scope)` 读库的 `read`。按当前范围核实 ID、创建人、更新人、创建和更新时间、软删状态、初始修订（如有）及实际提交字段。可用 `check(row, receipt)` 追加条件。非标准编辑、富文本、查重、审批及高风险操作继续走专用入口。不会派生写工具或外部 MCP。
-- 关联查询使用 [defineAiRelation](../../../apps/api/src/shared/ai-relation.ts)。`from` 与 `to` 各声明一端读权限，只实现允许的 `forward`、`reverse`。按两端安装情况装配，范围过滤和反向去重须在数据库分页计数前完成。单向查询参考[角色成员](../../../apps/api/src/features/roles/ai.ts)。安装部门模块后，可在 `apps/api/src/features/departments/ai.ts` 查看双向查询。
+- 仅内置使用的关联查询可用 [defineAiRelation](../../../apps/api/src/shared/ai-relation.ts)。`from` 与 `to` 各声明一端读权限，只实现允许的 `forward`、`reverse`。按两端安装情况装配，范围过滤和反向去重须在数据库分页计数前完成。安装部门模块后，可在 `apps/api/src/features/departments/ai.ts` 查看双向查询。
 - 管理台按 [CRUD 页面指南](../admin-crud-page/SKILL.md) 绑定列表和编辑框。运行 `pnpm run gen`、`pnpm run gen:check`、`pnpm test apps/api/src/features/ai/crud.test.ts`。生成阶段核对静态声明和已安装权限，装配时校验实际契约、方法、身份复验和字段。通用用例从已装配的声明和契约检查权限、参数、投影与表单。另验真实查询范围、人工保存、撤权、回执重放以及卸载 AI 后的人工路径。回调是否遵守范围和只读要求仍须审查。
 
 ## 一份只读声明接入两个入口
 
-已具备领域查询和读权限时，在切片新增一个 `agent.ts`，导出 `agentQuery = defineAgentQuery({...})`。示例见[字典可用性](../../../apps/api/src/features/dict-health/agent.ts)和[共享查询构造器](../../../apps/api/src/shared/agent-query.ts)。每个文件贡献一个固定权限的单对象查询。`output` 必须是非空对象字面量，按允许出站的字段逐项引用契约，如[公告状态](../../../apps/api/src/features/notices/agent.ts)。未命中返回 null 时声明 `nullable: true`，参考[字典精确查询](../../../apps/api/src/features/dicts/agent.ts)。不要声明 `items`、`stepUp` 或写权限。只填稳定工具名、用途、契约输入 `shape`、读权限 `required`、出站白名单 `output` 和 `execute`。返回值是成功证据，行范围、软删、启停与汇总口径由领域查询负责。无需新增页面、菜单、路由或表。
+已有 CRUD 时运行 `pnpm run slice orders --label 订单 --agent order`，只生成默认关闭的 `agent.ts.example`。核对实际契约和服务签名，审查后再改名为 `agent.ts`。运行 `pnpm context notices --json` 查看 `agentQueries` 的权限、出站字段和发布声明，以及 `businessSkills` 的工具依赖。一个切片可直接导出多条不同名的[共享查询](../../../apps/api/src/shared/agent-query.ts)，不需要新增页面、菜单或表。
 
-- 默认只供 Embedded 使用，沿用模型字段脱敏、权限和历史投影。仅在已审查的外部范围内显式设置 `external: true`。当前试点只接受 `dict:read`，其他权限须先独立设计委托、出站及审计范围。不要借用字典权限代理其他领域。
+- 单项与聚合查询使用 `export const statusById = defineAgentQuery({...})`。未命中返回 null 时声明 `nullable: true`，参考[字典精确查询](../../../apps/api/src/features/dicts/agent.ts)。聚合由领域服务在范围过滤后计算，参考[字典可用性](../../../apps/api/src/features/dict-health/agent.ts)。
+- 分页查询用 `defineAgentList`。`shape` 只列业务筛选项，页码默认 1，每页默认 20、最多 50。服务须先按权限、可见范围、启停与软删条件筛选，再计算总数和分页。参考[公告单条与列表](../../../apps/api/src/features/notices/agent.ts)。
+- `required` 只接受固定读权限。关联查询用 `['role:read', 'user:read']` 声明两端权限，在领域查询里复查两端可见范围和运行态、管理态口径，参考[角色成员](../../../apps/api/src/features/roles/agent.ts)。`output` 必须是非空对象字面量，逐项引用契约，分页时只列行字段。内置端确需的额外行字段放入 `embeddedOnly`。两个入口都不得接收代查主体、声明 `items` 或派生写操作。
+
+- 默认只供 Embedded 使用，沿用模型字段脱敏、权限和历史投影。对外查询须显式声明 `external: true`、固定工具名和审计资源 `resource`，例如公告的 `notice:read` 与 `notice`、字典的 `dict:read` 与 `dict_type`。新增领域须同步审查客户端允许范围、员工委托、业务读权限、出站字段和审计契约。不要借用其他领域的权限。
 - 外部工具每次按委托和当前账号权限取交集，输入禁止未知字段，结果先按 `output` 投影。外部宿主可以看到该投影的所有字段，勿依赖模型脱敏保护外部数据。普通共享查询不得产生写入、返回原始记录、生成交接令牌或接收调用者提供的主体。
+- 外部发布依赖独立适配模块时，用 `externalAdapter` 声明模块 ID，例如 `external-dicts`。移除该适配后，内置助手仍可使用同一个共享查询。
+- 分页会增加可检索的数据时，使用 `externalScope` 增加同领域的 `:list` 委托要求，另审查并配置客户端允许范围。公告列表需同时满足 `notice:read` 和 `notice:list`，已有单条查询的委托不会自动扩大。
 - 运行 `pnpm gen`，检查已安装的入口是否自动导入该声明。同一名称不要再写入 `ai.ts` 或 `external.ts`。前者保留页面、动态权限与专用模型能力，后者只处理额外交接等协议需求。运行 `pnpm test apps/api/src/features/dict-health/ai.test.ts`，另装 External 时再跑 `pnpm test apps/api/src/http/plugins/external.plugin.test.ts`。检查缺权、未显式发布、额外参数与出站字段，移除模块后检查目录消失。
 - 受控写入须另走[提案服务](../../../apps/api/src/features/proposals/service.ts)。切换时先停收，在途提案按编号查账，未决项不得自动转换为新请求。下方旧审批流程只适用于保留的聊天工具。
 
@@ -44,7 +50,7 @@ description: 在 Verluma 为管理台 AI 助手新增或修改业务查询工具
 
 在切片的 `skills/<name>/SKILL.md` 写审查过的业务说明，参考[字典维护](../../../apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md)。目录名与 `name` 相同，`description` 说明何时使用。元数据 `verluma-status` 取 `enabled` 或 `disabled`，`verluma-requires` 用空格分隔必需的固定读权限工具名。正文给出核对依据、歧义处理和停止条件。不要放密钥、个人信息或可执行脚本。
 
-运行 `pnpm gen`，核对生成的版本和工具名。模型先看到获授权的目录，再通过 `readBusinessSkill` 读取正文。缺任一必需工具或权限时该技能隐藏，禁用后重新生成并构建。技能不能授权工具。关闭技能后用相同权限重做查询，确认业务规则保持一致。
+业务切片的技能默认只供内置助手使用。确需共享时，在 `metadata` 的 `verluma-requires` 之后显式写 `verluma-external: true`，只依赖已发布的共享查询，参考[公告状态核对](../../../apps/api/src/features/notices/skills/notice-status/SKILL.md)。管理台页面操作说明保留在内置技能。运行 `pnpm gen`，核对版本和工具名。模型先看到获授权的目录，再通过 `readBusinessSkill` 读取正文。缺任一工具、委托或当前权限时，核对目录和正文都不可获取。禁用后重新生成并构建，检查同权限下的查询结论保持一致。技能不能授权工具。
 
 ## 待审批写工具
 

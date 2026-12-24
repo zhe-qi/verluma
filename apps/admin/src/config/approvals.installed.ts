@@ -3,9 +3,12 @@ import { m } from '@/paraglide/messages.js'
 import { ClipboardCheck, GitBranch } from 'lucide-react'
 
 export { ApprovalFlowRouteFallback as ApprovalEditorRouteFallback } from '@/features/_approval-flow/approval-flow-layout'
-export { approvalListShells } from '@/features/approvals/route-fallback'
 export { ApprovalNotificationPanel } from '@/features/approvals/notification-panel'
-export { subscribeApprovalEvents, useApprovalCounts } from '@/features/approvals/queries'
+export {
+  subscribeApprovalEvents,
+  useApprovalCounts,
+  submitBusinessApproval,
+} from '@/features/approvals/queries'
 
 export { getApprovalTabRoute } from '@/features/approvals/tab-routes'
 
@@ -26,7 +29,7 @@ export function approvalNavItems(): NavLink[] {
       title: m.approvals_center(),
       url: '/approvals',
       icon: ClipboardCheck,
-      permission: ['approval:read', 'approval:start'],
+      permission: 'approval:read',
     },
     {
       title: m.approvals_definitions(),

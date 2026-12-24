@@ -7,13 +7,15 @@ import { agentQuery as agentQuery0 } from '#features/dict-health/agent'
 import { agentQuery as agentQuery1 } from '#features/dicts/agent'
 import { createAiCapabilities as create_dicts_aiCapabilities } from '#features/dicts/ai'
 import { createAiCapabilities as create_exports_aiCapabilities } from '#features/exports/ai'
-import { agentQuery as agentQuery2 } from '#features/notices/agent'
+import { agentQuery as agentQuery2, noticeList as agentQuery3 } from '#features/notices/agent'
 import { createAiCapabilities as create_notices_aiCapabilities } from '#features/notices/ai'
 import { createAiCapabilities as create_ops_aiCapabilities } from '#features/ops/ai'
 import { createAiCapabilities as create_params_aiCapabilities } from '#features/params/ai'
+import { agentQuery as agentQuery4 } from '#features/roles/agent'
 import { createAiCapabilities as create_roles_aiCapabilities } from '#features/roles/ai'
 import { createAiCapabilities as create_users_aiCapabilities } from '#features/users/ai'
 import { defineReadTool } from '#shared/ai-capability-types'
+import { defineAiRelation } from '#shared/ai-relation'
 
 export function createFeatureAiCapabilities() {
   return [
@@ -33,6 +35,12 @@ export function createFeatureAiCapabilities() {
         defineReadTool(agentQuery0),
         defineReadTool(agentQuery1),
         defineReadTool(agentQuery2),
+        defineReadTool(agentQuery3),
+        ...defineAiRelation({
+          from: agentQuery4.required[0],
+          to: agentQuery4.required[1],
+          forward: agentQuery4,
+        }),
       ],
     },
     {
@@ -55,6 +63,13 @@ export function createFeatureAiCapabilities() {
           requiredTools: ['findDictTypeByCode', 'queryDictTypes', 'queryDictItems'],
           body: '# 维护字典\n\n## 手工添加字典项\n\n只问方法时按以下步骤回答。即使提到具体编码，也不必查询记录或发起变更。\n\n在「字典管理」按编码找到已有类型，点该行的「字典项」。列表上方已显示添加表单，直接填写「值」（系统存储的编码）和「标签」（页面显示的文字），点「添加」直接保存，无需审批。没有写权限时看不到添加表单。只有委托助手代办变更才走助手确认流程。\n\n值应在同一类型下唯一，长度 1 到 64 个字符，以字母或数字开头，可含英文字母、数字、点、下划线、冒号和短横线。标签最多 100 个字符。示例值仅供参考，不能代替用户指定业务编码。\n\n## 核对类型与预填\n\n要求打开详情或查不到就预填类型时，若当前页面提供 inspectDictionary，直接单独调用。它已按编码核对，不要再先查一遍。没有页面动作时，按下方步骤核对后提供手填建议。\n\n“订单状态”可以是字典类型，“已付款”是该类型下的一个选项。先分清目标。仅给出名称时，用 queryDictTypes 找候选，遇到多个同名类型或编码不明确时请用户确认编码。\n\n拿到完整编码后，用 findDictTypeByCode 精确查询。编码区分大小写，停用类型仍占用编码。只有查询成功且结果为 null 才能说明该编码未占用。首屏未命中、无权查询和接口报错都不能作为依据。\n\n命中时给出已核实的名称、编码和状态。若要查询选项，用返回的类型 ID 调用 queryDictItems。不要创建字典项替代类型，不要覆盖用户输入或自动提交。用户保存后再按编码核对返回的 ID。',
           version: 'e879c11301dd346c613efb85746ec273b596830336054e8ea12f723e0fe06a8b',
+        },
+        {
+          name: 'notice-status',
+          description: '按状态统计公告，分页复核指定公告是否仍为草稿、已发布或已撤回。',
+          requiredTools: ['getNoticeStatus', 'queryNotices'],
+          body: '# 核对公告状态\n\n用 queryNotices 按状态查询，报告筛选条件和 pagination.total。单页最多 50 条，当前页为空不能直接判断总数为零。列表只提供 ID、状态和更新时间，不能据此推断正文、受众、阅读情况或审批结果。\n\n员工给出公告 ID 时用 getNoticeStatus 复核最新状态和更新时间。无法确定目标时请员工给出 ID，不凭排列顺序选择。草稿不等于已发布，预填表单或发起修改提案也不代表已保存。指南不授予修改、确认或发布权限。',
+          version: '309c15535f991d606d7db254522ef5a5495520bf475ba27ad9ef643792934e6c',
         },
         {
           name: 'menu-access',

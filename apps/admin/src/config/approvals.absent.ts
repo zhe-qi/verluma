@@ -18,8 +18,6 @@ export const approvalNotificationTabLabel = () => ''
 export const approvalPermissionMessages = {}
 export const approvalNavItems = (): NavLink[] => []
 
-export const approvalListShells = {}
-
 export function ApprovalEditorRouteFallback(_props: { example?: boolean }) {
   return null
 }
@@ -36,4 +34,12 @@ export function useApprovalCounts(_enabled: boolean): {
 
 export function subscribeApprovalEvents(_source: EventTarget, _client: QueryClient) {
   return () => {}
+}
+
+export function submitBusinessApproval(
+  _client: QueryClient,
+  _businessType: string,
+  _businessId: string,
+): Promise<void> {
+  return Promise.reject(new Error('未安装审批模块'))
 }

@@ -484,12 +484,17 @@ describe('管理端契约审计', () => {
     ] as const
     const nonRoute = [
       { resourceType: 'audit_log', action: 'audit:cleanup' },
+      { resourceType: 'business_skill', action: 'external:access' },
+      { resourceType: 'dict_item', action: 'external:access' },
       { resourceType: 'dict_type', action: 'external:access' },
       { resourceType: 'dict_type', action: 'printing:dict-items' },
       { resourceType: 'export_job', action: 'export:complete' },
+      { resourceType: 'external', action: 'external:access' },
+      { resourceType: 'notice', action: 'external:access' },
       { resourceType: 'passkey', action: 'passkey:delete' },
       { resourceType: 'passkey', action: 'passkey:register' },
       { resourceType: 'passkey', action: 'passkey:update' },
+      { resourceType: 'role', action: 'external:access' },
     ] as const
     expectTypeOf<AuditedRouteEvent>().toEqualTypeOf<(typeof expected)[number]>()
     expectTypeOf<(typeof NON_ROUTE_AUDIT_EVENTS)[number]>().toEqualTypeOf<
@@ -731,9 +736,13 @@ describe('输入边界与时间区间校验', () => {
         roleIds: roleIds.slice(0, 100),
       }).success,
     ).toBe(true)
-    expect(AssignUserRolesInputSchema.safeParse({ id, roleIds }).success).toBe(false)
-    expect(
-      AssignUserRolesInputSchema.safeParse({ id, roleIds: roleIds.slice(0, 100) }).success,
-    ).toBe(true)
+    const valid = (addRoleIds: string[], removeRoleIds: string[]) =>
+      AssignUserRolesInputSchema.safeParse({ id, addRoleIds, removeRoleIds }).success
+    expect(valid([], [])).toBe(false)
+    expect(valid([otherId], [otherId])).toBe(false)
+    expect(valid(roleIds, [])).toBe(false)
+    expect(valid([], roleIds)).toBe(false)
+    expect(valid([otherId], [id])).toBe(true)
+    expect(valid(roleIds.slice(0, 100), [])).toBe(true)
   })
 })

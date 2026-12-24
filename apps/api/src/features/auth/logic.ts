@@ -83,7 +83,7 @@ const mapOnlineSessionBase = createRowMapper(OnlineSessionSchema.omit({ isCurren
 
 type OnlineSessionSource = Parameters<typeof mapOnlineSessionBase>[0]
 
-/** 纯函数核心：Redis 在线会话记录 → 契约 DTO。 */
+/** 纯函数核心：在线会话记录 → 契约 DTO。 */
 export function toOnlineSession(
   session: OnlineSessionSource,
   currentSessionId: string | null,

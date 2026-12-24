@@ -234,7 +234,7 @@ describe('auth 密码重置与改密安全边界', () => {
     await harness.close()
   })
 
-  effectIt.effect('保留其他会话时改密也撤销本用户的待验证登录挑战', () =>
+  effectIt.effect('保留其他会话时改密也递增代次并撤销本用户的待验证登录挑战', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -244,15 +244,19 @@ describe('auth 密码重置与改密安全边界', () => {
             d.insert(verifications).values([
               { identifier: '2fa-member', value: MEMBER_USER_ID, expiresAt },
               { identifier: '2fa-attempts-2fa-member', value: '1', expiresAt },
+              { identifier: '2fa-otp-2fa-member', value: 'pending', expiresAt },
               { identifier: '2fa-other', value: MISSING_USER_ID, expiresAt },
               { identifier: 'trust-device-member', value: MEMBER_USER_ID, expiresAt },
             ]),
           )
+          const store = yield* SessionStoreService
+          const epoch = yield* store.getUserEpoch(MEMBER_USER_ID)
           yield* changePassword({
             currentPassword: 'VerlumaMember!2026',
             newPassword: 'NewPassword!2026',
             revokeOtherSessions: false,
           })
+          assert.strictEqual(yield* store.getUserEpoch(MEMBER_USER_ID), epoch + 1)
           const rows = yield* db.use((d) =>
             d
               .select({ identifier: verifications.identifier })
@@ -269,7 +273,11 @@ describe('auth 密码重置与改密安全边界', () => {
         Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
         Effect.provide(
-          Layer.mergeAll(harness.dbLayer, auditLayerStub(), SessionStoreService.layer),
+          Layer.mergeAll(
+            harness.dbLayer,
+            auditLayerStub(),
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+          ),
         ),
       ),
   )
@@ -308,7 +316,7 @@ describe('auth 密码重置与改密安全边界', () => {
         }),
       ).pipe(Layer.provide(harness.dbLayer)),
       auditLayerStub(),
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
     )
 
     try {
@@ -349,7 +357,11 @@ describe('auth 密码重置与改密安全边界', () => {
         Effect.provideService(CurrentRequestContext, makeRequestContext(MISSING_USER_ID)),
         Effect.provideService(CurrentActor, makeActor(MISSING_USER_ID)),
         Effect.provide(
-          Layer.mergeAll(harness.dbLayer, auditLayerStub(), SessionStoreService.layer),
+          Layer.mergeAll(
+            harness.dbLayer,
+            auditLayerStub(),
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+          ),
         ),
       ),
     )
@@ -379,13 +391,13 @@ describe('auth 密码重置与改密安全边界', () => {
       ),
   )
 
-  it('个人在线设备列表与单条/批量下线保持当前会话存活并清理 Redis 会话', async () => {
+  it('个人在线设备列表与单条/批量下线保持当前会话存活并清理其他会话', async () => {
     const logs: AuditLogInput[] = []
     const redisLayer = redisLayerStub()
     const layer = Layer.mergeAll(
       harness.dbLayer,
       redisLayer,
-      SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       auditLayerStub(logs),
       SseHubService.layer({ subscribeBroadcast: false }),
@@ -464,123 +476,82 @@ describe('auth 密码重置与改密安全边界', () => {
     )
   })
 
-  it('Redis 吊销故障时 auth 强退与改密下线显式报错且不写假审计，revokeOtherSessions=false 保留其他会话', async () => {
-    const pgDb = drizzle({ client: harness.pg })
-    const credentialWhere = and(
-      eq(accounts.userId, MEMBER_USER_ID),
-      eq(accounts.providerId, 'credential'),
-    )
-    const [original] = await pgDb
-      .select({ password: accounts.password })
-      .from(accounts)
-      .where(credentialWhere)
-    const startPassword = 'KeepOtherPass!2026'
-    const startHash = await Effect.runPromise(hashPasswordEffect(startPassword))
-    await pgDb.update(accounts).set({ password: startHash }).where(credentialWhere)
-
-    const logs: AuditLogInput[] = []
-    const currentId = randomUUID()
-    const otherId = randomUUID()
-    const actor = makeActor(MEMBER_USER_ID)
-    const reqCtx: RequestContext = { ...makeRequestContext(MEMBER_USER_ID), sessionId: currentId }
-
-    try {
-      // 1. revokeOtherSessions=false 保留其他设备会话
-      const okRedis = redisLayerStub()
-      const okLayer = Layer.mergeAll(
-        harness.dbLayer,
-        okRedis,
-        SessionStoreService.layer.pipe(Layer.provide(okRedis)),
-        auditLayerStub(logs),
-      )
-      await Effect.runPromise(
+  effectIt.effect('强退或改密吊销失败时原密码与会话一起回滚，保留其他设备时仍更新代次', () =>
+    harness
+      .runInRollbackTx(() =>
         Effect.gen(function* () {
           const store = yield* SessionStoreService
-          const expiresAt = Temporal.Instant.fromEpochMilliseconds(
-            (yield* Clock.currentTimeMillis) + 3_600_000,
-          )
-          yield* store.seedSession({
-            id: currentId,
-            userId: MEMBER_USER_ID,
-            token: `tok-${currentId}`,
-            expiresAt,
-          })
-          yield* store.seedSession({
-            id: otherId,
-            userId: MEMBER_USER_ID,
-            token: `tok-${otherId}`,
-            expiresAt,
-          })
+          const db = yield* DbService
+          const currentId = makeRequestContext(MEMBER_USER_ID).sessionId!
+          const otherId = randomUUID()
+          for (const id of [currentId, otherId]) {
+            yield* store.seedSession({
+              id,
+              userId: MEMBER_USER_ID,
+              token: randomUUID(),
+              expiresAt: (yield* currentInstant).add({ hours: 1 }),
+            })
+          }
           yield* changePassword({
-            currentPassword: startPassword,
+            currentPassword: 'VerlumaMember!2026',
             newPassword: 'UpdatedPass#2026',
             revokeOtherSessions: false,
           })
-          expect(yield* store.findSessionById(otherId)).not.toBeNull()
-        }).pipe(
-          Effect.provideService(CurrentRequestContext, reqCtx),
-          Effect.provideService(CurrentActor, actor),
-          Effect.provide(okLayer),
-        ),
+          assert.isTrue(yield* store.hasActiveSession(otherId, MEMBER_USER_ID))
+          const readCredential = db.use((d) =>
+            d
+              .select({ password: accounts.password })
+              .from(accounts)
+              .where(
+                and(eq(accounts.userId, MEMBER_USER_ID), eq(accounts.providerId, 'credential')),
+              ),
+          )
+          const [before] = yield* readCredential
+          const epoch = yield* store.getUserEpoch(MEMBER_USER_ID)
+          const failure = appError('INTERNAL_SERVER_ERROR', undefined, { why: '模拟撤销后失败' })
+          const failLayer = Layer.succeed(SessionStoreService, {
+            ...store,
+            revokeSessionById: (...args) =>
+              store.revokeSessionById(...args).pipe(Effect.andThen(Effect.fail(failure))),
+            revokeUserSessions: (...args) =>
+              store.revokeUserSessions(...args).pipe(Effect.andThen(Effect.fail(failure))),
+          })
+          const change = changePassword({
+            currentPassword: 'UpdatedPass#2026',
+            newPassword: 'ThirdPass#2026',
+            revokeOtherSessions: true,
+          })
+          const logs: AuditLogInput[] = []
+          const faultLayer = Layer.merge(failLayer, auditLayerStub(logs))
+          assert.strictEqual(
+            yield* Effect.flip(revokeOwnSession(otherId).pipe(Effect.provide(faultLayer))),
+            failure,
+          )
+          assert.strictEqual(
+            yield* Effect.flip(revokeOwnOtherSessions().pipe(Effect.provide(faultLayer))),
+            failure,
+          )
+          assert.strictEqual(yield* Effect.flip(change.pipe(Effect.provide(faultLayer))), failure)
+          assert.isEmpty(logs)
+          assert.isTrue((yield* readCredential)[0]?.password === before?.password)
+          assert.strictEqual(yield* store.getUserEpoch(MEMBER_USER_ID), epoch)
+          assert.isTrue(yield* store.hasActiveSession(otherId, MEMBER_USER_ID))
+          yield* change
+          assert.isTrue(yield* store.hasActiveSession(currentId, MEMBER_USER_ID))
+          assert.isFalse(yield* store.hasActiveSession(otherId, MEMBER_USER_ID))
+          assert.strictEqual(yield* store.getUserEpoch(MEMBER_USER_ID), epoch + 1)
+        }),
       )
-
-      // 2. Redis 吊销失败时 revokeOwnSession / revokeOwnOtherSessions / changePassword(true) 必须显式报错且不写假审计
-      const failingLogs: AuditLogInput[] = []
-      const baseStore = await Effect.runPromise(
+      .pipe(
+        Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
+        Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
         Effect.provide(
-          SessionStoreService,
-          SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+          Layer.mergeAll(
+            harness.dbLayer,
+            auditLayerStub(),
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+          ),
         ),
-      )
-      const failingStore = SessionStoreService.of({
-        ...baseStore,
-        revokeSessionById: () =>
-          Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
-        revokeUserSessions: () =>
-          Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
-      })
-      const failLayer = Layer.mergeAll(
-        harness.dbLayer,
-        Layer.succeed(SessionStoreService, failingStore),
-        auditLayerStub(failingLogs),
-      )
-
-      const revokeOneExit = await Effect.runPromiseExit(
-        revokeOwnSession(otherId).pipe(
-          Effect.provideService(CurrentRequestContext, reqCtx),
-          Effect.provideService(CurrentActor, actor),
-          Effect.provide(failLayer),
-        ),
-      )
-      expect(extractErrorCode(revokeOneExit)).toBe('INTERNAL_SERVER_ERROR')
-
-      const revokeOtherExit = await Effect.runPromiseExit(
-        revokeOwnOtherSessions().pipe(
-          Effect.provideService(CurrentRequestContext, reqCtx),
-          Effect.provideService(CurrentActor, actor),
-          Effect.provide(failLayer),
-        ),
-      )
-      expect(extractErrorCode(revokeOtherExit)).toBe('INTERNAL_SERVER_ERROR')
-      expect(failingLogs).toHaveLength(0)
-
-      const changeExit = await Effect.runPromiseExit(
-        changePassword({
-          currentPassword: 'UpdatedPass#2026',
-          newPassword: 'ThirdPass#2026',
-          revokeOtherSessions: true,
-        }).pipe(
-          Effect.provideService(CurrentRequestContext, reqCtx),
-          Effect.provideService(CurrentActor, actor),
-          Effect.provide(failLayer),
-        ),
-      )
-      expect(extractErrorCode(changeExit)).toBe('INTERNAL_SERVER_ERROR')
-    } finally {
-      await pgDb
-        .update(accounts)
-        .set({ password: original?.password ?? null })
-        .where(credentialWhere)
-    }
-  })
+      ),
+  )
 })

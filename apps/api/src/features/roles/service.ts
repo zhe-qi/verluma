@@ -16,6 +16,7 @@ import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import {
   buildOffsetPage,
+  MAX_ROLES_PER_USER,
   hasProvidedField,
   ROLE_SYSTEM_LOCKED_FIELDS,
   type CreateRoleInput,
@@ -423,6 +424,17 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
           },
           'role:write',
         )
+      }
+      if (
+        targets.some(
+          ({ authorityRoles }) =>
+            authorityRoles.length >= MAX_ROLES_PER_USER &&
+            !authorityRoles.some(({ id }) => id === input.id),
+        )
+      ) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: `每个用户最多分配 ${MAX_ROLES_PER_USER} 个角色`,
+        })
       }
       const changedIds = yield* assignRoleMembersRepo(input.id, userIds)
       yield* audit.record('role', {

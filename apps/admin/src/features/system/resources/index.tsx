@@ -25,7 +25,9 @@ import { Download, Trash2, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
-import { type Resource } from '@verluma/contract'
+import { type ListResourcesOutput } from '@verluma/contract'
+
+type Resource = ListResourcesOutput['items'][number]
 
 export function ResourcesPage() {
   const queryClient = useQueryClient()
@@ -147,6 +149,10 @@ export function ResourcesPage() {
               label={m.resources_action_delete()}
               icon={Trash2}
               tone="destructive"
+              disabled={row.original.managedByModule}
+              disabledReason={
+                row.original.managedByModule ? m.resources_delete_disabled() : undefined
+              }
               onClick={() => setDeletingResource(row.original)}
             />
           </Can>

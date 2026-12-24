@@ -1,12 +1,14 @@
 # Verluma
 
-> TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app. Use pnpm 12.30.1.
+> AI Harness for TypeScript development with source context, project Skills, local TypeScript MCP and change-based verification. The optional business assistant uses explicitly registered tools.
+
+TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app. Use pnpm 12.30.1.
 
 ## Start here
 
 - Read [AGENTS.md](./AGENTS.md) and [admin conventions](./apps/admin/AGENTS.md) before editing. Use `pnpm context` to list installed domains and `pnpm context users --json` for code, routes, permissions and tests.
 - Check [version constraints](./docs/versions.md) and run `pnpm context --toolchain --json` for local versions and trust exceptions.
-- Run `pnpm install --frozen-lockfile` and `pnpm dev:lite` for the local demo. Background work stays pending with the stub. For real workflows use Docker, `pnpm run setup --workflows` and `pnpm dev:all`.
+- Run `pnpm install --frozen-lockfile` and `pnpm dev:lite` for the local demo. Hatchet Embedded runs background tasks with an in-process worker. For Docker with Hatchet Lite use `pnpm run setup --workflows` and `pnpm dev:all`.
 - See the [English README](./README.en.md), [Chinese README](./README.md) and [local Scalar reference](http://localhost:3000/doc). The reference is available outside production.
 - In a Git-tracked derived project keep `verluma.lock`. Run `pnpm verluma updates --json` and follow the selected fix's `next` instructions through verification and acceptance.
 

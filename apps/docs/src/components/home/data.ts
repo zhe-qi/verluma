@@ -787,7 +787,7 @@ export const QUICKSTART_STEPS: readonly QuickstartStep[] = [
     duration: '~24s',
     outputLines: [
       { text: '→ 生成根目录 .env（写入随机 BETTER_AUTH_SECRET 与双数据库角色连接）', tone: 'info' },
-      { text: '→ Docker Compose ready: postgres:18 · valkey:8.1 · minio · hatchet-lite', tone: 'muted' },
+      { text: '→ Docker Compose ready: postgres:18 · valkey:8.1 · versitygw · hatchet-lite', tone: 'muted' },
       { text: '→ Drizzle migrate applied (pg_advisory_lock) & 中文演示种子写入完成', tone: 'ok' },
       { text: '→ S3 私有桶与 CORS 规则初始化完成 · Hatchet 控制台 http://localhost:8888', tone: 'accent' },
     ],

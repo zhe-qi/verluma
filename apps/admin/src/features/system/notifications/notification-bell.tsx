@@ -64,6 +64,7 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
   const [open, setOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<InboxTab>('messages')
   const [unreadOnly, setUnreadOnly] = useState(false)
+  const [unreadNoticesOnly, setUnreadNoticesOnly] = useState(false)
   const [selectedNotice, setSelectedNotice] = useState<InboxNoticeItem | null>(null)
   const [readerOpen, setReaderOpen] = useState(false)
 
@@ -92,7 +93,11 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
 
   const noticesQuery = useInfiniteQuery({
     ...orpc.notifications.listNotices.infiniteOptions({
-      input: (page: number) => ({ page, pageSize: 20 }),
+      input: (page: number) => ({
+        page,
+        pageSize: 20,
+        unreadOnly: unreadNoticesOnly || undefined,
+      }),
       initialPageParam: 1,
       getNextPageParam: (lastPage) =>
         lastPage.pagination.page < lastPage.pagination.totalPages
@@ -175,7 +180,18 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(nextOpen, details) => {
+          // 未读项移除后焦点可能仍在消息中心，Esc 优先关闭上层阅读弹窗。
+          if (readerOpen && details.reason === 'escape-key') {
+            details.cancel()
+            setReaderOpen(false)
+            return
+          }
+          setOpen(nextOpen)
+        }}
+      >
         {renderTrigger ? (
           renderTrigger({ anchor, unreadCount: totalUnreadCount, openInbox: () => setOpen(true) })
         ) : (
@@ -239,16 +255,16 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
             </div>
           </div>
 
-          {activeTab === 'messages' ? (
-            <>
-              <div className="border-border flex items-center justify-between gap-2 border-b px-3 py-2">
-                <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-                  <Checkbox
-                    checked={unreadOnly}
-                    onCheckedChange={(checked) => setUnreadOnly(checked)}
-                  />
-                  {m.inbox_unread_only()}
-                </label>
+          {activeTab !== 'approvals' && (
+            <div className="border-border flex items-center justify-between gap-2 border-b px-3 py-2">
+              <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                <Checkbox
+                  checked={activeTab === 'notices' ? unreadNoticesOnly : unreadOnly}
+                  onCheckedChange={activeTab === 'notices' ? setUnreadNoticesOnly : setUnreadOnly}
+                />
+                {m.inbox_unread_only()}
+              </label>
+              {activeTab === 'messages' && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -258,56 +274,61 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
                 >
                   {m.inbox_mark_all_read()}
                 </Button>
-              </div>
+              )}
+            </div>
+          )}
 
-              <InboxList
-                key={unreadOnly ? 'unread' : 'messages'}
-                active={isAuthenticated && open}
-                query={listQuery}
-                emptyLabel={unreadOnly ? m.inbox_empty_unread() : m.inbox_empty_messages()}
-                estimatedRowHeight={76}
-                renderItem={(item) => {
-                  const meta = NOTIFICATION_CATEGORY_META[item.category]
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => void handleNotificationClick(item)}
-                      className={cn(
-                        'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
-                        item.readAt === null && 'bg-primary/5',
-                      )}
-                    >
-                      <div className="flex items-start gap-2">
-                        <span
-                          className={cn(
-                            'mt-1.5 size-2 shrink-0 rounded-full',
-                            item.readAt === null ? 'bg-primary' : 'bg-transparent',
-                          )}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
-                            <span className="truncate text-sm font-medium">{item.title}</span>
-                          </div>
-                          <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
-                            {item.content}
-                          </p>
-                          <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">
-                            {formatDateTime(item.createdAt)}
-                          </time>
+          {activeTab === 'messages' ? (
+            <InboxList
+              key={unreadOnly ? 'unread' : 'messages'}
+              active={isAuthenticated && open}
+              query={listQuery}
+              emptyLabel={unreadOnly ? m.inbox_empty_unread() : m.inbox_empty_messages()}
+              estimatedRowHeight={76}
+              renderItem={(item) => {
+                const meta = NOTIFICATION_CATEGORY_META[item.category]
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void handleNotificationClick(item)}
+                    className={cn(
+                      'hover:bg-muted/60 w-full rounded-md px-2.5 py-2 text-left transition-colors',
+                      item.readAt === null && 'bg-primary/5',
+                    )}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={cn(
+                          'mt-1.5 size-2 shrink-0 rounded-full',
+                          item.readAt === null ? 'bg-primary' : 'bg-transparent',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant={meta.badgeVariant}>{meta.label()}</Badge>
+                          <span className="truncate text-sm font-medium">{item.title}</span>
                         </div>
+                        <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
+                          {item.content}
+                        </p>
+                        <time className="text-muted-foreground mt-1 block text-[0.7rem] tabular-nums">
+                          {formatDateTime(item.createdAt)}
+                        </time>
                       </div>
-                    </button>
-                  )
-                }}
-              />
-            </>
+                    </div>
+                  </button>
+                )
+              }}
+            />
           ) : activeTab === 'notices' ? (
             <InboxList
+              key={unreadNoticesOnly ? 'unread-notices' : 'notices'}
               active={isAuthenticated && open}
               query={noticesQuery}
-              emptyLabel={m.inbox_empty_notices()}
+              emptyLabel={
+                unreadNoticesOnly ? m.inbox_empty_unread_notices() : m.inbox_empty_notices()
+              }
               estimatedRowHeight={56}
               renderItem={(item) => {
                 const meta = NOTICE_TYPE_META[item.noticeType]

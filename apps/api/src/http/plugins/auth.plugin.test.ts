@@ -9,7 +9,8 @@ import {
 import process from 'node:process'
 import { format } from 'node:util'
 
-import { eq } from 'drizzle-orm'
+import { hashPassword } from 'better-auth/crypto'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
 import Fastify from 'fastify'
@@ -29,14 +30,23 @@ import { postgresStateLayer } from '#infra/postgres-state'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
-import { appError } from '#shared/errors'
+import { appError, type AppError } from '#shared/errors'
 import { loadSseAccountState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
 import { instantToDate } from '@verluma/db/columns'
-import { auditLogs, loginLogs, users, params, twoFactors, passkeys } from '@verluma/db/schema'
+import {
+  accounts,
+  auditLogs,
+  loginLogs,
+  users,
+  params,
+  twoFactors,
+  passkeys,
+  sessions,
+} from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import { authPlugin } from './auth.plugin.ts'
@@ -113,7 +123,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       sleep: (duration) => baseClock.sleep(duration),
     })
     const sessionStoreLayer = SessionStoreService.layer.pipe(
-      Layer.provide(Layer.merge(redisLayer, clockLayer)),
+      Layer.provide(Layer.merge(harness.dbLayer, clockLayer)),
     )
     const env = parseEnv({
       NODE_ENV: 'test',
@@ -283,7 +293,11 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
         return denied.json().json.data.stepUp.challenge as string
       }
       const check = async () => {
-        const input = { challenge: await challenge(), method: 'password', password: admin.password }
+        const input = {
+          challenge: await challenge(),
+          method: 'password',
+          password: admin.password,
+        }
         const failed = await rpc('auth/verifyStepUp', headers, { ...input, password: 'wrong' })
         expect(failed.statusCode).toBe(403)
         const verified = await rpc('auth/verifyStepUp', headers, input)
@@ -356,7 +370,11 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(
         (await post('two-factor/disable', { password: admin.password }, current)).statusCode,
       ).toBe(403)
-      const input = { id: '0195b4e2-0000-7000-8000-000000009999', roleIds: [] }
+      const input = {
+        id: '0195b4e2-0000-7000-8000-000000009999',
+        addRoleIds: [adminId],
+        removeRoleIds: [],
+      }
       const denied = await rpc('users/assignRoles', current, input)
       expect(denied.json().json.data.stepUp).toMatchObject({ method: 'totp', reusable: true })
       const { challenge } = denied.json().json.data.stepUp
@@ -384,8 +402,8 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
-  it('通行密钥复验要求本人的有效签名、正确来源和用户验证，更新计数器但不换会话', async () => {
-    const { rpc, signIn, db, listSessions, close } = await build()
+  it('通行密钥复验只更新计数器，登录才签发新会话，并复核登录前记录的会话代次', async () => {
+    const { app, post, rpc, signIn, db, sessionStore, listSessions, close } = await build()
     const credentialID = randomUUID()
     try {
       const headers = await signIn()
@@ -410,23 +428,25 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       const denied = await rpc('users/remove', headers, { id: adminId })
       const { challenge } = denied.json().json.data.stepUp
       const digest = (data: string | Buffer) => createHash('sha256').update(data).digest()
-      const assertion = (flags: number, source: string) => {
+      const proof = (challenge: string, source: string, flags: number, counter: number) => {
         const client = Buffer.from(
           JSON.stringify({ type: 'webauthn.get', challenge, origin: source }),
         )
-        const auth = Buffer.concat([digest('localhost'), Buffer.from([flags, 0, 0, 0, 1])])
+        const auth = Buffer.concat([digest('localhost'), Buffer.from([flags, 0, 0, 0, counter])])
         const signature = sign('sha256', Buffer.concat([auth, digest(client)]), privateKey)
-        return rpc('auth/verifyStepUp', headers, {
+        return {
+          clientDataJSON: client.toString('base64url'),
+          authenticatorData: auth.toString('base64url'),
+          signature: signature.toString('base64url'),
+        }
+      }
+      const assertion = (flags: number, source: string) =>
+        rpc('auth/verifyStepUp', headers, {
           challenge,
           method: 'passkey',
           id: credentialID,
-          response: {
-            clientDataJSON: client.toString('base64url'),
-            authenticatorData: auth.toString('base64url'),
-            signature: signature.toString('base64url'),
-          },
+          response: proof(challenge, source, flags, 1),
         })
-      }
       const count = async () =>
         (
           await db
@@ -441,17 +461,58 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(valid.statusCode).toBe(200)
       expect(await count()).toBe(1)
       expect(await listSessions(adminId)).toEqual(before)
+
+      const login = async (counter: number) => {
+        const options = await app.inject({
+          url: '/api/auth/passkey/generate-authenticate-options',
+          headers: { origin },
+        })
+        expect(options.statusCode).toBe(200)
+        const cookie = options.cookies.map((entry) => entry.name + '=' + entry.value).join('; ')
+        return post(
+          'passkey/verify-authentication',
+          {
+            response: {
+              type: 'public-key',
+              id: credentialID,
+              rawId: credentialID,
+              response: proof(options.json().challenge, origin, 5, counter),
+              clientExtensionResults: {},
+            },
+          },
+          { cookie },
+        )
+      }
+      const signed = await login(2)
+      expect(signed.statusCode).toBe(200)
+      expect(signed.json().session).not.toHaveProperty('deviceBound')
+      expect(await listSessions(adminId)).toHaveLength(before.length + 1)
+      // 触发器在 SDK 验证签名后、插入会话前模拟另一实例推进代次。
+      await harness.pg.exec(`
+        CREATE FUNCTION advance_login_version() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE "user" SET session_epoch = session_epoch + 1 WHERE id = NEW.user_id; RETURN NEW; END $$;
+        CREATE TRIGGER advance_login_version AFTER UPDATE OF counter ON passkey
+        FOR EACH ROW EXECUTE FUNCTION advance_login_version()
+      `)
+      const stale = await login(3)
+      expect(stale.statusCode).toBe(401)
+      expect(stale.headers['set-auth-token']).toBeUndefined()
+      expect(await listSessions(adminId)).toHaveLength(before.length + 1)
+      expect(
+        await Effect.runPromise(sessionStore.findSessionById(signed.json().session.id)),
+      ).not.toBeNull()
     } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS advance_login_version ON passkey; DROP FUNCTION IF EXISTS advance_login_version()',
+      )
       await db.delete(passkeys).where(eq(passkeys.credentialID, credentialID))
       await close()
     }
   })
 
   it('设备绑定限制 Cookie 和 Bearer，刷新要求原设备签名且同一挑战只能兑现一次', async () => {
-    const { app, sessionStore, post, resolve, resolveBearer, advanceClock, close } = await build(
-      false,
-      true,
-    )
+    const { app, db, sessionStore, post, resolve, resolveBearer, advanceClock, close } =
+      await build(false, true)
     try {
       const keyPair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
       const otherDevice = generateKeyPairSync('ec', { namedCurve: 'P-256' })
@@ -517,7 +578,28 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(await resolve({ cookie: fresh })).toMatchObject({ sessionId })
       expect((await post('dbsc/refresh', {}, signed)).statusCode).toBe(403)
 
-      await Effect.runPromise(sessionStore.revokeSessionById(sessionId))
+      const binding = await Effect.runPromise(sessionStore.getDeviceBinding(sessionId))
+      const now = await Effect.runPromise(currentInstant)
+      await db
+        .update(sessions)
+        .set({ expiresAt: instantToDate(now.add({ hours: 1 })) })
+        .where(eq(sessions.id, sessionId))
+      const renew = await app.inject({ url: '/api/auth/get-session', headers: { cookie: fresh } })
+      expect(renew.statusCode).toBe(200)
+      expect(renew.headers['set-auth-token']).toBeTruthy()
+      expect(renew.json().session).toMatchObject({ id: sessionId, userId: adminId })
+      expect(renew.body).not.toMatch(/deviceBound|refreshSlot|publicKey|sessionEpoch/)
+      expect(
+        (await app.inject({ url: '/api/auth/list-sessions', headers: { cookie: fresh } }))
+          .statusCode,
+      ).toBe(404)
+      expect(
+        (await post('update-session', { deviceBound: false }, { cookie: fresh })).statusCode,
+      ).toBe(404)
+      expect(await Effect.runPromise(sessionStore.getDeviceBinding(sessionId))).toEqual(binding)
+      expect(await resolve({ cookie })).toBeNull()
+
+      await Effect.runPromise(sessionStore.revokeSessionById(sessionId, adminId))
       expect(await resolve({ cookie: fresh })).toBeNull()
       expect((await post('dbsc/refresh', {}, refreshHeaders)).json()).toMatchObject({
         continue: false,
@@ -807,6 +889,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
           ) => {
             const result = await originalQuery(...args)
             if (typeof args[0] === 'string' && /delete from "verification"/i.test(args[0])) {
+              verificationSpy?.mockRestore()
               await Effect.runPromise(sessionStore.revokeUserSessions(adminId))
             }
             return result
@@ -996,6 +1079,9 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       )
       expect(response.statusCode).toBe(409)
       expect(response.headers['set-auth-token']).toBeUndefined()
+      expect(
+        response.cookies.some((entry) => entry.name.endsWith('.session_token') && entry.value),
+      ).toBe(false)
       expect(invalidate).not.toHaveBeenCalled()
       expect(
         await db
@@ -1008,6 +1094,57 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     } finally {
       await harness.pg.exec(
         'DROP TRIGGER IF EXISTS change_secret ON "user"; DROP FUNCTION IF EXISTS change_pending_secret()',
+      )
+      await db.delete(twoFactors).where(eq(twoFactors.userId, adminId))
+      await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
+      await close()
+    }
+  })
+
+  it('关闭 TOTP 时删除旧会话失败，凭据和会话一同回滚，响应与日志不带新令牌', async () => {
+    const { post, db, signIn, listSessions, invalidate, close } = await build()
+    try {
+      const original = await signIn()
+      const enabled = await post('two-factor/enable', { password: admin.password }, original)
+      const verified = await post(
+        'two-factor/verify-totp',
+        {
+          code: await authenticatorCode(enabled.json().totpURI),
+        },
+        original,
+      )
+      const headers = { authorization: 'Bearer ' + verified.headers['set-auth-token'] }
+      const previous = await listSessions(adminId)
+      const factors = () => db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))
+      const snapshot = await factors()
+      invalidate.mockClear()
+      await harness.pg.exec(`
+        CREATE FUNCTION fail_session_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'synthetic-session-error %', OLD.token; END $$;
+        CREATE TRIGGER fail_session_delete AFTER DELETE ON "session"
+        FOR EACH ROW EXECUTE FUNCTION fail_session_delete()
+      `)
+      using stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const response = await post('two-factor/disable', { password: admin.password }, headers)
+      expect(response.statusCode).toBe(500)
+      expect(response.headers['set-auth-token']).toBeUndefined()
+      expect(
+        response.cookies.some((entry) => entry.name.endsWith('.session_token') && entry.value),
+      ).toBe(false)
+      expect(invalidate).not.toHaveBeenCalled()
+      expect(await factors()).toEqual(snapshot)
+      expect(await listSessions(adminId)).toEqual(previous)
+      expect(
+        await db
+          .select({ enabled: users.twoFactorEnabled })
+          .from(users)
+          .where(eq(users.id, adminId)),
+      ).toEqual([{ enabled: true }])
+      const logs = stderr.mock.calls.map((args) => format(...args)).join('\n')
+      expect(logs).not.toMatch(/synthetic-session-error|delete from|params:|query:/i)
+    } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS fail_session_delete ON "session"; DROP FUNCTION IF EXISTS fail_session_delete()',
       )
       await db.delete(twoFactors).where(eq(twoFactors.userId, adminId))
       await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, adminId))
@@ -1105,6 +1242,40 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       )
     } finally {
       await db.update(users).set({ status: 'active' }).where(eq(users.username, member.username))
+      await close()
+    }
+  })
+
+  it('SDK 登出和全端撤销遇审计故障一起回滚，不清 Cookie 或断开 SSE', async () => {
+    const { post, sessionStore, hub, close } = await build()
+    try {
+      const login = await post('sign-in/username', admin)
+      const headers = { authorization: 'Bearer ' + login.headers['set-auth-token'] }
+      const initial = await Effect.runPromise(sessionStore.getUserEpoch(adminId))
+      using session = vi.spyOn(hub, 'disconnectSession')
+      using user = vi.spyOn(hub, 'disconnectUser')
+      await harness.pg.exec(`
+        CREATE FUNCTION reject_logout() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION '模拟审计不可用'; END $$;
+        CREATE TRIGGER reject_logout BEFORE INSERT ON login_logs
+        FOR EACH ROW EXECUTE FUNCTION reject_logout()
+      `)
+      const logout = await post('sign-out', {}, headers)
+      const revoked = await post('revoke-sessions', {}, headers)
+      expect(logout.statusCode).toBe(503)
+      expect(revoked.statusCode).toBe(503)
+      expect(logout.headers['set-cookie']).toBeUndefined()
+      expect(revoked.headers['set-cookie']).toBeUndefined()
+      expect(session).not.toHaveBeenCalled()
+      expect(user).not.toHaveBeenCalled()
+      expect(await Effect.runPromise(sessionStore.getUserEpoch(adminId))).toBe(initial)
+      expect(
+        await Effect.runPromise(sessionStore.findSessionByToken(login.json().token)),
+      ).not.toBeNull()
+    } finally {
+      await harness.pg.exec(
+        'DROP TRIGGER IF EXISTS reject_logout ON login_logs; DROP FUNCTION IF EXISTS reject_logout()',
+      )
       await close()
     }
   })
@@ -1325,6 +1496,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
         batch.some((sql) => /from "account".*for share/i.test(sql)),
       )
       expect(issuance?.[0]).toMatch(/from "user".*status.*deleted_at.*for share/i)
+      expect(issuance?.some((sql) => /insert into "session"/i.test(sql))).toBe(true)
       await db.update(users).set({ mustChangePassword: false }).where(eq(users.id, adminId))
       expect(await failureCount()).toBeNull()
       expect(await successes()).toHaveLength(before + 1)
@@ -1369,9 +1541,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       expect(login.statusCode).toBe(200)
       const [sessionRecord] = await Effect.runPromise(sessionStore.listUserSessions(adminId))
       expect(sessionRecord).toBeDefined()
-      await Effect.runPromise(
-        sessionStore.bindDevice(sessionRecord!.session.id, '{"kty":"EC"}', 3_600),
-      )
+      await Effect.runPromise(sessionStore.bindDevice(sessionRecord!.session.id, '{"kty":"EC"}'))
 
       const probe = await app.inject({
         method: 'GET',
@@ -1385,33 +1555,284 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
-  it('登录写 Redis 期间发生并发全量吊销时回滚刚签发会话并拒绝登录', async () => {
+  it('登录校验后、会话写入前全端撤销，旧请求不能补签', async () => {
     const { post, sessionStore, close } = await build()
-    const origSet = sessionStore.secondaryStorage.set
-    let bumped = false
-    const setSpy = vi
-      .spyOn(sessionStore.secondaryStorage, 'set')
-      .mockImplementation(async (key, value, ttl) => {
-        await origSet(key, value, ttl)
-        // 模拟登录刚写入 Redis 后、响应返回前，并发发生管理员全量强退 / 重置密码推进会话代次
-        if (
-          !bumped &&
-          !key.startsWith('active-sessions-') &&
-          !key.startsWith('revoked-sessions-before-')
-        ) {
-          bumped = true
-          await Effect.runPromise(sessionStore.bumpUserEpoch(adminId))
-        }
-      })
     try {
+      const transaction = harness.pg.transaction.bind(harness.pg)
+      using boundary = vi.spyOn(harness.pg, 'transaction').mockImplementationOnce(async (body) => {
+        await Effect.runPromise(sessionStore.revokeUserSessions(adminId))
+        return transaction(body)
+      })
       const res = await post('sign-in/username', admin)
+      expect(boundary).toHaveBeenCalled()
       expect(res.statusCode).toBe(401)
-      expect(bumped).toBe(true)
-      const active = await Effect.runPromise(sessionStore.listUserSessions(adminId))
-      expect(active).toHaveLength(0)
+      expect(res.headers['set-auth-token']).toBeUndefined()
+      expect(await Effect.runPromise(sessionStore.listUserSessions(adminId))).toEqual([])
     } finally {
-      setSpy.mockRestore()
       await close()
     }
   })
+
+  it('首次读取后设备刚刚绑定，未带设备凭证的续期不能放行', async () => {
+    const { post, db, resolveBearer, close } = await build()
+    try {
+      const login = await post('sign-in/username', admin)
+      const where = eq(sessions.token, login.json().token)
+      const expiry = instantToDate((await Effect.runPromise(currentInstant)).add({ seconds: 60 }))
+      await db.update(sessions).set({ expiresAt: expiry }).where(where)
+      const query = harness.pg.query.bind(harness.pg)
+      let bound = false
+      using spy = vi.spyOn(harness.pg, 'query').mockImplementation((async (
+        ...args: Parameters<typeof harness.pg.query>
+      ) => {
+        const result = await query(...args)
+        if (!bound && /from "session"/i.test(args[0])) {
+          bound = true
+          await db.update(sessions).set({ deviceBound: true, publicKey: 'test' }).where(where)
+        }
+        return result
+      }) as typeof harness.pg.query)
+      const headers = { authorization: 'Bearer ' + login.headers['set-auth-token'] }
+      expect(await resolveBearer(headers)).toBeNull()
+      expect(spy).toHaveBeenCalled()
+      expect(bound).toBe(true)
+      expect(
+        await db.select({ expiresAt: sessions.expiresAt }).from(sessions).where(where),
+      ).toEqual([{ expiresAt: expiry }])
+    } finally {
+      await close()
+    }
+  })
+
+  it.each(['过期', '撤销'] as const)(
+    'SDK 读取后续期写入前会话%s，不能恢复或换发 Cookie',
+    async (action) => {
+      const { post, db, sessionStore, resolveBearer, close } = await build()
+      try {
+        const login = await post('sign-in/username', admin)
+        const token = login.json().token
+        const where = eq(sessions.token, token)
+        const now = await Effect.runPromise(currentInstant)
+        await db
+          .update(sessions)
+          .set({ expiresAt: instantToDate(now.add({ seconds: 60 })) })
+          .where(where)
+        const query = harness.pg.query.bind(harness.pg)
+        let intercepted = false
+        using spy = vi.spyOn(harness.pg, 'query').mockImplementation((async (
+          ...args: Parameters<typeof harness.pg.query>
+        ) => {
+          if (!intercepted && /update "session" set/i.test(args[0])) {
+            intercepted = true
+            if (action === '撤销') {
+              await db.delete(sessions).where(where)
+            } else {
+              await db
+                .update(sessions)
+                .set({ expiresAt: instantToDate(now.subtract({ seconds: 1 })) })
+                .where(where)
+            }
+          }
+          return query(...args)
+        }) as typeof harness.pg.query)
+        const headers = { authorization: 'Bearer ' + login.headers['set-auth-token'] }
+        expect(await resolveBearer(headers)).toBeNull()
+        expect(spy).toHaveBeenCalled()
+        expect(intercepted).toBe(true)
+        expect(await Effect.runPromise(sessionStore.findSessionByToken(token))).toBeNull()
+      } finally {
+        await close()
+      }
+    },
+  )
+})
+
+// 两个独立实例各只用一个主库连接，借助 PostgreSQL 锁表确认登录与轮换确实等待了另一实例的提交。
+describe.skipIf(!authStateUrl)('Better Auth 与 PostgreSQL 双实例', () => {
+  it.each(['PostgreSQL', ...(testRedisUrl ? ['Redis'] : [])])(
+    '登录、续期与 TOTP 绑定遇到先提交的撤销，不得补写会话（共享状态 %s）',
+    async (backend) => {
+      const runtime = () =>
+        ManagedRuntime.make(
+          AuthService.layerLive({
+            NODE_ENV: 'test',
+            ADMIN_ORIGIN: origin,
+            APP_PUBLIC_URL: origin,
+            BETTER_AUTH_URL: origin,
+            BETTER_AUTH_SECRET: testSecret,
+          }).pipe(
+            Layer.provideMerge(
+              Layer.merge(
+                SessionStoreService.layer.pipe(
+                  Layer.provideMerge(database.DbService.layerPostgres(authStateUrl!, { max: 1 })),
+                ),
+                backend === 'Redis'
+                  ? RedisService.layerLive(testRedisUrl!)
+                  : postgresStateLayer(authStateUrl!),
+              ),
+            ),
+          ),
+        )
+      const a = runtime()
+      const b = runtime()
+      const userId = randomUUID()
+      const username = userId.replaceAll('-', '')
+      const password = admin.password
+      try {
+        const auth = await a.runPromise(AuthService)
+        const reader = await a.runPromise(database.DbService)
+        const writer = await b.runPromise(database.DbService)
+        const store = await b.runPromise(SessionStoreService)
+        const [{ pid } = { pid: 0 }] = await a.runPromise(
+          reader.executeRows<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`),
+        )
+        const credential = await hashPassword(password)
+        await b.runPromise(
+          writer.use((d) => d.insert(users).values({ id: userId, name: '双实例会话', username })),
+        )
+        await b.runPromise(
+          writer.use((d) =>
+            d.insert(accounts).values({
+              userId,
+              accountId: userId,
+              providerId: 'credential',
+              password: credential,
+            }),
+          ),
+        )
+
+        const post = (
+          path: string,
+          body: Record<string, unknown>,
+          headers?: Record<string, string>,
+        ) =>
+          auth.handler(
+            new Request(origin + '/api/auth/' + path, {
+              method: 'POST',
+              headers: { origin, 'content-type': 'application/json', ...headers },
+              body: JSON.stringify(body),
+            }),
+          )
+        const login = () => post('sign-in/username', { username, password })
+        const duringLock = async <A>(
+          operation: Effect.Effect<unknown, AppError>,
+          request: () => Promise<A>,
+          whileBlocked: Effect.Effect<unknown, AppError> = Effect.void,
+        ) => {
+          const { pending } = await b.runPromise(
+            writer.withTransaction(
+              Effect.gen(function* () {
+                yield* operation
+                const pending = request()
+                for (let i = 0; i < 200; i++) {
+                  const [row] = yield* writer.executeRows<{ blocked: boolean }>(
+                    sql`SELECT pg_backend_pid() = ANY(pg_blocking_pids(${pid})) AS blocked`,
+                  )
+                  if (row?.blocked) {
+                    yield* whileBlocked
+                    return { pending }
+                  }
+                  yield* writer.executeRows(sql`SELECT pg_sleep(0.01)`)
+                }
+                return yield* Effect.die(new Error('认证实例未进入预期的行锁等待'))
+              }),
+            ),
+          )
+          return pending
+        }
+        const late = await duringLock(store.revokeUserSessions(userId), login)
+        expect(late.status).toBe(401)
+        expect(late.headers.has('set-auth-token')).toBe(false)
+        expect(await b.runPromise(store.listUserSessions(userId))).toEqual([])
+
+        const signedIn = async () => {
+          const res = await login()
+          expect(res.status).toBe(200)
+          const headers = { authorization: 'Bearer ' + res.headers.get('set-auth-token') }
+          const session = await a.runPromise(auth.getSessionBearerOnly(new Headers(headers)))
+          expect(session?.userId).toBe(userId)
+          return { headers, id: session!.sessionId }
+        }
+        const renewing = await signedIn()
+        await b.runPromise(
+          writer.use((d) =>
+            d
+              .update(sessions)
+              .set({ expiresAt: sql`clock_timestamp() + interval '30 seconds'` })
+              .where(eq(sessions.id, renewing.id)),
+          ),
+        )
+        const renewed = await duringLock(store.revokeSessionById(renewing.id, userId), () =>
+          a.runPromise(auth.getSessionBearerOnly(new Headers(renewing.headers))),
+        )
+        expect(renewed).toBeNull()
+        expect(await b.runPromise(store.listUserSessions(userId))).toEqual([])
+
+        // 只持锁不改行。续期必须按拿到锁后的时间判断，不能用请求发出时的时间补活会话。
+        const waiting = await signedIn()
+        await b.runPromise(
+          writer.use((d) =>
+            d
+              .update(sessions)
+              .set({ expiresAt: sql`clock_timestamp() + interval '2 seconds'` })
+              .where(eq(sessions.id, waiting.id)),
+          ),
+        )
+        const expired = await duringLock(
+          writer.use((d) =>
+            d
+              .select({ id: sessions.id })
+              .from(sessions)
+              .where(eq(sessions.id, waiting.id))
+              .for('update'),
+          ),
+          () => a.runPromise(auth.getSessionBearerOnly(new Headers(waiting.headers))),
+          writer.executeRows(
+            sql`SELECT pg_sleep(greatest(0, extract(epoch FROM expires_at - clock_timestamp()) + 0.03)) FROM "session" WHERE id = ${waiting.id}`,
+          ),
+        )
+        expect(expired).toBeNull()
+        expect(await b.runPromise(store.findSessionById(waiting.id))).toBeNull()
+
+        const enrolling = await signedIn()
+        const enabled = await post('two-factor/enable', { password }, enrolling.headers)
+        expect(enabled.status).toBe(200)
+        const { totpURI } = (await enabled.json()) as { totpURI: string }
+        const code = await authenticatorCode(totpURI)
+        const verified = await duringLock(store.revokeSessionById(enrolling.id, userId), () =>
+          post('two-factor/verify-totp', { code }, enrolling.headers),
+        )
+        expect(verified.status).toBe(401)
+        expect(verified.headers.has('set-auth-token')).toBe(false)
+        expect(await b.runPromise(store.listUserSessions(userId))).toEqual([])
+        expect(
+          await b.runPromise(
+            writer.use((d) =>
+              d.select({ enabled: users.twoFactorEnabled }).from(users).where(eq(users.id, userId)),
+            ),
+          ),
+        ).toEqual([{ enabled: false }])
+        const retry = await signedIn()
+        const success = await post(
+          'two-factor/verify-totp',
+          { code: await authenticatorCode(totpURI) },
+          retry.headers,
+        )
+        expect(success.status).toBe(200)
+        expect(await b.runPromise(store.findSessionById(retry.id))).toBeNull()
+        expect(await b.runPromise(store.listUserSessions(userId))).toHaveLength(1)
+      } finally {
+        try {
+          const writer = await b.runPromise(database.DbService)
+          await b.runPromise(
+            writer.use((d) => d.delete(loginLogs).where(eq(loginLogs.userId, userId))),
+          )
+          await b.runPromise(writer.use((d) => d.delete(users).where(eq(users.id, userId))))
+        } finally {
+          await Promise.all([a.dispose(), b.dispose()])
+        }
+      }
+    },
+    15000,
+  )
 })

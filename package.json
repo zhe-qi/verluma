@@ -61,7 +61,7 @@
     "rename": "node scripts/codegen/rename.ts",
     "check:static": "vp run check:static:graph",
     "check": "vp run check:graph",
-    "check:ci": "pnpm check && pnpm agent:check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
+    "check:ci": "pnpm --filter @verluma/db db:check-migrations && pnpm check && pnpm agent:check && pnpm --filter @verluma/db db:check-ddl && pnpm --filter @verluma/authz authz:validate && pnpm template:check",
     "prepare": "vp config --hooks --no-agent"
   },
   "devDependencies": {

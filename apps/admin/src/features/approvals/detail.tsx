@@ -60,7 +60,7 @@ type InstanceAction =
   | { kind: 'withdraw' | 'retry'; input: { id: string } }
   | {
       kind: 'resubmit'
-      input: { definitionId: string; businessId: string; resubmissionOf: string }
+      input: { businessType: string; businessId: string; resubmissionOf: string }
     }
 
 function runAction(action: InstanceAction) {
@@ -314,7 +314,7 @@ export function ApprovalDetailDrawer({
             </Button>
           </Can>
         )}
-        {detail.resubmitDefinitionId && (
+        {detail.canResubmit && (
           <Can permission="approval:start">
             <Button
               variant="outline"
@@ -371,18 +371,16 @@ export function ApprovalDetailDrawer({
                 {m.common_cancel()}
               </AlertDialogCancel>
               <Button
-                disabled={
-                  mutation.isPending || (confirm === 'resubmit' && !detail.resubmitDefinitionId)
-                }
+                disabled={mutation.isPending || (confirm === 'resubmit' && !detail.canResubmit)}
                 variant={confirm === 'withdraw' ? 'destructive' : 'default'}
                 onClick={() => {
                   if (confirm === 'withdraw') {
                     mutation.mutate({ kind: 'withdraw', input: { id } })
-                  } else if (detail.resubmitDefinitionId) {
+                  } else if (detail.canResubmit) {
                     mutation.mutate({
                       kind: 'resubmit',
                       input: {
-                        definitionId: detail.resubmitDefinitionId,
+                        businessType: detail.businessType,
                         businessId: detail.businessId,
                         resubmissionOf: id,
                       },

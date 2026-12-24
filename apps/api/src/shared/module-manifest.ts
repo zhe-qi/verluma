@@ -3,6 +3,7 @@ import type { SQL } from 'drizzle-orm'
 import { Context, type Layer, type Effect } from 'effect'
 
 import type { AuditService } from '#infra/audit.layer'
+import type { AuthContribution } from '#infra/auth.layer'
 import type { AuthzService } from '#infra/authz.layer'
 import type { DbService, DrizzleDb } from '#infra/db.layer'
 import type { AppEnv, EnvService } from '#infra/env'
@@ -177,6 +178,8 @@ export interface ModuleManifest<Services = never> {
    */
   readonly guardExempt?: readonly string[]
   readonly contributes?: {
+    /** 认证服务在模块 Layer 之前构建，只在装配时提供 SDK 插件及其模型。 */
+    readonly auth?: (env: AppEnv) => AuthContribution | undefined
     readonly httpPlugins?: readonly ModuleHttpPlugin[]
     readonly layers?: readonly ((env: AppEnv) => Layer.Layer<Services, Error, RouterServices>)[]
     /** tasks.ts 始终按目录约定注册，此处可贡献额外任务。 */
@@ -226,6 +229,10 @@ export function createModuleRegistry(
   installedModuleIds: readonly string[],
 ) {
   const contributions = manifests.map((m) => m.contributes)
+  const auth = contributions.flatMap((c) => (c?.auth ? [c.auth] : []))
+  if (auth.length > 1) {
+    throw new Error('认证扩展重复注册')
+  }
   const downloaders = new Map<ResourcePurpose, ResourceDownloader['download']>()
   for (const manifest of manifests) {
     for (const entry of manifest.contributes?.resourceDownloaders ?? []) {
@@ -268,6 +275,7 @@ export function createModuleRegistry(
     throw new Error('审批组织负责人重复注册')
   }
   return {
+    auth: auth[0],
     approvalBusinessAdapters,
     approvalRequirement: approvalRequirements[0],
     approvalOrganization: approvalOrganizations[0],

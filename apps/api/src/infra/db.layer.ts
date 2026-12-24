@@ -11,6 +11,7 @@ import { isSqlError } from 'effect/sql/SqlError'
 import { appError, AppError, type TaggedAppErrorShape } from '#shared/errors'
 import { UuidSchema } from '@verluma/contract'
 import { TENANT_SETTING_KEY } from '@verluma/db/columns'
+import { assertMigrationHistory, readRequiredMigrations } from '@verluma/db/migration-history'
 import {
   CurrentWideEvent,
   HealthRegistry,
@@ -18,6 +19,7 @@ import {
   recordWideEventTx,
 } from '@verluma/runtime'
 
+import { resolveMigrationsDir } from '../migration-directory.ts'
 import { createPgAdapterDb } from './pg-async-adapter.ts'
 import { makePgTypes, pgCodecs } from './pg-timestamp.ts'
 
@@ -500,7 +502,35 @@ const validateTenantRls = Effect.fnUntraced(function* (client: Base, tables: rea
   }
 })
 
+// 只在共享连接池初始化时读取一次。HTTP 监听和 Worker 订阅均依赖此层。
+const checkMigrations = Effect.fn('checkMigrations')(function* (client: Base) {
+  const dir = yield* resolveMigrationsDir()
+  const applied = yield* client
+    .unsafe<{ name: string | null; hash: string }>(
+      'SELECT name, hash FROM drizzle.__drizzle_migrations',
+    )
+    .pipe(
+      Effect.mapError((error) => {
+        const code = pgSqlState(error)
+        if (code === '42501') {
+          return new Error(
+            '应用账号无权读取迁移记录，请核对迁移任务的 DATABASE_APP_ROLE 和只读授权。',
+          )
+        }
+        if (code === '42P01' || code === '3F000') {
+          return new Error('未找到迁移记录表，请核对目标库并先独立执行数据库迁移。')
+        }
+        return new Error(`无法读取迁移记录，请检查数据库连接与账本结构（${code ?? '未知错误'}）。`)
+      }),
+    )
+  yield* Effect.try({
+    try: () => assertMigrationHistory(readRequiredMigrations(dir), applied, 'ready'),
+    catch: (cause) => (cause instanceof Error ? cause : new Error('读取数据库迁移文件失败')),
+  })
+})
+
 interface PostgresLayerOptions extends TenantRlsLayerOptions {
+  readonly checkMigrations?: boolean
   readonly max?: number
   readonly idleTimeoutSeconds?: number
   readonly connectTimeoutSeconds?: number
@@ -530,6 +560,9 @@ export class DbService extends Context.Service<DbService, DbServiceShape>()(
           connectTimeout: `${options?.connectTimeoutSeconds ?? 10} seconds`,
           startupParameters: { statement_timeout: '30s' },
         })
+        if (options?.checkMigrations) {
+          yield* checkMigrations(client)
+        }
         if (options?.tenantRlsTables !== undefined) {
           yield* validateTenantRls(client, options.tenantRlsTables)
         }

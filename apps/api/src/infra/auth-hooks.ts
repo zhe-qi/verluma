@@ -1,9 +1,25 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import type { passkey } from '@better-auth/passkey'
-import { type BetterAuthOptions, type BetterAuthPlugin, type DBAdapter } from 'better-auth'
-import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
-import { eq, inArray, sql } from 'drizzle-orm'
+import {
+  type BetterAuthOptions,
+  type BetterAuthPlugin,
+  type DBAdapter,
+  type GenericEndpointContext,
+} from 'better-auth'
+import {
+  APIError,
+  createAuthEndpoint,
+  createAuthMiddleware,
+  getSessionFromCtx,
+  isAPIError,
+  revokeSession,
+  revokeOtherSessions,
+  revokeSessions,
+  signOut,
+} from 'better-auth/api'
+import { deleteSessionCookie } from 'better-auth/cookies'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Context, Effect, Option } from 'effect'
 
 import { appError } from '#shared/errors'
@@ -23,15 +39,24 @@ import {
 import { UsernameSchema } from '@verluma/contract'
 import { type LoginLogEvent } from '@verluma/contract/enums'
 import type { AuditEvent } from '@verluma/db'
-import { auditLogs, loginLogs, params, users } from '@verluma/db/schema'
+import {
+  accounts,
+  auditLogs,
+  loginLogs,
+  params,
+  passkeys,
+  users,
+  verifications,
+} from '@verluma/db/schema'
 
+import type { AuthContribution } from './auth.layer.ts'
 import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
 import { DbService } from './db.layer.ts'
 import type { LogDrainServiceShape } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log-event.ts'
-import type { SessionOverlayEntry, SessionStoreShape } from './session-store.ts'
+import type { SessionStoreShape } from './session-store.ts'
 
 export interface AuthRequestState {
   readonly context: Context.Context<never>
@@ -39,15 +64,11 @@ export interface AuthRequestState {
   readonly enrollment?: {
     adapter: DBAdapter
     afterCommit: (() => Promise<void>)[]
-    sessionOverlay: Map<string, SessionOverlayEntry>
-    assertSessionCreatable?: (userId: string) => Promise<void>
   }
   login?: { settings: LockoutSettings; subject: string }
   sessionUserId?: string
-  revokedSessionId?: string
-  revokedSessionIds?: readonly string[]
-  sessionCreateEpoch?: number
-  twoFactorIdentifier?: string
+  deviceBound?: boolean
+  loginVersion?: { userId: string; epoch: number; passkeyId?: string }
   twoFactorReadSecrets?: Map<string, string>
   credential?: {
     kind: 'username' | 'two-factor' | 'backup-code-rotation'
@@ -125,7 +146,7 @@ const passkeyWriteActions = new Map<string, PasskeyAction>([
   ['/passkey/delete-passkey', 'passkey:delete'],
   ['/passkey/update-passkey', 'passkey:update'],
 ] satisfies [PasskeyPath, PasskeyAction][])
-const PASSKEY_MANAGEMENT_FRESH_MS = 5 * 60 * 1000
+const MANAGEMENT_FRESH_MS = 5 * 60 * 1000
 
 const credentialManagementPaths = new Set([
   '/passkey/list-user-passkeys',
@@ -139,6 +160,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
   sessionStore: SessionStoreShape,
   logDrain?: LogDrainServiceShape,
   policy?: TwoFactorPolicy,
+  extension?: AuthContribution,
 ) {
   const dbService = yield* DbService
   const redisService = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
@@ -298,12 +320,13 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     })
   }
 
-  const findUserOrFail = (identifier: string, field: 'username' | 'id') =>
+  const findUserOrFail = (identifier: string, field: 'username' | 'id', lock = false) =>
     dbService
-      .use((d) =>
-        d
+      .use((d) => {
+        const query = d
           .select({
             id: users.id,
+            sessionEpoch: users.sessionEpoch,
             username: users.username,
             name: users.name,
             departmentId: userDepartmentId,
@@ -315,8 +338,9 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
           .where(
             field === 'id' ? eq(users.id, identifier) : sql`lower(${users[field]}) = ${identifier}`,
           )
-          .limit(1),
-      )
+          .limit(1)
+        return lock ? query.for('update') : query
+      })
       .pipe(Effect.map((rows) => rows[0] ?? null))
 
   const findUser = (
@@ -347,7 +371,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     readonly failureReason?: string
   }
 
-  const writeLoginLog = (input: LoginLogInput) => {
+  const insertLoginLog = (input: LoginLogInput) => {
     const traceId = input.headers?.get('x-trace-id') ?? 'unknown'
     const userAgent = input.headers?.get('user-agent')
     return dbService
@@ -388,10 +412,116 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
             Effect.suspend(() => logDrain.emit(toLoginSecurityLogEvent(inserted, logDrain.source))),
           )
         }),
-        // 忽略原因：日志失败不应改变登录结果。
-        Effect.ignore,
       )
   }
+  // 普通登录日志不改变验证结果。会话撤销则须与对应记录共同提交。
+  const writeLoginLog = (input: LoginLogInput) =>
+    insertLoginLog(input).pipe(
+      // 忽略原因：日志失败不应改变登录结果。
+      Effect.ignore,
+    )
+
+  // 复用 SDK 的参数校验、敏感会话中间件与来源检查，替换其逐条删除和忽略登出异常的写入路径。
+  const revoke = async (
+    ctx: GenericEndpointContext,
+    target: 'current' | 'others' | 'all' | { token: string },
+  ) => {
+    const state = authRequestContext.getStore()
+    const userId = state?.sessionUserId
+    const current = state?.sessionId
+    if (!current || !userId) {
+      if (target === 'current') {
+        deleteSessionCookie(ctx)
+        return
+      }
+      throw new APIError('UNAUTHORIZED', { message: '请先登录' })
+    }
+    const result = await runHook(
+      ctx.request,
+      dbService
+        .withTransaction(
+          Effect.gen(function* () {
+            const user = yield* findUserOrFail(userId, 'id', true)
+            if (
+              !user ||
+              (target !== 'current' &&
+                !(yield* sessionStore.hasActiveSession(current, userId, { lock: true })))
+            ) {
+              return yield* appError('UNAUTHORIZED')
+            }
+            let ids: readonly string[]
+            if (target === 'all' || target === 'others') {
+              ids = yield* sessionStore.revokeUserSessions(userId, {
+                keepSessionId: target === 'others' ? current : null,
+              })
+            } else {
+              const id =
+                target === 'current'
+                  ? current
+                  : (yield* sessionStore.findSessionByToken(target.token))?.session.id
+              const removed = id ? yield* sessionStore.revokeSessionById(id, userId) : null
+              ids = removed ? [removed.session.id] : []
+            }
+            if (ids.length || target === 'others' || target === 'all') {
+              yield* insertLoginLog({
+                headers: ctx.headers,
+                user,
+                identifier: user.username,
+                eventType: target === 'current' ? 'logout' : 'session_revoked',
+                status: 'success',
+              })
+              if (hub) {
+                yield* dbService.onAfterCommit(
+                  target === 'all'
+                    ? hub.disconnectUser(userId)
+                    : Effect.forEach(ids, (id) => hub.disconnectSession(id), { discard: true }),
+                )
+              }
+            }
+            return target === 'current' || target === 'all' || ids.includes(current)
+          }),
+        )
+        .pipe(Effect.result),
+    )
+    if (result._tag === 'Failure') {
+      if (result.failure.code === 'UNAUTHORIZED') {
+        throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
+      }
+      throw new APIError('SERVICE_UNAVAILABLE', loginUnavailable)
+    }
+    if (result.success) {
+      deleteSessionCookie(ctx)
+    }
+  }
+  const revocationPlugin = {
+    id: 'verluma-session-revocation',
+    endpoints: {
+      signOut: createAuthEndpoint(signOut.path, signOut.options, async (ctx) => {
+        await revoke(ctx, 'current')
+        return ctx.json({ success: true })
+      }),
+      revokeSession: createAuthEndpoint(revokeSession.path, revokeSession.options, async (ctx) => {
+        await revoke(ctx, { token: ctx.body.token })
+        return ctx.json({ status: true })
+      }),
+      revokeOtherSessions: createAuthEndpoint(
+        revokeOtherSessions.path,
+        revokeOtherSessions.options,
+        async (ctx) => {
+          await revoke(ctx, 'others')
+          return ctx.json({ status: true })
+        },
+      ),
+      revokeSessions: createAuthEndpoint(
+        revokeSessions.path,
+        revokeSessions.options,
+        async (ctx) => {
+          await revoke(ctx, 'all')
+          return ctx.json({ status: true })
+        },
+      ),
+    },
+  } satisfies BetterAuthPlugin
   const signInField = (path: string) => (path === '/sign-in/username' ? 'username' : null)
   const identifierFrom = (body: unknown, field: string) => {
     const raw = body && typeof body === 'object' ? Reflect.get(body, field) : undefined
@@ -401,7 +531,55 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     const passkeyWrite =
       ctx.path === '/passkey/generate-register-options' || passkeyWriteActions.has(ctx.path)
     const state = authRequestContext.getStore()
-    const userId = state?.sessionUserId
+    const mode = extension?.route(ctx.path)
+    const browser = mode === 'browser' || mode === 'authorize' || mode === 'consent'
+    // 授权服务器会在登录成功后内部重新派发授权端点，此时入口预检还没有新员工会话。
+    const browserSession = browser ? await getSessionFromCtx(ctx) : null
+    const userId = browser ? browserSession?.user.id : state?.sessionUserId
+    if (browser) {
+      if (ctx.headers?.has('authorization')) {
+        throw new APIError('UNAUTHORIZED', { message: '请使用管理台浏览器会话' })
+      }
+      if (!browserSession) {
+        if (mode === 'authorize') {
+          return
+        }
+        throw new APIError('UNAUTHORIZED', { message: '请先登录' })
+      }
+      if (
+        !(await runHook(
+          ctx.request,
+          sessionStore.hasActiveSession(browserSession.session.id, browserSession.user.id),
+        ))
+      ) {
+        throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
+      }
+      const now = await runHook(ctx.request, Clock.currentTimeMillis)
+      if (now - browserSession.session.createdAt.getTime() >= MANAGEMENT_FRESH_MS) {
+        if (mode === 'authorize') {
+          const params =
+            ctx.method === 'POST' &&
+            ctx.request?.url &&
+            new URL(ctx.request.url).pathname.endsWith(ctx.path)
+              ? ctx.body
+              : ctx.query
+          if (params && params.prompt !== 'none') {
+            // SDK 登录后只移除 login，保留客户端明确要求的再次同意。
+            params.prompt = params.prompt ? `${params.prompt} login` : 'login'
+          } else {
+            throw new APIError('FORBIDDEN', {
+              code: 'FRESH_SESSION_REQUIRED',
+              message: '请重新登录',
+            })
+          }
+        } else if (ctx.method === 'POST' && !(mode === 'consent' && ctx.body?.accept === false)) {
+          throw new APIError('FORBIDDEN', {
+            code: 'FRESH_SESSION_REQUIRED',
+            message: '请重新登录后再管理授权',
+          })
+        }
+      }
+    }
     if (
       hasMandatoryEnrollment(policy) &&
       ctx.path.startsWith('/two-factor/') &&
@@ -409,44 +587,62 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     ) {
       throw new APIError('FORBIDDEN', { message: '强制两步验证策略下不能记住设备' })
     }
-    if (state && ctx.path === '/revoke-session' && userId) {
-      const token =
-        ctx.body && typeof ctx.body === 'object' ? Reflect.get(ctx.body, 'token') : undefined
-      if (typeof token === 'string' && token.length > 0) {
-        const target = await runHook(
+    if (state && ctx.path === '/passkey/verify-authentication') {
+      const id = ctx.body?.response?.id
+      if (typeof id === 'string') {
+        const [version] = await runHook(
           ctx.request,
-          sessionStore.findSessionByToken(token).pipe(Effect.catch(() => Effect.succeed(null))),
+          dbService.use((d) =>
+            d
+              .select({ userId: users.id, epoch: users.sessionEpoch, passkeyId: passkeys.id })
+              .from(passkeys)
+              .innerJoin(users, eq(users.id, passkeys.userId))
+              .where(eq(passkeys.credentialID, id))
+              .limit(1),
+          ),
         )
-        if (target && target.session.userId === userId) {
-          state.revokedSessionId = target.session.id
-        }
+        state.loginVersion = version
       }
-    }
-    if (state && ctx.path === '/revoke-other-sessions' && userId && state.sessionId) {
-      const activeList = await runHook(
-        ctx.request,
-        sessionStore.listUserSessions(userId).pipe(Effect.catch(() => Effect.succeed([]))),
-      )
-      state.revokedSessionIds = activeList
-        .map((entry) => entry.session.id)
-        .filter((id) => id !== state.sessionId)
     }
     if (
       state &&
+      !userId &&
       (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code')
     ) {
       const cookie = ctx.context.createAuthCookie('two_factor')
-      state.twoFactorIdentifier =
-        (await ctx.getSignedCookie(cookie.name, ctx.context.secret)) || undefined
-      if (!userId) {
-        state.credential = { kind: 'two-factor' }
+      const identifier = await ctx.getSignedCookie(cookie.name, ctx.context.secret)
+      if (identifier) {
+        // 先记录挑战所属账号和密码版本。SDK 核销挑战后、会话插入前仍要在锁内复核。
+        const [version] = await runHook(
+          ctx.request,
+          dbService.use((d) =>
+            d
+              .select({ userId: users.id, epoch: users.sessionEpoch, password: accounts.password })
+              .from(verifications)
+              .innerJoin(users, eq(verifications.value, sql`${users.id}::text`))
+              .innerJoin(
+                accounts,
+                and(
+                  eq(accounts.userId, users.id),
+                  eq(accounts.providerId, 'credential'),
+                  eq(accounts.accountId, sql`${users.id}::text`),
+                ),
+              )
+              .where(eq(verifications.identifier, identifier))
+              .limit(1),
+          ),
+        )
+        if (version) {
+          state.loginVersion = { userId: version.userId, epoch: version.epoch }
+          state.credential = { kind: 'two-factor', hash: version.password ?? undefined }
+        }
       }
     }
     const confirmEnrollment =
       (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code') &&
       userId !== undefined
-    if (passkeyWrite || credentialManagementPaths.has(ctx.path) || confirmEnrollment) {
-      if (!userId) {
+    if (browser || passkeyWrite || credentialManagementPaths.has(ctx.path) || confirmEnrollment) {
+      if (!userId || !state) {
         throw new APIError('UNAUTHORIZED', { message: '请先登录' })
       }
       const user = await findUserForAuth(ctx.request, userId, 'id')
@@ -460,7 +656,10 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         const error = appError('PASSWORD_CHANGE_REQUIRED')
         throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
       }
-      if (hasMandatoryEnrollment(policy) && (passkeyWrite || ctx.path === '/two-factor/disable')) {
+      if (
+        hasMandatoryEnrollment(policy) &&
+        (browser || passkeyWrite || ctx.path === '/two-factor/disable')
+      ) {
         const principal = await runHook(
           ctx.request,
           loadPrincipalFromDb(userId, true).pipe(Effect.provideService(DbService, dbService)),
@@ -487,7 +686,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         throw new APIError('UNAUTHORIZED', { message: '请使用管理台浏览器会话管理通行密钥' })
       }
       const now = await runHook(ctx.request, Clock.currentTimeMillis)
-      if (now - session.session.createdAt.getTime() >= PASSKEY_MANAGEMENT_FRESH_MS) {
+      if (now - session.session.createdAt.getTime() >= MANAGEMENT_FRESH_MS) {
         throw new APIError('FORBIDDEN', { message: '请重新登录后再管理通行密钥' })
       }
       if (ctx.path === '/passkey/verify-registration' && ctx.body?.createSession === true) {
@@ -536,6 +735,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     }
     const subject = lockSubjectFor(identifier, user)
     if (state) {
+      state.loginVersion = user ? { userId: user.id, epoch: user.sessionEpoch } : undefined
       state.credential = { kind: 'username' }
       state.login = { settings: config.success, subject }
     }
@@ -640,48 +840,6 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     const principal =
       ctx.context.newSession?.user ?? (field ? undefined : ctx.context.session?.user)
     const state = authRequestContext.getStore()
-    if (ctx.path === '/sign-out' && !failed) {
-      const sessionId = state?.sessionId
-      const userId = state?.sessionUserId
-      if (hub && sessionId) {
-        await runHook(ctx.request, hub.disconnectSession(sessionId))
-      }
-      if (userId) {
-        const user = await runHook(ctx.request, findUser(userId, 'id'))
-        await runHook(
-          ctx.request,
-          writeLoginLog({
-            headers: ctx.headers,
-            user,
-            userId,
-            identifier: user?.username ?? userId,
-            eventType: 'logout',
-            status: 'success',
-          }),
-        )
-      }
-      return
-    }
-    if (ctx.path === '/revoke-session' && !failed) {
-      if (hub && state?.revokedSessionId) {
-        await runHook(ctx.request, hub.disconnectSession(state.revokedSessionId))
-      }
-      return
-    }
-    if (ctx.path === '/revoke-other-sessions' && !failed) {
-      if (hub && state?.revokedSessionIds?.length) {
-        await runHook(
-          ctx.request,
-          Effect.forEach(state.revokedSessionIds, (id) => hub.disconnectSession(id), {
-            discard: true,
-          }),
-        )
-      }
-      return
-    }
-    if (ctx.path === '/revoke-sessions' && !failed && principal && hub) {
-      await runHook(ctx.request, hub.disconnectUser(principal.id))
-    }
     if (
       ctx.context.newSession &&
       state?.sessionId &&
@@ -819,5 +977,5 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     id: 'verluma-auth-audit',
     hooks: { after: [{ matcher: () => true, handler: after }] },
   } satisfies BetterAuthPlugin
-  return { before, databaseHooks, auditPlugin }
+  return { before, databaseHooks, auditPlugin, revocationPlugin }
 })

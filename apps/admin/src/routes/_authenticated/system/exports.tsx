@@ -1,18 +1,17 @@
 import { evaluateUserPermission } from '@/components/can'
-import {
-  resolveTaskCenterTab,
-  taskCenterPermissions,
-  type CenterTabKey,
-} from '@/config/exports.gen'
+import { resolveTaskCenterTab, taskCenterPermissions } from '@/config/exports.gen'
 import { orpc } from '@/lib/orpc'
 import { requireRoutePermission } from '@/lib/route-guard'
 import { useAuthStore } from '@/stores/auth-store'
 import { noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
+import { z } from 'zod'
 
 export const Route = createFileRoute('/_authenticated/system/exports')({
-  validateSearch: (search: Record<string, unknown>): { tab?: CenterTabKey } =>
-    search.tab === 'imports' || search.tab === 'exports' ? { tab: search.tab } : {},
+  validateSearch: z.object({
+    tab: z.enum(['imports', 'exports']).optional().catch(undefined),
+    id: z.uuid().optional().catch(undefined),
+  }),
   beforeLoad: requireRoutePermission(taskCenterPermissions),
   loaderDeps: ({ search }) => ({ tab: search.tab }),
   loader: ({ context, deps }) => {

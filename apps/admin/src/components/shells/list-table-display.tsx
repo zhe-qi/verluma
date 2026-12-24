@@ -13,20 +13,6 @@ const tabClass =
   'text-muted-foreground hover:text-foreground data-active:border-foreground data-active:text-foreground focus-visible:outline-ring -mb-px inline-flex min-h-9 cursor-pointer items-center gap-1.5 border-b-2 border-transparent text-sm font-medium focus-visible:outline-2 focus-visible:-outline-offset-2'
 const tabPanelFocus = 'focus-visible:outline-ring outline-hidden focus-visible:-outline-offset-2'
 
-export function ListTableDisplayPlaceholder() {
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="icon-lg"
-      aria-label={m.list_display_settings()}
-      title={m.list_display_settings()}
-    >
-      <SlidersHorizontal aria-hidden />
-    </Button>
-  )
-}
-
 export function ListTableDisplayControl({
   display,
   savedViews,

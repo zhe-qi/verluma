@@ -1,7 +1,5 @@
 export const installed: boolean = false
 
-export const shells = {}
-
 export function useDepartmentOptions(
   _keyword: string | undefined,
   _enabled = true,

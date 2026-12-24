@@ -1,22 +1,20 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 
-import { Clock, Effect, Option, Layer } from 'effect'
+import { Clock, Effect, Layer, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { exactDictQuery } from '#features/dicts/queries'
-import { getDictTypeById } from '#features/dicts/service'
 import { DelegationCheck } from '#features/proposals/ports'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { EnvService } from '#infra/env'
 import {
-  delegationSchema,
   ExternalAuthority,
+  delegationSchema,
   recheckDelegation,
   type Delegation,
-  type ExternalConfig,
-} from '#infra/external-keycloak'
+} from '#infra/external-authority'
+import type { ExternalConfig } from '#infra/external-config'
 import { RedisService } from '#infra/redis.layer'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
@@ -25,36 +23,22 @@ import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
-  DictCodeInputSchema,
-  DictDraftSchema,
   UuidSchema,
-  type DictHandoffSchema,
+  type AllAuditEvents,
+  type Permission,
+  type ProposedChange,
 } from '@verluma/contract'
 
-const targetSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('page') }),
-  z.strictObject({
-    kind: z.literal('detail'),
-    id: UuidSchema,
-    code: DictCodeInputSchema.shape.code,
-  }),
-  z.strictObject({ kind: z.literal('draft'), draft: DictDraftSchema }),
-])
-const ticketSchema = z.strictObject({
-  version: z.literal(1),
-  page: z.literal('/system/dicts'),
-  expires: z.int(),
-  callId: UuidSchema,
-  departmentId: UuidSchema.nullable(),
-  grant: delegationSchema,
-  target: targetSchema,
-})
-const lifetime = 300
-export const denied = () => appError('FORBIDDEN', { action: 'dict:read' })
+export type ExternalResource = Extract<
+  AllAuditEvents,
+  { action: 'external:access' }
+>['resourceType']
+export const denied = () => appError('FORBIDDEN', { action: 'external:access' })
 
 export const resolveAccess = Effect.fn('external.access')(function* (
-  grant: Delegation,
+  { clientScopes, ...grant }: Delegation & { clientScopes: Delegation['scopes'] },
   callId: string,
+  candidates: readonly Permission[],
 ) {
   const actor = yield* loadPrincipalFromDb(grant.subject, true)
   const env = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
@@ -68,29 +52,15 @@ export const resolveAccess = Effect.fn('external.access')(function* (
   }
   const authz = yield* AuthzService
   const allowed = new Set(
-    yield* authz.evaluateAllowedActions(toAuthzPrincipalSlice(actor), GLOBAL_RESOURCE, [
-      exactDictQuery.required,
-      'dict:write',
-    ]),
+    yield* authz.evaluateAllowedActions(toAuthzPrincipalSlice(actor), GLOBAL_RESOURCE, candidates),
   )
-  if (!allowed.has(exactDictQuery.required) || !grant.scopes.includes('dict:read')) {
-    return yield* denied()
-  }
-  return {
-    actor,
-    grant,
-    callId,
-    readPermissions: new Set(
-      grant.scopes.filter((scope) => scope === exactDictQuery.required && allowed.has(scope)),
-    ),
-    canPropose: allowed.has('dict:write') && grant.scopes.includes('dict:propose'),
-    canDraft: allowed.has('dict:write') && grant.scopes.includes('dict:draft'),
-  }
+  return { actor, grant, clientScopes, callId, allowed }
 })
 export type ExternalAccess = Effect.Success<ReturnType<typeof resolveAccess>>
 
 export const recordAccess = Effect.fn('external.audit')(function* (
   access: ExternalAccess,
+  resource: ExternalResource,
   operation: string,
   outcome: string,
 ) {
@@ -101,8 +71,8 @@ export const recordAccess = Effect.fn('external.audit')(function* (
       JSON.stringify([grant.issuer, grant.clientUuid, grant.subject, grant.session, grant.consent]),
     )
     .digest('hex')
-  return yield* audit.record('dict_type', {
-    action: 'external:access',
+  const entry = {
+    action: 'external:access' as const,
     afterSnapshot: {
       source: 'external',
       operation,
@@ -112,7 +82,15 @@ export const recordAccess = Effect.fn('external.audit')(function* (
       delegationId,
       subject: actor.id,
     },
-  })
+  }
+  return yield* match(resource)
+    .with('dict_type', (r) => audit.record(r, entry))
+    .with('dict_item', (r) => audit.record(r, entry))
+    .with('role', (r) => audit.record(r, entry))
+    .with('notice', (r) => audit.record(r, entry))
+    .with('business_skill', (r) => audit.record(r, entry))
+    .with('external', (r) => audit.record(r, entry))
+    .exhaustive()
 })
 
 export const checkQuota = Effect.fn('external.quota')(function* (
@@ -136,6 +114,49 @@ export const checkQuota = Effect.fn('external.quota')(function* (
   }
 })
 
+export const delegationCheckLayer = Layer.succeed(
+  DelegationCheck,
+  Effect.fnUntraced(function* (
+    value: unknown,
+    actorId: string,
+    client: string,
+    kind: ProposedChange['kind'],
+  ) {
+    const config = Option.getOrUndefined(yield* Effect.serviceOption(ExternalAuthority))
+    const grant = delegationSchema.safeParse(value)
+    if (
+      !config ||
+      !grant.success ||
+      grant.data.subject !== actorId ||
+      grant.data.clientId !== client
+    ) {
+      return yield* appError('UNAUTHORIZED')
+    }
+    const checked = yield* recheckDelegation(config, grant.data, true)
+    const required =
+      kind === 'item'
+        ? (['dict:read', 'dict:propose'] as const)
+        : kind === 'notice'
+          ? (['notice:read', 'notice:propose'] as const)
+          : undefined
+    if (!required || !required.every((scope) => checked.scopes.includes(scope))) {
+      return yield* appError('UNAUTHORIZED')
+    }
+    return { ...grant.data, scopes: [...required] }
+  }),
+)
+
+const envelope = z.strictObject({
+  version: z.literal(1),
+  page: z.string(),
+  expires: z.int(),
+  callId: UuidSchema,
+  departmentId: UuidSchema.nullable(),
+  grant: delegationSchema,
+  target: z.unknown(),
+})
+const lifetime = 300
+
 // 引用不以明文进入缓存键。即使缓存内容被替换也不能改写目标、委托或有效期。
 function ticketKey(ref: string) {
   return 'external:handoff:' + createHash('sha256').update(ref).digest('hex')
@@ -146,24 +167,30 @@ function sign(secret: string, ref: string, payload: string) {
     .update(payload)
     .digest('base64url')
 }
-export const makeLink = Effect.fn('external.link')(function* (
-  config: ExternalConfig,
-  access: ExternalAccess,
-  target: z.infer<typeof targetSchema>,
-) {
-  const { actor, grant, callId } = access
-  if (target.kind === 'draft') {
-    if (!access.canDraft) {
-      return yield* denied()
-    }
-    yield* checkQuota(actor.id, grant.clientId, 'draft')
+function decode(secret: string, ref: string, value: string | null) {
+  if (!value || value[43] !== '.' || sign(secret, ref, value.slice(44)) !== value.slice(0, 43)) {
+    return
   }
+  try {
+    return envelope.safeParse(JSON.parse(value.slice(44))).data
+  } catch {
+    // 损坏的交接与不存在的引用对访问者同样不可见。
+    return undefined
+  }
+}
+
+export const saveHandoff = Effect.fn('external.saveHandoff')(function* (
+  config: ExternalConfig,
+  { actor, grant, callId }: ExternalAccess,
+  page: string,
+  target: unknown,
+) {
   const ref = randomBytes(32).toString('base64url')
   const expires = (yield* Clock.currentTimeMillis) + lifetime * 1000
   const payload = JSON.stringify(
-    ticketSchema.parse({
+    envelope.parse({
       version: 1,
-      page: '/system/dicts',
+      page,
       grant,
       callId,
       departmentId: actor.departmentId,
@@ -173,21 +200,14 @@ export const makeLink = Effect.fn('external.link')(function* (
   )
   const redis = yield* RedisService
   yield* redis.set(ticketKey(ref), sign(config.secret, ref, payload) + '.' + payload, lifetime)
-  return config.admin + '/system/dicts#handoff=' + ref
+  return config.admin + page + '#handoff=' + ref
 })
-function decode(secret: string, ref: string, value: string | null) {
-  if (!value || value[43] !== '.' || sign(secret, ref, value.slice(44)) !== value.slice(0, 43)) {
-    return
-  }
-  try {
-    return ticketSchema.safeParse(JSON.parse(value.slice(44))).data
-  } catch {
-    // 损坏的交接与不存在的引用对访问者同样不可见。
-    return undefined
-  }
-}
 
-export const openHandoff = Effect.fn('external.open')(function* (ref: string) {
+export const readHandoff = Effect.fn('external.readHandoff')(function* (
+  ref: string,
+  page: string,
+  required: readonly Permission[],
+) {
   const authority = yield* ExternalAuthority
   const actor = yield* CurrentActor
   const context = yield* CurrentRequestContext
@@ -199,6 +219,7 @@ export const openHandoff = Effect.fn('external.open')(function* (ref: string) {
   const ticket = decode(authority.secret, ref, yield* redis.get(ticketKey(ref)))
   if (
     !ticket ||
+    ticket.page !== page ||
     ticket.grant.subject !== actor.id ||
     ticket.departmentId !== actor.departmentId ||
     ticket.expires <= (yield* Clock.currentTimeMillis)
@@ -209,55 +230,9 @@ export const openHandoff = Effect.fn('external.open')(function* (ref: string) {
   const grant = yield* recheckDelegation(authority, ticket.grant).pipe(
     Effect.mapError(() => missing),
   )
-  const access = yield* resolveAccess(grant, ticket.callId)
-  const { target } = ticket
-  if (
-    access.actor.departmentId !== ticket.departmentId ||
-    (target.kind === 'draft' && !access.canDraft)
-  ) {
+  const access = yield* resolveAccess(grant, ticket.callId, required)
+  if (access.actor.departmentId !== ticket.departmentId) {
     return yield* missing
   }
-  const result: z.infer<typeof DictHandoffSchema> = yield* match(target)
-    .with({ kind: 'page' }, (page) => Effect.succeed(page))
-    .with({ kind: 'detail' }, ({ id, code }) =>
-      Effect.gen(function* () {
-        const dict = yield* getDictTypeById(id)
-        if (dict.code !== code) {
-          return yield* missing
-        }
-        return { kind: 'detail', dict } as const
-      }),
-    )
-    .with({ kind: 'draft' }, (draft) =>
-      Effect.map(exactDictQuery.execute(draft.draft), (existing) =>
-        existing ? ({ kind: 'occupied' } as const) : draft,
-      ),
-    )
-    .exhaustive()
-  if (ticket.expires <= (yield* Clock.currentTimeMillis)) {
-    return yield* missing
-  }
-  yield* recordAccess(access, 'open', result.kind)
-  return result
+  return { access, target: ticket.target, expires: ticket.expires, missing }
 })
-
-export const delegationCheckLayer = Layer.effect(
-  DelegationCheck,
-  Effect.map(ExternalAuthority, (config) =>
-    Effect.fnUntraced(function* (value: unknown, actorId: string, client: string) {
-      const grant = delegationSchema.safeParse(value)
-      if (
-        !config ||
-        !grant.success ||
-        grant.data.subject !== actorId ||
-        grant.data.clientId !== client
-      ) {
-        return yield* appError('UNAUTHORIZED')
-      }
-      const checked = yield* recheckDelegation(config, grant.data)
-      if (!checked.scopes.includes('dict:read') || !checked.scopes.includes('dict:propose')) {
-        return yield* appError('UNAUTHORIZED')
-      }
-    }),
-  ),
-)

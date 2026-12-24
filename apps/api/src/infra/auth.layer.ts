@@ -1,26 +1,27 @@
-import { randomUUID } from 'node:crypto'
-
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { passkey } from '@better-auth/passkey'
 import {
   betterAuth,
+  type Auth,
   type BetterAuthOptions,
   type BetterAuthPlugin,
   type DBAdapter,
 } from 'better-auth'
 import { APIError, createAuthMiddleware, isAPIError } from 'better-auth/api'
 import { verifyPassword } from 'better-auth/crypto'
+import type { DpopReplayAuthContext } from 'better-auth/oauth2'
 import { bearer } from 'better-auth/plugins/bearer'
 import { openAPI } from 'better-auth/plugins/open-api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { username } from 'better-auth/plugins/username'
-import { and, defineRelations, DrizzleQueryError, eq, isNull } from 'drizzle-orm'
+import { and, defineRelations, DrizzleQueryError, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import type { PgTable } from 'drizzle-orm/pg-core'
 import { Clock, Context, Effect, Layer, Option } from 'effect'
 
-import { appError, type AppError } from '#shared/errors'
+import { appError, type AppError, CapacityUnavailable } from '#shared/errors'
 import { hasMandatoryEnrollment } from '#shared/two-factor-policy'
 import { UsernameSchema } from '@verluma/contract'
-import { users, accounts, passkeys, twoFactors, verifications } from '@verluma/db/schema'
+import { users, accounts, passkeys, sessions, twoFactors, verifications } from '@verluma/db/schema'
 
 import {
   makeAuthHooks,
@@ -28,13 +29,20 @@ import {
   type AuthRequestState,
   BETTER_AUTH_CLIENT_IP_HEADER,
 } from './auth-hooks.ts'
-import { DbService, mapPgUniqueViolation, pgSqlState, pgUniqueConstraint } from './db.layer.ts'
+import { makeAuthRateLimitStorage } from './auth-rate-limit.ts'
+import {
+  DbService,
+  type DbServiceShape,
+  mapPgUniqueViolation,
+  pgSqlState,
+  pgUniqueConstraint,
+} from './db.layer.ts'
 import { createDbsc, DBSC_REFRESH_PATH, DBSC_REGISTER_PATH } from './dbsc.ts'
 import { isProduction, type AppEnv } from './env.ts'
 import { LogDrainService } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
-import { makeSessionStore, type SessionOverlayEntry, SessionStoreService } from './session-store.ts'
+import { makeSessionStore, SessionStoreService } from './session-store.ts'
 
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
@@ -66,7 +74,29 @@ export interface AuthSessionRecord {
 /** 与 HTTP 框架解耦的原始请求头映射（兼容 Node `IncomingHttpHeaders`） */
 type RawAuthHeaders = Readonly<Record<string, string | readonly string[] | undefined>>
 
+/** 裁剪模块未安装或未启用时，核心不加载其表、协议端点和密钥。 */
+export interface AuthContribution {
+  readonly plugins: readonly BetterAuthPlugin[]
+  readonly schema: Readonly<Record<string, PgTable>>
+  readonly disabledPaths: readonly string[]
+  readonly discoveryPaths: readonly string[]
+  readonly protocolPaths: readonly string[]
+  readonly route: (
+    path: string,
+  ) => 'public' | 'protocol' | 'browser' | 'consent' | 'authorize' | 'blocked' | undefined
+  readonly adapt: (base: DBAdapter, db: Pick<DbServiceShape['adapterDb'], 'update'>) => DBAdapter
+  readonly verifier: (auth: {
+    options: BetterAuthOptions
+    $context: Promise<
+      Pick<Awaited<Auth['$context']>, 'baseURL' | 'getPlugin'> & DpopReplayAuthContext
+    >
+  }) => (token: string) => Promise<unknown>
+}
+
 export interface AuthServiceShape {
+  readonly discoveryPaths?: readonly string[]
+  readonly protocolPaths?: readonly string[]
+  readonly verifyMcpToken?: (token: string) => Promise<unknown>
   /** 直接交由 `/api/auth/*` 作用域透传的 Better Auth Web Fetch Handler */
   readonly handler: (request: Request, context?: Context.Context<never>) => Promise<Response>
   /** 从请求头（Cookie 或 Bearer）解析当前会话 */
@@ -124,7 +154,7 @@ export function stripCookieHeader(headers: Headers): Headers {
  * 严格规范化 Better Auth 会话响应：关键字段（`sessionId`、`userId`、`expiresAt`）任一缺失或非法
  * 一律判定为无效会话返回 `null`，严禁用空字符串占位导致后续按会话踢人或审计记录失真。
  */
-function normalizeSessionResult(raw: unknown) {
+function normalizeSessionResult(raw: unknown, deviceBound: boolean | undefined) {
   if (!raw || typeof raw !== 'object') {
     return null
   }
@@ -132,7 +162,6 @@ function normalizeSessionResult(raw: unknown) {
     readonly session?: {
       readonly id?: unknown
       readonly expiresAt?: unknown
-      readonly deviceBound?: unknown
     }
     readonly user?: { readonly id?: unknown; readonly email?: unknown; readonly name?: unknown }
   }
@@ -158,7 +187,7 @@ function normalizeSessionResult(raw: unknown) {
 
   return {
     sessionId: obj.session.id,
-    deviceBound: obj.session.deviceBound !== false,
+    deviceBound: deviceBound !== false,
     userId: obj.user.id,
     email: obj.user.email ?? null,
     name: obj.user.name,
@@ -166,8 +195,21 @@ function normalizeSessionResult(raw: unknown) {
   }
 }
 
+// 仅供 Better Auth 签发与续期，Passkey 登录会直接把创建结果写入响应。
+const issuedSessionFields = {
+  id: sessions.id,
+  userId: sessions.userId,
+  token: sessions.token,
+  expiresAt: sessions.expiresAt,
+  createdAt: sessions.createdAt,
+  updatedAt: sessions.updatedAt,
+  ipAddress: sessions.ipAddress,
+  userAgent: sessions.userAgent,
+}
+
 const authSchema = {
   user: users,
+  session: sessions,
   account: accounts,
   verification: verifications,
   twoFactor: twoFactors,
@@ -178,22 +220,28 @@ const authSchema = {
  * Better Auth Drizzle 1.0 Relations v2 关系映射：
  * 供 `@better-auth/drizzle-adapter/relations-v2` 与 `advanced.database.joins: true` 复用关联查询。
  */
-const BETTER_AUTH_RELATIONS = defineRelations(authSchema, (r) => ({
-  user: {
-    accounts: r.many.account({ from: r.user.id, to: r.account.userId }),
-    twoFactors: r.many.twoFactor({ from: r.user.id, to: r.twoFactor.userId }),
-    passkeys: r.many.passkey({ from: r.user.id, to: r.passkey.userId }),
-  },
-  account: {
-    user: r.one.user({ from: r.account.userId, to: r.user.id }),
-  },
-  twoFactor: {
-    user: r.one.user({ from: r.twoFactor.userId, to: r.user.id }),
-  },
-  passkey: {
-    user: r.one.user({ from: r.passkey.userId, to: r.user.id }),
-  },
-}))
+function authRelations(schema: typeof authSchema) {
+  return defineRelations(schema, (r) => ({
+    user: {
+      sessions: r.many.session({ from: r.user.id, to: r.session.userId }),
+      accounts: r.many.account({ from: r.user.id, to: r.account.userId }),
+      twoFactors: r.many.twoFactor({ from: r.user.id, to: r.twoFactor.userId }),
+      passkeys: r.many.passkey({ from: r.user.id, to: r.passkey.userId }),
+    },
+    session: {
+      user: r.one.user({ from: r.session.userId, to: r.user.id }),
+    },
+    account: {
+      user: r.one.user({ from: r.account.userId, to: r.user.id }),
+    },
+    twoFactor: {
+      user: r.one.user({ from: r.twoFactor.userId, to: r.user.id }),
+    },
+    passkey: {
+      user: r.one.user({ from: r.passkey.userId, to: r.user.id }),
+    },
+  }))
+}
 
 /**
  * Better Auth 认证底座服务（内置 `scrypt` + `bearer` + PG 18 `generateId: false` + Relations v2 `joins: true`）。
@@ -208,32 +256,30 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
       'NODE_ENV' | 'APP_PUBLIC_URL' | 'ADMIN_ORIGIN' | 'BETTER_AUTH_SECRET' | 'BETTER_AUTH_URL'
     > &
       Partial<Pick<AppEnv, 'AUTH_DBSC_ENABLED' | 'AUTH_2FA_POLICY' | 'AUTH_2FA_ROLES'>>,
+    extension?: AuthContribution,
   ) {
     return Layer.effect(
       AuthService,
       Effect.gen(function* () {
         const dbService = yield* DbService
         const clock = yield* Clock.Clock
-        const db = dbService.createAdapterDb(BETTER_AUTH_RELATIONS)
+        const schema = { ...authSchema, ...extension?.schema }
+        const db = dbService.createAdapterDb(authRelations(schema))
         const maybeSessionStore = yield* Effect.serviceOption(SessionStoreService)
         const maybeRedis = yield* Effect.serviceOption(RedisService)
-        if (Option.isNone(maybeSessionStore) && Option.isNone(maybeRedis) && isProduction(env)) {
+        if (Option.isNone(maybeRedis) && isProduction(env)) {
           return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
-            why: '生产环境启用 Better Auth 必须注入 RedisService 或 SessionStoreService，禁止退化到进程内内存会话存储',
+            why: '生产环境启用 Better Auth 必须提供跨实例共享限流存储',
           })
         }
         const sessionStore = Option.isSome(maybeSessionStore)
           ? maybeSessionStore.value
-          : makeSessionStore(Option.getOrUndefined(maybeRedis), clock)
+          : makeSessionStore(dbService, clock)
         const logDrain = Option.getOrUndefined(yield* Effect.serviceOption(LogDrainService))
-        const hooks = yield* makeAuthHooks(sessionStore, logDrain, env)
+        const hooks = yield* makeAuthHooks(sessionStore, logDrain, env, extension)
         const adminUrl = new URL(env.ADMIN_ORIGIN)
-        const dbsc = createDbsc(
-          dbService,
-          sessionStore,
-          adminUrl.origin,
-          env.BETTER_AUTH_SECRET,
-          () => clock.currentTimeMillisUnsafe(),
+        const dbsc = createDbsc(sessionStore, adminUrl.origin, env.BETTER_AUTH_SECRET, () =>
+          clock.currentTimeMillisUnsafe(),
         )
         const credentialAccount = (userId: string) =>
           and(
@@ -246,16 +292,18 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             code: 'INVALID_USERNAME_OR_PASSWORD',
             message: '账号或密码错误',
           })
-        const adapterConfig = { provider: 'pg', schema: authSchema } as const
+        const adapterConfig = { provider: 'pg', schema } as const
         type AuthDb = typeof db
         async function verifyCredentialAndLockUser(
           tx: AuthDb,
           userId: string,
-          verifyOptions?: { readonly checkPasskey?: boolean },
+          verifyOptions?: { readonly checkPasskey?: boolean; readonly login?: boolean },
         ) {
-          const credential = authRequestContext.getStore()?.credential
+          const state = authRequestContext.getStore()
+          const credential = state?.credential
           const [user] = await tx
             .select({
+              sessionEpoch: users.sessionEpoch,
               twoFactorEnabled: users.twoFactorEnabled,
               mustChangePassword: users.mustChangePassword,
             })
@@ -270,6 +318,36 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               code: 'ACCOUNT_DISABLED',
               message: '账号已被禁用或已删除',
             })
+          }
+          if (verifyOptions?.login) {
+            const version = state?.loginVersion
+            if (!version || version.userId !== userId || version.epoch !== user.sessionEpoch) {
+              throw new APIError('UNAUTHORIZED', { message: '会话状态已变更，请重新登录' })
+            }
+            if (version.passkeyId) {
+              const [key] = await tx
+                .select({ id: passkeys.id })
+                .from(passkeys)
+                .where(and(eq(passkeys.id, version.passkeyId), eq(passkeys.userId, userId)))
+                .for('share')
+              if (!key) {
+                throw new APIError('UNAUTHORIZED', { message: '通行密钥已失效，请重新登录' })
+              }
+            }
+            if (credential?.kind === 'two-factor') {
+              const [factor] = await tx
+                .select({ id: twoFactors.id, secret: twoFactors.secret })
+                .from(twoFactors)
+                .where(and(eq(twoFactors.userId, userId), eq(twoFactors.verified, true)))
+                .for('share')
+              if (
+                !user.twoFactorEnabled ||
+                !factor ||
+                state.twoFactorReadSecrets?.get(factor.id) !== factor.secret
+              ) {
+                throw new APIError('UNAUTHORIZED', { message: '两步验证已失效，请重新登录' })
+              }
+            }
           }
           if (
             (verifyOptions?.checkPasskey || credential?.kind === 'backup-code-rotation') &&
@@ -307,12 +385,39 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           }
         }
         function makeAdapter(options: BetterAuthOptions, connection: AuthDb): DBAdapter {
-          const base = drizzleAdapter(connection, adapterConfig)(options)
+          const adapter = drizzleAdapter(connection, adapterConfig)(options)
+          const base = extension?.adapt(adapter, connection) ?? adapter
           const findOne: typeof base.findOne = async <T>(
             input: Parameters<typeof base.findOne>[0],
           ) => {
             const found = await base.findOne<T>(input)
-            const credential = authRequestContext.getStore()?.credential
+            const state = authRequestContext.getStore()
+            const credential = state?.credential
+            if (
+              state &&
+              input.model === 'session' &&
+              found &&
+              typeof found === 'object' &&
+              'deviceBound' in found
+            ) {
+              if (
+                !('expiresAt' in found) ||
+                !(found.expiresAt instanceof Date) ||
+                found.expiresAt.getTime() <= clock.currentTimeMillisUnsafe()
+              ) {
+                return null
+              }
+              // 复读或续期时设备可能刚完成绑定，禁止复用首次读取时核准的旧权限。
+              if (
+                state.sessionId &&
+                (!('id' in found) ||
+                  found.id !== state.sessionId ||
+                  found.deviceBound !== state.deviceBound)
+              ) {
+                return null
+              }
+              state.deviceBound = found.deviceBound !== false
+            }
             if (
               input.model === 'user' &&
               credential?.kind === 'username' &&
@@ -332,7 +437,6 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               typeof found.id === 'string' &&
               typeof found.secret === 'string'
             ) {
-              const state = authRequestContext.getStore()
               if (state) {
                 state.twoFactorReadSecrets ??= new Map()
                 state.twoFactorReadSecrets.set(found.id, found.secret)
@@ -350,6 +454,47 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           const update: typeof base.update = async <T>(
             input: Parameters<typeof base.update>[0],
           ) => {
+            if (input.model === 'session') {
+              // 仅允许 SDK 按令牌续期。先锁行再取数据库时钟，避免在等待行锁期间过期的会话被续活。
+              const [where] = input.where
+              const { expiresAt, updatedAt } = input.update
+              if (
+                input.where.length !== 1 ||
+                where?.field !== 'token' ||
+                typeof where.value !== 'string' ||
+                !(expiresAt instanceof Date) ||
+                !(updatedAt instanceof Date)
+              ) {
+                return null
+              }
+              const locked = connection.$with('locked_session').as(
+                connection
+                  .select({
+                    id: sessions.id,
+                    expiresAt: sessions.expiresAt,
+                    deviceBound: sessions.deviceBound,
+                  })
+                  .from(sessions)
+                  .where(eq(sessions.token, where.value))
+                  .for('update'),
+              )
+              const active = connection
+                .select({ id: locked.id })
+                .from(locked)
+                .where(
+                  and(
+                    gt(locked.expiresAt, sql`clock_timestamp()`),
+                    eq(locked.deviceBound, authRequestContext.getStore()?.deviceBound === true),
+                  ),
+                )
+              const [updated] = await connection
+                .with(locked)
+                .update(sessions)
+                .set({ expiresAt, updatedAt })
+                .where(inArray(sessions.id, active))
+                .returning(issuedSessionFields)
+              return (updated ?? null) as T | null
+            }
             if (input.model === 'twoFactor') {
               const idClause = input.where.find(
                 (clause) => clause.field === 'id' && typeof clause.value === 'string',
@@ -364,10 +509,10 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 if (!userId || !twoFactorId || backupCodes === undefined) {
                   throw new APIError('CONFLICT', { message: '恢复码凭据已变更，请重试' })
                 }
-                await requireLiveSession(userId)
                 return db.transaction(async (tx) => {
                   // 锁内复核账号和密码版本，条件写入防止并发生成或核销覆盖较新的恢复码。
                   await verifyCredentialAndLockUser(tx, userId)
+                  await lockLiveSession(tx, userId)
                   const updated = await drizzleAdapter(
                     tx,
                     adapterConfig,
@@ -450,22 +595,36 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 typeof input.data.identifier === 'string' &&
                 input.data.identifier.startsWith('2fa-') &&
                 input.data.value === credential.userId
-              if (input.model !== 'passkey' && !loginChallenge) {
+              if (input.model !== 'passkey' && input.model !== 'session' && !loginChallenge) {
                 return base.create<T, R>(input)
               }
               const userId = loginChallenge ? input.data.value : input.data.userId
               if (typeof userId !== 'string') {
                 throw new APIError('UNAUTHORIZED')
               }
-              // Passkey 创建前的活跃会话复核放在 PG 事务与行锁之外，避免持锁期间执行 Redis IO
-              if (input.model === 'passkey') {
-                await requireLiveSession(userId)
-              }
               const persist = async (tx: AuthDb) => {
-                await verifyCredentialAndLockUser(tx, userId, {
-                  checkPasskey: input.model === 'passkey',
-                })
-                return drizzleAdapter(tx, adapterConfig)(options).create<T, R>(input)
+                const state = authRequestContext.getStore()
+                if (input.model === 'session' && state?.enrollment) {
+                  if (state.sessionUserId !== userId || tx === db) {
+                    throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
+                  }
+                } else {
+                  await verifyCredentialAndLockUser(tx, userId, {
+                    checkPasskey: input.model === 'passkey',
+                    login: input.model === 'session' || loginChallenge,
+                  })
+                }
+                if (input.model === 'passkey') {
+                  await lockLiveSession(tx, userId)
+                }
+                return drizzleAdapter(
+                  tx,
+                  adapterConfig,
+                )(options).create<T, R>(
+                  input.model === 'session'
+                    ? { ...input, select: Object.keys(issuedSessionFields) }
+                    : input,
+                )
               }
               return connection === db ? db.transaction(persist) : persist(connection)
             },
@@ -474,44 +633,67 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         const database: ReturnType<typeof drizzleAdapter> = (options) => {
           // 内部适配器在启动时捕获此引用；端点中的所有 SDK 数据操作都要使用同一事务连接。
           return new Proxy(makeAdapter(options, db), {
-            get: (target, field) =>
-              Reflect.get(authRequestContext.getStore()?.enrollment?.adapter ?? target, field),
+            get(target, field) {
+              const active = authRequestContext.getStore()?.enrollment?.adapter ?? target
+              const method = Reflect.get(active, field)
+              if (typeof method !== 'function') {
+                return method
+              }
+              return (...args: unknown[]) => {
+                const result = Reflect.apply(method, active, args)
+                if (!(result instanceof Promise)) {
+                  return result
+                }
+                // SDK 会打印未处理的异常。Drizzle 原始查询和绑定值可能包含会话令牌。
+                return result.catch((error: unknown) => {
+                  if (error instanceof DrizzleQueryError) {
+                    throw new Error(
+                      `认证数据库操作失败（SQLSTATE=${pgSqlState(error) ?? 'unknown'}）`,
+                    )
+                  }
+                  throw error
+                })
+              }
+            },
           })
         }
-        async function requireLiveSession(userId: string) {
-          const store = authRequestContext.getStore()
-          const sessionId = store?.sessionId
-          const live =
-            store && sessionId
-              ? await Effect.runPromiseWith(Context.add(store.context, Clock.Clock, clock))(
-                  sessionStore.hasActiveSession(sessionId, userId),
-                )
-              : false
-          if (!live) {
+        async function lockLiveSession(tx: AuthDb, userId: string) {
+          const state = authRequestContext.getStore()
+          const [live] =
+            state?.sessionId && state.sessionUserId === userId
+              ? await tx
+                  .select({ expiresAt: sessions.expiresAt })
+                  .from(sessions)
+                  .where(
+                    and(
+                      eq(sessions.id, state.sessionId),
+                      eq(sessions.userId, userId),
+                      eq(sessions.deviceBound, state.deviceBound === true),
+                    ),
+                  )
+                  .for('update')
+              : []
+          if (!live || live.expiresAt.getTime() <= clock.currentTimeMillisUnsafe()) {
             throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
           }
         }
 
         const secondFactor = twoFactor({ issuer: 'Verluma' })
-        const verifyTotp = secondFactor.endpoints.verifyTOTP
-        // 登录挑战由 SDK 独立核销。只有已登录的确认操作需要把凭据更新和会话轮换一起提交。
-        const verifyEnrollment = async (...args: Parameters<typeof verifyTotp>) => {
+        const { verifyTOTP, disableTwoFactor, enableTwoFactor } = secondFactor.endpoints
+        // 登录挑战由 SDK 独立核销。已登录的启用、确认与关闭在同一连接锁定原会话并更新凭据。
+        async function withEnrollment<A>(
+          ctx: NonNullable<Parameters<typeof verifyTOTP>[0]>['context'],
+          run: () => Promise<A>,
+        ) {
           const state = authRequestContext.getStore()
           const userId = state?.sessionUserId
           if (!state || !userId) {
-            return verifyTotp(...args)
+            return run()
           }
-          const ctx = args[0]?.context
           if (!ctx) {
             throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
           }
-          // 在加锁前记录代次，提交后刷盘时再核对，避免事务期间的吊销被轮换覆盖。
-          const sessionCreateEpoch = await Effect.runPromiseWith(state.context)(
-            sessionStore.getUserEpoch(userId),
-          )
-          await requireLiveSession(userId)
           const pending: (() => Promise<void>)[] = []
-          const sessionOverlay = new Map<string, SessionOverlayEntry>()
           const result = await db
             .transaction(async (tx) => {
               const [allowed] = await tx
@@ -529,16 +711,12 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               if (!allowed) {
                 throw new APIError('FORBIDDEN', { message: '当前账号不能管理两步验证' })
               }
+              await lockLiveSession(tx, userId)
               const enrollment = {
                 adapter: makeAdapter(ctx.options, tx),
                 afterCommit: pending,
-                sessionOverlay,
-                assertSessionCreatable: (targetUserId: string) =>
-                  verifyCredentialAndLockUser(tx, targetUserId),
               }
-              return authRequestContext.run({ ...state, enrollment, sessionCreateEpoch }, () =>
-                verifyTotp(...args),
-              )
+              return authRequestContext.run({ ...state, enrollment }, run)
             })
             .catch((error: unknown) => {
               // SDK 可能已在待返回的错误上附加轮换 Cookie，回滚后必须丢弃。
@@ -548,21 +726,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               }
               throw error
             })
-          try {
-            await sessionStore.flushOverlay(sessionOverlay)
-          } catch (error) {
-            // 即使 Redis 刷盘失败也要执行权限缓存失效并丢弃轮换 Cookie，防止残留旧 twoFactorEnabled 状态
-            await Promise.allSettled(pending.map((action) => action()))
-            ctx.setNewSession(null)
-            if (isAPIError(error)) {
-              throw error
-            }
-            throw new APIError('INTERNAL_SERVER_ERROR', {
-              message: '会话轮换写入失败，请重新登录',
-            })
-          }
           await Promise.all(pending.map((action) => action()))
           return result
+        }
+        const rest = bearer()
+        if (extension) {
+          // 协议凭证不能由 bearer() 转成管理台会话 Cookie。
+          for (const hook of rest.hooks.before) {
+            const matches = hook.matcher.bind(hook)
+            hook.matcher = (ctx) => !extension.route(ctx.path ?? '') && matches(ctx)
+          }
         }
         const auth = betterAuth({
           appName: 'Verluma',
@@ -571,26 +744,41 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           secret: env.BETTER_AUTH_SECRET,
           trustedOrigins: [env.ADMIN_ORIGIN, env.APP_PUBLIC_URL],
           // 关闭未认证用户名探测与绕过 mustChangePassword/审计的 Better Auth 内置变更端点；
-          // 登录、登出、会话与两步验证端点保持原样（改密/重置统一走受审计的业务切片）
+          // 改密、重置与在线设备列表统一走受审计的业务切片。
           disabledPaths: [
+            ...(extension?.disabledPaths ?? []),
             '/sign-in/email',
             '/change-email',
             '/send-verification-email',
             '/verify-email',
             '/is-username-available',
             '/update-user',
+            // 在线设备列表由业务接口投影，禁止 SDK 列出令牌或直接编辑会话。
+            '/list-sessions',
+            '/update-session',
             '/change-password',
             '/request-password-reset',
             '/reset-password',
           ],
           database,
-          secondaryStorage: sessionStore.secondaryStorage,
+          rateLimit: {
+            enabled: isProduction(env),
+            ...(Option.isSome(maybeRedis) && {
+              customStorage: makeAuthRateLimitStorage(maybeRedis.value),
+            }),
+          },
           session: {
-            storeSessionInDatabase: false,
+            cookieCache: { enabled: false },
             expiresIn: SESSION_LIFETIME_SECONDS,
             updateAge: SESSION_UPDATE_AGE_SECONDS,
             additionalFields: {
-              deviceBound: { type: 'boolean', required: false, defaultValue: false, input: false },
+              deviceBound: {
+                type: 'boolean',
+                required: false,
+                defaultValue: false,
+                input: false,
+                returned: false,
+              },
             },
           },
           verification: {
@@ -601,8 +789,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             useSecureCookies:
               isProduction(env) || new URL(env.BETTER_AUTH_URL).protocol === 'https:',
             database: {
-              // 会话存于 Redis（生成 UUID）；业务/认证 PG 表仍交由 PostgreSQL 18 DEFAULT uuidv7() 生成主键
-              generateId: ({ model }) => (model === 'session' ? randomUUID() : false),
+              generateId: false,
               joins: true,
             },
           },
@@ -624,92 +811,12 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             // 后台默认关闭公开自注册，账号由管理员在后台创建；C 端体系后续独立接入
             disableSignUp: true,
           },
-          databaseHooks: {
-            ...hooks.databaseHooks,
-            session: {
-              create: {
-                before: async (session) => {
-                  const state = authRequestContext.getStore()
-                  if (!state) {
-                    throw new APIError('INTERNAL_SERVER_ERROR', { message: '缺少认证上下文' })
-                  }
-                  if (state.enrollment) {
-                    if (
-                      !state.sessionId ||
-                      state.sessionUserId !== session.userId ||
-                      state.sessionCreateEpoch === undefined ||
-                      !state.enrollment.assertSessionCreatable
-                    ) {
-                      throw new APIError('UNAUTHORIZED', { message: '会话已失效，请重新登录' })
-                    }
-                    await state.enrollment.assertSessionCreatable(session.userId)
-                  } else {
-                    const runCtx = Context.add(state.context, Clock.Clock, clock)
-                    state.sessionCreateEpoch = await Effect.runPromiseWith(runCtx)(
-                      sessionStore.getUserEpoch(session.userId),
-                    )
-                    await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
-                  }
-                  sessionStore.markSessionCreation(state, session, state.sessionCreateEpoch)
-                },
-                after: async (session) => {
-                  const state = authRequestContext.getStore()
-                  if (state?.enrollment) {
-                    return
-                  }
-                  const runCtx = Context.add(state?.context ?? Context.empty(), Clock.Clock, clock)
-                  const rollbackSession = () =>
-                    Effect.runPromiseWith(runCtx)(
-                      Effect.uninterruptible(
-                        sessionStore
-                          .revokeSessionById(session.id, session.userId)
-                          // 忽略原因：撤销补偿失败不改变本次认证拒绝结果。
-                          .pipe(Effect.ignore),
-                      ),
-                    )
-                  // 写入 Redis 后复核单调会话代次与 PG 凭据/状态，关闭并发改密/重置/全踢时的旧会话存活窗口
-                  try {
-                    const epochAfter = await Effect.runPromiseWith(runCtx)(
-                      sessionStore.getUserEpoch(session.userId),
-                    )
-                    if (
-                      state?.sessionCreateEpoch !== undefined &&
-                      epochAfter !== state.sessionCreateEpoch
-                    ) {
-                      throw new APIError('UNAUTHORIZED', {
-                        message: '会话状态已变更，请重新登录',
-                      })
-                    }
-                    await db.transaction((tx) => verifyCredentialAndLockUser(tx, session.userId))
-                  } catch (error) {
-                    await rollbackSession()
-                    throw error
-                  }
-                },
-              },
-            },
-            verification: {
-              delete: {
-                before: async (verification) => {
-                  const state = authRequestContext.getStore()
-                  if (!state || state.twoFactorIdentifier !== verification.identifier) {
-                    return
-                  }
-                  // 上游分开核销挑战和签发会话。核销前记录密码版本，签发时在锁内复核。
-                  const [account] = await db
-                    .select({ password: accounts.password })
-                    .from(accounts)
-                    .where(credentialAccount(verification.value))
-                  state.credential = { kind: 'two-factor', hash: account?.password ?? undefined }
-                },
-              },
-            },
-          },
+          databaseHooks: hooks.databaseHooks,
           hooks: { before: hooks.before },
           // 认证凭证插件：`bearer()` 支持 REST Bearer、`username()` 支持用户名登录、
           // `twoFactor()` 启用 TOTP 两步验证；OpenAPI 插件仅非生产环境挂载，供 Scalar `/doc` 聚合 schema。
           plugins: [
-            bearer(),
+            rest,
             username({
               maxUsernameLength: 32,
               usernameValidator: (value) => UsernameSchema.safeParse(value).success,
@@ -720,10 +827,21 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               ...secondFactor,
               endpoints: {
                 ...secondFactor.endpoints,
-                verifyTOTP: Object.assign(verifyEnrollment, {
-                  path: verifyTotp.path,
-                  options: verifyTotp.options,
-                }),
+                enableTwoFactor: Object.assign(
+                  (...args: Parameters<typeof enableTwoFactor>) =>
+                    withEnrollment(args[0]?.context, () => enableTwoFactor(...args)),
+                  { path: enableTwoFactor.path, options: enableTwoFactor.options },
+                ),
+                verifyTOTP: Object.assign(
+                  (...args: Parameters<typeof verifyTOTP>) =>
+                    withEnrollment(args[0]?.context, () => verifyTOTP(...args)),
+                  { path: verifyTOTP.path, options: verifyTOTP.options },
+                ),
+                disableTwoFactor: Object.assign(
+                  (...args: Parameters<typeof disableTwoFactor>) =>
+                    withEnrollment(args[0]?.context, () => disableTwoFactor(...args)),
+                  { path: disableTwoFactor.path, options: disableTwoFactor.options },
+                ),
               },
             },
             passkey({
@@ -732,6 +850,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               origin: adminUrl.origin,
               authenticatorSelection: { userVerification: 'required' },
             }),
+            hooks.revocationPlugin,
             hooks.auditPlugin,
             ...(env.AUTH_DBSC_ENABLED === true
               ? [
@@ -765,34 +884,57 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                   } satisfies BetterAuthPlugin,
                 ]
               : []),
+            ...(extension?.plugins ?? []),
             ...(isProduction(env) ? [] : [openAPI({ disableDefaultReference: true })]),
           ],
         })
 
+        type ApprovedSession = Pick<
+          NonNullable<ReturnType<typeof normalizeSessionResult>>,
+          'sessionId' | 'deviceBound'
+        >
         const readSession = async (
           headers: Headers,
-          disableRefresh: boolean,
+          approved?: ApprovedSession,
           onCookies?: (cookies: string[]) => void,
         ) => {
-          const result = await auth.api.getSession({
-            headers,
-            query: { disableRefresh },
-            returnHeaders: true,
-          })
+          // 绑定标记仅在本次 SDK 读取时由适配器传回。对外 session 响应不包含任何设备内部字段。
+          const state: AuthRequestState = {
+            context: Context.empty(),
+            sessionId: approved?.sessionId,
+            deviceBound: approved?.deviceBound,
+          }
+          const result = await authRequestContext
+            .run(state, () =>
+              auth.api.getSession({
+                headers,
+                query: { disableRefresh: !approved },
+                returnHeaders: true,
+              }),
+            )
+            .catch((error: unknown) => {
+              if (isAPIError(error) && error.statusCode === 401) {
+                return null
+              }
+              throw error
+            })
+          if (!result) {
+            return null
+          }
           const cookies = result.headers.getSetCookie()
           if (cookies.length > 0 && !headers.has('authorization')) {
             onCookies?.(cookies)
           }
-          return normalizeSessionResult(result.response)
+          return normalizeSessionResult(result.response, state.deviceBound)
         }
 
         const loadSession = (
           headers: Headers,
-          disableRefresh: boolean,
+          approved?: ApprovedSession,
           onCookies?: (cookies: string[]) => void,
         ) =>
           Effect.tryPromise({
-            try: () => readSession(headers, disableRefresh, onCookies),
+            try: () => readSession(headers, approved, onCookies),
             catch: (cause) =>
               appError('INTERNAL_SERVER_ERROR', undefined, {
                 cause,
@@ -804,7 +946,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           headers: Headers,
           onCookies?: (cookies: string[]) => void,
         ) {
-          const session = yield* loadSession(headers, true)
+          const session = yield* loadSession(headers)
           if (!session) {
             return null
           }
@@ -817,13 +959,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           const current =
             (onCookies || headers.has('authorization')) &&
             session.expiresAt.epochMilliseconds - refreshAfter <= clock.currentTimeMillisUnsafe()
-              ? yield* loadSession(headers, false, onCookies)
+              ? yield* loadSession(headers, session, onCookies)
               : session
           if (!current || current.sessionId !== session.sessionId) {
             return null
           }
           return {
-            ...current,
+            sessionId: current.sessionId,
+            userId: current.userId,
+            name: current.name,
+            email: current.email,
             expiresAt: current.expiresAt.toString(),
             ...(access.grantExpiresAt !== undefined && {
               deviceGrantExpiresAt: access.grantExpiresAt,
@@ -835,6 +980,20 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           const { headers } = request
           const run = Effect.runPromiseWith(state.context)
           const path = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase()
+          const mode = extension?.route(path.replace(/^\/api\/auth\//, '/'))
+          if (mode === 'blocked') {
+            return new Response(null, { status: 404 })
+          }
+          if (mode === 'public' || mode === 'protocol') {
+            const protocolHeaders = stripCookieHeader(headers)
+            if (mode === 'public') {
+              protocolHeaders.delete('authorization')
+            }
+            return auth.handler(new Request(request, { headers: protocolHeaders }))
+          }
+          if (mode && headers.has('authorization')) {
+            return new Response(null, { status: 401 })
+          }
           if (path === DBSC_REFRESH_PATH && request.method === 'POST') {
             return run(dbsc.refresh(headers), { signal: request.signal })
           }
@@ -842,7 +1001,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             if (!env.AUTH_DBSC_ENABLED || headers.has('authorization')) {
               return new Response(null, { status: 403 })
             }
-            const session = await readSession(headers, true)
+            const session = await readSession(headers)
             return session
               ? run(dbsc.register(session.sessionId, headers), { signal: request.signal })
               : new Response(null, { status: 401 })
@@ -851,7 +1010,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             !INDEPENDENT_AUTH_PATHS.has(path) &&
             (headers.has('cookie') || headers.has('authorization'))
           ) {
-            const session = await readSession(headers, true)
+            const session = await readSession(headers)
             if (
               session &&
               !dbsc.authorize(session.sessionId, session.deviceBound, headers).allowed
@@ -861,6 +1020,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 { status: 401, headers: { 'cache-control': 'no-store' } },
               )
             }
+            state.deviceBound = session?.deviceBound
             state.sessionId = session?.sessionId
             state.sessionUserId = session?.userId
           }
@@ -876,9 +1036,24 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         }
 
         return AuthService.of({
+          ...(extension && {
+            discoveryPaths: extension.discoveryPaths,
+            protocolPaths: extension.protocolPaths,
+            verifyMcpToken: extension.verifier(auth),
+          }),
           handler: (request, context = Context.empty()) => {
             const state: AuthRequestState = { context }
-            return authRequestContext.run(state, () => handleAuth(request, state))
+            return authRequestContext
+              .run(state, () => handleAuth(request, state))
+              .catch((error: unknown) => {
+                if (error instanceof CapacityUnavailable) {
+                  return Response.json(
+                    { code: 'SERVICE_UNAVAILABLE', message: '认证服务暂时不可用，请稍后重试' },
+                    { status: 503, headers: { 'cache-control': 'no-store' } },
+                  )
+                }
+                throw error
+              })
           },
           getSession: resolveSession,
           getSessionBearerOnly: (headers) => resolveSession(stripCookieHeader(headers)),

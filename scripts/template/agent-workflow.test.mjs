@@ -667,7 +667,20 @@ it('裁剪技能、指引和包依赖时保留开发工具和非 catalog 配置'
   expect(JSON.parse(await project('apps/admin/package.json')).dependencies).not.toHaveProperty(
     '@xyflow/react',
   )
+  const api = JSON.parse(await project('apps/api/package.json')).dependencies
+  expect(api).not.toHaveProperty('@better-auth/mcp')
+  expect(api).not.toHaveProperty('@better-auth/oauth-provider')
+  expect(JSON.parse(await project('apps/admin/package.json')).dependencies).not.toHaveProperty(
+    '@better-auth/oauth-provider',
+  )
+  expect(await project('apps/admin/messages/zh-CN.json')).not.toContain('oauth_title')
   const workspace = await readFile(join(root, 'pnpm-workspace.yaml'))
+  expect(projectTemplateFile('pnpm-workspace.yaml', workspace, selected).toString()).not.toMatch(
+    /@better-auth\/(?:mcp|oauth-provider)/,
+  )
+  expect(
+    projectTemplateFile('pnpm-workspace.yaml', workspace, new Set(['external'])).toString(),
+  ).toContain('@better-auth/mcp')
   expect(projectTemplateFile('pnpm-workspace.yaml', workspace, selected).toString()).not.toContain(
     '@vercel/oidc@',
   )

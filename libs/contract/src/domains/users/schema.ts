@@ -63,6 +63,9 @@ export const UserIdInputSchema = z.object({
   id: UuidSchema.meta({ description: '用户 ID' }),
 })
 
+export const MAX_ROLES_PER_USER = 100
+const userRoleIds = z.array(UuidSchema).max(MAX_ROLES_PER_USER)
+
 export const CreateUserInputSchema = z.object({
   name: userFields.name,
   email: userFields.email.optional(),
@@ -71,11 +74,7 @@ export const CreateUserInputSchema = z.object({
   mustChangePassword: z.boolean().default(true).meta({ description: '首次登录是否强制修改密码' }),
   departmentId: nullableField(userFields.departmentId).optional(),
   status: userFields.status.default('active'),
-  roleIds: z
-    .array(UuidSchema)
-    .max(100)
-    .default([])
-    .meta({ description: '初始分配的角色 ID 列表（最多 100 个）' }),
+  roleIds: userRoleIds.default([]).meta({ description: '初始分配的角色 ID 列表（最多 100 个）' }),
 })
 export type CreateUserInput = z.infer<typeof CreateUserInputSchema>
 
@@ -100,13 +99,20 @@ export const UpdateUserInputSchema = z
   })
 export type UpdateUserInput = z.infer<typeof UpdateUserInputSchema>
 
-export const AssignUserRolesInputSchema = z.object({
-  id: UuidSchema.meta({ description: '用户 ID' }),
-  roleIds: z
-    .array(UuidSchema)
-    .max(100)
-    .meta({ description: '目标角色 ID 列表（全量覆盖，最多 100 个）' }),
-})
+export const AssignUserRolesInputSchema = z
+  .object({
+    id: UuidSchema.meta({ description: '用户 ID' }),
+    addRoleIds: userRoleIds.meta({ description: '新增角色 ID 列表' }),
+    removeRoleIds: userRoleIds.meta({ description: '移除角色 ID 列表' }),
+  })
+  .refine(
+    ({ addRoleIds, removeRoleIds }) => addRoleIds.length + removeRoleIds.length > 0,
+    '请至少变更一个角色',
+  )
+  .refine(
+    ({ addRoleIds, removeRoleIds }) => !addRoleIds.some((id) => removeRoleIds.includes(id)),
+    '同一角色不能同时新增和移除',
+  )
 export type AssignUserRolesInput = z.infer<typeof AssignUserRolesInputSchema>
 
 export const ResetUserPasswordInputSchema = z.object({

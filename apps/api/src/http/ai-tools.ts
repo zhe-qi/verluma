@@ -189,7 +189,7 @@ export function describeAiTools(
             name: 'proposeChange',
             riskTier: 'client' as const,
             description:
-              '仅用户明确要求变更时单独提出一项操作，等待管理台决定。item 为已有类型下新增普通字典项，export 为按明确状态及关键词（无则空串）导出字典 CSV，disable 仅接受用户明确提供的完整账号 ID 列表，禁止从样本推断全选。不可声称已执行。',
+              '仅用户明确要求变更时单独提出一项操作，等待管理台决定。notice 仅按已核实的公告 ID 修改现有草稿的标题或正文，不能发布或修改受众。item 为已有类型下新增普通字典项，export 为按明确状态及关键词（无则空串）导出字典 CSV，disable 仅接受用户明确提供的完整账号 ID 列表，禁止从样本推断全选。不可声称已执行。',
             schema: z.toJSONSchema(z.strictObject({ change: z.union(changes) }), { io: 'input' }),
           },
         ]

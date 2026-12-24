@@ -89,7 +89,7 @@ export const listResources = Effect.fn('resources.list')(function* (input: ListR
     ...registry.resourceDownloaders.keys(),
   ])
   return buildOffsetPage({
-    items: rows.map(toResource),
+    items: rows.map((row) => ({ ...toResource(row), managedByModule: row.purpose !== 'general' })),
     total,
     page: input.page,
     pageSize: input.pageSize,

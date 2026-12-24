@@ -20,6 +20,7 @@ import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedApprovalFlowRouteImport } from './routes/_authenticated/approval-flow'
 import { Route as AuthenticatedApprovalsRouteImport } from './routes/_authenticated/approvals'
 import { Route as AuthenticatedExampleRouteImport } from './routes/_authenticated/example'
+import { Route as authOauthConsentRouteImport } from './routes/(auth)/oauth/consent'
 import { Route as AuthenticatedApprovalFlowExampleRouteImport } from './routes/_authenticated/approval-flow_.example'
 import { Route as AuthenticatedAuditAiRouteImport } from './routes/_authenticated/audit/ai'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
@@ -90,6 +91,11 @@ const AuthenticatedExampleRoute = AuthenticatedExampleRouteImport.update({
   id: '/example',
   path: '/example',
   getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const authOauthConsentRoute = authOauthConsentRouteImport.update({
+  id: '/(auth)/oauth/consent',
+  path: '/oauth/consent',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedApprovalFlowExampleRoute =
   AuthenticatedApprovalFlowExampleRouteImport.update({
@@ -192,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/approvals': typeof AuthenticatedApprovalsRoute
   '/example': typeof AuthenticatedExampleRoute
+  '/oauth/consent': typeof authOauthConsentRoute
   '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
@@ -219,6 +226,7 @@ export interface FileRoutesByTo {
   '/approvals': typeof AuthenticatedApprovalsRoute
   '/example': typeof AuthenticatedExampleRoute
   '/': typeof AuthenticatedIndexRoute
+  '/oauth/consent': typeof authOauthConsentRoute
   '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
@@ -248,6 +256,7 @@ export interface FileRoutesById {
   '/_authenticated/approvals': typeof AuthenticatedApprovalsRoute
   '/_authenticated/example': typeof AuthenticatedExampleRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/(auth)/oauth/consent': typeof authOauthConsentRoute
   '/_authenticated/approval-flow_/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/_authenticated/audit/ai': typeof AuthenticatedAuditAiRoute
   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
@@ -277,6 +286,7 @@ export interface FileRouteTypes {
     | '/approval-flow'
     | '/approvals'
     | '/example'
+    | '/oauth/consent'
     | '/approval-flow/example'
     | '/audit/ai'
     | '/system/audit-logs'
@@ -304,6 +314,7 @@ export interface FileRouteTypes {
     | '/approvals'
     | '/example'
     | '/'
+    | '/oauth/consent'
     | '/approval-flow/example'
     | '/audit/ai'
     | '/system/audit-logs'
@@ -332,6 +343,7 @@ export interface FileRouteTypes {
     | '/_authenticated/approvals'
     | '/_authenticated/example'
     | '/_authenticated/'
+    | '/(auth)/oauth/consent'
     | '/_authenticated/approval-flow_/example'
     | '/_authenticated/audit/ai'
     | '/_authenticated/system/audit-logs'
@@ -357,6 +369,7 @@ export interface RootRouteChildren {
   errors404Route: typeof errors404Route
   errors500Route: typeof errors500Route
   errors503Route: typeof errors503Route
+  authOauthConsentRoute: typeof authOauthConsentRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -437,6 +450,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/example'
       preLoaderRoute: typeof AuthenticatedExampleRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/(auth)/oauth/consent': {
+      id: '/(auth)/oauth/consent'
+      path: '/oauth/consent'
+      fullPath: '/oauth/consent'
+      preLoaderRoute: typeof authOauthConsentRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/approval-flow_/example': {
       id: '/_authenticated/approval-flow_/example'
@@ -601,6 +621,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors404Route: errors404Route,
   errors500Route: errors500Route,
   errors503Route: errors503Route,
+  authOauthConsentRoute: authOauthConsentRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

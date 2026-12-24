@@ -54,6 +54,7 @@ services:
     command: ['node', 'apps/api/dist/migrate.js']
     environment:
       DATABASE_MIGRATE_URL: postgres://verluma_owner:${OWNER_DB_PASSWORD:?}@postgres:5432/verluma
+      DATABASE_APP_ROLE: verluma_app
 
   bootstrap:
     image: ${API_IMAGE:?}

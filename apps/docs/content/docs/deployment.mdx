@@ -33,7 +33,9 @@ icon: Ship
 
 ### PostgreSQL 共享状态与切换
 
-每个进程为状态短事务另设最多四条连接，订阅广播的 API 还使用一条独立监听连接。请直连 PostgreSQL 18 或使用会话池。监控连接数、WAL、死元组和锁等待。状态表每十秒分批清理，过期项即使尚未删除也不参与读取。运维页仅展示可重建缓存和过期统计。
+登录会话始终保存在业务主库的 `session` 表，使用业务连接池。首次从旧版切换时停止旧实例，执行迁移，使旧会话、设备绑定和未完成的验证失效，要求所有用户重新登录。回退时隔离旧状态，防止已撤销的会话重新生效。
+
+选择 PostgreSQL 共享状态时，每个进程为状态短事务另设最多四条连接，订阅广播的 API 还使用一条独立监听连接。请直连 PostgreSQL 18 或使用会话池。监控连接数、WAL、死元组和锁等待。状态表每十秒分批清理，过期项即使尚未删除也不参与读取。运维页仅展示可重建缓存和过期统计。
 
 默认升级继续用原后端。状态服务故障时不自动切换。新装优先，存量切换或回滚须在维护窗口停掉全部角色，保留旧环境只读，核对登录锁定、限流、权限版本、AI 用量及未结算预留。不能准确迁移的计数须等整个有效窗口结束。新环境使用空的状态命名空间，撤销旧会话、设备和待验证凭证，确认重新登录、撤权及配额后再放流。禁止通过改一个进程的环境变量做在线切换。
 
@@ -55,6 +57,7 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 | `BETTER_AUTH_SECRET`                            | 独立生成至少 32 个字符的随机密钥。生产环境拒绝 `dev-only-` 前缀                    |
 | `BETTER_AUTH_URL`                               | Better Auth 服务地址。启用 DBSC 时须与 `ADMIN_ORIGIN` 同源且 HTTPS          |
 | `DATABASE_MIGRATE_URL`                          | 表 Owner 账号，**仅注入迁移任务**                                           |
+| `DATABASE_APP_ROLE`                             | 仅迁移任务使用。填写应用角色名以自动授予迁移记录只读权限，由 DBA 授权时可省略 |
 | `DATABASE_URL`                                  | 受限账号（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL），供 API 与 Worker          |
 | `STATE_PROVIDER` / `REDIS_URL` | 默认 `redis`，必须填写地址。显式选 `postgres` 时复用 `DATABASE_URL`，不连接 Redis |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
@@ -71,12 +74,25 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 ### 按模块配置
 
 - **内置助手**。安装 `ai` 后，API 和 Worker 均须提供可用的[模型配置](/docs/ai-assistant#配置模型)。生产环境逐项拒绝 `stub`，只改默认模型不能排除清单内的模拟模型。无需助手时，生成项目时可排除 `ai`。
-- **外部助手**。安装 `external` 后默认关闭。启用时设 `EXTERNAL_ENABLED=true`、`EXTERNAL_ISSUER`（以 `/realms/<realm>` 结尾）、`EXTERNAL_HOST_CLIENT`、`EXTERNAL_RESOURCE_CLIENT` 和至少 24 位的 `EXTERNAL_RESOURCE_SECRET`。生产的签发者、API 和管理台地址均需 HTTPS。
+- **外部助手**。安装 `external` 后默认关闭。启用步骤见下方。生产的 `APP_PUBLIC_URL` 与 `BETTER_AUTH_URL` 须同源，管理台和 API 均使用 HTTPS。
 - **受控操作**。`AGENT_WRITES=enabled` 切换可用提案类型。管理台的 `VITE_AGENT_WRITES=true` 只控制入口是否常驻，需在前端构建时注入。现有管理台 Dockerfile 只声明了 `VITE_API_BASE_URL` 构建参数。
 - **审批**需要真实 Worker 等待审批人投票，再按结果执行业务操作。首次部署或从旧示例开关升级后，在「审批管理 → 流程定义」核对每种业务的启用状态。发布草稿后还要点「启用流程」。
 - **Webhook**。没有业务处理器时留空 `WEBHOOK_HMAC_SECRET`。启用前按[接入指南](/docs/webhooks)完成 API 和 Worker 装配，并将 `/webhooks/*` 转发到 API。
 
-外部助手的宿主与资源客户端必须不同。宿主需启用标准流程并要求用户同意，关闭服务账号和直接授权。资源客户端用于检查令牌及查询委托状态，需能读取宿主、用户、会话和同意记录。令牌受众要包含 API 的完整 `/api/admin/mcp` 地址，用户主体须对应本地账号 ID。网关同时转发 `/.well-known/oauth-protected-resource/api/admin/mcp`。提供 A2A 字典导出时，还需转发 `/.well-known/agent-card.json`。
+#### 预登记外部助手
+
+1. 完成数据库迁移，保留当前的认证密钥。把客户端的实际回调地址、允许的最大范围和展示名放入 `EXTERNAL_CLIENTS`。每个客户端单独登记。只接受已登记的 HTTPS 地址或数值回环地址，后者允许更换端口，路径和查询仍须一致。
+2. 在独立运维进程中注入和 API 一致的应用配置、下方两个变量及指向目标库的应用账号地址 `EXTERNAL_REGISTER_DATABASE_URL`。从构建后的镜像运行 `node apps/api/dist/external-register.js`，源码环境可用 `node apps/api/src/infra/external-register-cli.ts`。命令不会读取本地环境文件。
+3. 核对登记数量后，让 API 使用同一份配置并重启。转发 `/.well-known/oauth-protected-resource/api/admin/mcp`、`/.well-known/oauth-authorization-server/api/auth`、`/.well-known/oauth-protected-resource` 和 `/api/*` 到 API，管理台为 `/oauth/consent` 和 `/sign-in` 保留原查询字符串。提供 A2A 字典导出时还需转发 `/.well-known/agent-card.json`。
+
+```bash
+EXTERNAL_ENABLED=true
+EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris":["http://127.0.0.1:41827/callback"],"scopes":["notice:read"]}]'
+```
+
+示例只开放按 ID 核对公告。公告列表、编辑链接、修改提案分别额外申请 `notice:list`、`notice:draft`、`notice:propose`。修改提案还需 `AGENT_WRITES=enabled`。角色成员查询同时要求 `role:read` 与 `user:read`。按需登记并让员工核对同意页，详见[工具范围](/docs/ai-assistant#外部助手与管理端-mcp)。
+
+登记按同一签发方和资源的**完整清单**同步。移除客户端会删除其授权，缩小范围、更换回调或重建已移除的资源关联也会要求重新同意。全部撤销需在运维进程中显式使用 `EXTERNAL_CLIENTS='[]'` 并追加 `--clear`。仅关闭 `EXTERNAL_ENABLED` 会停止入口，保留登记和授权。不要把数据库地址、浏览器 Cookie 或内部密钥交给外部客户端。
 
 ### 登录与操作复验
 
@@ -106,10 +122,12 @@ docker build -t verluma-api .
 node apps/api/dist/migrate.js
 ```
 
-把这条命令设为一次性任务的启动命令，使用上一步的 `verluma-api` 镜像，单独注入 `DATABASE_MIGRATE_URL`。不要把迁移命令写进 API 的启动脚本。
+使用待发布的 API 镜像运行一次性迁移任务，只向它注入 `DATABASE_MIGRATE_URL`。流水线必须等任务成功退出，再发布 API、Worker 和管理台。不要把迁移命令写进 API 的启动脚本。
+
+自带 Compose 已向迁移任务传入 `DATABASE_APP_ROLE=verluma_app`。自行部署时填入实际应用角色名，或由 DBA 在迁移完成后授予该角色 `drizzle` 模式的 `USAGE` 和 `drizzle.__drizzle_migrations` 表 `name`、`hash` 两列的 `SELECT`。已有环境首次启用检查时也要核对授权。
 
 - **新项目接空库**。使用生成项目时按所选模块创建的初始迁移。模板仓的 `init` 和 `custom` 是模板当前的空库基线。
-- **已有业务库升级**。先在上一版库的隔离副本里对照迁移记录与目标表结构，补上缺失的增量迁移。迁移器会跳过已经登记的同名迁移。把新工程的初始迁移复制过来，可能仍然缺列或缺索引。
+- **已有业务库升级**。先在上一版库的隔离副本验证增量迁移。已登记的同名迁移如果校验和改变，任务会在执行新 SQL 前中止。请恢复原文件并补充增量迁移，不要改账本或用空库基线覆盖旧文件。
 
 生产执行前先确认快照和时间点恢复（PITR）可用。快照失败就停止发布。大表变更按[数据库迁移指南](/docs/database#从个人试验到发布迁移)分阶段安排，先扩展再收缩（Expand → Contract），让新旧版本在切换期间都能读写。
 
@@ -124,7 +142,7 @@ node apps/api/dist/migrate.js
 APP_ROLE=api node apps/api/dist/server.js
 ```
 
-默认镜像已运行 `server.js`。分开部署时只需覆盖 `APP_ROLE=api`，无需额外启动第二个进程。应用层无状态，会话和任务状态由 PostgreSQL、Redis 等服务保存。
+默认镜像已运行 `server.js`。分开部署时只需覆盖 `APP_ROLE=api`，无需额外启动第二个进程。应用层无状态，登录会话由 PostgreSQL 主库保存。
 
 </Step>
 
@@ -142,6 +160,16 @@ Worker 镜像默认 `APP_ROLE=worker` 并直接运行 `node apps/api/dist/worker
 </Step>
 
 </Steps>
+
+### 启动检查与滚动发布
+
+生产 API 和 Worker 在监听或订阅任务前，分别用应用账号读取一次迁移记录。缺少本版迁移、校验和不一致、读不到记录或迁移目录为空时，进程退出。先查看启动日志，核对两种账号的目标库和镜像版本。数据库中额外的后续迁移不会单独导致失败，但历史校验无法发现手工改表，也无法判定旧代码还能否读写。
+
+自带 `upgrade` 会停机冷备，普通 [Compose 原地更新](https://docs.docker.com/reference/cli/docker/compose/up/)也可能先停旧容器。需要滚动发布时，按以下顺序操作。
+
+1. 在旧版库副本验证新旧读写、在途任务和回退路径。保留旧实例，完成备份后先执行兼容旧版的迁移。失败时中止发布，核实数据库状态。
+2. 独立部署 Worker，确认它能处理队列中的任务后再允许新版 API 投递。等待新 API 的 `/readyz` 成功，验证业务请求，再切流并排空旧实例。使用 [Kamal Proxy](https://github.com/basecamp/kamal-proxy) 时把检查路径设为 `/readyz`。使用 Kubernetes 时先等待迁移 [Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) 成功，再更新 [Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)，为新实例预留资源。
+3. 旧实例退出、旧任务完成且不再需要回退后，后续版本才能删除旧列。涉及会话失效、切换共享状态等无法共存的变更，按维护窗口执行。
 
 ### 健康探针与优雅停机
 

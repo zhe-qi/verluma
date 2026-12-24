@@ -12,6 +12,7 @@ import type { AppError } from '#shared/errors'
 export function authLayerStub(config?: {
   readonly sessionsByCookie?: Readonly<Record<string, AuthSessionRecord>>
   readonly sessionsByBearer?: Readonly<Record<string, AuthSessionRecord>>
+  readonly verifyMcpToken?: (token: string) => Promise<unknown>
   readonly handler?: (request: Request) => Promise<Response>
 }) {
   const cookieSessions = config?.sessionsByCookie ?? {}
@@ -81,6 +82,7 @@ export function authLayerStub(config?: {
   return Layer.succeed(
     AuthService,
     AuthService.of({
+      ...(config?.verifyMcpToken && { verifyMcpToken: config.verifyMcpToken }),
       handler: config?.handler ?? defaultHandler,
       getSession: resolveSession,
       getSessionBearerOnly: (headers) => resolveSession(stripCookieHeader(headers)),

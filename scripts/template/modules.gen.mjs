@@ -37,7 +37,7 @@ export const moduleDeliverables = {
       'apps/admin/src/components/base-node.tsx',
       'apps/admin/src/components/base-handle.tsx',
       'apps/admin/src/features/_approval-flow/**',
-      'apps/admin/src/features/{approvals/**,system/exports/approval-picker.tsx}',
+      'apps/admin/src/features/approvals/**',
       'apps/admin/src/routes/_authenticated/approval-flow.tsx',
       'apps/admin/src/routes/_authenticated/approval-flow_.*.tsx',
       'apps/admin/src/routes/_authenticated/approvals.tsx',
@@ -79,12 +79,24 @@ export const moduleDeliverables = {
   external: {
     files: [
       'apps/api/src/features/external/**',
+      'apps/api/src/features/external-dicts/**',
+      'apps/api/src/features/external-notices/**',
       'apps/api/src/features/**/external.ts',
       'apps/api/src/http/plugins/external.plugin*.ts',
+      'apps/api/src/http/plugins/external-auth*.ts',
       'apps/api/src/infra/external*.ts',
-      'libs/contract/src/domains/external/**',
+      'libs/db/src/schema/external*.ts',
+      'libs/db/src/external.test.ts',
+      'libs/contract/src/domains/external-dicts/**',
+      'libs/contract/src/domains/external-notices/**',
       'libs/contract/src/extensions/external-audit.installed.ts',
       'apps/admin/src/config/external.installed.ts',
+      'apps/admin/src/config/external-notices.installed.ts',
+      'apps/admin/src/features/system/dicts/external-handoff.ts',
+      'apps/admin/src/features/system/notices/external-handoff.ts',
+      'apps/admin/src/config/oauth.installed.ts',
+      'apps/admin/src/features/auth/oauth/**',
+      'apps/admin/src/routes/(auth)/oauth/**',
       'apps/admin/e2e/external-*.spec.ts',
     ],
     guardExempt: [],
@@ -134,7 +146,9 @@ export const moduleDependencies = {
   departments: [],
   dicts: [],
   exports: ['resources'],
-  external: ['dicts'],
+  external: [],
+  'external-dicts': ['external', 'dicts'],
+  'external-notices': ['external', 'notices'],
   imports: ['resources'],
   mcp: [],
   notices: [],
@@ -142,4 +156,9 @@ export const moduleDependencies = {
   printing: [],
 }
 
-export const externalQueryFiles = ['apps/api/src/features/dict-health/agent.ts']
+export const externalQueryFiles = [
+  'apps/api/src/features/dict-health/agent.ts',
+  'apps/api/src/features/notices/agent.ts',
+  'apps/api/src/features/roles/agent.ts',
+]
+export const sharedSkillFiles = ['apps/api/src/features/notices/skills/notice-status/SKILL.md']

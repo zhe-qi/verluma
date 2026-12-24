@@ -30,7 +30,9 @@ export const registrySourcePaths = {
 const externalOutput = 'apps/api/src/composition/external.gen.ts'
 const moduleBindings = [
   { module: 'proposals', path: 'apps/admin/src/config/proposals' },
-  { module: 'external', path: 'apps/admin/src/config/external' },
+  { module: 'external-dicts', path: 'apps/admin/src/config/external' },
+  { module: 'external-notices', path: 'apps/admin/src/config/external-notices' },
+  { module: 'external', path: 'apps/admin/src/config/oauth' },
   { module: 'external', path: 'libs/contract/src/extensions/external-audit' },
   { module: 'ai', path: 'apps/admin/src/config/ai' },
   { module: 'approvals', path: 'apps/admin/src/config/approvals' },
@@ -104,7 +106,9 @@ const featureFiles = [
   'router.ts',
   'tasks.ts',
   'external.ts',
+  'proposal.ts',
   'agent.ts',
+  'agent.ts.example',
   'ai.ts',
   'ai.ts.example',
   'ai.repo.ts',
@@ -130,6 +134,7 @@ interface Slice {
 }
 
 interface BusinessSkill {
+  readonly external: boolean
   readonly name: string
   readonly description: string
   readonly requiredTools: readonly string[]
@@ -304,7 +309,12 @@ async function readBusinessSkills(rootDir: string, path: string, violations: str
       }
       const file = `${folder}/SKILL.md`
       const source = normalizeEol(await readFile(join(rootDir, file), 'utf8'))
-      const [start, name, summary, metadata, state, tools, end, ...lines] = source.split('\n')
+      const [start, name, summary, metadata, state, tools, ...lines] = source.split('\n')
+      const external = lines[0] === '  verluma-external: true'
+      if (external) {
+        lines.shift()
+      }
+      const end = lines.shift()
       const description = summary?.match(/^description: (.+)$/)?.[1]?.trim()
       const status = state?.match(/^  verluma-status: (enabled|disabled)$/)?.[1]
       const requiredTools = tools
@@ -324,7 +334,7 @@ async function readBusinessSkills(rootDir: string, path: string, violations: str
         body.length > 4096
       ) {
         violations.push(
-          `${file}：依次声明与目录同名的 name、单行 description 和 metadata 下的 verluma-status、verluma-requires，正文限 1 至 4096 字符。`,
+          `${file}：依次声明与目录同名的 name、单行 description 和 metadata 下的 verluma-status、verluma-requires，可选 verluma-external: true，正文限 1 至 4096 字符。`,
         )
         return
       }
@@ -332,7 +342,7 @@ async function readBusinessSkills(rootDir: string, path: string, violations: str
         return
       }
       const version = createHash('sha256').update(source).digest('hex')
-      return { name: dir.name, description, requiredTools, body, version }
+      return { name: dir.name, description, requiredTools, body, version, external }
     }),
   )
   return skills.filter((skill) => skill !== undefined).sort((a, b) => compareAscii(a.name, b.name))
@@ -381,7 +391,8 @@ async function scanSlices(
     const files = entries.filter((entry) => !entry.isDirectory())
     const hasSkills =
       !isDomain &&
-      (relPath === 'external' || files.some((entry) => entry.name === 'ai.ts' && entry.isFile())) &&
+      (relPath === 'external' ||
+        files.some((entry) => ['ai.ts', 'agent.ts'].includes(entry.name) && entry.isFile())) &&
       entries.some((entry) => entry.name === 'skills' && entry.isDirectory())
     const dirs = entries.filter(
       (entry) =>
@@ -689,13 +700,14 @@ function importsValue(file: ts.SourceFile, source: string, name: string) {
   })
 }
 
-function parseAgentQuery(file: ts.SourceFile, permissions: PermissionKinds) {
+function parseAgentQuery(
+  file: ts.SourceFile,
+  declaration: ts.VariableDeclaration,
+  permissions: PermissionKinds,
+  names: Set<string>,
+) {
   const path = file.fileName
-  const sharedConstructor = importsValue(file, '#shared/agent-query', 'defineAgentQuery')
-  const declarations = exportedConstants(file).filter(
-    (d) => ts.isIdentifier(d.name) && d.name.text === 'agentQuery',
-  )
-  const value = declarations[0]?.initializer
+  const value = declaration.initializer
   const call = value && unwrapExpression(value)
   const arg =
     call &&
@@ -703,27 +715,48 @@ function parseAgentQuery(file: ts.SourceFile, permissions: PermissionKinds) {
     call.arguments.length === 1 &&
     unwrapExpression(call.arguments[0]!)
   if (
-    !sharedConstructor ||
-    declarations.length !== 1 ||
+    !ts.isIdentifier(declaration.name) ||
     !call ||
     !ts.isCallExpression(call) ||
     !ts.isIdentifier(call.expression) ||
-    call.expression.text !== 'defineAgentQuery' ||
+    !['defineAgentQuery', 'defineAgentList'].includes(call.expression.text) ||
+    !importsValue(file, '#shared/agent-query', call.expression.text) ||
     !arg ||
     !ts.isObjectLiteralExpression(arg)
   ) {
-    throw new RegistryValidationError([`${path}：须导出 agentQuery = defineAgentQuery({ ... })。`])
+    throw new RegistryValidationError([
+      `${path}：须直接导出 defineAgentQuery 或 defineAgentList 声明。`,
+    ])
   }
+  const paged = call.expression.text === 'defineAgentList'
   const props = literalProperties(file, arg, ['execute'])
   checkFields(
     path,
     props,
     ['name', 'description', 'shape', 'output', 'required', 'execute'],
-    ['external', 'nullable'],
+    [
+      'external',
+      'resource',
+      'externalAdapter',
+      'externalScope',
+      'currentTurnOnly',
+      paged ? 'embeddedOnly' : 'nullable',
+    ],
   )
-  const required = unwrapExpression(props.get('required')!)
-  if (!ts.isStringLiteral(required) || permissions.get(required.text) !== false) {
-    throw new RegistryValidationError([`${path}：required 须为已安装模块的固定读权限。`])
+  const action = unwrapExpression(props.get('required')!)
+  const required = ts.isStringLiteral(action)
+    ? [action.text]
+    : ts.isArrayLiteralExpression(action) && action.elements.length === 2
+      ? action.elements.map((item) => (ts.isStringLiteral(item) ? item.text : ''))
+      : []
+  if (
+    !required.length ||
+    new Set(required).size !== required.length ||
+    required.some((id) => permissions.get(id) !== false)
+  ) {
+    throw new RegistryValidationError([
+      `${path}：required 须为已安装模块的固定读权限，关联查询须声明两端不同的读权限。`,
+    ])
   }
   const output = unwrapExpression(props.get('output')!)
   if (!ts.isObjectLiteralExpression(output) || output.properties.length === 0) {
@@ -736,19 +769,112 @@ function parseAgentQuery(file: ts.SourceFile, permissions: PermissionKinds) {
     throw new RegistryValidationError([`${path}：output 包含无效字段名。`])
   }
   if (fields.has('items')) {
-    throw new RegistryValidationError([`${path}：分页 items 需要显式行投影，请在 ai.ts 单独适配。`])
+    throw new RegistryValidationError([
+      `${path}：分页 items 需要在 defineAgentList 中逐项声明行投影。`,
+    ])
   }
-  if (props.has('nullable') && literalBoolean(props.get('nullable')) !== true) {
-    throw new RegistryValidationError([`${path}：nullable 只允许显式声明为 true。`])
+  const local = props.get('embeddedOnly')
+  const embeddedOnly = local && unwrapExpression(local)
+  let localFields: string[] = []
+  if (embeddedOnly) {
+    if (ts.isObjectLiteralExpression(embeddedOnly)) {
+      localFields = [...literalProperties(file, embeddedOnly).keys()]
+    }
+    if (
+      !localFields.length ||
+      localFields.some((key) => !key || key === '__proto__' || key === 'items' || fields.has(key))
+    ) {
+      throw new RegistryValidationError([
+        `${path}：embeddedOnly 须为非空且不与 output 重复的行字段白名单。`,
+      ])
+    }
+  }
+  for (const key of ['nullable', 'currentTurnOnly']) {
+    if (props.has(key) && literalBoolean(props.get(key)) !== true) {
+      throw new RegistryValidationError([`${path}：${key} 只允许显式声明为 true。`])
+    }
   }
   const external = literalBoolean(props.get('external'))
   if (props.has('external') && external === undefined) {
     throw new RegistryValidationError([`${path}：external 须为布尔字面量。`])
   }
-  if (external && required.text !== 'dict:read') {
-    throw new RegistryValidationError([`${path}：外部查询仅开放 dict:read。`])
+  const tool = unwrapExpression(props.get('name')!)
+  const name = ts.isStringLiteral(tool) ? tool.text : undefined
+  if (name !== undefined) {
+    if (names.has(name)) {
+      throw new RegistryValidationError([`${path}：内置或外部工具重名：${name}。`])
+    }
+    names.add(name)
   }
-  return external === true
+  let externalAdapter: string | undefined
+  let externalScope: string | undefined
+  let auditResource: string | undefined
+  if (external) {
+    const value = props.get('resource')
+    const resource = value && unwrapExpression(value)
+    if (!resource || !ts.isStringLiteral(resource) || !/^[a-z][a-z0-9_]*$/.test(resource.text)) {
+      throw new RegistryValidationError([`${path}：外部查询须显式声明审计资源 resource。`])
+    }
+    auditResource = resource.text
+    if (!name || !/^[a-zA-Z0-9_.-]{1,128}$/.test(name)) {
+      throw new RegistryValidationError([`${path}：外部查询 name 须为固定的工具名。`])
+    }
+    const adapter = props.get('externalAdapter')
+    if (adapter) {
+      const id = unwrapExpression(adapter)
+      if (!ts.isStringLiteral(id) || !segmentPattern.test(id.text)) {
+        throw new RegistryValidationError([`${path}：externalAdapter 须为固定模块名。`])
+      }
+      externalAdapter = id.text
+    }
+    const scope = props.get('externalScope')
+    if (scope) {
+      const id = unwrapExpression(scope)
+      if (!paged || !ts.isStringLiteral(id) || id.text !== required[0]!.split(':')[0] + ':list') {
+        throw new RegistryValidationError([
+          `${path}：externalScope 仅支持首个读权限对应领域的 :list 追加范围。`,
+        ])
+      }
+      externalScope = id.text
+    }
+  } else if (props.has('resource') || props.has('externalAdapter') || props.has('externalScope')) {
+    throw new RegistryValidationError([
+      `${path}：只有外部查询可声明 resource、externalAdapter 或 externalScope。`,
+    ])
+  }
+  return {
+    binding: declaration.name.text,
+    name,
+    paged,
+    required,
+    fields: [...fields.keys()],
+    embeddedOnly: localFields,
+    currentTurnOnly: props.has('currentTurnOnly'),
+    external: external === true,
+    resource: auditResource,
+    externalAdapter,
+    externalScope,
+  }
+}
+
+function featureQueries(
+  feature: Slice,
+  declarations: ReadonlyMap<string, ts.SourceFile>,
+  permissions: PermissionKinds,
+  names: Set<string>,
+) {
+  if (!feature.files.has('agent.ts')) {
+    return []
+  }
+  const file = `${registrySourcePaths.features}/${feature.relPath}/agent.ts`
+  const source = declarations.get(file)!
+  const queries = exportedConstants(source)
+  if (!queries.length) {
+    throw new RegistryValidationError([
+      `${file}：请至少导出一项 defineAgentQuery 或 defineAgentList 声明。`,
+    ])
+  }
+  return queries.map((query) => parseAgentQuery(source, query, permissions, names))
 }
 
 function agentQueries(
@@ -756,17 +882,36 @@ function agentQueries(
   declarations: ReadonlyMap<string, ts.SourceFile>,
   permissions: PermissionKinds,
 ) {
+  const names = new Set(['readBusinessSkill'])
   return features
-    .filter((f) => f.files.has('agent.ts'))
-    .map(({ relPath }, i) => ({
-      file: `${registrySourcePaths.features}/${relPath}/agent.ts`,
-      path: `#features/${relPath}/agent`,
-      alias: `agentQuery${i}`,
-      external: parseAgentQuery(
-        declarations.get(`${registrySourcePaths.features}/${relPath}/agent.ts`)!,
-        permissions,
-      ),
-    }))
+    .flatMap((feature) =>
+      featureQueries(feature, declarations, permissions, names).map((query) => ({
+        file: `${registrySourcePaths.features}/${feature.relPath}/agent.ts`,
+        path: `#features/${feature.relPath}/agent`,
+        ...query,
+      })),
+    )
+    .map((query, i) => ({ ...query, alias: `agentQuery${i}` }))
+}
+
+function queryImports(queries: ReturnType<typeof agentQueries>) {
+  return [...Map.groupBy(queries, (q) => q.path)].map(([path, declarations]) =>
+    renderImport(
+      path,
+      declarations.map(({ binding, alias }) => ({ name: binding, as: alias })),
+    ),
+  )
+}
+
+function skillDefinitions(skills: readonly BusinessSkill[]) {
+  const names = new Set<string>()
+  return skills.map(({ name, description, requiredTools, body, version }) => {
+    if (names.has(name)) {
+      throw new RegistryValidationError([`业务技能重复注册：${name}`])
+    }
+    names.add(name)
+    return { name, description, requiredTools, body, version }
+  })
 }
 
 function generateAiCapabilities(
@@ -782,19 +927,19 @@ function generateAiCapabilities(
   }))
   const crud = entries.filter(({ relPath }) => crudPaths.has(relPath)).map(({ alias }) => alias)
   const calls = entries.map(({ alias }) => `${alias}()`)
+  const relation = ({ paged, required }: (typeof queries)[number]) => paged && required.length === 2
   if (queries.length) {
-    calls.push(
-      `{ skills: [], readTools: [${queries.map(({ alias }) => `defineReadTool(${alias})`).join(', ')}] }`,
-    )
+    const tools = queries.map((query) => {
+      const { alias } = query
+      return relation(query)
+        ? `...defineAiRelation({ from: ${alias}.required[0], to: ${alias}.required[1], forward: ${alias} })`
+        : `defineReadTool(${alias})`
+    })
+    calls.push(`{ skills: [], readTools: [${tools.join(', ')}] }`)
   }
-  const skills = capabilities.flatMap((feature) => feature.skills ?? [])
-  const names = new Set<string>()
-  for (const skill of skills) {
-    if (names.has(skill.name)) {
-      throw new RegistryValidationError([`业务技能重复注册：${skill.name}`])
-    }
-    names.add(skill.name)
-  }
+  const skills = skillDefinitions(
+    features.flatMap((f) => (f.relPath === 'external' ? [] : (f.skills ?? []))),
+  )
   if (skills.length) {
     calls.push(`{ skills: ${JSON.stringify(skills)} }`)
   }
@@ -805,10 +950,13 @@ function generateAiCapabilities(
       : `  return ${genArrayFromRaw(calls, '  ').replace(/(\n *\])$/, ',$1')} as const`
   return renderFile(
     [
-      ...(queries.length
+      ...(queries.some((query) => !relation(query))
         ? [renderImport('#shared/ai-capability-types', [{ name: 'defineReadTool' }])]
         : []),
-      ...queries.map(({ path, alias }) => renderImport(path, [{ name: 'agentQuery', as: alias }])),
+      ...(queries.some(relation)
+        ? [renderImport('#shared/ai-relation', [{ name: 'defineAiRelation' }])]
+        : []),
+      ...queryImports(queries),
       ...entries.map(({ alias, relPath }) =>
         renderImport(`#features/${relPath}/ai`, [{ name: 'createAiCapabilities', as: alias }]),
       ),
@@ -1396,6 +1544,7 @@ function validateModuleDeliverables(
 function renderModuleDeliverables(
   manifests: readonly ReturnType<typeof parseManifest>[],
   externalQueries: ReturnType<typeof agentQueries>,
+  sharedSkillFiles: readonly string[],
 ) {
   const entries = manifests
     .filter((manifest) => manifest.files !== undefined)
@@ -1423,7 +1572,8 @@ function renderModuleDeliverables(
       .map(({ id, deps }) => `  '${id}': ${stringArray(deps.map((dep) => `'${dep}'`))},`),
     '}',
     '',
-    `export const externalQueryFiles = ${JSON.stringify(externalQueries.map(({ file }) => file))}`,
+    `export const externalQueryFiles = ${JSON.stringify([...new Set(externalQueries.map(({ file }) => file))])}`,
+    `export const sharedSkillFiles = ${JSON.stringify(sharedSkillFiles)}`,
   ])
 }
 
@@ -1691,6 +1841,8 @@ export async function readDomainIndex(rootDir: string) {
   ])
   const active = resolveActiveModules(manifests, installed)
   const files = await listDeliveryFiles(rootDir)
+  const actions = generatePermissions(domains, declarations).names
+  const toolNames = new Set(['readBusinessSkill'])
   return installedFeatures.flatMap((feature) => {
     const { relPath, key } = feature
     const id = relPath.split('/').at(-1)!
@@ -1749,6 +1901,12 @@ export async function readDomainIndex(rootDir: string) {
         frontend,
         permissions,
         dependencies: manifest?.deps ?? [],
+        agentQueries: featureQueries(feature, declarations, actions, toolNames),
+        businessSkills: (feature.skills ?? []).map(({ name, requiredTools, external }) => ({
+          name,
+          requiredTools,
+          external: feature.relPath === 'external' || external,
+        })),
         optional: !!manifest?.files,
         routes: adminFiles.filter((path) => path.includes('/routes/')),
         tests,
@@ -1815,11 +1973,31 @@ async function runSyncRegistries(options: {
   const queries = agentQueries(activeFeatures, declarations, permissions.names)
   const navigation =
     aiEnabled && generateAiNavigation(activeFeatures, declarations, permissions.names)
-  const externalQueries = queries.filter((query) => query.external)
+  const externalQueries = queries.filter(
+    ({ external, externalAdapter }) =>
+      external && (!externalAdapter || modules.ids.has(externalAdapter)),
+  )
+  const published = new Set(externalQueries.map(({ name }) => name))
+  const sharedSkills = activeFeatures.flatMap(({ relPath, skills }) =>
+    relPath === 'external'
+      ? []
+      : (skills ?? [])
+          .filter(
+            (skill) => skill.external && skill.requiredTools.every((name) => published.has(name)),
+          )
+          .map((skill) => ({
+            file: `${registrySourcePaths.features}/${relPath}/skills/${skill.name}/SKILL.md`,
+            skill,
+          })),
+  )
   if (templateOutputs.length) {
     templateOutputs.unshift({
       path: templateOutputPaths.modules,
-      content: renderModuleDeliverables(manifests, externalQueries),
+      content: renderModuleDeliverables(
+        manifests,
+        externalQueries,
+        sharedSkills.map(({ file }) => file),
+      ),
     })
   }
   const contributions = activeFeatures.filter((f) => f.files.has('external.ts'))
@@ -1833,9 +2011,7 @@ async function runSyncRegistries(options: {
             path: externalOutput,
             content: renderFile(
               [
-                ...externalQueries.map(({ path, alias }) =>
-                  renderImport(path, [{ name: 'agentQuery', as: alias }]),
-                ),
+                ...queryImports(externalQueries),
                 ...contributions.map(({ relPath }, i) =>
                   renderImport(`#features/${relPath}/external`, [
                     { name: 'registerExternal', as: `register${i}` },
@@ -1845,7 +2021,7 @@ async function runSyncRegistries(options: {
               [
                 `export const externalQueries = [${externalQueries.map(({ alias }) => alias).join(', ')}] as const`,
                 `export const externalRegistrars = [${contributions.map((_, i) => `register${i}`).join(', ')}] as const`,
-                `export const externalSkills = ${JSON.stringify(external.skills ?? [])} as const`,
+                `export const externalSkills = ${JSON.stringify(skillDefinitions([...(external.skills ?? []), ...sharedSkills.map(({ skill }) => skill)]))} as const`,
               ],
             ),
           },

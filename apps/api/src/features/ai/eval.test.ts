@@ -436,7 +436,7 @@ async function build(
     Layer.mergeAll(
       dbLayer,
       redis,
-      SessionStoreService.layer.pipe(Layer.provide(redis)),
+      SessionStoreService.layer.pipe(Layer.provide(dbLayer)),
       auth,
       AuthzService.layer.pipe(Layer.provide(redis)),
       AuditService.layerLive.pipe(Layer.provide(dbLayer)),
@@ -1863,9 +1863,12 @@ describe('Proposal 写审批与 TOCTOU', () => {
 
     await commit(api, user)
     expect(await db.select().from(users).where(eq(users.id, target.id))).toMatchObject([
-      { status: 'disabled' },
+      { status: 'disabled', sessionEpoch: target.sessionEpoch + 1 },
     ])
-    expect(countSql(userWriteSql)).toBe(1)
+    // 停用账号与递增会话代次各写一次用户行，分别检查以免漏掉重复执行。
+    expect(countSql(userWriteSql)).toBe(2)
+    expect(countSql(/\bupdate "user"\s+set "status"\s*=/i)).toBe(1)
+    expect(countSql(/\bupdate "user"\s+set "session_epoch"\s*=/i)).toBe(1)
   })
 
   it('新增审计和更新无关用户不影响审批，历史回放和追问不重跑用户分页', async () => {

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, getColumns, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getColumns, inArray, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 import type { z } from 'zod'
@@ -138,32 +138,6 @@ export const listDefinitions = Effect.fn('approvals.listDefinitions')(function* 
     () => db.use((d) => d.$count(approvalDefinitions, where)),
   )
   return buildOffsetPage({ ...input, items: rows.map(mapDefinitionSummary), total })
-})
-
-export const listPublished = Effect.fn('approvals.listPublished')(function* (input: PageInput) {
-  const db = yield* DbService
-  const adapters = yield* ApprovalBusinessAdapters
-  const cursor = yield* parseApprovalCursor(input.cursor)
-  const rows = yield* db.use((d) =>
-    d
-      .select({ definition: definitionSummary, isActive: isActiveDefinition })
-      .from(approvalDefinitions)
-      .where(
-        and(
-          definitionKeyword(input.keyword),
-          approvalCursorFilter(approvalDefinitions.createdAt, approvalDefinitions.id, cursor),
-          isNotNull(approvalDefinitions.publishedVersion),
-          isActiveDefinition,
-          inArray(approvalDefinitions.businessType, Object.keys(adapters)),
-        ),
-      )
-      .orderBy(desc(approvalDefinitions.createdAt), desc(approvalDefinitions.id))
-      .limit(input.limit + 1),
-  )
-  return buildApprovalPage(
-    rows.map(({ definition, isActive }) => mapDefinitionSummary({ ...definition, isActive })),
-    input.limit,
-  )
 })
 
 export const getDefinition = Effect.fn('approvals.getDefinition')(function* ({
@@ -494,8 +468,7 @@ export const detail = Effect.fn('approvals.detail')(
       events: events.map(mapEvent),
       canVote: record.canVote,
       canWithdraw: applicantCanAct,
-      resubmitDefinitionId:
-        isApplicant && row.status === 'withdrawn' ? record.activeDefinitionId : null,
+      canResubmit: isApplicant && row.status === 'withdrawn' && Boolean(record.activeDefinitionId),
       canRemind:
         applicantCanAct &&
         (!currentNode.lastRemindedAt ||

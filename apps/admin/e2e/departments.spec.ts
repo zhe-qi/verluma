@@ -167,7 +167,9 @@ test('方向键导航部门树，快捷指令使用当前行作为父部门或�
   await page.route('**/api/rpc/admin/departments/listLevel', async (route) => {
     const { json } = route.request().postDataJSON() as { json: { parentId?: string } }
     parents.push(json.parentId)
-    await route.fulfill({ json: { json: { items: json.parentId === root.id ? [child] : [root] } } })
+    await route.fulfill({
+      json: { json: { items: json.parentId === root.id ? [child] : [root] } },
+    })
   })
 
   await page.goto('/system/departments')
@@ -234,4 +236,43 @@ test('部门只读用户能选择行，快捷搜索隐藏部门写操作', async
   const palette = page.getByRole('dialog', { name: '快捷搜索' })
   await expect(palette).toBeVisible()
   await expect(palette.getByRole('option', { name: /新建.*部门|编辑.*总公司/ })).toHaveCount(0)
+})
+
+test('仅调整部门排序时不回写旧负责人和其他字段', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟接口核对部门更新字段')
+  await installMockApi(page)
+  const root = {
+    ...departmentItem('RD', '研发部', '0195b4e2-0000-7000-8000-000000003011', null, false),
+    leaderUserId: '0195b4e2-0000-7000-8000-000000003012',
+    leaderUserName: '原负责人',
+  }
+  await page.route('**/api/rpc/admin/departments/listLevel', (route) =>
+    route.fulfill({ json: { json: { items: [root] } } }),
+  )
+  const changes: unknown[] = []
+  await page.route('**/api/rpc/admin/departments/update', (route) => {
+    changes.push(route.request().postDataJSON().json)
+    return route.fulfill({ json: { json: { ...root, sortOrder: 20 } } })
+  })
+  await page.goto('/system/departments')
+  const edit = page.getByRole('row', { name: /研发部/ }).getByRole('button', { name: '编辑' })
+  const dialog = page.getByRole('dialog', { name: '编辑组织部门' })
+  const save = dialog.getByRole('button', { name: '保存', exact: true })
+  await edit.click()
+  await dialog.getByLabel('排序').fill('20')
+  await dialog.getByLabel('排序').fill('0')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(changes).toEqual([])
+  await edit.click()
+  await dialog.getByLabel('排序').fill('20')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(changes).toEqual([{ id: root.id, sortOrder: 20 }])
+  await edit.click()
+  await dialog.getByLabel('部门负责人').click()
+  await page.getByRole('option', { name: '无负责人' }).click()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(changes[1]).toEqual({ id: root.id, leaderUserId: null })
 })

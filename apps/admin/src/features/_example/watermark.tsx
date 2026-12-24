@@ -66,7 +66,7 @@ function ExampleWatermarkLayer({
         document.body,
       )}
       {status === 'ready' && children}
-      {status === 'loading' && <RouteFallback routeId="/_authenticated/example" href="/example" />}
+      {status === 'loading' && <RouteFallback routeId="/_authenticated/example" />}
       {status === 'error' && <p role="alert">{m.list_error_message()}</p>}
     </>
   )

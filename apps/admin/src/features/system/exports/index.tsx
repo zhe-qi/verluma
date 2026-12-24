@@ -4,9 +4,16 @@ import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { getRouteApi } from '@tanstack/react-router'
+import type { ReactNode } from 'react'
 
 import { ExportsTab } from './exports-tab'
 import { ImportsTab } from './imports-tab'
+
+export interface TaskTabProps {
+  tabBar: ReactNode
+  detailId: string | null
+  setDetailId: (id: string | null) => void
+}
 
 const route = getRouteApi('/_authenticated/system/exports')
 
@@ -61,7 +68,7 @@ export function ExportsPage() {
   const user = useAuthStore((state) => state.auth.user)
   const canReadImports = evaluateUserPermission(user, 'import:read')
   const canReadExports = evaluateUserPermission(user, 'export:read')
-  const { tab } = route.useSearch()
+  const { tab, id } = route.useSearch()
   const navigate = route.useNavigate()
   if (!canReadImports && !canReadExports) {
     return null
@@ -83,5 +90,18 @@ export function ExportsPage() {
       onChange={(tab) => void navigate({ search: { tab }, replace: true })}
     />
   )
-  return activeTab === 'imports' ? <ImportsTab tabBar={tabBar} /> : <ExportsTab tabBar={tabBar} />
+  const Tab = activeTab === 'imports' ? ImportsTab : ExportsTab
+  return (
+    <Tab
+      tabBar={tabBar}
+      detailId={tab === activeTab ? (id ?? null) : null}
+      setDetailId={(id) =>
+        void navigate({
+          search: { tab: activeTab, id: id ?? undefined },
+          replace: true,
+          resetScroll: false,
+        })
+      }
+    />
+  )
 }

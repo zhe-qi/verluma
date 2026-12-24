@@ -372,6 +372,9 @@ function UsersList({ userId }: { readonly userId: string }) {
     },
   })
 
+  const originalRoleIds = assigningUser?.roleIds ?? EMPTY_ARRAY
+  const addRoleIds = selectedRoleIds.filter((id) => !originalRoleIds.includes(id))
+  const removeRoleIds = originalRoleIds.filter((id) => !selectedRoleIds.includes(id))
   const assignRolesMutation = useMutation({
     mutationFn: () => {
       if (!assigningUser) {
@@ -379,12 +382,14 @@ function UsersList({ userId }: { readonly userId: string }) {
       }
       return orpcClient.users.assignRoles({
         id: assigningUser.id,
-        roleIds: selectedRoleIds,
+        addRoleIds,
+        removeRoleIds,
       })
     },
     onSuccess: () => {
       toast.success(m.users_roles_updated())
       setAssigningUser(null)
+      void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
     },
     onError: (err) => applyServerError(err),
@@ -1386,7 +1391,9 @@ function UsersList({ userId }: { readonly userId: string }) {
               {m.users_cancel()}
             </Button>
             <Button
-              disabled={assignRolesMutation.isPending}
+              disabled={
+                assignRolesMutation.isPending || (!addRoleIds.length && !removeRoleIds.length)
+              }
               onClick={() => assignRolesMutation.mutate()}
             >
               {m.users_save_roles()}

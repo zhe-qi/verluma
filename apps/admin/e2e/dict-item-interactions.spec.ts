@@ -56,6 +56,17 @@ test.beforeEach(() => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用受控请求验证响应乱序和连接中断')
 })
 
+test('预置状态可改标签但不可删除，业务扩展项仍可删除', async ({ page }) => {
+  const { rows } = await openItems(page, ['active', 'disabled', 'pending'])
+  await Promise.all(
+    [rows.first(), rows.nth(1)].map(async (row) => {
+      await expect(row.getByRole('button', { name: '删除字典项' })).toBeDisabled()
+      await expect(row.getByRole('button', { name: '编辑字典项' })).toBeEnabled()
+    }),
+  )
+  await expect(rows.last().getByRole('button', { name: '删除字典项' })).toBeEnabled()
+})
+
 test('两行同时改名，第一行失败只撤回该行，重新打开仍显示第二行已保存的标签', async ({ page }) => {
   const { drawer, rows, items } = await openItems(page)
   const firstResponse = Promise.withResolvers<void>()

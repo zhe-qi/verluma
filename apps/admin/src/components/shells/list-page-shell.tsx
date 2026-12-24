@@ -178,7 +178,7 @@ interface ListPaginationBarProps {
 }
 
 /**
- * 列表与路由加载占位共用的分页栏。窄卡片仅在数据有多页时显示翻页控件。
+ * 列表分页栏在首屏请求期间保留占位。窄卡片仅在数据有多页时显示翻页控件。
  */
 export function ListPaginationBar({
   isCardScroll,

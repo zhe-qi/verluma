@@ -698,6 +698,75 @@ test.describe('用户导入导出与任务中心', () => {
     )
   }
 
+  for (const tab of ['imports', 'exports']) {
+    const label = tab === 'imports' ? '导入任务' : '导出任务'
+    test(`通知直达不在当前列表的${label}，关闭后保留标签`, async ({ page }) => {
+      await mockPermissions(page, ['import:read', 'export:read'])
+      const id = '0195b4e2-0000-7000-8000-000000000319'
+      const endpoint = `**/api/rpc/admin/${tab}/`
+      await page.route(endpoint + 'list', (route) =>
+        route.fulfill({
+          json: {
+            json: { items: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } },
+          },
+        }),
+      )
+      await page.route(endpoint + 'getById', (route) => {
+        expect(route.request().postDataJSON().json).toEqual({ id })
+        return route.fulfill({
+          json: {
+            json: {
+              id,
+              ownerId: ADMIN_PROFILE.user.id,
+              jobType: 'users',
+              status: 'failed',
+              stage: 'done',
+              format: 'csv',
+              errorMessage: '文件处理失败',
+              reportStatus: 'succeeded',
+              errorResourceId: '0195b4e2-0000-7000-8000-000000000303',
+              originalFilename: 'users.csv',
+              validatedRows: null,
+              successRows: null,
+              totalRows: null,
+            },
+          },
+        })
+      })
+      const message = {
+        id: '0195b4e2-0000-7000-8000-000000000320',
+        title: label + '处理结束',
+        category: tab === 'imports' ? 'import' : 'export',
+        content: '文件处理失败',
+        createdAt: ADMIN_PROFILE.user.createdAt,
+        readAt: ADMIN_PROFILE.user.createdAt,
+        actionUrl: `/system/exports?tab=${tab}&id=${id}`,
+      }
+      await page.route('**/api/rpc/admin/notifications/list', (route) =>
+        route.fulfill({
+          json: {
+            json: {
+              items: [message],
+              pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+            },
+          },
+        }),
+      )
+      await page.goto('/system/exports?tab=exports')
+      await page.getByRole('button', { name: '消息中心' }).click()
+      await page.getByText(message.title).click()
+      const dialog = page.getByRole('dialog', { name: label + '详情' })
+      await expect(dialog.getByText('文件处理失败')).toBeVisible()
+      if (tab === 'imports') {
+        await expect(dialog.getByRole('button', { name: '下载失败行 XLSX' })).toBeEnabled()
+      }
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+      await expect(page).toHaveURL(`/system/exports?tab=${tab}`)
+      await expect(page.getByRole('tab', { name: label })).toHaveAttribute('aria-selected', 'true')
+    })
+  }
+
   test('仅有导入读权限时从导航进入导入任务并下载错误报告', async ({ page }) => {
     await mockPermissions(page, ['import:read'])
     const account = ADMIN_PROFILE.user
@@ -733,7 +802,8 @@ test.describe('用户导入导出与任务中心', () => {
     await page.route('**/api/rpc/admin/imports/presignErrorReportDownload', (route) =>
       route.fulfill({ json: { json: { downloadUrl: 'data:text/plain,report' } } }),
     )
-    await page.goto('/system/exports?tab=exports')
+    await page.goto(`/system/exports?tab=exports&id=${job.id}`)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(
       page
         .getByRole('link', { name: '任务中心' })
@@ -749,6 +819,56 @@ test.describe('用户导入导出与任务中心', () => {
     await page.getByRole('button', { name: '下载失败行 XLSX' }).click()
     expect((await request).postDataJSON().json).toEqual({ id: job.id })
     expect(exportRequests).toEqual([])
+  })
+
+  test('任务发起人在导出详情直接送审，提交成功后不可重复送审', async ({ page }) => {
+    test.skip(!isPermission('approval:start'), '未安装审批模块')
+    await mockPermissions(page, ['user:read', 'export:read', 'export:create', 'approval:start'])
+    const id = '0195b4e2-0000-7000-8000-000000000313'
+    let approvalId: string | null = null
+    const task = () => ({
+      id,
+      ownerId: ADMIN_PROFILE.user.id,
+      jobType: 'users',
+      stage: 'approval',
+      status: 'pending',
+      createdAt: ADMIN_PROFILE.user.createdAt,
+      deadlineAt: new Date(Date.now() + 3_600_000).toISOString(),
+      approvalId,
+      format: 'xlsx',
+      rowCount: 5012,
+      resourceId: null,
+      filters: {},
+      columns: ['username', 'name'],
+    })
+    await page.route('**/api/rpc/admin/exports/list', (route) =>
+      route.fulfill({
+        json: {
+          json: { items: [task()], pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } },
+        },
+      }),
+    )
+    await page.route('**/api/rpc/admin/exports/getById', (route) =>
+      route.fulfill({ json: { json: task() } }),
+    )
+    await page.route('**/api/rpc/admin/approvals/start', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({
+        businessType: 'export.users.full',
+        businessId: id,
+      })
+      approvalId = '0195b4e2-0000-7000-8000-000000000314'
+      return route.fulfill({ json: { json: { id: approvalId } } })
+    })
+    await page.goto('/system/exports')
+    await expect(page.getByRole('row', { name: /待审批/ })).toBeVisible()
+    await page.getByRole('button', { name: '导出任务详情' }).click()
+    const dialog = page.getByRole('dialog', { name: '导出任务详情' })
+    await expect(dialog.getByText(id)).toBeVisible()
+    await expect(dialog.getByText(/导出内容已固定/)).toBeVisible()
+    const submit = dialog.getByRole('button', { name: '提交审批' })
+    await submit.click()
+    await expect(dialog.getByText('已提交审批。', { exact: true })).toBeVisible()
+    await expect(submit).toHaveCount(0)
   })
 
   test('任务中心可取消本人的待审批导出，取消后不能下载', async ({ page }) => {
@@ -789,6 +909,7 @@ test.describe('用户导入导出与任务中心', () => {
     const dialog = page.getByRole('dialog', { name: '导出任务详情' })
     await expect(dialog.getByText(id)).toBeVisible()
     await expect(dialog.getByText(/导出内容已固定/)).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '提交审批' })).toHaveCount(0)
     await dialog.getByRole('button', { name: '取消任务' }).click()
     expect(cancelled).toBe(false)
     await page.getByRole('alertdialog').getByRole('button', { name: '取消任务' }).click()
@@ -866,4 +987,57 @@ test('跨页选择仅包含可操作用户，切换筛选清空选择，确认�
   await search.fill('test')
   await search.press('Enter')
   await expect(page.locator('[data-slot="list-selection-actions"]')).toBeHidden()
+})
+
+test('分配角色仅发送勾选变化，改回原值后不允许空提交', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟授权接口核对增删集合')
+  await mockPermissions(page, ['user:read', 'user:write', 'role:read'])
+  const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const user = {
+    ...ADMIN_PROFILE.user,
+    id: crypto.randomUUID(),
+    name: '测试成员',
+    isSuperAdmin: false,
+    roleIds: ids.slice(0, 2),
+    roleCodes: ['a', 'b'],
+  }
+  const roles = ids.map((id, i) => ({
+    id,
+    name: ['保留', '移除', '新增'][i],
+    code: ['a', 'b', 'c'][i],
+    dataScope: 'SELF_ONLY',
+    permissions: [],
+    status: 'active',
+    isSystem: false,
+  }))
+  await page.route('**/api/rpc/admin/{users,roles}/list', (route) => {
+    const items = route.request().url().endsWith('users/list') ? [user] : roles
+    return route.fulfill({
+      json: {
+        json: { items, pagination: { page: 1, pageSize: 10, total: items.length, totalPages: 1 } },
+      },
+    })
+  })
+  const changes: unknown[] = []
+  await page.route('**/api/rpc/admin/users/assignRoles', (route) => {
+    changes.push(route.request().postDataJSON().json)
+    return route.fulfill({ json: { json: user } })
+  })
+  await page.goto('/system/users')
+  await page
+    .getByRole('row', { name: /测试成员/ })
+    .getByRole('button', { name: '更多操作' })
+    .click()
+  await page.getByRole('menuitem', { name: '分配角色' }).click()
+  const dialog = page.getByRole('dialog', { name: /分配角色/ })
+  const save = dialog.getByRole('button', { name: '保存授权' })
+  const added = dialog.getByRole('checkbox', { name: '选择角色 新增' })
+  await added.click()
+  await added.click()
+  await expect(save).toBeDisabled()
+  await added.click()
+  await dialog.getByRole('checkbox', { name: '选择角色 移除' }).click()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(changes).toEqual([{ id: user.id, addRoleIds: [ids[2]], removeRoleIds: [ids[1]] }])
 })

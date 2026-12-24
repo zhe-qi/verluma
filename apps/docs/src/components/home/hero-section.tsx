@@ -42,21 +42,17 @@ export function HeroSection() {
 
           {/* 主标题 */}
           <h1 className="mt-6 text-balance text-3xl font-semibold tracking-[-0.03em] text-fd-foreground sm:text-5xl lg:text-[3.15rem] lg:leading-[1.15]">
-            深模块边界，
-            <span className="bg-gradient-to-r from-[var(--vl-accent)] to-[var(--vl-accent-2)] bg-clip-text text-transparent">
-              强反馈闭环
-            </span>
+            以 <span className="bg-gradient-to-r from-[var(--vl-accent)] to-[var(--vl-accent-2)] bg-clip-text text-transparent">
+              AI Harness
+            </span> 为基座
             <br />
-            为 AI 辅助开发而生的企业级 AI 全栈底座
+            构建企业级 TypeScript 全栈应用
           </h1>
 
           {/* 副标题 */}
           <p className="mx-auto mt-5 max-w-3xl text-pretty text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-            一份 Zod 契约同源驱动 oRPC、Scalar 文档、MCP 与高定 React 管理台；以{' '}
-            <code className="rounded bg-fd-muted px-1.5 py-0.5 font-mono text-[0.9em] text-fd-foreground">
-              oxlint
-            </code>{' '}
-            分层约束、AWS Cedar 静态校验与迁移门禁建立机器反馈闭环，让代码库在业务膨胀与人机高频迭代中始终边界清晰。
+            开发时，编程助手通过源码索引、MCP 和 Skills 找到改动位置，用架构检查和回归测试验证结果。
+            上线后，业务助手通过显式开放的工具查询和操作数据，沿用现有权限、数据范围和审计。
           </p>
 
           {/* CTA 按钮组 */}

@@ -6,7 +6,7 @@ import { adminContract } from '@verluma/contract'
 
 import { openHandoff } from './service.ts'
 
-const external = implement(adminContract.external)
+const external = implement(adminContract.externalDicts)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 export const adminRouter = external.router({

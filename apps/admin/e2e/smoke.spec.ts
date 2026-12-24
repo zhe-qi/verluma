@@ -55,6 +55,8 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await expect(page.getByRole('cell', { name: '正常使用', exact: true })).toBeVisible()
     await page.getByRole('combobox', { name: '全部状态' }).click()
     await expect(page.getByRole('option', { name: '正常使用' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '停用', exact: true })).toBeVisible()
+    await expect(page.getByRole('option', { name: '等待中' })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '新建用户' }).click()
     const userDialog = page.getByRole('dialog', { name: '新建用户' })
@@ -86,7 +88,13 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await usersLink.click()
     const response = (await refreshedDict).existingResponse()
     expect(await response?.json()).toMatchObject({
-      json: { code: 'record_status', items: [{ value: 'active', label: '允许登录' }] },
+      json: {
+        code: 'record_status',
+        items: [
+          { value: 'active', label: '允许登录' },
+          { value: 'pending', label: '等待中' },
+        ],
+      },
     })
     await expect(page.getByRole('cell', { name: '允许登录', exact: true })).toBeVisible()
     // 路由切回时可能取消一次预取，只统计完整且成功的同一字典请求。

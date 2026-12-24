@@ -1,3 +1,4 @@
+import { isOAuthLogin } from '@/config/oauth.gen'
 import { SignIn } from '@/features/auth/sign-in'
 import { useAuthStore } from '@/stores/auth-store'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -9,7 +10,7 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute('/(auth)/sign-in')({
   beforeLoad: () => {
-    if (useAuthStore.getState().auth.user) {
+    if (useAuthStore.getState().auth.user && !isOAuthLogin()) {
       throw redirect({ to: '/' })
     }
   },

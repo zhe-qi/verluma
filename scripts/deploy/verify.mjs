@@ -272,6 +272,8 @@ function probe(project, initial) {
       const [roles]=await db.unsafe("select current_user, rolsuper,rolbypassrls,has_schema_privilege(current_user,'public','create') as ddl,has_database_privilege(current_user,'hatchet','connect') as engine from pg_roles where rolname=current_user")
       assert.equal(roles.current_user,'verluma_app')
       assert.equal(roles.rolsuper || roles.rolbypassrls || roles.ddl || roles.engine,false)
+      assert.ok((await db.unsafe('select name, hash from drizzle.__drizzle_migrations')).length > 0)
+      await assert.rejects(db.unsafe('update drizzle.__drizzle_migrations set hash=hash where false'), {code:'42501'})
       assert.deepEqual((await db.unsafe('select username from "user"')).map(r=>r.username),['admin'])
       await db.unsafe('select 1 from state_entries limit 1')
     } finally { await db.end() }
@@ -436,6 +438,47 @@ function failInstall() {
   failLaunch(dir, ['install', dir])
 }
 
+// 在恢复演练的临时副本注入历史不一致，验证迁移任务的退出码确实阻止角色重启。
+function failMigration() {
+  const project = read(copy).PROJECT
+  docker(['rm', '-f', project + '-proxy'])
+  const starts = () =>
+    docker([
+      'inspect',
+      '--format',
+      '{{.Id}} {{.State.StartedAt}}',
+      project + '-api-1',
+      project + '-admin-1',
+      ...(selected.split ? [project + '-worker-1'] : []),
+    ])
+  const before = starts()
+  docker([
+    'exec',
+    project + '-postgres-1',
+    'psql',
+    '-U',
+    'postgres',
+    '-d',
+    'verluma',
+    '-v',
+    'ON_ERROR_STOP=1',
+    '-c',
+    "UPDATE drizzle.__drizzle_migrations SET hash='fault' WHERE id=(SELECT min(id) FROM drizzle.__drizzle_migrations)",
+  ])
+  rejects(
+    [
+      'upgrade',
+      copy,
+      join(temp, 'before-migration-fault'),
+      '--pitr-ready',
+      ...(local ? [] : ['--external-snapshot', 'external.tar']),
+    ],
+    /已执行迁移的校验和不一致/,
+  )
+  assert.equal(starts(), before)
+  assertInterrupted(copy, 'upgrade')
+}
+
 function failRestore() {
   const dir = join(temp, 'failed-restore')
   const corrupted = join(temp, 'corrupted')
@@ -595,6 +638,9 @@ try {
         { stdio: 'inherit' },
       )
       timings.browser = Math.round(performance.now() - started)
+    }
+    if (values.faults) {
+      failMigration()
     }
   }
   console.log(values.plan ? '部署计划通过' : '生产组合验证通过', selected)

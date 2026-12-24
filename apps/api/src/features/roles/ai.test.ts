@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { beforeAll, vi } from 'vitest'
 
+import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
@@ -17,7 +18,10 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
-import { createAiCapabilities, queryRoleMembers, resolveSemanticRoleForAi } from './ai.ts'
+import { agentQuery } from './agent.ts'
+import { resolveSemanticRoleForAi } from './ai.ts'
+
+const queryRoleMembers = agentQuery.execute
 
 const permissions = ['role:read', 'user:read'] as const
 const actor: AuthenticatedUser = {
@@ -33,7 +37,9 @@ const actor: AuthenticatedUser = {
 }
 
 const input = { roleId: SEED_IDS.roleMember, mode: 'runtime', page: 1, pageSize: 20 } as const
-const tool = createAiCapabilityRegistry([createAiCapabilities()]).getReadTool('queryRoleMembers')!
+const tool = createAiCapabilityRegistry(createFeatureAiCapabilities()).getReadTool(
+  'queryRoleMembers',
+)!
 
 it('只暴露固定双权限、单个角色和明确口径，卡片与模型均仅保留必要字段', () => {
   assert.isNotNull(tool.inputSchema(new Set(permissions)))
@@ -60,6 +66,16 @@ it('只暴露固定双权限、单个角色和明确口径，卡片与模型均�
     items: [{ id: row.id, status: row.status }],
     pagination,
   })
+  const published: string[] = []
+  agentQuery.publishIfAllowed((name, _description, schema, _execute, output) => {
+    published.push(name)
+    assert.isFalse(schema.safeParse({ ...input, roleIds: [input.roleId] }).success)
+    assert.deepEqual(output?.parse(raw), {
+      items: [{ id: row.id, status: row.status }],
+      pagination,
+    })
+  }, new Set(permissions))
+  assert.deepEqual(published, ['queryRoleMembers'])
 })
 
 let harness: PgliteTestHarness
@@ -84,6 +100,7 @@ it.effect('缺少任一读权时隐藏工具，直接调用和角色语义解析
       using query = vi.spyOn(harness.pg, 'query')
       for (const granted of [[], ['role:read'], ['user:read']] as const) {
         assert.isNull(tool.inputSchema(new Set(granted)))
+        agentQuery.publishIfAllowed(() => assert.fail('缺一端权限仍向外部发布'), new Set(granted))
         const asReader = Effect.provideService(CurrentActor, {
           ...actor,
           roles: [{ id: randomUUID(), code: 'limited', permissions: granted }],

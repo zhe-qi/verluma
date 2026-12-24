@@ -1,3 +1,4 @@
+import { Can } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,9 +11,11 @@ import { Input } from '@/components/ui/input'
 import { ProposalHint } from '@/config/ai.gen'
 import { downloadExport } from '@/config/exports.gen'
 import { formatDateTime } from '@/lib/format-date'
+import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { orpcClient } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useQuery, useMutation } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
 import { ArrowLeft, ClipboardCheck, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -26,14 +29,14 @@ import {
 } from '@verluma/contract'
 
 const labels = {
-  pending: '待本人处理',
-  review: '等待独立审批',
-  confirmed: '本人已确认',
-  approved: '审批通过',
-  cancelled: '已取消',
-  rejected: '已拒绝',
-  expired: '已过期',
-  invalid: '目标已变化，请重新发起',
+  pending: m.proposal_pending,
+  review: m.proposal_review,
+  confirmed: m.proposal_confirmed,
+  approved: m.proposal_approved,
+  cancelled: m.proposal_cancelled,
+  rejected: m.proposal_rejected,
+  expired: m.proposal_expired,
+  invalid: m.proposal_invalid,
 }
 const jobs = {
   pending: '已受理，等待生成',
@@ -49,14 +52,13 @@ function Identifiers({ card }: { card: ProposalCard }) {
   const { diff, result } = card
   return (
     <details className="text-muted-foreground text-xs">
-      <summary className="cursor-pointer">核对完整编号</summary>
-      <div className="mt-2 grid gap-1 select-text">
-        <p>
-          操作 {card.id} · 版本 {card.version}
-        </p>
-        <p>发起人 {card.actorId}</p>
-        {card.reviewerId && <p>审批人 {card.reviewerId}</p>}
-        {card.decidedBy && <p>决定人 {card.decidedBy}</p>}
+      <summary className="cursor-pointer">{m.proposal_identifiers()}</summary>
+      <div className="mt-2 grid gap-1 tabular-nums select-text">
+        <p>{m.proposal_version({ id: card.id, version: card.version })}</p>
+        <p>{m.proposal_actor({ user: card.actorId })}</p>
+        {card.reviewerId && <p>{m.proposal_reviewer({ user: card.reviewerId })}</p>}
+        {card.decidedBy && <p>{m.proposal_decided_by({ user: card.decidedBy })}</p>}
+        {diff.kind === 'notice' && <p>{m.proposal_notice_id({ id: diff.id })}</p>}
         {diff.kind === 'item' && <p>字典类型 {diff.parent.id}</p>}
         {diff.kind === 'disable' &&
           diff.targets.map((target) => (
@@ -75,6 +77,49 @@ function Identifiers({ card }: { card: ProposalCard }) {
 function Changes({ card }: { card: ProposalCard }) {
   const { diff, result } = card
   switch (diff.kind) {
+    case 'notice':
+      return (
+        <>
+          <h3 className="font-medium">
+            {m.proposal_notice_title()} · <bdi>{diff.before.title}</bdi>
+          </h3>
+          {card.state === 'pending' && (
+            <p className="bg-warning/10 rounded-md p-3">
+              {m.proposal_notice_warning()}{' '}
+              {diff.approvalRequired
+                ? m.proposal_notice_resubmit()
+                : m.proposal_notice_old_approval()}
+            </p>
+          )}
+          {(['title', 'content'] as const).map((key) =>
+            diff.before[key] === diff.after[key] ? null : (
+              <section key={key} className="min-w-0 space-y-2">
+                <h4 className="font-medium">
+                  {key === 'title' ? m.notices_form_title_label() : m.notices_form_content_label()}
+                </h4>
+                {/* 对照原始 Markdown，链接和内联标记只作为文本展示。 */}
+                <div className="bg-muted rounded-md p-3">
+                  <p className="text-muted-foreground mb-1 text-xs">{m.proposal_notice_before()}</p>
+                  <p className="whitespace-pre-wrap" dir="auto">
+                    {diff.before[key]}
+                  </p>
+                </div>
+                <div className="bg-success/10 rounded-md p-3">
+                  <p className="text-muted-foreground mb-1 text-xs">{m.proposal_notice_after()}</p>
+                  <p className="whitespace-pre-wrap" dir="auto">
+                    {diff.after[key]}
+                  </p>
+                </div>
+              </section>
+            ),
+          )}
+          {result?.kind === 'notice' && (
+            <p role="status" className="tabular-nums">
+              {m.proposal_notice_saved({ time: formatDateTime(result.updatedAt) })}
+            </p>
+          )}
+        </>
+      )
     case 'item':
       return (
         <>
@@ -153,6 +198,7 @@ function Changes({ card }: { card: ProposalCard }) {
   }
 }
 function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: () => void }) {
+  const queryClient = useQueryClient()
   const [reviewer, setReviewer] = useState('')
   const query = useQuery({
     queryKey: ['proposal', userId, id],
@@ -163,19 +209,25 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
   const decision = useMutation({
     mutationFn: (input: ProposalDecision) => orpcClient.proposals.decide(input),
     retry: false,
-    onSettled: () => query.refetch(),
+    onSettled: async (receipt) => {
+      // 确认响应可能丢失。只查原提案回执，不自动重放决定。
+      const current = await query.refetch()
+      if (receipt?.result?.kind === 'notice' || current.data?.result?.kind === 'notice') {
+        invalidateNoticeQueries(queryClient)
+      }
+    },
   })
   const card = query.data
   const backButton = (
     <Button className="text-muted-foreground" variant="ghost" onClick={onBack}>
       <ArrowLeft />
-      全部操作
+      {m.proposal_all()}
     </Button>
   )
-  if (query.isError || !card) {
+  if (query.isError || !card || (card.diff.kind === 'notice' && card.actorId !== userId)) {
     return (
       <>
-        <p>{query.isError ? '无法核对该操作，请检查登录、委托和当前权限。' : '正在核对操作…'}</p>
+        <p>{query.isPending ? m.proposal_loading() : m.proposal_failed()}</p>
         <div>{backButton}</div>
       </>
     )
@@ -183,29 +235,34 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
   const owner = card.actorId === userId
   const pending = owner && card.state === 'pending'
   const reviewing = !owner && card.reviewerId === userId && card.state === 'review'
-  const person = (actorId: string) => (actorId === userId ? '我' : '用户 ' + shortId(actorId))
+  const person = (actorId: string) =>
+    actorId === userId ? m.proposal_me() : m.proposal_user({ id: shortId(actorId) })
   const busy = decision.isPending || query.isFetching
   const act = (action: ProposalDecision['decision']) =>
     decision.mutate({ id: card.id, digest: card.digest, version: card.version, decision: action })
-  return (
+  const detail = (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <span className="bg-muted rounded-md px-2 py-1 font-medium">{labels[card.state]}</span>
+        <span className="bg-muted rounded-md px-2 py-1 font-medium">{labels[card.state]()}</span>
         <span className="text-muted-foreground">
-          {card.source === 'external' ? '外部委托 · ' + card.client : '内置助手'}
+          {card.source === 'external'
+            ? m.proposal_external({ client: card.client })
+            : m.proposal_embedded()}
         </span>
       </div>
       <Changes card={card} />
       <div className="grid gap-1.5 border-t pt-3 text-sm">
         <p>
-          发起人 {person(card.actorId)}
-          {card.reviewerId && <> · 审批人 {person(card.reviewerId)}</>}
+          {m.proposal_actor({ user: person(card.actorId) })}
+          {card.reviewerId && <> · {m.proposal_reviewer({ user: person(card.reviewerId) })}</>}
         </p>
-        <p>
+        <p className="tabular-nums">
           {card.decidedBy && card.decidedAt
-            ? '决定人 ' + person(card.decidedBy) + ' · ' + formatDateTime(card.decidedAt)
-            : '有效期至 ' + formatDateTime(card.expiresAt)}
-          （北京时间）
+            ? m.proposal_decided_by({ user: person(card.decidedBy) }) +
+              ' · ' +
+              formatDateTime(card.decidedAt)
+            : m.proposal_valid_until({ time: formatDateTime(card.expiresAt) })}
+          {m.proposal_timezone()}
         </p>
         <Identifiers card={card} />
       </div>
@@ -215,7 +272,9 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
         Date.parse(card.expiresAt) > Date.now() && (
           <ProposalHint id={card.id} key={card.jobStatus} />
         )}
-      {decision.isError && <p role="alert">未取得决定回执。请先刷新核对状态，避免重复提交。</p>}
+      {decision.isError && (pending || reviewing) && (
+        <p role="alert">{m.proposal_receipt_missing()}</p>
+      )}
       {pending && card.diff.kind === 'disable' && (
         <Input
           aria-label="审批人用户 ID"
@@ -234,18 +293,18 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
             onClick={() => void query.refetch()}
           >
             <RefreshCw className={query.isFetching ? 'animate-spin' : undefined} />
-            刷新回执
+            {m.proposal_refresh()}
           </Button>
         </div>
         <div className="flex flex-wrap justify-end gap-2 empty:hidden max-sm:*:grow">
           {owner && (card.state === 'review' || card.state === 'pending') && (
             <Button disabled={busy} variant="ghost" onClick={() => act({ action: 'cancel' })}>
-              取消任务
+              {m.proposal_cancel()}
             </Button>
           )}
           {((pending && card.diff.kind !== 'disable') || reviewing) && (
             <Button disabled={busy} variant="outline" onClick={() => act({ action: 'reject' })}>
-              拒绝
+              {m.proposal_reject()}
             </Button>
           )}
           {pending &&
@@ -263,7 +322,7 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
               </Button>
             ) : (
               <Button disabled={busy} onClick={() => act({ action: 'confirm' })}>
-                确认执行
+                {card.diff.kind === 'notice' ? m.proposal_notice_confirm() : m.proposal_confirm()}
               </Button>
             ))}
           {reviewing && (
@@ -279,6 +338,22 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
       </div>
     </>
   )
+  return card.diff.kind === 'notice' ? (
+    <Can
+      permission={['notice:read', 'notice:write']}
+      mode="all"
+      fallback={
+        <>
+          <p>{m.proposal_failed()}</p>
+          {backButton}
+        </>
+      }
+    >
+      {detail}
+    </Can>
+  ) : (
+    detail
+  )
 }
 function Inbox({ userId, select }: { userId: string; select: (id: string) => void }) {
   const [before, setBefore] = useState<string>()
@@ -289,11 +364,11 @@ function Inbox({ userId, select }: { userId: string; select: (id: string) => voi
     retry: false,
   })
   if (!page.data) {
-    return <p>{page.isError ? '无法加载操作记录' : '正在查询…'}</p>
+    return <p>{page.isError ? m.proposal_list_failed() : m.proposal_loading()}</p>
   }
   return (
     <>
-      {!page.data.length && <p>暂无操作</p>}
+      {!page.data.length && <p>{m.proposal_list_empty()}</p>}
       {page.data.map((row) => (
         <button
           type="button"
@@ -301,19 +376,25 @@ function Inbox({ userId, select }: { userId: string; select: (id: string) => voi
           key={row.id}
           onClick={() => select(row.id)}
         >
-          {row.assigned ? '指派给我' : '我发起的'} · {row.closed ? '已结束' : '待处理'} ·{' '}
-          {formatDateTime(row.createdAt)}（北京时间）
-          <div className="text-muted-foreground text-xs">操作 {shortId(row.id)}</div>
+          {row.assigned ? m.proposal_assigned() : m.proposal_mine()} ·{' '}
+          {row.closed ? m.proposal_closed() : m.proposal_open()} ·{' '}
+          <span className="tabular-nums">
+            {formatDateTime(row.createdAt)}
+            {m.proposal_timezone()}
+          </span>
+          <div className="text-muted-foreground text-xs tabular-nums">
+            {m.proposal_short_id({ id: shortId(row.id) })}
+          </div>
         </button>
       ))}
       {page.data.length === 20 && (
         <Button variant="outline" onClick={() => setBefore(page.data.at(-1)?.id)}>
-          更早记录
+          {m.proposal_older()}
         </Button>
       )}
       {before && (
         <Button variant="ghost" onClick={() => setBefore(undefined)}>
-          返回最新
+          {m.proposal_latest()}
         </Button>
       )}
     </>
@@ -356,8 +437,8 @@ export function ProposalReview() {
     <>
       {(pinned || capabilities.data?.inbox || active !== null || hash.startsWith('proposal=')) && (
         <Button
-          aria-label="受控操作"
-          title="受控操作"
+          aria-label={m.proposal_title()}
+          title={m.proposal_title()}
           variant="ghost"
           size="icon-sm"
           onClick={() => setActive('')}
@@ -375,10 +456,8 @@ export function ProposalReview() {
       >
         <DialogContent className="max-h-[85dvh] overflow-y-auto wrap-anywhere sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>受控操作</DialogTitle>
-            <DialogDescription>
-              请核对发起人、范围和实际变更。关闭窗口不会撤销任务。
-            </DialogDescription>
+            <DialogTitle>{m.proposal_title()}</DialogTitle>
+            <DialogDescription>{m.proposal_description()}</DialogDescription>
           </DialogHeader>
           {active ? (
             <Detail

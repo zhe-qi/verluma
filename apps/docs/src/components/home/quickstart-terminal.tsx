@@ -271,8 +271,7 @@ export function QuickstartTerminal() {
                 {/* 终端底栏：下一步导航与真实提示 */}
                 <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-fd-border/70 pt-4 font-sans text-xs text-fd-muted-foreground">
                   <span>
-                    自建数据库/Redis 可附加 <code className="font-mono text-fd-foreground">--no-docker</code>，轻量场景可用{' '}
-                    <code className="font-mono text-fd-foreground">HATCHET_PROVIDER=stub</code>
+                    免 Docker 体验可直接运行 <code className="font-mono text-fd-foreground">pnpm dev:lite</code>，内含 Hatchet Embedded。
                   </span>
 
                   <button

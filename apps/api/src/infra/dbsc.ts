@@ -1,13 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-import { and, eq, isNull } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { compactVerify, decodeJwt, decodeProtectedHeader, importJWK } from 'jose'
 import { z } from 'zod'
 
-import { users } from '@verluma/db/schema'
-
-import { type DbServiceShape } from './db.layer.ts'
 import { type SessionStoreShape } from './session-store.ts'
 
 export const DBSC_REGISTER_PATH = '/api/auth/dbsc/register'
@@ -113,7 +109,6 @@ function readCookie(headers: Headers): string | undefined {
 }
 
 export function createDbsc(
-  dbService: DbServiceShape,
   sessionStore: SessionStoreShape,
   adminOrigin: string,
   secret: string,
@@ -140,17 +135,6 @@ export function createDbsc(
   function grant(sessionId: string) {
     return `${COOKIE_NAME}=${signedValue('grant', sessionId, now() + GRANT_SECONDS)}; Max-Age=${GRANT_SECONDS}; ${COOKIE_ATTRIBUTES}`
   }
-
-  const hasActiveUser = (userId: string) =>
-    dbService
-      .use((db) =>
-        db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt)))
-          .limit(1),
-      )
-      .pipe(Effect.map((rows) => rows.length > 0))
 
   function authorize(sessionId: string, deviceBound: boolean, headers: Headers) {
     if (!deviceBound) {
@@ -183,15 +167,7 @@ export function createDbsc(
       return new Response(null, { status: 403 })
     }
 
-    const sessionRecord = yield* sessionStore.findSessionById(sessionId)
-    if (!sessionRecord || !(yield* hasActiveUser(sessionRecord.session.userId))) {
-      return new Response(null, { status: 403 })
-    }
-    const ttlSeconds = Math.max(
-      1,
-      Math.ceil((sessionRecord.session.expiresAt.epochMilliseconds - nowMillis()) / 1_000),
-    )
-    const bound = yield* sessionStore.bindDevice(sessionId, JSON.stringify(proof.key), ttlSeconds)
+    const bound = yield* sessionStore.bindDevice(sessionId, JSON.stringify(proof.key))
     if (!bound) {
       return new Response(null, { status: 403 })
     }
@@ -212,11 +188,7 @@ export function createDbsc(
       return new Response(null, { status: 400 })
     }
     const sessionId = parsed.data
-    const sessionRecord = yield* sessionStore.findSessionById(sessionId)
-    const binding =
-      sessionRecord && (yield* hasActiveUser(sessionRecord.session.userId))
-        ? yield* sessionStore.getDeviceBinding(sessionId)
-        : null
+    const binding = yield* sessionStore.getDeviceBinding(sessionId)
     if (!binding?.publicKey) {
       return Response.json(
         { session_identifier: sessionId, continue: false },

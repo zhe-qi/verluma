@@ -5,15 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import { counts, listNotifications, readNotification } from './notifications.ts'
-import {
-  catalog,
-  detail,
-  getDefinition,
-  list,
-  listDefinitions,
-  listPublished,
-  listVersions,
-} from './queries.ts'
+import { catalog, detail, getDefinition, list, listDefinitions, listVersions } from './queries.ts'
 import {
   deleteDraft,
   publish,
@@ -40,11 +32,6 @@ export const adminRouter = approvals.router({
   listDefinitions: approvals.listDefinitions.handler(
     handlerGen(function* ({ input }) {
       return yield* listDefinitions(input)
-    }),
-  ),
-  listPublished: approvals.listPublished.handler(
-    handlerGen(function* ({ input }) {
-      return yield* listPublished(input)
     }),
   ),
   getDefinition: approvals.getDefinition.handler(

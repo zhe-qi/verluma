@@ -1,4 +1,4 @@
-import { orpc } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 
 import type { ApprovalDefinition } from '@verluma/contract'
@@ -13,7 +13,7 @@ export function cacheApprovalActivation(queryClient: QueryClient, definition: Ap
     definition,
   )
   void queryClient.invalidateQueries({ queryKey: orpc.approvals.listDefinitions.key() })
-  void queryClient.invalidateQueries({ queryKey: orpc.approvals.listPublished.key() })
+  void queryClient.invalidateQueries({ queryKey: orpc.notices.list.key() })
 }
 
 export const APPROVAL_PAGE_SIZE = 20
@@ -44,4 +44,13 @@ export function subscribeApprovalEvents(source: EventTarget, queryClient: QueryC
   }
   source.addEventListener('approval.changed', onChange)
   return () => source.removeEventListener('approval.changed', onChange)
+}
+
+export async function submitBusinessApproval(
+  client: QueryClient,
+  businessType: string,
+  businessId: string,
+) {
+  await orpcClient.approvals.start({ businessType, businessId })
+  invalidateApprovalInstances(client)
 }

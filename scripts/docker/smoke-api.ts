@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import process from 'node:process'
 
 import { Effect, Fiber } from 'effect'
@@ -118,7 +119,7 @@ const main = Effect.gen(function* () {
       '--network',
       network,
       '--health-cmd',
-      'pg_isready -U postgres -d verluma',
+      'pg_isready -h 127.0.0.1 -U postgres',
       '--health-interval',
       '1s',
       '--health-timeout',
@@ -128,7 +129,13 @@ const main = Effect.gen(function* () {
       '-e',
       'POSTGRES_PASSWORD=postgres',
       '-e',
-      'POSTGRES_DB=verluma',
+      'APP_DB_PASSWORD=smoke_app',
+      '-e',
+      'OWNER_DB_PASSWORD=smoke_owner',
+      '-e',
+      'HATCHET_DB_PASSWORD=',
+      '-v',
+      `${join(import.meta.dirname, '../deploy/compose/init.sql')}:/docker-entrypoint-initdb.d/01-init.sql:ro`,
       'postgres:18-alpine',
     ],
     180_000,
@@ -167,63 +174,94 @@ const main = Effect.gen(function* () {
     ).toString('base64url'),
     Buffer.from('smoke').toString('base64url'),
   ].join('.')
+  const runtime = [
+    '--network',
+    network,
+    // module:ai
+    // 生产模式拒绝默认 Stub。仅满足启动期模型校验，冒烟测试不连接外部模型。
+    '-e',
+    'AI_PROVIDER=openai-compatible',
+    '-e',
+    'AI_BASE_URL=http://127.0.0.1:9999/v1',
+    '-e',
+    'AI_MODEL=smoke',
+    '-e',
+    'AI_MODEL_CONTEXT_TOKENS=8192',
+    '-e',
+    'AI_MODEL_MAX_OUTPUT_TOKENS=512',
+    '-e',
+    `AI_API_KEY=${randomUUID()}`,
+    // endmodule
+    '-e',
+    'APP_PUBLIC_URL=http://localhost:3000',
+    '-e',
+    'ADMIN_ORIGIN=http://localhost:5173',
+    '-e',
+    `DATABASE_URL=postgres://verluma_app:smoke_app@${postgres}:5432/verluma`,
+    '-e',
+    `REDIS_URL=redis://${redis}:6379/0`,
+    '-e',
+    `BETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}`,
+    '-e',
+    'BETTER_AUTH_URL=http://localhost:3000',
+    '-e',
+    'S3_ENDPOINT=http://127.0.0.1:9000',
+    '-e',
+    'S3_BUCKET=smoke',
+    '-e',
+    'S3_ACCESS_KEY_ID=smoke',
+    '-e',
+    'S3_SECRET_ACCESS_KEY=smoke',
+    '-e',
+    'CAPTCHA_PROVIDER=cap',
+    '-e',
+    'HATCHET_PROVIDER=real',
+    '-e',
+    `HATCHET_CLIENT_TOKEN=${token}`,
+    '-e',
+    'OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318',
+  ]
+  // 同一份空库先验证两个真实入口都拒绝启动，避免无关的配置错误造成假通过。
+  for (const role of ['api', 'worker']) {
+    const result = yield* Effect.result(
+      docker([
+        'run',
+        '--rm',
+        '--name',
+        api,
+        ...runtime,
+        '-e',
+        `APP_ROLE=${role}`,
+        image,
+        'node',
+        role === 'api' ? 'apps/api/dist/server.js' : 'apps/api/dist/worker.js',
+      ]),
+    )
+    if (result._tag !== 'Failure' || !errorMessage(result.failure).includes('未找到迁移记录表')) {
+      return yield* Effect.fail(
+        new Error(
+          `${role} 未按预期拒绝空库：${result._tag === 'Failure' ? errorMessage(result.failure) : '意外成功'}`,
+        ),
+      )
+    }
+  }
   yield* docker(
     [
       'run',
-      '-d',
-      '--name',
-      api,
+      '--rm',
       '--network',
       network,
       '-e',
-      'APP_ROLE=api',
-      // module:ai
-      // 生产模式拒绝默认 Stub。仅满足启动期模型校验，冒烟测试不连接外部模型。
+      `DATABASE_MIGRATE_URL=postgres://verluma_owner:smoke_owner@${postgres}:5432/verluma`,
       '-e',
-      'AI_PROVIDER=openai-compatible',
-      '-e',
-      'AI_BASE_URL=http://127.0.0.1:9999/v1',
-      '-e',
-      'AI_MODEL=smoke',
-      '-e',
-      'AI_MODEL_CONTEXT_TOKENS=8192',
-      '-e',
-      'AI_MODEL_MAX_OUTPUT_TOKENS=512',
-      '-e',
-      `AI_API_KEY=${randomUUID()}`,
-      // endmodule
-      '-e',
-      'APP_PUBLIC_URL=http://localhost:3000',
-      '-e',
-      'ADMIN_ORIGIN=http://localhost:5173',
-      '-e',
-      `DATABASE_URL=postgres://postgres:postgres@${postgres}:5432/verluma`,
-      '-e',
-      `REDIS_URL=redis://${redis}:6379/0`,
-      '-e',
-      `BETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}`,
-      '-e',
-      'BETTER_AUTH_URL=http://localhost:3000',
-      '-e',
-      'S3_ENDPOINT=http://127.0.0.1:9000',
-      '-e',
-      'S3_BUCKET=smoke',
-      '-e',
-      'S3_ACCESS_KEY_ID=smoke',
-      '-e',
-      'S3_SECRET_ACCESS_KEY=smoke',
-      '-e',
-      'CAPTCHA_PROVIDER=cap',
-      '-e',
-      'HATCHET_PROVIDER=real',
-      '-e',
-      `HATCHET_CLIENT_TOKEN=${token}`,
-      '-e',
-      'OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318',
+      'DATABASE_APP_ROLE=verluma_app',
       image,
+      'node',
+      'apps/api/dist/migrate.js',
     ],
     60_000,
   )
+  yield* docker(['run', '-d', '--name', api, ...runtime, '-e', 'APP_ROLE=api', image], 60_000)
   yield* until(
     'API /readyz=200',
     60_000,

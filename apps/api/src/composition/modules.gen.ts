@@ -7,6 +7,8 @@ import { moduleManifest as approvalsModule } from '#features/approvals/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
+import { moduleManifest as externalDictsModule } from '#features/external-dicts/module'
+import { moduleManifest as externalNoticesModule } from '#features/external-notices/module'
 import { moduleManifest as externalModule } from '#features/external/module'
 import { moduleManifest as importsModule } from '#features/imports/module'
 import { moduleManifest as noticesModule } from '#features/notices/module'
@@ -32,6 +34,8 @@ const installedModuleIds = [
   'dicts',
   'exports',
   'external',
+  'external-dicts',
+  'external-notices',
   'imports',
   'mcp',
   'notices',
@@ -52,8 +56,10 @@ const activeModules = [
   dictsModule,
   exportsModule,
   externalModule,
-  importsModule,
+  externalDictsModule,
   noticesModule,
+  externalNoticesModule,
+  importsModule,
   opsModule,
   printingModule,
   a2aModule,
@@ -70,8 +76,10 @@ export function buildModuleLayers(env: AppEnv) {
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(exportsModule, env),
     ...moduleLayers(externalModule, env),
-    ...moduleLayers(importsModule, env),
+    ...moduleLayers(externalDictsModule, env),
     ...moduleLayers(noticesModule, env),
+    ...moduleLayers(externalNoticesModule, env),
+    ...moduleLayers(importsModule, env),
     ...moduleLayers(opsModule, env),
     ...moduleLayers(printingModule, env),
     ...moduleLayers(a2aModule, env),
@@ -87,8 +95,10 @@ export function createModuleTasks() {
     ...moduleTasks(dictsModule),
     ...moduleTasks(exportsModule),
     ...moduleTasks(externalModule),
-    ...moduleTasks(importsModule),
+    ...moduleTasks(externalDictsModule),
     ...moduleTasks(noticesModule),
+    ...moduleTasks(externalNoticesModule),
+    ...moduleTasks(importsModule),
     ...moduleTasks(opsModule),
     ...moduleTasks(printingModule),
     ...moduleTasks(a2aModule),

@@ -667,6 +667,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
 
   it('二进制伪装 CSV 只在后台失败，错误和通知不含文件内容', async () => {
     const secret = 'PRIVATE_MARKER_8472'
+    let jobId = ''
     const { inbox, sse } = await runScenario(undefined, () =>
       Effect.gen(function* () {
         const db = yield* DbService
@@ -676,6 +677,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
           'text/csv',
         )
         const job = yield* preflightImport(source)
+        jobId = job.id
         expect(job).toMatchObject({
           status: 'pending',
           stage: 'preflight',
@@ -701,7 +703,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
         expect(yield* runStage(job.id, 'preflight')).toMatchObject({ outcome: 'skipped' })
       }),
     )
-    expect(inbox.some((item) => item.title === '异步导入失败')).toBe(true)
+    const notice = inbox.find((item) => item.title === '异步导入失败')
+    expect(notice?.actionUrl).toBe(`/system/exports?tab=imports&id=${jobId}`)
     expect(sse.events.some((item) => item.event === 'import.failed')).toBe(true)
     expect(JSON.stringify([inbox, sse.events])).not.toContain(secret)
   })

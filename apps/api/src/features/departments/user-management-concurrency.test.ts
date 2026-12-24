@@ -28,7 +28,7 @@ import { removeDepartment, updateDepartment } from './service.ts'
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
 describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
-  it.effect('并发全量覆盖保留最后一次结果，软删在等待后观察新增引用，角色更新检测新增成员', () =>
+  it.effect('并发增量授权保留双方结果，软删在等待后观察新增引用，角色更新检测新增成员', () =>
     Effect.gen(function* () {
       const db = yield* DbService
       const actorId = randomUUID()
@@ -102,16 +102,27 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
         ),
         () =>
           Effect.gen(function* () {
-            const assign = (roleId: string) => assignUserRoles({ id: userId, roleIds: [roleId] })
-            const last = yield* whileWriterHoldsLock(assign(roleA), assign(roleB))
-            assert.deepStrictEqual(last.roleIds, [roleB])
+            const add = (roleId: string) =>
+              assignUserRoles({ id: userId, addRoleIds: [roleId], removeRoleIds: [] })
+            const last = yield* whileWriterHoldsLock(add(roleA), add(roleB))
+            assert.sameMembers(last.roleIds, [roleA, roleB])
             const stored = yield* db.use((d) =>
               d
                 .select({ id: userRoles.roleId })
                 .from(userRoles)
                 .where(eq(userRoles.userId, userId)),
             )
-            assert.deepStrictEqual(stored, [{ id: roleB }])
+            assert.sameMembers(
+              stored.map(({ id }) => id),
+              [roleA, roleB],
+            )
+            yield* assignUserRoles({ id: userId, addRoleIds: [], removeRoleIds: [roleA, roleB] })
+            const assign = (roleId: string) =>
+              assignUserRoles({
+                id: userId,
+                addRoleIds: [roleId],
+                removeRoleIds: [roleId === roleA ? roleB : roleA],
+              })
             const roleDeletion = yield* whileWriterHoldsLock(
               assign(roleA),
               Effect.flip(removeRole(roleA)),
@@ -161,7 +172,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               updateUser({ id: userId, name: '受保护用户' }).pipe(Effect.asVoid),
               batchRemoveUsers({ ids: [userId] }).pipe(Effect.asVoid),
               batchUpdateUserStatus({ ids: [userId], status: 'disabled' }).pipe(Effect.asVoid),
-              assignUserRoles({ id: userId, roleIds: [] }).pipe(Effect.asVoid),
+              assignUserRoles({ id: userId, addRoleIds: [], removeRoleIds: [roleB] }).pipe(
+                Effect.asVoid,
+              ),
             ]
             for (const write of guardedWrites) {
               yield* assign(roleA)
@@ -253,10 +266,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          DbService.layerPostgres(pgUrl!),
+          SessionStoreService.layer.pipe(Layer.provideMerge(DbService.layerPostgres(pgUrl!))),
           auditLayerStub(),
           AuthzService.layer,
-          SessionStoreService.layer,
         ),
       ),
     ),
@@ -297,7 +309,10 @@ const setupDepartment = Effect.fnUntraced(function* () {
 
 describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
   const testLayer = () =>
-    Layer.mergeAll(postgresAuditLayer(pgUrl!), AuthzService.layer, SessionStoreService.layer)
+    Layer.merge(
+      AuthzService.layer,
+      SessionStoreService.layer.pipe(Layer.provideMerge(postgresAuditLayer(pgUrl!))),
+    )
 
   it.effect('更换负责人、保留和清空负责人时，审计前值均与上次提交的版本一致', () =>
     Effect.gen(function* () {

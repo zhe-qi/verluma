@@ -32,6 +32,7 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
+import { ListResourcesOutputSchema } from '@verluma/contract'
 import {
   exportJobs,
   importJobs,
@@ -104,7 +105,7 @@ describe('资源服务访问与下载安全边界', () => {
       auditLayerStub(),
       hatchetLayer,
       redisLayerStub(),
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       envLayer,
       IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
       WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchetLayer))),
@@ -248,6 +249,7 @@ describe('资源服务访问与下载安全边界', () => {
       assert.strictEqual((yield* Effect.flip(sign)).status, 403)
       const active = Effect.gen(function* () {
         const page = yield* list
+        assert.isTrue(ListResourcesOutputSchema.parse(page).items[0]?.managedByModule)
         assert.strictEqual(page.items.length, 1)
         assert.strictEqual(page.items[0]?.id, id)
         assert.notProperty(page.items[0]!, 'extra')
@@ -490,6 +492,13 @@ describe('资源服务访问与下载安全边界', () => {
       yield* confirmResourceUpload({ id: resourceId })
       const stored = yield* storage.headObject(objectKey)
       assert.isNotNull(stored)
+      const page = yield* listResources({
+        page: 1,
+        pageSize: 100,
+        sortBy: 'createdAt',
+        sortOrder: 'desc',
+      })
+      assert.isFalse(page.items.find((item) => item.id === resourceId)?.managedByModule)
       const queries = yield* Effect.acquireUseRelease(
         Effect.sync(() => vi.spyOn(harness.pg, 'query')),
         (query) => removeResource(resourceId).pipe(Effect.map(() => query.mock.calls.slice())),

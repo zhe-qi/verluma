@@ -87,9 +87,9 @@ export const contract = {
       .errors(userWriteErrors)
       .meta(
         contractRoute({
-          method: 'PUT',
+          method: 'PATCH',
           path: '/users/{id}/roles',
-          summary: '覆盖分配用户角色并触发 Cedar 缓存版本失效',
+          summary: '增删指定用户角色，保留其他绑定并失效权限缓存',
           tags: ['用户管理'],
         }),
       )

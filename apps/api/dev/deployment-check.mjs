@@ -57,16 +57,34 @@ async function login() {
       failures.push([url.pathname, response.status()])
     }
   })
-  await page.goto('/sign-in', { waitUntil: 'domcontentloaded' })
-  await page.locator('[autocomplete=username]').fill('admin')
-  await page.locator('[autocomplete=current-password]').fill(env.SEED_SUPER_ADMIN_PASSWORD)
-  const sign = page.waitForResponse(
-    (response) => response.url().endsWith('/api/auth/sign-in/username'),
-    { timeout: 60000 },
-  )
-  await page.locator('form button[type=submit]').first().click()
+  page.on('requestfailed', (request) => {
+    failures.push([new URL(request.url()).pathname, request.failure()?.errorText])
+  })
+  page.on('pageerror', (error) => failures.push(['脚本异常', error.name]))
+  const username = page.locator('[autocomplete=username]')
+  async function openSignIn() {
+    const response = await page.goto('/sign-in', { waitUntil: 'domcontentloaded' })
+    assert.ok(response?.ok(), '登录页响应异常 ' + response?.status())
+    await username.waitFor({ state: 'visible' })
+  }
   try {
-    assert.equal((await sign).status(), 200)
+    // 冷恢复后仅重试一次页面加载，避免重复提交登录请求。
+    try {
+      await openSignIn()
+    } catch (error) {
+      report('首次加载登录页失败，准备重试', error.name, JSON.stringify(failures))
+      await delay(1000)
+      await openSignIn()
+    }
+    await username.fill('admin')
+    await page.locator('[autocomplete=current-password]').fill(env.SEED_SUPER_ADMIN_PASSWORD)
+    const [sign] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/api/auth/sign-in/username'), {
+        timeout: 60000,
+      }),
+      page.locator('form button[type=submit]').first().click(),
+    ])
+    assert.equal(sign.status(), 200)
     await page.waitForURL(origin.origin + '/', { timeout: 60000 })
   } catch (error) {
     process.stderr.write(

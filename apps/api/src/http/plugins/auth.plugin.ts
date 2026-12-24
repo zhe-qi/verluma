@@ -154,6 +154,53 @@ export async function authPlugin(app: FastifyInstance, options: AuthPluginOption
     return reply.code(200).send(result)
   })
 
+  const handler = async (request: FastifyRequest, reply: FastifyReply) => {
+    const origin = options.publicUrl.replace(/\/$/, '')
+    const url = new URL(request.url, origin)
+    const headers = toWebHeaders(request)
+    headers.set('x-trace-id', getReplyTraceId(reply) || request.id)
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
+    const rawBody =
+      hasBody && Buffer.isBuffer(request.body) && request.body.length > 0
+        ? new Uint8Array(request.body)
+        : undefined
+
+    const webRequest = new Request(url, {
+      method: request.method,
+      headers,
+      signal: authRequestSignal(reply),
+      ...(rawBody !== undefined ? { body: rawBody } : {}),
+    })
+
+    const wideEvent = options.getWideEvent?.(request)
+    const effectContext = wideEvent
+      ? wideEventContext(baseContext ?? Context.empty(), wideEvent)
+      : baseContext
+    const response = await options.auth.handler(webRequest, effectContext)
+
+    // 显式使用 getSetCookie() 保留全部 Set-Cookie 头，防止多 Cookie 被错误合并，同时跳过长度/分块头避免重编码不一致
+    const setCookies = response.headers.getSetCookie()
+    response.headers.forEach((value, key) => {
+      if (SKIPPED_PROXY_HEADERS.has(key.toLowerCase())) {
+        return
+      }
+      reply.header(key, value)
+    })
+    if (setCookies.length > 0) {
+      reply.header('set-cookie', setCookies)
+    }
+
+    const payload = Buffer.from(await response.arrayBuffer())
+    return reply.code(response.status).send(payload)
+  }
+  // 保留公开地址的完整路径，由同一认证实例生成元数据。公开发现走网关默认限流。
+  for (const path of options.auth.discoveryPaths ?? []) {
+    app.get(path, { exposeHeadRoute: true }, handler)
+  }
+  // 令牌端点保留协议自身的共享限流，不占用同一出口下员工登录的每分钟配额。
+  for (const path of options.auth.protocolPaths ?? []) {
+    app.post(path, handler)
+  }
   app.route({
     method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     url: '/api/auth/*',
@@ -163,44 +210,6 @@ export async function authPlugin(app: FastifyInstance, options: AuthPluginOption
         timeWindow: '1 minute',
       },
     },
-    handler: async (request, reply) => {
-      const origin = options.publicUrl.replace(/\/$/, '')
-      const url = new URL(request.url, origin)
-      const headers = toWebHeaders(request)
-      headers.set('x-trace-id', getReplyTraceId(reply) || request.id)
-      const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
-      const rawBody =
-        hasBody && Buffer.isBuffer(request.body) && request.body.length > 0
-          ? new Uint8Array(request.body)
-          : undefined
-
-      const webRequest = new Request(url, {
-        method: request.method,
-        headers,
-        signal: authRequestSignal(reply),
-        ...(rawBody !== undefined ? { body: rawBody } : {}),
-      })
-
-      const wideEvent = options.getWideEvent?.(request)
-      const effectContext = wideEvent
-        ? wideEventContext(baseContext ?? Context.empty(), wideEvent)
-        : baseContext
-      const response = await options.auth.handler(webRequest, effectContext)
-
-      // 显式使用 getSetCookie() 保留全部 Set-Cookie 头，防止多 Cookie 被错误合并，同时跳过长度/分块头避免重编码不一致
-      const setCookies = response.headers.getSetCookie()
-      response.headers.forEach((value, key) => {
-        if (SKIPPED_PROXY_HEADERS.has(key.toLowerCase())) {
-          return
-        }
-        reply.header(key, value)
-      })
-      if (setCookies.length > 0) {
-        reply.header('set-cookie', setCookies)
-      }
-
-      const payload = Buffer.from(await response.arrayBuffer())
-      return reply.code(response.status).send(payload)
-    },
+    handler,
   })
 }

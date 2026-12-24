@@ -4,11 +4,10 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { TestClock } from 'effect/testing'
 import { beforeAll, vi } from 'vitest'
 
 import { toLoginLog } from '#features/audit-logs/logic'
-import { type AuditLogInput } from '#infra/audit.layer'
+import { AuditService, type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
@@ -25,7 +24,7 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { LoginLogSchema } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
-import { loginLogs, roles, userRoles, users } from '@verluma/db/schema'
+import { accounts, auditLogs, loginLogs, roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import {
@@ -38,7 +37,6 @@ import {
   revokeAllUserSessions,
   revokeUserSession,
   updateUser,
-  withSessionRevocationTransaction,
 } from './service.ts'
 
 const actor: AuthenticatedUser = {
@@ -258,15 +256,15 @@ describe('用户列表按角色筛选（PGlite）', () => {
   )
 
   it.effect(
-    '管理员可查看、单条强退和全部下线目标用户在线会话，禁用/删除用户同步清理 Redis 会话',
+    '管理员可查看、单条强退和全部下线目标用户在线会话，禁用或删除后会话与业务审计共同提交或回滚',
     () => {
       const redisLayer = redisLayerStub()
       const layer = Layer.mergeAll(
         harness.dbLayer,
         redisLayer,
-        SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
         AuthzService.layer.pipe(Layer.provide(redisLayer)),
-        auditLayerStub(),
+        AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       )
       return Effect.gen(function* () {
         const db = yield* DbService
@@ -334,9 +332,6 @@ describe('用户列表按角色筛选（PGlite）', () => {
             )
             assert.equal(revokedLogs.filter((row) => row.eventType === 'session_revoked').length, 2)
 
-            // 停用、批量停用与批量删除也会撤销目标用户在 Redis 中的活跃会话
-            // 刚吊销的同毫秒登录会被会话水位线拦截，推进测试时钟后再模拟新登录。
-            yield* TestClock.adjust('1 second')
             yield* sessionStore.seedSession({
               id: sessC,
               userId: targetUserId,
@@ -344,19 +339,34 @@ describe('用户列表按角色筛选（PGlite）', () => {
               expiresAt,
             })
             assert.isTrue(yield* sessionStore.hasActiveSession(sessC, targetUserId))
-            // 调用方自有事务未提交时，内部保存点成功也不能踢掉用户。
+            const readAudits = db.use((d) =>
+              d
+                .select({ action: auditLogs.action })
+                .from(auditLogs)
+                .where(eq(auditLogs.resourceId, targetUserId)),
+            )
+            assert.lengthOf(yield* readAudits, 2)
+            // 同一事务须立即看到撤销，外层回滚后账号、审计、会话和代次一起恢复。
+            const epoch = yield* sessionStore.getUserEpoch(targetUserId)
             const rolledBack = yield* Effect.flip(
               db.withTransaction(
                 Effect.gen(function* () {
                   yield* updateUser({ id: targetUserId, status: 'disabled' })
+                  assert.isFalse(yield* sessionStore.hasActiveSession(sessC, targetUserId))
+                  assert.strictEqual(yield* sessionStore.getUserEpoch(targetUserId), epoch + 1)
+                  assert.lengthOf(yield* readAudits, 3)
                   return yield* Effect.fail('rollback' as const)
                 }),
               ),
             )
             assert.equal(rolledBack, 'rollback')
+            assert.lengthOf(yield* readAudits, 2)
+            assert.strictEqual(yield* sessionStore.getUserEpoch(targetUserId), epoch)
             assert.isTrue(yield* sessionStore.hasActiveSession(sessC, targetUserId))
             yield* updateUser({ id: targetUserId, status: 'disabled' })
             assert.isNull(yield* sessionStore.findSessionById(sessC))
+            assert.lengthOf(yield* readAudits, 3)
+            assert.strictEqual(yield* sessionStore.getUserEpoch(targetUserId), epoch + 1)
 
             const sessD = randomUUID()
             yield* sessionStore.seedSession({
@@ -365,12 +375,10 @@ describe('用户列表按角色筛选（PGlite）', () => {
               token: `tok-${sessD}`,
               expiresAt,
             })
-            // 外层接管吊销时，保存点的成功也不能让回滚的批次撤销会话。
+            // 批量更新使用保存点，验证外层取消时会话也能恢复。
             const disable = batchUpdateUserStatus({ ids: [batchUserId], status: 'disabled' })
             const cancelled = yield* Effect.flip(
-              withSessionRevocationTransaction(
-                disable.pipe(Effect.andThen(Effect.fail('cancelled' as const))),
-              ),
+              db.withTransaction(disable.pipe(Effect.andThen(Effect.fail('cancelled' as const)))),
             )
             assert.strictEqual(cancelled, 'cancelled')
             const [unchanged] = yield* db.use((d) =>
@@ -382,7 +390,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
             assert.isNull(yield* sessionStore.findSessionById(sessD))
 
             const sessE = randomUUID()
-            yield* TestClock.adjust('1 second')
+            yield* batchUpdateUserStatus({ ids: [batchUserId], status: 'active' })
             yield* sessionStore.seedSession({
               id: sessE,
               userId: batchUserId,
@@ -394,6 +402,9 @@ describe('用户列表按角色筛选（PGlite）', () => {
             assert.isNull(yield* sessionStore.findSessionById(sessE))
           }).pipe(Effect.scoped),
           Effect.gen(function* () {
+            yield* db.use((d) =>
+              d.delete(auditLogs).where(eq(auditLogs.traceId, 'trace-users-session-test')),
+            )
             yield* db.use((d) => d.delete(loginLogs).where(eq(loginLogs.userId, targetUserId)))
             yield* db.use((d) => d.delete(users).where(eq(users.id, targetUserId)))
             yield* db.use((d) => d.delete(users).where(eq(users.id, batchUserId)))
@@ -414,13 +425,13 @@ describe('用户列表按角色筛选（PGlite）', () => {
     },
   )
 
-  it.effect('用户会话管理覆盖故障显式报错、超长头截断、单条 SQL 列表与范围/自踢/跨用户负例', () => {
+  it.effect('会话管理覆盖事务故障、列表查询次数、超长头截断与范围、自踢、跨用户拒绝', () => {
     const logs: AuditLogInput[] = []
     const redisLayer = redisLayerStub()
     const baseLayer = Layer.mergeAll(
       harness.dbLayer,
       redisLayer,
-      SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       auditLayerStub(logs),
     )
@@ -465,13 +476,17 @@ describe('用户列表按角色筛选（PGlite）', () => {
             ]),
           )
 
-          // 1. listUserSessions 仅执行 1 条 PG 查询（不查 user_roles / roles）
+          // 1. 一次目标范围校验、一次设备查询，不查 user_roles / roles
           const pgSpy = vi.spyOn(harness.pg, 'query')
           yield* Effect.ensuring(
             Effect.gen(function* () {
               yield* listUserSessions(targetUserId)
               const queries = pgSpy.mock.calls.map(([q]) => String(q))
-              assert.equal(queries.length, 1)
+              assert.equal(queries.length, 2)
+              assert.lengthOf(
+                queries.filter((q) => /from "session"/i.test(q)),
+                1,
+              )
               assert.isFalse(queries.some((q) => /user_roles|"roles"/i.test(q)))
             }),
             Effect.sync(() => pgSpy.mockRestore()),
@@ -540,7 +555,6 @@ describe('用户列表按角色筛选（PGlite）', () => {
 
           // 4. 超长 UA(1000) / traceId(200) 调用 revokeAllUserSessions 必须截断并通过 LoginLogSchema 校验
           const longUaSessId = randomUUID()
-          yield* TestClock.adjust('1 second')
           yield* sessionStore.seedSession({
             id: longUaSessId,
             userId: targetUserId,
@@ -566,7 +580,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
           assert.equal(parsedLog.ipAddress?.length, 128)
           assert.equal(parsedLog.traceId.length, 128)
 
-          // 5. Redis 吊销故障时 revokeUserSession / revokeAllUserSessions / resetUserPassword 均显式报错且不写假审计与登录日志
+          // 5. 会话吊销故障时 revokeUserSession / revokeAllUserSessions / resetUserPassword 均显式报错且不写假审计与登录日志
           const faultAuditLogs: AuditLogInput[] = []
           const beforeLogCount = (yield* db.use((d) =>
             d.select().from(loginLogs).where(eq(loginLogs.userId, targetUserId)),
@@ -574,9 +588,13 @@ describe('用户列表按角色筛选（PGlite）', () => {
           const failingStore = SessionStoreService.of({
             ...sessionStore,
             revokeSessionById: () =>
-              Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
+              Effect.fail(
+                appError('INTERNAL_SERVER_ERROR', undefined, { why: 'session-store-down' }),
+              ),
             revokeUserSessions: () =>
-              Effect.fail(appError('INTERNAL_SERVER_ERROR', undefined, { why: 'redis-down' })),
+              Effect.fail(
+                appError('INTERNAL_SERVER_ERROR', undefined, { why: 'session-store-down' }),
+              ),
           })
           const faultLayer = Layer.mergeAll(
             Layer.succeed(SessionStoreService, failingStore),
@@ -619,7 +637,19 @@ describe('用户列表按角色筛选（PGlite）', () => {
             ),
             'INTERNAL_SERVER_ERROR',
           )
-          // 停用与软删除同理：Redis 权威吊销失败时必须显式报错，不得静默返回成功
+          assert.isEmpty(
+            yield* db.use((d) =>
+              d.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, targetUserId)),
+            ),
+          )
+          const [resetTarget] = yield* db.use((d) =>
+            d
+              .select({ mustChangePassword: users.mustChangePassword })
+              .from(users)
+              .where(eq(users.id, targetUserId)),
+          )
+          assert.isFalse(resetTarget?.mustChangePassword)
+          // 停用与软删除同理，吊销失败时不能提交账号变更。
           assert.equal(
             extractCode(
               yield* Effect.exit(
@@ -636,6 +666,15 @@ describe('用户列表按角色筛选（PGlite）', () => {
             ),
             'INTERNAL_SERVER_ERROR',
           )
+          const [unchanged] = yield* db.use((d) =>
+            d
+              .select({ status: users.status, deletedAt: users.deletedAt })
+              .from(users)
+              .where(eq(users.id, otherUserId)),
+          )
+          assert.deepStrictEqual(unchanged, { status: 'active', deletedAt: null })
+          assert.isTrue(yield* sessionStore.hasActiveSession(otherSessId, otherUserId))
+          assert.isEmpty(faultAuditLogs)
         }).pipe(Effect.scoped),
         Effect.gen(function* () {
           yield* db.use((d) => d.delete(loginLogs).where(eq(loginLogs.userId, targetUserId)))

@@ -5,6 +5,8 @@ export const projectedFiles = [
   'apps/api/package.json',
   'apps/api/vite.config.ts',
   'apps/api/src/features/proposals/service.ts',
+  'apps/api/src/features/roles/agent.ts',
+  'apps/api/src/shared/agent-query.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/src/config/exports.installed.ts',
@@ -39,11 +41,13 @@ export const projectedFiles = [
 /** 上游内容经过与创建工程时相同的改写，才能与派生项目做三方合并。 */
 export function projectTemplateFile(path: string, content: Buffer, selected: ReadonlySet<string>) {
   const admin = [
+    ...(selected.has('external') ? [] : ['@better-auth/oauth-provider']),
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/react', '@shadcn/react', 'streamdown']),
     ...(selected.has('approvals') ? [] : ['@xyflow/react']),
   ]
   const api = [
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
+    ...(selected.has('external') ? [] : ['@better-auth/mcp', '@better-auth/oauth-provider']),
     ...(selected.has('printing') ? [] : ['@verluma/typst']),
     ...(selected.has('exports')
       ? []
@@ -53,11 +57,12 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'apps/admin/messages/en.json':
     case 'apps/admin/messages/zh-CN.json': {
       const messages = JSON.parse(content.toString('utf8'))
-      if (!selected.has('printing')) {
-        for (const key of Object.keys(messages)) {
-          if (key.startsWith('printing_')) {
-            delete messages[key]
-          }
+      for (const key of Object.keys(messages)) {
+        if (
+          (!selected.has('printing') && key.startsWith('printing_')) ||
+          (!selected.has('external') && key.startsWith('oauth_'))
+        ) {
+          delete messages[key]
         }
       }
       return Buffer.from(JSON.stringify(messages, null, 2) + '\n')
@@ -70,6 +75,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case '.github/workflows/ci.yml':
     case 'apps/api/vite.config.ts':
     case 'apps/api/src/features/proposals/service.ts':
+    case 'apps/api/src/features/roles/agent.ts':
+    case 'apps/api/src/shared/agent-query.ts':
     case 'apps/admin/src/config/exports.installed.ts':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':

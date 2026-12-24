@@ -221,6 +221,7 @@ const create = Effect.gen(function* () {
       !selected.has('ai') ||
       !selected.has('approvals') ||
       !selected.has('exports') ||
+      !selected.has('external') ||
       !selected.has('printing')
     ) {
       run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')

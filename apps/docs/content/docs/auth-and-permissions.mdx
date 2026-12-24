@@ -14,15 +14,16 @@ icon: ShieldCheck
 
 认证配置在 `apps/api/src/infra/auth.layer.ts`。密码使用 `scrypt` 哈希，`username()` 提供用户名登录，`bearer()` 支持开放 REST 的令牌认证。插件的通用用法可参考 [Better Auth Bearer 文档](https://better-auth.com/docs/plugins/bearer)。
 
-**为什么用户能登录，在 Better Auth 的会话表里却查不到活跃会话？** 项目启用了 `secondaryStorage`，并设置 `session.storeSessionInDatabase: false`。会话有效性由共享状态后端判断。默认使用 Redis / Valkey。选择 PostgreSQL 时使用独立的会话记录、用户代次和撤销时间。
+登录后，管理台 Cookie 和 REST Bearer 都指向 PostgreSQL 主库的同一条会话。每次读取都核对有效期，不使用跨请求缓存。排障时按用户 ID 或会话 ID 查询，避免输出令牌。
 
 | 要查的内容 | 存放位置 |
 | --- | --- |
-| 用户、凭证、验证记录 | PostgreSQL 18 |
-| 活跃会话、会话索引、单个用户的批量失效标记、DBSC 设备绑定状态 | Redis / Valkey 或 PostgreSQL 共享状态 |
+| 用户、凭证、验证记录 | PostgreSQL 的 `user`、`account` 和 `verification` 等表 |
+| 登录会话、有效期和 DBSC 设备绑定 | PostgreSQL 的 `session` 表 |
 | 登录、强制退出的历史记录 | PostgreSQL 的 `login_logs` 和 `audit_logs` |
+| 登录失败计数、锁定和认证限流 | `STATE_PROVIDER` 选择的 Redis、Valkey 或 PostgreSQL 共享状态 |
 
-会话 ID 由服务端通过 `advanced.database.generateId` 生成 UUIDv7，其他表由数据库的 `DEFAULT uuidv7()` 生成。
+会话 ID 由数据库的 `DEFAULT uuidv7()` 生成。全端退出会递增用户的 `session_epoch` 并撤销会话。先前开始、尚未完成的登录请求必须重新验证。会话过期后立即失效，后台任务分批清理过期行。
 
 ### Cookie 与 Bearer 的边界
 

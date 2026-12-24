@@ -16,6 +16,8 @@ export const agentQuery = defineAgentQuery({
     '需要核对可用项数量时按完整编码查询，同时返回状态。缺失时状态为空，停用类型无可用项。仅核对编码占用时用 findDictTypeByCode。',
   required: 'dict:read',
   external: true,
+  externalAdapter: 'external-dicts',
+  resource: 'dict_type',
   shape: DictCodeInputSchema.shape,
   output: { status: RecordStatusSchema.nullable(), available: z.int().nonnegative() },
   execute: Effect.fnUntraced(function* (input) {

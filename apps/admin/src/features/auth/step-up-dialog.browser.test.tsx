@@ -61,7 +61,12 @@ function renderChallenge(reusable: boolean) {
 
 test('收到复验要求后只重发一次，同类操作使用内存凭证', async () => {
   const { requests, submitted, challenge } = renderChallenge(true)
-  const run = () => orpcClient.users.assignRoles({ id: crypto.randomUUID(), roleIds: [] })
+  const run = () =>
+    orpcClient.users.assignRoles({
+      id: crypto.randomUUID(),
+      addRoleIds: [crypto.randomUUID()],
+      removeRoleIds: [],
+    })
   const pending = run()
   const dialog = page.getByRole('dialog')
   await expect.element(dialog.getByText('即将执行「分配角色」', { exact: false })).toBeVisible()

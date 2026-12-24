@@ -201,7 +201,7 @@
     width: 100%;
   }
 
-  .list-toolbar-filters > :is([role='combobox'], [data-slot='list-filter-placeholder']) {
+  .list-toolbar-filters > [role='combobox'] {
     flex: 1 1 8rem;
     min-width: min(8rem, 100%);
   }

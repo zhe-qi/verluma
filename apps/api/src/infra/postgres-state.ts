@@ -15,7 +15,7 @@ import {
   buildPrincipalCacheKey,
 } from './redis.layer.ts'
 
-// 原始驱动异常可能携带参数（会话、挑战等）。只向上层传递安全诊断。
+// 原始驱动异常可能携带参数（挑战等）。只向上层传递安全诊断。
 export function stateOperation<A>(run: () => PromiseLike<A>) {
   return Effect.andThen(
     assertOutsideTransaction('共享状态'),
@@ -27,13 +27,7 @@ export function stateOperation<A>(run: () => PromiseLike<A>) {
   )
 }
 
-const expiryTables = [
-  'state_entries',
-  'state_events',
-  'state_leases',
-  'state_sessions',
-  'state_usage',
-] as const
+const expiryTables = ['state_entries', 'state_events', 'state_leases', 'state_usage'] as const
 export const cleanExpiredState = (sql: Sql) =>
   Effect.forEach(expiryTables, (table) =>
     stateOperation(async () => {
@@ -309,7 +303,7 @@ export function postgresStateLayer(url: string) {
       )
       const state = makeState(sql)
       const ping = stateOperation(async () => {
-        await sql`select 1 from state_entries,state_leases,state_events,state_sessions,state_usage limit 0`
+        await sql`select 1 from state_entries,state_leases,state_events,state_usage limit 0`
         return 'PONG'
       })
       yield* ping.pipe(

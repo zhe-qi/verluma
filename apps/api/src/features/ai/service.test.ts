@@ -311,7 +311,7 @@ describe('AI 会话基础切片', () => {
       dbLayer,
       authzLayer,
       quotaRedisLayer,
-      SessionStoreService.layer.pipe(Layer.provide(quotaRedisLayer)),
+      SessionStoreService.layer.pipe(Layer.provide(dbLayer)),
       AuditService.layerLive.pipe(Layer.provide(dbLayer)),
       IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
       hatchetLayer,
@@ -838,7 +838,7 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
-  it.effect('审批停用按用户升序加锁，业务审计缺失回滚时保留会话，提交后仅吊销一次', () =>
+  it.effect('审批停用按用户升序加锁，业务审计缺失时回滚会话撤销，提交后只断连一次', () =>
     Effect.gen(function* () {
       yield* syncClockToDatabase
       const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
@@ -872,7 +872,7 @@ describe('AI 会话基础切片', () => {
       )
       const revoke = vi.fn<typeof store.revokeUserSessions>((id) =>
         Effect.gen(function* () {
-          expect(yield* CurrentTx).toBeUndefined()
+          expect(yield* CurrentTx).toBeDefined()
           return yield* store.revokeUserSessions(id)
         }),
       )
@@ -891,7 +891,9 @@ describe('AI 会话基础切片', () => {
       expect(
         yield* Effect.flip(decide.pipe(Effect.provideService(AuditService, missing))),
       ).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', why: '审批写入缺少同事务业务审计' })
-      expect(revoke).not.toHaveBeenCalled()
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(userId)
+      revoke.mockClear()
+      expect(yield* store.getUserEpoch(userId)).toBe(0)
       expect(disconnect).not.toHaveBeenCalled()
       expect(yield* store.hasActiveSession(sessionId, userId)).toBe(true)
       expect((yield* loadPrincipalFromDb(userId, true))?.isDisabled).toBe(false)
@@ -904,6 +906,7 @@ describe('AI 会话基础切片', () => {
       expect((yield* decide).changed).toBe(false)
       expect(revoke).toHaveBeenCalledExactlyOnceWith(userId)
       expect(disconnect).toHaveBeenCalledTimes(1)
+      expect(yield* store.getUserEpoch(userId)).toBe(1)
       expect(yield* store.hasActiveSession(sessionId, userId)).toBe(false)
       yield* turn.quota.release()
     }).pipe(Effect.scoped, Effect.provide(services()), Effect.provide(SseHubService.layer())),
@@ -2321,52 +2324,49 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
-  it.effect('decideAiTool 在 PG 事务外检查 Redis 活跃会话（不持行锁做 Redis IO）', () => {
-    const txStates: boolean[] = []
-    const baseLayer = services()
-    const instrumentedSessionStore = Layer.effect(
-      SessionStoreService,
-      Effect.gen(function* () {
-        const base = yield* SessionStoreService
-        return SessionStoreService.of({
-          ...base,
-          hasActiveSession: (sessionId, userId) =>
-            Effect.gen(function* () {
-              // CurrentTx 是带默认值的 Context.Reference，未开启事务时读出 undefined
-              const currentTx = yield* CurrentTx
-              txStates.push(currentTx !== undefined)
-              return yield* base.hasActiveSession(sessionId, userId)
-            }),
-        })
-      }),
-    ).pipe(Layer.provide(baseLayer))
-
-    return Effect.gen(function* () {
-      const db = yield* DbService
-      const turn = yield* requestActor(submit(env), member)
-      txStates.length = 0
-      yield* Effect.ensuring(
+  it.effect('审批事务内复核并锁定会话，先退出则拒绝执行且保留待确认状态', () =>
+    harness
+      .runInRollbackTx(() =>
         Effect.gen(function* () {
-          const exit = yield* requestActor(
-            Effect.exit(
-              decideAiTool({
-                trigger: 'reject-tool',
-                conversationId: turn.conversation.id,
-                executionId: randomUUID(),
-              }),
-            ),
-            member,
+          yield* syncClockToDatabase
+          const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+          const store = yield* SessionStoreService
+          const db = yield* DbService
+          yield* requestActor(
+            Effect.gen(function* () {
+              const turn = yield* submit(env)
+              const card = yield* proposeAiWriteTool(
+                turn,
+                'setUserStatus',
+                { id: userMember, status: 'disabled' },
+                'disable',
+                [],
+              )
+              const sessionId = (yield* CurrentRequestContext)!.sessionId!
+              yield* store.revokeSessionById(sessionId, admin.id)
+              const query = vi.spyOn(harness.pg, 'query')
+              yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
+              expect(yield* Effect.flip(approve(card, turn.conversation.id))).toMatchObject({
+                code: 'UNAUTHORIZED',
+              })
+              expect(query.mock.calls.some(([q]) => /from "session" .*for share/i.test(q))).toBe(
+                true,
+              )
+              const [row] = yield* db.use((d) =>
+                d
+                  .select({ status: aiToolExecutions.executionStatus })
+                  .from(aiToolExecutions)
+                  .where(eq(aiToolExecutions.id, card.executionId)),
+              )
+              expect(row?.status).toBe('pending')
+              expect((yield* loadPrincipalFromDb(userMember, true))?.isDisabled).toBe(false)
+            }).pipe(Effect.scoped),
+            admin,
           )
-          expect(exit._tag).toBe('Failure')
-          expect(txStates.length).toBeGreaterThan(0)
-          expect(txStates.every((inTx) => inTx === false)).toBe(true)
         }),
-        db
-          .use((d) => d.delete(aiConversations).where(eq(aiConversations.id, turn.conversation.id)))
-          .pipe(Effect.ignore),
       )
-    }).pipe(Effect.provide(Layer.mergeAll(baseLayer, instrumentedSessionStore)))
-  })
+      .pipe(Effect.provide(services())),
+  )
 
   it.effect('默认模型仅返回公开元数据，审批契约要求会话与执行单 ID', () =>
     Effect.gen(function* () {

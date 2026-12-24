@@ -42,7 +42,9 @@ async function installAi() {
 it('未安装 AI 时不生成示例，显式请求也不改动人工切片', async () => {
   slice('orders')
   expect(existsSync(join(cwd, 'apps/api/src/features/orders/ai.ts.example'))).toBe(false)
+  expect(existsSync(join(cwd, 'apps/api/src/features/orders/agent.ts.example'))).toBe(false)
   expect(() => slice('orders', '--ai', 'order')).toThrow(/未安装内置助手/)
+  expect(() => slice('orders', '--agent', 'order')).toThrow(/未安装内置或外部助手/)
 })
 
 it('新切片只生成不参与注册的声明，不开放状态跃迁、聊天写入或外部权限', async () => {
@@ -62,7 +64,39 @@ it('新切片只生成不参与注册的声明，不开放状态跃迁、聊天�
   expect(example).toContain('contract: adminContract.orderNote.create')
   expect(example).toContain("input: ['code', 'name']")
   expect(example).not.toMatch(/transition|writeTools|external|execute: create/)
+  const agent = await readFile(join(dir, 'agent.ts.example'), 'utf8')
+  expect(agent).toContain("required: 'order-note:read'")
+  expect(agent).not.toMatch(/transition|external|writeTools/)
+  expect(existsSync(join(dir, 'agent.ts'))).toBe(false)
   expect(slice('orders', '--dry-run')).toContain('ai.ts.example')
+})
+
+it('只有外部入口时也可生成独立查询示例，须人工审查后逐项发布', async () => {
+  const external = join(cwd, 'apps/api/src/features/external')
+  const dir = join(cwd, 'apps/api/src/features/orders')
+  const domain = join(cwd, 'libs/contract/src/domains/orders')
+  await Promise.all([mkdir(external), mkdir(dir), mkdir(domain)])
+  await writeFile(join(external, 'module.ts'), "export const moduleManifest = { id: 'external' }")
+  const args = ['orders', '--label', '订单', '--agent', 'order']
+  expect(() => slice(...args)).toThrow(/仅适用于已有 CRUD/)
+  await Promise.all([
+    writeFile(join(domain, 'schema.ts'), ''),
+    writeFile(join(domain, 'admin.ts'), ''),
+    writeFile(join(dir, 'repo.ts'), ''),
+    writeFile(join(dir, 'service.ts'), ''),
+  ])
+  expect(() => slice(...args, '--wire')).toThrow(/只能搭配/)
+  expect(slice(...args, '--dry-run')).toContain('agent.ts.example')
+  expect(slice(...args)).toContain('默认不对外发布')
+  expect((await readdir(dir)).sort()).toEqual(['agent.ts.example', 'repo.ts', 'service.ts'])
+  const source = await readFile(join(dir, 'agent.ts.example'), 'utf8')
+  expect(source).toContain("name: 'getOrderStatus'")
+  expect(source).toContain("name: 'queryOrdersStatus'")
+  expect(source).toContain("required: 'order:read'")
+  expect(source).toContain('output: { id: fields.id, status: fields.status }')
+  expect(source).not.toMatch(/external|writeTools|adminContract/)
+  expect(() => slice(...args)).toThrow(/已有 agent.ts/)
+  expect(() => slice(...args, '--force')).toThrow(/只能搭配/)
 })
 
 it('为已有 CRUD 单独生成声明，拒绝重复、覆盖和隐式接线', async () => {
@@ -81,6 +115,7 @@ it('为已有 CRUD 单独生成声明，拒绝重复、覆盖和隐式接线', a
   ])
   expect(() => slice(...args, '--wire')).toThrow(/只能搭配/)
   expect(slice(...args, '--dry-run')).not.toContain('service.ts')
+  expect(() => slice(...args, '--agent', 'order')).toThrow(/只能搭配/)
   const example = join(dir, 'ai.ts.example')
   expect(existsSync(example)).toBe(false)
   slice(...args)

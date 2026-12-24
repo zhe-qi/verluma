@@ -192,8 +192,7 @@ export function ClosingCta() {
                 </span>
               </div>
               <p className="max-w-sm text-xs leading-relaxed text-fd-muted-foreground sm:text-[13px]">
-                为 AI 辅助开发而设计的 TypeScript 全栈底座。同一仓库融合 Fastify 5 + Effect 4 +
-                AWS Cedar + PostgreSQL 18 与 React 19 高定管理台。
+                以 AI Harness 为原生基座的 TypeScript 全栈模板。按需选用 React 管理台、业务助手与外部助手接入。
               </p>
               <p className="font-mono text-[11px] text-fd-muted-foreground/80">
                 Node.js &gt;= 26 · TypeScript 7 · pnpm 12.30.1

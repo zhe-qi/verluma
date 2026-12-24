@@ -39,7 +39,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
-import { CreateDictTypeInputSchema, type DictType } from '@verluma/contract'
+import { CreateDictTypeInputSchema, isPresetDict, type DictType } from '@verluma/contract'
 
 import { ExampleWatermark } from './watermark'
 
@@ -168,7 +168,7 @@ function ExampleCrudContent() {
               label={m.example_delete()}
               icon={Trash2}
               tone="destructive"
-              disabled={deleteMutation.isPending}
+              disabled={deleteMutation.isPending || isPresetDict(row.original.code)}
               onClick={() => deleteMutation.mutate(row.original.id)}
             />
           </Can>

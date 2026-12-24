@@ -32,7 +32,6 @@ import {
   auditLayerStub,
   authLayerStub,
   createHatchetStub,
-  redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
 import {
@@ -156,7 +155,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       ? await Effect.runPromise(
           Effect.provide(
             SessionStoreService,
-            SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
           ),
         )
       : undefined
@@ -1773,24 +1772,12 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       expect(login.statusCode).toBe(200)
       const cookie = login.cookies.find((item) => item.name.endsWith('session_token'))!
       const token = login.json<{ token: string }>().token
-      const storedBefore = await sessionStore!.secondaryStorage.get(token)
-      if (typeof storedBefore !== 'string') {
-        throw new Error('expected serialized session string in secondaryStorage')
-      }
-      const parsedBefore = JSON.parse(storedBefore) as {
-        session: Record<string, unknown> & { expiresAt: string }
-        user: Record<string, unknown>
-      }
       const nowMs = await runtime.runPromise(Clock.currentTimeMillis)
-      const shortExpiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 86_400_000).toString()
-      await sessionStore!.secondaryStorage.set(
+      const shortExpiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 86_400_000)
+      await harness.pg.query('UPDATE "session" SET expires_at = $1 WHERE token = $2', [
+        shortExpiresAt.toString(),
         token,
-        JSON.stringify({
-          ...parsedBefore,
-          session: { ...parsedBefore.session, expiresAt: shortExpiresAt },
-        }),
-        86_400,
-      )
+      ])
 
       const result = await app.inject({
         method: 'POST',
@@ -1800,14 +1787,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       })
       expect(result.statusCode).toBe(200)
       expect(result.cookies.find((item) => item.name === cookie.name)?.maxAge).toBe(7 * 86400)
-      const storedAfter = await sessionStore!.secondaryStorage.get(token)
-      if (typeof storedAfter !== 'string') {
-        throw new Error('expected renewed session string in secondaryStorage')
-      }
-      const parsedAfter = JSON.parse(storedAfter) as { session: { expiresAt: string } }
-      expect(
-        Temporal.Instant.from(parsedAfter.session.expiresAt).epochMilliseconds,
-      ).toBeGreaterThan(Temporal.Instant.from(shortExpiresAt).epochMilliseconds)
+      const renewed = await runtime.runPromise(sessionStore!.findSessionByToken(token))
+      expect(renewed?.session.expiresAt.epochMilliseconds).toBeGreaterThan(
+        shortExpiresAt.epochMilliseconds,
+      )
     } finally {
       await close()
     }

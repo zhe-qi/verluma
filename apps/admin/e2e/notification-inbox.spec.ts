@@ -137,3 +137,66 @@ for (const [endpoint, label] of [
     }
   })
 }
+
+test('公告独立筛选未读，阅读后移出未读列表，取消筛选可再次查看', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '仅在本地接口模拟下验证公告筛选')
+  await installMockApi(page)
+  const id = '0195b4e2-0000-7000-8000-000000000001'
+  const date = '2026-11-25T00:00:00Z'
+  let read = false
+  await page.route('**/api/rpc/admin/notifications/listNotices', (route) => {
+    const { unreadOnly, page, pageSize } = route.request().postDataJSON().json
+    const notice = {
+      id,
+      title: '维护公告',
+      noticeType: 'announcement',
+      isPinned: false,
+      publisherName: null,
+      publishedAt: date,
+      isRead: read,
+      readAt: read ? date : null,
+    }
+    const items = [
+      {
+        ...notice,
+        id: '0195b4e2-0000-7000-8000-000000000002',
+        title: '已读公告',
+        isRead: true,
+        readAt: date,
+      },
+      notice,
+    ].filter((item) => !unreadOnly || !item.isRead)
+    return route.fulfill({
+      json: { json: { items, pagination: { page, pageSize, total: items.length, totalPages: 1 } } },
+    })
+  })
+  await page.route('**/api/rpc/admin/notifications/getNotice', (route) =>
+    route.fulfill({ json: { json: { content: '维护时间安排' } } }),
+  )
+  await page.route('**/api/rpc/admin/notifications/markNoticeRead', (route) => {
+    read = route.request().postDataJSON().json.noticeId === id
+    return route.fulfill({ json: { json: { noticeId: id, readAt: date } } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '消息中心' }).click()
+  const notices = page.getByRole('tab', { name: '系统公告' })
+  const filter = page.getByRole('checkbox', { name: '仅看未读' })
+  await notices.click()
+  await expect(page.getByText('已读公告', { exact: true })).toBeVisible()
+  await filter.click()
+  await expect(page.getByText('已读公告', { exact: true })).toBeHidden()
+  await page.getByRole('tab', { name: '站内消息' }).click()
+  await expect(filter).not.toBeChecked()
+  await notices.click()
+  await expect(filter).toBeChecked()
+  await page.getByText('维护公告', { exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '维护公告' })
+  await expect(dialog).toContainText('维护时间安排')
+  await expect.poll(() => read).toBe(true)
+  await expect(page.getByText('暂无未读公告')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await filter.click()
+  await expect(page.getByText('维护公告', { exact: true })).toBeVisible()
+})

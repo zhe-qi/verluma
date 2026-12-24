@@ -197,7 +197,10 @@ async function verify(sql, redis, postgresUrl, redisUrl) {
   await redis.select(1)
   const target = redisUrl.replace(/\/0$/, '/1')
   const back = (expected, params = base, url = target) => run('postgres', expected, params, url)
-  await sql`insert into state_sessions(id,user_id,token,payload,public_key,expires_at) values (${secret},${secret},${secret},'{}',${secret},clock_timestamp()+interval '1 hour')`
+  // 切换共享状态不应读取、转移或修改业务主库中的会话。
+  await sql`insert into "user"(username,name) values (${secret}, '迁移校验')`
+  await sql`insert into "session"(user_id,token,expires_at)
+    select id,${secret},clock_timestamp()+interval '1 hour' from "user" where username=${secret}`
   await sql`insert into state_entries(key,value,expires_at) values (${'http:' + secret},'1',clock_timestamp()+interval '1 minute')`
   await back(/窗口/)
   await sql`update state_entries set expires_at=clock_timestamp() where key=${'http:' + secret}`
@@ -240,7 +243,7 @@ async function verify(sql, redis, postgresUrl, redisUrl) {
   )
   assert.equal(await redis.get('session:' + secret), null)
   assert.equal(await redis.get('step-up:proof:' + secret), null)
-  assert.equal((await sql`select id from state_sessions where id=${secret}`).length, 1)
+  assert.equal((await sql`select id from "session" where token=${secret}`).length, 1)
   await redis.select(0)
   assert.equal(await redis.get(quota), '17')
   process.stdout.write(

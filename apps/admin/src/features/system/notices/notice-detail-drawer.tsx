@@ -26,6 +26,7 @@ interface NoticeDetailDrawerProps {
   readonly isError: boolean
   readonly onRetry: () => void
   readonly onEdit: (notice: Notice) => void
+  readonly publishLabel?: string
   readonly onPublish: (notice: Notice) => void
   readonly onRevoke: (notice: Notice) => void
 }
@@ -79,6 +80,7 @@ export function NoticeDetailDrawer({
   isError,
   onRetry,
   onEdit,
+  publishLabel,
   onPublish,
   onRevoke,
 }: NoticeDetailDrawerProps) {
@@ -94,10 +96,12 @@ export function NoticeDetailDrawer({
               <Pencil className="size-3.5" />
               {m.notices_detail_edit_draft()}
             </Button>
-            <Button size="sm" onClick={() => onPublish(notice)}>
-              <Send className="size-3.5" />
-              {m.notices_detail_publish()}
-            </Button>
+            {publishLabel && (
+              <Button size="sm" onClick={() => onPublish(notice)}>
+                <Send className="size-3.5" />
+                {publishLabel}
+              </Button>
+            )}
           </>
         )}
         {notice.status === 'published' && (

@@ -67,13 +67,31 @@ it.each([
 it('仅 External 保留管理端发布、技能和交接，内置助手不携带外部授权入口', () => {
   const assets = [
     'apps/api/src/features/external/skills/dict-handoff/SKILL.md',
-    'apps/api/src/features/dicts/external.ts',
-    'apps/api/src/infra/external-keycloak.ts',
+    'apps/api/src/features/external-dicts/external.ts',
+    'apps/api/src/features/external-notices/external.ts',
+    'apps/api/src/features/external-dicts/router.ts',
+    'apps/api/src/features/external-notices/router.ts',
+    'libs/contract/src/domains/external-dicts/admin.ts',
+    'libs/contract/src/domains/external-notices/admin.ts',
+    'apps/api/src/infra/external-config.ts',
+    'apps/api/src/infra/external-oauth.ts',
+    'libs/db/src/schema/external.ts',
     'apps/admin/src/config/external.installed.ts',
+    'apps/admin/src/config/external-notices.installed.ts',
+    'apps/admin/src/features/system/dicts/external-handoff.ts',
+    'apps/admin/src/features/system/notices/external-handoff.ts',
+    'apps/admin/src/config/oauth.installed.ts',
     'apps/admin/e2e/external-handoff.spec.ts',
+    'apps/admin/e2e/external-notice.spec.ts',
   ]
   expect(selectTemplateFiles(assets, new Set(['ai']))).toEqual([])
   expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['external']))).toEqual(assets)
+})
+
+it('新工程使用标准会话表，不携带升级回退表', () => {
+  expect(isProjectFile('libs/db/src/schema/auth.ts')).toBe(true)
+  expect(isProjectFile('libs/db/src/schema/legacy-sessions.ts')).toBe(false)
+  expect(isProjectFile('libs/db/src/schema/legacy-sessions.comments.ts')).toBe(false)
 })
 
 it('设备台账隔离样本与引用它的验收记录不随产品交付', () => {
@@ -104,26 +122,6 @@ it('独立任务、评测和业务技能随内置助手装配', () => {
   ]
   expect(selectTemplateFiles(assets, new Set())).toEqual([])
   expect(selectTemplateFiles(assets.filter(isProjectFile), new Set(['ai']))).toEqual(assets)
-})
-
-it('导出选单仅在同时安装审批与导出时交付，配置入口随之裁剪', async () => {
-  const picker = 'apps/admin/src/features/system/exports/approval-picker.tsx'
-  const entry = 'apps/admin/src/config/exports.installed.ts'
-  const content = await readFile(join(root, entry))
-  for (const modules of [
-    [],
-    ['approvals'],
-    ['exports', 'imports'],
-    ['approvals', 'exports', 'imports'],
-  ]) {
-    const selected = new Set(modules)
-    const files = selectTemplateFiles([picker, entry], selected)
-    const enabled = selected.has('approvals') && selected.has('exports')
-    expect(files.includes(picker)).toBe(enabled)
-    expect(files.includes(entry)).toBe(selected.has('exports'))
-    const projected = files.includes(entry) ? projectTemplateFile(entry, content, selected) : null
-    expect(projected?.includes('ExportApprovalPicker') ?? false).toBe(enabled)
-  }
 })
 
 it('打印可单独交付，只向私有模板目录放行原生版式，不复制本机资源', () => {
@@ -206,6 +204,7 @@ it('模板维护档案整体留在上游，交付和修复清单使用同一规�
   const history = ['README.md', 'evidence/files.tsv', 'evidence/plan.json', 'evidence/log.txt'].map(
     (name) => 'docs/audits/review/' + name,
   )
+  history.push('docs/external-agent-plan.md')
   const guide = 'docs/ai-workflow.md'
   for (const modules of [
     [],
@@ -817,15 +816,31 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
 })
 
 it('只安装外部入口时排除未开放的查询及内置助手的选中名单交接', async () => {
-  const embedded = ['dicts', 'notices'].map((domain) => `apps/api/src/features/${domain}/agent.ts`)
-  const shared = 'apps/api/src/features/dict-health/agent.ts'
+  const embedded = 'apps/api/src/features/dicts/agent.ts'
+  const shared = [
+    ...['dict-health', 'notices', 'roles'].map(
+      (domain) => `apps/api/src/features/${domain}/agent.ts`,
+    ),
+    'apps/api/src/features/notices/skills/notice-status/SKILL.md',
+    'apps/api/src/features/notices/proposal.ts',
+  ]
   const service = 'apps/api/src/features/proposals/service.ts'
-  const files = [...embedded, shared, service]
+  const files = [
+    embedded,
+    ...shared,
+    service,
+    'apps/api/src/features/roles/skills/role-members/SKILL.md',
+  ]
   const content = await readFile(join(root, service))
-  for (const ids of [['ai'], ['external'], ['ai', 'external']]) {
+  for (const ids of [[], ['ai'], ['external'], ['ai', 'external']]) {
     const selected = new Set(ids)
     const paths = selectTemplateFiles(files, selected)
-    expect(paths).toEqual(selected.has('ai') ? files : [shared, service])
+    expect(paths).toEqual(
+      selected.has('ai') ? files : selected.has('external') ? [...shared, service] : [],
+    )
+    if (!selected.size) {
+      continue
+    }
     const source = projectTemplateFile(service, content, selected).toString()
     expect(source).toContain('const trustedProposalSession')
     expect(source.includes('submitSelectionReview')).toBe(selected.has('ai'))
@@ -834,9 +849,32 @@ it('只安装外部入口时排除未开放的查询及内置助手的选中名�
   }
 })
 
+it('共享代码只为实际安装的入口导出权限、分页辅助函数和发布类型', async () => {
+  const helpers = [
+    ['apps/api/src/features/roles/agent.ts', 'missingMemberPermission', 'ai'],
+    ['apps/api/src/shared/agent-query.ts', 'aiPaginationShape', 'ai'],
+    ['apps/api/src/shared/agent-query.ts', 'PublishQuery', 'external'],
+  ]
+  await Promise.all(
+    helpers.map(async ([path, name, consumer]) => {
+      const content = await readFile(join(root, path))
+      for (const ids of [['ai'], ['external'], ['ai', 'external']]) {
+        const source = projectTemplateFile(path, content, new Set(ids)).toString()
+        const exported = source
+          .split('\n')
+          .some((line) => line.startsWith('export ') && line.includes(name))
+        expect(exported).toBe(ids.includes(consumer))
+        expect(source).toContain(name)
+      }
+    }),
+  )
+})
+
 it('共享查询、提案账本及管理台入口只随至少一个消费者交付', () => {
   const files = [
     'apps/api/src/features/dict-health/agent.ts',
+    'apps/api/src/features/notices/skills/notice-status/SKILL.md',
+    'apps/api/src/features/notices/proposal.ts',
     'apps/api/src/shared/agent-query.ts',
     'apps/api/src/features/proposals/service.ts',
     'apps/admin/src/features/proposals/review.tsx',

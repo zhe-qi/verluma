@@ -54,12 +54,16 @@ export const ListNoticesInputSchema = createOffsetQuerySchema(NOTICE_SORT_BY, {
 })
 export type ListNoticesInput = z.infer<typeof ListNoticesInputSchema>
 
-export const ListNoticesOutputSchema = createOffsetPageSchema(NoticeSummarySchema)
+export const ListNoticesOutputSchema = createOffsetPageSchema(NoticeSummarySchema).extend({
+  approvalRequired: z.boolean().meta({ description: '发布公告是否需要审批' }),
+})
 export type ListNoticesOutput = z.infer<typeof ListNoticesOutputSchema>
 
 export const NoticeIdInputSchema = z.object({
   id: UuidSchema.meta({ description: '公告 ID' }),
 })
+
+export const NoticeVersionSchema = z.string().regex(/^[a-f0-9]{64}$/)
 
 /**
  * 未附加跨字段 refine 的创建公告基础 Schema：
@@ -104,6 +108,9 @@ export const NOTICE_PATCH_FIELDS = [
 export const UpdateNoticeInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '公告 ID' }),
+    expectedVersion: NoticeVersionSchema.optional().meta({
+      description: '预填或提案核对时的草稿版本',
+    }),
     title: patchField(noticeFields.title),
     content: patchField(noticeFields.content),
     noticeType: patchField(noticeFields.noticeType),

@@ -88,7 +88,7 @@ describe('管理台跨模块接口集成', () => {
     const authzLayer = AuthzService.layer.pipe(Layer.provide(redisLayer))
     const auditLayer = AuditService.layerLive.pipe(Layer.provide(harness.dbLayer))
     const storageLayer = storageLayerStub()
-    const sessionStoreLayer = SessionStoreService.layer.pipe(Layer.provide(redisLayer))
+    const sessionStoreLayer = SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer))
     const sseHubLayer = SseHubService.layer()
 
     const appLayer = Layer.mergeAll(

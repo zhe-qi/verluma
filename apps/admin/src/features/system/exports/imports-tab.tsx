@@ -19,7 +19,7 @@ import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { Download, Eye, RefreshCw } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 
 import {
   IMPORT_JOB_STATUSES,
@@ -37,10 +37,10 @@ import {
   taskPollInterval,
 } from './constants'
 import { ImportReview } from './import-review'
+import type { TaskTabProps } from './index'
 
-export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
+export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   const listPagination = useListPagination()
-  const [detailId, setDetailId] = useState<string | null>(null)
   const [filterJobType, setFilterJobType] = useState<ImportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ImportJobStatus | undefined>(undefined)
   const listQuery = useQuery({
@@ -224,7 +224,21 @@ export function ImportsTab({ tabBar }: { tabBar: ReactNode }) {
             <DialogHeader>
               <DialogTitle>{m.transfer_import_details()}</DialogTitle>
             </DialogHeader>
-            <ImportReview key={detailId} id={detailId} close={() => setDetailId(null)} />
+            <ImportReview
+              key={detailId}
+              id={detailId}
+              close={() => setDetailId(null)}
+              downloadReport={
+                <Button
+                  variant="outline"
+                  disabled={errorReportMutation.isPending}
+                  onClick={() => errorReportMutation.mutate(detailId)}
+                >
+                  <Download />
+                  {m.transfer_download_failed_rows()}
+                </Button>
+              }
+            />
           </DialogContent>
         </Dialog>
       )}

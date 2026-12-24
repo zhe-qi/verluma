@@ -477,7 +477,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
       ])
       .onConflictDoNothing()
 
-    // 安全红线：演示种子严禁预置可认证会话令牌（在线会话存于 Redis，由真实登录产生）。
+    // 演示种子严禁预置可认证的会话令牌，登录会话只由真实登录产生。
 
     // 3. 过去 90 天自然波形审计日志（约 220 条：工作日高峰、周末低谷、近 30 天稳步上升）
     const auditRows: Array<typeof schema.auditLogs.$inferInsert> = []

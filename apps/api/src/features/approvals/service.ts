@@ -378,14 +378,22 @@ export const start = Effect.fn('approvals.start')(function* (
 ) {
   const actor = yield* authorizedActor('approval:start')
   const repo = yield* repository
-  const def = yield* repo.definition(input.definitionId, 'share')
+  // 先查绑定，再按启停流程相同的顺序锁定定义和业务类型，最后复核绑定。
+  const definitionId = yield* repo.activeDefinitionId(input.businessType)
+  if (!definitionId) {
+    return yield* conflict('当前业务未启用审批，请刷新业务页面')
+  }
+  const def = yield* repo.definition(definitionId, 'share')
   if (!def.publishedVersion) {
     return yield* invalid('流程尚未发布')
   }
   // 切换到其他定义不会锁住当前定义，起单须持有业务类型共享锁直到业务快照落库。
   yield* repo.lockBusinessType(def.businessType, 'share')
-  if ((yield* repo.activeDefinitionId(def.businessType)) !== def.id) {
-    return yield* conflict('该流程当前未启用，请刷新流程列表')
+  if (
+    def.businessType !== input.businessType ||
+    (yield* repo.activeDefinitionId(def.businessType)) !== def.id
+  ) {
+    return yield* conflict('审批流程已变化，请刷新业务页面')
   }
   const version = yield* repo.version(def.id, def.publishedVersion)
   const adapter = yield* checkGraph(def.businessType, version.graph)

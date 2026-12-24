@@ -87,9 +87,6 @@ export const ApprovalDefinitionSchema = ApprovalDefinitionSummarySchema.extend({
   graph: ApprovalGraphSchema,
 })
 export const ApprovalDefinitionPageSchema = createOffsetPageSchema(ApprovalDefinitionSummarySchema)
-export const PublishedApprovalDefinitionPageSchema = createCursorPageSchema(
-  ApprovalDefinitionSummarySchema,
-)
 export const SaveApprovalDraftSchema = ApprovalDefinitionSchema.pick({
   key: true,
   name: true,
@@ -126,7 +123,7 @@ export const ApprovalSimulationSchema = z.object({
   result: z.enum(['approved', 'rejected', 'waiting']),
 })
 export const StartApprovalSchema = z.object({
-  definitionId: UuidSchema,
+  businessType: key,
   businessId: z.string().trim().min(1).max(200),
   resubmissionOf: UuidSchema.optional(),
 })
@@ -212,7 +209,7 @@ export const ApprovalDetailSchema = ApprovalInstanceSummarySchema.extend({
   events: z.array(ApprovalEventSchema),
   canVote: z.boolean(),
   canWithdraw: z.boolean(),
-  resubmitDefinitionId: UuidSchema.nullable(),
+  canResubmit: z.boolean(),
   canRemind: z.boolean(),
   canRetry: z.boolean(),
 })

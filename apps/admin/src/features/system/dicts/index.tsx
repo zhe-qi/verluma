@@ -49,6 +49,7 @@ import {
   CreateDictItemInputSchema,
   CreateDictTypeInputSchema,
   RecordStatusSchema,
+  isPresetDict,
   type DictItem,
   type DictType,
 } from '@verluma/contract'
@@ -343,6 +344,7 @@ export function DictsPage() {
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <RowAction
               label={m.dicts_delete()}
+              disabled={isPresetDict(row.original.code)}
               icon={Trash2}
               tone="destructive"
               onClick={() => setDeletingDict(row.original)}
@@ -551,6 +553,7 @@ export function DictsPage() {
                   <Combobox
                     value={field.state.value}
                     onValueChange={field.handleChange}
+                    disabled={Boolean(editingDict && isPresetDict(editingDict.code))}
                     options={RECORD_STATUS_OPTIONS.map((opt) => ({
                       value: opt.value,
                       label: opt.label,

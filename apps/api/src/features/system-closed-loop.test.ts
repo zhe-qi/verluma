@@ -15,6 +15,7 @@ import { readSpreadsheet, writeSpreadsheet } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import { transferPolicy } from '#infra/transfer-policy'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -69,12 +70,14 @@ import {
   removeRoleMembers,
 } from './roles/service.ts'
 import {
+  assignUserRoles,
   batchRemoveUsers,
   batchUpdateUserStatus,
   createUser,
   removeUser,
   resetUserPassword,
   revokeUserSession,
+  updateUser,
 } from './users/service.ts'
 
 const ADMIN_USER_ID = '0195b4e2-0000-7000-8000-000000000201'
@@ -121,7 +124,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const sessionStore = await Effect.runPromise(
       Effect.provide(
         SessionStoreService,
-        SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       ),
     )
     sessionStoreLayer = Layer.succeed(SessionStoreService, sessionStore)
@@ -215,7 +218,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       harness.dbLayer,
       csvLayer,
       auditLayerStub(),
-      AuthzService.layer,
+      AuthzService.layer.pipe(Layer.provide(redisLayer)),
       redisLayer,
       sessionStoreLayer,
       storageLayer,
@@ -388,7 +391,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
   }
 
-  it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料与软删释放', async () => {
+  it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料、调岗与软删释放', async () => {
     const pgDb = drizzle({ client: harness.pg })
 
     const created = await runWithLayer(
@@ -465,6 +468,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
 
     const [afterChangeUser] = await pgDb.select().from(users).where(eq(users.id, created.id))
     expect(afterChangeUser?.mustChangePassword).toBe(false)
+    expect(afterChangeUser?.sessionEpoch).toBe(userRow!.sessionEpoch + 1)
     const [changedCredential] = await pgDb
       .select({ password: accounts.password })
       .from(accounts)
@@ -492,6 +496,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
 
     const [afterResetUser] = await pgDb.select().from(users).where(eq(users.id, created.id))
     expect(afterResetUser?.mustChangePassword).toBe(true)
+    expect(afterResetUser?.sessionEpoch).toBe(afterChangeUser!.sessionEpoch + 1)
     const remainingAfterReset = await runWithLayer(
       Effect.gen(function* () {
         const sessionStore = yield* SessionStoreService
@@ -515,19 +520,21 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         ),
       ),
     )
-    const response = await auth.handler(
-      new Request(origin + '/api/auth/sign-in/username', {
-        method: 'POST',
-        headers: { origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ username: created.username, password: 'AdminReset#789' }),
-      }),
-    )
-    expect(response.status).toBe(200)
-    const session = await Effect.runPromise(
-      auth.getSessionBearerOnly(
+    const signIn = async (username: string | null, password: string) => {
+      const response = await auth.handler(
+        new Request(origin + '/api/auth/sign-in/username', {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        }),
+      )
+      expect(response.status).toBe(200)
+      return auth.getSessionBearerOnly(
         new Headers({ authorization: 'Bearer ' + response.headers.get('set-auth-token') }),
-      ),
-    )
+      )
+    }
+    const readSession = await signIn(created.username, 'AdminReset#789')
+    const session = await Effect.runPromise(readSession)
     expect(session).toMatchObject({ userId: created.id, email: null })
 
     // 更新个人资料
@@ -541,6 +548,32 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(updatedProfile.name).toBe('闭环用户已改名')
     expect(updatedProfile.email).toBe('closed_loop_new@verluma.dev')
 
+    // 用同一个 Bearer 预热主体缓存，调岗提交后会话保留，数据范围切换至新部门和下级部门。
+    await runWithLayer(
+      assignUserRoles({
+        id: created.id,
+        addRoleIds: [SEED_IDS.roleDeptManager],
+        removeRoleIds: [],
+      }),
+    )
+    const readScope = Effect.gen(function* () {
+      const current = yield* readSession
+      expect(current?.sessionId).toBe(session!.sessionId)
+      return (yield* loadPrincipalFromDb(current!.userId))?.visibleDepartmentIds.toSorted()
+    })
+    expect(await runWithLayer(readScope)).toEqual([
+      DEPT_RD_ID,
+      SEED_IDS.deptRdBackend,
+      SEED_IDS.deptRdFrontend,
+      SEED_IDS.deptRdQa,
+    ])
+    await runWithLayer(updateUser({ id: created.id, departmentId: DEPT_OPS_ID }))
+    expect(await runWithLayer(readScope)).toEqual([
+      DEPT_OPS_ID,
+      SEED_IDS.deptOpsMarketing,
+      SEED_IDS.deptOpsService,
+    ])
+
     // 设为部门负责人后再软删，验证释放 username/email 并清空 leaderUserId
     await pgDb
       .update(departments)
@@ -552,6 +585,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       username: created.username,
     })
     await runWithLayer(removeUser(created.id))
+    expect(await Effect.runPromise(readSession)).toBeNull()
 
     const [deletedUser] = await pgDb.select().from(users).where(eq(users.id, created.id))
     expect(deletedUser?.deletedAt).toBeTruthy()
@@ -587,10 +621,19 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       }),
     )
 
+    const readBatchSessions = Effect.all([
+      await signIn(u1.username, 'BatchPass#123'),
+      await signIn(u2.username, 'BatchPass#123'),
+    ])
+    expect(await Effect.runPromise(readBatchSessions)).toMatchObject([
+      { userId: u1.id },
+      { userId: u2.id },
+    ])
     const batchStatusRes = await runWithLayer(
       batchUpdateUserStatus({ ids: [u1.id, u2.id], status: 'disabled' }),
     )
     expect(batchStatusRes.updatedCount).toBe(2)
+    expect(await Effect.runPromise(readBatchSessions)).toEqual([null, null])
 
     identitiesBeforeDelete.set(u1.id, u1)
     identitiesBeforeDelete.set(u2.id, u2)

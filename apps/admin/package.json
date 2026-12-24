@@ -18,6 +18,7 @@
     "@ai-sdk/react": "catalog:",
     "@atlaskit/pragmatic-drag-and-drop": "catalog:",
     "@base-ui/react": "catalog:",
+    "@better-auth/oauth-provider": "catalog:",
     "@better-auth/passkey": "catalog:",
     "@cap.js/wasm": "catalog:",
     "@cap.js/widget": "catalog:",

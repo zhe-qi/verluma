@@ -17,7 +17,8 @@ import {
   publicRouter as dicts_publicRouter,
 } from '#features/dicts/router'
 import { adminRouter as exports_adminRouter } from '#features/exports/router'
-import { adminRouter as external_adminRouter } from '#features/external/router'
+import { adminRouter as externalDicts_adminRouter } from '#features/external-dicts/router'
+import { adminRouter as externalNotices_adminRouter } from '#features/external-notices/router'
 import { adminRouter as imports_adminRouter } from '#features/imports/router'
 import { adminRouter as notices_adminRouter } from '#features/notices/router'
 import { adminRouter as notifications_adminRouter } from '#features/notifications/router'
@@ -57,7 +58,8 @@ export function createAppRouters() {
       departments: departments_adminRouter,
       dicts: dicts_adminRouter,
       exports: exports_adminRouter,
-      external: external_adminRouter,
+      externalDicts: externalDicts_adminRouter,
+      externalNotices: externalNotices_adminRouter,
       imports: imports_adminRouter,
       notices: notices_adminRouter,
       notifications: notifications_adminRouter,

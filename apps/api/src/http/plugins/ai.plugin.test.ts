@@ -371,7 +371,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       Layer.mergeAll(
         dbLayer,
         redisLayer,
-        SessionStoreService.layer.pipe(Layer.provide(redisLayer)),
+        SessionStoreService.layer.pipe(Layer.provide(dbLayer)),
         AuthzService.layer.pipe(Layer.provide(redisLayer)),
         AuditService.layerLive.pipe(Layer.provide(dbLayer)),
         IdempotencyService.layer.pipe(Layer.provide(dbLayer)),
@@ -930,6 +930,66 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       }
     },
   )
+
+  it('公告改稿只在管理台展示原文，聊天与回执续写均不发送正文', async () => {
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    await setScope('ALL', false, true, ['notice:read', 'notice:write', 'ai:mutate'])
+    const id = randomUUID()
+    const content = '原文标记-' + randomUUID()
+    const change = { kind: 'notice', id, title: '更新后的标题' }
+    const api = await build(
+      {},
+      {
+        doStream: async (_id, call) =>
+          JSON.stringify(call).includes('suggestNext')
+            ? toolStep('hint', 'suggestNext', { next: 'notice' })
+            : toolStep('draft', 'proposeChange', { change }),
+      },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const rpc = (name: string, json: unknown) =>
+      api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/' + name,
+        headers: api.headers,
+        payload: { json },
+      })
+    try {
+      await db.insert(notices).values({ id, title: '原标题', content })
+      const response = await api.chat(aiRequest('把公告草稿 ' + id + ' 的标题改为更新后的标题'))
+      const ref = frames(response.body).find((frame) => frame.type === 'data-proposal')?.data
+      expect(ref).toEqual({ id: expect.any(String) })
+      expect(response.body).not.toContain(content)
+      const card = (await rpc('proposals/get', ref)).json().json
+      expect(card).toMatchObject({
+        state: 'pending',
+        diff: {
+          kind: 'notice',
+          before: { title: '原标题', content },
+          after: { title: change.title, content },
+        },
+      })
+      const result = await rpc('proposals/decide', {
+        id: card.id,
+        digest: card.digest,
+        version: card.version,
+        decision: { action: 'confirm' },
+      })
+      expect(result.json().json).toMatchObject({
+        state: 'confirmed',
+        result: { kind: 'notice', id },
+      })
+      const hint = await rpc('ai/explainProposal', ref)
+      expect(hint.json().json?.hint).toContain('重新送审')
+      expect(api.visits).toHaveLength(2)
+      expect(JSON.stringify(api.visits.map((visit) => visit.payload))).not.toContain(content)
+      expect(JSON.stringify(api.visits[1]?.payload)).not.toContain(id)
+    } finally {
+      vi.unstubAllEnvs()
+      await db.delete(notices).where(eq(notices.id, id))
+      await api.close()
+    }
+  })
 
   it.each([true, false])(
     'P4 聊天只交接引用，跨主体不可确认，续写故障 %s 不重复业务',
@@ -2815,7 +2875,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(received).toContain(marker)
 
       // 撤销单条会话：从 SessionStore 移除并广播 disconnectSession，不触及同用户的 memberOtherSessionId
-      await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
+      await api.runtime.runPromise(
+        api.sessionStore.revokeSessionById(api.memberSessionId, userMember),
+      )
       await api.runtime.runPromise(api.sseHub.disconnectSession(api.memberSessionId))
       for (;;) {
         const chunk = await reader.read()
@@ -2857,13 +2919,17 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           beforeTool: async () => {
             if (boundary === 'beforeTool' && !revoked) {
               revoked = true
-              await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
+              await api.runtime.runPromise(
+                api.sessionStore.revokeSessionById(api.memberSessionId, userMember),
+              )
             }
           },
           beforeStep: async (step) => {
             if (boundary === 'beforeStep' && step === 1 && !revoked) {
               revoked = true
-              await api.runtime.runPromise(api.sessionStore.revokeSessionById(api.memberSessionId))
+              await api.runtime.runPromise(
+                api.sessionStore.revokeSessionById(api.memberSessionId, userMember),
+              )
             }
           },
         },

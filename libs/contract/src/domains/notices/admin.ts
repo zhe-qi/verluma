@@ -13,7 +13,11 @@ import {
 } from './schema.ts'
 
 const noticeCreateErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
-const noticeUpdateErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCESSABLE_ENTITY'])
+const noticeUpdateErrors = pickOrpcErrors([
+  'STATE_TRANSITION_CONFLICT',
+  'UNPROCESSABLE_ENTITY',
+  'OPTIMISTIC_LOCK_CONFLICT',
+])
 const noticePublishErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCESSABLE_ENTITY'])
 const noticeTransitionErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 

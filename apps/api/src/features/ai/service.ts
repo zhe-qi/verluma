@@ -4,7 +4,6 @@ import { Clock, Effect, Exit, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { withSessionRevocationTransaction } from '#features/users/service'
 import { legacyWriteBlocked, describeAiTools, aiToolTokens } from '#http/ai-tools'
 import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { acquireAiStream } from '#infra/ai-quota'
@@ -846,7 +845,11 @@ function aiAuthority(user: AuthenticatedUser) {
   })
 }
 
-const hasActiveSession = Effect.fnUntraced(function* (sessionId: string, userId: string) {
+const hasActiveSession = Effect.fnUntraced(function* (
+  sessionId: string,
+  userId: string,
+  options?: { readonly lock: true },
+) {
   if (!UuidSchema.safeParse(sessionId).success) {
     return false
   }
@@ -854,7 +857,7 @@ const hasActiveSession = Effect.fnUntraced(function* (sessionId: string, userId:
   if (Option.isNone(sessionStore)) {
     return false
   }
-  return yield* sessionStore.value.hasActiveSession(sessionId, userId)
+  return yield* sessionStore.value.hasActiveSession(sessionId, userId, options)
 })
 
 export const verifyAiSessionActive = Effect.fn('ai.verifySessionActive')(function* () {
@@ -878,8 +881,11 @@ export function withCurrentAiAuthority<A, E, R>(
     }
     let current: AuthenticatedUser
     if (mode === 'approval') {
-      // Redis 会话已在事务外核实。持有账号和角色行锁直至审批结果与业务写入一起提交。
+      // 与撤销路径统一先锁账号，再锁会话，直至审批结果与业务写入一起提交。
       current = yield* lockApprovalBusinessActor(initial.id, 'ai:use')
+      if (!(yield* hasActiveSession(request.sessionId, initial.id, { lock: true }))) {
+        return yield* appError('UNAUTHORIZED')
+      }
     } else {
       if (!(yield* hasActiveSession(request.sessionId, initial.id))) {
         return yield* appError('UNAUTHORIZED')
@@ -1724,13 +1730,8 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
     }
   }
 
-  // 在进入 PG FOR UPDATE 事务前先完成 Redis 会话存活复核，避免持锁期间执行 Redis 网络 IO
-  const request = yield* CurrentRequestContext
-  if (!request?.sessionId || !(yield* hasActiveSession(request.sessionId, actor.id))) {
-    return yield* appError('UNAUTHORIZED')
-  }
-
-  const { execution, changed } = yield* withSessionRevocationTransaction(
+  const db = yield* DbService
+  const { execution, changed } = yield* db.withTransaction(
     Effect.gen(function* () {
       yield* lockActiveConversationRepo(conversation.id, actor.id, actor.departmentId)
       const entry = yield* findApprovalRepo(identity)

@@ -9,8 +9,10 @@ import { departmentsComments } from './schema/departments.comments.ts'
 import { dictsComments } from './schema/dicts.comments.ts'
 import { enumComments } from './schema/enums.comments.ts'
 import { exportsComments } from './schema/exports.comments.ts'
+import { externalComments } from './schema/external.comments.ts'
 import { idempotencyComments } from './schema/idempotency.comments.ts'
 import { importsComments } from './schema/imports.comments.ts'
+import { legacySessionComments } from './schema/legacy-sessions.comments.ts'
 import { noticesComments } from './schema/notices.comments.ts'
 import { notificationsComments } from './schema/notifications.comments.ts'
 import { outboxComments } from './schema/outbox.comments.ts'
@@ -32,8 +34,10 @@ export const commentDescriptors = [
   ...dictsComments,
   ...enumComments,
   ...exportsComments,
+  ...externalComments,
   ...idempotencyComments,
   ...importsComments,
+  ...legacySessionComments,
   ...noticesComments,
   ...notificationsComments,
   ...outboxComments,

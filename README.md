@@ -150,7 +150,7 @@ pnpm deployment init ../erp-config --state postgres --storage versitygw
 pnpm deployment plan ../erp-config
 ```
 
-`--state redis|postgres` 和 `--storage external|versitygw` 可独立选择。加 `--split` 分开运行 API 和 Worker，`--cluster` 连接已有 Hatchet。内网交付用 `pack`、`load` 和 `init --offline`。按[部署手册](scripts/deploy/README.md)填写域名、证书、密钥与模型配置，准备镜像和快照后再执行安装。存量部署请先在副本演练，切换状态后端需重新登录并对账额度和限流窗口。
+`--state redis|postgres` 和 `--storage external|versitygw` 可独立选择。登录会话和设备绑定统一保存在 PostgreSQL 主库的 `session` 表，认证限流沿用所选共享状态后端。加 `--split` 分开运行 API 和 Worker，`--cluster` 连接已有 Hatchet。内网交付用 `pack`、`load` 和 `init --offline`。按[部署手册](scripts/deploy/README.md)填写域名、证书、密钥与模型配置，准备镜像和快照后再执行安装。存量部署请先在副本演练，切换状态后端需重新登录并对账额度和限流窗口。
 
 <details>
 <summary>开发终端快捷键、后台会话与请求追踪</summary>
@@ -246,7 +246,7 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 
 <!-- module:external -->
 
-[外部助手](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp)默认关闭。启用前需配置 Keycloak 委托和本地业务权限。
+[外部助手](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp)默认关闭。启用前用 Better Auth 预登记客户端，按需授予公告、字典或角色成员查询范围，并核对员工本地权限。修改已有公告草稿可生成预填链接或提交提案，保存和发布分别由员工在管理台操作。
 
 <!-- endmodule -->
 

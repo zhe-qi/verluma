@@ -8,6 +8,9 @@ export default defineConfig({
       server: 'src/server.ts',
       worker: 'src/worker.ts',
       migrate: 'src/migrate.ts',
+      // module:external
+      'external-register': 'src/infra/external-register-cli.ts',
+      // endmodule
       // module:printing
       'printing-check': 'src/features/printing/templates/check.ts',
       // endmodule

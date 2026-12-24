@@ -15,10 +15,10 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 1. 先完成契约，在非生产 API 的 `/doc` 选择「管理端（admin）」核对接口。业务查询与变更使用 [oRPC 客户端](../../../apps/admin/src/lib/orpc.ts)。
 2. 新增独立页面时，参考[用户管理路由](../../../apps/admin/src/routes/_authenticated/system/users.tsx)接入文件路由与 `requireRoutePermission`。按需在 [`route-prefetch.ts`](../../../apps/admin/src/lib/route-prefetch.ts)预取首屏，复用页面实际使用的查询参数和缓存键。
    - 参照[样板路由加载器](../../../apps/admin/src/features/_example/route-loaders.ts)导出 routeLoaders，由 [`route-chunks.ts`](../../../apps/admin/src/lib/route-chunks.ts)自动聚合，供标签页和入口预加载使用。需要侧栏入口时同步 [`sidebar-data.ts`](../../../apps/admin/src/components/layout/data/sidebar-data.ts)的标题与权限，并核对面包屑和标签页标题。
-   - 为新增列表在 [`route-shell-manifest.ts`](../../../apps/admin/src/components/shells/route-shell-manifest.ts)登记独立的路由加载骨架。按真实页面对齐工具栏、分页、列及表格高度，同时保留页面自身的请求加载、空态与错误态。
+   - 列表路由加载时自动使用[`RouteFallback`](../../../apps/admin/src/components/shells/route-fallback.tsx)通用占位。工具栏、表头、权限操作和分页只在真实页面定义。
 3. 列表页
    - 复用 `ListPageShell` 和 `getListQueryState`，使用契约的分页参数。偏移分页用 `toPaginationState(...)` 映射服务端元数据，游标分页按契约传递游标。
-   - 用 [`useListTable`](../../../apps/admin/src/hooks/use-list-table.ts)创建表格，将返回的 `display` 传给 `ListPageShell.tableDisplay`。在 [`table-display.ts`](../../../apps/admin/src/lib/table-display.ts)登记稳定的视图键与主列，路由骨架的 `tableView` 使用同一个键。
+   - 用 [`useListTable`](../../../apps/admin/src/hooks/use-list-table.ts)创建表格，将返回的 `display` 传给 `ListPageShell.tableDisplay`。在 [`table-display.ts`](../../../apps/admin/src/lib/table-display.ts)登记稳定的视图键与主列。
    - 搜索复用 `TableSearchInput`，关键词改动需要重置分页时接 `useKeywordPagination`。带搜索和次要操作的响应式工具栏使用 `responsiveToolbar`。跨页勾选复用 `updateSelectedIds`，批量操作使用 `selectionActions`。
    - 时间用 `date-fns` v4 + `@date-fns/tz` 与 `formatDateTime`；ID/金额/时间统一 `tabular-nums`。
    - 状态/枚举展示映射必须标注 `Record<EnumType, ...>`，确保编译期完备。

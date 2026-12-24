@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { beforeAll, vi } from 'vitest'
 
+import { assignUserRoles } from '#features/users/service'
 import { type AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
@@ -102,6 +103,34 @@ describe('内置角色的授权配置保护（PGlite）', () => {
             assert.deepStrictEqual(yield* getRoleById(id), before)
           }
         }
+      }),
+    ),
+  )
+
+  it.effect('两个授权入口均按最终绑定数限制角色，允许满额换绑和重复添加', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const id = SEED_IDS.userMember
+        const ids = Array.from({ length: 100 }, () => randomUUID())
+        yield* db.use((d) =>
+          d
+            .insert(roles)
+            .values(ids.map((roleId) => ({ id: roleId, code: roleId, name: '授权上限测试' }))),
+        )
+        const added = ids.slice(0, 99)
+        const last = ids[99]!
+        yield* db.use((d) =>
+          d.insert(userRoles).values(added.map((roleId) => ({ userId: id, roleId }))),
+        )
+        const grant = { id, addRoleIds: [last], removeRoleIds: [] }
+        assert.equal((yield* Effect.flip(assignUserRoles(grant))).code, 'UNPROCESSABLE_ENTITY')
+        const members = { id: last, userIds: [id] }
+        assert.equal((yield* Effect.flip(assignRoleMembers(members))).code, 'UNPROCESSABLE_ENTITY')
+        const updated = yield* assignUserRoles({ ...grant, removeRoleIds: [SEED_IDS.roleMember] })
+        assert.sameMembers(updated.roleIds, ids)
+        yield* assignRoleMembers(members)
       }),
     ),
   )

@@ -37,7 +37,7 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 需要入口时，在 `src/components/layout/data/sidebar-data.ts` 声明侧栏标题、链接和权限，在 `src/lib/route-chunks.ts` 登记页面组件与路径映射。随后检查面包屑、标签页和入口预加载。
 
-路由和导航由前端代码声明。可选模块通过 `src/config/*.gen.ts` 装配，菜单、路由、预取和加载骨架须一同随模块裁剪。变更文件路由后可运行 `pnpm --filter @verluma/admin routes:generate` 刷新路由树。
+路由和导航由前端代码声明。可选模块通过 `src/config/*.gen.ts` 装配，菜单、路由和预取须一同随模块裁剪。变更文件路由后可运行 `pnpm --filter @verluma/admin routes:generate` 刷新路由树。
 
 </Step>
 <Step>
@@ -50,9 +50,9 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 | `DetailDrawerShell` | 从列表打开记录详情的抽屉 |
 | `DashboardShell` | 有概览指标和多个分区的页面 |
 
-列表用 `useListTable` 创建表格，返回的 `display` 传给 `ListPageShell.tableDisplay`。在 `src/lib/table-display.ts` 为新表登记稳定视图键和主列，路由骨架的 `tableView` 用同一个键。
+列表用 `useListTable` 创建表格，返回的 `display` 传给 `ListPageShell.tableDisplay`。在 `src/lib/table-display.ts` 为新表登记稳定视图键和主列。
 
-在 `src/components/shells/route-shell-manifest.ts` 登记路由加载骨架，按真实页面对齐工具栏、列、表格高度和分页区。页面自己的接口加载、空态与错误态通过 `getListQueryState(query, itemCount)` 处理。
+列表页代码加载时由 `RouteFallback` 统一展示进度提示，工具栏、列、权限操作和分页只在页面中定义。页面自己的接口加载、空态与错误态通过 `getListQueryState(query, itemCount)` 处理。
 
 - 偏移分页用 `toPaginationState(...)` 读取服务端元数据。游标分页传递契约返回的下一页游标。
 - 搜索用 `TableSearchInput`。需要刷新或分享链接后保留筛选条件时，使用 `useRouteKeywordPagination`。只在当前组件内保存搜索词和页码时，用 `useKeywordPagination`。

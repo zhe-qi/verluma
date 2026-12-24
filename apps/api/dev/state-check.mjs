@@ -15,6 +15,7 @@ import postgres from 'postgres'
 
 import { migratePostgres } from '@verluma/db/migrate'
 
+import { DbService } from '../src/infra/db.layer.ts'
 import { postgresStateLayer, stateOperation } from '../src/infra/postgres-state.ts'
 import { RedisService } from '../src/infra/redis.layer.ts'
 import { makeSessionStore } from '../src/infra/session-store.ts'
@@ -66,13 +67,15 @@ async function until(label, check, timeout = 60_000) {
 }
 
 async function state(url, scope) {
-  const ctx = await run(Layer.buildWithScope(postgresStateLayer(url), scope))
+  const ctx = await run(
+    Layer.buildWithScope(Layer.merge(postgresStateLayer(url), DbService.layerPostgres(url)), scope),
+  )
   const service = Context.get(ctx, RedisService)
   assert.equal(service.rawClient, undefined)
   assert.equal((await run(service.infoOverview())).mode, 'postgres')
   return {
     service,
-    sessions: makeSessionStore(service, await run(Clock.Clock)),
+    sessions: makeSessionStore(Context.get(ctx, DbService), await run(Clock.Clock)),
     sql: service.postgres.sql,
   }
 }
@@ -103,8 +106,9 @@ async function recover(container, scope, a, b) {
     token: randomUUID(),
     expiresAt: (await run(currentInstant)).add({ hours: 1 }),
   }
+  await a.sql`insert into "user" (id, name, username) values (${userId}, '恢复测试', ${userId})`
   await run(a.sessions.seedSession(session))
-  assert.equal(await run(a.sessions.bindDevice(session.id, 'test', 3600)), true)
+  assert.equal(await run(a.sessions.bindDevice(session.id, 'test')), true)
   assert.equal(await run(a.sessions.advanceDeviceRefreshSlot(session.id, 3)), true)
   const stale = await run(a.service.getPrincipalCache(userId))
   await run(a.service.set(stale.key, 'stale', 600))
@@ -155,7 +159,7 @@ async function recover(container, scope, a, b) {
     Effect.flip(
       stateOperation(() =>
         a.sql.begin(async (tx) => {
-          await tx`delete from state_sessions where id=${session.id}`
+          await tx`delete from "session" where id=${session.id}`
           await tx`update state_entries set value='9' where key='authz:ver'`
           await docker('kill', '--signal=KILL', container)
           killed = true

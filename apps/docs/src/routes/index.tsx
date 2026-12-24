@@ -14,12 +14,12 @@ export const Route = createFileRoute('/')({
   head: () => ({
     meta: [
       {
-        title: `${appName} — 为 AI 辅助开发而生的企业级 AI 全栈底座`,
+        title: `${appName} — 以 AI Harness 为原生基座的企业级 TypeScript 全栈模板`,
       },
       {
         name: 'description',
         content:
-          '深模块边界，强反馈闭环。一份 Zod 契约同源驱动 oRPC、Scalar 文档、MCP 与高定 React 管理台，以 oxlint 分层约束、AWS Cedar 与迁移门禁建立机器反馈闭环。',
+          '通过源码上下文、MCP、Skills 和回归验证支持 AI 辅助开发。业务模块可按权限向助手开放查询、表单和受控操作。',
       },
     ],
   }),

@@ -107,7 +107,11 @@ const verify = Effect.fnUntraced(function* (
   }
   assert.equal(createdTables(sql).includes('proposals'), agent)
   assert.equal(createdTables(sql).includes('ai_runs'), selected.includes('ai'))
+  // 存量主库的回退表不属于新建工程。所有模板均使用标准会话表。
+  assert.ok(createdTables(sql).includes('session'))
+  assert.equal(createdTables(sql).includes('state_sessions'), false)
   const expectedTables = schemaSources
+    .filter(({ file }) => file !== 'libs/db/src/schema/legacy-sessions.ts')
     .filter(
       ({ file }) =>
         !anyOfModules(file).length ||
@@ -256,6 +260,7 @@ const verify = Effect.fnUntraced(function* (
     ...scopeTests,
   )
   // check:static 的 check:registry 已执行 gen:check，注册表漂移会使该步骤失败。
+  yield* pnpm('--filter', '@verluma/db', 'db:check-migrations')
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
   yield* pnpm('check:static')

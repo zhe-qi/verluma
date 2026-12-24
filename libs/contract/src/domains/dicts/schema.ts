@@ -11,7 +11,17 @@ import {
   nullablePatchField,
   patchField,
 } from '#core/primitives'
-import { RecordStatusSchema } from '#enums'
+import { DataScopeTypeSchema, RecordStatusSchema } from '#enums'
+
+/** 仅保护系统枚举对应的类型与值，同一字典下的业务扩展项仍可自由维护。 */
+export function isPresetDict(code: string, value?: string): boolean {
+  if (code === 'record_status') {
+    return value === undefined || RecordStatusSchema.safeParse(value).success
+  }
+  return (
+    code === 'data_scope' && (value === undefined || DataScopeTypeSchema.safeParse(value).success)
+  )
+}
 
 const dictTypeFields = {
   code: CodeKeySchema.meta({ description: '字典唯一编码' }),

@@ -1,4 +1,4 @@
-import { Can } from '@/components/can'
+import { Can, canUseOptionalAction } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { submitBusinessApproval } from '@/config/approvals.gen'
 import { downloadExport } from '@/config/exports.gen'
 import { useListTable } from '@/hooks/use-list-table'
 import { useListPagination } from '@/hooks/use-pagination'
@@ -32,7 +33,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Eye, FileSpreadsheet, RefreshCw } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -56,19 +57,19 @@ import {
   EXPORT_STATUS_TONES,
   JOB_TYPE_LABELS,
 } from './constants'
+import type { TaskTabProps } from './index'
 import { USER_EXPORT_COLUMN_LABELS, UsersExportFilters } from './user-transfer-dialogs'
 
 /**
  * 异步导出标签页：发起导出任务、按类型与状态筛选，并下载已生成的 CSV / XLSX 文件。
  */
-export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
+export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   const queryClient = useQueryClient()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const listPagination = useListPagination()
   const [filterJobType, setFilterJobType] = useState<ExportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ExportJobStatus | undefined>(undefined)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [detailId, setDetailId] = useState<string | null>(null)
   const [createJobType, setCreateJobType] = useState<ExportJobType>('dicts')
   const [createFormat, setCreateFormat] = useState<ExportFileFormat>('xlsx')
 
@@ -92,6 +93,18 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
     refetchInterval: ({ state: { data } }) => taskPollInterval(data && [data]),
   })
 
+  const canStart = useAuthStore((state) => canUseOptionalAction(state.auth.user, 'approval:start'))
+  const submit = useMutation({
+    mutationFn: (id: string) => submitBusinessApproval(queryClient, 'export.users.full', id),
+    onSuccess: () => toast.success(m.approvals_start_success()),
+    onError: (err) => applyServerError(err),
+    onSettled: (_, __, id) => {
+      void queryClient.invalidateQueries({
+        queryKey: orpc.exports.getById.queryKey({ input: { id } }),
+      })
+      void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
+    },
+  })
   const createMutation = useMutation({
     mutationFn: (input: { jobType: ExportJobType; format: ExportFileFormat }) =>
       orpcClient.exports.create(input),
@@ -275,9 +288,12 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
           {detailQuery.data ? (
             <ExportDetails job={detailQuery.data} />
           ) : detailQuery.isError ? (
-            <Button variant="outline" onClick={() => void detailQuery.refetch()}>
-              {m.common_retry()}
-            </Button>
+            <>
+              <p role="alert">{m.detail_load_failed()}</p>
+              <Button variant="outline" onClick={() => void detailQuery.refetch()}>
+                {m.common_retry()}
+              </Button>
+            </>
           ) : (
             <p role="status">{m.route_loading()}</p>
           )}
@@ -287,6 +303,22 @@ export function ExportsTab({ tabBar }: { tabBar: ReactNode }) {
             (detailQuery.data.status === 'pending' || detailQuery.data.status === 'running') && (
               <Can permission="export:create">
                 <DialogFooter>
+                  {canStart &&
+                    detailQuery.data.jobType === 'users' &&
+                    detailQuery.data.stage === 'approval' &&
+                    detailQuery.data.status === 'pending' &&
+                    !detailQuery.data.approvalId &&
+                    detailQuery.data.deadlineAt &&
+                    Date.parse(detailQuery.data.deadlineAt) > detailQuery.dataUpdatedAt && (
+                      <Can permission="user:read">
+                        <Button
+                          disabled={submit.isPending || detailQuery.isFetching}
+                          onClick={() => submit.mutate(detailId)}
+                        >
+                          {m.approvals_start_confirm()}
+                        </Button>
+                      </Can>
+                    )}
                   <CancelTask id={detailId} kind="exports" close={() => setDetailId(null)} />
                 </DialogFooter>
               </Can>
@@ -400,7 +432,7 @@ function ExportDetails({ job }: { job: ExportJob }) {
       </dl>
       {job.stage === 'approval' && (
         <div className="bg-muted space-y-1 rounded-md p-3 text-sm">
-          <p>{m.transfer_approval_hint()}</p>
+          <p>{job.approvalId ? m.transfer_approval_submitted() : m.transfer_approval_hint()}</p>
           {job.deadlineAt && (
             <p className="tabular-nums">
               {m.transfer_approval_by({ time: formatDateTime(job.deadlineAt) })}

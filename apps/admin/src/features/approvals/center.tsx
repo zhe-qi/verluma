@@ -1,6 +1,4 @@
-import { Can, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
-import { Main } from '@/components/layout/main'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
 import {
@@ -10,7 +8,6 @@ import {
 } from '@/components/shells/list-page-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
-import { Button } from '@/components/ui/button'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { formatDateTime } from '@/lib/format-date'
@@ -18,11 +15,9 @@ import { orpc } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import type { AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Eye, Plus } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { Eye } from 'lucide-react'
 
 import { ApprovalDetailDrawer } from './detail'
 import {
@@ -31,17 +26,14 @@ import {
   statusTones,
   type ApprovalSummary,
 } from './presentation'
-import { StartApprovalDialog } from './start-dialog'
 
 const route = getRouteApi('/_authenticated/approvals')
 const filterStatuses = ['pending', 'approved', 'rejected'] as const
 
 function InstanceTable({
-  actions,
   listState,
   onSelect,
 }: {
-  actions: ReactNode
   listState: ReturnType<typeof useKeywordPagination>
   onSelect: (id: string) => void
 }) {
@@ -130,7 +122,6 @@ function InstanceTable({
   return (
     <ListPageShell
       tableDisplay={display}
-      actions={actions}
       responsiveToolbar={{
         search: (
           <TableSearchInput
@@ -171,53 +162,25 @@ function InstanceTable({
 export function ApprovalCenterPage() {
   const { id } = route.useSearch()
   const navigate = route.useNavigate()
-  const user = useAuthStore((state) => state.auth.user)
-  const canRead = evaluateUserPermission(user, 'approval:read')
-  const [startOpen, setStartOpen] = useState(false)
   const listState = useKeywordPagination()
 
   function selectInstance(nextId?: string) {
     void navigate({ search: (current) => ({ ...current, id: nextId }), replace: true })
   }
 
-  function showStarted(nextId: string) {
-    setStartOpen(false)
-    if (canRead) {
-      listState.changeKeyword('')
-      void navigate({ search: { id: nextId } })
-    }
-  }
-
-  const actions = (
-    <Can permission="approval:start">
-      <Button size="lg" onClick={() => setStartOpen(true)}>
-        <Plus />
-        {m.approvals_start()}
-      </Button>
-    </Can>
-  )
-
   return (
     <>
-      {canRead ? (
-        <InstanceTable actions={actions} listState={listState} onSelect={selectInstance} />
-      ) : (
-        <Main fluid className="flex justify-end">
-          {actions}
-        </Main>
-      )}
-      {canRead && id && (
+      <InstanceTable listState={listState} onSelect={selectInstance} />
+      {id && (
         <ApprovalDetailDrawer
           key={id}
           id={id}
           onClose={() => selectInstance()}
-          onResubmit={showStarted}
+          onResubmit={(nextId) => {
+            listState.changeKeyword('')
+            void navigate({ search: { id: nextId } })
+          }}
         />
-      )}
-      {startOpen && (
-        <Can permission="approval:start">
-          <StartApprovalDialog onClose={() => setStartOpen(false)} onStarted={showStarted} />
-        </Can>
       )}
     </>
   )

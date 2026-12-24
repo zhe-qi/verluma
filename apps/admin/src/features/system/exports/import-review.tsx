@@ -7,7 +7,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { type ImportJob, type UserImportIssue, type ConfirmImportInput } from '@verluma/contract'
 
@@ -158,7 +158,15 @@ function ReviewSummary({ job }: { job: ImportJob }) {
   )
 }
 
-export function ImportReview({ id, close }: { id: string; close: () => void }) {
+export function ImportReview({
+  id,
+  close,
+  downloadReport,
+}: {
+  id: string
+  close: () => void
+  downloadReport?: ReactNode
+}) {
   const submitted = useTaskSubmitted('imports')
   const userId = useAuthStore((state) => state.auth.user?.id)
   const query = useQuery({
@@ -179,9 +187,12 @@ export function ImportReview({ id, close }: { id: string; close: () => void }) {
   })
   if (query.isError) {
     return (
-      <Button variant="outline" onClick={() => void query.refetch()}>
-        {m.common_retry()}
-      </Button>
+      <>
+        <p role="alert">{m.detail_load_failed()}</p>
+        <Button variant="outline" onClick={() => void query.refetch()}>
+          {m.common_retry()}
+        </Button>
+      </>
     )
   }
   const job = query.data
@@ -194,6 +205,7 @@ export function ImportReview({ id, close }: { id: string; close: () => void }) {
     <>
       <ReviewSummary job={job} />
       <DialogFooter className="flex-wrap">
+        {job.errorResourceId && job.reportStatus === 'succeeded' && downloadReport}
         {mine && job.stage !== 'done' && job.stage !== 'cancelled' && (
           <Can permission="import:create">
             <CancelTask kind="imports" id={id} disabled={confirm.isPending} close={close} />

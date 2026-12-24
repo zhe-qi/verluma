@@ -49,6 +49,8 @@ const outputPaths = [
   'apps/api/src/composition/scope-mode.gen.ts',
   'apps/admin/src/config/proposals.gen.ts',
   'apps/admin/src/config/external.gen.ts',
+  'apps/admin/src/config/external-notices.gen.ts',
+  'apps/admin/src/config/oauth.gen.ts',
   'libs/contract/src/extensions/external-audit.gen.ts',
   'apps/admin/src/config/ai.gen.ts',
   'apps/admin/src/config/approvals.gen.ts',
@@ -560,7 +562,7 @@ describe('助手能力注册门禁', () => {
   const query = (overrides = '') =>
     `import { defineAgentQuery } from '#shared/agent-query'
      export const agentQuery = defineAgentQuery({
-       name: lookup.name, description: lookup.description, shape: lookup.shape,
+       name: 'lookup', description: lookup.description, shape: lookup.shape,
        execute: lookup.execute, required: 'dict:read', output: { code: schema.code },
        nullable: true, ${overrides}
      })`
@@ -630,10 +632,10 @@ describe('助手能力注册门禁', () => {
     await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
   })
 
-  it('仅显式开放的字典查询进入外部注册表，裁掉 AI 后仍检查声明', async () => {
+  it('仅显式开放的固定读权限查询进入外部注册表，裁掉 AI 后仍检查声明', async () => {
     const external = 'apps/api/src/composition/external.gen.ts'
     await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
-    await addFile(agentPath, query('external: true'))
+    await addFile(agentPath, query("external: true, resource: 'dict_type'"))
     await syncRegistries({ rootDir })
     await expect(read(external)).resolves.toContain('#features/dicts/agent')
     await expect(read(templateOutputPaths.modules)).resolves.toContain(agentPath)
@@ -651,6 +653,168 @@ describe('助手能力注册门禁', () => {
     await expect(read(aiNavigationOutput)).resolves.not.toContain('/system/dicts')
   })
 
+  it('非字典读权限可以独立发布，拒绝同名外部工具和保留名称', async () => {
+    const published = query("external: true, resource: 'item'").replace(
+      "'dict:read'",
+      "'item:read'",
+    )
+    await addFile(agentPath, published)
+    await syncRegistries({ rootDir })
+    await expect(read('apps/api/src/composition/external.gen.ts')).resolves.toContain(
+      '#features/dicts/agent',
+    )
+    await addFile(featuresPath + '/items/agent.ts', published)
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('外部工具重名')
+    await addFile(agentPath, published.replace("'lookup'", "'readBusinessSkill'"))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('外部工具重名')
+  })
+
+  it('同一切片独立发布多个查询，接入两端的技能仅依赖显式发布的声明', async () => {
+    const external = 'apps/api/src/composition/external.gen.ts'
+    const file = featuresPath + '/dicts/skills/order-lookup/SKILL.md'
+    const shared = skillSource.replace(
+      'findOrder queryUsers',
+      'lookup listItems\n  verluma-external: true',
+    )
+    const source =
+      query("external: true, resource: 'dict_type'").replace(
+        'import { defineAgentQuery',
+        'import { defineAgentList, defineAgentQuery',
+      ) +
+      `
+      export const memberList = defineAgentList({
+        name: 'listItems', description: '查询', shape: {}, execute: list,
+        output: { id }, embeddedOnly: { label }, required: ['item:read', 'dict:read'],
+        external: true, resource: 'item', externalScope: 'item:list', currentTurnOnly: true
+      })
+      export const embedded = defineAgentQuery({
+        name: 'private', description: '内部', shape: {}, execute: one,
+        output: { id }, required: 'dict:read'
+      })`
+    await Promise.all([
+      addFile(featuresPath + '/ai/service.ts'),
+      addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;'),
+      addFile(agentPath, source),
+      addFile(file, shared),
+    ])
+    await syncRegistries({ rootDir })
+    const [published, embedded] = await Promise.all([read(external), read(aiCapabilitiesOutput)])
+    for (const content of [published, embedded]) {
+      expect(content).toContain('memberList as')
+      expect(content).toContain('agentQuery as')
+      expect(content).toContain('按订单编号查询。')
+    }
+    expect(embedded).toContain('...defineAiRelation(')
+    expect(embedded).toContain('.required[0]')
+    expect(embedded).toContain('.required[1]')
+    expect(published).not.toContain('defineAiRelation')
+    expect(embedded).toContain('embedded as')
+    expect(published).not.toContain('embedded as')
+    const delivery = await read(templateOutputPaths.modules)
+    expect(delivery.split(agentPath)).toHaveLength(2)
+    expect(delivery).toContain(file)
+    const index = (await readDomainIndex(rootDir)).find((item) => item.id === 'dicts')
+    expect(index?.agentQueries).toContainEqual(
+      expect.objectContaining({
+        name: 'listItems',
+        required: ['item:read', 'dict:read'],
+        external: true,
+        externalScope: 'item:list',
+        fields: ['id'],
+        resource: 'item',
+        embeddedOnly: ['label'],
+        currentTurnOnly: true,
+        paged: true,
+      }),
+    )
+    expect(index?.businessSkills).toContainEqual(
+      expect.objectContaining({
+        name: 'order-lookup',
+        external: true,
+        requiredTools: ['lookup', 'listItems'],
+      }),
+    )
+    await addFile(
+      agentPath,
+      source.replace("external: true, resource: 'item', externalScope: 'item:list',", ''),
+    )
+    await syncRegistries({ rootDir })
+    expect(await read(external)).not.toContain('按订单编号查询。')
+    expect(await read(templateOutputPaths.modules)).not.toContain(file)
+    expect(await read(aiCapabilitiesOutput)).toContain('按订单编号查询。')
+    await addFile(agentPath, source)
+    await addFile(file, skillSource)
+    await syncRegistries({ rootDir })
+    expect(await read(external)).not.toContain('按订单编号查询。')
+    expect(await read(aiCapabilitiesOutput)).toContain('按订单编号查询。')
+    await addFile(file, shared.replace('external: true', 'external: yes'))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('verluma-external')
+    await addFile(file, shared)
+    await addFile(agentPath, source.replace("'listItems'", "'lookup'"))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('重名')
+    await addFile(agentPath, source.replace('item:read', 'item:write'))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('读权限')
+    await addFile(agentPath, source.replace('item:list', 'item:write'))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('externalScope')
+    await addFile(agentPath, source.replace('embeddedOnly: { label }', 'embeddedOnly: { id }'))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('embeddedOnly')
+    await addFile(agentPath, source)
+    await rm(join(rootDir, featuresPath, 'ai'), { recursive: true })
+    await syncRegistries({ rootDir })
+    expect(await read(external)).toContain('按订单编号查询。')
+    await rm(join(rootDir, featuresPath, 'dicts'), { recursive: true })
+    await syncRegistries({ rootDir })
+    expect(await read(external)).not.toContain('按订单编号查询。')
+    expect(await read(external)).not.toContain('memberList')
+  })
+
+  it('撤掉字典适配后仅保留独立外部查询，交接路由和前端入口一并撤下', async () => {
+    const external = 'apps/api/src/composition/external.gen.ts'
+    const frontend = 'apps/admin/src/config/external.gen.ts'
+    await addFile(
+      featuresPath + '/external/module.ts',
+      "export const moduleManifest = { id: 'external' }",
+    )
+    await addFile(
+      agentPath,
+      query("external: true, resource: 'dict_type', externalAdapter: 'external-dicts'"),
+    )
+    await addFile(
+      featuresPath + '/items/agent.ts',
+      query("external: true, resource: 'item'")
+        .replace("'dict:read'", "'item:read'")
+        .replace("'lookup'", "'lookupItem'"),
+    )
+    const noticeFrontend = 'apps/admin/src/config/external-notices.gen.ts'
+    await addSlice('external-notices', ['admin'])
+    await addFile(
+      featuresPath + '/external-notices/module.ts',
+      "export const moduleManifest = { id: 'external-notices', deps: ['external'] }",
+    )
+    await addFile(featuresPath + '/external-notices/external.ts')
+    await addSlice('external-dicts', ['admin'])
+    await addFile(
+      featuresPath + '/external-dicts/module.ts',
+      "export const moduleManifest = { id: 'external-dicts', deps: ['external', 'dicts'] }",
+    )
+    await addFile(featuresPath + '/external-dicts/external.ts')
+    await syncRegistries({ rootDir })
+    await expect(read(external)).resolves.toContain('#features/dicts/agent')
+    await expect(read(external)).resolves.toContain('#features/external-dicts/external')
+    await expect(read(frontend)).resolves.toContain('./external.installed.ts')
+    await expect(read(routersOutput)).resolves.toContain('#features/external-dicts/router')
+    await rm(join(rootDir, featuresPath, 'external-dicts'), { recursive: true })
+    await rm(join(rootDir, domainsPath, 'external-dicts'), { recursive: true })
+    await syncRegistries({ rootDir })
+    await expect(read(external)).resolves.toContain('#features/items/agent')
+    await expect(read(external)).resolves.not.toContain('dicts')
+    await expect(read(frontend)).resolves.toContain('./external.absent.ts')
+    await expect(read(noticeFrontend)).resolves.toContain('./external-notices.installed.ts')
+    await expect(read(external)).resolves.toContain('#features/external-notices/external')
+    await expect(read(routersOutput)).resolves.toContain('#features/external-notices/router')
+    await expect(read(routersOutput)).resolves.not.toContain('#features/external-dicts/router')
+  })
+
   it.each([
     [query().replace('output: { code: schema.code },', ''), 'output'],
     [query().replace('{ code: schema.code }', '{}'), 'output'],
@@ -661,7 +825,13 @@ describe('助手能力注册门禁', () => {
     [query().replace("'dict:read'", "'dict:write'"), '读权限'],
     [query().replace("'dict:read'", "'unknown:read'"), '读权限'],
     [query().replace("'dict:read'", 'lookup.required'), '读权限'],
-    [query('external: true').replace("'dict:read'", "'item:read'"), 'dict:read'],
+    [query().replace("'dict:read'", "['dict:read', 'dict:read']"), '两端不同'],
+    [query().replace("'dict:read'", "['dict:read', lookup.required]"), '读权限'],
+    [query('external: true'), 'resource'],
+    [query('external: true, resource: source'), 'resource'],
+    [query("external: true, resource: 'item', externalAdapter: dynamic"), 'externalAdapter'],
+    [query("resource: 'dict_type'"), 'resource'],
+    [query("external: true, resource: 'item'").replace("'lookup'", 'lookup.name'), 'name'],
     [query('external: flag'), 'external'],
     [query().replace('nullable: true', 'nullable: maybe'), 'nullable'],
     [query('stepUp: "required"'), 'stepUp'],

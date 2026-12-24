@@ -158,7 +158,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       AuthzService.layer,
       auditLayerStub(),
       hatchetLayerStub(),
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
     )
     return Effect.exit(
       harness
@@ -337,7 +337,12 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         ...makeDeptTreeAdminActor(),
         visibleDepartmentIds: [DEPT_ENGINEERING_ID, DEPT_OTHER_ID],
       }
-      const input = { code: 'CHILD_SCOPE', name: '子部门', status: 'active' as const, sortOrder: 0 }
+      const input = {
+        code: 'CHILD_SCOPE',
+        name: '子部门',
+        status: 'active' as const,
+        sortOrder: 0,
+      }
       const denied = yield* runAs(
         actor,
         Effect.gen(function* () {
@@ -377,7 +382,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
   it.effect('禁止非超管给自己分配角色', () =>
     Effect.gen(function* () {
       const exit = yield* runAsDeptAdmin(
-        assignUserRoles({ id: MEMBER_ID, roleIds: [ADMIN_ROLE_ID] }),
+        assignUserRoles({ id: MEMBER_ID, addRoleIds: [ADMIN_ROLE_ID], removeRoleIds: [] }),
       )
       assert.strictEqual(extractErrorCode(exit), 'FORBIDDEN')
     }),
@@ -488,7 +493,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             updateUser({ id: HIGHER_PEER_USER_ID, status: 'disabled' }),
           )
           const stripRolesExit = yield* Effect.exit(
-            assignUserRoles({ id: HIGHER_PEER_USER_ID, roleIds: [] }),
+            assignUserRoles({
+              id: HIGHER_PEER_USER_ID,
+              addRoleIds: [],
+              removeRoleIds: [DEPT_MANAGER_ROLE_ID],
+            }),
           )
 
           return {
@@ -716,7 +725,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             }),
           )
           const grantAssignExit = yield* Effect.exit(
-            assignUserRoles({ id: CUSTOM_TARGET_USER_ID, roleIds: [CUSTOM_OUT_SCOPE_ROLE_ID] }),
+            assignUserRoles({
+              id: CUSTOM_TARGET_USER_ID,
+              addRoleIds: [CUSTOM_OUT_SCOPE_ROLE_ID],
+              removeRoleIds: [],
+            }),
           )
           const resetExit = yield* Effect.exit(
             resetUserPassword({
@@ -954,7 +967,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         AuthzService.layer,
         auditLayerStub(),
         hatchetLayerStub(),
-        SessionStoreService.layer,
+        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       )
 
       return Effect.gen(function* () {
@@ -1222,7 +1235,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   }),
                 )
                 const assignTreeToDx = yield* runAsActorA(
-                  assignUserRoles({ id: USER_B_DX_PLAIN_ID, roleIds: [ROLE_GRANT_TREE_ID] }),
+                  assignUserRoles({
+                    id: USER_B_DX_PLAIN_ID,
+                    addRoleIds: [ROLE_GRANT_TREE_ID],
+                    removeRoleIds: [],
+                  }),
                 )
                 const assignMemberTreeToDx = yield* runAsActorA(
                   assignRoleMembers({ id: ROLE_GRANT_TREE_ID, userIds: [USER_B_DX_PLAIN_ID] }),
@@ -1286,7 +1303,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   batchRemoveUsers({ ids: [USER_B_DX_TREE_ID] }),
                 )
                 const stripDxTreeRoles = yield* runAsActorA(
-                  assignUserRoles({ id: USER_B_DX_TREE_ID, roleIds: [] }),
+                  assignUserRoles({
+                    id: USER_B_DX_TREE_ID,
+                    addRoleIds: [],
+                    removeRoleIds: [ROLE_GRANT_TREE_ID],
+                  }),
                 )
                 const removeDxTreeRoleMember = yield* runAsActorA(
                   removeRoleMembers({ id: ROLE_GRANT_TREE_ID, userIds: [USER_B_DX_TREE_ID] }),
@@ -1399,7 +1420,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
         AuthzService.layer,
         auditLayerStub(auditLogs),
         hatchetLayerStub(),
-        SessionStoreService.layer,
+        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       )
 
       return Effect.gen(function* () {
@@ -1594,7 +1615,11 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   updateUser({ id: TARGET_DISABLED_HIGH_ID, departmentId: DEPT_A_ID }),
                 )
                 const stripHigh = yield* asMixed(
-                  assignUserRoles({ id: TARGET_DISABLED_HIGH_ID, roleIds: [] }),
+                  assignUserRoles({
+                    id: TARGET_DISABLED_HIGH_ID,
+                    addRoleIds: [],
+                    removeRoleIds: [DISABLED_HIGH_ROLE_ID],
+                  }),
                 )
                 const removeHighMember = yield* asMixed(
                   removeRoleMembers({
@@ -1620,19 +1645,39 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   }),
                 )
 
-                // 3) 超管覆盖角色时，beforeSnapshot 必须包含暂禁角色与启用角色两者的 ID
+                // 3) 超管新增角色时，既有绑定时间不变，审计前后均保留暂禁角色。
                 const superActor = makeSuperAdminActor()
-                const replaced = yield* assignUserRoles({
+                const readBindings = () =>
+                  db.use((d) =>
+                    d
+                      .select({ id: userRoles.roleId, at: userRoles.createdAt })
+                      .from(userRoles)
+                      .where(eq(userRoles.userId, TARGET_DISABLED_HIGH_ID))
+                      .orderBy(userRoles.roleId),
+                  )
+                const original = yield* readBindings()
+                const updated = yield* assignUserRoles({
                   id: TARGET_DISABLED_HIGH_ID,
-                  roleIds: [ACTIVE_LOW_ROLE_ID],
+                  addRoleIds: [ACTIVE_CUSTOM_X_ROLE_ID],
+                  removeRoleIds: [],
                 }).pipe(
                   Effect.provideService(CurrentRequestContext, makeContext(superActor)),
                   Effect.provideService(CurrentActor, superActor),
                 )
                 const assignAudit = auditLogs.find((entry) => entry.action === 'user:assign-roles')
+                assert.deepStrictEqual(
+                  (yield* readBindings()).filter(({ id }) => id !== ACTIVE_CUSTOM_X_ROLE_ID),
+                  original,
+                )
+                assert.isDefined(assignAudit)
+                assert.sameMembers((assignAudit.afterSnapshot as { roleIds: string[] }).roleIds, [
+                  DISABLED_HIGH_ROLE_ID,
+                  ACTIVE_LOW_ROLE_ID,
+                  ACTIVE_CUSTOM_X_ROLE_ID,
+                ])
                 const beforeRoleIds = [
-                  ...((assignAudit?.beforeSnapshot as { roleIds?: string[] } | undefined)
-                    ?.roleIds ?? []),
+                  ...((assignAudit.beforeSnapshot as { roleIds?: string[] } | undefined)?.roleIds ??
+                    []),
                 ].sort()
 
                 return {
@@ -1644,7 +1689,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   moveDisabledTreeToDx: extractErrorCode(moveDisabledTreeToDx),
                   stripDisabledTreeFromDx: extractErrorCode(stripDisabledTreeFromDx),
                   beforeRoleIds,
-                  afterRoleIds: replaced.roleIds,
+                  afterRoleIds: updated.roleIds.toSorted(),
                 }
               }),
             )
@@ -1661,7 +1706,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
           moveDisabledTreeToDx: 'FORBIDDEN',
           stripDisabledTreeFromDx: 'FORBIDDEN',
           beforeRoleIds: [DISABLED_HIGH_ROLE_ID, ACTIVE_LOW_ROLE_ID].sort(),
-          afterRoleIds: [ACTIVE_LOW_ROLE_ID],
+          afterRoleIds: [ACTIVE_CUSTOM_X_ROLE_ID, ACTIVE_LOW_ROLE_ID].sort(),
         })
       })
     },

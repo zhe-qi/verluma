@@ -104,7 +104,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry 导出端点。 |
 | `APP_PORT`、`APP_ROLE`、`LOG_LEVEL` | 可选覆盖监听端口、进程角色和日志级别。 |
 
-通用配置见 `apps/api/src/infra/env.ts`。已安装的助手模块另查 `ai-env.ts`、`external-keycloak.ts`。更新配置后，可以运行 `pnpm run doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。
+通用配置见 `apps/api/src/infra/env.ts`。已安装的助手模块另查 `ai-env.ts`、`external-config.ts`。更新配置后，可以运行 `pnpm run doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。
 
 ## 选择性采纳上游修复
 

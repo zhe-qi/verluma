@@ -35,18 +35,6 @@ export const contract = {
     )
     .input(schema.ApprovalTableInputSchema)
     .output(schema.ApprovalDefinitionPageSchema),
-  listPublished: adminProcedure('approval:start')
-    .errors(pickOrpcErrors(['INVALID_CURSOR']))
-    .meta(
-      contractRoute({
-        method: 'GET',
-        path: '/approvals/published',
-        summary: '可发起的流程',
-        tags: ['审批'],
-      }),
-    )
-    .input(schema.ApprovalPageInputSchema)
-    .output(schema.PublishedApprovalDefinitionPageSchema),
   getDefinition: adminProcedure('approval:design')
     .meta(
       contractRoute({

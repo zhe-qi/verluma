@@ -78,10 +78,19 @@ const EMPTY_NOTICE_FORM: NoticeFormValues = {
   publishNow: false,
 }
 
+// 核心表单仅需公告与草稿版本，交接引用和授权信息不进入表单。
+export interface NoticeDraftEdit {
+  readonly notice: Notice
+  readonly draft: Partial<Pick<Notice, 'title' | 'content'>>
+  readonly expectedVersion: string
+}
+
 interface NoticeFormDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean, saved?: SavedForm) => void
+  readonly allowPublishNow: boolean
   readonly prefill?: Pick<Notice, 'title' | 'content'>
+  readonly handoff?: NoticeDraftEdit
   readonly loading: boolean
   readonly failed: boolean
   readonly onRetry: () => void
@@ -95,8 +104,10 @@ interface NoticeFormDialogProps {
 export function NoticeFormDialog({
   open,
   onOpenChange,
+  allowPublishNow,
   prefill,
-  notice,
+  handoff,
+  notice: editing,
   loading,
   failed,
   onRetry,
@@ -105,6 +116,7 @@ export function NoticeFormDialog({
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const canReadRoles = evaluateUserPermission(currentUser, 'role:read')
+  const notice = handoff?.notice ?? editing
   const isEditing = notice !== null || loading || failed
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
@@ -114,7 +126,7 @@ export function NoticeFormDialog({
   const form = useForm({
     onSubmit: ({ value }) => {
       if (!savingDraft.current) {
-        savingDraft.current = Boolean(prefill)
+        savingDraft.current = Boolean(prefill || handoff)
         saveMutation.mutate(value)
       }
     },
@@ -137,8 +149,8 @@ export function NoticeFormDialog({
       // 保留空表单的默认值，避免 useForm 更新配置时覆盖草稿回填。
       form.reset(
         {
-          title: notice.title,
-          content: notice.content,
+          title: handoff?.draft.title ?? notice.title,
+          content: handoff?.draft.content ?? notice.content,
           noticeType: notice.noticeType,
           targetScope: notice.targetScope,
           targetDepartmentIds: [...notice.targetDepartmentIds],
@@ -153,11 +165,11 @@ export function NoticeFormDialog({
     } else {
       form.reset(EMPTY_NOTICE_FORM)
     }
-  }, [open, notice, form, prefill])
+  }, [open, notice, form, prefill, handoff])
 
   const departmentQuery = useDepartmentOptions(
     debouncedDepartmentSearch || undefined,
-    open && targetScope === 'departments' && canReadDepartments,
+    open && !handoff && targetScope === 'departments' && canReadDepartments,
   )
 
   const roleQuery = useQuery({
@@ -169,12 +181,20 @@ export function NoticeFormDialog({
         keyword: roleSearch.trim() || undefined,
       },
     }),
-    enabled: open && targetScope === 'roles' && canReadRoles,
+    enabled: open && !handoff && targetScope === 'roles' && canReadRoles,
     placeholderData: keepPreviousData,
   })
 
   const saveMutation = useMutation({
     mutationFn: (values: NoticeFormValues) => {
+      if (handoff) {
+        return orpcClient.notices.update({
+          id: handoff.notice.id,
+          expectedVersion: handoff.expectedVersion,
+          title: values.title,
+          content: values.content,
+        })
+      }
       const targetDepartmentIds =
         values.targetScope === 'departments' ? values.targetDepartmentIds : []
       const targetRoleIds = values.targetScope === 'roles' ? values.targetRoleIds : []
@@ -198,7 +218,7 @@ export function NoticeFormDialog({
         targetDepartmentIds,
         targetRoleIds,
         isPinned: values.isPinned,
-        publishNow: prefill ? false : values.publishNow,
+        publishNow: allowPublishNow && !prefill && values.publishNow,
       })
     },
     onSuccess: (result, submitted) => {
@@ -243,7 +263,11 @@ export function NoticeFormDialog({
         {isEditing ? m.notices_form_title_edit() : m.notices_form_title_create()}
       </DialogTitle>
       <DialogDescription>
-        {prefill ? m.notices_form_ai_draft_only() : m.notices_form_description()}
+        {handoff
+          ? m.notices_handoff_edit()
+          : prefill
+            ? m.notices_form_ai_draft_only()
+            : m.notices_form_description()}
       </DialogDescription>
     </DialogHeader>
   )
@@ -288,6 +312,15 @@ export function NoticeFormDialog({
           }}
           className="space-y-4"
         >
+          {handoff && (
+            <details className="bg-muted rounded-md p-3 text-sm wrap-anywhere">
+              <summary className="cursor-pointer font-medium">
+                {m.notices_handoff_original()} · <bdi>{handoff.notice.title}</bdi>
+              </summary>
+              <p className="text-muted-foreground mt-2 text-xs tabular-nums">{handoff.notice.id}</p>
+              <p className="mt-2 whitespace-pre-wrap">{handoff.notice.content}</p>
+            </details>
+          )}
           <FormField
             form={form}
             name="title"
@@ -307,54 +340,56 @@ export function NoticeFormDialog({
             )}
           />
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <FormField
-              form={form}
-              name="noticeType"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.notices_form_type_label()}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      value={field.state.value}
-                      onValueChange={field.handleChange}
-                      options={getNoticeTypeOptions().map((option) => ({
-                        value: option.value,
-                        label: option.label,
-                      }))}
-                      className="w-full"
-                      aria-label={m.notices_form_type_label()}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              form={form}
-              name="targetScope"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.notices_form_scope_label()}</FormLabel>
-                  <FormControl>
-                    <Combobox
-                      value={field.state.value}
-                      onValueChange={field.handleChange}
-                      options={getNoticeTargetScopeOptions()
-                        .filter(({ value }) => departmentsInstalled || value !== 'departments')
-                        .map((option) => ({
+          {!handoff && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormField
+                form={form}
+                name="noticeType"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{m.notices_form_type_label()}</FormLabel>
+                    <FormControl>
+                      <Combobox
+                        value={field.state.value}
+                        onValueChange={field.handleChange}
+                        options={getNoticeTypeOptions().map((option) => ({
                           value: option.value,
                           label: option.label,
                         }))}
-                      className="w-full"
-                      aria-label={m.notices_form_scope_label()}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
+                        className="w-full"
+                        aria-label={m.notices_form_type_label()}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                form={form}
+                name="targetScope"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{m.notices_form_scope_label()}</FormLabel>
+                    <FormControl>
+                      <Combobox
+                        value={field.state.value}
+                        onValueChange={field.handleChange}
+                        options={getNoticeTargetScopeOptions()
+                          .filter(({ value }) => departmentsInstalled || value !== 'departments')
+                          .map((option) => ({
+                            value: option.value,
+                            label: option.label,
+                          }))}
+                        className="w-full"
+                        aria-label={m.notices_form_scope_label()}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+          )}
 
           <FormField
             form={form}
@@ -378,24 +413,26 @@ export function NoticeFormDialog({
             )}
           />
 
-          <FormField
-            form={form}
-            name="isPinned"
-            render={({ field }) => (
-              <FormItem>
-                <Label className="cursor-pointer font-normal">
-                  <Checkbox
-                    checked={field.state.value}
-                    onCheckedChange={(value) => field.handleChange(Boolean(value))}
-                  />
-                  {m.notices_form_pinned()}
-                </Label>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          {!handoff && (
+            <FormField
+              form={form}
+              name="isPinned"
+              render={({ field }) => (
+                <FormItem>
+                  <Label className="cursor-pointer font-normal">
+                    <Checkbox
+                      checked={field.state.value}
+                      onCheckedChange={(value) => field.handleChange(Boolean(value))}
+                    />
+                    {m.notices_form_pinned()}
+                  </Label>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
 
-          {departmentsInstalled && targetScope === 'departments' && (
+          {!handoff && departmentsInstalled && targetScope === 'departments' && (
             <FormField
               form={form}
               name="targetDepartmentIds"
@@ -422,7 +459,7 @@ export function NoticeFormDialog({
             />
           )}
 
-          {targetScope === 'roles' && (
+          {!handoff && targetScope === 'roles' && (
             <FormField
               form={form}
               name="targetRoleIds"
@@ -485,7 +522,7 @@ export function NoticeFormDialog({
             />
           )}
 
-          {!isEditing && !prefill && (
+          {allowPublishNow && !isEditing && !prefill && (
             <FormField
               form={form}
               name="publishNow"
@@ -508,7 +545,7 @@ export function NoticeFormDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={Boolean(prefill) && saveMutation.isPending}
+              disabled={Boolean(prefill || handoff) && saveMutation.isPending}
               onClick={() => onOpenChange(false)}
             >
               {m.notices_form_cancel()}

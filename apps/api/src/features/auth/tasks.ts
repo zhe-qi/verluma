@@ -6,7 +6,7 @@ import { defineEffectTask } from '#infra/hatchet.layer'
 import { cleanupExpiredWebhookEvents } from '#infra/webhook.layer'
 import { deleteExpiredBatch, drainCleanupBatches } from '#shared/batch-cleanup'
 import { currentInstant } from '#shared/current-instant'
-import { idempotencyKeys, verifications } from '@verluma/db/schema'
+import { idempotencyKeys, sessions, verifications } from '@verluma/db/schema'
 
 const cleanupOptions = {
   inputSchema: z.record(z.string(), z.json()),
@@ -20,7 +20,7 @@ const cleanupOptions = {
   },
 } as const
 
-/** 核心过期记录清理任务（验证码、幂等键、Webhook 终态载荷）；在线会话由 Redis TTL 自动淘汰。 */
+/** 核心过期记录清理任务（验证码、幂等键、Webhook 终态载荷、登录会话）。 */
 export function createTasks() {
   const verificationCleanup = defineEffectTask({
     ...cleanupOptions,
@@ -62,5 +62,19 @@ export function createTasks() {
     }),
   })
 
-  return [verificationCleanup, idempotencyCleanup, webhookCleanup] as const
+  const sessionCleanup = defineEffectTask({
+    ...cleanupOptions,
+    name: 'system.sessions.cleanup-expired',
+    description: '分批清理过期登录会话和设备绑定',
+    isIdle: (result) => result.sessions === 0,
+    run: Effect.fnUntraced(function* () {
+      const now = yield* currentInstant
+      const deleted = yield* drainCleanupBatches((limit) =>
+        deleteExpiredBatch(sessions, sessions.expiresAt, now, limit),
+      )
+      return { sessions: deleted }
+    }),
+  })
+
+  return [verificationCleanup, idempotencyCleanup, webhookCleanup, sessionCleanup] as const
 }

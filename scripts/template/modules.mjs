@@ -9,12 +9,16 @@ import {
 } from '@verluma/registry-plugin'
 
 import { impactedTests } from '../dev/test-impact.ts'
-import { externalQueryFiles, moduleDeliverables, moduleDependencies } from './modules.gen.mjs'
+import {
+  externalQueryFiles,
+  moduleDeliverables,
+  moduleDependencies,
+  sharedSkillFiles,
+} from './modules.gen.mjs'
 
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
-  'apps/admin/src/components/shells/route-fallback.browser.test.tsx': ['departments', 'exports'],
   'apps/api/dev/deployment-check.mjs': ['approvals', 'departments', 'exports', 'imports', 'ops'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
   'apps/api/src/features/approvals/adapters.test.ts': ['departments', 'exports'],
@@ -30,6 +34,7 @@ const testRequirements = {
   'apps/api/src/features/system-closed-loop.test.ts': ['departments', 'exports'],
   'apps/api/src/http/app.test.ts': ['exports'],
   'apps/api/src/http/plugins/ai.plugin.test.ts': ['departments', 'exports'],
+  'apps/api/src/http/plugins/external.plugin.scope.test.ts': ['departments'],
   'apps/api/src/shared/principal-loader.test.ts': ['departments'],
   // 纯核心的数据范围单测只断言「主体带 DEPT_* 范围时如何投影 SQL」，不依赖部门模块安装：
   // `resolveDataScope()` 不再读全局安装开关，因此这两份文件在所有矩阵场景里都保留。
@@ -100,7 +105,11 @@ const optionalModules = Object.keys(moduleDeliverables).sort(compareIds)
 
 export function optionalOwners(file) {
   return modules
-    .filter(([, { files: patterns }]) => patterns.some((pattern) => matchesGlob(file, pattern)))
+    .filter(
+      ([id, { files: patterns }]) =>
+        !(id === 'ai' && sharedSkillFiles.includes(file)) &&
+        patterns.some((pattern) => matchesGlob(file, pattern)),
+    )
     .map(([id]) => id)
 }
 
@@ -154,12 +163,16 @@ export function testModulesForPath(file) {
 
 // 两个独立入口共享同一份账本。导出消费者仍需校验已受理任务的数据集摘要。
 export function anyOfModules(file) {
+  if (sharedSkillFiles.includes(file)) {
+    return ['ai', 'external']
+  }
   if (matchesGlob(file, 'apps/api/src/features/**/agent.ts')) {
     return externalQueryFiles.includes(file) ? ['ai', 'external'] : ['ai']
   }
   if (
     [
       'apps/api/src/features/proposals/**',
+      'apps/api/src/features/notices/proposal.ts',
       'apps/api/src/features/users/queries.ts',
       'apps/api/src/shared/agent-query.ts',
       'apps/admin/src/config/proposals.installed.ts',

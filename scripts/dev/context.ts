@@ -42,7 +42,10 @@ await runScript(
       if (domain.files.includes('repo.ts')) {
         skills.push('drizzle', 'optimize-query')
       }
-      if (domain.files.includes('ai.ts') || domain.id === 'ai') {
+      if (
+        domain.files.some((file) => ['ai.ts', 'agent.ts', 'external.ts'].includes(file)) ||
+        domain.id === 'ai'
+      ) {
         skills.push('extend-ai-capability')
       }
       const extraTests = impactedTests(

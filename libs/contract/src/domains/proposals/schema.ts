@@ -4,6 +4,17 @@ import { IsoDateTimeSchema, UuidSchema } from '#core/primitives'
 import { ExportJobStatusSchema, RecordStatusSchema } from '#enums'
 
 import { CreateDictItemInputSchema, DictTypeSchema } from '../dicts/schema.ts'
+import { NoticeSchema, NoticeVersionSchema } from '../notices/schema.ts'
+
+const draftText = z.strictObject({
+  title: NoticeSchema.shape.title,
+  content: NoticeSchema.shape.content,
+})
+
+export const ProposedNoticeSchema = draftText.partial().extend({
+  kind: z.literal('notice'),
+  id: UuidSchema,
+})
 
 export const ProposedItemSchema = z.strictObject({
   kind: z.literal('item'),
@@ -12,6 +23,12 @@ export const ProposedItemSchema = z.strictObject({
 })
 export const ProposedChangeSchema = z.discriminatedUnion('kind', [
   ProposedItemSchema,
+  ProposedNoticeSchema.refine(
+    (change) => change.title !== undefined || change.content !== undefined,
+    {
+      message: '至少修改公告草稿的标题或正文',
+    },
+  ),
   z.strictObject({ kind: z.literal('disable'), ids: z.array(UuidSchema).min(2).max(100) }),
   z.strictObject({
     kind: z.literal('export'),
@@ -33,6 +50,14 @@ export const DisableDiffSchema = z.strictObject({
   ),
 })
 export const ProposalDiffSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('notice'),
+    id: UuidSchema,
+    targetVersion: NoticeVersionSchema,
+    approvalRequired: z.boolean(),
+    before: draftText,
+    after: draftText,
+  }),
   z.strictObject({
     kind: z.literal('item'),
     parent: DictTypeSchema.pick({
@@ -75,6 +100,7 @@ export const ProposalDecisionSchema = z.strictObject({
 })
 export type ProposalDecision = z.infer<typeof ProposalDecisionSchema>
 export const ProposalResultSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('notice'), id: UuidSchema, updatedAt: IsoDateTimeSchema }),
   z.strictObject({ kind: z.literal('item'), id: UuidSchema, value: z.string() }),
   z.strictObject({ kind: z.literal('disable'), ids: z.array(UuidSchema) }),
   z.strictObject({ kind: z.literal('export'), id: UuidSchema }),

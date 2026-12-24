@@ -98,7 +98,7 @@ pnpm run doctor
 pnpm dev
 ```
 
-在交互终端里，API 就绪后会自动启动管理台及工作区内其他带 `dev` 脚本的客户端。打开 [管理台](http://localhost:5173)，用上面的 `admin` 演示账号登录。如果只看到 API 日志，先看是否在 CI 或非交互终端里，这时要用 `pnpm dev:all` 同时启动两端。
+在交互终端里，API 与工作区里带 `dev` 脚本的客户端并行启动。管理台代理等本次 API 就绪后再转发请求。打开 [管理台](http://localhost:5173)，用上面的 `admin` 演示账号登录。如果只看到 API 日志，先看是否在 CI 或非交互终端里，这时要用 `pnpm dev:all` 同时启动两端。
 
 默认 `APP_ROLE=all`，后端进程也运行 Worker。想把 Worker 分开部署，见[文件与异步任务](/docs/files-and-async)。
 
@@ -107,7 +107,13 @@ pnpm dev
 
 两个环境都可以打开 [Scalar 接口文档](http://localhost:3000/doc)，按 `admin`、`client` 和 `public` 查看接口。端口被占用时，API 会从 `APP_PORT`（默认 `3000`）向后寻找空闲端口，以启动日志中的「API 文档」地址为准。
 
-在交互控制台里，用 ← → 切换应用，↑ ↓ 选择日志，Enter 看详情，Esc 跟随新日志，`e` 筛选异常，`q` 退出。设置 `VERLUMA_DEV_PLAIN=1` 可改用普通输出。
+### 开发控制台与后台会话
+
+`pnpm dev up lite` 在后台启动轻量环境，完整环境用 `pnpm dev up`。用 `pnpm dev status --json` 查看服务，`pnpm dev attach` 连接当前工作区的会话。按 `d` 离开并保留服务。**按 `q`、Ctrl+C 或执行 `pnpm dev down` 会关闭整个会话**，其他已连接终端也会断开。
+
+按 `h` 查看 HTTP，按 `/` 输入 `service:api status:5xx`，选中记录后按 Enter 看详情。用 `pnpm dev inspect <requestId>` 查看单次请求，或用 `pnpm dev trace <traceId>` 串起调用链。正文仅在内存保留，最长 10 分钟，历史摘要用 `pnpm logs --trace <traceId>` 查找。
+
+只有普通日志时可运行 `pnpm dev install` 安装当前平台的控制台。需要纯文本输出时设置 `VERLUMA_DEV_PLAIN=1`。
 
 ### 精简 Docker / 外部基础设施
 

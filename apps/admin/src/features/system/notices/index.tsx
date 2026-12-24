@@ -14,6 +14,8 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { useAiFormRun, useAiListSearch, useAiPageSelection } from '@/config/ai.gen'
+import { submitBusinessApproval } from '@/config/approvals.gen'
+import { useExternalNoticeHandoff } from '@/config/external-notices.gen'
 import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -46,7 +48,7 @@ import {
 } from '@verluma/contract'
 
 import { NoticeDetailDrawer } from './notice-detail-drawer'
-import { NoticeFormDialog } from './notice-form-dialog'
+import { NoticeFormDialog, type NoticeDraftEdit } from './notice-form-dialog'
 import {
   NOTICE_STATUS_META,
   NOTICE_TARGET_SCOPE_META,
@@ -58,7 +60,7 @@ import {
 const ALL_FILTER_VALUE = '__all__'
 const draftFields = CreateNoticeBaseSchema.pick({ title: true, content: true }).strict()
 
-type PendingActionKind = 'publish' | 'revoke' | 'delete'
+type PendingActionKind = 'submit' | 'publish' | 'revoke' | 'delete'
 
 interface PendingAction {
   readonly kind: PendingActionKind
@@ -69,6 +71,7 @@ const CONFIRM_META: Record<
   PendingActionKind,
   { readonly title: () => string; readonly confirmText: () => string }
 > = {
+  submit: { title: m.approvals_start_confirm, confirmText: m.approvals_start_confirm },
   publish: {
     title: m.notices_confirm_publish_title,
     confirmText: m.notices_confirm_publish_action,
@@ -78,6 +81,9 @@ const CONFIRM_META: Record<
 }
 
 function describeConfirm(action: PendingAction): string {
+  if (action.kind === 'submit') {
+    return m.notices_confirm_submit_desc({ title: action.notice.title })
+  }
   if (action.kind === 'publish') {
     return m.notices_confirm_publish_desc({ title: action.notice.title })
   }
@@ -124,12 +130,22 @@ export function NoticesPage() {
     placeholderData: keepPreviousData,
   })
 
+  const approvalRequired = listQuery.data?.approvalRequired
+  const canPublish =
+    Boolean(listQuery.data) && (!approvalRequired || canUseOptionalAction(user, 'approval:start'))
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const detailDrawer = useLinkedDetailDrawer(items)
   const [prefill, setPrefill] = useState<Pick<Notice, 'title' | 'content'>>()
+  const [handoff, setHandoff] = useState<NoticeDraftEdit>()
+  const blocked = formOpen || detailDrawer.drawerProps.open || pendingAction !== null
+  useExternalNoticeHandoff(blocked, (edit) => {
+    setHandoff(edit)
+    setEditingId(undefined)
+    setFormOpen(true)
+  })
   const aiForm = useAiFormRun('/system/notices', {
     required: ['notice:read', 'notice:write'],
-    blocked: formOpen || detailDrawer.drawerProps.open || pendingAction !== null,
+    blocked,
     prepare: async (fields) => {
       const draft = draftFields.safeParse(fields)
       if (!draft.success) {
@@ -156,13 +172,25 @@ export function NoticesPage() {
   const notice = detail.isSuccess && !detail.isFetching ? detail.data : null
 
   const publishMutation = useMutation({
-    mutationFn: (id: string) => orpcClient.notices.publish({ id }),
-    onSuccess: () => {
-      toast.success(m.notices_toast_published())
+    mutationFn: async ({ kind, notice }: PendingAction) => {
+      if (kind === 'submit') {
+        await submitBusinessApproval(queryClient, 'notice.publish', notice.id)
+      } else {
+        await orpcClient.notices.publish({ id: notice.id })
+      }
+    },
+    onSuccess: (_, action) => {
+      toast.success(
+        action.kind === 'submit' ? m.approvals_start_success() : m.notices_toast_published(),
+      )
       setPendingAction(null)
       invalidateNoticeQueries(queryClient)
     },
-    onError: (err) => applyServerError(err),
+    onError: (err) => {
+      invalidateNoticeQueries(queryClient)
+      setPendingAction(null)
+      applyServerError(err)
+    },
   })
 
   const revokeMutation = useMutation({
@@ -213,7 +241,7 @@ export function NoticesPage() {
 
   function handlePublishFromDetail(notice: NoticeSummary) {
     detailDrawer.drawerProps.onOpenChange(false)
-    requestAction('publish', notice)
+    requestAction(approvalRequired ? 'submit' : 'publish', notice)
   }
 
   function handleRevokeFromDetail(notice: NoticeSummary) {
@@ -352,11 +380,18 @@ export function NoticesPage() {
                           icon: Pencil,
                           onClick: () => openEditDialog(notice),
                         },
-                        {
-                          label: m.notices_action_publish(),
-                          icon: Send,
-                          onClick: () => requestAction('publish', notice),
-                        },
+                        ...(canPublish
+                          ? [
+                              {
+                                label: approvalRequired
+                                  ? m.approvals_start_confirm()
+                                  : m.notices_action_publish(),
+                                icon: Send,
+                                onClick: () =>
+                                  requestAction(approvalRequired ? 'submit' : 'publish', notice),
+                              },
+                            ]
+                          : []),
                       ]
                     : []),
                   ...(allowed && notice.status === 'published'
@@ -488,21 +523,28 @@ export function NoticesPage() {
         <DataTable table={table} getRowProps={detailDrawer.getRowProps} />
       </ListPageShell>
 
-      <NoticeFormDialog
-        open={formOpen}
-        prefill={prefill}
-        onOpenChange={(open, saved) => {
-          setFormOpen(open)
-          if (!open && prefill) {
-            setPrefill(undefined)
-            aiForm.finish(saved)
-          }
-        }}
-        notice={editingId ? notice : null}
-        loading={Boolean(editingId && !notice && !detail.isError)}
-        failed={Boolean(editingId && (detail.isError || (notice && notice.status !== 'draft')))}
-        onRetry={() => void detail.refetch()}
-      />
+      <Can permission={['notice:read', 'notice:write']} mode="all">
+        <NoticeFormDialog
+          allowPublishNow={canPublish && !approvalRequired}
+          open={formOpen}
+          prefill={prefill}
+          handoff={handoff}
+          onOpenChange={(open, saved) => {
+            setFormOpen(open)
+            if (!open) {
+              setHandoff(undefined)
+            }
+            if (!open && prefill) {
+              setPrefill(undefined)
+              aiForm.finish(saved)
+            }
+          }}
+          notice={editingId ? notice : null}
+          loading={Boolean(editingId && !notice && !detail.isError)}
+          failed={Boolean(editingId && (detail.isError || (notice && notice.status !== 'draft')))}
+          onRetry={() => void detail.refetch()}
+        />
+      </Can>
 
       <NoticeDetailDrawer
         {...detailDrawer.drawerProps}
@@ -511,6 +553,13 @@ export function NoticesPage() {
         isError={detail.isError}
         onRetry={() => void detail.refetch()}
         onEdit={handleEditFromDetail}
+        publishLabel={
+          canPublish
+            ? approvalRequired
+              ? m.approvals_start_confirm()
+              : m.notices_detail_publish()
+            : undefined
+        }
         onPublish={handlePublishFromDetail}
         onRevoke={handleRevokeFromDetail}
       />
@@ -532,8 +581,8 @@ export function NoticesPage() {
             return
           }
           const id = pendingAction.notice.id
-          if (pendingAction.kind === 'publish') {
-            publishMutation.mutate(id)
+          if (pendingAction.kind === 'publish' || pendingAction.kind === 'submit') {
+            publishMutation.mutate(pendingAction)
           } else if (pendingAction.kind === 'revoke') {
             revokeMutation.mutate(id)
           } else {

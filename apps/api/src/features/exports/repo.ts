@@ -74,18 +74,7 @@ export const listExportJobsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   // 导出任务严格按发起人隔离（仅发起人本人或超级管理员可见），杜绝同部门低权账号查看或下载超管导出产物
-  const approvalFilter = input.availableForApproval
-    ? and(
-        eq(exportJobs.ownerId, access.actorId),
-        eq(exportJobs.jobType, 'users'),
-        eq(exportJobs.status, 'pending'),
-        eq(exportJobs.stage, 'approval'),
-        isNull(exportJobs.approvalId),
-        gt(exportJobs.snapshotExpiresAt, yield* currentInstant),
-      )
-    : undefined
   const whereClause = and(
-    approvalFilter,
     eq(exportJobs.protocolVersion, 1),
     input.stage ? eq(exportJobs.stage, input.stage) : undefined,
     access.isSuperAdmin && !input.onlyMine ? undefined : eq(exportJobs.ownerId, access.actorId),

@@ -50,6 +50,7 @@ export const ExportJobSchema = z.object({
   jobType: exportJobFields.jobType,
   stage: ExportStageSchema.meta({ description: '准备快照、待审批、发布或终态' }),
   attempts: z.int().nonnegative().meta({ description: '已领取的执行次数' }),
+  approvalId: UuidSchema.nullable().meta({ description: '已绑定的审批实例 ID' }),
   deadlineAt: IsoDateTimeSchema.nullable().meta({ description: '当前阶段截止时间' }),
   status: ExportJobStatusSchema.meta({ description: '任务执行状态' }),
   format: ExportFileFormatSchema.meta({ description: '导出文件格式（csv / xlsx）' }),
@@ -69,10 +70,6 @@ export const ListExportJobsInputSchema = createOffsetQuerySchema(EXPORT_JOB_SORT
   sortBy: 'createdAt',
   sortOrder: 'desc',
 }).extend({
-  availableForApproval: z
-    .boolean()
-    .optional()
-    .meta({ description: '仅本人尚未送审且未过期的全量用户导出快照' }),
   onlyMine: z.boolean().optional().meta({ description: '仅本人发起' }),
   stage: ExportStageSchema.optional().meta({ description: '按任务阶段筛选' }),
   jobType: ExportJobTypeSchema.optional().meta({ description: '按导出业务类型筛选' }),

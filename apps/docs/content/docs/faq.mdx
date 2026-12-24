@@ -16,9 +16,9 @@ icon: CircleQuestionMark
 
 ### 导出一直在等待，需要再点一次吗？
 
-先别重复提交。用 `pnpm dev:lite` 创建的任务不会在 Docker 环境执行。需要拿到文件时，切换到[完整环境](/docs/quickstart#五步启动)，确认要导出的数据也在那边，再发起一次导出。
+先检查原环境的任务详情。若导出停在 `approval`，到审批中心核对进度。`pnpm dev:lite` 自带 Hatchet Embedded 和同进程 Worker，可以直接完成导出。切换到 Docker 会换用另一套数据库和对象存储，无法接手轻量库的任务。
 
-如果一直用同一个 PostgreSQL 库，先查[任务是否已经投递](/docs/files-and-async#派发与运行)。原先使用 `stub` 的任务还在库里，切换到真实引擎并启动 Worker 后可以继续执行。
+如果没有等待审批，检查引擎和 Worker 是否就绪，再按[任务派发](/docs/files-and-async#派发与运行)核对投递记录与执行结果。先查明原任务状态，避免重复创建。
 
 ### 能打开列表，点进某条记录却收到 403，缺的是哪个权限？
 
@@ -74,7 +74,7 @@ icon: CircleQuestionMark
 
 #### 使用 Better Auth 后，项目还要自己管什么？
 
-项目希望自己保存账号和凭据，又要支持密码、TOTP 和 Passkey。Better Auth 提供这些登录流程。项目还需处理会话失效、请求来源校验和设备绑定。账号与凭据在 PostgreSQL，活跃会话和失效标记由选定的共享状态后端维护。
+项目希望自己保存账号和凭据，又要支持密码、TOTP 和 Passkey。Better Auth 提供这些登录流程。项目还需处理会话失效、请求来源校验和设备绑定。账号、凭据和登录会话保存在 PostgreSQL 主库。登录失败计数与限流由选定的共享状态后端维护。
 
 #### Cedar 管操作权限，也管列表里有哪些数据吗？
 

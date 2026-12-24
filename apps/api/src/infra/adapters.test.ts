@@ -262,7 +262,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
     ),
   )
 
-  it.effect('AuthService.layerLive 启用 Redis secondaryStorage：getSession 不再打 PG SQL', () => {
+  it.effect('AuthService.layerLive 通过单条主库查询读取会话和用户，撤销后立即失效', () => {
     const testEnv = parseEnv({
       NODE_ENV: 'development',
       APP_ROLE: 'all',
@@ -294,7 +294,8 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
       Layer.provide(
         Layer.mergeAll(
           harness.dbLayer,
-          SessionStoreService.layer.pipe(Layer.provide(redisLayerStub())),
+          SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+          redisLayerStub(),
         ),
       ),
     )
@@ -306,7 +307,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
       const insertedUser = yield* Effect.promise(() =>
         harness.pg.query<{ id: string }>(
           `INSERT INTO "user" (name, email, username, email_verified, status, is_super_admin)
-             VALUES ('Redis会话用户', 'redis-session@verluma.dev', 'redis-session', true, 'active', false)
+             VALUES ('数据库会话用户', 'pg-session@verluma.dev', 'pg-session', true, 'active', false)
              RETURNING id`,
         ),
       )
@@ -328,7 +329,7 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
               'content-type': 'application/json',
               'x-captcha-token': 'stub-captcha-token',
             },
-            body: JSON.stringify({ username: 'redis-session', password: 'Pass!123456' }),
+            body: JSON.stringify({ username: 'pg-session', password: 'Pass!123456' }),
           }),
         ),
       )
@@ -360,13 +361,17 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
 
       assert.isString(resolved?.sessionId)
       assert.strictEqual(resolved?.userId, userId)
-      assert.strictEqual(resolved?.email, 'redis-session@verluma.dev')
-      assert.strictEqual(resolved?.name, 'Redis会话用户')
+      assert.strictEqual(resolved?.email, 'pg-session@verluma.dev')
+      assert.strictEqual(resolved?.name, '数据库会话用户')
       assert.isString(resolved?.expiresAt)
-      assert.strictEqual(
-        executedSql.length,
-        0,
-        `期望 Redis secondaryStorage 模式 getSession 执行 0 条 PG SQL，实际执行了 ${executedSql.length} 条`,
+      assert.lengthOf(executedSql, 1)
+      assert.match(executedSql[0]!, /"session"/)
+      assert.match(executedSql[0]!, /"user"/)
+      yield* Effect.promise(() =>
+        harness.pg.query('DELETE FROM "session" WHERE id = $1', [resolved!.sessionId]),
+      )
+      assert.isNull(
+        yield* auth.getSessionBearerOnly(new Headers({ authorization: `Bearer ${token}` })),
       )
     }).pipe(
       Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),

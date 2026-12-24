@@ -47,6 +47,61 @@ describe('字典可见性与子项写入回归', () => {
     await harness.close()
   })
 
+  it.effect('预置字典和枚举项不可停用、删除或改值，允许改名和扩展业务值', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          for (const [code, value] of [
+            ['record_status', 'active'],
+            ['data_scope', 'ALL'],
+          ] as const) {
+            const [parent] = yield* db.use((d) =>
+              d.insert(dictTypes).values({ code, name: '预置字典' }).returning(),
+            )
+            const id = parent!.id
+            const input = {
+              dictTypeId: id,
+              label: '初始值',
+              status: 'active',
+              sortOrder: 0,
+              isDefault: false,
+            } as const
+            const item = yield* createDictItem({ ...input, value })
+            assert.strictEqual(
+              (yield* Effect.flip(updateDictType({ id, status: 'disabled' }))).code,
+              'IMMUTABLE_RESOURCE',
+            )
+            assert.strictEqual((yield* Effect.flip(removeDictType(id))).code, 'IMMUTABLE_RESOURCE')
+            assert.strictEqual(
+              (yield* Effect.flip(updateDictItem({ id: item.id, value: 'other' }))).code,
+              'IMMUTABLE_RESOURCE',
+            )
+            assert.strictEqual(
+              (yield* Effect.flip(updateDictItem({ id: item.id, status: 'disabled' }))).code,
+              'IMMUTABLE_RESOURCE',
+            )
+            assert.strictEqual(
+              (yield* Effect.flip(removeDictItem(item.id))).code,
+              'IMMUTABLE_RESOURCE',
+            )
+            assert.strictEqual(
+              (yield* updateDictItem({ id: item.id, value, label: '自定义' })).label,
+              '自定义',
+            )
+            const extra = yield* createDictItem({ ...input, value: 'pending' })
+            yield* updateDictItem({ id: extra.id, status: 'disabled' })
+            yield* removeDictItem(extra.id)
+          }
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(harness.dbLayer),
+        Effect.provide(auditLayerStub()),
+      ),
+  )
+
   it.effect('字典项增改删审计保留固定字段，响应仍保留扩展数据', () => {
     const audits: AuditLogInput[] = []
     return harness

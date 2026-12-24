@@ -1,8 +1,30 @@
 ---
-title: 核心架构
-description: 从 Zod 契约到 HTTP 入口，理解垂直切片、Effect 运行时和自动注册表。
+title: AI Harness 与核心架构
+description: 从一次筛选需求理解 AI Harness、业务切片与工具授权，再沿请求追踪契约和实现。
 icon: Layers
 ---
+
+## AI Harness 怎样参与一次改动
+
+在 Verluma 里，AI Harness 指编程助手工作时能读取的项目上下文、能调用的工具，以及能检查改动的规则和测试。以用户列表增加筛选项为例，可以按四步核对一次交付。
+
+1. **定位影响范围。** 运行 `pnpm context users --json`，从当前工程里找契约、路由、管理台页面、权限和关联测试。派生工程可能已裁掉部门等模块，先确认实际装配。
+2. **追踪调用。** 按 `.agents/skills/extend-existing-feature/SKILL.md` 检查已有实现，用[本地 TypeScript MCP](/docs/testing-and-ai#符号检索与-ast-改写)查定义和引用。列表查询和总数统计都要使用相同的筛选与数据范围。
+3. **检查实现。** 修改契约、业务查询和页面。类型检查能发现字段不匹配，分层检查能发现跨模块读取仓储。要确认筛选没有扩大可见范围，还要用权限不同的账号验证结果和总数。
+4. **验证影响。** 运行 `pnpm verify --changed --plan` 查看选中的检查，再用 `pnpm verify --changed` 执行。对照需求检查遗漏和跳过的用例，详见[验证指南](/docs/testing-and-ai)。
+
+### 哪些能力会交给业务助手
+
+新增一个筛选字段不会自动开放给模型。要让助手设置它，需在业务切片声明允许的页面参数并由管理台接收。要让助手直接返回记录，还需单独声明查询工具，限制输出字段并复用服务端的数据范围。
+
+| 入口 | 使用者与边界 |
+| --- | --- |
+| 开发 Skills 与 TypeScript MCP | 编程助手读取项目约定，查询和修改本地代码符号 |
+| 业务 Skills 与工具 | 管理台助手按需读取业务步骤。服务端检查工具权限，技能文本无法授予权限 |
+| 公开 MCP | 显式注册公开契约中的只读 GET 接口，供外部调用 |
+| 管理端 MCP | 可选的外部助手入口，默认关闭。通过委托身份访问明确开放的能力，见[外部助手](/docs/ai-assistant#外部助手与管理端-mcp) |
+
+## 从代码定位到请求执行
 
 为什么在系统参数页能搜到参数名，却搜不到参数值？运行 `pnpm context params --json` 找出这个功能的文件，再跟着一次请求往下读。
 
@@ -97,7 +119,7 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 按装配结果，还可能提供以下独立入口。
 
 - `ai.plugin.ts` 提供管理台助手对话，入口为 `POST /api/ai/chat`。
-- `external.plugin.ts` 在启用外部委托后提供 `POST /api/admin/mcp`，按 Keycloak 委托与当前业务权限开放工具，详见[外部助手](/docs/ai-assistant#外部助手与管理端-mcp)。
+- `external.plugin.ts` 在启用外部委托后提供 `POST /api/admin/mcp`，按 Better Auth 授权范围与员工当前业务权限开放工具，详见[外部助手](/docs/ai-assistant#外部助手与管理端-mcp)。
 - `a2a.plugin.ts` 随导出模块交付。通过 `/.well-known/agent-card.json` 发现 `/api/a2a`，使用 Bearer 认证提交字典 CSV 任务、查询状态和获取下载链接。当前不支持流式响应或推送。
 
 ## Effect v4 编排

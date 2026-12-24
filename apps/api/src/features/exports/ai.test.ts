@@ -77,7 +77,7 @@ const layer = Layer.mergeAll(
   dbLayer,
   AuthzService.layer,
   AuditService.layerLive.pipe(Layer.provide(dbLayer)),
-  SessionStoreService.layer,
+  SessionStoreService.layer.pipe(Layer.provide(dbLayer)),
   Layer.succeed(ModuleRegistry, moduleRegistry),
   Layer.succeed(ProposalExports, proposalExports),
   createHatchetStub(false).layer,

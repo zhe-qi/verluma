@@ -115,6 +115,7 @@ const exportJobRowArb = fc.record({
   stage: fc.constant('done' as const),
   attempts: fc.nat(),
   deadlineAt: fc.constant(null),
+  approvalId: fc.option(fc.uuid(), { nil: null }),
   id: fc.uuid(),
   ownerId: fc.uuid(),
   departmentId: fc.option(fc.uuid(), { nil: null }),
@@ -189,6 +190,7 @@ describe('exports logic（property-based）', () => {
         const job = toExportJob(row)
         expect(job.id).toBe(row.id)
         expect(job.ownerId).toBe(row.ownerId)
+        expect(job.approvalId).toBe(row.approvalId)
         expect(job.departmentId).toBe(row.departmentId)
         expect(job.status).toBe(row.status)
         expect(job.filters).toEqual(row.filters)

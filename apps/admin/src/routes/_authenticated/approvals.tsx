@@ -11,5 +11,5 @@ export const Route = createFileRoute('/_authenticated/approvals')({
       .catch(undefined),
     id: z.uuid().optional().catch(undefined),
   }),
-  beforeLoad: requireRoutePermission(['approval:read', 'approval:start']),
+  beforeLoad: requireRoutePermission('approval:read'),
 })

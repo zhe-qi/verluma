@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto'
 
 import fastifyRateLimit from '@fastify/rate-limit'
 import { eq } from 'drizzle-orm'
-import { Context, Layer, ManagedRuntime } from 'effect'
+import { Context, Effect, Layer, ManagedRuntime } from 'effect'
 import Fastify, { type LightMyRequestResponse } from 'fastify'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
-import { AuthService } from '#infra/auth.layer'
+import { AuthService, type AuthServiceShape } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
+import { SessionStoreService } from '#infra/session-store'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub } from '#testing/stubs/index'
 import { auditLogs, dictItems, dictTypes, roles, users } from '@verluma/db/schema'
@@ -76,7 +77,7 @@ beforeEach(async () => {
   await db.delete(auditLogs)
 })
 
-async function setup(forceEnrollment = false) {
+async function setup(forceEnrollment = false, auth?: AuthServiceShape) {
   const app = Fastify()
   const compiler = createTypstCompiler()
   const compile = vi.spyOn(compiler, 'compile')
@@ -97,7 +98,7 @@ async function setup(forceEnrollment = false) {
       AUTH_2FA_POLICY: forceEnrollment ? 'all' : 'optional',
       AUTH_2FA_ROLES: [],
     },
-    auth: Context.get(baseContext, AuthService),
+    auth: auth ?? Context.get(baseContext, AuthService),
     maxBodySize: 1024 * 1024,
     shutdownSignal: shutdown.signal,
     baseContext,
@@ -147,6 +148,48 @@ it('强制两步验证时，未绑定的账号即使有读取权限也不能打�
   await using api = await setup(true)
   expectError(await api.post(), 403, 'TWO_FACTOR_REQUIRED')
   expect(api.compile).not.toHaveBeenCalled()
+})
+
+it('真实 Cookie 在编译中被单端撤销，交付前和后续请求都拒绝且不记成功审计', async () => {
+  const auth = await runtime.runPromise(
+    AuthService.pipe(
+      Effect.provide(
+        AuthService.layerLive({
+          NODE_ENV: 'test',
+          APP_PUBLIC_URL: origin,
+          ADMIN_ORIGIN: origin,
+          BETTER_AUTH_URL: origin,
+          BETTER_AUTH_SECRET: 'test-only-secret-at-least-32-characters-long',
+        }),
+      ),
+    ),
+  )
+  const login = await auth.handler(
+    new Request(origin + '/api/auth/sign-in/username', {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'member', password: 'VerlumaMember!2026' }),
+    }),
+  )
+  expect(login.status).toBe(200)
+  const cookie = login.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ')
+  const current = await runtime.runPromise(auth.getSession(new Headers({ cookie })))
+  expect(current?.userId).toBe(userMember)
+  const store = await runtime.runPromise(
+    SessionStoreService.pipe(Effect.provide(SessionStoreService.layer)),
+  )
+  await using api = await setup(false, auth)
+  api.compile.mockImplementationOnce(async () => {
+    await runtime.runPromise(store.revokeSessionById(current!.sessionId, userMember))
+    return Buffer.from('%PDF-')
+  })
+  expectError(await api.post(payload, { origin, cookie }), 401, 'UNAUTHORIZED')
+  expectError(await api.post(payload, { origin, cookie }), 401, 'UNAUTHORIZED')
+  expect(api.compile).toHaveBeenCalledTimes(1)
+  expect(await db.select().from(auditLogs)).toHaveLength(0)
 })
 
 it('严格校验输入、过滤已删除字典，超过 500 项明确拒绝', async () => {

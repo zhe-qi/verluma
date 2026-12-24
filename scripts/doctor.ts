@@ -100,19 +100,21 @@ const main = Effect.gen(function* () {
             if (!String(info?.v).startsWith('PostgreSQL 18.')) {
               ;(strictMode ? fail : warn)('数据库版本不符合 PostgreSQL 18 基线')
             }
+            const requiredTables = ['session']
             if (envVars.STATE_PROVIDER === 'postgres') {
-              const entries =
-                await sql`select name from unnest(array['state_entries','state_events','state_leases','state_sessions','state_usage']) as tables(name)
+              requiredTables.push('state_entries', 'state_events', 'state_leases', 'state_usage')
+            }
+            const entries =
+              await sql`select name from unnest(${sql.array(requiredTables)}::text[]) as tables(name)
                 where not exists (select 1 from pg_class where oid=to_regclass('public.'||name)
                  and has_table_privilege(oid,'SELECT') and has_table_privilege(oid,'INSERT') and has_table_privilege(oid,'UPDATE') and has_table_privilege(oid,'DELETE'))`
-              if (entries.length) {
-                fail(
-                  '状态表缺失或权限不足',
-                  entries.map((row: { name: string }) => row.name).join(', '),
-                )
-              } else {
-                pass('PostgreSQL 状态表和运行账号读写权限')
-              }
+            if (entries.length) {
+              fail(
+                '会话或共享状态表缺失或权限不足',
+                entries.map((row: { name: string }) => row.name).join(', '),
+              )
+            } else {
+              pass('PostgreSQL 会话、共享状态表和运行账号读写权限')
             }
             const roleRows = await sql`
             SELECT rolname, rolsuper, rolbypassrls, has_schema_privilege(current_user, 'public', 'CREATE') AS ddl

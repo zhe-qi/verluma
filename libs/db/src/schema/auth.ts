@@ -39,6 +39,7 @@ export const users = pgTable(
     status: recordStatusEnum('status').notNull().default('active'),
     isSuperAdmin: boolean('is_super_admin').notNull().default(false),
     twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
+    sessionEpoch: integer('session_epoch').notNull().default(0),
     mustChangePassword: boolean('must_change_password').notNull().default(false),
     deletedAt: pgDateTimestamp('deleted_at'),
     deletedBy: uuid('deleted_by'),
@@ -75,6 +76,35 @@ export function toDomainUser(user: typeof users.$inferSelect) {
     deletedAt: user.deletedAt && dateToInstant(user.deletedAt),
   }
 }
+
+/** 认证与业务撤销共用一行。设备公钥和刷新序号仅供服务端使用。 */
+export const sessions = pgTable(
+  'session',
+  {
+    id: uuidV7PrimaryKey(),
+    expiresAt: pgDateTimestamp('expires_at').notNull(),
+    token: text('token').notNull(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    deviceBound: boolean('device_bound').notNull().default(false),
+    publicKey: text('public_key'),
+    refreshSlot: bigint('refresh_slot', { mode: 'number' }).notNull().default(0),
+    createdAt: pgDateTimestampNow('created_at'),
+    updatedAt: pgDateTimestampNow('updated_at'),
+  },
+  (table) => [
+    check(
+      'session_dbsc_binding_consistent',
+      sql`${table.deviceBound} = (${table.publicKey} IS NOT NULL)`,
+    ),
+    uniqueIndex('session_token_uq').on(table.token),
+    index('session_user_expiry_idx').on(table.userId, table.expiresAt),
+    index('session_expires_at_idx').on(table.expiresAt),
+  ],
+)
 
 /** Better Auth 两步验证（TOTP）凭据表（永不启用租户 RLS） */
 export const twoFactors = pgTable(

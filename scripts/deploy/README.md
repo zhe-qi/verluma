@@ -32,6 +32,25 @@ node scripts/deploy/manage.mjs plan /srv/verluma/site
 
 详细操作见[工作流引擎](workflow/README.md)、[对象存储与双向迁移](storage/README.md)和[状态切换与回退](storage/state-transfer.md)。状态工具在 API 镜像内，运维容器从 `/app` 执行 `node apps/api/dev/state-transfer.mjs`，只使用专用连接。
 
+<!-- module:external -->
+
+## 外部助手
+
+管理端 MCP 默认关闭。完成数据库迁移后，在独立运维进程中运行 `node apps/api/dist/external-register.js`。设置与 API 一致的 `NODE_ENV`、`APP_PUBLIC_URL`、`ADMIN_ORIGIN`、`BETTER_AUTH_URL`、`BETTER_AUTH_SECRET`，以 `EXTERNAL_REGISTER_DATABASE_URL` 明确指定目标库的应用账号连接。不要把该运维变量写入长期运行配置。
+
+登记命令和 API 使用同一份 `EXTERNAL_ENABLED=true` 和 `EXTERNAL_CLIENTS`。下例是只查公告的单客户端完整清单，写入 `runtime.env` 时保留 JSON 内的双引号。按真实客户端修改后再登记。
+
+```dotenv
+EXTERNAL_ENABLED=true
+EXTERNAL_CLIENTS=[{"clientId":"notice-cli","name":"公告查询","redirectUris":["http://127.0.0.1:41827/callback"],"scopes":["notice:read"]}]
+```
+
+上例只允许按 ID 核对公告。批量查询另加 `notice:list`，预填另加 `notice:draft`，修改提案另加 `notice:propose` 并启用 `AGENT_WRITES=enabled`。回退前切到 `drain` 停收提案，逐笔核对在途操作。预填不受提案开关控制，独立撤下对应范围。
+
+每次同步都需提供该签发方与资源的完整清单。移除客户端会撤销其授权，缩小范围或修改回调需要员工重新同意。核对登记结果后再启用 API。临时关闭入口可将 `EXTERNAL_ENABLED` 改为 `false` 并重启。清空全部登记需在运维进程中同时指定空数组和 `--clear`。反向代理不得记录含授权参数的请求查询串。
+
+<!-- endmodule -->
+
 <!-- module:printing -->
 
 ## 打印
@@ -72,6 +91,34 @@ node scripts/deploy/manage.mjs install /srv/verluma/site
 
 按所选服务在 `deploy/licenses/` 附带上游许可。当前对应 [PostgreSQL 18.7](https://github.com/postgres/postgres/blob/REL_18_7/COPYRIGHT)、[NGINX 1.27.5](https://github.com/nginx/nginx/blob/release-1.27.5/LICENSE)、[Hatchet v0.123.4](https://github.com/hatchet-dev/hatchet/blob/v0.123.4/LICENSE)、[Valkey 8.1.12](https://github.com/valkey-io/valkey/blob/8.1.12/COPYING) 和 [VersityGW v1.12.0](https://github.com/versity/versitygw/blob/v1.12.0/LICENSE)。更换镜像时同步核对版本、上游声明及镜像内其他组件的交付要求。
 
+## 迁移与启动检查
+
+`install` 和 `upgrade` 用新 API 镜像单独执行 `node apps/api/dist/migrate.js`，成功后才启动应用。Compose 已把 `DATABASE_MIGRATE_URL` 和 `DATABASE_APP_ROLE=verluma_app` 传给迁移任务。仅当 `NODE_ENV=production` 时，API 和 Worker 才会用 `DATABASE_URL` 在监听端口或接收任务前各检查一次迁移记录。不要给运行账号 DDL 权限，也不要用 `start` 发布新版本。
+
+自行部署时让流水线等待迁移进程退出，只有退出码为 0 才继续。迁移任务的 `DATABASE_APP_ROLE` 填实际应用角色名，无需应用密码。若由 DBA 分配权限，可省略该变量，在迁移后、应用启动前执行以下授权。把示例中的角色换成实际角色。
+
+```sql
+GRANT USAGE ON SCHEMA drizzle TO verluma_app;
+GRANT SELECT (name, hash) ON drizzle.__drizzle_migrations TO verluma_app;
+```
+
+| 启动或发布失败的原因 | 处理方法                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| 缺少迁移或找不到账本 | 核对连接目标与发布包，使用同一版镜像的独立迁移任务。自带升级中断时按下文恢复。     |
+| 无权读取记录         | 核对授权与实际运行角色。不要改用 Owner 启动应用。                                  |
+| 同名迁移校验和变化   | 取回原始 SQL，检查目标结构，在隔离副本验证增量迁移。不要覆盖旧账本或重放空库基线。 |
+
+## 需要不中断服务时
+
+本工具的 `upgrade` 会停机冷备。普通 [Compose 原地更新](https://docs.docker.com/reference/cli/docker/compose/up/)也可能先停旧容器，`--wait` 不能保证失败后旧版仍在线。需要持续服务时，使用支持并行实例和就绪检查的发布平台。
+
+1. 在上一版库副本验证迁移、新旧版本读写和任务消费。确认在线备份、快照与 PITR 可用。同一环境串行发布，避免多个版本交叉切换。
+2. 保留旧实例，先用新版镜像运行一次兼容旧版的扩展迁移。迁移失败就停止部署并核对已提交的变更与锁等待。不要自动回滚数据库。
+3. 分开部署 API 和 Worker。先确认消费者能处理在途任务，再允许新版 API 投递新格式。等待新 API 的 `/readyz` 成功，用真实业务请求检查数据库读写，再切流、排空旧实例。仅在旧版仍兼容时切回旧版。
+4. 待旧进程、在途任务和应用回退窗口都结束，另一个版本再清理旧列。需要撤销全部会话、切换状态存储或无法共存时，安排停机窗口。
+
+使用 [Kamal Proxy](https://github.com/basecamp/kamal-proxy) 时将健康检查路径设为 `/readyz`。使用 Kubernetes 时，先等待独立 [Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) 成功，再更新 [Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)。单副本 API 可设置 `maxUnavailable: 0`、`maxSurge: 1`，预留额外实例容量。为 API 配置就绪探针 `/readyz` 和存活探针 `/healthz`。Worker 无 HTTP 端口，需单独验证引擎注册与实际任务。
+
 ## 备份、升级和回滚
 
 先停止入口写入，等在途请求、预签名上传、任务和清理完成。保留上一版镜像、部署目录及对应配置。外部 S3 或外部 Hatchet 需先独立备份，在 `backup`、`upgrade` 后附 `--external-snapshot <快照编号>`。所有备份均含敏感配置，须加密保存在独立故障域。
@@ -97,5 +144,5 @@ node scripts/deploy/manage.mjs restore /srv/verluma/restored /backup/pre-v2
 
 - `--browser` 需要完整业务模块、OpenSSL 和 Playwright Chromium。在隔离 HTTPS 反代下检查会话吊销、管理台状态、私有对象防覆盖、导入导出、审批和 SSE，拒绝浏览器第三方请求。
 - `--offline` 测试导出、导入和离线运行。测试将应用、数据库、存储和引擎限制在 Docker 内部网络，只有临时反代另接浏览器入口。现场网络有自己的内网地址，正式安装不会自动封禁出站。`--recovery` 验证同版升级、停机、冷回滚到新卷、原版本内容和服务状态，外部 S3 场景同时冷备并恢复测试用的独立 Silo。演练不会替代生产 PITR 测试。
-- `--recovery --faults` 在独立项目中用端口冲突中断安装和升级，用损坏的最后一份卷归档中断恢复，检查禁止误启动和重试，再用完整备份恢复。端口冲突演练不与 `--offline` 同用。
+- `--recovery --faults` 在独立项目中用端口冲突中断安装和升级，用损坏的最后一份卷归档中断恢复，检查禁止误启动和重试。用完整备份恢复后，在临时副本注入迁移校验和错误，确认升级失败且未重启应用。端口冲突演练不与 `--offline` 同用。
 - 现场仍需验证客户对象服务、目标 HTTPS 网络、账号权限、空缓存离线机、真实负载与灾难恢复。

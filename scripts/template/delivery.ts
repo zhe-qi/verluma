@@ -100,6 +100,8 @@ export function isProjectFile(file: string) {
     return false
   }
   if (
+    file === 'libs/db/src/schema/legacy-sessions.ts' ||
+    file === 'libs/db/src/schema/legacy-sessions.comments.ts' ||
     file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
     file.startsWith('scripts/fixtures/ai-harness/') ||
@@ -109,6 +111,7 @@ export function isProjectFile(file: string) {
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
     file.startsWith('docs/audits/') ||
     file === 'docs/deployment-plan.md' ||
+    file === 'docs/external-agent-plan.md' ||
     file.startsWith('apps/docs/')
   ) {
     return false

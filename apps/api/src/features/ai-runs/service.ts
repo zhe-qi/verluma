@@ -174,6 +174,7 @@ const requestSuggestion = Effect.fn('ai.requestSuggestion')(function* (
 }, Effect.scoped)
 
 const nextSteps = {
+  notice: '请在公告管理页核对草稿。已送审的公告改稿后需要重新送审。',
   item: '请在字典管理页按类型编码和回执中的实际值核对新增项。',
   disable: '请在用户管理页按回执中的账号 ID 核对停用状态。',
   waiting: '请稍后刷新回执查看生成进度，无需重复创建导出任务。',
@@ -181,7 +182,7 @@ const nextSteps = {
   failed: '请在导出中心核对任务失败原因。',
 }
 const recommendation = z.strictObject({
-  next: z.enum(['item', 'disable', 'waiting', 'succeeded', 'failed']),
+  next: z.enum(['notice', 'item', 'disable', 'waiting', 'succeeded', 'failed']),
 })
 export const explainProposal = Effect.fn('ai.explainProposal')(function* (id: string) {
   const actor = yield* authorizeAction('ai:use')
@@ -209,7 +210,7 @@ export const explainProposal = Effect.fn('ai.explainProposal')(function* (id: st
     }),
     {
       instructions:
-        '根据已核实的回执只调用一次 suggestNext。字典新增选 item，账号停用选 disable。导出按文件状态选 succeeded 或 failed，其余选 waiting。',
+        '根据已核实的回执只调用一次 suggestNext。公告改稿选 notice，字典新增选 item，账号停用选 disable。导出按文件状态选 succeeded 或 failed，其余选 waiting。',
       name: 'suggestNext',
       description: '建议下一步核对方式，不能执行业务。',
       schema: recommendation,

@@ -150,7 +150,7 @@ pnpm deployment init ../erp-config --state postgres --storage versitygw
 pnpm deployment plan ../erp-config
 ```
 
-Choose `--state redis|postgres` and `--storage external|versitygw` independently. Add `--split` for separate workers or `--cluster` for an existing Hatchet installation. Use `pack`, `load`, and `init --offline` for isolated networks. Follow the [deployment guide](scripts/deploy/README.md) to provision images, TLS, secrets, model settings and snapshots before installation. Rehearse upgrades on a copy. Switching state providers requires a fresh login and reconciliation of quotas and rate limits.
+Choose `--state redis|postgres` and `--storage external|versitygw` independently. Better Auth stores sessions and device bindings in the primary PostgreSQL `session` table. Authentication rate limits use the selected shared state provider. Add `--split` for separate workers or `--cluster` for an existing Hatchet installation. Use `pack`, `load`, and `init --offline` for isolated networks. Follow the [deployment guide](scripts/deploy/README.md) to provision images, TLS, secrets, model settings and snapshots before installation. Rehearse upgrades on a copy. Switching state providers requires a fresh login and reconciliation of quotas and rate limits.
 
 <details>
 <summary>Development console shortcuts, background sessions and tracing</summary>
@@ -246,7 +246,7 @@ Only `fetch` needs a network connection. The diff shows edits made upstream, loc
 
 <!-- module:external -->
 
-[External assistants](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp) are disabled by default. Configure Keycloak delegation and local permissions before enabling them.
+[External assistants](https://zheqi.mom/docs/ai-assistant#外部助手与管理端-mcp) are disabled by default. Pre-register clients with Better Auth, limit scopes to the required notice, dictionary or role membership queries, and check local permissions. Assistants can prefill or propose changes to an existing notice draft. Employees save and publish separately in the admin console.
 
 <!-- endmodule -->
 

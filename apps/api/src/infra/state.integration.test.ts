@@ -3,16 +3,12 @@ import process from 'node:process'
 
 import { assert, describe, it } from '@effect/vitest'
 import fastifyRateLimit from '@fastify/rate-limit'
-import { memoryAdapter } from 'better-auth/adapters/memory'
-import { isAPIError } from 'better-auth/api'
-import { Clock, Context, Deferred, Effect, Fiber, Layer } from 'effect'
+import { Context, Deferred, Effect, Fiber, Layer } from 'effect'
 import Fastify from 'fastify'
 
 import { stateRateStore } from '../http/state-rate-limit.ts'
-import { authRequestContext } from './auth-hooks.ts'
 import { postgresStateLayer, cleanExpiredState } from './postgres-state.ts'
 import { RedisService } from './redis.layer.ts'
-import { makeSessionStore, type SessionOverlayEntry } from './session-store.ts'
 
 const pg = process.env.VERLUMA_TEST_POSTGRES_URL
 const url = process.env.VERLUMA_TEST_REDIS_URL
@@ -106,110 +102,6 @@ for (const [backend, connection] of [
         assert.isTrue(wait > 0 && wait <= 60)
         const other = yield* Effect.promise(() => b.app.inject({ method: 'GET', url: '/second' }))
         assert.strictEqual(other.statusCode, 200)
-      }).pipe(Effect.scoped),
-    )
-    for (const revoked of [true, false]) {
-      it.live(
-        revoked
-          ? '轮换提交前单独吊销原会话时拒绝签发新会话'
-          : '轮换成功时新旧会话原子交接，原设备绑定不复用',
-        () =>
-          Effect.gen(function* () {
-            const clock = yield* Clock.Clock
-            const a = makeSessionStore(yield* build(), clock)
-            const b = makeSessionStore(yield* build(), clock)
-            const userId = randomUUID()
-            const createdAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
-            const current = {
-              userId,
-              id: randomUUID(),
-              token: randomUUID(),
-              createdAt,
-              expiresAt: createdAt.add({ minutes: 5 }),
-            }
-            yield* a.seedSession(current)
-            const next = { ...current, id: randomUUID(), token: randomUUID() }
-            const sessionOverlay = new Map<string, SessionOverlayEntry>()
-            const state = {
-              context: Context.empty(),
-              sessionId: current.id,
-              sessionUserId: userId,
-              enrollment: { adapter: memoryAdapter({})({}), afterCommit: [], sessionOverlay },
-            }
-            a.markSessionCreation(state, next, 0)
-            yield* Effect.promise(() =>
-              authRequestContext.run(state, async () => {
-                await a.secondaryStorage.set(
-                  next.token,
-                  JSON.stringify({ session: next, user: { id: userId } }),
-                  300,
-                )
-                await a.secondaryStorage.delete(current.token)
-              }),
-            )
-            if (!revoked) {
-              assert.isTrue(yield* b.bindDevice(current.id, 'test-device', 300))
-              yield* Effect.promise(() => a.flushOverlay(sessionOverlay))
-              assert.isNull(yield* b.findSessionById(current.id))
-              assert.isNull(yield* b.getDeviceBinding(current.id))
-              assert.isNull(yield* b.getDeviceBinding(next.id))
-              assert.strictEqual((yield* b.findSessionById(next.id))?.session.token, next.token)
-              assert.deepStrictEqual(yield* b.revokeUserSessions(userId), [next.id])
-              return
-            }
-            yield* b.revokeSessionById(current.id, userId)
-            const failed = yield* Effect.flip(
-              Effect.tryPromise(() => a.flushOverlay(sessionOverlay)),
-            )
-            assert.ok(isAPIError(failed.cause))
-            assert.strictEqual(failed.cause.status, 'UNAUTHORIZED')
-            assert.isNull(yield* b.findSessionById(next.id))
-          }).pipe(Effect.scoped),
-      )
-    }
-    it.live('跨实例轮换、DBSC 首次绑定和时间片、吊销后拒绝旧快照刷新', () =>
-      Effect.gen(function* () {
-        const clock = yield* Clock.Clock
-        const a = makeSessionStore(yield* build(), clock)
-        const b = makeSessionStore(yield* build(), clock)
-        const userId = randomUUID()
-        const createdAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
-        const session = () => ({
-          userId,
-          id: randomUUID(),
-          token: randomUUID(),
-          createdAt,
-          expiresAt: createdAt.add({ minutes: 5 }),
-        })
-        const one = session(),
-          two = session()
-        yield* a.seedSession(one)
-        yield* b.seedSession(two)
-        assert.lengthOf(yield* a.listUserSessions(userId), 2)
-        const bound = yield* Effect.all(
-          [a.bindDevice(one.id, 'a', 60), b.bindDevice(one.id, 'b', 60)],
-          { concurrency: 2 },
-        )
-        assert.lengthOf(bound.filter(Boolean), 1)
-        const slots = yield* Effect.all(
-          [a.advanceDeviceRefreshSlot(one.id, 1), b.advanceDeviceRefreshSlot(one.id, 1)],
-          { concurrency: 2 },
-        )
-        assert.lengthOf(slots.filter(Boolean), 1)
-        const value = JSON.stringify({ session: one, user: { id: userId } })
-        yield* Effect.promise(async () => b.secondaryStorage.set(one.token, value, 300))
-        assert.isTrue((yield* a.findSessionById(one.id))?.session.deviceBound)
-        assert.strictEqual((yield* b.getDeviceBinding(one.id))?.refreshSlot, 1)
-        assert.deepStrictEqual(yield* a.revokeUserSessions(userId, { keepSessionId: two.id }), [
-          one.id,
-        ])
-        yield* Effect.promise(async () => b.secondaryStorage.set(one.token, value, 300))
-        assert.isNull(yield* a.findSessionByToken(one.token))
-        assert.isNull(yield* a.getDeviceBinding(one.id))
-        assert.lengthOf(yield* b.listUserSessions(userId), 1)
-        assert.deepStrictEqual(yield* b.revokeUserSessions(userId), [two.id])
-        assert.strictEqual(yield* a.getUserEpoch(userId), 2)
-        assert.isFalse(yield* a.hasActiveSession(two.id, userId))
       }).pipe(Effect.scoped),
     )
     it.live(

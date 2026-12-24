@@ -129,7 +129,7 @@ function CachedRouteOutlet() {
                   <>
                     <RouteProgressSignal />
                     <div className="flex min-h-0 flex-1 flex-col">
-                      <RouteFallback routeId={tab.routeId} href={tab.href} />
+                      <RouteFallback routeId={tab.routeId} />
                     </div>
                   </>
                 }

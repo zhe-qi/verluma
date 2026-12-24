@@ -13,23 +13,6 @@ export const stateEntries = pgTable(
   (t) => [index('state_entries_expiry_idx').on(t.expiresAt)],
 )
 
-export const stateSessions = pgTable(
-  'state_sessions',
-  {
-    id: text('id').primaryKey(),
-    userId: text('user_id').notNull(),
-    token: text('token').notNull().unique(),
-    payload: text('payload').notNull(),
-    publicKey: text('public_key'),
-    refreshSlot: bigint('refresh_slot', { mode: 'number' }).notNull().default(0),
-    expiresAt: pgInstant('expires_at').notNull(),
-  },
-  (t) => [
-    index('state_sessions_user_idx').on(t.userId, t.expiresAt),
-    index('state_sessions_expiry_idx').on(t.expiresAt),
-  ],
-)
-
 export const stateEvents = pgTable(
   'state_events',
   {

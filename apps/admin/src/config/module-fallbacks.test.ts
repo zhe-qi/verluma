@@ -9,7 +9,9 @@ import * as approvals from './approvals.absent'
 import * as departments from './departments.absent'
 import * as exportsModule from './exports.absent'
 import { exportListKeys } from './exports.gen'
+import * as externalNotices from './external-notices.absent'
 import * as external from './external.absent'
+import * as oauth from './oauth.absent'
 import * as ops from './ops.absent'
 import { DictItemsPdfButton } from './printing.absent'
 import { ProposalReview } from './proposals.absent'
@@ -31,7 +33,11 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(ai.getAiCreateForm('/system/users')).toBeUndefined()
   ai.useAiPageSelection('/system/users', ['user'])
   expect(ai.useDisableSelection(['user'], false)).toEqual({ control: null, submitting: false })
+  expect(oauth.oauthPlugins).toEqual([])
+  expect(oauth.isOAuthLogin()).toBe(false)
+  expect(oauth.AuthorizedClients()).toBeNull()
   external.useExternalHandoff({ blocked: false, onOpen: apply, onDraft: () => false })
+  externalNotices.useExternalNoticeHandoff(false, apply)
   ai.useAiFormRun('/system/params', {
     required: ['param:read', 'param:write'],
     blocked: false,
@@ -49,14 +55,8 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(ai.AiAssistantDrawer()).toBeNull()
   expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
   expect(departments.installed).toBe(false)
-  expect(departments.shells).toEqual({})
   expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
-  expect(exportsModule.exportShell('/system/exports?tab=imports', true, false)).toBeUndefined()
-  expect(exportsModule.batchImportActions).toEqual([])
   expect(exportsModule.taskCenterPermissions).toEqual([])
-  expect(
-    exportsModule.ExportApprovalPicker({ value: '', onChange: apply, disabled: false }),
-  ).toBeNull()
   expect(exportsModule.UserExportButton({ onClick: apply })).toBeNull()
   expect(
     exportsModule.UserTransferDialogs({
@@ -74,13 +74,15 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   const source = new EventTarget()
   const subscribe = vi.spyOn(source, 'addEventListener')
   expect(approvals.approvalsInstalled).toBe(false)
+  await expect(
+    approvals.submitBusinessApproval(new QueryClient(), 'notice.publish', 'notice'),
+  ).rejects.toThrow('未安装审批模块')
   expect(approvals.approvalNotificationTabLabel()).toBe('')
   expect(approvals.approvalPermissionMessages).toEqual({})
   expect(approvals.approvalNavItems()).toEqual([])
   expect(
     approvals.getApprovalTabRoute('/approval-flow/0195b4e2-0000-7000-8000-000000000990/edit'),
   ).toBeUndefined()
-  expect(approvals.approvalListShells).toEqual({})
   expect(approvals.ApprovalEditorRouteFallback({})).toBeNull()
   expect(approvals.useApprovalCounts(true).data).toBeUndefined()
   expect(approvals.ApprovalNotificationPanel({ active: true, onNavigate: apply })).toBeNull()
@@ -88,8 +90,6 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   const unsubscribe = exportsModule.subscribeJobEvents(source, new QueryClient())
   unsubscribe()
   expect(subscribe).not.toHaveBeenCalled()
-  expect(ops.OpsMonitorRouteFallback()).toBeNull()
-  expect(ops.shells).toEqual({})
   const stats = ops.useOpsStats('30d', true)
   expect(stats.data).toBeUndefined()
   await expect(stats.refetch()).resolves.toBeUndefined()

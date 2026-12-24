@@ -14,7 +14,7 @@ async function setup(page: Page, wait?: Promise<void>) {
       calls.push(path.split('/').at(-1)!)
     }
   })
-  await page.route('**/api/rpc/admin/external/open', async (route) => {
+  await page.route('**/api/rpc/admin/externalDicts/open', async (route) => {
     expect(route.request().postDataJSON()?.json).toEqual({ ref })
     await wait
     await route.fulfill({

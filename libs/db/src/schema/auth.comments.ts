@@ -2,7 +2,15 @@ import { AdminUserSchema } from '@verluma/contract'
 import { describeTable, extractSchemaComments } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
-import { accounts, passkeys, twoFactors, userRoles, users, verifications } from './auth.ts'
+import {
+  accounts,
+  passkeys,
+  sessions,
+  twoFactors,
+  userRoles,
+  users,
+  verifications,
+} from './auth.ts'
 
 export const authComments = [
   describeTable(users, {
@@ -11,11 +19,29 @@ export const authComments = [
       ...extractSchemaComments(AdminUserSchema, {
         omit: ['departmentId', 'departmentCode', 'departmentName', 'roleIds', 'roleCodes'],
       }),
+      sessionEpoch: '登录会话代次，撤销用户会话时递增，防止旧凭据校验结果迟到写入',
       emailVerified: '邮箱是否已验证',
       image: '头像地址',
       displayUsername: '用户名展示值（保留原始大小写）',
       ...softDeleteColumnComments,
       deletedBy: '执行软删除的操作人用户 ID',
+    },
+  }),
+
+  describeTable(sessions, {
+    table: 'Better Auth 全局登录会话与设备绑定',
+    columns: {
+      id: baseColumnComments.id,
+      expiresAt: '会话及设备绑定的失效时间（UTC）',
+      token: '登录会话令牌',
+      ipAddress: '登录来源 IP 地址',
+      userAgent: '登录客户端标识',
+      userId: '关联用户 ID',
+      deviceBound: '是否已绑定设备',
+      publicKey: '已绑定设备的验证公钥',
+      refreshSlot: '最近一次设备证明刷新时间片',
+      createdAt: baseColumnComments.createdAt,
+      updatedAt: baseColumnComments.updatedAt,
     },
   }),
 

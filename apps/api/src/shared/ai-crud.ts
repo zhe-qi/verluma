@@ -19,7 +19,7 @@ import {
   AiFormFieldsSchema,
   getAccessMeta,
   getOpenAPIMeta,
-  OffsetPaginationMetaSchema,
+  createOffsetPageSchema,
   type Permission,
 } from '@verluma/contract'
 
@@ -157,7 +157,7 @@ function readTool<Input>(
   }
   const projected = z.object(projection)
   const result = paged
-    ? z.object({ items: z.array(projected), pagination: OffsetPaginationMetaSchema })
+    ? createOffsetPageSchema(projected)
     : nullable
       ? projected.nullable()
       : projected

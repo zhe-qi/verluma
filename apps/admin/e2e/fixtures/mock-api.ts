@@ -191,7 +191,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       id: '0195b4e2-0000-7000-8000-000000000301',
       code: 'record_status',
       name: '通用启停状态',
-      description: '系统内通用的启用/禁用状态字典',
+      description: '系统内通用的启用/停用状态字典',
       status: 'active',
       sortOrder: 1,
       isPublic: false,
@@ -238,7 +238,10 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       await ok({
         code: 'record_status',
         name: '通用启停状态',
-        items: [{ value, label, sortOrder, isDefault, extra }],
+        items: [
+          { value, label, sortOrder, isDefault, extra },
+          { value: 'pending', label: '等待中', sortOrder: 2, isDefault: false, extra: null },
+        ],
       })
       return
     }

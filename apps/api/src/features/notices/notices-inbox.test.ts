@@ -129,7 +129,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       sseLayer,
       inboxLayer,
       AuthzService.layer,
-      SessionStoreService.layer,
+      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
       auditLayerStub(auditSink),
       hatchetLayerStub(),
       storageLayerStub(),
@@ -910,7 +910,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               assert.strictEqual(adminInbox.pagination.total, 2)
               const exportNotice = adminInbox.items.find((item) => item.category === 'export')
               assert.isDefined(exportNotice)
-              assert.strictEqual(exportNotice.actionUrl, '/system/exports')
+              assert.strictEqual(exportNotice.actionUrl, `/system/exports?tab=exports&id=${job.id}`)
 
               const createdEvents = adminEvents.filter((e) => e.event === 'notification.created')
               assert.strictEqual(createdEvents.length, 2)

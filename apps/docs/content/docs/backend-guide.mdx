@@ -68,6 +68,8 @@ pnpm test apps/api/src/features/sales/order-note/logic.property.test.ts
 </Step>
 <Step>
 
+涉及金额、税率或数量换算时，直接使用 `effect/BigDecimal`。从十进制字符串或 `bigint` 构造，避免先用 JavaScript `number` 计算再转换。给除法和舍入写清保留位数、舍入方式，以及逐行舍入还是汇总后舍入。可对照[打印样例](/docs/files-and-async#pdf-打印)中的报价单核对明细与总额。
+
 ### 把状态和可见范围写进 SQL
 
 先按[数据库与迁移](/docs/database)准备表结构和迁移，再在 `repo.ts` 通过 `DbService` 读写。两个人同时启用同一条草稿时，只有第一个更新应该成功。

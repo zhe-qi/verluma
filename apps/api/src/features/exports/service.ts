@@ -653,7 +653,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
                     category: 'export',
                     title: '异步导出已完成',
                     content: `导出文件 ${filename} 已生成（共 ${rowCount} 条记录），可前往导出中心下载。`,
-                    actionUrl: '/system/exports',
+                    actionUrl: `/system/exports?tab=exports&id=${claimed.id}`,
                     meta: {
                       jobId: claimed.id,
                       jobType: claimed.jobType,
@@ -778,7 +778,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
           category: 'export',
           title: '异步导出失败',
           content: `导出任务（${claimed.jobType}）执行失败：${safeErrorMessage}`,
-          actionUrl: '/system/exports',
+          actionUrl: `/system/exports?tab=exports&id=${claimed.id}`,
           meta: {
             jobId: claimed.id,
             jobType: claimed.jobType,

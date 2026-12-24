@@ -38,7 +38,7 @@ const services = <E>(db: Layer.Layer<DbService, E>) =>
     db,
     AuthzService.layer,
     AuditService.layerLive.pipe(Layer.provide(db)),
-    SessionStoreService.layer,
+    SessionStoreService.layer.pipe(Layer.provide(db)),
     Layer.succeed(ModuleRegistry, moduleRegistry),
     SseHubService.layer(),
     hatchetLayerStub(),

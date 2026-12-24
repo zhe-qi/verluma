@@ -8,6 +8,7 @@ import { CurrentActor } from '#shared/request-context'
 import {
   buildOffsetPage,
   DictWithItemsSchema,
+  isPresetDict,
   type CreateDictItemInput,
   type CreateDictTypeInput,
   type ListDictItemsInput,
@@ -108,6 +109,9 @@ export const updateDictType = Effect.fn('dicts.updateType')(function* (input: Up
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
       }
+      if (input.status === 'disabled' && isPresetDict(before.code)) {
+        return yield* appError('IMMUTABLE_RESOURCE', { resource: '预置字典', operation: '停用' })
+      }
       const updated = yield* updateDictTypeRepo(input, user.id)
       if (!updated) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
@@ -135,6 +139,9 @@ export const removeDictType = Effect.fn('dicts.removeType')(function* (id: strin
       const before = yield* findDictTypeForWriteRepo(id)
       if (!before) {
         return yield* appError('NOT_FOUND', { resource: '字典' })
+      }
+      if (isPresetDict(before.code)) {
+        return yield* appError('IMMUTABLE_RESOURCE', { resource: '预置字典', operation: '删除' })
       }
       const deleted = yield* softDeleteDictTypeRepo(id, user.id)
       if (!deleted) {
@@ -199,6 +206,16 @@ export const updateDictItem = Effect.fn('dicts.updateItem')(function* (input: Up
       const existing = yield* findDictItemForWriteRepo(input.id)
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
+      }
+      if (
+        isPresetDict(existing.dictCode, existing.item.value) &&
+        (input.status === 'disabled' ||
+          (input.value !== undefined && input.value !== existing.item.value))
+      ) {
+        return yield* appError('IMMUTABLE_RESOURCE', {
+          resource: '预置字典项',
+          operation: '停用或修改值',
+        })
       }
       const updated = yield* updateDictItemRepo(input, user.id)
       if (!updated) {
@@ -269,6 +286,9 @@ export const removeDictItem = Effect.fn('dicts.removeItem')(function* (id: strin
       const existing = yield* findDictItemForWriteRepo(id)
       if (!existing) {
         return yield* appError('NOT_FOUND', { resource: '字典项' })
+      }
+      if (isPresetDict(existing.dictCode, existing.item.value)) {
+        return yield* appError('IMMUTABLE_RESOURCE', { resource: '预置字典项', operation: '删除' })
       }
       const deleted = yield* softDeleteDictItemRepo(id, user.id)
       if (!deleted) {

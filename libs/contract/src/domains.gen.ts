@@ -13,7 +13,8 @@ import { contract as dicts_admin } from './domains/dicts/admin.ts'
 import { contract as dicts_client } from './domains/dicts/client.ts'
 import { contract as dicts_public } from './domains/dicts/public.ts'
 import { contract as exports_admin } from './domains/exports/admin.ts'
-import { contract as external_admin } from './domains/external/admin.ts'
+import { contract as externalDicts_admin } from './domains/external-dicts/admin.ts'
+import { contract as externalNotices_admin } from './domains/external-notices/admin.ts'
 import { contract as imports_admin } from './domains/imports/admin.ts'
 import { contract as notices_admin } from './domains/notices/admin.ts'
 import { contract as notifications_admin } from './domains/notifications/admin.ts'
@@ -35,7 +36,8 @@ export * from './domains/dashboard/schema.ts'
 export * from './domains/departments/schema.ts'
 export * from './domains/dicts/schema.ts'
 export * from './domains/exports/schema.ts'
-export * from './domains/external/schema.ts'
+export * from './domains/external-dicts/schema.ts'
+export * from './domains/external-notices/schema.ts'
 export * from './domains/imports/schema.ts'
 export * from './domains/notices/schema.ts'
 export * from './domains/notifications/schema.ts'
@@ -56,7 +58,8 @@ export const adminContract = {
   departments: departments_admin,
   dicts: dicts_admin,
   exports: exports_admin,
-  external: external_admin,
+  externalDicts: externalDicts_admin,
+  externalNotices: externalNotices_admin,
   imports: imports_admin,
   notices: notices_admin,
   notifications: notifications_admin,

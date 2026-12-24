@@ -70,7 +70,11 @@ export const ListResourcesInputSchema = createOffsetQuerySchema(RESOURCE_SORT_BY
 })
 export type ListResourcesInput = z.infer<typeof ListResourcesInputSchema>
 
-export const ListResourcesOutputSchema = createOffsetPageSchema(ResourceSchema)
+export const ListResourcesOutputSchema = createOffsetPageSchema(
+  ResourceSchema.extend({
+    managedByModule: z.boolean().meta({ description: '是否由所属业务管理，禁止在资源列表删除' }),
+  }),
+)
 export type ListResourcesOutput = z.infer<typeof ListResourcesOutputSchema>
 
 export const ResourceIdInputSchema = z.object({

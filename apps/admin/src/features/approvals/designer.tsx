@@ -102,7 +102,6 @@ function DraftActions({
         publishedVersion: version.version,
         updatedAt: version.createdAt,
       })
-      void client.invalidateQueries({ queryKey: orpc.approvals.listPublished.key() })
       void client.invalidateQueries({ queryKey: orpc.approvals.listVersions.key() })
       setPublishOpen(false)
       toast.success(m.approvals_draft_published({ version: version.version }))

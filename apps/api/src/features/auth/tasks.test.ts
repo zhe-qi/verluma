@@ -8,6 +8,8 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { instantToDate } from '@verluma/db/columns'
 import {
   idempotencyKeys,
+  sessions,
+  users,
   verifications,
   webhookEventDedups,
   webhookEvents,
@@ -27,7 +29,7 @@ function taskContext(taskName: string) {
 
 describe('核心过期记录清理任务', () => {
   let harness: PgliteTestHarness
-  const [verificationCleanup, idempotencyCleanup, webhookCleanup] = createTasks()
+  const [verificationCleanup, idempotencyCleanup, webhookCleanup, sessionCleanup] = createTasks()
 
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
@@ -66,6 +68,48 @@ describe('核心过期记录清理任务', () => {
             ['boundary', 'future'],
           )
           assert.deepEqual(yield* run, { verifications: 0 })
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('跨批回收过期会话及其设备绑定，保留用户、到期边界与活动会话', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const now = yield* currentInstant
+          const [owner] = yield* db.use((d) =>
+            d
+              .insert(users)
+              .values({ name: '会话清理', username: 'cleanup' })
+              .returning({ id: users.id }),
+          )
+          const userId = owner!.id
+          const expired = instantToDate(now.subtract({ seconds: 1 }))
+          yield* db.use((d) =>
+            d.insert(sessions).values([
+              ...Array.from({ length: 501 }, (_, index) => ({
+                userId,
+                token: `expired-${index}`,
+                expiresAt: expired,
+                deviceBound: true,
+                publicKey: 'test',
+              })),
+              { userId, token: 'boundary', expiresAt: instantToDate(now) },
+              { userId, token: 'future', expiresAt: instantToDate(now.add({ seconds: 1 })) },
+            ]),
+          )
+          const run = sessionCleanup.execute({}, taskContext(sessionCleanup.name))
+          assert.deepEqual(yield* run, { sessions: 501 })
+          assert.deepEqual(yield* run, { sessions: 0 })
+          assert.deepEqual(yield* db.use((d) => d.select({ id: users.id }).from(users)), [owner])
+          assert.deepEqual(
+            yield* db.use((d) =>
+              d.select({ token: sessions.token }).from(sessions).orderBy(sessions.token),
+            ),
+            [{ token: 'boundary' }, { token: 'future' }],
+          )
         }),
       )
       .pipe(Effect.provide(harness.dbLayer)),
