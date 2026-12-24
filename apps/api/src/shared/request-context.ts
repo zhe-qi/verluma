@@ -16,20 +16,20 @@ interface AuthenticatedPrincipal {
   readonly mustChangePassword?: boolean
   /** Better Auth 两步验证是否已开启；缺省视为未开启 */
   readonly twoFactorEnabled?: boolean
-  readonly dataScope: DataScopeType
-  /** 主体可见部门全集（标准部门范围 ∪ CUSTOM 扁平部门），用于行级查询与 `CUSTOM` 部门子集校验 */
-  readonly visibleDepartmentIds: readonly string[]
-  /**
-   * 仅由 `DEPT_AND_CHILDREN` 角色展开得到的**子树闭合**可见部门集合（严格排除仅由 `CUSTOM` 带来的扁平部门）。
-   * - `principal-loader` 运行时恒显式填充（无 `DEPT_AND_CHILDREN` 角色或无有效归属部门时为 `[]`）；
-   * - 缺省（`undefined`）时在面向具体目标用户的 `DEPT_AND_CHILDREN` 授权/防越级守卫中按 fail-closed 视为空集。
-   */
+  /** 只存一份归属部门子树。仅授予对应操作且范围为本部门及下级的角色可使用。 */
   readonly subtreeDepartmentIds?: readonly string[]
   readonly roles: ReadonlyArray<{
     /** 角色不可变主键（UUIDv7），Cedar 实体 uid 唯一允许使用的标识符 */
     readonly id: string
     readonly code: string
     readonly permissions: readonly Permission[]
+    readonly dataScope: DataScopeType
+    readonly customDepartmentIds: readonly string[]
+    readonly scopeOverrides: readonly {
+      readonly permission: Permission
+      readonly dataScope: DataScopeType
+      readonly customDepartmentIds: readonly string[]
+    }[]
   }>
 }
 

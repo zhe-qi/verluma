@@ -48,8 +48,6 @@ function makeActor(userId: string): AuthenticatedUser {
     departmentId: null,
     isSuperAdmin: false,
     isDisabled: false,
-    dataScope: 'SELF_ONLY',
-    visibleDepartmentIds: [],
     roles: [],
   }
 }
@@ -91,6 +89,9 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
         {
           id: '0195b4e2-0000-7000-8000-000000000103',
           code: 'member',
+          dataScope: 'SELF_ONLY',
+          scopeOverrides: [],
+          customDepartmentIds: [],
           permissions: ['dict:read', 'resource:read'],
         },
       ],
@@ -118,7 +119,6 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
     const superAdminActor: AuthenticatedUser = {
       ...makeActor(MEMBER_USER_ID),
       isSuperAdmin: true,
-      dataScope: 'ALL',
       roles: [],
     }
 

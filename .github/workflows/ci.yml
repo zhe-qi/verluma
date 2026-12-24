@@ -6,9 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 19 * * 6'
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -39,37 +41,65 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: 扫描 Git 历史中的密钥
-        run: >-
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro"
-          ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --log-opts=--all --redact
-          --gitleaks-ignore-path /repo/.gitleaksignore
+      - name: 扫描新增提交，规则变化、定期和发布验收扫描全部历史
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          range=--all
+          if [[ "$GITHUB_REF_TYPE" != tag && "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null &&
+             git diff --quiet "$BASE_SHA...$HEAD_SHA" -- .gitleaksignore .gitleaks.toml .github/workflows/ci.yml; then
+            range="$BASE_SHA..$HEAD_SHA"
+          fi
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --log-opts="$range" --redact \
+            --gitleaks-ignore-path /repo/.gitleaksignore
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '26'
           package-manager-cache: false
       - run: npm install --global pnpm@12.30.1
       - run: pnpm install --frozen-lockfile
+      - name: 按 PR 差异规划验证
+        id: plan
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/dev/ci.mjs "$RUNNER_TEMP/changes" >> "$GITHUB_OUTPUT"
       - name: 检查数据库结构变更是否已生成迁移
         run: pnpm --filter @verluma/db db:check-migrations
       # module:printing
       - name: 准备固定版本的打印资源
+        if: steps.plan.outputs.pdf != 'false'
         run: pnpm build:printing
       # endmodule
       # module:exports
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.plan.outputs.buildNative != 'false'
         with:
           go-version: '1.27.5'
           cache-dependency-path: libs/excelize/go/go.sum
-      - name: 安装 CSV 编译目标并验证两个文件包
+      - name: 准备文件引擎，源码变更时运行 Go 和 Rust 单测
+        if: steps.plan.outputs.buildNative != 'false'
+        env:
+          NATIVE_TESTS: ${{ steps.plan.outputs.native }}
         run: |
           rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
           export RUSTUP_TOOLCHAIN=1.92.0
           echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
-          pnpm test:transfers
+          if [[ "$NATIVE_TESTS" == false ]]; then
+            pnpm build:transfers
+          else
+            pnpm --filter @verluma/excelize test
+            cargo test --locked --manifest-path libs/csv/rust/Cargo.toml
+            pnpm --filter @verluma/csv build
+          fi
       # endmodule
       # module:printing
       - name: 离线生成样例，逐页校验中文、金额、书签与条码
+        if: steps.plan.outputs.pdf != 'false'
         run: |
           python3 -m venv "$RUNNER_TEMP/pdf-tests"
           "$RUNNER_TEMP/pdf-tests/bin/pip" install pymupdf==1.28.2 pillow==13.0.0 zxing-cpp==3.2.2
@@ -82,7 +112,11 @@ jobs:
         run: pnpm --filter @verluma/db db:migrate
       - run: pnpm check:static
       - run: pnpm agent:check
+        if: steps.plan.outputs.tools != 'false'
+      - run: node scripts/dev/agent-check.ts --guides-only
+        if: steps.plan.outputs.tools == 'false'
       - name: 核对四种生产预设与拆分角色的有效配置
+        if: steps.plan.outputs.full != 'false'
         run: |
           for state in redis postgres; do
             for storage in external versitygw; do
@@ -91,9 +125,8 @@ jobs:
             done
           done
       - name: 运行单测
+        if: steps.plan.outputs.units != 'false'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VITEST_MAX_WORKERS: '2'
           VERLUMA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
           VERLUMA_AUTH_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/verluma_test
@@ -102,14 +135,17 @@ jobs:
           VERLUMA_AI_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -f scripts/template/test-scopes.mjs ]]; then
-            changes="$RUNNER_TEMP/verluma-test-changes"
-            git diff --no-renames --name-status -z "$BASE_SHA...$HEAD_SHA" -- > "$changes" || : > "$changes"
-            pnpm test:scope --name-status0 "$changes"
+            pnpm test:scope --name-status0 "$RUNNER_TEMP/changes"
           else
             pnpm test
           fi
       - run: pnpm --filter @verluma/db db:check-ddl
       - run: pnpm --filter @verluma/authz authz:validate
+      - name: 运行本地 verify 选中的管理台浏览器和端到端测试
+        if: github.event_name == 'pull_request'
+        env:
+          PLAYWRIGHT_CHANNEL: chromium
+        run: node scripts/dev/ci.mjs "$RUNNER_TEMP/changes" --ui
       - name: 验证生产镜像入口与静态资源
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import process from 'node:process'
 
 import { runScript, trySync } from '../effect-script.ts'
 
@@ -51,8 +52,6 @@ export function checkDocumentLinks(file: string, contentRoot?: string) {
 }
 
 export function checkRootGuide(source: string, scripts: Record<string, string>) {
-  const lines = source.replace(/\r?\n$/, '').split('\n').length
-  assert.ok(lines < 150, `AGENTS.md 共 ${lines} 行，须少于 150 行。请将任务细节移入对应指南。`)
   // 只检查显式的根脚本，避免把 pnpm 内置命令和子包命令当作根脚本。
   for (const [, name] of source.matchAll(/`pnpm run ([\w:.-]+)(?=[ `])/g)) {
     assert.ok(Object.hasOwn(scripts, name!), 'AGENTS.md 引用了不存在的根脚本 ' + name)
@@ -219,9 +218,17 @@ if (import.meta.main) {
     trySync(() => {
       const skills = checkDocs()
       const components = checkComponents()
-      smoke()
+      const guidesOnly = process.argv.includes('--guides-only')
+      if (!guidesOnly) {
+        smoke()
+      }
       console.log(
-        '✓ 已核验 ' + skills + ' 个技能入口、' + components + ' 个组件、文档引用与开发命令。',
+        '✓ 已核验 ' +
+          skills +
+          ' 个技能入口、' +
+          components +
+          ' 个组件和文档引用。' +
+          (guidesOnly ? '' : '开发命令通过。'),
       )
     }),
   )

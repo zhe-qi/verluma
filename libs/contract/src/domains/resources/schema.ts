@@ -115,6 +115,12 @@ export const ConfirmUploadInputSchema = z.object({
 })
 export type ConfirmUploadInput = z.infer<typeof ConfirmUploadInputSchema>
 
+/** 管理端确认成功后，仅能读取该文件的操作者可获得完整详情。 */
+export const AdminConfirmUploadOutputSchema = z.union([
+  ResourceSchema,
+  ResourceIdInputSchema.strict(),
+])
+
 /**
  * 申请短有效期 S3 私有桶预签名下载 URL。
  */

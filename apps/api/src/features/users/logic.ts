@@ -18,6 +18,7 @@ const mapAdminUserBase = createRowMapper(
     departmentCode: true,
     departmentName: true,
     roleIds: true,
+    roleBindingsHidden: true,
     roleCodes: true,
   }),
   ['createdAt', 'updatedAt'],
@@ -138,7 +139,7 @@ export function buildSoftDeletedIdentity(
  */
 export function canManageUnassignedDepartmentUser(actor: {
   readonly isSuperAdmin: boolean
-  readonly dataScope: DataScopeType
+  readonly dataScope: DataScopeType | 'NONE'
 }): boolean {
   return actor.isSuperAdmin || actor.dataScope === 'ALL'
 }

@@ -10,6 +10,7 @@ import { ArrowUp, Square, X } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 
 export function PromptInput({
+  page = false,
   inputRef,
   draft,
   prediction,
@@ -22,6 +23,7 @@ export function PromptInput({
   onSend,
   onStop,
 }: {
+  readonly page?: boolean
   readonly inputRef: Ref<HTMLTextAreaElement>
   readonly draft: string
   readonly prediction?: string | null
@@ -44,11 +46,19 @@ export function PromptInput({
         }
       }}
     >
-      <InputGroup className="bg-card rounded-xl">
+      <InputGroup
+        className={cn(
+          'bg-card rounded-xl',
+          page && 'rounded-3xl p-1 shadow-sm sm:p-1.5',
+          page &&
+            !disabled &&
+            'has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card',
+        )}
+      >
         <InputGroupTextarea
           ref={inputRef}
           aria-label={m.ai_prompt()}
-          placeholder={suggestion || m.ai_prompt()}
+          placeholder={suggestion || (page ? m.ai_agent_prompt() : m.ai_prompt())}
           aria-keyshortcuts={suggestion ? 'Tab Escape' : undefined}
           dir="auto"
           value={draft}
@@ -57,6 +67,7 @@ export function PromptInput({
           disabled={disabled}
           className={cn(
             'max-h-40 min-h-14 p-3',
+            page && 'min-h-16 md:min-h-20 md:text-base',
             suggestion && 'pe-16 pointer-coarse:placeholder:text-transparent',
           )}
           onCompositionStart={onDismissPrediction}
@@ -131,7 +142,7 @@ export function PromptInput({
             aria-label={busy ? m.ai_stop() : m.ai_send()}
             size="icon-sm"
             variant="default"
-            className="shrink-0 self-end rounded-full"
+            className={cn('shrink-0 self-end rounded-full', page && 'size-9 [&_svg]:size-5')}
             type={busy ? 'button' : 'submit'}
             disabled={!busy && (disabled || !draft.trim())}
             onClick={busy ? onStop : undefined}

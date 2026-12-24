@@ -15,9 +15,16 @@ const actor = {
   name: '测试',
   isSuperAdmin: false,
   isDisabled: false,
-  roles: [],
-  visibleDepartmentIds: [],
-  dataScope: hasDepartmentScope ? 'DEPT_ONLY' : 'SELF_ONLY',
+  roles: [
+    {
+      id: 'dict',
+      code: 'dict',
+      permissions: ['dict:read', 'dict:write'],
+      dataScope: hasDepartmentScope ? 'DEPT_ONLY' : 'SELF_ONLY',
+      scopeOverrides: [{ permission: 'dict:read', dataScope: 'ALL', customDepartmentIds: [] }],
+      customDepartmentIds: [],
+    },
+  ],
 } satisfies AuthenticatedUser
 
 // 测试端口只读取 CurrentActor。若误用真实数据库或网络服务，缺少对应服务会直接失败。
@@ -121,7 +128,7 @@ describe('显式 CRUD 声明', () => {
           expect(target).toEqual({ id })
           expect(scope).toEqual(
             hasDepartmentScope
-              ? { kind: 'DEPT', departmentId: actor.departmentId, ownerId: actor.id }
+              ? { kind: 'DEPT_SET', departmentIds: [actor.departmentId], ownerId: actor.id }
               : { kind: 'SELF', ownerId: actor.id },
           )
           return Effect.succeed(current)

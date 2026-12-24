@@ -1,11 +1,8 @@
 import { orpcClient } from '@/lib/orpc'
-import { getStoredValue, setStoredValue } from '@/lib/storage'
 import { useAuthStore } from '@/stores/auth-store'
 import { useEffect, useRef, useState } from 'react'
 
 import { AdminAiPathnameSchema } from './navigation'
-
-const preference = 'ai_composer_predictions'
 
 export function useComposerPrediction({
   available,
@@ -19,7 +16,6 @@ export function useComposerPrediction({
   visibleMessageId: string | undefined
 }) {
   const owner = useAuthStore((state) => state.auth.user)
-  const [enabled, setEnabled] = useState(() => getStoredValue(preference) !== 'false')
   const requestedMessageId = useRef<string | undefined>(undefined)
   const [turn, setTurn] = useState<{
     id: string
@@ -32,11 +28,7 @@ export function useComposerPrediction({
   // 只有本次流正常完成才能创建预测。翻看历史、清空草稿、重开抽屉均不重新请求。
   if (
     turn &&
-    (!available ||
-      !enabled ||
-      turn.owner !== owner ||
-      turn.id !== conversationId ||
-      turn.pathname !== pathname)
+    (!available || turn.owner !== owner || turn.id !== conversationId || turn.pathname !== pathname)
   ) {
     setTurn(null)
   }
@@ -77,12 +69,7 @@ export function useComposerPrediction({
   }, [turn, ready])
 
   return {
-    enabled,
     text: ready ? turn.text : null,
-    toggle: () => {
-      setStoredValue(preference, String(!enabled))
-      setEnabled(!enabled)
-    },
     finish(id: string, messageId: string) {
       setTurn({ id, messageId, owner, pathname })
     },

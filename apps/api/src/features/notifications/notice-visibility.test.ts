@@ -25,10 +25,15 @@ const member: AuthenticatedUser = {
   email: null,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
   departmentId: id(10),
-  roles: [id(20), id(21)].map((id) => ({ id, code: id, permissions: [] })),
+  roles: [id(20), id(21)].map((id) => ({
+    id,
+    code: id,
+    permissions: [],
+    dataScope: 'SELF_ONLY' as const,
+    customDepartmentIds: [],
+    scopeOverrides: [],
+  })),
 }
 const all = id(30)
 const byDepartment = id(31)

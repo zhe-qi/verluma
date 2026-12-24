@@ -11,11 +11,12 @@ import {
   type DevQuickAccount,
 } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
-import { orpcClient } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, ArrowRight, Fingerprint, Loader2, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -55,6 +56,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   const [step, setStep] = useState<'credentials' | 'two-factor'>('credentials')
   const [twoFactorMode, setTwoFactorMode] = useState<TwoFactorMode>('totp')
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { auth } = useAuthStore()
 
   const credentialsForm = useForm({
@@ -92,6 +94,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
       return
     }
     const me = await orpcClient.auth.me()
+    queryClient.setQueryData(orpc.auth.me.queryKey(), me)
     auth.setProfile(me)
     toast.success(m.login_welcome({ name: me.user.name }))
     await navigate({ to: resolveTargetPath(), replace: true })

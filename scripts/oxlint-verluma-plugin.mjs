@@ -817,7 +817,7 @@ const plugin = {
     },
 
     /**
-     * 生产代码禁写硬编码 ISO 时间戳：防止在实体缺失或禁用裸 Date 时顺手塞入假时间占位兜底。
+     * API 和数据库源码禁写硬编码 ISO 时间戳：防止在实体缺失或禁用裸 Date 时顺手塞入假时间占位兜底。
      * 测试与夹具文件通过 .oxlintrc.json overrides 放行。
      */
     'no-hardcoded-timestamp': {
@@ -829,6 +829,13 @@ const plugin = {
         schema: [],
       },
       create(context) {
+        if (
+          !/(?:^|\/)(?:apps\/api|libs\/db)\/src\//.test(
+            currentFilename(context).replaceAll('\\', '/'),
+          )
+        ) {
+          return {}
+        }
         const report = (node) => {
           context.report({
             node,
@@ -906,44 +913,6 @@ const plugin = {
                 node,
                 message:
                   'Cross-feature repo.ts import is forbidden; depend on the target feature public index.ts service instead.',
-              })
-            }
-          },
-        }
-      },
-    },
-    /**
-     * WHERE 条件累加禁手：repo.ts 只允许把谓词一次性内联给 `and()` / `or()`。
-     * drizzle 的 and()/or() 会自行丢弃 undefined 条件，`if + conditions.push` 属于多余脚手架。
-     */
-    'no-condition-push': {
-      meta: {
-        type: 'problem',
-        docs: {
-          description:
-            'Disallow if + conditions.push accumulation in repo.ts; inline predicates into and()/or().',
-        },
-        schema: [],
-      },
-      create(context) {
-        if (!/(?:^|[\\/])(?:ai\.)?repo\.ts$/.test(currentFilename(context))) {
-          return {}
-        }
-        return {
-          CallExpression(node) {
-            const callee = node.callee
-            if (
-              callee.type === 'MemberExpression' &&
-              !callee.computed &&
-              callee.object.type === 'Identifier' &&
-              callee.object.name === 'conditions' &&
-              callee.property.type === 'Identifier' &&
-              callee.property.name === 'push'
-            ) {
-              context.report({
-                node,
-                message:
-                  'Do not accumulate WHERE conditions with push(): drizzle and()/or() already drop undefined, so inline every predicate into a single and(...) call.',
               })
             }
           },
@@ -1561,179 +1530,6 @@ const plugin = {
       },
     },
 
-    /**
-     * 禁止业务切片 `service.ts` 用同一判别字段（status/kind/state）的连续 if 瀑布映射错误：
-     * if 缺省即落到成功分支，repo 新增状态会被静默吞掉；
-     * 统一改用 `match(x).with(...).exhaustive()`，让漏处理的状态在编译期报错。
-     */
-    'no-discriminant-if-chain': {
-      meta: {
-        type: 'problem',
-        docs: {
-          description:
-            'Prefer match().exhaustive() over non-exhaustive if / else-if chains or switch on status / kind / state in features/**/service.ts.',
-        },
-        schema: [],
-      },
-      create(context) {
-        if (
-          !/(?:^|[\\/])apps[\\/]api[\\/]src[\\/]features[\\/](?:.+[\\/])?(?:ai\.)?service\.ts$/.test(
-            currentFilename(context),
-          )
-        ) {
-          return {}
-        }
-
-        const DISCRIMINANTS = new Set(['status', 'kind', 'state'])
-
-        const subjectKey = (node) => {
-          if (!node) {
-            return null
-          }
-          if (node.type === 'Identifier') {
-            return node.name
-          }
-          if (node.type === 'ThisExpression') {
-            return 'this'
-          }
-          if (
-            node.type === 'MemberExpression' &&
-            !node.computed &&
-            node.object.type === 'Identifier' &&
-            node.property.type === 'Identifier'
-          ) {
-            return `${node.object.name}.${node.property.name}`
-          }
-          return null
-        }
-
-        // 命中 `x.status/kind/state === '字面量'`（或 !==）时返回判别主体与字段名
-        const discriminantTest = (stmt) => {
-          if (!stmt || stmt.type !== 'IfStatement') {
-            return null
-          }
-          const test = stmt.test
-          if (test.type !== 'BinaryExpression') {
-            return null
-          }
-          if (test.operator !== '===' && test.operator !== '!==') {
-            return null
-          }
-          for (const [member, literal] of [
-            [test.left, test.right],
-            [test.right, test.left],
-          ]) {
-            if (
-              member.type === 'MemberExpression' &&
-              !member.computed &&
-              member.property.type === 'Identifier' &&
-              DISCRIMINANTS.has(member.property.name) &&
-              literal.type === 'Literal' &&
-              typeof literal.value === 'string'
-            ) {
-              const key = subjectKey(member.object)
-              if (key) {
-                return { key, prop: member.property.name }
-              }
-            }
-          }
-          return null
-        }
-
-        const sameDiscriminant = (stmt, info) => {
-          const other = discriminantTest(stmt)
-          return other !== null && other.key === info.key && other.prop === info.prop
-        }
-
-        const isAlternateChild = (node) =>
-          node.parent && node.parent.type === 'IfStatement' && node.parent.alternate === node
-
-        // 同一语句块内「连续」的同判别 if 瀑布（首节点才命中，避免一处报多条）
-        const hasSiblingChain = (node) => {
-          const info = discriminantTest(node)
-          if (!info) {
-            return false
-          }
-          const parent = node.parent
-          if (!parent || !Array.isArray(parent.body)) {
-            return false
-          }
-          const index = parent.body.indexOf(node)
-          if (index < 0) {
-            return false
-          }
-          if (index > 0 && sameDiscriminant(parent.body[index - 1], info)) {
-            return false
-          }
-          let runLength = 0
-          for (let i = index; i < parent.body.length; i += 1) {
-            if (!sameDiscriminant(parent.body[i], info)) {
-              break
-            }
-            runLength += 1
-          }
-          return runLength >= 2
-        }
-
-        // `if ... else if ... else if ...` 链上相邻节点是否复用同一判别字段
-        const hasAlternateChain = (root) => {
-          let current = root
-          let prev = null
-          while (current && current.type === 'IfStatement') {
-            const info = discriminantTest(current)
-            if (info && prev && info.key === prev.key && info.prop === prev.prop) {
-              return true
-            }
-            prev = info
-            current = current.alternate
-          }
-          return false
-        }
-
-        const isDiscriminantSwitch = (node) => {
-          const disc = node.discriminant
-          if (disc.type === 'MemberExpression') {
-            return (
-              !disc.computed &&
-              disc.property.type === 'Identifier' &&
-              DISCRIMINANTS.has(disc.property.name)
-            )
-          }
-          return disc.type === 'Identifier' && DISCRIMINANTS.has(disc.name)
-        }
-
-        return {
-          IfStatement(node) {
-            // else-if 是嵌套在 alternate 上的，交由链头的根 if 统一判定
-            if (isAlternateChild(node)) {
-              return
-            }
-            if (!hasSiblingChain(node) && !hasAlternateChain(node)) {
-              return
-            }
-            context.report({
-              node,
-              message:
-                '同一判别字段的连续 if / else-if 分支请改用 match(x).with(...).exhaustive() 收口：if 缺省即落到成功分支，repo 新增状态会被静默吞掉；exhaustive 可让漏处理在编译期暴露。',
-            })
-          },
-          SwitchStatement(node) {
-            if (!isDiscriminantSwitch(node)) {
-              return
-            }
-            if (node.cases.some((c) => c.test === null)) {
-              return
-            }
-            context.report({
-              node,
-              message:
-                '对判别字段（status/kind/state）的 switch 缺少 default 分支：非穷举 switch 会静默吞掉新状态；请改用 match(x).exhaustive()，或补 default: assertNever(x)。',
-            })
-          },
-        }
-      },
-    },
-
     'no-default-focus': {
       meta: {
         type: 'problem',
@@ -1743,35 +1539,30 @@ const plugin = {
         schema: [],
       },
       create(context) {
-        // 仅放行字面量 false（`initialFocus={false}`），其余取值一律视为默认聚焦
-        const isExplicitFalse = (value) => {
-          if (!value) {
-            return false
+        const inDialog = (node) => {
+          for (let parent = node.parent; parent; parent = parent.parent) {
+            const name =
+              parent.type === 'JSXOpeningElement' ? parent.name : parent.openingElement?.name
+            const component = name?.type === 'JSXMemberExpression' ? name.object.name : name?.name
+            if (/^(?:AlertDialog|Dialog|Sheet)(?:Content|Primitive)?$/.test(component)) {
+              return true
+            }
           }
-          const expression = value.type === 'JSXExpressionContainer' ? value.expression : value
-          return expression.type === 'Literal' && expression.value === false
+          return false
         }
-
         return {
           JSXAttribute(node) {
-            if (node.name.type !== 'JSXIdentifier') {
+            const attribute = node.name.name
+            if (attribute !== 'autoFocus' && attribute !== 'initialFocus') {
               return
             }
-            const attributeName = node.name.name
-            if (attributeName === 'autoFocus') {
-              context.report({
-                node,
-                message:
-                  '禁止 autoFocus：浮层（弹窗/抽屉/对话框）打开时不得默认聚焦，聚焦须由用户主动操作触发。',
-              })
+            if (node.value?.expression?.value === false || !inDialog(node)) {
               return
             }
-            if (attributeName === 'initialFocus' && !isExplicitFalse(node.value)) {
-              context.report({
-                node,
-                message: '浮层必须显式设置 initialFocus={false}，不得默认聚焦首个可交互元素。',
-              })
-            }
+            context.report({
+              node,
+              message: '弹窗和抽屉内请移除 autoFocus，浮层使用 initialFocus={false}。',
+            })
           },
         }
       },

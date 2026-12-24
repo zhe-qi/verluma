@@ -24,6 +24,14 @@ const roleRowArbitrary = fc.record({
   name: fc.string(),
   description: fc.option(fc.string(), { nil: null }),
   dataScope: fc.constantFrom(...DATA_SCOPES),
+  scopeOverrides: fc.array(
+    fc.record({
+      permission: fc.constantFrom(...ALL_PERMISSIONS),
+      dataScope: fc.constantFrom(...DATA_SCOPES),
+      customDepartmentIds: fc.array(fc.uuid(), { maxLength: 4 }),
+    }),
+    { maxLength: 3 },
+  ),
   permissions: fc.array(fc.constantFrom(...ALL_PERMISSIONS), { maxLength: 12 }),
   isSystem: fc.boolean(),
   status: fc.constantFrom('active', 'disabled'),

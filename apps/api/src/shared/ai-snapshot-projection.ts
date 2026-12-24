@@ -35,6 +35,7 @@ export function redactSnapshotValues(values: SnapshotValues, fields: ReadonlySet
 
 export function isScopeSubsumedBy(captured: AiScopeSnapshot, current: AiScopeSnapshot): boolean {
   return match([captured, current] as const)
+    .with([{ kind: 'NONE' }, P._], [P._, { kind: 'NONE' }], () => false)
     .with([P._, { kind: 'ALL' }], [{ kind: 'SELF' }, P._], () => true)
     .with([{ kind: 'ALL' }, P._], [{ kind: 'DEPT' }, { kind: 'SELF' }], () => false)
     .with(
@@ -131,7 +132,8 @@ export function redactAiFieldsWithStats(
     }
     const kept: [string, AiJson][] = []
     for (const [key, child] of Object.entries(item)) {
-      if (fields.has(key)) {
+      // 逐项覆盖也会暴露权限名。模型、卡片和历史快照必须同时裁剪。
+      if (fields.has(key) || (key === 'scopeOverrides' && fields.has('permissions'))) {
         // 命中即移除整棵子树，后代不再重复计为独立裁剪。
         hits++
       } else {

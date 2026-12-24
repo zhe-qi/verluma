@@ -194,8 +194,6 @@ it.effect('预填不写公告，核验只接受本人本次新增的未发布草
         departmentId: null,
         isSuperAdmin: false,
         isDisabled: false,
-        dataScope: 'SELF_ONLY',
-        visibleDepartmentIds: [],
         roles: [],
       }),
     )

@@ -106,3 +106,79 @@ it('PR 在交付归属之外按业务影响补测，并保留文档零选与未�
   expect(selected('README.md')).toEqual([])
   expect(selected('unknown')).toEqual(all)
 })
+
+it('界面专项和指引只跑对应检查，混合提交仍保留业务回归和完整装配兜底', () => {
+  const light = [
+    'apps/admin/e2e/locale.spec.ts',
+    'apps/admin/src/features/auth/step-up-dialog.browser.test.tsx',
+    'apps/admin/messages/zh-CN.json',
+    'AGENTS.md',
+    '.agents/skills/new-vertical-slice/SKILL.md',
+    '.gitleaksignore',
+  ]
+  for (const file of light) {
+    const result = planTemplateMatrix([file])
+    expect.soft(result.scenarios.length, file).toBe(0)
+    expect.soft(selectScopeTests(files, result.testScopes), file).toHaveLength(0)
+  }
+  const service = 'apps/api/src/features/users/service.ts'
+  expect(planTemplateMatrix([...light, service])).toEqual(planTemplateMatrix([service]))
+  for (const path of ['scripts/template/create.ts', 'pnpm-lock.yaml', 'unknown']) {
+    expect(planTemplateMatrix([...light, path]).mode).toBe('full')
+  }
+})
+
+it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按需运行', async () => {
+  const { ciChecks, uiChecks } = await import('../dev/ci.mjs')
+  const changes = (path) => [{ path, status: 'M' }]
+  const checks = (path) => ciChecks(changes(path), planTemplateMatrix([path]))
+  const locale = 'apps/admin/e2e/locale.spec.ts'
+  const translations = [locale, 'apps/admin/messages/zh-CN.json']
+  for (const path of translations) {
+    expect(checks(path)).toMatchObject({
+      units: false,
+      native: false,
+      buildNative: false,
+      tools: false,
+      pdf: false,
+      matrixNative: false,
+    })
+  }
+  for (const steps of await Promise.all(translations.map((path) => uiChecks(changes(path))))) {
+    expect(steps).toEqual([['--filter', '@verluma/admin', 'test:e2e', 'e2e/locale.spec.ts']])
+  }
+  const browser = 'src/features/auth/step-up-dialog.browser.test.tsx'
+  expect(await uiChecks(changes('apps/admin/' + browser))).toContainEqual([
+    '--filter',
+    '@verluma/admin',
+    'test:browser',
+    browser,
+  ])
+  expect(await uiChecks(changes('apps/admin/e2e/fixtures/mock-api.ts'))).toContainEqual(
+    expect.arrayContaining(['test:e2e', 'e2e/locale.spec.ts', 'e2e/smoke.spec.ts']),
+  )
+  expect(await uiChecks(changes('AGENTS.md'))).toEqual([])
+  expect(checks('scripts/mcp/smoke.ts')).toMatchObject({ tools: true, units: false })
+  expect(checks('apps/api/src/features/users/service.ts')).toMatchObject({
+    units: true,
+    native: false,
+    matrixNative: false,
+  })
+  expect(checks('libs/csv/src/worker.ts')).toMatchObject({
+    units: true,
+    native: true,
+    buildNative: true,
+    matrixNative: true,
+  })
+  expect(checks('libs/typst/src/assets.ts').pdf).toBe(true)
+  expect(ciChecks(undefined, planTemplateMatrix())).toMatchObject({
+    units: true,
+    native: true,
+    tools: true,
+    pdf: true,
+    full: true,
+    matrixNative: true,
+  })
+  expect(await uiChecks(undefined)).toHaveLength(2)
+  expect(ciChecks(changes(locale), undefined).units).toBe(true)
+})

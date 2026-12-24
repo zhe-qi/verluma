@@ -13,9 +13,18 @@ export function useAiListSearch(
   pathname: AiNavigationPath | undefined,
   apply: (keyword: string | undefined, status: 'active' | 'disabled' | undefined) => void,
   filters: Readonly<Record<string, string | undefined>>,
+  query?: AiListSearchProps['query'],
 ) {
   const currentPath = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
   const search = useLocation({ select: (location) => location.search })
+  const activationId = useLocation({ select: (location) => location.state.aiActivationId })
+  const listState = !query
+    ? undefined
+    : query.isError
+      ? 'error'
+      : query.isSuccess && !query.isFetching && !query.isPlaceholderData
+        ? 'ready'
+        : 'loading'
   const applySearch = useEffectEvent(apply)
   useEffect(() => {
     if (currentPath !== pathname) {
@@ -38,12 +47,14 @@ export function useAiListSearch(
     )
     useAiAssistantStore.getState().updatePageSnapshot(pathname, {
       activeFilters: Object.fromEntries(entries),
+      activationId,
+      listState,
     })
-  }, [pathname, currentPath, filters])
+  }, [pathname, currentPath, filters, activationId, listState])
 }
 
 /** 路由可能携带详情、排序和其他筛选。仅绑定当前页面已授权的搜索字段。 */
-export function AiListSearch({ pathname, filters, changeFilters }: AiListSearchProps) {
+export function AiListSearch({ pathname, filters, changeFilters, query }: AiListSearchProps) {
   const path = AdminAiPathnameSchema.safeParse(pathname).data
   const keyword = path && AI_KEYWORD_SEARCH_PATHNAMES.has(path)
   const status = path && AI_STATUS_SEARCH_PATHNAMES.has(path)
@@ -64,6 +75,7 @@ export function AiListSearch({ pathname, filters, changeFilters }: AiListSearchP
       keyword: keyword ? filters.keyword : undefined,
       status: status ? filters.status : undefined,
     },
+    query,
   )
   return null
 }

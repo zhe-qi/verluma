@@ -212,7 +212,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   return (
     <>
       <ListPageShell
-        aiSearch={{ pathname: '/system/audit-logs', filters, changeFilters }}
+        aiSearch={{ pathname: '/system/audit-logs', filters, changeFilters, query: listQuery }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         tableDisplay={display}
         filters={

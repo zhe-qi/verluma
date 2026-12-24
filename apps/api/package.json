@@ -29,7 +29,7 @@
   },
   "scripts": {
     "printing:examples": "node src/features/printing/examples/main.ts",
-    "dev": "node ../../libs/typst/scripts/prepare.ts && node ./dev/dev.ts",
+    "dev": "node ../../scripts/dev/prepare.ts && node ./dev/dev.ts",
     "dev:worker": "node --env-file-if-exists=../../.env --watch ./src/worker.ts",
     "start": "node --env-file-if-exists=../../.env ./src/server.ts",
     "start:worker": "node --env-file-if-exists=../../.env ./src/worker.ts",

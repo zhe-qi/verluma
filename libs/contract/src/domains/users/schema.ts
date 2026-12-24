@@ -14,7 +14,8 @@ import {
   nullablePatchField,
   patchField,
 } from '#core/primitives'
-import { RecordStatusSchema } from '#enums'
+import { DataScopeTypeSchema, RecordStatusSchema } from '#enums'
+import { PermissionSchema } from '#permissions'
 
 const userFields = {
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
@@ -37,9 +38,19 @@ export const AdminUserSchema = z.object({
   mustChangePassword: z.boolean().meta({ description: '是否要求下次登录强制修改密码' }),
   twoFactorEnabled: z.boolean().meta({ description: '是否已开启两步验证（2FA）' }),
   roleIds: z.array(UuidSchema).meta({ description: '已分配角色 ID 列表' }),
+  roleBindingsHidden: z
+    .literal(true)
+    .optional()
+    .meta({ description: '无权查看该用户的角色绑定时为真，角色数组随之隐藏' }),
   roleCodes: z.array(CodeKeySchema).meta({ description: '已分配角色编码列表' }),
 })
 export type AdminUser = z.infer<typeof AdminUserSchema>
+
+/** 写入成功后，记录不在读取范围内时只确认 ID。 */
+export const UserWriteResultSchema = z.union([
+  AdminUserSchema,
+  AdminUserSchema.pick({ id: true }).strict(),
+])
 
 export const USER_SORT_BY = ['createdAt', 'updatedAt', 'name', 'email'] as const
 
@@ -62,6 +73,42 @@ export type ListUsersOutput = z.infer<typeof ListUsersOutputSchema>
 export const UserIdInputSchema = z.object({
   id: UuidSchema.meta({ description: '用户 ID' }),
 })
+
+export const DiagnoseAccessInputSchema = UserIdInputSchema.extend({
+  targetUserId: UuidSchema.meta({ description: '待操作的用户记录 ID' }),
+  operation: z
+    .enum(['read', 'update', 'disable'])
+    .meta({ description: '查看、编辑基本资料或停用' }),
+})
+export type DiagnoseAccessInput = z.infer<typeof DiagnoseAccessInputSchema>
+
+export const DiagnoseAccessOutputSchema = z.object({
+  allowed: z.boolean().meta({ description: '当前是否允许该操作' }),
+  reason: z
+    .enum([
+      'allowed',
+      'disabled',
+      'login_required',
+      'missing_permission',
+      'out_of_scope',
+      'higher_authority',
+      'business_rule',
+    ])
+    .meta({ description: '允许或拒绝的原因' }),
+  isSuperAdmin: z.boolean().meta({ description: '被诊断用户是否为超级管理员' }),
+  sources: z
+    .array(
+      z.object({
+        roleCode: CodeKeySchema.meta({ description: '提供该权限点的角色编码' }),
+        permission: PermissionSchema,
+        dataScope: DataScopeTypeSchema.meta({ description: '角色在该权限点上的数据范围' }),
+        overridden: z.boolean().meta({ description: '是否覆盖了角色默认范围' }),
+        matched: z.boolean().meta({ description: '该范围是否包含目标记录' }),
+      }),
+    )
+    .meta({ description: '当前操作的角色授权及命中情况' }),
+})
+export type DiagnoseAccessOutput = z.infer<typeof DiagnoseAccessOutputSchema>
 
 export const MAX_ROLES_PER_USER = 100
 const userRoleIds = z.array(UuidSchema).max(MAX_ROLES_PER_USER)

@@ -5,7 +5,7 @@ import { join, resolve, relative, isAbsolute } from 'node:path'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 
-import { readDomainIndex } from '@verluma/registry-plugin'
+import { readDomainIndex, registryOutputPaths, templateOutputPaths } from '@verluma/registry-plugin'
 
 import { errorMessage, runScript, tryAsync } from '../effect-script.ts'
 import { impactedTests } from './test-impact.ts'
@@ -41,22 +41,52 @@ const isDocumentation = (path: string) =>
 
 type DomainIndex = Awaited<ReturnType<typeof readDomainIndex>>
 
-export function plan(changes: Change[], index: DomainIndex) {
-  const paths = changes.map((c) => c.path)
+const outputs = new Set<string>([
+  ...registryOutputPaths,
+  ...Object.values(templateOutputPaths),
+  'apps/admin/src/routeTree.gen.ts',
+  'apps/admin/src/features/ai/navigation.gen.ts',
+])
+
+// 只合并随业务源码更新的已知产物。独立改产物、删除和未知文件仍按原路径验证。
+function testInputs(changes: Change[]) {
+  const source = changes.some(
+    ({ path, status }) =>
+      status !== 'D' &&
+      !outputs.has(path) &&
+      /^(?:apps\/api\/src\/features|apps\/admin\/src\/(?:features|routes)|libs\/(?:contract\/src\/domains|db\/src\/schema))\/.+\.tsx?$/.test(
+        path,
+      ) &&
+      !/\.(?:test|spec|gen)\.tsx?$/.test(path),
+  )
+  return source
+    ? changes.filter(({ path, status }) => status === 'D' || !outputs.has(path))
+    : changes
+}
+
+export function plan(changes: Change[], index: DomainIndex, { local = true } = {}) {
+  const inputs = local ? testInputs(changes) : changes
+  const paths = inputs.map((c) => c.path)
+  const touches = (pattern: RegExp) => changes.some(({ path }) => pattern.test(path))
   const steps: string[][] = []
   const covered = new Set<string>()
   const fallbackPaths: string[] = []
   const notes: string[] = []
+  if (inputs.length !== changes.length) {
+    notes.push('随源码更新的生成文件保留静态校验，按源码选择业务测试')
+  }
   const candidates = impactedTests(paths)
   const extraTests = candidates.filter((file) => existsSync(file))
   const unavailableTests = candidates.filter((file) => !existsSync(file))
   const has = (pattern: RegExp) => paths.some((path) => pattern.test(path))
   const template = existsSync('scripts/template/modules.mjs')
+  const manifest = /^apps\/api\/src\/features\/[^/]+\/module\.ts$/
   const assembly =
     template &&
-    has(
-      /^(?:scripts\/(?:template\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/config\/)|(?:\/|\.)module\.ts$/,
-    )
+    (paths.some((path) => /(?:\/|\.)module\.ts$/.test(path) && !manifest.test(path)) ||
+      has(
+        /^(?:scripts\/(?:template\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/config\/)/,
+      ))
   const code = changes
     .filter((c) => /\.[cm]?[jt]sx?$/.test(c.path) && c.status !== 'D')
     .map((c) => c.path)
@@ -66,9 +96,11 @@ export function plan(changes: Change[], index: DomainIndex) {
   if (has(/^apps\/docs\//)) {
     notes.push('文档站独立安装，本次未验证其类型和构建')
   }
-  const docs = has(/\.mdx?$|^llms\.txt$|component-manifest\.json$|^scripts\/(?:mcp|codegen|dev)\//)
-  if (docs) {
+  const docs = has(/\.mdx?$|^llms\.txt$|component-manifest\.json$/)
+  if (has(/^scripts\/(?:mcp|codegen|dev)\//)) {
     steps.push(['agent:check'])
+  } else if (docs) {
+    steps.push(['exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only'])
   }
   if (paths.every(isDocumentation)) {
     return { steps, domains: [] as string[], fallbackPaths, extraTests, unavailableTests, notes }
@@ -96,9 +128,9 @@ export function plan(changes: Change[], index: DomainIndex) {
     )
   }
   // endmodule
-  const db = has(/^libs\/db\//)
-  const contracts = has(/^libs\/contract\/|^libs\/authz\//)
-  const admin = has(/^apps\/admin\//)
+  const db = touches(/^libs\/db\//)
+  const contracts = touches(/^libs\/contract\/|^libs\/authz\//)
+  const admin = touches(/^apps\/admin\//)
   const global = has(
     /^(?:package\.json|pnpm-|vite\.config|vitest\.config|tsconfig|\.ox|knip\.json)|\/package\.json$/,
   )
@@ -106,10 +138,13 @@ export function plan(changes: Change[], index: DomainIndex) {
     steps.push(['check:static'])
   } else {
     if (admin) {
-      steps.push(['--filter', '@verluma/admin', 'typecheck'])
+      steps.push(['exec', 'vp', 'run', 'check:admin:types'])
     }
-    if (has(/^apps\/api\/|^libs\//)) {
-      steps.push(['gen:check'], ['exec', 'tsc', '--noEmit'])
+    if (
+      touches(/^apps\/api\/|^libs\//) ||
+      changes.some(({ path }) => outputs.has(path) && path !== 'apps/admin/src/routeTree.gen.ts')
+    ) {
+      steps.push(['gen:check'], ['exec', 'vp', 'run', 'check:types'])
     }
     if (code.length) {
       steps.push(['lint', ...code])
@@ -141,6 +176,16 @@ export function plan(changes: Change[], index: DomainIndex) {
     }
   }
   extraTests.forEach(addTest)
+  if (has(manifest)) {
+    for (const file of [
+      'apps/api/src/features/slices.test.ts',
+      'apps/admin/src/config/module-fallbacks.test.ts',
+    ]) {
+      if (existsSync(file)) {
+        addTest(file)
+      }
+    }
+  }
   // 这些页面和交互跨越业务切片。浏览器用例单独补选，不参与根单测范围判定。
   const uiChecks = [
     [
@@ -221,7 +266,16 @@ export function plan(changes: Change[], index: DomainIndex) {
   if (paths.includes(browserConfig)) {
     covered.add(browserConfig)
   }
-  if (paths.includes('apps/admin/playwright.config.ts') && specFiles.length) {
+  if (
+    has(/^apps\/admin\/messages\/[^/]+\.json$/) &&
+    specFiles.includes('apps/admin/e2e/locale.spec.ts')
+  ) {
+    addTest('apps/admin/e2e/locale.spec.ts')
+  }
+  if (
+    has(/^apps\/admin\/(?:playwright\.config\.ts$|e2e\/(?:fixtures\/|.*\.setup\.spec\.ts$))/) &&
+    specFiles.length
+  ) {
     covered.add('apps/admin/playwright.config.ts')
     specFiles.forEach(addTest)
   }
@@ -329,7 +383,9 @@ export function plan(changes: Change[], index: DomainIndex) {
   }
   if (assembly) {
     steps.push(['template:check', '--tagsFilter', '!preset'])
-    steps.push(['exec', 'node', 'scripts/template/verify-matrix.ts', '--name-status0', '<changes>'])
+    notes.push(
+      '装配矩阵由模板 PR 工作流执行，本地可按需运行 node scripts/template/verify-matrix.ts',
+    )
   } else if (template) {
     const tests: string[] = []
     if (
@@ -368,13 +424,22 @@ export function plan(changes: Change[], index: DomainIndex) {
 }
 
 // 每条路径用同一份源码索引单独规划，防止解释依据与实际执行分叉。
-async function explain(changes: Change[], index: DomainIndex, scripts: boolean) {
+async function explain(
+  changes: Change[],
+  index: DomainIndex,
+  scripts: boolean,
+  combined: ReturnType<typeof plan>,
+  retry: string[],
+) {
   const delivery = existsSync('scripts/template/delivery.ts')
     ? await import(new URL('../template/delivery.ts', import.meta.url).href)
     : null
+  const inputs = new Set(testInputs(changes))
   return changes.map((change) => {
     const { path } = change
-    const { domains, steps, extraTests, unavailableTests, fallbackPaths } = plan([change], index)
+    const { domains, steps, extraTests, unavailableTests, fallbackPaths } = inputs.has(change)
+      ? plan([change], index)
+      : combined
     const test = steps.find(([cmd]) => cmd === 'test' || cmd === 'test:scope')
     const scope = !test
       ? 'none'
@@ -386,6 +451,7 @@ async function explain(changes: Change[], index: DomainIndex, scripts: boolean) 
     return {
       path,
       domains,
+      ...(!inputs.has(change) ? { generatedWithSource: true } : {}),
       delivery: delivery?.explainTemplateFile(path) ?? null,
       unitScope: scope,
       fallback: fallbackPaths.length > 0,
@@ -394,18 +460,26 @@ async function explain(changes: Change[], index: DomainIndex, scripts: boolean) 
       e2e: steps.find((args) => args[2] === 'test:e2e')?.slice(3) ?? [],
       checks: [
         ...(scripts ? ['scripts'] : []),
-        ...steps.map((args) =>
-          args[0] === '--filter'
-            ? args[2]
-            : args[0] === 'exec'
-              ? args[1] === 'node'
-                ? args[2]
-                : args[1]
-              : args[0],
-        ),
+        ...steps
+          .filter((args) => !args.includes('<scripts-project>'))
+          .map((args) =>
+            args[0] === '--filter'
+              ? args[2]
+              : args[0] === 'exec'
+                ? args[1] === 'node'
+                  ? args[2]
+                  : args[1] === 'vp'
+                    ? args[3]
+                    : args[1]
+                : args[0],
+          ),
       ],
       rerun:
-        change.status === 'D' ? null : ['pnpm', 'verify', ...(scripts ? ['--scripts'] : []), path],
+        change.status === 'D'
+          ? null
+          : !inputs.has(change)
+            ? retry.filter((arg) => arg !== '--explain' && arg !== '--plan')
+            : ['pnpm', 'verify', ...(scripts ? ['--scripts'] : []), path],
     }
   })
 }
@@ -466,7 +540,7 @@ const cli = {
     const executions: Awaited<ReturnType<typeof runCheck>>[] = []
     const retry = ['pnpm', 'verify', ...process.argv.slice(2)]
     const explanations = values.explain
-      ? await explain(changes, index, !!values.scripts)
+      ? await explain(changes, index, !!values.scripts, result, retry)
       : undefined
     const report = {
       changes,
@@ -524,7 +598,12 @@ const cli = {
           )
         }
         const diff = join(dir, 'changes')
-        writeFileSync(diff, changes.map((c) => c.status + '\0' + c.path + '\0').join(''))
+        writeFileSync(
+          diff,
+          testInputs(changes)
+            .map((c) => c.status + '\0' + c.path + '\0')
+            .join(''),
+        )
         for (const step of result.steps) {
           const args = step.map((arg) =>
             arg === '<changes>' ? diff : arg === '<scripts-project>' ? scripts : arg,

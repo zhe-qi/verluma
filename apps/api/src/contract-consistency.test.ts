@@ -95,6 +95,13 @@ const SELF_PERMISSION_ROUTE_ALLOWLIST = [
   'admin.auth.revokeSession',
   'admin.auth.revokeOtherSessions',
   'admin.dashboard.overview',
+  // 版本、选择和回执只属于当前登录人，跨用户隔离由 dashboard/workbench.test.ts 验证。
+  'admin.dashboard.workbench',
+  'admin.dashboard.workbenchHistory',
+  'admin.dashboard.workbenchPreview',
+  'admin.dashboard.workbenchReceipt',
+  'admin.dashboard.saveWorkbench',
+  'admin.dashboard.selectWorkbench',
   'admin.notifications.unreadSummary',
   'admin.notifications.list',
   'admin.notifications.markRead',

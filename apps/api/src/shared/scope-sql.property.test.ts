@@ -2,16 +2,14 @@ import { pgTable, uuid } from 'drizzle-orm/pg-core'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
+import { checkGrant, checkTarget, readActor, type ReadFixture } from '#testing/scope-fixtures'
 import { ALL_PERMISSIONS } from '@verluma/authz/actions'
 import { type DataScopeType } from '@verluma/contract/enums'
 
 import {
   DATA_SCOPE_RANK,
   type DataScopePlan,
-  type DataScopePrincipal,
   canAccessRow,
-  evaluateGrantAuthority,
-  evaluateTargetUserAuthority,
   resolveDataScope,
 } from './scope-plan.ts'
 import { toScopeSql } from './scope-sql.ts'
@@ -79,7 +77,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     await fc.assert(
       fc.property(principalArb, (principal) => {
         const expectedAll = principal.isSuperAdmin || principal.dataScope === 'ALL'
-        expect(resolveDataScope(principal).kind === 'ALL').toBe(expectedAll)
+        expect(resolveDataScope(readActor(principal), 'user:read').kind === 'ALL').toBe(expectedAll)
       }),
     )
   })
@@ -87,7 +85,9 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
   it('任意主体对本人归属行恒可见（列表与单行共享同一真理源）', async () => {
     await fc.assert(
       fc.property(principalArb, (principal) => {
-        expect(canAccessRow(principal, { ownerId: principal.id })).toBe(true)
+        expect(canAccessRow(readActor(principal), 'user:read', { ownerId: principal.id })).toBe(
+          true,
+        )
       }),
     )
   })
@@ -95,8 +95,10 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
   it('非 ALL 范围下，他人且无部门的行一律拒绝', async () => {
     await fc.assert(
       fc.property(principalArb, (principal) => {
-        const decision = canAccessRow(principal, { ownerId: `${principal.id}:other` })
-        expect(decision).toBe(resolveDataScope(principal).kind === 'ALL')
+        const decision = canAccessRow(readActor(principal), 'user:read', {
+          ownerId: `${principal.id}:other`,
+        })
+        expect(decision).toBe(resolveDataScope(readActor(principal), 'user:read').kind === 'ALL')
       }),
     )
   })
@@ -104,7 +106,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
   it('DEPT_AND_CHILDREN 恰放行可见部门集合内的非本人行', async () => {
     await fc.assert(
       fc.property(fc.uuid(), fc.array(fc.uuid(), { minLength: 1, maxLength: 5 }), (id, visible) => {
-        const principal: DataScopePrincipal = {
+        const principal: ReadFixture = {
           id,
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
@@ -112,8 +114,10 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
           visibleDepartmentIds: visible,
         }
         const inside = visible[0]!
-        expect(canAccessRow(principal, { departmentId: inside })).toBe(true)
-        expect(canAccessRow(principal, { departmentId: '__outside_scope__' })).toBe(false)
+        expect(canAccessRow(readActor(principal), 'user:read', { departmentId: inside })).toBe(true)
+        expect(
+          canAccessRow(readActor(principal), 'user:read', { departmentId: '__outside_scope__' }),
+        ).toBe(false)
       }),
     )
   })
@@ -121,19 +125,25 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
   it('DEPT_ONLY 携带部门时恰放行本部门，缺部门时退化为仅本人', async () => {
     await fc.assert(
       fc.property(fc.uuid(), fc.uuid(), (id, departmentId) => {
-        const withDepartment: DataScopePrincipal = {
+        const withDepartment: ReadFixture = {
           id,
           isSuperAdmin: false,
           dataScope: 'DEPT_ONLY',
           departmentId,
           visibleDepartmentIds: [],
         }
-        expect(canAccessRow(withDepartment, { departmentId })).toBe(true)
-        expect(canAccessRow(withDepartment, { departmentId: `${departmentId}:other` })).toBe(false)
+        expect(canAccessRow(readActor(withDepartment), 'user:read', { departmentId })).toBe(true)
+        expect(
+          canAccessRow(readActor(withDepartment), 'user:read', {
+            departmentId: `${departmentId}:other`,
+          }),
+        ).toBe(false)
 
-        const withoutDepartment: DataScopePrincipal = { ...withDepartment, departmentId: null }
-        expect(canAccessRow(withoutDepartment, { departmentId })).toBe(false)
-        expect(canAccessRow(withoutDepartment, { ownerId: id })).toBe(true)
+        const withoutDepartment: ReadFixture = { ...withDepartment, departmentId: null }
+        expect(canAccessRow(readActor(withoutDepartment), 'user:read', { departmentId })).toBe(
+          false,
+        )
+        expect(canAccessRow(readActor(withoutDepartment), 'user:read', { ownerId: id })).toBe(true)
       }),
     )
   })
@@ -141,24 +151,27 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
   it('SELF_ONLY 仅本人行可见', async () => {
     await fc.assert(
       fc.property(fc.uuid(), (id) => {
-        const principal: DataScopePrincipal = {
+        const principal: ReadFixture = {
           id,
           isSuperAdmin: false,
           dataScope: 'SELF_ONLY',
           departmentId: null,
           visibleDepartmentIds: [],
         }
-        expect(canAccessRow(principal, { ownerId: id })).toBe(true)
-        expect(canAccessRow(principal, { ownerId: `${id}:other`, departmentId: 'dept' })).toBe(
-          false,
-        )
+        expect(canAccessRow(readActor(principal), 'user:read', { ownerId: id })).toBe(true)
+        expect(
+          canAccessRow(readActor(principal), 'user:read', {
+            ownerId: `${id}:other`,
+            departmentId: 'dept',
+          }),
+        ).toBe(false)
       }),
     )
   })
 
   it('非 ALL 计划缺列时恒生成条件（fail-closed），ALL 恒不追加过滤', async () => {
     const planArb = fc.oneof(
-      principalArb.map((principal) => resolveDataScope(principal)),
+      principalArb.map((principal) => resolveDataScope(readActor(principal), 'user:read')),
       fc.constant<DataScopePlan>({ kind: 'DEPT_SET', departmentIds: [], ownerId: 'owner-1' }),
     )
 
@@ -181,8 +194,9 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
         const owned = new Set<string>(actor.permissions)
         const scopeExceeded = rank(target.dataScope) > rank(actor.dataScope)
         const permissionExceeded = target.permissions.some((permission) => !owned.has(permission))
-        const expectedAllowed = actor.isSuperAdmin || (!scopeExceeded && !permissionExceeded)
-        expect(evaluateGrantAuthority(actor, target).allowed).toBe(expectedAllowed)
+        const expectedAllowed =
+          actor.isSuperAdmin || (owned.size > 0 && !scopeExceeded && !permissionExceeded)
+        expect(checkGrant(actor, target).allowed).toBe(expectedAllowed)
       }),
     )
   })
@@ -224,9 +238,9 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
         } else if (target.isSuperAdmin) {
           expectedAllowed = false
         } else {
-          expectedAllowed = !scopeExceeded && !permissionExceeded
+          expectedAllowed = owned.size > 0 && !scopeExceeded && !permissionExceeded
         }
-        expect(evaluateTargetUserAuthority(actor, target).allowed).toBe(expectedAllowed)
+        expect(checkTarget(actor, target).allowed).toBe(expectedAllowed)
       }),
     )
   })
@@ -268,7 +282,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
           visibleDepartmentIds: visibleDepts,
           subtreeDepartmentIds: input.subtreeDepts,
         }
-        const decision = evaluateGrantAuthority(actor, {
+        const decision = checkGrant(actor, {
           dataScope: input.targetScope,
           permissions: input.targetPerms,
           customDepartmentIds: input.targetScope === 'CUSTOM' ? input.customTargetDepts : undefined,
@@ -295,7 +309,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
           scopeOk = true
         }
 
-        expect(decision.allowed).toBe(scopeOk && permsOk)
+        expect(decision.allowed).toBe(owned.size > 0 && scopeOk && permsOk)
       }),
     )
   })
@@ -345,7 +359,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
             : []),
         ]
 
-        const decision = evaluateTargetUserAuthority(actor, {
+        const decision = checkTarget(actor, {
           id: 'target-other',
           isSuperAdmin: false,
           departmentId: input.targetDepartmentId,
@@ -362,7 +376,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
           !input.withExtraCustomRole ||
           input.extraCustomDepts.every((deptId) => visibleSet.has(deptId))
 
-        expect(decision.allowed).toBe(inSubtree && customOk && permsOk)
+        expect(decision.allowed).toBe(owned.size > 0 && inSubtree && customOk && permsOk)
       }),
     )
   })

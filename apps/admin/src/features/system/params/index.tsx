@@ -295,7 +295,7 @@ export function ParamsPage() {
   return (
     <>
       <ListPageShell
-        aiSearch={{ pathname: '/system/params', filters, changeFilters }}
+        aiSearch={{ pathname: '/system/params', filters, changeFilters, query: listQuery }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         emptyTitle={m.params_empty_heading()}
         emptyAction={

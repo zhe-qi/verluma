@@ -53,7 +53,7 @@ describe('AI 模型环境边界', () => {
   })
 })
 describe('AI 服务端模型注册表', () => {
-  it('预测默认仅选已注册的官方 Flash，可单独指定或留空关闭', () => {
+  it('预测优先使用官方 Flash，缺省使用默认模型，可单独指定或留空关闭', () => {
     const flash = {
       ...liveAi,
       id: 'quick',
@@ -61,7 +61,7 @@ describe('AI 服务端模型注册表', () => {
       baseUrl: 'https://api.deepseek.com',
     }
     const prod = { ...productionOverrides, AI_MODELS_JSON: JSON.stringify([liveAi, flash]) }
-    expect(parseAiEnv(productionOverrides).AI_PREDICTION_MODEL).toBeUndefined()
+    expect(parseAiEnv(productionOverrides).AI_PREDICTION_MODEL).toBe('live')
     expect(parseAiEnv(prod).AI_PREDICTION_MODEL).toBe('quick')
     expect(parseAiEnv({ ...prod, AI_PREDICTION_MODEL: '' }).AI_PREDICTION_MODEL).toBeUndefined()
     expect(parseAiEnv({ ...prod, AI_PREDICTION_MODEL: 'live' }).AI_PREDICTION_MODEL).toBe('live')

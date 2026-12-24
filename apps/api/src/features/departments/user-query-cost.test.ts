@@ -15,6 +15,7 @@ import { loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
+import { AdminUserSchema } from '@verluma/contract'
 import { departments, roleDepartments, userRoles } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -25,8 +26,6 @@ const actor: AuthenticatedUser = {
   isSuperAdmin: true,
   isDisabled: false,
   departmentId: null,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -114,7 +113,10 @@ describe('用户查询成本（PGlite）', () => {
           assert.equal(query.mock.calls.length, baseline)
         }).pipe(Effect.scoped),
       )
-      .pipe(Effect.provideService(CurrentActor, actor), Effect.provide(harness.dbLayer)),
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
   )
 
   it.effect('更新后的响应和审计共享详情，写入后不再单独读取用户或角色', () => {
@@ -124,7 +126,9 @@ describe('用户查询成本（PGlite）', () => {
         Effect.gen(function* () {
           const query = vi.spyOn(harness.pg, 'query')
           yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()))
-          const updated = yield* updateUser({ id: SEED_IDS.userMember, name: '新名称' })
+          const updated = AdminUserSchema.parse(
+            yield* updateUser({ id: SEED_IDS.userMember, name: '新名称' }),
+          )
           assert.equal(updated.name, '新名称')
           assert.equal(updated.departmentId, SEED_IDS.deptRd)
           assert.deepEqual(updated.roleIds, [SEED_IDS.roleMember])

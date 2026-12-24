@@ -10,7 +10,7 @@ import { assertTenantIsolation } from '#testing/tenant-isolation'
 import { type DataScopeType } from '@verluma/contract/enums'
 import { TENANT_SETTING_KEY, tenantColumns } from '@verluma/db/columns'
 
-import { resolveBaseScope, resolveDataScope } from './scope-plan.ts'
+import { canAccessRow, resolveDataScope } from './scope-plan.ts'
 import { toScopeSql } from './scope-sql.ts'
 
 const records = pgTable('rls_opt_in_records', {
@@ -83,6 +83,45 @@ describe('租户 RLS 与行级数据范围', () => {
     return harness
   })
 
+  it('空集在真实列表、计数与批量修改中都不匹配任何记录', async ({ harness }) => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const actor = {
+          id: ownerIds[0],
+          isSuperAdmin: false,
+          departmentId: deptIds[0],
+          isDisabled: false,
+          roles: [],
+        }
+        const plan = resolveDataScope(actor, 'user:write')
+        expect(plan).toEqual({ kind: 'NONE' })
+        expect(canAccessRow(actor, 'user:write', rows[0]!)).toBe(false)
+        yield* db.withTenant(
+          tenantA,
+          Effect.gen(function* () {
+            expect(yield* db.use((d) => d.$count(records))).toBeGreaterThan(0)
+            for (const where of [
+              toScopeSql(plan, {
+                ownerIdCol: records.ownerId,
+                departmentIdCol: records.departmentId,
+              }),
+              toScopeSql({ kind: 'SELF', ownerId: actor.id }, {}),
+            ]) {
+              expect(yield* db.use((d) => d.select().from(records).where(where))).toHaveLength(0)
+              expect(yield* db.use((d) => d.$count(records, where))).toBe(0)
+              expect(
+                yield* db.use((d) =>
+                  d.update(records).set({ label: '越界' }).where(where).returning(),
+                ),
+              ).toHaveLength(0)
+            }
+          }),
+        )
+      }).pipe(Effect.provide(harness.dbLayer)),
+    )
+  })
+
   it.for(
     [
       { name: '有部门', hasDepartments: true },
@@ -99,10 +138,24 @@ describe('租户 RLS 与行级数据范围', () => {
               const db = yield* DbService
               const { id, isSuperAdmin, departmentId, visibleDepartmentIds } = actor
               for (const roleScope of scopes) {
-                const dataScope = hasDepartments
-                  ? roleScope
-                  : resolveBaseScope(isSuperAdmin, [{ dataScope: roleScope }])
-                const plan = resolveDataScope({ ...actor, dataScope })
+                const principal = {
+                  id,
+                  isDisabled: false,
+                  isSuperAdmin,
+                  departmentId: hasDepartments ? departmentId : null,
+                  subtreeDepartmentIds: hasDepartments ? visibleDepartmentIds : [],
+                  roles: [
+                    {
+                      id: 'role',
+                      code: 'reader',
+                      dataScope: roleScope,
+                      permissions: ['user:read'],
+                      scopeOverrides: [],
+                      customDepartmentIds: hasDepartments ? visibleDepartmentIds : [],
+                    },
+                  ],
+                } as const
+                const plan = resolveDataScope(principal, 'user:read')
                 const where = toScopeSql(plan, {
                   ownerIdCol: records.ownerId,
                   departmentIdCol: hasDepartments ? records.departmentId : undefined,
@@ -130,6 +183,14 @@ describe('租户 RLS 与行级数据范围', () => {
                     })
                     .map(({ label }) => ({ label }))
 
+                expect(
+                  rows
+                    .filter(
+                      (row) =>
+                        row.tenantId === tenantA && canAccessRow(principal, 'user:read', row),
+                    )
+                    .map(({ label }) => ({ label })),
+                ).toEqual(expected(tenantA))
                 yield* assertTenantIsolation({
                   tenantA,
                   tenantB,

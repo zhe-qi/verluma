@@ -67,8 +67,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: SEED_IDS.deptHq,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -79,9 +77,16 @@ const selfOnlyMemberActor: AuthenticatedUser = {
   departmentId: SEED_IDS.deptRd,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
-  roles: [],
+  roles: [
+    {
+      id: SEED_IDS.roleMember,
+      code: 'member',
+      permissions: ['audit:read'],
+      dataScope: 'SELF_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
 }
 
 function makeRequestContextLayer(actor: AuthenticatedUser) {

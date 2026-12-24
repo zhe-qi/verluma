@@ -50,8 +50,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -62,9 +60,16 @@ const normalActor: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
-  roles: [],
+  roles: [
+    {
+      id: SEED_IDS.roleMember,
+      code: 'member',
+      permissions: ['audit:read'],
+      dataScope: 'SELF_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
 }
 
 describe('业务只读 Redis 缓存与失效集成测试', () => {

@@ -19,12 +19,11 @@ import type {
   ApprovalOrganizationRegistration,
 } from '#shared/approval-bindings'
 import type { AppError } from '#shared/errors'
-import type { CurrentActor, AuthenticatedUser } from '#shared/request-context'
+import type { CurrentActor } from '#shared/request-context'
 import type { DataScopePlan } from '#shared/scope-plan'
 import type { SseHubLayerOptions } from '#shared/sse-hub'
 import {
   ResourcePurposeSchema,
-  type DataScopeType,
   type NoticeType,
   type ResourcePurpose,
 } from '@verluma/contract/enums'
@@ -50,29 +49,13 @@ export type CoreRouterServices =
 
 type DbRead<A> = Effect.Effect<A, AppError, DbService>
 
-type ScopeFields = Pick<
-  AuthenticatedUser,
-  'departmentId' | 'departmentName' | 'dataScope' | 'visibleDepartmentIds' | 'subtreeDepartmentIds'
->
-
 /** 归属查询、锁和写入均复用调用方事务。SQL 表达式可直接参与分页与行级过滤。 */
 export interface ScopeStrategy {
-  readonly principalScopeSql: (
-    userId: SQL,
-    isSuperAdmin: SQL,
-  ) => {
+  readonly principalScopeSql: (userId: SQL) => {
     readonly subtreeDeptIds: SQL<readonly string[]>
-    readonly customDeptIds: SQL<readonly string[]>
+    readonly customDeptIds: SQL<Record<string, string[]>>
+    readonly overrideDeptIds: SQL<string[]>
   }
-  readonly resolvePrincipalScope: (
-    membership: { departmentId: string | null; department: { id: string; name: string } | null },
-    isSuperAdmin: boolean,
-    roles: readonly { id: string; dataScope: DataScopeType }[],
-    scopeIds: {
-      readonly subtreeDeptIds: readonly string[]
-      readonly customDeptIds: readonly string[]
-    },
-  ) => ScopeFields
   readonly membership: (userId: SQL) => {
     userDepartmentId: SQL<string | null>
     userDepartment: SQL<{ id: string; code: string; name: string } | null>

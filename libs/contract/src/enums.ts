@@ -187,7 +187,7 @@ export const AiMessageFinishReasonSchema = z
   .enum(AI_MESSAGE_FINISH_REASONS)
   .meta({ description: 'AI 消息结束原因' })
 
-export const AI_TOOL_RISK_TIERS = ['read', 'client', 'write'] as const
+export const AI_TOOL_RISK_TIERS = ['read', 'client', 'preference', 'write'] as const
 export const AiToolRiskTierSchema = z
   .enum(AI_TOOL_RISK_TIERS)
   .meta({ description: 'AI 工具风险级别' })

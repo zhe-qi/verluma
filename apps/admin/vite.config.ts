@@ -106,6 +106,11 @@ export default defineConfig(({ command, mode }) => {
     ],
     resolve: {
       alias: {
+        ...(command === 'serve' &&
+          process.env.VERLUMA_DEV_LITE === '1' && {
+            '@/config/exports.gen': path.resolve(__dirname, 'src/config/exports.absent.ts'),
+            '@/config/printing.gen': path.resolve(__dirname, 'src/config/printing.absent.ts'),
+          }),
         ...(productionMessages && { '@/paraglide': productionMessages }),
         '@': path.resolve(__dirname, './src'),
       },

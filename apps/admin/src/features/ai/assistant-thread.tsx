@@ -11,13 +11,26 @@ import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import { SheetHeader } from '@/components/ui/sheet'
 import { orpc } from '@/lib/orpc'
 import { normalizeTabKey } from '@/lib/route-tabs'
+import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useChat } from '@ai-sdk/react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
-import { TextCursorInput, Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
+import {
+  Activity,
+  ChartNoAxesCombined,
+  ClipboardList,
+  Search,
+  SquarePen,
+  Users,
+  Pin,
+  PinOff,
+  Plus,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -58,10 +71,12 @@ import { captureDictRun } from './dict-run-bridge'
 import { DrawerSurface } from './drawer-surface'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
 import { captureAiPageContext, readAiPageContext } from './page-context'
+import { continueOnPage } from './page-navigation'
 import { useComposerPrediction } from './use-composer-prediction'
 import { captureDisableSelection } from './use-disable-selection'
 import { captureFormRun } from './use-form-run'
 import { captureUserSelection } from './user-selection'
+import { useWorkbenchTurn, WorkbenchReceiptCard } from './workbench-turn'
 
 const diagnosisPermissions = ['ai:use', 'user:read', 'role:read'] as const
 
@@ -80,6 +95,7 @@ interface ThreadProps {
   readonly historyId: string | null | undefined
   readonly open: boolean
   readonly desktop: boolean
+  readonly homeTarget: HTMLElement | null
   readonly tableTarget: AiTableTarget | null
 }
 
@@ -95,7 +111,18 @@ function messageHistoryOptions(id: string) {
   })
 }
 
-export function AssistantThread({ threadKey, historyId, open, desktop, tableTarget }: ThreadProps) {
+function useAssistantRuntime({
+  threadKey,
+  historyId,
+  open,
+  desktop,
+  tableTarget,
+  homeTarget,
+}: ThreadProps) {
+  const home = Boolean(homeTarget && !tableTarget)
+  const active = open || home
+  const workbench = useWorkbenchTurn(threadKey)
+  const focusRequested = useAiAssistantStore((state) => state.focusRequested)
   const user = useAuthStore((state) => state.auth.user)
   const pinned = useAiAssistantStore((state) => state.pinned)
   const activeId = useAiAssistantStore((state) => state.activeConversationId)
@@ -111,6 +138,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const disableSelection = useRef<ReturnType<typeof captureDisableSelection>>(undefined)
   const selection = useRef<ReturnType<typeof captureUserSelection>>(undefined)
   const dictRun = useRef<ReturnType<typeof captureDictRun>>(undefined)
+  const navigation = useRef<ReturnType<typeof continueOnPage>>(undefined)
+  const navigationCalls = useRef(new Set<string>())
   const lastRequest = useRef<
     ({ id: string; text: string } & Parameters<typeof readAiPageContext>[1]) | null
   >(null)
@@ -125,6 +154,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   } | null>(null)
   const [roundVisible, setRoundVisible] = useState(false)
   const [finishedAfter, setFinishedAfter] = useState<number | null>(null)
+  const [rechecking, setRechecking] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
   const [draft, setDraft] = useState('')
   const [session, setSession] = useState<AiSession | null>(null)
@@ -135,16 +165,8 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     createAiChatTransport((id) => useAiAssistantStore.getState().acceptSession(threadKey, id)),
   )
 
-  const latest = useConversationList(open && historyId === undefined)
-  useEffect(() => {
-    if (!open) {
-      formRun.current?.revoke()
-      disableSelection.current?.revoke()
-      selection.current?.revoke()
-      dictRun.current?.revoke()
-    }
-  }, [open])
-  const models = useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: open })
+  const latest = useConversationList(active && historyId === undefined)
+  const models = useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: active })
   const detail = useQuery({
     ...orpc.ai.getConversation.queryOptions({ input: { id: activeId ?? '' } }),
     enabled: open && Boolean(activeId),
@@ -202,7 +224,31 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       if (!canStartThread(threadKey)) {
         return
       }
-      if (part.type === 'data-session') {
+      if (
+        part.type === 'data-workbench-preview' &&
+        'transient' in part &&
+        part.transient === true
+      ) {
+        if (lastRequest.current) {
+          workbench.preview(part.data)
+        }
+      } else if (
+        part.type === 'data-workbench-receipt' &&
+        'transient' in part &&
+        part.transient === true
+      ) {
+        if (lastRequest.current) {
+          workbench.commit(part.data)
+        }
+      } else if (
+        part.type === 'data-workbench-conflict' &&
+        'transient' in part &&
+        part.transient === true
+      ) {
+        if (lastRequest.current) {
+          workbench.receiveConflict(part.data)
+        }
+      } else if (part.type === 'data-session') {
         const parsed = sessionSchema.safeParse(part.data)
         if (parsed.success) {
           const store = useAiAssistantStore.getState()
@@ -235,7 +281,25 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       } else if (part.type === 'data-page-read') {
         const request = AiPageReadRequestSchema.safeParse(part.data).data
         const source = lastRequest.current
-        if (request && source) {
+        if (request?.navigation && source && 'transient' in part && part.transient === true) {
+          if (
+            request.navigation.taskId !== source.id ||
+            navigationCalls.current.has(request.navigation.callId)
+          ) {
+            return
+          }
+          navigationCalls.current.add(request.navigation.callId)
+          navigation.current?.()
+          navigation.current = continueOnPage(
+            request,
+            source,
+            navigate,
+            () => canStartThread(threadKey) && lastRequest.current === source,
+            (next) => {
+              lastRequest.current = next
+            },
+          )
+        } else if (request && !request.navigation && source) {
           void sendAiPageReadResponse({
             trigger: 'provide-page-context',
             requestId: request.requestId,
@@ -317,6 +381,9 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       }
     },
     onFinish: ({ message, isAbort, isDisconnect, isError }) => {
+      if (canStartThread(threadKey)) {
+        workbench.finish()
+      }
       const id = useAiAssistantStore.getState().activeConversationId
       if (!canStartThread(threadKey) || !id) {
         return
@@ -348,8 +415,18 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     },
   })
 
+  // 只有登录布局卸载、换号、切换会话或撤权才销毁运行时，切换展示位置不停止流。
+  const { stop } = chat
+  useEffect(
+    () => () => {
+      navigation.current?.()
+      void stop()
+    },
+    [stop],
+  )
+
   useEffect(() => {
-    if (!open || historyId !== undefined || !latest.isSuccess) {
+    if (!active || historyId !== undefined || !latest.isSuccess || !canStartThread(threadKey)) {
       return
     }
     const candidate = latest.data.pages
@@ -362,7 +439,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       return
     }
     useAiAssistantStore.getState().selectConversation(candidate?.id ?? null, { keepLaunch: true })
-  }, [open, historyId, latest])
+  }, [active, historyId, latest, threadKey])
 
   const model = resolveAiModel(models.data ?? [], modelPreference, detail.data?.modelId)
   const archived =
@@ -370,6 +447,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   if (open !== wasOpen) {
     setWasOpen(open)
+    setRechecking(open && busy)
     setRoundVisible(open && busy)
     if (!busy) {
       setReceipts(new Map())
@@ -415,13 +493,16 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   }
   const replayReady =
     detailReady && history.isSuccess && !history.isRefetching && history.fetchStatus !== 'paused'
-  const loadingHistory = historyId === undefined || (Boolean(activeId) && !replayReady)
+  // 重开期间即使流还在生成，也必须等详情和消息两次核验后再恢复内容。
+  if (rechecking && replayReady) {
+    setRechecking(false)
+  }
+  const loadingHistory = historyId === undefined || (open && Boolean(activeId) && !replayReady)
   const disabled = archived || conflict || loadingHistory || !model
-  const title = detailReady
-    ? (renamedTitle ?? detail.data.title)
-    : (busy && session?.title) || m.ai_title()
+  const title = detailReady ? (renamedTitle ?? detail.data.title) : m.ai_title()
   const persisted = finishedAfter !== null && history.dataUpdatedAt > finishedAfter
-  const showRound = open && !detailError && !historyError && (busy || (roundVisible && !persisted))
+  const showRound =
+    open && !rechecking && !detailError && !historyError && (busy || (roundVisible && !persisted))
   const { messages, setMessages } = chat
   useEffect(() => {
     if (!busy && !showRound && messages.length) {
@@ -462,11 +543,30 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     replayReady ? history.data : undefined,
   )
 
-  function startRound() {
+  const turnReceipt = workbench.receipt
+  const showReceipt =
+    turnReceipt &&
+    open &&
+    !rechecking &&
+    !detailError &&
+    !historyError &&
+    !hiddenIds.has(turnReceipt.requestId) &&
+    (showRound || replayReady) &&
+    !historyMessages.some(
+      ({ id, toolCards }) =>
+        id === turnReceipt.requestId &&
+        toolCards.some((card) => card.visibility === 'hidden' || card.toolName === 'editWorkbench'),
+    )
+  function revokePageActions() {
     formRun.current?.revoke()
     disableSelection.current?.revoke()
     selection.current?.revoke()
     dictRun.current?.revoke()
+  }
+
+  function startRound() {
+    workbench.begin()
+    revokePageActions()
     formRun.current = undefined
     disableSelection.current = undefined
     selection.current = undefined
@@ -538,6 +638,9 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
   const commands = getAiCommands(user, pathname)
   const readCommands = commands.filter(({ mode }) => mode === 'submit')
   const suggestions = readCommands.map(({ label }) => label()).slice(0, 4)
+  const starters = home
+    ? readCommands.toSorted((a, b) => starterRank(a.id) - starterRank(b.id)).slice(0, 4)
+    : []
   const last = storedMessages.at(0)
   const prediction = useComposerPrediction({
     available: Boolean(
@@ -582,12 +685,18 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
 
   function send(text: string) {
     const value = text.trim()
-    if (!value || !model || disabled || busy || submitting.current) {
+    if (!value || !model || disabled || busy || submitting.current || !canStartThread(threadKey)) {
       return false
     }
     const store = useAiAssistantStore.getState()
+    if (!open) {
+      // 先展开核验旧会话，再消费这一次指令。
+      store.show({ mode: 'submit', text: value })
+      return true
+    }
     const id = crypto.randomUUID()
     const route = AdminAiPathnameSchema.safeParse(pathname)
+    navigationCalls.current.clear()
     lastRequest.current = { id, text: value, ...captureAiPageContext(pathname) }
     startRound()
     if (model.supportsTools) {
@@ -620,14 +729,19 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       )
       .finally(() => {
         submitting.current = false
+        navigation.current?.()
         lastRequest.current = null
       })
     return true
   }
 
   function selectConversation(id: string | null) {
-    if (!busy && (id === null || activeId !== id)) {
-      useAiAssistantStore.getState().selectConversation(id)
+    if (busy || !canStartThread(threadKey)) {
+      return
+    }
+    const store = useAiAssistantStore.getState()
+    if (id === null || activeId !== id) {
+      store.selectConversation(id)
     }
   }
 
@@ -643,10 +757,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       }
       return
     }
-    formRun.current?.revoke()
-    disableSelection.current?.revoke()
-    selection.current?.revoke()
-    dictRun.current?.revoke()
+    revokePageActions()
     setDraft(action.text)
     store.consumeLaunch()
     if (!disabled) {
@@ -662,6 +773,15 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
     }
   }, [open, pendingLaunch, busy, loadingHistory, models.isPending])
 
+  useEffect(() => {
+    if (open && focusRequested && !disabled) {
+      if (home) {
+        inputRef.current?.focus()
+      }
+      useAiAssistantStore.setState({ focusRequested: false })
+    }
+  }, [focusRequested, home, disabled, open])
+
   const initialLoadError =
     historyId === undefined
       ? latest.isError || latest.isFetchNextPageError
@@ -671,6 +791,113 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
       ? chat.error.message || m.ai_chat_failed()
       : m.ai_chat_failed()
   const traceId = chat.error instanceof AiChatError ? chat.error.traceId : undefined
+  return {
+    home,
+    pinned,
+    busy,
+    selectConversation,
+    starters,
+    conversations: {
+      title,
+      activeId,
+      busy,
+      onSelect: selectConversation,
+      onRename: (id: string, nextTitle: string) => {
+        if (id === activeId) {
+          setRenamedTitle(nextTitle)
+        }
+      },
+    },
+    transcript: {
+      pagination: {
+        hasEarlier: replayReady && history.hasNextPage,
+        loadingEarlier: history.isFetchingNextPage,
+        earlierError: history.isFetchNextPageError,
+        loadEarlier: () => void history.fetchNextPage({ cancelRefetch: false }),
+      },
+      retry: initialLoadError
+        ? () => {
+            if (historyId === undefined) {
+              void (latest.isFetchNextPageError ? latest.fetchNextPage() : latest.refetch())
+            } else if (detail.isError) {
+              void detail.refetch()
+            } else {
+              void history.refetch()
+            }
+          }
+        : null,
+      loadingHistory,
+      isEmpty,
+      suggestions,
+      send,
+      historyMessages: historyMessages.map((message) =>
+        diagnosis && message === last ? withTurnDiagnosis(message, diagnosis) : message,
+      ),
+      openSource,
+      approval,
+      liveMessages,
+      pendingApprovals: pendingApprovals.filter(
+        (card) => card.visibility !== 'current' || !shownApprovals.has(card.executionId),
+      ),
+      recentDecisions,
+      followUps:
+        !model?.supportsPredictions && !showRound && !disabled && chat.status === 'ready'
+          ? followUps
+          : [],
+      busy,
+      previewing: workbench.previewing,
+      workbenchConflict: replayReady && !busy ? workbench.conflict : null,
+      receipt: showReceipt ? turnReceipt : null,
+      retryReceipt: workbench.lookupFailed ? workbench.retry : null,
+    },
+    composer: {
+      archived,
+      conflict,
+      error: open && chat.error && !loadingHistory && !archived && !conflict ? errorText : null,
+      traceId,
+      continuation: open && !initialLoadError && !loadingHistory ? continuation : null,
+      model,
+      models,
+      selectedEffort,
+      selectModel: (id: string) => {
+        setConflict(false)
+        chat.clearError()
+        useAiAssistantStore.getState().selectModel(id)
+      },
+      usedTokens: historyId === null && activeId === null ? 0 : contextUsage?.usedTokens,
+      input: {
+        inputRef,
+        draft,
+        prediction: prediction.text,
+        onDismissPrediction: prediction.dismiss,
+        onDraftChange: (value: string) => {
+          revokePageActions()
+          setDraft(value)
+        },
+        busy,
+        disabled: Boolean(archived || conflict || !model || (loadingHistory && !busy)),
+        onSend: () => send(draft),
+        onStop: () => {
+          revokePageActions()
+          navigation.current?.()
+          void chat.stop()
+        },
+      },
+    },
+  }
+}
+
+export function AssistantThread(props: ThreadProps) {
+  const { desktop, open, tableTarget } = props
+  const runtime = useAssistantRuntime(props)
+  const { home, pinned, busy, conversations, selectConversation, transcript, composer } = runtime
+  if (home) {
+    return (
+      <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
+        <AgentPage runtime={runtime} />
+      </DrawerSurface>
+    )
+  }
   const pinLabel = pinned ? m.ai_float() : m.ai_dock()
 
   return (
@@ -680,17 +907,7 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
         className="min-w-0 shrink-0 flex-row items-center gap-1 border-b px-3 py-2 group-data-[ai-mode=floating]/assistant:cursor-grab group-data-[ai-mode=floating]/assistant:touch-none group-data-[ai-mode=floating]/assistant:select-none"
       >
         <div className="min-w-0 flex-1">
-          <ConversationHistory
-            title={title}
-            activeId={activeId}
-            busy={busy}
-            onSelect={selectConversation}
-            onRename={(id, nextTitle) => {
-              if (id === activeId) {
-                setRenamedTitle(nextTitle)
-              }
-            }}
-          />
+          <ConversationHistory {...conversations} />
         </div>
         <Button
           variant="ghost"
@@ -726,213 +943,300 @@ export function AssistantThread({ threadKey, historyId, open, desktop, tableTarg
           <X />
         </Button>
       </SheetHeader>
-      <Conversation
-        hasEarlier={replayReady && history.hasNextPage}
-        loadingEarlier={history.isFetchingNextPage}
-        earlierError={history.isFetchNextPageError}
-        loadEarlier={() => void history.fetchNextPage({ cancelRefetch: false })}
-      >
-        {initialLoadError ? (
-          <Button
-            variant="ghost"
-            className="self-center"
-            onClick={() => {
-              if (historyId === undefined) {
-                void (latest.isFetchNextPageError ? latest.fetchNextPage() : latest.refetch())
-              } else if (detail.isError) {
-                void detail.refetch()
-              } else {
-                void history.refetch()
-              }
-            }}
-          >
-            {m.ai_load_failed()}
-          </Button>
+      {open && <AssistantMessages {...transcript} />}
+      <AssistantComposer {...composer} newConversation={() => selectConversation(null)} />
+    </DrawerSurface>
+  )
+}
+
+type Runtime = ReturnType<typeof useAssistantRuntime>
+
+const starterIcons = new Map([
+  ['dashboard', ChartNoAxesCombined],
+  ['users', Users],
+  ['audit', ClipboardList],
+  ['ops', Activity],
+])
+
+function starterRank(id: string) {
+  const rank = [...starterIcons.keys()].indexOf(id)
+  return rank < 0 ? starterIcons.size : rank
+}
+
+function AgentPage({ runtime }: { readonly runtime: Runtime }) {
+  const { conversations, selectConversation, transcript, composer, busy, starters } = runtime
+  const welcome =
+    transcript.isEmpty &&
+    !busy &&
+    !transcript.retry &&
+    !transcript.pendingApprovals.length &&
+    !transcript.recentDecisions.length &&
+    !transcript.receipt &&
+    !transcript.retryReceipt &&
+    !transcript.workbenchConflict &&
+    !transcript.previewing &&
+    !composer.archived &&
+    !composer.error
+  return (
+    <>
+      <header className="flex min-w-0 shrink-0 items-center justify-between gap-3 pb-2">
+        <div className="min-w-0">
+          <ConversationHistory {...conversations} page />
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0 rounded-full px-3"
+          disabled={busy}
+          onClick={() => selectConversation(null)}
+        >
+          <SquarePen />
+          {m.ai_new()}
+        </Button>
+      </header>
+      <div className={cn('flex min-h-0 flex-1 flex-col', welcome && 'overflow-y-auto')}>
+        {welcome ? (
+          <h1 className="mt-auto shrink-0 pt-6 pb-5 text-center text-2xl font-semibold tracking-tight text-balance sm:pb-7 sm:text-3xl">
+            {m.ai_agent_welcome()}
+          </h1>
         ) : (
-          loadingHistory && (
-            <p className="text-muted-foreground px-1 text-sm" role="status">
-              {m.common_loading()}
-            </p>
-          )
+          <AssistantMessages {...transcript} page />
         )}
-        {isEmpty && (
-          <Empty className="min-h-0 gap-3 p-2 md:p-4">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Sparkles aria-hidden />
-              </EmptyMedia>
-              <EmptyTitle role="heading" aria-level={2}>
-                {m.ai_empty()}
-              </EmptyTitle>
-            </EmptyHeader>
-            <div className="max-w-full">
-              <Suggestions items={suggestions} onSelect={send} />
-            </div>
-          </Empty>
-        )}
-        {historyMessages.map((message) => (
-          <MessageScrollerItem key={message.id} messageId={message.id}>
-            <HistoryChatMessage
-              message={
-                diagnosis && message === last ? withTurnDiagnosis(message, diagnosis) : message
-              }
-              openPage={openSource}
-              approval={approval}
-            />
-          </MessageScrollerItem>
-        ))}
-        {liveMessages.map((message) => (
-          <MessageScrollerItem
-            key={message.id}
-            messageId={message.id}
-            scrollAnchor={message.role === 'user'}
-          >
-            <LiveChatMessage message={message} openPage={openSource} approval={approval} />
-          </MessageScrollerItem>
-        ))}
-        {pendingApprovals.map((card, index) =>
-          card.visibility === 'current' && shownApprovals.has(card.executionId) ? null : (
-            <ReadToolCard
-              key={card.visibility === 'current' ? card.executionId : index}
-              card={card}
-              openPage={openSource}
-              approval={approval}
-            />
-          ),
-        )}
-        {recentDecisions.map((receipt) => (
-          <ReadToolCard
-            key={receipt.executionId}
-            card={{
-              visibility: 'current',
-              notice: '当前可见结果',
-              conversationId: receipt.conversationId,
-              executionId: receipt.executionId,
-              toolName: receipt.toolName,
-              riskTier: 'write',
-              approvalStatus: receipt.approvalStatus,
-              executionStatus: receipt.executionStatus,
-              expiresAt: null,
-              args: null,
-              result: null,
-            }}
-            openPage={openSource}
-            approval={approval}
-          />
-        ))}
-        {busy && (
-          <p className="text-muted-foreground animate-pulse text-xs" role="status">
-            {m.ai_generating()}
-          </p>
-        )}
-        {!model?.supportsPredictions &&
-          followUps.length > 0 &&
-          !showRound &&
-          !disabled &&
-          chat.status === 'ready' && <Suggestions items={followUps} onSelect={send} />}
-      </Conversation>
-      <div className="shrink-0 space-y-2 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        {archived && (
-          <p role="status" className="text-muted-foreground text-xs">
-            {m.ai_archived()}
-          </p>
-        )}
-        {conflict && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2">
-            <p role="alert" className="text-sm">
-              {m.ai_model_conflict()}
-            </p>
-            <Button size="sm" variant="secondary" onClick={() => selectConversation(null)}>
-              {m.ai_new()}
-            </Button>
+        <div className="mx-auto w-full max-w-3xl shrink-0 sm:px-4">
+          <AssistantComposer {...composer} page newConversation={() => selectConversation(null)} />
+        </div>
+        {welcome && (
+          <div className="mx-auto mb-auto flex max-w-3xl shrink-0 flex-wrap justify-center gap-2 pt-1 pb-10 sm:pb-[12dvh]">
+            {starters.map(({ id, label }) => {
+              const Icon = starterIcons.get(id) ?? Search
+              return (
+                <Button
+                  key={id}
+                  size="sm"
+                  variant="outline"
+                  className="text-muted-foreground h-9 rounded-full px-3 font-normal shadow-none"
+                  disabled={composer.input.disabled}
+                  onClick={() => transcript.send(label())}
+                >
+                  <Icon className="text-primary" />
+                  {label()}
+                </Button>
+              )
+            })}
           </div>
         )}
-        {chat.error && !archived && !conflict && (
-          <p role="alert" className="text-destructive text-xs">
-            {errorText} {traceId && m.ai_show_trace({ trace: traceId })}
-          </p>
-        )}
-        {continuation && !initialLoadError && (
-          <p role="status" className="text-muted-foreground text-xs">
-            {continuation}
-          </p>
-        )}
-        {models.isError && (
-          <Button size="xs" variant="ghost" onClick={() => void models.refetch()}>
-            {m.ai_models_error()}
-          </Button>
-        )}
-        {models.isSuccess && !model && (
-          <p className="text-muted-foreground text-xs">{m.ai_no_models()}</p>
-        )}
-        <PromptInput
-          inputRef={inputRef}
-          draft={draft}
-          prediction={prediction.text}
-          onDismissPrediction={prediction.dismiss}
-          onDraftChange={(value) => {
-            formRun.current?.revoke()
-            disableSelection.current?.revoke()
-            selection.current?.revoke()
-            dictRun.current?.revoke()
-            setDraft(value)
-          }}
-          model={
-            <>
-              <ModelSelector
-                models={models.data ?? []}
-                selected={model}
-                disabled={busy || Boolean(archived)}
-                onSelect={(id) => {
-                  setConflict(false)
-                  chat.clearError()
-                  useAiAssistantStore.getState().selectModel(id)
-                }}
-              />
-              {model?.supportsReasoningEffort && (
-                <ReasoningEffortSelector
-                  effort={selectedEffort ?? 'high'}
-                  disabled={busy || Boolean(archived)}
-                  onSelect={useAiAssistantStore.getState().selectReasoningEffort}
-                />
-              )}
-            </>
-          }
-          context={
-            <>
-              {model?.supportsPredictions && (
-                <Button
-                  type="button"
-                  variant={prediction.enabled ? 'secondary' : 'ghost'}
-                  size="icon-xs"
-                  aria-pressed={prediction.enabled}
-                  aria-label={m.ai_predictions()}
-                  title={
-                    prediction.enabled ? m.ai_predictions_disable() : m.ai_predictions_enable()
-                  }
-                  onClick={prediction.toggle}
-                >
-                  <TextCursorInput />
-                </Button>
-              )}
-              <Context
-                usedTokens={historyId === null && activeId === null ? 0 : contextUsage?.usedTokens}
-                contextWindowTokens={model?.contextWindowTokens}
-              />
-            </>
-          }
-          disabled={Boolean(archived || conflict || !model || (loadingHistory && !busy))}
-          busy={busy}
-          onSend={() => send(draft)}
-          onStop={() => {
-            formRun.current?.revoke()
-            disableSelection.current?.revoke()
-            selection.current?.revoke()
-            dictRun.current?.revoke()
-            void chat.stop()
-          }}
-        />
       </div>
-    </DrawerSurface>
+    </>
+  )
+}
+
+function AssistantMessages({
+  page = false,
+  pagination,
+  retry,
+  loadingHistory,
+  isEmpty,
+  suggestions,
+  send,
+  historyMessages,
+  openSource,
+  approval,
+  liveMessages,
+  pendingApprovals,
+  recentDecisions,
+  followUps,
+  busy,
+  previewing,
+  workbenchConflict,
+  receipt,
+  retryReceipt,
+}: Runtime['transcript'] & { readonly page?: boolean }) {
+  return (
+    <Conversation {...pagination} page={page}>
+      {retry ? (
+        <Button variant="ghost" className="self-center" onClick={retry}>
+          {m.ai_load_failed()}
+        </Button>
+      ) : (
+        loadingHistory && (
+          <p className="text-muted-foreground px-1 text-sm" role="status">
+            {m.common_loading()}
+          </p>
+        )
+      )}
+      {isEmpty && !page && (
+        <Empty className="min-h-0 gap-3 p-2 md:p-4">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Sparkles aria-hidden />
+            </EmptyMedia>
+            <EmptyTitle role="heading" aria-level={2}>
+              {m.ai_empty()}
+            </EmptyTitle>
+          </EmptyHeader>
+          <div className="max-w-full">
+            <Suggestions items={suggestions} onSelect={send} />
+          </div>
+        </Empty>
+      )}
+      {historyMessages.map((message) => (
+        <MessageScrollerItem key={message.id} messageId={message.id}>
+          <HistoryChatMessage message={message} openPage={openSource} approval={approval} />
+        </MessageScrollerItem>
+      ))}
+      {liveMessages.map((message) => (
+        <MessageScrollerItem
+          key={message.id}
+          messageId={message.id}
+          scrollAnchor={message.role === 'user'}
+        >
+          <LiveChatMessage message={message} openPage={openSource} approval={approval} />
+        </MessageScrollerItem>
+      ))}
+      {pendingApprovals.map((card, index) => (
+        <ReadToolCard
+          key={card.visibility === 'current' ? card.executionId : index}
+          card={card}
+          openPage={openSource}
+          approval={approval}
+        />
+      ))}
+      {recentDecisions.map((receipt) => (
+        <ReadToolCard
+          key={receipt.executionId}
+          card={{
+            visibility: 'current',
+            notice: '当前可见结果',
+            conversationId: receipt.conversationId,
+            executionId: receipt.executionId,
+            toolName: receipt.toolName,
+            riskTier: 'write',
+            approvalStatus: receipt.approvalStatus,
+            executionStatus: receipt.executionStatus,
+            expiresAt: null,
+            args: null,
+            result: null,
+          }}
+          openPage={openSource}
+          approval={approval}
+        />
+      ))}
+      {workbenchConflict && (
+        <div role="alert" className="flex flex-wrap gap-2 rounded-xl border p-3 text-sm">
+          <p>{m.dashboard_workbench_conflict()}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => openSource({ pathname: '/dashboard' })}
+          >
+            {m.dashboard_workbench_latest()}
+          </Button>
+          <Button size="sm" disabled={workbenchConflict.saving} onClick={workbenchConflict.save}>
+            {m.dashboard_workbench_history_only()}
+          </Button>
+          {workbenchConflict.failed && <span>{m.ai_workbench_failed()}</span>}
+        </div>
+      )}
+      {receipt && <WorkbenchReceiptCard receipt={receipt} openPage={openSource} />}
+      {retryReceipt && (
+        <Button size="sm" variant="ghost" onClick={retryReceipt}>
+          {m.ai_load_failed()}
+        </Button>
+      )}
+      {previewing && (
+        <p role="status" className="text-sm">
+          {m.ai_workbench_preview()}
+        </p>
+      )}
+      {busy && (
+        <p className="text-muted-foreground animate-pulse text-xs" role="status">
+          {m.ai_generating()}
+        </p>
+      )}
+      {followUps.length > 0 && <Suggestions items={followUps} onSelect={send} />}
+    </Conversation>
+  )
+}
+
+function AssistantComposer({
+  page = false,
+  archived,
+  conflict,
+  error,
+  traceId,
+  continuation,
+  model,
+  models,
+  selectedEffort,
+  selectModel,
+  usedTokens,
+  input,
+  newConversation,
+}: Runtime['composer'] & { readonly page?: boolean; readonly newConversation: () => void }) {
+  return (
+    <div
+      className={cn(
+        'shrink-0 space-y-2 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        page && 'px-0 pb-[max(0.5rem,env(safe-area-inset-bottom))]',
+      )}
+    >
+      {archived && (
+        <p role="status" className="text-muted-foreground text-xs">
+          {m.ai_archived()}
+        </p>
+      )}
+      {conflict && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2">
+          <p role="alert" className="text-sm">
+            {m.ai_model_conflict()}
+          </p>
+          <Button size="sm" variant="secondary" onClick={newConversation}>
+            {m.ai_new()}
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive text-xs">
+          {error} {traceId && m.ai_show_trace({ trace: traceId })}
+        </p>
+      )}
+      {continuation && (
+        <p role="status" className="text-muted-foreground text-xs">
+          {continuation}
+        </p>
+      )}
+      {models.isError && (
+        <Button size="xs" variant="ghost" onClick={() => void models.refetch()}>
+          {m.ai_models_error()}
+        </Button>
+      )}
+      {models.isSuccess && !model && (
+        <p className="text-muted-foreground text-xs">{m.ai_no_models()}</p>
+      )}
+      <PromptInput
+        {...input}
+        page={page}
+        model={
+          <>
+            <ModelSelector
+              models={models.data ?? []}
+              selected={model}
+              disabled={input.busy || Boolean(archived)}
+              onSelect={selectModel}
+            />
+            {model?.supportsReasoningEffort && (
+              <ReasoningEffortSelector
+                effort={selectedEffort ?? 'high'}
+                disabled={input.busy || Boolean(archived)}
+                onSelect={useAiAssistantStore.getState().selectReasoningEffort}
+              />
+            )}
+          </>
+        }
+        context={
+          <Context usedTokens={usedTokens} contextWindowTokens={model?.contextWindowTokens} />
+        }
+      />
+    </div>
   )
 }

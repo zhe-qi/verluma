@@ -56,7 +56,7 @@ type FetchState<T> =
 Verluma 将判别联合类型与穷尽匹配作为核心架构纪律写进了工程规范与 Lint 门禁中：
 
 - **语义化 DU 返回值**：`repo.ts` 与 `logic.ts` 面对有限结果集时（如 `deleted | missing | has_children | has_members`），统一返回语义化判别联合类型，拒绝用 `boolean` 或一堆可选字段糊弄过去。
-- **强制 `.exhaustive()` 收口**：在 `logic.ts` 的多分支决策与 `service.ts` 映射 `ERROR_CATALOG` 时，统一使用 `ts-pattern` 的 `match(...).with(...).exhaustive()`，严禁对同一判别字段写连续 `if` 瀑布（由 `verluma/no-discriminant-if-chain` 自动拦截），从根本上杜绝「漏判分支导致静默成功」的隐患。
+- **穷举联合类型**。需要处理全部结果时，可用 `ts-pattern` 的 `match(...).exhaustive()`，或使用 `switch` 并由 `typescript/switch-exhaustiveness-check` 检查遗漏的分支。只需提前返回的条件可以直接用 `if`。
 
 ---
 

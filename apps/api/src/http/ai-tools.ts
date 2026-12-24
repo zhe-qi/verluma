@@ -12,6 +12,7 @@ import {
   dictPageDescription,
   goalSchema,
 } from '#features/ai-runs/logic'
+import { editLayout, listComponents, readLayout, layoutTools } from '#features/ai/ai.logic'
 import { estimateAiTokens, type AiJson } from '#features/ai/logic'
 import { requiredActions } from '#features/proposals/logic'
 import { newProposalsEnabled } from '#features/proposals/ports'
@@ -52,47 +53,84 @@ export function buildAiTools(
     input: unknown,
     toolCallId: string,
     signal: AbortSignal | undefined,
+    name: string,
   ) => Promise<AiJson>,
   modelOutput?: (toolCallId: string) => AiJson | undefined,
+  layout?: (
+    name: string,
+    input: unknown,
+    callId: string,
+    signal: AbortSignal | undefined,
+  ) => Promise<AiJson>,
 ): ToolSet {
   return Object.fromEntries(
     definitions.map(({ name, description, schema, riskTier }) => [
       name,
-      riskTier === 'client'
-        ? dynamicTool({ description, inputSchema: jsonSchema(schema) })
-        : riskTier === 'browser-read'
-          ? dynamicTool({
-              description,
-              inputSchema: jsonSchema(schema),
-              execute: (input, { toolCallId, abortSignal }) =>
-                readPage(input, toolCallId, abortSignal),
-            })
-          : dynamicTool({
-              description,
-              inputSchema: jsonSchema(schema),
-              execute: (input, { toolCallId, abortSignal }) =>
-                execute(name, input, toolCallId, abortSignal),
-              toModelOutput: ({ output, toolCallId }) => ({
-                type: 'json',
-                value: match(AiToolExecutionOutputSchema.parse(output))
-                  .with({ kind: 'card' }, ({ card }) =>
-                    riskTier === 'read' && card.visibility === 'current'
-                      ? (modelOutput?.(toolCallId) ??
-                        registry.getReadTool(name)?.projectForModel(card.result, redactFields)
-                          .value ??
-                        null)
-                      : null,
-                  )
-                  .with({ kind: 'recoverable_error' }, ({ error }) => ({ ok: false, ...error }))
-                  .exhaustive(),
+      layout &&
+      (name === listComponents ||
+        name === readLayout ||
+        (name === editLayout && riskTier === 'preference'))
+        ? dynamicTool({
+            description,
+            inputSchema: jsonSchema(schema),
+            execute: (input, { toolCallId, abortSignal }) =>
+              layout(name, input, toolCallId, abortSignal),
+          })
+        : riskTier === 'client'
+          ? dynamicTool({ description, inputSchema: jsonSchema(schema) })
+          : riskTier === 'browser-read'
+            ? dynamicTool({
+                description,
+                inputSchema: jsonSchema(schema),
+                execute: (input, { toolCallId, abortSignal }) =>
+                  readPage(input, toolCallId, abortSignal, name),
+              })
+            : dynamicTool({
+                description,
+                inputSchema: jsonSchema(schema),
+                execute: (input, { toolCallId, abortSignal }) =>
+                  execute(name, input, toolCallId, abortSignal),
+                toModelOutput: ({ output, toolCallId }) => ({
+                  type: 'json',
+                  value: match(AiToolExecutionOutputSchema.parse(output))
+                    .with({ kind: 'card' }, ({ card }) =>
+                      riskTier === 'read' && card.visibility === 'current'
+                        ? (modelOutput?.(toolCallId) ??
+                          registry.getReadTool(name)?.projectForModel(card.result, redactFields)
+                            .value ??
+                          null)
+                        : null,
+                    )
+                    .with({ kind: 'recoverable_error' }, ({ error }) => ({ ok: false, ...error }))
+                    .exhaustive(),
+                }),
               }),
-            }),
     ]),
   )
 }
 
 export const DISABLE_SELECTION_TOOL = 'previewSelectedUsersForDisable'
 export const disableSelectionGoal = z.strictObject({})
+
+// 导航会改变用户当前操作的页面。仅询问数据、页面状态或使用方法时不给模型切页能力。
+function navigationMode(intent: string, browserPageRead: boolean) {
+  if (
+    /(?:不要|不用|别|无需)(?:帮我)?(?:打开|切换|切到|跳转|进入|前往)|如何|怎么|怎样|how (?:do|to)|do not open/i.test(
+      intent,
+    ) ||
+    !/(?:(?<!已|正在|上次)(?:打开|带我去|切到|切换到|跳到|跳转|进入|前往|转到|导航到)|(?:在|把).{1,20}(?:页面?|列表)[里中上，, ]*(?:请|帮我)?(?:筛选|过滤|设置)(?!条件|器|项)|\b(?:open|navigate|go to|switch to)\b|^\/tool navigateToPage )/i.test(
+      intent,
+    )
+  ) {
+    return null
+  }
+  return browserPageRead &&
+    /(?:告诉|回答|哪些|多少|什么|几[条个人]|核对|读取|查看|确认|列出|统计|然后|接着|继续|并查|并看|加载完成|当前(?:的)?(?:列表|视图)|[?？]|\b(?:tell|show|read|then|check|how many|current list)\b|^\/tool )/i.test(
+      intent,
+    )
+    ? ('browser-read' as const)
+    : ('client' as const)
+}
 
 export function describeAiTools(
   registry: AiCapabilityRegistryShape,
@@ -170,7 +208,12 @@ export function describeAiTools(
         ]
       : [],
   )
-  const definitions = [...read, ...write]
+  const layout = options?.prefill ? [] : layoutTools(options?.intent ?? '', allowed)
+  // 偏好变更只开放工作台目录，不能同时发起业务写入、审批或导航。
+  if (layout.some((tool) => tool.riskTier === 'preference')) {
+    return layout
+  }
+  const definitions = [...read, ...write, ...layout]
   const changes = ProposedChangeSchema.options.filter(
     (schema) =>
       (schema.shape.kind.value !== 'disable' || options?.approvals) &&
@@ -198,6 +241,7 @@ export function describeAiTools(
     .listPages()
     .filter((page) => allowed.has(page.permission))
     .map((page) => page.pathname)
+  const navigation = navigationMode(options?.intent ?? '', browserPageRead)
   const clientTools =
     canUse && pagePathnames.length > 0
       ? [
@@ -228,18 +272,25 @@ export function describeAiTools(
                 },
               ]
             : []),
-          {
-            name: 'navigateToPage',
-            description: '用户明确要求打开管理台页面时才调用，可附带列表筛选条件。',
-            schema: z.toJSONSchema(
-              z.strictObject({
-                pathname: z.enum(pagePathnames),
-                search: AiNavigationSchema.shape.search,
-              }),
-              { io: 'input' },
-            ),
-            riskTier: 'client' as const,
-          },
+          ...(navigation
+            ? [
+                {
+                  name: 'navigateToPage',
+                  description:
+                    navigation === 'browser-read'
+                      ? '需要在真实页面继续操作时才单独调用，普通查询直接用业务工具。用户管理的全部可见范围传 search.view=all，当前列表保留实际条件。范围有歧义先澄清。按返回的 activeFilters 回答，列表数据仍须用授权工具查询。'
+                      : '仅在用户明确要求导航时单独调用，可附带列表筛选条件。仅用户管理的全部可见范围传 search.view=all。',
+                  schema: z.toJSONSchema(
+                    z.strictObject({
+                      pathname: z.enum(pagePathnames),
+                      search: AiNavigationSchema.shape.search,
+                    }),
+                    { io: 'input' },
+                  ),
+                  riskTier: navigation,
+                },
+              ]
+            : []),
           ...(browserPageRead
             ? [
                 {

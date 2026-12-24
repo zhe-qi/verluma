@@ -250,9 +250,23 @@ function childReferences(d: DrizzleDb, id: string) {
 function roleReferences(d: DrizzleDb, id: string) {
   return d
     .select({ id: roles.id })
-    .from(roleDepartments)
-    .innerJoin(roles, eq(roleDepartments.roleId, roles.id))
-    .where(and(eq(roleDepartments.departmentId, id), isNull(roles.deletedAt)))
+    .from(roles)
+    .where(
+      and(
+        isNull(roles.deletedAt),
+        or(
+          exists(
+            d
+              .select({ id: roleDepartments.roleId })
+              .from(roleDepartments)
+              .where(
+                and(eq(roleDepartments.roleId, roles.id), eq(roleDepartments.departmentId, id)),
+              ),
+          ),
+          sql`${roles.scopeOverrides} @> ${JSON.stringify([{ customDepartmentIds: [id.toLowerCase()] }])}::jsonb`,
+        ),
+      ),
+    )
 }
 
 /** 调用者已锁定未删除的部门，独立 UPDATE 在新快照内检查并发提交的引用。 */

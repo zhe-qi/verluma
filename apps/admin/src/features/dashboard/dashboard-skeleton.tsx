@@ -1,10 +1,17 @@
-import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
-import type { ReactNode } from 'react'
+
+import {
+  createWorkbenchPreset,
+  workbenchEntries,
+  type WorkbenchCard,
+  type WorkbenchCapabilities,
+} from '@verluma/contract'
+
+import { dashboardCapabilities } from './workbench-data'
 
 /** KPI 卡片骨架：与真实卡片的分区比例保持一致，避免首次加载时布局跳动。 */
 function KpiCardSkeleton() {
@@ -27,7 +34,7 @@ function KpiCardSkeleton() {
 }
 
 /** 图表卡片骨架：保留标题区与绘图区的等比例留白。 */
-export function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
+function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean }) {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
@@ -51,7 +58,7 @@ export function ChartCardSkeleton({ trend = false }: { readonly trend?: boolean 
 }
 
 /** 底部整高面板骨架：真实卡片为「标题 + 内容区」两段式且会撑满网格行高，故不画页脚。 */
-export function PanelCardSkeleton() {
+function PanelCardSkeleton() {
   return (
     <Card className="border-border gap-0 py-0 shadow-none">
       <div className="flex flex-col gap-4 px-5 py-5">
@@ -65,90 +72,64 @@ export function PanelCardSkeleton() {
   )
 }
 
-/** 路由兜底和页面共用网格，各区域数据就绪后独立替换骨架。 */
-export function DashboardGrid({
-  canReadAudit,
-  canReadOps,
-  statsFailed,
-  kpis,
-  healthKpi,
-  trend,
-  distribution,
-  radar,
-  modules,
-  activities,
-}: {
-  readonly canReadAudit: boolean
-  readonly canReadOps: boolean
-  readonly statsFailed?: boolean
-  readonly kpis?: readonly ReactNode[]
-  readonly healthKpi?: ReactNode
-  readonly trend?: ReactNode
-  readonly distribution?: ReactNode
-  readonly radar?: ReactNode
-  readonly modules?: ReactNode
-  readonly activities?: ReactNode
-}) {
-  if (statsFailed) {
-    return canReadOps ? (
-      <div className="grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2">
-        {healthKpi ?? <KpiCardSkeleton />}
-        {radar ?? <PanelCardSkeleton />}
-      </div>
-    ) : null
-  }
-  const kpiCount = (kpis?.length ?? 2 + Number(canReadAudit)) + Number(canReadOps)
-  return (
-    <div className="flex flex-col gap-4">
-      <div
-        className={cn(
-          'grid grid-cols-1 gap-2.5 @[17rem]/dashboard:grid-cols-2 @[38rem]/dashboard:gap-4',
-          kpiCount === 3 && '@[64rem]/dashboard:grid-cols-3',
-          kpiCount === 4 && '@[64rem]/dashboard:grid-cols-4',
-        )}
-      >
-        {kpis ?? (
-          <>
-            {canReadAudit && <KpiCardSkeleton />}
-            <KpiCardSkeleton />
-            <KpiCardSkeleton />
-          </>
-        )}
-        {canReadOps && (healthKpi ?? <KpiCardSkeleton />)}
-      </div>
+const widths = {
+  quarter: '@[64rem]/dashboard:col-span-3',
+  third: '@[64rem]/dashboard:col-span-4',
+  half: '@[64rem]/dashboard:col-span-6',
+  wide: '@[64rem]/dashboard:col-span-8',
+  full: '@[64rem]/dashboard:col-span-12',
+}
+export const gridClass = 'grid grid-cols-12 gap-x-2.5 gap-y-4 @[38rem]/dashboard:gap-x-4'
 
-      <div className="grid grid-cols-1 gap-4 @[58rem]/dashboard:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        {trend ?? <ChartCardSkeleton trend />}
-        {distribution ?? <ChartCardSkeleton />}
-      </div>
-
-      <div
-        className={cn(
-          'grid grid-cols-1 gap-4 @[36rem]/dashboard:grid-cols-2',
-          canReadOps && '@[64rem]/dashboard:grid-cols-3',
-        )}
-      >
-        {canReadOps && (radar ?? <PanelCardSkeleton />)}
-        {modules ?? <PanelCardSkeleton />}
-        {activities ?? <PanelCardSkeleton />}
-      </div>
-    </div>
+export function cardClass(card: WorkbenchCard | { type: 'Hidden' }) {
+  return cn(
+    'col-span-full min-w-0',
+    card.type === 'Metric' && card.props.width !== 'full' && '@[17rem]/dashboard:col-span-6',
+    card.type !== 'Hidden' &&
+      (card.props.width === 'quarter' ||
+        card.props.width === 'third' ||
+        card.props.width === 'half') &&
+      '@[36rem]/dashboard:col-span-6',
+    card.type !== 'Hidden' && widths[card.props.width],
   )
 }
 
-/**
- * 路由级看板兜底：与 `Dashboard` 挂载后的骨架屏保持同构，
- * 并沿用同一 `max-w-[1560px]` 内容宽度，避免 chunk 加载完成后整页换宽/换高重排。
- */
+export function CardSkeleton({ type }: { type: WorkbenchCard['type'] }) {
+  if (type === 'Metric') {
+    return <KpiCardSkeleton />
+  }
+  if (type === 'Trend' || type === 'Distribution') {
+    return <ChartCardSkeleton trend={type === 'Trend'} />
+  }
+  return <PanelCardSkeleton />
+}
+
+/** 初次读取版本前按当前授权的预设占位，真实定义返回后按每张卡片的宽度独立加载。 */
+export function DashboardSkeleton({ caps }: { caps: WorkbenchCapabilities }) {
+  return (
+    <>
+      <Skeleton className="h-9 w-full" />
+      <div className={gridClass}>
+        {workbenchEntries(createWorkbenchPreset(caps)).map(
+          ({ id, card }) =>
+            card.type !== 'Hidden' && (
+              <div key={id} className={cardClass(card)}>
+                <Skeleton className="mb-1 h-4 w-16" />
+                <CardSkeleton type={card.type} />
+              </div>
+            ),
+        )}
+      </div>
+    </>
+  )
+}
+
 export function DashboardRouteFallback() {
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canReadAudit = evaluateUserPermission(currentUser, 'audit:read')
-  const canReadOps = canUseOptionalAction(currentUser, 'ops:read')
-
   return (
     <DashboardShell>
       <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
-        <DashboardGrid canReadAudit={canReadAudit} canReadOps={canReadOps} />
+        <DashboardSkeleton caps={dashboardCapabilities(currentUser)} />
       </div>
     </DashboardShell>
   )

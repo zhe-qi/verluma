@@ -13,7 +13,7 @@ import {
   hasProvidedField,
   patchField,
 } from '#core/primitives'
-import { DataScopeTypeSchema, RecordStatusSchema } from '#enums'
+import { RecordStatusSchema } from '#enums'
 import { PermissionSchema } from '#permissions'
 
 /** 头像允许的最大字节数（5 MiB），直传与回写共用同一上限 */
@@ -86,7 +86,6 @@ export const AuthMeOutputSchema = z.object({
   department: AuthDepartmentSchema.nullable().meta({
     description: '所属部门摘要，未安装部门模块时为 null',
   }),
-  dataScope: DataScopeTypeSchema.meta({ description: '当前生效的数据权限范围' }),
   roles: z.array(CodeKeySchema).meta({ description: '已分配角色编码列表' }),
   permissions: z.array(PermissionSchema).meta({ description: '已授权权限动作键列表' }),
   isSuperAdmin: z.boolean().meta({ description: '是否为超级管理员' }),

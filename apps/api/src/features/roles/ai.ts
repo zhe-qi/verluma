@@ -10,14 +10,35 @@ import {
   aiPaginationShape,
   aiRecordStatusSchema,
   defineReadTool,
+  projectModelFields,
   type AiCapabilityContribution,
 } from '#shared/ai-capability-types'
 import { appError } from '#shared/errors'
-import { ListRolesInputSchema } from '@verluma/contract'
+import { ListRolesInputSchema, type Role } from '@verluma/contract'
 
 import { missingMemberPermission } from './agent.ts'
 import { semanticRolesRepo } from './ai.repo.ts'
 import { getRoleById, listRoles } from './service.ts'
+
+const roleFields = [
+  'id',
+  'code',
+  'name',
+  'dataScope',
+  'status',
+  'permissions',
+  'scopeOverrides',
+] as const
+
+function summarizeRole(role: Role) {
+  return {
+    ...role,
+    scopeOverrides: role.scopeOverrides.map(({ permission, dataScope }) => ({
+      permission,
+      dataScope,
+    })),
+  }
+}
 
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
@@ -32,7 +53,8 @@ export function createAiCapabilities(): AiCapabilityContribution {
     readTools: [
       defineReadTool({
         name: 'queryRoles',
-        description: '查询角色及数据范围，传 ID 时查询详情',
+        description:
+          '查询角色及数据范围，传 ID 时查询详情。dataScope 为默认范围，scopeOverrides 仅替换对应操作的范围，不含自定义部门明细。',
         shape: {
           ...aiPaginationShape,
           id: aiOptionalRecordIdSchema,
@@ -40,9 +62,21 @@ export function createAiCapabilities(): AiCapabilityContribution {
           status: aiRecordStatusSchema,
         },
         required: 'role:read',
-        modelFields: ['id', 'code', 'name', 'dataScope', 'status', 'permissions'],
+        offsetFields: roleFields,
+        projectForModel(value, fields) {
+          // 旧快照也按当前投影裁剪，隐藏权限点时同步移除覆盖里的权限标识。
+          const hidden = new Set(fields).add('customDepartmentIds')
+          if (fields.has('permissions')) {
+            hidden.add('scopeOverrides')
+          }
+          return projectModelFields(value, roleFields, hidden)
+        },
         execute: ({ id, ...input }) =>
-          id ? getRoleById(id) : listRoles(ListRolesInputSchema.parse(input)),
+          id
+            ? getRoleById(id).pipe(Effect.map(summarizeRole))
+            : listRoles(ListRolesInputSchema.parse(input)).pipe(
+                Effect.map((page) => ({ ...page, items: page.items.map(summarizeRole) })),
+              ),
       }),
     ],
   }

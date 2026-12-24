@@ -1,9 +1,11 @@
 import { type Page } from '@playwright/test'
 
-import type {
-  DashboardAuditStatsOutput,
-  DashboardOpsStatsOutput,
-  DashboardOverviewOutput,
+import {
+  createWorkbenchPreset,
+  isPermission,
+  type DashboardAuditStatsOutput,
+  type DashboardOpsStatsOutput,
+  type DashboardOverviewOutput,
 } from '@verluma/contract'
 
 export type MockRole = 'admin' | 'member'
@@ -23,7 +25,6 @@ export const ADMIN_PROFILE = {
     code: 'HQ',
     name: '总公司',
   },
-  dataScope: 'ALL',
   roles: ['super_admin'],
   permissions: [
     'department:read',
@@ -56,7 +57,6 @@ export const MEMBER_PROFILE = {
     code: 'RD',
     name: '研发中心',
   },
-  dataScope: 'SELF_ONLY',
   roles: ['member'],
   permissions: ['dict:read', 'param:read', 'resource:read'],
   isSuperAdmin: false,
@@ -349,18 +349,34 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
 
+    if (path === 'dashboard/workbench') {
+      const admin = currentRole === 'admin'
+      const ops = admin && isPermission('ops:read')
+      await ok({
+        title: '系统预设',
+        versionId: null,
+        sourceVersionId: null,
+        createdAt: null,
+        definition: createWorkbenchPreset({ audit: admin, ops }),
+        revision: 0,
+        presetRevision: `v1-${Number(admin)}-${Number(ops)}`,
+        readOnly: false,
+      })
+      return
+    }
+
     if (path === 'dashboard/overview') {
-      await ok(dashboardOverview)
+      await ok({ ...dashboardOverview, range: route.request().postDataJSON().json.range })
       return
     }
 
     if (path === 'dashboard/auditStats') {
-      await ok(dashboardAudit)
+      await ok({ ...dashboardAudit, range: route.request().postDataJSON().json.range })
       return
     }
 
     if (path === 'ops/dashboardStats') {
-      await ok(dashboardOps)
+      await ok({ ...dashboardOps, range: route.request().postDataJSON().json.range })
       return
     }
 
@@ -496,6 +512,8 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
             departmentCode: ADMIN_PROFILE.department.code,
             departmentName: ADMIN_PROFILE.department.name,
             status: 'active',
+            mustChangePassword: false,
+            twoFactorEnabled: false,
             isSuperAdmin: true,
             roleIds: ['0195b4e2-0000-7000-8000-000000000101'],
             roleCodes: ['super_admin'],
@@ -519,6 +537,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
             dataScope: 'ALL',
             permissions: ADMIN_PROFILE.permissions,
             customDepartmentIds: [],
+            scopeOverrides: [],
             isSystem: true,
             status: 'active',
             createdAt: '2026-11-25T00:00:00Z',

@@ -6,10 +6,12 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from '@/components/ui/message-scroller'
+import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import type { ReactNode } from 'react'
 
 interface ConversationProps {
+  readonly page?: boolean
   readonly children: ReactNode
   readonly hasEarlier: boolean
   readonly loadingEarlier: boolean
@@ -18,6 +20,7 @@ interface ConversationProps {
 }
 
 export function Conversation({
+  page = false,
   children,
   hasEarlier,
   loadingEarlier,
@@ -38,7 +41,12 @@ export function Conversation({
             }
           }}
         >
-          <MessageScrollerContent className="min-w-0 px-4 py-5">
+          <MessageScrollerContent
+            className={cn(
+              'min-w-0 px-4 py-5',
+              page && 'mx-auto w-full max-w-3xl gap-8 px-1 sm:px-4 sm:py-8',
+            )}
+          >
             {hasEarlier && (
               <Button
                 variant="ghost"

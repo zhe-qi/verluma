@@ -26,8 +26,6 @@ const actor: AuthenticatedUser = {
   isSuperAdmin: true,
   isDisabled: false,
   departmentId: null,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 let harness: PgliteTestHarness
@@ -61,7 +59,16 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
             ...actor,
             id: SEED_IDS.userMember,
             isSuperAdmin: false,
-            dataScope: 'SELF_ONLY',
+            roles: [
+              {
+                id: SEED_IDS.roleMember,
+                code: 'member',
+                permissions: ['user:read'],
+                dataScope: 'SELF_ONLY',
+                customDepartmentIds: [],
+                scopeOverrides: [],
+              },
+            ],
           }),
         )
         assert.deepEqual(
@@ -203,8 +210,16 @@ it.effect('部门范围包含本人，登录日志按状态和本人过滤后分
           Effect.provideService(CurrentActor, {
             ...actor,
             isSuperAdmin: false,
-            dataScope: 'CUSTOM',
-            visibleDepartmentIds: [SEED_IDS.deptRd],
+            roles: [
+              {
+                id: SEED_IDS.roleMember,
+                code: 'member',
+                permissions: ['user:read'],
+                dataScope: 'CUSTOM',
+                customDepartmentIds: [SEED_IDS.deptRd],
+                scopeOverrides: [],
+              },
+            ],
           }),
         )
         assert.sameMembers(
@@ -219,7 +234,16 @@ it.effect('部门范围包含本人，登录日志按状态和本人过滤后分
               ...actor,
               id: member,
               isSuperAdmin: false,
-              dataScope: 'SELF_ONLY',
+              roles: [
+                {
+                  id: SEED_IDS.roleMember,
+                  code: 'member',
+                  permissions: ['audit:read'],
+                  dataScope: 'SELF_ONLY',
+                  customDepartmentIds: [],
+                  scopeOverrides: [],
+                },
+              ],
             }),
           )
         query.mockClear()
@@ -239,5 +263,5 @@ it.effect('部门范围包含本人，登录日志按状态和本人过滤后分
         }
       }).pipe(Effect.scoped),
     )
-    .pipe(Effect.provide(harness.dbLayer)),
+    .pipe(Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer))),
 )

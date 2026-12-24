@@ -77,8 +77,6 @@ it.skipIf(!url || !endpoint).each(['csv', 'xlsx'] as const)(
       departmentId: null,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [],
     }
     const dbLayer = DbService.layerPostgres(url!)

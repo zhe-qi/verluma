@@ -187,48 +187,63 @@ export function toExportJob(row: Parameters<typeof mapExportJob>[0]): ExportJob 
   })
 }
 
-const ExportScopeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('ALL') }),
-  z.object({
-    kind: z.literal('DEPT_SET'),
-    departmentIds: z.array(UuidSchema),
-    ownerId: UuidSchema,
-  }),
-  z.object({ kind: z.literal('DEPT'), departmentId: UuidSchema, ownerId: UuidSchema }),
-  z.object({ kind: z.literal('SELF'), ownerId: UuidSchema }),
-])
+const ExportScopeSchema = z.strictObject({
+  version: z.literal(2),
+  plan: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('ALL') }),
+    z.strictObject({
+      kind: z.literal('DEPT_SET'),
+      departmentIds: z.array(UuidSchema),
+      ownerId: UuidSchema,
+    }),
+    z.strictObject({ kind: z.literal('DEPT'), departmentId: UuidSchema, ownerId: UuidSchema }),
+    z.strictObject({ kind: z.literal('SELF'), ownerId: UuidSchema }),
+  ]),
+})
 
 export function recordExportScope(filters: ExportJob['filters'], scope: DataScopePlan) {
-  return { ...filters, [EXPORT_SCOPE_FIELD]: scope }
+  return { ...filters, [EXPORT_SCOPE_FIELD]: { version: 2, plan: scope } }
 }
 
-/** 重签时当前范围必须覆盖生成文件时使用的完整查询范围。 */
-export function canDownloadExport(
+/** 受理后扩权也不得扩大已申请的数据集。生成、发布与签发均复核当前授权能覆盖原计划。 */
+export function authorizedExportScope(
   job: Pick<ExportJob, 'jobType' | 'filters'>,
   currentScope: DataScopePlan,
-): boolean {
-  if (job.jobType === 'dicts' || job.jobType === 'params' || currentScope.kind === 'ALL') {
-    return true
+): DataScopePlan | null {
+  if (currentScope.kind === 'NONE') {
+    return null
+  }
+  // 租户全局配置沿用配置读取授权，没有按部门或本人划分的数据集。
+  if (job.jobType === 'dicts' || job.jobType === 'params') {
+    return { kind: 'ALL' }
   }
 
-  // 受限用户下载时必须校验 Worker 冻结的范围快照。
-  const recorded = ExportScopeSchema.safeParse(job.filters?.[EXPORT_SCOPE_FIELD])
-  if (
-    !recorded.success ||
-    recorded.data.kind === 'ALL' ||
-    recorded.data.ownerId !== currentScope.ownerId
-  ) {
-    return false
+  const recorded = ExportScopeSchema.safeParse(job.filters?.[EXPORT_SCOPE_FIELD]).data?.plan
+  if (!recorded) {
+    return null
+  }
+  if (currentScope.kind === 'ALL') {
+    return recorded
+  }
+  if (recorded.kind === 'ALL' || recorded.ownerId !== currentScope.ownerId) {
+    return null
   }
 
-  const departmentIds = (scope: Exclude<DataScopePlan, { kind: 'ALL' }>) =>
+  const departmentIds = (scope: Exclude<DataScopePlan, { kind: 'ALL' | 'NONE' }>) =>
     match(scope)
       .with({ kind: 'DEPT_SET' }, (plan) => plan.departmentIds)
       .with({ kind: 'DEPT' }, (plan) => [plan.departmentId])
       .with({ kind: 'SELF' }, () => [])
       .exhaustive()
   const currentDepartments = new Set(departmentIds(currentScope))
-  return departmentIds(recorded.data).every((id) => currentDepartments.has(id))
+  return departmentIds(recorded).every((id) => currentDepartments.has(id)) ? recorded : null
+}
+
+export function canDownloadExport(
+  job: Pick<ExportJob, 'jobType' | 'filters'>,
+  currentScope: DataScopePlan,
+): boolean {
+  return authorizedExportScope(job, currentScope) !== null
 }
 
 /** 导出任务状态机：尚可重试时退回 pending，成功与最终失败均不可再领取 */

@@ -14,6 +14,7 @@ import { Effect } from 'effect'
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 import { waitForDevApi } from './api-endpoint.ts'
 import { ensureConsole } from './dev-console-binary.ts'
+import { stopDevProcess } from './dev-services.ts'
 import { sessionCommand, startSession } from './dev-session.ts'
 import { acquireHatchetDirectory } from './hatchet-data.ts'
 import { discoverApps, type DevApp } from './workspace.ts'
@@ -170,7 +171,18 @@ const start = Effect.gen(function* () {
     )
   }
   const dashboard =
-    together && interactive && process.env.TERM !== 'dumb' && process.env.VERLUMA_DEV_PLAIN !== '1'
+    !liteMode &&
+    together &&
+    interactive &&
+    process.env.TERM !== 'dumb' &&
+    process.env.VERLUMA_DEV_PLAIN !== '1'
+  if (dashboard && !background) {
+    yield* tryAsync(() =>
+      ensureConsole().catch((error: unknown) => {
+        console.warn('开发终端不可用，使用普通日志。', errorMessage(error))
+      }),
+    )
+  }
   const baseEnv = liteMode ? { ...process.env, VERLUMA_DEV_LITE: '1' } : process.env
   // 用 Node 执行本地入口，避免在 Windows 上经过 .cmd 转发终端输入。
   const taskArgs = args[0] === '--' ? args.slice(1) : args
@@ -200,6 +212,7 @@ const start = Effect.gen(function* () {
       ],
       {
         cwd: workspace,
+        detached: together && process.platform !== 'win32',
         stdio: 'inherit',
         env,
       },
@@ -274,7 +287,7 @@ async function startTogether(
     stopped.abort()
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null) {
-        child.kill(signal)
+        stopDevProcess(child, signal, () => console.error('关闭开发服务进程组失败'))
       }
     }
   }

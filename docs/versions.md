@@ -8,13 +8,13 @@
 
 ### 开发环境、构建和测试
 
-| 依赖 / 运行时                                          | 版本线             | 在本项目中的用法                                                                                                                   |
-| :----------------------------------------------------- | :----------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js / pnpm                                         | `>=26` / `12.30.1` | 直接使用内置 `Temporal`。Node.js 运行 TypeScript 时移除类型标注，脚本须满足 `erasableSyntaxOnly: true`                             |
-| `typescript`                                           | `7.1.2`            | 用 Go 编写的原生编译器执行 `tsc --noEmit`，注册表和 lint 使用 `typescript/ast` 及 `typescript/async`、`typescript/sync`            |
-| `vite-plus`                                            | `1.11.1`           | 用 `vp run`、`vp lint`、`vp fmt` 和 `vp test`。内置 Oxlint `1.98`、Oxfmt `0.83`、tsrs `7.1.0-rc.5`、tsdown `0.23.10` 和 Vite `8.4` |
-| `vitest` / `@vitest/browser-playwright` / `@vitest/ui` | `5.1.2`            | 根单测和管理台 Browser Mode 分开运行                                                                                               |
-| `playwright` / `@playwright/test`                      | `1.66.1`           | 浏览器与测试包保持版本匹配，见[测试指南](testing.md#browser-mode-视觉回归)                                                         |
+| 依赖 / 运行时                                          | 版本线                           | 在本项目中的用法                                                                                                                   |
+| :----------------------------------------------------- | :------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js / pnpm                                         | `>=26`（Active LTS） / `12.30.1` | 直接使用内置 `Temporal`。Node.js 运行 TypeScript 时移除类型标注，脚本须满足 `erasableSyntaxOnly: true`                             |
+| `typescript`                                           | `7.1.2`                          | 用 Go 编写的原生编译器执行 `tsc --noEmit`，注册表和 lint 使用 `typescript/ast` 及 `typescript/async`、`typescript/sync`            |
+| `vite-plus`                                            | `1.11.1`                         | 用 `vp run`、`vp lint`、`vp fmt` 和 `vp test`。内置 Oxlint `1.98`、Oxfmt `0.83`、tsrs `7.1.0-rc.5`、tsdown `0.23.10` 和 Vite `8.4` |
+| `vitest` / `@vitest/browser-playwright` / `@vitest/ui` | `5.1.2`                          | 根单测和管理台 Browser Mode 分开运行                                                                                               |
+| `playwright` / `@playwright/test`                      | `1.66.1`                         | 浏览器与测试包保持版本匹配，见[测试指南](testing.md#browser-mode-视觉回归)                                                         |
 
 ### 契约、认证和后端服务
 
@@ -53,6 +53,8 @@
 | `knitwork`                                      | `1.3.0`            | 仅限 `libs/registry-plugin`                                                                                             |
 
 ## 预发布版本线
+
+以下两套依赖在社区与本项目的完整回归基建中已验证稳定，且在生产场景被广泛采用；仓库经 `catalog:` 统一锁定版本，升级前先跑全量回归。
 
 | 依赖                                                                                                    | 版本            | 约束                             |
 | :------------------------------------------------------------------------------------------------------ | :-------------- | :------------------------------- |

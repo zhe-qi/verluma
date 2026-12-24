@@ -56,7 +56,7 @@ The assistant can read filters and selections on the Users page. To disable an a
 
 Consider adding a two-factor authentication filter to a user list. The page might show only members of the current department while the total counts everyone. That discrepancy reveals information about accounts outside the viewer's scope.
 
-The [user repository](apps/api/src/features/users/repo.ts) combines filters and data scope in `usersListWhere(input, scope)`. Both the row query and any separate count query reuse the resulting `whereClause`.
+`usersListWhere(input, scope)` in [user list filters](apps/api/src/shared/users-list-filters.ts) combines filters and data scope, and the [user repository](apps/api/src/features/users/repo.ts) reuses the resulting `whereClause` for both the row query and any separate count query.
 
 After installing dependencies, inspect the context available to an agent and the verification plan for this file.
 
@@ -90,20 +90,18 @@ Derived projects record their baseline and module selection in `verluma.lock`. T
 
 <!-- template:end -->
 
+## Design rationale and stack choices
+
+Verluma is designed around **AI-assisted development economics** rather than pre-AI hand-coding trade-offs:
+
+- **Strong typing and strict guardrails benefit both humans and AI.** On the backend, **Effect v4** makes success values, expected errors and service dependencies explicit (`Effect<A, E, R>`) with structured concurrency and interruption control. Combined with FCIS layering, custom Oxlint architectural rules, bundled [agent skills](.agents/skills) and the `context` / `slice` / `verify` toolchain, implicit conventions and newer API usage become deterministic compiler and test feedback—lowering the ongoing cost of changes, tooling maintenance and optional evolutions like multi-tenancy when working with AI.
+- **Built on current mainstream baselines.** **Node.js 26** is the current Active LTS release. The admin console uses **Base UI** (`@base-ui/react`, shadcn's default headless foundation) and the widely proven **TanStack** stack (Router, Query, Form, Table) alongside React 19, React Compiler and Tailwind CSS v4.
+- **General-purpose authorization and verified dependencies.** **AWS Cedar** provides a general, statically validated policy model: the starter ships minimal baseline and resource-sharing templates while keeping the full engine and schema-sync pipeline wired so downstream projects can grow into ABAC or fine-grained sharing without rewriting authorization. **Drizzle 1.0 RC** and **oRPC v2 beta** are mature in practice and verified against the full regression suite; versions are pinned via `catalog:` and all `0.x` packages stay behind single-file adapter boundaries (see [version constraints](docs/versions.md)).
+- **Lightweight core, opt-in native modules.** The core stack runs purely on TypeScript and starts with `pnpm dev:lite` without Docker or `.env`. The demo needs no Go, Rust, Typst or terminal installation. Single-tenant mode avoids unnecessary overhead by default while keeping a documented, AI-assisted path to RLS multi-tenancy. See the [technical FAQ](https://zheqi.mom/docs/faq) for more details.
+
 ## Quick start
 
-Use Node.js `>=26` and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look, or use Docker for separate API and worker processes or database concurrency tests.
-
-<!-- module:printing -->
-
-With printing installed, run `pnpm build:printing` after installing dependencies to prepare the pinned Typst CLI and Chinese font. In Data Dictionaries, select a dictionary and choose **Preview PDF** to download or print all its entries. Printing works independently of imports and exports. See the [printing examples](apps/api/src/features/printing/examples/README.md) (Chinese).
-
-<!-- endmodule -->
-
-<!-- module:exports -->
-
-If your project includes imports and exports, install Go 1.27.5 and Rust 1.92.0. Run `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`, then run `pnpm build:transfers` after installing dependencies and whenever the file engines change. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
-<!-- endmodule -->
+Use Node.js `>=26` (Active LTS) and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look without Docker or `.env`, or use Docker for separate API and worker processes or database concurrency tests.
 
 ### Try it without Docker
 
@@ -116,7 +114,7 @@ You can skip creating an `.env` file. Open the [admin console](http://localhost:
 
 The lightweight setup stores data in PGlite, caches it in memory, and saves uploads to local disk. It runs migrations automatically and seeds an empty database with demo data. Your data survives restarts. **To erase the local database and uploads**, run `pnpm dev:lite --reset`. The default data directory is `.cache/dev-lite/`.
 
-Hatchet Embedded runs jobs with an in-process worker. The first launch downloads and verifies the engine and its own PostgreSQL runtime. Run `pnpm hatchet:assets` ahead of time and use `VERLUMA_HATCHET_OFFLINE=1 pnpm dev:lite` to disable downloads. Use a trusted development network. See the [workflow guide](scripts/deploy/workflow/README.md).
+The demo uses plain logs and skips downloads for the console, file engines, printing and Hatchet. Try sign-in, admin pages and ordinary uploads and downloads. Use the full environment below for background jobs, imports, exports and PDF printing. Each mode has separate data.
 
 ### Full local stack (Docker)
 
@@ -129,6 +127,18 @@ pnpm dev:all
 ```
 
 Setup creates `.env` if missing, starts PostgreSQL 18, VersityGW, Hatchet Lite, and Valkey, then runs migrations and loads demo data. By default, the API process also runs the worker. Sign in to the [admin console](http://localhost:5173). Look for “API 文档” in the startup log to find the API reference URL.
+
+<!-- module:printing -->
+
+> **Optional module: printing (`printing`).** Full development prepares the pinned Typst CLI and Chinese font automatically. Run `pnpm build:printing` to prepare them ahead of time. In Data Dictionaries, select a dictionary and choose **Preview PDF** to download or print all its entries. Printing works independently of imports and exports. See the [printing examples](apps/api/src/features/printing/examples/README.md) (Chinese).
+
+<!-- endmodule -->
+
+<!-- module:exports -->
+
+> **Optional module: imports and exports (`exports` / `imports`).** With a transfer budget, full development starts with cached engines or downloads verified binaries. If downloads fail, automatic source builds require Go 1.27.5 and Rust 1.92.0 with the WASM target. Install it with `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`. Use `pnpm build:transfers` to rebuild manually. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
+
+<!-- endmodule -->
 
 <details>
 <summary>Startup diagnostics, database checks and storage settings</summary>
@@ -159,7 +169,7 @@ Choose `--state redis|postgres` and `--storage external|versitygw` independently
 
 For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and workspace clients under `apps/*` with a `dev` script in parallel. The admin proxy waits for this session’s API to be ready before forwarding requests. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
 
-- `pnpm setup` tries to install a platform binary. Retry with `pnpm dev install`. Installation checks SHA-256 and protocol compatibility. For offline installs, set `VERLUMA_DEV_CONSOLE_OFFLINE=1` and place the executable and its matching `.sha256` in `dist/dev-console/0.1.0/<platform>-<arch>/`. Before the first release, run `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release` in the source repository. Normal startup stays offline and falls back to plain logs.
+- Use `pnpm dev install` to preinstall the console. Installation checks SHA-256 and protocol compatibility. For offline installs, set `VERLUMA_DEV_CONSOLE_OFFLINE=1` and place the executable and its matching `.sha256` in `dist/dev-console/0.1.0/<platform>-<arch>/`. Before the first release, run `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release` in the source repository. Interactive `pnpm dev` attempts installation when needed and falls back to plain logs.
 - Press `h` for HTTP or `e` for errors and warnings. Press `/` and enter text or filters such as `service:api method:post status:5xx duration:>500` or `path:/exports db:>10`. Use ↑ ↓ and Enter to inspect a record, Tab to switch between overview, request, response and trace, `c` to copy a query, End to follow and `?` for help.
 - Select a service with ← → and press `r` to restart, `x` to stop or `s` to start. `R` restarts all. Press `i` to send keys to a client and Esc to return. Native terminal shortcuts require Python 3.9+ on macOS or Linux. Other environments forward standard input. A failed service leaves the session available.
 - Press `d` to detach and run `pnpm dev attach` to reconnect. Use `pnpm dev up` or `pnpm dev up lite` to start in the background. Each workspace has one session. Pressing `q` or Ctrl+C or running `pnpm dev down` stops the entire session for all connected terminals.
@@ -242,7 +252,7 @@ Only `fetch` needs a network connection. The diff shows edits made upstream, loc
 
 - [Architecture and development guide](https://zheqi.mom/docs/architecture) · [Technical FAQ](https://zheqi.mom/docs/faq) · [Repository conventions](./AGENTS.md) · [Testing](./docs/testing.md)
 - [Production deployment](https://zheqi.mom/docs/deployment) · [Database and migrations](https://zheqi.mom/docs/database) · [Files, background jobs, and notifications](https://zheqi.mom/docs/files-and-async)
-- Run `pnpm check:ci` before submitting a pull request.
+- Before opening a pull request against main, run `pnpm verify --changed --base origin/main` to check your branch. Use `pnpm check:ci` for the full local suite.
 
 <!-- module:external -->
 

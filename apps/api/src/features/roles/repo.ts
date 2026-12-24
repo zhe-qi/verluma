@@ -136,6 +136,7 @@ export const createRoleRepo = Effect.fnUntraced(function* (
         name: input.name,
         description: input.description ?? null,
         dataScope: input.dataScope,
+        scopeOverrides: input.scopeOverrides,
         permissions: [...input.permissions],
         isSystem: false,
         status: input.status,
@@ -167,6 +168,7 @@ export const updateRoleRepo = Effect.fnUntraced(function* (
         name: input.name,
         description: input.description,
         dataScope: input.dataScope,
+        scopeOverrides: input.scopeOverrides,
         permissions,
         status: input.status,
       },
@@ -353,6 +355,7 @@ const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: read
         id: roles.id,
         status: roles.status,
         dataScope: roles.dataScope,
+        scopeOverrides: roles.scopeOverrides,
         permissions: roles.permissions,
       })
       .from(userRoles)
@@ -427,17 +430,6 @@ export const listRoleMemberIdsRepo = Effect.fnUntraced(function* (roleId: string
       .limit(ROLE_MEMBER_BATCH_SIZE),
   )
   return rows.map(({ id }) => id)
-})
-
-export const listRoleMemberDepartmentsRepo = Effect.fnUntraced(function* (roleId: string) {
-  const db = yield* DbService
-  return yield* db.use((d) =>
-    d
-      .selectDistinct({ departmentId: userDepartmentId })
-      .from(userRoles)
-      .innerJoin(users, eq(userRoles.userId, users.id))
-      .where(and(eq(userRoles.roleId, roleId), isNull(users.deletedAt))),
-  )
 })
 
 export const lockMemberTargetsRepo = Effect.fnUntraced(function* (userIds: readonly string[]) {

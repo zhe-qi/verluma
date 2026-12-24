@@ -56,7 +56,7 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
 
 给用户列表增加“双因素认证是否启用”筛选时，最容易漏掉的是分页总数。如果列表限定在当前部门，总数却统计了所有部门，用户即使看不到其他部门的记录，也能推断出范围之外的账号数量。
 
-在现有[用户查询实现](apps/api/src/features/users/repo.ts)中，`usersListWhere(input, scope)` 将筛选条件与数据范围合并。列表查询和单独执行的计数查询复用同一个 `whereClause`。这个设计让两条查询路径遵守同一条业务规则。
+在现有[用户筛选条件](apps/api/src/shared/users-list-filters.ts)与[用户查询实现](apps/api/src/features/users/repo.ts)中，`usersListWhere(input, scope)` 将筛选条件与数据范围合并。列表查询和单独执行的计数查询复用同一个 `whereClause`。这个设计让两条查询路径遵守同一条业务规则。
 
 安装依赖后，可以用以下命令检查编码助手拿到的上下文，以及仓库为这次变更安排的验证范围。
 
@@ -90,20 +90,18 @@ Verluma 按业务领域组织代码，在领域内部区分纯业务逻辑、服
 
 <!-- template:end -->
 
+## 设计理念与技术选型
+
+Verluma 按**人机协同（AI Coding）时代**的工程成本结构设计，而非沿用纯手写时代的权衡标准：
+
+- **强类型与严格约束是对人和 AI 的双向优势**　后端选择 **Effect v4**（显式表达成功值、预期错误与依赖上下文 `Effect<A, E, R>`，内置结构化并发与中断控制），配合 FCIS 分层、自定义 Oxlint 架构规则、[Agent Skills](.agents/skills) 以及 `context` / `slice` / `verify` 工具链，把隐性规范与新版本 API 用法变成确定的静态与测试反馈。规矩清晰、约束前置，反而能显著降低 AI 和团队长期改动、排障、维护工具链以及按需开启多租户的成本。
+- **基于当前主流稳定基线选型**　**Node.js 26** 为当前 Active LTS 稳定版本；前端采用 shadcn 当前默认底层 **Base UI**（`@base-ui/react`）以及 React 生态公认成熟的 **TanStack 全家桶**（Router / Query / Form / Table），配合 React 19 + React Compiler 与 Tailwind CSS v4。
+- **权限通用性与依赖稳定性**　选用 **AWS Cedar** 是为了提供足够通用、可静态校验的策略模型——模板默认仅预置最小基线与资源共享模板策略，为业务按需扩展 ABAC 或细粒度资源共享留出完整链路，避免后期推翻重做；**Drizzle 1.0 RC** 与 **oRPC v2 beta** 均在社区与本项目完整回归基建中验证稳定，所有版本通过 `catalog:` 统一锁定，`0.x` 依赖均隔离在单文件适配层内（详见[版本基线与隔离边界](docs/versions.md)）。
+- **轻量体验，按需启用重模块**　核心应用只需纯 TypeScript 环境，运行 `pnpm dev:lite` 即可免 Docker 启动。轻量启动无需 Go、Rust、Typst 或开发终端；默认单租户避免无谓复杂度，需要多租户时可按内置指南与 Skill 在 AI 辅助下按需开启。更多问答见[技术选型 FAQ](https://zheqi.mom/docs/faq)。
+
 ## 快速开始
 
-准备 Node.js `>=26` 和 pnpm `12.30.1`。在仓库根目录选择一种启动方式。第一次看项目，先试轻量模式就够了。要分开运行 API 和 Worker 或验证数据库并发，直接用 Docker。
-
-<!-- module:printing -->
-
-保留打印模块时，安装依赖后运行 `pnpm build:printing` 准备固定版本的 Typst 和中文字体。进入「系统管理 → 字典管理」，选择字典后点击「预览 PDF」，即可下载或打印完整清单。查看[打印样例](apps/api/src/features/printing/examples/README.md)。打印可以独立于导入导出使用。
-
-<!-- endmodule -->
-
-<!-- module:exports -->
-
-保留导入导出模块时，先安装 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。每次首次安装依赖或更新文件引擎后，运行 `pnpm build:transfers`，再启动 API。API 与 Worker 使用同一份 `VERLUMA_TRANSFER_BUDGET`，本地示例在 `.env.example`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
-<!-- endmodule -->
+准备 Node.js `>=26`（当前 Active LTS）和 pnpm `12.30.1`。在仓库根目录选择一种启动方式。第一次看项目，直接运行轻量模式即可，无需配置 Docker 或 `.env`。要分开运行 API 和 Worker 或验证数据库并发，再使用 Docker。
 
 ### 免 Docker 快速体验
 
@@ -116,7 +114,7 @@ pnpm dev:lite
 
 轻量模式用 PGlite 保存数据，用内存做缓存，上传的文件留在本机。首次启动会自动迁移并向空库写入演示数据。重启会保留数据。**只有想清空轻量数据库和上传文件时**才运行 `pnpm dev:lite --reset`，默认目录为 `.cache/dev-lite/`。
 
-轻量模式使用 Hatchet Embedded 和同进程 Worker 执行任务。首次启动需要下载并校验引擎及其独立 PostgreSQL 运行文件，也可先运行 `pnpm hatchet:assets`。预置完成后用 `VERLUMA_HATCHET_OFFLINE=1 pnpm dev:lite` 禁止下载。仅在可信开发网络使用，详情见[工作流说明](scripts/deploy/workflow/README.md)。
+轻量模式使用普通日志，跳过开发终端、文件引擎、打印资源和 Hatchet 的安装与下载。可体验登录、管理页面和普通文件上传下载。后台任务、导入导出和 PDF 打印请使用下方完整环境。两种模式的数据互相独立。
 
 ### 完整本地环境（Docker）
 
@@ -129,6 +127,18 @@ pnpm dev:all
 ```
 
 `setup` 会在缺少 `.env` 时创建它，启动 PostgreSQL 18、Valkey、VersityGW 和 Hatchet Lite，执行迁移并写入演示数据。默认配置下，API 进程也会启动 Worker。打开[管理台](http://localhost:5173)登录，接口文档的实际地址见启动日志中的「API 文档」。
+
+<!-- module:printing -->
+
+> **可选模块：打印（`printing`）**　完整开发模式自动准备固定版本的 Typst 和中文字体，也可运行 `pnpm build:printing` 预置。进入「系统管理 → 字典管理」，选择字典后点击「预览 PDF」，即可下载或打印完整清单。查看[打印样例](apps/api/src/features/printing/examples/README.md)。打印可以独立于导入导出使用。
+
+<!-- endmodule -->
+
+<!-- module:exports -->
+
+> **可选模块：导入导出（`exports` / `imports`）**　完整开发环境配置文件预算后，启动时自动复用本地产物或下载并校验预编译包。下载失败时自动尝试源码构建，此时需要 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。也可手动运行 `pnpm build:transfers`。API 与 Worker 使用同一份 `VERLUMA_TRANSFER_BUDGET`，本地示例在 `.env.example`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
+
+<!-- endmodule -->
 
 <details>
 <summary>启动排障、数据库体检与存储配置</summary>
@@ -159,7 +169,7 @@ pnpm deployment plan ../erp-config
 
 日常开发用 `pnpm dev`。在交互终端中，它并行启动 API 和工作区 `apps/*` 下带 `dev` 脚本的客户端。管理台代理等待本次启动的 API 就绪后再转发请求。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
 
-- `pnpm setup` 会尝试安装当前平台的预编译终端，也可以单独运行 `pnpm dev install`。安装时校验 SHA-256 和协议。离线时设置 `VERLUMA_DEV_CONSOLE_OFFLINE=1`，将本机二进制及同名 `.sha256` 放入 `dist/dev-console/0.1.0/<平台>-<架构>/`。尚无发布包时，源码仓库可运行 `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release`。日常启动不下载，缺包时显示普通日志。
+- 可用 `pnpm dev install` 提前安装当前平台的预编译终端。安装时校验 SHA-256 和协议。离线时设置 `VERLUMA_DEV_CONSOLE_OFFLINE=1`，将本机二进制及同名 `.sha256` 放入 `dist/dev-console/0.1.0/<平台>-<架构>/`。尚无发布包时，源码仓库可运行 `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release`。交互式 `pnpm dev` 缺少终端时会自动尝试安装，失败后显示普通日志。
 - 按 `h` 仅看 HTTP，`e` 查看错误和告警。按 `/` 后输入普通文本或组合条件，如 `service:api method:post status:5xx duration:>500`、`path:/exports db:>10`。↑ ↓ 选中记录，Enter 打开详情，Tab 查看概览、请求、响应和调用链。`c` 复制查询命令，End 跟随最新，`?` 查看帮助。
 - ← → 选择服务，`r` 重启、`x` 停止、`s` 启动，`R` 重启全部。选中客户端按 `i` 转发键盘输入，Esc 返回。原生终端快捷键需要 macOS 或 Linux 和 Python 3.9+，其他环境转发标准输入。单个服务失败时保留会话。
 - `d` 转入后台，`pnpm dev attach` 重新连接。也可用 `pnpm dev up` 或 `pnpm dev up lite` 直接启动后台会话。每个工作区一个会话，`q`、Ctrl+C 或 `pnpm dev down` 关闭整个会话，包括其他已连接终端。
@@ -242,7 +252,7 @@ pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
 
 - [架构与开发指南](https://zheqi.mom/docs/architecture) · [技术选型 FAQ](https://zheqi.mom/docs/faq) · [仓库约定](./AGENTS.md) · [测试说明](./docs/testing.md)
 - [生产部署](https://zheqi.mom/docs/deployment) · [数据库与迁移](https://zheqi.mom/docs/database) · [文件、异步任务与通知](https://zheqi.mom/docs/files-and-async)
-- 提交 PR 前运行 `pnpm check:ci`。
+- 向主分支提交 PR 前用 `pnpm verify --changed --base origin/main` 验证分支改动。完整本地检查用 `pnpm check:ci`。
 
 <!-- module:external -->
 

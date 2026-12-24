@@ -9,7 +9,7 @@
 ### 请求来自谁
 
 - **会话 `Session`** 由 Better Auth 管理。`authMode` 标记本次请求使用 `cookie`、`bearer` 还是 `public`。`sessionId` 还用来把 SSE 和 `readPageContext` 请求发给对应会话。
-- **已认证主体 `AuthenticatedUser`** 是 `requireAuthMiddleware` 核验账号状态后提供的用户信息。它带有 `roles`、`dataScope`、`visibleDepartmentIds` 和 `subtreeDepartmentIds`。判断权限时需要这些信息，只有会话 ID 不够。
+- **已认证主体 `AuthenticatedUser`** 是 `requireAuthMiddleware` 核验账号状态后提供的用户信息。它带有生效角色的权限、默认范围、单项覆盖、各自的自定义部门和共享的归属子树。判断权限时需要这些信息，只有会话 ID 不够。
 - **当前主体服务 `CurrentActor`** 让 Effect 代码读取已认证主体。它是没有默认值的 `Context.Service`，必须在 Effect 的环境类型 `R` 中提供。公开路由误调依赖它的服务会在编译时暴露。可缺省的请求上下文则用 `CurrentRequestContext`，类型是 `Context.Reference`。
 
 定义见 `apps/api/src/shared/request-context.ts`。
@@ -36,13 +36,13 @@
 
 部门范围还会放行归本人所有的记录。未安装部门模块时，角色只能配置 `ALL` 和 `SELF_ONLY`。超管或显式全量角色保留全量范围，历史部门范围收窄为本人。
 
-`visibleDepartmentIds` 和 `subtreeDepartmentIds` 都在 `apps/api/src/shared/request-context.ts` 中。前者合并标准部门范围和 `CUSTOM` 选中的部门，后者只保留 `DEPT_AND_CHILDREN` 展开的部门子树，缺省为空。比如手动勾选另一个部门后，这个部门可以进入前者，但不能因此获得它所有下级部门的权限。
+每个角色的 `scopeOverrides` 仅替换已授权操作的默认范围。对同一操作，`resolveActionAuthority(actor, action)` 返回合并后的可见部门 `visibleDepartmentIds`，以及来自该操作完整子树授权的 `subtreeDepartmentIds`。自定义部门只进入前者。跨操作没有统一的可见部门集合。
 
 ### 从范围规则到查询
 
-1. `resolveDataScope()` 根据主体信息计算**数据范围计划 `DataScopePlan`**，只会得到 `ALL`、`DEPT_SET`、`DEPT` 或 `SELF`，这一步不查库。见 `apps/api/src/shared/scope-plan.ts`。
+1. `resolveDataScope(actor, action)` 计算**数据范围计划 `DataScopePlan`**。传入多个必要操作时取交集。结果为 `ALL`、`DEPT_SET`、`DEPT`、`SELF` 或空集 `NONE`，这一步不查库。见 `apps/api/src/shared/scope-plan.ts`。
 2. 列表和统计用 `toScopeSql()` 把计划转换为部门或归属人条件。受限计划缺少可用条件时返回恒假。SQL 放在查询层，避免在 `logic.ts` 或 `service.ts` 拼接 `where`。见 `apps/api/src/shared/scope-sql.ts`。
-3. 单条记录另用 `assertDataScopeAccess()` 检查当前用户能否读写目标行。见 `apps/api/src/shared/data-scope.ts`。
+3. 单条记录另用 `assertDataScopeAccess(actor, action, target)` 检查当前用户能否读写目标行。见 `apps/api/src/shared/data-scope.ts`。
 
 **租户 `Tenant`** 是业务数据的隔离单位。一个租户里可以有多个部门。项目默认单租户。按需启用 PostgreSQL 行级安全策略（RLS）后，`tenantColumns` 和 `tenantRlsPolicy()` 定义表级约束，`CurrentTenant` 提供当前租户，`withTenant` 在事务中设置 `TENANT_SETTING_KEY` 对应的 `app.tenant_id`。见 `libs/db/src/columns.ts` 和 `apps/api/src/shared/tenant.ts`。
 

@@ -8,13 +8,14 @@ import { EnvService } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission, type Permission } from '@verluma/authz/actions'
+import { RoleSchema } from '@verluma/contract'
 import { DataScopeTypeSchema, type DataScopeType } from '@verluma/contract/enums'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
-import { isDataScopeReachable, resolveBaseScope } from './scope-plan.ts'
+import { isDataScopeReachable } from './scope-plan.ts'
 import { userDepartment, userDepartmentId } from './scope-strategy.ts'
 import { hasMandatoryEnrollment, requiresTwoFactor } from './two-factor-policy.ts'
 
@@ -22,14 +23,16 @@ interface PrincipalRoleRow {
   readonly id: string
   readonly code: string
   readonly dataScope: DataScopeType
+  readonly scopeOverrides: unknown
   readonly permissions: unknown
 }
 
-const activeRolesProjection = sql<readonly PrincipalRoleRow[]>`coalesce(
+const activeRolesProjection = (includeScopes: boolean) => sql<readonly PrincipalRoleRow[]>`coalesce(
   (select jsonb_agg(jsonb_build_object(
     'id', r.id,
     'code', r.code,
     'dataScope', r.data_scope,
+    'scopeOverrides', ${includeScopes ? sql`r.scope_overrides` : sql`'[]'::jsonb`},
     'permissions', r.permissions
   ))
   from ${userRoles} ur
@@ -40,7 +43,20 @@ const activeRolesProjection = sql<readonly PrincipalRoleRow[]>`coalesce(
   '[]'::jsonb
 )`
 
-const mapPrincipalRoles = Effect.fnUntraced(function* (roleRows: readonly PrincipalRoleRow[]) {
+const mapPrincipalRoles = Effect.fnUntraced(function* (
+  roleRows: readonly PrincipalRoleRow[],
+  membership: {
+    department: { id: string } | null
+    customDeptIds: Record<string, string[]>
+    overrideDeptIds: readonly string[]
+  } | null,
+) {
+  const validOverrides = new Set(membership?.overrideDeptIds)
+  // 原归属 ID 保留用于审计和展示。无有效部门时本部门授权只能访问本人。
+  const normalize = (scope: DataScopeType): DataScopeType =>
+    (!scopeStrategy && scope !== 'ALL') || (scope === 'DEPT_ONLY' && !membership?.department)
+      ? 'SELF_ONLY'
+      : scope
   const mappedRoles: AuthenticatedUser['roles'][number][] = []
   for (const row of roleRows) {
     if (
@@ -54,7 +70,32 @@ const mapPrincipalRoles = Effect.fnUntraced(function* (roleRows: readonly Princi
         why: `角色 ${row.id} 的权限配置包含无效权限`,
       })
     }
-    mappedRoles.push({ id: row.id, code: row.code, permissions: row.permissions })
+    const permissions = row.permissions
+    const overrides = RoleSchema.shape.scopeOverrides.safeParse(row.scopeOverrides)
+    if (
+      !overrides.success ||
+      overrides.data.some((item) => !permissions.includes(item.permission))
+    ) {
+      return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
+        why: `角色 ${row.id} 的单项范围配置无效`,
+      })
+    }
+    mappedRoles.push({
+      id: row.id,
+      code: row.code,
+      permissions,
+      dataScope: normalize(row.dataScope),
+      customDepartmentIds: membership?.customDeptIds[row.id] ?? [],
+      scopeOverrides: overrides.data.map((item) => {
+        const ids = item.customDepartmentIds.filter((id) => validOverrides.has(id))
+        return {
+          permission: item.permission,
+          dataScope:
+            item.dataScope === 'CUSTOM' && !ids.length ? 'SELF_ONLY' : normalize(item.dataScope),
+          customDepartmentIds: ids,
+        }
+      }),
+    })
   }
 
   return mappedRoles
@@ -73,7 +114,7 @@ export const loadActiveActionPrincipals = Effect.fn('authz.loadActiveActionPrinc
         .select({
           id: users.id,
           isSuperAdmin: users.isSuperAdmin,
-          roles: activeRolesProjection,
+          roles: activeRolesProjection(false),
         })
         .from(users)
         .where(
@@ -90,7 +131,7 @@ export const loadActiveActionPrincipals = Effect.fn('authz.loadActiveActionPrinc
         id: row.id,
         isSuperAdmin: row.isSuperAdmin,
         isDisabled: false,
-        roles: yield* mapPrincipalRoles(row.roles),
+        roles: yield* mapPrincipalRoles(row.roles, null),
       })
     }
   }
@@ -103,12 +144,10 @@ function fetchPrincipalFromDb(
   userId: string,
 ): Effect.Effect<AuthenticatedUser | null, AppError> {
   return Effect.gen(function* () {
-    const scopeSql = scopeStrategy?.principalScopeSql(
-      sql`${userId}`,
-      sql`${users.isSuperAdmin}`,
-    ) ?? {
+    const scopeSql = scopeStrategy?.principalScopeSql(sql`${userId}`) ?? {
       subtreeDeptIds: sql<readonly string[]>`'[]'::jsonb`,
-      customDeptIds: sql<readonly string[]>`'[]'::jsonb`,
+      customDeptIds: sql<Record<string, string[]>>`'{}'::jsonb`,
+      overrideDeptIds: sql<string[]>`'[]'::jsonb`,
     }
 
     const [userRow] = yield* db.use((d) =>
@@ -124,7 +163,8 @@ function fetchPrincipalFromDb(
           isSuperAdmin: users.isSuperAdmin,
           mustChangePassword: users.mustChangePassword,
           twoFactorEnabled: users.twoFactorEnabled,
-          roles: activeRolesProjection,
+          roles: activeRolesProjection(true),
+          overrideDeptIds: scopeSql.overrideDeptIds,
           subtreeDeptIds: scopeSql.subtreeDeptIds,
           customDeptIds: scopeSql.customDeptIds,
         })
@@ -137,28 +177,16 @@ function fetchPrincipalFromDb(
       return null
     }
 
-    const roleRows = userRow.roles
-    const mappedRoles = yield* mapPrincipalRoles(roleRows)
-
-    const scope = scopeStrategy
-      ? scopeStrategy.resolvePrincipalScope(userRow, userRow.isSuperAdmin, roleRows, {
-          subtreeDeptIds: userRow.subtreeDeptIds,
-          customDeptIds: userRow.customDeptIds,
-        })
-      : {
-          departmentId: null,
-          departmentName: null,
-          dataScope: resolveBaseScope(userRow.isSuperAdmin, roleRows),
-          visibleDepartmentIds: [],
-          subtreeDepartmentIds: [],
-        }
+    const mappedRoles = yield* mapPrincipalRoles(userRow.roles, userRow)
 
     return {
       id: userRow.id,
       email: userRow.email,
       name: userRow.name,
       username: userRow.username,
-      ...scope,
+      departmentId: userRow.departmentId,
+      departmentName: userRow.department?.name ?? null,
+      subtreeDepartmentIds: userRow.subtreeDeptIds,
       isSuperAdmin: userRow.isSuperAdmin,
       isDisabled: userRow.status === 'disabled',
       mustChangePassword: userRow.mustChangePassword,
@@ -186,15 +214,20 @@ const CachedPrincipalSchema = z.object({
   isDisabled: z.boolean(),
   mustChangePassword: z.boolean().optional(),
   twoFactorEnabled: z.boolean().optional(),
-  dataScope: DataScopeTypeSchema,
-  visibleDepartmentIds: z.array(z.string()),
-  subtreeDepartmentIds: z.array(z.string()).optional(),
+  subtreeDepartmentIds: z.array(z.string()),
   roles: z.array(
-    z.object({
-      id: z.string(),
-      code: z.string(),
-      permissions: z.array(CachedPermissionSchema),
-    }),
+    z
+      .object({
+        id: z.string(),
+        code: z.string(),
+        permissions: z.array(CachedPermissionSchema),
+        dataScope: DataScopeTypeSchema,
+        customDepartmentIds: z.array(z.string()),
+        scopeOverrides: RoleSchema.shape.scopeOverrides,
+      })
+      .refine((role) =>
+        role.scopeOverrides.every((item) => role.permissions.includes(item.permission)),
+      ),
   ),
 })
 
@@ -209,12 +242,8 @@ function parseCachedPrincipal(raw: string, expectedUserId: string): Authenticate
   if (!parsed.success || parsed.data.id !== expectedUserId) {
     return null
   }
-  // 缓存可能由安装过部门模块的旧部署写入：本工程未装部门模块时部门族范围已不可达，
-  // 必须当未命中回源 PG，由 `resolveBaseScope()` 重新收窄，避免历史可见部门集扩大行范围。
-  if (!isDataScopeReachable(parsed.data, scopeStrategy !== undefined)) {
-    return null
-  }
-  return parsed.data
+  const principal = parsed.data
+  return isDataScopeReachable(principal, scopeStrategy !== undefined) ? principal : null
 }
 
 /**
@@ -248,9 +277,14 @@ export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (
 
   const principal = yield* fetchPrincipalFromDb(db, userId)
   if (principal !== null && Option.isSome(cached)) {
+    const raw = JSON.stringify(principal)
+    // 超大部门树或大量例外配置只用于本次请求，避免挤占共享缓存。
+    if (raw.length > 128 * 1024) {
+      return principal
+    }
     yield* (
       redis
-        .set(cached.value.key, JSON.stringify(principal), PRINCIPAL_CACHE_TTL_SECONDS)
+        .set(cached.value.key, raw, PRINCIPAL_CACHE_TTL_SECONDS)
         // 忽略原因：已从数据库取得主体，缓存回填失败不影响本次结果。
         .pipe(Effect.ignore)
     )

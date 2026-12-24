@@ -14,14 +14,14 @@ import {
 export const listDepartmentMembers = Effect.fn('departments.listMembers')(function* (
   input: MemberPage,
 ) {
-  const scope = resolveDataScope(yield* CurrentActor)
+  const scope = resolveDataScope(yield* CurrentActor, ['department:read', 'user:read'])
   const { rows, total } = yield* listDepartmentMembersRepo(input, scope)
   return buildOffsetPage({ items: rows, total, page: input.page, pageSize: input.pageSize })
 })
 
 export const listDepartmentsWithDisabledMembers = Effect.fn('departments.listWithDisabledMembers')(
   function* (input: DepartmentPage) {
-    const scope = resolveDataScope(yield* CurrentActor)
+    const scope = resolveDataScope(yield* CurrentActor, ['department:read', 'user:read'])
     const { rows, total } = yield* listDepartmentsWithDisabledMembersRepo(input, scope)
     return buildOffsetPage({ items: rows, total, page: input.page, pageSize: input.pageSize })
   },

@@ -8,7 +8,6 @@ import { parseEnv } from 'node:util'
 
 import { Effect } from 'effect'
 
-import { ensureConsole } from './dev/dev-console-binary.ts'
 import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
 
 const rootDir = process.cwd()
@@ -249,17 +248,6 @@ const main = Effect.gen(function* () {
     console.log('使用预配置的存储，请核对私有桶和 CORS。')
   }
 
-  if ((!process.env.CI || process.env.CI === 'false') && process.env.VERLUMA_DEV_PLAIN !== '1') {
-    yield* tryAsync(ensureConsole).pipe(
-      Effect.match({
-        onSuccess: (path) => console.log('✓ 开发终端已就绪', path),
-        onFailure: (error) =>
-          console.warn(
-            `! 开发终端不可用，将使用普通日志。${errorMessage(error)}。可用 pnpm dev install 重试。`,
-          ),
-      }),
-    )
-  }
   console.log('\n✓ 初始化完成！可运行 pnpm dev 启动前后端。')
 })
 

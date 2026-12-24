@@ -16,7 +16,6 @@ function setUser(id: string) {
         name: id,
         avatarUrl: null,
         departmentName: null,
-        dataScope: 'ALL',
         roles: [],
         permissions: [],
         isSuperAdmin: false,

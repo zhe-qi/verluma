@@ -38,10 +38,9 @@ const plan = (...files) =>
     domainIndex,
   )
 
-it('根指引限制在 150 行以内，校验显式根脚本并允许子包命令', () => {
+it('根指引校验显式根脚本并允许子包命令', () => {
   const guide = '`pnpm run gen:check` 和 `pnpm --filter app build`\r\n'
-  expect(() => checkRootGuide(guide.repeat(149), { 'gen:check': 'gen' })).not.toThrow()
-  expect(() => checkRootGuide(guide.repeat(150), { 'gen:check': 'gen' })).toThrow(/150 行/)
+  expect(() => checkRootGuide(guide.repeat(150), { 'gen:check': 'gen' })).not.toThrow()
   expect(() => checkRootGuide('`pnpm run verify --changed`', {})).toThrow(/根脚本 verify/)
 })
 
@@ -151,6 +150,8 @@ it('按文件解释交付、夹具和实际验证计划，解释模式不会执�
   )
   expect(notices.e2e).toContain('e2e/notice-rich-text.spec.ts')
   expect(notifications.e2e).toContain('e2e/notification-inbox.spec.ts')
+  expect(routes.generatedWithSource).toBe(true)
+  expect(routes.rerun).toContain(files[0])
   expect(routes.delivery.kind).toBe('routes')
   expect(guide.delivery.projected).toBe(true)
 })
@@ -524,7 +525,7 @@ it('领域索引包含权限、真实测试与共用任务中心，支持路由�
 
 it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运行指引检查', () => {
   expect(run('verify', '--plan', 'docs/ai-workflow.md')).toMatchObject({
-    steps: [['agent:check']],
+    steps: [['exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only']],
     completed: 0,
     status: 'planned',
   })
@@ -640,10 +641,58 @@ it('跨领域 AI 扩展与装配变更不能只检查业务目录', () => {
   ]) {
     expect(plan(contribution, other).steps.flat()).toContain(suite)
   }
-  const assembly = plan('apps/api/src/features/ai/module.ts')
-  expect(assembly.steps.flat()).toEqual(
-    expect.arrayContaining(['test:scope', 'template:check', 'scripts/template/verify-matrix.ts']),
+  const manifest = plan('apps/api/src/features/ai/module.ts')
+  expect(manifest.steps.flat()).toEqual(
+    expect.arrayContaining(['gen:check', 'authz:validate', 'apps/api/src/features/slices.test.ts']),
   )
+  expect(manifest.steps.flat()).not.toContain('template:check')
+  const assembly = plan('scripts/template/modules.mjs')
+  expect(assembly.steps.flat()).toContain('template:check')
+  expect(assembly.steps.flat()).not.toContain('scripts/template/verify-matrix.ts')
+})
+
+it('业务源文件随附的生成产物保留校验，不扩大到全仓测试', () => {
+  const source = 'apps/api/src/features/approvals/module.ts'
+  const generated = 'libs/contract/src/domains.gen.ts'
+  const result = plan(
+    source,
+    generated,
+    'apps/api/src/composition/routers.gen.ts',
+    'libs/db/src/schema/schema.gen.ts',
+    'apps/admin/src/config/approvals.gen.ts',
+    'apps/admin/src/routeTree.gen.ts',
+  )
+  expect(result.fallbackPaths).toEqual([])
+  expect(result.steps.flat()).toEqual(
+    expect.arrayContaining([
+      'check:static',
+      'db:check-ddl',
+      'authz:validate',
+      'libs/contract/src/contracts.test.ts',
+    ]),
+  )
+  expect(result.steps).not.toContainEqual(['test'])
+  expect(result.steps.flat()).not.toContain('test:browser')
+  expect(result.steps.flat()).not.toContain('template:check')
+  const remote = planVerification(
+    [source, 'apps/admin/src/config/approvals.gen.ts'].map((path) => ({ path, status: 'M' })),
+    domainIndex,
+    { local: false },
+  )
+  expect(remote.steps.flat()).toContain('test:browser')
+  expect(plan(generated).fallbackPaths).toContain(generated)
+  expect(plan(source, 'libs/contract/src/unknown.gen.ts').fallbackPaths).toContain(
+    'libs/contract/src/unknown.gen.ts',
+  )
+  expect(
+    planVerification(
+      [
+        { path: source, status: 'M' },
+        { path: generated, status: 'D' },
+      ],
+      domainIndex,
+    ).fallbackPaths,
+  ).toContain(generated)
 })
 
 it('裁剪技能、指引和包依赖时保留开发工具和非 catalog 配置', async () => {

@@ -13,6 +13,7 @@ import {
   RedisService,
   type RedisServiceShape,
   buildPrincipalCacheKey,
+  principalCacheKeyPrefix,
 } from './redis.layer.ts'
 
 // 原始驱动异常可能携带参数（挑战等）。只向上层传递安全诊断。
@@ -350,7 +351,7 @@ export function postgresStateLayer(url: string) {
         getPrincipalCache: (user, scope) =>
           stateOperation(async () => {
             const suffix = scope === undefined ? '' : ':' + scope
-            const prefix = 'authz:principal' + suffix + ':v'
+            const prefix = principalCacheKeyPrefix(scope)
             const [row] =
               await sql`with versions as (select coalesce((select value::bigint from state_entries where key=${'authz:ver' + suffix}),0) as g,
        coalesce((select value::bigint from state_entries where key=${'authz:uver' + suffix + ':' + user}),0) as u)

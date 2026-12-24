@@ -106,6 +106,8 @@ catalog:
   '@hatchet-dev/typescript-sdk': 1.52.0
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
+  '@json-render/core': 0.24.0
+  '@json-render/react': 0.24.0
   '@shadcn/react': 0.3.1
   '@xyflow/react': ^13.1.0
   '@atlaskit/pragmatic-drag-and-drop': 4.0.2

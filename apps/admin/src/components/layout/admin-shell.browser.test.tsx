@@ -122,7 +122,6 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
         username: null,
         avatarUrl: null,
         departmentName: null,
-        dataScope: 'SELF_ONLY',
         roles: [],
         permissions: [],
         isSuperAdmin: false,

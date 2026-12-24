@@ -2,6 +2,8 @@ name: 开发终端
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '57 19 * * 6'
   push:
     tags: ['dev-console-v*']
   pull_request:
@@ -23,8 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        runner: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && '["ubuntu-24.04","macos-15","windows-2025"]'
+            || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2025","windows-11-arm"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

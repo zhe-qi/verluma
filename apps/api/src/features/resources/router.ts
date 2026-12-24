@@ -5,6 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract, clientContract } from '@verluma/contract'
 
 import {
+  confirmClientResourceUpload,
   confirmResourceUpload,
   getResourceById,
   listResources,
@@ -28,7 +29,7 @@ export const clientRouter = cliResources.router({
   ),
   confirmUpload: cliResources.confirmUpload.handler(
     handlerGen(function* ({ input }) {
-      return yield* confirmResourceUpload(input, 'client')
+      return yield* confirmClientResourceUpload(input)
     }),
   ),
   presignDownload: cliResources.presignDownload.handler(
@@ -56,7 +57,7 @@ export const adminRouter = admResources.router({
   ),
   confirmUpload: admResources.confirmUpload.handler(
     handlerGen(function* ({ input }) {
-      return yield* confirmResourceUpload(input, 'admin')
+      return yield* confirmResourceUpload(input)
     }),
   ),
   presignDownload: admResources.presignDownload.handler(

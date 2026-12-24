@@ -168,9 +168,14 @@ export function DepartmentsPage() {
     }
   }
 
-  useAiListSearch('/system/departments', (keyword) => changeKeyword(keyword ?? ''), {
-    keyword: searchKeyword,
-  })
+  useAiListSearch(
+    '/system/departments',
+    (keyword) => changeKeyword(keyword ?? ''),
+    {
+      keyword: searchKeyword,
+    },
+    listQuery,
+  )
 
   function toggleBranch(row: AdminRow<DepartmentNode>) {
     if (isSearching) {

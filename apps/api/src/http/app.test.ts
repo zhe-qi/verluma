@@ -1730,8 +1730,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         departmentId: null,
         isSuperAdmin: false,
         isDisabled: true,
-        dataScope: 'SELF_ONLY',
-        visibleDepartmentIds: [],
         roles: [],
       }),
     }).catch((err: unknown) => err)
@@ -1747,8 +1745,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         departmentId: null,
         isSuperAdmin: false,
         isDisabled: false,
-        dataScope: 'SELF_ONLY',
-        visibleDepartmentIds: [],
         roles: [],
       }),
     })
@@ -1830,8 +1826,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
             departmentId: '0195b4e2-0000-7000-8000-000000000001',
             isSuperAdmin: true,
             isDisabled: false,
-            dataScope: 'ALL',
-            visibleDepartmentIds: [],
             roles: [],
           },
         },

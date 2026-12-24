@@ -90,7 +90,10 @@ export interface AiReadToolCapability {
   readonly fixedReadPermissions?: ReadPermissions
   /** 目标可见性不能仅靠主体范围快照复核时，只保留本次调用的状态。 */
   readonly currentTurnOnly?: boolean
-  readonly canReplayFilters?: (stored: AiJson, allowed: ReadonlySet<Permission>) => boolean
+  readonly canReplayFilters?: (
+    stored: AiJson,
+    allowed: Pick<ReadonlySet<Permission>, 'has'>,
+  ) => boolean
   /** 对须严格区分已核实和未知项的判定，用脱敏投影直接结束本轮。 */
   readonly finalAnswer?: (result: AiJson, args: AiJson) => string
   readonly inputSchema: (allowed: ReadonlySet<Permission>) => Record<string, unknown> | null

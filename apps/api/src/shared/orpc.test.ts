@@ -18,8 +18,6 @@ const USER: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
   roles: [],
 }
 

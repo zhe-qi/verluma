@@ -1006,6 +1006,8 @@ test('分配角色仅发送勾选变化，改回原值后不允许空提交', as
     name: ['保留', '移除', '新增'][i],
     code: ['a', 'b', 'c'][i],
     dataScope: 'SELF_ONLY',
+    scopeOverrides: [],
+    customDepartmentIds: [],
     permissions: [],
     status: 'active',
     isSystem: false,
@@ -1040,4 +1042,130 @@ test('分配角色仅发送勾选变化，改回原值后不允许空提交', as
   await save.click()
   await expect(dialog).toBeHidden()
   expect(changes).toEqual([{ id: user.id, addRoleIds: [ids[2]], removeRoleIds: [ids[1]] }])
+})
+
+test('用户权限诊断按目标和操作刷新，展示多份授权和拒绝原因', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限来源核对诊断内容和请求')
+  await mockPermissions(page, ['user:read', 'user:write', 'role:read'])
+  const id = crypto.randomUUID()
+  const targetUserId = crypto.randomUUID()
+  const items = [
+    { id, username: 'operator', name: '维护员' },
+    { id: targetUserId, username: 'target', name: '目标成员' },
+  ].map((user) => ({
+    ...ADMIN_PROFILE.user,
+    ...user,
+    isSuperAdmin: false,
+    roleIds: [],
+    roleCodes: [],
+  }))
+  await page.route('**/api/rpc/admin/users/list', (route) =>
+    route.fulfill({
+      json: {
+        json: { items, pagination: { page: 1, pageSize: 20, total: items.length, totalPages: 1 } },
+      },
+    }),
+  )
+  const calls: unknown[] = []
+  await page.route('**/api/rpc/admin/users/diagnoseAccess', (route) => {
+    const input = route.request().postDataJSON().json
+    calls.push(input)
+    const read = input.operation === 'read'
+    const source = {
+      roleCode: 'auditor',
+      permission: 'user:read',
+      dataScope: 'ALL',
+      overridden: true,
+      matched: true,
+    }
+    return route.fulfill({
+      json: {
+        json: {
+          allowed: read,
+          reason: read ? 'allowed' : 'out_of_scope',
+          isSuperAdmin: false,
+          sources: read
+            ? [source, { ...source, roleCode: 'viewer', overridden: false }]
+            : [
+                {
+                  roleCode: 'editor',
+                  permission: 'user:write',
+                  dataScope: 'SELF_ONLY',
+                  overridden: false,
+                  matched: false,
+                },
+              ],
+        },
+      },
+    })
+  })
+  await page.goto('/system/users')
+  await page
+    .getByRole('row', { name: /维护员/ })
+    .getByRole('button', { name: '更多操作' })
+    .click()
+  await page.getByRole('menuitem', { name: '权限诊断' }).click()
+  const drawer = page.getByRole('dialog', { name: '权限诊断' })
+  await expect(drawer.getByText(/检查 维护员/)).toBeVisible()
+  expect(calls).toEqual([])
+  await drawer.getByRole('combobox', { name: '目标用户记录' }).fill('target')
+  await page.getByRole('option', { name: /目标成员/ }).click()
+  await expect(drawer.getByText('允许', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('范围命中')).toHaveCount(2)
+  await expect(drawer.getByText(/多个角色的授权范围/)).toBeVisible()
+  await expect(drawer.getByText('单独设置 · 全部数据')).toBeVisible()
+  await expect(drawer.getByText('继承默认 · 全部数据')).toBeVisible()
+  await drawer.getByRole('combobox', { name: '要检查的操作' }).click()
+  await page.getByRole('option', { name: '编辑基本资料' }).click()
+  await expect(drawer.getByText('拒绝', { exact: true })).toBeVisible()
+  await expect(drawer.getByText(/不在该操作允许的数据范围内/)).toBeVisible()
+  await expect(drawer.getByText('editor · user:write')).toBeVisible()
+  await expect(drawer.getByText('未命中')).toBeVisible()
+  await expect(drawer.getByText(/auditor/)).toHaveCount(0)
+  expect(calls).toEqual([
+    { id, targetUserId, operation: 'read' },
+    { id, targetUserId, operation: 'update' },
+  ])
+})
+
+test('缺少角色读取权限时，用户行不提供诊断入口', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定权限验证菜单')
+  await mockPermissions(page, ['user:read', 'user:write'])
+  await page.goto('/system/users')
+  await page
+    .getByRole('row', { name: /系统超管/ })
+    .getByRole('button', { name: '更多操作' })
+    .click()
+  await expect(page.getByRole('menuitem', { name: '分配角色' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: '权限诊断' })).toHaveCount(0)
+})
+
+test('仅编辑基本资料时不提交调岗或状态变更，也不查询无权读取的部门', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '核对实际发出的查询与用户编辑请求')
+  await mockPermissions(page, ['user:read', 'user:write'])
+  const updates: unknown[] = []
+  let departmentQueries = 0
+  await page.route('**/api/rpc/admin/departments/list', (route) => {
+    departmentQueries++
+    return route.fallback()
+  })
+  await page.route('**/api/rpc/admin/users/update', (route) => {
+    updates.push(route.request().postDataJSON().json)
+    return route.fulfill({ json: { json: { id: ADMIN_PROFILE.user.id } } })
+  })
+  await page.goto('/system/users')
+  await page
+    .getByRole('row', { name: /系统超管/ })
+    .getByRole('button', { name: '编辑' })
+    .click()
+  const editor = page.getByRole('dialog', { name: '编辑用户' })
+  await expect(editor.getByRole('combobox', { name: '所属部门' })).toHaveCount(0)
+  await editor.getByRole('textbox', { name: '姓名' }).fill('资料更新')
+  await editor.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(editor).toBeHidden()
+  expect(departmentQueries).toBe(0)
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).toMatchObject({ name: '资料更新' })
+  expect(updates[0]).not.toHaveProperty('departmentId')
+  expect(updates[0]).not.toHaveProperty('status')
 })

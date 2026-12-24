@@ -1,4 +1,6 @@
 import { ChildProcess, execFile, spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { PassThrough } from 'node:stream'
@@ -91,3 +93,32 @@ it('单个客户端失败时保留其他进程，重启只创建目标客户端'
     mock.mockRestore()
   }
 })
+
+it('API 子进程异常退出后自动重试，正常退出后停止', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-retry-'))
+  // 只替代 --serve 子进程，保留真实的父进程、退出码和重试计时。
+  const fixture = `
+    import { existsSync, writeFileSync } from 'node:fs'
+    if (process.argv.includes('--serve')) {
+      console.log('serve-attempt')
+      if (existsSync('retried')) process.exit(0)
+      writeFileSync('retried', '')
+      process.exit(1)
+    }
+  `
+  try {
+    const { stdout, stderr } = await promisify(execFile)(
+      process.execPath,
+      [
+        '--import',
+        'data:text/javascript,' + encodeURIComponent(fixture),
+        join(import.meta.dirname, 'dev.ts'),
+      ],
+      { cwd: dir, timeout: 15000 },
+    )
+    expect(stdout.match(/serve-attempt/g)).toHaveLength(2)
+    expect(stderr).toContain('1 秒后重试')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20000)

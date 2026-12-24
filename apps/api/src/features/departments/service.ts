@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
-import { AuditService } from '#infra/audit.layer'
+import { AuditService, withAuditActor } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import {
@@ -11,8 +11,13 @@ import {
 } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
-import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
-import { createRowAccessCheck, resolveDataScope } from '#shared/scope-plan'
+import { CurrentActor } from '#shared/request-context'
+import {
+  canAccessRow,
+  createRowAccessCheck,
+  resolveActionAuthority,
+  resolveDataScope,
+} from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   type CreateDepartmentInput,
@@ -50,7 +55,7 @@ const lockAccessibleDepartment = Effect.fnUntraced(function* (
   if (!dept) {
     return yield* appError('NOT_FOUND', { resource: '组织部门' })
   }
-  yield* assertDataScopeAccess(user, {
+  yield* assertDataScopeAccess(user, 'department:write', {
     resourceLabel: '组织部门',
     departmentId: dept.department.id,
   })
@@ -66,22 +71,22 @@ const assertLeaderAccessible = Effect.fnUntraced(function* (
   if (!candidateId) {
     return yield* appError('NOT_FOUND', { resource: '部门负责人' })
   }
-  yield* assertDataScopeAccess(actor, {
+  yield* assertDataScopeAccess(actor, 'department:write', {
     resourceLabel: '部门负责人',
     departmentId,
     ownerId: candidateId,
   })
 })
 
+/** 组织树可跨范围浏览。写入回执和列表都只按部门读取范围展示负责人。 */
+function projectDepartment(dto: ReturnType<typeof toDepartment>, canViewLeader: boolean) {
+  return canViewLeader ? dto : { ...dto, leaderUserId: null, leaderUserName: null }
+}
+
 function createDepartmentListMapper(actor: AuthenticatedUser) {
-  const canView = createRowAccessCheck(actor)
-  return (entry: DepartmentWithLeader) => {
-    const dto = toDepartment(entry)
-    // 组织树可跨数据范围浏览，范围外的负责人信息仍不可见。
-    return canView({ departmentId: dto.id })
-      ? dto
-      : { ...dto, leaderUserId: null, leaderUserName: null }
-  }
+  const canView = createRowAccessCheck(actor, 'department:read')
+  return (entry: DepartmentWithLeader) =>
+    projectDepartment(toDepartment(entry), canView({ departmentId: entry.department.id }))
 }
 
 export const listDepartments = Effect.fn('departments.list')(function* (
@@ -118,9 +123,7 @@ const withDepartmentWriter = Effect.fnUntraced(function* <A, E, R>(
       const candidateId = yield* lockDepartmentUsersRepo(requestActor.id, leaderUserId)
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'department:write')
       // 审计从请求上下文读取姓名和部门，保留请求元数据并刷新主体。
-      return yield* write(actor, candidateId).pipe(
-        Effect.updateService(CurrentRequestContext, (ctx) => ctx && { ...ctx, user: actor }),
-      )
+      return yield* write(actor, candidateId).pipe(withAuditActor(actor))
     }),
   )
 })
@@ -145,10 +148,16 @@ export const createDepartment = Effect.fn('departments.create')(function* (
       }
       const parentDepartment = parent ?? null
 
-      yield* match(evaluateDepartmentCreationScope(user, parentDepartment))
+      const authority = resolveActionAuthority(user, 'department:write')
+      yield* match(
+        evaluateDepartmentCreationScope(
+          { isSuperAdmin: user.isSuperAdmin, ...authority },
+          parentDepartment,
+        ),
+      )
         .with({ kind: 'allow_root' }, () => Effect.void)
         .with({ kind: 'allow_child' }, ({ parentDepartmentId }) =>
-          assertDataScopeAccess(user, {
+          assertDataScopeAccess(user, 'department:write', {
             resourceLabel: '上级组织部门',
             departmentId: parentDepartmentId,
           }),
@@ -170,7 +179,12 @@ export const createDepartment = Effect.fn('departments.create')(function* (
       // 部门树变更会影响 DEPT_AND_CHILDREN 用户的可见部门集合，事务提交后立即失效权限主体缓存
       // 忽略原因：部门变更已提交，缓存失效失败不能触发重复写入。
       yield* db.onAfterCommit(authz.invalidatePolicyCache().pipe(Effect.ignore))
-      return dto
+      // 新部门尚不在写入前加载的子树列表内，只有包含其父级的闭合子树自动覆盖它。
+      const read = resolveActionAuthority(user, 'department:read')
+      return projectDepartment(
+        dto,
+        read.dataScope === 'ALL' || (parent !== null && read.subtree.has(parent.id)),
+      )
     }),
   )
 })
@@ -201,7 +215,10 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
         afterSnapshot: nextDto,
       })
       yield* db.onAfterCommit(authz.invalidatePolicyCache())
-      return nextDto
+      return projectDepartment(
+        nextDto,
+        canAccessRow(user, 'department:read', { departmentId: nextDto.id }),
+      )
     }),
   )
 })
@@ -256,7 +273,10 @@ export const findVisibleDepartmentCandidates = Effect.fn('departments.findVisibl
     }
     return yield* semanticDepartmentsRepo(
       term,
-      resolveDataScope(actor),
+      resolveDataScope(
+        actor,
+        allowed.includes('department:read') ? 'department:read' : 'user:read',
+      ),
       allowed.includes('department:read'),
     )
   },

@@ -197,8 +197,10 @@ function userAuthzVersionKey(userId: string, scope?: string): string {
 }
 
 /** 权限主体缓存键前缀（供 Lua 脚本与 TS 构造共享唯一前缀定义） */
-function principalCacheKeyPrefix(scope?: string): string {
-  return scope === undefined ? 'authz:principal:v' : `authz:principal:${scope}:v`
+export function principalCacheKeyPrefix(scope?: string): string {
+  return scope === undefined
+    ? 'authz:principal:actions-v1:v'
+    : `authz:principal:actions-v1:${scope}:v`
 }
 
 /**

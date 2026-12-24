@@ -322,7 +322,7 @@ export function TabBar() {
                   )}
                   <span className="max-w-36 truncate">{tab.title}</span>
                   {tab.pinned ? (
-                    tab.key === '/' ? (
+                    tab.key === tabs[0]?.key ? (
                       <span
                         aria-hidden="true"
                         className={cn(
@@ -425,7 +425,7 @@ export function TabBar() {
               <RefreshCw />
               {m.tab_refresh_current()}
             </DropdownMenuItem>
-            {activeTab && activeTab.key !== '/' && (
+            {activeTab && activeTab.key !== tabs[0]?.key && (
               <DropdownMenuItem onClick={() => togglePinTab(activeTab.key)}>
                 {activeTab.pinned ? <PinOff /> : <Pin />}
                 {activeTab.pinned ? m.tab_unpin() : m.tab_pin()}

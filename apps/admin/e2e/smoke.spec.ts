@@ -108,7 +108,9 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     const trendCard = page.locator('[data-slot="card"]').filter({
       has: page.getByText('数据范围内操作趋势', { exact: true }),
     })
-    await expect(trendCard.getByRole('button', { name: '近 30 天' })).toHaveAttribute(
+    await expect(trendCard).toBeVisible()
+    const picker = page.getByRole('group', { name: '统计周期' })
+    await expect(picker.getByRole('button', { name: '近 30 天' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
@@ -136,7 +138,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
       await expect(activities.first()).toContainText('发布字典')
     }
 
-    const last7Days = trendCard.getByRole('button', { name: '近 7 天' })
+    const last7Days = picker.getByRole('button', { name: '近 7 天' })
     await last7Days.click()
     await expect(last7Days).toHaveAttribute('aria-pressed', 'true')
   })
@@ -233,7 +235,7 @@ test.describe('Verluma 管理后台黄金 Smoke E2E', () => {
     await page.goto('/sign-in')
     await page.getByRole('button', { name: /^member\b/ }).click()
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    await page.waitForURL('**/')
+    await page.waitForURL(/\/(ai-agent|dashboard)$/)
 
     // 访问样板页：普通成员没有 dict:write，新建记录按钮必须被 <Can /> 隐藏
     await page.goto('/example')

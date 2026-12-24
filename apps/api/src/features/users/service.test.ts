@@ -19,6 +19,7 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
+import { resolveActionAuthority } from '#shared/scope-plan'
 import { setUserDepartment } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
@@ -46,8 +47,6 @@ const actor: AuthenticatedUser = {
   isSuperAdmin: true,
   isDisabled: false,
   departmentId: null,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -142,7 +141,10 @@ describe('用户列表按角色筛选（PGlite）', () => {
             'ALL',
           ] as const) {
             yield* db.use((d) =>
-              d.update(roles).set({ dataScope: scope }).where(eq(roles.id, SEED_IDS.roleMember)),
+              d
+                .update(roles)
+                .set({ dataScope: scope, permissions: ['user:read'] })
+                .where(eq(roles.id, SEED_IDS.roleMember)),
             )
             const member = yield* loadPrincipalFromDb(SEED_IDS.userMember)
             assert.isNotNull(member)
@@ -152,7 +154,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
                 : installed && (scope === 'DEPT_ONLY' || scope === 'DEPT_AND_CHILDREN')
                   ? scope
                   : 'SELF_ONLY'
-            assert.equal(member!.dataScope, effective)
+            assert.equal(resolveActionAuthority(member!, 'user:read').dataScope, effective)
             assert.equal(member!.departmentId, installed ? SEED_IDS.deptRd : null)
             const result = yield* listUsers(baseListInput).pipe(
               Effect.provideService(CurrentActor, member!),
@@ -171,7 +173,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
           }
         }),
       )
-      .pipe(Effect.provide(harness.dbLayer)),
+      .pipe(Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer))),
   )
 
   it.effect('同一用户拥有 2 个角色时按共享角色筛选，total 与行数均不膨胀', () =>
@@ -203,7 +205,10 @@ describe('用户列表按角色筛选（PGlite）', () => {
           )
         }).pipe(Effect.scoped),
       )
-      .pipe(Effect.provideService(CurrentActor, actor), Effect.provide(harness.dbLayer)),
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
   )
 
   it.effect('不传 roleId 时保持既有全量列表行为', () =>
@@ -223,7 +228,10 @@ describe('用户列表按角色筛选（PGlite）', () => {
           )
         }).pipe(Effect.scoped),
       )
-      .pipe(Effect.provideService(CurrentActor, actor), Effect.provide(harness.dbLayer)),
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
   )
 
   it.effect('已软删除或停用的角色不参与筛选，与列表装配角色口径一致', () =>
@@ -252,7 +260,10 @@ describe('用户列表按角色筛选（PGlite）', () => {
           assert.deepEqual(disabled.items, [])
         }).pipe(Effect.scoped),
       )
-      .pipe(Effect.provideService(CurrentActor, actor), Effect.provide(harness.dbLayer)),
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
   )
 
   it.effect(
@@ -501,9 +512,15 @@ describe('用户列表按角色筛选（PGlite）', () => {
             ...actor,
             id: SEED_IDS.userMember,
             isSuperAdmin: false,
-            dataScope: 'SELF_ONLY',
             roles: [
-              { id: SEED_IDS.roleMember, code: 'member', permissions: ['user:read', 'user:write'] },
+              {
+                id: SEED_IDS.roleMember,
+                code: 'member',
+                permissions: ['user:read', 'user:write'],
+                dataScope: 'SELF_ONLY',
+                customDepartmentIds: [],
+                scopeOverrides: [],
+              },
             ],
           }
           assert.equal(

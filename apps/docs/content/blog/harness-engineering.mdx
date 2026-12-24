@@ -39,7 +39,7 @@ OpenAI 的经验指出，在没有强约束的代码库里，Agent 虽然写得�
 Verluma 从立项第一天起就按「Agent-first Harness」的思路搭建工程底座，让所有关键红线都能在本地毫秒级触发：
 
 1. **自定义 AST / Lint 机械拦截（`scripts/oxlint-verluma-plugin.mjs`）**：
-   将 `logic / service / repo` 分层越界导入、无界并发、裸 `Date`、`Effect` 语义幻觉（如 `no-promise-ignore`、`no-try-in-effect-gen`）、判别字段 `if` 瀑布（`no-discriminant-if-chain`）全部下沉为 `oxlint` 规则，不靠记忆也不靠嘴说。
+   将 `logic / service / repo` 分层越界导入、无界并发、裸 `Date`、`Effect` 语义幻觉（如 `no-promise-ignore`、`no-try-in-effect-gen`）、联合类型的 `switch` 穷举检查（`typescript/switch-exhaustiveness-check`）全部下沉为 `oxlint` 规则，不靠记忆也不靠嘴说。
 2. **约定驱动的注册表门禁（`libs/registry-plugin` + `pnpm gen:check`）**：
    契约、路由、定时任务与 AI 能力由脚本自动扫描生成并做白名单校验，杜绝手写胶水文件漏接线。
 3. **契约与数据库双重防线**：

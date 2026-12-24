@@ -2,9 +2,23 @@ import { describe, expect, it } from 'vitest'
 
 import { EXPORT_JOB_STATUSES } from '@verluma/contract/enums'
 
-import { evaluateExportJobDownload, exportJobSourcesFor, parseExportFilters } from './logic.ts'
+import {
+  canDownloadExport,
+  evaluateExportJobDownload,
+  exportJobSourcesFor,
+  parseExportFilters,
+  recordExportScope,
+} from './logic.ts'
 
 describe('exports 纯函数核心', () => {
+  it('按操作导出只接受有版本的有效范围，旧快照与空集即使当前拥有全部范围也不能重签', () => {
+    const all = { kind: 'ALL' } as const
+    const job = { jobType: 'users', filters: recordExportScope(null, all) } as const
+    expect(canDownloadExport(job, all)).toBe(true)
+    expect(canDownloadExport({ ...job, filters: { _exportScope: all } }, all)).toBe(false)
+    expect(canDownloadExport({ ...job, filters: null }, all)).toBe(false)
+    expect(canDownloadExport(job, { kind: 'NONE' })).toBe(false)
+  })
   it('穷举导出状态的前置状态：领取、完成、失败与重试', () => {
     const sources = {
       pending: ['running'],

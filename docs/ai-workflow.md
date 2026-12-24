@@ -20,6 +20,12 @@ pnpm context users --json
 | 验证事务、权限或并发     | [服务回归测试](../.agents/skills/write-service-test/SKILL.md)      |
 | 分析查询次数和执行计划   | [查询优化](../.agents/skills/optimize-query/SKILL.md)              |
 
+## 选择操作和范围
+
+从契约和入口确定操作，列表和总数共用 `resolveDataScope(actor, action)` 产生的计划，详情和修改分别传实际操作给 `assertDataScopeAccess(actor, action, target)`。关联查询和导出等要求多项权限时，对每项做 Cedar 校验，再传操作数组取交集。禁止按用户合并、使用权限等级替代部门集合，或把 `NONE` 当作本人。参见[按操作授权与切换](security.md#按操作授权与切换)。
+
+修改归属在同一事务检查原记录和目标部门，锁内重读角色授权，审计采用实际操作者。补充读广写窄、读窄写广、空集、撤权和无部门模块的用例，核对后台与 AI 的结果。
+
 ## 后端写入与中断
 
 - 状态跃迁、库存和金额更新用旧状态作条件，检查 `RETURNING` 的结果。零行按业务语义处理冲突，缺失记录不得伪造 ID 或时间。
@@ -37,7 +43,7 @@ pnpm context users --json
 
 ## 改完代码后怎么验证
 
-先预览，再执行。默认比较 HEAD 与当前工作树，包括暂存、未暂存和未被 Git 忽略的新文件。计划只读，实际运行遇到第一项失败就停止。
+迭代时先看编辑器诊断，运行相关测试或只 lint 改动文件。收尾时统一预览并执行一次。工作区夹有其他任务时，显式传入本次全部文件和生成物。删除文件需要用 `--changed`。默认比较 HEAD 与当前工作树，包括暂存、未暂存和未被 Git 忽略的新文件。计划只读，实际运行遇到第一项失败就停止。
 
 ```bash
 pnpm verify --changed --plan
@@ -46,7 +52,7 @@ pnpm verify --changed
 
 想检查整个分支时，用 `pnpm verify --changed --base origin/main --plan` 切换比较起点。还没初始化 Git 的项目可以用 `pnpm verify apps/api/src/features/users/logic.ts` 直接指定文件。多个路径可以一起传，系统会合并各自的检查。例如同时改了用户查询和运行时健康检查，两边的用例都会保留。
 
-共享代码可能触发全量单测，模板装配改动还会生成临时工程。若计划包含浏览器测试，先[安装 Chromium](testing.md#browser-mode-视觉回归)。提交前运行 `pnpm check:ci`。
+随业务源码更新的已知注册表和路由树保留静态检查，按源码选测。`--explain --json` 用 `generatedWithSource` 标记这些产物，显示合并范围。单独改生成物、删除文件或改动共享代码仍可能触发全量单测。本地验证不自动构建临时工程。若计划包含浏览器测试，先[安装 Chromium](testing.md#browser-mode-视觉回归)。提交前按上述计划验证改动。需要完整本地检查时运行 `pnpm check:ci`。
 
 ### 想知道为什么选了这些测试
 

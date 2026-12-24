@@ -44,7 +44,8 @@ export const queryOrgMetricsForAi = Effect.fn('ai.queryOrgMetrics')(function* (
   }
   const until = yield* currentInstant
   const since = until.subtract({ hours: { '7d': 7, '30d': 30, '90d': 90 }[range] * 24 })
-  const rows = yield* queryOrgMetricsRepo(metric, resolveDataScope(actor), since, until)
+  const scope = resolveDataScope(actor, definition.requiredPermissions)
+  const rows = yield* queryOrgMetricsRepo(metric, scope, since, until)
   return {
     metric,
     ...(metric === 'audit_by_action' && { range }),

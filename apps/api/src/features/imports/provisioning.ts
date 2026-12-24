@@ -71,12 +71,17 @@ function checkImportAssignments(
     if (!role) {
       return { field: 'roleCodes', reason: '角色编码不存在或已停用' }
     }
-    const decision = evaluateGrantAuthority(grantActor, {
-      dataScope: role.dataScope,
-      permissions: role.permissions,
-      customDepartmentIds: role.customDepartmentIds,
-      targetDepartmentId: departmentId,
-    })
+    const decision = evaluateGrantAuthority(
+      grantActor,
+      {
+        dataScope: role.dataScope,
+        permissions: role.permissions,
+        scopeOverrides: role.scopeOverrides,
+        customDepartmentIds: role.customDepartmentIds,
+        targetDepartmentId: departmentId,
+      },
+      'user:write',
+    )
     if (!decision.allowed) {
       return { field: 'roleCodes', reason: decision.reason }
     }
@@ -93,7 +98,7 @@ export const invalidValidation = () =>
 export const authorizeImportOwner = Effect.fnUntraced(function* (job: ImportJobRow, lock = false) {
   const principal = lock
     ? yield* lockApprovalBusinessActor(job.ownerId, 'import:create')
-    : yield* loadPrincipalFromDb(job.ownerId)
+    : yield* loadPrincipalFromDb(job.ownerId, true)
   if (!principal) {
     return yield* appError('UNAUTHORIZED')
   }
@@ -217,7 +222,10 @@ const validatePage = Effect.fnUntraced(function* (
     ...existing.flatMap((item) => (item.email ? [hashKey(item.email)] : [])),
     ...previous.map((item) => item.email),
   ])
-  const canView = createRowAccessCheck(actor)
+  const canView = createRowAccessCheck(actor, [
+    'import:create',
+    IMPORT_JOB_WRITE_PERMISSION[job.jobType],
+  ])
   const grantActor = prepareGrantActor(actor)
   const records = rows.map((row, i) => {
     const result = candidates[i]!
@@ -292,7 +300,9 @@ export const preflightRows = Effect.fnUntraced(function* (
           !validateUserImportHeaders(batch.headers).ok ||
           (format === 'csv' && batch.headers.length !== USER_IMPORT_HEADERS.length)
         ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', { reason: '文件表头与用户导入模板不一致' })
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: '文件表头与用户导入模板不一致',
+          })
         }
         for (let i = 0; i < batch.rows.length; i += DB_PAGE) {
           const records = yield* validatePage(
@@ -418,7 +428,7 @@ const commitRow = Effect.fnUntraced(function* (
         data,
         department,
         new Map(roles.map((role) => [role.code, role])),
-        createRowAccessCheck(actor),
+        createRowAccessCheck(actor, ['import:create', IMPORT_JOB_WRITE_PERMISSION[job.jobType]]),
         prepareGrantActor(actor),
       )
       if ('field' in assignment) {

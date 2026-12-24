@@ -151,12 +151,20 @@ describe('目标成员菜单访问诊断', () => {
             id: SEED_IDS.roleDeptManager,
             code: 'test',
             permissions: ['user:read', 'role:read'] as const,
+            dataScope: 'ALL' as const,
+            scopeOverrides: [],
+            customDepartmentIds: [],
           },
         ],
       }
       const inspect = diagnoseMenuAccess(userMember, '/system/users')
       const outside = yield* Effect.flip(
-        inspect.pipe(Effect.provideService(CurrentActor, { ...actor, dataScope: 'SELF_ONLY' })),
+        inspect.pipe(
+          Effect.provideService(CurrentActor, {
+            ...actor,
+            roles: [{ ...actor.roles[0]!, dataScope: 'SELF_ONLY' }],
+          }),
+        ),
       )
       assert.equal(outside.code, 'DATA_SCOPE_DENIED')
       assert.equal(

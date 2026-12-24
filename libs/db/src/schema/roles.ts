@@ -1,6 +1,7 @@
 import { isNull, sql } from 'drizzle-orm'
-import { boolean, index, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core'
+import { boolean, index, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core'
 
+import type { RoleScopeOverride } from '@verluma/contract'
 import { type Permission } from '@verluma/contract/permissions'
 
 import { baseColumns, softDeleteColumns } from '../columns.ts'
@@ -18,6 +19,10 @@ export const roles = pgTable(
     name: text('name').notNull(),
     description: text('description'),
     dataScope: dataScopeTypeEnum('data_scope').notNull().default('SELF_ONLY'),
+    scopeOverrides: jsonb('scope_overrides')
+      .$type<RoleScopeOverride[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     permissions: text('permissions')
       .array()
       .$type<Permission>()

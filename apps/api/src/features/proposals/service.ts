@@ -5,7 +5,7 @@ import { createDictItem } from '#features/dicts/service'
 import { noticeProposal } from '#features/notices/proposal'
 import { lockDisableTargets, previewDisable } from '#features/users/queries'
 import { batchUpdateUserStatus } from '#features/users/service'
-import { CurrentAuditLogCollector } from '#infra/audit.layer'
+import { CurrentAuditLogCollector, withAuditActor } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import * as Database from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
@@ -437,6 +437,7 @@ const resolveDecision = Effect.fnUntraced(function* (
   const result: ProposalResult = yield* runChange(diff).pipe(
     Effect.provideService(CurrentActor, actor),
     Effect.provideService(CurrentAuditLogCollector, auditIds),
+    withAuditActor(reviewer ?? actor),
   )
   if (!auditIds.length) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '受控操作缺少业务审计' })

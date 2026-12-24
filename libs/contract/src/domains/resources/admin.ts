@@ -4,6 +4,7 @@ import { adminProcedure, contractRoute } from '#core/meta'
 import { DeleteResultSchema } from '#core/primitives'
 
 import {
+  AdminConfirmUploadOutputSchema,
   ConfirmUploadInputSchema,
   ListResourcesInputSchema,
   ListResourcesOutputSchema,
@@ -65,12 +66,12 @@ export const contract = {
       contractRoute({
         method: 'POST',
         path: '/resources/{id}/confirm',
-        summary: '确认文件直传完成并激活资源记录',
+        summary: '确认文件直传完成，资源不可读时仅返回 ID',
         tags: ['文件资源'],
       }),
     )
     .input(ConfirmUploadInputSchema)
-    .output(ResourceSchema),
+    .output(AdminConfirmUploadOutputSchema),
 
   presignDownload: adminProcedure('resource:read')
     .errors(resourceDownloadErrors)

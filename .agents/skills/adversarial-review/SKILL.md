@@ -17,7 +17,7 @@ description: 合并前对 Verluma diff/PR 做只读对抗式审查时使用。�
    - 状态/金额/库存跃迁是否条件原子 SQL（`UPDATE ... WHERE id = $1 AND status = $2 RETURNING *`），0 行是否 409？
    - SQL 谓词与 `*_TRANSITIONS` 是否共用同一真理源？是否存在先查后改？
 2. **数据权限**
-   - 列表是否 `resolveDataScope()` → `toScopeSql()`？单条读改删是否 `assertDataScopeAccess()`？
+   - 列表是否 `resolveDataScope(actor, action)` → `toScopeSql()`？单条读改删是否按实际操作调用 `assertDataScopeAccess(actor, action, target)`？核对多角色授权来源、复合操作交集、空集、写回执、调岗前后及任务快照。
    - 无归属部门/跨部门/超管边界是否有测试？
 3. **事务边界**
    - `db.withTransaction` 内是否混入 HTTP/SMS/S3/队列/Redis？外部副作用是否 `db.onAfterCommit`？

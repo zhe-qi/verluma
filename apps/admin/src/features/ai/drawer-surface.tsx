@@ -98,6 +98,7 @@ export function DrawerSurface({
   readonly tableTarget: AiTableTarget | null
   readonly children: ReactNode
 }) {
+  const homeTarget = useAiAssistantStore((state) => state.homeTarget)
   const pinned = useAiAssistantStore((state) => state.pinned)
   const position = useAiAssistantStore((state) => state.floatingPosition)
   const height = useAiAssistantStore((state) => state.floatingHeight)
@@ -206,6 +207,20 @@ export function DrawerSurface({
     if (drag.current?.pointerId === event.pointerId) {
       drag.current = null
     }
+  }
+
+  if (homeTarget && !tableTarget) {
+    return createPortal(
+      <section
+        data-slot="ai-assistant"
+        data-ai-mode="home"
+        aria-label={m.nav_ai_agent()}
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        {children}
+      </section>,
+      homeTarget,
+    )
   }
 
   if (tableTarget) {

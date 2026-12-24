@@ -65,7 +65,7 @@ export const BLOG_ARTICLE_META: Record<string, BlogArticleMeta> = {
     sourceSite: 'AI Hero',
     sourceTitle: 'A Complete Guide To AGENTS.md',
     sourceUrl: 'https://www.aihero.dev/a-complete-guide-to-agents-md',
-    verlumaRelation: '对应 Verluma 根目录 AGENTS.md < 150 行预算与 .agents/skills/ 渐进式披露',
+    verlumaRelation: '对应 Verluma 根目录 AGENTS.md 的精简指引与 .agents/skills/ 渐进式披露',
     readingTime: '5 分钟阅读',
   },
   'never-run-claude-init': {
@@ -109,7 +109,7 @@ export const BLOG_ARTICLE_META: Record<string, BlogArticleMeta> = {
     sourceSite: 'Total TypeScript',
     sourceTitle: "Discriminated Unions Are A Dev's Best Friend",
     sourceUrl: 'https://www.totaltypescript.com/discriminated-unions-are-a-devs-best-friend',
-    verlumaRelation: '对应 Verluma 语义化 DU、ts-pattern .exhaustive() 与 no-discriminant-if-chain',
+    verlumaRelation: '对应 Verluma 语义化 DU、ts-pattern .exhaustive() 与 switch 穷举检查',
     readingTime: '4 分钟阅读',
   },
 };

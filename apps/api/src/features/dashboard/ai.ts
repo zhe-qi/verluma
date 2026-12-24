@@ -36,7 +36,7 @@ function projectMetricItem(item: AiJson): AiJson {
 
 export function createAiCapabilities(): AiCapabilityContribution {
   return {
-    pages: [{ pathname: '/', title: '概览看板', permission: 'ai:use' }],
+    pages: [{ pathname: '/dashboard', title: '概览看板', permission: 'ai:use' }],
     readTools: [
       defineReadTool({
         name: 'queryDashboardStats',

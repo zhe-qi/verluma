@@ -79,6 +79,10 @@ test('管理台顶栏切换语言后保留当前地址和登录会话', async ({
   await expect(html).toHaveAttribute('lang', 'en')
   await expect(page).toHaveURL(dashboardUrl)
   await expect(page.getByRole('button', { name: 'Last 30 days' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'System preset' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Workbench history' })).toBeVisible()
+  await expect(page.getByText('Sign-in success rate', { exact: true })).toBeVisible()
+  await expect(page.getByText('Sign-ins by client', { exact: true })).toBeVisible()
 
   await englishSwitch.click()
   await expect(page.getByRole('menuitem', { name: 'English' })).toHaveAttribute(
@@ -90,5 +94,7 @@ test('管理台顶栏切换语言后保留当前地址和登录会话', async ({
   await expect(html).toHaveAttribute('lang', 'zh-CN')
   await expect(page).toHaveURL(dashboardUrl)
   await expect(page.getByRole('button', { name: '近 30 天' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '系统预设' })).toBeVisible()
+  await expect(page.getByText('登录成功率', { exact: true })).toBeVisible()
   await expect(chineseSwitch).toBeVisible()
 })

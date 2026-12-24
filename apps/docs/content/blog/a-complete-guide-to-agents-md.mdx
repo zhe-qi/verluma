@@ -1,6 +1,6 @@
 ---
 title: AGENTS.md 完全指南：如何为 AI 编码助手编写克制的项目简报
-description: 结合 Matt Pocock 的《A Complete Guide To AGENTS.md》，探讨为何项目根目录的 AGENTS.md 必须保持精简、坚持渐进式披露，以及 Verluma 如何将其控制在一个硬性行数预算内。
+description: 结合 Matt Pocock 的《A Complete Guide To AGENTS.md》，探讨为何项目根目录的 AGENTS.md 必须保持精简、坚持渐进式披露，以及 Verluma 如何检查指引里的脚本与链接。
 ---
 
 > **原文来源**
@@ -54,7 +54,7 @@ Matt Pocock 提出了一个非常直观的权衡模型——**「双重负载（
 
 Verluma 仓库正是按照这一思路来组织 Agent 上下文的：
 
-1. **硬性行数预算**：根目录 `AGENTS.md` 明确规定死守 **< 150 行**，超出即拆分。
+1. **保持指引简短**。根目录 `AGENTS.md` 保留入口和关键约定，CI 检查显式引用的脚本和文档链接。
 2. **工具能抓的不写进文档**：凡是 `oxlint`、`tsc`、`knip` 或单测能机械拦截的规范（包括自定义 `verluma/*` lint 规则），都不在 `AGENTS.md` 中重复赘述。
 3. **按需加载的 Skill 体系**：将后端垂直切片（`new-vertical-slice`）、安全迁移（`safe-db-migration`）、权限策略（`cedar-policy`）、对抗式审查（`adversarial-review`）等长流程沉淀在 `.agents/skills/` 中，真正做到「平时零上下文开销，用时精确加载」。
 

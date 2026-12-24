@@ -60,8 +60,6 @@ const admin: AuthenticatedUser = {
   departmentId: SEED_IDS.deptHq,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 

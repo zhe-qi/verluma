@@ -111,9 +111,27 @@ const member: AuthenticatedUser = {
   departmentId: deptRd,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
-  roles: [{ id: roleMember, code: 'member', permissions: ['ai:use', 'user:read'] }],
+  roles: [
+    {
+      id: roleMember,
+      code: 'member',
+      permissions: ['ai:use', 'user:read'],
+      dataScope: 'ALL',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
+}
+
+function withScope(
+  actor: AuthenticatedUser,
+  dataScope: AuthenticatedUser['roles'][number]['dataScope'],
+  customDepartmentIds: string[] = [],
+): AuthenticatedUser {
+  return {
+    ...actor,
+    roles: actor.roles.map((role) => ({ ...role, dataScope, customDepartmentIds })),
+  }
 }
 
 const asActor = <A, E, R>(program: Effect.Effect<A, E, R>, actor: AuthenticatedUser) =>
@@ -433,7 +451,7 @@ describe('AI 会话基础切片', () => {
           const turn = yield* prepareAiChat(
             {
               trigger: 'submit-message',
-              message: { id: randomUUID(), text: '读取部件并更新名称' },
+              message: { id: randomUUID(), text: '打开部件页，读取部件并更新名称' },
               routeContext: { pathname },
               browserPageRead: true,
             },
@@ -709,17 +727,19 @@ describe('AI 会话基础切片', () => {
           const auditorNoBiz = {
             ...member,
             id: userSuperAdmin,
-            dataScope: 'DEPT_ONLY',
             roles: [
-              { id: roleMember, code: 'member', permissions: ['ai:audit:read'] as Permission[] },
+              {
+                ...member.roles[0]!,
+                dataScope: 'DEPT_ONLY',
+                permissions: ['ai:audit:read'] as Permission[],
+              },
             ],
           } as const
           const auditor = {
             ...auditorNoBiz,
             roles: [
               {
-                id: roleMember,
-                code: 'member',
+                ...auditorNoBiz.roles[0]!,
                 permissions: ['ai:audit:read', 'user:read'] as Permission[],
               },
             ],
@@ -751,7 +771,7 @@ describe('AI 会话基础切片', () => {
             )
           }
 
-          const allAuditor = { ...auditor, dataScope: 'ALL' } as const
+          const allAuditor = withScope(auditor, 'ALL')
           const audited = yield* asActor(listAuditMessages({ id, limit: 30 }), allAuditor)
           expect(ListAiAuditMessagesOutputSchema.parse(audited).items).toEqual([
             expect.objectContaining({
@@ -771,7 +791,7 @@ describe('AI 会话基础切片', () => {
               auditLogIds: [...oldCollector].sort(),
             }),
           ])
-          const deptReaderAuditor = { ...auditor, dataScope: 'DEPT_ONLY' } as const
+          const deptReaderAuditor = withScope(auditor, 'DEPT_ONLY')
           yield* db.use((d) =>
             d
               .update(aiToolExecutions)
@@ -1301,6 +1321,109 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.effect('角色工具同时隐藏覆盖中的权限标识，记录诊断仅当轮可见', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      const protectedEnv = { ...env, aiRedactFields: ['permissions'] }
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(protectedEnv)
+          const roleId = randomUUID()
+          yield* Effect.acquireRelease(
+            db.use((d) =>
+              d.insert(roles).values({
+                id: roleId,
+                code: roleId,
+                name: '投影测试',
+                permissions: ['user:write'],
+                scopeOverrides: [
+                  { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+                ],
+              }),
+            ),
+            () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
+          )
+          const read = yield* executeAiReadTool(turn, 'queryRoles', { id: roleId }, 'masked')
+          const [stored] = yield* db.use((d) =>
+            d.select().from(aiToolExecutions).where(eq(aiToolExecutions.id, read.part.executionId)),
+          )
+          for (const result of [read.card.result, read.modelOutput, stored?.snapshotJson]) {
+            expect(JSON.stringify(result)).toContain('投影测试')
+            expect(JSON.stringify(result)).not.toContain('scopeOverrides')
+            expect(JSON.stringify(result)).not.toContain('user:write')
+          }
+          const diagnosis = yield* executeAiReadTool(
+            turn,
+            'diagnoseUserAccess',
+            { id: userSuperAdmin, targetUserId: userMember, operation: 'read' },
+            'diagnosis',
+          )
+          expect(diagnosis.modelOutput).toMatchObject({ allowed: true, reason: 'allowed' })
+          const [entry] = yield* db.use((d) =>
+            d
+              .select()
+              .from(aiToolExecutions)
+              .where(eq(aiToolExecutions.id, diagnosis.part.executionId)),
+          )
+          expect(entry).toMatchObject({ argsJson: {}, snapshotJson: null, resultSummary: null })
+          yield* turn.quota.release()
+        }).pipe(Effect.scoped, Effect.provideService(AiEnvService, protectedEnv)),
+        actor,
+      )
+    }).pipe(Effect.provide(services())),
+  )
+
+  it.effect('全员可读时按实际展示绑定的用户复核历史，单独收窄角色权限隐藏来源', () =>
+    Effect.gen(function* () {
+      const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      const reader = (department: string): AuthenticatedUser => ({
+        ...actor,
+        isSuperAdmin: false,
+        roles: [
+          ...member.roles,
+          {
+            id: SEED_IDS.roleDeptManager,
+            code: 'scope_reader',
+            permissions: ['role:read'],
+            dataScope: 'CUSTOM',
+            customDepartmentIds: [department],
+            scopeOverrides: [],
+          },
+        ],
+      })
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(env)
+          const read = yield* executeAiReadTool(turn, 'getUserDetail', { id: userMember }, 'detail')
+          expect(read.card.result).toMatchObject({ roleCodes: ['member'], departmentId: deptRd })
+          yield* finishAiChat(
+            turn,
+            {
+              parts: [read.part, ...text('成员的角色')],
+              sourceExecutionIds: [read.part.executionId],
+              inputTokens: 1,
+              outputTokens: 1,
+              searchText: '',
+              finishReason: 'stop',
+            },
+            0,
+          )
+          const history = listMessages({ id: turn.conversation.id, limit: 1 })
+          expect((yield* history).items[0]).toMatchObject({
+            content: { visibility: 'visible' },
+            toolCards: [{ result: { roleCodes: ['member'] } }],
+          })
+          expect((yield* asActor(history, reader(deptOps))).items[0]).toMatchObject({
+            content: HIDDEN_HISTORY,
+            toolCards: [HIDDEN_HISTORY],
+          })
+        }),
+        reader(deptRd),
+      )
+    }).pipe(Effect.provide(services())),
+  )
+
   it.effect('成功读冻结四种投影和完整权限集合，缺失目标留下失败流水', () =>
     Effect.gen(function* () {
       const db = yield* DbService
@@ -1432,7 +1555,7 @@ describe('AI 会话基础切片', () => {
             ).toHaveLength(0)
           }
           for (const actor of [
-            { ...member, dataScope: 'DEPT_ONLY' as const },
+            withScope(member, 'DEPT_ONLY'),
             { ...member, departmentId: deptOps },
             { ...member, roles: [] },
           ]) {
@@ -1441,7 +1564,7 @@ describe('AI 会话基础切片', () => {
               toolCards: [HIDDEN_HISTORY],
             })
           }
-          const scoped = { ...member, dataScope: 'CUSTOM', visibleDepartmentIds: [deptRd] } as const
+          const scoped = withScope(member, 'CUSTOM', [deptRd])
           const last = ids.at(-1)!
           for (const [scope, visible] of [
             [{ kind: 'DEPT_SET', departmentIds: [deptRd, deptOps] }, false],
@@ -2097,9 +2220,7 @@ describe('AI 会话基础切片', () => {
           )
           const audit = {
             ...member,
-            roles: [
-              { id: roleMember, code: 'member', permissions: ['ai:audit:read'] as Permission[] },
-            ],
+            roles: [{ ...member.roles[0]!, permissions: ['ai:audit:read'] as Permission[] }],
           }
           expect((yield* asActor(listing, audit)).items).toMatchObject([
             { id: card.executionId, proposal: null, argsJson: null },
@@ -2166,7 +2287,7 @@ describe('AI 会话基础切片', () => {
           )
           const withPermissions = (permissions: Permission[]) => ({
             ...member,
-            roles: [{ id: roleMember, code: 'member', permissions }],
+            roles: [{ ...member.roles[0]!, permissions }],
           })
           const denied = yield* asActor(listing, withPermissions(['ai:audit:read']))
           expect(denied.items).toMatchObject(
@@ -2179,6 +2300,30 @@ describe('AI 会话基础切片', () => {
           const visible = yield* asActor(listing, reader)
           expect(
             visible.items.find((item) => 'id' in item && item.id === oldFilter.id),
+          ).toMatchObject({
+            argsJson: null,
+            resultSummary: null,
+          })
+          const globalReader = withPermissions(['ai:audit:read', 'user:read', 'role:read'])
+          const legacyVisible = yield* asActor(listing, globalReader)
+          expect(
+            legacyVisible.items.find((item) => 'id' in item && item.id === oldFilter.id),
+          ).toMatchObject({
+            argsJson: { toolVersion: 2, input: {} },
+          })
+          const legacyDenied = yield* asActor(listing, {
+            ...globalReader,
+            roles: [
+              {
+                ...globalReader.roles[0]!,
+                scopeOverrides: [
+                  { permission: 'role:read', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+                ],
+              },
+            ],
+          })
+          expect(
+            legacyDenied.items.find((item) => 'id' in item && item.id === oldFilter.id),
           ).toMatchObject({
             argsJson: null,
             resultSummary: null,
@@ -2210,7 +2355,25 @@ describe('AI 会话基础切片', () => {
           })
           expect(JSON.stringify(tightened)).not.toContain('研发成员')
           expect(JSON.stringify(tightened)).not.toContain('audit-args-sentinel')
-          const narrowed = yield* asActor(listing, { ...reader, dataScope: 'DEPT_ONLY' as const })
+          const narrowed = yield* asActor(listing, withScope(reader, 'DEPT_ONLY'))
+          const fullAuditOnly = yield* asActor(listing, {
+            ...reader,
+            roles: [
+              {
+                ...reader.roles[0]!,
+                scopeOverrides: [
+                  { permission: 'user:read', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+                ],
+              },
+            ],
+          })
+          expect(
+            fullAuditOnly.items.find((item) => 'id' in item && item.id === row.id),
+          ).toMatchObject({
+            visibility: 'visible',
+            argsJson: null,
+            resultSummary: null,
+          })
           expect(narrowed.items.find((item) => 'id' in item && item.id === row.id)).toMatchObject({
             visibility: 'visible',
             argsJson: null,
@@ -2225,7 +2388,7 @@ describe('AI 会话基础切片', () => {
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
-          const scoped = { ...member, dataScope: 'SELF_ONLY' } as const
+          const scoped = withScope(member, 'SELF_ONLY')
           const db = yield* DbService
           yield* db.use((d) =>
             d.update(departments).set({ name: '研发中心' }).where(eq(departments.id, deptOps)),
@@ -2264,7 +2427,7 @@ describe('AI 会话基础切片', () => {
             ...scoped,
             roles: [
               {
-                ...member.roles[0]!,
+                ...scoped.roles[0]!,
                 permissions: [
                   'role:read',
                   'user:read',
@@ -2282,12 +2445,32 @@ describe('AI 会话基础切片', () => {
           ).toBe(1)
           expect(
             (yield* asActor(queryOrgMetricsForAi({ metric: 'users_by_department' }), reader)).items,
-          ).toEqual([])
+          ).toMatchObject([{ key: deptRd, count: 1 }])
+          const split = {
+            ...reader,
+            roles: [
+              {
+                ...reader.roles[0]!,
+                dataScope: 'CUSTOM' as const,
+                customDepartmentIds: [deptOps],
+                scopeOverrides: [
+                  {
+                    permission: 'department:read' as const,
+                    dataScope: 'CUSTOM' as const,
+                    customDepartmentIds: [deptRd],
+                  },
+                ],
+              },
+            ],
+          }
           expect(
-            (yield* asActor(queryOrgMetricsForAi({ metric: 'users_by_department' }), {
-              ...reader,
-              dataScope: 'DEPT_ONLY',
-            })).items,
+            yield* asActor(queryOrgMetricsForAi({ metric: 'users_by_department' }), split),
+          ).toMatchObject({ total: 1, items: [{ key: deptRd, count: 1 }] })
+          expect(
+            (yield* asActor(
+              queryOrgMetricsForAi({ metric: 'users_by_department' }),
+              withScope(reader, 'DEPT_ONLY'),
+            )).items,
           ).toMatchObject([{ key: deptRd, count: 1 }])
           yield* syncClockToDatabase
           const now = yield* currentInstant

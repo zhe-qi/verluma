@@ -11,16 +11,17 @@ import { RedisService } from '#infra/redis.layer'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { CurrentRequestContext } from '#shared/request-context'
 import { redisLayerStub } from '#testing/stubs/index'
+import { AI_NAVIGATION_TIMEOUT_MS } from '@verluma/contract'
 
-import { readAiBrowserPage } from './ai-page-read.ts'
+import { planPageNavigation, readAiBrowserPage } from './ai-page-read.ts'
 
 it.effect('页面读取拒绝越权访问，等待五秒仍无回传时退订并返回不可用', () =>
   Effect.gen(function* () {
     const redis = yield* RedisService
     using subscribe = vi.spyOn(redis, 'subscribeScoped')
     const requestPage = vi.fn<Parameters<typeof readAiBrowserPage>[2]>()
-    const read = (isSuperAdmin: boolean) =>
-      readAiBrowserPage({ field: 'filters' }, '/system/users', requestPage).pipe(
+    const read = (isSuperAdmin: boolean, task?: Parameters<typeof readAiBrowserPage>[3]) =>
+      readAiBrowserPage({ field: 'filters' }, '/system/users', requestPage, task).pipe(
         Effect.provideService(CurrentRequestContext, {
           traceId: randomUUID(),
           sessionId: randomUUID(),
@@ -32,10 +33,8 @@ it.effect('页面读取拒绝越权访问，等待五秒仍无回传时退订并
             name: '测试用户',
             email: null,
             departmentId: null,
-            visibleDepartmentIds: [],
             isDisabled: false,
             isSuperAdmin,
-            dataScope: 'ALL',
             roles: [],
           },
         }),
@@ -51,6 +50,30 @@ it.effect('页面读取拒绝越权访问，等待五秒仍无回传时退订并
     yield* TestClock.adjust(1)
     assert.deepEqual(yield* Fiber.join(pending), { status: 'unavailable' })
     assert.strictEqual(yield* redis.publish(subscribe.mock.calls[0]![0], '{}'), 0)
+    const target = { pathname: '/system/users', search: { status: 'disabled' } }
+    const task = { conversation: { id: randomUUID() }, navigationTaskId: randomUUID() }
+    const all = planPageNavigation(
+      target,
+      { ...task, intent: '打开用户管理，列出所有可见的停用用户' },
+      'all',
+    )
+    assert.deepInclude(all?.navigation, {
+      inherit: false,
+      waitFor: 'list',
+      search: { status: 'disabled', view: 'all' },
+    })
+    const current = planPageNavigation(
+      target,
+      { ...task, intent: '打开用户管理，告诉我当前列表里用了哪些筛选' },
+      'current',
+    )
+    assert.deepInclude(current?.navigation, { inherit: true, waitFor: 'filters' })
+    const waiting = yield* Effect.forkChild(read(true, all?.navigation))
+    yield* TestClock.adjust(AI_NAVIGATION_TIMEOUT_MS - 1)
+    assert.isUndefined(waiting.pollUnsafe())
+    yield* TestClock.adjust(1)
+    assert.deepEqual(yield* Fiber.join(waiting), { status: 'unavailable' })
+    assert.strictEqual(yield* redis.publish(subscribe.mock.calls[1]![0], '{}'), 0)
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

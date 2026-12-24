@@ -10,6 +10,7 @@ import type { z } from 'zod'
 import {
   AiToolCardSchema,
   AiToolExecutionOutputSchema,
+  WorkbenchReceiptSchema,
   type AiMessageSchema,
   type AiToolCard,
   type AiToolExecutionOutput,
@@ -22,6 +23,7 @@ import {
   type ExecutionReceipt,
 } from './approval'
 import type { AiUiMessage } from './chat-transport'
+import { WorkbenchReceiptCard } from './workbench-turn'
 
 type HistoryMessage = z.infer<typeof AiMessageSchema>
 export interface ApprovalControls {
@@ -110,6 +112,14 @@ export function ReadToolCard({
 }) {
   if (card.visibility === 'hidden') {
     return <HiddenHistory />
+  }
+  if (card.toolName === 'editWorkbench') {
+    const receipt = WorkbenchReceiptSchema.safeParse(card.result).data
+    return receipt && card.executionStatus === 'succeeded' ? (
+      <WorkbenchReceiptCard receipt={receipt} openPage={openPage} />
+    ) : (
+      <p role="status">{m.ai_workbench_failed()}</p>
+    )
   }
   if (card.riskTier === 'write') {
     const current = applyExecutionReceipt(card, approval.receipts.get(card.executionId))
@@ -202,6 +212,10 @@ export function LiveChatMessage({
           return null
         }
         const name = getToolOrDynamicToolName(part)
+        // 编辑工具可以在本轮内多次更新草稿，只有提交回执才代表保存成功。
+        if (name === 'editWorkbench') {
+          return null
+        }
         const output = getLiveToolOutput(part)
         if (output?.kind === 'card') {
           return (

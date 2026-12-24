@@ -2,14 +2,9 @@ import { PgDialect, pgTable, uuid } from 'drizzle-orm/pg-core'
 import { describe, expect, it } from 'vitest'
 
 import { hasDepartmentScope } from '#testing/module-availability'
+import { checkGrant, checkTarget, readActor, type ReadFixture } from '#testing/scope-fixtures'
 
-import {
-  canAccessRow,
-  type DataScopePrincipal,
-  evaluateGrantAuthority,
-  evaluateTargetUserAuthority,
-  resolveDataScope,
-} from './scope-plan.ts'
+import { canAccessRow, resolveDataScope } from './scope-plan.ts'
 import { toScopeSql } from './scope-sql.ts'
 
 const MEMBER_ID = '0195b4e2-0000-7000-8000-000000000202'
@@ -17,7 +12,7 @@ const ENGINEERING_DEPT_ID = '0195b4e2-0000-7000-8000-000000000002'
 const CHILD_DEPT_ID = '0195b4e2-0000-7000-8000-000000000003'
 const OPS_DEPT_ID = '0195b4e2-0000-7000-8000-000000000004'
 
-function principal(overrides: Partial<DataScopePrincipal> = {}): DataScopePrincipal {
+function principal(overrides: Partial<ReadFixture> = {}): ReadFixture {
   return {
     id: MEMBER_ID,
     isSuperAdmin: false,
@@ -30,45 +25,64 @@ function principal(overrides: Partial<DataScopePrincipal> = {}): DataScopePrinci
 
 describe('resolveDataScope 纯函数核心', () => {
   it('超管与 ALL 范围不追加任何行级过滤', () => {
-    expect(resolveDataScope(principal({ isSuperAdmin: true, dataScope: 'SELF_ONLY' }))).toEqual({
+    expect(
+      resolveDataScope(
+        readActor(principal({ isSuperAdmin: true, dataScope: 'SELF_ONLY' })),
+        'user:read',
+      ),
+    ).toEqual({
       kind: 'ALL',
     })
-    expect(resolveDataScope(principal({ dataScope: 'ALL' }))).toEqual({ kind: 'ALL' })
+    expect(resolveDataScope(readActor(principal({ dataScope: 'ALL' })), 'user:read')).toEqual({
+      kind: 'ALL',
+    })
   })
 
   it('DEPT_AND_CHILDREN 产出部门集合计划并快照可见部门列表', () => {
     const visibleDepartmentIds = [ENGINEERING_DEPT_ID, '0195b4e2-0000-7000-8000-000000000003']
 
     expect(
-      resolveDataScope(principal({ dataScope: 'DEPT_AND_CHILDREN', visibleDepartmentIds })),
+      resolveDataScope(
+        readActor(principal({ dataScope: 'DEPT_AND_CHILDREN', visibleDepartmentIds })),
+        'user:read',
+      ),
     ).toEqual({ kind: 'DEPT_SET', departmentIds: visibleDepartmentIds, ownerId: MEMBER_ID })
   })
 
   it('DEPT_ONLY 携带归属部门，缺少归属部门时退化为仅本人', () => {
-    expect(resolveDataScope(principal({ dataScope: 'DEPT_ONLY' }))).toEqual({
-      kind: 'DEPT',
-      departmentId: ENGINEERING_DEPT_ID,
-      ownerId: MEMBER_ID,
-    })
-    expect(resolveDataScope(principal({ dataScope: 'DEPT_ONLY', departmentId: null }))).toEqual({
+    expect(resolveDataScope(readActor(principal({ dataScope: 'DEPT_ONLY' })), 'user:read')).toEqual(
+      {
+        kind: 'DEPT',
+        departmentId: ENGINEERING_DEPT_ID,
+        ownerId: MEMBER_ID,
+      },
+    )
+    expect(
+      resolveDataScope(
+        readActor(principal({ dataScope: 'DEPT_ONLY', departmentId: null })),
+        'user:read',
+      ),
+    ).toEqual({
       kind: 'SELF',
       ownerId: MEMBER_ID,
     })
   })
 
   it('SELF_ONLY 统一落到仅本人分支', () => {
-    expect(resolveDataScope(principal({ dataScope: 'SELF_ONLY' }))).toEqual({
-      kind: 'SELF',
-      ownerId: MEMBER_ID,
-    })
+    expect(resolveDataScope(readActor(principal({ dataScope: 'SELF_ONLY' })), 'user:read')).toEqual(
+      {
+        kind: 'SELF',
+        ownerId: MEMBER_ID,
+      },
+    )
   })
 })
 
 describe('canAccessRow 单行可见性判定（行级唯一执行点）', () => {
   it('超管与 ALL 范围放行任意行', () => {
-    expect(canAccessRow(principal({ isSuperAdmin: true }), {})).toBe(true)
+    expect(canAccessRow(readActor(principal({ isSuperAdmin: true })), 'user:read', {})).toBe(true)
     expect(
-      canAccessRow(principal({ dataScope: 'ALL' }), {
+      canAccessRow(readActor(principal({ dataScope: 'ALL' })), 'user:read', {
         ownerId: 'user-other',
         departmentId: OPS_DEPT_ID,
       }),
@@ -76,11 +90,14 @@ describe('canAccessRow 单行可见性判定（行级唯一执行点）', () => 
   })
 
   it('SELF_ONLY 仅放行本人归属行，无归属一律拒绝', () => {
-    expect(canAccessRow(principal(), { ownerId: MEMBER_ID })).toBe(true)
+    expect(canAccessRow(readActor(principal()), 'user:read', { ownerId: MEMBER_ID })).toBe(true)
     expect(
-      canAccessRow(principal(), { ownerId: 'user-other', departmentId: ENGINEERING_DEPT_ID }),
+      canAccessRow(readActor(principal()), 'user:read', {
+        ownerId: 'user-other',
+        departmentId: ENGINEERING_DEPT_ID,
+      }),
     ).toBe(false)
-    expect(canAccessRow(principal(), {})).toBe(false)
+    expect(canAccessRow(readActor(principal()), 'user:read', {})).toBe(false)
   })
 
   it('DEPT_AND_CHILDREN 放行可见部门树内的行，越界部门拒绝', () => {
@@ -89,16 +106,25 @@ describe('canAccessRow 单行可见性判定（行级唯一执行点）', () => 
       visibleDepartmentIds: [ENGINEERING_DEPT_ID, CHILD_DEPT_ID],
     })
 
-    expect(canAccessRow(manager, { departmentId: CHILD_DEPT_ID })).toBe(true)
-    expect(canAccessRow(manager, { ownerId: 'user-other', departmentId: OPS_DEPT_ID })).toBe(false)
+    expect(canAccessRow(readActor(manager), 'user:read', { departmentId: CHILD_DEPT_ID })).toBe(
+      true,
+    )
+    expect(
+      canAccessRow(readActor(manager), 'user:read', {
+        ownerId: 'user-other',
+        departmentId: OPS_DEPT_ID,
+      }),
+    ).toBe(false)
   })
 
   it('DEPT_ONLY 仅放行本部门行，缺归属部门时拒绝', () => {
     const lead = principal({ dataScope: 'DEPT_ONLY' })
 
-    expect(canAccessRow(lead, { departmentId: ENGINEERING_DEPT_ID })).toBe(true)
-    expect(canAccessRow(lead, { departmentId: OPS_DEPT_ID })).toBe(false)
-    expect(canAccessRow(lead, { departmentId: null })).toBe(false)
+    expect(canAccessRow(readActor(lead), 'user:read', { departmentId: ENGINEERING_DEPT_ID })).toBe(
+      true,
+    )
+    expect(canAccessRow(readActor(lead), 'user:read', { departmentId: OPS_DEPT_ID })).toBe(false)
+    expect(canAccessRow(readActor(lead), 'user:read', { departmentId: null })).toBe(false)
   })
 })
 
@@ -144,7 +170,7 @@ describe('toScopeSql 与 canAccessRow 语义对齐', () => {
 describe('evaluateGrantAuthority 防提权纯函数', () => {
   it('超管可授予任意数据范围与权限点', () => {
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         { isSuperAdmin: true, dataScope: 'SELF_ONLY', permissions: [] },
         { dataScope: 'ALL', permissions: ['user:write', 'role:write'] },
       ),
@@ -153,7 +179,7 @@ describe('evaluateGrantAuthority 防提权纯函数', () => {
 
   it('非超管授予自身权限子集且数据范围不越界时放行', () => {
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
@@ -165,7 +191,7 @@ describe('evaluateGrantAuthority 防提权纯函数', () => {
   })
 
   it('非超管授予超出自身数据范围的角色时拒绝', () => {
-    const res = evaluateGrantAuthority(
+    const res = checkGrant(
       { isSuperAdmin: false, dataScope: 'DEPT_ONLY', permissions: ['role:write'] },
       { dataScope: 'ALL', permissions: ['role:write'] },
     )
@@ -173,7 +199,7 @@ describe('evaluateGrantAuthority 防提权纯函数', () => {
   })
 
   it('非超管授予自身未持有的权限点时拒绝', () => {
-    const res = evaluateGrantAuthority(
+    const res = checkGrant(
       { isSuperAdmin: false, dataScope: 'ALL', permissions: ['user:write'] },
       { dataScope: 'SELF_ONLY', permissions: ['user:write', 'role:write'] },
     )
@@ -184,7 +210,7 @@ describe('evaluateGrantAuthority 防提权纯函数', () => {
 describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
   it('超管与操作自身始终放行', () => {
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         { id: 'super-1', isSuperAdmin: true, dataScope: 'SELF_ONLY', permissions: [] },
         {
           id: 'super-2',
@@ -195,7 +221,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
     ).toEqual({ allowed: true })
 
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         { id: MEMBER_ID, isSuperAdmin: false, dataScope: 'DEPT_ONLY', permissions: ['user:write'] },
         {
           id: MEMBER_ID,
@@ -207,7 +233,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
   })
 
   it('非超管禁止操作超级管理员', () => {
-    const res = evaluateTargetUserAuthority(
+    const res = checkTarget(
       { id: MEMBER_ID, isSuperAdmin: false, dataScope: 'ALL', permissions: ['user:write'] },
       { id: 'super-1', isSuperAdmin: true, roles: [] },
     )
@@ -215,7 +241,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
   })
 
   it('非超管禁止操作数据范围或权限点高于自身的目标用户', () => {
-    const higherScope = evaluateTargetUserAuthority(
+    const higherScope = checkTarget(
       {
         id: MEMBER_ID,
         isSuperAdmin: false,
@@ -230,7 +256,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
     )
     expect(higherScope.allowed).toBe(false)
 
-    const higherPerm = evaluateTargetUserAuthority(
+    const higherPerm = checkTarget(
       {
         id: MEMBER_ID,
         isSuperAdmin: false,
@@ -251,7 +277,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
 
   it('非超管操作无角色或权限与数据范围均为自身子集的目标用户时放行', () => {
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         {
           id: MEMBER_ID,
           isSuperAdmin: false,
@@ -263,7 +289,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
     ).toEqual({ allowed: true })
 
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         {
           id: MEMBER_ID,
           isSuperAdmin: false,
@@ -288,10 +314,13 @@ describe('CUSTOM 自定义部门数据范围', () => {
   it('CUSTOM 解析为 DEPT_SET 并保留自助可见部门与本人行', () => {
     expect(
       resolveDataScope(
-        principal({
-          dataScope: 'CUSTOM',
-          visibleDepartmentIds: [CUSTOM_DEPT_A, CUSTOM_DEPT_B],
-        }),
+        readActor(
+          principal({
+            dataScope: 'CUSTOM',
+            visibleDepartmentIds: [CUSTOM_DEPT_A, CUSTOM_DEPT_B],
+          }),
+        ),
+        'user:read',
       ),
     ).toEqual({
       kind: 'DEPT_SET',
@@ -299,19 +328,27 @@ describe('CUSTOM 自定义部门数据范围', () => {
       ownerId: MEMBER_ID,
     })
     expect(
-      canAccessRow(principal({ dataScope: 'CUSTOM', visibleDepartmentIds: [CUSTOM_DEPT_A] }), {
-        departmentId: CUSTOM_DEPT_A,
-      }),
+      canAccessRow(
+        readActor(principal({ dataScope: 'CUSTOM', visibleDepartmentIds: [CUSTOM_DEPT_A] })),
+        'user:read',
+        {
+          departmentId: CUSTOM_DEPT_A,
+        },
+      ),
     ).toBe(true)
     expect(
-      canAccessRow(principal({ dataScope: 'CUSTOM', visibleDepartmentIds: [CUSTOM_DEPT_A] }), {
-        departmentId: OUT_OF_SCOPE_DEPT,
-      }),
+      canAccessRow(
+        readActor(principal({ dataScope: 'CUSTOM', visibleDepartmentIds: [CUSTOM_DEPT_A] })),
+        'user:read',
+        {
+          departmentId: OUT_OF_SCOPE_DEPT,
+        },
+      ),
     ).toBe(false)
   })
 
   it('自定义部门必须在操作者可见范围内，否则拒绝授予', () => {
-    const authorized = evaluateGrantAuthority(
+    const authorized = checkGrant(
       {
         isSuperAdmin: false,
         dataScope: 'DEPT_AND_CHILDREN',
@@ -326,7 +363,7 @@ describe('CUSTOM 自定义部门数据范围', () => {
     )
     expect(authorized).toEqual({ allowed: true })
 
-    const denied = evaluateGrantAuthority(
+    const denied = checkGrant(
       {
         isSuperAdmin: false,
         dataScope: 'DEPT_AND_CHILDREN',
@@ -347,7 +384,7 @@ describe('CUSTOM 自定义部门数据范围', () => {
 
   it('SELF_ONLY 与 DEPT_ONLY 不能越级授予 CUSTOM', () => {
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'SELF_ONLY',
@@ -362,7 +399,7 @@ describe('CUSTOM 自定义部门数据范围', () => {
     ).toBe(false)
 
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'DEPT_ONLY',
@@ -386,23 +423,19 @@ describe('CUSTOM 自定义部门数据范围', () => {
       visibleDepartmentIds: [CUSTOM_DEPT_A],
     }
 
+    expect(checkGrant(actor, { dataScope: 'ALL', permissions: ['role:write'] }).allowed).toBe(false)
     expect(
-      evaluateGrantAuthority(actor, { dataScope: 'ALL', permissions: ['role:write'] }).allowed,
-    ).toBe(false)
-    expect(
-      evaluateGrantAuthority(actor, {
+      checkGrant(actor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['role:write'],
       }).allowed,
     ).toBe(false)
-    expect(
-      evaluateGrantAuthority(actor, { dataScope: 'DEPT_ONLY', permissions: ['role:write'] })
-        .allowed,
-    ).toBe(true)
-    expect(
-      evaluateGrantAuthority(actor, { dataScope: 'SELF_ONLY', permissions: ['role:write'] })
-        .allowed,
-    ).toBe(true)
+    expect(checkGrant(actor, { dataScope: 'DEPT_ONLY', permissions: ['role:write'] }).allowed).toBe(
+      true,
+    )
+    expect(checkGrant(actor, { dataScope: 'SELF_ONLY', permissions: ['role:write'] }).allowed).toBe(
+      true,
+    )
   })
 })
 
@@ -421,13 +454,13 @@ describe('CUSTOM 授予 fail-closed 边界', () => {
 
   it('DEPT_AND_CHILDREN 操作者授予 CUSTOM 缺失或空自定义部门时 fail-closed', () => {
     expect(
-      evaluateGrantAuthority(deptAndChildrenActor, {
+      checkGrant(deptAndChildrenActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
       }),
     ).toEqual({ allowed: false, reason: MISSING_CUSTOM_REASON })
     expect(
-      evaluateGrantAuthority(deptAndChildrenActor, {
+      checkGrant(deptAndChildrenActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
         customDepartmentIds: [],
@@ -437,14 +470,14 @@ describe('CUSTOM 授予 fail-closed 边界', () => {
 
   it('DEPT_AND_CHILDREN 操作者授予 CUSTOM 时部门越界拒绝、在范围内放行', () => {
     expect(
-      evaluateGrantAuthority(deptAndChildrenActor, {
+      checkGrant(deptAndChildrenActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
         customDepartmentIds: [IN_SCOPE_DEPT, OUT_OF_SCOPE_DEPT],
       }),
     ).toEqual({ allowed: false, reason: OUT_OF_SCOPE_REASON })
     expect(
-      evaluateGrantAuthority(deptAndChildrenActor, {
+      checkGrant(deptAndChildrenActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
         customDepartmentIds: [IN_SCOPE_DEPT],
@@ -461,20 +494,20 @@ describe('CUSTOM 授予 fail-closed 边界', () => {
     }
 
     expect(
-      evaluateGrantAuthority(customActor, {
+      checkGrant(customActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
       }),
     ).toEqual({ allowed: false, reason: MISSING_CUSTOM_REASON })
     expect(
-      evaluateGrantAuthority(customActor, {
+      checkGrant(customActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
         customDepartmentIds: [OUT_OF_SCOPE_DEPT],
       }),
     ).toEqual({ allowed: false, reason: OUT_OF_SCOPE_REASON })
     expect(
-      evaluateGrantAuthority(customActor, {
+      checkGrant(customActor, {
         dataScope: 'CUSTOM',
         permissions: ['role:write'],
         customDepartmentIds: [IN_SCOPE_DEPT],
@@ -484,7 +517,7 @@ describe('CUSTOM 授予 fail-closed 边界', () => {
 
   it('ALL 操作者不受 CUSTOM 部门显式声明约束（仅校验权限子集）', () => {
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'ALL',
@@ -498,7 +531,7 @@ describe('CUSTOM 授予 fail-closed 边界', () => {
 
   it('SELF_ONLY 操作者授予 CUSTOM 一律拒绝', () => {
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'SELF_ONLY',
@@ -531,14 +564,14 @@ describe('目标用户 CUSTOM 角色 fail-closed 边界', () => {
 
   it('目标 CUSTOM 角色缺失或空自定义部门时 fail-closed', () => {
     expect(
-      evaluateTargetUserAuthority(deptAndChildrenActor, {
+      checkTarget(deptAndChildrenActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         roles: [{ dataScope: 'CUSTOM', permissions: ['user:read'] }],
       }),
     ).toEqual({ allowed: false, reason: TARGET_REASON })
     expect(
-      evaluateTargetUserAuthority(deptAndChildrenActor, {
+      checkTarget(deptAndChildrenActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         roles: [{ dataScope: 'CUSTOM', permissions: ['user:read'], customDepartmentIds: [] }],
@@ -548,7 +581,7 @@ describe('目标用户 CUSTOM 角色 fail-closed 边界', () => {
 
   it('目标 CUSTOM 角色部门越界拒绝、在可见范围内放行', () => {
     expect(
-      evaluateTargetUserAuthority(deptAndChildrenActor, {
+      checkTarget(deptAndChildrenActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         roles: [
@@ -561,7 +594,7 @@ describe('目标用户 CUSTOM 角色 fail-closed 边界', () => {
       }),
     ).toEqual({ allowed: false, reason: TARGET_REASON })
     expect(
-      evaluateTargetUserAuthority(deptAndChildrenActor, {
+      checkTarget(deptAndChildrenActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         roles: [
@@ -577,7 +610,7 @@ describe('目标用户 CUSTOM 角色 fail-closed 边界', () => {
 
   it('ALL 操作者不受目标 CUSTOM 部门可见范围约束', () => {
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         {
           id: MEMBER_ID,
           isSuperAdmin: false,
@@ -602,7 +635,7 @@ describe('目标用户 CUSTOM 角色 fail-closed 边界', () => {
 
   it('非 CUSTOM 目标角色不受该 fail-closed 分支影响', () => {
     expect(
-      evaluateTargetUserAuthority(deptAndChildrenActor, {
+      checkTarget(deptAndChildrenActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         roles: [{ dataScope: 'DEPT_ONLY', permissions: ['user:read'] }],
@@ -631,14 +664,14 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
   it('授予 DEPT_AND_CHILDREN 给仅经由 CUSTOM 可见的部门用户一律拒绝（含无子部门叶节点），子树内用户放行', () => {
     // 目标用户在操作者子树内（DEPT_A / DEPT_A1）：放行
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_A,
       }),
     ).toEqual({ allowed: true })
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_A1,
@@ -647,14 +680,14 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
 
     // 目标用户仅在 CUSTOM 扁平部门（DEPT_X 有子部门 DEPT_X1；DEPT_LEAF_X 暂无子部门防未来膨胀）：均拒绝
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_X,
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_LEAF_X,
@@ -662,14 +695,14 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
     ).toBe(false)
     // 无归属部门或操作者缺失子树闭合集合：fail-closed 拒绝
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_AND_CHILDREN',
         permissions: ['user:read'],
         targetDepartmentId: null,
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         {
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
@@ -685,14 +718,14 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
     ).toBe(false)
     // 显式空子树闭合集合时，即使维护独立角色定义（未指定目标用户）也 fail-closed 拒绝
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         { ...mixedActor, subtreeDepartmentIds: [] },
         { dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] },
       ).allowed,
     ).toBe(false)
     // 显式空可见部门集合时，即使维护独立 DEPT_ONLY 角色定义也 fail-closed 拒绝
     expect(
-      evaluateGrantAuthority(
+      checkGrant(
         { ...mixedActor, dataScope: 'DEPT_ONLY', visibleDepartmentIds: [] },
         { dataScope: 'DEPT_ONLY', permissions: ['user:read'] },
       ).allowed,
@@ -701,28 +734,28 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
 
   it('向 CUSTOM 可见部门用户授予 DEPT_ONLY / SELF_ONLY / 范围内 CUSTOM 放行，超范围拒绝', () => {
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_ONLY',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_X,
       }),
     ).toEqual({ allowed: true })
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'DEPT_ONLY',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_X1,
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'SELF_ONLY',
         permissions: ['user:read'],
         targetDepartmentId: DEPT_X,
       }),
     ).toEqual({ allowed: true })
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'CUSTOM',
         permissions: ['user:read'],
         customDepartmentIds: [DEPT_X],
@@ -730,7 +763,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
       }),
     ).toEqual({ allowed: true })
     expect(
-      evaluateGrantAuthority(mixedActor, {
+      checkGrant(mixedActor, {
         dataScope: 'CUSTOM',
         permissions: ['user:read'],
         customDepartmentIds: [DEPT_X, DEPT_X1],
@@ -742,27 +775,25 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
   it('管理持有 DEPT_AND_CHILDREN 的目标用户时，目标部门必须落在操作者子树闭合集合内', () => {
     // 目标在 DEPT_X（有子部门 DEPT_X1）持有 DEPT_AND_CHILDREN：拒绝横向越级
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_X,
-        visibleDepartmentIds: [DEPT_X, DEPT_X1],
         roles: [{ dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] }],
       }).allowed,
     ).toBe(false)
 
     // 即使目标在无子部门的 CUSTOM 叶节点 DEPT_LEAF_X（或操作者恰好把 DEPT_X1 也放进了 CUSTOM），仍拒绝防横向越级与未来膨胀
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_LEAF_X,
-        visibleDepartmentIds: [DEPT_LEAF_X],
         roles: [{ dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] }],
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         {
           ...mixedActor,
           visibleDepartmentIds: [DEPT_A, DEPT_A1, DEPT_X, DEPT_X1],
@@ -771,7 +802,6 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
           id: TARGET_ID,
           isSuperAdmin: false,
           departmentId: DEPT_X,
-          visibleDepartmentIds: [DEPT_X, DEPT_X1],
           roles: [{ dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] }],
         },
       ).allowed,
@@ -779,7 +809,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
 
     // 目标缺归属部门或操作者缺子树闭合集合：fail-closed 拒绝
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: null,
@@ -787,7 +817,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateTargetUserAuthority(
+      checkTarget(
         {
           id: MEMBER_ID,
           isSuperAdmin: false,
@@ -806,11 +836,10 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
 
     // 目标在操作者子树内（DEPT_A1）且角色与权限均为子集：放行
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_A1,
-        visibleDepartmentIds: [DEPT_A1],
         roles: [
           { dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] },
           { dataScope: 'CUSTOM', permissions: ['user:read'], customDepartmentIds: [DEPT_X] },
@@ -820,7 +849,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
 
     // 目标虽在子树内但附加越界 CUSTOM 部门或可见部门越界：拒绝
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_A1,
@@ -831,18 +860,24 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
       }).allowed,
     ).toBe(false)
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_A1,
-        visibleDepartmentIds: [DEPT_A1, DEPT_X1],
-        roles: [{ dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] }],
+        roles: [
+          { dataScope: 'DEPT_AND_CHILDREN', permissions: ['user:read'] },
+          {
+            dataScope: 'CUSTOM',
+            permissions: ['user:write'],
+            customDepartmentIds: [DEPT_A1, DEPT_X1],
+          },
+        ],
       }).allowed,
     ).toBe(false)
 
     // 目标在 DEPT_X 但仅持有 DEPT_ONLY / SELF_ONLY / 范围内 CUSTOM：放行
     expect(
-      evaluateTargetUserAuthority(mixedActor, {
+      checkTarget(mixedActor, {
         id: TARGET_ID,
         isSuperAdmin: false,
         departmentId: DEPT_X,

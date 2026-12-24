@@ -41,7 +41,7 @@ Matt Pocock 给出的判断标准非常克制——**只记录「纠偏沉淀下
 
 Verluma 在工程化治理上遵循「**文档管边界，Lint 管机械规则**」的分层原则：
 
-- **机械规则下沉到 `scripts/oxlint-verluma-plugin.mjs`**：诸如禁止 `Effect` 语义幻觉（`no-promise-ignore`、`no-try-in-effect-gen`）、禁止跨切片导入 `repo.ts`、禁止对同一判别字段写连续 `if` 瀑布（`no-discriminant-if-chain`）等规则，全部由自定义 Oxlint 插件在毫秒级静态检查中直接拦截，而不是在文档里长篇大论地口头提醒。
+- **机械规则下沉到 `scripts/oxlint-verluma-plugin.mjs`**：诸如禁止 `Effect` 语义幻觉（`no-promise-ignore`、`no-try-in-effect-gen`）、禁止跨切片导入 `repo.ts`、检查数据库写入条件（`require-drizzle-write-where`）等规则，全部由自定义 Oxlint 插件在毫秒级静态检查中直接拦截，而不是在文档里长篇大论地口头提醒。
 - **契约与权限单点真理源**：API 契约统一收口在 `libs/contract`，权限点统一收口在 `ACTIONS`，由 `pnpm gen:check` 自动校验注册表一致性，从根源上减少需要靠「记忆」维持的隐性知识。
 
 ---

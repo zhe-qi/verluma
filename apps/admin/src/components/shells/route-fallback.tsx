@@ -10,7 +10,7 @@ import { m } from '@/paraglide/messages.js'
 export function RouteFallback({ routeId }: { readonly routeId: string }) {
   const { tableScrollMode } = useLayout()
 
-  if (routeId === '/_authenticated/') {
+  if (routeId === '/_authenticated/dashboard') {
     return <DashboardRouteFallback />
   }
   if (

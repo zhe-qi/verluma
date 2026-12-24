@@ -17,3 +17,5 @@ export function useOpsStats(
 export function prefetchOpsStats(_queryClient: QueryClient, _range: DashboardRange): Promise<void> {
   return Promise.resolve()
 }
+
+export function clearOpsDashboardQueries(_client: QueryClient) {}

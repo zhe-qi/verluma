@@ -21,7 +21,6 @@ describe('useAuthStore', () => {
         code: 'HQ',
         name: '总公司',
       },
-      dataScope: 'ALL',
       roles: ['super_admin'],
       permissions: ['dict:read'],
       isSuperAdmin: true,

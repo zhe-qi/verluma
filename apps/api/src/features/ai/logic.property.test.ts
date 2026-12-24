@@ -7,12 +7,15 @@ import { allowedOrgMetrics } from '#features/dashboard/ai.logic'
 import { createAiCapabilityRegistry, projectModelFields } from '#shared/ai-capabilities'
 import {
   adminContract,
+  createWorkbenchPreset,
+  applyWorkbenchEdits,
   isPermission,
   encodeCursor,
   type AiScopeSnapshot,
   type Permission,
 } from '@verluma/contract'
 
+import { layoutIntent, layoutQuestion, layoutTools } from './ai.logic.ts'
 import {
   AI_SYSTEM_PROMPT,
   AI_TEXT_PROMPT,
@@ -42,6 +45,39 @@ import { digestAiModelProjection } from './service.ts'
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
 
 describe('AI 会话消息纯逻辑', () => {
+  it('编辑工具只提供本人可见目录，重名卡先澄清且不把问题解释为保存', () => {
+    const owner = new Set(['ai:use'])
+    const tools = layoutTools('把它加到首页', owner)
+    expect(tools.map((item) => item.riskTier)).toEqual(['read', 'preference'])
+    expect(JSON.stringify(tools)).not.toMatch(
+      /activeUsers|asyncHealthRate|Radar|removeHidden|rebuild/,
+    )
+    expect(layoutTools('如何修改首页？', owner).map((item) => item.name)).toEqual([
+      'listWorkbenchComponents',
+    ])
+    expect(layoutIntent('把第二张图放宽')).toBe('edit')
+    const caps = { audit: false, ops: false }
+    const base = createWorkbenchPreset(caps)
+    const both = applyWorkbenchEdits(
+      base,
+      [
+        {
+          op: 'add',
+          id: 'another',
+          card: {
+            type: 'Metric',
+            props: { key: 'loginSuccessRate', scope: 'personal', width: 'half', range: '7d' },
+          },
+        },
+      ],
+      caps,
+    )
+    const edit = '把首页的登录成功率卡片改成最近 30 天'
+    expect(layoutQuestion(edit, base)).toBeUndefined()
+    expect(layoutQuestion(edit, both)).toContain('哪一张')
+    expect(layoutQuestion('把首页第二张登录成功率卡片改为最近7天', both)).toBeUndefined()
+  })
+
   it('合法序号游标往返且只能用于原会话', async () => {
     await fc.assert(
       fc.property(

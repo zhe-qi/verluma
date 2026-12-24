@@ -117,8 +117,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: SEED_IDS.deptHq,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -139,6 +137,9 @@ const otherActor: AuthenticatedUser = {
     {
       id: SEED_IDS.roleMember,
       code: 'member',
+      dataScope: 'SELF_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
       permissions: ['user:write', 'import:read', 'import:create'],
     },
   ],

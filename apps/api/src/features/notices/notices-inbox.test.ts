@@ -79,11 +79,12 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       departmentId: SEED_IDS.deptHq,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [
         {
           id: SEED_IDS.roleSuperAdmin,
+          dataScope: 'ALL',
+          customDepartmentIds: [],
+          scopeOverrides: [],
           code: 'super_admin',
           permissions: ['notice:read', 'notice:write', 'user:write', 'export:create', 'dict:read'],
         },
@@ -99,9 +100,16 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       departmentId: SEED_IDS.deptRd,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'SELF_ONLY',
-      visibleDepartmentIds: [],
-      roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['dict:read'] }],
+      roles: [
+        {
+          id: SEED_IDS.roleMember,
+          code: 'member',
+          permissions: ['dict:read'],
+          dataScope: 'SELF_ONLY',
+          customDepartmentIds: [],
+          scopeOverrides: [],
+        },
+      ],
     }
   }
 
@@ -149,7 +157,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
     const audit: AuditLogInput[] = []
     const actor: AuthenticatedUser = {
       ...makeMember(),
-      roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['notice:write'] }],
+      roles: [{ ...makeMember().roles[0]!, permissions: ['notice:write'] }],
     }
     return harness
       .runInRollbackTx(() =>

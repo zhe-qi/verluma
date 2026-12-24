@@ -1,10 +1,18 @@
-import { and, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, count, gt, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { auditLogs, loginLogs, users } from '@verluma/db/schema'
+import {
+  roles,
+  userRoles,
+  workbenchSelections as selections,
+  workbenchVersions as versions,
+  auditLogs,
+  loginLogs,
+  users,
+} from '@verluma/db/schema'
 
 import {
   DESKTOP_KEYWORDS,
@@ -352,4 +360,146 @@ export const countDashboardUsersRepo = Effect.fnUntraced(function* () {
     total: Number(row?.total ?? 0),
     active: Number(row?.active ?? 0),
   } satisfies UserCountSnapshot
+})
+
+// 在首次选择行尚不存在时也能串行核验权限、幂等和一分钟写入额度。
+export const lockWorkbenchOwner = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  yield* db.use((d) =>
+    d.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update'),
+  )
+  yield* db.use((d) =>
+    d
+      .select({ id: roles.id })
+      .from(userRoles)
+      .innerJoin(roles, eq(roles.id, userRoles.roleId))
+      .where(and(eq(userRoles.userId, userId), isNull(roles.deletedAt)))
+      .orderBy(asc(roles.id))
+      .for('share', { of: roles }),
+  )
+})
+
+export const getSelection = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ versionId: selections.versionId, revision: selections.revision })
+      .from(selections)
+      .where(eq(selections.userId, userId)),
+  )
+  return row ?? { versionId: null, revision: 0 }
+})
+
+export const changeSelection = Effect.fnUntraced(function* (
+  userId: string,
+  versionId: string | null,
+  revision: number,
+) {
+  const db = yield* DbService
+  const result = { revision: selections.revision }
+  const [row] =
+    revision === 0
+      ? yield* db.use((d) =>
+          d
+            .insert(selections)
+            .values({ userId, versionId, revision: 1 })
+            .onConflictDoNothing({ target: selections.userId })
+            .returning(result),
+        )
+      : yield* db.use((d) =>
+          d
+            .update(selections)
+            .set({ versionId, revision: revision + 1, updatedAt: sql`clock_timestamp()` })
+            .where(and(eq(selections.userId, userId), eq(selections.revision, revision)))
+            .returning(result),
+        )
+  return row?.revision
+})
+
+const summary = {
+  versionId: versions.id,
+  sourceVersionId: versions.sourceVersionId,
+  title: versions.title,
+  createdAt: versions.createdAt,
+}
+const receipt = {
+  versionId: versions.id,
+  sourceVersionId: versions.sourceVersionId,
+  title: versions.title,
+  requestId: versions.requestId,
+  revision: versions.revision,
+  selected: versions.selected,
+}
+
+export const getOwnedVersion = Effect.fnUntraced(function* (userId: string, versionId: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ ...summary, definition: versions.definition })
+      .from(versions)
+      .where(and(eq(versions.userId, userId), eq(versions.id, versionId))),
+  )
+  return row
+})
+
+export const getWorkbenchReceipt = Effect.fnUntraced(function* (userId: string, requestId: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ ...receipt, requestHash: versions.requestHash })
+      .from(versions)
+      .where(and(eq(versions.userId, userId), eq(versions.requestId, requestId))),
+  )
+  return row
+})
+
+export const listWorkbenchVersions = Effect.fnUntraced(function* (
+  userId: string,
+  page: number,
+  pageSize: number,
+) {
+  const db = yield* DbService
+  const owned = eq(versions.userId, userId)
+  const [total] = yield* db.use((d) => d.select({ value: count() }).from(versions).where(owned))
+  const rows = yield* db.use((d) =>
+    d
+      .select(summary)
+      .from(versions)
+      .where(owned)
+      .orderBy(desc(versions.createdAt), desc(versions.id))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize),
+  )
+  return {
+    items: rows.map((row) => ({ ...row, createdAt: row.createdAt.toString() })),
+    total: total?.value ?? 0,
+  }
+})
+
+export const canAppendVersion = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const recent = yield* db.use((d) =>
+    d
+      .select({ id: versions.id })
+      .from(versions)
+      .where(
+        and(
+          eq(versions.userId, userId),
+          gt(versions.createdAt, sql`statement_timestamp() - interval '1 minute'`),
+        ),
+      )
+      .limit(10),
+  )
+  return recent.length < 10
+})
+
+export const appendVersion = Effect.fnUntraced(function* (values: typeof versions.$inferInsert) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .insert(versions)
+      .values({ ...values, createdAt: sql`clock_timestamp()` })
+      .returning(receipt),
+  )
+  return row
 })

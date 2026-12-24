@@ -62,8 +62,6 @@ export function postgresAuditLayer(url: string) {
     departmentId: null,
     isSuperAdmin: true,
     isDisabled: false,
-    dataScope: 'ALL',
-    visibleDepartmentIds: [],
     roles: [],
   }
   const traceId = randomUUID()

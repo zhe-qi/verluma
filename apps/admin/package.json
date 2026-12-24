@@ -23,6 +23,8 @@
     "@cap.js/wasm": "catalog:",
     "@cap.js/widget": "catalog:",
     "@date-fns/tz": "catalog:",
+    "@json-render/core": "catalog:",
+    "@json-render/react": "catalog:",
     "@modelcontextprotocol/ext-apps": "catalog:",
     "@orpc/client": "catalog:",
     "@orpc/contract": "catalog:",

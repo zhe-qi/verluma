@@ -352,7 +352,29 @@ it('规划 CLI 读取 Git 改名两端；缺失、空或不完整的状态清单
       expect(preview(path).mode).toBe('full')
     }),
   )
-  await writeFile(file, diff)
+  // 走工作流的真实入口，验证 Git 范围、NUL 清单与矩阵开关取自同一个差异。
+  git(
+    '-c',
+    'user.name=template-test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '-qm',
+    'move',
+  )
+  const flags = execFileSync(process.execPath, ['scripts/dev/ci.mjs', file], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_DIR: join(repo, '.git'),
+      GIT_WORK_TREE: repo,
+      BASE_SHA: git('rev-parse', 'HEAD^').toString().trim(),
+      HEAD_SHA: git('rev-parse', 'HEAD').toString().trim(),
+    },
+  })
+  expect(flags).toContain('full=false')
+  expect(await readFile(file)).toEqual(diff)
   const plan = preview()
   expect(plan.mode).toBe('affected')
   expect(plan.scenarios).toHaveLength(2)
@@ -531,6 +553,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
     'docs/third-party-notices.md',
     'scripts/splinter.sql',
+    'scripts/dev/ci.mjs',
     '.github/workflows/ci.yml',
     '.vite-hooks/pre-commit',
     'apps/api/vite.config.ts',
@@ -591,7 +614,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   if (!slim) {
     // 不能借用宿主的可执行文件、线程入口或 WASM。
     const env = { ...process.env, EXCELIZE_BIN_PATH: undefined, VERLUMA_CSV_ASSET_DIR: undefined }
-    execSync('pnpm test:transfers', { cwd, env, stdio: 'inherit' })
+    execSync('pnpm build:transfers', { cwd, env, stdio: 'inherit' })
     execSync(
       'pnpm test apps/api/src/infra/spreadsheet.test.ts apps/api/src/features/imports/service.test.ts apps/api/src/features/exports/service.test.ts',
       { cwd, env, stdio: 'inherit' },
@@ -609,7 +632,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   expect(Object.keys(devPlan.plan).toSorted()).toEqual(['apps/admin#dev', 'apps/api#dev'])
   for (const command of [
     'pnpm check:static',
-    'pnpm agent:check',
+    'node scripts/dev/agent-check.ts --guides-only',
     'pnpm --filter @verluma/db db:check-ddl',
     'pnpm --filter @verluma/authz authz:validate',
     'pnpm --filter @verluma/api build',
@@ -787,7 +810,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   for (const command of [
     'pnpm gen:check',
     'pnpm check:static',
-    'pnpm agent:check',
+    'node scripts/dev/agent-check.ts --guides-only',
     'pnpm --filter @verluma/authz authz:validate',
   ]) {
     execSync(command, { cwd, stdio: 'inherit' })

@@ -7,6 +7,8 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 
 ## 选择入口
 
+工具、页面选择、审批及历史回放沿用正式业务操作。多项必要权限须全部检查，并用 `resolveDataScope(actor, actions)` 取交集。快照保存实际读取边界，缺失或缩权时拒绝复用。诊断成员权限等敏感查询使用 `currentTurnOnly`。
+
 - 查询和写入由所属业务切片贡献。参考[用户查询与更新](../../../apps/api/src/features/users/ai.ts)、[参数白名单与更新提案](../../../apps/api/src/features/params/ai.ts)或[公告创建提案](../../../apps/api/src/features/notices/ai.ts)。
 - 页面导航和上下文读取按页面实际需要接入。仅新增普通 CRUD 页面或接口时，使用 `admin-crud-page` 或 `new-vertical-slice`。
 - 定时清理等后台任务沿用 `tasks.ts` 的 `createTasks()` 与 Hatchet 验证流程。参考 [AI 保留期清理任务](../../../apps/api/src/features/ai/tasks.ts)。
@@ -71,6 +73,6 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 
 ## 验收
 
-- 执行 `pnpm gen:check` 与 `pnpm typecheck`。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
+- 收尾按根指引统一运行 verify，确认覆盖生成一致性与相关类型检查。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
 - 查询核对无权调用、行级范围和模型出站字段。写操作核对审批前无业务写入、批准后记录业务审计、目标或权限变化时拒绝执行、重复批准只写一次。页面能力核对无权路由及切换标签后的上下文归属。
 - 离线原型用 `pnpm test apps/api/src/features/ai/eval-pilot.test.ts`。字典页用 `pnpm --filter @verluma/admin test:e2e e2e/ai-dict-run.spec.ts`。真模型评估会产生出站请求和费用，按已获授权的模型、样本及预算执行，见 [AI 评估与 OTel 链路](../../../docs/ai-workflow.md#ai-评估与-otel-链路)。

@@ -18,6 +18,7 @@ import {
 import { getAiCommands } from './commands'
 import { resolveAiNavigation } from './navigation'
 import { captureAiPageContext, observeAiPageTabs, readAiPageContext } from './page-context'
+import { continueOnPage } from './page-navigation'
 
 const conversationId = '0195b4e2-0000-7000-8000-000000000001'
 const messageId = '0195b4e2-0000-7000-8000-000000000002'
@@ -267,7 +268,6 @@ function setupUserPage() {
     name: '列表测试',
     avatarUrl: null,
     departmentName: null,
-    dataScope: 'ALL',
     roles: [],
     permissions: ['ai:use', 'user:read', 'user:write'],
     isSuperAdmin: false,
@@ -285,6 +285,130 @@ function setupUserPage() {
   const store = useAiAssistantStore.getState()
   return { store, pathname, initialTabs, auth, user }
 }
+
+it('发问后改选来源页的用户，应在导航前停止', () => {
+  vi.stubGlobal('document', new EventTarget())
+  const { store, pathname, auth, user } = setupUserPage()
+  useAuthStore.setState({
+    auth: { ...auth, user: { ...user, permissions: [...user.permissions, 'role:read'] } },
+  })
+  store.acceptSession(store.threadKey, conversationId)
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetch)
+  const source = {
+    ...captureAiPageContext(pathname),
+    id: messageId,
+    text: '打开角色列表并读取筛选',
+  }
+  store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
+  const navigate = vi.fn<() => Promise<void>>(() => Promise.resolve())
+  const dispose = continueOnPage(
+    {
+      pathname: '/system/roles',
+      requestId: crypto.randomUUID(),
+      field: 'filters',
+      navigation: {
+        conversationId,
+        taskId: messageId,
+        activationId: crypto.randomUUID(),
+        callId: 'tool',
+        waitFor: 'filters',
+        inherit: false,
+      },
+    },
+    source,
+    navigate,
+    () => true,
+    () => {},
+  )
+  expect(dispose).toBeUndefined()
+  expect(navigate).not.toHaveBeenCalled()
+  expect(fetch.mock.calls[0]?.[1]?.body).toContain('"ready":"unavailable"')
+})
+
+it.each(['切页再返回', '列表失败', '改变选择', '改变筛选', '换会话', '撤权', '停止', '关闭助手'])(
+  '导航等待列表时%s，旧数据不能冒充新结果',
+  async (mode) => {
+    vi.stubGlobal('document', new EventTarget())
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const { store, pathname, user, auth } = setupUserPage()
+    store.acceptSession(store.threadKey, conversationId)
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetch)
+    const source = { ...captureAiPageContext(pathname), id: messageId, text: '筛选用户' }
+    const activationId = crypto.randomUUID()
+    const accept = vi.fn<Parameters<typeof continueOnPage>[4]>()
+    const dispose = continueOnPage(
+      {
+        pathname,
+        requestId: crypto.randomUUID(),
+        field: 'filters',
+        navigation: {
+          conversationId,
+          taskId: messageId,
+          activationId,
+          callId: 'tool',
+          search: { status: 'disabled', view: 'all' },
+          waitFor: 'list',
+          inherit: false,
+        },
+      },
+      source,
+      async () => {},
+      () => store.threadKey === useAiAssistantStore.getState().threadKey,
+      accept,
+    )
+    onTestFinished(() => dispose?.())
+    store.updatePageSnapshot(pathname, {
+      activationId,
+      activeFilters: { status: 'disabled' },
+      selectedIds: [],
+      selectedCount: 0,
+      listState: 'loading',
+    })
+    await Promise.resolve()
+    expect(fetch).not.toHaveBeenCalled()
+    switch (mode) {
+      case '切页再返回':
+        useTabsStore.setState({ activeKey: '/' })
+        useTabsStore.setState({ activeKey: pathname })
+        break
+      case '列表失败':
+        store.updatePageSnapshot(pathname, { listState: 'error' })
+        break
+      case '改变选择':
+        store.updatePageSnapshot(pathname, { selectedIds: [messageId], selectedCount: 1 })
+        break
+      case '改变筛选':
+        store.updatePageSnapshot(pathname, { activeFilters: { status: 'active' } })
+        break
+      case '换会话':
+        store.selectConversation(null)
+        break
+      case '撤权':
+        useAuthStore.setState({ auth: { ...auth, user: { ...user, permissions: ['ai:use'] } } })
+        break
+      case '停止':
+        dispose?.()
+        break
+      case '关闭助手':
+        store.setOpen(false)
+        break
+    }
+    await Promise.resolve()
+    store.updatePageSnapshot(pathname, { listState: 'ready' })
+    await Promise.resolve()
+    expect(accept).toHaveBeenCalledTimes(mode === '关闭助手' ? 1 : 0)
+    const statuses = fetch.mock.calls.map(
+      ([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : '{}').result.status,
+    )
+    expect(statuses).toEqual(
+      mode === '换会话' || mode === '停止'
+        ? []
+        : [mode === '关闭助手' ? 'available' : 'unavailable'],
+    )
+  },
+)
 
 it('读取选择时核对发问页、标签刷新、当前权限和原选择', () => {
   const { store, pathname, initialTabs, auth, user } = setupUserPage()

@@ -6,4 +6,10 @@ export interface AiListSearchProps {
   readonly pathname: string
   readonly filters: Search
   readonly changeFilters: (patch: Partial<Search>) => void
+  readonly query?: {
+    readonly isError: boolean
+    readonly isFetching: boolean
+    readonly isPlaceholderData: boolean
+    readonly isSuccess: boolean
+  }
 }

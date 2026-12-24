@@ -34,7 +34,6 @@ import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
-import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedCodeKeySchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -56,13 +55,17 @@ import {
   CreateRoleBaseSchema,
   DataScopeTypeSchema,
   PermissionSchema,
+  ROLE_SYSTEM_LOCKED_FIELDS,
   RecordStatusSchema,
+  RoleScopeOverrideSchema,
+  pickProvidedPatch,
   type Role,
 } from '@verluma/contract'
 import { ACTIONS, type Permission } from '@verluma/contract/permissions'
 
 import { DepartmentScopePicker } from './department-scope-picker'
 import { RoleMembersDrawer } from './role-members-drawer'
+import { availableScope, RoleScopeSummary, scopeOptions, ScopeOverrides } from './role-scope'
 
 // Zod v4 不允许在含 refinement 的 Schema 上 `.pick()`，表单指纹从无 refine 的基础 Schema 派生
 const roleFormFields = CreateRoleBaseSchema.pick({
@@ -74,14 +77,18 @@ const roleFormFields = CreateRoleBaseSchema.pick({
   status: RecordStatusSchema,
   permissions: z.array(PermissionSchema),
   customDepartmentIds: z.array(z.string()),
+  scopeOverrides: z.array(z.object(RoleScopeOverrideSchema.shape)),
 })
-const roleFormSchema = roleFormFields.refine(
-  (data) => data.dataScope !== 'CUSTOM' || data.customDepartmentIds.length > 0,
-  {
+const roleFormSchema = roleFormFields
+  .refine((data) => data.dataScope !== 'CUSTOM' || data.customDepartmentIds.length > 0, {
     error: () => m.roles_custom_scope_required(),
     path: ['customDepartmentIds'],
-  },
-)
+  })
+  .refine(
+    ({ scopeOverrides }) =>
+      scopeOverrides.every((item) => RoleScopeOverrideSchema.safeParse(item).success),
+    { error: () => m.roles_override_invalid(), path: ['scopeOverrides'] },
+  )
 
 type RoleFormValues = z.infer<typeof roleFormSchema>
 
@@ -131,7 +138,25 @@ const EMPTY_ROLE_FORM: RoleFormValues = {
   dataScope: 'SELF_ONLY',
   status: 'active',
   permissions: [],
+  scopeOverrides: [],
   customDepartmentIds: [],
+}
+
+function roleFormValues(role: Role): RoleFormValues {
+  return {
+    code: role.code,
+    name: role.name,
+    description: role.description ?? '',
+    dataScope: availableScope(role.dataScope),
+    status: role.status,
+    permissions: [...role.permissions],
+    scopeOverrides: role.scopeOverrides.map((item) => ({
+      ...item,
+      dataScope: availableScope(item.dataScope),
+      customDepartmentIds: departmentsInstalled ? item.customDepartmentIds : [],
+    })),
+    customDepartmentIds: departmentsInstalled ? [...role.customDepartmentIds] : [],
+  }
 }
 
 export function RolesPage() {
@@ -192,49 +217,32 @@ export function RolesPage() {
     setPermissionKeyword('')
     setDepartmentSearch('')
     // 保留新建模板作为默认值，避免下次渲染时覆盖编辑回填。
-    form.reset(
-      {
-        code: role.code,
-        name: role.name,
-        description: role.description ?? '',
-        dataScope: departmentsInstalled || role.dataScope === 'ALL' ? role.dataScope : 'SELF_ONLY',
-        status: role.status,
-        permissions: [...role.permissions],
-        customDepartmentIds: [...role.customDepartmentIds],
-      },
-      { keepDefaultValues: true },
-    )
+    form.reset(roleFormValues(role), { keepDefaultValues: true })
     setDialogOpen(true)
   }
 
   const saveMutation = useMutation({
     mutationFn: (values: RoleFormValues) => {
-      if (editingRole?.isSystem) {
-        return orpcClient.roles.update({
-          id: editingRole.id,
-          name: values.name,
-          description: values.description || null,
-        })
-      }
-      if (editingRole) {
-        return orpcClient.roles.update({
-          id: editingRole.id,
-          name: values.name,
-          description: values.description || null,
-          dataScope: values.dataScope,
-          status: values.status,
-          permissions: values.permissions,
-          customDepartmentIds: values.customDepartmentIds,
-        })
-      }
-      return orpcClient.roles.create({
-        code: values.code,
-        name: values.name,
+      const configuration = {
+        ...values,
         description: values.description || null,
-        dataScope: values.dataScope,
-        status: values.status,
-        permissions: values.permissions,
-        customDepartmentIds: values.customDepartmentIds,
+        customDepartmentIds: values.dataScope === 'CUSTOM' ? values.customDepartmentIds : [],
+      }
+      if (!editingRole) {
+        return orpcClient.roles.create(configuration)
+      }
+      // 只改名称或说明时不提交授权快照，保留其他管理员刚调整的范围。
+      const initial = roleFormValues(editingRole)
+      const changed = ROLE_SYSTEM_LOCKED_FIELDS.filter(
+        (key) =>
+          !editingRole.isSystem &&
+          JSON.stringify(configuration[key]) !== JSON.stringify(initial[key]),
+      )
+      return orpcClient.roles.update({
+        id: editingRole.id,
+        name: configuration.name,
+        description: configuration.description,
+        ...pickProvidedPatch(configuration, changed),
       })
     },
     onSuccess: () => {
@@ -290,16 +298,7 @@ export function RolesPage() {
       accessorKey: 'dataScope',
       header: m.roles_col_scope(),
       meta: { className: 'w-64 text-center' },
-      cell: ({ row }) => (
-        <div className="flex flex-wrap items-center justify-center gap-1">
-          <Badge variant="outline">{DATA_SCOPE_LABELS[row.original.dataScope]}</Badge>
-          {departmentsInstalled && row.original.dataScope === 'CUSTOM' && (
-            <Badge variant="secondary">
-              {m.roles_custom_dept_count({ count: row.original.customDepartmentIds.length })}
-            </Badge>
-          )}
-        </div>
-      ),
+      cell: ({ row }) => <RoleScopeSummary role={row.original} />,
     },
     {
       accessorKey: 'permissions',
@@ -322,7 +321,7 @@ export function RolesPage() {
       header: m.roles_col_actions(),
       cell: ({ row }) => (
         <RowActions>
-          <Can permission="role:read">
+          <Can permission={['role:read', 'user:read']} mode="all">
             <RowAction
               label={m.roles_members()}
               icon={Users}
@@ -365,15 +364,17 @@ export function RolesPage() {
   const { table, display } = useListTable('roles', { data: items, columns })
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
-  function togglePermission(perm: Permission, checked: boolean) {
-    const next = updateSelectedIds(watchedPermissions, [perm], checked)
-    form.setFieldValue('permissions', next)
-  }
+  const scopeOverrides = useStore(form.store, (state) => state.values.scopeOverrides)
 
   function setPermissionsSelection(keys: readonly Permission[], checked: boolean) {
     const current = form.getFieldValue('permissions')
     const next = updateSelectedIds(current, keys, checked)
     form.setFieldValue('permissions', next)
+    if (!checked) {
+      form.setFieldValue('scopeOverrides', (items) =>
+        items.filter((item) => next.includes(item.permission)),
+      )
+    }
   }
 
   const normalizedPermissionKeyword = permissionKeyword.trim().toLowerCase()
@@ -402,7 +403,7 @@ export function RolesPage() {
   return (
     <>
       <ListPageShell
-        aiSearch={{ pathname: '/system/roles', filters, changeFilters }}
+        aiSearch={{ pathname: '/system/roles', filters, changeFilters, query: listQuery }}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         emptyTitle={m.roles_empty_heading()}
         emptyAction={
@@ -507,15 +508,7 @@ export function RolesPage() {
                     disabled={isEditingSystemRole}
                     value={field.state.value}
                     onValueChange={field.handleChange}
-                    options={Object.entries(DATA_SCOPE_LABELS)
-                      .filter(
-                        ([value]) =>
-                          departmentsInstalled || value === 'ALL' || value === 'SELF_ONLY',
-                      )
-                      .map(([value, label]) => ({
-                        value,
-                        label,
-                      }))}
+                    options={scopeOptions}
                     className="w-full"
                   />
                 </FormControl>
@@ -678,7 +671,7 @@ export function RolesPage() {
                               onClick={
                                 isEditingSystemRole
                                   ? undefined
-                                  : () => togglePermission(perm.key, !checked)
+                                  : () => setPermissionsSelection([perm.key], !checked)
                               }
                             >
                               <TableCell>
@@ -686,7 +679,7 @@ export function RolesPage() {
                                   disabled={isEditingSystemRole}
                                   checked={checked}
                                   onCheckedChange={(val) =>
-                                    togglePermission(perm.key, Boolean(val))
+                                    setPermissionsSelection([perm.key], Boolean(val))
                                   }
                                   onClick={(event) => event.stopPropagation()}
                                   aria-label={m.roles_select_permission({ key: perm.key })}
@@ -712,6 +705,25 @@ export function RolesPage() {
             </Table>
           </div>
         </div>
+        <FormField
+          form={form}
+          name="scopeOverrides"
+          render={({ field }) => (
+            <FormItem>
+              <ScopeOverrides
+                dataScope={dataScope}
+                overrides={scopeOverrides}
+                onChange={field.handleChange}
+                permissions={Object.values(PERMISSION_GROUPS)
+                  .flat()
+                  .filter(({ key }) => watchedPermissions.includes(key))}
+                canReadDepartments={canReadDepartments}
+                disabled={isEditingSystemRole}
+              />
+              <FormMessage />
+            </FormItem>
+          )}
+        />
       </EditorDialog>
 
       <RoleMembersDrawer

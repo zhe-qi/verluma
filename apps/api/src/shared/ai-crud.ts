@@ -185,7 +185,11 @@ export function defineCrudList<Input>(
   return readTool(spec, spec.permission, spec.fields, spec.input, true)
 }
 
-function createForm<Row extends CreatedRow>(form: Form<Row>, title: string): AiPageForm {
+function createForm<Row extends CreatedRow>(
+  form: Form<Row>,
+  title: string,
+  read: Permission,
+): AiPageForm {
   const { input, output } = endpoint(form.contract, form.permission, 'POST')
   if (!form.input.length || form.identity.some((key) => !form.input.includes(key))) {
     throw new Error('表单必须声明允许预填的字段，且定位字段不得超出该范围')
@@ -214,7 +218,7 @@ function createForm<Row extends CreatedRow>(form: Form<Row>, title: string): AiP
         return false
       }
       const actor = yield* CurrentActor
-      const row = yield* form.read({ id }, resolveDataScope(actor))
+      const row = yield* form.read({ id }, resolveDataScope(actor, [read, form.permission]))
       return (
         row !== null &&
         row.id === id &&
@@ -250,7 +254,7 @@ export function defineCrudAi<One, List, Row extends CreatedRow>(
     title,
     permission,
     search,
-    form: form && createForm(form, title),
+    form: form && createForm(form, title, permission),
   }
   const readTools = [
     ...(one ? [readTool(one, permission, fields, one.input, false)] : []),

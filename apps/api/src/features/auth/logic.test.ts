@@ -21,7 +21,6 @@ describe('auth toAuthMe 纯函数核心', () => {
         department: { id: 'dept-1', code: 'engineering', name: '研发部' },
       },
       {
-        dataScope: 'DEPT_ONLY',
         isSuperAdmin: false,
         roles: [
           { code: 'admin', permissions: ['user:read', 'user:write'] },
@@ -35,7 +34,7 @@ describe('auth toAuthMe 纯函数核心', () => {
     expect(result.department).toEqual({ id: 'dept-1', code: 'engineering', name: '研发部' })
     expect(result.roles).toEqual(['admin', 'auditor'])
     expect(result.permissions).toEqual(['user:read', 'user:write', 'audit:read'])
-    expect(result.dataScope).toBe('DEPT_ONLY')
+    expect(result).not.toHaveProperty('dataScope')
     expect(result.isSuperAdmin).toBe(false)
   })
 
@@ -54,7 +53,7 @@ describe('auth toAuthMe 纯函数核心', () => {
         },
         department: null,
       },
-      { dataScope: 'SELF_ONLY', isSuperAdmin: true, roles: [] },
+      { isSuperAdmin: true, roles: [] },
     )
 
     expect(result.department).toBeNull()
@@ -80,7 +79,6 @@ describe('auth toAuthMe 纯函数核心', () => {
         department: null,
       },
       {
-        dataScope: 'ALL',
         isSuperAdmin: true,
         roles: [{ code: 'member', permissions: ['dict:read'] }],
       },

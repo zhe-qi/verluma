@@ -21,6 +21,7 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
+import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
@@ -30,11 +31,12 @@ import {
   storageLayerStub,
 } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
-import { CreateUsersExportInputSchema } from '@verluma/contract'
+import { AdminUserSchema, CreateUsersExportInputSchema } from '@verluma/contract'
 import {
   accounts,
   auditLogs,
   departments,
+  exportJobs,
   loginLogs,
   importJobs,
   resources,
@@ -49,7 +51,12 @@ import { moduleRegistry } from '../composition/modules.gen.ts'
 import { cleanupExpiredLogs, listLoginLogs } from './audit-logs/service.ts'
 import { changePassword, updateProfile } from './auth/service.ts'
 import { listDepartments, updateDepartment } from './departments/service.ts'
-import { createExportJob, createUsersListExportJob, executeExportJob } from './exports/service.ts'
+import {
+  createExportJob,
+  createUsersListExportJob,
+  executeExportJob,
+  presignExportDownload,
+} from './exports/service.ts'
 import { USER_IMPORT_HEADERS } from './imports/logic.ts'
 import { createImportSourceTicketRepo } from './imports/repo.ts'
 import {
@@ -93,8 +100,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: DEPT_ROOT_ID,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -188,11 +193,13 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'DEPT_AND_CHILDREN',
-      visibleDepartmentIds: [DEPT_RD_ID],
+      subtreeDepartmentIds: [DEPT_RD_ID],
       roles: [
         {
           id: managerRoleId,
+          dataScope: 'DEPT_AND_CHILDREN',
+          customDepartmentIds: [],
+          scopeOverrides: [],
           code: 'rd_import_manager',
           permissions: [
             'import:create',
@@ -394,16 +401,18 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   it('用户与认证密码闭环：创建、强制改密、重置密码、个人资料、调岗与软删释放', async () => {
     const pgDb = drizzle({ client: harness.pg })
 
-    const created = await runWithLayer(
-      createUser({
-        username: 'closed-loop-user',
-        name: '闭环测试用户',
-        password: 'InitPassword#123',
-        mustChangePassword: true,
-        departmentId: DEPT_RD_ID,
-        roleIds: [],
-        status: 'active',
-      }),
+    const created = AdminUserSchema.parse(
+      await runWithLayer(
+        createUser({
+          username: 'closed-loop-user',
+          name: '闭环测试用户',
+          password: 'InitPassword#123',
+          mustChangePassword: true,
+          departmentId: DEPT_RD_ID,
+          roleIds: [],
+          status: 'active',
+        }),
+      ),
     )
 
     expect(created.email).toBeNull()
@@ -451,8 +460,6 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'SELF_ONLY',
-      visibleDepartmentIds: [DEPT_RD_ID],
       roles: [],
     }
 
@@ -559,7 +566,10 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const readScope = Effect.gen(function* () {
       const current = yield* readSession
       expect(current?.sessionId).toBe(session!.sessionId)
-      return (yield* loadPrincipalFromDb(current!.userId))?.visibleDepartmentIds.toSorted()
+      const principal = (yield* loadPrincipalFromDb(current!.userId))!
+      expect(resolveDataScope(principal, 'user:read')).toEqual({ kind: 'NONE' })
+      const plan = resolveDataScope(principal, 'resource:read')
+      return plan.kind === 'DEPT_SET' ? plan.departmentIds.toSorted() : null
     })
     expect(await runWithLayer(readScope)).toEqual([
       DEPT_RD_ID,
@@ -596,29 +606,33 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(opsDept?.leaderUserId).toBeNull()
 
     // 批量停用与批量删除
-    const u1 = await runWithLayer(
-      createUser({
-        username: 'batch_u1',
-        name: '批量用户1',
-        email: 'batch_u1@verluma.dev',
-        password: 'BatchPass#123',
-        mustChangePassword: true,
-        departmentId: DEPT_RD_ID,
-        roleIds: [],
-        status: 'active',
-      }),
+    const u1 = AdminUserSchema.parse(
+      await runWithLayer(
+        createUser({
+          username: 'batch_u1',
+          name: '批量用户1',
+          email: 'batch_u1@verluma.dev',
+          password: 'BatchPass#123',
+          mustChangePassword: true,
+          departmentId: DEPT_RD_ID,
+          roleIds: [],
+          status: 'active',
+        }),
+      ),
     )
-    const u2 = await runWithLayer(
-      createUser({
-        username: 'batch_u2',
-        name: '批量用户2',
-        email: 'batch_u2@verluma.dev',
-        password: 'BatchPass#123',
-        mustChangePassword: true,
-        departmentId: DEPT_RD_ID,
-        roleIds: [],
-        status: 'active',
-      }),
+    const u2 = AdminUserSchema.parse(
+      await runWithLayer(
+        createUser({
+          username: 'batch_u2',
+          name: '批量用户2',
+          email: 'batch_u2@verluma.dev',
+          password: 'BatchPass#123',
+          mustChangePassword: true,
+          departmentId: DEPT_RD_ID,
+          roleIds: [],
+          status: 'active',
+        }),
+      ),
     )
 
     const readBatchSessions = Effect.all([
@@ -1044,11 +1058,12 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'SELF_ONLY',
-      visibleDepartmentIds: [DEPT_RD_ID],
       roles: [
         {
           id: SEED_IDS.roleMember,
+          dataScope: 'SELF_ONLY',
+          customDepartmentIds: [],
+          scopeOverrides: [],
           code: 'member',
           permissions: ['dict:read', 'param:read', 'resource:read'],
         },
@@ -1061,11 +1076,13 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'DEPT_AND_CHILDREN',
-      visibleDepartmentIds: [DEPT_RD_ID],
+      subtreeDepartmentIds: [DEPT_RD_ID],
       roles: [
         {
           id: SEED_IDS.roleDeptManager,
+          dataScope: 'DEPT_AND_CHILDREN',
+          customDepartmentIds: [],
+          scopeOverrides: [],
           code: 'dept_manager',
           permissions: ['dict:read', 'param:read', 'resource:read', 'resource:write'],
         },
@@ -1137,6 +1154,132 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(failedRow).toBeTruthy()
     expect(failedRow?.[3]).toBe('')
     expect(preview.issues[0]?.reason).toContain('禁止授予超出当前账号可见范围的自定义部门')
+  })
+
+  it('导入确认后目标角色新增越级的单项覆盖，执行时拒绝该行并保留其他合法行', async () => {
+    const db = drizzle({ client: harness.pg })
+    const roleId = randomUUID()
+    await db.insert(roles).values({
+      id: roleId,
+      code: 'scope_import_change',
+      name: '导入中变更',
+      permissions: ['user:read'],
+      dataScope: 'SELF_ONLY',
+    })
+    const key = await uploadImportSource(
+      buildImportCsv([
+        `scope_import_denied,导入撤权,,${IMPORT_PASSWORD},RD,scope_import_change,active`,
+        `scope_import_ok,导入通过,,${IMPORT_PASSWORD},RD,,active`,
+      ]),
+      rdImportManagerActor,
+    )
+    const { job, preview } = await confirmValidatedImport(key, rdImportManagerActor)
+    expect(preview.validatedRows).toBe(2)
+    await db
+      .update(roles)
+      .set({
+        scopeOverrides: [{ permission: 'user:read', dataScope: 'ALL', customDepartmentIds: [] }],
+      })
+      .where(eq(roles.id, roleId))
+    const finished = await completeImport(job.id, rdImportManagerActor)
+    expect(finished).toMatchObject({ outcome: 'partial_failed', successRows: 1, failedRows: 1 })
+    expect(
+      await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.username, 'scope_import_denied')),
+    ).toEqual([])
+    expect(
+      await db.select({ id: users.id }).from(users).where(eq(users.username, 'scope_import_ok')),
+    ).toHaveLength(1)
+  })
+
+  it('全局读取与限定导出取交集，受理后扩权不扩大文件，单项范围收窄后拒绝发布和下载', async () => {
+    const db = drizzle({ client: harness.pg })
+    const id = randomUUID()
+    const roleId = randomUUID()
+    await insertTestUsersAsync(db, [
+      { id, name: '范围测试主管', username: 'scope_export_owner', departmentId: DEPT_RD_ID },
+      {
+        id: randomUUID(),
+        name: '范围测试成员',
+        username: 'scope_export_other',
+        departmentId: DEPT_OPS_ID,
+      },
+      {
+        id: randomUUID(),
+        name: '范围测试同事',
+        username: 'scope_export_peer',
+        departmentId: DEPT_RD_ID,
+      },
+    ])
+    await db.insert(roles).values({
+      id: roleId,
+      code: 'scope_export',
+      name: '部分导出',
+      permissions: ['user:read', 'export:create', 'export:read'],
+      dataScope: 'ALL',
+      scopeOverrides: [
+        { permission: 'export:create', dataScope: 'CUSTOM', customDepartmentIds: [DEPT_RD_ID] },
+      ],
+    })
+    await db.insert(userRoles).values({ userId: id, roleId })
+    const actor = (await runWithLayer(loadPrincipalFromDb(id, true)))!
+    expect(resolveDataScope(actor, 'user:read')).toEqual({ kind: 'ALL' })
+    const create = () =>
+      runWithLayer(
+        createUsersListExportJob({
+          format: 'csv',
+          filters: { keyword: 'scope_export_' },
+          columns: ['username'],
+        }),
+        actor,
+      )
+    const job = await create()
+    const later = await runWithLayer(
+      createExportJob({
+        jobType: 'users',
+        format: 'csv',
+        filters: { keyword: 'scope_export_', _exportScope: { version: 2, plan: { kind: 'ALL' } } },
+      }),
+      actor,
+    )
+    expect(later.filters).toEqual({ keyword: 'scope_export_' })
+    const [stored] = await db
+      .select({ filters: exportJobs.filters })
+      .from(exportJobs)
+      .where(eq(exportJobs.id, later.id))
+    expect(stored?.filters?._exportScope).toEqual({
+      version: 2,
+      plan: { kind: 'DEPT_SET', departmentIds: [DEPT_RD_ID], ownerId: id },
+    })
+    await db.update(roles).set({ scopeOverrides: [] }).where(eq(roles.id, roleId))
+    const generate = (exportJobId: string) =>
+      executeExportJob({ exportJobId, protocolVersion: 1 }, randomUUID())
+    const result = await runWithLayer(generate(job.id))
+    expect(result).toMatchObject({ outcome: 'succeeded', rowCount: 2 })
+    const key = await findResourceObjectKey(result.resourceId!)
+    const sheet = await parseReport(await readStorageObject(key), 'csv')
+    expect(
+      sheet.rows.map((row) => row[0] ?? '').sort((left, right) => left.localeCompare(right)),
+    ).toEqual(['scope_export_owner', 'scope_export_peer'])
+    expect((await runWithLayer(presignExportDownload(job.id), actor)).resourceId).toBe(
+      result.resourceId,
+    )
+    await db
+      .update(roles)
+      .set({
+        scopeOverrides: [
+          { permission: 'export:create', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+        ],
+      })
+      .where(eq(roles.id, roleId))
+    expect(await runWithLayer(Effect.flip(presignExportDownload(job.id)), actor)).toMatchObject({
+      code: 'DATA_SCOPE_DENIED',
+    })
+    expect(await runWithLayer(Effect.flip(generate(later.id)))).toMatchObject({
+      code: 'DATA_SCOPE_DENIED',
+    })
   })
 
   it('用户列表导出组合筛选保留跨页结果及列顺序，CSV 和 XLSX 均排除邮箱', async () => {

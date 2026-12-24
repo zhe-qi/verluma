@@ -5,6 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import {
+  diagnoseAccess,
   assignUserRoles,
   batchRemoveUsers,
   batchUpdateUserStatus,
@@ -24,6 +25,11 @@ const admUsers = implement(adminContract.users)
   .use(requireAuthMiddleware)
 
 export const adminRouter = admUsers.router({
+  diagnoseAccess: admUsers.diagnoseAccess.handler(
+    handlerGen(function* ({ input }) {
+      return yield* diagnoseAccess(input)
+    }),
+  ),
   list: admUsers.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listUsers(input)

@@ -16,3 +16,7 @@ export function prefetchOpsStats(queryClient: QueryClient, range: DashboardRange
     .query(orpc.ops.dashboardStats.queryOptions({ input: { range } }))
     .then(noop, noop)
 }
+
+export function clearOpsDashboardQueries(client: QueryClient) {
+  client.removeQueries({ queryKey: orpc.ops.dashboardStats.key() })
+}

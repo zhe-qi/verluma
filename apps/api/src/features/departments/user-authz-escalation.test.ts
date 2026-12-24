@@ -17,6 +17,7 @@ import {
   batchRemoveUsers,
   batchUpdateUserStatus,
   createUser,
+  getUserById,
   removeUser,
   resetUserPassword,
   revokeUserSession,
@@ -38,6 +39,7 @@ import {
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
+import { AdminUserSchema } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
 import {
   departments,
@@ -63,6 +65,7 @@ const DEPT_ADMIN_PERMISSIONS = [
   'user:write',
   'role:read',
   'role:write',
+  'department:read',
   'department:write',
 ] as const
 const HIGHER_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000298'
@@ -99,13 +102,14 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       departmentId: DEPT_ENGINEERING_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      dataScope: 'DEPT_ONLY',
-      visibleDepartmentIds: [DEPT_ENGINEERING_ID],
       roles: [
         {
           id: TEST_DEPT_ADMIN_ROLE_ID,
           code: 'dept_admin',
           permissions: DEPT_ADMIN_PERMISSIONS,
+          dataScope: 'DEPT_ONLY',
+          scopeOverrides: [],
+          customDepartmentIds: [],
         },
       ],
     }
@@ -119,17 +123,24 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       departmentId: DEPT_OTHER_ID,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
-      roles: [{ id: ADMIN_ROLE_ID, code: 'super_admin', permissions: [] }],
+      roles: [
+        {
+          id: ADMIN_ROLE_ID,
+          code: 'super_admin',
+          permissions: [],
+          dataScope: 'ALL',
+          scopeOverrides: [],
+          customDepartmentIds: [],
+        },
+      ],
     }
   }
 
   function makeDeptTreeAdminActor(): AuthenticatedUser {
+    const actor = makeDeptAdminActor()
     return {
-      ...makeDeptAdminActor(),
-      dataScope: 'DEPT_AND_CHILDREN',
-      visibleDepartmentIds: [DEPT_ENGINEERING_ID],
+      ...actor,
+      roles: [{ ...actor.roles[0]!, dataScope: 'DEPT_AND_CHILDREN' }],
       subtreeDepartmentIds: [DEPT_ENGINEERING_ID],
     }
   }
@@ -173,7 +184,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   id: TEST_DEPT_ADMIN_ROLE_ID,
                   code: 'dept_admin',
                   name: '测试部门管理员',
-                  dataScope: actor.dataScope,
+                  dataScope: actor.roles[0]!.dataScope,
                   permissions: [...DEPT_ADMIN_PERMISSIONS],
                 }),
               )
@@ -229,6 +240,237 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     const failure = Cause.squash(exit.cause) as AppError
     return failure.code
   }
+
+  it.effect('新增全公司只读角色仅扩大读取，用户写入、角色授予和成员调整不能借用该范围', () =>
+    Effect.gen(function* () {
+      const exit = yield* runAsDeptAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.insert(roles).values([
+              {
+                id: CUSTOM_OUT_SCOPE_ROLE_ID,
+                code: 'reader',
+                name: '跨部门读取',
+                dataScope: 'ALL',
+                permissions: ['user:read'],
+              },
+              {
+                id: ASSIGNABLE_ROLE_ID,
+                code: 'writer',
+                name: '跨部门管理',
+                dataScope: 'ALL',
+                permissions: ['user:write'],
+              },
+              {
+                id: CUSTOM_BLOCK_ROLE_ID,
+                code: 'writer_override',
+                name: '单项跨部门管理',
+                dataScope: 'SELF_ONLY',
+                permissions: ['user:write'],
+                scopeOverrides: [
+                  { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+                ],
+              },
+            ]),
+          )
+          yield* db.use((d) =>
+            d.insert(userRoles).values({ userId: MEMBER_ID, roleId: CUSTOM_OUT_SCOPE_ROLE_ID }),
+          )
+          yield* insertTestUsers([
+            {
+              id: JUNIOR_PEER_USER_ID,
+              username: 'local_user',
+              name: '本部门',
+              departmentId: DEPT_ENGINEERING_ID,
+            },
+            {
+              id: CUSTOM_TARGET_USER_ID,
+              username: 'outside_user',
+              name: '部门外',
+              departmentId: DEPT_OTHER_ID,
+            },
+          ])
+          const actor = (yield* loadPrincipalFromDb(MEMBER_ID))!
+          const asManager = Effect.provideService(CurrentActor, actor)
+          assert.equal((yield* getUserById(CUSTOM_TARGET_USER_ID).pipe(asManager)).name, '部门外')
+          const batch = batchUpdateUserStatus({
+            ids: [JUNIOR_PEER_USER_ID, CUSTOM_TARGET_USER_ID],
+            status: 'disabled',
+          })
+          assert.equal(
+            extractErrorCode(yield* Effect.exit(batch.pipe(asManager))),
+            'DATA_SCOPE_DENIED',
+          )
+          for (const id of [JUNIOR_PEER_USER_ID, CUSTOM_TARGET_USER_ID]) {
+            assert.equal((yield* getUserById(id).pipe(asManager)).status, 'active')
+          }
+          const forbidden = [
+            createRole({
+              code: 'invalid_writer',
+              name: '越级创建',
+              permissions: ['user:write'],
+              dataScope: 'ALL',
+              status: 'active',
+              customDepartmentIds: [],
+            }).pipe(Effect.asVoid),
+            createRole({
+              code: 'invalid_override',
+              name: '单项越级创建',
+              permissions: ['user:write'],
+              dataScope: 'SELF_ONLY',
+              status: 'active',
+              customDepartmentIds: [],
+              scopeOverrides: [
+                { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+              ],
+            }).pipe(Effect.asVoid),
+            updateRole({ id: ASSIGNABLE_ROLE_ID, status: 'disabled' }).pipe(Effect.asVoid),
+            assignUserRoles({
+              id: JUNIOR_PEER_USER_ID,
+              addRoleIds: [ASSIGNABLE_ROLE_ID],
+              removeRoleIds: [],
+            }).pipe(Effect.asVoid),
+            assignRoleMembers({ id: ASSIGNABLE_ROLE_ID, userIds: [JUNIOR_PEER_USER_ID] }).pipe(
+              Effect.asVoid,
+            ),
+            updateRole({ id: CUSTOM_BLOCK_ROLE_ID, status: 'disabled' }).pipe(Effect.asVoid),
+            assignUserRoles({
+              id: JUNIOR_PEER_USER_ID,
+              addRoleIds: [CUSTOM_BLOCK_ROLE_ID],
+              removeRoleIds: [],
+            }).pipe(Effect.asVoid),
+            assignRoleMembers({ id: CUSTOM_BLOCK_ROLE_ID, userIds: [JUNIOR_PEER_USER_ID] }).pipe(
+              Effect.asVoid,
+            ),
+          ]
+          for (const operation of forbidden) {
+            assert.equal(
+              extractErrorCode(yield* Effect.exit(operation.pipe(asManager))),
+              'FORBIDDEN',
+            )
+          }
+          assert.isEmpty((yield* getUserById(JUNIOR_PEER_USER_ID).pipe(asManager)).roleIds)
+        }),
+      )
+      if (Exit.isFailure(exit)) {
+        throw Cause.squash(exit.cause)
+      }
+    }),
+  )
+
+  it.effect('调岗逐项复核停用角色的单项覆盖，越界时原归属和成员状态不变', () =>
+    Effect.gen(function* () {
+      const exit = yield* runAsDeptAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          // 用户管理允许跨部门，角色修改权仍只覆盖本部门。
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({
+                scopeOverrides: [
+                  { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+                ],
+              })
+              .where(eq(roles.id, TEST_DEPT_ADMIN_ROLE_ID)),
+          )
+          yield* db.use((d) =>
+            d.insert(roles).values({
+              id: ASSIGNABLE_ROLE_ID,
+              code: 'limited_target',
+              name: '停用授权',
+              dataScope: 'SELF_ONLY',
+              permissions: ['role:write'],
+              status: 'disabled',
+              scopeOverrides: [
+                { permission: 'role:write', dataScope: 'DEPT_ONLY', customDepartmentIds: [] },
+              ],
+            }),
+          )
+          yield* insertTestUsers({
+            id: JUNIOR_PEER_USER_ID,
+            username: 'relocated',
+            name: '待调岗',
+            departmentId: DEPT_ENGINEERING_ID,
+          })
+          yield* db.use((d) =>
+            d.insert(userRoles).values({ userId: JUNIOR_PEER_USER_ID, roleId: ASSIGNABLE_ROLE_ID }),
+          )
+          const move = updateUser({
+            id: JUNIOR_PEER_USER_ID,
+            departmentId: DEPT_OTHER_ID,
+            status: 'disabled',
+          })
+          assert.equal(extractErrorCode(yield* Effect.exit(move)), 'FORBIDDEN')
+          const before = yield* getUserById(JUNIOR_PEER_USER_ID)
+          assert.equal(before.departmentId, DEPT_ENGINEERING_ID)
+          assert.equal(before.status, 'active')
+          yield* removeRoleMembers({ id: ASSIGNABLE_ROLE_ID, userIds: [JUNIOR_PEER_USER_ID] })
+          assert.deepEqual(yield* move, { id: JUNIOR_PEER_USER_ID })
+          const moved = yield* loadPrincipalFromDb(JUNIOR_PEER_USER_ID, true)
+          assert.equal(moved?.departmentId, DEPT_OTHER_ID)
+          assert.isTrue(moved?.isDisabled)
+        }),
+      )
+      if (Exit.isFailure(exit)) {
+        throw Cause.squash(exit.cause)
+      }
+    }),
+  )
+
+  it.effect('单项自定义部门和默认部门独立维护，缺失部门拒绝写入，停用授权仍阻止删除', () =>
+    Effect.gen(function* () {
+      const exit = yield* runAsSuperAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d.insert(departments).values({
+              id: CUSTOM_BLOCK_DEPT_ID,
+              code: 'custom_reference',
+              name: '仅单项覆盖引用',
+            }),
+          )
+          const role = yield* createRole({
+            code: 'custom_override',
+            name: '单项覆盖',
+            status: 'disabled',
+            permissions: ['user:read', 'user:write'],
+            dataScope: 'CUSTOM',
+            customDepartmentIds: [DEPT_ENGINEERING_ID],
+            scopeOverrides: [
+              {
+                permission: 'user:read',
+                dataScope: 'CUSTOM',
+                customDepartmentIds: [CUSTOM_BLOCK_DEPT_ID],
+              },
+            ],
+          })
+          assert.deepEqual(role.customDepartmentIds, [DEPT_ENGINEERING_ID])
+          assert.deepEqual(role.scopeOverrides[0]?.customDepartmentIds, [CUSTOM_BLOCK_DEPT_ID])
+          const patch = updateRole({
+            id: role.id,
+            scopeOverrides: [
+              {
+                permission: 'user:read',
+                dataScope: 'CUSTOM',
+                customDepartmentIds: [SOFT_DELETED_DEPT_ID],
+              },
+            ],
+          })
+          assert.equal(extractErrorCode(yield* Effect.exit(patch)), 'NOT_FOUND')
+          const remove = removeDepartment(CUSTOM_BLOCK_DEPT_ID)
+          assert.equal(extractErrorCode(yield* Effect.exit(remove)), 'DEPENDENCY_IN_USE')
+          const cleared = yield* updateRole({ id: role.id, scopeOverrides: [] })
+          assert.deepEqual(cleared.customDepartmentIds, [DEPT_ENGINEERING_ID])
+          assert.equal((yield* remove).deleted, true)
+        }),
+      )
+      if (Exit.isFailure(exit)) {
+        throw Cause.squash(exit.cause)
+      }
+    }),
+  )
 
   it.effect('间接修改角色权限、范围、启停与自定义部门前校验现有成员', () =>
     Effect.gen(function* () {
@@ -333,10 +575,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
 
   it.effect('混合数据范围仅允许在已授权的子树内创建子部门', () =>
     Effect.gen(function* () {
-      const actor = {
-        ...makeDeptTreeAdminActor(),
-        visibleDepartmentIds: [DEPT_ENGINEERING_ID, DEPT_OTHER_ID],
-      }
+      const actor = makeDeptTreeAdminActor()
       const input = {
         code: 'CHILD_SCOPE',
         name: '子部门',
@@ -353,6 +592,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               code: 'custom_parent',
               name: '仅可见上级部门',
               dataScope: 'CUSTOM',
+              permissions: ['department:write'],
             }),
           )
           yield* db.use((d) =>
@@ -895,6 +1135,53 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     }),
   )
 
+  it.effect('部门写入回执不能借写权限读取范围外的负责人', () =>
+    Effect.gen(function* () {
+      const exit = yield* runAsDeptTreeAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({
+                scopeOverrides: [
+                  {
+                    permission: 'department:read',
+                    dataScope: 'SELF_ONLY',
+                    customDepartmentIds: [],
+                  },
+                ],
+              })
+              .where(eq(roles.id, TEST_DEPT_ADMIN_ROLE_ID)),
+          )
+          const created = yield* createDepartment({
+            code: 'hidden_leader',
+            name: '隐藏负责人',
+            status: 'active',
+            parentId: DEPT_ENGINEERING_ID,
+            leaderUserId: MEMBER_ID,
+            sortOrder: 50,
+          })
+          const updated = yield* updateDepartment({ id: created.id, name: '修改部门名称' })
+          for (const row of [created, updated]) {
+            assert.isNull(row.leaderUserId)
+            assert.isNull(row.leaderUserName)
+          }
+          const [stored] = yield* db.use((d) =>
+            d
+              .select({ id: departments.leaderUserId })
+              .from(departments)
+              .where(eq(departments.id, created.id)),
+          )
+          assert.equal(stored?.id, MEMBER_ID)
+        }),
+      )
+      if (Exit.isFailure(exit)) {
+        throw Cause.squash(exit.cause)
+      }
+    }),
+  )
+
   it.effect('跨数据范围设置部门负责人一律拒绝', () =>
     Effect.gen(function* () {
       const exit = yield* runAsDeptTreeAdmin(
@@ -1047,7 +1334,8 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                       code: 'mix_actor_custom_x',
                       name: '操作者跨部门自定义角色',
                       dataScope: 'CUSTOM',
-                      permissions: ['user:read'],
+                      // 操作者在 X 同时具备用户及成员调整权，单独验证扁平部门不能用于授予子树。
+                      permissions: ['user:read', 'user:write', 'role:write'],
                       isSystem: false,
                       status: 'active',
                     },
@@ -1499,7 +1787,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                       code: 'dis_actor_custom_x',
                       name: '操作者自定义X角色',
                       dataScope: 'CUSTOM',
-                      permissions: ['user:read'],
+                      permissions: ['user:read', 'user:write', 'role:write'],
                       isSystem: false,
                       status: 'active',
                     },
@@ -1689,7 +1977,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                   moveDisabledTreeToDx: extractErrorCode(moveDisabledTreeToDx),
                   stripDisabledTreeFromDx: extractErrorCode(stripDisabledTreeFromDx),
                   beforeRoleIds,
-                  afterRoleIds: updated.roleIds.toSorted(),
+                  afterRoleIds: AdminUserSchema.parse(updated).roleIds.toSorted(),
                 }
               }),
             )

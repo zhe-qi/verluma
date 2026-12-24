@@ -20,8 +20,6 @@ describe('管理运维服务', () => {
     departmentId: null,
     isSuperAdmin: true,
     isDisabled: false,
-    dataScope: 'ALL',
-    visibleDepartmentIds: [],
     roles: [],
   }
 
@@ -77,7 +75,12 @@ describe('管理运维服务', () => {
             const receivedAt = Temporal.Instant.fromEpochMilliseconds(
               yield* Clock.currentTimeMillis,
             )
-            const event = { provider: 'ordering', merchantAccount: 'test', payload: {}, receivedAt }
+            const event = {
+              provider: 'ordering',
+              merchantAccount: 'test',
+              payload: {},
+              receivedAt,
+            }
             yield* db.use((d) =>
               d.insert(webhookEvents).values([
                 { ...event, eventId: 'multiple', attempts: 2 },

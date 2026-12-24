@@ -83,8 +83,6 @@ const withAdmin = Effect.provideService(CurrentActor, {
   isSuperAdmin: true,
   isDisabled: false,
   departmentId: null,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 })
 

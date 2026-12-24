@@ -17,7 +17,7 @@ describe('useTabsStore', () => {
     }
     store.openTab(users)
     const home = useTabsStore.getState().tabs[0]!
-    expect(home).toMatchObject({ key: '/', pinned: true, pendingActivation: true })
+    expect(home).toMatchObject({ key: '/dashboard', pinned: true, pendingActivation: true })
 
     store.openTab(home)
     store.openTab(users)
@@ -46,7 +46,7 @@ describe('useTabsStore', () => {
     })
 
     const { tabs, activeKey } = useTabsStore.getState()
-    expect(tabs.map((t) => t.key)).toEqual(['/', '/system/users', '/system/roles'])
+    expect(tabs.map((t) => t.key)).toEqual(['/dashboard', '/system/users', '/system/roles'])
     expect(tabs.find((t) => t.key === '/system/users')?.href).toBe('/system/users?page=2')
     expect(activeKey).toBe('/system/users')
   })
@@ -67,11 +67,11 @@ describe('useTabsStore', () => {
     })
 
     // 固定首页不可关闭
-    expect(store.closeTab('/')).toBeNull()
+    expect(store.closeTab('/dashboard')).toBeNull()
 
     const nextHref = store.closeTab('/system/roles')
     expect(nextHref).toBe('/system/users')
-    expect(useTabsStore.getState().tabs.map((t) => t.key)).toEqual(['/', '/system/users'])
+    expect(useTabsStore.getState().tabs.map((t) => t.key)).toEqual(['/dashboard', '/system/users'])
   })
 
   it('supports pin toggle, closeOtherTabs, closeAllTabs, and refreshTab', () => {
@@ -91,7 +91,7 @@ describe('useTabsStore', () => {
 
     store.togglePinTab('/system/roles')
     expect(useTabsStore.getState().tabs.map((t) => t.key)).toEqual([
-      '/',
+      '/dashboard',
       '/system/roles',
       '/system/users',
     ])
@@ -102,7 +102,7 @@ describe('useTabsStore', () => {
     ).toBe(1)
 
     const fallback = store.closeAllTabs()
-    expect(fallback).toBe('/')
-    expect(useTabsStore.getState().tabs.map((t) => t.key)).toEqual(['/', '/system/roles'])
+    expect(fallback).toBe('/dashboard')
+    expect(useTabsStore.getState().tabs.map((t) => t.key)).toEqual(['/dashboard', '/system/roles'])
   })
 })

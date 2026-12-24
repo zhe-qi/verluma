@@ -4,7 +4,7 @@ import { orpc } from '@/lib/orpc'
 import { requireRoutePermission } from '@/lib/route-guard'
 import { useAuthStore } from '@/stores/auth-store'
 import { noop } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 
 export const Route = createFileRoute('/_authenticated/system/exports')({
@@ -12,7 +12,12 @@ export const Route = createFileRoute('/_authenticated/system/exports')({
     tab: z.enum(['imports', 'exports']).optional().catch(undefined),
     id: z.uuid().optional().catch(undefined),
   }),
-  beforeLoad: requireRoutePermission(taskCenterPermissions),
+  beforeLoad: () => {
+    if (!taskCenterPermissions.length) {
+      throw redirect({ to: '/403' })
+    }
+    return requireRoutePermission(taskCenterPermissions)()
+  },
   loaderDeps: ({ search }) => ({ tab: search.tab }),
   loader: ({ context, deps }) => {
     const user = useAuthStore.getState().auth.user

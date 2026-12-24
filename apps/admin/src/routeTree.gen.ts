@@ -17,8 +17,10 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
+import { Route as AuthenticatedAiAgentRouteImport } from './routes/_authenticated/ai-agent'
 import { Route as AuthenticatedApprovalFlowRouteImport } from './routes/_authenticated/approval-flow'
 import { Route as AuthenticatedApprovalsRouteImport } from './routes/_authenticated/approvals'
+import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedExampleRouteImport } from './routes/_authenticated/example'
 import { Route as authOauthConsentRouteImport } from './routes/(auth)/oauth/consent'
 import { Route as AuthenticatedApprovalFlowExampleRouteImport } from './routes/_authenticated/approval-flow_.example'
@@ -76,6 +78,11 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedAiAgentRoute = AuthenticatedAiAgentRouteImport.update({
+  id: '/ai-agent',
+  path: '/ai-agent',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedApprovalFlowRoute =
   AuthenticatedApprovalFlowRouteImport.update({
     id: '/approval-flow',
@@ -85,6 +92,11 @@ const AuthenticatedApprovalFlowRoute =
 const AuthenticatedApprovalsRoute = AuthenticatedApprovalsRouteImport.update({
   id: '/approvals',
   path: '/approvals',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedExampleRoute = AuthenticatedExampleRouteImport.update({
@@ -195,8 +207,10 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/ai-agent': typeof AuthenticatedAiAgentRoute
   '/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/approvals': typeof AuthenticatedApprovalsRoute
+  '/dashboard': typeof AuthenticatedDashboardRoute
   '/example': typeof AuthenticatedExampleRoute
   '/oauth/consent': typeof authOauthConsentRoute
   '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
@@ -222,8 +236,10 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/ai-agent': typeof AuthenticatedAiAgentRoute
   '/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/approvals': typeof AuthenticatedApprovalsRoute
+  '/dashboard': typeof AuthenticatedDashboardRoute
   '/example': typeof AuthenticatedExampleRoute
   '/': typeof AuthenticatedIndexRoute
   '/oauth/consent': typeof authOauthConsentRoute
@@ -252,8 +268,10 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
+  '/_authenticated/ai-agent': typeof AuthenticatedAiAgentRoute
   '/_authenticated/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/_authenticated/approvals': typeof AuthenticatedApprovalsRoute
+  '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/example': typeof AuthenticatedExampleRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/(auth)/oauth/consent': typeof authOauthConsentRoute
@@ -283,8 +301,10 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/ai-agent'
     | '/approval-flow'
     | '/approvals'
+    | '/dashboard'
     | '/example'
     | '/oauth/consent'
     | '/approval-flow/example'
@@ -310,8 +330,10 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/ai-agent'
     | '/approval-flow'
     | '/approvals'
+    | '/dashboard'
     | '/example'
     | '/'
     | '/oauth/consent'
@@ -339,8 +361,10 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
+    | '/_authenticated/ai-agent'
     | '/_authenticated/approval-flow'
     | '/_authenticated/approvals'
+    | '/_authenticated/dashboard'
     | '/_authenticated/example'
     | '/_authenticated/'
     | '/(auth)/oauth/consent'
@@ -430,6 +454,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/ai-agent': {
+      id: '/_authenticated/ai-agent'
+      path: '/ai-agent'
+      fullPath: '/ai-agent'
+      preLoaderRoute: typeof AuthenticatedAiAgentRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/approval-flow': {
       id: '/_authenticated/approval-flow'
       path: '/approval-flow'
@@ -442,6 +473,13 @@ declare module '@tanstack/react-router' {
       path: '/approvals'
       fullPath: '/approvals'
       preLoaderRoute: typeof AuthenticatedApprovalsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/dashboard': {
+      id: '/_authenticated/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof AuthenticatedDashboardRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/example': {
@@ -567,8 +605,10 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedAiAgentRoute: typeof AuthenticatedAiAgentRoute
   AuthenticatedApprovalFlowRoute: typeof AuthenticatedApprovalFlowRoute
   AuthenticatedApprovalsRoute: typeof AuthenticatedApprovalsRoute
+  AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedExampleRoute: typeof AuthenticatedExampleRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedApprovalFlowExampleRoute: typeof AuthenticatedApprovalFlowExampleRoute
@@ -589,8 +629,10 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedAiAgentRoute: AuthenticatedAiAgentRoute,
   AuthenticatedApprovalFlowRoute: AuthenticatedApprovalFlowRoute,
   AuthenticatedApprovalsRoute: AuthenticatedApprovalsRoute,
+  AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedExampleRoute: AuthenticatedExampleRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedApprovalFlowExampleRoute: AuthenticatedApprovalFlowExampleRoute,

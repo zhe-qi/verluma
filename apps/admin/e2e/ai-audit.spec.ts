@@ -83,7 +83,6 @@ async function installAuditApi(
         json: {
           ...profile,
           roles: role === 'department' ? ['department_admin'] : profile.roles,
-          dataScope: role === 'department' ? 'DEPT_ONLY' : profile.dataScope,
           permissions: [
             ...profile.permissions.filter((permission) => permission !== 'audit:read'),
             ...(role !== 'employee' ? ['ai:audit:read'] : []),

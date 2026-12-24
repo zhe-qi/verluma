@@ -31,6 +31,7 @@ import { orpc } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
+import { authAccessKey, useAuthStore } from '@/stores/auth-store'
 import { Tabs } from '@base-ui/react/tabs'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
@@ -64,9 +65,10 @@ const conversationLabels: Record<AuditConversation['status'], () => string> = {
 }
 
 export function AiAuditPage() {
+  const access = useAuthStore(({ auth }) => authAccessKey(auth.user))
   return (
     <Can permission="ai:audit:read">
-      <AiAuditViews />
+      <AiAuditViews key={access} />
     </Can>
   )
 }

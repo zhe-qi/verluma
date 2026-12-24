@@ -1,3 +1,5 @@
+import process from 'node:process'
+
 import { Clock, Context, Effect, Exit, Option } from 'effect'
 import type { FastifyInstance } from 'fastify'
 
@@ -131,6 +133,12 @@ export async function printingPlugin(app: FastifyInstance, options: PrintingOpti
       const result = await Effect.runPromiseExitWith(base)(
         Effect.gen(function* () {
           const { context, actor } = yield* authorize()
+          if (
+            process.env['NODE_ENV'] === 'development' &&
+            ['1', 'true'].includes(process.env['VERLUMA_DEV_LITE'] ?? '')
+          ) {
+            return yield* Effect.fail(new TypstError('UNAVAILABLE'))
+          }
           const parsed = DictItemsPdfInputSchema.safeParse(request.body)
           if (!parsed.success) {
             return yield* appError('VALIDATION_ERROR')

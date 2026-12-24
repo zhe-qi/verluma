@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -7,12 +7,6 @@ import { userDepartmentId } from '#shared/scope-strategy'
 import { usersListWhere } from '#shared/users-list-filters'
 import { dateToInstant } from '@verluma/db/columns'
 import { users } from '@verluma/db/schema'
-
-/** 诊断依次核对可见性、完整绑定和实际生效角色，三者必须来自同一份只读快照。 */
-export const beginMenuSnapshot = Effect.gen(function* () {
-  const db = yield* DbService
-  yield* db.executeRows(sql`set transaction isolation level repeatable read, read only`)
-})
 
 function visibleUsers(scope: DataScopePlan) {
   return and(

@@ -28,7 +28,7 @@ export const previewDisable = Effect.fnUntraced(function* (
       if (user.isSuperAdmin || actor.id === user.id) {
         return yield* appError('FORBIDDEN', { action: 'user:write' })
       }
-      yield* assertDataScopeAccess(actor, {
+      yield* assertDataScopeAccess(actor, ['user:read', 'user:write'], {
         resourceLabel: '用户',
         departmentId: user.departmentId,
         ownerId: user.id,

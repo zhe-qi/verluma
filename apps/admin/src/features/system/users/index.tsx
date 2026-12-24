@@ -1,4 +1,4 @@
-import { Can, evaluateUserPermission } from '@/components/can'
+import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { EditorDialog } from '@/components/editor-dialog'
 import { ListFilterSelect } from '@/components/list-filter-select'
@@ -50,7 +50,6 @@ import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
-import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { applyServerError } from '@/lib/error-handler'
 import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
@@ -86,6 +85,7 @@ import {
   Power,
   PowerOff,
   ShieldCheck,
+  ShieldQuestionMark,
   Trash2,
 } from 'lucide-react'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
@@ -100,6 +100,8 @@ import {
   type RecordStatus,
 } from '@verluma/contract'
 
+import { RoleScopeSummary } from '../roles/role-scope'
+import { AccessDiagnosisDrawer } from './access-diagnosis-drawer'
 import { PasswordActions } from './password-field'
 import { ResetPasswordDialog } from './reset-password-dialog'
 import {
@@ -115,6 +117,7 @@ import { UserSessionsDrawer } from './user-sessions-drawer'
 const NONE_DEPT_VALUE = '__none__'
 
 const ROLES_PAGE_SIZE = 10
+const diagnosisPermissions = ['user:read', 'user:write', 'role:read'] as const
 // 批量启停、删除的契约都限制为 100 人，不拆分写请求。
 const BATCH_LIMIT = 100
 
@@ -176,6 +179,9 @@ function UsersList({ userId }: { readonly userId: string }) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canWrite = evaluateUserPermission(currentUser, 'user:write')
+  const canReadDepartments =
+    departmentsInstalled && canUseOptionalAction(currentUser, 'department:read')
+  const canDiagnose = evaluateUserPermission(currentUser, diagnosisPermissions, 'all')
   const [savedViews, setSavedViews] = useState(() => readSavedUsersViews(userId))
   const defaultView = savedViews.views.find((view) => view.name === savedViews.defaultName)
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
@@ -190,15 +196,6 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [exportSelection, setExportSelection] = useState<UsersExportSelection | null>(null)
   const { status } = filters
   const departmentId = departmentsInstalled ? filters.departmentId : undefined
-  useAiListSearch(
-    '/system/users',
-    (nextKeyword, nextStatus) => {
-      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
-        changeFilters({ keyword: nextKeyword, status: nextStatus })
-      }
-    },
-    { keyword, status, departmentId },
-  )
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
   const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
   const [departmentFilterLoaded, setDepartmentFilterLoaded] = useState(false)
@@ -219,6 +216,7 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [resettingUser, setResettingUser] = useState<AdminUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<AdminUser | null>(null)
   const sessionsDrawer = useDetailDrawer<AdminUser>()
+  const diagnosisDrawer = useDetailDrawer<AdminUser>()
 
   const sortBy = filters.sortBy ?? 'createdAt'
   const sortOrder = filters.sortBy ? (filters.sortOrder ?? 'desc') : 'desc'
@@ -235,14 +233,24 @@ function UsersList({ userId }: { readonly userId: string }) {
     ...orpc.users.list.queryOptions({ input: usersPageInput(filters, departmentsInstalled) }),
     placeholderData: keepPreviousData,
   })
+  useAiListSearch(
+    '/system/users',
+    (nextKeyword, nextStatus) => {
+      if ((nextKeyword ?? '') !== keyword || nextStatus !== status) {
+        changeFilters({ keyword: nextKeyword, status: nextStatus })
+      }
+    },
+    { keyword, status, departmentId },
+    listQuery,
+  )
   const filterDepartmentsQuery = useDepartmentOptions(
     debouncedDepartmentFilterSearch || undefined,
-    departmentFilterLoaded || Boolean(departmentId),
+    canReadDepartments && (departmentFilterLoaded || Boolean(departmentId)),
     50,
   )
   const formDepartmentsQuery = useDepartmentOptions(
     debouncedDepartmentSearch || undefined,
-    dialogOpen,
+    dialogOpen && canReadDepartments,
     50,
   )
   const statusDictQuery = useQuery(dictQueryOptions(RECORD_STATUS_DICT_CODE))
@@ -283,7 +291,8 @@ function UsersList({ userId }: { readonly userId: string }) {
   const [selecting, setSelecting] = useState(false)
   const selectionRequest = useRef<AbortController | null>(null)
   useEffect(() => {
-    setSelectedIds([])
+    // 首次加载时空选择保持同一引用，避免把筛选初始化误报为用户改选。
+    setSelectedIds((selected) => (selected.length ? [] : selected))
     setBatchConfirm(null)
     setMatchedIds([])
     setSelecting(false)
@@ -345,8 +354,11 @@ function UsersList({ userId }: { readonly userId: string }) {
           name: values.name,
           email: values.email || null,
           username: values.username,
-          departmentId,
-          status: values.status,
+          // 编辑资料时只在明确变更归属或状态后提交，避免误触调岗检查或覆盖并发调整。
+          ...(canReadDepartments && departmentId !== editingUser.departmentId
+            ? { departmentId }
+            : {}),
+          ...(values.status !== editingUser.status ? { status: values.status } : {}),
         })
       }
       return orpcClient.users.create({
@@ -456,6 +468,7 @@ function UsersList({ userId }: { readonly userId: string }) {
   const batchBusy = selecting || batchStatusMutation.isPending || batchRemoveMutation.isPending
   const selectionBlocked =
     batchBusy ||
+    diagnosisDrawer.open ||
     dialogOpen ||
     Boolean(batchConfirm || assigningUser || deletingUser || resettingUser)
   const verifying = useAiPageSelection(
@@ -628,7 +641,9 @@ function UsersList({ userId }: { readonly userId: string }) {
       meta: { className: 'w-44 text-center' },
       cell: ({ row }) => (
         <div className="flex flex-wrap justify-center gap-1">
-          {row.original.roleCodes.length > 0 ? (
+          {row.original.roleBindingsHidden ? (
+            <span className="text-muted-foreground text-xs">{m.users_hidden_roles()}</span>
+          ) : row.original.roleCodes.length > 0 ? (
             row.original.roleCodes.map((code) => (
               <Badge key={code} variant="outline" className="font-mono text-[0.6875rem]">
                 {code}
@@ -667,6 +682,7 @@ function UsersList({ userId }: { readonly userId: string }) {
             {({ allowed, reason }) => {
               const rolesDisabledReason =
                 reason ??
+                (user.roleBindingsHidden ? m.users_hidden_roles() : undefined) ??
                 (isSelf && !currentUser.isSuperAdmin ? m.users_guard_self_roles() : undefined)
               const deleteDisabledReason =
                 reason ??
@@ -699,6 +715,15 @@ function UsersList({ userId }: { readonly userId: string }) {
                       disabledReason: rolesDisabledReason,
                       onClick: () => openAssignRolesDialog(user),
                     },
+                    ...(canDiagnose
+                      ? [
+                          {
+                            label: m.users_diagnose(),
+                            icon: ShieldQuestionMark,
+                            onClick: () => diagnosisDrawer.show(user),
+                          },
+                        ]
+                      : []),
                     ...(allowed
                       ? [
                           {
@@ -872,7 +897,7 @@ function UsersList({ userId }: { readonly userId: string }) {
         savedViews={
           <SavedViewsControl
             saved={savedViews}
-            activeName={activeViewName}
+            activeName={filters.view === 'all' ? undefined : activeViewName}
             onApply={applyView}
             onSave={saveView}
             onDefaultChange={(defaultName) => commitViews({ ...savedViews, defaultName })}
@@ -912,7 +937,7 @@ function UsersList({ userId }: { readonly userId: string }) {
           </>
         }
         filterPanel={
-          departmentsInstalled && (
+          canReadDepartments && (
             <div className="space-y-1.5">
               <p className="text-muted-foreground text-xs font-medium">
                 {m.users_department_label()}
@@ -1181,7 +1206,7 @@ function UsersList({ userId }: { readonly userId: string }) {
             />
           </>
         ) : null}
-        {departmentsInstalled && (
+        {canReadDepartments && (
           <FormField
             form={form}
             name="departmentId"
@@ -1347,7 +1372,7 @@ function UsersList({ userId }: { readonly userId: string }) {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline">{DATA_SCOPE_LABELS[role.dataScope]}</Badge>
+                            <RoleScopeSummary role={role} />
                           </TableCell>
                           <TableCell className="text-end tabular-nums">
                             {m.users_permission_count({ count: role.permissions.length })}
@@ -1417,6 +1442,9 @@ function UsersList({ userId }: { readonly userId: string }) {
         onOpenChange={sessionsDrawer.onOpenChange}
         onOpenChangeComplete={sessionsDrawer.onOpenChangeComplete}
       />
+      <Can permission={diagnosisPermissions} mode="all">
+        <AccessDiagnosisDrawer drawer={diagnosisDrawer} />
+      </Can>
 
       <AlertDialog
         open={Boolean(batchConfirm)}

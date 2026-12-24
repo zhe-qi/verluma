@@ -43,9 +43,14 @@ export const sidebarData: SidebarData = {
       title: m.nav_group_workspace(),
       icon: LayoutGrid,
       items: [
+        ...optionalItem('ai:use', {
+          title: m.nav_ai_agent(),
+          url: '/ai-agent',
+          icon: Sparkles,
+        }),
         {
           title: m.nav_overview(),
-          url: '/',
+          url: '/dashboard',
           icon: LayoutDashboard,
         },
       ],

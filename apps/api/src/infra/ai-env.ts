@@ -226,13 +226,14 @@ const AiEnvSchema = z
       })
       return z.NEVER
     }
-    // 未指定时仅自动选用已注册的官方 Flash，显式留空可关闭。
+    // 未指定时优先使用官方 Flash，否则使用默认模型。显式留空可关闭。
     const predictionId =
       env.AI_PREDICTION_MODEL ??
       models.find(
         (model) =>
           model.model === 'deepseek-flash' && isDeepSeekReasoningModel(model.model, model.baseUrl),
-      )?.id
+      )?.id ??
+      defaultId
     if (predictionId && !ids.has(predictionId)) {
       ctx.addIssue({
         code: 'custom',

@@ -165,7 +165,7 @@ test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置
 
   // 5) 直接访问深链 /settings?section=security 自动回到工作台并直接定位到对应分组
   await page.goto('/settings?section=security')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/\/(ai-agent|dashboard)$/)
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('heading', { name: '账号安全', level: 2 })).toBeVisible()
 })

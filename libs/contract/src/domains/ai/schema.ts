@@ -125,10 +125,14 @@ export const AiPathnameSchema = z
   .regex(/^\/(?:[a-z0-9-]+(?:\/[a-z0-9-]+)*)?$/)
 
 /** 客户端按已注册的页面和当前权限判定能否跳转。 */
-export const AiNavigationSchema = z.strictObject({
-  pathname: AiPathnameSchema,
-  search: ListNavigationSearchSchema.optional(),
-})
+export const AiNavigationSchema = z
+  .strictObject({
+    pathname: AiPathnameSchema,
+    search: ListNavigationSearchSchema.extend({
+      view: z.literal('all').optional().describe('仅用户管理支持，排除默认视图的隐式筛选'),
+    }).optional(),
+  })
+  .refine(({ pathname, search }) => !search?.view || pathname === '/system/users')
 
 export const AiFormViewSchema = AiRunViewSchema.extend({ draftRevision: z.int().nonnegative() })
 const formPointer = AiFormViewSchema.extend({ pathname: AiPathnameSchema, runId: UuidSchema })
@@ -268,6 +272,7 @@ export type ListAiMessagesInput = z.infer<typeof ListAiMessagesInputSchema>
 const JsonSchema = z.json()
 
 export const AiScopeSnapshotSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('NONE') }),
   z.strictObject({ kind: z.literal('ALL') }),
   z.strictObject({ kind: z.literal('DEPT_SET'), departmentIds: z.array(UuidSchema) }),
   z.strictObject({ kind: z.literal('DEPT'), departmentId: UuidSchema }),
@@ -528,6 +533,7 @@ export const ListAiAuditToolExecutionsOutputSchema = createOffsetPageSchema(
 
 export const AI_PAGE_READ_TOOL = 'readPageContext'
 export const AI_PAGE_SELECTION_LIMIT = 20
+export const AI_NAVIGATION_TIMEOUT_MS = 15_000
 export const AiPageReadTargetSchema = z.strictObject({
   pathname: AiNavigationSchema.shape.pathname.optional().describe('省略时读取当前页面'),
   field: z
@@ -535,9 +541,24 @@ export const AiPageReadTargetSchema = z.strictObject({
     .describe('只读取筛选条件或选中项。选中项截断时，返回的 ID 仅代表部分选择。'),
 })
 
-export const AiPageReadRequestSchema = AiPageReadTargetSchema.extend({ requestId: UuidSchema })
+const navigationIdentity = z.strictObject({
+  conversationId: UuidSchema,
+  taskId: UuidSchema,
+  callId: z.string().min(1).max(256),
+  activationId: UuidSchema,
+})
+export const AiPageReadRequestSchema = AiPageReadTargetSchema.extend({
+  requestId: UuidSchema,
+  navigation: navigationIdentity
+    .extend({
+      search: AiNavigationSchema.shape.search,
+      inherit: z.boolean(),
+      waitFor: z.enum(['filters', 'list']),
+    })
+    .optional(),
+})
 export const AiPageReadResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('unavailable') }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.literal('scope').optional() }),
   z
     .strictObject({
       status: z.literal('available'),
@@ -562,6 +583,11 @@ export const AiPageReadResultSchema = z.discriminatedUnion('status', [
 export const AiPageReadResponseSchema = z.strictObject({
   trigger: z.literal('provide-page-context'),
   requestId: UuidSchema,
+  navigation: navigationIdentity
+    .extend({
+      ready: z.enum(['filters', 'list', 'unavailable']),
+    })
+    .optional(),
   result: AiPageReadResultSchema,
 })
 export type AiPageReadResult = z.infer<typeof AiPageReadResultSchema>

@@ -4,18 +4,25 @@ import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import {
   DEFAULT_UPLOAD_TTL_SECONDS,
   normalizeObjectEtag,
   StorageService,
 } from '#infra/storage.layer'
+import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
-import { assertDataScopeAccess, type AuthenticatedUser } from '#shared/data-scope'
+import {
+  assertDataScopeAccess,
+  toAuthzPrincipalSlice,
+  type AuthenticatedUser,
+} from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
+import { canAccessRow, resolveDataScope } from '#shared/scope-plan'
+import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,
   type ConfirmUploadInput,
@@ -59,8 +66,8 @@ function assertResourceAccess(
   user: AuthenticatedUser,
   row: ResourceAccessRow,
   downloadable: boolean,
-  surface: ResourceSurface = 'admin',
-  action: ResourceAccessAction = 'download',
+  surface: ResourceSurface,
+  action: ResourceAccessAction,
 ) {
   const decision =
     surface === 'client'
@@ -69,7 +76,7 @@ function assertResourceAccess(
   return match(decision)
     .with({ kind: 'allow' }, () => Effect.void)
     .with({ kind: 'data_scope' }, () =>
-      assertDataScopeAccess(user, {
+      assertDataScopeAccess(user, action === 'download' ? 'resource:read' : 'resource:write', {
         resourceLabel: '文件资源',
         departmentId: row.departmentId,
         ownerId: row.ownerId,
@@ -85,9 +92,12 @@ function assertResourceAccess(
 export const listResources = Effect.fn('resources.list')(function* (input: ListResourcesInput) {
   const user = yield* CurrentActor
   const registry = yield* ModuleRegistry
-  const { rows, total } = yield* listResourcesRepo(input, resolveDataScope(user), user, [
-    ...registry.resourceDownloaders.keys(),
-  ])
+  const { rows, total } = yield* listResourcesRepo(
+    input,
+    resolveDataScope(user, 'resource:read'),
+    user,
+    [...registry.resourceDownloaders.keys()],
+  )
   return buildOffsetPage({
     items: rows.map((row) => ({ ...toResource(row), managedByModule: row.purpose !== 'general' })),
     total,
@@ -103,7 +113,13 @@ export const getResourceById = Effect.fn('resources.getById')(function* (id: str
     return yield* appError('NOT_FOUND', { resource: '文件资源' })
   }
   const registry = yield* ModuleRegistry
-  yield* assertResourceAccess(user, row, registry.resourceDownloaders.has(row.purpose))
+  yield* assertResourceAccess(
+    user,
+    row,
+    registry.resourceDownloaders.has(row.purpose),
+    'admin',
+    'download',
+  )
   return toResource(row)
 })
 
@@ -152,9 +168,9 @@ export const presignResourceUpload = Effect.fn('resources.presignUpload')(functi
   }
 })
 
-export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(function* (
+const prepareConfirmation = Effect.fnUntraced(function* (
   input: ConfirmUploadInput,
-  surface: ResourceSurface = 'admin',
+  surface: ResourceSurface,
 ) {
   const user = yield* CurrentActor
   const storage = yield* StorageService
@@ -186,7 +202,10 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
   }
   if (head.contentLength !== existing.sizeBytes) {
     return yield* appError('UNPROCESSABLE_ENTITY', {
-      reason: `对象存储文件大小不匹配（预期 ${existing.sizeBytes}B，实测 ${head.contentLength}B）`,
+      reason:
+        surface === 'client'
+          ? `对象存储文件大小不匹配（预期 ${existing.sizeBytes}B，实测 ${head.contentLength}B）`
+          : '对象存储文件大小与登记值不匹配',
     })
   }
 
@@ -214,20 +233,61 @@ export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(functi
     }
   }
 
-  const updated = yield* confirmResourceUploadAtomicRepo({
+  const confirm = confirmResourceUploadAtomicRepo({
     id: input.id,
     etag,
     versionId: head.versionId ?? null,
     actorId: user.id,
-  })
-  if (!updated) {
-    return yield* appError('STATE_TRANSITION_CONFLICT', {
-      resource: '文件资源',
-      from: existing.status,
-      to: 'uploaded',
-    })
-  }
-  return toResource(updated)
+  }).pipe(
+    Effect.flatMap((updated) =>
+      updated
+        ? Effect.succeed(updated)
+        : appError('STATE_TRANSITION_CONFLICT', {
+            resource: '文件资源',
+            from: existing.status,
+            to: 'uploaded',
+          }),
+    ),
+  )
+  return { confirm, actorId: user.id, objectKey: existing.objectKey }
+})
+
+export const confirmClientResourceUpload = Effect.fn('resources.confirmClientUpload')(function* (
+  input: ConfirmUploadInput,
+) {
+  const { confirm } = yield* prepareConfirmation(input, 'client')
+  return toResource(yield* confirm)
+})
+
+export const confirmResourceUpload = Effect.fn('resources.confirmUpload')(function* (
+  input: ConfirmUploadInput,
+) {
+  const { confirm, actorId, objectKey } = yield* prepareConfirmation(input, 'admin')
+  // 对象存储检查期间可能发生撤权。与删除统一按资源、主体的顺序加锁后复核。
+  const db = yield* DbService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const locked = yield* findResourceByIdRepo(input.id, { forUpdate: true })
+      if (!locked || locked.purpose !== 'general' || locked.objectKey !== objectKey) {
+        return yield* appError('NOT_FOUND', { resource: '文件资源' })
+      }
+      const actor = yield* lockApprovalBusinessActor(actorId, 'resource:write')
+      yield* assertResourceAccess(actor, locked, false, 'admin', 'confirm')
+      const updated = yield* confirm
+      if (canAccessRow(actor, 'resource:read', updated)) {
+        const authz = yield* AuthzService
+        const decision = yield* authz.evaluate({
+          principal: toAuthzPrincipalSlice(actor),
+          action: 'resource:read',
+          resource: GLOBAL_RESOURCE,
+        })
+        if (decision.allowed && !decision.errors.length) {
+          return toResource(updated)
+        }
+      }
+      return { id: updated.id }
+    }),
+  )
 })
 
 export const presignResourceDownload = Effect.fn('resources.presignDownload')(function* (
@@ -328,6 +388,8 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
         user,
         existing,
         registry.resourceDownloaders.has(existing.purpose),
+        'admin',
+        'delete',
       )
       if (existing.purpose !== 'general') {
         return yield* appError('DEPENDENCY_IN_USE', {
@@ -336,6 +398,8 @@ export const removeResource = Effect.fn('resources.remove')(function* (id: strin
         })
       }
 
+      const actor = yield* lockApprovalBusinessActor(user.id, 'resource:write')
+      yield* assertResourceAccess(actor, existing, false, 'admin', 'delete')
       const deleted = yield* softDeleteResourceRepo(id, user.id)
       if (!deleted) {
         return yield* appError('NOT_FOUND', { resource: '文件资源' })

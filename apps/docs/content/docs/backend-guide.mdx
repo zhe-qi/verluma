@@ -75,7 +75,7 @@ pnpm test apps/api/src/features/sales/order-note/logic.property.test.ts
 先按[数据库与迁移](/docs/database)准备表结构和迁移，再在 `repo.ts` 通过 `DbService` 读写。两个人同时启用同一条草稿时，只有第一个更新应该成功。
 
 - 条件更新把记录 ID 与允许的源状态放进同一条 `UPDATE ... WHERE ... RETURNING ...`。状态不满足时返回未更新结果，由 Service 映射为 `409`。
-- 有行级权限的查询，Service 调用 `resolveDataScope()` 算出可见范围。仓储用 `toScopeSql()` 把范围转成 SQL，和筛选条件一起查询。
+- 有行级权限的查询，Service 调用 `resolveDataScope(actor, action)` 算出该操作的可见范围，多项必要权限传数组取交集。仓储用 `toScopeSql()` 把范围转成 SQL，和筛选条件一起查询。
 - 列表和总数使用相同条件。如果按订单分页，一张订单有三条备注也只能占列表一行，总数加一。
 - 让 `RETURNING` 列覆盖后续真正需要的字段。审计或响应需要写后状态时可以复用返回行，免去一次回读。
 

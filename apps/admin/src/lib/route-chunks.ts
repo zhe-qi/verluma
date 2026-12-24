@@ -1,4 +1,5 @@
 import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
+import { getHomePath } from '@/lib/home-path'
 import { normalizeTabKey } from '@/lib/route-tabs'
 import type { FileRoutesByFullPath, FileRoutesById } from '@/routeTree.gen'
 import { type ComponentType, lazy, type LazyExoticComponent } from 'react'
@@ -18,7 +19,7 @@ const optionalLoaders = import.meta.glob<OptionalRouteLoaders>('../features/**/r
 })
 const ROUTE_LOADERS: OptionalRouteLoaders = {
   ...Object.fromEntries(Object.values(optionalLoaders).flatMap(Object.entries)),
-  '/_authenticated/': () =>
+  '/_authenticated/dashboard': () =>
     import('@/features/dashboard').then((mod) => ({ default: mod.Dashboard })),
   '/_authenticated/system/audit-logs': () =>
     import('@/features/system/audit-logs').then((mod) => ({ default: mod.AuditLogsPage })),
@@ -78,7 +79,7 @@ export function preloadRouteChunk(href: string | undefined) {
     preloadSettingsModal()
     return
   }
-  const routeId = getTabRouteId(key)
+  const routeId = getTabRouteId(key === '/' ? getHomePath() : key)
   if (!routeId || preloadedRouteIds.has(routeId)) {
     return
   }

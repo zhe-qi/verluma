@@ -23,7 +23,7 @@ pnpm verify --changed
 
 - `pnpm test` 跑根目录 Vitest 配置收集的全部单测。管理台浏览器和端到端测试需要[单独运行](#browser-mode-视觉回归)。
 - `pnpm check` 先检查注册表、类型、lint、格式和未使用代码，再跑根单测。管理台类型检查、类型感知 lint 和 Knip 会等待 Paraglide 的消息文件生成完毕。
-- `pnpm check:ci` 还会运行 `pnpm agent:check`、数据库 DDL 和 Cedar 校验。它不包含浏览器测试、变异测试或真实模型评估。主 CI 另用 PostgreSQL 18 和 Valkey 检查相关集成场景，并扫描 Git 历史中的密钥。
+- `pnpm check:ci` 还会运行 `pnpm agent:check`、数据库 DDL 和 Cedar 校验。它不包含浏览器测试、变异测试或真实模型评估。主 CI 另用 PostgreSQL 18 和 Valkey 检查相关集成场景，并在普通 PR 和主分支推送时扫描新增提交。每周、发布、手动触发、扫描配置变更或无法确定提交范围时扫描完整历史。
 
 如果怀疑某一步复用了旧结果，用 `pnpm exec vp run --dry-run --json check:graph` 查看每个任务的缓存状态。比如改了共享契约，`check:types` 和 `check:admin:types` 都应该重新检查。要排除缓存影响，可用 `pnpm exec vp run --no-cache check:graph` 强制重跑。配置了可选测试服务或启用了负载测试时，全量单测会自动禁用结果缓存。
 
@@ -51,16 +51,18 @@ pnpm test:scope ai
 pnpm test:scope notices departments --plan
 ```
 
-模板仓的 PR 按变更文件选测。涉及多个模块时，合并清单并去重。跨模块用例可以使用其他模块的测试数据。主分支推送、发布标签和手动触发的主 CI 仍跑全量单测。
+模板仓的 PR 按变更文件选测。管理台复用 `pnpm verify` 的浏览器与 Playwright 选测规则，PR 还会按生成文件本身的路径检查影响。仅改翻译时运行语言切换用例，仅改浏览器测试时执行对应测试，这两种情况都跳过根单测与装配矩阵。开发工具或相关依赖变更才在 PR 中运行完整 `agent:check`，其余 PR 和派生工程只检查指引、清单与引用。涉及多个模块时，合并清单并去重。跨模块用例可以使用其他模块的测试数据。主分支推送、发布标签和手动触发的主 CI 仍跑全量单测。
 
-本地 `pnpm check:ci` 最后会执行 `pnpm template:check`。如果你改了模块装配或生成器，再用下面两条命令查看和执行完整装配矩阵。过程会生成临时项目、安装依赖并构建前后端。
+本地 `pnpm check:ci` 最后会执行 `pnpm template:check`。日常开发使用 `pnpm verify`，装配矩阵交给 PR。需要复现裁剪问题或交付前手动验收时，用下面两条命令查看和执行完整装配矩阵。过程会生成临时项目、安装依赖并构建前后端。
 
 ```bash
 node scripts/template/verify-matrix.ts --plan
 node scripts/template/verify-matrix.ts
 ```
 
-PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑时验证完整矩阵。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
+每周、发布标签和手动触发模板工作流时，运行完整预设与装配矩阵。开发终端相关 PR 在 Linux、macOS、Windows 各测一个平台，每周、手动触发和终端发布时测全部六个平台。
+
+PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑或无法确定影响范围时验证完整矩阵。文件引擎的原生单测和 PDF 样例验收由主 CI 按影响范围执行。派生工程独立构建并验证引擎能实际读写或打印。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
 
 若要单独做 [PostgreSQL 18 试验](../scripts/template/experiments/pg-trials.ts)，运行 `pnpm trial:pg`。这项试验只接受显式指定的本机独立空库 `vl_phase3_trials`，无需先运行迁移。
 
@@ -144,6 +146,7 @@ PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
 
 - **异步任务**先确定故障发生时哪些数据已提交，再重试同一个任务，核对结果和副作用次数。若只用队列替身，注明测到了任务入队还是执行完成。
 - **请求被拒绝**时同时检查确切的 HTTP 状态码、业务错误码和持久化结果。例如登录失败后核对会话数、失败计数和待验证凭证。仅检查 `>= 400` 会把服务器异常也当成通过。
+- **按操作验证数据范围**时，用同一账号分别授予全员读取和本人修改，确认列表、总数、单条详情与批量写入各自符合对应权限。再取消单项覆盖、移除最后一份授权，分别核对恢复默认和空集。涉及多项必要权限时，还要检查交集只剩本人以及缺少归属字段的情况。
 - **权限发生变化**时，先写入数据，再撤权、停用角色、软删部门或收紧脱敏规则。重新读取业务接口和审计记录，确认旧数据也遵守新权限。
 - **第三方接口**保留小范围的真实 SDK 测试。用 `@aws-sdk/client-s3` 对照非空上传的签名参数，验证模型 SDK 在 `onAbort` 后如何结算用量。配置通过校验后还要能让 Fastify `ready()` 成功。表格解析覆盖业务允许的最大行列数及刚超限的情况。
 
@@ -196,7 +199,7 @@ pnpm test apps/api/src/infra/storage-stream.test.ts apps/api/src/features/export
 
 混合调度测试用同一个导出测试文件，设置 `VERLUMA_TEST_TRANSFER_MIXED=1`，保留默认 513 行和文件权重 4。两个 SDK Worker 在同一个进程，各有 4 槽。并发创建 50 个 CSV、50 个 XLSX 和 20 个执行数据库探测的普通任务，分别记录等待及完成分位数。每 20 ms 获取一次进程 RSS 和两个 PostgreSQL 池的即时占用与等待数量。
 
-独立进程故障测试还需设置专用库 `VERLUMA_TEST_FAULT_DATABASE_URL`。断连场景要求 `HATCHET_CLIENT_HOST_PORT` 指向本机 Hatchet gRPC 端口，只中断测试进程的本地连接。该用例会强杀或暂停自己启动的进程，使用独立命名空间，检查接管、旧执行恢复、超时、取消、排空、重复发布及对象回收。
+独立进程故障测试会巡检整个库。请在一次性 PostgreSQL 实例中创建名为 `xferfault` 的专用库，应用迁移后将 `VERLUMA_TEST_FAULT_DATABASE_URL` 指向它。测试在连接前会核对库名。断连场景要求 `HATCHET_CLIENT_HOST_PORT` 指向本机 Hatchet gRPC 端口，只中断测试进程的本地连接。该用例会强杀或暂停自己启动的进程，使用独立命名空间，检查接管、旧执行恢复、超时、取消、排空、重复发布及对象回收。
 
 导入多进程用例为 `apps/api/src/features/imports/worker-fault.integration.test.ts`。使用相同的隔离服务、专用故障测试库与独立命名空间，核对逐行提交之间强杀接管、中途撤权和检查点。测试只修改本轮创建的合成身份。
 

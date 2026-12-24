@@ -96,7 +96,7 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 
 - `logic.ts` 禁止导入 `effect`、基础设施、数据库包与 Node 内置模块。纯判定可直接用普通输入测试。
 - `service.ts` 禁止导入 `drizzle-orm` 和数据库 Schema。SQL 写在 `repo.ts` 中，切片间通过 Service 复用业务。
-- `verluma/no-discriminant-if-chain` 检查对同一判别字段的连续 `if`。
+- `typescript/switch-exhaustiveness-check` 检查后端业务切片和共享代码中联合类型的 `switch` 分支是否完整。
 - 返回单表记录时优先复用 `createRowMapper` 保留契约声明的字段。
 
 项目自定义规则集中在 `scripts/oxlint-verluma-plugin.mjs`。

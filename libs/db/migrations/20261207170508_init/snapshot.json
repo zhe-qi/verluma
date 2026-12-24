@@ -876,6 +876,46 @@
       "statementTarget": [
         "table",
         "public",
+        "workbench_selections"
+      ],
+      "writes": [
+        "s|tbl|public.workbench_selections",
+        "n|tbl|public.workbench_selections",
+        "e|tbl|public.workbench_selections",
+        "n|rel|public.workbench_selections",
+        "n|type|public.workbench_selections",
+        "n|rel|public.workbench_selections_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workbench_versions"
+      ],
+      "writes": [
+        "s|tbl|public.workbench_versions",
+        "n|tbl|public.workbench_versions",
+        "e|tbl|public.workbench_versions",
+        "n|rel|public.workbench_versions",
+        "n|type|public.workbench_versions",
+        "n|rel|public.workbench_versions_pkey",
+        "n|rel|public.workbench_versions_request_uq",
+        "n|rel|public.workbench_versions_owner_uq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "departments"
       ],
       "writes": [
@@ -2660,6 +2700,28 @@
         "n|tbl|public.verification",
         "n|sch|public",
         "n|col|public.verification.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workbench_versions",
+        "workbench_versions_history_idx"
+      ],
+      "writes": [
+        "s|idx|public.workbench_versions_history_idx",
+        "n|idx|public.workbench_versions_history_idx",
+        "e|idx|public.workbench_versions_history_idx",
+        "n|rel|public.workbench_versions_history_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workbench_versions",
+        "n|sch|public",
+        "n|col|public.workbench_versions.user_id",
+        "n|col|public.workbench_versions.created_at",
+        "n|col|public.workbench_versions.id"
       ]
     },
     {
@@ -5272,6 +5334,102 @@
       "statementTarget": [
         "table",
         "public",
+        "workbench_selections"
+      ],
+      "writes": [
+        "s|fk|public.workbench_selections.workbench_selections_user_id_user_id_fkey",
+        "n|fk|public.workbench_selections.workbench_selections_user_id_user_id_fkey",
+        "e|fk|public.workbench_selections.workbench_selections_user_id_user_id_fkey",
+        "n|con|public.workbench_selections.workbench_selections_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workbench_selections",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.workbench_selections.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workbench_selections"
+      ],
+      "writes": [
+        "s|fk|public.workbench_selections.workbench_selections_owner_fk",
+        "n|fk|public.workbench_selections.workbench_selections_owner_fk",
+        "e|fk|public.workbench_selections.workbench_selections_owner_fk",
+        "n|con|public.workbench_selections.workbench_selections_owner_fk"
+      ],
+      "reads": [
+        "n|tbl|public.workbench_selections",
+        "n|sch|public",
+        "n|tbl|public.workbench_versions",
+        "n|sch|public",
+        "n|col|public.workbench_selections.user_id",
+        "n|col|public.workbench_selections.version_id",
+        "n|col|public.workbench_versions.user_id",
+        "n|col|public.workbench_versions.id",
+        "e|uniqueness|public.workbench_versions.id.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workbench_versions"
+      ],
+      "writes": [
+        "s|fk|public.workbench_versions.workbench_versions_user_id_user_id_fkey",
+        "n|fk|public.workbench_versions.workbench_versions_user_id_user_id_fkey",
+        "e|fk|public.workbench_versions.workbench_versions_user_id_user_id_fkey",
+        "n|con|public.workbench_versions.workbench_versions_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workbench_versions",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.workbench_versions.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workbench_versions"
+      ],
+      "writes": [
+        "s|fk|public.workbench_versions.workbench_versions_source_fk",
+        "n|fk|public.workbench_versions.workbench_versions_source_fk",
+        "e|fk|public.workbench_versions.workbench_versions_source_fk",
+        "n|con|public.workbench_versions.workbench_versions_source_fk"
+      ],
+      "reads": [
+        "n|tbl|public.workbench_versions",
+        "n|sch|public",
+        "n|tbl|public.workbench_versions",
+        "n|sch|public",
+        "n|col|public.workbench_versions.user_id",
+        "n|col|public.workbench_versions.source_version_id",
+        "n|col|public.workbench_versions.user_id",
+        "n|col|public.workbench_versions.id",
+        "e|uniqueness|public.workbench_versions.id.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "departments"
       ],
       "writes": [
@@ -6261,6 +6419,18 @@
     },
     {
       "schema": "public",
+      "name": "workbench_selections",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "workbench_versions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
       "name": "departments",
       "isRlsEnabled": false,
       "entityType": "tables"
@@ -6543,6 +6713,7 @@
       "values": [
         "read",
         "client",
+        "preference",
         "write"
       ],
       "entityType": "enums"
@@ -9664,6 +9835,214 @@
       "schema": "public",
       "table": "verification",
       "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "version_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "revision",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "request_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "request_hash",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "source_version_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "preset_revision",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "conversation_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "title",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "definition",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "selected",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "revision",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "created_at",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -14837,6 +15216,19 @@
     {
       "schema": "public",
       "table": "roles",
+      "name": "scope_overrides",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "roles",
       "name": "permissions",
       "type": "text",
       "typeSchema": null,
@@ -16489,6 +16881,40 @@
           "value": "expires_at",
           "isExpression": false,
           "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_history_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "id",
+          "isExpression": false,
+          "asc": false,
           "nullsFirst": false,
           "opclass": null
         }
@@ -19175,6 +19601,78 @@
     },
     {
       "schema": "public",
+      "table": "workbench_selections",
+      "name": "workbench_selections_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "workbench_selections_owner_fk",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "version_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "workbench_versions",
+      "columnsTo": [
+        "user_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_source_fk",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "source_version_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "workbench_versions",
+      "columnsTo": [
+        "user_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "departments",
       "name": "departments_parent_id_departments_id_fkey",
       "nameExplicit": false,
@@ -20077,6 +20575,26 @@
     },
     {
       "schema": "public",
+      "table": "workbench_selections",
+      "name": "workbench_selections_pkey",
+      "columns": [
+        "user_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "departments",
       "name": "departments_pkey",
       "columns": [
@@ -20468,6 +20986,30 @@
     },
     {
       "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_request_uq",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "request_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_owner_uq",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "approval_notifications",
       "name": "approval_notifications_notification_id_key",
       "nameExplicit": false,
@@ -20624,6 +21166,27 @@
       "table": "two_factor",
       "name": "two_factor_failed_count_non_negative",
       "value": "\"failed_verification_count\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_selections",
+      "name": "workbench_selections_revision",
+      "value": "\"revision\" > 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_source",
+      "value": "(\"source_version_id\" is null) <> (\"preset_revision\" is null)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "workbench_versions",
+      "name": "workbench_versions_size",
+      "value": "char_length(\"title\") between 1 and 80 and \"revision\" >= 0",
       "entityType": "checks"
     },
     {

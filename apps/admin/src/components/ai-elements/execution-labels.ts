@@ -31,6 +31,7 @@ export const executionLabels: Record<
 
 export const riskLabels: Record<(typeof AiToolRiskTierSchema)['options'][number], () => string> = {
   read: m.ai_risk_read,
+  preference: m.ai_risk_preference,
   client: m.ai_risk_client,
   write: m.ai_risk_write,
 }

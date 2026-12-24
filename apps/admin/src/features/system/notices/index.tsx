@@ -106,13 +106,8 @@ export function NoticesPage() {
     useRouteKeywordPagination()
   const { noticeType, noticeStatus: status } = filters
   useEffect(() => {
-    setSelectedIds([])
+    setSelectedIds((selected) => (selected.length ? [] : selected))
   }, [keyword, noticeType, status, canUseAi])
-  useAiListSearch('/system/notices', (keyword) => changeKeyword(keyword ?? ''), {
-    keyword,
-    noticeType,
-    status,
-  })
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState<string>()
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
@@ -130,6 +125,16 @@ export function NoticesPage() {
     placeholderData: keepPreviousData,
   })
 
+  useAiListSearch(
+    '/system/notices',
+    (keyword) => changeKeyword(keyword ?? ''),
+    {
+      keyword,
+      noticeType,
+      status,
+    },
+    listQuery,
+  )
   const approvalRequired = listQuery.data?.approvalRequired
   const canPublish =
     Boolean(listQuery.data) && (!approvalRequired || canUseOptionalAction(user, 'approval:start'))

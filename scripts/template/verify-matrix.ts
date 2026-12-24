@@ -9,15 +9,10 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
+import { readMatrixChanges } from '../dev/ci.mjs'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import { moduleDeliverables } from './modules.gen.mjs'
-import {
-  anyOfModules,
-  guardExemptTables,
-  planTemplateMatrix,
-  readMatrixChanges,
-  requiredModules,
-} from './modules.mjs'
+import { anyOfModules, guardExemptTables, planTemplateMatrix, requiredModules } from './modules.mjs'
 
 const compareNames = (left: string, right: string) => left.localeCompare(right, 'en')
 
@@ -152,7 +147,7 @@ const verify = Effect.fnUntraced(function* (
     assert.equal(messages.includes('"printing_preview"'), printing)
   }
   if (printing) {
-    yield* pnpm('test:printing')
+    yield* pnpm('build:printing')
   } else {
     for (const file of [
       'Dockerfile',
@@ -169,7 +164,15 @@ const verify = Effect.fnUntraced(function* (
     }
   }
   if (selected.includes('exports')) {
-    yield* pnpm('test:transfers')
+    // CSV 构建含读写冒烟。Excelize 另验证派生工程内的二进制，完整引擎测试由主 CI 负责。
+    yield* pnpm('build:transfers')
+    yield* trySync(() =>
+      execFileSync(process.execPath, ['libs/excelize/scripts/check.mjs'], {
+        cwd,
+        env: { ...env, NODE_ENV: 'test' },
+        stdio: 'inherit',
+      }),
+    )
   }
   // Ops 等模块没有专属数据表，迁移通过仍不足以证明目标工程实际注册了它。
   const registry: {
@@ -264,7 +267,7 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
   yield* pnpm('check:static')
-  yield* pnpm('agent:check')
+  yield* pnpm('exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only')
   yield* pnpm('--filter', '@verluma/api', 'build')
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing-check.js')), printing)
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing')), printing)
@@ -296,7 +299,7 @@ const main = Effect.gen(function* () {
     return
   }
   if (scenarios.length === 0) {
-    console.log('变更仅涉及文档，无需验证装配')
+    console.log('变更未涉及模板装配')
     return
   }
   const workspace = yield* Effect.acquireRelease(

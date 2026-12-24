@@ -50,7 +50,7 @@ export type DepartmentCreationScopeDecision =
 export function evaluateDepartmentCreationScope(
   actor: {
     readonly isSuperAdmin: boolean
-    readonly dataScope: DataScopeType
+    readonly dataScope: DataScopeType | 'NONE'
     readonly subtreeDepartmentIds?: readonly string[]
   },
   parent: Pick<Department, 'id'> | null,
@@ -69,7 +69,7 @@ export function evaluateDepartmentCreationScope(
         ? { kind: 'allow_child', parentDepartmentId: parent.id }
         : { kind: 'deny', resource: '下级组织部门' },
     )
-    .with('DEPT_ONLY', 'SELF_ONLY', 'CUSTOM', () => ({
+    .with('NONE', 'DEPT_ONLY', 'SELF_ONLY', 'CUSTOM', () => ({
       kind: 'deny' as const,
       resource: '下级组织部门' as const,
     }))

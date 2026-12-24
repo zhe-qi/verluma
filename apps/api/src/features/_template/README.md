@@ -66,7 +66,7 @@ pnpm test apps/api/src/features/sales/order-note/logic.property.test.ts
 
 - 按页码查询用 `createOffsetQuerySchema` 和 `createOffsetPageSchema`，按游标查询用 `createCursorQuerySchema` 和 `createCursorPageSchema`。删除成功用 `DeleteResultSchema` 返回 `{ id, deleted: true }`。
 - PATCH 允许修改的字段在 `*_PATCH_FIELDS` 中列一次。契约用 `hasProvidedField` 拒绝空更新，仓储用 `pickProvidedPatch` 只取传入的字段。
-- 列表先由服务调用 `resolveDataScope(actor)`，仓储用 `toScopeSql()` 生成范围条件。把可选条件直接传给 `and()` 或 `or()`，`undefined` 会被忽略。列表和总数共用条件，单条读写用 `assertDataScopeAccess()` 检查可见性。
+- 列表先由服务调用 `resolveDataScope(actor, action)`，仓储用 `toScopeSql()` 生成范围条件。把可选条件直接传给 `and()` 或 `or()`，`undefined` 会被忽略。列表和总数共用条件，单条读写用 `assertDataScopeAccess(actor, action, target)` 检查可见性。读取与修改分别传实际操作。多项必要权限逐项鉴权后传操作数组取交集，`NONE` 不允许任何行。
 - 在 `logic.ts` 用 [`createRowMapper`](../params/logic.ts) 按契约挑选字段，并将指定的 `Temporal.Instant` 列转成 ISO 字符串。跨表或需要计算的字段再单独映射，可用 `WithInstant` 推导类型。不要用 `{ ...row }` 把整行返回给调用方。
 
 ### 并发写入和审计

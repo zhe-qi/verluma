@@ -328,6 +328,10 @@ it('业务代码拒绝虚构记录、无理由忽略失败和事务内直接外�
   const io = 'verluma(no-transaction-io)'
   const reason = 'verluma(require-ignore-reason)'
   const examples = [
+    ['export const example = "2025-01-01T00:00:00.000Z"', 'verluma(no-hardcoded-timestamp)'],
+    [
+      "export function guard(row) { if (row.kind === 'a') { return 1 } if (row.kind === 'b') { return 2 } return 0 }",
+    ],
     ['export function probe(row, db, work, redis) {'],
     ['return ['],
     ["row?.id ?? '',", fake],
@@ -354,6 +358,7 @@ it('任务状态写入同时检查旧状态、返回行及结果消费', async (
   const update = "db.update(syncJobs).set({status:'done'})"
   const guard = "eq(syncJobs.status,'running')"
   const examples = [
+    ['export const append = (conditions, value) => conditions.push(value)'],
     ['export async function probe(db) {'],
     [`await ${update}.where(${guard}).returning()`, rule],
     [`const a = await ${update}.where(eq(syncJobs.id,id)).returning()`, rule],
@@ -377,6 +382,23 @@ it('纯逻辑禁止经相对路径、动态导入或全局函数直接执行副�
     ['export const select = (values, index) => values[index]'],
   ]
   expect(await lintDiagnostics('apps/api/src/features/probe/logic.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it('仅拦截弹窗和抽屉内的默认聚焦，允许普通页面聚焦和展示固定时间', async () => {
+  const rule = 'verluma(no-default-focus)'
+  const examples = [
+    ['export const form = <input autoFocus />'],
+    ['export const text = "2025-01-01T00:00:00.000Z"'],
+    ['export const dialog = <DialogContent><div><input autoFocus /></div></DialogContent>', rule],
+    ['export const sheet = <SheetPrimitive.Popup initialFocus={true} />', rule],
+    [
+      'export const alert = <AlertDialogContent initialFocus={false}><input autoFocus={false} /></AlertDialogContent>',
+    ],
+    ['export const tip = <Popover initialFocus={true} />'],
+  ]
+  expect(await lintDiagnostics('apps/admin/src/features/probe/view.tsx', examples)).toEqual(
     expectedDiagnostics(examples),
   )
 })

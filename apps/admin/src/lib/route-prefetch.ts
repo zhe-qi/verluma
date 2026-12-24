@@ -1,6 +1,6 @@
-import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { prefetchOpsStats } from '@/config/ops.gen'
+import { dashboardCapabilities, workbenchRequests } from '@/features/dashboard/workbench-data'
 import { readDefaultSavedUsersView } from '@/features/system/users/saved-views'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { listPageInput, readListSearch, usersPageInput } from '@/lib/list-search'
@@ -9,33 +9,37 @@ import { RECORD_STATUS_DICT_CODE } from '@/lib/record-status'
 import { useAuthStore } from '@/stores/auth-store'
 import { type QueryClient, noop } from '@tanstack/react-query'
 
-const DEFAULT_DASHBOARD_RANGE = '30d' as const
+import { WorkbenchProjectionSchema } from '@verluma/contract'
 
-/**
- * 预热仪表盘首屏数据（与 Dashboard JS chunk 并行加载）。
- */
-export function prefetchDashboardPage(queryClient: QueryClient) {
-  // 仅进入看板时并行预热图表，失败交给渲染时的懒加载重试。
+/** 页面代码与当前定义并行加载，统计只预取已授权的范围和周期。 */
+export async function prefetchDashboardPage(queryClient: QueryClient) {
   void import('@/features/dashboard/dashboard-charts').then(noop, noop)
   const user = useAuthStore.getState().auth.user
-  const tasks: Promise<unknown>[] = [
-    queryClient
-      .query(orpc.dashboard.overview.queryOptions({ input: { range: DEFAULT_DASHBOARD_RANGE } }))
-      .then(noop, noop),
-  ]
-  if (evaluateUserPermission(user, 'audit:read')) {
-    tasks.push(
+  if (!user) {
+    return
+  }
+  const view = await queryClient.query(orpc.dashboard.workbench.queryOptions()).catch(noop)
+  if (!view || user !== useAuthStore.getState().auth.user) {
+    return
+  }
+  const definition = WorkbenchProjectionSchema.safeParse(view.definition)
+  if (!definition.success) {
+    return
+  }
+  const needs = workbenchRequests(definition.data, dashboardCapabilities(user))
+  await Promise.all([
+    ...[...needs.personal].map((range) =>
       queryClient
-        .query(
-          orpc.dashboard.auditStats.queryOptions({ input: { range: DEFAULT_DASHBOARD_RANGE } }),
-        )
+        .query(orpc.dashboard.overview.queryOptions({ input: { range } }))
         .then(noop, noop),
-    )
-  }
-  if (canUseOptionalAction(user, 'ops:read')) {
-    tasks.push(prefetchOpsStats(queryClient, DEFAULT_DASHBOARD_RANGE))
-  }
-  return Promise.all(tasks)
+    ),
+    ...[...needs.audit].map((range) =>
+      queryClient
+        .query(orpc.dashboard.auditStats.queryOptions({ input: { range } }))
+        .then(noop, noop),
+    ),
+    ...[...needs.ops].map((range) => prefetchOpsStats(queryClient, range)),
+  ])
 }
 
 /**

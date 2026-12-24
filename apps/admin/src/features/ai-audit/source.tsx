@@ -3,13 +3,15 @@ import { Can } from '@/components/can'
 import { buttonVariants } from '@/components/ui/button'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
+import { authAccessKey, useAuthStore } from '@/stores/auth-store'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 
 export function AiAuditSource({ auditLogId }: { readonly auditLogId: string }) {
+  const access = useAuthStore(({ auth }) => authAccessKey(auth.user))
   return (
     <Can permission="ai:audit:read">
-      <Source auditLogId={auditLogId} />
+      <Source key={access} auditLogId={auditLogId} />
     </Can>
   )
 }

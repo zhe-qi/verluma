@@ -26,11 +26,19 @@ const actor: AuthenticatedUser = {
   name: '测试主体',
   isSuperAdmin: false,
   isDisabled: false,
-  roles: [],
-  dataScope: 'DEPT_ONLY',
+  roles: [
+    {
+      id: randomUUID(),
+      code: 'reader',
+      permissions: ['user:read', 'department:read'],
+      dataScope: 'DEPT_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
   departmentId: own,
-  visibleDepartmentIds: [own],
 }
+const all = { ...actor, roles: [{ ...actor.roles[0]!, dataScope: 'ALL' }] } as const
 const page = { page: 1, pageSize: 20 }
 let harness: PgliteTestHarness
 
@@ -95,10 +103,12 @@ it.effect('组织可见不能代替成员范围，停用成员按直属部门去
           listDepartmentsWithDisabledMembers({ page: n, pageSize: 1 }).pipe(
             Effect.provideService(CurrentActor, subject),
           )
-        const self = { ...actor, dataScope: 'SELF_ONLY' } as const
-        const none = { ...actor, id: unassigned, departmentId: null, visibleDepartmentIds: [] }
-        const all = { ...actor, dataScope: 'ALL' } as const
-        const custom = { ...actor, dataScope: 'CUSTOM', visibleDepartmentIds: [outside] } as const
+        const self = { ...actor, roles: [{ ...actor.roles[0]!, dataScope: 'SELF_ONLY' }] } as const
+        const none = { ...actor, id: unassigned, departmentId: null }
+        const custom = {
+          ...actor,
+          roles: [{ ...actor.roles[0]!, dataScope: 'CUSTOM', customDepartmentIds: [outside] }],
+        } as const
         assert.deepEqual((yield* members(own, self)).items, [
           { id: actor.id, username: 'owner', departmentId: own, status: 'active' },
         ])
@@ -193,8 +203,5 @@ it.effect('100 个部门、2000 名成员时，两个方向每个非空页均为
         }
       }).pipe(Effect.scoped),
     )
-    .pipe(
-      Effect.provideService(CurrentActor, { ...actor, dataScope: 'ALL' }),
-      Effect.provide(harness.dbLayer),
-    ),
+    .pipe(Effect.provideService(CurrentActor, all), Effect.provide(harness.dbLayer)),
 )

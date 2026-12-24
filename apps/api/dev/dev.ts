@@ -1,5 +1,6 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { once } from 'node:events'
+import { globSync, watch } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import { dirname, resolve, sep } from 'node:path'
 import process from 'node:process'
@@ -23,12 +24,43 @@ const stop = 'stop'
 const serveFlag = '--serve'
 const envFile = resolveWorkspacePath('.env')
 
+// 子进程退出后 Vite 也停止监听。仅在等待恢复期间接管源码和环境文件。
+function waitForRecovery(delay: number | undefined, stopSignal: AbortSignal) {
+  return new Promise<void>((resolveWait) => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const resume = () => {
+      controller.abort()
+      clearTimeout(timer)
+      resolveWait()
+    }
+    const timer = delay === undefined ? undefined : setTimeout(resume, delay)
+    stopSignal.addEventListener('abort', resume, { once: true, signal })
+    const root = dirname(envFile)
+    const onError = (error: Error) => {
+      process.stderr.write(`[API] 恢复监听失败：${error.message}\n`)
+    }
+    watch(root, { signal }, (_, file) => {
+      if (file === '.env') {
+        resume()
+      }
+    }).on('error', onError)
+    for (const path of globSync(['apps/api/src', 'apps/api/dev', 'libs/*/src'], { cwd: root })) {
+      watch(resolve(root, path), { recursive: true, signal }, resume).on('error', onError)
+    }
+  })
+}
+
 const runChild = Effect.fnUntraced(function* (activeChildRef: Ref.Ref<ChildProcess | undefined>) {
   const child = fork(import.meta.filename, [serveFlag], {
     execArgv: [...process.execArgv, `--env-file-if-exists=${envFile}`],
   })
   const reload = yield* Ref.make(false)
+  let readyAt: number | undefined
   const onMessage = (message: unknown) => {
+    if (message === 'ready') {
+      readyAt = performance.now()
+    }
     if (message === restart) {
       Effect.runSync(Ref.set(reload, true))
     }
@@ -41,18 +73,19 @@ const runChild = Effect.fnUntraced(function* (activeChildRef: Ref.Ref<ChildProce
       child.off('message', onMessage)
     }),
   )
-  return { code, signal, reload: yield* Ref.get(reload) } as const
+  return { code, signal, readyAt, reload: yield* Ref.get(reload) } as const
 })
 
 const supervise = Effect.scoped(
   Effect.gen(function* () {
-    const stoppingRef = yield* Ref.make(false)
+    const stopping = new AbortController()
+    const isStopping = () => stopping.signal.aborted
     const activeChildRef = yield* Ref.make<ChildProcess | undefined>(undefined)
 
     const shutdown = () => {
       Effect.runSync(
         Effect.gen(function* () {
-          yield* Ref.set(stoppingRef, true)
+          stopping.abort()
           const child = yield* Ref.get(activeChildRef)
           if (child?.connected) {
             child.send(stop, () => {})
@@ -74,17 +107,36 @@ const supervise = Effect.scoped(
     )
 
     // 同一个端口只允许一个 API 子进程持有。
-    const loop = (): Effect.Effect<number> =>
-      Effect.gen(function* () {
-        const { code, signal, reload } = yield* runChild(activeChildRef)
-        const stopping = yield* Ref.get(stoppingRef)
-        if (!reload || stopping) {
-          return code ?? (signal === 'SIGINT' ? 130 : 1)
-        }
-        return yield* loop()
-      })
-
-    return yield* loop()
+    const delays = [1000, 2000, 4000]
+    let failures = 0
+    do {
+      const { code, signal, reload, readyAt } = yield* runChild(activeChildRef)
+      yield* Ref.set(activeChildRef, undefined)
+      if (isStopping()) {
+        return 0
+      }
+      if (reload) {
+        failures = 0
+        continue
+      }
+      if (code === 0) {
+        return 0
+      }
+      if (readyAt !== undefined && performance.now() - readyAt >= 30000) {
+        failures = 0
+      }
+      const delay = delays.at(failures)
+      process.stderr.write(
+        `[API] 进程异常退出（${signal ?? code}），` +
+          (delay === undefined
+            ? '自动重试已暂停，保存源码或 .env 后重启'
+            : `${delay / 1000} 秒后重试`) +
+          '\n',
+      )
+      yield* Effect.promise(() => waitForRecovery(delay, stopping.signal))
+      failures = delay === undefined ? 0 : failures + 1
+    } while (!isStopping())
+    return 0
   }),
 )
 
@@ -207,10 +259,12 @@ const serve = Effect.scoped(
       })
     }
 
-    const { selectDevHatchet, embeddedHatchetLayer } = yield* Effect.promise(() =>
-      runner.import<typeof embeddedModule>('/dev/hatchet-embedded.ts'),
-    )
-    selectDevHatchet(process.env)
+    const embedded = liteInfra
+      ? undefined
+      : yield* Effect.promise(() =>
+          runner.import<typeof embeddedModule>('/dev/hatchet-embedded.ts'),
+        )
+    embedded?.selectDevHatchet(process.env)
 
     let latestApp = createDevApp
     const updateQueue = yield* Queue.unbounded<typeof createDevApp>()
@@ -264,13 +318,9 @@ const serve = Effect.scoped(
 
     const devLayerOptions = {
       ...liteBundle?.layerOptions,
-      ...(env.HATCHET_PROVIDER === 'embedded'
+      ...(embedded && env.HATCHET_PROVIDER === 'embedded'
         ? {
-            hatchetLayer: embeddedHatchetLayer(
-              liteBundle
-                ? resolve(liteBundle.dataDir, 'hatchet')
-                : resolveWorkspacePath('.cache/dev-hatchet'),
-            ),
+            hatchetLayer: embedded.embeddedHatchetLayer(resolveWorkspacePath('.cache/dev-hatchet')),
           }
         : {}),
       ...(!liteBundle && env.CAPTCHA_PROVIDER === 'stub'
@@ -284,7 +334,7 @@ const serve = Effect.scoped(
 
     if (liteBundle && liteInfra) {
       process.stdout.write(
-        `[dev:lite] 免 Docker 模式 | 业务库 PGlite | 内存共享状态（仅开发） | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ' | 已灌入演示种子，请使用管理台预填的演示账号' : ' | 已加载既有本地数据'}\n`,
+        `[dev:lite] 免 Docker 模式 | 后台任务、导入导出和打印已关闭 | 业务库 PGlite | 内存共享状态（仅开发） | 数据目录 ${liteBundle.dataDir}${liteBundle.seededOnBoot ? ' | 已灌入演示种子，请使用管理台预填的演示账号' : ' | 已加载既有本地数据'}\n`,
       )
     }
 
@@ -297,7 +347,7 @@ const serve = Effect.scoped(
           Effect.runPromise(
             Effect.gen(function* () {
               const openApp = Effect.fnUntraced(function* (createApp: typeof createDevApp) {
-                const app = yield* Effect.promise(() =>
+                const app = yield* Effect.tryPromise(() =>
                   createApp(options, liteBundle?.registerHttpRoutes),
                 )
                 let requests = 0
@@ -316,7 +366,7 @@ const serve = Effect.scoped(
                   if (requests > 0) {
                     yield* Deferred.await(drained)
                   }
-                  yield* Effect.promise(() => app.close())
+                  yield* Effect.tryPromise(() => app.close())
                 })
                 return { route, close } as const
               })
@@ -386,6 +436,7 @@ const serve = Effect.scoped(
             // 等运行时和内嵌 Worker 完成启动，再让请求进入 Fastify。
             if (stage === 'started') {
               activateHttp?.()
+              process.send?.('ready', () => {})
             }
           },
         },

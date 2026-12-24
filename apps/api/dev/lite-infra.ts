@@ -7,11 +7,13 @@ import { PGlite } from '@electric-sql/pglite'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
-import { type Context, Effect } from 'effect'
+import { type Context, Effect, Layer } from 'effect'
 
 import type { createHttpApp } from '#http/app'
 import { DbService } from '#infra/db.layer'
+import { HatchetService } from '#infra/hatchet.layer'
 import { buildLiteOtelLayer } from '#infra/otel.layer'
+import { appError } from '#shared/errors'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { captchaLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { seedDatabase } from '@verluma/db/seed'
@@ -34,7 +36,7 @@ export function resolveLiteDataDir(
 /**
  * 为无 Docker 轻量开发模式填充缺失的环境变量默认值：
  * - 严格拒绝 `NODE_ENV=production` 与独立 `APP_ROLE=worker`；
- * - 已有 `.env` 中的有效配置（例如 AI Provider / API Key / 自定义端口）一律保留不覆盖。
+ * - 保留模型和端口等配置，覆盖运行角色和外部服务配置。
  */
 export function applyLiteEnvDefaults(
   source: Record<string, string | undefined> = process.env,
@@ -54,7 +56,7 @@ export function applyLiteEnvDefaults(
   }
 
   setIfMissing('NODE_ENV', 'development')
-  source.APP_ROLE = 'all'
+  source.APP_ROLE = 'api'
   source.STATE_PROVIDER = 'redis'
   setIfMissing('APP_PUBLIC_URL', DEFAULT_LITE_PUBLIC_URL)
   setIfMissing('ADMIN_ORIGIN', DEFAULT_LITE_ADMIN_ORIGIN)
@@ -67,9 +69,10 @@ export function applyLiteEnvDefaults(
   setIfMissing('S3_ACCESS_KEY_ID', 'lite')
   setIfMissing('S3_SECRET_ACCESS_KEY', 'lite')
   setIfMissing('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:4318')
-  // dev:lite 独占业务库和工作流引擎，不连接已有 .env 中的外部引擎。
+  // 忽略完整开发环境的任务预算和引擎配置，避免接收无法执行的文件任务。
+  delete source.VERLUMA_TRANSFER_BUDGET
   source.CAPTCHA_PROVIDER = 'stub'
-  source.HATCHET_PROVIDER = 'embedded'
+  source.HATCHET_PROVIDER = 'stub'
   source.HATCHET_CLIENT_TOKEN = ''
   source.HATCHET_DASHBOARD_URL = ''
 }
@@ -129,7 +132,7 @@ export interface AcquireLiteInfraOptions {
 /**
  * 在 Effect `Scope` 内初始化无 Docker 轻量开发基础设施：
  * - 持久化 PGlite + 真实迁移链 + 非特权角色 `app_user` + 首次幂等演示种子；
- * - 内存 `RedisService` / `CaptchaService`（开发入口另行装配 Hatchet Embedded） + 可选进程内 OTel 处理器；
+ * - 内存 `RedisService` / `CaptchaService`（禁用工作流） + 可选进程内 OTel 处理器；
  * - 本地磁盘 `StorageService`（`jose` 预签名 + `/_dev/storage/*` Fastify 开发路由）；
  * - 若安装可选 `ai` 模块则注入进程内 AI 配额后端。
  */
@@ -224,6 +227,18 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
     redisLayer: redisLayerStub(),
     otelLayer: buildLiteOtelLayer(),
     captchaLayer: captchaLayerStub(),
+    hatchetLayer: Layer.succeed(HatchetService, {
+      outboxDeliveryEnabled: false,
+      runState: () => Effect.succeed('unknown'),
+      cancelRun: () => Effect.succeed(false),
+      runNoWait: () =>
+        Effect.fail(
+          appError('INTERNAL_SERVER_ERROR', undefined, {
+            message: '轻量模式不执行后台任务，请使用 pnpm dev',
+          }),
+        ),
+      startWorker: () => Effect.die(new Error('轻量模式禁止启动 Worker')),
+    }),
     storageLayer: localStorage.layer,
     ...(extraContext ? { extraContext } : {}),
   }

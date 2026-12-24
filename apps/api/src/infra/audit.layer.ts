@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option } from 'effect'
 import type { IsUnion } from 'type-fest'
 
 import { type AppError } from '#shared/errors'
-import { CurrentRequestContext } from '#shared/request-context'
+import { CurrentRequestContext, type AuthenticatedUser } from '#shared/request-context'
 import { requireReturningRow } from '#shared/sql-filters'
 import type { AuditEvent, AuditResource } from '@verluma/db'
 import { auditLogs } from '@verluma/db/schema'
@@ -19,6 +19,14 @@ type AuditDetails<Resource extends AuditResource> = {
 }
 
 export type AuditLogInput = AuditDetails<AuditResource> & { readonly resourceType: AuditResource }
+
+/** 等待行锁期间操作者可能已调岗。审计沿用请求元数据，归属和姓名采用锁内复核的主体。 */
+export function withAuditActor(actor: AuthenticatedUser) {
+  // 独立审批使用发起人权限执行，但审计归属实际确认人。
+  return Effect.updateService(CurrentRequestContext, (ctx) =>
+    ctx?.user?.id === actor.id ? { ...ctx, user: actor } : ctx,
+  )
+}
 
 /** 每个工具执行作用域持有独立收集器，调用方在同一事务内持久化关联。 */
 export const CurrentAuditLogCollector = Context.Reference<string[] | undefined>(

@@ -101,7 +101,7 @@ interface ResourceAccessTarget {
 }
 
 export type ResourceSurface = 'admin' | 'client'
-export type ResourceAccessAction = 'confirm' | 'download'
+export type ResourceAccessAction = 'confirm' | 'download' | 'delete'
 
 /** 资源访问决策（语义化 DU） */
 export type ResourceAccessDecision =

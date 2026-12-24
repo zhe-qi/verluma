@@ -31,7 +31,6 @@ const user: AdminAuthProfile = {
   name: '值班员',
   avatarUrl: null,
   departmentName: null,
-  dataScope: 'SELF_ONLY',
   roles: [],
   permissions: ['user:read'],
   isSuperAdmin: false,

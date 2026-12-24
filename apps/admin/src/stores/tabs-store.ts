@@ -1,10 +1,10 @@
 import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { filterNavGroups, flattenNavLeaves, normalizeNavPath } from '@/components/layout/navigation'
 import { getApprovalTabRoute } from '@/config/approvals.gen'
+import { getHomePath } from '@/lib/home-path'
 import { getTabRouteId } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
-import { m } from '@/paraglide/messages.js'
 import { z } from 'zod'
 import { create } from 'zustand'
 
@@ -47,14 +47,17 @@ interface TabsState {
   readonly reset: () => void
 }
 
-const HOME_TAB: TabItem = {
-  key: '/',
-  href: '/',
-  title: m.nav_overview(),
-  routeId: '/_authenticated/',
-  pinned: true,
-  pendingActivation: true,
-  refreshVersion: 0,
+function homeTab(): TabItem {
+  const key = getHomePath()
+  return {
+    key,
+    href: key,
+    title: resolveTabMeta(key).title,
+    routeId: '/_authenticated' + key,
+    pinned: true,
+    pendingActivation: true,
+    refreshVersion: 0,
+  }
 }
 
 const TAB_CACHE_ENABLED_KEY = 'layout_tab_cache_enabled'
@@ -79,8 +82,8 @@ function readTabCache() {
 }
 
 export const useTabsStore = create<TabsState>()((set, get) => ({
-  tabs: [HOME_TAB],
-  activeKey: '/',
+  tabs: [homeTab()],
+  activeKey: getHomePath(),
   cacheEnabled: getStoredValue(TAB_CACHE_ENABLED_KEY) === 'true',
 
   setCacheEnabled: (enabled) => {
@@ -101,7 +104,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
     // 恢复的标签尚未经过本轮路由守卫，按关联菜单的权限筛选。
     const visibleGroups = filterNavGroups(sidebarData.navGroups, user, import.meta.env.PROD)
     const allowedKeys = new Set(flattenNavLeaves(visibleGroups).map(({ leaf }) => String(leaf.url)))
-    const tabs = new Map<string, TabItem>([['/', HOME_TAB]])
+    const tabs = new Map<string, TabItem>([[getHomePath(), homeTab()]])
     for (const { href, pinned } of cached.tabs) {
       const key = normalizeNavPath(href)
       const approvalTab = getApprovalTabRoute(key)
@@ -122,7 +125,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
     }
 
     const activeKey = normalizeTabKey(pathname)
-    set({ tabs: [...tabs.values()], activeKey: tabs.has(activeKey) ? activeKey : '/' })
+    set({ tabs: [...tabs.values()], activeKey: tabs.has(activeKey) ? activeKey : getHomePath() })
   },
 
   openTab: (input) =>
@@ -162,7 +165,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
             href: input.href,
             title: input.title,
             routeId: input.routeId,
-            pinned: input.pinned ?? input.key === '/',
+            pinned: input.pinned ?? input.key === getHomePath(),
             activeOnly: input.activeOnly,
             refreshVersion: 0,
           },
@@ -177,12 +180,12 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
       return null
     }
     const nextTabs = state.tabs.filter((item) => item.key !== key)
-    const fallbackTabs = nextTabs.length > 0 ? nextTabs : [HOME_TAB]
+    const fallbackTabs = nextTabs.length > 0 ? nextTabs : [homeTab()]
     let nextActiveHref: string | null = null
     let nextActiveKey = state.activeKey
 
     if (state.activeKey === key) {
-      const candidate = nextTabs.at(targetIndex) ?? nextTabs.at(-1) ?? HOME_TAB
+      const candidate = nextTabs.at(targetIndex) ?? nextTabs.at(-1) ?? homeTab()
       nextActiveKey = candidate.key
       nextActiveHref = candidate.href
     }
@@ -195,7 +198,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
     set((state) => {
       const nextTabs = state.tabs.filter((item) => item.pinned || item.key === key)
       return {
-        tabs: nextTabs.length > 0 ? nextTabs : [HOME_TAB],
+        tabs: nextTabs.length > 0 ? nextTabs : [homeTab()],
         activeKey: nextTabs.some((item) => item.key === state.activeKey) ? state.activeKey : key,
       }
     }),
@@ -230,15 +233,15 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
 
   closeAllTabs: () => {
     const pinnedTabs = get().tabs.filter((item) => item.pinned)
-    const nextTabs = pinnedTabs.length > 0 ? pinnedTabs : [HOME_TAB]
-    const target = nextTabs[0] ?? HOME_TAB
+    const nextTabs = pinnedTabs.length > 0 ? pinnedTabs : [homeTab()]
+    const target = nextTabs[0] ?? homeTab()
     set({ tabs: nextTabs, activeKey: target.key })
     return target.href
   },
 
   togglePinTab: (key) =>
     set((state) => {
-      if (key === '/') {
+      if (key === getHomePath()) {
         return state
       }
       const updated = state.tabs.map((item) =>
@@ -257,10 +260,34 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
       ),
     })),
 
-  reset: () => set({ tabs: [HOME_TAB], activeKey: '/' }),
+  reset: () => set({ tabs: [homeTab()], activeKey: getHomePath() }),
 }))
 
+// 登录和权限刷新时同步固定首页，保留其他已打开的业务页。
+useAuthStore.subscribe(() => {
+  const home = homeTab()
+  const { tabs, activeKey } = useTabsStore.getState()
+  if (tabs[0]?.key === home.key) {
+    return
+  }
+  const existing = tabs.find((tab) => tab.key === home.key)
+  const previousHome = tabs.at(0)
+  const keepDashboard = previousHome?.key === '/dashboard' && !previousHome.pendingActivation
+  useTabsStore.setState({
+    tabs: [
+      existing ? { ...existing, pinned: true } : home,
+      ...(keepDashboard ? [{ ...previousHome, pinned: false }] : []),
+      ...tabs.slice(1).filter((tab) => tab.key !== home.key),
+    ],
+    activeKey: !keepDashboard && activeKey === previousHome?.key ? home.key : activeKey,
+  })
+})
+
 useTabsStore.subscribe(({ cacheEnabled, tabs }, previous) => {
+  // 首次读取账号后还需恢复该账号的标签缓存。
+  if (tabs[0]?.key !== previous.tabs[0]?.key) {
+    return
+  }
   if (cacheEnabled === previous.cacheEnabled && tabs === previous.tabs) {
     return
   }

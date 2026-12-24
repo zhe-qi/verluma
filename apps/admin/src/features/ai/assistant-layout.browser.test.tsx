@@ -53,7 +53,6 @@ test('停靠抽屉在七种布局和内容全屏退出时保留回复与输入�
         name: '测试用户',
         avatarUrl: null,
         departmentName: null,
-        dataScope: 'SELF_ONLY',
         roles: [],
         permissions: ['ai:use'],
         isSuperAdmin: false,

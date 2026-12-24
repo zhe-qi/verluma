@@ -117,8 +117,6 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       departmentId: null,
       isSuperAdmin: id === owner || id === outsider,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [],
     })
     const as = <T, E, R>(id: string, effect: Effect.Effect<T, E, R | CurrentActor>) =>

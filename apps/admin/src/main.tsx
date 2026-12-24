@@ -33,8 +33,7 @@ let handlingUnauthorized = false
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: (failureCount, error) =>
-        import.meta.env.PROD && failureCount < 3 && isTransientRequestError(error),
+      retry: (failureCount, error) => failureCount < 3 && isTransientRequestError(error),
       refetchOnWindowFocus: import.meta.env.PROD,
       staleTime: 10 * 1000,
     },

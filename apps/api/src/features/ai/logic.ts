@@ -111,7 +111,7 @@ export function hasAuditReadPayloadScope(
   allowed: ReadonlySet<Permission>,
   currentScope: AiScopeSnapshot,
 ) {
-  if (row.riskTier !== 'read') {
+  if (row.riskTier !== 'read' && row.riskTier !== 'preference') {
     return false
   }
   const snapshot = AiExecutionSnapshotSchema.safeParse(row.snapshotJson)
@@ -349,6 +349,7 @@ export function canonicalRedactFieldsString(fields: ReadonlySet<string>): string
 export function toScopeSnapshot(plan: DataScopePlan): AiScopeSnapshot {
   return match(plan)
     .returnType<AiScopeSnapshot>()
+    .with({ kind: 'NONE' }, () => ({ kind: 'NONE' }))
     .with({ kind: 'ALL' }, () => ({ kind: 'ALL' }))
     .with({ kind: 'SELF' }, () => ({ kind: 'SELF' }))
     .with({ kind: 'DEPT' }, ({ departmentId }) => ({ kind: 'DEPT', departmentId }))

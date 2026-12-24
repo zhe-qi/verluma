@@ -23,6 +23,7 @@ import { isPermission } from '@verluma/authz/actions'
 import {
   buildOffsetPage,
   ListUsersInputSchema,
+  DiagnoseAccessInputSchema,
   RecordStatusSchema,
   UpdateUserInputSchema,
   UserIdInputSchema,
@@ -36,7 +37,7 @@ import {
   lockUserStatusForAiApproval,
   listVisibleUserIdsForAiAudit,
 } from './ai.service.ts'
-import { getUserById, listUsers, updateUser } from './service.ts'
+import { diagnoseAccess, getUserById, listUsers, updateUser } from './service.ts'
 
 const menuTarget = z.object({ pathname: z.enum(['/system/users', '/system/roles']) })
 const menuEvidence = z.object({
@@ -66,6 +67,16 @@ export function createAiCapabilities(): AiCapabilityContribution {
       },
     ],
     readTools: [
+      defineReadTool({
+        name: 'diagnoseUserAccess',
+        description:
+          '核对指定成员对一条用户记录的查看、资料编辑或停用权限。仅限当前可管理的成员和可见记录。matched 仅表示角色范围命中，最终结论以 allowed 和 reason 为准。',
+        shape: DiagnoseAccessInputSchema.shape,
+        required: ['user:read', 'role:read', 'user:write'],
+        currentTurnOnly: true,
+        modelFields: ['allowed', 'reason', 'isSuperAdmin', 'sources'],
+        execute: diagnoseAccess,
+      }),
       defineReadTool({
         name: 'diagnoseMenuAccess',
         description:
@@ -116,6 +127,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           'departmentId',
           'departmentName',
           'roleIds',
+          'roleBindingsHidden',
           'roleCodes',
           'isSuperAdmin',
           'twoFactorEnabled',
@@ -153,6 +165,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           'departmentId',
           'departmentName',
           'departmentCode',
+          'roleBindingsHidden',
           'roleCodes',
         ],
         failureReadPermissions(input) {

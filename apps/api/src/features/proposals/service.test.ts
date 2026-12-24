@@ -249,8 +249,6 @@ it.effect('受控操作默认关闭，停收或配置损坏时也不能创建新
         departmentId: null,
         isSuperAdmin: true,
         isDisabled: false,
-        dataScope: 'ALL',
-        visibleDepartmentIds: [],
         roles: [],
       }),
     )

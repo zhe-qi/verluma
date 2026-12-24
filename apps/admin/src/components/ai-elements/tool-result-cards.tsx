@@ -69,7 +69,7 @@ const tools = {
     '/system/audit-logs',
     ['action', 'resourceType', 'eventType', 'createdAt'],
   ],
-  queryDashboardStats: [m.ai_query_dashboard, '/', ['label', 'value', 'axis', 'current']],
+  queryDashboardStats: [m.ai_query_dashboard, '/dashboard', ['label', 'value', 'axis', 'current']],
   queryOrgMetrics: [m.ai_tool_org_metrics, undefined, ['label', 'code', 'count']],
   queryOpsStatus: [
     m.ai_query_ops,
@@ -111,6 +111,8 @@ const actionLabels: Record<string, () => string> = {
   readBusinessSkill: m.ai_read_business_skill,
   diagnoseMenuAccess: m.ai_diagnose_menu_access,
   navigateToPage: m.ai_tool_navigate,
+  readWorkbench: m.ai_workbench_read,
+  editWorkbench: m.ai_workbench_edit,
   setUserStatus: m.ai_write_user,
   createNoticeDraft: m.ai_write_notice,
   upsertDictItem: m.ai_write_dict,

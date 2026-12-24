@@ -29,7 +29,6 @@ for (const { leaf } of flattenNavLeaves(sidebarData.navGroups)) {
 }
 
 const FALLBACK_TITLES: Record<string, string> = {
-  '/': m.nav_overview(),
   '/settings': m.nav_preferences(),
 }
 

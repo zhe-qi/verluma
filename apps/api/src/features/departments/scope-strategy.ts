@@ -3,9 +3,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import type { ScopeStrategy } from '#shared/module-manifest'
-import { DATA_SCOPE_RANK } from '#shared/scope-plan'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { type DataScopeType } from '@verluma/contract/enums'
 import {
   departments,
   roleDepartments,
@@ -22,17 +20,7 @@ export function visibleUsers(scope: DataScopePlan) {
   )
 }
 
-function resolveHighestDataScope(scopes: readonly DataScopeType[]): DataScopeType {
-  let highest: DataScopeType = 'SELF_ONLY'
-  for (const scope of scopes) {
-    if (DATA_SCOPE_RANK[scope] > DATA_SCOPE_RANK[highest]) {
-      highest = scope
-    }
-  }
-  return highest
-}
-
-const principalScopeSql: ScopeStrategy['principalScopeSql'] = (userId, isSuperAdmin) => ({
+const principalScopeSql: ScopeStrategy['principalScopeSql'] = (userId) => ({
   subtreeDeptIds: sql<readonly string[]>`coalesce(
     (select jsonb_agg(desc_d.id)
      from ${userDepartments} ud
@@ -46,121 +34,40 @@ const principalScopeSql: ScopeStrategy['principalScopeSql'] = (userId, isSuperAd
         or desc_d.ancestors like (case when cur_d.ancestors = '/' then '/' || cur_d.id::text else cur_d.ancestors || '/' || cur_d.id::text end) || '/%'
       )
      where ud.user_id = ${userId}
-       and not ${isSuperAdmin}
        and exists (
          select 1 from ${userRoles} ur
          inner join ${roles} r on r.id = ur.role_id
          where ur.user_id = ${userId}
            and r.status = 'active'
            and r.deleted_at is null
-           and r.data_scope = 'DEPT_AND_CHILDREN'
-       )
-       and not exists (
-         select 1 from ${userRoles} ur
-         inner join ${roles} r on r.id = ur.role_id
-         where ur.user_id = ${userId}
-           and r.status = 'active'
-           and r.deleted_at is null
-           and r.data_scope = 'ALL'
+           and (r.data_scope = 'DEPT_AND_CHILDREN'
+                or r.scope_overrides @> '[{"dataScope":"DEPT_AND_CHILDREN"}]'::jsonb)
        )),
     '[]'::jsonb
   )`,
-  customDeptIds: sql<readonly string[]>`coalesce(
-    (select jsonb_agg(distinct rd.department_id)
-     from ${userRoles} ur
-     inner join ${roles} r on r.id = ur.role_id
-     inner join ${roleDepartments} rd on rd.role_id = r.id
-     inner join ${departments} d on d.id = rd.department_id
-     where ur.user_id = ${userId}
-       and r.status = 'active'
-       and r.deleted_at is null
-       and r.data_scope = 'CUSTOM'
-       and d.deleted_at is null
-       and not ${isSuperAdmin}
-       and not exists (
-         select 1 from ${userRoles} ur2
-         inner join ${roles} r2 on r2.id = ur2.role_id
-         where ur2.user_id = ${userId}
-           and r2.status = 'active'
-           and r2.deleted_at is null
-           and r2.data_scope = 'ALL'
-       )),
-    '[]'::jsonb
-  )`,
+  // 自定义部门按角色分组；单项覆盖保留独立列表，排除已软删除的部门。
+  customDeptIds: sql<Record<string, string[]>>`coalesce((
+    select jsonb_object_agg(grouped.role_id, grouped.ids)
+    from (
+      select rd.role_id,jsonb_agg(d.id) as ids
+      from ${userRoles} ur
+      join ${roles} r on ur.role_id=r.id and r.status='active' and r.deleted_at is null and r.data_scope='CUSTOM'
+      join ${roleDepartments} rd on rd.role_id=r.id
+      join ${departments} d on d.id=rd.department_id and d.deleted_at is null
+      where ur.user_id=${userId}
+      group by rd.role_id
+    ) grouped
+  ),'{}'::jsonb)`,
+  overrideDeptIds: sql<string[]>`coalesce((
+    select jsonb_agg(distinct d.id)
+    from ${userRoles} ur
+    join ${roles} r on ur.role_id=r.id and r.status='active' and r.deleted_at is null
+    cross join lateral jsonb_array_elements(r.scope_overrides) o
+    cross join lateral jsonb_array_elements_text(o->'customDepartmentIds') ref(id)
+    join ${departments} d on d.id=ref.id::uuid and d.deleted_at is null
+    where ur.user_id=${userId}
+  ),'[]'::jsonb)`,
 })
-
-const resolvePrincipalScope: ScopeStrategy['resolvePrincipalScope'] = (
-  membership,
-  isSuperAdmin,
-  roleRows,
-  scopeIds,
-) => {
-  const activeDepartmentId = membership.department?.id ?? null
-  const roleScopes = roleRows.map((r) => r.dataScope)
-  const hasDeptAndChildren = roleScopes.includes('DEPT_AND_CHILDREN')
-  const hasDeptOnly = roleScopes.includes('DEPT_ONLY')
-  const hasCustom = roleScopes.includes('CUSTOM')
-
-  let dataScope: DataScopeType = isSuperAdmin ? 'ALL' : resolveHighestDataScope(roleScopes)
-  let visibleDepartmentIds: string[] = []
-  let subtreeDepartmentIds: string[] = []
-
-  if (dataScope !== 'ALL') {
-    // 区分「子树闭合可见部门（仅 DEPT_AND_CHILDREN 展开）」与「标准可见部门 / CUSTOM 扁平可见部门」：
-    // - visibleDepartmentIds = standardVisible ∪ customVisible，供列表/单行行级可见性判定；
-    // - subtreeDepartmentIds 仅保留 DEPT_AND_CHILDREN 展开的本部门及全部后代，严禁混入 CUSTOM 扁平部门，
-    //   避免 DEPT_AND_CHILDREN + CUSTOM 组合击穿防提权与双向防越级守卫。
-    const standardVisible = new Set<string>()
-    const subtreeVisible = new Set<string>()
-    if (activeDepartmentId !== null) {
-      if (hasDeptOnly && !hasDeptAndChildren) {
-        standardVisible.add(activeDepartmentId)
-      }
-      if (hasDeptAndChildren) {
-        for (const deptId of scopeIds.subtreeDeptIds) {
-          standardVisible.add(deptId)
-          subtreeVisible.add(deptId)
-        }
-      }
-    }
-
-    const customVisible = new Set<string>(hasCustom ? scopeIds.customDeptIds : [])
-
-    visibleDepartmentIds = [...new Set([...standardVisible, ...customVisible])]
-    subtreeDepartmentIds = [...subtreeVisible]
-
-    // 标准部门范围（不含 CUSTOM）单独求最高值，避免 CUSTOM 绑定额外部门把更高标准范围反向降级
-    const highestStandardScope = resolveHighestDataScope(
-      roleScopes.filter((scope) => scope !== 'CUSTOM'),
-    )
-    if (highestStandardScope === 'DEPT_AND_CHILDREN') {
-      if (subtreeVisible.size > 0) {
-        // 有效持有部门及子部门范围时，CUSTOM 部门仅做可见集合并集，子树闭合集合独立保留在 subtreeDepartmentIds
-        dataScope = 'DEPT_AND_CHILDREN'
-      } else {
-        // 归属部门为空或已软删导致无有效子树时，若有 CUSTOM 扁平部门则降级为 CUSTOM，否则退化为 SELF_ONLY
-        dataScope = hasCustom && customVisible.size > 0 ? 'CUSTOM' : 'SELF_ONLY'
-      }
-    } else {
-      // 仅当 CUSTOM 部门确实带来标准范围之外的新部门时才提升为 CUSTOM；
-      // 自定义部门全部软删（customVisible 为空）时保持有效标准范围，无有效标准部门（归属部门为空或已软删）则回落 SELF_ONLY
-      const effectiveStandardScope: DataScopeType =
-        highestStandardScope === 'DEPT_ONLY' && standardVisible.size === 0
-          ? 'SELF_ONLY'
-          : highestStandardScope
-      const customAddsExtra = [...customVisible].some((id) => !standardVisible.has(id))
-      dataScope = hasCustom && customAddsExtra ? 'CUSTOM' : effectiveStandardScope
-    }
-  }
-
-  return {
-    dataScope,
-    visibleDepartmentIds,
-    subtreeDepartmentIds,
-    departmentId: membership.departmentId,
-    departmentName: membership.department?.name ?? null,
-  }
-}
 
 /** 在调用方的写事务中持有共享行锁，避免校验后的部门在提交前被软删除。 */
 const lockDepartments = Effect.fnUntraced(function* (ids: readonly string[], activeOnly = false) {
@@ -247,7 +154,6 @@ const lockActiveImportDepartmentRepo = Effect.fnUntraced(function* (code: string
 
 export const departmentScopeStrategy: ScopeStrategy = {
   principalScopeSql,
-  resolvePrincipalScope,
   departmentMembers: (departmentIds) => sql`
     select ${userDepartments.userId} from ${userDepartments}
     where ${userDepartments.departmentId} = any(${departmentIds})
@@ -271,13 +177,7 @@ export const departmentScopeStrategy: ScopeStrategy = {
         .from(userDepartments)
         .innerJoin(departments, eq(departments.id, userDepartments.departmentId))
         .innerJoin(users, eq(users.id, userDepartments.userId))
-        .where(
-          and(
-            isNull(users.deletedAt),
-            isNull(departments.deletedAt),
-            toScopeSql(scope, { departmentIdCol: departments.id }),
-          ),
-        )
+        .where(and(isNull(departments.deletedAt), visibleUsers(scope)))
         .groupBy(departments.id)
         .orderBy(desc(members), asc(departments.id))
         .limit(50),

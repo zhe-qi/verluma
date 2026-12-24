@@ -17,6 +17,7 @@ import { StorageService } from '#infra/storage.layer'
 import { transferPolicy } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -55,6 +56,7 @@ import {
   getA2aExportJob,
   listA2aExportJobs,
   presignExportDownload,
+  presignExportResourceDownload,
 } from './service.ts'
 import { createTasks } from './tasks.ts'
 
@@ -96,8 +98,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: SEED_IDS.deptHq,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -224,6 +224,104 @@ describe('exports 服务失败路径回归', () => {
         [a2a!.id],
       )
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('任务读限本人时可下载本人的全量文件，业务读取收窄后拒绝生成和签发', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const restrict = (permission: 'user:read' | 'export:read') =>
+            db.use((d) =>
+              d
+                .update(roles)
+                .set({
+                  dataScope: 'ALL',
+                  permissions: ['user:read', 'export:create', 'export:read'],
+                  scopeOverrides: [{ permission, dataScope: 'SELF_ONLY', customDepartmentIds: [] }],
+                })
+                .where(eq(roles.id, SEED_IDS.roleMember)),
+            )
+          const create = Effect.gen(function* () {
+            const actor = (yield* loadPrincipalFromDb(SEED_IDS.userMember, true))!
+            const job = yield* createExportJob({
+              jobType: 'users',
+              format: 'csv',
+              filters: {},
+            }).pipe(
+              Effect.provideService(CurrentActor, actor),
+              Effect.provideService(CurrentRequestContext, { ...requestContext, user: actor }),
+            )
+            return { job, actor }
+          })
+          const generate = (exportJobId: string) =>
+            executeExportJob({ exportJobId, protocolVersion: 1 }, randomUUID())
+
+          yield* restrict('user:read')
+          const earlier = yield* create
+          yield* restrict('export:read')
+          const limited = yield* generate(earlier.job.id)
+          assert.include(limited, { outcome: 'succeeded', rowCount: 1 })
+          const { job, actor } = yield* create
+          const pending = yield* create
+          const full = yield* generate(job.id)
+          assert.include(full, { outcome: 'succeeded', rowCount: 2 })
+          const download = presignExportDownload(job.id).pipe(
+            Effect.provideService(CurrentActor, actor),
+          )
+          const byResource = presignExportResourceDownload(full.resourceId!).pipe(
+            Effect.provideService(CurrentActor, actor),
+          )
+          assert.strictEqual((yield* download).resourceId, full.resourceId)
+          assert.strictEqual((yield* byResource).jobId, job.id)
+
+          yield* restrict('user:read')
+          assert.strictEqual((yield* Effect.flip(download)).code, 'DATA_SCOPE_DENIED')
+          assert.strictEqual((yield* Effect.flip(byResource)).code, 'DATA_SCOPE_DENIED')
+          assert.strictEqual(
+            (yield* Effect.flip(generate(pending.job.id))).code,
+            'DATA_SCOPE_DENIED',
+          )
+          const own = yield* presignExportDownload(earlier.job.id).pipe(
+            Effect.provideService(CurrentActor, actor),
+          )
+          assert.strictEqual(own.resourceId, limited.resourceId)
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
+  effectIt.effect('旧版行级导出即使当前拥有全部范围也不得生成或重新签发', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const create = createExportJob({ jobType: 'users', format: 'csv', filters: {} })
+          const completed = yield* create
+          const pending = yield* create
+          const generate = (exportJobId: string) =>
+            executeExportJob({ exportJobId, protocolVersion: 1 }, randomUUID())
+          const result = yield* generate(completed.id)
+          assert.strictEqual(
+            (yield* presignExportDownload(completed.id)).resourceId,
+            result.resourceId,
+          )
+          for (const id of [completed.id, pending.id]) {
+            yield* db.use((d) =>
+              d
+                .update(exportJobs)
+                .set({ filters: { _exportScope: { kind: 'ALL' } } })
+                .where(eq(exportJobs.id, id)),
+            )
+          }
+          assert.strictEqual(
+            (yield* Effect.flip(presignExportDownload(completed.id))).code,
+            'DATA_SCOPE_DENIED',
+          )
+          assert.strictEqual((yield* Effect.flip(generate(pending.id))).code, 'DATA_SCOPE_DENIED')
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
   effectIt.effect('worker 拒绝已撤销 export:create 的任务，已生成文件也复核当前范围', () =>

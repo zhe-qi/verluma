@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { join, matchesGlob } from 'node:path'
 
 import {
@@ -227,34 +226,6 @@ export function guardExemptTables(selected) {
   return [...selected].flatMap((id) => moduleDeliverables[id].guardExempt)
 }
 
-/** 使用 git diff --no-renames --name-status -z，重命名两端均参与归属判断。 */
-export async function readMatrixChanges(path) {
-  if (!path) {
-    return undefined
-  }
-  try {
-    const fields = new TextDecoder('utf-8', { fatal: true })
-      .decode(await readFile(path))
-      .split('\0')
-    if (fields.pop() !== '' || fields.length === 0 || fields.length % 2 !== 0) {
-      return undefined
-    }
-    const changes = []
-    for (let index = 0; index < fields.length; index += 2) {
-      const status = fields[index]
-      const file = fields[index + 1]
-      if (!['A', 'M', 'D'].includes(status) || !file) {
-        return undefined
-      }
-      changes.push({ status, path: file })
-    }
-    return changes
-  } catch (error) {
-    console.warn('无法读取变更清单，将执行完整验证。', error.message)
-    return undefined
-  }
-}
-
 function scenario(selected) {
   return {
     selected: optionalModules.filter((id) => selected.has(id)),
@@ -318,6 +289,16 @@ export function planTemplateMatrix(changes) {
   for (const change of changes) {
     const { path, status } = typeof change === 'string' ? { path: change, status: 'M' } : change
     if (
+      // 浏览器用例、翻译、开发指引不改变模块装配，交给各自的验证入口。
+      /^apps\/admin\/(?:e2e\/|messages\/[^/]+\.json$|(?:playwright|vitest\.browser)\.config\.ts$|src\/.*\.browser\.test\.tsx?$)/.test(
+        path,
+      ) ||
+      /^(?:\.agents\/skills\/|(?:apps\/admin\/)?AGENTS\.md$|llms\.txt$|apps\/admin\/component-manifest\.json$|\.gitleaksignore$|\.gitleaks\.toml$)/.test(
+        path,
+      ) ||
+      /^(?:tools\/dev-console\/|scripts\/(?:mcp\/|dev\/(?:agent-check|dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
+        path,
+      ) ||
       path.startsWith('docs/audits/') ||
       /^(?:README(?:\.[\w-]+)?\.md|(?:docs|apps\/docs)\/.+\.mdx?)$/.test(path)
     ) {

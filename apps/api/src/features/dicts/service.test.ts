@@ -32,8 +32,6 @@ const actor: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 

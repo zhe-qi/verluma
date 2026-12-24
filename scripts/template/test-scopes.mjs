@@ -4,8 +4,9 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
+import { readMatrixChanges } from '../dev/ci.mjs'
 import { moduleDependencies } from './modules.gen.mjs'
-import { planTemplateMatrix, readMatrixChanges, testModulesForPath } from './modules.mjs'
+import { planTemplateMatrix, testModulesForPath } from './modules.mjs'
 
 export function selectScopeTests(files, scopes) {
   if (scopes === null) {

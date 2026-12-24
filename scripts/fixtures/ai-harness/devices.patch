@@ -654,7 +654,7 @@ new file mode 100644
 +      return false
 +    }
 +    const actor = yield* CurrentActor
-+    const row = yield* findDeviceByIdRepo(id, resolveDataScope(actor))
++    const row = yield* findDeviceByIdRepo(id, resolveDataScope(actor, ['device:read', 'device:write']))
 +    return (
 +      row !== null &&
 +      row.createdBy === actor.id &&
@@ -1187,7 +1187,7 @@ new file mode 100644
 +
 +export const listDevices = Effect.fn('devices.list')(function* (input: ListDevicesInput) {
 +  const actor = yield* CurrentActor
-+  const { rows, total } = yield* listDevicesRepo(input, resolveDataScope(actor))
++  const { rows, total } = yield* listDevicesRepo(input, resolveDataScope(actor, 'device:read'))
 +  return buildOffsetPage({
 +    items: rows.map(toDevice),
 +    total,
@@ -1198,7 +1198,7 @@ new file mode 100644
 +
 +export const getDeviceByCode = Effect.fn('devices.getByCode')(function* (code: string) {
 +  const actor = yield* CurrentActor
-+  const row = yield* findDeviceRepo({ code }, resolveDataScope(actor))
++  const row = yield* findDeviceRepo({ code }, resolveDataScope(actor, 'device:read'))
 +  return row ? toDevice(row) : null
 +})
 +
@@ -1208,7 +1208,7 @@ new file mode 100644
 +  if (!departmentId) {
 +    return yield* appError('DATA_SCOPE_DENIED', { resource: '设备' })
 +  }
-+  yield* assertDataScopeAccess(actor, { resourceLabel: '设备', departmentId })
++  yield* assertDataScopeAccess(actor, 'device:write', { resourceLabel: '设备', departmentId })
 +  const db = yield* DbService
 +  const audit = yield* AuditService
 +  return yield* db.withTransaction(

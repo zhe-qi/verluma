@@ -117,7 +117,7 @@ pnpm check:ci   # 追加 agent:check、DDL 和 Cedar 校验，模板仓还会运
 
 模板仓的 PR 按变更文件选择单测和装配场景。例如 `pnpm test:scope notices departments --plan` 可预览这两个模块会运行的测试文件。该命令仅随模板仓提供，派生项目用 `pnpm test` 或 `pnpm test <文件路径>`。
 
-主 CI 提供 PostgreSQL 18 与 Valkey，另扫 Git 历史中的密钥。浏览器、E2E、变异测试和真实模型评估需按改动范围单独运行，`pnpm check:ci` 不会自动执行这些验证。
+主 CI 提供 PostgreSQL 18 与 Valkey。普通 PR 扫描新增提交中的密钥，并运行 `pnpm verify` 选中的浏览器和 E2E 测试。每周及发布时扫描完整历史并验收完整模板矩阵。本地 `pnpm check:ci` 不包含浏览器、E2E、变异测试或真实模型评估。
 
 ## 单独运行一项检查
 
@@ -137,7 +137,7 @@ pnpm check:ci   # 追加 agent:check、DDL 和 Cedar 校验，模板仓还会运
 | 并发是否有上限，时间是否来自统一时钟 | `no-unbounded-concurrency`、`no-bare-date`、`no-temporal-now`、`no-hardcoded-timestamp` |
 | 有没有跨切片引用仓储、在 Service 写 SQL、在纯函数中做 IO 或漏挂认证中间件 | `no-cross-feature-repo`、`no-sql-in-service`、`no-io-in-logic`、`no-side-effects-in-repo`、`no-require-auth-in-feature`、`require-auth-middleware-on-router` |
 | Effect 能否捕获异步失败、保留诊断信息和请求上下文 | `no-promise-ignore`、`no-try-in-effect-gen`、`no-string-cause`、`no-nested-run-promise` |
-| 写入是否带条件，分支和异常是否处理完整，类型是否可靠 | `require-drizzle-write-where`、`no-discriminant-if-chain`、`no-double-assertion`、`no-empty-catch` |
+| 写入是否带条件，分支和异常是否处理完整，类型是否可靠 | `require-drizzle-write-where`、`typescript/switch-exhaustiveness-check`、`no-double-assertion`、`no-empty-catch` |
 
 先修复触发规则的代码。确需忽略时，只在对应行上方用 `oxlint-disable-next-line verluma/no-empty-catch -- 原因` 这样的格式解释理由。
 
@@ -172,7 +172,7 @@ pnpm logs --min-duration 500 --json            # 慢请求，输出机读 JSON
 
 ### 检查开发指引，评测开发任务
 
-根目录 `AGENTS.md` 保持在 150 行以内，写静态检查无法覆盖的项目约定。前端专属约定放在 `apps/admin/AGENTS.md`，安全要求、版本差异和测试细节放在 `docs/`。改完指引、示例或开发工具后，运行 `pnpm agent:check`。
+根目录 `AGENTS.md` 保持简短，写静态检查无法覆盖的项目约定。前端专属约定放在 `apps/admin/AGENTS.md`，安全要求、版本差异和测试细节放在 `docs/`。改完指引、示例或开发工具后，运行 `pnpm agent:check`。
 
 想评估编程助手完成开发任务的效果，用 `pnpm agent:eval --json` 列出任务。独立验收后用 `pnpm agent:eval --report results.json --json` 汇总。配对比较需要附上实际验证记录，格式见[开发任务评测](https://github.com/zhe-qi/verluma/blob/main/docs/ai-workflow.md#开发任务评测)。
 

@@ -27,8 +27,6 @@ function makeActor(): AuthenticatedUser {
     departmentId: null,
     isSuperAdmin: true,
     isDisabled: false,
-    dataScope: 'ALL',
-    visibleDepartmentIds: [],
     roles: [],
   }
 }
@@ -149,7 +147,16 @@ describe('组织部门服务', () => {
         Effect.provideService(CurrentActor, {
           ...makeActor(),
           isSuperAdmin: false,
-          dataScope: 'DEPT_ONLY',
+          roles: [
+            {
+              id: SEED_IDS.roleDeptManager,
+              code: 'manager',
+              permissions: ['department:read'],
+              dataScope: 'DEPT_ONLY',
+              customDepartmentIds: [],
+              scopeOverrides: [],
+            },
+          ],
           departmentId: deptRd,
         }),
       )

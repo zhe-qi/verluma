@@ -51,7 +51,6 @@ function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables'
         username: 'huqi',
         avatarUrl: null,
         departmentName: '产品研发部',
-        dataScope: 'ALL',
         roles: ['超级管理员'],
         permissions: ['user:read', 'role:read'],
         isSuperAdmin: true,

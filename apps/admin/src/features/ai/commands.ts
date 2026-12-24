@@ -64,7 +64,7 @@ const commands: readonly Command[] = [
   },
   {
     id: 'dashboard',
-    pathname: '/',
+    pathname: '/dashboard',
     label: m.ai_query_dashboard,
     permission: 'ai:use',
     mode: 'submit',

@@ -2,7 +2,7 @@
 
 export const AI_CRUD_FORMS = {} as const
 export const AI_PAGE_PATHNAMES = [
-  '/',
+  '/dashboard',
   '/system/audit-logs',
   '/system/departments',
   '/system/dicts',
@@ -15,7 +15,7 @@ export const AI_PAGE_PATHNAMES = [
   '/system/webhooks',
 ] as const
 export const AI_PAGE_PERMISSIONS = {
-  '/': 'ai:use',
+  '/dashboard': 'ai:use',
   '/system/audit-logs': 'audit:read',
   '/system/departments': 'department:read',
   '/system/dicts': 'dict:read',

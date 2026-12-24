@@ -4,6 +4,7 @@ import { Clock, Effect, Exit, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
+import { workbench, saveWorkbench } from '#features/dashboard/service'
 import { legacyWriteBlocked, describeAiTools, aiToolTokens } from '#http/ai-tools'
 import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { acquireAiStream } from '#infra/ai-quota'
@@ -38,10 +39,14 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { createRowAccessCheck, resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
+import { canAccessRow, createRowAccessCheck, resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   ALL_PERMISSIONS,
+  isPermission,
+  workbenchPermissions,
+  workbenchCatalog,
+  workbenchProps,
   AI_PAGE_READ_TOOL,
   type AiExecutionSnapshot,
   AiExecutionSnapshotSchema,
@@ -66,6 +71,14 @@ import {
 } from '@verluma/contract'
 import { CurrentWideEvent } from '@verluma/runtime'
 
+import {
+  type readLayout,
+  type listComponents,
+  editLayout,
+  layoutIntent,
+  layoutInstructions,
+  type WorkbenchDraft,
+} from './ai.logic.ts'
 import { generatePrediction, predictionSchema, isPredictionAllowed } from './ai.service.ts'
 import {
   AI_APPROVAL_TRANSITIONS,
@@ -77,6 +90,7 @@ import {
   canShowAuditMessage,
   hasAuditProposalReadScope,
   hasAuditReadPayloadScope,
+  isScopeSubsumedBy,
   predictionMessages,
   projectReplayHistory,
   canonicalRedactFieldsString,
@@ -100,6 +114,7 @@ import {
   toConversation,
 } from './logic.ts'
 import {
+  attachWorkbenchReceiptRepo,
   archiveAiConversationRepo,
   recordFailedToolRepo,
   completeApprovalRepo,
@@ -211,6 +226,95 @@ export const allowedActions = Effect.fnUntraced(function* (
   )
 })
 
+const snapshotReads = z.object({
+  requiredReadPermissions: AiExecutionSnapshotSchema.shape.requiredReadPermissions,
+})
+
+// 历史快照保留当时读取的完整边界。审计权限只决定流水可见性，载荷须叠加业务读权。
+function replayScope(
+  actor: AuthenticatedUser,
+  execution: Pick<ToolExecution, 'snapshotJson' | 'actorId' | 'departmentId'>,
+  audit: boolean,
+  extraReads: readonly Permission[],
+) {
+  const frozen = snapshotReads.safeParse(execution.snapshotJson).data
+  if (!frozen) {
+    return { kind: 'NONE' } as const
+  }
+  const reads = [...new Set([...frozen.requiredReadPermissions, ...extraReads])]
+  if (audit) {
+    reads.push('ai:audit:read')
+    // 快照里的「本人」是当时的执行人，不能替换成审计员本人。
+    if (
+      !canAccessRow(actor, reads, {
+        ownerId: execution.actorId,
+        departmentId: execution.departmentId,
+      })
+    ) {
+      return { kind: 'NONE' } as const
+    }
+  }
+  return toScopeSnapshot(resolveDataScope(actor, reads))
+}
+
+// 列表可能只有部分成员显示了角色。逐条核对快照中实际展示绑定的记录，
+// 不要求角色读范围覆盖整份用户查询。旧投影缺少归属时不能凭空补齐。
+function canReplayBindings(
+  actor: AuthenticatedUser,
+  allowed: ReadonlySet<Permission>,
+  row: ToolExecution,
+  audit: boolean,
+) {
+  if (row.toolName !== 'queryUsers' && row.toolName !== 'getUserDetail') {
+    return true
+  }
+  const canRead = createRowAccessCheck(actor, audit ? ['role:read', 'ai:audit:read'] : 'role:read')
+  function visible(value: unknown): boolean {
+    if (!value || typeof value !== 'object') {
+      return true
+    }
+    if ('items' in value && Array.isArray(value.items)) {
+      return value.items.every(visible)
+    }
+    if (
+      ('roleIds' in value && Array.isArray(value.roleIds) && value.roleIds.length > 0) ||
+      ('roleCodes' in value && Array.isArray(value.roleCodes) && value.roleCodes.length > 0)
+    ) {
+      return (
+        allowed.has('role:read') &&
+        canRead({
+          ownerId: 'id' in value && typeof value.id === 'string' ? value.id : null,
+          departmentId:
+            'departmentId' in value && typeof value.departmentId === 'string'
+              ? value.departmentId
+              : null,
+        })
+      )
+    }
+    return true
+  }
+  return visible(row.snapshotJson?.cardResult) && visible(row.snapshotJson?.modelOutput)
+}
+
+/** 旧版工具没保存实际采用的筛选项，须逐项确认所有可能用到的权限仍覆盖当时范围。 */
+function filterAccess(
+  actor: AuthenticatedUser,
+  allowed: ReadonlySet<Permission>,
+  execution: ToolExecution,
+  audit: boolean,
+) {
+  return {
+    has(permission: Permission) {
+      const captured = AiScopeSnapshotSchema.safeParse(execution.scopeSnapshot).data
+      return (
+        !!captured &&
+        allowed.has(permission) &&
+        isScopeSubsumedBy(captured, replayScope(actor, execution, audit, [permission]))
+      )
+    },
+  }
+}
+
 const replayExecutionEntries = Effect.fnUntraced(function* (
   entries: readonly ReplayEntry[],
   policy: { modelId: string; egressPolicyId: string },
@@ -220,7 +324,6 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
     | {
         readonly kind: 'audit'
         readonly allowed: ReadonlySet<Permission>
-        readonly scope: DataScopePlan
         readonly canRead: (row: { departmentId: string | null; ownerId: string | null }) => boolean
       },
   turnEnv?: AiEnv,
@@ -257,8 +360,6 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
   const configuredPolicy = env.aiModels.find((model) => model.id === policy.modelId)?.egressPolicyId
   const fields = new Set(env.aiRedactFields)
   const currentRedactFieldsHash = redactHash(fields)
-  const currentScope =
-    mode.kind === 'audit' ? toScopeSnapshot(mode.scope) : toScopeSnapshot(resolveDataScope(actor))
   const allowed =
     mode.kind === 'audit' ? mode.allowed : yield* allowedActions(actor, ALL_PERMISSIONS)
   const visibleTargets = new Map<string, ReadonlySet<string>>()
@@ -281,7 +382,10 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       if (targetIds.length && tool.filterVisibleAuditTargetIds) {
         visibleTargets.set(
           tool.name,
-          yield* tool.filterVisibleAuditTargetIds(targetIds, mode.scope),
+          yield* tool.filterVisibleAuditTargetIds(
+            targetIds,
+            resolveDataScope(actor, ['ai:audit:read', tool.readPermission]),
+          ),
         )
       }
     }
@@ -309,9 +413,11 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
     ) {
       continue
     }
+    const readPermissions = writeTool
+      ? registry.writeToolReadPermissions(writeTool.name, execution.argsJson)
+      : []
     if (writeTool) {
       const parsedProposal = AiWriteProposalSchema.safeParse(execution.proposalJson)
-      const readPermissions = registry.writeToolReadPermissions(writeTool.name, execution.argsJson)
       const targetVisible =
         mode.kind !== 'audit' ||
         !parsedProposal.success ||
@@ -329,8 +435,13 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
     }
     if (
       !write &&
-      registry.getReadTool(execution.toolName)?.canReplayFilters?.(execution.argsJson, allowed) ===
-        false
+      (!canReplayBindings(actor, allowed, execution, mode.kind === 'audit') ||
+        registry
+          .getReadTool(execution.toolName)
+          ?.canReplayFilters?.(
+            execution.argsJson,
+            filterAccess(actor, allowed, execution, mode.kind === 'audit'),
+          ) === false)
     ) {
       replayStats.permDenied++
       continue
@@ -340,7 +451,7 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       actorDepartmentId: mode.kind === 'audit' ? execution.departmentId : actor.departmentId,
       executionActorId: execution.actorId,
       executionDepartmentId: execution.departmentId,
-      currentScope,
+      currentScope: replayScope(actor, execution, mode.kind === 'audit', readPermissions ?? []),
       capturedScope: execution.scopeSnapshot,
       snapshot: execution.snapshotJson,
       allowedPermissions: allowed,
@@ -597,7 +708,7 @@ export const listAuditConversations = Effect.fn('ai.listAuditConversations')(fun
 ) {
   const actor = yield* CurrentActor
   const { rows, total } = yield* listConversationsRepo(input, {
-    scope: resolveDataScope(actor),
+    scope: resolveDataScope(actor, 'ai:audit:read'),
     filters: input,
   })
   return buildOffsetPage({
@@ -616,13 +727,13 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
   if (!allowed.has('ai:audit:read')) {
     return yield* appError('FORBIDDEN', { action: 'ai:audit:read' })
   }
-  const scope = resolveDataScope(actor)
+  const scope = resolveDataScope(actor, 'ai:audit:read')
   const conversation = yield* findConversationRepo(input.id, { scope })
   if (!conversation) {
     return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
   }
   const page = yield* messagePage(input)
-  const canRead = createRowAccessCheck(actor)
+  const canRead = createRowAccessCheck(actor, 'ai:audit:read')
   const visible = page.items.filter(({ departmentId }) =>
     canRead({ departmentId, ownerId: conversation.userId }),
   )
@@ -632,7 +743,6 @@ export const listAuditMessages = Effect.fn('ai.listAuditMessages')(function* (
   const { decisions } = yield* replayExecutionEntries(entries, conversation, ids, {
     kind: 'audit',
     allowed,
-    scope,
     canRead,
   })
   const visibleExecutionIds = [...decisions.values()]
@@ -683,7 +793,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
     return yield* appError('FORBIDDEN', { action: 'ai:audit:read' })
   }
   const registry = yield* AiCapabilityRegistry
-  const scope = resolveDataScope(actor)
+  const scope = resolveDataScope(actor, 'ai:audit:read')
   if (input.auditLogId) {
     yield* registry.verifyAuditLogAccess(input.auditLogId)
   }
@@ -693,7 +803,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
     }
   }
-  const canRead = createRowAccessCheck(actor)
+  const canRead = createRowAccessCheck(actor, 'ai:audit:read')
   const { rows, total } = yield* listAuditExecutionsRepo(input, scope)
   const visibleIds = new Set(
     rows
@@ -704,15 +814,17 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
   const env = yield* currentAiEnv
   const fields = new Set(env.aiRedactFields)
   const fieldHash = redactHash(fields)
-  const currentScope = toScopeSnapshot(scope)
   // 只读流水的参数与结果等同业务数据：审计员的业务读权或数据范围被收回后必须整块隐去。
   const readVisibleIds = new Set(
     rows
       .filter(
         (row) =>
           visibleIds.has(row.id) &&
-          hasAuditReadPayloadScope(row, allowed, currentScope) &&
-          registry.getReadTool(row.toolName)?.canReplayFilters?.(row.argsJson, allowed) !== false &&
+          hasAuditReadPayloadScope(row, allowed, replayScope(actor, row, true, [])) &&
+          canReplayBindings(actor, allowed, row, true) &&
+          registry
+            .getReadTool(row.toolName)
+            ?.canReplayFilters?.(row.argsJson, filterAccess(actor, allowed, row, true)) !== false &&
           (row.toolName !== AI_SKILL_READ_TOOL ||
             registry.isCurrentSkill(row.resultSummary, allowed)),
       )
@@ -723,13 +835,10 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       return []
     }
     const tool = registry.getWriteTool(row.toolName)
+    const reads = tool && registry.writeToolReadPermissions(tool.name, row.argsJson)
     return tool &&
-      hasAuditProposalReadScope(
-        row,
-        allowed,
-        currentScope,
-        registry.writeToolReadPermissions(tool.name, row.argsJson),
-      )
+      reads &&
+      hasAuditProposalReadScope(row, allowed, replayScope(actor, row, true, reads), reads)
       ? [{ row, tool }]
       : []
   })
@@ -746,7 +855,13 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
       ),
     ]
     if (ids.length) {
-      visibleTargets.set(tool.name, yield* tool.filterVisibleAuditTargetIds(ids, scope))
+      visibleTargets.set(
+        tool.name,
+        yield* tool.filterVisibleAuditTargetIds(
+          ids,
+          resolveDataScope(actor, ['ai:audit:read', tool.readPermission]),
+        ),
+      )
     }
   }
   const publicWrites = new Map(
@@ -834,12 +949,24 @@ const conflictChat = (message: string) => appError('CONFLICT', { resource: 'AI �
 function aiAuthority(user: AuthenticatedUser) {
   return canonicalProjection({
     isSuperAdmin: user.isSuperAdmin,
-    dataScope: user.dataScope,
-    visibleDepartmentIds: [...user.visibleDepartmentIds].sort(),
     subtreeDepartmentIds: [...(user.subtreeDepartmentIds ?? [])].sort(),
     roles: user.roles
-      .map(({ id, code, permissions }) =>
-        canonicalProjection({ id, code, permissions: [...permissions].sort() }),
+      .map(({ id, code, permissions, dataScope, customDepartmentIds, scopeOverrides }) =>
+        canonicalProjection({
+          id,
+          code,
+          permissions: [...permissions].sort(),
+          dataScope,
+          customDepartmentIds: [...customDepartmentIds].sort(),
+          scopeOverrides: scopeOverrides
+            .map((entry) =>
+              canonicalProjection({
+                ...entry,
+                customDepartmentIds: [...entry.customDepartmentIds].sort(),
+              }),
+            )
+            .sort(),
+        }),
       )
       .sort(),
   })
@@ -1082,6 +1209,15 @@ const requireActiveConversation = Effect.fnUntraced(function* (id: string) {
   return conversation
 })
 
+export const assertCurrentAiTurn = Effect.fnUntraced(function* (
+  turn: Pick<AiChatTurn, 'conversation'>,
+) {
+  const conversation = yield* requireActiveConversation(turn.conversation.id)
+  if (conversation.messageCount !== turn.conversation.messageCount) {
+    return yield* conflictChat('会话已开始新一轮任务，请重新发起请求')
+  }
+})
+
 type TurnPage = Pick<
   Extract<ChatRequest, { trigger: 'submit-message' }>,
   'routeContext' | 'browserPageRead'
@@ -1185,7 +1321,11 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
       )
     : []
   const limits = {
-    instructions: definitions.length ? AI_SYSTEM_PROMPT : AI_TEXT_PROMPT,
+    instructions: definitions.some(({ name }) => name === editLayout)
+      ? [AI_SYSTEM_PROMPT, layoutInstructions].join('\n')
+      : definitions.length
+        ? AI_SYSTEM_PROMPT
+        : AI_TEXT_PROMPT,
     current,
     supportsTools: model.supportsTools,
     contextWindowTokens: model.contextWindowTokens,
@@ -1243,6 +1383,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     disableTask,
     formTask,
     intent,
+    navigationTaskId: model.supportsTools ? input.message.id : undefined,
     definitions,
     limits: { ...limits, hiddenSources },
     windowStats: window.windowStats,
@@ -1289,7 +1430,11 @@ function captureSnapshot(
   }
 }
 
-const ledgerIdentity = Effect.fnUntraced(function* (turn: LedgerTurn, callId: string) {
+const ledgerIdentity = Effect.fnUntraced(function* (
+  turn: LedgerTurn,
+  callId: string,
+  reads: readonly Permission[],
+) {
   const actor = yield* CurrentActor
   const request = yield* CurrentRequestContext
   if (!request) {
@@ -1302,7 +1447,7 @@ const ledgerIdentity = Effect.fnUntraced(function* (turn: LedgerTurn, callId: st
     actorId: actor.id,
     departmentId: actor.departmentId,
     traceId: request.traceId,
-    scopeSnapshot: toScopeSnapshot(resolveDataScope(actor)),
+    scopeSnapshot: toScopeSnapshot(resolveDataScope(actor, reads)),
   }
 })
 
@@ -1327,7 +1472,7 @@ export const recordAiPageReadCredential = Effect.fn('ai.recordPageReadCredential
     modelOutput: metadata,
   })
   const row = yield* insertToolExecutionRepo({
-    ...(yield* ledgerIdentity(turn, callId)),
+    ...(yield* ledgerIdentity(turn, callId, permissions)),
     riskTier: 'read',
     toolName: AI_PAGE_READ_TOOL,
     requiredPermission,
@@ -1339,12 +1484,152 @@ export const recordAiPageReadCredential = Effect.fn('ai.recordPageReadCredential
   return row.id
 })
 
+/** 只把本轮可见组件的授权凭证留在账本，布局参数只进入本次模型输入。 */
+export const readAiWorkbench = Effect.fn('ai.readWorkbench')(function* (
+  turn: AiChatTurn,
+  callId: string,
+  toolName: typeof readLayout | typeof listComponents,
+  existing?: WorkbenchDraft,
+) {
+  yield* assertCurrentAiTurn(turn)
+  const base = existing?.base ?? (yield* workbench())
+  const draft = existing ?? { base, definition: base.definition, edits: [], complete: false }
+  const optional = ['audit:read', 'ops:read'].filter(isPermission)
+  const allowed = yield* allowedActions(yield* CurrentActor, optional)
+  const scopes: ReadonlySet<string> = allowed
+  const permissions: Permission[] = [
+    ...new Set<Permission>([
+      'ai:use',
+      ...allowed,
+      ...Array.from<string>(workbenchPermissions(draft.definition)).filter(isPermission),
+    ]),
+  ]
+  const catalog = {
+    components: workbenchCatalog({ audit: allowed.has('audit:read'), ops: scopes.has('ops:read') }),
+    widths: workbenchProps.Metric.shape.width.options,
+    ranges: ['shared', ...workbenchProps.Board.shape.range.options],
+  }
+  for (const permission of permissions) {
+    yield* authorizeAction(permission)
+  }
+  const metadata = { revision: base.revision }
+  const { snapshotJson } = captureSnapshot(turn, permissions, {
+    cardArgs: {},
+    modelArgs: {},
+    cardResult: metadata,
+    modelOutput: metadata,
+  })
+  const entry = yield* insertToolExecutionRepo({
+    ...(yield* ledgerIdentity(turn, callId, permissions)),
+    toolName,
+    riskTier: 'read',
+    requiredPermission: 'ai:use',
+    argsJson: {},
+    snapshotJson,
+    executionStatus: 'succeeded',
+    approvalStatus: 'not_required',
+  })
+  return { draft, id: entry.id, catalog }
+})
+
+export const commitAiWorkbench = Effect.fn('ai.commitWorkbench')(function* (
+  turn: AiChatTurn,
+  draft: WorkbenchDraft,
+  callId: string,
+  sources: string[],
+  signal: AbortSignal,
+) {
+  const db = yield* DbService
+  const mode = layoutIntent(turn.intent)
+  if (
+    !draft.complete ||
+    !mode ||
+    mode === 'read' ||
+    !turn.definitions.some((tool) => tool.name === editLayout && tool.riskTier === 'preference') ||
+    draft.edits.some(
+      (edit) => edit.op === 'removeHidden' || (edit.op === 'rebuild' && mode !== 'rebuild'),
+    )
+  ) {
+    return yield* invalidChat('缺少明确的工作台编辑请求')
+  }
+  const cancelled = () => signal.aborted
+  return yield* db.withTransaction(
+    withCurrentAiAuthority(
+      Effect.gen(function* () {
+        const actor = yield* CurrentActor
+        yield* lockActiveConversationRepo(turn.conversation.id, actor.id, actor.departmentId)
+        yield* assertCurrentAiTurn(turn)
+        const permissions: Permission[] = [
+          ...new Set<Permission>([
+            'ai:use',
+            ...Array.from<string>([
+              ...workbenchPermissions(draft.base.definition),
+              ...workbenchPermissions(draft.definition),
+            ]).filter(isPermission),
+          ]),
+        ]
+        for (const permission of permissions) {
+          yield* authorizeAction(permission)
+        }
+        if (cancelled()) {
+          return yield* Effect.interrupt
+        }
+        const receipt = yield* saveWorkbench(
+          {
+            requestId: turn.assistantId,
+            sourceVersionId: draft.base.versionId,
+            presetRevision: draft.base.presetRevision,
+            revision: draft.base.revision,
+            edits: draft.edits,
+            mode: 'select',
+          },
+          turn.conversation.id,
+        )
+        const summary = { changes: draft.edits.length }
+        const { snapshotJson } = captureSnapshot(turn, permissions, {
+          cardArgs: summary,
+          modelArgs: summary,
+          cardResult: receipt,
+          modelOutput: { selected: receipt.selected, revision: receipt.revision },
+        })
+        const row = yield* insertToolExecutionRepo({
+          ...(yield* ledgerIdentity(turn, callId, permissions)),
+          toolName: editLayout,
+          riskTier: 'preference',
+          requiredPermission: 'ai:use',
+          argsJson: summary,
+          resultSummary: snapshotJson.cardResult,
+          snapshotJson,
+          executionStatus: 'succeeded',
+          approvalStatus: 'not_required',
+        })
+        const part = {
+          type: 'tool-editWorkbench',
+          executionId: row.id,
+          requiredReadPermission: 'ai:use',
+          projectionVersion: AI_SNAPSHOT_PROJECTION_VERSION,
+          projectionDigest: digestAiModelProjection({
+            input: snapshotJson.modelArgs,
+            output: snapshotJson.modelOutput,
+          }),
+        }
+        yield* attachWorkbenchReceiptRepo(turn.assistantId, part, [...sources, row.id])
+        if (cancelled()) {
+          return yield* Effect.interrupt
+        }
+        return { receipt, id: row.id }
+      }),
+      'approval',
+    ),
+  )
+})
+
 export const recordAiFailedToolExecution = Effect.fn('ai.recordFailedToolExecution')(function* (
   turn: LedgerTurn,
   input: {
     toolName: string
     callId: string
-    riskTier: 'read' | 'write'
+    riskTier: 'read' | 'write' | 'preference'
     requiredPermission: Permission
     errorCode: AiActionableToolError['code']
     captureSource?: boolean
@@ -1373,7 +1658,11 @@ export const recordAiFailedToolExecution = Effect.fn('ai.recordFailedToolExecuti
     }).snapshotJson
   }
   return yield* recordFailedToolRepo({
-    ...(yield* ledgerIdentity(turn, callId)),
+    ...(yield* ledgerIdentity(
+      turn,
+      callId,
+      snapshotJson?.requiredReadPermissions ?? [metadata.requiredPermission],
+    )),
     ...metadata,
     argsJson: {},
     ...(snapshotJson ? { snapshotJson } : {}),
@@ -1419,7 +1708,7 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
   for (const permission of permissions) {
     yield* authorizeAction(permission)
   }
-  const identity = yield* ledgerIdentity(turn, callId)
+  const identity = yield* ledgerIdentity(turn, callId, permissions)
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const start = yield* Clock.currentTimeMillis
@@ -1592,7 +1881,7 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
   for (const permission of permissions) {
     yield* authorizeAction(permission)
   }
-  const identity = yield* ledgerIdentity(turn, callId)
+  const identity = yield* ledgerIdentity(turn, callId, permissions)
   const projection = tool.createFieldProjection
   const db = yield* DbService
   const execution = yield* db.withTransaction(
@@ -1979,6 +2268,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     disableTask: undefined,
     formTask: undefined,
     intent: '',
+    navigationTaskId: undefined,
     started,
     quota,
     limits,

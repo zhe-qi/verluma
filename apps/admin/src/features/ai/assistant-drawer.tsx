@@ -1,8 +1,12 @@
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction } from '@/components/can'
+import { Main } from '@/components/layout/main'
+import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
-import { lazy, Suspense, useEffect, useSyncExternalStore } from 'react'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useRouter } from '@tanstack/react-router'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { DrawerSurface } from './drawer-surface'
 import { observeAiPageTabs } from './page-context'
@@ -27,24 +31,84 @@ function useDesktop() {
   )
 }
 
+// Activity 隐藏对话页时只交还展示位置，流、草稿和审批均留在登录布局中。
+export function AiAssistantHome() {
+  const router = useRouter()
+  const ref = useRef<HTMLDivElement>(null)
+  const userId = useAuthStore(({ auth }) =>
+    canUseOptionalAction(auth.user, 'ai:use') ? auth.user?.id : undefined,
+  )
+  useEffect(() => {
+    if (
+      !userId &&
+      useAuthStore.getState().auth.user &&
+      router.state.location.pathname === '/ai-agent'
+    ) {
+      void router.navigate({ to: '/dashboard', replace: true })
+    }
+  }, [router, userId])
+  useLayoutEffect(() => {
+    const homeTarget = ref.current
+    if (!homeTarget || !userId) {
+      return
+    }
+    const homeVisitId = crypto.randomUUID()
+    useAiAssistantStore.setState({ homeVisitId, homeTarget, tableTarget: null, open: true })
+    return () => {
+      if (useAiAssistantStore.getState().homeTarget === homeTarget) {
+        // 只接续本次对话页发起的跳转，前进、后退不能复用上次访问的标记。
+        useAiAssistantStore.setState({
+          homeTarget: null,
+          homeVisitId: undefined,
+          open: router.state.location.state.aiHomeVisitId === homeVisitId,
+        })
+      }
+    }
+  }, [router, userId])
+  return userId ? (
+    <Main fixed fluid className="min-h-0">
+      <div
+        ref={ref}
+        className="border-border bg-card flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-xl border p-3 sm:p-4"
+      />
+    </Main>
+  ) : null
+}
+
+export function useAiWorkbenchPreview() {
+  return useAiAssistantStore((state) => state.workbenchPreview)
+}
+
+export function clearAiQueries(client: QueryClient) {
+  client.removeQueries({ queryKey: orpc.ai.key() })
+  client.removeQueries({ queryKey: ['ai-approval-outcomes'] })
+  client.removeQueries({ queryKey: [...orpc.auth.me.key(), 'diagnosis'] })
+}
+
 export function AiAssistantDrawer() {
+  const client = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
   const open = useAiAssistantStore((state) => state.open)
+  const homeTarget = useAiAssistantStore((state) => state.homeTarget)
   const tableTarget = useAiAssistantStore((state) => state.tableTarget)
   const threadKey = useAiAssistantStore((state) => state.threadKey)
   const historyId = useAiAssistantStore((state) => state.historyId)
   const desktop = useDesktop()
-  const canUse = evaluateUserPermission(user, 'ai:use')
+  const canUse = canUseOptionalAction(user, 'ai:use')
 
   useEffect(() => {
     const store = useAiAssistantStore.getState()
-    if (!canUse && (store.open || store.historyId !== undefined)) {
-      store.reset()
+    if (!canUse) {
+      // 卸载旧订阅后清理重建的空条目。仅有审计权限的用户可能仍在使用审计查询。
+      client.removeQueries({ queryKey: orpc.ai.key(), type: 'inactive' })
+      if (store.open || store.historyId !== undefined) {
+        store.reset()
+      }
     }
-  }, [canUse])
+  }, [canUse, client])
   useEffect(observeAiPageTabs, [])
 
-  if (!canUse || (!open && historyId === undefined)) {
+  if (!canUse || (!homeTarget && !open && historyId === undefined)) {
     return null
   }
   return (
@@ -63,6 +127,7 @@ export function AiAssistantDrawer() {
         historyId={historyId}
         open={open}
         desktop={desktop}
+        homeTarget={homeTarget}
         tableTarget={tableTarget}
       />
     </Suspense>

@@ -18,13 +18,9 @@ import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 
 import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
+import { disabledUserIdsRepo, proposalUserRepo, visibleProposalUsersRepo } from './ai.repo.ts'
 import {
-  disabledUserIdsRepo,
-  beginMenuSnapshot,
-  proposalUserRepo,
-  visibleProposalUsersRepo,
-} from './ai.repo.ts'
-import {
+  beginAccessSnapshot,
   findUserDetailsByIdsRepo,
   findUserScopeTargetByIdRepo,
   lockTargetUsersRepo,
@@ -32,12 +28,12 @@ import {
 
 const loadMenuTarget = Effect.fnUntraced(function* (id: string) {
   const actor = yield* CurrentActor
-  yield* beginMenuSnapshot
+  yield* beginAccessSnapshot
   const row = yield* findUserScopeTargetByIdRepo(id)
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }
-  yield* assertDataScopeAccess(actor, {
+  yield* assertDataScopeAccess(actor, ['user:read', 'role:read'], {
     resourceLabel: '用户',
     departmentId: row.departmentId,
     ownerId: id,
@@ -96,7 +92,8 @@ export const diagnoseMenuAccess = Effect.fn('users.diagnoseMenuAccess')(function
   if (target.mustChangePassword || (!target.twoFactorEnabled && requiresTwoFactor(target, env))) {
     return { decision: 'denied', reason: '账号尚未完成登录前置要求' }
   }
-  const rowScope = match(resolveDataScope(target))
+  const rowScope = match(resolveDataScope(target, page.permission))
+    .with({ kind: 'NONE' }, () => '无可见记录')
     .with({ kind: 'ALL' }, () => '全部用户')
     .with({ kind: 'SELF' }, () => (hasDepartmentScope ? '仅本人' : '仅本人，未安装部门模块'))
     .with({ kind: 'DEPT' }, () => '本人及本部门')
@@ -122,7 +119,7 @@ export const lockUserStatusForAiApproval = Effect.fnUntraced(function* (input: {
 
 export const getUserForAiProposal = Effect.fn('users.getUserForAiProposal')(function* (id: string) {
   const actor = yield* CurrentActor
-  return yield* proposalUserRepo(id, resolveDataScope(actor))
+  return yield* proposalUserRepo(id, resolveDataScope(actor, ['user:read', 'user:write']))
 })
 
 export const listVisibleUserIdsForAiAudit = Effect.fn('users.listVisibleUserIdsForAiAudit')(
@@ -136,7 +133,10 @@ export const listVisibleUserIdsForAiAudit = Effect.fn('users.listVisibleUserIdsF
 export const disabledUserIdsForSelection = Effect.fn('users.disabledUserIdsForSelection')(
   function* (departmentId: string) {
     const actor = yield* CurrentActor
-    const rows = yield* disabledUserIdsRepo(departmentId, resolveDataScope(actor))
+    const rows = yield* disabledUserIdsRepo(
+      departmentId,
+      resolveDataScope(actor, ['user:read', 'user:write']),
+    )
     if (rows.length > 100 || rows.some((row) => row.protected || row.id === actor.id)) {
       return yield* appError('VALIDATION_ERROR', undefined, {
         message: '超过 100 人或包含不可选账号，请缩小范围',

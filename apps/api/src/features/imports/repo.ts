@@ -367,6 +367,7 @@ export const loadActiveImportRolesRepo = Effect.fnUntraced(function* (
         id: roles.id,
         code: roles.code,
         dataScope: roles.dataScope,
+        scopeOverrides: roles.scopeOverrides,
         permissions: roles.permissions,
       })
       .from(roles)

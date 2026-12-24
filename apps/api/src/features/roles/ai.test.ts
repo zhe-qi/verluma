@@ -31,15 +31,41 @@ const actor: AuthenticatedUser = {
   departmentId: hasDepartmentScope ? SEED_IDS.deptRd : null,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
-  roles: [{ id: SEED_IDS.roleDeptManager, code: 'reader', permissions }],
+  roles: [
+    {
+      id: SEED_IDS.roleDeptManager,
+      code: 'reader',
+      permissions,
+      dataScope: 'ALL',
+      scopeOverrides: [],
+      customDepartmentIds: [],
+    },
+  ],
 }
 
 const input = { roleId: SEED_IDS.roleMember, mode: 'runtime', page: 1, pageSize: 20 } as const
 const tool = createAiCapabilityRegistry(createFeatureAiCapabilities()).getReadTool(
   'queryRoleMembers',
 )!
+
+it('模型只获取单项覆盖的权限和范围，隐藏权限字段同时隐藏覆盖', () => {
+  const query = createAiCapabilityRegistry(createFeatureAiCapabilities()).getReadTool('queryRoles')!
+  const scope = { permission: 'user:read', dataScope: 'CUSTOM' }
+  const role = {
+    id: input.roleId,
+    permissions: [scope.permission],
+    customDepartmentIds: [SEED_IDS.deptHq],
+    scopeOverrides: [{ ...scope, customDepartmentIds: [SEED_IDS.deptOps] }],
+  }
+  assert.deepEqual(query.projectForModel(role, new Set()).value, {
+    id: role.id,
+    permissions: role.permissions,
+    scopeOverrides: [scope],
+  })
+  assert.deepEqual(query.projectForModel({ items: [role] }, new Set(['permissions'])).value, {
+    items: [{ id: role.id }],
+  })
+})
 
 it('只暴露固定双权限、单个角色和明确口径，卡片与模型均仅保留必要字段', () => {
   assert.isNotNull(tool.inputSchema(new Set(permissions)))
@@ -103,7 +129,7 @@ it.effect('缺少任一读权时隐藏工具，直接调用和角色语义解析
         agentQuery.publishIfAllowed(() => assert.fail('缺一端权限仍向外部发布'), new Set(granted))
         const asReader = Effect.provideService(CurrentActor, {
           ...actor,
-          roles: [{ id: randomUUID(), code: 'limited', permissions: granted }],
+          roles: [{ ...actor.roles[0]!, id: randomUUID(), code: 'limited', permissions: granted }],
         })
         for (const mode of ['runtime', 'management'] as const) {
           const error = yield* queryRoleMembers({ ...input, mode }).pipe(asReader, Effect.flip)
@@ -187,10 +213,28 @@ it.effect('同一人绑定多个角色仍只计一次，本人、无归属及部
       for (const mode of ['runtime', 'management'] as const) {
         const members = queryRoleMembers({ ...input, mode })
         assert.equal((yield* members).pagination.total, 3)
+        for (const permission of permissions) {
+          const limited = yield* members.pipe(
+            Effect.provideService(CurrentActor, {
+              ...actor,
+              roles: [
+                {
+                  ...actor.roles[0]!,
+                  scopeOverrides: [{ permission, dataScope: 'SELF_ONLY', customDepartmentIds: [] }],
+                },
+              ],
+            }),
+          )
+          assert.deepEqual(
+            limited.items.map((row) => row.id),
+            [actor.id],
+          )
+          assert.equal(limited.pagination.total, 1)
+        }
         for (const dataScope of ['SELF_ONLY', 'DEPT_ONLY'] as const) {
           const asSelf = Effect.provideService(CurrentActor, {
             ...actor,
-            dataScope,
+            roles: [{ ...actor.roles[0]!, dataScope }],
             departmentId: null,
           })
           const self = yield* members.pipe(asSelf)
@@ -213,7 +257,10 @@ it.effect('同一人绑定多个角色仍只计一次，本人、无归属及部
         const ids = []
         for (const page of [1, 2, 3]) {
           const result = yield* queryRoleMembers({ ...input, mode, page, pageSize: 1 }).pipe(
-            Effect.provideService(CurrentActor, { ...actor, dataScope: 'DEPT_ONLY' }),
+            Effect.provideService(CurrentActor, {
+              ...actor,
+              roles: [{ ...actor.roles[0]!, dataScope: 'DEPT_ONLY' }],
+            }),
           )
           assert.deepEqual(result.pagination, { page, pageSize: 1, total: 2, totalPages: 2 })
           ids.push(...result.items.map(({ id }) => id))

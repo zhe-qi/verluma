@@ -13,6 +13,29 @@ type Instance = { child: ChildProcess; closed: Promise<void>; abort: AbortContro
 const windows = process.platform === 'win32'
 const vp = fileURLToPath(import.meta.resolve('vite-plus/bin'))
 
+// vp 还会启动实际服务，关闭时需覆盖整个进程树。Unix 子进程必须独立成组。
+export function stopDevProcess(child: ChildProcess, signal: NodeJS.Signals, onError: () => void) {
+  const pid = child.pid
+  if (!pid) {
+    return
+  }
+  if (windows) {
+    if (
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }).status !== 0
+    ) {
+      child.kill(signal)
+    }
+    return
+  }
+  try {
+    process.kill(-pid, signal)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+      onError()
+    }
+  }
+}
+
 export function devServices(
   apps: DevApp[],
   args: string[],
@@ -165,28 +188,8 @@ export function devServices(
       instance.abort.abort()
       update(restart ? 'restarting' : 'stopping')
       const { child } = instance
-      const pid = child.pid
-      function kill(signal: NodeJS.Signals) {
-        if (!pid) {
-          return
-        }
-        if (windows) {
-          if (
-            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true })
-              .status !== 0
-          ) {
-            child.kill(signal)
-          }
-        } else {
-          try {
-            process.kill(-pid, signal)
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-              log('关闭进程组失败', 'error')
-            }
-          }
-        }
-      }
+      const kill = (signal: NodeJS.Signals) =>
+        stopDevProcess(child, signal, () => log('关闭进程组失败', 'error'))
       kill('SIGTERM')
       const deadline = setTimeout(() => kill('SIGKILL'), 10000).unref()
       await instance.closed

@@ -91,7 +91,7 @@ function collectNotices() {
   return notices.join('\n\n')
 }
 
-// 仅 setup 和显式安装可联网。普通启动只检查本地缓存和协议。
+// 完整交互开发和显式安装可联网。轻量模式跳过安装。
 export async function ensureConsole(): Promise<string> {
   const installed = consoleExecutable()
   if (installed) {

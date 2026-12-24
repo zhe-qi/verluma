@@ -1,0 +1,446 @@
+import '@/styles/index.css'
+
+import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { AiAssistantHome } from '@/config/ai.gen'
+import { ThemeProvider } from '@/context/theme-provider'
+import { orpc } from '@/lib/orpc'
+import { m } from '@/paraglide/messages.js'
+import { useAiAssistantStore } from '@/stores/ai-assistant-store'
+import { useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { Activity, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+
+import { createWorkbenchPreset } from '@verluma/contract'
+
+import { navigateToAiPage } from './navigation'
+
+vi.mock('@/lib/sse', () => ({ useAdminSseStream: () => {} }))
+
+const conversationId = '0195b4e2-0000-7000-8000-000000000001'
+const requestId = '0195b4e2-0000-7000-8000-000000000002'
+const executionId = '0195b4e2-0000-7000-8000-000000000003'
+const receipt = {
+  requestId,
+  versionId: '0195b4e2-0000-7000-8000-000000000004',
+  sourceVersionId: null,
+  title: '我的工作台',
+  revision: 3,
+  selected: true,
+}
+const profile: AdminAuthProfile = {
+  id: 'home-test',
+  name: '测试账号',
+  username: 'test',
+  avatarUrl: null,
+  departmentName: null,
+  permissions: ['ai:use'],
+  roles: [],
+  isSuperAdmin: false,
+  mustChangePassword: false,
+  twoFactorEnabled: false,
+}
+const prompt = () => page.getByRole('textbox', { name: m.ai_prompt() })
+const button = (name: string) => page.getByRole('button', { name, exact: true })
+const ok = (json: unknown) => Response.json({ json })
+
+async function mount(approval = false) {
+  const auth = useAuthStore.getState().auth
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  })
+  const modelId = 'stub'
+  client.setQueryData(orpc.ai.listModels.queryKey(), [
+    {
+      id: modelId,
+      label: '测试模型',
+      providerName: '测试',
+      supportsReasoning: false,
+      isDefault: true,
+      supportsTools: true,
+    },
+  ])
+  const store = useAiAssistantStore.getState()
+  useAuthStore.setState({ auth: { ...auth, user: profile } })
+  store.selectConversation(approval ? conversationId : null)
+  let showHome: (visible: boolean) => void
+  function Probe() {
+    const [home, setHome] = useState(true)
+    showHome = setHome
+    return (
+      <Activity mode={home ? 'visible' : 'hidden'}>
+        <AiAssistantHome />
+      </Activity>
+    )
+  }
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ['/ai-agent'] }),
+    routeTree: createRootRoute({
+      component: () => (
+        <AuthenticatedLayout>
+          <Probe />
+        </AuthenticatedLayout>
+      ),
+    }),
+  })
+  const chatCalls: unknown[] = []
+  const restoreCalls: unknown[] = []
+  const saveCalls: unknown[] = []
+  const lookups: unknown[] = []
+  let stream: ReadableStreamDefaultController<string>
+  let signal: AbortSignal | null | undefined
+  let hold: Promise<Response> | null = null
+  let history: unknown[] = []
+  const frame = (data: unknown) => stream.enqueue('data: ' + JSON.stringify(data) + '\n\n')
+  const pending = {
+    visibility: 'current',
+    notice: '当前可见结果',
+    conversationId,
+    executionId,
+    toolName: 'setUserStatus',
+    riskTier: 'write',
+    approvalStatus: 'pending',
+    executionStatus: 'pending',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    args: {},
+    result: null,
+  }
+  const nativeFetch = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const payload = () => JSON.parse(typeof init?.body === 'string' ? init.body : '')
+    if (url.endsWith('/api/ai/chat')) {
+      chatCalls.push(payload())
+      signal = init?.signal
+      return new Response(
+        new ReadableStream<string>({
+          start(controller) {
+            stream = controller
+            frame({
+              type: 'data-session',
+              transient: true,
+              data: { conversationId, title: '会话', status: 'active' },
+            })
+            frame({ type: 'start', messageId: requestId })
+            frame({ type: 'text-start', id: 'text' })
+            frame({ type: 'text-delta', id: 'text', delta: '处理中间结果' })
+          },
+        }).pipeThrough(new TextEncoderStream()),
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    }
+    if (url.endsWith('/ai/getConversation')) {
+      return (
+        hold ??
+        ok({
+          title: '会话',
+          modelId,
+          status: 'active',
+          pendingApprovals: approval && !chatCalls.length ? [pending] : [],
+          approvalOutcomes: [],
+        })
+      )
+    }
+    if (url.endsWith('/ai/listMessages')) {
+      return ok({ items: history, nextCursor: null, hasMore: false })
+    }
+    if (url.endsWith('/ai/listModels')) {
+      return ok([])
+    }
+    if (url.endsWith('/ai/listConversations')) {
+      return ok({ items: [], pagination: { page: 1, totalPages: 1 } })
+    }
+    if (url.endsWith('/dashboard/saveWorkbench')) {
+      saveCalls.push(payload().json)
+      return ok({ ...receipt, revision: 4, requestId: executionId, selected: false })
+    }
+    if (url.endsWith('/dashboard/selectWorkbench')) {
+      restoreCalls.push(payload().json)
+      return ok({})
+    }
+    if (url.endsWith('/dashboard/workbenchReceipt')) {
+      lookups.push(payload().json)
+      return ok(receipt)
+    }
+    return nativeFetch(input, init)
+  })
+  onTestFinished(() => {
+    root.unmount()
+    host.remove()
+    client.clear()
+    vi.unstubAllGlobals()
+    store.reset()
+    useAuthStore.setState({ auth })
+  })
+  await Promise.all([router.load(), import('./assistant-thread')])
+  root.render(
+    <QueryClientProvider client={client}>
+      <ThemeProvider>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  )
+  await expect.element(prompt()).toBeEnabled()
+  return {
+    client,
+    host,
+    store,
+    chatCalls,
+    restoreCalls,
+    saveCalls,
+    lookups,
+    aborted: () => signal?.aborted,
+    router,
+    goToDashboard: async () => {
+      await navigateToAiPage(router.navigate, { pathname: '/dashboard' })
+      flushSync(() => showHome(false))
+    },
+    move: (home: boolean) => flushSync(() => showHome(home)),
+    holdDetail: (value: Promise<Response>) => {
+      hold = value
+    },
+    event: (name: string, data: unknown) => frame({ type: 'data-' + name, transient: true, data }),
+    finish: (cards: unknown[] = []) => {
+      history = [
+        {
+          id: requestId,
+          role: 'assistant',
+          sequence: 1,
+          content: { visibility: 'visible', parts: [{ type: 'text', text: '处理完成' }] },
+          toolCards: cards,
+        },
+      ]
+      frame({ type: 'text-end', id: 'text' })
+      frame({ type: 'finish' })
+      stream.enqueue('data: [DONE]\n\n')
+      stream.close()
+    },
+    disconnect: () => stream.error(new TypeError('模拟断网')),
+  }
+}
+
+test('离开空白新对话不弹出助手，清空草稿后也不弹出', async () => {
+  const app = await mount()
+  app.move(false)
+  expect(useAiAssistantStore.getState().open).toBe(false)
+  app.move(true)
+  await prompt().fill('临时草稿')
+  await prompt().fill('   ')
+  app.move(false)
+  expect(useAiAssistantStore.getState().open).toBe(false)
+})
+
+test('对话页组合输入不发送，快捷入口聚焦，Activity 交接只保留一个会话、一个输入框和一个流', async () => {
+  const app = await mount()
+  const input = prompt()
+  await input.fill('组合输入中')
+  input
+    .element()
+    .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', isComposing: true }))
+  expect(app.chatCalls).toHaveLength(0)
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  await prompt().fill('下一条草稿')
+  await app.goToDashboard()
+  expect(app.host.querySelector('[data-ai-mode="docked"]')).toBeVisible()
+  expect(prompt().elements()).toHaveLength(1)
+  await expect.element(prompt()).toHaveValue('下一条草稿')
+  app.move(true)
+  expect(app.host.querySelector('[data-ai-mode="home"]')).toBeVisible()
+  await expect.element(prompt()).toHaveValue('下一条草稿')
+  await app.goToDashboard()
+  await button(m.common_close()).click()
+  expect(app.aborted()).toBe(false)
+  expect(app.host).not.toHaveTextContent('处理中间结果')
+  app.move(true)
+  app.store.show()
+  await expect.element(prompt()).toHaveFocus()
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.finish()
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  expect(app.chatCalls).toHaveLength(1)
+  expect(useAiAssistantStore.getState().activeConversationId).toBe(conversationId)
+})
+
+test('生成中收起再展开先核权，详情拒绝时不可闪回旧内容', async () => {
+  const app = await mount()
+  await prompt().fill('仅本轮')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  await app.goToDashboard()
+  await button(m.common_close()).click()
+  const gate = Promise.withResolvers<Response>()
+  app.holdDetail(gate.promise)
+  app.move(true)
+  expect(app.host).not.toHaveTextContent('处理中间结果')
+  gate.resolve(
+    Response.json(
+      { json: { code: 'NOT_FOUND', status: 404, message: '会话不存在' } },
+      { status: 404 },
+    ),
+  )
+  await expect.element(button(m.ai_load_failed())).toBeVisible()
+  expect(app.host).not.toHaveTextContent('处理中间结果')
+  app.finish()
+})
+
+test.each(['撤权', '换号'])('%s中止流、丢弃回执且迟到查询不能填回缓存', async (mode) => {
+  const app = await mount()
+  const gate = Promise.withResolvers<Response>()
+  app.holdDetail(gate.promise)
+  await prompt().fill('开始任务')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  const key = orpc.dashboard.workbench.queryKey()
+  app.client.setQueryData(key, {
+    ...receipt,
+    createdAt: null,
+    definition: createWorkbenchPreset({ audit: false, ops: false }),
+    readOnly: false,
+    presetRevision: 'p1',
+  })
+  const user: AdminAuthProfile =
+    mode === '撤权' ? { ...profile, permissions: [] } : { ...profile, id: 'another' }
+  flushSync(() => useAuthStore.setState(({ auth }) => ({ auth: { ...auth, user } })))
+  await expect.poll(app.aborted).toBe(true)
+  expect(app.client.getQueryData(key)).toBeUndefined()
+  expect(useAiAssistantStore.getState().activeConversationId).toBeNull()
+  expect(app.client.getQueriesData({ queryKey: orpc.ai.key() }).length === 0).toBe(mode === '撤权')
+  gate.resolve(ok({ title: '延迟返回', status: 'active', pendingApprovals: [] }))
+  await expect.poll(() => app.client.isFetching({ queryKey: orpc.ai.key() })).toBe(0)
+  expect(
+    app.client.getQueryData(orpc.ai.getConversation.queryKey({ input: { id: conversationId } })),
+  ).toBeUndefined()
+  expect(app.host).not.toHaveTextContent('处理中间结果')
+  expect(app.host).not.toHaveTextContent('延迟返回')
+  expect(app.host).not.toHaveTextContent(receipt.title)
+})
+
+test('待审批、提交中、续写失败交接均不重复执行', async () => {
+  const app = await mount(true)
+  app.store.show()
+  await expect.element(button(m.ai_approval_reject())).toBeEnabled()
+  await app.goToDashboard()
+  await button(m.ai_approval_reject()).click()
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.move(true)
+  app.event('execution', {
+    conversationId,
+    executionId,
+    toolName: 'setUserStatus',
+    approvalStatus: 'rejected',
+    executionStatus: 'cancelled',
+    resultSummary: null,
+  })
+  app.event('continuation', { message: '审批已提交，模型续写失败' })
+  await expect.element(page.getByText(m.ai_continuation_failed())).toBeVisible()
+  app.finish()
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  await app.goToDashboard()
+  await expect.element(page.getByText(m.ai_continuation_failed())).toBeVisible()
+  expect(app.chatCalls).toEqual([
+    expect.objectContaining({ trigger: 'reject-tool', conversationId, executionId }),
+  ])
+})
+
+async function preview() {
+  const app = await mount()
+  await prompt().fill('把这一项添加到首页')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  const definition = createWorkbenchPreset({ audit: false, ops: false })
+  app.event('workbench-preview', { requestId, definition })
+  await expect.element(page.getByText(m.ai_workbench_preview())).toBeVisible()
+  expect(useAiAssistantStore.getState().workbenchPreview).toEqual(definition)
+  await app.goToDashboard()
+  return app
+}
+
+test('点击对话回执的查看工作台后，概览看板接续同一对话', async () => {
+  const app = await mount()
+  await prompt().fill('调整看板')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  app.event('workbench-receipt', receipt)
+  await button(m.ai_workbench_view()).click()
+  await expect.poll(() => app.router.state.location.pathname).toBe('/dashboard')
+  app.move(false)
+  expect(app.host.querySelector('[data-ai-mode="docked"]')).toBeVisible()
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  expect(app.chatCalls).toHaveLength(1)
+})
+
+test('预览与回放展示同一回执，恢复上版绑定提交修订号', async () => {
+  const app = await preview()
+  app.event('workbench-receipt', receipt)
+  await expect.element(button(m.ai_workbench_view())).toBeVisible()
+  app.finish([
+    {
+      visibility: 'current',
+      notice: '当前可见结果',
+      toolName: 'editWorkbench',
+      executionId,
+      executionStatus: 'succeeded',
+      result: receipt,
+    },
+  ])
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  await expect.element(button(m.ai_workbench_view())).toBeVisible()
+  expect(button(m.ai_workbench_view()).elements()).toHaveLength(1)
+  expect(useAiAssistantStore.getState().workbenchPreview).toBeNull()
+  await button(m.ai_workbench_restore()).click()
+  await expect.element(button(m.ai_workbench_restored())).toBeVisible()
+  expect(app.restoreCalls).toEqual([{ versionId: null, revision: 3 }])
+  expect(app.chatCalls).toHaveLength(1)
+})
+
+test('丢失提交回执时只查询原请求，不重建版本', async () => {
+  const app = await preview()
+  app.disconnect()
+  await expect.poll(() => app.lookups).toEqual([{ requestId }])
+
+  await expect.element(button(m.ai_workbench_view())).toBeVisible()
+  expect(button(m.ai_workbench_view()).elements()).toHaveLength(1)
+  expect(app.chatCalls).toHaveLength(1)
+  expect(useAiAssistantStore.getState().workbenchPreview).toBeNull()
+})
+
+test('冲突时只在点击后另存到历史，再选用时核验最新修订', async () => {
+  const app = await preview()
+  const recovery = {
+    requestId: executionId,
+    sourceVersionId: null,
+    presetRevision: 'v1-0-0',
+    revision: 2,
+    mode: 'history',
+    edits: [{ op: 'range', range: '7d' }],
+  }
+  app.event('workbench-conflict', recovery)
+  app.finish()
+  await expect.element(button(m.dashboard_workbench_history_only())).toBeVisible()
+  expect(app.saveCalls).toEqual([])
+  expect(app.lookups).toEqual([])
+  expect(app.restoreCalls).toEqual([])
+  await button(m.dashboard_workbench_history_only()).click()
+  await expect.element(button(m.dashboard_workbench_select())).toBeVisible()
+  expect(app.saveCalls).toEqual([recovery])
+  expect(app.restoreCalls).toEqual([])
+  await button(m.dashboard_workbench_select()).click()
+  await expect.element(button(m.dashboard_workbench_current())).toBeVisible()
+  expect(app.restoreCalls).toEqual([{ versionId: receipt.versionId, revision: 4 }])
+})

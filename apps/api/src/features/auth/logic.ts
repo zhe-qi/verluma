@@ -26,9 +26,8 @@ export interface AuthMeProfileSource {
   } | null
 }
 
-/** 已认证主体的最小切片：数据范围、超管标记与角色权限集合 */
+/** 已认证主体的最小切片：超管标记与角色权限集合 */
 export interface AuthMeActorSource {
-  readonly dataScope: AuthMeOutput['dataScope']
   readonly isSuperAdmin: boolean
   readonly roles: ReadonlyArray<{
     readonly code: string
@@ -66,7 +65,6 @@ export function toAuthMe(
           name: profile.department.name,
         }
       : null,
-    dataScope: actor.dataScope,
     roles: actor.roles.map((role) => role.code),
     permissions:
       evaluatedPermissions !== undefined

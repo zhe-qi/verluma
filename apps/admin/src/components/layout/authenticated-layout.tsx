@@ -1,23 +1,27 @@
+import { canUseOptionalAction } from '@/components/can'
 import { AdminShell } from '@/components/layout/admin-shell'
 import { getLayoutCapabilities } from '@/components/layout/layout-capabilities'
 import { RouteProgressSignal } from '@/components/navigation-progress'
 import { RouteFallback } from '@/components/shells/route-fallback'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { AiAssistantDrawer } from '@/config/ai.gen'
+import { AiAssistantDrawer, clearAiQueries } from '@/config/ai.gen'
+import { clearOpsDashboardQueries } from '@/config/ops.gen'
 import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { SettingsModalHost } from '@/features/settings/settings-modal-host'
 import { appHotkeys, readCustomHotkeys, saveCustomHotkeys } from '@/lib/app-hotkeys'
+import { orpc } from '@/lib/orpc'
 import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
 import { getStoredValue } from '@/lib/storage'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { useAuthStore } from '@/stores/auth-store'
+import { authAccessKey, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { AppHotkeysProvider } from '@tanstack/react-hotkeys'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useLocation, useMatches } from '@tanstack/react-router'
-import { Activity, Suspense, useEffect, useState, type CSSProperties } from 'react'
+import { Activity, Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from 'react'
 
 interface AuthenticatedLayoutProps {
   readonly children?: React.ReactNode
@@ -62,7 +66,6 @@ function CachedRouteOutlet() {
       href: currentHref,
       title: currentTitle,
       routeId: currentRouteId,
-      pinned: currentKey === '/',
       activeOnly,
     })
   }, [
@@ -88,7 +91,7 @@ function CachedRouteOutlet() {
           href: currentHref,
           title: currentTitle,
           routeId: currentRouteId,
-          pinned: currentKey === '/',
+          pinned: currentKey === tabs[0]?.key,
           activeOnly,
           refreshVersion: 0,
         },
@@ -176,9 +179,52 @@ function LayoutSidebarBridge({
   )
 }
 
+// 登录路由只在首次进入时读取主体。保持这份查询活跃，使 403 触发的失效真正重查权限。
+function useAccessRefresh() {
+  const queryClient = useQueryClient()
+  const id = useAuthStore((state) => state.auth.user?.id)
+  const profile = useQuery({
+    ...orpc.auth.me.queryOptions(),
+    enabled: Boolean(id) && queryClient.getQueryData(orpc.auth.me.queryKey()) !== undefined,
+    refetchOnMount: false,
+  })
+  useEffect(() => {
+    const auth = useAuthStore.getState().auth
+    if (
+      profile.isFetchedAfterMount &&
+      profile.isSuccess &&
+      profile.data.user.id === auth.user?.id
+    ) {
+      auth.setProfile(profile.data)
+    }
+  }, [profile.data, profile.isFetchedAfterMount, profile.isSuccess])
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe(({ auth }, previous) => {
+        const user = auth.user
+        if (authAccessKey(user) === authAccessKey(previous.auth.user)) {
+          return
+        }
+        // 删除查询也会取消在途请求，防止旧身份的响应填回新会话。
+        queryClient.removeQueries({ queryKey: orpc.dashboard.key() })
+        clearOpsDashboardQueries(queryClient)
+        clearAiQueries(queryClient)
+        const assistant = useAiAssistantStore.getState()
+        if (user?.id !== previous.auth.user?.id || !canUseOptionalAction(user, 'ai:use')) {
+          assistant.reset()
+        } else if (assistant.historyId !== undefined) {
+          // 业务权限变化时丢弃旧流及回执，按当前权限重新加载同一会话。
+          assistant.selectConversation(assistant.activeConversationId)
+        }
+      }),
+    [queryClient],
+  )
+}
+
 export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const defaultOpen = getStoredValue('sidebar_state') !== 'false'
   const [customHotkeys] = useState(readCustomHotkeys)
+  useAccessRefresh()
   useAdminSseStream()
 
   return (

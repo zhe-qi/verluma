@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 
 import type { DashboardRange } from '@verluma/contract'
 
-const RANGE_OPTIONS = [
+export const RANGE_OPTIONS = [
   { value: '7d', label: m.dashboard_last_7_days },
   { value: '30d', label: m.dashboard_last_30_days },
   { value: '90d', label: m.dashboard_last_13_weeks },
@@ -28,7 +28,7 @@ export function DashboardRangePicker({
       return
     }
 
-    // 观察卡片中保留的原位。控件吸顶或归位时，趋势图的高度都保持稳定。
+    // 工作台头部保留原位，控件吸顶或归位不影响下方卡片。
     const inset = getComputedStyle(anchor).scrollMarginTop
     const measure = () => {
       const { left, top } = anchor.getBoundingClientRect()
@@ -51,7 +51,7 @@ export function DashboardRangePicker({
   return (
     <div
       ref={anchorRef}
-      className="ms-auto max-md:h-11 max-md:w-[clamp(8.75rem,44vw,12rem)] max-md:scroll-mt-[max(0px,calc(var(--shell-sticky-offset)-0.375rem))]"
+      className="ms-auto max-md:h-11 max-md:w-[clamp(12rem,62vw,16rem)] max-md:scroll-mt-[max(0px,calc(var(--shell-sticky-offset)-0.375rem))]"
     >
       {isMobile && docked && (
         <div

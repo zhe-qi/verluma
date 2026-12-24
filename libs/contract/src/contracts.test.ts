@@ -715,6 +715,37 @@ describe('输入边界与时间区间校验', () => {
     ).toBe(true)
   })
 
+  it('角色覆盖只接受唯一且已授予的权限点，省略与清空范围语义不同', () => {
+    const create = { code: 'reader', name: '用户查询', permissions: ['user:read'] }
+    const read = { permission: 'user:read', dataScope: 'ALL', customDepartmentIds: [] }
+    const custom = { ...read, dataScope: 'CUSTOM', customDepartmentIds: [otherId] }
+    expect(CreateRoleInputSchema.parse(create)).not.toHaveProperty('scopeOverrides')
+    expect(UpdateRoleInputSchema.parse({ id, permissions: [] })).not.toHaveProperty(
+      'scopeOverrides',
+    )
+    for (const scopeOverrides of [[], [read], [custom]]) {
+      expect(CreateRoleInputSchema.parse({ ...create, scopeOverrides }).scopeOverrides).toEqual(
+        scopeOverrides,
+      )
+      expect(UpdateRoleInputSchema.parse({ id, scopeOverrides })).toEqual({ id, scopeOverrides })
+    }
+    for (const scopeOverrides of [
+      [read, custom],
+      [{ ...read, permission: 'user:write' }],
+      [{ ...read, dataScope: 'NONE' }],
+      [{ ...read, customDepartmentIds: [id] }],
+      [{ ...custom, customDepartmentIds: [] }],
+      [{ ...custom, customDepartmentIds: [id, id.toUpperCase()] }],
+      [{ ...custom, customDepartmentIds: Array.from({ length: 201 }, () => crypto.randomUUID()) }],
+    ]) {
+      expect(CreateRoleInputSchema.safeParse({ ...create, scopeOverrides }).success).toBe(false)
+      expect(
+        UpdateRoleInputSchema.safeParse({ id, permissions: create.permissions, scopeOverrides })
+          .success,
+      ).toBe(false)
+    }
+  })
+
   it('用户创建与角色分配的角色 ID 数组上限为 100', () => {
     const roleIds = Array.from({ length: 101 }, () => otherId)
 

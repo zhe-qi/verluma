@@ -28,6 +28,12 @@ import type { prepareUserProvisioning } from './provisioning.ts'
 
 export { lockReferencedDepartments, clearDepartmentsLeadersRepo } from '#shared/scope-strategy'
 
+/** 诊断依次核对可见性、完整绑定和实际生效角色，三者必须来自同一份只读快照。 */
+export const beginAccessSnapshot = Effect.gen(function* () {
+  const db = yield* DbService
+  yield* db.executeRows(sql`set transaction isolation level repeatable read, read only`)
+})
+
 const USER_SORT_COLUMNS = {
   name: users.name,
   email: users.email,
@@ -124,6 +130,7 @@ const loadUserRoleBindingsRepo = Effect.fnUntraced(function* (userIds: readonly 
         roleCode: roles.code,
         status: roles.status,
         dataScope: roles.dataScope,
+        scopeOverrides: roles.scopeOverrides,
         permissions: roles.permissions,
       })
       .from(userRoles)
@@ -384,6 +391,7 @@ export const findRolesByIdsRepo = Effect.fnUntraced(function* (roleIds: readonly
       .select({
         id: roles.id,
         dataScope: roles.dataScope,
+        scopeOverrides: roles.scopeOverrides,
         permissions: roles.permissions,
       })
       .from(roles)

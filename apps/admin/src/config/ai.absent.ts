@@ -1,6 +1,7 @@
 import type { AuthzSubject } from '@/components/can'
 import type { DictRunPage } from '@/features/system/dicts/dict-run-page'
 import type { SelectionPage } from '@/features/system/users/selection-page'
+import type { QueryClient } from '@tanstack/react-query'
 
 import type { AiCreateForm, AiFormPage, SavedForm } from './ai-form'
 import type { AiListSearchProps } from './ai-search'
@@ -8,6 +9,9 @@ import type { AiListSearchProps } from './ai-search'
 export const installed: boolean = false
 
 export const AiAssistantDrawer = () => null
+export const AiAssistantHome = () => null
+export const useAiWorkbenchPreview = () => null
+export function clearAiQueries(_client: QueryClient) {}
 export const AiAuditSource = (_props: { auditLogId: string }) => null
 export type AiReasoningEffort = never
 export function getAiCommands(
@@ -27,6 +31,7 @@ export function useAiListSearch(
   _path: string,
   _apply: (keyword: string | undefined, status: 'active' | 'disabled' | undefined) => void,
   _filters: Readonly<Record<string, string | undefined>>,
+  _query?: AiListSearchProps['query'],
 ) {}
 export function useAiPageSelection(_path: string, _ids: readonly string[], _page?: SelectionPage) {
   return false

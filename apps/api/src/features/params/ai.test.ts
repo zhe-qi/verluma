@@ -110,8 +110,6 @@ it.effect('参数预填排除私有原值与只读键，核验本人实际提交
         departmentId: null,
         isSuperAdmin: false,
         isDisabled: false,
-        dataScope: 'SELF_ONLY',
-        visibleDepartmentIds: [],
         roles: [],
       }),
     )

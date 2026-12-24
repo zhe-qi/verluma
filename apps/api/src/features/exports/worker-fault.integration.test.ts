@@ -72,8 +72,6 @@ async function faultRuntime(owner: string, prefix: string) {
     departmentId: null,
     isSuperAdmin: true,
     isDisabled: false,
-    dataScope: 'ALL',
-    visibleDepartmentIds: [],
     roles: [],
   }
   const db = DbService.layerPostgres(url)

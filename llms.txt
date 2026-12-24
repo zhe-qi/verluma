@@ -2,13 +2,19 @@
 
 > AI Harness for TypeScript development with source context, project Skills, local TypeScript MCP and change-based verification. The optional business assistant uses explicitly registered tools.
 
-TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app. Use pnpm 12.30.1.
+TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app (Base UI + TanStack). Use pnpm 12.30.1.
+
+## Design philosophy
+
+- Built for AI-assisted engineering economics: Effect v4 typed errors/dependencies, FCIS layering, custom Oxlint architectural rules and the `context` / `slice` / `verify` harness turn implicit conventions into deterministic feedback for both humans and AI, keeping ongoing changes, custom tooling maintenance and optional evolutions (such as RLS multi-tenancy) low-friction.
+- Current mainstream baselines: Node 26 is the current Active LTS release; the admin UI uses Base UI (shadcn's default foundation) and the TanStack suite; Cedar provides general-purpose, statically validated authorization; Drizzle 1.0 RC and oRPC v2 beta are mature, pinned via `catalog:` and regression-tested across the repo.
+- Core runs purely on TypeScript via `pnpm dev:lite` with no Docker or `.env`. Full development prepares optional native engines automatically.
 
 ## Start here
 
 - Read [AGENTS.md](./AGENTS.md) and [admin conventions](./apps/admin/AGENTS.md) before editing. Use `pnpm context` to list installed domains and `pnpm context users --json` for code, routes, permissions and tests.
 - Check [version constraints](./docs/versions.md) and run `pnpm context --toolchain --json` for local versions and trust exceptions.
-- Run `pnpm install --frozen-lockfile` and `pnpm dev:lite` for the local demo. Hatchet Embedded runs background tasks with an in-process worker. For Docker with Hatchet Lite use `pnpm run setup --workflows` and `pnpm dev:all`.
+- Run `pnpm install --frozen-lockfile` and `pnpm dev:lite` for the local demo. The demo skips background jobs, imports, exports, printing and console downloads. For Docker with Hatchet Lite use `pnpm run setup --workflows` and `pnpm dev:all`.
 - See the [English README](./README.en.md), [Chinese README](./README.md) and [local Scalar reference](http://localhost:3000/doc). The reference is available outside production.
 - In a Git-tracked derived project keep `verluma.lock`. Run `pnpm verluma updates --json` and follow the selected fix's `next` instructions through verification and acceptance.
 
@@ -33,7 +39,7 @@ TypeScript monorepo for Node 26, PostgreSQL 18, Effect v4, oRPC, Cedar and a Rea
 <!-- endmodule -->
 <!-- template:start -->
 
-- The [documentation site](./apps/docs/README.md) has its own workspace and lockfile. Template-only commands include `pnpm test:scope core` and `pnpm template:check`.
+- The [documentation site](./apps/docs/README.md) has its own workspace and lockfile. Read the local [technical FAQ](./apps/docs/content/docs/faq.mdx) and [architecture guide](./apps/docs/content/docs/architecture.mdx) for full stack and design rationale. Template-only commands include `pnpm test:scope core` and `pnpm template:check`.
 
 <!-- template:end -->
 

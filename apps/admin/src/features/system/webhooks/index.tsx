@@ -47,11 +47,6 @@ export function WebhooksPage() {
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
   const { provider, webhookStatus: status } = filters
-  useAiListSearch('/system/webhooks', (keyword) => changeKeyword(keyword ?? ''), {
-    keyword,
-    provider,
-    status,
-  })
   const [pendingReplay, setPendingReplay] = useState<WebhookEventSummary | null>(null)
   const [reconcileOpen, setReconcileOpen] = useState(false)
 
@@ -68,6 +63,16 @@ export function WebhooksPage() {
     placeholderData: keepPreviousData,
   })
 
+  useAiListSearch(
+    '/system/webhooks',
+    (keyword) => changeKeyword(keyword ?? ''),
+    {
+      keyword,
+      provider,
+      status,
+    },
+    listQuery,
+  )
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const detailDrawer = useLinkedDetailDrawer(items)
   const replayMutation = useMutation({

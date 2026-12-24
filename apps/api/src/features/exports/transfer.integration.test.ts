@@ -79,8 +79,6 @@ it.skipIf(!url || !token || !endpoint)(
       departmentId: null,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [],
     }
     const makeRuntime = () => {

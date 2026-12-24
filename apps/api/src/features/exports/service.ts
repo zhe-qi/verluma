@@ -51,6 +51,7 @@ import {
   EXPORT_JOB_READ_PERMISSION,
   FULL_USER_EXPORT_VERSION_FIELD,
   PROPOSAL_VERSION_FIELD,
+  authorizedExportScope,
   canDownloadExport,
   recordExportScope,
   evaluateExportJobDownload,
@@ -152,6 +153,10 @@ function fullUserExportSelection(filters: {
   )
 }
 
+function exportScope(actor: AuthenticatedUser, jobType: ExportJobType) {
+  return resolveDataScope(actor, ['export:create', EXPORT_JOB_READ_PERMISSION[jobType]])
+}
+
 const persistExportJob = Effect.fnUntraced(function* (input: {
   actor: AuthenticatedUser
   jobType: ExportJobType
@@ -164,13 +169,17 @@ const persistExportJob = Effect.fnUntraced(function* (input: {
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
+  const scope = exportScope(input.actor, input.jobType)
+  if (scope.kind === 'NONE') {
+    return yield* appError('DATA_SCOPE_DENIED', { resource: '导出任务' })
+  }
   const created = yield* createExportJobRepo({
     ownerId: input.actor.id,
     departmentId: input.actor.departmentId,
     jobType: input.jobType,
     format: input.format,
     source: input.a2a ? 'a2a' : 'admin',
-    filters: recordExportScope(input.filters, resolveDataScope(input.actor)),
+    filters: recordExportScope(input.filters, scope),
     policy: yield* transferPolicy(input.jobType),
   })
   const dto = toExportJob(created)
@@ -196,7 +205,7 @@ const lockFullUserExportActor = Effect.fnUntraced(function* (actorId: string) {
     action: 'user:read',
     resource: GLOBAL_RESOURCE,
   })
-  if (resolveDataScope(actor).kind !== 'ALL') {
+  if (exportScope(actor, 'users').kind !== 'ALL') {
     return yield* appError('DATA_SCOPE_DENIED', { resource: '全量用户导出' })
   }
   return actor
@@ -216,6 +225,9 @@ const approvalSnapshot = Effect.fnUntraced(function* (id: string, actorId: strin
     return yield* snapshotConflict()
   }
   yield* lockFullUserExportActor(actorId)
+  if (authorizedExportScope(job, { kind: 'ALL' })?.kind !== 'ALL') {
+    return yield* snapshotConflict()
+  }
   const policy = yield* verifyTransferPolicy('users', job.policy)
   return { job, policy, businessVersion: job.snapshotDigest }
 })
@@ -344,7 +356,7 @@ export const createExportJob = Effect.fn('exports.create')(function* (
       const needsApproval =
         parsed.kind === 'users' &&
         fullUserExportSelection(userListInput?.filters ?? parsed.filter) &&
-        resolveDataScope(actor).kind === 'ALL' &&
+        exportScope(actor, 'users').kind === 'ALL' &&
         (yield* requiresApproval('export.users.full'))
       return yield* persistExportJob({
         actor,
@@ -527,8 +539,8 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
           action: EXPORT_JOB_READ_PERMISSION[claimed.jobType],
           resource: GLOBAL_RESOURCE,
         })
-        const scope = resolveDataScope(principal)
-        if (!canDownloadExport(claimed, scope)) {
+        const scope = authorizedExportScope(claimed, exportScope(principal, claimed.jobType))
+        if (!scope) {
           return yield* appError('DATA_SCOPE_DENIED', { resource: '导出快照' })
         }
         const selection = readUsersListExport(claimed.filters, claimed.format)
@@ -960,13 +972,18 @@ const presignExportJobs = Effect.fnUntraced(function* (
   for (const action of actions) {
     yield* authz.authorize({ principal: cedarPrincipal, action, resource: GLOBAL_RESOURCE })
   }
-  const scope = resolveDataScope(principal)
   for (const { job } of files) {
     yield* assertExportOwnerAccess(principal, job.ownerId)
-    if (!canDownloadExport(job, scope)) {
+    // export:read 只控制任务访问，文件内容沿用生成时的操作组合。
+    if (!canDownloadExport(job, exportScope(principal, job.jobType))) {
       return yield* appError('DATA_SCOPE_DENIED', { resource: '导出文件' })
     }
   }
+  yield* authz.authorize({
+    principal: cedarPrincipal,
+    action: 'export:create',
+    resource: GLOBAL_RESOURCE,
+  })
 
   const storage = yield* StorageService
   return yield* Effect.forEach(

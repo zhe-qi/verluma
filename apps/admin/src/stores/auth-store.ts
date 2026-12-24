@@ -9,14 +9,29 @@ export interface AdminAuthProfile {
   readonly username: string | null
   readonly name: string
   readonly avatarUrl: string | null
+  readonly departmentId?: string | null
   readonly departmentName: string | null
-  readonly dataScope: AuthMeOutput['dataScope']
   readonly roles: readonly string[]
   readonly permissions: readonly Permission[]
   readonly isSuperAdmin: boolean
   readonly mustChangePassword: boolean
   readonly twoFactorEnabled: boolean
   readonly twoFactorRequired?: boolean
+}
+
+// 对同一账号的普通资料刷新不重置工作台和助手。
+export function authAccessKey(user: AdminAuthProfile | null) {
+  return JSON.stringify(
+    user && [
+      user.id,
+      user.departmentId,
+      user.roles.toSorted(),
+      user.permissions.toSorted(),
+      user.isSuperAdmin,
+      user.mustChangePassword,
+      Boolean(user.twoFactorRequired),
+    ],
+  )
 }
 
 interface AuthState {
@@ -33,8 +48,8 @@ function mapAuthMeToProfile(me: AuthMeOutput): AdminAuthProfile {
     username: me.user.username,
     name: me.user.name,
     avatarUrl: me.user.avatarUrl,
+    departmentId: me.department?.id ?? null,
     departmentName: me.department?.name ?? null,
-    dataScope: me.dataScope,
     roles: me.roles,
     permissions: me.permissions,
     isSuperAdmin: me.isSuperAdmin,

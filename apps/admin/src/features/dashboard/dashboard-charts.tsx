@@ -140,11 +140,12 @@ export function TrendCard({
   rangePicker,
 }: {
   readonly trend: DashboardTrend
-  readonly rangePicker: ReactNode
+  readonly rangePicker?: ReactNode
   readonly scoped: boolean
 }) {
   const { accessibility } = useTheme()
   const isAnimationActive = accessibility['reduced-motion'] ? false : 'auto'
+  const gradient = useId().replace(/:/g, '')
   const hasData = trend.points.some((point) => point.operations > 0 || point.logins > 0)
 
   return (
@@ -169,11 +170,11 @@ export function TrendCard({
           <ChartContainer config={TREND_CONFIG} className="aspect-auto h-44 w-full sm:h-[248px]">
             <AreaChart data={[...trend.points]} margin={{ left: 8, right: 12, top: 8, bottom: 0 }}>
               <defs>
-                <linearGradient id="dashboard-operations" x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id={`dashboard-operations-${gradient}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={PRIMARY_TONE} stopOpacity={0.22} />
                   <stop offset="100%" stopColor={PRIMARY_TONE} stopOpacity={0} />
                 </linearGradient>
-                <linearGradient id="dashboard-logins" x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id={`dashboard-logins-${gradient}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={SECONDARY_TONE} stopOpacity={0.14} />
                   <stop offset="100%" stopColor={SECONDARY_TONE} stopOpacity={0} />
                 </linearGradient>
@@ -200,7 +201,7 @@ export function TrendCard({
                 stroke={SECONDARY_TONE}
                 strokeWidth={1.5}
                 strokeDasharray="4 4"
-                fill="url(#dashboard-logins)"
+                fill={`url(#dashboard-logins-${gradient})`}
               />
               <Area
                 type="monotone"
@@ -208,7 +209,7 @@ export function TrendCard({
                 dataKey="operations"
                 stroke={PRIMARY_TONE}
                 strokeWidth={2}
-                fill="url(#dashboard-operations)"
+                fill={`url(#dashboard-operations-${gradient})`}
               />
             </AreaChart>
           </ChartContainer>

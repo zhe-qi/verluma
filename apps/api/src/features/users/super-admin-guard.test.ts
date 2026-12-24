@@ -69,9 +69,16 @@ describe('超级管理员启用数不变量守卫（PGlite）', () => {
       departmentId: null,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
-      roles: [{ id: SEED_IDS.roleSuperAdmin, code: 'super_admin', permissions: [] }],
+      roles: [
+        {
+          id: SEED_IDS.roleSuperAdmin,
+          code: 'super_admin',
+          permissions: [],
+          dataScope: 'ALL',
+          customDepartmentIds: [],
+          scopeOverrides: [],
+        },
+      ],
     }
   }
 

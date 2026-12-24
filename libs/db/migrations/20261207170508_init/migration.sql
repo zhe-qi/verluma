@@ -3,7 +3,7 @@ CREATE TYPE "ai_conversation_status" AS ENUM('active', 'archived');--> statement
 CREATE TYPE "ai_message_finish_reason" AS ENUM('stop', 'tool_calls', 'length', 'content_filter', 'aborted', 'error');--> statement-breakpoint
 CREATE TYPE "ai_message_role" AS ENUM('user', 'assistant', 'system');--> statement-breakpoint
 CREATE TYPE "ai_tool_execution_status" AS ENUM('pending', 'running', 'succeeded', 'failed', 'cancelled');--> statement-breakpoint
-CREATE TYPE "ai_tool_risk_tier" AS ENUM('read', 'client', 'write');--> statement-breakpoint
+CREATE TYPE "ai_tool_risk_tier" AS ENUM('read', 'client', 'preference', 'write');--> statement-breakpoint
 CREATE TYPE "data_scope_type" AS ENUM('ALL', 'DEPT_AND_CHILDREN', 'DEPT_ONLY', 'CUSTOM', 'SELF_ONLY');--> statement-breakpoint
 CREATE TYPE "export_file_format" AS ENUM('csv', 'xlsx');--> statement-breakpoint
 CREATE TYPE "export_job_source" AS ENUM('admin', 'a2a');--> statement-breakpoint
@@ -343,6 +343,33 @@ CREATE TABLE "verification" (
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "workbench_selections" (
+	"user_id" uuid PRIMARY KEY,
+	"version_id" uuid,
+	"revision" integer NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "workbench_selections_revision" CHECK ("revision" > 0)
+);
+--> statement-breakpoint
+CREATE TABLE "workbench_versions" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"user_id" uuid NOT NULL,
+	"request_id" uuid NOT NULL,
+	"request_hash" text NOT NULL,
+	"source_version_id" uuid,
+	"preset_revision" text,
+	"conversation_id" uuid,
+	"title" text NOT NULL,
+	"definition" jsonb NOT NULL,
+	"selected" boolean NOT NULL,
+	"revision" integer NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "workbench_versions_request_uq" UNIQUE("user_id","request_id"),
+	CONSTRAINT "workbench_versions_owner_uq" UNIQUE("user_id","id"),
+	CONSTRAINT "workbench_versions_source" CHECK (("source_version_id" is null) <> ("preset_revision" is null)),
+	CONSTRAINT "workbench_versions_size" CHECK (char_length("title") between 1 and 80 and "revision" >= 0)
 );
 --> statement-breakpoint
 CREATE TABLE "departments" (
@@ -848,6 +875,7 @@ CREATE TABLE "roles" (
 	"name" text NOT NULL,
 	"description" text,
 	"data_scope" "data_scope_type" DEFAULT 'SELF_ONLY'::"data_scope_type" NOT NULL,
+	"scope_overrides" jsonb DEFAULT '[]' NOT NULL,
 	"permissions" text[] DEFAULT '{}'::text[] NOT NULL,
 	"is_system" boolean DEFAULT false NOT NULL,
 	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL
@@ -955,6 +983,7 @@ CREATE INDEX "user_live_super_admin_idx" ON "user" ("id") WHERE "is_super_admin"
 CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
+CREATE INDEX "workbench_versions_history_idx" ON "workbench_versions" ("user_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "departments_code_active_uq" ON "departments" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "departments_parent_id_idx" ON "departments" ("parent_id");--> statement-breakpoint
 CREATE INDEX "departments_leader_user_id_idx" ON "departments" ("leader_user_id") WHERE "leader_user_id" IS NOT NULL;--> statement-breakpoint
@@ -1078,6 +1107,10 @@ ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY 
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_owner_fk" FOREIGN KEY ("user_id","version_id") REFERENCES "workbench_versions"("user_id","id");--> statement-breakpoint
+ALTER TABLE "workbench_versions" ADD CONSTRAINT "workbench_versions_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "workbench_versions" ADD CONSTRAINT "workbench_versions_source_fk" FOREIGN KEY ("user_id","source_version_id") REFERENCES "workbench_versions"("user_id","id");--> statement-breakpoint
 ALTER TABLE "departments" ADD CONSTRAINT "departments_parent_id_departments_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "departments"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE CASCADE;--> statement-breakpoint

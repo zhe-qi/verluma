@@ -5,6 +5,7 @@ import { approvalNotificationsComments } from './schema/approvals-notifications.
 import { approvalsComments } from './schema/approvals.comments.ts'
 import { auditLogsComments } from './schema/audit-logs.comments.ts'
 import { authComments } from './schema/auth.comments.ts'
+import { dashboardComments } from './schema/dashboard.comments.ts'
 import { departmentsComments } from './schema/departments.comments.ts'
 import { dictsComments } from './schema/dicts.comments.ts'
 import { enumComments } from './schema/enums.comments.ts'
@@ -30,6 +31,7 @@ export const commentDescriptors = [
   ...approvalsComments,
   ...auditLogsComments,
   ...authComments,
+  ...dashboardComments,
   ...departmentsComments,
   ...dictsComments,
   ...enumComments,

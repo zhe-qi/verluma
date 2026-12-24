@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
 import { parseEnv } from '#infra/env'
+import { HatchetService } from '#infra/hatchet.layer'
 import { RedisService } from '#infra/redis.layer'
-import { hatchetLayerStub } from '#testing/stubs/hatchet.stub'
 
 import { buildCoreAppLayer } from '../src/composition/layers.ts'
 import { acquireLiteInfra, applyLiteEnvDefaults } from './lite-infra.ts'
@@ -30,7 +30,8 @@ describe('dev:lite 无 Docker 轻量开发基础设施', () => {
   it('applyLiteEnvDefaults 零配置可补齐开发默认值、保留已有覆盖并拒绝 production/worker', () => {
     const empty: Record<string, string | undefined> = {
       APP_PORT: '3100',
-      APP_ROLE: 'api',
+      APP_ROLE: 'all',
+      VERLUMA_TRANSFER_BUDGET: 'invalid',
       STATE_PROVIDER: 'postgres',
       HATCHET_PROVIDER: 'real',
       HATCHET_DASHBOARD_URL: 'http://localhost:8888',
@@ -39,11 +40,12 @@ describe('dev:lite 无 Docker 轻量开发基础设施', () => {
     applyLiteEnvDefaults(empty)
     const parsed = parseEnv(empty)
     expect(parsed.NODE_ENV).toBe('development')
-    expect(parsed.APP_ROLE).toBe('all')
+    expect(parsed.APP_ROLE).toBe('api')
+    expect(empty.VERLUMA_TRANSFER_BUDGET).toBeUndefined()
     expect(parsed.STATE_PROVIDER).toBe('redis')
     expect(parsed.APP_PORT).toBe(3100)
     expect(parsed.CAPTCHA_PROVIDER).toBe('stub')
-    expect(parsed.HATCHET_PROVIDER).toBe('embedded')
+    expect(parsed.HATCHET_PROVIDER).toBe('stub')
     expect(parsed.HATCHET_CLIENT_TOKEN).toBe('')
     expect(parsed.HATCHET_DASHBOARD_URL).toBe('')
 
@@ -104,11 +106,10 @@ describe('dev:lite 无 Docker 轻量开发基础设施', () => {
       )
       expect(bundle.seededOnBoot).toBe(true)
 
-      expect(bundle.layerOptions).not.toHaveProperty('hatchetLayer')
-      const runtime = ManagedRuntime.make(
-        buildCoreAppLayer(env, { ...bundle.layerOptions, hatchetLayer: hatchetLayerStub() }),
-      )
+      const runtime = ManagedRuntime.make(buildCoreAppLayer(env, bundle.layerOptions))
       try {
+        const engine = await runtime.runPromise(Effect.service(HatchetService))
+        expect(engine.outboxDeliveryEnabled).toBe(false)
         const snapshot = await runtime.runPromise(
           Effect.gen(function* () {
             const db = yield* DbService

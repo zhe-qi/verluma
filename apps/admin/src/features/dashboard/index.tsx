@@ -1,181 +1,307 @@
-import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
-import { useOpsStats } from '@/config/ops.gen'
-import { ActivityFeedCard, KpiCard, ModuleRankCard } from '@/features/dashboard/dashboard-panels'
-import { DashboardRangePicker } from '@/features/dashboard/dashboard-range-picker'
-import {
-  DashboardGrid,
-  ChartCardSkeleton,
-  PanelCardSkeleton,
-} from '@/features/dashboard/dashboard-skeleton'
+import { useAiWorkbenchPreview } from '@/config/ai.gen'
+import { getRequestErrorStatus } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { m } from '@/paraglide/messages.js'
-import { getLocale } from '@/paraglide/runtime.js'
-import { useAuthStore } from '@/stores/auth-store'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { RotateCw, TriangleAlert } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { authAccessKey, useAuthStore } from '@/stores/auth-store'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Pencil, Undo2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
-const LazyTrendCard = lazy(async () => ({
-  default: (await import('@/features/dashboard/dashboard-charts')).TrendCard,
-}))
-const LazyClientDistributionCard = lazy(async () => ({
-  default: (await import('@/features/dashboard/dashboard-charts')).ClientDistributionCard,
-}))
-const LazyHealthRadarCard = lazy(async () => ({
-  default: (await import('@/features/dashboard/dashboard-charts')).HealthRadarCard,
-}))
+import {
+  applyWorkbenchEdits,
+  createWorkbenchPreset,
+  workbenchEntries,
+  WorkbenchViewSchema,
+  type WorkbenchCapabilities,
+  type WorkbenchEdits,
+  type WorkbenchProjection,
+  type WorkbenchView,
+} from '@verluma/contract'
 
-import { compareIsoDateTimes, type DashboardRange } from '@verluma/contract'
+import { DashboardSkeleton } from './dashboard-skeleton'
+import { WorkbenchCatalog } from './workbench-catalog'
+import { dashboardCapabilities } from './workbench-data'
+import { WorkbenchHistory } from './workbench-history'
+import { WorkbenchRenderer } from './workbench-renderer'
 
-function DashboardError({ onRetry }: { readonly onRetry: () => void }) {
-  return (
-    <Card className="border-border rounded-xl py-0 shadow-none">
-      <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-        <span className="bg-destructive/10 text-destructive flex size-11 items-center justify-center rounded-full">
-          <TriangleAlert className="size-5" />
-        </span>
-        <div className="space-y-1">
-          <p className="text-sm font-medium">{m.dashboard_load_failed()}</p>
-          <p className="text-muted-foreground text-xs">{m.dashboard_load_failed_description()}</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          <RotateCw className="size-3.5" />
-          {m.dashboard_retry()}
-        </Button>
-      </div>
-    </Card>
-  )
+type Draft = {
+  base: WorkbenchView
+  edits: WorkbenchEdits
+  definition: WorkbenchProjection
+  requestId: string
+  conflict: boolean
 }
 
-export function Dashboard() {
-  const [range, setRange] = useState<DashboardRange>('30d')
-  const currentUser = useAuthStore((state) => state.auth.user)
-  const canReadAudit = evaluateUserPermission(currentUser, 'audit:read')
-  const canReadOps = canUseOptionalAction(currentUser, 'ops:read')
-
-  const overviewQuery = useQuery({
-    ...orpc.dashboard.overview.queryOptions({ input: { range } }),
-    placeholderData: keepPreviousData,
+function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: string }) {
+  const client = useQueryClient()
+  const agentDraft = useAiWorkbenchPreview()
+  const [draft, setDraft] = useState<Draft>()
+  const [peek, setPeek] = useState(false)
+  const [previewId, setPreviewId] = useState<string | null>()
+  const [savedId, setSavedId] = useState<string>()
+  const current = useQuery(orpc.dashboard.workbench.queryOptions())
+  const viewing = previewId !== undefined
+  const preview = useQuery({
+    ...orpc.dashboard.workbenchPreview.queryOptions({ input: { versionId: previewId ?? null } }),
+    enabled: viewing,
   })
-  const auditQuery = useQuery({
-    ...orpc.dashboard.auditStats.queryOptions({ input: { range } }),
-    enabled: canReadAudit,
-    placeholderData: keepPreviousData,
+  const stillActive = () => authAccessKey(useAuthStore.getState().auth.user) === access
+  const select = useMutation({
+    ...orpc.dashboard.selectWorkbench.mutationOptions(),
+    onSuccess: async () => {
+      if (!stillActive()) {
+        return
+      }
+      setPreviewId(undefined)
+      setSavedId(undefined)
+      await current.refetch()
+    },
+    onError: async (error) => {
+      if (!stillActive() || getRequestErrorStatus(error) !== 409) {
+        return
+      }
+      toast.error(m.dashboard_workbench_select_conflict())
+      await current.refetch()
+    },
   })
-  const opsQuery = useOpsStats(range, canReadOps)
-
-  // 有审计权限时等待范围统计，避免先显示个人数字。切换周期时旧数据只与同一周期的面板组合。
-  const scopedStats = canReadAudit && !auditQuery.isError
-  const audit = scopedStats ? auditQuery.data : undefined
-  const data = scopedStats ? audit : overviewQuery.data
-  const visibleRange = data?.range ?? range
-  const overview = overviewQuery.data?.range === visibleRange ? overviewQuery.data : undefined
-  const ops =
-    canReadOps && !opsQuery.isError && opsQuery.data?.range === visibleRange
-      ? opsQuery.data
-      : undefined
-  const healthRadar = ops ? [...ops.healthRadar] : []
-  if (ops && audit) {
-    healthRadar.unshift({
-      key: 'login_security',
-      axis: m.dashboard_login_security(),
-      current: audit.loginSecurity.current,
-      baseline: audit.loginSecurity.previous,
-    })
-  }
-  const activitiesById = new Map(
-    [...(audit?.recentActivities ?? []), ...(overview?.recentActivities ?? [])].map((item) => [
-      item.id,
-      item,
-    ]),
-  )
-  const recentActivities = [...activitiesById.values()]
-    .sort(
-      (left, right) =>
-        compareIsoDateTimes(right.createdAt, left.createdAt) || left.id.localeCompare(right.id),
-    )
-    .slice(0, 10)
-  const isLoading = scopedStats ? auditQuery.isLoading : overviewQuery.isLoading
+  const save = useMutation({
+    ...orpc.dashboard.saveWorkbench.mutationOptions(),
+    onSuccess: async (receipt) => {
+      if (!stillActive()) {
+        return
+      }
+      setDraft(undefined)
+      setSavedId(receipt.selected ? undefined : receipt.versionId)
+      toast.success(
+        receipt.selected ? m.dashboard_workbench_saved() : m.dashboard_workbench_history_saved(),
+      )
+      await Promise.all([
+        current.refetch(),
+        client.invalidateQueries({ queryKey: orpc.dashboard.workbenchHistory.key() }),
+      ])
+    },
+    onError: async (error) => {
+      if (!stillActive() || getRequestErrorStatus(error) !== 409) {
+        return
+      }
+      setDraft((old) => old && { ...old, conflict: true, requestId: crypto.randomUUID() })
+      await current.refetch()
+    },
+  })
 
   useEffect(() => {
-    if (!isLoading) {
+    if (!current.isLoading) {
       return
     }
     beginRouteProgress()
     return () => endRouteProgress()
-  }, [isLoading])
-  const failedSections = [
-    overviewQuery.isError ? m.dashboard_personal_stats() : null,
-    canReadAudit && auditQuery.isError ? m.dashboard_audit_stats() : null,
-    canReadOps && opsQuery.isError ? m.dashboard_operations_stats() : null,
-  ].filter(Boolean)
+  }, [current.isLoading])
 
-  function retry() {
-    if (overviewQuery.isError) {
-      void overviewQuery.refetch()
-    }
-    if (canReadAudit && auditQuery.isError) {
-      void auditQuery.refetch()
-    }
-    if (canReadOps && opsQuery.isError) {
-      void opsQuery.refetch()
+  if (current.isPending) {
+    return <DashboardSkeleton caps={caps} />
+  }
+  const parsed = WorkbenchViewSchema.safeParse(current.data)
+  if (current.isError || !parsed.success) {
+    return (
+      <>
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          {m.dashboard_workbench_failed()}
+          <Button size="sm" variant="outline" onClick={() => void current.refetch()}>
+            {m.dashboard_retry()}
+          </Button>
+        </div>
+        <WorkbenchRenderer
+          definition={createWorkbenchPreset(caps)}
+          actions={<h2 className="font-semibold">{m.dashboard_workbench_preset()}</h2>}
+        />
+      </>
+    )
+  }
+
+  const view = parsed.data
+  const busy = save.isPending || select.isPending
+  const editing = draft && !peek && !view.readOnly
+  const generating = agentDraft && !draft && !viewing && !view.readOnly
+  const snapshot = viewing ? preview.data : editing ? draft.base : view
+  const canSave =
+    editing &&
+    !busy &&
+    JSON.stringify(workbenchEntries(draft.base.definition)) !==
+      JSON.stringify(workbenchEntries(draft.definition))
+
+  function change(base: WorkbenchView, edits: WorkbenchEdits) {
+    try {
+      const definition = edits.length
+        ? applyWorkbenchEdits(base.definition, edits, caps)
+        : base.definition
+      setSavedId(undefined)
+      setDraft({
+        base,
+        edits,
+        definition,
+        requestId: crypto.randomUUID(),
+        conflict: draft?.conflict ?? false,
+      })
+    } catch {
+      toast.error(m.dashboard_workbench_limit())
     }
   }
 
+  function submit() {
+    if (!draft || !canSave) {
+      return
+    }
+    save.mutate({
+      requestId: draft.requestId,
+      sourceVersionId: draft.base.versionId,
+      presetRevision: draft.base.presetRevision,
+      revision: draft.base.revision,
+      mode: draft.conflict ? 'history' : 'select',
+      edits: draft.edits,
+    })
+  }
+
+  function useVersion(versionId: string | null) {
+    select.mutate({ versionId, revision: view.revision })
+  }
+
+  if (viewing && (preview.isError || !snapshot)) {
+    return (
+      <div className="flex items-center gap-3">
+        {preview.isError ? (
+          <Button variant="outline" onClick={() => void preview.refetch()}>
+            {m.dashboard_retry()}
+          </Button>
+        ) : (
+          <span role="status">{m.common_loading()}</span>
+        )}
+        <Button variant="ghost" onClick={() => setPreviewId(undefined)}>
+          {m.dashboard_workbench_cancel_preview()}
+        </Button>
+      </div>
+    )
+  }
+
+  const title = snapshot?.versionId ? snapshot.title : m.dashboard_workbench_preset()
+  const actions = (
+    <>
+      <h2 className="me-1 text-base font-semibold wrap-anywhere">{title}</h2>
+      {!viewing && !peek && !generating && !view.readOnly && (
+        <WorkbenchCatalog
+          caps={caps}
+          definition={editing ? draft.definition : view.definition}
+          disabled={busy}
+          add={(card) =>
+            change(editing ? draft.base : view, [
+              ...(editing ? draft.edits : []),
+              { op: 'add', id: 'c' + crypto.randomUUID(), card },
+            ])
+          }
+        />
+      )}
+      {viewing ? (
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => setPreviewId(undefined)}
+          >
+            {m.dashboard_workbench_cancel_preview()}
+          </Button>
+          {!view.readOnly && (
+            <Button
+              size="sm"
+              disabled={busy || previewId === view.versionId}
+              onClick={() => useVersion(previewId)}
+            >
+              {m.dashboard_workbench_select()}
+            </Button>
+          )}
+        </>
+      ) : peek ? (
+        <Button size="sm" variant="outline" onClick={() => setPeek(false)}>
+          {m.dashboard_workbench_draft()}
+        </Button>
+      ) : editing ? (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy || !draft.edits.length}
+            onClick={() => change(draft.base, draft.edits.slice(0, -1))}
+          >
+            <Undo2 />
+            {m.dashboard_workbench_undo()}
+          </Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => setDraft(undefined)}>
+            {m.common_cancel()}
+          </Button>
+          <Button size="sm" disabled={!canSave} onClick={submit}>
+            {draft.conflict ? m.dashboard_workbench_history_only() : m.dashboard_workbench_save()}
+          </Button>
+        </>
+      ) : generating ? (
+        <span role="status" className="text-muted-foreground text-xs">
+          {m.dashboard_workbench_ai_preview()}
+        </span>
+      ) : (
+        <>
+          <WorkbenchHistory current={view} preview={setPreviewId} />
+          {!view.readOnly && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => change(view, [])}>
+              <Pencil />
+              {m.dashboard_workbench_edit()}
+            </Button>
+          )}
+        </>
+      )}
+    </>
+  )
+  return (
+    <>
+      {view.readOnly && (
+        <span role="status" className="text-muted-foreground text-sm">
+          {m.dashboard_workbench_read_only()}
+        </span>
+      )}
+      {editing && draft.conflict && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          {m.dashboard_workbench_conflict()}
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => setPeek(true)}>
+            {m.dashboard_workbench_latest()}
+          </Button>
+        </div>
+      )}
+      {savedId && !viewing && !view.readOnly && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+          {m.dashboard_workbench_history_saved()}
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => useVersion(savedId)}>
+            {m.dashboard_workbench_select()}
+          </Button>
+        </div>
+      )}
+      <WorkbenchRenderer
+        key={`${snapshot?.versionId ?? 'preset'}-${generating ? 'ai' : 'saved'}`}
+        definition={editing ? draft.definition : generating ? agentDraft : snapshot!.definition}
+        actions={actions}
+        edit={editing && !busy ? (edit) => change(draft.base, [...draft.edits, edit]) : undefined}
+      />
+    </>
+  )
+}
+
+export function Dashboard() {
+  const user = useAuthStore((state) => state.auth.user)
+  const access = authAccessKey(user)
   return (
     <DashboardShell>
       <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
-        {failedSections.length > 0 && (data || isLoading) && (
-          <div role="status" className="text-muted-foreground flex items-center gap-2 text-xs">
-            {m.dashboard_section_load_failed({
-              sections: failedSections.join(getLocale() === 'en' ? ', ' : '、'),
-            })}
-            <Button variant="outline" size="sm" onClick={retry}>
-              {m.dashboard_retry()}
-            </Button>
-          </div>
-        )}
-        {!data && !isLoading && <DashboardError onRetry={retry} />}
-        <DashboardGrid
-          statsFailed={!data && !isLoading}
-          canReadAudit={scopedStats}
-          canReadOps={canReadOps && !opsQuery.isError}
-          kpis={data?.kpis.map((kpi) => (
-            <KpiCard key={kpi.key} kpi={kpi} />
-          ))}
-          healthKpi={ops && <KpiCard kpi={ops.asyncHealthKpi} />}
-          trend={
-            data && (
-              <Suspense fallback={<ChartCardSkeleton trend />}>
-                <LazyTrendCard
-                  trend={data.trend}
-                  scoped={Boolean(audit)}
-                  rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
-                />
-              </Suspense>
-            )
-          }
-          distribution={
-            data && (
-              <Suspense fallback={<ChartCardSkeleton />}>
-                <LazyClientDistributionCard distribution={data.clientDistribution} />
-              </Suspense>
-            )
-          }
-          radar={
-            ops && (
-              <Suspense fallback={<PanelCardSkeleton />}>
-                <LazyHealthRadarCard dimensions={healthRadar} />
-              </Suspense>
-            )
-          }
-          modules={data && <ModuleRankCard activity={data.moduleActivity} />}
-          activities={(audit || overview) && <ActivityFeedCard activities={recentActivities} />}
-        />
+        {user && <Workbench key={access} access={access} caps={dashboardCapabilities(user)} />}
       </div>
     </DashboardShell>
   )

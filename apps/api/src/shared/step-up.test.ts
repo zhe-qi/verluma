@@ -22,8 +22,6 @@ const ctx: RequestContext = {
     isSuperAdmin: false,
     isDisabled: false,
     roles: [],
-    dataScope: 'SELF_ONLY',
-    visibleDepartmentIds: [],
     twoFactorEnabled: false,
   },
 }

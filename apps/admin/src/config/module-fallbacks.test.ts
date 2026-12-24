@@ -53,10 +53,18 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(ai.getAiCommands({ isSuperAdmin: true, permissions: [] }, '/')).toEqual([])
   expect(ai.ProposalHint({ id: 'proposal' })).toBeNull()
   expect(ai.AiAssistantDrawer()).toBeNull()
+  expect(ai.AiAssistantHome()).toBeNull()
+  expect(ai.useAiWorkbenchPreview()).toBeNull()
+  const client = new QueryClient()
+  client.setQueryData(['dashboard', 'workbench'], { revision: 2 })
+  ai.clearAiQueries(client)
+  ops.clearOpsDashboardQueries(client)
+  expect(client.getQueryData(['dashboard', 'workbench'])).toEqual({ revision: 2 })
   expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
   expect(departments.installed).toBe(false)
   expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
   expect(exportsModule.taskCenterPermissions).toEqual([])
+  expect(exportsModule.resolveTaskCenterTab).toThrow('轻量模式')
   expect(exportsModule.UserExportButton({ onClick: apply })).toBeNull()
   expect(
     exportsModule.UserTransferDialogs({
@@ -101,6 +109,7 @@ it('只为已安装的管理台页面注册可预加载的标签路由', () => {
     ['approvals', '/approval-flow'],
     ['approvals', '/approvals'],
     ['departments', '/system/departments'],
+    ['ai', '/ai-agent'],
     ['ai', '/audit/ai'],
     ['ops', '/system/webhooks'],
     ['ops', '/system/ops-monitor'],

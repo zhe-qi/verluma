@@ -305,6 +305,7 @@ export function exportProjectionSql(
       select(
         dictTypes,
         and(
+          toScopeSql(scope, {}),
           isNull(dictTypes.deletedAt),
           f.status ? eq(dictTypes.status, f.status) : undefined,
           keywordFilter(f.keyword, [dictTypes.code, dictTypes.name]),
@@ -323,6 +324,7 @@ export function exportProjectionSql(
       select(
         params,
         and(
+          toScopeSql(scope, {}),
           f.valueType ? eq(params.valueType, f.valueType) : undefined,
           f.isPublic === undefined ? undefined : eq(params.isPublic, f.isPublic),
           keywordFilter(f.keyword, [params.key, params.name]),

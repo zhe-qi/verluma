@@ -6,12 +6,15 @@ import { DeleteResultSchema } from '#core/primitives'
 import { ListOnlineSessionsOutputSchema } from '../auth/schema.ts'
 import {
   AdminUserSchema,
+  UserWriteResultSchema,
   AssignUserRolesInputSchema,
   BatchRemoveUsersInputSchema,
   BatchRemoveUsersOutputSchema,
   BatchUserStatusInputSchema,
   BatchUserStatusOutputSchema,
   CreateUserInputSchema,
+  DiagnoseAccessInputSchema,
+  DiagnoseAccessOutputSchema,
   ListUsersInputSchema,
   ListUsersOutputSchema,
   ResetUserPasswordInputSchema,
@@ -51,6 +54,18 @@ export const contract = {
     .input(UserIdInputSchema)
     .output(AdminUserSchema),
 
+  diagnoseAccess: adminProcedure('user:read')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/users/{id}/access-diagnosis',
+        summary: '诊断指定用户对目标用户记录的操作权限（另需用户写权限和角色读权限）',
+        tags: ['用户管理'],
+      }),
+    )
+    .input(DiagnoseAccessInputSchema)
+    .output(DiagnoseAccessOutputSchema),
+
   create: audited(
     adminProcedure('user:write', { stepUp: 'required' })
       .errors(userWriteErrors)
@@ -64,7 +79,7 @@ export const contract = {
         }),
       )
       .input(CreateUserInputSchema)
-      .output(AdminUserSchema),
+      .output(UserWriteResultSchema),
   ),
 
   update: audited(
@@ -79,7 +94,7 @@ export const contract = {
         }),
       )
       .input(UpdateUserInputSchema)
-      .output(AdminUserSchema),
+      .output(UserWriteResultSchema),
   ),
 
   assignRoles: audited(
@@ -94,7 +109,7 @@ export const contract = {
         }),
       )
       .input(AssignUserRolesInputSchema)
-      .output(AdminUserSchema),
+      .output(UserWriteResultSchema),
   ),
 
   remove: audited(

@@ -23,12 +23,14 @@ test('直达列表不加载看板，切到看板时图表与统计接口并行�
     await expect.poll(() => modules.has('/api/rpc/admin/dashboard/auditStats')).toBe(true)
     await expect.poll(() => modules.has('/src/features/dashboard/dashboard-charts.tsx')).toBe(true)
     await expect(page.getByText('异步任务健康度', { exact: true })).toBeVisible()
-    await expect(page.getByText('最近关键动态', { exact: true })).toBeVisible()
+    // 合并活动需要同一周期的两份快照，不能在审计加载中显示不完整的个人列表。
+    await expect(page.getByText('最近关键动态', { exact: true })).toHaveCount(0)
     await expect(page.getByText('管理操作', { exact: true })).toHaveCount(0)
   } finally {
     audit.resolve()
   }
   await expect(page.getByText('登录终端分布', { exact: true })).toBeVisible()
+  await expect(page.getByText('最近关键动态', { exact: true })).toBeVisible()
 })
 
 test('从卡片滚动列表切回看板时，首帧即可滚动整个页面', async ({ page }) => {

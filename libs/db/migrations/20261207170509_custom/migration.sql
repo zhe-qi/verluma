@@ -420,3 +420,41 @@ COMMENT ON COLUMN "public"."storage_multipart_uploads"."next_retry_at" IS '允�
 COMMENT ON COLUMN "public"."storage_multipart_uploads"."created_at" IS '创建时间（UTC）';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."export_jobs"."error_code" IS '脱敏的导出阶段错误码';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."workbench_selections" IS '用户上次选用的工作台';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."workbench_versions" IS '个人工作台永久版本及保存回执';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."roles"."scope_overrides" IS '逐权限点覆盖角色默认范围，未覆盖的权限点继承默认范围';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_selections"."revision" IS '选择修订号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_selections"."updated_at" IS '最后更新时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_selections"."user_id" IS '所属用户';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_selections"."version_id" IS '当前版本，空表示系统预设';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."conversation_id" IS '来源助手会话，独立于会话清理';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."definition" IS '受限的工作台布局定义，不含业务数据';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."preset_revision" IS '来源系统预设修订，含当时的可用组件范围';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."request_hash" IS '规范化编辑请求摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."request_id" IS '幂等请求标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."revision" IS '提交时的选择修订号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."selected" IS '提交时是否自动选用';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."source_version_id" IS '来源个人版本，空表示系统预设';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."title" IS '服务端生成的工作台标题';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."workbench_versions"."user_id" IS '所属用户';

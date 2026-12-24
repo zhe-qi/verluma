@@ -23,7 +23,13 @@ import { authorizeAction } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
 import { loadPrincipalFromDb } from './principal-loader.ts'
 import { CurrentRequestContext, type RequestContext } from './request-context.ts'
-import { evaluateGrantAuthority, prepareGrantActor, resolveDataScope } from './scope-plan.ts'
+import {
+  evaluateGrantAuthority,
+  explainScopeGrants,
+  prepareGrantActor,
+  resolveActionAuthority,
+  resolveDataScope,
+} from './scope-plan.ts'
 
 const MEMBER_USER_ID = SEED_IDS.userMember
 
@@ -166,7 +172,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
     }).pipe(Effect.provide(harness.dbLayer)),
   )
 
-  it.effect('有 RedisService 时命中版本化缓存免查 PG，失效版本号后重新回源', () =>
+  it.effect('旧缓存回源一次并覆盖，命中版本化缓存免查 PG，失效版本号后重新回源', () =>
     Effect.gen(function* () {
       const realDb = yield* DbService
       let dbUseCalls = 0
@@ -187,7 +193,24 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
 
       return yield* Effect.gen(function* () {
         const authz = yield* AuthzService
+        const redis = yield* RedisService
+        const key = buildPrincipalCacheKey(0, MEMBER_USER_ID)
+        const old = JSON.stringify({
+          id: MEMBER_USER_ID,
+          name: '旧缓存脏名',
+          email: null,
+          isDisabled: false,
+          isSuperAdmin: false,
+          departmentId: null,
+          dataScope: 'ALL',
+          visibleDepartmentIds: [],
+          subtreeDepartmentIds: [],
+          roles: [{ id: SEED_IDS.roleMember, code: 'member', permissions: ['user:write'] }],
+        })
+        yield* redis.set(key, old, 300)
+        assert.equal((yield* redis.getPrincipalCache(MEMBER_USER_ID)).raw, old)
         const first = yield* loadPrincipalFromDb(MEMBER_USER_ID)
+        assert.equal((yield* redis.getPrincipalCache(MEMBER_USER_ID)).raw, JSON.stringify(first))
         const second = yield* loadPrincipalFromDb(MEMBER_USER_ID)
         assert.strictEqual(first?.email, 'member@verluma.dev')
         assert.strictEqual(second?.email, 'member@verluma.dev')
@@ -199,6 +222,52 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         assert.strictEqual(dbUseCalls, 2)
       }).pipe(Effect.provide(testLayer))
     }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('超管仍能解释自定义覆盖，单次装载后可直接复用缓存', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const roleId = randomUUID()
+      yield* Effect.acquireRelease(
+        db.use((d) =>
+          d.insert(roles).values({
+            id: roleId,
+            name: '自定义授权',
+            code: roleId,
+            permissions: ['user:read'],
+            scopeOverrides: [
+              {
+                permission: 'user:read',
+                dataScope: 'CUSTOM',
+                customDepartmentIds: [SEED_IDS.deptRd],
+              },
+            ],
+          }),
+        ),
+        () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
+      )
+      yield* db.use((d) => d.insert(userRoles).values({ userId: SEED_IDS.userSuperAdmin, roleId }))
+      let calls = 0
+      const countingDb = DbService.of({
+        ...db,
+        use: (fn) => {
+          calls++
+          return db.use(fn)
+        },
+      })
+      const load = loadPrincipalFromDb(SEED_IDS.userSuperAdmin).pipe(
+        Effect.provideService(DbService, countingDb),
+      )
+      const admin = yield* load
+      assert.isNotNull(admin)
+      assert.isTrue(
+        explainScopeGrants(admin, 'user:read', { departmentId: SEED_IDS.deptRd }).some(
+          (source) => source.roleCode === roleId && source.overridden && source.matched,
+        ),
+      )
+      assert.deepEqual(yield* load, admin)
+      assert.equal(calls, 1)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(harness.dbLayer, redisLayerStub()))),
   )
 
   it.effect('顺序两次加载各自回源一次', () =>
@@ -228,7 +297,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
     Effect.gen(function* () {
       const principal = yield* loadPrincipalFromDb(MEMBER_USER_ID)
       assert.strictEqual(principal?.email, 'member@verluma.dev')
-      assert.strictEqual(principal?.dataScope, 'SELF_ONLY')
+      assert.strictEqual(resolveActionAuthority(principal!, 'dict:read').dataScope, 'SELF_ONLY')
       assert.include(principal?.roles.map((r) => r.code) ?? [], 'member')
     }).pipe(Effect.provide(harness.dbLayer)),
   )
@@ -296,9 +365,16 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         departmentId: null,
         isSuperAdmin: false,
         isDisabled,
-        dataScope: 'SELF_ONLY',
-        visibleDepartmentIds: [],
-        roles: [{ id: '0195b4e2-0000-7000-8000-000000000102', code: 'member', permissions }],
+        roles: [
+          {
+            dataScope: 'SELF_ONLY',
+            customDepartmentIds: [],
+            scopeOverrides: [],
+            id: '0195b4e2-0000-7000-8000-000000000102',
+            code: 'member',
+            permissions,
+          },
+        ],
       },
     })
 
@@ -325,7 +401,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
   })
 
   it.effect(
-    'DEPT_AND_CHILDREN + CUSTOM 合并时严格区分 visibleDepartmentIds 与 subtreeDepartmentIds，忽略缺字段的旧缓存',
+    'DEPT_AND_CHILDREN + CUSTOM 合并时严格区分 visibleDepartmentIds 与 subtreeDepartmentIds',
     () => {
       const redisLayer = redisLayerStub()
       const testLayer = Layer.mergeAll(harness.dbLayer, redisLayer)
@@ -344,8 +420,6 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
         .runInRollbackTx(() =>
           Effect.gen(function* () {
             const db = yield* DbService
-            const redis = yield* RedisService
-
             yield* db.use((d) =>
               d.insert(departments).values([
                 {
@@ -447,30 +521,15 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
               ]),
             )
 
-            // 模拟升级前缺少 subtreeDepartmentIds 字段的旧缓存：必须从 PG 读取最新状态
-            const staleKey = buildPrincipalCacheKey(0, MIXED_USER_ID)
-            yield* redis.set(
-              staleKey,
-              JSON.stringify({
-                id: MIXED_USER_ID,
-                email: 'mixed-scope@verluma.dev',
-                name: '旧缓存脏名',
-                departmentId: DEPT_A_ID,
-                isSuperAdmin: false,
-                isDisabled: false,
-                dataScope: 'DEPT_AND_CHILDREN',
-                visibleDepartmentIds: [DEPT_A_ID, DEPT_A1_ID, DEPT_X_ID],
-                roles: [],
-              }),
-              300,
-            )
-
             const mixed = yield* loadPrincipalFromDb(MIXED_USER_ID)
             assert.isNotNull(mixed)
             assert.strictEqual(mixed.name, '复合范围主管')
-            assert.strictEqual(mixed.dataScope, 'DEPT_AND_CHILDREN')
+            assert.strictEqual(
+              resolveActionAuthority(mixed, 'user:read').dataScope,
+              'DEPT_AND_CHILDREN',
+            )
             assert.deepStrictEqual(
-              [...mixed.visibleDepartmentIds].sort(),
+              [...resolveActionAuthority(mixed, 'user:read').visibleDepartmentIds].sort(),
               [DEPT_A_ID, DEPT_A1_ID, DEPT_X_ID].sort(),
             )
             // subtreeDepartmentIds 绝不得混入 CUSTOM 扁平部门 DEPT_X_ID，也不包含 DEPT_X1_ID
@@ -482,8 +541,11 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
             // 无归属部门但持有 DEPT_AND_CHILDREN + CUSTOM 时：subtreeDepartmentIds 为空且 dataScope 降级为 CUSTOM
             const unassigned = yield* loadPrincipalFromDb(UNASSIGNED_MIXED_USER_ID)
             assert.isNotNull(unassigned)
-            assert.strictEqual(unassigned.dataScope, 'CUSTOM')
-            assert.deepStrictEqual(unassigned.visibleDepartmentIds, [DEPT_X_ID])
+            assert.strictEqual(resolveActionAuthority(unassigned, 'user:read').dataScope, 'CUSTOM')
+            assert.deepStrictEqual(
+              resolveActionAuthority(unassigned, 'user:read').visibleDepartmentIds,
+              [DEPT_X_ID],
+            )
             assert.deepStrictEqual(unassigned.subtreeDepartmentIds, [])
           }),
         )
@@ -600,21 +662,40 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
             ]) {
               const loaded = yield* loadPrincipalFromDb(userId)
               assert.isNotNull(loaded)
-              assert.strictEqual(loaded.dataScope, 'SELF_ONLY')
-              assert.deepStrictEqual(loaded.visibleDepartmentIds, [])
+              assert.strictEqual(
+                resolveActionAuthority(loaded, 'role:write').dataScope,
+                'SELF_ONLY',
+              )
+              assert.deepStrictEqual(
+                resolveActionAuthority(loaded, 'role:write').visibleDepartmentIds,
+                [],
+              )
               assert.deepStrictEqual(loaded.subtreeDepartmentIds, [])
-              assert.deepStrictEqual(resolveDataScope(loaded), { kind: 'SELF', ownerId: userId })
+              assert.deepStrictEqual(resolveDataScope(loaded, 'role:write'), {
+                kind: 'SELF',
+                ownerId: userId,
+              })
               assert.isFalse(
-                evaluateGrantAuthority(prepareGrantActor(loaded), {
-                  dataScope: 'DEPT_ONLY',
-                  permissions: ['role:write'],
-                }).allowed,
+                evaluateGrantAuthority(
+                  prepareGrantActor(loaded),
+                  {
+                    dataScope: 'DEPT_ONLY',
+                    permissions: ['role:write'],
+                    scopeOverrides: [],
+                  },
+                  'role:write',
+                ).allowed,
               )
               assert.isFalse(
-                evaluateGrantAuthority(prepareGrantActor(loaded), {
-                  dataScope: 'DEPT_AND_CHILDREN',
-                  permissions: ['role:write'],
-                }).allowed,
+                evaluateGrantAuthority(
+                  prepareGrantActor(loaded),
+                  {
+                    dataScope: 'DEPT_AND_CHILDREN',
+                    permissions: ['role:write'],
+                    scopeOverrides: [],
+                  },
+                  'role:write',
+                ).allowed,
               )
             }
           }),
@@ -716,7 +797,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
             assert.sameMembers([...(initial?.subtreeDepartmentIds ?? [])], [departmentId, childId])
             const fresh = yield* loadPrincipalFromDb(userId)
             assert.deepEqual(fresh?.roles, [])
-            assert.equal(fresh?.dataScope, 'SELF_ONLY')
+            assert.equal(resolveDataScope(fresh!, 'dict:read').kind, 'NONE')
           }),
         () =>
           db

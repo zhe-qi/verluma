@@ -52,12 +52,7 @@ ai.saved(values, await orpcClient.orders.create(values))
 
 ## 验收
 
-```bash
-pnpm --filter @verluma/admin typecheck
-pnpm --filter @verluma/admin build
-pnpm --filter @verluma/admin test:e2e   # 触及登录/关键路径时
-pnpm check
-```
+先跑相关页面用例，收尾按根指引统一运行 verify。单独排查类型问题可用 `pnpm --filter @verluma/admin typecheck`。涉及登录或关键路径时补跑计划未覆盖的专项 E2E，构建问题再运行管理台 build。
 
 - 不要引入 Effect / Axios / Radix UI；不要手写 fetch（S3 预签名直传除外）。
 - 不要因为 React Compiler 而机械加 `useMemo` / `useCallback`。

@@ -2,6 +2,15 @@ name: 模板验收
 
 on:
   pull_request:
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: '37 19 * * 6'
+  workflow_dispatch:
+
+concurrency:
+  group: template-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,49 +32,34 @@ jobs:
           package-manager-cache: false
       - run: npm install --global pnpm@12.30.1
       - run: pnpm install --frozen-lockfile
-      # module:printing
-      - name: 准备固定版本的打印资源
-        run: pnpm build:printing
-      # endmodule
-      # module:exports
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version: '1.27.5'
-          cache-dependency-path: libs/excelize/go/go.sum
-      - name: 安装 CSV 编译目标并验证两个文件包
-        run: |
-          rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
-          export RUSTUP_TOOLCHAIN=1.92.0
-          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
-          pnpm test:transfers
-      # endmodule
-      - name: 规划 PR 模板验收场景
+      - name: 按 PR 差异规划验证
         id: plan
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/dev/ci.mjs "$RUNNER_TEMP/changes" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.plan.outputs.matrixNative != 'false'
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: libs/excelize/go/go.sum
+      - name: 安装派生工程构建所需的 CSV 编译目标
+        if: steps.plan.outputs.matrixNative != 'false'
         run: |
-          paths="$RUNNER_TEMP/verluma-template-paths"
-          # 关闭重命名检测，将旧路径和新路径分别交给归属判定。
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-             ! git diff --no-renames --name-status -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
-            echo "无法确定 PR 差异，运行完整模板验收"
-            : > "$paths"
-          fi
-          plan="$RUNNER_TEMP/verluma-template-plan.json"
-          if ! node scripts/template/verify-matrix.ts --name-status0 "$paths" --plan > "$plan"; then
-            echo "增量规划失败，运行完整模板验收"
-            : > "$paths"
-            echo "mode=full" >> "$GITHUB_OUTPUT"
-          else
-            cat "$plan"
-            node -e "console.log('mode=' + JSON.parse(require('node:fs').readFileSync(process.argv[1])).mode)" "$plan" >> "$GITHUB_OUTPUT"
-          fi
+          rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=1.92.0" >> "$GITHUB_ENV"
       - name: 模块装配、矩阵规划与 CLI 单测
-        if: steps.plan.outputs.mode == 'affected'
+        if: steps.plan.outputs.full == 'false' && (steps.plan.outputs.units == 'true' || steps.plan.outputs.tools == 'true')
         run: pnpm template:check --tagsFilter '!preset'
       - name: 完整预设、脚手架与模板单测
-        if: steps.plan.outputs.mode != 'affected'
+        if: steps.plan.outputs.full != 'false'
         run: pnpm template:check
       - name: 验证选定矩阵
-        run: node scripts/template/verify-matrix.ts --name-status0 "$RUNNER_TEMP/verluma-template-paths"
+        if: steps.plan.outputs.full != 'false' || steps.plan.outputs.units == 'true'
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            args=(--name-status0 "$RUNNER_TEMP/changes")
+          fi
+          node scripts/template/verify-matrix.ts "${args[@]}"

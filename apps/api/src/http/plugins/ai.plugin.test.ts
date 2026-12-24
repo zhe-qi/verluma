@@ -55,6 +55,8 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { authLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
 import {
+  WorkbenchReceiptSchema,
+  WorkbenchViewSchema,
   AiFormRunSchema,
   AiRunSchema,
   isPermission,
@@ -68,6 +70,7 @@ import {
   type Permission,
 } from '@verluma/contract'
 import {
+  workbenchVersions,
   aiConversations,
   aiMessages,
   aiRuns,
@@ -458,6 +461,254 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       },
     }
   }
+
+  async function choosePreset(api: Awaited<ReturnType<typeof build>>) {
+    const dashboard = (name: string, json?: unknown) =>
+      api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/dashboard/' + name,
+        headers: api.headers,
+        payload: { json },
+      })
+    const current = await dashboard('workbench')
+    const { revision } = z.object({ json: WorkbenchViewSchema }).parse(current.json()).json
+    const selected = await dashboard('selectWorkbench', { versionId: null, revision })
+    expect(selected.statusCode).toBe(200)
+  }
+
+  it('目前有哪些组件可直接查目录，普通用户只看到个人卡片且不生成版本', async () => {
+    await setScope('ALL', false, true, [])
+    let step = 0
+    const api = await build(
+      {},
+      {
+        doStream: () =>
+          step++ === 0
+            ? toolStep('catalog', 'listWorkbenchComponents', {})
+            : textStep('可查看管理操作', stepUsage(12, 3)),
+      },
+    )
+    try {
+      const response = await api.chat(aiRequest('目前有哪些组件'))
+      const tools = api.visits[0]?.payload.tools?.map((t) => t.name)
+      expect(tools).toContain('listWorkbenchComponents')
+      expect(tools).not.toContain('editWorkbench')
+      const prompt = JSON.stringify(api.visits[1]?.payload.prompt)
+      expect(prompt).toContain('登录终端分布')
+      expect(prompt).not.toMatch(/asyncHealthRate|activeUsers|Radar/)
+      expect(response.body).not.toContain('data-workbench-receipt')
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('工作台按一轮合并编辑，普通问题不发偏好工具，撤权后回放和审计隐藏回执', async () => {
+    await setScope('ALL', false, true, ['audit:read', 'ai:audit:read'])
+    let step = 0
+    const api = await build(
+      {},
+      {
+        doStream: () => {
+          switch (step++) {
+            case 0:
+              return toolStep('read-board', 'readWorkbench', {})
+            case 1:
+              return toolStep('remove-panel', 'editWorkbench', {
+                edits: [{ op: 'remove', id: 'card6' }],
+                more: true,
+              })
+            case 2:
+              return toolStep('wide-trend', 'editWorkbench', {
+                edits: [{ op: 'resize', id: 'card5', width: 'full' }],
+              })
+            default:
+              return textStep('仅查询', stepUsage(12, 3))
+          }
+        },
+      },
+    )
+    try {
+      await choosePreset(api)
+      const response = await api.chat(aiRequest('去掉客户端分布，把趋势图放宽，其他保持不变'))
+      const stream = frames(response.body)
+      const id = sessionFrame.parse(stream[0]).data.conversationId
+      expect(stream.filter((part) => part.type === 'data-workbench-preview')).toHaveLength(2)
+      const receipts = stream.filter((part) => part.type === 'data-workbench-receipt')
+      expect(receipts).toHaveLength(1)
+      const receipt = WorkbenchReceiptSchema.parse(receipts[0]?.data)
+      expect(receipt.selected).toBe(true)
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual([
+        'readWorkbench',
+        'editWorkbench',
+      ])
+      const db = await dbRuntime.runPromise(DbService)
+      const saved = await db.adapterDb
+        .select()
+        .from(workbenchVersions)
+        .where(eq(workbenchVersions.conversationId, id))
+      expect(saved).toHaveLength(1)
+      expect(saved[0]?.definition.elements.card5).toMatchObject({ props: { width: 'full' } })
+      expect(saved[0]?.definition.elements.card6).toBeUndefined()
+      const replay = () => api.rpc('listMessages', { id })
+      expect((await replay()).body).toContain(receipt.versionId)
+      const audit = () =>
+        api.rpc('listAuditToolExecutions', { conversationId: id, page: 1, pageSize: 10 })
+      expect((await audit()).body).toContain(receipt.versionId)
+      await setScope('ALL', false, true, ['ai:audit:read'])
+      expect((await replay()).body).not.toContain(receipt.versionId)
+      expect((await audit()).body).not.toContain(receipt.versionId)
+      const follow = await api.chat(aiRequest('最近七天登录成功率是多少？', id))
+      expect(api.visits).toHaveLength(4)
+      expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain('editWorkbench')
+      expect(api.visits.at(-1)?.payload.tools?.map((t) => t.name)).not.toContain('editWorkbench')
+      expect(follow.body).not.toContain('data-workbench-receipt')
+      await api.rpc('removeConversation', { id })
+      await db.adapterDb.delete(aiConversations).where(eq(aiConversations.id, id))
+      expect(
+        await db.adapterDb
+          .select()
+          .from(workbenchVersions)
+          .where(eq(workbenchVersions.id, receipt.versionId)),
+      ).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('工作台提交前并发选用预设只留下冲突草稿，回放不显示成功', async () => {
+    await setScope('ALL', false, true)
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const count = await db.$count(workbenchVersions)
+    let step = 0
+    const api = await build(
+      {},
+      {
+        doStream: () =>
+          step++ === 0
+            ? toolStep('layout', 'readWorkbench', {})
+            : toolStep('draft', 'editWorkbench', { edits: [{ op: 'range', range: '90d' }] }),
+        beforeStep: async (index) => {
+          if (index === 1) {
+            await choosePreset(api)
+          }
+        },
+      },
+    )
+    try {
+      const response = await api.chat(aiRequest('把工作台改为近90天'))
+      const stream = frames(response.body)
+      const id = sessionFrame.parse(stream[0]).data.conversationId
+      expect(stream.filter((frame) => frame.type === 'data-workbench-conflict')).toHaveLength(1)
+      expect(response.body).not.toContain('data-workbench-receipt')
+      expect((await api.rpc('listMessages', { id })).body).not.toContain('已保存并选用')
+      expect(await db.$count(workbenchVersions)).toBe(count)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('工作台已发预览时断开原流，迟到的模型编辑不能提交', async () => {
+    await setScope('ALL', false, true)
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const count = await db.$count(workbenchVersions)
+    const gate = Promise.withResolvers<void>()
+    let downstream: AbortSignal | undefined
+    let step = 0
+    const api = await build(
+      {},
+      {
+        doStream: async (_id, call) => {
+          switch (step++) {
+            case 0:
+              return toolStep('layout', 'readWorkbench', {})
+            case 1:
+              return toolStep('draft', 'editWorkbench', {
+                edits: [{ op: 'range', range: '7d' }],
+                more: true,
+              })
+            default:
+              downstream = call.abortSignal
+              await gate.promise
+              return toolStep('late', 'editWorkbench', { edits: [{ op: 'range', range: '90d' }] })
+          }
+        },
+      },
+    )
+    const controller = new AbortController()
+    try {
+      const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+      const response = await fetch(address + '/api/ai/chat', {
+        method: 'POST',
+        headers: { ...api.headers, 'content-type': 'application/json', connection: 'close' },
+        body: JSON.stringify(aiRequest('把工作台周期调整为近90天')),
+        signal: controller.signal,
+      })
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let output = ''
+      while (!output.includes('data-workbench-preview')) {
+        const { done, value } = await reader.read()
+        if (done) {
+          throw new Error('流在预览前结束')
+        }
+        output += value
+      }
+      await vi.waitFor(() => expect(downstream?.aborted).toBe(false))
+      controller.abort()
+      await vi.waitFor(() => expect(downstream?.aborted).toBe(true))
+      gate.resolve()
+      await api.app.close()
+      expect(await db.$count(workbenchVersions)).toBe(count)
+    } finally {
+      controller.abort()
+      gate.resolve()
+      await api.close()
+    }
+  })
+
+  it('工作台校验失败和未完成草稿不生成任何个人版本', async () => {
+    await setScope('ALL', false, true)
+    let step = 0
+    const api = await build(
+      {},
+      {
+        doStream: () => {
+          switch (step++) {
+            case 0:
+            case 2:
+              return toolStep('read', 'readWorkbench', {})
+            case 1:
+              return toolStep('forbidden', 'editWorkbench', {
+                edits: [{ op: 'removeHidden', id: 'hidden-0' }],
+              })
+            case 3:
+              return toolStep('unfinished', 'editWorkbench', {
+                edits: [{ op: 'range', range: '90d' }],
+                more: true,
+              })
+            default:
+              return textStep('已提交', stepUsage(12, 3))
+          }
+        },
+      },
+    )
+    try {
+      const db = await dbRuntime.runPromise(DbService)
+      for (const text of ['移除首页不可见卡片', '把工作台改为90天']) {
+        const response = await api.chat(aiRequest(text))
+        const id = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+        expect(response.body).not.toContain('data-workbench-receipt')
+        expect(response.body).not.toContain('已提交')
+        expect(
+          await db.adapterDb
+            .select()
+            .from(workbenchVersions)
+            .where(eq(workbenchVersions.conversationId, id)),
+        ).toEqual([])
+      }
+    } finally {
+      await api.close()
+    }
+  })
 
   it('输入预测只使用本人最近的可见正文，跨模型复用同一外发策略，缓存命中仍复核权限', async () => {
     await setScope('ALL')
@@ -2117,110 +2368,304 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     },
   )
 
-  it('页面读取只接受当前会话回传，并将裁剪后的筛选交给同一轮模型', async () => {
-    await setScope('ALL')
-    const api = await build({ AI_REDACT_FIELDS: 'keyword' })
-    const abort = new AbortController()
-    try {
-      const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
-      const response = await fetch(address + '/api/ai/chat', {
-        method: 'POST',
-        headers: { ...api.headers, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          ...aiRequest('/tool readPageContext {"field":"filters"}'),
-          routeContext: { pathname: '/system/users' },
-          browserPageRead: true,
-        }),
-        signal: abort.signal,
-      })
-      expect(response.status).toBe(200)
-      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-      let output = ''
-      let requested: z.output<typeof AiPageReadRequestSchema> | undefined
-      while (!requested) {
-        const { done, value } = await reader.read()
-        expect(done).toBe(false)
-        output += value
-        const frame = frames(output.slice(0, output.lastIndexOf('\n\n') + 2)).find(
-          ({ type }) => type === 'data-page-read',
-        )
-        requested = frame ? AiPageReadRequestSchema.parse(frame.data) : undefined
-      }
-      expect(requested).toMatchObject({ pathname: '/system/users', field: 'filters' })
-      const provide = (
-        pathname: string,
-        activeFilters: Record<string, string>,
-        cookie = api.headers.cookie,
-      ) =>
-        api.app.inject({
+  it.each(['readPageContext', 'navigateToPage'])(
+    '页面读取只接受当前会话回传，并将裁剪后的筛选交给同一轮模型 %s',
+    async (tool) => {
+      await setScope('ALL')
+      const api = await build({ AI_REDACT_FIELDS: 'keyword' })
+      const abort = new AbortController()
+      try {
+        const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+        const response = await fetch(address + '/api/ai/chat', {
           method: 'POST',
-          url: '/api/ai/chat',
-          headers: { ...api.headers, cookie },
-          payload: {
-            trigger: 'provide-page-context',
-            requestId: requested.requestId,
-            result: { status: 'available', pathname, title: '伪造页标题', activeFilters },
+          headers: { ...api.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...aiRequest(
+              tool === 'readPageContext'
+                ? '/tool readPageContext {"field":"filters"}'
+                : '/tool navigateToPage {"pathname":"/system/users","search":{"status":"active","view":"all"}}',
+            ),
+            routeContext: { pathname: tool === 'readPageContext' ? '/system/users' : '/' },
+            browserPageRead: true,
+          }),
+          signal: abort.signal,
+        })
+        expect(response.status).toBe(200)
+        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+        let output = ''
+        let requested: z.output<typeof AiPageReadRequestSchema> | undefined
+        while (!requested) {
+          const { done, value } = await reader.read()
+          expect(done).toBe(false)
+          output += value
+          const frame = frames(output.slice(0, output.lastIndexOf('\n\n') + 2)).find(
+            ({ type }) => type === 'data-page-read',
+          )
+          requested = frame ? AiPageReadRequestSchema.parse(frame.data) : undefined
+        }
+        expect(requested).toMatchObject({ pathname: '/system/users', field: 'filters' })
+        const navigation = requested.navigation
+        const identity = navigation && {
+          conversationId: navigation.conversationId,
+          taskId: navigation.taskId,
+          callId: navigation.callId,
+          activationId: navigation.activationId,
+          ready: navigation.waitFor,
+        }
+        expect(Boolean(identity)).toBe(tool === 'navigateToPage')
+        const provide = (
+          pathname: string,
+          activeFilters: Record<string, string>,
+          cookie = api.headers.cookie,
+          receipt = identity,
+        ) =>
+          api.app.inject({
+            method: 'POST',
+            url: '/api/ai/chat',
+            headers: { ...api.headers, cookie },
+            payload: {
+              trigger: 'provide-page-context',
+              requestId: requested.requestId,
+              navigation: receipt,
+              result: { status: 'available', pathname, title: '伪造页标题', activeFilters },
+            },
+          })
+        expect((await provide('/system/params', { status: '无权限' })).statusCode).toBe(403)
+        const stale = identity
+          ? [
+              { ...identity, activationId: randomUUID() },
+              { ...identity, taskId: randomUUID() },
+              { ...identity, conversationId: randomUUID() },
+              { ...identity, callId: randomUUID() },
+            ]
+          : []
+        for (const receipt of stale) {
+          expect(
+            (await provide('/system/users', { status: 'active' }, api.headers.cookie, receipt))
+              .statusCode,
+          ).toBe(204)
+        }
+        const mismatchedFilters: Record<string, string>[] = identity
+          ? [{ status: 'disabled' }, { status: 'active', keyword: '非预期条件' }]
+          : []
+        for (const filters of mismatchedFilters) {
+          expect((await provide('/system/users', filters)).statusCode).toBe(204)
+        }
+        expect(api.visits).toHaveLength(1)
+        expect(
+          (
+            await provide(
+              '/system/users',
+              { status: '另一登录会话' },
+              'better-auth.session_token=ai-admin',
+            )
+          ).statusCode,
+        ).toBe(204)
+        expect(
+          (
+            await provide('/system/users', {
+              status: 'active',
+              ...(!identity && { keyword: '裁剪哨兵' }),
+              extra: '未声明筛选',
+            })
+          ).statusCode,
+        ).toBe(204)
+        expect((await provide('/system/users', { status: 'disabled' })).statusCode).toBe(204)
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) {
+            break
+          }
+          output += value
+        }
+        expect(output).toContain('查询已完成')
+        expect(output).not.toContain('tool-output-available')
+        expect(api.visits).toHaveLength(2)
+        const modelInput = JSON.stringify(api.visits[1]?.payload.prompt)
+        expect(modelInput).toContain('activeFilters')
+        expect(modelInput).toContain('active')
+        expect(modelInput).not.toMatch(/另一登录会话|裁剪哨兵|未声明筛选|伪造页标题|非预期条件/)
+        expect(modelInput).not.toContain('"status":"disabled"')
+
+        const id = sessionFrame.parse(frames(output).find(({ type }) => type === 'data-session'))
+          .data.conversationId
+        const db = await dbRuntime.runPromise(DbService)
+        const [credential] = await db.adapterDb
+          .select()
+          .from(aiToolExecutions)
+          .where(eq(aiToolExecutions.conversationId, id))
+        expect(credential).toMatchObject({
+          toolName: 'readPageContext',
+          requiredPermission: 'user:read',
+          snapshotJson: {
+            requiredReadPermissions: ['user:read'],
+            modelOutput: { pathname: '/system/users', field: 'filters' },
           },
         })
-      expect((await provide('/system/params', { status: '无权限' })).statusCode).toBe(403)
-      expect(
-        (
-          await provide(
-            '/system/users',
-            { status: '另一登录会话' },
-            'better-auth.session_token=ai-admin',
-          )
-        ).statusCode,
-      ).toBe(204)
-      expect(
-        (
-          await provide('/system/users', {
-            status: 'active',
-            keyword: '裁剪哨兵',
-            extra: '未声明筛选',
-          })
-        ).statusCode,
-      ).toBe(204)
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) {
-          break
-        }
-        output += value
+        expect(JSON.stringify(credential)).not.toMatch(/activeFilters|selectedIds|裁剪哨兵/)
+        const [assistant] = await db.adapterDb
+          .select()
+          .from(aiMessages)
+          .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
+        expect(assistant?.sourceExecutionIds).toContain(credential!.id)
+        expect((await api.chat(aiRequest('普通追问', id))).statusCode).toBe(200)
+        expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain('activeFilters')
+      } finally {
+        abort.abort()
+        await api.close()
       }
-      expect(output).toContain('查询已完成')
-      expect(output).not.toContain('tool-output-available')
-      expect(api.visits).toHaveLength(2)
-      const modelInput = JSON.stringify(api.visits[1]?.payload.prompt)
-      expect(modelInput).toContain('activeFilters')
-      expect(modelInput).toContain('active')
-      expect(modelInput).not.toMatch(/另一登录会话|裁剪哨兵|未声明筛选|伪造页标题/)
+    },
+  )
 
-      const id = sessionFrame.parse(frames(output).find(({ type }) => type === 'data-session')).data
-        .conversationId
-      const db = await dbRuntime.runPromise(DbService)
-      const [credential] = await db.adapterDb
-        .select()
-        .from(aiToolExecutions)
-        .where(eq(aiToolExecutions.conversationId, id))
-      expect(credential).toMatchObject({
-        toolName: 'readPageContext',
-        requiredPermission: 'user:read',
-        snapshotJson: {
-          requiredReadPermissions: ['user:read'],
-          modelOutput: { pathname: '/system/users', field: 'filters' },
-        },
-      })
-      expect(JSON.stringify(credential)).not.toMatch(/activeFilters|selectedIds|裁剪哨兵/)
-      const [assistant] = await db.adapterDb
-        .select()
-        .from(aiMessages)
-        .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
-      expect(assistant?.sourceExecutionIds).toContain(credential!.id)
-      expect((await api.chat(aiRequest('普通追问', id))).statusCode).toBe(200)
-      expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain('activeFilters')
+  it.each(['断流', '归档', '撤权', '重复跳转', '已核实筛选'])(
+    '跨页接续在%s后停止，不重放操作',
+    async (mode) => {
+      await setScope('ALL')
+      const target = { pathname: '/system/users', search: { status: 'disabled' } }
+      const api = await build(
+        {},
+        { doStream: () => toolStep(randomUUID(), 'navigateToPage', target) },
+      )
+      const abort = new AbortController()
+      try {
+        const address = await api.app.listen({ host: '127.0.0.1', port: 0 })
+        const closed = Promise.withResolvers<void>()
+        api.app.server.once('connection', (socket) => socket.once('close', () => closed.resolve()))
+        const task = aiRequest(
+          mode === '重复跳转'
+            ? '打开用户管理，筛选所有可见的停用用户，接着核对页面'
+            : '打开用户管理，筛选所有可见的已停用用户，告诉我页面现在用了哪些筛选条件',
+        )
+        const response = await fetch(address + '/api/ai/chat', {
+          method: 'POST',
+          headers: { ...api.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...task,
+            routeContext: { pathname: '/dashboard' },
+            browserPageRead: true,
+          }),
+          signal: abort.signal,
+        })
+        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+        let output = ''
+        const requests = new Set<string>()
+        const statuses = []
+        const aborted = mode === '断流' || mode === '撤权'
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) {
+            break
+          }
+          output += value
+          const pending = frames(output.slice(0, output.lastIndexOf('\n\n') + 2))
+            .filter(({ type }) => type === 'data-page-read')
+            .map(({ data }) => AiPageReadRequestSchema.parse(data))
+            .find(({ requestId }) => !requests.has(requestId))
+          if (!pending) {
+            continue
+          }
+          requests.add(pending.requestId)
+          expect(pending.navigation).toMatchObject({
+            taskId: task.message.id,
+            search: { status: 'disabled', view: 'all' },
+            waitFor: 'filters',
+          })
+          const { conversationId, taskId, callId, activationId } = pending.navigation!
+          switch (mode) {
+            case '断流':
+              abort.abort()
+              // inject 绕过 TCP，须等服务端收到断开通知再投递迟到回执。
+              await closed.promise
+              break
+            case '归档': {
+              const db = await dbRuntime.runPromise(DbService)
+              await db.adapterDb
+                .update(aiConversations)
+                .set({ status: 'archived' })
+                .where(eq(aiConversations.id, conversationId))
+              break
+            }
+            case '撤权':
+              await setScope('ALL', false)
+              break
+          }
+          const reply = await api.app.inject({
+            method: 'POST',
+            url: '/api/ai/chat',
+            headers: api.headers,
+            payload: {
+              trigger: 'provide-page-context',
+              requestId: pending.requestId,
+              navigation: { conversationId, taskId, callId, activationId, ready: 'filters' },
+              result: {
+                status: 'available',
+                pathname: target.pathname,
+                title: '用户管理',
+                activeFilters: { status: 'disabled' },
+              },
+            },
+          })
+          statuses.push(reply.statusCode)
+          if (aborted) {
+            abort.abort()
+            break
+          }
+        }
+        expect(statuses).toEqual([mode === '撤权' ? 403 : 204])
+        expect(api.visits).toHaveLength(mode === '重复跳转' ? 2 : 1)
+        expect(
+          api.visits
+            .slice(1)
+            .flatMap(({ payload }) => payload.tools?.map(({ name }) => name) ?? []),
+        ).not.toContain('navigateToPage')
+        expect(output).not.toContain('data-proposal')
+        expect(output.includes('已停止重复跳转')).toBe(mode === '重复跳转')
+        expect(output.includes('用户管理已按状态筛选，仅显示停用用户。')).toBe(
+          mode === '已核实筛选',
+        )
+      } finally {
+        abort.abort()
+        await api.close()
+        await setScope('ALL')
+      }
+    },
+  )
+
+  it('普通提问不能导航，纯导航只下发一次白名单跳转', async () => {
+    await setScope('ALL')
+    const api = await build(
+      {},
+      { doStream: () => toolStep('navigate', 'navigateToPage', { pathname: '/system/users' }) },
+    )
+    try {
+      const jump = async (text: string) =>
+        frames((await api.chat({ ...aiRequest(text), browserPageRead: true })).body)
+      for (const text of [
+        '查一下停用用户有多少',
+        '我现在这个页面用了哪些筛选条件？',
+        '已打开用户管理，用了哪些筛选？',
+      ]) {
+        const question = await jump(text)
+        expect(
+          question.some(({ type }) => type === 'tool-input-available' || type === 'data-page-read'),
+        ).toBe(false)
+      }
+      const navigation = await jump('打开用户管理')
+      expect(navigation.filter(({ type }) => type === 'tool-input-available')).toEqual([
+        expect.objectContaining({
+          toolName: 'navigateToPage',
+          input: { pathname: '/system/users' },
+        }),
+      ])
+      expect(navigation.some(({ type }) => type === 'data-page-read')).toBe(false)
+      const all = await jump('打开用户管理，筛选所有可见用户')
+      expect(all.filter(({ type }) => type === 'tool-input-available')).toEqual([
+        expect.objectContaining({
+          toolName: 'navigateToPage',
+          input: { pathname: '/system/users', search: { view: 'all' } },
+        }),
+      ])
     } finally {
-      abort.abort()
       await api.close()
     }
   })

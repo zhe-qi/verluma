@@ -7,6 +7,7 @@ import {
   AiChatRequestSchema,
   AiPageReadResponseSchema,
   AiRunSchema,
+  isPermission,
   AiToolExecutionOutputSchema,
   ContinueAiRunInputSchema,
   type AiRun,
@@ -273,20 +274,25 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
     retryable: true,
   } satisfies AiActionableToolError
   const extras =
-    text === '打开筛选后的用户列表' || text === '打开用户管理页，筛选已停用的用户'
+    text === '打开概览看板' ||
+    text === '打开筛选后的用户列表' ||
+    text === '打开用户管理页，筛选已停用的用户'
       ? [
           {
             type: 'tool-input-available',
             dynamic: true,
             toolName: 'navigateToPage',
             toolCallId: 'nav',
-            input: {
-              pathname: '/system/users',
-              search:
-                text === '打开筛选后的用户列表'
-                  ? { keyword: '成员', status: 'active' }
-                  : { status: 'disabled' },
-            },
+            input:
+              text === '打开概览看板'
+                ? { pathname: '/dashboard' }
+                : {
+                    pathname: '/system/users',
+                    search:
+                      text === '打开筛选后的用户列表'
+                        ? { keyword: '成员', status: 'active' }
+                        : { status: 'disabled' },
+                  },
           },
         ]
       : text === '查看卡片'
@@ -788,7 +794,9 @@ async function openAssistant(page: Page, waitForPrompt = true) {
 }
 
 async function closeAssistant(page: Page) {
-  await drawer(page).getByRole('button', { name: '关闭', exact: true }).click()
+  await drawer(page)
+    .getByRole('button', { name: /^(关闭|收起回复)$/ })
+    .click()
   await expect(drawer(page)).toBeHidden()
 }
 
@@ -816,9 +824,87 @@ async function chooseModel(page: Page, label: string) {
   await expect(drawer(page).getByRole('button', { name: '选择模型' })).toContainText(label)
 }
 
-test('收到响应前断网可编辑原问题，延迟失败不覆盖下一条草稿', async ({ page }) => {
+for (const width of [1440, 390]) {
+  test(`AI Agent 整页对话在 ${width} 宽度从欢迎页进入消息流`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await installAiApi(page, ['ai:use', 'user:read', 'audit:read', 'ops:read'])
+    await page.goto('/ai-agent')
+    const welcome = page.getByRole('heading', { name: '今天想处理什么？' })
+    await expect(welcome).toBeVisible()
+    await expect(prompt(page)).toBeEnabled()
+    await expect(drawer(page).getByRole('button', { name: '收起回复' })).toHaveCount(0)
+    await expect(prompt(page)).toBeInViewport()
+    const start = await prompt(page).boundingBox()
+    expect(start!.y).toBeLessThan(844 * 0.65)
+    await drawer(page).getByRole('button', { name: '查看个人看板概况' }).click()
+    await expect(welcome).toBeHidden()
+    await expect(drawer(page).getByText(/已回答 查看个人看板概况/)).toBeVisible()
+    await expect(prompt(page)).toBeInViewport()
+    const bottom = await prompt(page).boundingBox()
+    expect(bottom!.y).toBeGreaterThan(start!.y + 100)
+    await drawer(page).getByRole('button', { name: '新建对话' }).click()
+    await expect(welcome).toBeVisible()
+  })
+}
+
+test('AI Agent 首页忽略旧的关闭偏好，默认展示服务端预测', async ({ page }) => {
+  await installAiApi(page, ['ai:use'])
+  await page.addInitScript(() => localStorage.setItem('ai_composer_predictions', 'false'))
+  await page.route('**/api/rpc/admin/ai/listModels', (route) =>
+    route.fulfill({ headers: cors, json: { json: [{ ...models[0], supportsPredictions: true }] } }),
+  )
+  await page.route('**/api/rpc/admin/ai/predictMessage', (route) =>
+    route.fulfill({ headers: cors, json: { json: { prediction: '继续查看本月数据' } } }),
+  )
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/ai-agent$/)
+  await expect(drawer(page).getByRole('button', { name: '输入预测' })).toHaveCount(0)
+  await send(page, '查看上月数据')
+  await expect(prompt(page)).toHaveAttribute('placeholder', '继续查看本月数据')
+})
+
+test('AI Agent 与概览看板之间手动切换时收起助手并保留草稿', async ({ page }) => {
   await installAiApi(page, ['ai:use'])
   await page.goto('/')
+  const agent = page.locator('a[href="/ai-agent"][data-sidebar="menu-button"]')
+  await expect(agent).toBeVisible()
+  await expect(page.getByRole('tab').first()).toHaveText(/AI Agent/)
+  await expect(page.getByRole('link', { name: /^(AI Agent|概览看板)$/ }).first()).toHaveText(
+    'AI Agent',
+  )
+  await expect(page).toHaveURL(/\/ai-agent$/)
+  await expect(page.locator('[data-ai-mode="home"]')).toBeVisible()
+  await prompt(page).fill('保留草稿')
+  await expect(page.getByRole('button', { name: '工作台历史' })).toBeHidden()
+  await page.getByRole('link', { name: '概览看板', exact: true }).click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(prompt(page)).toBeHidden()
+  await agent.click()
+  await expect(prompt(page)).toHaveValue('保留草稿')
+})
+
+test('手动离开 AI Agent 不展开助手，AI 跳转看板仅当次接续对话', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read'])
+  await page.goto('/ai-agent')
+  const users = page.locator('a[href="/system/users"][data-sidebar]')
+  await expect(prompt(page)).toBeEnabled()
+  await users.first().click()
+  await expect(page).toHaveURL(/\/system\/users$/)
+  await expect(drawer(page)).toBeHidden()
+  await page.goBack()
+  await send(page, '打开概览看板')
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.locator('[data-ai-mode="docked"]')).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('[data-ai-mode="home"]')).toBeVisible()
+  await page.goForward()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(drawer(page)).toBeHidden()
+})
+
+test('收到响应前断网可编辑原问题，延迟失败不覆盖下一条草稿', async ({ page }) => {
+  await installAiApi(page, ['ai:use'])
+  await page.goto('/dashboard')
   await openAssistant(page)
   let attempts = 0
   const pending = Promise.withResolvers<void>()
@@ -854,7 +940,7 @@ test('收到响应前断网可编辑原问题，延迟失败不覆盖下一条�
 
 test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   const replay = page.waitForResponse(
     async (response) =>
@@ -874,7 +960,7 @@ test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示',
 
 test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授权复现', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   const checked = page.waitForResponse((response) => response.url().endsWith('/auth/me'))
   await send(page, '核实菜单权限')
@@ -906,7 +992,7 @@ test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授�
 
 test('重新核权失去角色读取权限时不保留本轮诊断', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   await page.route('**/api/rpc/admin/auth/me', (route) =>
     route.fulfill({
@@ -923,7 +1009,7 @@ test('重新核权失去角色读取权限时不保留本轮诊断', async ({ pa
 
 test('普通回答不推荐无关追问，查询用户只推荐账号追问', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   await send(page, '普通问题')
   await expect(drawer(page).getByText(/已回答 普通问题/)).toBeVisible()
@@ -969,7 +1055,8 @@ test.describe('触屏输入框', () => {
   })
 })
 
-test('输入预测只填草稿，支持拒绝、中文输入、取消在途请求和关闭偏好', async ({ page }) => {
+test('输入预测仅由服务端控制，支持拒绝单次建议、中文输入和取消在途请求', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('ai_composer_predictions', 'false'))
   await installAiApi(page, ['ai:use', 'user:read'])
   const prediction = '对比最近两个月的数据，看看哪些指标变化最大'
   const late = Promise.withResolvers<void>()
@@ -982,14 +1069,14 @@ test('输入预测只填草稿，支持拒绝、中文输入、取消在途请�
     expect(route.request().postDataJSON().json).toEqual({
       conversationId: ids.first,
       messageId: mock.messages.get(ids.first)?.[0]?.id,
-      routeContext: { pathname: '/' },
+      routeContext: { pathname: '/dashboard' },
     })
     if (calls === 4) {
       await late.promise
     }
     await route.fulfill({ headers: cors, json: { json: { prediction } } })
   })
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   const input = prompt(page)
   const accept = drawer(page).getByRole('button', { name: /采纳建议/ })
@@ -1024,16 +1111,10 @@ test('输入预测只填草稿，支持拒绝、中文输入、取消在途请�
   await expect(input).toHaveValue('我自己的草稿')
   await input.clear()
   await expect(input).toHaveAttribute('placeholder', '输入你的问题')
-  await drawer(page).getByRole('button', { name: '输入预测' }).click()
+  await expect(drawer(page).getByRole('button', { name: '输入预测' })).toHaveCount(0)
   await send(page, '最后一次')
-  await expect(drawer(page).getByText(/已回答 最后一次/)).toBeVisible()
-  await closeAssistant(page)
-  await openAssistant(page)
-  await expect(drawer(page).getByRole('button', { name: '输入预测' })).toHaveAttribute(
-    'aria-pressed',
-    'false',
-  )
-  expect(calls).toBe(4)
+  await expect(input).toHaveAttribute('placeholder', prediction)
+  expect(calls).toBe(5)
 })
 
 test('窄屏单模型也能在输入框底部选择思考深度并随消息发送', async ({ page }) => {
@@ -1104,6 +1185,7 @@ test('无 AI 使用权限时命令面板隐藏助手及自由提问', async ({ p
   await page.addInitScript(() => localStorage.setItem('layout_table_ai', 'true'))
   await page.goto('/system/users')
   await expect(page.getByRole('button', { name: '显示设置', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'AI Agent' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '打开 AI 助手', exact: true })).toHaveCount(0)
   const dialog = await openCommands(page)
   await expect(dialog.getByText('AI 助手', { exact: true })).toHaveCount(0)
@@ -1278,7 +1360,7 @@ test('跨源流首帧可靠续接，同策略模型传入目标 ID，跨策略�
 
 test('流首事件缺失时从响应头续接同一会话', async ({ page }) => {
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await askFromCommands(page, '仅响应头回退')
   await expect(drawer(page).getByText(/已回答 仅响应头回退/)).toBeVisible()
   await send(page, '响应头会话第二轮')
@@ -1293,7 +1375,7 @@ test('会话历史分页后只挂载滚动区域附近的会话', async ({ page 
     title: `测试会话 ${index + 1}`,
   }))
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   await drawer(page).getByRole('button', { name: '历史会话' }).click()
   const first = page.getByRole('button', { name: /^测试会话 1\s/ })
@@ -1314,7 +1396,7 @@ test('会话历史分页后只挂载滚动区域附近的会话', async ({ page 
 test('从历史游标加载更早消息，并支持搜索、重命名、归档查看和软删除', async ({ page }) => {
   mock.conversations = [detail(ids.history), detail(ids.archived, 'archived')]
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   await expect(drawer(page).getByText(/历史消息 35/)).toBeVisible()
   await expect(drawer(page).getByText('历史业务数据已隐藏')).toBeVisible()
@@ -1355,7 +1437,7 @@ test('从历史游标加载更早消息，并支持搜索、重命名、归档�
 test('窄屏 Sheet 行为、输入法和客户端跳转保留筛选条件', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/system/users')
   await openAssistant(page)
   await expect(page.getByRole('dialog', { name: 'AI 助手' })).toBeVisible()
   await prompt(page).fill('输入法测试')
@@ -1380,10 +1462,179 @@ test('窄屏 Sheet 行为、输入法和客户端跳转保留筛选条件', asyn
   await expect(page.getByRole('textbox', { name: /搜索/ }).first()).toHaveValue('成员')
 })
 
+// Playwright 的 fulfill 会一次性发送全部响应。单独用 HTTP 流等待真实页面回执，再按实际筛选回答。
+async function installNavigationStream(page: Page, inherit: boolean, waitFor: 'filters' | 'list') {
+  const receipt = Promise.withResolvers<z.output<typeof AiPageReadResponseSchema>['result']>()
+  const respond = async (request: IncomingMessage, response: ServerResponse) => {
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204, cors).end()
+      return
+    }
+    const buffers = []
+    for await (const chunk of request) {
+      buffers.push(chunk)
+    }
+    const input: unknown = JSON.parse(Buffer.concat(buffers).toString('utf8'))
+    const reply = AiPageReadResponseSchema.safeParse(input)
+    if (reply.success) {
+      mock.pageReadResponses.push(reply.data)
+      receipt.resolve(reply.data.result)
+      response.writeHead(204, cors).end()
+      return
+    }
+    const payload = chatResponse(input)
+    const body = mock.calls[0]!.body
+    response.writeHead(200, streamHeaders).write(
+      payload.initial +
+        frame({
+          type: 'data-page-read',
+          transient: true,
+          data: {
+            field: 'filters',
+            pathname: '/system/users',
+            requestId: crypto.randomUUID(),
+            navigation: {
+              taskId: body.message.id,
+              conversationId: ids.first,
+              callId: 'nav',
+              activationId: crypto.randomUUID(),
+              inherit,
+              waitFor,
+              search: { status: 'disabled', ...(!inherit && { view: 'all' }) },
+            },
+          },
+        }),
+    )
+    const result = await receipt.promise
+    const answer =
+      result.status === 'available' ? JSON.stringify(result.activeFilters) : '接续已停止'
+    const message = mock.messages.get(ids.first)![0]!
+    message.content = { visibility: 'visible', parts: [{ type: 'text', text: answer }] }
+    response.end(
+      [
+        { type: 'text-delta', id: 'text', delta: answer },
+        { type: 'text-end', id: 'text' },
+        { type: 'finish' },
+        '[DONE]' as const,
+      ]
+        .map(frame)
+        .join(''),
+    )
+  }
+  const server = createServer((request, response) => {
+    void respond(request, response).catch(() => response.destroy())
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, 'localhost', resolve)
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') {
+    throw new Error('无法监听导航测试端口')
+  }
+  await page.route('**/api/ai/chat', (route) =>
+    route.continue({ url: `http://localhost:${address.port}/api/ai/chat` }),
+  )
+  return () => {
+    receipt.resolve({ status: 'unavailable' })
+    server.closeAllConnections()
+    server.close()
+  }
+}
+
+for (const width of [1440, 390]) {
+  for (const inherit of [false, true]) {
+    const scope = inherit ? '当前列表里' : '所有可见'
+    test(`同一条消息跨页接续，${width} 宽度核对${scope}的停用用户`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await installAiApi(page, ['ai:use', 'user:write'])
+      const close = await installNavigationStream(page, inherit, inherit ? 'list' : 'filters')
+      const gate = Promise.withResolvers<void>()
+      const queries: Record<string, unknown>[] = []
+      const departmentId = MEMBER_PROFILE.department.id
+      try {
+        await page.addInitScript(
+          ({ key, departmentId }) => {
+            localStorage.setItem(
+              key,
+              JSON.stringify({
+                defaultName: '部门 A',
+                views: [
+                  {
+                    name: '部门 A',
+                    departmentId,
+                    departmentLabel: '部门 A',
+                    display: { hiddenColumns: [] },
+                  },
+                ],
+              }),
+            )
+          },
+          { key: `admin.saved-views.v1:${ADMIN_PROFILE.user.id}:users`, departmentId },
+        )
+        await page.route('**/api/rpc/admin/users/list', async (route) => {
+          queries.push(route.request().postDataJSON().json)
+          await gate.promise
+          await route.fallback()
+        })
+        await page.goto('/ai-agent')
+        const composer = page
+          .locator('[data-ai-mode="home"]')
+          .getByRole('textbox', { name: '输入你的问题' })
+        await composer.fill(
+          `打开用户管理，筛选${scope}的停用用户，${inherit ? '等加载完成后' : ''}告诉我页面现在用了哪些筛选条件`,
+        )
+        await composer.press('Enter')
+        await expect(page).toHaveURL(/\/system\/users\?.*status=disabled/)
+        await expect(drawer(page)).toBeVisible()
+        await expect.poll(() => queries.length).toBeGreaterThan(0)
+        if (inherit) {
+          await expect(
+            page.getByRole('combobox', { name: '全部状态', includeHidden: true }),
+          ).toHaveText('停用')
+          expect(mock.pageReadResponses).toHaveLength(0)
+          gate.resolve()
+        }
+        await expect.poll(() => mock.pageReadResponses.length, { timeout: 16_000 }).toBe(1)
+        gate.resolve()
+        const expected = {
+          status: 'disabled',
+          ...(inherit && isPermission('department:read') && { departmentId }),
+        }
+        expect(mock.pageReadResponses[0]?.result).toEqual({
+          status: 'available',
+          pathname: '/system/users',
+          title: '用户管理',
+          activeFilters: expected,
+        })
+        expect(mock.pageReadResponses[0]?.navigation).toMatchObject({
+          taskId: mock.calls[0]?.body.message.id,
+          ready: inherit ? 'list' : 'filters',
+        })
+        for (const query of queries) {
+          expect(query).toMatchObject(expected)
+          if (!inherit) {
+            expect(query).not.toHaveProperty('departmentId')
+          }
+        }
+        if (!inherit) {
+          await expect(page).toHaveURL(/view=all/)
+        }
+        await expect(drawer(page).getByText(/"status":"disabled"/)).toBeVisible()
+        expect(mock.calls).toHaveLength(1)
+        expect(mock.decisions).toHaveLength(0)
+      } finally {
+        gate.resolve()
+        close()
+      }
+    })
+  }
+}
+
 test('助手按需读取跳转后的当前页筛选，追问时获取最新值', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await installAiApi(page, ['ai:use', 'user:write'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   await send(page, '打开用户管理页，筛选已停用的用户')
   await expect(page).toHaveURL(/\/system\/users\?status=disabled$/)
@@ -1421,7 +1672,7 @@ test('长会话标题在桌面侧栏和窄屏抽屉单行省略，保留顶部�
   mock.conversations = [{ ...detail(ids.history), title }]
   await page.setViewportSize({ width: 1440, height: 900 })
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/system/users')
   await openAssistant(page)
   const panel = drawer(page)
   const history = panel.getByRole('button', { name: '历史会话' })
@@ -1568,7 +1819,7 @@ test('AI 面板可从边缘拖拽调宽并切换悬浮或嵌入', async ({ page 
 test('AI 悬浮面板可以调整高度和对角尺寸', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 960 })
   await installAiApi(page, ['ai:use'])
-  await page.goto('/')
+  await page.goto('/system/users')
   await openAssistant(page)
   const panel = drawer(page)
   await panel.getByRole('button', { name: '取消固定，切换为悬浮面板' }).click()
@@ -1734,7 +1985,7 @@ test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后�
   mock.conversations = [detail(ids.first)]
   mock.card = pendingCard(new Date(Date.now() - 1000).toISOString())
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
   await expect(card.getByText('已过期')).toBeVisible()
@@ -1783,7 +2034,7 @@ test('35 条消息重新核验时隐藏两页旧缓存与冻结参数，详情 4
   mock.card = pendingCard()
   mock.approvalOlder = true
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
-  await page.goto('/')
+  await page.goto('/dashboard')
   await openAssistant(page)
   const panel = drawer(page)
   const card = panel.getByRole('region', { name: '启用或停用用户' })
@@ -2262,7 +2513,10 @@ async function installParamChat(page: Page, hold?: Promise<void>, readonly = fal
   })
   await page.route('**/api/rpc/admin/ai/finishFormRun', (route) => {
     const input = route.request().postDataJSON().json
-    expect(input).toMatchObject({ ...mock.calls.at(-1)!.body.formView, pathname: '/system/params' })
+    expect(input).toMatchObject({
+      ...mock.calls.at(-1)!.body.formView,
+      pathname: '/system/params',
+    })
     expect(JSON.stringify(input)).not.toContain(site.value)
     receipts.push(input.receipt)
     const result =

@@ -183,12 +183,12 @@ export const publish = adminProcedure('notice:pubish') // TS2345
     )
     .exhaustive()
 })`,
-    violationLines: [2, 5, 7],
+    violationLines: [2, 5],
     violationRule: 'oxlint verluma/* 防幻觉门禁',
     violationMessage:
-      '机械规则当场阻断：service.ts 严禁导入 drizzle-orm 直拼 SQL；Effect.gen 内严禁用 JS try/catch 包裹 yield*，且禁止用 if 瀑布漏判 DU 分支。',
+      '机械规则当场阻断：service.ts 严禁导入 drizzle-orm 直拼 SQL；Effect.gen 内严禁用 JS try/catch 包裹 yield*。',
     violationCode: `// 违规示例：跨层直写 SQL + Effect.gen 内滥用 try/catch
-import { eq } from 'drizzle-orm' // verluma/no-drizzle-in-service
+import { eq } from 'drizzle-orm' // verluma/no-sql-in-service
 
 export const publishNotice = (id: string) => Effect.gen(function* () {
   try { // verluma/no-try-in-effect-gen
@@ -209,7 +209,7 @@ export const publishNotice = (id: string) => Effect.gen(function* () {
       { label: '无竞态原子 SQL', detail: '0 行命中直接映射 409 Conflict', status: 'pass' },
     ],
     violationChecks: [
-      { label: 'verluma/no-drizzle-in-service', detail: '禁止在 Service 层直接操作 Schema', status: 'blocked' },
+      { label: 'verluma/no-sql-in-service', detail: '禁止在 Service 层直接操作 Schema', status: 'blocked' },
       { label: 'verluma/no-try-in-effect-gen', detail: '改用 Effect.exit 或 TaggedError', status: 'blocked' },
       { label: '非原子先查后改', detail: '并发发布将导致重复推送与脏状态', status: 'blocked' },
     ],
@@ -675,11 +675,11 @@ export const EFFECT_LINT_RULES: readonly LintRuleDemo[] = [
   },
   {
     id: 'discriminant-if',
-    rule: 'verluma/no-discriminant-if-chain',
+    rule: 'typescript/switch-exhaustiveness-check',
     label: 'DU 漏判防御',
-    bad: "if (res.kind === 'missing') ... // 漏判 conflict",
-    good: 'match(res).with(...).exhaustive()',
-    why: '连续 if 缺省分支会静默落到成功路径，强制用 ts-pattern 穷尽。',
+    bad: "switch (res.kind) { case 'missing': return 404 }",
+    good: "switch (res.kind) { case 'missing': return 404; case 'conflict': return 409 }",
+    why: '处理 missing 和 conflict 两种结果时，类型感知检查会指出遗漏的 switch 分支。',
   },
 ];
 

@@ -40,7 +40,7 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
    - 枚举与状态字面量：禁止手写与 `@verluma/contract/enums` 或 `@verluma/db` 枚举重合的字符串字面量联合类型，必须直接导入对应枚举类型（DB-only 枚举从 `pgEnum.enumValues` 导出 TS union）。
    - 端口类型派生：禁止手抄与契约 DTO 大面积重叠的 `interface`——复杂/JOIN 行端口统一基于 `WithInstant<Omit<Dto, ...>, ...>` 派生（参考 `dicts/logic.ts` / `users/logic.ts`），子集参数用 `Pick`，适配器包装优先 `Parameters<>`/`ReturnType<>`。
    - 壳层拼装字段：当读模型仅需额外拼装 1~3 个联表/壳层字段（如 `dictCode`、`departmentName`、`isCurrent`）时，同样优先用 `createRowMapper(XxxSchema.omit({ ... }), [...])` 投影本体字段，再用 `Parameters<typeof mapBase>[0]` 派生入站端口——严禁因多 1 个拼装字段就整段手抄其余字段；纯判定函数的局部实体入参优先 `Pick<Dto, ...>`（参考 `dicts/logic.ts` 的 `toDictItem`、`users/logic.ts` 的 `toAdminUser`、`auth/logic.ts` 的 `toOnlineSession`）。
-5. **repo.ts**：只依赖 `DbService`；过滤条件内联给 `and()/or()`，禁止 `if + conditions.push`；状态跃迁用条件原子 SQL `UPDATE ... WHERE id = $1 AND status = $2`；枚举/状态字面量同样直接导入枚举类型，禁止手写重合的字符串联合。
+5. **repo.ts**：只依赖 `DbService`；简单过滤条件优先内联给 `and()/or()`；状态跃迁用条件原子 SQL `UPDATE ... WHERE id = $1 AND status = $2`；枚举/状态字面量同样直接导入枚举类型，禁止手写重合的字符串联合。
    - 沿响应、审计和提交后副作用确认写入需要返回哪些字段。只需数量时用受影响行数，按实际变更对象刷新缓存时用 `RETURNING id`，需要写后状态时复用 `RETURNING` 的行。再次查询同一记录前，核对这次读取需要的锁、权限范围、关联字段或快照时点。
 6. **service.ts**：`Effect.fn("domain.action")` 线性编排；禁 `drizzle-orm` / `@verluma/db/schema`；需要认证主体时 `yield* CurrentActor`（勿再手写 `requireAuthenticatedUser`）；预期错误用 `appError`；审计与多步写收进 `db.withTransaction`，外部副作用挂 `db.onAfterCommit`；端口类型同样优先基于契约 DTO 派生，禁止手抄同构 `interface`。
 7. **router.ts / tasks.ts**：`router.ts` 统一按作用域导出 `adminRouter` / `clientRouter` / `publicRouter`，用 `implement(adminContract.<key>).$context<AppRouterContext>().use(requireAuthMiddleware)` + `handlerGen` 薄绑定，`public` 路由不挂认证中间件；若有异步任务则在 `tasks.ts` 统一导出 `createTasks()`。
@@ -50,14 +50,7 @@ pnpm slice <name> --label "<中文名>" --wire   # 需要业务分组时追加 -
 
 ## 验收
 
-```bash
-pnpm gen:check
-pnpm typecheck
-pnpm test <新切片测试路径>
-pnpm lint
-pnpm knip
-pnpm --filter @verluma/authz authz:validate
-```
+先跑 `pnpm test <新切片测试路径>`。接线完成后按根指引统一运行 verify，确认覆盖生成一致性、类型、权限和相关用例。
 
 - 新增 `logic.ts` 后补 property test，并确认 `pnpm mutation` 能覆盖到该文件。
 - 修复重复读写时，在对应行为用例中核对结果和查询次数上限。涉及批量操作时验证查询次数随数据量的变化，涉及缓存时验证实际失效的对象。示例见[查询成本回归](../../../docs/ai-workflow.md#查询成本回归)。

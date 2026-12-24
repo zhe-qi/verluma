@@ -128,10 +128,6 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       }
       if (path === 'apps/api/package.json' && !selected.has('printing')) {
         delete pkg.scripts['printing:examples']
-        pkg.scripts.dev = pkg.scripts.dev.replace(
-          'node ../../libs/typst/scripts/prepare.ts && ',
-          '',
-        )
         pkg.scripts.build = pkg.scripts.build.replace(' && node dist/printing-check.js', '')
       }
       for (const dep of path === 'apps/api/package.json' ? api : admin) {

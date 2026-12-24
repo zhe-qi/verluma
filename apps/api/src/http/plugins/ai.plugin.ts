@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { trace } from '@opentelemetry/api'
 import {
   createUIMessageStream,
@@ -16,6 +18,15 @@ import { startUserSelection } from '#features/ai-runs/ai.service'
 import { FORM_TOOL, USER_SELECTION_TOOL, DICT_PAGE_TOOL } from '#features/ai-runs/logic'
 import { startFormRun, startChatRun } from '#features/ai-runs/service'
 import {
+  editLayout,
+  readLayout,
+  listComponents,
+  layoutQuestion,
+  stageLayout,
+  describeLayout,
+  type WorkbenchDraft,
+} from '#features/ai/ai.logic'
+import {
   AI_SNAPSHOT_PROJECTION_VERSION,
   classifyAiBoundaryError,
   estimateAiTokens,
@@ -29,6 +40,10 @@ import {
 } from '#features/ai/logic'
 import {
   aiDecisionReceipt,
+  allowedActions,
+  readAiWorkbench,
+  commitAiWorkbench,
+  assertCurrentAiTurn,
   decideAiTool,
   executeAiReadTool,
   finishAiChat,
@@ -42,6 +57,7 @@ import {
   type AiDecision,
   type AiChatTurn,
 } from '#features/ai/service'
+import { workbenchReceipt } from '#features/dashboard/service'
 import { propose } from '#features/proposals/service'
 import { AiEnvService, type AiEnv } from '#infra/ai-env'
 import { AiService, aiCacheReadUsage, type AiServiceShape } from '#infra/ai.layer'
@@ -51,7 +67,7 @@ import { EnvService } from '#infra/env'
 import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { authorizeAction } from '#shared/data-scope'
-import { appError, type CapacityUnavailable } from '#shared/errors'
+import { AppError, appError, type CapacityUnavailable } from '#shared/errors'
 import type { AppRouterServices } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
@@ -59,8 +75,10 @@ import { SseHubService } from '#shared/sse-hub'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import {
   ProposedChangeSchema,
+  ALL_PERMISSIONS,
   AI_PAGE_READ_TOOL,
   AiChatRequestSchema,
+  AiNavigationSchema,
   AiPageReadResponseSchema,
   AiPageReadTargetSchema,
   AiToolExecutionOutputSchema,
@@ -70,7 +88,12 @@ import {
 } from '@verluma/contract'
 import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
-import { provideAiBrowserPage, readAiBrowserPage } from '../ai-page-read.ts'
+import {
+  planPageNavigation,
+  provideAiBrowserPage,
+  readAiBrowserPage,
+  verifiedUserFilters,
+} from '../ai-page-read.ts'
 import {
   DISABLE_SELECTION_TOOL,
   disableSelectionGoal,
@@ -153,7 +176,10 @@ function toolRounds(
       )
       const failure = recoverableErrors.get(toolCallId)
       if (
-        (!execution && !failure && toolName !== AI_PAGE_READ_TOOL) ||
+        (!execution &&
+          !failure &&
+          toolName !== AI_PAGE_READ_TOOL &&
+          !pageSources.has(toolCallId)) ||
         result?.type !== 'tool-result'
       ) {
         continue
@@ -170,7 +196,11 @@ function toolRounds(
         type: 'tool-call',
         toolCallId,
         toolName,
-        input: failure ? {} : (execution?.modelArgs ?? json.parse(part.input)),
+        input: failure
+          ? {}
+          : toolName === 'navigateToPage'
+            ? { pathname: AiNavigationSchema.parse(part.input).pathname }
+            : (execution?.modelArgs ?? json.parse(part.input)),
       })
       outputs.push({
         type: 'tool-result',
@@ -259,6 +289,19 @@ function streamTurn(
       const session = { conversationId: id, title, status }
       writer.write({ type: 'data-session', data: session, transient: true })
     }
+    const editing = turn.definitions.some(({ riskTier }) => riskTier === 'preference')
+    const layout: {
+      draft?: WorkbenchDraft
+      question?: string
+      proof?: string
+      callId?: string
+      failed: boolean
+    } = {
+      failed: false,
+    }
+    const layoutCalls = new Set<string>()
+    let layoutQueue = Promise.resolve()
+    const canCommitLayout = () => guardStop && finishReason === 'tool_calls'
     const report = { failed: false }
     const reportGenerationFailure = () => {
       if (report.failed) {
@@ -278,6 +321,12 @@ function streamTurn(
     const serverCalls = new Map<string, string>()
     const announcedInputs = new Set<string>()
     const browserCalls = new Set<string>()
+    const navigation = turn.definitions.find(({ name }) => name === 'navigateToPage')
+    let navigationStep: number | undefined
+    let filterAnswer: string | undefined
+    let activePathname = turn.sourcePathname
+    let navigationStopped = false
+    let clarifyScope = false
     let pageReadCount = 0
     let redactHits = 0
     let guardStop = false
@@ -337,7 +386,8 @@ function streamTurn(
           recordAiFailedToolExecution(turn, {
             toolName: name,
             callId,
-            riskTier: isAiWriteTool(registry, name) ? 'write' : 'read',
+            riskTier:
+              name === editLayout ? 'preference' : isAiWriteTool(registry, name) ? 'write' : 'read',
             requiredPermission,
             errorCode: error.code,
             ...(hasCandidates ? { captureSource: true, optionalReadPermissions } : {}),
@@ -434,22 +484,42 @@ function streamTurn(
           toolPromises.set(callId, pending)
           return pending
         },
-        async (input, callId, toolSignal) => {
-          const target = AiPageReadTargetSchema.safeParse(input)
+        async (input, callId, toolSignal, name) => {
+          const moving = name === 'navigateToPage'
+          const plan = moving ? planPageNavigation(input, turn, callId) : undefined
+          if (moving) {
+            if (!plan) {
+              clarifyScope = true
+            }
+            if (
+              !plan ||
+              navigationStep !== undefined ||
+              pageSources.has(callId) ||
+              toolPromises.has(callId) ||
+              pageReadCount >= 4
+            ) {
+              navigationStopped = true
+              return { status: 'unavailable' }
+            }
+            navigationStep = stepIndex
+          }
+          const target = AiPageReadTargetSchema.safeParse(
+            plan ? { pathname: plan.pathname, field: 'filters' } : input,
+          )
           const options = {
             signal: toolSignal ? AbortSignal.any([signal, toolSignal]) : signal,
           }
-          const pathname = target.data?.pathname ?? turn.sourcePathname
+          const pathname = target.data?.pathname ?? activePathname
           const failedPageRead = async (failure: unknown) => {
             const error = await recordToolFailure(
-              AI_PAGE_READ_TOOL,
+              name,
               callId,
               input,
               failure,
               options.signal,
               (pathname ? registry.getPage(pathname)?.permission : undefined) ?? 'ai:use',
             )
-            sendToolOutput(AI_PAGE_READ_TOOL, callId, { kind: 'recoverable_error', error })
+            sendToolOutput(name, callId, { kind: 'recoverable_error', error })
             return { ok: false, ...error }
           }
           if (!target.success) {
@@ -460,31 +530,57 @@ function streamTurn(
           }
           pageReadCount++
           try {
+            const read = readAiBrowserPage(
+              target.data,
+              activePathname,
+              (requestId, pathname) => {
+                writer.write({
+                  type: 'data-page-read',
+                  data: {
+                    requestId,
+                    field: target.data.field,
+                    pathname,
+                    navigation: plan?.navigation,
+                  },
+                  transient: true,
+                })
+              },
+              plan?.navigation,
+            )
             const result = await run(
-              withCurrentAiAuthority(
-                readAiBrowserPage(target.data, turn.sourcePathname, (requestId, pathname) => {
-                  writer.write({
-                    type: 'data-page-read',
-                    data: { requestId, field: target.data.field, pathname },
-                    transient: true,
-                  })
-                }),
-              ),
+              withCurrentAiAuthority(plan ? Effect.andThen(assertCurrentAiTurn(turn), read) : read),
               options,
             )
             if (result.status === 'available') {
               const id = await run(
                 withCurrentAiAuthority(
-                  recordAiPageReadCredential(
-                    turn,
-                    { pathname: result.pathname, field: target.data.field },
-                    callId,
+                  Effect.andThen(
+                    plan ? assertCurrentAiTurn(turn) : Effect.void,
+                    recordAiPageReadCredential(
+                      turn,
+                      { pathname: result.pathname, field: target.data.field },
+                      callId,
+                    ),
                   ),
                 ),
                 options,
               )
               pageSources.set(callId, id)
               resultSources.add(id)
+              if (plan) {
+                activePathname = result.pathname
+                if (plan.navigation.waitFor === 'filters') {
+                  filterAnswer = verifiedUserFilters(turn.intent, result)
+                }
+              }
+            }
+            if (
+              plan &&
+              result.status === 'unavailable' &&
+              'reason' in result &&
+              result.reason === 'scope'
+            ) {
+              clarifyScope = true
             }
             const redacted = redactAiFieldsWithStats(json.parse(result), turn.redactions)
             redactHits += redacted.hits
@@ -494,6 +590,66 @@ function streamTurn(
           }
         },
         (callId) => calls.get(callId)?.modelOutput,
+        (name, input, callId, toolSignal) => {
+          const combined = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
+          const result = layoutQueue.then(async (): Promise<AiJson> => {
+            try {
+              combined.throwIfAborted()
+              if (layoutCalls.has(callId)) {
+                throw appError('VALIDATION_ERROR')
+              }
+              layoutCalls.add(callId)
+              if (name === readLayout || name === listComponents) {
+                const read = await run(
+                  withCurrentAiAuthority(readAiWorkbench(turn, callId, name, layout.draft)),
+                  { signal: combined },
+                )
+                if (editing && !layout.draft) {
+                  layout.question = layoutQuestion(turn.intent, read.draft.definition)
+                }
+                layout.draft = read.draft
+                layout.proof = read.id
+                resultSources.add(read.id)
+                pageSources.set(callId, read.id)
+                return redactAiFieldsWithStats(
+                  json.parse({ ...describeLayout(read.draft, input), ...read.catalog }),
+                  turn.redactions,
+                ).value
+              }
+              if (!layout.draft || !layout.proof || layout.question) {
+                throw appError('VALIDATION_ERROR')
+              }
+              const caps: ReadonlySet<string> = await run(
+                withCurrentAiAuthority(
+                  allowedActions(Context.get(context, CurrentActor), ALL_PERMISSIONS),
+                ),
+                { signal: combined },
+              )
+              const draft = stageLayout(layout.draft, input, turn.intent, {
+                audit: caps.has('audit:read'),
+                ops: caps.has('ops:read'),
+              })
+              layout.draft = draft
+              layout.callId = callId
+              pageSources.set(callId, layout.proof)
+              writer.write({
+                type: 'data-workbench-preview',
+                data: { requestId: turn.assistantId, definition: draft.definition },
+                transient: true,
+              })
+              return { preview: true, changes: draft.edits.length }
+            } catch (failure) {
+              layout.failed = true
+              const error = await recordToolFailure(name, callId, input, failure, combined)
+              return { ok: false, ...error }
+            }
+          })
+          layoutQueue = result.then(
+            () => undefined,
+            () => undefined,
+          )
+          return result
+        },
       )
       const generation = ai.generate({
         model: turn.model,
@@ -507,7 +663,14 @@ function streamTurn(
           stepIndex = stepNumber
           stepStart = performance.now()
           try {
-            await run(withCurrentAiAuthority(Effect.void), { signal })
+            await run(
+              withCurrentAiAuthority(
+                navigationStep !== undefined ? assertCurrentAiTurn(turn) : Effect.void,
+              ),
+              {
+                signal,
+              },
+            )
             const followups = toolRounds(responseMessages, calls, recoverableErrors, pageSources)
             const window =
               stepNumber === 0
@@ -537,7 +700,13 @@ function streamTurn(
             for (const id of window.sourceIds) {
               resultSources.add(id)
             }
-            return { messages: window.messages }
+            // 导航回执已包含实际筛选。一次任务只移交一次，避免把同一目标再跳一遍。
+            return {
+              messages: window.messages,
+              ...(navigationStep !== undefined && {
+                activeTools: Object.keys(tools).filter((name) => name !== 'navigateToPage'),
+              }),
+            }
           } catch (error) {
             failStep(error, 'prepare')
             throw new Error('无法准备模型上下文')
@@ -555,6 +724,9 @@ function streamTurn(
               !call.providerExecuted &&
               turn.definitions.some((def) => def.name === call.toolName)
             ) {
+              if (editing) {
+                layout.failed = true
+              }
               // SDK 对非法 JSON 跳过 execute；在下一次 prepareStep 前补记失败流水并替换原始错误。
               // oxlint-disable-next-line no-await-in-loop -- 同一步中的无效参数按顺序补记，限制数据库并发。
               const error = await recordToolFailure(
@@ -571,18 +743,27 @@ function streamTurn(
             turn.definitions.some(({ name }) => name === toolName) ? toolName : 'unknown',
           )
           // 客户端工具或成功提案可能直接结束；SDK 的步数上限也可能同时命中。
-          guardStop = toolCalls.some(
-            ({ toolName, toolCallId, invalid }) =>
-              (!invalid &&
-                (toolName === FORM_TOOL ||
-                  toolName === DISABLE_SELECTION_TOOL ||
-                  toolName === 'proposeChange' ||
-                  toolName === 'navigateToPage' ||
-                  toolName === USER_SELECTION_TOOL ||
-                  toolName === DICT_PAGE_TOOL)) ||
-              calls.get(toolCallId)?.finalAnswer !== undefined ||
-              proposals.has(toolCallId),
-          )
+          if (
+            editing &&
+            toolCalls.some((call) => call.invalid || !layoutCalls.has(call.toolCallId))
+          ) {
+            layout.failed = true
+          }
+          guardStop =
+            (editing && (layout.failed || !!layout.question || layout.draft?.complete === true)) ||
+            toolCalls.some(
+              ({ toolName, toolCallId, invalid }) =>
+                (!invalid &&
+                  (toolName === FORM_TOOL ||
+                    toolName === DISABLE_SELECTION_TOOL ||
+                    toolName === 'proposeChange' ||
+                    (toolName === 'navigateToPage' &&
+                      (!pageSources.has(toolCallId) || navigationStopped)) ||
+                    toolName === USER_SELECTION_TOOL ||
+                    toolName === DICT_PAGE_TOOL)) ||
+                calls.get(toolCallId)?.finalAnswer !== undefined ||
+                proposals.has(toolCallId),
+            )
           const errors = new Set(
             content.flatMap((part) =>
               part.type === 'tool-error' ||
@@ -644,6 +825,52 @@ function streamTurn(
             cacheReadTokens = (cacheReadTokens ?? 0) + hit
           }
           finishReason = storedFinishReason(reason)
+          const jump = toolCalls.find(({ toolName }) => toolName === 'navigateToPage')
+          if (navigationStep !== undefined && stepNumber > navigationStep && jump) {
+            guardStop = true
+            handoff('已停止重复跳转，请明确下一步需要操作的页面和范围。')
+            return
+          }
+          if (jump && !jump.invalid && !signal.aborted) {
+            if (
+              jump.providerExecuted ||
+              toolCalls.length !== 1 ||
+              !navigation ||
+              Exit.isFailure(settledExit) ||
+              reason !== 'tool-calls'
+            ) {
+              guardStop = true
+              handoff('无法确认本次页面操作，已停止接续。')
+              return
+            }
+            if (navigation.riskTier === 'client') {
+              const plan = planPageNavigation(jump.input, turn, jump.toolCallId)
+              if (plan) {
+                writer.write({
+                  type: 'tool-input-available',
+                  dynamic: true,
+                  toolName: jump.toolName,
+                  toolCallId: jump.toolCallId,
+                  input: { pathname: plan.pathname, search: plan.navigation.search },
+                })
+              } else {
+                handoff('页面或筛选条件无效，请核对后再试。')
+              }
+            } else if (!guardStop && filterAnswer) {
+              guardStop = true
+              await run(withCurrentAiAuthority(assertCurrentAiTurn(turn)), { signal })
+              handoff(filterAnswer)
+            } else if (guardStop) {
+              handoff(
+                clarifyScope
+                  ? '要在当前列表条件下筛选，还是筛选所有可见用户？'
+                  : navigationStopped
+                    ? '已停止重复跳转，请明确下一步需要操作的页面和范围。'
+                    : '无法确认目标页面或筛选条件已就绪，已停止接续。请检查页面后重试。',
+              )
+            }
+            return
+          }
           const proposal = toolCalls.find((call) => call.toolName === 'proposeChange')
           if (proposal && !proposal.invalid) {
             const change = z
@@ -774,7 +1001,7 @@ function streamTurn(
       for await (const chunk of chunks) {
         // 交接动作不允许把未经页面核实的模型文案当作结果，亦不透传未授权的导航指令。
         if (
-          pageOnly &&
+          (editing || pageOnly) &&
           (chunk.type.startsWith('text-') ||
             chunk.type.startsWith('reasoning-') ||
             chunk.type.startsWith('tool-'))
@@ -795,10 +1022,14 @@ function streamTurn(
           case 'tool-input-start':
           case 'tool-input-available':
           case 'tool-input-error':
-            if (chunk.toolName === AI_PAGE_READ_TOOL) {
+            if (
+              chunk.toolName === listComponents ||
+              chunk.toolName === readLayout ||
+              chunk.toolName === editLayout ||
+              chunk.toolName === AI_PAGE_READ_TOOL ||
+              chunk.toolName === 'navigateToPage'
+            ) {
               browserCalls.add(chunk.toolCallId)
-            } else if (chunk.toolName === 'navigateToPage' && chunk.type !== 'tool-input-error') {
-              writer.write(chunk)
             } else {
               serverCalls.set(chunk.toolCallId, chunk.toolName)
               // 保留读工具的运行态，服务端验证和脱敏前不展示模型给出的原始参数。
@@ -859,6 +1090,64 @@ function streamTurn(
             break
           default:
             writer.write(chunk)
+        }
+      }
+      if (editing && !signal.aborted && !report.failed) {
+        await layoutQueue
+        const { draft, callId } = layout
+        if (draft?.complete && callId && !layout.failed && canCommitLayout()) {
+          const exit = await Effect.runPromiseExitWith(context)(
+            commitAiWorkbench(turn, draft, callId, [...resultSources], signal),
+            { signal },
+          )
+          if (Exit.isSuccess(exit)) {
+            resultSources.add(exit.value.id)
+            writer.write({
+              type: 'data-workbench-receipt',
+              data: exit.value.receipt,
+              transient: true,
+            })
+            handoff('已保存并选用新的工作台。')
+          } else if (!lifecycle.disconnected.aborted) {
+            const error = Cause.squash(exit.cause)
+            // 即使提交应答中断，也只按请求标识查证，不再执行编辑。
+            const verified = await run(withCurrentAiAuthority(workbenchReceipt(turn.assistantId)), {
+              signal,
+            })
+            if (verified) {
+              writer.write({ type: 'data-workbench-receipt', data: verified, transient: true })
+              handoff('已核实工作台版本已保存。')
+            } else {
+              if (error instanceof AppError && error.code === 'OPTIMISTIC_LOCK_CONFLICT') {
+                writer.write({
+                  type: 'data-workbench-conflict',
+                  data: {
+                    requestId: randomUUID(),
+                    sourceVersionId: draft.base.versionId,
+                    presetRevision: draft.base.presetRevision,
+                    revision: draft.base.revision,
+                    edits: draft.edits,
+                    mode: 'history',
+                  },
+                  transient: true,
+                })
+              }
+              await recordToolFailure(editLayout, callId, {}, error, signal)
+              handoff(
+                error instanceof AppError && error.status === 409
+                  ? '当前工作台已变更，本次未保存。请查看最新版本后再修改。'
+                  : '工作台未保存，请核对组件、权限或稍后重试。',
+              )
+              finishReason = 'error'
+            }
+          }
+        } else if (layout.question) {
+          handoff(layout.question)
+        } else if (layout.failed || callId) {
+          handoff('工作台修改未完成，未生成新版本。请核对卡片和调整要求。')
+          finishReason = 'error'
+        } else {
+          handoff('未修改工作台。请明确要调整的卡片与布局，暂不支持目录外的组件。')
         }
       }
       if (pageOnly && !signal.aborted && !report.failed && !parts.has('page-handoff')) {

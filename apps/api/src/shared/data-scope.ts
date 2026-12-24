@@ -10,6 +10,7 @@ import {
   prepareGrantActor,
   evaluateGrantAuthority,
   evaluateTargetUserAuthority,
+  type ScopeActions,
   type GrantTarget,
   type TargetUserAuthority,
 } from './scope-plan.ts'
@@ -76,20 +77,6 @@ export function authorizeAction(
   })
 }
 
-/** 索引仅绑定当前加载的只读主体快照，下一次加载主体时重新计算。 */
-const rowChecks = new WeakMap<AuthenticatedUser, ReturnType<typeof createRowAccessCheck>>()
-const grantActors = new WeakMap<AuthenticatedUser, ReturnType<typeof prepareGrantActor>>()
-
-function grantActorFor(actor: AuthenticatedUser) {
-  const existing = grantActors.get(actor)
-  if (existing) {
-    return existing
-  }
-  const prepared = prepareGrantActor(actor)
-  grantActors.set(actor, prepared)
-  return prepared
-}
-
 /**
  * 单条资源行级数据权限校验（用于 `getById` / `update` / `remove` / `presignDownload` 防越权访问）。
  * 判定逻辑委托给纯函数 `createRowAccessCheck()`，与列表侧 `resolveDataScope()` 共享同一套数据范围语义：
@@ -97,18 +84,14 @@ function grantActorFor(actor: AuthenticatedUser) {
  */
 export function assertDataScopeAccess(
   user: AuthenticatedUser,
+  actions: ScopeActions,
   target: {
     readonly resourceLabel: string
     readonly departmentId?: string | null
     readonly ownerId?: string | null
   },
 ): Effect.Effect<void, AppError> {
-  let check = rowChecks.get(user)
-  if (!check) {
-    check = createRowAccessCheck(user)
-    rowChecks.set(user, check)
-  }
-  if (check(target)) {
+  if (createRowAccessCheck(user, actions)(target)) {
     return Effect.void
   }
 
@@ -123,7 +106,7 @@ export function assertCanGrantRole(
   target: GrantTarget,
   action: Permission,
 ): Effect.Effect<void, AppError> {
-  const result = evaluateGrantAuthority(grantActorFor(actor), target)
+  const result = evaluateGrantAuthority(prepareGrantActor(actor), target, action)
   if (result.allowed) {
     return Effect.void
   }
@@ -139,7 +122,7 @@ export function assertCanManageTargetUser(
   target: TargetUserAuthority,
   action: Permission,
 ): Effect.Effect<void, AppError> {
-  const result = evaluateTargetUserAuthority(grantActorFor(actor), target)
+  const result = evaluateTargetUserAuthority(prepareGrantActor(actor), target, action)
   if (result.allowed) {
     return Effect.void
   }

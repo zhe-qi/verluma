@@ -17,7 +17,7 @@ import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronDown, Pencil, Trash2 } from 'lucide-react'
+import { ChevronDown, History, Pencil, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 
 const AI_CONVERSATION_LIST = {
@@ -39,12 +39,14 @@ export function useConversationList(enabled: boolean, keyword = '') {
 }
 
 export function ConversationHistory({
+  page = false,
   title,
   activeId,
   busy,
   onSelect,
   onRename,
 }: {
+  readonly page?: boolean
   readonly title: string
   readonly activeId: string | null
   readonly busy: boolean
@@ -126,7 +128,8 @@ export function ConversationHistory({
             />
           }
         >
-          <span className="min-w-0 truncate">{title}</span>
+          {page && <History className="text-muted-foreground shrink-0" />}
+          <span className="min-w-0 truncate">{page && !activeId ? m.ai_history() : title}</span>
           <ChevronDown className="text-muted-foreground" />
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] gap-2">

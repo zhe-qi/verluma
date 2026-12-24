@@ -13,11 +13,12 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { resolveDataScope } from '#shared/scope-plan'
 import { loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
-import { type UpdateRoleInput } from '@verluma/contract'
+import { AdminUserSchema, type RoleScopeOverride, type UpdateRoleInput } from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -38,13 +39,12 @@ const superAdmin: AuthenticatedUser = {
   isSuperAdmin: true,
   isDisabled: false,
   departmentId: SEED_IDS.deptHq,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 const builtinIds = [SEED_IDS.roleSuperAdmin, SEED_IDS.roleDeptManager, SEED_IDS.roleMember]
 const lockedPatches = [
   { permissions: [] },
+  { scopeOverrides: [] },
   { dataScope: 'CUSTOM' },
   { customDepartmentIds: [SEED_IDS.deptRd] },
   { status: 'disabled' },
@@ -128,7 +128,9 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         assert.equal((yield* Effect.flip(assignUserRoles(grant))).code, 'UNPROCESSABLE_ENTITY')
         const members = { id: last, userIds: [id] }
         assert.equal((yield* Effect.flip(assignRoleMembers(members))).code, 'UNPROCESSABLE_ENTITY')
-        const updated = yield* assignUserRoles({ ...grant, removeRoleIds: [SEED_IDS.roleMember] })
+        const updated = AdminUserSchema.parse(
+          yield* assignUserRoles({ ...grant, removeRoleIds: [SEED_IDS.roleMember] }),
+        )
         assert.sameMembers(updated.roleIds, ids)
         yield* assignRoleMembers(members)
       }),
@@ -178,15 +180,17 @@ describe('内置角色的授权配置保护（PGlite）', () => {
     ),
   )
 
-  it.effect('提交后仅对实际增删绑定的成员刷新缓存', () =>
+  it.effect('提交后仅对实际增删绑定的成员刷新缓存，单项范围变更刷新策略版本', () =>
     harness
       .runInRollbackTx(({ flushAfterCommit }) =>
         Effect.gen(function* () {
           const authz = yield* AuthzService
           const invalidated: string[] = []
+          let policyVersion = 0
           const tracked = AuthzService.of({
             ...authz,
             invalidateUserCache: (id) => Effect.sync(() => invalidated.push(id)),
+            invalidatePolicyCache: () => Effect.sync(() => ++policyVersion),
           })
           const input = { id: SEED_IDS.roleMember, userIds: [SEED_IDS.userMember] }
           const remove = removeRoleMembers(input).pipe(Effect.provideService(AuthzService, tracked))
@@ -195,8 +199,24 @@ describe('内置角色的授权配置保护（PGlite）', () => {
           assert.equal((yield* remove).removedCount, 1)
           assert.equal((yield* remove).removedCount, 0)
           assert.equal((yield* assign).assignedCount, 1)
+          const role = yield* createRole({
+            code: 'tracked_scope',
+            name: '策略失效测试',
+            permissions: ['user:read'],
+            dataScope: 'SELF_ONLY',
+            customDepartmentIds: [],
+            status: 'active',
+          })
+          yield* updateRole({
+            id: role.id,
+            scopeOverrides: [
+              { permission: 'user:read', dataScope: 'ALL', customDepartmentIds: [] },
+            ],
+          }).pipe(Effect.provideService(AuthzService, tracked))
+          assert.equal(policyVersion, 0)
           assert.isEmpty(invalidated)
           yield* flushAfterCommit
+          assert.equal(policyVersion, 1)
           assert.deepEqual(invalidated, [SEED_IDS.userMember, SEED_IDS.userMember])
         }),
       )
@@ -257,6 +277,82 @@ describe('内置角色的授权配置保护（PGlite）', () => {
           yield* updateRoleRepo({ id: SEED_IDS.userMember, status: 'disabled' }, superAdmin.id),
           { status: 'missing' },
         )
+      }),
+    ),
+  )
+
+  it.effect('覆盖只作用于本角色已授予的操作，取消、停用、撤销和移出成员后按当前绑定生效', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const userId = SEED_IDS.userMember
+        const override: RoleScopeOverride = {
+          permission: 'user:read',
+          dataScope: 'ALL',
+          customDepartmentIds: [],
+        }
+        const role = yield* createRole({
+          code: 'action_scope',
+          name: '单项范围',
+          status: 'active',
+          dataScope: 'SELF_ONLY',
+          customDepartmentIds: [],
+          permissions: ['user:read', 'user:write'],
+          scopeOverrides: [override],
+        })
+        const { id, scopeOverrides } = role
+        assert.deepEqual(scopeOverrides, [override])
+        yield* assignRoleMembers({ id, userIds: [userId] })
+        const scopes = Effect.gen(function* () {
+          const member = (yield* loadPrincipalFromDb(userId))!
+          return [
+            resolveDataScope(member, 'user:read').kind,
+            resolveDataScope(member, 'user:write').kind,
+          ]
+        })
+        assert.deepEqual(yield* scopes, ['ALL', 'SELF'])
+        assert.deepEqual((yield* updateRole({ id, name: '修改说明' })).scopeOverrides, [override])
+        yield* updateRole({ id, scopeOverrides: [] })
+        assert.deepEqual(yield* scopes, ['SELF', 'SELF'])
+        yield* updateRole({ id, scopeOverrides })
+        yield* updateRole({ id, status: 'disabled' })
+        assert.deepEqual(yield* scopes, ['NONE', 'NONE'])
+        yield* updateRole({ id, status: 'active' })
+        assert.deepEqual(yield* scopes, ['ALL', 'SELF'])
+        const revoked = yield* updateRole({ id, permissions: ['user:write'] })
+        assert.deepEqual(revoked.scopeOverrides, [])
+        assert.deepEqual(yield* scopes, ['NONE', 'SELF'])
+        for (const invalid of [
+          scopeOverrides,
+          [{ permission: 'user:write', dataScope: 'CUSTOM', customDepartmentIds: [] }],
+          [
+            { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+            { permission: 'user:write', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+          ],
+        ] satisfies RoleScopeOverride[][]) {
+          const failure = yield* Effect.flip(updateRole({ id, scopeOverrides: invalid }))
+          assert.equal(failure.code, 'UNPROCESSABLE_ENTITY')
+        }
+        assert.deepEqual(yield* getRoleById(id), revoked)
+        const custom = updateRole({
+          id,
+          scopeOverrides: [
+            {
+              permission: 'user:write',
+              dataScope: 'CUSTOM',
+              customDepartmentIds: [SEED_IDS.deptOps],
+            },
+          ],
+        })
+        if (hasDepartmentScope) {
+          yield* custom
+          assert.deepEqual(yield* scopes, ['NONE', 'DEPT_SET'])
+        } else {
+          assert.equal((yield* Effect.flip(custom)).code, 'UNPROCESSABLE_ENTITY')
+          assert.deepEqual(yield* scopes, ['NONE', 'SELF'])
+        }
+        yield* removeRoleMembers({ id, userIds: [userId] })
+        assert.deepEqual(yield* scopes, ['NONE', 'NONE'])
       }),
     ),
   )
@@ -340,6 +436,13 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         )
         const error = yield* Effect.flip(update)
         assert.strictEqual(error.code, 'FORBIDDEN')
+        const rename = yield* Effect.flip(
+          updateRole({ id: target, name: '仅改名称' }).pipe(
+            Effect.provideService(CurrentActor, actor!),
+          ),
+        )
+        assert.strictEqual(rename.code, 'FORBIDDEN')
+        assert.equal((yield* getRoleById(target)).name, '待修改')
         assert.strictEqual((yield* getRoleById(target)).status, 'active')
         yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.roleId, hidden)))
         assert.strictEqual((yield* update).status, 'disabled')

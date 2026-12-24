@@ -16,7 +16,7 @@ icon: CircleQuestionMark
 
 ### 导出一直在等待，需要再点一次吗？
 
-先检查原环境的任务详情。若导出停在 `approval`，到审批中心核对进度。`pnpm dev:lite` 自带 Hatchet Embedded 和同进程 Worker，可以直接完成导出。切换到 Docker 会换用另一套数据库和对象存储，无法接手轻量库的任务。
+先检查原环境的任务详情。若导出停在 `approval`，到审批中心核对进度。`pnpm dev:lite` 不执行导出，请在完整环境重新创建任务。切换到 Docker 会换用另一套数据库和对象存储，无法接手轻量库的任务。
 
 如果没有等待审批，检查引擎和 Worker 是否就绪，再按[任务派发](/docs/files-and-async#派发与运行)核对投递记录与执行结果。先查明原任务状态，避免重复创建。
 
@@ -54,7 +54,9 @@ icon: CircleQuestionMark
 
 #### 为什么选 Effect？学习成本值得吗？
 
-刚接手时，先读懂 `Effect<A, E, R>` 就够开始看 Service 了。`A` 是成功值，`E` 是预期错误，`R` 是调用方需要提供的依赖。比如测试导出失败时，可以给 `StorageService` 换上一个会返回错误的测试实现，观察任务状态是否被正确写回。
+在 AI 协同开发时代，Effect 反而是优势而非负担：它用 `Effect<A, E, R>` 把成功值、预期错误和依赖边界全部显式化，并内置结构化并发与中断控制，让编译器和 AI 都能准确推理错误路径与副作用边界，而不是靠口头约定防漏写。
+
+刚接手时，先读懂 `Effect<A, E, R>` 就够开始看 Service 了。比如测试导出失败时，可以给 `StorageService` 换上一个会返回错误的测试实现，观察任务状态是否被正确写回。
 
 后端用 `Context.Service` 声明依赖，用 `Layer` 提供实现并管理资源释放。事务、请求日志和取消信号分别通过 `CurrentTx`、`CurrentWideEvent` 与 `AbortSignal` 传递。纯计算留在 `logic.ts`，管理台直接使用契约类型和 oRPC 客户端。
 
@@ -78,9 +80,9 @@ icon: CircleQuestionMark
 
 #### Cedar 管操作权限，也管列表里有哪些数据吗？
 
-增加一个权限点时，先在契约中声明，生成器会从 `ACTIONS` 生成 `cedar.schema.json`。CI 运行 `pnpm --filter @verluma/authz authz:validate`，提前发现语法错误或策略引用了不存在的权限。
+增加一个权限点时，先在对应业务域的 `libs/contract/src/domains/<domain>/permissions.ts` 中声明，运行 `pnpm gen` 聚合到 `ACTIONS`，再同步生成 `cedar.schema.json`。CI 运行 `pnpm --filter @verluma/authz authz:validate`，提前发现语法错误或策略引用了不存在的权限。
 
-策略可以按角色或其他属性判断能否执行某个动作。能否查看某一行仍要看[数据范围](/docs/auth-and-permissions#部门树与五级数据范围)，这部分需要在业务查询中落实。
+模板默认仅内置最小基线策略与资源共享模板，把完整 Cedar 引擎和 Schema 校验链路预先接好，方便业务后续平滑扩展 ABAC 或细粒度资源共享，而不必推翻重写授权层。策略可以按角色或其他属性判断能否执行某个动作，能否查看某一行仍要看[数据范围](/docs/auth-and-permissions#部门树与五级数据范围)，这部分需要在业务查询中落实。
 
 ### 数据库与架构
 
@@ -112,9 +114,9 @@ icon: CircleQuestionMark
 
 管理后台登录可以用这种轻量验证。公开注册、付费短信等场景还应根据业务风险加入行为验证、限额和风控措施，不能仅靠浏览器计算控制成本。
 
-#### 为什么管理台用 Base UI？
+#### 为什么管理台用 Base UI 与 TanStack 全家桶？
 
-管理台需要统一表单、弹窗、菜单和表格的样式，也需要保留键盘操作和焦点管理。项目用 Base UI 处理常见交互，结合 Tailwind CSS v4 和 shadcn 的本地组件模式维护样式。要改一个弹窗，可以直接在 `apps/admin/src/components/` 找到项目自己的实现。
+Base UI（`@base-ui/react`）本身就是 shadcn 当前默认的底层无样式组件方案，TanStack 全家桶（Router / Query / Form / Table）则是 React 生态公认成熟的标杆组合。管理台需要统一表单、弹窗、菜单和表格的样式，也需要保留键盘操作和焦点管理。项目用 Base UI 处理常见交互，结合 Tailwind CSS v4 和 shadcn 的本地组件模式维护样式。要改一个弹窗，可以直接在 `apps/admin/src/components/` 找到项目自己的实现。
 
 #### 能用来做 C 端项目（App / 小程序）或 SaaS 多租户吗？
 
@@ -140,13 +142,15 @@ SaaS 需要额外设计租户归属。模板默认单租户，提供 `tenantColu
 
 #### Node.js 26 会不会太激进？
 
-仓库要求 Node.js 26 或更高版本，CI 和 Dockerfile 使用 26。开发脚本直接启动 TypeScript 文件，服务端使用原生 `Temporal`。更换版本后，用 `pnpm context --toolchain` 确认实际运行时，并验证开发启动、编译和生产镜像。
+不会。Node.js 26 本身就是当前的 Active LTS 稳定版本，不是尝鲜版，CI 和 Dockerfile 均统一使用 26。开发脚本直接启动 TypeScript 文件，服务端使用原生 `Temporal`。更换版本后，用 `pnpm context --toolchain` 确认实际运行时，并验证开发启动、编译和生产镜像。
 
 #### 市面上模板这么多，为什么选 Verluma？适合谁？
 
-作者主要面向后端少于 10 人的中小团队，尤其是日常使用 AI 辅助编码、希望把代码审查中的重复检查自动化的团队。人数只是设计背景。更值得先评估的是，团队能否维护 TypeScript、PostgreSQL 和异步任务，是否愿意花时间熟悉 Effect。
+Verluma 是按 **AI 辅助开发（Human + AI）的成本结构**设计的：强类型架构（Effect v4）、通用策略权限（Cedar）、严格的 FCIS 与自定义 Oxlint 规则、以及内置的 `context` / `slice` / `verify` 工具链，目的都是给人和 AI 提供确定性反馈闭环，降低长期改动、维护工具链以及按需开启多租户的边际成本。
 
-不确定时，可以先给系统参数列表加一个筛选条件，从页面一路改到数据库查询，再运行验证命令。完成这个小改动，通常就知道团队对这套工作方式是否顺手。
+核心体验只需纯 TypeScript 环境，运行 `pnpm dev:lite` 即可免 Docker 启动；无需安装 Go、Rust、Typst 或开发终端。更值得先评估的是，团队是否认同强约束 + AI 协同的工作方式。
+
+不确定时，可以先给系统参数列表加一个筛选条件，从页面一路改到数据库查询，再运行验证命令。完成这个小改动，通常就知道这套工作方式是否顺手。
 
 ## 关键版本与隔离约束速查
 

@@ -43,7 +43,7 @@ const MS_PER_DAY = 86_400_000
 
 export const listAuditLogs = Effect.fn('auditLogs.list')(function* (input: ListAuditLogsInput) {
   const actor = yield* CurrentActor
-  const { rows, total } = yield* listAuditLogsRepo(input, resolveDataScope(actor))
+  const { rows, total } = yield* listAuditLogsRepo(input, resolveDataScope(actor, 'audit:read'))
   return buildOffsetPage({
     items: rows.map(toAuditLogSummary),
     total,
@@ -58,7 +58,7 @@ export const getAuditLogById = Effect.fn('auditLogs.getById')(function* (id: str
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '审计日志' })
   }
-  yield* assertDataScopeAccess(actor, {
+  yield* assertDataScopeAccess(actor, 'audit:read', {
     resourceLabel: '审计日志',
     departmentId: row.departmentId,
     ownerId: row.actorId,
@@ -70,7 +70,7 @@ export const listLoginLogs = Effect.fn('auditLogs.listLoginLogs')(function* (
   input: ListLoginLogsInput,
 ) {
   const actor = yield* CurrentActor
-  const { rows, total } = yield* listLoginLogsRepo(input, resolveDataScope(actor))
+  const { rows, total } = yield* listLoginLogsRepo(input, resolveDataScope(actor, 'audit:read'))
   return buildOffsetPage({
     items: rows.map(toLoginLog),
     total,

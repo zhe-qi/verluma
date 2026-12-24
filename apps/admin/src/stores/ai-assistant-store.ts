@@ -2,8 +2,12 @@ import type { AiReasoningEffort } from '@/config/ai.gen'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { create } from 'zustand'
 
+import type { WorkbenchProjection } from '@verluma/contract'
+
 interface PageSnapshot {
   readonly activeFilters?: Readonly<Record<string, string>>
+  readonly activationId?: string
+  readonly listState?: 'loading' | 'ready' | 'error'
   readonly selectedIds?: string[]
   readonly selectedCount?: number
 }
@@ -19,7 +23,12 @@ export interface AiTableTarget {
 }
 
 interface AiAssistantState {
+  /** 显示回复。首页收起回复时仍保留输入区。 */
   readonly open: boolean
+  readonly homeVisitId: string | undefined
+  readonly homeTarget: HTMLElement | null
+  readonly focusRequested: boolean
+  readonly workbenchPreview: WorkbenchProjection | null
   readonly tableTarget: AiTableTarget | null
   readonly pinned: boolean
   readonly width: number
@@ -61,6 +70,10 @@ interface AiAssistantState {
 
 const initialState = {
   open: false,
+  homeTarget: null,
+  homeVisitId: undefined,
+  focusRequested: false,
+  workbenchPreview: null,
   tableTarget: null,
   pinned: true,
   width: 420,
@@ -78,9 +91,11 @@ const initialState = {
 export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
   ...initialState,
   threadKey: 0,
-  show: (launch) => set({ open: true, tableTarget: null, pendingLaunch: launch ?? null }),
+  show: (launch) =>
+    set({ open: true, tableTarget: null, pendingLaunch: launch ?? null, focusRequested: !launch }),
   showInTable: (tableTarget) => set({ open: true, tableTarget, pendingLaunch: null }),
-  setOpen: (open) => set((state) => ({ open, tableTarget: open ? state.tableTarget : null })),
+  setOpen: (open) =>
+    set(open ? { open } : { open, tableTarget: null, pendingLaunch: null, focusRequested: false }),
   setPinned: (pinned) => set({ pinned }),
   setWidth: (width) => set({ width }),
   setFloatingPosition: (floatingPosition) => set({ floatingPosition }),
@@ -88,6 +103,7 @@ export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
   selectConversation: (id, options) =>
     set((state) => ({
       historyId: id,
+      workbenchPreview: null,
       activeConversationId: id,
       threadKey: state.threadKey + 1,
       pendingLaunch: options?.keepLaunch ? state.pendingLaunch : null,

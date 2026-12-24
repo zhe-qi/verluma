@@ -16,7 +16,7 @@ function Composer({ visibleMessageId }: { visibleMessageId?: string }) {
   const prediction = useComposerPrediction({
     available: true,
     conversationId,
-    pathname: '/',
+    pathname: '/dashboard',
     visibleMessageId,
   })
   return (

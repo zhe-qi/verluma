@@ -26,7 +26,6 @@ import { installed as aiInstalled } from '@/config/ai.gen'
 import { taskCenterPermissions } from '@/config/exports.gen'
 import { useLayout } from '@/context/layout-provider'
 import { useTheme } from '@/context/theme-provider'
-import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { notificationToastKinds, resetNotificationToasts } from '@/lib/notification-preferences'
 import { displayUserName } from '@/lib/preset-labels'
 import { cn } from '@/lib/utils'
@@ -345,7 +344,6 @@ export function SettingsModal() {
     return () => cancelAnimationFrame(frame)
   }, [open])
 
-  const dataScopeLabel = user ? DATA_SCOPE_LABELS[user.dataScope] : '—'
   const displayName = user ? displayUserName(user) : m.user_signed_out()
   const initial = displayName.trim().charAt(0).toUpperCase() || null
   const isPaddingCustom =
@@ -1234,7 +1232,7 @@ export function SettingsModal() {
                   },
                   {
                     title: m.settings_data_access(),
-                    description: dataScopeLabel,
+                    description: user ? m.settings_data_access_per_operation() : '—',
                     keywords: m.settings_data_access_keywords(),
                   },
                   {

@@ -93,7 +93,14 @@ describe('notifications 纯函数核心（property-based）', () => {
           const ctx = extractNoticeVisibilityContext({
             id,
             departmentId,
-            roles: roleIds.map((roleId) => ({ id: roleId, code: roleId, permissions: [] })),
+            roles: roleIds.map((roleId) => ({
+              id: roleId,
+              code: roleId,
+              permissions: [],
+              dataScope: 'SELF_ONLY' as const,
+              customDepartmentIds: [],
+              scopeOverrides: [],
+            })),
           })
           expect(ctx).toEqual({
             userId: id,

@@ -830,3 +830,31 @@ export const auditArchiveFields = Effect.fnUntraced(function* (auditIds: readonl
     ),
   )
 })
+
+// 版本、执行凭证和历史卡同事务提交。流结束时另行追加回答及用量。
+export const attachWorkbenchReceiptRepo = Effect.fnUntraced(function* (
+  assistantId: string,
+  part: (typeof aiMessages.$inferInsert)['parts'][number],
+  sourceIds: string[],
+) {
+  const db = yield* DbService
+  const [message] = yield* db.use((d) =>
+    d
+      .update(aiMessages)
+      .set({
+        parts: sql`${aiMessages.parts} || ${JSON.stringify([part])}::jsonb`,
+        sourceExecutionIds: sourceIds,
+      })
+      .where(
+        and(
+          eq(aiMessages.id, assistantId),
+          eq(aiMessages.role, 'assistant'),
+          isNull(aiMessages.finishReason),
+        ),
+      )
+      .returning({ id: aiMessages.id }),
+  )
+  if (!message) {
+    return yield* appError('CONFLICT', { resource: 'AI 消息' })
+  }
+})

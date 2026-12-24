@@ -17,10 +17,16 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import {
+  CurrentActor,
+  CurrentRequestContext,
+  type AuthenticatedUser,
+} from '#shared/request-context'
+import { setUserDepartment } from '#shared/scope-strategy'
 import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
+import { AdminUserSchema } from '@verluma/contract'
 import { accounts, auditLogs, departments, roles, userRoles, users } from '@verluma/db/schema'
 
 import { removeDepartment, updateDepartment } from './service.ts'
@@ -46,8 +52,6 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
         departmentId: null,
         isSuperAdmin: true,
         isDisabled: false,
-        dataScope: 'ALL',
-        visibleDepartmentIds: [],
         roles: [],
       }
       yield* Effect.acquireUseRelease(
@@ -104,7 +108,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
           Effect.gen(function* () {
             const add = (roleId: string) =>
               assignUserRoles({ id: userId, addRoleIds: [roleId], removeRoleIds: [] })
-            const last = yield* whileWriterHoldsLock(add(roleA), add(roleB))
+            const last = AdminUserSchema.parse(yield* whileWriterHoldsLock(add(roleA), add(roleB)))
             assert.sameMembers(last.roleIds, [roleA, roleB])
             const stored = yield* db.use((d) =>
               d
@@ -161,7 +165,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
             assert.equal(revoked.code, 'DATA_SCOPE_DENIED')
             const remaining = yield* sessionStore.findSessionById(sessionId)
             assert.equal(remaining?.session.id, sessionId)
-            const moved = yield* updateUser({ id: userId, departmentId: deptId })
+            const moved = AdminUserSchema.parse(
+              yield* updateUser({ id: userId, departmentId: deptId }),
+            )
             assert.equal(moved.departmentId, deptId)
             assert.equal(moved.departmentCode, deptId)
             assert.equal(moved.departmentName, '测试部门')
@@ -314,6 +320,53 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
       SessionStoreService.layer.pipe(Layer.provideMerge(postgresAuditLayer(pgUrl!))),
     )
 
+  it.effect('等待操作者调岗的用户和角色写入按锁后归属记录审计，保留原请求标识', () =>
+    Effect.gen(function* () {
+      const { db, actor, id, leaderId } = yield* setupDepartment()
+      const next = yield* setupDepartment()
+      const request = yield* CurrentRequestContext
+      assert.isOk(request)
+      const roleId = randomUUID()
+      yield* Effect.acquireRelease(
+        db.use((d) => d.insert(roles).values({ id: roleId, code: roleId, name: '测试角色' })),
+        () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
+      )
+      yield* Effect.addFinalizer(() => setUserDepartment(actor.id, null).pipe(Effect.orDie))
+      yield* whileWriterHoldsLock(
+        updateUser({ id: actor.id, name: '调岗一', departmentId: id }),
+        updateUser({ id: leaderId, name: '更新用户' }),
+      )
+      yield* whileWriterHoldsLock(
+        updateUser({ id: actor.id, name: '调岗二', departmentId: next.id }),
+        updateRole({ id: roleId, name: '更新角色' }),
+      )
+      const audit = yield* db.use((d) =>
+        d
+          .select()
+          .from(auditLogs)
+          .where(inArray(auditLogs.resourceId, [leaderId, roleId])),
+      )
+      assert.lengthOf(audit, 2)
+      const source = { actorId: actor.id, traceId: request.traceId, userAgent: request.userAgent }
+      assert.include(
+        audit.find((entry) => entry.action === 'user:update'),
+        {
+          ...source,
+          actorName: '调岗一',
+          departmentId: id,
+        },
+      )
+      assert.include(
+        audit.find((entry) => entry.action === 'role:update'),
+        {
+          ...source,
+          actorName: '调岗二',
+          departmentId: next.id,
+        },
+      )
+    }).pipe(Effect.scoped, Effect.provide(testLayer())),
+  )
+
   it.effect('更换负责人、保留和清空负责人时，审计前值均与上次提交的版本一致', () =>
     Effect.gen(function* () {
       const { db, actor, id, leaderId, logs, current } = yield* setupDepartment()
@@ -391,6 +444,22 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
         Effect.flip(assign),
       )
       assert.include(disabled, { status: 404, code: 'NOT_FOUND' })
+      // 角色更新先锁成员再变更单项覆盖，已排队的部门编辑必须在锁内看到收窄后的范围。
+      const narrowed = yield* whileWriterHoldsLock(
+        updateRole({
+          id: roleId,
+          scopeOverrides: [
+            { permission: 'department:write', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+          ],
+        }),
+        Effect.flip(
+          updateDepartment({ id, name: '不可写' }).pipe(
+            Effect.provideService(CurrentActor, restricted),
+          ),
+        ),
+      )
+      assert.include(narrowed, { status: 403, code: 'DATA_SCOPE_DENIED' })
+      yield* updateRole({ id: roleId, scopeOverrides: [] })
       const hidden = yield* whileWriterHoldsLock(
         db.use((d) => d.update(roles).set({ dataScope: 'SELF_ONLY' }).where(eq(roles.id, roleId))),
         Effect.flip(

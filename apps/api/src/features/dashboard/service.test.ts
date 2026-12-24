@@ -103,8 +103,6 @@ const adminActor: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: true,
   isDisabled: false,
-  dataScope: 'ALL',
-  visibleDepartmentIds: [],
   roles: [],
 }
 
@@ -115,9 +113,16 @@ const selfActor: AuthenticatedUser = {
   departmentId: null,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
-  roles: [],
+  roles: [
+    {
+      id: '01950000-0000-7000-8000-000000000022',
+      code: 'reader',
+      permissions: ['audit:read'],
+      dataScope: 'SELF_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
 }
 
 function instantAt(epochMs: number): Temporal.Instant {
@@ -605,7 +610,10 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       const cases = [
         { actor: { ...adminActor, departmentId: DEPT_A }, expected: [allId, deptId] },
         {
-          actor: { ...selfActor, roles: [{ id: ROLE_B, code: 'role_b', permissions: [] }] },
+          actor: {
+            ...selfActor,
+            roles: [{ ...selfActor.roles[0]!, id: ROLE_B, code: 'role_b', permissions: [] }],
+          },
           expected: [allId, roleId],
         },
         { actor: { ...selfActor, id: USER_C, departmentId: DEPT_B }, expected: [allId] },
@@ -752,7 +760,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         ...adminActor,
         isSuperAdmin: false,
         departmentId: DEPT_A,
-        dataScope: 'DEPT_ONLY',
+        roles: [{ ...selfActor.roles[0]!, dataScope: 'DEPT_ONLY' }],
       }
       yield* Effect.promise(async () => {
         await pgDb.insert(departments).values([

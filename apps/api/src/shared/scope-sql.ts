@@ -36,6 +36,7 @@ export function toScopeSql(
     return ids.length === 1 ? eq(col, ids[0]!) : inArray(col, [...ids])
   }
   return match(plan)
+    .with({ kind: 'NONE' }, () => sql`false`)
     .with({ kind: 'ALL' }, () => undefined)
     .with(
       { kind: 'DEPT_SET' },

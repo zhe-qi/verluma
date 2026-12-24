@@ -32,8 +32,6 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接字典项排序', () => {
       departmentId: null,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [],
     }
 
@@ -75,7 +73,12 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接字典项排序', () => {
 
             yield* db.withTransaction(
               Effect.gen(function* () {
-                yield* moveDictItem({ dictTypeId, id: d!.id, targetId: a!.id, placement: 'before' })
+                yield* moveDictItem({
+                  dictTypeId,
+                  id: d!.id,
+                  targetId: a!.id,
+                  placement: 'before',
+                })
                 yield* Deferred.succeed(startSecond, undefined)
                 // 先确认另一条连接确实在等待行锁，再释放第一次移动的事务。
                 for (let attempt = 0; attempt < 100; attempt++) {
@@ -126,8 +129,6 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接字典项排序', () => {
       departmentId: null,
       isSuperAdmin: true,
       isDisabled: false,
-      dataScope: 'ALL',
-      visibleDepartmentIds: [],
       roles: [],
     }
 

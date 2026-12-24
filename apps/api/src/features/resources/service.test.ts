@@ -32,12 +32,17 @@ import {
   redisLayerStub,
   storageLayerStub,
 } from '#testing/stubs/index'
-import { ListResourcesOutputSchema } from '@verluma/contract'
+import {
+  AdminConfirmUploadOutputSchema,
+  ListResourcesOutputSchema,
+  ResourceSchema,
+} from '@verluma/contract'
 import {
   exportJobs,
   importJobs,
   params as sysParams,
   resources,
+  roles,
   storageDeleteQueue,
 } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
@@ -45,6 +50,7 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { moduleManifest as exportsManifest } from '../exports/module.ts'
 import { moduleManifest as importsManifest } from '../imports/module.ts'
 import {
+  confirmClientResourceUpload,
   confirmResourceUpload,
   getResourceById,
   listResources,
@@ -61,9 +67,16 @@ const owner: AuthenticatedUser = {
   departmentId: SEED_IDS.deptRd,
   isSuperAdmin: false,
   isDisabled: false,
-  dataScope: 'SELF_ONLY',
-  visibleDepartmentIds: [],
-  roles: [],
+  roles: [
+    {
+      id: SEED_IDS.roleMember,
+      code: 'member',
+      permissions: ['resource:read', 'resource:write'],
+      dataScope: 'SELF_ONLY',
+      customDepartmentIds: [],
+      scopeOverrides: [],
+    },
+  ],
 }
 
 const manager: AuthenticatedUser = {
@@ -71,7 +84,7 @@ const manager: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
   email: 'admin@verluma.dev',
   name: '研发主管',
-  dataScope: 'DEPT_ONLY',
+  roles: [{ ...owner.roles[0]!, dataScope: 'DEPT_ONLY' }],
 }
 
 const downloadAdmin = { ...manager, isSuperAdmin: true }
@@ -117,7 +130,12 @@ describe('资源服务访问与下载安全边界', () => {
     const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
     envLayer = EnvService.layer({ ...defaults, NODE_ENV: 'test' })
     harness = await createPgliteTestHarness()
-    await seedDatabase(drizzle({ client: harness.pg }))
+    const db = drizzle({ client: harness.pg })
+    await seedDatabase(db)
+    await db
+      .update(roles)
+      .set({ permissions: [...owner.roles[0]!.permissions] })
+      .where(eq(roles.id, SEED_IDS.roleMember))
   })
 
   afterAll(async () => {
@@ -127,15 +145,13 @@ describe('资源服务访问与下载安全边界', () => {
   it.effect('客户端拒绝同部门主管确认或下载他人的私有资源', () =>
     Effect.gen(function* () {
       const { resourceId: id } = yield* upload('private')
-      const rejectedConfirmation = yield* confirmResourceUpload({ id }, 'client').pipe(
+      const rejectedConfirmation = yield* confirmClientResourceUpload({ id }).pipe(
         Effect.provideService(CurrentActor, manager),
         Effect.flip,
       )
       assert.strictEqual(rejectedConfirmation.code, 'DATA_SCOPE_DENIED')
 
-      yield* confirmResourceUpload({ id }, 'client').pipe(
-        Effect.provideService(CurrentActor, owner),
-      )
+      yield* confirmClientResourceUpload({ id }).pipe(Effect.provideService(CurrentActor, owner))
       const rejectedDownload = yield* Effect.flip(
         presignResourceDownload({ id, disposition: 'inline' }, 'client'),
       )
@@ -144,15 +160,43 @@ describe('资源服务访问与下载安全边界', () => {
   )
 
   const PUBLIC_DOWNLOAD_CASE = '客户端能下载他人已确认的公开资源，两端均以附件和二进制 MIME 签名'
+  it.effect('文件全局读权限不扩大本人写权限，确认与删除均须独立核对', () =>
+    Effect.gen(function* () {
+      const { resourceId: id } = yield* upload('private')
+      const actor: AuthenticatedUser = {
+        ...manager,
+        roles: [
+          {
+            ...owner.roles[0]!,
+            dataScope: 'ALL',
+            scopeOverrides: [
+              { permission: 'resource:write', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+            ],
+          },
+        ],
+      }
+      const read = getResourceById(id).pipe(Effect.provideService(CurrentActor, actor))
+      assert.strictEqual((yield* read).status, 'pending')
+      const confirm = yield* confirmResourceUpload({ id }).pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.flip,
+      )
+      assert.strictEqual(confirm.code, 'DATA_SCOPE_DENIED')
+      const remove = yield* removeResource(id).pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.flip,
+      )
+      assert.strictEqual(remove.code, 'DATA_SCOPE_DENIED')
+      assert.strictEqual((yield* read).status, 'pending')
+    }).pipe(Effect.provide(downloadServices())),
+  )
   itEffectWithDepartments(PUBLIC_DOWNLOAD_CASE, () => {
     const storageStub = storageLayerStub()
     return Effect.gen(function* () {
       const storage = yield* StorageService
       const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
       const { resourceId: id, objectKey } = yield* upload('public')
-      yield* confirmResourceUpload({ id }, 'client').pipe(
-        Effect.provideService(CurrentActor, owner),
-      )
+      yield* confirmClientResourceUpload({ id }).pipe(Effect.provideService(CurrentActor, owner))
 
       const input = { id, disposition: 'inline' as const }
       const signingStorage = StorageService.of({ ...storage, presignDownload: sign })
@@ -188,13 +232,122 @@ describe('资源服务访问与下载安全边界', () => {
     )
   })
 
+  it.effect('对象检查后以事务内主体复核，撤权时拒绝确认与删除，不改变待上传状态', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const { resourceId: id } = yield* upload('private')
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: ['resource:read'] })
+              .where(eq(roles.id, SEED_IDS.roleMember)),
+          )
+          assert.strictEqual((yield* Effect.flip(confirmResourceUpload({ id }))).code, 'FORBIDDEN')
+          assert.strictEqual((yield* Effect.flip(removeResource(id))).code, 'FORBIDDEN')
+          assert.strictEqual((yield* getResourceById(id)).status, 'pending')
+        }),
+      )
+      .pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
+  )
+
+  it.effect('管理端确认按事务内的读取范围裁剪回执，客户端确认仍返回本人的完整资源', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const { resourceId: id } = yield* presignResourceUpload({
+            originalName: '私有文件.png',
+            mimeType: 'image/png',
+            sizeBytes: 12,
+            visibility: 'private',
+          }).pipe(Effect.provideService(CurrentActor, manager))
+          const role = { ...owner.roles[0]!, dataScope: 'ALL' as const }
+          const actor = { ...owner, roles: [role] }
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({
+                dataScope: 'ALL',
+                scopeOverrides: [
+                  { permission: 'resource:read', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+                ],
+              })
+              .where(eq(roles.id, role.id)),
+          )
+          const confirm = confirmResourceUpload({ id }).pipe(
+            Effect.provideService(CurrentActor, actor),
+          )
+          const storage = yield* StorageService
+          const mismatch = yield* confirm.pipe(
+            Effect.provideService(StorageService, {
+              ...storage,
+              headObject: (key) =>
+                storage
+                  .headObject(key)
+                  .pipe(Effect.map((head) => head && { ...head, contentLength: 13 })),
+            }),
+            Effect.flip,
+          )
+          assert.strictEqual(mismatch.code, 'UNPROCESSABLE_ENTITY')
+          assert.strictEqual(mismatch.params?.['reason'], '对象存储文件大小与登记值不匹配')
+          const receipt = yield* confirm
+          assert.deepEqual(receipt, { id })
+          assert.deepEqual(AdminConfirmUploadOutputSchema.parse(receipt), { id })
+          assert.isFalse(ResourceSchema.safeParse(receipt).success)
+          const persisted = yield* getResourceById(id).pipe(
+            Effect.provideService(CurrentActor, downloadAdmin),
+          )
+          assert.strictEqual(persisted.status, 'uploaded')
+          assert.strictEqual(persisted.originalName, '私有文件.png')
+
+          const authz = yield* AuthzService
+          const denied = yield* upload('private')
+          const forbidden = yield* confirmResourceUpload({ id: denied.resourceId }).pipe(
+            Effect.provideService(AuthzService, {
+              ...authz,
+              evaluate: (input) =>
+                authz
+                  .evaluate(input)
+                  .pipe(
+                    Effect.map((decision) =>
+                      input.action === 'resource:read' ? { ...decision, allowed: false } : decision,
+                    ),
+                  ),
+            }),
+          )
+          assert.deepEqual(forbidden, { id: denied.resourceId })
+
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: ['resource:write'], scopeOverrides: [] })
+              .where(eq(roles.id, role.id)),
+          )
+          const own = yield* upload('private')
+          assert.deepEqual(yield* confirmResourceUpload({ id: own.resourceId }), {
+            id: own.resourceId,
+          })
+          const client = yield* upload('private')
+          const confirmed = yield* confirmClientResourceUpload({ id: client.resourceId })
+          assert.include(confirmed, {
+            id: client.resourceId,
+            status: 'uploaded',
+            objectKey: client.objectKey,
+          })
+        }),
+      )
+      .pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
+  )
+
   const DEPT_MANAGER_CONFIRM_CASE = '管理端允许同部门主管按数据范围确认并下载私有资源'
   itEffectWithDepartments(DEPT_MANAGER_CONFIRM_CASE, () =>
     Effect.gen(function* () {
       const { resourceId: id } = yield* upload('private')
-      const confirmed = yield* confirmResourceUpload({ id }, 'admin')
+      const confirmed = yield* confirmResourceUpload({ id })
       const download = yield* presignResourceDownload({ id, disposition: 'attachment' }, 'admin')
-      assert.strictEqual(confirmed.status, 'uploaded')
+      assert.strictEqual(ResourceSchema.parse(confirmed).status, 'uploaded')
       assert.strictEqual(download.resourceId, id)
     }).pipe(Effect.provideService(CurrentActor, manager), Effect.provide(downloadServices())),
   )
@@ -442,7 +595,7 @@ describe('资源服务访问与下载安全边界', () => {
       assert.isNull(pending?.versionId)
 
       const confirmed = yield* confirm(`"${uploaded.etag}"`)
-      assert.strictEqual(confirmed.status, 'uploaded')
+      assert.strictEqual(ResourceSchema.parse(confirmed).status, 'uploaded')
       const [persisted] = yield* readRow
       assert.strictEqual(persisted?.versionId, uploaded.versionId)
       assert.strictEqual(persisted?.etag, uploaded.etag)
@@ -540,6 +693,7 @@ describe('资源服务访问与下载安全边界', () => {
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
+          AuthzService.layer,
           storageLayerStub(undefined, { shouldFailDelete: () => failDelete }),
           auditLayerStub(audits),
           downloadRegistry,
@@ -618,10 +772,12 @@ describe('资源服务访问与下载安全边界', () => {
               visibility: 'private',
             }).pipe(Effect.provideService(CurrentActor, actor))
             assert.strictEqual(signed.maxSizeBytes, 40 * mib)
-            const confirmed = yield* confirmResourceUpload({ id: signed.resourceId }, surface).pipe(
+            const confirm =
+              surface === 'client' ? confirmClientResourceUpload : confirmResourceUpload
+            const confirmed = yield* confirm({ id: signed.resourceId }).pipe(
               Effect.provideService(CurrentActor, actor),
             )
-            assert.strictEqual(confirmed.status, 'uploaded')
+            assert.strictEqual(ResourceSchema.parse(confirmed).status, 'uploaded')
           }
 
           // 已有参数值非法时 fail-closed 停止签发，防止损坏配置静默放宽上限
