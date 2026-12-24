@@ -234,7 +234,7 @@ async function approveExport(page) {
   assert.equal(frozen.resourceId, null)
   assert.ok(frozen.rowCount > 0)
   const { id } = await rpc(page, 'approvals/start', {
-    definitionId: draft.id,
+    businessType: 'export.users.full',
     businessId: exportJob.id,
   })
   const before = await rpc(page, 'approvals/detail', { id })
